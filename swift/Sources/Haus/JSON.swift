@@ -140,7 +140,7 @@ struct JSONReader {
     /// An object or array being read.
     struct Open {
         let isObject: Bool
-        var items: [HausValue] = []
+        var items = ItemsBuilder()
         var fields = RecordBuilder()
         /// The member name of the value being read, in an object.
         var key = ""
@@ -152,7 +152,7 @@ struct JSONReader {
         }
 
         consuming func close() -> HausValue {
-            isObject ? .record(fields.record) : .array(items)
+            isObject ? .record(fields.record) : items.array
         }
     }
 
@@ -224,7 +224,7 @@ struct JSONReader {
             try enter(depth: open.count)
             if byte(pos) == ASCII.closeBracket {
                 pos += 1
-                return .array([])
+                return .unchecked([])
             }
             open.append(Open(isObject: false))
             return nil
@@ -556,7 +556,7 @@ struct SelfDescribing {
 
         let kind: Kind
         let items: [HausValue]
-        var values: [HausValue] = []
+        var values = ItemsBuilder()
         /// The steps from the container's form to its items on the path.
         let steps: Int
         /// The depth of its items.
@@ -564,10 +564,11 @@ struct SelfDescribing {
 
         var value: HausValue {
             switch kind {
-            case .array: .array(values)
-            case .record(let r): .record(HausRecord(keysOf: r, values: values))
-            case .arguments(let tag): .variant(tag, values)
-            case .recordPayload(let tag, let r): .variant(tag, [.record(HausRecord(keysOf: r, values: values))])
+            case .array: values.array
+            case .record(let r): .record(HausRecord(keysOf: r, values: values.items))
+            case .arguments(let tag): values.variant(tag)
+            case .recordPayload(let tag, let r):
+                .unchecked(tag, [.record(HausRecord(keysOf: r, values: values.items))])
             }
         }
 
@@ -597,7 +598,7 @@ struct SelfDescribing {
             while let top = stack.indices.last {
                 path.removeLast()
                 stack[top].values.append(read)
-                let i = stack[top].values.count
+                let i = stack[top].values.items.count
                 guard i == stack[top].items.count else {
                     try enter(i, of: stack[top])
                     (next, depth) = (.form(stack[top].items[i]), stack[top].depth)
@@ -616,7 +617,7 @@ struct SelfDescribing {
     mutating func begin(_ next: Next, depth: Int, _ stack: inout [Frame]) throws(HausError) -> HausValue? {
         switch next {
         case .form(.array(let items)):
-            return try open(.array, items, steps: 0, depth: deeper(depth), &stack)
+            return try open(.array, items.elements, steps: 0, depth: deeper(depth), &stack)
         case .form(.record(let r)):
             switch try form(of: r) {
             case .value(let v): return v
@@ -649,7 +650,7 @@ struct SelfDescribing {
             guard case .record(let r) = p.fields[0].value else { throw notFields(p.fields[0].value) }
             return try open(.recordPayload(tag, r), r.fields.map(\.value), steps: 3, depth: deeper(depth), &stack)
         }
-        return try open(.arguments(tag), items, steps: 1, depth: deeper(depth), &stack)
+        return try open(.arguments(tag), items.elements, steps: 1, depth: deeper(depth), &stack)
     }
 
     /// Opens a container whose items are `depth` levels deep, with its first
@@ -693,7 +694,7 @@ struct SelfDescribing {
         if only("_rec") { return .record(f[0].value) }
         if only("_num") { return .value(try number(f[0].value)) }
         if only("_bytes") { return .value(try bytes(f[0].value)) }
-        if only("_tag") { return .value(.variant(try tag(f[0].value), [])) }
+        if only("_tag") { return .value(.tag(try tag(f[0].value))) }
         if f.count == 2, let tag = r["_tag"], let args = r["_args"] { return .variant(try self.tag(tag), args) }
         throw notAForm(.record(r))
     }

@@ -338,10 +338,10 @@ struct SchemaTests {
                 type Opts = Maybe Opts
                 """)
         var list: HausValue = .tag("Nil")
-        var tree: HausValue = ["kids": []]
-        for _ in 0..<255 { list = .tag("Cons", 1, list) }
+        var tree = try HausValue.record(["kids": .array([])])
+        for _ in 0..<255 { list = try .tag("Cons", 1, list) }
         // Two levels each: the record and the array.
-        for _ in 0..<127 { tree = ["kids": [tree]] }
+        for _ in 0..<127 { tree = try .record(["kids": .array([tree])]) }
         #expect(try schema.type("Ints").decode(list) == list)
         #expect(try schema.type("Ints").toJSON(list).count > 0)
         #expect(try schema.type("Tree").decode(tree) == tree)
@@ -350,9 +350,10 @@ struct SchemaTests {
 
     @Test func deepValues() throws {
         let schema = try HausSchema(parsing: "type Tree = { name: String, children: Array Tree }")
-        var deep: HausValue = []
-        for _ in 0..<300 { deep = ["name": "n", "children": [deep]] }
-        let error = #expect(throws: HausError.self) { try schema.type("Tree").encode(deep) }
+        var deep = try HausValue.array([])
+        for _ in 0..<120 { deep = try .record(["name": "n", "children": .array([deep])]) }
+        let limits = Limits(maxDepth: 100)
+        let error = #expect(throws: HausError.self) { try schema.type("Tree").encode(deep, limits: limits) }
         #expect(error?.code == .nestingTooDeep)
     }
 
@@ -362,7 +363,7 @@ struct SchemaTests {
         let vault = try HausSchema(parsing: "type Vault = { keys: Secret (Map Int), raw: Secret Any }").type("Vault")
         let leaky: [HausValue] = [
             try parse(#"{ keys: { "sk-live-123": "hunter2" }, raw: 1 }"#),
-            ["keys": [:], "raw": ["sk-live-123 hunter2"]],
+            try .record(["keys": .record([:]), "raw": .array(["sk-live-123 hunter2"])]),
         ]
         for v in leaky {
             let error = #expect(throws: HausError.self) { try vault.decode(v, limits: Limits(maxStringLength: 5)) }
@@ -491,9 +492,9 @@ struct SchemaTests {
 
     @Test func jsonLines() throws {
         let type = try HausSchema(parsing: "type E = Stream { id: Int }").type("E")
-        let text = try type.toJSONLines([["id": 1], ["id": 2]])
+        let text = try type.toJSONLines([.record(["id": 1]), .record(["id": 2])])
         #expect(text == "{\"id\":\"1\"}\n{\"id\":\"2\"}\n")
-        #expect(try type.fromJSONLines(text) == [["id": 1], ["id": 2]])
+        #expect(try type.fromJSONLines(text) == [.record(["id": 1]), .record(["id": 2])])
         let error = #expect(throws: HausError.self) { try type.fromJSONLines("{\"id\":\"1\"}\n{\"id\":2}\n") }
         #expect(error?.path == "$[1].id")
     }

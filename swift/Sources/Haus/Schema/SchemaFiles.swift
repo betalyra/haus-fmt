@@ -162,7 +162,7 @@ func directoryEntries(_ path: String, limit: Int = .max) -> [String]? {
 
 /// The names in the directory whose handle is `fd` (left open); nil if it
 /// can't be read.
-func directoryEntries(handle fd: Int32) -> [String]? {
+private func directoryEntries(handle fd: Int32) -> [String]? {
     let copy = dup(fd)
     guard copy >= 0 else { return nil }
     guard let dir = fdopendir(copy) else {
@@ -301,14 +301,27 @@ struct PackageJSON {
 
 /// The files one schema reads, each once (spec §13.3), and the build's root:
 /// a file needed in two roles is read once, and every use sees the same
-/// bytes; each kind of file has its own size limit.
+/// bytes; each kind of file has its own size limit. A directory is listed
+/// once too. Paths are compared code point by code point (``CodePointKey``):
+/// two names that Swift's `==` calls equal (NFC and NFD) are two files.
 final class SchemaFiles {
+    /// A directory's names as it lists them; nil if it can't be listed.
+    typealias Listing = Set<CodePointKey>?
+
+    /// Which directory a handle is of, whatever path it was opened by.
+    private struct DirectoryID: Hashable {
+        let device: dev_t
+        let inode: ino_t
+    }
+
     /// The build's root directory, a real path (spec §13.3, "The root"):
     /// relative imports stay inside it, and messages show paths from it.
     let root: String
-    private var opened: [String: Opened] = [:]
-    private var json: [String: PackageJSON] = [:]
-    private var listings: [String: [String]?] = [:]
+    private var opened: [CodePointKey: Opened] = [:]
+    private var json: [CodePointKey: PackageJSON] = [:]
+    private var listings: [DirectoryID: Listing] = [:]
+    /// The schema files outside packages opened, the entry file included.
+    private var schemaFiles = 0
 
     /// Files read for a build whose root is `root` (a real path); the
     /// current directory for a schema read from text, or for packages given
@@ -325,17 +338,28 @@ final class SchemaFiles {
     }
 
     /// The names in the directory `dir`; nil if it can't be listed.
-    func listing(_ dir: String) -> [String]? {
-        if let known = listings[dir] { return known }
-        let names = directoryEntries(dir)
-        listings[dir] = names
+    func listing(_ dir: String) -> Listing {
+        let fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        return listing(handle: fd)
+    }
+
+    /// The names in the directory whose handle is `fd`; nil if it can't be listed.
+    func listing(handle fd: Int32) -> Listing {
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return nil }
+        let id = DirectoryID(device: info.st_dev, inode: info.st_ino)
+        if let known = listings[id] { return known }
+        let names = directoryEntries(handle: fd).map { Set($0.map(CodePointKey.init(string:))) }
+        listings[id] = .some(names)
         return names
     }
 
     /// Whether the directory `dir` lists `name`, spelled so, code point for
     /// code point; false if it can't be listed.
     func lists(_ dir: String, _ name: String) -> Bool {
-        listing(dir)?.contains { sameCodePoints($0, name) } ?? false
+        listing(dir)?.contains(CodePointKey(string: name)) ?? false
     }
 
     /// Whether `dir` has a package.haus: one its listing spells so. A
@@ -350,19 +374,25 @@ final class SchemaFiles {
     /// as `kind` says, and returns the path it is cached by.
     func read(_ path: String, _ kind: FileKind) -> Opened {
         if kind.isFixedName && !lists(FilePath.dir(path), FilePath.base(path)) { return .missing }
-        if let known = opened[path] { return known.within(kind) }
+        let key = CodePointKey(string: path)
+        if let known = opened[key] { return known.within(kind) }
         let read = readFile(path, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
-        opened[path] = read
+        opened[key] = read
+        if kind == .schema { schemaFiles += 1 }
         return read.within(kind)
     }
 
     /// Reads the file at `path`, a real path that a relative import's walk
     /// reached, by its name in its directory's handle `dir`, once: a later
-    /// ``read(_:_:)`` of the path gives what this read.
-    func read(_ path: String, in dir: Int32, seen: stat) {
-        guard opened[path] == nil else { return }
-        opened[path] = readFile(
+    /// ``read(_:_:)`` of the path gives what this read. One file more than
+    /// ``SchemaFileLimits/maxFiles`` is not opened (`too-many-files`).
+    func read(_ path: String, in dir: Int32, seen: stat) throws(HausError) {
+        let key = CodePointKey(string: path)
+        guard opened[key] == nil else { return }
+        guard schemaFiles < SchemaFileLimits.maxFiles else { throw tooManyFiles() }
+        opened[key] = readFile(
             in: dir, FilePath.base(path), seen: seen, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
+        schemaFiles += 1
     }
 
     /// The package.json beside a package's manifest at `path`; nil if there
@@ -375,9 +405,10 @@ final class SchemaFiles {
         case .tooLarge(let size): throw tooLargeError(path, size)
         case .failed(let why): throw notFound("\(show(path)): \(why)")
         case .bytes(let bytes):
-            if let known = json[path] { return known }
+            let key = CodePointKey(string: path)
+            if let known = json[key] { return known }
             let doc = PackageJSON(bytes)
-            json[path] = doc
+            json[key] = doc
             return doc
         }
     }
@@ -416,6 +447,11 @@ final class SchemaFiles {
         case .tooLarge(let size): throw tooLargeError(path, size)
         case .failed(let why): throw notFound("\(show(path)): \(why)")
         }
+    }
+
+    /// `too-many-files`: the schema would have one file more than the limit.
+    func tooManyFiles() -> HausError {
+        HausError(.tooManyFiles, "more than \(SchemaFileLimits.maxFiles) schema files are imported")
     }
 
     func tooLargeError(_ path: String, _ size: Int) -> HausError {
@@ -511,8 +547,11 @@ func openRelative(_ module: String, from: String?, fromPackage: Bool, files: Sch
             "\(module) goes above the build's root (the directory of the schema file it starts from, or its root option)"
         )
     }
-    let path = try walkNames(names.drop { $0 == "." || $0 == ".." }, from: top, files: files)
-    try checkOutsidePackages(path, files: files)
+    let path = try walkNames(names.drop { $0 == "." || $0 == ".." }, from: top, files: files) {
+        (path, dir, seen) throws(HausError) in
+        try checkOutsidePackages(path, files: files)
+        try files.read(path, in: dir, seen: seen)
+    }
     let text = try files.schemaText(path, .schema) { "file not found: \(files.show(path))" }
     return SchemaSource(path: path, text: text, package: nil)
 }
@@ -525,7 +564,8 @@ func openRelative(_ module: String, from: String?, fromPackage: Bool, files: Sch
 /// can't show how a name is spelled. Nothing behind a link is looked at, and
 /// a message about one doesn't say where it points. The path reached has no
 /// links; what its last name is (a regular file or not) is checked when it is
-/// opened.
+/// opened, by `arrived`: it gets the path, the handle of its directory and
+/// what `fstatat` saw at its name.
 ///
 /// The walk is made on handles (spec §13.3, packages.files.walk-by-handle):
 /// each directory is opened in the one before it (the first is the importing
@@ -533,7 +573,10 @@ func openRelative(_ module: String, from: String?, fromPackage: Bool, files: Sch
 /// at through its handle (`fdopendir`, `fstatat`), and the file is opened in
 /// the last one (``SchemaFiles/read(_:in:seen:)``), so that a directory
 /// swapped for a link after it was looked at is never followed.
-func walkNames(_ names: some Collection<String>, from dir: String, files: SchemaFiles) throws(HausError) -> String {
+func walkNames(
+    _ names: some Collection<String>, from dir: String, files: SchemaFiles,
+    arrived: (_ path: String, _ dir: Int32, _ seen: stat) throws(HausError) -> Void
+) throws(HausError) -> String {
     // The file the import names, for messages.
     let target = files.show(FilePath.join(dir, names.joined(separator: "/")))
     var at = dir
@@ -541,12 +584,12 @@ func walkNames(_ names: some Collection<String>, from dir: String, files: Schema
     defer { if fd >= 0 { close(fd) } }
     for (i, name) in names.enumerated() {
         let path = FilePath.join(at, name)
-        guard fd >= 0, let listing = directoryEntries(handle: fd) else {
+        guard fd >= 0, let listing = files.listing(handle: fd) else {
             throw notFound(
                 "file not found: \(target) (\(files.show(at)) can't be listed, so how \(quoteFromFile(name)) is spelled can't be checked)"
             )
         }
-        guard listing.contains(where: { sameCodePoints($0, name) }) else {
+        guard listing.contains(CodePointKey(string: name)) else {
             throw notFound(
                 "file not found: \(target) (no \(quoteFromFile(name)) in its directory: names are spelled as the directory lists them)"
             )
@@ -566,7 +609,7 @@ func walkNames(_ names: some Collection<String>, from dir: String, files: Schema
             }
         }
         if i == names.count - 1 {
-            files.read(path, in: fd, seen: seen)
+            try arrived(path, fd, seen)
             return path
         }
         let next = openat(fd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
@@ -599,7 +642,7 @@ func checkOutsidePackages(_ path: String, files: SchemaFiles) throws(HausError) 
                 "whether \(files.show(dir)) is a package's directory can't be checked (it can't be listed); \(files.show(path)) is not read"
             )
         }
-        if names.contains(where: { sameCodePoints($0, PackageFile.manifest) }) {
+        if names.contains(CodePointKey(string: PackageFile.manifest)) {
             throw HausError(
                 .packagePath,
                 "the file is in the package directory \(files.show(dir)): import the package by its name")

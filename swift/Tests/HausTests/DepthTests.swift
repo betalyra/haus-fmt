@@ -54,9 +54,6 @@ struct DepthTests {
     @Test func oneLevelTooDeep() throws {
         let tooDeep = Self.nested("T { a: ", " }", Self.depth + 1, "Leaf")
         #expect(#expect(throws: HausError.self) { try parse(tooDeep) }?.code == .nestingTooDeep)
-        var v: HausValue = .tag("Leaf")
-        for _ in 0...Self.depth { v = .tag("T", ["a": v]) }
-        #expect(#expect(throws: HausError.self) { try toHausJSON(v) }?.code == .nestingTooDeep)
         let json = Self.nested(
             #"{"_tag": "T", "_args": [{"_rec": {"a": "#, "}}]}", Self.depth + 1, #"{"_tag": "Leaf"}"#)
         let read = #expect(throws: HausError.self) { try fromHausJSON(#"{"_haus": 1, "_value": \#(json)}"#) }
@@ -66,32 +63,113 @@ struct DepthTests {
                 == .unsupportedDepth)
     }
 
-    /// A value built in code `n` levels deep, by turns an array, a variant
-    /// with arguments and a variant with a record payload, around `inner`.
+    /// The constructors refuse a value deeper than the limit where it is
+    /// built (spec §7, "Values built in code"), whatever holds what: the
+    /// deepest value the parser gives can be built, and nothing around it.
+    @Test func constructorsCheckTheDepth() throws {
+        let deepest = try parse(Self.nested("[", "]", Self.depth, ""))
+        let payload = try parse(Self.nested("T { a: ", " }", Self.depth, "Leaf"))
+        for v in [deepest, payload, .secret(Secret(deepest))] {
+            let builds: [(String, () throws -> HausValue)] = [
+                ("array", { try .array([1, v]) }), ("HausArray", { .array(try HausArray([v])) }),
+                ("arguments", { try .tag("T", v, 1) }), ("variant", { try .variant("T", [v]) }),
+                ("record", { try .record(["a": 1, "b": v]) }), ("HausRecord", { .record(try HausRecord([("a", v)])) }),
+            ]
+            for (name, build) in builds {
+                #expect(#expect(throws: HausError.self, "\(name)") { try build() }?.code == .nestingTooDeep, "\(name)")
+            }
+        }
+        // `T { … }` is one level, and an empty container one.
+        var v: HausValue = .tag("Leaf")
+        for _ in 0..<Self.depth { v = try .tag("T", .record(["a": v])) }
+        #expect(v == payload)
+        v = try .array([])
+        for _ in 1..<Self.depth { v = try .array([v]) }
+        #expect(v == deepest)
+        #expect(throws: HausError.self) { try .array([v]) as HausValue }
+        #expect(try parse(stringify(v)) == v)
+    }
+
+    /// The extent a reader counts while it reads is the one counted from the
+    /// finished parts, as the constructors do: at every value inside `v`.
+    static func sameExtents(_ v: HausValue) -> Bool {
+        var pending = [v]
+        while let v = pending.popLast() {
+            let parts: [HausValue]
+            let extent: Extent
+            switch v {
+            case .number, .string, .bytes: (parts, extent) = ([], .one)
+            case .array(let items): (parts, extent) = (items.elements, Extent(parts: items.elements).level)
+            case .record(let r):
+                parts = r.fields.map(\.value)
+                extent = Extent(parts: parts).level
+            case .variant(_, let args):
+                parts = args.elements
+                let counted = Extent(parts: parts)
+                var isOneRecord = false
+                if parts.count == 1, case .record = parts[0] { isOneRecord = true }
+                extent = parts.isEmpty || isOneRecord ? counted : counted.level
+            case .secret(let s): (parts, extent) = ([s.reveal()], s.reveal().extent)
+            }
+            guard v.extent == extent else { return false }
+            pending += parts
+        }
+        return true
+    }
+
+    @Test func readersCountAsTheConstructorsDo() throws {
+        for (text, size, depth) in [
+            ("1", 1, 0), ("T", 1, 0), ("[]", 1, 1), ("{}", 1, 1), ("T {}", 2, 1), ("T({})", 2, 1), ("T([])", 2, 2),
+            ("T { a: 1 }", 3, 1), ("T(1, 2)", 3, 1), ("[[1]]", 3, 2), ("T({ a: 1 }, 2)", 4, 2), ("[T, x\"00\"]", 3, 1),
+        ] {
+            let v = try parse(text)
+            #expect(v.extent.size == size && v.extent.depth == depth, "\(text)")
+            #expect(Self.sameExtents(v), "\(text)")
+            #expect(try fromHausJSON(toHausJSON(v)).extent == v.extent, "\(text)")
+        }
+        for text in [Self.payloads, Self.mixed, Self.nested("[", "]", Self.depth, "")] {
+            let v = try parse(text)
+            #expect(Int(v.extent.depth) == (text == Self.mixed ? Self.depth / 3 * 3 : Self.depth))
+            #expect(try Self.sameExtents(v) && Self.sameExtents(fromHausJSON(toHausJSON(v))))
+        }
+        var values = 0
+        for name in files(SuiteTests.validFiles, ".haus") {
+            for v in try parseAll(bytes: read(SuiteTests.validFiles.appendingPathComponent(name + ".haus"))) {
+                #expect(try Self.sameExtents(v) && Self.sameExtents(fromHausJSON(toHausJSON(v))), "\(name)")
+                values += 1
+            }
+        }
+        #expect(values > 0)
+        #expect(try Self.sameExtents(importJSON(#"{"a": [1, {"b": []}, {}], "c": null, "d": "x"}"#)))
+    }
+
+    /// A value `n` levels deep, by turns an array, a variant with arguments
+    /// and a variant with a record payload, around `inner`. The constructors
+    /// build none deeper than the limit: these aren't checked.
     static func veryDeep(_ n: Int, _ inner: HausValue) -> HausValue {
         var v = inner
         for i in 0..<n {
             switch i % 3 {
-            case 0: v = .array([v])
-            case 1: v = .tag("Some", v, .number(HausNumber(i)))
-            default: v = .tag("Node", ["next": v, "a b": "x"])
+            case 0: v = .unchecked([v])
+            case 1: v = .unchecked("Some", [v, .number(HausNumber(i))])
+            default: v = .unchecked("Node", [.record(HausRecord(distinct: [("next", v), ("a b", "x")]))])
             }
         }
         return v
     }
 
-    /// Values built in code of any depth are freed without overflowing the
+    /// Values of any depth are freed without overflowing the
     /// stack (spec §7, `limits.depth.host-hooks`): ``HausValue/release()``
     /// on a 512 KiB thread, with parts shared with a value kept.
     @Test func releaseAnyDepth() throws {
         try onStack(kibibytes: 512) { () throws in
             var v = Self.veryDeep(100_000, 1)
             v.release()
-            #expect(v == [])
+            #expect(v == .unchecked([]))
             var record: HausValue = "leaf"
-            for _ in 0..<100_000 { record = ["next": record] }
-            var shared = HausValue.array([record])
-            var outer = HausValue.tag("Pair", shared, record)
+            for _ in 0..<100_000 { record = .record(HausRecord(distinct: [("next", record)])) }
+            var shared = HausValue.unchecked([record])
+            var outer = HausValue.unchecked("Pair", [shared, record])
             outer.release()
             #expect(shared[0]?["next"]?["next"] != nil)
             // The last holder releases it: `record` first, then `shared`, which still holds it.
@@ -102,10 +180,10 @@ struct DepthTests {
 
     /// One level of each shape a value nests in.
     static let shapes: [String: @Sendable (HausValue) -> HausValue] = [
-        "array": { .array([$0]) },
-        "arguments": { .tag("Some", $0, 1) },
-        "record": { ["next": $0] },
-        "record payload": { .tag("Node", ["next": $0]) },
+        "array": { .unchecked([$0]) },
+        "arguments": { .unchecked("Some", [$0, 1]) },
+        "record": { .record(HausRecord(distinct: [("next", $0)])) },
+        "record payload": { .unchecked("Node", [.record(HausRecord(distinct: [("next", $0)]))]) },
         "secret": { .secret(Secret($0)) },
     ]
 
@@ -120,11 +198,11 @@ struct DepthTests {
             var v: HausValue = "leaf"
             for _ in 0..<100_000 { v = wrap(v) }
             v.release()
-            #expect(v == [])
+            #expect(v == .unchecked([]))
         }
     }
 
-    /// The other hooks of the host don't recurse, on a value built in code
+    /// The other hooks of the host don't recurse, on a value
     /// 100,000 levels deep on a 512 KiB thread: `description` (and so `print`,
     /// interpolation and `String(reflecting:)`) is the compact writer's, which
     /// stops at the depth limit and shows the error; hashing covers

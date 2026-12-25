@@ -94,7 +94,7 @@ struct CodableTests {
         #expect(order.ratio == 0.1)
         #expect(order.note == nil && order.gift == "card")
         #expect(order.stock == ["pt-BR": 2] && order.raw == [0x0B, 0xFF])
-        #expect(order.extra == [.tag("Any"), 1])
+        #expect(try order.extra == .array([.tag("Any"), 1]))
         #expect(order.status == .shipped(tracking: "DE-4711"))
         #expect(order.shape == .dot(Disc(r: 1)))
         #expect(order.key.reveal() == "hunter2" && "\(order.key)" == "<redacted>")
@@ -559,6 +559,25 @@ struct CodableTests {
                     early: Date(timeIntervalSince1970: 0)))
         }
         #expect(outOfRange?.code == .cannotEncode && outOfRange?.path == "$.at")
+    }
+
+    /// Objects that share parts are written again in each place: encoding stops
+    /// at the first container over the node limit, not once all is written
+    /// (spec §7, `limits.nodes.schema-place`): 2⁴⁰ nodes here.
+    @Test(.timeLimit(.minutes(1))) func sharedObjectsStopAtTheNodeLimit() throws {
+        final class Tree: Encodable, Sendable {
+            let kids: [Tree]
+            init(_ kids: [Tree]) { self.kids = kids }
+        }
+        var tree = Tree([])
+        for _ in 0..<40 { tree = Tree([tree, tree]) }
+        let type = try HausSchema(parsing: "type Tree = { kids: Array Tree }").type("Tree")
+        let error = #expect(throws: HausError.self) { try type.encode(tree, limits: Limits(maxNodes: 1000)) }
+        #expect(error?.code == .tooManyNodes)
+        #expect(error?.path == "$")
+        let small = Tree([Tree([]), Tree([])])
+        #expect(try type.encode(small, limits: Limits(maxNodes: 6)) == parse("{ kids: [{ kids: [] }, { kids: [] }] }"))
+        #expect(throws: HausError.self) { try type.encode(small, limits: Limits(maxNodes: 5)) }
     }
 }
 

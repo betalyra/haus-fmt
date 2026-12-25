@@ -19,9 +19,9 @@ public struct HausSources: Sendable {
     /// The build's root (spec §13.3, "The root"), a real path; messages show
     /// paths from it.
     let root: String
-    /// What each relative import of the files read gives, by the importing
-    /// file's real path and the module as written.
-    let relative: [String: Result<SchemaSource, HausError>]
+    /// What each relative import of the files read gives, by the directory of
+    /// the importing file and the module as written (``importKey(_:_:)``).
+    let relative: [CodePointKey: Result<SchemaSource, HausError>]
     /// The packages given to the compile.
     public private(set) var packages: [HausPackage] = []
 
@@ -44,7 +44,7 @@ public struct HausSources: Sendable {
 
     private init(
         path: String, text: [UInt8], package: FoundPackage?, root: String,
-        relative: [String: Result<SchemaSource, HausError>]
+        relative: [CodePointKey: Result<SchemaSource, HausError>]
     ) {
         self.path = path
         self.text = text
@@ -62,7 +62,9 @@ public struct HausSources: Sendable {
     /// if it is a regular file; a relative import follows no link. `path`
     /// may be reached through links. Packages are not read here: give them
     /// with ``with(package:)``. An error of a relative import is reported
-    /// when the schema is compiled, at the import.
+    /// when the schema is compiled, at the import. Reading stops at
+    /// ``SchemaFileLimits/maxFiles`` files: the import of one more is
+    /// `too-many-files`.
     public static func read(_ path: String, root: String? = nil) throws(HausError) -> HausSources {
         guard let entry = realPath(path) else { throw HausError(.importNotFound, "\(shown(path)): \(systemError())") }
         let files = SchemaFiles(root: try buildRoot(entry: entry, option: root))
@@ -77,26 +79,52 @@ public struct HausSources: Sendable {
         }
         let text = try entryText(entry, files: files)
         let package = try packageOfFile(entry, files: files)
-        var relative: [String: Result<SchemaSource, HausError>] = [:]
-        var queue: [(path: String, text: [UInt8])] = package == nil ? [(entry, text)] : []
-        var seen: Set<CodePointKey> = [CodePointKey(string: entry)]
-        while let next = queue.popLast() {
-            guard let file = try? parseSchemaFile(next.text) else { continue }
-            for imp in file.imports where imp.module.hasPrefix("./") || imp.module.hasPrefix("../") {
-                let key = importKey(next.path, imp.module)
-                guard relative[key] == nil else { continue }
-                let result = Result { () throws(HausError) in
-                    try openRelative(imp.module, from: next.path, fromPackage: false, files: files)
+        let relative = package == nil ? relativeImports(of: entry, text, files: files) : [:]
+        return HausSources(path: entry, text: text, package: package, root: files.root, relative: relative)
+    }
+
+    /// What the relative imports of the file at `entry`, and of the files they
+    /// reach, give. They are followed in the order a compile loads them, each
+    /// file's imports where the file is first imported, so that the import
+    /// that is one file too many here is the first a compile would refuse, and
+    /// no file after it is read.
+    private static func relativeImports(
+        of entry: String, _ text: [UInt8], files: SchemaFiles
+    ) -> [CodePointKey: Result<SchemaSource, HausError>] {
+        var relative: [CodePointKey: Result<SchemaSource, HausError>] = [:]
+        var followed: Set<CodePointKey> = [CodePointKey(string: entry)]
+        /// The files being followed, each with its imports still to follow.
+        var open = [(path: entry, modules: relativeModules(text))]
+        while let top = open.indices.last {
+            guard let module = open[top].modules.popFirst() else {
+                open.removeLast()
+                continue
+            }
+            let path = open[top].path
+            let key = importKey(path, module)
+            guard relative[key] == nil else { continue }
+            let result = Result { () throws(HausError) in
+                try openRelative(module, from: path, fromPackage: false, files: files)
+            }
+            relative[key] = result
+            switch result {
+            case .success(let source):
+                if followed.insert(CodePointKey(string: source.path)).inserted {
+                    open.append((source.path, relativeModules(source.text)))
                 }
-                relative[key] = result
-                if case .success(let source) = result, seen.count <= SchemaFileLimits.maxFiles,
-                    seen.insert(CodePointKey(string: source.path)).inserted
-                {
-                    queue.append((source.path, source.text))
-                }
+            case .failure(let error):
+                // A compile stops here, or before.
+                if error.code == .tooManyFiles { return relative }
             }
         }
-        return HausSources(path: entry, text: text, package: package, root: files.root, relative: relative)
+        return relative
+    }
+
+    /// The modules a schema file imports by a path, in order; none if it
+    /// doesn't parse, which the compile reports.
+    private static func relativeModules(_ text: [UInt8]) -> ArraySlice<String> {
+        let imports = (try? parseSchemaFile(text))?.imports ?? []
+        return imports.map(\.module).filter { $0.hasPrefix("./") || $0.hasPrefix("../") }[...]
     }
 
     /// The sources with `package` given to the compile.
@@ -113,5 +141,9 @@ public struct HausSources: Sendable {
     }
 }
 
-/// The key of a relative import in ``HausSources/relative``.
-func importKey(_ from: String, _ module: String) -> String { from + "\u{0}" + module }
+/// The key of a relative import in ``HausSources/relative``: the directory of
+/// the importing file, whose real path is `from`, and the module, as files of
+/// one directory reach the same file by the same module.
+func importKey(_ from: String, _ module: String) -> CodePointKey {
+    CodePointKey(string: FilePath.dir(from) + "\u{0}" + module)
+}

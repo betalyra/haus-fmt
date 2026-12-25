@@ -69,7 +69,7 @@ extension SchemaType {
     public func encode(
         _ value: some Encodable, limits: Limits = Limits(), revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
-        try encode(encodeTyped(value), limits: limits, revealSecrets: revealSecrets)
+        try encode(encodeTyped(value, limits: limits), limits: limits, revealSecrets: revealSecrets)
     }
 
     /// Writes a Swift value as haus text, encoded with the type as
@@ -97,8 +97,8 @@ extension SchemaType {
         return try catching { try decodeValue(type, decoder) }
     }
 
-    func encodeTyped(_ value: some Encodable) throws(HausError) -> HausValue {
-        let encoder = SchemaEncoder(root: node, CodingState(codecs: codecs))
+    func encodeTyped(_ value: some Encodable, limits: Limits) throws(HausError) -> HausValue {
+        let encoder = SchemaEncoder(root: node, CodingState(codecs: codecs, maxNodes: limits.maxNodes))
         return try catching(.cannotEncode) { try encodeValue(value, encoder) }
     }
 }
@@ -294,8 +294,12 @@ final class CodingState {
     /// The schema's codecs, by type id.
     let codecs: [String: any SchemaCodec]
 
-    init(codecs: [String: any SchemaCodec] = [:]) {
+    /// The node limit of an encoder.
+    let maxNodes: Int
+
+    init(codecs: [String: any SchemaCodec] = [:], maxNodes: Int = .max) {
         self.codecs = codecs
+        self.maxNodes = maxNodes
     }
 
     /// The case name of `tag` (``caseName(_:)``).

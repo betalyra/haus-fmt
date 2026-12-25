@@ -2,7 +2,10 @@
 /// UTF-8, one value at a time: whatever the chunks, it gives what parsing
 /// the whole input gives. Memory stays bounded by the largest value
 /// (``Limits/maxValueLength``). Errors carry the line and column in the whole
-/// input, and the same codes as when the whole input is parsed at once.
+/// input, and the same codes as when the whole input is parsed at once. A
+/// value is given as soon as the comma after it is read, and errors come in
+/// the order of the input, after the values before them. UTF-8 is checked as
+/// each chunk arrives (spec §4).
 ///
 /// ```swift
 /// var reader = StreamReader(strict: true)
@@ -23,6 +26,11 @@ public struct StreamReader: Sendable {
     private var failure: HausError?
     /// The input from the start of the current value on.
     private var buffer: [UInt8] = []
+    /// How much of `buffer` is checked to be UTF-8. After it come at most
+    /// three bytes, a character cut short, or a byte that isn't UTF-8.
+    private var checked = 0
+    /// The input isn't UTF-8 from `checked` on: nothing after it is kept.
+    private var invalid = false
     /// Where the current value starts in `buffer`.
     private var start = 0
     /// How far the scanner has read.
@@ -52,14 +60,25 @@ public struct StreamReader: Sendable {
         }
     }
 
-    /// Adds a chunk of UTF-8 to the input.
+    /// Adds a chunk of UTF-8 to the input. After ``finish()`` there is no more
+    /// input: calling it then is a mistake in the program, not in the data,
+    /// and stops the program (a failed precondition).
     public mutating func push(_ chunk: some Collection<UInt8>) {
         precondition(!ended, "StreamReader: push after finish")
+        // After an error nothing more is read.
+        guard failure == nil && !invalid else { return }
         compact()
         buffer += chunk
+        guard let fault = buffer[checked...].withUnsafeBufferPointer(firstUTF8Fault) else {
+            checked = buffer.count
+            return
+        }
+        checked += fault.at
+        if !fault.cutShort { endAtInvalidByte() }
     }
 
-    /// Adds a chunk of text to the input.
+    /// Adds a chunk of text to the input, as bytes are added: never after
+    /// ``finish()``.
     public mutating func push(_ chunk: String) {
         push(chunk.utf8)
     }
@@ -68,6 +87,13 @@ public struct StreamReader: Sendable {
     /// mode must be followed by a comma.
     public mutating func finish() {
         ended = true
+        if checked < buffer.count { endAtInvalidByte() }
+    }
+
+    /// The byte after the text checked isn't UTF-8.
+    private mutating func endAtInvalidByte() {
+        invalid = true
+        buffer.removeSubrange(checked...)
     }
 
     /// The next value; nil if it needs more input, or after ``finish()`` if
@@ -78,6 +104,7 @@ public struct StreamReader: Sendable {
             return try read()
         } catch {
             failure = error
+            buffer = []
             throw error
         }
     }
@@ -87,6 +114,7 @@ public struct StreamReader: Sendable {
         guard start > 0 && start >= buffer.count / 2 else { return }
         buffer.removeFirst(start)
         scanned -= start
+        checked -= start
         start = 0
     }
 
@@ -100,15 +128,19 @@ public struct StreamReader: Sendable {
                 if let value { return value }
                 continue
             }
+            let begin = SourcePosition(line: line, column: column)
+            if invalid {
+                let end = buffer[start...].withUnsafeBufferPointer { sourcePosition(of: $0.count, in: $0, from: begin) }
+                throw HausError(.invalidUtf8, "invalid UTF-8", position: end)
+            }
             guard ended, start < buffer.count else { return nil }
             // The rest of the input, after the last comma.
-            let (line, column) = (self.line, self.column)
             let value = try parse(to: buffer.count)
             advance(to: buffer.count)
             if value != nil && strict {
                 throw HausError(
                     .streamTruncated, "the stream ends without a comma after its last value, which may be cut off",
-                    position: SourcePosition(line: line, column: column), expected: "','", found: "end of input")
+                    position: begin, expected: "','", found: "end of input")
             }
             return value
         }
@@ -120,6 +152,7 @@ public struct StreamReader: Sendable {
         try buffer[start..<end].withUnsafeBufferPointer { (b) throws(HausError) in
             var p = Parser(b, limits: limits, keep: false)
             p.fileStart = first
+            p.isUTF8 = true
             (p.line, p.column) = (line, column)
             // Two values would need a comma between them, which ends the text.
             return try p.file().values.first
@@ -145,33 +178,34 @@ public struct StreamReader: Sendable {
     /// The offset of the next top-level comma, or nil if more input is needed
     /// (or there is none). It fails when the value is longer than the limit.
     private mutating func findComma() throws(HausError) -> Int? {
-        if first && start == 0 && scanned == 0 && buffer.starts(with: byteOrderMark) {
+        let bom = first && start == 0 && buffer[..<checked].starts(with: byteOrderMark)
+        if bom && scanned == 0 {
             scanned = byteOrderMark.count  // the byte order mark is not part of the first value
         }
-        var i = scanned
-        defer { scanned = i }
-        while i < buffer.count {
-            // Keep up to three bytes of lookahead.
-            if !ended && i + 3 > buffer.count { break }
-            let c = buffer[i]
-            if !isContinuation(c) { characters += 1 }
-            let skipped = scan.step(c, at: i, in: buffer)
-            if skipped < 0 {
-                characters -= 1
-                return i
+        let limit = limits.maxValueLength
+        var (scan, i, characters) = (self.scan, scanned, self.characters)
+        let comma = buffer.withUnsafeBufferPointer { b -> Int? in
+            let b = Bytes(rebasing: b[..<checked])
+            while i < b.count && characters <= limit {
+                switch scan.step(b, at: i, atEnd: ended) {
+                case .comma: return i
+                case .needsMore: return nil
+                case .read(let count):
+                    if !isContinuation(b[i]) { characters += count }
+                    i += count
+                }
             }
-            characters += skipped
-            i += 1 + skipped
-            if characters > limits.maxValueLength {
-                // At the first character counted: after the previous comma, or the
-                // first of the stream, after a byte order mark (spec §7).
-                let bom = first && start == 0 && buffer.starts(with: byteOrderMark) ? 1 : 0
-                throw HausError(
-                    .valueTooLong, "a top-level value of more than \(limits.maxValueLength) characters",
-                    position: SourcePosition(line: line, column: column + bom))
-            }
+            return nil
         }
-        return nil
+        (self.scan, scanned, self.characters) = (scan, i, characters)
+        guard characters <= limit else {
+            // At the first character counted: after the previous comma, or the
+            // first of the stream, after a byte order mark (spec §7).
+            throw HausError(
+                .valueTooLong, "a top-level value of more than \(limit) characters",
+                position: SourcePosition(line: line, column: column + (bom ? 1 : 0)))
+        }
+        return comma
     }
 }
 
@@ -198,51 +232,82 @@ private struct ScanState {
     /// The previous byte is `[A-Za-z0-9_]`.
     var word = false
 
-    /// Reads the byte `c` at `i`: -1 if it is a top-level comma, otherwise
-    /// how many of the bytes after it it read too (all ASCII).
-    mutating func step(_ c: UInt8, at i: Int, in b: [UInt8]) -> Int {
-        let next = i + 1 < b.count ? b[i + 1] : nil
-        let tripleQuote = next == ASCII.quote && i + 2 < b.count && b[i + 2] == ASCII.quote
+    /// What reading a byte gives.
+    enum Step {
+        /// It is a top-level comma.
+        case comma
+        /// It is read, with the bytes of its token after it: how many bytes
+        /// (more than one only of ASCII).
+        case read(Int)
+        /// What it is depends on the bytes after it, which aren't there yet.
+        case needsMore
+    }
+
+    /// Reads the byte at `i` of the input so far, `b`; `atEnd` if no more comes.
+    @inline(__always)
+    mutating func step(_ b: Bytes, at i: Int, atEnd: Bool) -> Step {
+        let c = b[i]
+        /// The byte after `c`, 0 at the end of the input.
+        var next: UInt8? { i + 1 < b.count ? b[i + 1] : atEnd ? 0 : nil }
+        /// Whether `c` is followed by two quotes.
+        var tripleQuote: Bool? {
+            guard let next else { return nil }
+            guard next == ASCII.quote else { return false }
+            return i + 2 < b.count ? b[i + 2] == ASCII.quote : atEnd ? false : nil
+        }
         switch mode {
         case .code:
-            var word = classOf(c).contains(.ident)
-            defer { self.word = word }
+            let word = classOf(c).contains(.ident)
             switch c {
-            case ASCII.comma where depth == 0: return -1
+            case ASCII.comma where depth == 0: return .comma
             case ASCII.openBrace, ASCII.openBracket, ASCII.openParen: depth += 1
             case ASCII.closeBrace, ASCII.closeBracket, ASCII.closeParen: depth = max(depth - 1, 0)
-            case ASCII.slash where next == ASCII.slash:
-                mode = .lineComment
-                return 1
-            case ASCII.slash where next == ASCII.star:
-                (mode, comments) = (.blockComment, 1)
-                return 1
-            case ASCII.quote where tripleQuote:
-                (mode, blanks, opening) = (.blockString, false, true)
-                return 2
+            case ASCII.slash:
+                guard let next else { return .needsMore }
+                if next == ASCII.slash {
+                    (mode, self.word) = (.lineComment, false)
+                    return .read(2)
+                }
+                if next == ASCII.star {
+                    (mode, comments, self.word) = (.blockComment, 1, false)
+                    return .read(2)
+                }
             case ASCII.quote:
+                guard let tripleQuote else { return .needsMore }
+                self.word = false
+                if tripleQuote {
+                    (mode, blanks, opening) = (.blockString, false, true)
+                    return .read(3)
+                }
                 mode = .string
-            case ASCII.x where !self.word && next == ASCII.quote:
-                mode = .bytes
-                word = false
-                return 1
+            case ASCII.x where !self.word:
+                guard let next else { return .needsMore }
+                if next == ASCII.quote {
+                    mode = .bytes
+                    return .read(2)
+                }
             default: break
             }
+            self.word = word
         case .lineComment:
             if c == ASCII.lf { mode = .code }
         case .blockComment:
+            guard c == ASCII.slash || c == ASCII.star else { break }
+            guard let next else { return .needsMore }
             if c == ASCII.slash && next == ASCII.star {
                 comments += 1
-                return 1
+                return .read(2)
             }
             if c == ASCII.star && next == ASCII.slash {
                 comments -= 1
                 if comments == 0 { (mode, word) = (.code, false) }
-                return 1
+                return .read(2)
             }
         case .string:
             switch c {
-            case ASCII.backslash where next == ASCII.quote || next == ASCII.backslash: return 1
+            case ASCII.backslash:
+                guard let next else { return .needsMore }
+                if next == ASCII.quote || next == ASCII.backslash { return .read(2) }
             case ASCII.quote, ASCII.lf: (mode, word) = (.code, false)
             default: break
             }
@@ -251,18 +316,23 @@ private struct ScanState {
             case ASCII.lf: (blanks, opening) = (true, false)
             case ASCII.space, ASCII.tab: break
             case ASCII.backslash:
+                guard let next else { return .needsMore }
                 blanks = false
-                if next == ASCII.quote || next == ASCII.backslash { return 1 }
-            case ASCII.quote where tripleQuote && blanks && !opening:
-                (mode, word) = (.code, false)
-                return 2
+                if next == ASCII.quote || next == ASCII.backslash { return .read(2) }
+            case ASCII.quote where blanks && !opening:
+                guard let tripleQuote else { return .needsMore }
+                if tripleQuote {
+                    (mode, word) = (.code, false)
+                    return .read(3)
+                }
+                blanks = false
             default:
                 blanks = false
             }
         case .bytes:
             if c == ASCII.quote || c == ASCII.lf { (mode, word) = (.code, false) }
         }
-        return 0
+        return .read(1)
     }
 }
 
@@ -271,6 +341,9 @@ private struct ScanState {
 /// ```swift
 /// for try await value in HausValues(chunks, strict: true) { handle(value) }
 /// ```
+///
+/// A value is given as soon as its comma arrives. An error of `chunks` comes
+/// after the values before it.
 public struct HausValues<Chunks: AsyncSequence>: AsyncSequence
 where Chunks.Element: Collection, Chunks.Element.Element == UInt8 {
     public typealias Element = HausValue
@@ -298,12 +371,19 @@ where Chunks.Element: Collection, Chunks.Element.Element == UInt8 {
             while true {
                 if let value = try reader.next() { return value }
                 if ended { return nil }
-                if let chunk = try await chunks.next() {
-                    reader.push(chunk)
-                } else {
-                    reader.finish()
+                do {
+                    if let chunk = try await chunks.next() {
+                        reader.push(chunk)
+                        continue
+                    }
+                } catch {
+                    // The values before the source's error were given; what
+                    // follows them was cut off, and is no value.
                     ended = true
+                    throw error
                 }
+                reader.finish()
+                ended = true
             }
         }
     }

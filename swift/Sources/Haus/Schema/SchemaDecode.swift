@@ -137,7 +137,7 @@ struct SchemaWalker {
         switch try plan(v, t) {
         case .parts(let parts): return parts
         case .done(let value): out = value
-        case .payload(let tag, let record, let type): out = try value(record, type).map { .variant(tag, [$0]) }
+        case .payload(let tag, let record, let type): out = try value(record, type).map { .unchecked(tag, [$0]) }
         case .secret(let x, let item): out = try secret(x, item)
         }
         return nil
@@ -269,7 +269,7 @@ struct SchemaWalker {
     mutating func planDecode(_ v: HausValue, _ rt: SchemaNode, _ t: SchemaNode) throws(HausError) -> Plan {
         switch (rt.kind, v) {
         case (.array(let element), .array(let items)):
-            return .parts(Parts(.items(items), .all(element), .array))
+            return .parts(Parts(.items(items.elements), .all(element), .array))
         case (.map(let element), .record(let r)):
             return .parts(Parts(.fields(r), .all(element), .record))
         case (.record(let shape), .record(let r)):
@@ -282,7 +282,7 @@ struct SchemaWalker {
             case .variant("None", let args) where args.isEmpty:
                 return .done(nil)
             case .variant("Some", let args) where args.count == 1:
-                return .parts(Parts(.items(args), .each([element]), .variant("Some")))
+                return .parts(Parts(.items(args.elements), .each([element]), .variant("Some")))
             default:
                 throw notCase(v, "None", "Some", "expected None or Some(…) (\(t.described)), found \(found(v))")
             }
@@ -311,15 +311,15 @@ struct SchemaWalker {
             return .done(nil)
         case .record(let fields):
             // Tag { … }: the record is at the variant's level and place.
-            guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag.name, args) }
+            guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag.name, args.elements) }
             try checkRequired(fields) { r[$0] != nil }
             return .parts(Parts(.fields(r), .shape(fields, payload: false), .payload(tag)))
         case .named(let named):
-            guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag.name, args) }
+            guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag.name, args.elements) }
             return .payload(tag: tag, args[0], named)
         case .positional(let items):
             if items.count != args.count { throw wrongArguments(tag.name, items, args.count) }
-            return .parts(Parts(.items(args), .each(items), .variant(tag)))
+            return .parts(Parts(.items(args.elements), .each(items), .variant(tag)))
         }
     }
 

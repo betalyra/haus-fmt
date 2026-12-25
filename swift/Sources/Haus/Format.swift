@@ -103,7 +103,7 @@ public func hasComments(_ text: String, limits: Limits = Limits()) throws(HausEr
 /// the fewest escapes.
 ///
 /// ```swift
-/// try stringify(["a": 1], FormatOptions(layout: .compact)) // "{ a: 1 }\n"
+/// try stringify(.record(["a": 1]), FormatOptions(layout: .compact)) // "{ a: 1 }\n"
 /// ```
 ///
 /// It checks every limit of the options' ``FormatOptions/limits`` (spec §7,
@@ -146,8 +146,9 @@ func revealingSecrets(_ value: HausValue, _ limits: Limits) -> HausValue {
         guard budget > 0, depth <= limits.maxDepth + 1 else { return v }
         switch v {
         case .secret(let s): return reveal(s.reveal(), depth)
-        case .array(let items): return .array(items.map { reveal($0, depth + 1) })
-        case .variant(let tag, let args) where !args.isEmpty: return .variant(tag, args.map { reveal($0, depth + 1) })
+        case .array(let items): return .unchecked(items.map { reveal($0, depth + 1) })
+        case .variant(let tag, let args) where !args.isEmpty:
+            return .unchecked(tag, args.map { reveal($0, depth + 1) })
         case .record(let r): return .record(HausRecord(keysOf: r, values: r.fields.map { reveal($0.value, depth + 1) }))
         default: return v
         }
@@ -242,10 +243,10 @@ struct TreeSpelling: Spelling {
     mutating func open(_ c: Opening, to out: inout [UInt8]) {
         let node =
             switch c {
-            case .array: Node(.array([]))
+            case .array: Node(.unchecked([]))
             case .record: Node(.record(HausRecord()))
-            case .payload(let tag): Node(.variant(tag, []), form: .parens)
-            case .recordPayload(let tag, _): Node(.variant(tag, []), form: .braces)
+            case .payload(let tag): Node(.tag(tag), form: .parens)
+            case .recordPayload(let tag, _): Node(.tag(tag), form: .braces)
             }
         add(node)
         open.append((node, []))

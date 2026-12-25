@@ -114,18 +114,18 @@ extension SchemaWalker {
         if t.isStdUuid {
             guard case .string(let s) = j else { throw jsonMismatch(j, t, "a string") }
             try checkLength(s, .stringTooLong, "string")
-            return .done(.variant(HausTag(valid: "Uuid"), [j]))
+            return .done(.unchecked(HausTag(valid: "Uuid"), [j]))
         }
         switch (rt.kind, j) {
         case (.builtin(let b), _):
             return .done(try readBuiltin(j, b, t))
         case (.time(let name), .string(let s)):
             if let why = timeError(name, s) { throw fail(.invalidTime, why) }
-            return .done(.variant(HausTag(valid: name), [j]))
+            return .done(.unchecked(HausTag(valid: name), [j]))
         case (.time, _):
             throw jsonMismatch(j, t, "a string")
         case (.array(let element), .array(let items)):
-            return .parts(Parts(.items(items), .all(element), .array))
+            return .parts(Parts(.items(items.elements), .all(element), .array))
         case (.array, _):
             throw jsonMismatch(j, t, "an array")
         case (.map(let element), .record(let r)):
@@ -343,7 +343,7 @@ extension SchemaWalker {
         guard a.count == items.count else {
             throw fail(.wrongPayload, "\(tag) takes \(items.count) arguments, found \(a.count)")
         }
-        return a
+        return a.elements
     }
 
     /// Checks a tag of the value read, a `"_tag"` or an enum's string,
@@ -374,7 +374,7 @@ extension SchemaWalker {
         }
         let payload = HausValue.record(HausRecord(distinct: r.fields.filter { !sameCodePoints($0.key, "_tag") }))
         try imported(payload, depth: depth)
-        return .variant(HausTag(valid: tag), [payload])
+        return .unchecked(HausTag(valid: tag), [payload])
     }
 
     /// Checks a value the import gave (§16.1) against the limits: its strings
@@ -526,7 +526,7 @@ struct SchemaJSONWriter {
         switch (rt.kind, v) {
         case (.array(let element), .array(let items)):
             out.append(ASCII.openBracket)
-            return Opened(Parts(.items(items), .all(element), .array), close: "]")
+            return Opened(Parts(.items(items.elements), .all(element), .array), close: "]")
         case (.map(let element), .record(let r)):
             out.append(ASCII.openBrace)
             return Opened(Parts(.fields(r), .all(element), .record), keyed: true, close: "}")
@@ -538,7 +538,7 @@ struct SchemaJSONWriter {
         case (.secret(let item), _):
             return try open(v, item)
         case (.variant(let shape), .variant(let tag, let args)):
-            return try variant(tag.name, args, shape)
+            return try variant(tag.name, args.elements, shape)
         default:
             try scalar(v, rt, t)
             return nil
@@ -581,7 +581,7 @@ struct SchemaJSONWriter {
             out += (rt.jsonNull ? "null" : #"{"_tag":"None"}"#).utf8
             return nil
         case .variant(_, let args) where args.count == 1:
-            let some = Parts(.items(args), .each([element]), .array)
+            let some = Parts(.items(args.elements), .each([element]), .array)
             if rt.jsonNull { return Opened(some, close: "") }
             out += #"{"_tag":"Some","value":"#.utf8
             return Opened(some, close: "}")
@@ -601,7 +601,7 @@ struct SchemaJSONWriter {
             // An unknown value.
             if !args.isEmpty {
                 out += #","_args":"#.utf8
-                try appendSelfDescribing(.array(args), to: &out)
+                try appendSelfDescribing(.unchecked(args), to: &out)
             }
             out.append(ASCII.closeBrace)
             return nil

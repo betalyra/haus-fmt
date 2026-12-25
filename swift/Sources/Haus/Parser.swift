@@ -84,6 +84,8 @@ struct Parser {
     /// `b` starts the file: a byte order mark at its start is skipped, and
     /// `#haus` after it is a version directive.
     var fileStart = true
+    /// `b` was checked to be UTF-8 already.
+    var isUTF8 = false
     /// The position of `b[0]` in the whole input.
     var line = 1
     var column = 1
@@ -172,7 +174,7 @@ struct Parser {
 
     /// The whole text: a sequence of top-level values.
     mutating func file() throws(HausError) -> (values: [HausValue], syntax: FileNode?) {
-        if let bad = firstInvalidUTF8(b) { throw fail(bad, .invalidUtf8, "invalid UTF-8") }
+        if !isUTF8, let bad = firstInvalidUTF8(b) { throw fail(bad, .invalidUtf8, "invalid UTF-8") }
         if fileStart && hasPrefix(byteOrderMark, at: 0) { pos = byteOrderMark.count }
         if fileStart && hasPrefix("#haus".utf8, at: pos) {
             throw fail(
@@ -331,7 +333,7 @@ struct Parser {
                 return nil
             default:
                 pos = end
-                let v = HausValue.variant(tag, [])
+                let v = HausValue.tag(tag)
                 return (v, keep ? Node(v) : nil)
             }
         default:
@@ -345,7 +347,7 @@ struct Parser {
         if depth + 1 > limits.maxDepth {
             throw fail(pos, .nestingTooDeep, "nesting deeper than the limit of \(limits.maxDepth)")
         }
-        open.append(Container(kind, at: pos, node: keep ? Node(.array([])) : nil))
+        open.append(Container(kind, at: pos, node: keep ? Node(.unchecked([])) : nil))
         pos += 1
         try whitespace(&open[open.count - 1].gap)
     }
@@ -357,7 +359,7 @@ struct Parser {
         let top = open.count - 1
         guard let c = byte(pos) else { throw unclosed(open[top].at, open[top].closer) }
         if c == open[top].closer {
-            if case .payload = open[top].kind, open[top].values.isEmpty {
+            if case .payload = open[top].kind, open[top].values.items.isEmpty {
                 throw fail(open[top].at, .emptyPayload, "empty parentheses after a tag: write the tag alone")
             }
             pos += 1
@@ -735,7 +737,7 @@ struct Container {
     /// Its node, when the parser keeps the syntax tree.
     let node: Node?
     /// The elements of an array or the arguments of a payload.
-    var values: [HausValue] = []
+    var values = ItemsBuilder()
     /// The fields of a record or record payload.
     var fields = RecordBuilder()
     /// The key of the field whose value is being read.
@@ -783,9 +785,9 @@ struct Container {
         let v: HausValue =
             switch kind {
             case .record: .record(fields.record)
-            case .array: .array(values)
-            case .recordPayload(let tag): .variant(tag, [.record(fields.record)])
-            case .payload(let tag): .variant(tag, values)
+            case .array: values.array
+            case .recordPayload(let tag): .unchecked(tag, [.record(fields.record)])
+            case .payload(let tag): values.variant(tag)
             }
         guard let node else { return (v, nil) }
         node.value = v
@@ -795,7 +797,7 @@ struct Container {
             node.form = .braces
         case .payload:
             node.form = .parens
-            if values.count == 1, case .record = values[0] { return (v, mergeRecordArgument(node)) }
+            if values.items.count == 1, case .record = values.items[0] { return (v, mergeRecordArgument(node)) }
         case .record, .array:
             break
         }

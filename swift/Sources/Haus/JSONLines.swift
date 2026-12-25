@@ -70,7 +70,9 @@ public struct JSONLinesReader: Sendable {
         }
     }
 
-    /// Adds a chunk of UTF-8 to the input.
+    /// Adds a chunk of UTF-8 to the input. After ``finish()`` there is no more
+    /// input: calling it then is a mistake in the program, not in the data,
+    /// and stops the program (a failed precondition).
     public mutating func push(_ chunk: some Collection<UInt8>) {
         precondition(!ended, "JSONLinesReader: push after finish")
         if start > 0 {

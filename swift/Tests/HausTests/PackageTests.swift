@@ -54,7 +54,8 @@ struct PackageSuiteTests {
     static let core = cases.filter { skipped($0) == nil }
 
     @Test func everyCase() {
-        #expect(Self.cases.count == 104)
+        // At least the cases there were when this was written: more may be added, and an empty suite fails.
+        #expect(Self.cases.count >= 104)
         #expect(Self.cases.allSatisfy { $0.string("ecosystem") == "core" })
         let reasons = Dictionary(grouping: Self.cases.compactMap(Self.skipped), by: { $0 }).mapValues(\.count)
         print("package suite: \(Self.core.count) cases run, skipped: \(reasons)")
@@ -190,7 +191,7 @@ struct PackageRulesSuiteTests {
         }
     }()
 
-    @Test func everyCase() { #expect(Self.cases.count == 20) }
+    @Test func everyCase() { #expect(Self.cases.count >= 20) }
 
     @Test(arguments: cases.filter { PackageSuiteTests.skipped($0) == nil })
     func run(_ c: PackageSuiteTests.Case) throws {
@@ -312,7 +313,7 @@ struct SchemaFileTests {
               deliverTo: LatLng(52.52, 13.405), status: Shipped { tracking: "DE-4711" } }
             """#)
         #expect(try order.decode(value) == value)
-        let money = HausValue.tag("Money", .number(try HausNumber("1.5")), .tag("EUR"))
+        let money = try HausValue.tag("Money", .number(HausNumber("1.5")), .tag("EUR"))
         #expect(try schema.type("Money").decode(money) == money)
     }
 
@@ -350,7 +351,8 @@ struct SchemaFileTests {
         try root.file("common.schema.haus", "type Address = { city: String }")
         let schema = try Self.compile(root.path + "/app.schema.haus")
         #expect(schema.imported.map(\.id) == ["./common#Address"])
-        #expect(try schema.type("Root").decode(["home": ["city": "Graz"]]) == ["home": ["city": "Graz"]])
+        let graz = try HausValue.record(["home": .record(["city": "Graz"])])
+        #expect(try schema.type("Root").decode(graz) == graz)
         let text = #expect(throws: HausError.self) {
             try HausSchema(parsing: "import ./common (Address)\ntype Root = { home: Address }")
         }
@@ -424,6 +426,118 @@ struct SchemaFileTests {
             atPath: root.path + "/app/sub", withDestinationPath: root.path + "/outside")
         let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/app/a.schema.haus") }
         #expect(error?.code == .importNotFound && error?.message.contains("symbolic link") == true, "\(error!)")
+    }
+
+    /// Reading stops at the limit of files (spec §13.3,
+    /// packages.limits.schema-files): the import of one file more is
+    /// `too-many-files`, and that file and those after it aren't opened. The
+    /// entry file counts, and a file imported again doesn't.
+    @Test func filesPastTheLimitAreNotRead() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let last = SchemaFileLimits.maxFiles - 1  // beside the entry file
+        for i in 1...(last + 1) { try root.file("f\(i).schema.haus", "type T\(i) = Int") }
+        // Opened, a file over its size limit would be `file-too-large`, and a directory `import-not-found`.
+        try root.file("f\(last + 2).schema.haus", String(repeating: " ", count: SchemaFileLimits.maxFile + 1))
+        try FileManager.default.createDirectory(
+            atPath: root.path + "/f\(last + 3).schema.haus", withIntermediateDirectories: true)
+        let imports = { (files: [Int]) in files.map { "import ./f\($0) (T\($0))\n" }.joined() + "type Root = Int" }
+        try root.file("fits.schema.haus", imports(Array(1...last)))
+        #expect(throws: Never.self) { try Self.compile(root.path + "/fits.schema.haus") }
+        for extra in 1...3 {
+            try root.file("over.schema.haus", imports(Array(1...last) + [last + extra] + [last + 1]))
+            let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/over.schema.haus") }
+            #expect(error?.code == .tooManyFiles, "\(String(describing: error))")
+            #expect(error?.position?.line == last + 1)
+            let read = try HausSources.read(root.path + "/over.schema.haus").relative
+            #expect(read.count == last + 1)
+            #expect(read.values.filter { if case .success = $0 { true } else { false } }.count == last)
+        }
+        // A name twice is a mistake before the limit, as in a compile that reads file by file.
+        try root.file("twice.schema.haus", "import ./f1 (T1)\n" + imports(Array(1...(last + 1))))
+        let twice = #expect(throws: HausError.self) { try Self.compile(root.path + "/twice.schema.haus") }
+        #expect(twice?.code == .duplicateImport)
+        // In a chain, where the imports of each file come before the next import of the file above it.
+        for i in 1...last { try root.file("f\(i).schema.haus", "import ./f\(i + 1) (T\(i + 1))\ntype T\(i) = Int") }
+        try root.file("chain.schema.haus", "import ./f1 (T1)\nimport ./f\(last + 2) (X)\ntype Root = Int")
+        // A compile recurses once per file of a chain, which a debug build needs a big stack for.
+        let entry = root.path + "/chain.schema.haus"
+        let chain = #expect(throws: HausError.self) {
+            try onStack(kibibytes: 64 << 10) { () throws in _ = try Self.compile(entry) }
+        }
+        #expect(chain?.code == .tooManyFiles)
+        #expect(chain?.position?.line == 1)
+    }
+
+    /// The checks before a file is opened come before the limit of files
+    /// (spec §13.3, packages.relative.check-order): it is in a package's directory, a link, or not there.
+    @Test func theLimitComesAfterTheChecksOfTheName() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let last = SchemaFileLimits.maxFiles - 1
+        for i in 1...last { try root.file("f\(i).schema.haus", "type T\(i) = Int") }
+        try root.file("pkg/package.haus", #"{ name: "@acme/x", version: "1.0.0" }"#)
+        try root.file("pkg/x.schema.haus", "type X = Int")
+        try FileManager.default.createSymbolicLink(
+            atPath: root.path + "/link.schema.haus", withDestinationPath: "f1.schema.haus")
+        for (module, code) in [
+            ("./pkg/x", HausError.Code.packagePath), ("./link", .importNotFound), ("./none", .importNotFound),
+            ("../x", .importOutsideRoot),
+        ] {
+            let full = (1...last).map { "import ./f\($0) (T\($0))\n" }.joined() + "import \(module) (X)\ntype Root = X"
+            try root.file("a.schema.haus", full)
+            let error = #expect(throws: HausError.self) { try Self.compile(root.path + "/a.schema.haus") }
+            #expect(error?.code == code, "\(module)")
+        }
+    }
+
+    /// Files are told apart by their paths code point by code point (spec
+    /// §13.3), where Swift's `==` calls the two spellings of `é` equal.
+    @Test func pathsCompareByCodePoint() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let (nfc, nfd) = ("caf\u{E9}", "cafe\u{301}")
+        for (dir, name) in [(nfc, "@acme/c"), (nfd, "@acme/d")] {
+            try root.file("\(dir)/package.haus", #"{ name: "\#(name)", version: "1.0.0" }"#)
+            try root.file("\(dir)/schema.haus", "type T = Int")
+        }
+        let packages = try HausPackage.read(folder: root.path)
+        // Two directories where the file system keeps both (Linux), one where it doesn't (macOS).
+        #expect(packages.map(\.name).sorted() == (packages.count == 2 ? ["@acme/c", "@acme/d"] : ["@acme/d"]))
+        // What was read by one spelling isn't what the other gives.
+        let files = SchemaFiles(root: root.path)
+        try root.file("\(nfc).schema.haus", "1")
+        guard case .bytes(let first) = files.read(root.path + "/\(nfc).schema.haus", .schema) else {
+            Issue.record("not read"); return
+        }
+        try root.file("\(nfd).schema.haus", "2")
+        guard case .bytes(let second) = files.read(root.path + "/\(nfd).schema.haus", .schema) else {
+            Issue.record("not read"); return
+        }
+        #expect(first == Array("1".utf8) && second == Array("2".utf8))
+        #expect(importKey("/\(nfc)/a.schema.haus", "./x") != importKey("/\(nfd)/a.schema.haus", "./x"))
+        #expect(importKey("/d/a.schema.haus", "./x") == importKey("/d/b.schema.haus", "./x"))
+    }
+
+    /// A directory is listed once for a build, by the walk of an import and by
+    /// the look for a package alike, whatever number of imports name files in it.
+    @Test func aDirectoryIsListedOnce() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        try root.file("d/x.schema.haus", "type X = Int")
+        let files = SchemaFiles(root: root.path)
+        let before = try #require(files.listing(root.path + "/d"))
+        try root.file("d/y.schema.haus", "type Y = Int")
+        #expect(files.listing(root.path + "/d") == before)
+        #expect(!files.lists(root.path + "/d", "y.schema.haus"))
+        let error = #expect(throws: HausError.self) {
+            try openRelative("./y", from: root.path + "/d/a.schema.haus", fromPackage: false, files: files)
+        }
+        #expect(error?.code == .importNotFound)
+        // Another directory put in its place is another one, and is listed.
+        try FileManager.default.moveItem(atPath: root.path + "/d", toPath: root.path + "/old")
+        try root.file("d/z.schema.haus", "type Z = Int")
+        #expect(files.lists(root.path + "/d", "z.schema.haus"))
     }
 
     /// Bundles that share dependencies (diamonds) are walked once each

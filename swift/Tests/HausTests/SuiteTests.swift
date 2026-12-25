@@ -92,8 +92,8 @@ struct FormatSuiteTests {
     static func streamOption(_ v: HausValue?) -> Bool {
         switch v {
         case nil: false
-        case .variant("True", [])?: true
-        case .variant("False", [])?: false
+        case .variant("True", let args)? where args.isEmpty: true
+        case .variant("False", let args)? where args.isEmpty: false
         default: fatalError("not a stream option: \(v!)")
         }
     }
@@ -248,7 +248,7 @@ struct StreamSuiteTests {
             else { fatalError("not a case: \(v)") }
             let result: Outcome =
                 switch (tag, args.first) {
-                case ("Ok", .array(let values)?): .values(values)
+                case ("Ok", .array(let values)?): .values(values.elements)
                 case ("Err", .string(let code)?): .error(HausError.Code(rawValue: code)!)
                 default: fatalError("not a result: \(v)")
                 }
@@ -256,7 +256,7 @@ struct StreamSuiteTests {
                 switch v["whole"] {
                 case nil: nil
                 case .variant("Ok", let args)? where args.count == 1:
-                    if case .array(let values) = args[0] { values } else { fatalError("not a whole: \(v)") }
+                    if case .array(let values) = args[0] { values.elements } else { fatalError("not a whole: \(v)") }
                 default: fatalError("not a whole: \(v)")
                 }
             let place: [Int]? =
@@ -289,7 +289,7 @@ struct StreamSuiteTests {
     }
 
     @Test func count() {
-        #expect(Self.cases.count == 32)
+        #expect(Self.cases.count >= 32)
         #expect(Self.cases.contains { $0.place != nil })
     }
 

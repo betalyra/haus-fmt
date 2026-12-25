@@ -350,7 +350,7 @@ struct Entries {
             if args.count == 1, case .record(let r) = args[0] {
                 Entries(source: .record(r), types: .untyped, whole: (args[0], nil))
             } else {
-                Entries(source: .args(args), types: .untyped)
+                Entries(source: .args(args.elements), types: .untyped)
             }
         default: none
         }
@@ -485,7 +485,7 @@ func keyedEntries<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) throws 
         return (Entries(source: .record(r), types: .element(element)), nil)
     case (.variant(let shape)?, .variant(let tag, let args)):
         guard let c = shape.caseOf(tag.name) else { return unknown(decoder, Key.self) }
-        let payload = payloadEntries(c, args)
+        let payload = payloadEntries(c, args.elements)
         let key = Key(stringValue: decoder.state.name(tag.name)) ?? Key(stringValue: tag.name)
         return (payload, key.map { ($0, payload) })
     case (nil, .record), (nil, .variant), (.builtin(.any)?, .record), (.builtin(.any)?, .variant):
@@ -540,8 +540,8 @@ struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
     init(_ decoder: SchemaDecoder) throws {
         self.decoder = decoder
         switch (decoder.node?.resolved.kind, decoder.value) {
-        case (.array(let element)?, .array(let values)): items = .values(values, element)
-        case (nil, .array(let values)), (.builtin(.any)?, .array(let values)): items = .values(values, nil)
+        case (.array(let element)?, .array(let values)): items = .values(values.elements, element)
+        case (nil, .array(let values)), (.builtin(.any)?, .array(let values)): items = .values(values.elements, nil)
         case (_, .bytes(let bytes)): items = .bytes(bytes)
         default: throw decoder.slot.mismatch("with an unkeyed container")
         }

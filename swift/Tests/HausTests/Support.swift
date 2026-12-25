@@ -28,8 +28,8 @@ func files(_ dir: URL, _ ext: String) -> [String] {
 func revealed(_ v: HausValue) -> HausValue {
     switch v {
     case .secret(let s): return revealed(s.reveal())
-    case .array(let items): return .array(items.map(revealed))
-    case .variant(let tag, let args): return .variant(tag, args.map(revealed))
+    case .array(let items): return try! .array(items.map(revealed))
+    case .variant(let tag, let args): return try! .variant(tag, args.map(revealed))
     case .record(let r):
         return .record(try! HausRecord(r.fields.map { (key: $0.key, value: revealed($0.value)) }))
     case .number, .string, .bytes: return v
@@ -200,7 +200,7 @@ func fromSuiteJSON(_ j: JSON) throws -> HausValue {
     switch j {
     case .string(let s): return .string(s)
     case .number: break
-    case .array(let items): return .array(try items.map(fromSuiteJSON))
+    case .array(let items): return try .array(items.map(fromSuiteJSON))
     case .object:
         if case .object(let fields)? = j["_rec"] {
             return .record(try HausRecord(fields.map { (key: $0, value: try fromSuiteJSON($1)) }))
@@ -215,8 +215,8 @@ func fromSuiteJSON(_ j: JSON) throws -> HausValue {
         }
         if let name = j["_tag"]?.string {
             let tag = try HausTag(name)
-            guard case .array(let args)? = j["_args"] else { return .variant(tag, []) }
-            return .variant(tag, try args.map(fromSuiteJSON))
+            guard case .array(let args)? = j["_args"] else { return .tag(tag) }
+            return try .variant(tag, args.map(fromSuiteJSON))
         }
     }
     fatalError("not suite JSON")

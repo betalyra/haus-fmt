@@ -356,7 +356,8 @@ final class SchemaLoader {
             return cached
         }
         guard units.count + copies.count < SchemaFileLimits.maxFiles else {
-            throw at(.tooManyFiles, "more than \(SchemaFileLimits.maxFiles) schema files are imported")
+            let e = files.tooManyFiles()
+            throw at(e.code, e.message)
         }
         let origin = Origin(unit: u, pos: pos, label: label)
         guard let p = found.package else {
@@ -399,7 +400,8 @@ final class SchemaLoader {
     func copyImports(_ u: Int, pos: Int, label: String, original: Int, copyPath: String) throws(HausError) {
         guard copies.insert(CodePointKey(string: copyPath)).inserted else { return }
         guard units.count + copies.count <= SchemaFileLimits.maxFiles else {
-            throw fail(u, pos, .tooManyFiles, "more than \(SchemaFileLimits.maxFiles) schema files are imported")
+            let e = files.tooManyFiles()
+            throw fail(u, pos, e.code, e.message)
         }
         let dir = files.show(FilePath.dir(copyPath))
         for imp in units[original].file.imports where imp.module.hasPrefix("@") {

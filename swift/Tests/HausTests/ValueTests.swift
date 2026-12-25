@@ -78,13 +78,13 @@ struct ValueTests {
     @Test func recordPayloadsAreOneRecordArgument() throws {
         let braces = try parse("Circle { r: 1 }")
         #expect(braces == (try parse("Circle({ r: 1 })")))
-        #expect(braces == .tag("Circle", ["r": 1]))
+        #expect(try braces == .tag("Circle", .record(["r": 1])))
         #expect(braces["r"] == 1)
     }
 
     @Test func kindsDiffer() throws {
         #expect(try parse("x\"61\"") != "a")
-        #expect(try parse("x\"01\"") != [1])
+        #expect(try parse("x\"01\"") != .array([1]))
         #expect(try parse("None") != .tag("Some"))
     }
 
@@ -103,14 +103,98 @@ struct ValueTests {
             let error = #expect(throws: HausError.self) { try HausNumber(bad) }
             #expect(error?.code == .invalidNumber, "\(bad)")
         }
-        // A constructor applies no limit (spec §11): any length, any exponent.
-        #expect(try HausNumber("1e6145").literal == "1e6145")
-        #expect(try HausNumber("-1E+0012345678901").literal == "-1e12345678901")
+    }
+
+    /// The constructors apply the default limits, to the normalized literal
+    /// (spec §11, format.values.number-limits-written): what a parser with
+    /// those limits reads back.
+    @Test func numbersWithinTheLimits() throws {
+        let nines = String(repeating: "9", count: 1000)
         let hex = "0x" + String(repeating: "f", count: 829)
+        for (text, literal) in [
+            ("1e6144", "1e6144"), ("-1E+006144", "-1e6144"), (nines, nines),
+            (String(repeating: "9_", count: 999) + "9", nines), ("-" + nines.dropLast(), "-" + nines.dropLast()),
+            ("0x" + String(repeating: "0", count: 5000) + "ff", "255"),
+        ] {
+            #expect(try HausNumber(text).literal == literal)
+            #expect(try parse(HausNumber(text).literal) == .number(HausNumber(literal)))
+        }
         #expect(try HausNumber(hex).literal.count == 999)
         #expect(try HausNumber(hex + "f").literal.count == 1000)
-        let long = String(repeating: "9", count: 5000)
-        #expect(try HausNumber(long).literal == long)
+        for (text, code) in [
+            ("1e6145", HausError.Code.exponentTooLarge), ("-1E-0012345678901", .exponentTooLarge),
+            (nines + "9", .numberTooLong), ("-" + nines, .numberTooLong), ("1." + nines, .numberTooLong),
+            ("-" + hex + "f", .numberTooLong), (hex + "ff", .numberTooLong),
+            ("0b" + String(repeating: "1", count: 3322), .numberTooLong),
+        ] {
+            #expect(#expect(throws: HausError.self) { try HausNumber(text) }?.code == code, "\(text.prefix(20))")
+            #expect(HausNumber(rawValue: text) == nil)
+        }
+        #expect(try HausNumber("0b" + String(repeating: "1", count: 3321)).literal.count == 1000)
+    }
+
+    /// The length is checked before a hex or binary literal is converted,
+    /// which takes time quadratic in it (spec §7, "Work").
+    @Test(.timeLimit(.minutes(1))) func longLiteralsAreRefusedBeforeTheyAreConverted() {
+        for text in ["0x" + String(repeating: "f", count: 400_000), "0b" + String(repeating: "1", count: 400_000)] {
+            #expect(#expect(throws: HausError.self) { try HausNumber(text) }?.code == .numberTooLong)
+            #expect(#expect(throws: HausError.self) { try HausNumber.make(text) }?.code == .numberTooLong)
+        }
+    }
+
+    /// `x = [x, x]` again and again is small in memory and doubles written
+    /// out: the first value over the node limit is refused where it is built
+    /// (spec §7, "Size"), in every container, so `==` on the largest one there
+    /// is ends.
+    @Test(.timeLimit(.minutes(5))) func sharedPartsCountAsOftenAsTheyAreWritten() throws {
+        let doublings: [(String, (HausValue) throws -> HausValue)] = [
+            ("array", { try .array([$0, $0]) }), ("arguments", { try .tag("T", $0, $0) }),
+            ("record", { try .record(["a": $0, "b": $0]) }),
+            ("record payload", { try .tag("T", .record(["a": $0, "b": $0])) }),
+            ("secret", { try .array([.secret(Secret($0)), $0]) }),
+        ]
+        for (name, double) in doublings {
+            var v: HausValue = 1
+            var levels = 0
+            let error = #expect(throws: HausError.self, "\(name)") {
+                while levels < 40 {
+                    v = try double(v)
+                    levels += 1
+                }
+            }
+            #expect(error?.code == .tooManyNodes, "\(name)")
+            // 2^(n+1) - 1 values after n levels, and a record payload counts its record: 3·2^n - 2.
+            #expect(levels == (name == "record payload" ? 24 : 25), "\(name)")
+        }
+        // Exactly the limit, 64 Mi, is a value; one more isn't.
+        var wide: HausValue = try .array([HausValue](repeating: 1, count: 1023))  // 1024 values
+        wide = try .array([HausValue](repeating: wide, count: 1023) + [HausValue](repeating: 1, count: 1023))  // 1 Mi
+        let most = [HausValue](repeating: wide, count: 63) + [HausValue](repeating: 1, count: (1 << 20) - 1)
+        #expect(throws: Never.self) { try HausArray(most) }
+        #expect(#expect(throws: HausError.self) { try HausArray(most + [1]) }?.code == .tooManyNodes)
+    }
+
+    /// A key longer than the string limit is refused by the record.
+    @Test func keysWithinTheLimit() throws {
+        let longest = String(repeating: "k", count: 16 << 20)
+        #expect(throws: Never.self) { try HausRecord([(longest, 1)]) }
+        #expect(#expect(throws: HausError.self) { try HausRecord([(longest + "k", 1)]) }?.code == .keyTooLong)
+        let tag = "T" + String(repeating: "a", count: 16 << 20)
+        #expect(#expect(throws: HausError.self) { try HausTag(tag) }?.code == .tagTooLong)
+        #expect(throws: Never.self) { try HausTag(String(tag.dropLast())) }
+    }
+
+    /// The containers' own types: collections of values, equal as haus values are.
+    @Test func arraysAndArguments() throws {
+        let a = try HausArray([1, .string(nfc)])
+        #expect(a.count == 2 && a[0] == 1 && a.elements == [1, .string(nfc)])
+        #expect(try a != HausArray([1, .string(nfd)]))
+        #expect(a.hashValue == (try HausArray([1, .string(nfc)])).hashValue)
+        #expect(try HausValue.array(a) == .array([1, .string(nfc)]))
+        let args = try HausArguments([1, 2])
+        #expect(HausValue.variant("P", args) == (try .tag("P", 1, 2)))
+        #expect(try args.map { $0 } == [1, 2] && args != HausArguments([2, 1]))
+        guard case .variant("P", args) = try parse("P(1, 2)") else { Issue.record("no match"); return }
     }
 
     /// Hex and binary literals, short and at the hex limit, convert to the
@@ -133,7 +217,7 @@ struct ValueTests {
         }
         let hex = String(repeating: "fedcba9876543210f0e1d2c3b4a5968778695a4b3c2d1e0f", count: 18)
         let binary = String(repeating: "1101001110001", count: 77)
-        for length in Array(1...17) + [826, 827, 829, 998] {
+        for length in Array(1...17) + [826, 827, 829, 830] {
             for (prefix, digits, radix) in [
                 ("0x", hex.prefix(length), 16), ("0x", Substring(repeating: "f", count: length), 16),
                 ("0b", binary.prefix(length), 2),
@@ -158,8 +242,7 @@ struct ValueTests {
         #expect(tag.description == "Shipped")
         let (a, b, ba): (HausTag, HausTag, HausTag) = ("A", "B", "Ba")
         #expect(a < b && b < ba && !(ba < b))
-        #expect(HausValue.variant(tag, []) == .tag("Shipped"))
-        // A tag of any length is one; a writer applies the limit.
+        #expect(try HausValue.variant(tag, []) == .tag("Shipped"))
         let long = try HausTag("T" + String(repeating: "x", count: 100))
         #expect(try canonical(.tag(long)).count == 101)
     }

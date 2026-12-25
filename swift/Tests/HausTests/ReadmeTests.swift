@@ -15,7 +15,7 @@ struct ReadmeTests {
         #expect(n.description == "19.90")
 
         #expect(try parseAll("Log { a: 1 },\nHeartbeat,\n").count == 2)
-        let built: HausValue = ["id": 7, "tags": ["a"], "status": .tag("Shipped")]
+        let built = try HausValue.record(["id": 7, "tags": .array(["a"]), "status": .tag("Shipped")])
         #expect(built == (try parse(#"{ id: 7, tags: ["a"], status: Shipped }"#)))
     }
 
@@ -37,7 +37,7 @@ struct ReadmeTests {
 
     @Test func json() throws {
         let v = try importJSON(#"{"total": 19.90, "paid": true}"#)
-        #expect(v == ["total": .number(try HausNumber("19.90")), "paid": .tag("True")])
+        #expect(try v == .record(["total": .number(HausNumber("19.90")), "paid": .tag("True")]))
         let text = try toHausJSON(v)
         #expect(text.hasPrefix(#"{"_haus":1,"_value":{"_rec":{"#))
         #expect(try fromHausJSON(text) == v)
