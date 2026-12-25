@@ -228,7 +228,7 @@ class ManifestTest {
     Schema s = Schema.parse("import std/uuid (Uuid)\ntype Id = Uuid");
     assertEquals("std/uuid#Uuid", s.imported().get(0).id());
     Value nil = Haus.parse("Uuid(\"00000000-0000-0000-0000-000000000000\")");
-    assertEquals(nil, s.decode("Id", nil));
+    assertEquals(nil, s.decode("Id", nil).value());
     HausException r = fails("rule-rejected", () -> s.decode("Id", Haus.parse("Uuid(\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\")")));
     assertEquals("std/uuid#Uuid", r.type());
     assertEquals("$", r.path());
@@ -247,7 +247,7 @@ class ManifestTest {
     write(temp.resolve("app/b.schema.haus"), "type B = ???");
     write(temp.resolve("vendor/common/schema.haus"), "???");
     Value v = Haus.parse("{ b: 1, home: { city: \"Lisbon\" } }");
-    assertEquals(v, Schema.compile(sources).decode("A", v));
+    assertEquals(v, Schema.compile(sources).decode("A", v).value());
     fails("import-not-found", () -> HausPackage.read(temp.resolve("missing")));
     fails("import-not-found", () -> Sources.read(temp.resolve("missing.schema.haus")));
   }
@@ -317,8 +317,8 @@ class ManifestTest {
     for (List<HausPackage> folder : List.of(HausPackage.readFolder(temp.resolve("schemas")), HausPackage.readFolder(temp.resolve("links")))) {
       Schema s = Schema.compile(Sources.of(app).withPackages(folder).withPackage(first));
       assertEquals(List.of("@acme/common@1.0.0"), names(s));
-      assertEquals(old, s.decode("A", old));
-      assertEquals(old, Schema.compile(entry.withPackages(folder)).decode("Address", old));
+      assertEquals(old, s.decode("A", old).value());
+      assertEquals(old, Schema.compile(entry.withPackages(folder)).decode("Address", old).value());
     }
     assertEquals(List.of("@acme/common@1.1.0"), names(Schema.compile(Sources.of(app).withPackages(firstFolder).withPackage(second))));
     // Two reads that count alike are two packages.
@@ -438,18 +438,21 @@ class ManifestTest {
   }
 
   /**
-   * Spec §13.3, packages.files.walk-by-handle: where the platform opens a directory in another
-   * (Linux, macOS), relative imports are walked by handle; a link on the path is never followed.
+   * Spec §13.3, packages.files.walk-by-handle: a link on the path of a relative import is never
+   * followed, whether the platform opens a directory in another, as Linux does and macOS on a
+   * recent JDK, or each name is checked by its path, as on Windows and on macOS with JDK 17.
    */
   @Test
   void relativeImportsAreWalkedByHandle() throws IOException {
     boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-    try (java.nio.file.DirectoryStream<Path> d = Files.newDirectoryStream(temp)) {
-      assertEquals(!windows, d instanceof java.nio.file.SecureDirectoryStream, "SecureDirectoryStream");
+    if (System.getProperty("os.name", "").equals("Linux")) {
+      try (java.nio.file.DirectoryStream<Path> d = Files.newDirectoryStream(temp)) {
+        assertTrue(d instanceof java.nio.file.SecureDirectoryStream, "SecureDirectoryStream");
+      }
     }
     write(temp.resolve("app/main.schema.haus"), "import ./sub/deep/x (X)\ntype R = X");
     write(temp.resolve("app/sub/deep/x.schema.haus"), "type X = Int");
-    assertEquals(Haus.parse("1"), Schema.load(temp.resolve("app/main.schema.haus")).decode("R", Haus.parse("1")));
+    assertEquals(Haus.parse("1"), Schema.load(temp.resolve("app/main.schema.haus")).decode("R", Haus.parse("1")).value());
     if (!windows) {
       write(temp.resolve("outside/deep/x.schema.haus"), "type X = String");
       Files.move(temp.resolve("app/sub"), temp.resolve("app/old"));

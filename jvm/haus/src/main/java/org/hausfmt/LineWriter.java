@@ -1,58 +1,43 @@
 package org.hausfmt;
 
-import java.util.List;
+import java.util.Iterator;
 
 /**
- * Writes values built in code in the compact or minimised layout (spec §11): each top-level value
- * on a line of its own, followed by a comma in a stream of two or more. These layouts make no
- * decisions about lines, so the values are written as they are checked, without a syntax tree.
+ * Writes values in the compact or minimised layout (spec §11): each top-level value on a line of
+ * its own, followed by a comma in a stream. These layouts make no decisions about lines.
  */
-final class LineWriter extends WriteCheck {
+final class LineWriter {
+  private final Output out;
   private final StringBuilder b;
   private final boolean minimised;
-  /** The depth at which a container is written as {@code …}: for {@link Value#toString}, which doesn't throw. */
-  private final int cutAt;
 
-  private LineWriter(StringBuilder b, boolean check, boolean reveal, boolean minimised, int cutAt) {
-    super(Limits.DEFAULT, check, false, reveal);
-    this.b = b;
+  LineWriter(Output out, boolean minimised) {
+    this.out = out;
+    this.b = out.b;
     this.minimised = minimised;
-    this.cutAt = cutAt;
   }
 
-  /**
-   * Values as a file in the compact or minimised layout; {@code told}: a stream, so a comma after
-   * a single value too; {@code indexed}: errors at {@code $[i]}; {@code reveal}: a secret written
-   * as its hidden value.
-   */
-  static String file(List<Value> values, boolean reveal, boolean minimised, boolean told, boolean indexed) {
-    StringBuilder b = new StringBuilder();
-    LineWriter w = new LineWriter(b, true, reveal, minimised, Integer.MAX_VALUE);
-    boolean stream = told || values.size() > 1;
-    for (int i = 0; i < values.size(); i++) {
-      w.start(i, indexed);
-      w.value(values.get(i), 0);
+  /** Writes values as a file; {@code told}: a stream, so a comma after a single value too. */
+  void file(Iterator<? extends Value> values, boolean told) {
+    boolean stream = told;
+    while (values.hasNext()) {
+      value(values.next());
+      stream |= values.hasNext();
       if (stream) {
-        b.append(',');
+        out.comma();
       }
       b.append('\n');
+      out.sync();
     }
-    return b.toString();
   }
 
-  /**
-   * A value on one line in the compact layout, written as far as it can be: for {@link
-   * Value#toString}. A container deeper than {@link Limits#MAX_SUPPORTED_DEPTH} levels is written
-   * {@code …} (spec §7: debug output may be cut off), so that the walk, which recurses once per
-   * level, stays within the stack for a value built in code of any depth.
-   */
+  /** A value on one line in the compact layout: for {@link Value#toString}. */
   static String toText(Value v) {
-    StringBuilder b = new StringBuilder();
-    new LineWriter(b, false, false, false, Limits.MAX_SUPPORTED_DEPTH).value(v, 0);
-    return b.toString();
+    Output out = new Output(null);
+    new LineWriter(out, false).value(v);
+    return out.end();
   }
 
-  /** The comma between two entries. */
   private void separator() {
     b.append(minimised ? "," : ", ");
   }
@@ -65,76 +50,51 @@ final class LineWriter extends WriteCheck {
 
   // The kinds by their classes, the most common first: a class test is cheaper than kind(), which
   // each kind implements.
-  void value(Value v, int depth) {
-    node();
-    if (depth >= cutAt && v.depth() > 0) {
-      b.append('…');
-      return;
-    }
+  void value(Value v) {
     if (v instanceof Value.Text) {
-      String s = ((Value.Text) v).value();
-      appendString(b, s);
-      checkLength(s, ErrorCode.STRING_TOO_LONG, "string");
+      out.quoted(((Value.Text) v).value());
     } else if (v instanceof Value.Number) {
-      b.append(literal((Value.Number) v));
+      b.append(((Value.Number) v).literal());
     } else if (v instanceof Value.Record) {
-      enter(depth);
-      fields((Value.Record) v, depth);
+      fields((Value.Record) v);
     } else if (v instanceof Value.Variant) {
-      variant((Value.Variant) v, depth);
+      variant((Value.Variant) v);
     } else if (v instanceof Value.Array) {
-      enter(depth);
-      items('[', ']', ((Value.Array) v).unsafeItems(), depth);
-    } else if (v instanceof Value.Secret s) {
-      if (reveal) {
-        value(s.reveal(), depth);
-        return;
-      }
-      if (check) {
-        throw secretRefused(path);
-      }
-      b.append("<redacted>"); // toString only
+      items('[', ']', ((Value.Array) v).unsafeItems());
     } else {
-      checkBytes((Value.Bytes) v);
-      appendBytes(b, (Value.Bytes) v);
+      out.bytes((Value.Bytes) v);
     }
+    out.sync();
   }
 
-  private void variant(Value.Variant v, int depth) {
-    checkTag(v.tag());
-    b.append(v.tag());
+  private void variant(Value.Variant v) {
+    out.text(v.tag());
     if (v.size() == 0) {
       return;
     }
     Value.Record payload = v.payload();
     if (payload != null) {
-      // Tag { … }: the record is the payload's one level, and one value written.
-      enter(depth);
-      node();
       space();
-      fields(payload, depth);
-      return;
+      fields(payload);
+    } else {
+      items('(', ')', v.unsafeArgs());
     }
-    enter(depth);
-    items('(', ')', v.unsafeArgs(), depth);
   }
 
-  /** Writes the elements of an array or the arguments of a payload, in the container at depth. */
-  private void items(char open, char closer, Value[] vs, int depth) {
+  /** Writes the elements of an array or the arguments of a payload. */
+  private void items(char open, char closer, Value[] vs) {
     b.append(open);
     for (int i = 0; i < vs.length; i++) {
       if (i > 0) {
         separator();
       }
-      path.index(i);
-      value(vs[i], depth + 1);
-      path.pop();
+      value(vs[i]);
     }
     b.append(closer);
   }
 
-  /** Writes the fields of a record (also a record payload) at depth. */
-  private void fields(Value.Record r, int depth) {
+  /** Writes the fields of a record, also a record payload. */
+  private void fields(Value.Record r) {
     if (r.size() == 0) {
       b.append("{}");
       return;
@@ -146,18 +106,14 @@ final class LineWriter extends WriteCheck {
       if (i > 0) {
         separator();
       }
-      String key = r.keyAt(i);
       if (bare) {
-        b.append(key);
+        out.text(r.keyAt(i));
       } else {
-        appendCheckedKey(b, key);
+        out.key(r.keyAt(i));
       }
-      checkLength(key, ErrorCode.KEY_TOO_LONG, "key");
       b.append(':');
       space();
-      path.key(key);
-      value(r.valueAt(i), depth + 1);
-      path.pop();
+      value(r.valueAt(i));
     }
     space();
     b.append('}');

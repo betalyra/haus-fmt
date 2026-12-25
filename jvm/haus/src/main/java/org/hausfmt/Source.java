@@ -15,13 +15,21 @@ final class Source {
   private final int line;
 
   private final int column;
+  /** Whether the bytes are known to be UTF-8. */
+  private final boolean checked;
 
   Source(byte[] bytes, int from, int to, int line, int column) {
+    this(bytes, from, to, line, column, false);
+  }
+
+  /** {@link #Source(byte[], int, int, int, int)}, and whether the bytes are known to be UTF-8. */
+  Source(byte[] bytes, int from, int to, int line, int column, boolean checked) {
     this.bytes = bytes;
     this.from = from;
     this.to = to;
     this.line = line;
     this.column = column;
+    this.checked = checked;
   }
 
   /** The whole of {@code bytes}, from the start of the input. */
@@ -29,9 +37,32 @@ final class Source {
     this(bytes, 0, bytes.length, 1, 1);
   }
 
-  /** The UTF-8 bytes of {@code s}, or an error at its first unpaired surrogate (spec §4). */
-  static Source of(String s) {
+  /** A whole text, within the text limit: more characters before any invalid byte are {@code text-too-long} (spec §7.2). */
+  static Source of(byte[] bytes, Limits lim) {
+    int start = Scan.isBom(bytes, 0, bytes.length) ? Scan.BOM_BYTES.length : 0;
+    // No more bytes than characters allowed need no counting.
+    if (bytes.length - start > lim.maxTextLength()
+        && Scan.countChars(bytes, start, Scan.invalidUtf8(bytes, start, bytes.length)) > lim.maxTextLength()) {
+      throw tooLong(lim, start > 0);
+    }
+    return new Source(bytes);
+  }
+
+  /** {@link #of(byte[], Limits)} of the UTF-8 bytes of {@code s}; an unpaired surrogate is {@code invalid-utf8} (spec §4). */
+  static Source of(String s, Limits lim) {
+    int start = s.startsWith("\uFEFF") ? 1 : 0;
+    if (s.length() - start > lim.maxTextLength()) {
+      int bad = loneSurrogate(s);
+      if (s.codePointCount(start, bad < 0 ? s.length() : bad) > lim.maxTextLength()) {
+        throw tooLong(lim, start > 0);
+      }
+    }
     return new Source(utf8(s));
+  }
+
+  private static HausException tooLong(Limits lim, boolean bom) {
+    return new HausException(ErrorCode.TEXT_TOO_LONG,
+        "a text of more than " + lim.maxTextLength() + " characters, the text limit", 1, bom ? 2 : 1, null, null, null);
   }
 
   /**
@@ -45,21 +76,29 @@ final class Source {
     return s.getBytes(StandardCharsets.UTF_8);
   }
 
+  /** The place of the first unpaired surrogate, or -1. */
+  private static int loneSurrogate(String s) {
+    for (int i = 0; i < s.length(); i++) {
+      char c = s.charAt(i);
+      if (!Character.isSurrogate(c)) {
+        continue;
+      }
+      if (!Character.isHighSurrogate(c) || i + 1 == s.length() || !Character.isLowSurrogate(s.charAt(i + 1))) {
+        return i;
+      }
+      i++;
+    }
+    return -1;
+  }
+
   /**
    * Checks that a string has a UTF-8 form.
    *
    * @throws HausException with the code {@code invalid-utf8} at its first unpaired surrogate
    */
   static void checkSurrogates(String s) {
-    for (int i = 0; i < s.length(); i++) {
-      char c = s.charAt(i);
-      if (!Character.isSurrogate(c)) {
-        continue;
-      }
-      if (Character.isHighSurrogate(c) && i + 1 < s.length() && Character.isLowSurrogate(s.charAt(i + 1))) {
-        i++;
-        continue;
-      }
+    int i = loneSurrogate(s);
+    if (i >= 0) {
       String before = s.substring(0, i);
       int lineStart = before.lastIndexOf('\n') + 1;
       int line = 1 + (int) before.chars().filter(ch -> ch == '\n').count();
@@ -70,6 +109,9 @@ final class Source {
 
   /** The first invalid UTF-8 byte (spec §4), as an error, or nothing if the text is valid. */
   void checkUtf8() {
+    if (checked) {
+      return;
+    }
     int bad = Scan.invalidUtf8(bytes, from, to);
     if (bad < to) {
       throw new SyntaxError(bad, ErrorCode.INVALID_UTF8, "invalid UTF-8");

@@ -82,7 +82,7 @@ public fun main() {
     val order = SharedFiles.read("order.haus").decodeToString()
 
     // Without codecs: Money is Money(Decimal, Currency), the Decimal as its exact text.
-    val value = order.decodeHaus(root)
+    val value = order.decodeHaus(root).value()
     val total = value["total"] as Value.Variant
     println("plain:  ${value["customer"]?.get(0)?.string} pays ${total[0]} ${(total[1] as Value.Variant).tag()}")
 

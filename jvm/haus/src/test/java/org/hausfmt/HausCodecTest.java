@@ -119,9 +119,8 @@ class HausCodecTest {
     HausCodec<Order> revealing = HausCodec.of(SCHEMA.type("Order"), Order.class,
         DecodeOptions.DEFAULT.withRevealSecrets(true));
     Value back = revealing.toValue(o);
-    assertEquals(Suite.revealed(SCHEMA.type("Order").decode(Haus.parse(ORDER))), back);
+    assertEquals(SCHEMA.type("Order").decode(Haus.parse(ORDER)).reveal(), back);
     assertEquals(o, codec.decode(revealing.encode(o, FormatOptions.COMPACT)));
-    assertEquals(o, codec.decode(codec.encode(o, FormatOptions.COMPACT.withRevealSecrets(true))));
     assertEquals(o, codec.fromJson(revealing.toJson(o)));
   }
 

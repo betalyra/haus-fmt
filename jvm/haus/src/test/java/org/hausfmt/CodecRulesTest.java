@@ -101,7 +101,7 @@ class CodecRulesTest {
     BBox box = boxes.decode("BBox(LatLng(1, 2), LatLng(3, 4))");
     assertEquals(1001.0, box.sw().y());
     assertEquals("BBox(LatLng(1, 2), LatLng(3, 4))\n", boxes.encode(box, FormatOptions.COMPACT));
-    assertEquals(Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))"), s.decode("Area", Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))")));
+    assertEquals(Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))"), s.decode("Area", Haus.parse("BBox(LatLng(1, 2), LatLng(3, 4))")).value());
     HausException e = fails(() -> boxes.decode("BBox(LatLng(3, 2), LatLng(1, 4))"), ErrorCode.RULE_REJECTED, "$");
     assertEquals(GeoCodecs.BBOX_ID, e.type());
     fails(() -> boxes.encode(new BBox(new Point(1003, 2), new Point(1001, 4))), ErrorCode.CANNOT_ENCODE, "$");

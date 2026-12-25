@@ -2,7 +2,6 @@ package org.hausfmt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,9 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * Secrets stay hidden (spec §15, "Hiding"): the untyped decoder gives a {@link Value.Secret},
- * which shows {@code <redacted>}, which the writers that don't apply its schema refuse, and which
- * encoding with the schema writes in full.
+ * Secrets stay hidden (spec §15, "Hiding"): the untyped decoder gives a {@link Decoded}, which shows
+ * {@code <redacted>}, is no {@link Value}, and gives its value in full by an explicit call only.
  */
 class SecretTest {
   private static final SchemaType CONFIG =
@@ -102,17 +100,57 @@ class SecretTest {
     fails(ErrorCode.CANNOT_ENCODE, "$.map", "hunter", () -> codec.toValue(big));
     fails(ErrorCode.CANNOT_ENCODE, "$.map", "hunter", () -> codec.encode(big));
     fails(ErrorCode.CANNOT_ENCODE, "$.map", "hunter", () -> codec.toJson(big));
-    fails(ErrorCode.INVALID_SECRET, "$.map", "hunter",
-        () -> codec.encode(big, FormatOptions.PRETTY.withRevealSecrets(true)));
+    HausCodec<Big> revealing = HausCodec.of(schema.type("Root"), Big.class, DecodeOptions.DEFAULT.withRevealSecrets(true));
+    fails(ErrorCode.INVALID_SECRET, "$.map", "hunter", () -> revealing.encode(big));
   }
 
   /** A revealed secret without a schema-based JSON form: neither its keys nor its tag are in the error. */
   @Test
   void theJsonWriterHidesSecretsItCantWrite() {
     SchemaType t = Schema.parse("type Root = { s: Secret (Map < Hunter { _tag: Int } >) }").type("Root");
-    Value v = t.decode(Haus.parse("{ s: { hunter2: Hunter { _tag: 5 } } }"));
+    Value v = t.decode(Haus.parse("{ s: { hunter2: Hunter { _tag: 5 } } }")).reveal();
     fails(ErrorCode.INVALID_SECRET, "$.s", "hunter2",
         () -> t.toJson(v, DecodeOptions.DEFAULT.withRevealSecrets(true)));
+  }
+
+  /** Inside {@code Some} and other tags too, read from haus text or from JSON. */
+  @Test
+  void printingHidesSecretsInsideTags() {
+    Schema s = Schema.parse("""
+        type M = { m: Maybe (Secret String), n: Maybe (Maybe (Secret String)) }
+        type T = < Key (Secret String) | Pair Int32 (Secret String) >
+        type R = Result (Secret String) (Array (Secret String))
+        """);
+    String[][] tests = {
+      {"M", "{ m: Some(\"hunter2\"), n: Some(Some(\"hunter2\")) }", "{\"m\": \"hunter2\", \"n\": {\"_tag\": \"Some\", \"value\": \"hunter2\"}}"},
+      {"T", "Key(\"hunter2\")", "{\"_tag\": \"Key\", \"value\": \"hunter2\"}"},
+      {"T", "Pair(1, \"hunter2\")", "{\"_tag\": \"Pair\", \"values\": [1, \"hunter2\"]}"},
+      {"R", "Err(\"hunter2\")", "{\"_tag\": \"Err\", \"value\": \"hunter2\"}"},
+      {"R", "Ok([\"hunter2\"])", "{\"_tag\": \"Ok\", \"value\": [\"hunter2\"]}"},
+    };
+    for (String[] t : tests) {
+      SchemaType type = s.type(t[0]);
+      for (Decoded v : List.of(type.decode(Haus.parse(t[1])), type.fromJson(t[2]))) {
+        assertEquals(t[1].replace("\"hunter2\"", "<redacted>"), v.toString());
+        assertTrue(v.holdsSecrets());
+        assertFalse(assertThrows(IllegalStateException.class, v::value).getMessage().contains("hunter"));
+        assertEquals(Haus.parse(t[1]), type.encode(v.reveal(), DecodeOptions.DEFAULT.withRevealSecrets(true)));
+      }
+    }
+  }
+
+  /** With secrets revealed too, a wrong tag, number or key inside one is an error at the secret that quotes nothing. */
+  @Test
+  void errorsInsideARevealedSecret() {
+    SchemaType t = Schema.parse("type R = { t?: Secret (closed < A | B Int8 >), n?: Secret Int8, r?: Secret (closed { a: Int }) }").type("R");
+    DecodeOptions reveal = DecodeOptions.DEFAULT.withRevealSecrets(true);
+    for (String[] c : new String[][] {{"t: Hunter2", "$.t"}, {"t: B(99999)", "$.t"}, {"n: 99999", "$.n"}, {"r: { a: 1, hunter2: 1 }", "$.r"}}) {
+      Value v = Haus.parse("{ " + c[0] + " }");
+      for (Executable run : List.<Executable>of(() -> t.encode(v, reveal), () -> t.toJson(v, reveal), () -> t.decode(v))) {
+        HausException e = fails(ErrorCode.INVALID_SECRET, c[1], "unter2", run);
+        assertFalse(e.getMessage().contains("99999"), e.getMessage());
+      }
+    }
   }
 
   @Test
@@ -126,25 +164,20 @@ class SecretTest {
   @Test
   void theUntypedDecoderHidesSecrets() {
     String text = "{ name: \"a\", key: \"hunter2\" }";
-    List<Value> decoded = List.of(
+    List<Decoded> decoded = List.of(
         CONFIG.decode(Haus.parse(text)),
-        CONFIG.fromJson("{\"name\": \"a\", \"key\": \"hunter2\"}"));
-    for (Value v : decoded) {
-      Value key = ((Value.Record) v).get("key");
-      Value.Secret secret = assertInstanceOf(Value.Secret.class, key);
-      assertEquals(Value.string("hunter2"), secret.reveal());
-      assertEquals(Value.Kind.SECRET, key.kind());
-      assertEquals("<redacted>", key.toString());
-      assertFalse(v.toString().contains("hunter2"), v.toString());
-      List<Supplier<String>> writers = List.of(
-          () -> Haus.write(v), () -> Haus.canonical(v), () -> Haus.hash(v), () -> HausJson.toHausJson(v));
-      for (Supplier<String> w : writers) {
-        HausException e = assertThrows(HausException.class, w::get);
-        assertEquals(ErrorCode.CANNOT_ENCODE, e.code(), e.getMessage());
-        assertFalse(e.getMessage().contains("hunter2"), e.getMessage());
-      }
-      assertNotEquals(v, CONFIG.decode(Haus.parse(text)));
-      // With the schema too, a secret is refused, at the secret, unless the program reveals secrets (spec §15).
+        CONFIG.fromJson("{\"name\": \"a\", \"key\": \"hunter2\"}"),
+        CONFIG.fromJsonLines("{\"name\": \"a\", \"key\": \"hunter2\"}").get(0));
+    for (Decoded d : decoded) {
+      assertEquals("{ name: \"a\", key: <redacted> }", d.toString());
+      assertEquals(List.of("$.key"), d.secrets());
+      assertEquals(CONFIG.decode(Haus.parse(text)), d);
+      Decoded other = CONFIG.decode(Haus.parse("{ name: \"a\", key: \"other\" }"));
+      assertNotEquals(other, d);
+      assertEquals(other.hashCode(), d.hashCode());
+      Value v = d.reveal();
+      assertEquals(Haus.parse(text), v);
+      // With the schema, a secret is refused, at the secret, unless the program reveals secrets (spec §15).
       for (Supplier<Object> w : List.<Supplier<Object>>of(() -> CONFIG.encode(v), () -> CONFIG.toJson(v),
           () -> CONFIG.toJsonLines(List.of(v)), () -> CONFIG.encode(Haus.parse(text)))) {
         HausException e = assertThrows(HausException.class, w::get);
@@ -158,7 +191,56 @@ class SecretTest {
       assertTrue(Haus.write(encoded).contains("\"hunter2\""));
       assertTrue(CONFIG.toJson(v, reveal).contains("\"hunter2\""));
       assertTrue(CONFIG.toJsonLines(List.of(v), reveal).contains("\"hunter2\""));
-      assertInstanceOf(Value.Secret.class, ((Value.Record) CONFIG.decode(encoded)).get("key"));
+      assertTrue(CONFIG.decode(encoded).holdsSecrets());
     }
+  }
+
+  /** Where the secrets are, also behind names, in maps and in payloads, and nothing where the data has none. */
+  @Test
+  void thePlacesOfSecrets() {
+    SchemaType t = Schema.parse("""
+        type Root = { vault: Map Key, c?: C, plain?: Tree, m?: Maybe Key }
+        type Key = Secret String
+        type C = < Login { user: String, pass: Key } | Pair Key Int | Open >
+        type Tree = { kids: Array Tree }
+        """).type("Root");
+    Decoded d = t.decode(Haus.parse("{ vault: { a: \"x\", \"b c\": \"y\" }, c: Login { user: \"u\", pass: \"z\" }, plain: { kids: [] }, extra: 1 }"));
+    assertEquals(List.of("$.vault.a", "$.vault[\"b c\"]", "$.c.pass"), d.secrets());
+    assertEquals("{ vault: { a: <redacted>, \"b c\": <redacted> }, c: Login { user: \"u\", pass: <redacted> }, plain: { kids: [] } }",
+        d.toString());
+    assertEquals(List.of("$.c[0]", "$.m[0]"), t.decode(Haus.parse("{ vault: {}, c: Pair(\"p\", 1), m: Some(\"q\") }")).secrets());
+    Decoded none = t.decode(Haus.parse("{ vault: {}, c: Unknown(\"p\"), m: None }"));
+    assertFalse(none.holdsSecrets());
+    assertEquals(none.reveal(), none.value());
+  }
+
+  /** As a host type, a type that holds a secret is a Decoded, never a Value. */
+  @Test
+  void hostTypesHideSecrets() {
+    HausCodec<Decoded> codec = HausCodec.of(CONFIG, Decoded.class);
+    Decoded d = codec.decode("{ name: \"a\", key: \"hunter2\" }");
+    assertEquals("{ name: \"a\", key: <redacted> }", d.toString());
+    fails(ErrorCode.CANNOT_ENCODE, "$.key", "hunter", () -> codec.encode(d));
+    assertThrows(IllegalArgumentException.class, () -> HausCodec.of(CONFIG, Value.class));
+    assertThrows(IllegalArgumentException.class, () -> HausCodec.of(CONFIG, Value.Record.class));
+  }
+
+  /** Secrets directly around one another, at each level of the deepest value, don't take the stack. */
+  @Test
+  void manySecretsAtEachLevel() throws Exception {
+    SchemaType t = Schema.parse("type T = " + "Secret (".repeat(127) + "Array T" + ")".repeat(127)).type("T");
+    Value v = Haus.parse("[".repeat(256) + "]".repeat(256));
+    DecodeOptions reveal = DecodeOptions.DEFAULT.withRevealSecrets(true);
+    Throwable[] failure = new Throwable[1];
+    Thread small = new Thread(null, () -> {
+      assertEquals(v, t.decode(v).reveal());
+      assertEquals(v, t.encode(v, reveal));
+      assertEquals(v, t.fromJson(t.toJson(v, reveal)).reveal());
+      assertEquals("<redacted>", t.decode(v).toString());
+    }, "small", 512 << 10);
+    small.setUncaughtExceptionHandler((thread, e) -> failure[0] = e);
+    small.start();
+    small.join();
+    assertNull(failure[0]);
   }
 }

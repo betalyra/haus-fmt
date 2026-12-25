@@ -118,10 +118,10 @@ class ConcurrencyTest {
       });
       add.of("haus json", () -> HausJson.fromHausJson(HausJson.toHausJson(v)).equals(v));
       add.of("import json", () -> Haus.canonical(HausJson.importJson(HausJson.toHausJson(v))));
-      add.of("decode", () -> Haus.canonical(order.decode(v)));
-      add.of("encode", () -> Haus.canonical(order.encode(order.decode(v))));
-      add.of("to json", () -> order.toJson(order.decode(v)));
-      add.of("from json", () -> Haus.canonical(order.fromJson(order.toJson(order.decode(v)))));
+      add.of("decode", () -> Haus.canonical(order.decode(v).value()));
+      add.of("encode", () -> Haus.canonical(order.encode(order.decode(v).value())));
+      add.of("to json", () -> order.toJson(order.decode(v).value()));
+      add.of("from json", () -> Haus.canonical(order.fromJson(order.toJson(order.decode(v).value())).value()));
       add.of("typed", () -> CODEC.fromValue(v));
       add.of("typed mine", () -> mine.fromValue(v));
       add.of("typed back", () -> Haus.canonical(CODEC.toValue(CODEC.fromValue(v))));
@@ -134,8 +134,9 @@ class ConcurrencyTest {
     add.of("decode all", () -> orders.decodeAll(values).size());
     add.of("decode stream", () -> orders
         .decodeStream(new ByteArrayInputStream(TEXT.getBytes(StandardCharsets.UTF_8)), StreamOptions.DEFAULT)
-        .map(Haus::canonical).toList());
-    add.of("json lines", () -> orders.fromJsonLines(orders.toJsonLines(orders.decodeAll(values))).size());
+        .map(d -> Haus.canonical(d.value())).toList());
+    add.of("json lines", () -> orders.fromJsonLines(
+        orders.toJsonLines(orders.decodeAll(values).stream().map(Decoded::value).toList())).size());
     for (String bad : BAD) {
       add.of("parse bad", () -> Haus.parse(bad));
       add.of("format bad", () -> Haus.format(bad, FormatOptions.COMPACT));

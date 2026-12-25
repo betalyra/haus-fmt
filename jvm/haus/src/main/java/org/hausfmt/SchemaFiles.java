@@ -62,12 +62,13 @@ import java.util.jar.JarEntry;
  *
  * <p>The walk down a relative import's names is made on handles (spec §13.3,
  * packages.files.walk-by-handle) where the platform gives a {@link SecureDirectoryStream} (Linux,
- * macOS): each directory is opened in the one before it without following a link, listed through
- * its handle for the spelling, and the file is opened in the last one, so a directory swapped for
- * a link after it was looked at is never followed. Where there is none (Windows), each name is
- * checked by its path without following links and the file opened by its path: a directory
- * swapped for a junction between the check and the open could still be followed (the file opened
- * is still checked to be a regular file).
+ * macOS on a recent JDK): each directory is opened in the one before it without following a link,
+ * listed through its handle for the spelling, and the file is opened in the last one, so a directory
+ * swapped for a link after it was looked at is never followed. Where there is none (Windows, macOS
+ * on JDK 17), each name is checked by its path without following links and the file opened by its
+ * path; after it is read, its path must still be its real path, or the text is not used. So only a
+ * directory swapped for a link and back again while the file is opened would be followed (the file
+ * opened is still checked to be a regular file).
  *
  * <p>The names a build looks up itself ({@code package.haus}, {@code schema.haus}, {@code
  * package.json}) and each name of a relative import match only an entry their directory lists
@@ -86,7 +87,9 @@ import java.util.jar.JarEntry;
  * file sees the same text: the entry file, its package's manifest if it is a package's schema, and
  * at most {@link #MAX_FILES} schema files with the entry file, whose limit is checked before one is
  * opened. Each directory is listed once too: every name looked up in it is checked against the
- * same list.
+ * same list. What it reads and lists together has limits too, {@link #MAX_TEXTS} and {@link
+ * #MAX_ENTRIES}, checked before a file is read and at each entry. A package, or a folder of them, is
+ * read with an instance of its own; a compile checks the texts of all that it is given together.
  *
  * <p>Paths are strings: real paths (absolute, every link resolved) where the comments say so. A
  * package given as classpath resources that aren't files on disk (in a jar) has the URL of its
@@ -114,6 +117,13 @@ final class SchemaFiles {
    * resolved again.
    */
   static final int MAX_FILES = 256;
+  /**
+   * The most bytes the texts of one build have together (16 MiB): its schema files, manifests and
+   * package.json files, read or given as values.
+   */
+  static final int MAX_TEXTS = 16 << 20;
+  /** The most entries of the directories that one build lists to look names up in, together. */
+  static final int MAX_ENTRIES = 1 << 20;
 
   private static final LinkOption[] NOFOLLOW = {LinkOption.NOFOLLOW_LINKS};
   private static final Set<OpenOption> READ_NOFOLLOW = Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
@@ -236,6 +246,9 @@ final class SchemaFiles {
   private final Map<String, Object> schemas = new HashMap<>();
   /** The names each directory lists, by its path; empty for one that can't be listed. */
   private final Map<Path, Optional<Set<String>>> listings = new HashMap<>();
+  /** The bytes of the files read, and the entries of the directories listed. */
+  private long texts;
+  int entries;
   /** The packages whose schema.haus has been read, by its path: they import no files. */
   private final Map<String, FoundPackage> packageSchemas = new HashMap<>();
   /** How messages name the paths of packages of classpath resources in a jar, and of package values. */
@@ -273,6 +286,9 @@ final class SchemaFiles {
     return f;
   }
 
+  /** Beside the keys of relative imports, that of the limit at which reading them stopped, if it did. */
+  static final String STOPPED = "";
+
   /** The key of the relative import {@code module} of the file at {@code from}. */
   static String relKey(String from, String module) {
     return from + "\u0000" + module;
@@ -300,11 +316,39 @@ final class SchemaFiles {
 
   // ── reading files ──
 
+  /** The bytes of the files read so far. */
+  long texts() {
+    return texts;
+  }
+
+  /** {@code too-many-files} if the texts of a build have more than {@link #MAX_TEXTS} bytes together. */
+  static void checkTexts(long bytes) {
+    if (bytes > MAX_TEXTS) {
+      throw HausException.of(ErrorCode.TOO_MANY_FILES,
+          "the files of the build have more than " + MAX_TEXTS + " bytes together");
+    }
+  }
+
+  /** Reads a file opened, of {@code size} bytes as it says: at most {@code limit}, and what the build may still read. */
+  private Opened read(InputStream in, long size, int limit) throws IOException {
+    if (size > limit) {
+      return Opened.tooLarge(size);
+    }
+    checkTexts(texts + Math.max(0, size));
+    byte[] bytes = in.readNBytes((int) Math.min(limit, MAX_TEXTS - texts) + 1);
+    if (bytes.length > limit) {
+      return Opened.tooLarge(bytes.length);
+    }
+    texts += bytes.length;
+    checkTexts(texts);
+    return new Opened(State.OPENED, bytes, bytes.length, null);
+  }
+
   /**
    * Reads the file at path, a regular file, not through a link at its last name, of at most
    * {@code limit} bytes, whose size is checked on the opened channel.
    */
-  private static Opened readFile(String path, int limit) {
+  private Opened readFile(String path, int limit) {
     Path p;
     try {
       p = Paths.get(path);
@@ -330,12 +374,7 @@ final class SchemaFiles {
           return Opened.NOT_REGULAR;
         }
       }
-      long size = channel.size();
-      if (size > limit) {
-        return Opened.tooLarge(size);
-      }
-      InputStream in = Channels.newInputStream(channel);
-      return Opened.read(in.readNBytes(limit + 1), limit);
+      return read(Channels.newInputStream(channel), channel.size(), limit);
     } catch (IOException e) {
       // Replaced by a link between the check and the open (O_NOFOLLOW refused it), or removed.
       return failedOpen(p, e);
@@ -361,7 +400,7 @@ final class SchemaFiles {
    * holds no links; an entry that is a directory is not a regular file. A file: URL is read as a
    * file, spelled as its directory lists it.
    */
-  private static Opened readResource(URL url, int limit) {
+  private Opened readResource(URL url, int limit) {
     if (url == null) {
       return Opened.MISSING;
     }
@@ -385,7 +424,7 @@ final class SchemaFiles {
             return Opened.NOT_REGULAR;
           }
         }
-        return Opened.read(in.readNBytes(limit + 1), limit);
+        return read(in, c.getContentLengthLong(), limit);
       }
     } catch (FileNotFoundException e) {
       return Opened.MISSING; // no such entry beside the manifest
@@ -398,7 +437,7 @@ final class SchemaFiles {
    * Reads the file at path as {@code kind} says. A package's file is found only if its directory
    * lists its name with that spelling.
    */
-  private static Opened open(String path, Kind kind) {
+  private Opened open(String path, Kind kind) {
     return kind == Kind.SCHEMA || listed(path) ? readFile(path, kind.limit) : Opened.MISSING;
   }
 
@@ -421,13 +460,12 @@ final class SchemaFiles {
    * be read (a link, not a regular file, too large, not JSON) is ignored, and is no error (spec
    * §13.3, "Package versions").
    */
-  static Version lenientVersion(String dir) {
-    String path = join(dir, PACKAGE_JSON);
-    return versionOf(listed(path) ? readFile(path, MAX_FILE) : Opened.MISSING);
+  Version lenientVersion(String dir) {
+    return versionOf(open(join(dir, PACKAGE_JSON), Kind.PACKAGE_JSON));
   }
 
   /** {@link #lenientVersion} for a package of classpath resources in a jar: the package.json beside its manifest. */
-  static Version lenientVersion(Resources res) {
+  Version lenientVersion(Resources res) {
     URL manifest = res.url(MANIFEST_FILE);
     return manifest == null ? Version.NONE : versionOf(readResource(sibling(manifest, PACKAGE_JSON), MAX_FILE));
   }
@@ -460,15 +498,13 @@ final class SchemaFiles {
    * Reads the package in dir (a real path); {@code display} names it in messages, as the
    * application gave it. A missing or invalid manifest is an error now.
    */
-  static PackageFiles readPackage(String dir, String display) {
-    String manifest = join(dir, MANIFEST_FILE);
-    FoundPackage pkg = manifestOf(dir, shown(display), listed(manifest) ? readFile(manifest, MAX_MANIFEST) : Opened.MISSING);
-    String schema = join(dir, SCHEMA_FILE);
-    return new PackageFiles(pkg, listed(schema) ? readFile(schema, MAX_FILE) : Opened.MISSING);
+  PackageFiles readPackage(String dir, String display) {
+    FoundPackage pkg = manifestOf(dir, shown(display), open(join(dir, MANIFEST_FILE), Kind.MANIFEST));
+    return new PackageFiles(pkg, open(join(dir, SCHEMA_FILE), Kind.PACKAGE_SCHEMA));
   }
 
   /** Reads a package of classpath resources in a jar, as {@link #readPackage(String, String)} a directory. */
-  static PackageFiles readPackage(Resources res) {
+  PackageFiles readPackage(Resources res) {
     URL manifest = res.url(MANIFEST_FILE);
     String dir = Resources.dirOf(manifest);
     FoundPackage pkg = manifestOf(dir, shown(res.label()), readResource(manifest, MAX_MANIFEST));
@@ -590,8 +626,8 @@ final class SchemaFiles {
       if (r instanceof HausException e) {
         throw e;
       }
-      // Reading stops past the most files a build reads.
-      throw HausException.of(ErrorCode.TOO_MANY_FILES, "more than " + MAX_FILES + " schema files are imported");
+      // Reading stopped before it.
+      throw (HausException) replay.get(STOPPED);
     }
     // `..` only at the start (grammar `path`), and no link is followed: going up from the real
     // directory of the importing file means the same on the text and on the file system.
@@ -739,13 +775,12 @@ final class SchemaFiles {
   /**
    * Reads the file {@code rel} in the directory {@code dir}'s handle, as {@link #readFile} reads one
    * by its path: a regular file (checked just before the open, see the class comment), not
-   * through a link at its last name, of at most the largest limit of a file.
+   * through a link at its last name, within the limits of a schema file.
    */
-  private static Opened readIn(SecureDirectoryStream<Path> dir, Path rel, BasicFileAttributes before) {
+  private Opened readIn(SecureDirectoryStream<Path> dir, Path rel, BasicFileAttributes before) {
     if (!before.isRegularFile()) {
       return Opened.NOT_REGULAR;
     }
-    int limit = Kind.SCHEMA.limit;
     try (SeekableByteChannel channel = dir.newByteChannel(rel, READ_NOFOLLOW)) {
       Object key = before.fileKey();
       if (key != null) {
@@ -755,11 +790,7 @@ final class SchemaFiles {
           return Opened.NOT_REGULAR;
         }
       }
-      long size = channel.size();
-      if (size > limit) {
-        return Opened.tooLarge(size);
-      }
-      return Opened.read(Channels.newInputStream(channel).readNBytes(limit + 1), limit);
+      return read(Channels.newInputStream(channel), channel.size(), Kind.SCHEMA.limit);
     } catch (FileSystemLoopException e) {
       return Opened.NOT_REGULAR; // a link put there since: O_NOFOLLOW refused it
     } catch (NoSuchFileException e) {
@@ -806,8 +837,21 @@ final class SchemaFiles {
       }
       at = p;
     }
-    String path = at.toString();
-    return schemaAt(path, () -> readFile(path, Kind.SCHEMA.limit));
+    Path file = at;
+    return schemaAt(file.toString(), () -> {
+      Opened read = readFile(file.toString(), Kind.SCHEMA.limit);
+      // A directory swapped for a link since it was looked at: what was read isn't given out.
+      return isRealPath(file) ? read : Opened.NOT_REGULAR;
+    });
+  }
+
+  /** Whether {@code p}, names under a real directory, still has no link on it. */
+  private static boolean isRealPath(Path p) {
+    try {
+      return p.toRealPath().equals(p);
+    } catch (IOException e) {
+      return false;
+    }
   }
 
   /** Checks that the directory dir, which lists {@code names}, has {@code name} spelled so ({@code target} is the import's file). */
@@ -843,10 +887,16 @@ final class SchemaFiles {
   }
 
   /** The names an open directory lists; empty if it can't be listed. */
-  private static Optional<Set<String>> namesIn(DirectoryStream<Path> entries) {
+  private Optional<Set<String>> namesIn(DirectoryStream<Path> listing) {
     Set<String> names = new HashSet<>();
     try {
-      entries.forEach(e -> names.add(e.getFileName().toString()));
+      for (Path e : listing) {
+        if (++entries > MAX_ENTRIES) {
+          throw HausException.of(ErrorCode.TOO_MANY_FILES,
+              "the directories to look names up in have more than " + MAX_ENTRIES + " entries");
+        }
+        names.add(e.getFileName().toString());
+      }
     } catch (DirectoryIteratorException e) {
       return Optional.empty();
     }
@@ -879,7 +929,7 @@ final class SchemaFiles {
    * Whether the last name of path is listed by its directory with that spelling, also on file
    * systems that ignore case. A directory that can't be listed lists nothing.
    */
-  static boolean listed(String path) {
+  boolean listed(String path) {
     Path p;
     try {
       p = Paths.get(path);
@@ -888,20 +938,7 @@ final class SchemaFiles {
     }
     Path dir = p.getParent();
     Path name = p.getFileName();
-    if (dir == null || name == null || !exists(path)) {
-      return false;
-    }
-    String want = name.toString();
-    try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
-      for (Path e : entries) {
-        if (e.getFileName().toString().equals(want)) {
-          return true;
-        }
-      }
-    } catch (IOException | DirectoryIteratorException e) {
-      return false;
-    }
-    return false;
+    return dir != null && name != null && exists(path) && listing(dir).orElse(Set.of()).contains(name.toString());
   }
 
   /**
@@ -909,21 +946,8 @@ final class SchemaFiles {
    * something at that name but can't be listed is taken for one, so that a file in it is never
    * read as a file outside packages.
    */
-  private static boolean isPackageDir(Path dir) {
-    Path manifest = dir.resolve(MANIFEST_FILE);
-    if (!exists(manifest.toString())) {
-      return false;
-    }
-    try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
-      for (Path e : entries) {
-        if (e.getFileName().toString().equals(MANIFEST_FILE)) {
-          return true;
-        }
-      }
-      return false;
-    } catch (IOException | DirectoryIteratorException e) {
-      return true;
-    }
+  private boolean isPackageDir(Path dir) {
+    return exists(dir.resolve(MANIFEST_FILE).toString()) && listing(dir).map(names -> names.contains(MANIFEST_FILE)).orElse(true);
   }
 
   /**
@@ -996,7 +1020,7 @@ final class SchemaFiles {
   }
 
   /** Whether the file at path is a package's schema.haus: next to a package.haus. */
-  private static boolean isPackageSchema(String path) {
+  private boolean isPackageSchema(String path) {
     Path p = Paths.get(path);
     return fileName(path).equals(SCHEMA_FILE) && p.getParent() != null && isPackageDir(p.getParent());
   }

@@ -188,7 +188,7 @@ class StreamUtf8Test {
   /** The value limit counts characters, not bytes, wherever the value is cut. */
   @Test
   void theValueLimitCountsCharacters() throws IOException {
-    StreamOptions ten = StreamOptions.DEFAULT.withLimits(Limits.DEFAULT.withMaxValueLength(10));
+    StreamOptions ten = StreamOptions.DEFAULT.withLimits(Limits.DEFAULT.withMaxTextLength(10));
     for (String start : new String[] {"", "\uFEFF", "\"😀\",", "\n\"é\","}) {
       for (String unit : new String[] {"a", "é", "数", "😀"}) {
         for (List<byte[]> pieces : splits(utf8(start + "\"" + unit.repeat(8) + "\","))) {
@@ -196,7 +196,7 @@ class StreamUtf8Test {
         }
         HausException place = assertThrows(HausException.class, () -> Haus.parseAll(start + "?"));
         for (List<byte[]> pieces : splits(utf8(start + "\"" + unit.repeat(9) + "\","))) {
-          assertEquals("Err(value-too-long) at " + place.line() + ":" + place.column(), StreamSuiteTest.read(pieces, ten, true));
+          assertEquals("Err(text-too-long) at " + place.line() + ":" + place.column(), StreamSuiteTest.read(pieces, ten, true));
         }
       }
     }
@@ -207,14 +207,14 @@ class StreamUtf8Test {
   void typedStreams() {
     SchemaType strings = Schema.parse("type Root = Stream String").type("Root");
     byte[] text = text("1,\n\"ok\",\n\"", "ff", "\"");
-    try (Stream<Value> items = strings.decodeStream(new ByteArrayInputStream(text), StreamOptions.DEFAULT)) {
+    try (Stream<Decoded> items = strings.decodeStream(new ByteArrayInputStream(text), StreamOptions.DEFAULT)) {
       HausException e = assertThrows(HausException.class, items::toList);
       assertEquals("type-mismatch at $[0]", e.code().code() + " at " + e.path());
     }
     List<Value> read = new ArrayList<>();
-    try (Stream<Value> items = strings.decodeStream(
+    try (Stream<Decoded> items = strings.decodeStream(
         new ByteArrayInputStream(Arrays.copyOfRange(text, 3, text.length)), StreamOptions.DEFAULT)) {
-      HausException e = assertThrows(HausException.class, () -> items.forEach(read::add));
+      HausException e = assertThrows(HausException.class, () -> items.forEach(d -> read.add(d.value())));
       assertEquals(ErrorCode.INVALID_UTF8, e.code());
       assertEquals(List.of(Value.string("ok")), read);
     }

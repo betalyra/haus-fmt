@@ -1,144 +1,96 @@
 package org.hausfmt;
 
 import java.io.ByteArrayInputStream;
-import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Iterator;
 import java.util.List;
-import java.util.NoSuchElementException;
 
 /**
  * Reads JSON Lines (spec §16, "Streams"): one JSON text per value, each followed by a line feed,
  * holding one line at a time. A missing line feed after the last value and CR LF line ends are
  * accepted; an empty line is an error ({@code json-syntax}). A byte order mark is ignored only at
- * the start of the stream. A line has no length limit of its own (each value is read within the
- * limits). Errors in a line's text have its line; errors with a path have the
- * index of the line's value first, {@code $[3]}. Made by {@link HausJson#hausJsonLinesReader} and
- * {@link HausJson#importJsonLinesReader}; after an error, every call throws it again.
+ * the start of the stream. A line, its end not counted, has at most {@link Limits#maxTextLength()}
+ * characters ({@code text-too-long}). Errors in a line's text have its line; errors with a path
+ * have the index of the line's value first, {@code $[3]}. Made by {@link
+ * HausJson#hausJsonLinesReader}, {@link HausJson#importJsonLinesReader} and {@link
+ * SchemaType#jsonLinesReader}.
+ *
+ * @param <T> what it gives: {@link Value}, or {@link Decoded} for lines read with a schema type
  */
-public final class JsonLinesReader implements Iterator<Value>, Closeable {
+public final class JsonLinesReader<T> extends ValueReader<T> {
   /** Reads one line's JSON text, the line {@code index} (0-based) of the stream. */
-  interface Converter {
-    Value convert(Source line, int index);
+  interface Converter<T> {
+    T convert(Source line, int index);
   }
 
-  private static final int READ_SIZE = 64 << 10;
-
-  private final InputStream in;
-  private final Converter converter;
-
-  private byte[] buf = new byte[READ_SIZE];
-  private int start;
-  private int len;
-  private boolean eof;
+  private final Converter<T> converter;
   private int index;
-  private RuntimeException error;
-  private IOException ioError;
-  private Value peeked;
 
-  JsonLinesReader(InputStream in, Converter converter) {
-    this.in = in;
+  JsonLinesReader(InputStream in, Limits lim, Converter<T> converter) {
+    super(in, lim);
     this.converter = converter;
   }
 
   /** Every value of a whole text, or the first error. */
-  static List<Value> readAll(byte[] text, Converter converter) {
-    JsonLinesReader r = new JsonLinesReader(new ByteArrayInputStream(text), converter);
-    List<Value> values = new ArrayList<>();
+  static <T> List<T> readAll(String text, Limits lim, Converter<T> converter) {
+    JsonLinesReader<T> r = new JsonLinesReader<>(new ByteArrayInputStream(Source.utf8(text)), lim, converter);
+    List<T> values = new ArrayList<>();
     r.forEachRemaining(values::add);
     return values;
   }
 
-  /**
-   * The next value, or null when there are no more.
-   *
-   * @throws HausException for a line that isn't valid
-   * @throws IOException if the input can't be read
-   */
-  public Value read() throws IOException {
-    if (peeked != null) {
-      Value v = peeked;
-      peeked = null;
-      return v;
-    }
-    if (error != null) {
-      throw error;
-    }
-    if (ioError != null) {
-      throw ioError;
-    }
-    try {
-      return next0();
-    } catch (HausException e) {
-      error = e;
-      throw e;
-    } catch (IOException e) {
-      ioError = e;
-      throw e;
-    }
-  }
-
   @Override
-  public boolean hasNext() {
-    if (peeked == null) {
-      try {
-        peeked = read();
-      } catch (IOException e) {
-        throw new UncheckedIOException(e);
-      }
-    }
-    return peeked != null;
-  }
-
-  @Override
-  public Value next() {
-    if (!hasNext()) {
-      throw new NoSuchElementException();
-    }
-    Value v = peeked;
-    peeked = null;
-    return v;
-  }
-
-  /** Closes the input. */
-  @Override
-  public void close() throws IOException {
-    in.close();
-  }
-
-  private Value next0() throws IOException {
-    int scanned = start;
-    int nl;
+  T readNext() throws IOException {
+    int end; // of the line, or of the text so far
     while (true) {
-      nl = indexOf('\n', scanned);
-      if (nl >= 0 || eof) {
+      if (index == 0 && pos == start && Scan.isBom(buf, start, valid)) {
+        pos += Scan.BOM_BYTES.length; // no character of the line
+      }
+      end = pos;
+      while (end < valid && buf[end] != '\n') {
+        end++;
+      }
+      boolean whole = end < valid || eof && !invalid;
+      // The carriage return of a line's end isn't counted; at the end of a piece, it may be one.
+      int counted = end > pos && buf[end - 1] == '\r' ? end - 1 : end;
+      if (over(counted)) {
+        throw tooLong("a line of more than " + lim.maxTextLength() + " characters");
+      }
+      if (whole) {
         break;
       }
-      scanned = len;
-      scanned -= fill();
+      if (invalid) {
+        throw source(start, len, index + 1, 1).error(new SyntaxError(valid, ErrorCode.INVALID_UTF8, "invalid UTF-8"));
+      }
+      chars += count(pos, counted);
+      pos = counted;
+      fill();
     }
-    if (nl < 0 && start == len) {
+    boolean fed = end < valid;
+    if (!fed && start == len) {
       return null;
     }
     int from = start;
-    int to = nl >= 0 ? nl : len;
-    start = nl >= 0 ? nl + 1 : len;
-    if (to > from && buf[to - 1] == '\r') {
-      to--;
-    }
+    int to = end > from && buf[end - 1] == '\r' ? end - 1 : end;
+    start = fed ? end + 1 : end;
+    pos = start;
+    chars = 0;
     int n = index++;
     if (to == from) {
       throw new HausException(ErrorCode.JSON_SYNTAX, "an empty line in JSON Lines", n + 1, 1, null, "a JSON value", "end of line");
     }
     try {
-      return converter.convert(new Source(buf, from, to, n + 1, 1), n);
+      return converter.convert(source(from, to, n + 1, 1), n);
     } catch (HausException e) {
       throw inLine(e, n);
     }
+  }
+
+  @Override
+  HausException tooLong(String reason) {
+    int bom = index == 0 && Scan.isBom(buf, start, valid) ? 1 : 0;
+    return new HausException(ErrorCode.TEXT_TOO_LONG, reason, index + 1, 1 + bom, null, null, null);
   }
 
   /** Places an error of line n (0-based) of the stream: an error with a path gets the line's index first. */
@@ -148,35 +100,5 @@ public final class JsonLinesReader implements Iterator<Value>, Closeable {
     }
     String prefix = "$[" + n + "]";
     return e.withPath(e.path() == null ? prefix : Path.under(prefix, e.path()));
-  }
-
-  private int indexOf(char c, int from) {
-    for (int i = from; i < len; i++) {
-      if (buf[i] == c) {
-        return i;
-      }
-    }
-    return -1;
-  }
-
-  /** Reads more input, keeping the current line; returns how far the bytes moved back. */
-  private int fill() throws IOException {
-    int moved = 0;
-    if (start > 0) {
-      System.arraycopy(buf, start, buf, 0, len - start);
-      len -= start;
-      moved = start;
-      start = 0;
-    }
-    if (buf.length - len < READ_SIZE) {
-      buf = Arrays.copyOf(buf, 2 * buf.length + READ_SIZE);
-    }
-    int n = in.read(buf, len, buf.length - len);
-    if (n < 0) {
-      eof = true;
-    } else {
-      len += n;
-    }
-    return moved;
   }
 }

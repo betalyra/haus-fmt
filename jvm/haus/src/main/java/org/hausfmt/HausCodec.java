@@ -55,7 +55,7 @@ import java.util.stream.Stream;
  *       (ZonedDateTime), {@code java.time.Duration} (Duration), and {@code ZoneId} (TimeZone); a
  *       value the host type can't hold, such as a zone the JDK doesn't know, is {@code
  *       codec-rejected};
- *   <li>any type as a {@link Value} of its kind; a named type with a {@link Codec} as the codec's
+ *   <li>any type as a {@link Decoded}, and one that holds no {@code Secret} as a {@link Value} of its kind; a named type with a {@link Codec} as the codec's
  *       host type.
  * </ul>
  *
@@ -108,12 +108,17 @@ public final class HausCodec<T> {
    */
   @SuppressWarnings("unchecked")
   public T fromValue(Value v) {
-    return (T) bind.read(type.decode(v, options), new Path());
+    return (T) bind.read(type.decodeValue(v, options.limits(), "$"), new Path());
   }
 
-  /** The value of the host value {@code x}, checked and encoded with the type ({@link SchemaType#encode}). */
+  /**
+   * The value of the host value {@code x}, checked and encoded with the type ({@link
+   * SchemaType#encode}). Objects can share parts, which are written at each place: over the text
+   * limit written out, {@code x} is {@code text-too-long}, at {@code $}; one that contains itself
+   * is {@code cyclic-value}.
+   */
   public Value toValue(T x) {
-    return type.encode(write(x, options), options);
+    return type.encode(write(x), options);
   }
 
   /**
@@ -121,11 +126,13 @@ public final class HausCodec<T> {
    * secret is refused whatever it holds (spec §15, "Encoding a secret"), so also one whose content
    * can't be written: only with it is that {@code invalid-secret}.
    */
-  private Value write(T x, DecodeOptions opts) {
+  private Value write(T x) {
+    Path path = new Path();
+    path.writing(options.limits().maxTextLength());
     try {
-      return bind.write(x, new Path());
+      return bind.write(x, path);
     } catch (HausException e) {
-      if (e.code() == ErrorCode.INVALID_SECRET && !opts.revealSecrets()) {
+      if (e.code() == ErrorCode.INVALID_SECRET && !options.revealSecrets()) {
         throw HausException.at(e.path(), ErrorCode.CANNOT_ENCODE, Decoder.SECRET_REFUSED);
       }
       throw e;
@@ -144,12 +151,10 @@ public final class HausCodec<T> {
 
   /**
    * {@code x} as haus text in the layout of {@code format}, ending with a line break. A {@code Secret}
-   * is {@code cannot-encode} unless this codec's options or {@code format} have {@code revealSecrets}
-   * (spec §15).
+   * is {@code cannot-encode} unless this codec's options have {@code revealSecrets} (spec §15).
    */
   public String encode(T x, FormatOptions format) {
-    DecodeOptions opts = format.revealSecrets() ? options.withRevealSecrets(true) : options;
-    return Haus.write(type.encode(write(x, opts), opts), format);
+    return Haus.write(toValue(x), format);
   }
 
   /** {@code x} as haus text in the pretty layout. */
@@ -160,12 +165,12 @@ public final class HausCodec<T> {
   /** The host value of the type's schema-based JSON (spec §16.3). */
   @SuppressWarnings("unchecked")
   public T fromJson(String json) {
-    return (T) bind.read(type.fromJson(Source.utf8(json), options), new Path());
+    return (T) bind.read(type.jsonValue(json, options.limits()), new Path());
   }
 
   /** {@code x} as the type's schema-based JSON (spec §16.3). */
   public String toJson(T x) {
-    return type.toJson(write(x, options), options);
+    return type.toJson(write(x), options);
   }
 
   /**
@@ -176,7 +181,7 @@ public final class HausCodec<T> {
   public Stream<T> decodeStream(InputStream in, StreamOptions streamOptions) {
     Objects.requireNonNull(in, "in");
     int[] index = {0};
-    return type.decodeStream(in, streamOptions).map(v -> (T) bind.read(v, new Path("$[" + index[0]++ + "]")));
+    return type.decodeValues(in, streamOptions).map(v -> (T) bind.read(v, new Path("$[" + index[0]++ + "]")));
   }
 
   @Override

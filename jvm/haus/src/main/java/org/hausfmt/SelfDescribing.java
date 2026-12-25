@@ -10,27 +10,27 @@ final class SelfDescribing {
   private final Limits lim;
   private final Path path;
 
-  private SelfDescribing(Limits lim, String root) {
+  private SelfDescribing(Limits lim, Path path) {
     this.lim = lim;
-    this.path = new Path(root);
+    this.path = path;
   }
 
-  /** The value of the envelope {@code j}; error paths start at {@code root}. */
-  static Value envelope(Value j, Limits lim, String root) {
-    return new SelfDescribing(lim, root).envelope(j);
+  /** The value of the envelope {@code j}. */
+  static Value envelope(Value j, Limits lim) {
+    return new SelfDescribing(lim, new Path()).envelope(j);
   }
 
   /**
    * The self-describing value {@code j} without the envelope, as inside schema-based JSON (§16.3:
-   * {@code Any}), for a value at {@code depth}; error paths start at {@code root}.
+   * {@code Any}), for a value at {@code path} and {@code depth}.
    */
-  static Value value(Value j, Limits lim, int depth, String root) {
-    return new SelfDescribing(lim, root).value(j, depth);
+  static Value value(Value j, Limits lim, int depth, Path path) {
+    return new SelfDescribing(lim, path).value(j, depth);
   }
 
   /** The {@code _args} of an unknown tag of schema-based JSON (§16.3), as self-describing values. */
-  static Value args(String tag, Value args, Limits lim, int depth, String root) {
-    return new SelfDescribing(lim, root).variant(tag, args, depth);
+  static Value args(String tag, Value args, Limits lim, int depth, Path path) {
+    return new SelfDescribing(lim, path).variant(tag, args, depth);
   }
 
   private HausException fail(ErrorCode code, String reason) {
@@ -114,11 +114,7 @@ final class SelfDescribing {
         if (f.next < f.items.length) {
           // The next item: its path, then the item.
           if (f.kind == Kind.RECORD) {
-            String key = f.keys[f.next];
-            if (key.length() > lim.maxStringLength() && key.codePointCount(0, key.length()) > lim.maxStringLength()) {
-              throw fail(ErrorCode.KEY_TOO_LONG, "a key longer than the limit of " + lim.maxStringLength() + " characters");
-            }
-            path.key(key);
+            path.key(f.keys[f.next]);
           } else {
             path.index(f.next);
           }
@@ -166,10 +162,6 @@ final class SelfDescribing {
    */
   private Value start(Value j, int depth) {
     if (j instanceof Value.Text) {
-      String s = ((Value.Text) j).value();
-      if (s.length() > lim.maxStringLength() && s.codePointCount(0, s.length()) > lim.maxStringLength()) {
-        throw fail(ErrorCode.STRING_TOO_LONG, "a string longer than the limit of " + lim.maxStringLength() + " characters");
-      }
       return j;
     }
     if (j instanceof Value.Array) {
@@ -224,9 +216,6 @@ final class SelfDescribing {
     String digits = j instanceof Value.Text ? ((Value.Text) j).value() : null;
     if (digits == null || digits.length() % 2 != 0 || !lowerHex(digits)) {
       throw fail(ErrorCode.HAUS_JSON_BYTES, "expected two lowercase hex digits per byte in '_bytes'");
-    }
-    if (digits.length() > lim.maxStringLength()) {
-      throw fail(ErrorCode.STRING_TOO_LONG, "a byte string longer than the limit of " + lim.maxStringLength() + " characters");
     }
     byte[] out = new byte[digits.length() / 2];
     for (int i = 0; i < out.length; i++) {
@@ -288,11 +277,7 @@ final class SelfDescribing {
     if (!(j instanceof Value.Text) || !Scan.isTag(((Value.Text) j).value())) {
       throw fail(ErrorCode.INVALID_TAG, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found " + describe(j));
     }
-    String tag = ((Value.Text) j).value();
-    if (tag.length() > lim.maxStringLength()) {
-      throw fail(ErrorCode.TAG_TOO_LONG, "a tag longer than the limit of " + lim.maxStringLength() + " characters");
-    }
-    return tag;
+    return ((Value.Text) j).value();
   }
 
   /** A short description of a JSON value read as a haus value, for messages. */
@@ -319,7 +304,7 @@ final class SelfDescribing {
             b.append('…');
             break;
           }
-          JsonWriter.appendString(b, r.keyAt(i));
+          b.append(Quoting.forMessage(r.keyAt(i)));
         }
         return b.toString();
       case VARIANT:

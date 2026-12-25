@@ -63,9 +63,11 @@ public final class HausPackage {
   final HausException skipped;
   final List<HausPackage> dependencies;
   final boolean official;
+  /** The bytes of its files, read or given, which a compile counts; 0 for one built in. */
+  final long bytes;
 
   private HausPackage(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
-      boolean inFolder, HausException skipped, List<HausPackage> dependencies, boolean official) {
+      boolean inFolder, HausException skipped, List<HausPackage> dependencies, boolean official, long bytes) {
     this.found = found;
     this.schema = schema;
     this.key = key;
@@ -74,11 +76,12 @@ public final class HausPackage {
     this.skipped = skipped;
     this.dependencies = dependencies;
     this.official = official;
+    this.bytes = bytes;
   }
 
   private static HausPackage of(SchemaFiles.FoundPackage found, SchemaFiles.Opened schema, String key, String label,
-      boolean inFolder) {
-    return new HausPackage(found, schema, key, label, inFolder, null, List.of(), false);
+      boolean inFolder, long bytes) {
+    return new HausPackage(found, schema, key, label, inFolder, null, List.of(), false, bytes);
   }
 
   // ── making and reading packages ──
@@ -106,7 +109,7 @@ public final class HausPackage {
     }
     String key = "package-value-" + KEYS.incrementAndGet() + ":" + found.manifest.name() + "/" + SchemaFiles.SCHEMA_FILE;
     return of(found, SchemaFiles.opened(schema.clone(), SchemaFiles.MAX_FILE), key,
-        "a package value of " + found.manifest.name(), false);
+        "a package value of " + found.manifest.name(), false, (long) manifest.length + schema.length);
   }
 
   /**
@@ -131,9 +134,16 @@ public final class HausPackage {
     } catch (IOException e) {
       throw HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.shown(display) + ": " + SchemaFiles.describe(e));
     }
-    SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, display);
-    checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), display);
-    return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, false);
+    return read(resolved, display, false, new SchemaFiles());
+  }
+
+  /** The package in the directory {@code resolved} (a real path), read with {@code files}. */
+  private static HausPackage read(String resolved, String display, boolean inFolder, SchemaFiles files) {
+    long before = files.texts();
+    SchemaFiles.PackageFiles read = files.readPackage(resolved, display);
+    checkVersion(read.pkg(), files.lenientVersion(resolved), display);
+    return of(read.pkg(), read.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, inFolder,
+        files.texts() - before);
   }
 
   /**
@@ -179,9 +189,10 @@ public final class HausPackage {
       throw HausException.of(ErrorCode.IMPORT_NOT_FOUND,
           SchemaFiles.shown(res.label()) + " is not a schema package: it has no " + SchemaFiles.MANIFEST_FILE);
     }
-    SchemaFiles.PackageFiles files = SchemaFiles.readPackage(res);
-    checkVersion(files.pkg(), SchemaFiles.lenientVersion(res), res.label());
-    return of(files.pkg(), files.schema(), files.pkg().dir + SchemaFiles.SCHEMA_FILE, res.label(), false);
+    SchemaFiles files = new SchemaFiles();
+    SchemaFiles.PackageFiles read = files.readPackage(res);
+    checkVersion(read.pkg(), files.lenientVersion(res), res.label());
+    return of(read.pkg(), read.schema(), read.pkg().dir + SchemaFiles.SCHEMA_FILE, res.label(), false, files.texts());
   }
 
   /**
@@ -194,9 +205,11 @@ public final class HausPackage {
    * one given by its directory.
    *
    * @throws HausException {@code import-not-found} if the folder can't be read, {@code
-   *     too-many-files} if it has more than 4096 entries
+   *     too-many-files} if it has more than 4096 entries, or its packages more than 16 MiB of files or
+   *     1,048,576 entries together
    */
   public static List<HausPackage> readFolder(Path folder) {
+    SchemaFiles files = new SchemaFiles();
     String shownFolder = SchemaFiles.shown(SchemaFiles.givenPath(folder.toString()));
     List<String> dirs = new ArrayList<>();
     int entries = 0;
@@ -213,7 +226,7 @@ public final class HausPackage {
           throw HausException.of(ErrorCode.TOO_MANY_FILES, shownFolder
               + ": the folder of packages has more than " + SchemaFiles.MAX_FOLDER_ENTRIES + " entries");
         }
-        if (SchemaFiles.listed(entry.resolve(SchemaFiles.MANIFEST_FILE).toString())) {
+        if (files.listed(entry.resolve(SchemaFiles.MANIFEST_FILE).toString())) {
           dirs.add(entry.toString());
         }
       }
@@ -230,7 +243,7 @@ public final class HausPackage {
       Path entryName = Path.of(dir).getFileName();
       String named = realName == null ? entryName.toString() : realName.resolve(entryName).toString();
       try {
-        HausPackage p = byDir.computeIfAbsent(SchemaFiles.realPath(dir), resolved -> readInFolder(resolved, named));
+        HausPackage p = byDir.computeIfAbsent(SchemaFiles.realPath(dir), resolved -> readInFolder(resolved, named, files));
         out.add(p.skipped == null ? p : skippedDir(named, p.skipped));
       } catch (IOException e) {
         out.add(skippedDir(named, HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.describe(e))));
@@ -240,18 +253,19 @@ public final class HausPackage {
   }
 
   /** The package of a folder in the directory {@code resolved} (a real path), or why it is skipped; {@code named} names it in messages. */
-  private static HausPackage readInFolder(String resolved, String named) {
+  private static HausPackage readInFolder(String resolved, String named, SchemaFiles files) {
     try {
-      SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, named);
-      checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), named);
-      return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, true);
+      return read(resolved, named, true, files);
     } catch (HausException e) {
+      if (e.code() == ErrorCode.TOO_MANY_FILES) {
+        throw e; // of the folder, not of this package
+      }
       return skippedDir(named, e);
     }
   }
 
   private static HausPackage skippedDir(String named, HausException why) {
-    return new HausPackage(null, null, null, named, true, why, List.of(), false);
+    return new HausPackage(null, null, null, named, true, why, List.of(), false, 0);
   }
 
   /**
@@ -283,7 +297,7 @@ public final class HausPackage {
         SchemaFiles.FoundPackage found = SchemaFiles.manifestOf(manifest, "@haus-fmt/" + name);
         String key = "official:" + found.manifest.name() + "/" + SchemaFiles.SCHEMA_FILE;
         out.put(found.manifest.name(), new HausPackage(found, SchemaFiles.opened(schema, SchemaFiles.MAX_FILE), key,
-            "this library", false, null, List.of(), true));
+            "this library", false, null, List.of(), true, 0));
       }
       return Collections.unmodifiableMap(out);
     }
@@ -323,11 +337,11 @@ public final class HausPackage {
   public HausPackage withDependencies(HausPackage... packages) {
     List<HausPackage> deps = new ArrayList<>(dependencies);
     deps.addAll(Arrays.asList(packages));
-    return new HausPackage(found, schema, key, label, inFolder, skipped, List.copyOf(deps), official);
+    return new HausPackage(found, schema, key, label, inFolder, skipped, List.copyOf(deps), official, bytes);
   }
 
   private HausPackage withLabel(String value) {
-    return new HausPackage(found, schema, key, value, inFolder, skipped, dependencies, official);
+    return new HausPackage(found, schema, key, value, inFolder, skipped, dependencies, official, bytes);
   }
 
   // ── what it is ──
@@ -371,10 +385,10 @@ public final class HausPackage {
         && other.schema.state() == SchemaFiles.State.OPENED && Arrays.equals(schema.bytes(), other.schema.bytes());
   }
 
-  /** The package whose schema.haus is the file a build starts from, read with it. */
+  /** The package whose schema.haus is the file a build starts from, read with it: its files are the sources'. */
   static HausPackage entry(SchemaFiles.FoundPackage found, String path, String schemaText) {
     return of(found, SchemaFiles.opened(schemaText.getBytes(StandardCharsets.UTF_8), Integer.MAX_VALUE), path, null,
-        false);
+        false, 0);
   }
 
   @Override

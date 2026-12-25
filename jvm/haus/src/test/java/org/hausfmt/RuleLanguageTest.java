@@ -50,7 +50,7 @@ class RuleLanguageTest {
   @Test
   void decodingText() {
     SchemaType doc = SCHEMA.type("Doc");
-    assertEquals(Haus.parse("{ at: Pos(1) }"), doc.decode(Haus.parse("{ at: Pos(1) }")));
+    assertEquals(Haus.parse("{ at: Pos(1) }"), doc.decode(Haus.parse("{ at: Pos(1) }")).value());
     rejected("$.at", () -> doc.decode(Haus.parse("{ at: Pos(-1) }")));
     rejected("$", () -> SCHEMA.decode("Pos", Haus.parse("Pos(-1)")));
     // The rule of another type, at $: an alias has no rule of its own.
@@ -82,7 +82,7 @@ class RuleLanguageTest {
   @Test
   void schemaBasedJson() {
     SchemaType doc = SCHEMA.type("Doc");
-    assertEquals(Haus.parse("{ at: Pos(2) }"), doc.fromJson("{\"at\":{\"_tag\":\"Pos\",\"value\":2}}"));
+    assertEquals(Haus.parse("{ at: Pos(2) }"), doc.fromJson("{\"at\":{\"_tag\":\"Pos\",\"value\":2}}").value());
     rejected("$.at", () -> doc.fromJson("{\"at\":{\"_tag\":\"Pos\",\"value\":-1}}"));
     rejected("$[1]", () -> SCHEMA.type("Log").fromJsonLines("{\"_tag\":\"Pos\",\"value\":1}\n{\"_tag\":\"Pos\",\"value\":-3}\n"));
   }
@@ -118,7 +118,7 @@ class RuleLanguageTest {
     Schema withCodec = SCHEMA.withCodec(codec);
     rejected("$.at", () -> withCodec.decode("Doc", Haus.parse("{ at: Pos(-1) }")));
     fails(ErrorCode.CODEC_REJECTED, () -> withCodec.decode("Doc", Haus.parse("{ at: Pos(5) }")));
-    assertEquals(Haus.parse("{ at: Pos(4) }"), withCodec.decode("Doc", Haus.parse("{ at: Pos(4) }")));
+    assertEquals(Haus.parse("{ at: Pos(4) }"), withCodec.decode("Doc", Haus.parse("{ at: Pos(4) }")).value());
   }
 
   @Test
@@ -157,18 +157,18 @@ class RuleLanguageTest {
           ok  Word("ab")
           bad Word("abc")
         """);
-    assertEquals(Haus.parse("Word(\"😀😀\")"), s.decode("Word", Haus.parse("Word(\"😀😀\")")));
+    assertEquals(Haus.parse("Word(\"😀😀\")"), s.decode("Word", Haus.parse("Word(\"😀😀\")")).value());
     fails(ErrorCode.RULE_REJECTED, () -> s.decode("Word", Haus.parse("Word(\"😀😀😀\")")));
   }
 
   @Test
-  void aChainOf4096NodesLoadsAndEvaluates() {
-    // len(s) + -1 + … > 0 with t terms has 2 + 2t + 2 nodes: 2046 terms are 4096 (rules.md §7.4).
-    String terms = " + -1".repeat(2046);
+  void aChainOf64OperationsLoadsAndEvaluates() {
+    // len(s) + -1 + … > 0 with t terms takes t + 2 operations (rules.md §7.4).
+    String terms = " + -1".repeat(62);
     Schema s = Schema.parse("type T = closed < T String >\n  by \"test\"\n  where T(s): len(s)" + terms
         + " > 0 otherwise \"short\"\n  ok T(\"a\")\n  bad T(\"b\")\n");
-    assertEquals(Haus.parse("T(\"" + "a".repeat(2047) + "\")"), s.decode("T", Haus.parse("T(\"" + "a".repeat(2047) + "\")")));
-    HausException x = fails(ErrorCode.RULE_REJECTED, () -> s.decode("T", Haus.parse("T(\"" + "a".repeat(2046) + "\")")));
+    assertEquals(Haus.parse("T(\"" + "a".repeat(63) + "\")"), s.decode("T", Haus.parse("T(\"" + "a".repeat(63) + "\")")).value());
+    HausException x = fails(ErrorCode.RULE_REJECTED, () -> s.decode("T", Haus.parse("T(\"" + "a".repeat(62) + "\")")));
     assertEquals("short", x.reason());
     fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse("type T = closed < T String >\n  by \"test\"\n  where T(s): len(s)"
         + terms + " + -1 > 0\n  ok T(\"a\")\n  bad T(\"b\")\n"));
@@ -177,7 +177,7 @@ class RuleLanguageTest {
   @Test
   void schemasWithoutRulesAreUnchanged() {
     Schema s = Schema.parse("type P = closed < P Int32 >\ntype D = { at: P }");
-    assertEquals(Haus.parse("{ at: P(-1) }"), s.decode("D", Haus.parse("{ at: P(-1) }")));
+    assertEquals(Haus.parse("{ at: P(-1) }"), s.decode("D", Haus.parse("{ at: P(-1) }")).value());
     assertNull(s.type("P").typ().inst.typeRule);
   }
 }

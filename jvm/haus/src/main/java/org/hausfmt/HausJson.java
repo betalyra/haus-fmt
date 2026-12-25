@@ -1,5 +1,6 @@
 package org.hausfmt;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
 
@@ -14,9 +15,9 @@ import java.util.List;
  * Value back = HausJson.fromHausJson(json);   // equal to v
  * }</pre>
  *
- * <p>Readers accept I-JSON (RFC 7493): UTF-8, no duplicate member names, no unpaired surrogates.
- * Numbers keep their exact text, never a float. The limits of spec §7 count the haus value: a
- * string's characters after its escapes, bytes as two characters a byte.
+ * <p>Readers accept JSON (RFC 8259) in UTF-8 without duplicate member names and unpaired
+ * surrogates. Numbers keep their exact text, never a float. The text limit of spec §7.2 is that of
+ * the JSON text, counted as it is written; the depth limit is that of the haus value.
  */
 public final class HausJson {
   private HausJson() {}
@@ -36,12 +37,12 @@ public final class HausJson {
 
   /** {@link #importJson(String)} with limits: the depth limit is the JSON nesting. */
   public static Value importJson(String json, Limits limits) {
-    return JsonReader.read(Source.of(json), limits, JsonReader.Mode.IMPORT, true);
+    return JsonReader.read(Source.of(json, limits), limits, JsonReader.Mode.IMPORT, true);
   }
 
   /** {@link #importJson(String)} of UTF-8 bytes. */
   public static Value importJson(byte[] json, Limits limits) {
-    return JsonReader.read(new Source(json), limits, JsonReader.Mode.IMPORT, true);
+    return JsonReader.read(Source.of(json, limits), limits, JsonReader.Mode.IMPORT, true);
   }
 
   // ── Self-describing JSON (§16.2) ──
@@ -49,13 +50,20 @@ public final class HausJson {
   /**
    * Writes a value as self-describing JSON in its envelope, {@code {"_haus":1,"_value":…}}, on one
    * line without spaces. Strings are written with controls, DEL, C1 and bidi controls and U+2028
-   * and U+2029 escaped. It applies no limits and can't fail (spec §11), but for a {@link
-   * Value.Secret} a schema decoded, which is no haus value: {@code cannot-encode}.
+   * and U+2029 escaped. It applies no limits: the JSON of a long value can be longer than a reader's
+   * text limit.
    */
   public static String toHausJson(Value value) {
-    StringBuilder b = new StringBuilder();
-    JsonWriter.appendEnvelope(b, value);
-    return b.toString();
+    return Output.text(out -> JsonWriter.envelope(out, value));
+  }
+
+  /**
+   * {@link #toHausJson(Value)}, written to {@code out} in pieces.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public static void toHausJson(Value value, Appendable out) throws IOException {
+    Output.to(out, o -> JsonWriter.envelope(o, value));
   }
 
   /**
@@ -69,69 +77,75 @@ public final class HausJson {
     return fromHausJson(json, Limits.DEFAULT);
   }
 
-  /** {@link #fromHausJson(String)} with limits, counted on the haus value read; the JSON nesting is limited to 4·d + 2. */
+  /** {@link #fromHausJson(String)} with limits; the JSON nesting is limited to 4·d + 2. */
   public static Value fromHausJson(String json, Limits limits) {
-    return fromHausJson(Source.of(json), limits, true);
+    return fromHausJson(Source.of(json, limits), limits, true);
   }
 
   /** {@link #fromHausJson(String)} of UTF-8 bytes. */
   public static Value fromHausJson(byte[] json, Limits limits) {
-    return fromHausJson(new Source(json), limits, true);
+    return fromHausJson(Source.of(json, limits), limits, true);
   }
 
   private static Value fromHausJson(Source src, Limits limits, boolean skipBom) {
     Value j = JsonReader.read(src, limits, JsonReader.Mode.SELF_DESCRIBING, skipBom);
-    return SelfDescribing.envelope(j, limits, "$");
+    return SelfDescribing.envelope(j, limits);
   }
 
   // ── JSON Lines (§16, "Streams") ──
 
   /**
    * Writes values as self-describing JSON Lines: an envelope per value, each followed by a line
-   * feed. An error names the value's index in its path, {@code $[3]}.
+   * feed.
    */
-  public static String toHausJsonLines(List<Value> values) {
-    StringBuilder b = new StringBuilder();
-    for (int i = 0; i < values.size(); i++) {
-      try {
-        Haus.check(values.get(i), Limits.DEFAULT);
-      } catch (HausException e) {
-        throw JsonLinesReader.inLine(e, i);
-      }
-      JsonWriter.appendEnvelope(b, values.get(i));
-      b.append('\n');
+  public static String toHausJsonLines(Iterable<? extends Value> values) {
+    return Output.text(out -> envelopes(out, values));
+  }
+
+  /**
+   * {@link #toHausJsonLines(Iterable)}, written to {@code out} in pieces.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public static void toHausJsonLines(Iterable<? extends Value> values, Appendable out) throws IOException {
+    Output.to(out, o -> envelopes(o, values));
+  }
+
+  private static void envelopes(Output out, Iterable<? extends Value> values) {
+    for (Value v : values) {
+      JsonWriter.envelope(out, v);
+      out.b.append('\n');
     }
-    return b.toString();
   }
 
   /** Reads a whole text of self-describing JSON Lines: every value, or the first error. */
   public static List<Value> fromHausJsonLines(String text) {
-    return JsonLinesReader.readAll(Source.utf8(text), hausJsonLine(Limits.DEFAULT));
+    return JsonLinesReader.readAll(text, Limits.DEFAULT, hausJsonLine(Limits.DEFAULT));
   }
 
   /** Reads a whole text of JSON Lines with the JSON import. */
   public static List<Value> importJsonLines(String text) {
-    return JsonLinesReader.readAll(Source.utf8(text), importLine(Limits.DEFAULT));
+    return JsonLinesReader.readAll(text, Limits.DEFAULT, importLine(Limits.DEFAULT));
   }
 
   /**
-   * A reader of self-describing JSON Lines from {@code in}, holding one line at a time; each value
-   * is read within {@code limits} (a line has no length limit of its own).
+   * A reader of self-describing JSON Lines from {@code in}, holding one line at a time; {@code
+   * limits} are those of each line and its value.
    */
-  public static JsonLinesReader hausJsonLinesReader(InputStream in, Limits limits) {
-    return new JsonLinesReader(in, hausJsonLine(limits));
+  public static JsonLinesReader<Value> hausJsonLinesReader(InputStream in, Limits limits) {
+    return new JsonLinesReader<>(in, limits, hausJsonLine(limits));
   }
 
   /** A reader of JSON Lines from {@code in} with the JSON import, as {@link #hausJsonLinesReader}. */
-  public static JsonLinesReader importJsonLinesReader(InputStream in, Limits limits) {
-    return new JsonLinesReader(in, importLine(limits));
+  public static JsonLinesReader<Value> importJsonLinesReader(InputStream in, Limits limits) {
+    return new JsonLinesReader<>(in, limits, importLine(limits));
   }
 
-  private static JsonLinesReader.Converter hausJsonLine(Limits limits) {
+  private static JsonLinesReader.Converter<Value> hausJsonLine(Limits limits) {
     return (line, index) -> fromHausJson(line, limits, index == 0);
   }
 
-  private static JsonLinesReader.Converter importLine(Limits limits) {
+  private static JsonLinesReader.Converter<Value> importLine(Limits limits) {
     return (line, index) -> JsonReader.read(line, limits, JsonReader.Mode.IMPORT, index == 0);
   }
 }

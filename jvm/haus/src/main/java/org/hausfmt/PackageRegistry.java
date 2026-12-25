@@ -1,9 +1,12 @@
 package org.hausfmt;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -26,15 +29,17 @@ final class PackageRegistry {
    * Collects the packages given and checks one package per name: two with one name are {@code
    * duplicate-package} unless their texts are the same, but that a package given by its directory
    * comes before one found in a folder; a package with an official package's name must be the
-   * built-in one.
+   * built-in one. Their files and the {@code bytes} of the sources' are within what a build has together.
    */
-  PackageRegistry(List<HausPackage> given, SchemaFiles files) {
+  PackageRegistry(List<HausPackage> given, SchemaFiles files, long bytes) {
     this.files = files;
     for (HausPackage p : HausPackage.official()) {
       byName.put(p.name(), p);
     }
-    List<HausPackage> all = new ArrayList<>();
-    collect(given, all, Collections.newSetFromMap(new IdentityHashMap<>()));
+    List<HausPackage> all = collect(given);
+    // A directory given twice is read once (spec §13.3, packages.files.read-once).
+    Set<String> counted = new HashSet<>();
+    SchemaFiles.checkTexts(bytes + all.stream().filter(p -> counted.add(p.key)).mapToLong(p -> p.bytes).sum());
     // Packages given by their directories or as values first: they come before those found in folders.
     all.sort(Comparator.comparing(p -> p.inFolder));
     for (HausPackage p : all) {
@@ -59,13 +64,23 @@ final class PackageRegistry {
     }
   }
 
-  private static void collect(List<HausPackage> ps, List<HausPackage> out, Set<HausPackage> seen) {
-    for (HausPackage p : ps) {
+  /** The packages given and those their bundles hold, each once, a bundle's after it. */
+  private static List<HausPackage> collect(List<HausPackage> given) {
+    Set<HausPackage> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    List<HausPackage> out = new ArrayList<>();
+    ArrayDeque<Iterator<HausPackage>> work = new ArrayDeque<>(List.of(given.iterator()));
+    while (!work.isEmpty()) {
+      if (!work.peek().hasNext()) {
+        work.pop();
+        continue;
+      }
+      HausPackage p = work.peek().next();
       if (seen.add(p)) {
         out.add(p);
-        collect(p.dependencies, out, seen);
+        work.push(p.dependencies.iterator());
       }
     }
+    return out;
   }
 
   /** A package's place, for a message. */
