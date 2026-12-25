@@ -10,6 +10,8 @@ support. Every step that can fail gives a `Result`; nothing throws.
 npm install @haus-fmt/haus
 ```
 
+In Node it needs version 24 or later.
+
 Most applications are better served by [`@haus-fmt/effect`](../effect), which
 builds on this package. Use this one when you want nothing else, or to build
 your own layer on it.
