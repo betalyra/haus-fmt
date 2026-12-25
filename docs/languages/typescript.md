@@ -28,6 +28,8 @@ It never decides anything about haus itself: parsing, schema files, packages, ru
 npm install @haus-fmt/haus
 ```
 
+In Node it needs version 24 or later.
+
 ## Read and write
 
 ```ts

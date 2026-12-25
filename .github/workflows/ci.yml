@@ -297,8 +297,8 @@ jobs:
       - name: The skill's cheat sheet is up to date
         run: node claude-plugin/scripts/sync.ts --check
 
-  # The packages state no minimum ("engines"); the job above runs the newest Node. 24 is the oldest maintained
-  # line on which every test passes: on 22, decoding at MAX_SUPPORTED_DEPTH needs more than the default stack.
+  # The oldest Node the packages take ("engines"); the job above runs the newest. 22 is too old: decoding at
+  # MAX_SUPPORTED_DEPTH needs more than its default stack.
   typescript-minimum:
     name: TypeScript (Node 24)
     needs: changes
@@ -316,6 +316,11 @@ jobs:
           node-version: "24"
           cache: pnpm
           cache-dependency-path: typescript/pnpm-lock.yaml
+      - name: It is the minimum version
+        run: |
+          for p in haus effect import; do
+            node -e 'const { engines } = require(process.argv[1]); if (engines.node !== ">=" + process.versions.node.split(".")[0]) throw new Error(`${process.argv[1]}: ${engines.node}`)' "./typescript/packages/$p/package.json"
+          done
       - name: Build and test
         working-directory: typescript
         run: |
