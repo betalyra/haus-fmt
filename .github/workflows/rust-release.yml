@@ -6,10 +6,18 @@
 # their own, which the npm release PR sets (typescript/scripts/sync-versions.mts;
 # -net's is in its package.haus).
 #
+# The build job tests, and packages the crates (cargo builds each from its
+# package). The publish job, the only one crates.io gives a token, uploads
+# those packages: it compiles nothing and runs no code of this repository.
+#
 # Trusted publishing: crates-io-auth-action exchanges this workflow's OIDC token
 # for a crates.io token that lives 30 minutes, so no token is stored. Each crate
 # lists this repository, this file and the environment crates-io as its trusted
 # publisher (on crates.io, the crate's settings). See PUBLISHING.md.
+#
+# Run by hand, it is a trial by default: the build job alone, with every crate
+# packaged, published already or not. Without "dry-run" it releases, e.g. to
+# finish a partial release: published versions are skipped.
 name: Rust release
 
 on:
@@ -20,8 +28,12 @@ on:
       - "rust/*/Cargo.toml"
       - "extensions/*/Cargo.toml"
       - ".github/workflows/rust-release.yml"
-  # A re-run, e.g. to finish a partial release: published versions are skipped.
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only test and package: publish nothing"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -37,26 +49,31 @@ env:
   USER_AGENT: "haus-fmt release workflow (github.com/betalyra/haus-fmt)"
 
 jobs:
-  release:
+  build:
+    name: Test and package
     runs-on: ubuntu-latest
-    environment: crates-io
-    permissions:
-      contents: read
-      id-token: write
     outputs:
-      crates: ${{ steps.new.outputs.crates }}
-      cli-version: ${{ steps.new.outputs.cli-version }}
+      # The packages, a line each, in the order to publish them: SHA256 CRATE VERSION. Empty: nothing to publish.
+      crates: ${{ steps.package.outputs.crates }}
+      # The new version of the command line, if it has one.
+      cli-version: ${{ steps.package.outputs.cli-version }}
     defaults:
       run:
         working-directory: rust
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
       - name: Which versions are new?
         id: new
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           versions=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "\(.name) \(.version)"')
           new=""
@@ -65,34 +82,101 @@ jobs:
             [ -n "$version" ] || { echo "$crate isn't in the workspace"; exit 1; }
             status=$(curl -s -o /dev/null -w '%{http_code}' -A "$USER_AGENT" "https://crates.io/api/v1/crates/$crate/$version")
             case "$status" in
-              200) echo "$crate $version: on crates.io already" ;;
-              404) echo "$crate $version: new"; new="$new $crate" ;;
+              200) echo "$crate $version: on crates.io already"; [ "$DRY_RUN" = true ] || continue ;;
+              404) echo "$crate $version: new" ;;
               *) echo "$crate $version: crates.io answered $status"; exit 1 ;;
             esac
+            new="$new$crate $version"$'\n'
           done
-          echo "crates=${new# }" >> "$GITHUB_OUTPUT"
-          echo "cli-version=$(awk '$1 == "haus-fmt-cli" { print $2 }' <<< "$versions")" >> "$GITHUB_OUTPUT"
+          { echo "crates<<END"; printf %s "$new"; echo "END"; } >> "$GITHUB_OUTPUT"
       - name: Test
         if: steps.new.outputs.crates != ''
         run: cargo test --workspace --all-features
-      - uses: rust-lang/crates-io-auth-action@v1
-        if: steps.new.outputs.crates != ''
-        id: auth
-      - name: Publish
+      # In one call, so that a crate builds against the packages of the others, not yet on crates.io.
+      - name: Package
+        id: package
         if: steps.new.outputs.crates != ''
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
           NEW: ${{ steps.new.outputs.crates }}
         run: |
-          for crate in $NEW; do
-            cargo publish -p "$crate"
-          done
+          mkdir "$RUNNER_TEMP/crates"
+          cargo package $(awk '{ print "-p", $1 }' <<< "$NEW")
+          echo "crates<<END" >> "$GITHUB_OUTPUT"
+          while read -r crate version; do
+            cp "target/package/$crate-$version.crate" "$RUNNER_TEMP/crates/"
+            sha256=$(sha256sum "target/package/$crate-$version.crate" | cut -d ' ' -f 1)
+            echo "$sha256 $crate $version" | tee -a "$GITHUB_OUTPUT"
+          done <<< "$NEW"
+          echo "END" >> "$GITHUB_OUTPUT"
+          echo "cli-version=$(awk '$1 == "haus-fmt-cli" { print $2 }' <<< "$NEW")" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.package.outputs.crates != ''
+        with:
+          name: crates
+          path: ${{ runner.temp }}/crates/*.crate
+          if-no-files-found: error
+
+  publish:
+    name: Publish to crates.io
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.crates != ''
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+    env:
+      CRATES_BUILT: ${{ needs.build.outputs.crates }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: crates
+          path: crates
+      - name: Check the packages
+        run: |
+          [ "$(ls crates | sort)" = "$(awk '{ print $2 "-" $3 ".crate" }' <<< "$CRATES_BUILT" | sort)" ] || { echo "not the files that were built:"; ls crates; exit 1; }
+          while read -r sha256 crate version; do
+            echo "$sha256  crates/$crate-$version.crate" | sha256sum --check
+          done <<< "$CRATES_BUILT"
+      # The runner's Rust can be older than the crates' rust-version.
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      # cargo can't upload a .crate file, only package a directory: the unpacked package, whose Cargo.toml is
+      # the one cargo wrote for the registry (no workspace, no paths). It refuses two files of its own making,
+      # the original manifest and the git commit, so those are set aside; and our own crates leave Cargo.lock,
+      # since their checksums there are of the build job's files (cargo puts them back, the others stay locked).
+      # --no-verify: no build, so no build script or macro of a dependency runs here. What cargo would upload
+      # is compared with what was built first.
+      - name: Publish
+        env:
+          TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/target
+        run: |
+          mkdir unpacked aside again
+          while read -r _ crate version; do
+            name="$crate-$version"
+            status=$(curl -s -o /dev/null -w '%{http_code}' -A "$USER_AGENT" "https://crates.io/api/v1/crates/$crate/$version")
+            if [ "$status" = 200 ]; then echo "$name: on crates.io already"; continue; fi
+            tar -xzf "crates/$name.crate" -C unpacked
+            mkdir "aside/$name"
+            mv "unpacked/$name/Cargo.toml.orig" "unpacked/$name/.cargo_vcs_info.json" "unpacked/$name/Cargo.lock" "aside/$name/"
+            awk 'BEGIN { RS = ""; ORS = "\n\n" } !/\nname = "haus-fmt/' "aside/$name/Cargo.lock" > "unpacked/$name/Cargo.lock"
+            cargo package --no-verify --manifest-path "unpacked/$name/Cargo.toml" < /dev/null
+            tar -xzf "$CARGO_TARGET_DIR/package/$name.crate" -C again
+            diff -r --exclude=Cargo.toml.orig --exclude=Cargo.lock "unpacked/$name" "again/$name"
+            grep -v '^checksum' "aside/$name/Cargo.lock" > built.lock
+            grep -v '^checksum' "again/$name/Cargo.lock" > again.lock
+            diff built.lock again.lock
+            CARGO_REGISTRY_TOKEN="$TOKEN" cargo publish --no-verify --manifest-path "unpacked/$name/Cargo.toml" < /dev/null
+          done <<< "$CRATES_BUILT"
 
   # A new haus-fmt-cli also gets its binaries, installers and Homebrew formula:
   # the dist workflow, which tags the release haus-fmt-cli-vX.Y.Z.
   cli:
-    needs: release
-    if: contains(format(' {0} ', needs.release.outputs.crates), ' haus-fmt-cli ')
+    name: Start the command line's release
+    needs: [build, publish]
+    if: needs.build.outputs.cli-version != ''
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -100,5 +184,5 @@ jobs:
       - name: Start the command line's release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: haus-fmt-cli-v${{ needs.release.outputs.cli-version }}
+          TAG: haus-fmt-cli-v${{ needs.build.outputs.cli-version }}
         run: gh workflow run haus-fmt-cli-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f tag="$TAG"

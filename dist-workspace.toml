@@ -38,3 +38,13 @@ dispatch-releases = true
 # Steps run before each build: an up-to-date Rust (the runners' can be older
 # than rust-version).
 github-build-setup = "../build-setup.yml"
+
+# The actions of the generated workflow, pinned to commits as the other
+# workflows' are (.github/dependabot.yml leaves this one out: dist refuses a
+# workflow it didn't write). To update one: `git ls-remote --tags
+# https://github.com/<action>`, the commit here, then `dist generate`.
+[dist.github-action-commits]
+"actions/checkout" = "d23441a48e516b6c34aea4fa41551a30e30af803" # v6.1.0
+"actions/upload-artifact" = "cf430e030ddbb5b0abf93d22962f4752f3646cd9" # v7.0.2
+"actions/download-artifact" = "9000827ccba6bdab643e8b6fd33ac0654aef8333" # v8.0.2
+"actions/attest" = "1e69f48acb82d1966a394da916b4c1698aa569d6" # v4.2.2

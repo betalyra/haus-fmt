@@ -5,6 +5,16 @@
 #     from a subdirectory of a repository), with its hash in the notes;
 #   - libhaus for a few targets, static and shared, with haus.h and haus.pc.
 # Nothing else is published: there is no Zig package registry.
+#
+# libhaus is built ReleaseSafe, the mode CI tests: a bug that Zig's checks
+# catch (an overflow, an index out of bounds) stops the program, where
+# ReleaseFast would go on with undefined behaviour in the caller's process.
+#
+# The build job tests and builds, and may only read; the release job, which
+# may write to the repository, runs nothing but `gh`.
+#
+# Run by hand, it is a trial by default: the build job alone, of the tag
+# given, or of the branch it is run on.
 name: Zig release
 
 on:
@@ -12,63 +22,111 @@ on:
     tags: ["zig-v*"]
   workflow_dispatch:
     inputs:
+      dry-run:
+        description: "Only test and build: no GitHub release"
+        type: boolean
+        default: true
       tag:
-        description: "An existing tag zig-vX.Y.Z to build the release of"
-        required: true
+        description: "An existing tag zig-vX.Y.Z to build the release of (a trial needs none)"
+        required: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  build:
+    name: Test and build
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      # The hash a dependent's build.zig.zon records.
+      hash: ${{ steps.package.outputs.hash }}
+      # The files, as sha256sum lists them.
+      sha256: ${{ steps.sums.outputs.sha256 }}
     env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+      TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
           ref: ${{ env.TAG }}
-      - uses: mlugg/setup-zig@v2.2.1
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
       - name: The tag's version is the package's
+        id: version
         run: |
-          version="${TAG#zig-v}"
-          grep -q "\.version = \"$version\"" zig/build.zig.zon || { echo "zig/build.zig.zon is not version $version"; exit 1; }
+          version=$(sed -n 's/^ *\.version = "\(.*\)",$/\1/p' zig/build.zig.zon)
+          [ -n "$version" ] || { echo "no version in zig/build.zig.zon"; exit 1; }
+          if [ -n "$TAG" ] && [ "$TAG" != "zig-v$version" ]; then echo "$TAG: zig/build.zig.zon is version $version"; exit 1; fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Test
         working-directory: zig
         run: |
-          zig build test -Doptimize=ReleaseSafe --summary all
+          zig build test -Doptimize=ReleaseSafe -Dcpu=baseline --summary all
           zig build examples
       - name: The package
+        id: package
         run: |
           mkdir -p dist
           git archive --format=tar.gz --prefix="haus-zig-$VERSION/" "HEAD:zig" > "dist/haus-zig-$VERSION.tar.gz"
-          # The hash a dependent's build.zig.zon records.
-          (cd "$RUNNER_TEMP" && zig init -m >/dev/null && zig fetch "$GITHUB_WORKSPACE/dist/haus-zig-$VERSION.tar.gz") > dist/hash.txt
-          cat dist/hash.txt
+          hash=$(cd "$RUNNER_TEMP" && zig init -m > /dev/null && zig fetch "$GITHUB_WORKSPACE/dist/haus-zig-$VERSION.tar.gz")
+          echo "hash=$hash" | tee -a "$GITHUB_OUTPUT"
       - name: libhaus for each target
         working-directory: zig
         run: |
           for target in x86_64-linux-gnu aarch64-linux-gnu x86_64-linux-musl aarch64-macos x86_64-macos x86_64-windows-gnu aarch64-windows-gnu; do
             for linkage in static dynamic; do
               prefix="$RUNNER_TEMP/libhaus-$VERSION-$target-$linkage"
-              zig build install -Doptimize=ReleaseFast -Dcpu=baseline -Dtarget="$target" -Dlinkage="$linkage" --prefix "$prefix"
+              zig build install -Doptimize=ReleaseSafe -Dcpu=baseline -Dtarget="$target" -Dlinkage="$linkage" --prefix "$prefix"
               cp LICENSE "$prefix/"
               tar -C "$RUNNER_TEMP" -czf "$GITHUB_WORKSPACE/dist/libhaus-$VERSION-$target-$linkage.tar.gz" "libhaus-$VERSION-$target-$linkage"
             done
           done
           ls -l "$GITHUB_WORKSPACE/dist"
-      - name: The GitHub release
+      - name: Checksums
+        id: sums
+        working-directory: dist
+        run: |
+          { echo "sha256<<END"; sha256sum *.tar.gz; echo "END"; } | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: zig-release
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: The GitHub release
+    needs: build
+    if: github.event_name == 'push' || (!inputs.dry-run && inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: zig-release
+          path: dist
+      - name: Check the files
+        working-directory: dist
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          sha256sum --check <<< "$SHA256"
+          [ "$(ls | sort)" = "$(awk '{ print $2 }' <<< "$SHA256" | sort)" ] || { echo "not the files that were built:"; ls; exit 1; }
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          HASH: ${{ needs.build.outputs.hash }}
         run: |
-          hash="$(cat dist/hash.txt)"
-          url="https://github.com/${{ github.repository }}/releases/download/$TAG/haus-zig-$VERSION.tar.gz"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/haus-zig-$VERSION.tar.gz"
           notes="The Zig binding $VERSION (Zig 0.17.1).
 
           zig fetch --save=haus $url
 
-          Hash: \`$hash\`. libhaus (the C ABI, include/haus.h) is attached for several targets, static and shared."
-          gh release create "$TAG" dist/*.tar.gz --title "Zig binding $VERSION" --notes "$notes" --verify-tag
+          Hash: \`$HASH\`. libhaus (the C ABI, include/haus.h) is attached for several targets, static and shared."
+          gh release create "$TAG" dist/*.tar.gz --repo "$GITHUB_REPOSITORY" --title "Zig binding $VERSION" --notes "$notes" --verify-tag

@@ -1,18 +1,20 @@
 # A release of the VS Code extension (editors/vscode). A push to main that
 # changes editors/vscode/package.json publishes, when its version isn't on the
 # Visual Studio Marketplace yet: bumping the version in a PR is the decision to
-# release. It typechecks, packages the extension, publishes the .vsix, and makes
-# a GitHub release with it, tagged vscode-vX.Y.Z.
+# release. The build job typechecks and packages the extension, the publish job
+# uploads that .vsix, and the last one makes a GitHub release with it, tagged
+# vscode-vX.Y.Z.
 #
-# No secret: the job signs in to Microsoft Entra with this workflow's OIDC
-# token (an app registration with a federated credential for the environment
-# vscode-marketplace), and that app is a member of the Marketplace publisher
-# betalyra. The environment holds AZURE_CLIENT_ID and AZURE_TENANT_ID as
-# variables. See PUBLISHING.md.
+# No secret: the publish job signs in to Microsoft Entra with this workflow's
+# OIDC token (an app registration with a federated credential for the
+# environment vscode-marketplace), and that app is a member of the Marketplace
+# publisher betalyra. The environment holds AZURE_CLIENT_ID and AZURE_TENANT_ID
+# as variables. See PUBLISHING.md.
 #
-# Run by hand: "whoami" prints the app's Marketplace user ID (what the
-# publisher's member list takes); otherwise it releases main's version if
-# it's new, e.g. to finish a failed release.
+# Run by hand, it is a trial by default: the build job alone, whether the
+# version is new or not. Without "dry-run" it releases main's version if it's
+# new, e.g. to finish a failed release. "whoami" only prints the app's
+# Marketplace user ID (what the publisher's member list takes).
 name: VS Code release
 
 on:
@@ -21,14 +23,17 @@ on:
     paths: ["editors/vscode/package.json"]
   workflow_dispatch:
     inputs:
+      dry-run:
+        description: "Only typecheck and package: publish nothing"
+        type: boolean
+        default: true
       whoami:
         description: "Only print the app's Marketplace user ID"
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
   group: vscode-release
@@ -42,11 +47,13 @@ env:
 
 jobs:
   whoami:
-    if: github.event_name == 'workflow_dispatch' && inputs.whoami
+    if: inputs.whoami
     runs-on: ubuntu-latest
     environment: vscode-marketplace
+    permissions:
+      id-token: write
     steps:
-      - uses: azure/login@v2
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
@@ -56,22 +63,26 @@ jobs:
           az rest -u https://app.vssps.visualstudio.com/_apis/profile/profiles/me --resource "$MARKETPLACE_RESOURCE" \
             --query '{id: id, displayName: displayName}'
 
-  release:
-    if: github.event_name == 'push' || !inputs.whoami
+  build:
+    name: Typecheck and package
+    if: ${{ !inputs.whoami }}
     runs-on: ubuntu-latest
-    environment: vscode-marketplace
-    permissions:
-      contents: write
-      id-token: write
+    outputs:
+      # The version to publish; empty: nothing to publish.
+      version: ${{ steps.version.outputs.version }}
+      # The SHA-256 of haus.vsix.
+      sha256: ${{ steps.package.outputs.sha256 }}
     defaults:
       run:
         working-directory: editors/vscode
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -80,40 +91,104 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Is this version new?
         id: version
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           version=$(node -p 'require("./package.json").version')
-          echo "VERSION=$version" >> "$GITHUB_ENV"
           # Fails the job when the Marketplace doesn't answer, rather than taking the version for new.
           published=$(pnpm exec vsce show betalyra.haus --json | jq -r '.versions[].version')
           [ -n "$published" ] || { echo "no versions from the Marketplace"; exit 1; }
           echo "On the Marketplace: $(echo $published)"
           if printf '%s\n' "$published" | grep -qxF "$version"; then
-            echo "$version is on the Marketplace already: nothing to release"
-            echo "new=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "new=true" >> "$GITHUB_OUTPUT"
+            echo "$version is on the Marketplace already"
+            [ "$DRY_RUN" = true ] || exit 0
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Typecheck
-        if: steps.version.outputs.new == 'true'
+        if: steps.version.outputs.version != ''
         run: pnpm typecheck
       - name: Package
-        if: steps.version.outputs.new == 'true'
-        run: pnpm package
-      - uses: azure/login@v2
-        if: steps.version.outputs.new == 'true'
+        id: package
+        if: steps.version.outputs.version != ''
+        run: |
+          pnpm package
+          echo "sha256=$(sha256sum haus.vsix | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.version.outputs.version != ''
+        with:
+          name: vsix
+          path: editors/vscode/haus.vsix
+          if-no-files-found: error
+
+  publish:
+    name: Publish to the Marketplace
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.version != ''
+    runs-on: ubuntu-latest
+    environment: vscode-marketplace
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # The exception to "the publishing job installs nothing": only vsce can upload an extension with an Entra
+      # sign-in. It comes from the lockfile, with its hashes; no install script runs, and none of the
+      # extension's own code is checked out, only the three files that name vsce's version.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /editors/vscode/package.json
+            /editors/vscode/pnpm-lock.yaml
+            /editors/vscode/pnpm-workspace.yaml
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install vsce
+        working-directory: editors/vscode
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vsix
+          path: vsix
+      - name: Check the .vsix
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          echo "$SHA256  vsix/haus.vsix" | sha256sum --check
+          packed=$(unzip -p vsix/haus.vsix extension/package.json | jq -r '"\(.publisher).\(.name) \(.version)"')
+          [ "$packed" = "betalyra.haus $VERSION" ] || { echo "it is $packed, not betalyra.haus $VERSION"; exit 1; }
+      - uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
       - name: Publish to the Marketplace
-        if: steps.version.outputs.new == 'true'
-        run: pnpm exec vsce publish --azure-credential --packagePath haus.vsix
-      - name: The GitHub release, tagged vscode-vX.Y.Z
-        if: steps.version.outputs.new == 'true'
+        working-directory: editors/vscode
+        run: pnpm exec vsce publish --azure-credential --packagePath ../../vsix/haus.vsix
+
+  github-release:
+    name: The GitHub release, tagged vscode-vX.Y.Z
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vsix
+      - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
+          SHA256: ${{ needs.build.outputs.sha256 }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          cp haus.vsix "haus-$VERSION.vsix"
-          gh release create "vscode-v$VERSION" "haus-$VERSION.vsix" --target "$GITHUB_SHA" \
+          echo "$SHA256  haus.vsix" | sha256sum --check
+          mv haus.vsix "haus-$VERSION.vsix"
+          gh release create "vscode-v$VERSION" "haus-$VERSION.vsix" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "VS Code extension $VERSION" \
             --notes "The haus extension for VS Code $VERSION: https://marketplace.visualstudio.com/items?itemName=betalyra.haus"

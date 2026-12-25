@@ -24,7 +24,7 @@ exe.root_module.addImport("haus", haus.module("haus"));
 For C, build the library from [`zig/`](https://github.com/betalyra/haus-fmt/tree/main/zig) in the repository:
 
 ```sh
-zig build -Doptimize=ReleaseFast    # zig-out/lib/libhaus.a, zig-out/include/haus.h, a pkg-config file
+zig build -Doptimize=ReleaseSafe    # zig-out/lib/libhaus.a, zig-out/include/haus.h, a pkg-config file
 cc app.c $(PKG_CONFIG_PATH=zig-out/lib/pkgconfig pkg-config --cflags --libs haus)
 ```
 

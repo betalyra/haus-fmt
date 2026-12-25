@@ -16,6 +16,12 @@ pub fn build(b: *std.Build) void {
     // file. Static by default (`-Dlinkage=dynamic` for the shared library).
     // Dependents link `dep.artifact("haus")`.
     const linkage = b.option(std.builtin.LinkMode, "linkage", "libhaus: static (default) or dynamic") orelse .static;
+    // Under a sanitizer or Valgrind the library allocates with malloc, whose
+    // blocks they watch (.github/workflows/sanitizers.yml); else with Zig's
+    // allocator, which needs no libc.
+    const malloc = b.option(bool, "malloc", "libhaus allocates with malloc, to test it under a sanitizer (default false)") orelse false;
+    const c_options = b.addOptions();
+    c_options.addOption(bool, "malloc", malloc);
     const c_module = b.createModule(.{
         .root_source_file = b.path("src/c_api.zig"),
         .target = target,
@@ -23,7 +29,11 @@ pub fn build(b: *std.Build) void {
         // Position-independent, so that a C program built as PIE (the
         // default of most Linux compilers) can link the static library.
         .pic = true,
-        .imports = &.{.{ .name = "haus", .module = haus }},
+        .link_libc = if (malloc) true else null,
+        .imports = &.{
+            .{ .name = "haus", .module = haus },
+            .{ .name = "c_options", .module = c_options.createModule() },
+        },
     });
     const c_lib = b.addLibrary(.{
         .name = "haus",

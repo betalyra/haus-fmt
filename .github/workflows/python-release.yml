@@ -14,6 +14,10 @@
 # repository, this file and the environment pypi as its trusted publisher (on
 # pypi.org, the project's Publishing settings; for a project that doesn't
 # exist yet, a pending publisher). See PUBLISHING.md.
+#
+# Run by hand, it is a trial by default: everything is built and tested,
+# published already or not, and nothing uploaded. Without "dry-run" it
+# releases, e.g. to finish a partial release: published versions are skipped.
 name: Python release
 
 on:
@@ -22,8 +26,12 @@ on:
     paths:
       - "python/pyproject.toml"
       - ".github/workflows/python-release.yml"
-  # A re-run, e.g. to finish a partial release: published versions are skipped.
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only build and test: publish nothing"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -40,27 +48,32 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
+      # The versions to publish, a line each: NAME VERSION. Empty: nothing to publish.
       new: ${{ steps.build.outputs.new }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10.3.3
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
       - name: Test and build the new versions
         id: build
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           new=""
           for dir in $PROJECTS; do
             read -r name version < <(python3 -c 'import tomllib,sys; p=tomllib.load(open(sys.argv[1],"rb"))["project"]; print(p["name"], p["version"])' "$dir/pyproject.toml")
             status=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/$name/$version/json")
             case "$status" in
-              200) echo "$name $version: on PyPI already"; continue ;;
+              200) echo "$name $version: on PyPI already"; [ "$DRY_RUN" = true ] || continue ;;
               404) echo "$name $version: new" ;;
               *) echo "$name $version: PyPI answered $status"; exit 1 ;;
             esac
             (cd "$dir" && uv run pytest -q && uv build --out-dir "$GITHUB_WORKSPACE/dist")
-            new="$new $name"
+            new="$new$name $version"$'\n'
           done
-          echo "new=${new# }" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+          { echo "new<<END"; printf %s "$new"; echo "END"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.build.outputs.new != ''
         with:
           name: dist
@@ -86,12 +99,14 @@ jobs:
           - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
           - { name: windows-x64, os: windows-latest, target: x64 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - if: runner.os != 'Linux'
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - uses: PyO3/maturin-action@v1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: python
           target: ${{ matrix.target }}
@@ -99,7 +114,7 @@ jobs:
           maturin-version: "1.16.0"
           rust-toolchain: stable
           args: --release --locked --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wheel-${{ matrix.name }}
           path: python/dist/*.whl
@@ -123,11 +138,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.11"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: wheel-${{ matrix.name }}
           path: wheels
@@ -143,21 +160,36 @@ jobs:
   # built and tested; `skip-existing` lets a re-run finish a partial upload.
   publish:
     needs: [build, test-wheels]
-    if: needs.build.outputs.new != ''
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.new != ''
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist
           path: dist/
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: wheel-*
           path: dist/
           merge-multiple: true
-      - uses: pypa/gh-action-pypi-publish@release/v1
+      # Per version the sdist, the pure wheel and the five native ones, and nothing else.
+      - name: Check the files
+        env:
+          NEW: ${{ needs.build.outputs.new }}
+        run: |
+          ls -l dist
+          expected=0
+          while read -r name version; do
+            file="${name//-/_}-$version"
+            [ -f "dist/$file.tar.gz" ] && [ -f "dist/$file-py3-none-any.whl" ] || { echo "no sdist or no pure wheel of $name $version"; exit 1; }
+            native=$(ls dist | grep -cE "^${file//./\\.}-cp311-abi3-(manylinux.*_x86_64|manylinux.*_aarch64|macosx.*_arm64|macosx.*_x86_64|win_amd64)\.whl$" || true)
+            [ "$native" = 5 ] || { echo "$native native wheels of $name $version, not 5"; exit 1; }
+            expected=$((expected + 7))
+          done <<< "$NEW"
+          [ "$(ls dist | wc -l)" -eq "$expected" ] || { echo "files that don't belong here"; exit 1; }
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           skip-existing: true

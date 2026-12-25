@@ -36,8 +36,9 @@ bundle=build/central-bundle-$version.zip
 echo "uploading $bundle"
 
 # USER_MANAGED (by hand): published when you press Publish in the portal.
-# AUTOMATIC (the release workflow): published once it is valid; the script
-# waits until Central says so.
+# AUTOMATIC: published once it is valid; the script waits until Central says
+# so, as the release workflow does (jvm-release.yml, which has these requests
+# itself: its publishing job checks nothing out).
 type=${CENTRAL_PUBLISHING_TYPE:-USER_MANAGED}
 api=https://central.sonatype.com/api/v1/publisher
 # The token goes to curl on stdin, not on its command line (base64 -w0 isn't
