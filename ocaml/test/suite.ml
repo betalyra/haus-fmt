@@ -51,6 +51,19 @@ let str v k = match field v k with Some (Value.String s) -> s | _ -> failwith ("
 let int_field v k = match field v k with Some (Value.Number n) -> Some (int_of_string n) | _ -> None
 let is_true v k = match field v k with Some (Value.Variant ("True", [], _)) -> true | _ -> false
 
+(* The values of a text that a stream reader gets in small pieces. *)
+let streamed text =
+  let rec pieces at sizes () =
+    if at >= String.length text then Seq.Nil
+    else
+      match sizes () with
+      | Seq.Nil -> Seq.Nil
+      | Seq.Cons (size, rest) ->
+          let n = min size (String.length text - at) in
+          Seq.Cons (String.sub text at n, pieces (at + n) rest)
+  in
+  List.of_seq (Stream.values (pieces 0 (Seq.cycle (List.to_seq [ 1; 2; 3; 5; 8; 13; 64 ]))))
+
 (* ── valid ── *)
 let valid () =
   let dir = Filename.concat root "valid" in
@@ -79,7 +92,7 @@ let valid () =
           let mine = Canonical.hash_all vs in
           check "valid-hash" base (h = mine) (fun () -> h ^ " vs " ^ mine);
           (* the stream reader, in chunks, gives the same values *)
-          let streamed = try Some (Stream.read_chunks text [ 1; 2; 3; 5; 8; 13; 64 ]) with _ -> None in
+          let streamed = try Some (streamed text) with _ -> None in
           check "valid-stream" base
             (match streamed with Some s -> List.length s = List.length vs && List.for_all2 (fun a b -> Canonical.equals a b) s vs | None -> false)
             (fun () -> "stream reader differs"))
@@ -97,7 +110,7 @@ let invalid () =
       | Some e -> check "invalid" base (e.code = want) (fun () -> Printf.sprintf "want %s got %s" want (Error.to_string e))
       | None -> check "invalid" base false (fun () -> "accepted; want " ^ want));
       (* the stream reader reports the same code (whole text and in chunks) *)
-      match code_of (fun () -> Stream.read_chunks text [ 1; 2; 3; 5; 8; 13; 64 ]) with
+      match code_of (fun () -> streamed text) with
       | Some e -> check "invalid-stream" base (e.code = want) (fun () -> Printf.sprintf "want %s got %s" want (Error.to_string e))
       | None -> check "invalid-stream" base false (fun () -> "accepted; want " ^ want))
     (files dir ".haus")
@@ -134,47 +147,67 @@ let equality () =
     (cases "equality/cases.haus")
 
 (* ── stream ── *)
+
+(* A case's text: a string, or a byte string where it isn't UTF-8. *)
+let text_of c = match field c "text" with Some (Value.Bytes b) -> b | _ -> str c "text"
+
 let splits text =
   let n = String.length text in
   [ [ text ]; List.init n (fun i -> String.make 1 text.[i]) ]
   @ List.init (max 0 (n - 1)) (fun k -> [ String.sub text 0 (k + 1); String.sub text (k + 1) (n - k - 1) ])
 
-let read_parts ?limits ?strict parts =
-  let r = Stream.create ?limits ?strict () in
-  let out = List.concat_map (Stream.push r) parts in
-  out @ Stream.finish r
+(* The values a reader gives for the pieces, in order, and its error. *)
+let read_parts ~limits ~strict parts =
+  let r = Stream.create ~limits ~strict () in
+  let out = ref [] in
+  let each v = out := v :: !out in
+  let error =
+    match
+      List.iter (fun part -> Stream.push r part each) parts;
+      Stream.finish r each
+    with
+    | () -> None
+    | exception Error.Haus_error e -> Some e
+  in
+  (List.rev !out, error)
 
 let same_values a b = List.length a = List.length b && List.for_all2 Canonical.equals a b
 
 let stream_limits () =
   List.iteri
     (fun i c ->
-      let text = str c "text" in
-      let limits = Limits.make ~max_value_length:(Option.get (int_field c "maxValueLength")) () in
+      let text = text_of c in
+      let limits = Limits.make ~max_text_length:(Option.get (int_field c "maxValueLength")) () in
       let strict = is_true c "strict" in
       let name = Printf.sprintf "#%d %S" i text in
       let expect = Option.get (field c "result") in
       List.iter
         (fun parts ->
-          let got = try Ok (read_parts ~limits ~strict parts) with Error.Haus_error e -> Error e in
+          let got, error = read_parts ~limits ~strict parts in
           let ok =
-            match (expect, got) with
-            | Value.Variant ("Ok", [ Value.Array (vs, _) ], _), Ok got -> same_values vs got
-            | Value.Variant ("Err", [ Value.String code ], _), Error e ->
+            match (expect, error) with
+            | Value.Variant ("Ok", [ Value.Array (vs, _) ], _), None -> same_values vs got
+            | Value.Variant ("Err", [ Value.String code ], _), Some e ->
                 e.code = code
+                && (match field c "before" with Some (Value.Array (vs, _)) -> same_values vs got | _ -> true)
                 && (match (int_field c "line", int_field c "column") with
                    | Some l, Some col -> e.place = Error.At (l, col)
                    | _ -> true)
             | _ -> false
           in
           check "stream" name ok (fun () ->
-              Printf.sprintf "split %s: %s" (String.concat "|" parts)
-                (match got with Ok vs -> "ok " ^ String.concat "," (List.map Canonical.canonical vs) | Error e -> Error.to_string e)))
+              Printf.sprintf "split %s: %s, %s" (String.concat "|" parts)
+                (String.concat "," (List.map Canonical.canonical got))
+                (match error with None -> "ok" | Some e -> Error.to_string e)))
         (splits text);
       match field c "whole" with
       | Some (Value.Variant ("Ok", [ Value.Array (vs, _) ], _)) ->
           check "stream" (name ^ " whole")
             (try same_values vs (Parser.parse_all text) with _ -> false)
+            (fun () -> "whole parse differs")
+      | Some (Value.Variant ("Err", [ Value.String code ], _)) ->
+          check "stream" (name ^ " whole")
+            (match code_of (fun () -> Parser.parse_all text) with Some e -> e.code = code | None -> false)
             (fun () -> "whole parse differs")
       | _ -> ())
     (cases "stream/limits.cases.haus")
@@ -182,7 +215,7 @@ let stream_limits () =
 let stream_document () =
   List.iteri
     (fun i c ->
-      let text = str c "text" in
+      let text = text_of c in
       let name = Printf.sprintf "#%d %S" i text in
       let got = try Ok (Parser.parse text) with Error.Haus_error e -> Error e in
       let ok =

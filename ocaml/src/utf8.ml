@@ -52,10 +52,17 @@ let decode s i =
 
 let add b cp = Buffer.add_utf_8_uchar b (Uchar.of_int cp)
 
+(* Where the ASCII characters from [i] on end, before [stop]. *)
+let ascii_end s i stop =
+  let i = ref i in
+  while !i < stop && Char.code (String.unsafe_get s !i) < 0x80 do incr i done;
+  !i
+
 (* The first byte of [s] that isn't UTF-8, if any. *)
 let first_invalid s =
   let n = String.length s in
   let rec go i =
+    let i = ascii_end s i n in
     if i >= n then None
     else match check s i n with Valid k -> go (i + k) | Invalid | Incomplete -> Some i
   in
@@ -63,11 +70,40 @@ let first_invalid s =
 
 let is_valid s = first_invalid s = None
 
-(* Code points in [s] (valid input). *)
-let length s =
+(* [s] with U+FFFD for each byte that belongs to no character. *)
+let repair s =
+  match first_invalid s with
+  | None -> s
+  | Some _ ->
+      let n = String.length s in
+      let b = Buffer.create n in
+      let rec go i =
+        if i < n then
+          match check s i n with
+          | Valid k -> Buffer.add_substring b s i k; go (i + k)
+          | Invalid | Incomplete -> Buffer.add_string b "\xEF\xBF\xBD"; go (i + 1)
+      in
+      go 0;
+      Buffer.contents b
+
+(* At most [n] bytes of [s], and no part of a character (valid input). *)
+let prefix s n =
+  let n = ref (min n (String.length s)) in
+  while !n > 0 && !n < String.length s && Char.code s.[!n] land 0xC0 = 0x80 do decr n done;
+  String.sub s 0 !n
+
+(* Code points that start in [s] from [from] to [upto] (valid input). *)
+let count s from upto =
   let n = ref 0 in
-  String.iter (fun c -> if Char.code c land 0xC0 <> 0x80 then incr n) s;
+  for i = from to upto - 1 do
+    if Char.code (String.unsafe_get s i) land 0xC0 <> 0x80 then incr n
+  done;
   !n
+
+let length s = count s 0 (String.length s)
+
+(* Whether a byte order mark stands at [i], before [stop]. *)
+let has_bom s i stop = i + 3 <= stop && s.[i] = '\xEF' && s.[i + 1] = '\xBB' && s.[i + 2] = '\xBF'
 
 (* The line and column of byte offset [upto] in [s]: lines end at LF, columns
    count code points (spec §8). *)

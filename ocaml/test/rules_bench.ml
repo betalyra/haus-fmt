@@ -54,7 +54,7 @@ let () =
   List.iter
     (fun ty ->
       let rule = List.assoc ty sc.rules in
-      let check s = Rule_eval.check rule (Decoded.Case (ty, [ Decoded.Str s ], false)) in
+      let check s = fst (Rule_eval.check rule (Decoded.Case (ty, [ Decoded.Str s ], false))) in
       let mine = List.filter_map (fun (t, s) -> if t = ty then Some s else None) all in
       let valid = Array.of_list (List.filter (fun s -> check s = None) mine) in
       let invalid = Array.of_list (List.filter (fun s -> check s <> None) mine) in

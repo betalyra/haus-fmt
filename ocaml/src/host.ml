@@ -35,7 +35,7 @@ end
 
 let time_rule name =
   match Ptbl.find_opt Schema.std_time name with
-  | Some { Types.body = Types.Builtin (Types.BTime (_, rule), []); _ } -> rule
+  | Some (Types.BTime (_, rule), _) -> rule
   | _ -> failwith ("Host: missing std/time rule for " ^ name)
 
 module Make_time (M : sig
@@ -48,7 +48,7 @@ end) : TEXT = struct
   let make text =
     if not (Utf8.is_valid text) then Error ("the text of a " ^ M.name ^ " is not valid UTF-8")
     else
-      match rule (Decoded.Case (M.name, [ Decoded.Str text ], false)) with
+      match fst (rule (Decoded.Case (M.name, [ Decoded.Str text ], false))) with
       | None -> Ok text
       | Some msg -> Error msg
 
@@ -70,14 +70,14 @@ module Uuid : TEXT = struct
   type t = string
 
   let rule =
-    match Ptbl.find_opt Schema.std_uuid "Uuid" with
-    | Some { Types.lang_rule = Some r; _ } -> r
+    match List.assoc_opt "Uuid" Schema.std_uuid_defs with
+    | Some { Types.rule = Some r; _ } -> r
     | _ -> failwith "Host: missing std/uuid rule for Uuid"
 
   let make text =
     if not (Utf8.is_valid text) then Error "the text of a Uuid is not valid UTF-8"
     else
-      match rule (Decoded.Case ("Uuid", [ Decoded.Str text ], false)) with
+      match fst (rule (Decoded.Case ("Uuid", [ Decoded.Str text ], false))) with
       | None -> Ok text
       | Some msg -> Error msg
 

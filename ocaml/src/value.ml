@@ -1,9 +1,6 @@
-(* haus values (spec §1). Each container records its size and depth (spec
-   §7, "Values built in code", "Size") when it is built: one addition per
-   part, so that a value whose parts are shared is counted as it is written
-   out, without walking it. *)
-
-module SSet = Set.Make (String)
+(* haus values (spec §1). Each container records its length and depth (spec
+   §7.2, §7.3) when it is built: one addition per part, so that a value whose
+   parts are shared is measured as it is written out, without walking it. *)
 
 type t =
   | Number of string
@@ -13,121 +10,107 @@ type t =
   | Record of (string * t) list * meta
   | Variant of string * t list * meta
 
-(* A container's size and depth in one integer: the size saturates at 2^40,
-   the depth at 2^20 - 1, far above any limit. *)
+(* A container's length and depth in one integer: the length saturates at
+   2^40, above any text a machine holds, the depth at 2^20 - 1. *)
 and meta = int
 
 let depth_bits = 20
 let depth_cap = (1 lsl depth_bits) - 1
-let size_cap = 1 lsl 40
-let pack size depth = (min size size_cap lsl depth_bits) lor min depth depth_cap
+let length_cap = 1 lsl 40
+let pack length depth = (min length length_cap lsl depth_bits) lor min depth depth_cap
 
-let size = function
-  | Number _ | String _ | Bytes _ -> 1
+let length = function
+  | Number n -> String.length n
+  | String s -> Escape.string_length s
+  | Bytes b -> 3 + (2 * String.length b)
   | Array (_, m) | Record (_, m) | Variant (_, _, m) -> m lsr depth_bits
 
 let depth = function
   | Number _ | String _ | Bytes _ -> 0
   | Array (_, m) | Record (_, m) | Variant (_, _, m) -> m land depth_cap
 
-(* One plus the parts' sizes, one plus the deepest part's depth (spec §7). *)
-let meta_of (parts : t list) =
-  let rec go s d = function [] -> pack (1 + s) (1 + d) | x :: r -> go (min size_cap (s + size x)) (max d (depth x)) r in
-  go 0 0 parts
+(* The length of a list of parts in brackets after [before] characters, and
+   its depth. Past [most] characters no part is looked at any more, so that
+   this ends for every list, one that holds itself included. *)
+let meta_of_parts most before xs =
+  let rec go sum deepest = function
+    | x :: rest when sum <= most -> go (sum + length x + 1) (max deepest (depth x)) rest
+    | _ -> pack (before + max 2 (sum + 1)) (1 + deepest)
+  in
+  go 0 0 xs
 
-let meta_of_fields (fs : (string * t) list) =
-  let rec go s d = function [] -> pack (1 + s) (1 + d) | (_, x) :: r -> go (min size_cap (s + size x)) (max d (depth x)) r in
+let meta_of_record most fs =
+  let rec go sum deepest = function
+    | (k, x) :: rest when sum <= most -> go (sum + Escape.key_length k + 1 + length x + 1) (max deepest (depth x)) rest
+    | _ -> pack (max 2 (sum + 1)) (1 + deepest)
+  in
   go 0 0 fs
 
+let meta_of_array most xs = meta_of_parts most 0 xs
+
 (* A tag alone is at depth 0; a record payload counts as one level with its
-   record, the shorter spelling `Tag { … }` (spec §7, "Nesting depth"). *)
-let meta_of_args (args : t list) =
-  match args with
-  | [] -> pack 1 0
-  | [ (Record _ as r) ] -> pack (1 + size r) (depth r)
-  | _ -> meta_of args
+   record, the shorter spelling `Tag { … }` (spec §7.3). *)
+let meta_of_variant most tag = function
+  | [] -> pack (String.length tag) 0
+  | [ (Record _ as r) ] -> pack (String.length tag + length r) (depth r)
+  | args -> meta_of_parts most (String.length tag) args
 
 let fail code message = raise (Error.Haus_error { code; message; place = Error.Nowhere })
+let is_tag = Escape.is_tag
+let is_ident = Escape.is_ident
 
-let is_tag s =
-  String.length s > 0
-  && (match s.[0] with 'A' .. 'Z' -> true | _ -> false)
-  && String.for_all (function 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' -> true | _ -> false) s
+(* ── the checks of values built in code (spec §7.2, §11) ── *)
 
-let is_ident s =
-  String.length s > 0
-  && (match s.[0] with 'a' .. 'z' | '_' -> true | _ -> false)
-  && String.for_all (function 'A' .. 'Z' | 'a' .. 'z' | '0' .. '9' | '_' -> true | _ -> false) s
+let check_text what s = if not (Utf8.is_valid s) then fail "cannot-encode" (what ^ " that isn't valid UTF-8")
 
-(* ── the checks of values built in code, with the default limits (spec §7) ── *)
+(* The most characters of a canonical form: two more are for the comma and
+   the line break that may follow it. *)
+let most (limits : Limits.t) = limits.max_text_length - 2
 
-let lim = Limits.default
+let check (limits : Limits.t) v =
+  let n = length v in
+  if n > most limits || n >= length_cap then
+    fail "text-too-long" (Printf.sprintf "written out, the value would be longer than %d characters" limits.max_text_length);
+  if depth v > limits.max_depth then
+    fail "nesting-too-deep" (Printf.sprintf "the value would be nested deeper than %d levels" limits.max_depth);
+  v
 
-let check_text what s =
-  if not (Utf8.is_valid s) then fail "cannot-encode" (what ^ " that isn't valid UTF-8")
-
-(* A text's length in characters, counted only when its bytes could be over. *)
-let over_length s = String.length s > lim.max_string_length && Utf8.length s > lim.max_string_length
-
-let check_container m =
-  if m land depth_cap > lim.max_depth then
-    fail "nesting-too-deep" (Printf.sprintf "the value would be nested deeper than %d levels" lim.max_depth);
-  if m lsr depth_bits > lim.max_nodes then
-    fail "too-many-nodes" (Printf.sprintf "the value would write more than %d values" lim.max_nodes)
-
-let number text =
-  match Number.normalize ~max_length:lim.max_number_length ~max_exponent:lim.max_exponent text with
-  | Ok n -> Number n
-  | Error "number-too-long" -> fail "number-too-long" (Printf.sprintf "a number literal longer than %d characters" lim.max_number_length)
-  | Error "exponent-too-large" -> fail "exponent-too-large" (Printf.sprintf "an exponent larger than %d" lim.max_exponent)
+let number ?(limits = Limits.default) text =
+  match Number.normalize ~max_length:limits.max_number_length ~max_exponent:limits.max_exponent text with
+  | Ok n -> check limits (Number n)
+  | Error "number-too-long" ->
+      fail "number-too-long" (Printf.sprintf "a number literal longer than %d characters" limits.max_number_length)
+  | Error "exponent-too-large" -> fail "exponent-too-large" (Printf.sprintf "an exponent larger than %d" limits.max_exponent)
   | Error _ -> fail "invalid-number" ("not a number literal: " ^ Error.quote text)
 
-let string s =
+let string ?(limits = Limits.default) s =
   check_text "a string" s;
-  if over_length s then fail "string-too-long" (Printf.sprintf "a string longer than %d characters" lim.max_string_length);
-  String s
+  check limits (String s)
 
-let bytes b =
-  if 2 * String.length b > lim.max_string_length then
-    fail "string-too-long" (Printf.sprintf "a byte string longer than %d hex digits" lim.max_string_length);
-  Bytes b
+let bytes ?(limits = Limits.default) b = check limits (Bytes b)
+let array ?(limits = Limits.default) xs = check limits (Array (xs, meta_of_array (most limits) xs))
 
-let array xs =
-  let m = meta_of xs in
-  check_container m;
-  Array (xs, m)
-
-(* Duplicate keys are found with a sorted set: no input makes it slower than
-   O(n log n) (spec §7, "Work"). *)
-let record fields =
+let record ?(limits = Limits.default) fields =
   ignore
     (List.fold_left
        (fun seen (k, _) ->
          check_text "a key" k;
-         if over_length k then fail "key-too-long" (Printf.sprintf "a key longer than %d characters" lim.max_string_length);
-         if SSet.mem k seen then fail "duplicate-key" ("the key " ^ Error.quote k ^ " twice");
-         SSet.add k seen)
-       SSet.empty fields);
-  let m = meta_of_fields fields in
-  check_container m;
-  Record (fields, m)
+         if Keys.mem k seen then fail "duplicate-key" ("the key " ^ Error.quote k ^ " twice");
+         Keys.add k seen)
+       Keys.empty fields);
+  check limits (Record (fields, meta_of_record (most limits) fields))
 
 (* The tag rule comes first: a tag that isn't UTF-8 (a lone surrogate's
-   bytes) fails it, so it is `invalid-tag`, never `cannot-encode` (fuzz F1). *)
-let variant tag args =
-  if not (is_tag tag) then
-    fail "invalid-tag" ("not a tag: " ^ if Utf8.is_valid tag then Error.quote tag else "(not UTF-8)");
-  if String.length tag > lim.max_string_length then
-    fail "tag-too-long" (Printf.sprintf "a tag longer than %d characters" lim.max_string_length);
-  let m = meta_of_args args in
-  check_container m;
-  Variant (tag, args, m)
+   bytes) fails it, so it is `invalid-tag`, never `cannot-encode`. *)
+let variant ?(limits = Limits.default) tag args =
+  if not (is_tag tag) then fail "invalid-tag" ("not a tag: " ^ Error.quote tag);
+  check limits (Variant (tag, args, meta_of_variant (most limits) tag args))
 
 module Unsafe = struct
   let number n = Number n
   let string s = String s
   let bytes b = Bytes b
-  let array xs = Array (xs, meta_of xs)
-  let record fs = Record (fs, meta_of_fields fs)
-  let variant t a = Variant (t, a, meta_of_args a)
+  let array xs = Array (xs, meta_of_array length_cap xs)
+  let record fs = Record (fs, meta_of_record length_cap fs)
+  let variant t a = Variant (t, a, meta_of_variant length_cap t a)
 end

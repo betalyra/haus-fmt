@@ -1,9 +1,9 @@
 (** haus values (spec §1). The type is private: values are built with the
-    constructors below, which build only haus values within the default
-    limits (spec §7, "Values built in code"; §11), or by the parser. Each
-    container records its size and depth when it is built (the [meta]
-    argument; [size] and [depth] read it), so a value that shares parts is
-    counted as it is written out, at one addition per part. *)
+    constructors below, which build only haus values within the limits they are
+    given (spec §7.2, §11), or by the parser. A value never changes. Each
+    container records its length and depth when it is built (the [meta]
+    argument; [length] and [depth] read it), so a value that shares parts is
+    measured as it is written out, at one addition per part. *)
 
 type t = private
   | Number of string  (** the normalized literal (spec §2) *)
@@ -15,47 +15,48 @@ type t = private
 
 and meta = private int
 
-val size : t -> int
-(** The values the value is written as (spec §7, "Size"): itself and every
-    element, field value and argument at any depth, each as often as it is
+val length : t -> int
+(** The characters of its canonical form, each part as often as it is
     written. Saturates at 2^40. *)
 
 val depth : t -> int
-(** Its nesting depth as a value built in code counts it (spec §7): a record
+(** Its nesting depth as a value built in code counts it (spec §7.3): a record
     payload is one level with its record. *)
 
-val number : string -> t
+(** {1 Constructors}
+
+    Each checks what it builds against [limits] (the default ones if none are
+    given) and raises [Error.Haus_error]: `text-too-long` when the value,
+    written out with a comma and a line break after it, has more characters than
+    the text limit, `nesting-too-deep` when it is deeper than the depth limit.
+    Parts keep the limits they were built with. *)
+
+val number : ?limits:Limits.t -> string -> t
 (** A number from a literal in any spelling (`1E+05`, `0xFF`), normalized.
     Fails with `invalid-number` when the text isn't a literal, and with
     `number-too-long` or `exponent-too-large` when its normalized literal
-    breaks the default limits (a hex literal whose decimal form is too long
-    is refused before it is converted). *)
+    breaks the limits (a hex literal whose decimal form is too long is refused
+    before it is converted). *)
 
-val string : string -> t
-(** Fails with `cannot-encode` when the text isn't UTF-8, `string-too-long`
-    over 16 Mi characters. *)
+val string : ?limits:Limits.t -> string -> t
+(** Fails with `cannot-encode` when the text isn't UTF-8. *)
 
-val bytes : string -> t
-(** Fails with `string-too-long` over 16 Mi hex digits (8 Mi bytes). *)
+val bytes : ?limits:Limits.t -> string -> t
+val array : ?limits:Limits.t -> t list -> t
 
-val array : t list -> t
-(** Fails with `nesting-too-deep` deeper than 256 levels, `too-many-nodes`
-    when it would write more than 64 Mi values. *)
+val record : ?limits:Limits.t -> (string * t) list -> t
+(** Fails with `duplicate-key`, and with `cannot-encode` for a key that isn't
+    UTF-8. *)
 
-val record : (string * t) list -> t
-(** Fails with `duplicate-key`, `cannot-encode` for a key that isn't UTF-8,
-    `key-too-long`, and as [array]. *)
-
-val variant : string -> t list -> t
-(** Fails with `invalid-tag` for a tag that isn't [[A-Z][A-Za-z0-9_]*], a tag
-    that isn't UTF-8 (a lone surrogate's bytes) included: the tag rule is
-    checked before encoding; `tag-too-long`, and as [array]. *)
+val variant : ?limits:Limits.t -> string -> t list -> t
+(** Fails with `invalid-tag` for a tag that isn't [[A-Z][A-Za-z0-9_]*], one
+    that isn't UTF-8 included. *)
 
 val is_tag : string -> bool
 val is_ident : string -> bool
 
 (** Constructors without checks, for the parser, which has checked already,
-    and for encoders that check with their own limits. They record the size
+    and for encoders that check with their own limits. They record the length
     and depth too. *)
 module Unsafe : sig
   val number : string -> t

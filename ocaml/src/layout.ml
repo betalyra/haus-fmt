@@ -1,27 +1,23 @@
-(* The three layouts of spec §11: pretty (keeps comments), compact and
-   minimised; for documents (keeping spellings) and for values built in code. *)
-
 open Cst
+module O = Output
 
 type style = Pretty | Compact | Minimised
-(* [stream]: the file is a stream (spec §11, "Streams"), so a single
-   top-level item has a comma after it too, in every layout; a file of none
-   or several is written as without it. [write] writes one value and
-   ignores it. *)
 type options = { indent : int; width : int; stream : bool }
 
 let default_options = { indent = 2; width = 80; stream = false }
+let max_indent = 16
 
-let options ?indent ?width ?(stream = false) () =
-  let indent = Option.value indent ~default:2 and width = Option.value width ~default:80 in
+let options ?(indent = 2) ?(width = 80) ?(stream = false) () =
   if indent < 0 then invalid_arg "Layout.options: a negative indent";
+  if indent > max_indent then invalid_arg (Printf.sprintf "Layout.options: an indent above %d" max_indent);
   if width < 0 then invalid_arg "Layout.options: a negative width";
   { indent; width; stream }
 
-(* ── Tag({ … }) is written Tag { … }, the comments in its parentheses moved
-   into the braces (spec §11) ── *)
-
-let normalize_payload = function
+(* A node to look at: one level of a value built in code, and Tag({ … }) as
+   Tag { … }, the comments in its parentheses moved into the braces (spec
+   §11). *)
+let look n =
+  match expand n with
   | Args (t, { lead; items = [ (Rec f, g) ] }) ->
       let fields =
         match List.rev f.fields with
@@ -32,92 +28,57 @@ let normalize_payload = function
       Payload (t, { flead; fields })
   | n -> n
 
-let is_multiline_string = function
-  | Scalar (Value.String s, _) -> String.contains s '\n'
-  | _ -> false
-
-(* ── scalars ── *)
-
-let add_scalar ~style b v sp =
-  match (v, sp) with
-  | (Value.Number _ | Value.Bytes _), Source s -> Buffer.add_string b s
-  | Value.String _, Source s -> Buffer.add_string b (Escape.source_string s)
-  | Value.String s, (Block | Generated) -> Escape.add_string b s
-  | Value.Number n, _ -> Buffer.add_string b n
-  | Value.Bytes s, _ -> Escape.add_bytes b s
-  | _ -> ignore style; assert false
-
-(* A block string from its value (spec §4, §11), its content at [ind]. *)
-let add_block b ind (s : string) =
-  Buffer.add_string b "\"\"\"\n";
-  let pad = String.make ind ' ' in
-  List.iter
-    (fun line ->
-      if line <> "" then begin
-        Buffer.add_string b pad;
-        let n = String.length line in
-        let i = ref 0 in
-        while !i < n do
-          let c = line.[!i] in
-          let len = Utf8.length_of_lead (Char.code c) in
-          let last = !i + len = n in
-          (match c with
-          | '"' when !i + 2 < n && line.[!i + 1] = '"' && line.[!i + 2] = '"' -> Buffer.add_string b "\\\""
-          | '\\' -> Buffer.add_string b "\\\\"
-          | '\r' -> Buffer.add_string b "\\r"
-          | '\t' -> if last then Buffer.add_string b "\\t" else Buffer.add_char b '\t'
-          | ' ' -> if last then Buffer.add_string b "\\u{20}" else Buffer.add_char b ' '
-          | _ ->
-              let cp = Utf8.decode line !i in
-              if Escape.needs_u cp then Escape.add_u b cp else Buffer.add_string b (String.sub line !i len));
-          i := !i + len
-        done
-      end;
-      Buffer.add_char b '\n')
-    (String.split_on_char '\n' s);
-  Buffer.add_string b pad;
-  Buffer.add_string b "\"\"\""
+let scalar o (v : Value.t) spelling =
+  match (spelling, v) with
+  | Source s, String _ -> O.spelling o s
+  | Source s, _ -> O.text o s
+  | _, String s -> O.quoted o s
+  | _, Bytes s -> O.bytes o s
+  | _, Number n -> O.text o n
+  | _, (Array _ | Record _ | Variant _) -> ()
 
 (* ── single-line layouts ── *)
 
-let rec add_inline ~min b n =
-  let sp s = if not min then Buffer.add_string b s in
-  let list f xs =
-    List.iteri (fun i x -> if i > 0 then (Buffer.add_char b ','; sp " "); f x) xs
-  in
-  match normalize_payload n with
-  | Scalar (v, s) -> add_scalar ~style:Compact b v s
-  | Arr { items; _ } ->
-      Buffer.add_char b '[';
-      list (fun (x, _) -> add_inline ~min b x) items;
-      Buffer.add_char b ']'
-  | Rec f -> add_record ~min b f
-  | Tag t -> Buffer.add_string b t
-  | Payload (t, f) ->
-      Buffer.add_string b t;
-      sp " ";
-      add_record ~min b f
-  | Args (t, { items; _ }) ->
-      Buffer.add_string b t;
-      Buffer.add_char b '(';
-      list (fun (x, _) -> add_inline ~min b x) items;
-      Buffer.add_char b ')'
-
-and add_record ~min b f =
-  if f.fields = [] then Buffer.add_string b "{}"
-  else begin
-    Buffer.add_char b '{';
-    if not min then Buffer.add_char b ' ';
+let rec inline ~min o n =
+  let list xs =
     List.iteri
-      (fun i (fd, _) ->
-        if i > 0 then Buffer.add_string b (if min then "," else ", ");
-        Escape.add_key b fd.key;
-        Buffer.add_string b (if min then ":" else ": ");
-        add_inline ~min b fd.value)
-      f.fields;
-    if not min then Buffer.add_char b ' ';
-    Buffer.add_char b '}'
-  end
+      (fun i (x, _) ->
+        if i > 0 then O.text o (if min then "," else ", ");
+        inline ~min o x)
+      xs
+  in
+  match look n with
+  | Scalar (v, s) -> scalar o v s
+  | Arr { items; _ } ->
+      O.char o '[';
+      list items;
+      O.char o ']'
+  | Rec f -> inline_record ~min o f
+  | Tag t -> O.text o t
+  | Payload (t, f) ->
+      O.text o t;
+      if not min then O.char o ' ';
+      inline_record ~min o f
+  | Args (t, { items; _ }) ->
+      O.text o t;
+      O.char o '(';
+      list items;
+      O.char o ')'
+  | Built _ -> ()
+
+and inline_record ~min o f =
+  match f.fields with
+  | [] -> O.text o "{}"
+  | fields ->
+      O.text o (if min then "{" else "{ ");
+      List.iteri
+        (fun i (fd, _) ->
+          if i > 0 then O.text o (if min then "," else ", ");
+          O.key o fd.key;
+          O.text o (if min then ":" else ": ");
+          inline ~min o fd.value)
+        fields;
+      O.text o (if min then "}" else " }")
 
 (* ── pretty ── *)
 
@@ -145,8 +106,6 @@ let leading tr =
   in
   go [] false 0 tr
 
-let width_of s = Utf8.length s
-
 exception Too_wide
 
 (* A positional payload or scalar array written inline, when it can be:
@@ -154,132 +113,152 @@ exception Too_wide
    characters. Writing stops as soon as it can't fit (a text of more than
    4 × budget bytes is wider than budget), so each node costs O(budget)
    whatever it holds, and the pretty layout stays linear in the value
-   (spec §7, "Work"). *)
+   (spec §7.1, "Work"). *)
 let inline_fits budget n =
-  let ib = Buffer.create 64 in
+  let b = Buffer.create 64 in
   let cap = if budget > max_int / 8 then max_int else (4 * budget) + 4 in
-  let check () = if Buffer.length ib > cap then raise Too_wide in
-  let longer s = if String.length s > cap then raise Too_wide in
+  (* the characters of the bytes counted so far *)
+  let width = ref 0 and counted = ref 0 in
+  let check () =
+    for i = !counted to Buffer.length b - 1 do
+      if Char.code (Buffer.nth b i) land 0xC0 <> 0x80 then incr width
+    done;
+    counted := Buffer.length b;
+    if !width > budget then raise_notrace Too_wide
+  in
+  let add s =
+    if String.length s > cap then raise_notrace Too_wide;
+    Buffer.add_string b s
+  in
+  let scalar (v : Value.t) spelling =
+    match (v, spelling) with
+    | String s, Source source ->
+        if String.length source > cap || String.contains s '\n' then raise_notrace Too_wide;
+        Escape.add_spelling b source 0 (String.length source)
+    | String s, _ ->
+        if String.length s > cap || String.contains s '\n' then raise_notrace Too_wide;
+        Escape.add_string b s
+    | _, Source source -> add source
+    | Number n, _ -> add n
+    | Bytes s, _ ->
+        if String.length s > cap then raise_notrace Too_wide;
+        Buffer.add_string b "x\"";
+        Escape.add_hex b s 0 (String.length s);
+        Buffer.add_char b '"'
+    | (Array _ | Record _ | Variant _), _ -> ()
+  in
   let rec go ~in_array n =
-    match normalize_payload n with
-    | Scalar (v, sp) ->
-        (match v with Value.String s | Value.Number s | Value.Bytes s -> longer s | _ -> ());
-        (match sp with Source s -> longer s | _ -> ());
-        if is_multiline_string n then raise Too_wide;
-        add_scalar ~style:Compact ib v sp;
-        check ()
+    (* said before [look] goes through the parts: this may be the attempt of
+       each container around them *)
+    (match n with
+    | Args (_, { items = [ (Rec { fields = _ :: _; _ }, _) ]; _ })
+    | Built (Record (_ :: _, _) | Variant (_, [ Record (_ :: _, _) ], _)) ->
+        raise_notrace Too_wide
+    | Built (Array (xs, _) | Variant (_, xs, _)) when List.compare_length_with xs budget > 0 -> raise_notrace Too_wide
+    | _ -> ());
+    (match look n with
+    | Scalar (v, spelling) -> scalar v spelling
     | Arr { lead; items } ->
-        if in_array || has_comment lead then raise Too_wide;
-        Buffer.add_char ib '[';
-        List.iteri
-          (fun i (x, g) ->
-            if has_comment g then raise Too_wide;
-            if i > 0 then Buffer.add_string ib ", ";
-            go ~in_array:true x)
-          items;
-        Buffer.add_char ib ']';
-        check ()
+        if in_array || has_comment lead then raise_notrace Too_wide;
+        Buffer.add_char b '[';
+        list ~in_array:true items;
+        Buffer.add_char b ']'
     | Rec f ->
-        if in_array || f.fields <> [] || has_comment f.flead then raise Too_wide;
-        Buffer.add_string ib "{}";
-        check ()
+        if in_array || f.fields <> [] || has_comment f.flead then raise_notrace Too_wide;
+        add "{}"
     | Payload (t, f) ->
-        if in_array || f.fields <> [] || has_comment f.flead then raise Too_wide;
-        longer t;
-        Buffer.add_string ib t;
-        Buffer.add_string ib " {}";
-        check ()
-    | Tag t ->
-        longer t;
-        Buffer.add_string ib t;
-        check ()
+        if in_array || f.fields <> [] || has_comment f.flead then raise_notrace Too_wide;
+        add t;
+        add " {}"
+    | Tag t -> add t
     | Args (t, { lead; items }) ->
-        if has_comment lead then raise Too_wide;
-        longer t;
-        Buffer.add_string ib t;
-        Buffer.add_char ib '(';
-        List.iteri
-          (fun i (x, g) ->
-            if has_comment g then raise Too_wide;
-            if i > 0 then Buffer.add_string ib ", ";
-            go ~in_array x)
-          items;
-        Buffer.add_char ib ')';
-        check ()
+        if has_comment lead then raise_notrace Too_wide;
+        add t;
+        Buffer.add_char b '(';
+        list ~in_array items;
+        Buffer.add_char b ')'
+    | Built _ -> ());
+    check ()
+  and list ~in_array items =
+    check ();
+    List.iteri
+      (fun i (x, g) ->
+        if has_comment g then raise_notrace Too_wide;
+        if i > 0 then Buffer.add_string b ", ";
+        go ~in_array x)
+      items
   in
   match go ~in_array:false n with
-  | () ->
-      let text = Buffer.contents ib in
-      if width_of text <= budget then Some text else None
+  | () -> Some (Buffer.contents b)
   | exception Too_wide -> None
-
-(* Whether the buffer holds a line break from [start] on: the first one is
-   right after an opener when the value spans lines, so this looks at little. *)
-let breaks_from b start =
-  let n = Buffer.length b in
-  let rec go i = i < n && (Buffer.nth b i = '\n' || go (i + 1)) in
-  go start
 
 type entry = { ekey : string option; moved : trivia list; node : node; gap : trivia list }
 
-let rec render o b ~ind ~used ~tail n =
-  match normalize_payload n with
-  | Scalar (Value.String s, _) when String.contains s '\n' -> add_block b (ind + o.indent) s
-  | Scalar (v, sp) -> add_scalar ~style:Pretty b v sp
-  | Tag t -> Buffer.add_string b t
-  | Arr { lead; items } as a ->
-      if items = [] && not (has_comment lead) then Buffer.add_string b "[]"
-      else
-        let budget = o.width - used - tail in
-        (match if budget < 0 then None else inline_fits budget a with
-        | Some text -> Buffer.add_string b text
-        | None ->
-            container o b ~ind "[" "]" lead
-              (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items))
-  | Rec f -> record o b ~ind f
+(* [broke]: a value was written over more than one line since it was reset. *)
+type pretty = { options : options; o : O.t; mutable broke : bool }
+
+let entries_of items = List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items
+
+(* [used]: the characters before the value on its line; [tail]: those after. *)
+let rec render p ~ind ~used ~tail n =
+  let inline_or_container a opener closer { lead; items } =
+    let budget = p.options.width - used - tail in
+    match if budget < 0 then None else inline_fits budget a with
+    | Some text -> O.text p.o text
+    | None ->
+        O.text p.o opener;
+        container p ~ind closer lead (entries_of items)
+  in
+  match look n with
+  | Scalar (String s, _) when String.contains s '\n' ->
+      p.broke <- true;
+      O.block p.o (ind + p.options.indent) s
+  | Scalar (v, spelling) -> scalar p.o v spelling
+  | Tag t -> O.text p.o t
+  | Arr { lead; items = [] } when not (has_comment lead) -> O.text p.o "[]"
+  | Arr items as a -> inline_or_container a "[" "]" items
+  | Args (t, items) as a -> inline_or_container a (t ^ "(") ")" items
+  | Rec f -> record p ~ind f
   | Payload (t, f) ->
-      Buffer.add_string b t;
-      Buffer.add_char b ' ';
-      record o b ~ind f
-  | Args (t, { lead; items }) as a -> (
-      let budget = o.width - used - tail in
-      match if budget < 0 then None else inline_fits budget a with
-      | Some text -> Buffer.add_string b text
-      | None ->
-        Buffer.add_string b t;
-        container o b ~ind "(" ")" lead (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) items)
-      )
+      O.text p.o t;
+      O.char p.o ' ';
+      record p ~ind f
+  | Built _ -> ()
 
-and record o b ~ind f =
-  container o b ~ind "{" "}" f.flead
-    (List.map
-       (fun (fd, g) -> { ekey = Some fd.key; moved = fd.before_colon @ fd.after_colon; node = fd.value; gap = g })
-       f.fields)
+and record p ~ind f =
+  O.char p.o '{';
+  if f.fields = [] && not (has_comment f.flead) then O.char p.o '}'
+  else
+    container p ~ind "}" f.flead
+      (List.map
+         (fun (fd, g) -> { ekey = Some fd.key; moved = fd.before_colon @ fd.after_colon; node = fd.value; gap = g })
+         f.fields)
 
-and container o b ~ind opener closer lead entries =
-  if entries = [] && not (has_comment lead) then (Buffer.add_string b opener; Buffer.add_string b closer)
-  else begin
-    Buffer.add_string b opener;
-    Buffer.add_char b '\n';
-    body o b ~ind:(ind + o.indent) ~top:false lead entries;
-    Buffer.add_string b (String.make ind ' ');
-    Buffer.add_string b closer
-  end
+(* A container after its opening bracket, an entry on each line. *)
+and container p ~ind closer lead entries =
+  p.broke <- true;
+  O.char p.o '\n';
+  body p ~ind:(ind + p.options.indent) ~top:false lead entries;
+  O.spaces p.o ind;
+  O.text p.o closer
 
 (* The lines of a container's entries (or a file's items), each ending in a
    line break. *)
-and body o b ~ind ~top lead entries =
-  let pad = String.make ind ' ' in
+and body p ~ind ~top lead entries =
+  let o = p.o in
   let first = ref true in
-  let line ?(blank = false) () = if blank && not !first then Buffer.add_char b '\n'; first := false in
+  let line ?(blank = false) () =
+    if blank && not !first then O.char o '\n';
+    first := false
+  in
   let comment ?blank c =
     line ?blank ();
-    Buffer.add_string b pad;
-    Buffer.add_string b c;
-    Buffer.add_char b '\n'
+    O.spaces o ind;
+    O.text o c;
+    O.char o '\n'
   in
   let n = List.length entries in
-  let comma = (not top) || n > 1 || o.stream in
+  let comma = (not top) || n > 1 || p.options.stream in
   let force = ref false in
   let pre = ref lead in
   List.iteri
@@ -306,111 +285,71 @@ and body o b ~ind ~top lead entries =
         let f = forced () in
         line ~blank:(entry_blank || f) ()
       end;
-      let start = Buffer.length b in
-      Buffer.add_string b pad;
+      O.spaces o ind;
       let used =
         match e.ekey with
         | Some k ->
-            let kt = Escape.key k in
-            Buffer.add_string b kt;
-            Buffer.add_string b ": ";
-            ind + width_of kt + 2
+            O.key o k;
+            O.text o ": ";
+            ind + Escape.key_length k + 2
         | None -> ind
       in
-      let vstart = Buffer.length b in
-      render o b ~ind ~used ~tail:(if comma then 1 else 0) e.node;
-      let multiline = breaks_from b vstart in
-      ignore start;
-      if comma then Buffer.add_char b ',';
+      if top then p.broke <- false;
+      render p ~ind ~used ~tail:(if comma then 1 else 0) e.node;
+      if comma then if top then O.comma o else O.char o ',';
       let trail, rest = split_trailing e.gap in
-      List.iter (fun c -> Buffer.add_char b ' '; Buffer.add_string b c) trail;
-      Buffer.add_char b '\n';
-      if top && multiline && i < n - 1 then force := true;
+      List.iter (fun c -> O.char o ' '; O.text o c) trail;
+      O.char o '\n';
+      if top && p.broke && i < n - 1 then force := true;
       pre := rest)
     entries;
   (* comments at the end *)
   let comments, _ = leading !pre in
   List.iter (fun (c, bl) -> comment ~blank:bl c) comments
 
-(* ── documents ── *)
+(* ── files and values ── *)
 
-let format_items ?(options = default_options) style (doc : items) =
-  let b = Buffer.create 1024 in
+(* [limited]: whether the text limit applies. *)
+let output ?sink ~limited ~items (limits : Limits.t) =
+  O.make ?limit:(if limited then Some limits.max_text_length else None) ~items sink
+
+let file ?sink ~limited ?(limits = Limits.default) ?(options = default_options) style (doc : items) =
+  let o = output ?sink ~limited ~items:options.stream limits in
   (match style with
-  | Pretty ->
-      body options b ~ind:0 ~top:true doc.lead
-        (List.map (fun (x, g) -> { ekey = None; moved = []; node = x; gap = g }) doc.items)
+  | Pretty -> body { options; o; broke = false } ~ind:0 ~top:true doc.lead (entries_of doc.items)
   | Compact | Minimised ->
-      let many = List.length doc.items > 1 || options.stream in
+      let commas = List.compare_length_with doc.items 1 > 0 || options.stream in
       List.iter
         (fun (x, _) ->
-          add_inline ~min:(style = Minimised) b x;
-          if many then Buffer.add_char b ',';
-          Buffer.add_char b '\n')
+          inline ~min:(style = Minimised) o x;
+          if commas then O.comma o;
+          O.char o '\n')
         doc.items);
-  Buffer.contents b
+  O.finish o
 
-(* Formats a document (spec §11). *)
-let format ?limits ?options style (text : string) =
-  format_items ?options style (Parser.document ?limits ~keep:(style = Pretty) text)
+let format_items ?limits ?options style doc = file ~limited:true ?limits ?options style doc
 
-(* ── values built in code ── *)
+let document ?(limits = Limits.default) ?(options = default_options) style text =
+  if options.stream then Stream.check_text limits text else Parser.check_text limits text;
+  Parser.document ~limits ~keep:(style = Pretty) ~checked:true text
 
-(* Checks every limit of §7 that a value can break (spec §11, "Values built
-   in code"), without recursion; errors at [path]. *)
-let check_limits ?(limits = Limits.default) path (v : Value.t) =
-  let fail code msg = Error.raise_path code path msg in
-  let nodes = ref 0 in
-  let stack = ref [ (v, 0) ] in
-  while !stack <> [] do
-    let v, d = List.hd !stack in
-    stack := List.tl !stack;
-    incr nodes;
-    if !nodes > limits.max_nodes then fail "too-many-nodes" "the value writes too many values";
-    let str what code s =
-      if Utf8.length s > limits.max_string_length then fail code (what ^ " longer than the string limit")
-    in
-    let deeper d' = if d' > limits.max_depth then fail "nesting-too-deep" "nested deeper than the depth limit" in
-    match v with
-    | Value.Number n ->
-        if String.length n > limits.max_number_length then fail "number-too-long" "a number longer than the number limit";
-        if Number.exponent_exceeds (Number.exponent_of_normalized n) limits.max_exponent then
-          fail "exponent-too-large" "an exponent larger than the limit"
-    | Value.String s -> str "a string" "string-too-long" s
-    | Value.Bytes s -> if 2 * String.length s > limits.max_string_length then fail "string-too-long" "a byte string longer than the string limit"
-    | Value.Array (xs, _) ->
-        deeper (d + 1);
-        List.iter (fun x -> stack := (x, d + 1) :: !stack) xs
-    | Value.Record (fs, _) ->
-        deeper (d + 1);
-        List.iter (fun (k, x) -> str "a key" "key-too-long" k; stack := (x, d + 1) :: !stack) fs
-    | Value.Variant (t, args, _) -> (
-        str "a tag" "tag-too-long" t;
-        match args with
-        | [] -> ()
-        | [ Value.Record (fs, _) ] ->
-            deeper (d + 1);
-            incr nodes;
-            List.iter (fun (k, x) -> str "a key" "key-too-long" k; stack := (x, d + 1) :: !stack) fs
-        | args ->
-            deeper (d + 1);
-            List.iter (fun x -> stack := (x, d + 1) :: !stack) args)
-  done
+let format ?limits ?options style text = format_items ?limits ?options style (document ?limits ?options style text)
 
-(* Writes one value built in code. *)
-let write ?limits ?(options = default_options) style (v : Value.t) =
-  check_limits ?limits "$" v;
-  let n = Cst.of_value v in
-  let b = Buffer.create 256 in
+let format_to sink ?limits ?options style text =
+  ignore (file ~sink ~limited:true ?limits ?options style (document ?limits ?options style text))
+
+let value ?sink ?(limits = Limits.default) ?(options = default_options) style v =
+  let o = output ?sink ~limited:(style = Pretty) ~items:false limits in
   (match style with
-  | Pretty -> render options b ~ind:0 ~used:0 ~tail:0 n
-  | Compact -> add_inline ~min:false b n
-  | Minimised -> add_inline ~min:true b n);
-  Buffer.contents b
+  | Pretty -> render { options; o; broke = false } ~ind:0 ~used:0 ~tail:0 (Built v)
+  | Compact | Minimised -> inline ~min:(style = Minimised) o (Built v));
+  O.finish o
 
-(* Writes values as a file: one value alone, several each with a comma
-   (with [options.stream], a single one too). *)
-let write_all ?limits ?options style (vs : Value.t list) =
-  List.iteri (fun i v -> check_limits ?limits (Printf.sprintf "$[%d]" i) v) vs;
-  format_items ?options style
-    { lead = []; items = List.map (fun v -> (Cst.of_value v, [])) vs }
+let write ?limits ?options style v = value ?limits ?options style v
+let write_to sink ?limits ?options style v = ignore (value ~sink ?limits ?options style v)
+
+let values ?sink ?limits ?options style vs =
+  file ?sink ~limited:(style = Pretty) ?limits ?options style { lead = []; items = List.map (fun v -> (Built v, [])) vs }
+
+let write_all ?limits ?options style vs = values ?limits ?options style vs
+let write_all_to sink ?limits ?options style vs = ignore (values ~sink ?limits ?options style vs)

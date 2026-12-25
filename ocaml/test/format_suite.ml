@@ -87,19 +87,29 @@ let run ~root ~check =
       let input = match c with Value.Record (fs, _) -> (match List.assoc "input" fs with Value.String s -> s | _ -> "") | _ -> "" in
       let result = match c with Value.Record (fs, _) -> List.assoc "result" fs | _ -> assert false in
       let got =
+        let attempt f = try Ok (f ()) with Error.Haus_error e -> Error e.code in
         try
           let options = options_of c in
-          Ok (Layout.format ~options Layout.Pretty input, Layout.write_all ~options Layout.Pretty (Parser.parse_all input))
-        with Invalid_argument _ -> Error ()
+          let limits = Option.map (fun n -> Limits.make ~max_text_length:n ()) (int_of c "maxTextLength") in
+          let values = Parser.parse_all input in
+          let formatted = attempt (fun () -> Layout.format ?limits ~options Layout.Pretty input) in
+          let written = attempt (fun () -> Layout.write_all ?limits ~options Layout.Pretty values) in
+          (* in pieces, the same text *)
+          let b = Buffer.create 16 in
+          let in_pieces =
+            attempt (fun () -> Layout.format_to (Function (Buffer.add_string b)) ?limits ~options Layout.Pretty input; Buffer.contents b)
+          in
+          if formatted = written && written = in_pieces then formatted else Error "different texts"
+        with Invalid_argument _ -> Error "rejected"
       in
       (* The inputs have no comments: the writer of a list of values gives
          the same text (test-suite/format/README.md). *)
       let ok =
         match (result, got) with
-        | Value.Variant ("Ok", [ Value.String s ], _), Ok (g, w) -> s = g && s = w
-        | Value.Variant ("Rejected", [], _), Error () -> true
+        | Value.Variant ("Ok", [ Value.String s ], _), Ok g -> s = g
+        | Value.Variant ("Rejected", [], _), Error e -> e = "rejected"
+        | Value.Variant ("TooLong", [], _), Error e -> e = "text-too-long"
         | _ -> false
       in
-      check "format/options" (string_of_int i) ok (fun () ->
-          match got with Ok (g, w) -> g ^ "---write_all\n" ^ w | Error () -> "rejected"))
+      check "format/options" (string_of_int i) ok (fun () -> match got with Ok g -> g | Error e -> e))
     (Parser.parse_all (read_file (Filename.concat fdir "options.cases.haus")))

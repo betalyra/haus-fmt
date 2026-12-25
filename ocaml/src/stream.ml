@@ -1,289 +1,416 @@
-(* The stream reader (spec §6, §7): reads input in chunks, one top-level
-   value at a time, and gives what parsing the whole text gives.
+(* The stream reader (spec §6, §7.2): it is given the input in pieces, and
+   gives the top-level values one by one, and the first error, in the order of
+   the stream, whatever the pieces are.
 
-   Bytes are checked for UTF-8 as they arrive. A scanner finds each top-level
-   comma (outside strings, byte strings, comments and brackets) and counts the
-   value's characters up to it (the value limit, before parsing); the text up
-   to the comma is then parsed as one item with the parser. *)
+   A scanner finds where each item ends: at the next comma outside strings,
+   comments and brackets, or at a character that no value goes on after. It
+   counts the item's characters on the way; then the parser reads the item's
+   text. Of the input, only the text of the item that is still open is held. *)
 
-type scan =
-  | Normal
+(* What the scanner is inside of, or what it has just read when the next byte
+   decides what that is. *)
+type mode =
+  | Code
+  | Slash  (** a '/', which may start a comment *)
   | Line_comment
-  | Block_comment of int
-  | Str
-  | Str_escape
-  | Block_open
-  | Block_body
+  | Block_comment
+  | Quote  (** a '"', which starts a string *)
+  | Quotes  (** two: an empty string, or the start of a block string *)
+  | In_string
+  | String_escape
+  | Opening  (** on the line of a block string's opening quotes *)
+  | Opening_return  (** there, after a carriage return *)
+  | Block_string
   | Block_escape
   | Byte_string
 
+type scanner = {
+  limits : Limits.t;
+  mutable mode : mode;
+  mutable word : bool;  (** in code: the byte before is [A-Za-z0-9_] *)
+  mutable x : bool;  (** in code: the byte before is an x that starts a word *)
+  mutable last : char;  (** in a block comment: the byte before, if '/' or '*' and not used *)
+  mutable comments : int;  (** nesting of block comments *)
+  mutable quotes : int;  (** in a block string: the quotes just read *)
+  closers : Buffer.t;  (** of the open brackets, a byte each *)
+  mutable chars : int;  (** characters of the item so far *)
+}
+
+let scanner limits =
+  { limits; mode = Code; word = false; x = false; last = ' '; comments = 0; quotes = 0; closers = Buffer.create 16; chars = 0 }
+
+let next_item sc =
+  sc.mode <- Code;
+  sc.word <- false;
+  sc.x <- false;
+  Buffer.clear sc.closers;
+  sc.chars <- 0
+
+(* What a scan of a piece ends with: a comma at a place, the place where the
+   item ends early, more characters than the limit, or the end of the piece. *)
+type found = Comma of int | Ends_early of int | Too_long | Open
+
+(* The bytes that may change something, for the modes with long runs. *)
+let table chars = String.init 256 (fun i -> if String.contains chars (Char.chr i) then '\001' else '\000')
+
+let code_stops = table ",{}[]()/\"x"
+let line_stops = table "\n"
+let comment_stops = table "/*"
+let string_stops = table "\"\\\n"
+let block_stops = table "\"\\"
+let byte_stops = table "\"\n"
+
+let every = String.make 256 '\001'
+
+let stops_of = function
+  | Code -> code_stops
+  | Line_comment -> line_stops
+  | Block_comment -> comment_stops
+  | In_string -> string_stops
+  | Block_string -> block_stops
+  | Byte_string -> byte_stops
+  | Slash | Quote | Quotes | String_escape | Opening | Opening_return | Block_escape -> every
+
+exception Found of found
+
+(* Scans [s], whole characters, from [from] to [upto]. *)
+let scan sc s from upto =
+  let limit = sc.limits.Limits.max_text_length in
+  let i = ref from in
+  let count n =
+    sc.chars <- sc.chars + n;
+    if sc.chars > limit then raise_notrace (Found Too_long)
+  in
+  (* the item ends at the character here, of [n] bytes, which isn't counted *)
+  let early n = raise_notrace (Found (Ends_early (!i + n))) in
+  let one mode =
+    sc.mode <- mode;
+    count 1;
+    incr i
+  in
+  let opens closer =
+    Buffer.add_char sc.closers closer;
+    one Code
+  in
+  try
+    while !i < upto do
+      let next = Escape.run_end (stops_of sc.mode) s !i upto in
+      if next > !i then begin
+        sc.word <- Escape.is_word_char s.[next - 1];
+        sc.x <- false;
+        sc.last <- ' ';
+        sc.quotes <- 0;
+        count (Utf8.count s !i next);
+        i := next
+      end
+      else
+        let c = s.[next] in
+        match sc.mode with
+        | Code ->
+            let word = sc.word and x = sc.x in
+            sc.word <- c = 'x';
+            sc.x <- c = 'x' && not word;
+            (match c with
+            | ',' when Buffer.length sc.closers = 0 -> raise_notrace (Found (Comma next))
+            | '{' -> opens '}'
+            | '[' -> opens ']'
+            | '(' -> opens ')'
+            | '}' | ']' | ')' ->
+                let last = Buffer.length sc.closers - 1 in
+                if last < 0 || Buffer.nth sc.closers last <> c then early 1;
+                Buffer.truncate sc.closers last;
+                one Code
+            | '/' -> one Slash
+            | '"' -> one (if x then Byte_string else Quote)
+            | _ -> one Code)
+        | Slash -> (
+            match c with
+            | '/' -> one Line_comment
+            | '*' ->
+                sc.comments <- 1;
+                sc.last <- ' ';
+                one Block_comment
+            | _ -> sc.mode <- Code)
+        | Line_comment -> one Code
+        | Block_comment ->
+            let opens = c = '*' && sc.last = '/' and closes = c = '/' && sc.last = '*' in
+            if opens then sc.comments <- sc.comments + 1;
+            if closes then sc.comments <- sc.comments - 1;
+            sc.last <- (if opens || closes then ' ' else c);
+            one (if sc.comments = 0 then Code else Block_comment)
+        | Quote -> if c = '"' then one Quotes else sc.mode <- In_string
+        | Quotes -> if c = '"' then one Opening else sc.mode <- Code
+        | In_string -> (
+            match c with '\n' -> early 1 | '\\' -> one String_escape | _ -> one Code)
+        | String_escape ->
+            if c = '\n' then early 1;
+            sc.mode <- In_string;
+            count 1;
+            i := next + Utf8.length_of_lead (Char.code c)
+        | Byte_string -> if c = '\n' then early 1 else one Code
+        | Opening -> (
+            match c with
+            | ' ' | '\t' -> one Opening
+            | '\n' ->
+                sc.quotes <- 0;
+                one Block_string
+            | '\r' ->
+                (* the item ends here if no line feed follows *)
+                sc.mode <- Opening_return;
+                incr i
+            | _ -> early (Utf8.length_of_lead (Char.code c)))
+        | Opening_return ->
+            if c <> '\n' then early 0;
+            count 1;
+            sc.quotes <- 0;
+            one Block_string
+        | Block_string ->
+            if c = '\\' then begin
+              sc.quotes <- 0;
+              one Block_escape
+            end
+            else begin
+              sc.quotes <- sc.quotes + 1;
+              one (if sc.quotes = 3 then Code else Block_string)
+            end
+        | Block_escape ->
+            sc.mode <- Block_string;
+            count 1;
+            i := next + Utf8.length_of_lead (Char.code c)
+    done;
+    Open
+  with Found f -> f
+
+(* ── the reader ── *)
+
+(* The held text of the open item is copied into blocks of this many bytes. *)
+let block_size = 64 * 1024
+
 type t = {
-  lim : Limits.t;
   strict : bool;
-  mutable buf : Bytes.t;
-  mutable len : int;  (** bytes in [buf] *)
-  mutable valid : int;  (** bytes of [buf] checked as UTF-8 *)
-  mutable vline : int;  (** the position after the checked bytes *)
-  mutable vcol : int;
-  mutable seg : int;  (** where the current value's text starts *)
-  mutable seg_line : int;
-  mutable seg_col : int;
-  mutable first : bool;  (** the current value is the first of the stream *)
-  mutable started : bool;  (** the byte order mark is behind us *)
-  mutable at : int;  (** the scanner's position *)
-  mutable state : scan;
-  mutable depth : int;
-  mutable count : int;  (** characters of the current value so far *)
-  mutable prev_ident : bool;
+  sc : scanner;
+  mutable full : Bytes.t list;  (** the full blocks of the open item, the last one first *)
+  mutable block : Bytes.t;
+  mutable fill : int;  (** the bytes in [block] *)
+  mutable tail : string;  (** at most 3 bytes: a character whose end hasn't arrived *)
+  mutable started : bool;  (** the first character of the stream has arrived *)
+  mutable first : bool;  (** the open item is the first of the stream *)
+  mutable line : int;  (** where the open item starts *)
+  mutable col : int;
   mutable failed : Error.t option;
   mutable finished : bool;
 }
 
 let create ?(limits = Limits.default) ?(strict = false) () =
   {
-    lim = limits;
     strict;
-    buf = Bytes.create 4096;
-    len = 0;
-    valid = 0;
-    vline = 1;
-    vcol = 1;
-    seg = 0;
-    seg_line = 1;
-    seg_col = 1;
-    first = true;
+    sc = scanner limits;
+    full = [];
+    block = Bytes.empty;
+    fill = 0;
+    tail = "";
     started = false;
-    at = 0;
-    state = Normal;
-    depth = 0;
-    count = 0;
-    prev_ident = false;
+    first = true;
+    line = 1;
+    col = 1;
     failed = None;
     finished = false;
   }
 
-let append r (chunk : string) =
-  let n = String.length chunk in
-  if r.len + n > Bytes.length r.buf then begin
-    (* drop what was read, then grow *)
-    let keep = r.len - r.seg in
-    let size = max (Bytes.length r.buf) (2 * (keep + n)) in
-    let nb = Bytes.create size in
-    Bytes.blit r.buf r.seg nb 0 keep;
-    r.buf <- nb;
-    r.len <- keep;
-    r.valid <- r.valid - r.seg;
-    r.at <- r.at - r.seg;
-    r.seg <- 0
-  end;
-  Bytes.blit_string chunk 0 r.buf r.len n;
-  r.len <- r.len + n
+let fail r e =
+  r.failed <- Some e;
+  (* nothing is read any more *)
+  r.full <- [];
+  r.block <- Bytes.empty;
+  r.fill <- 0;
+  raise (Error.Haus_error e)
 
-let byte r i = Char.code (Bytes.unsafe_get r.buf i)
+let fail_at r code line col message = fail r { code; message; place = At (line, col) }
+let holds r = r.fill > 0 || r.full <> []
 
-(* Checks the new bytes for UTF-8; an incomplete sequence at the end waits for
-   the next chunk (or the end). *)
-let check_utf8 r ~final =
-  let s = Bytes.unsafe_to_string r.buf in
-  let rec go () =
-    if r.valid < r.len then
-      match Utf8.check s r.valid r.len with
-      | Utf8.Valid k ->
-          let b = byte r r.valid in
-          if b = 10 then (r.vline <- r.vline + 1; r.vcol <- 1) else r.vcol <- r.vcol + 1;
-          r.valid <- r.valid + k;
-          go ()
-      | Utf8.Incomplete when not final -> ()
-      | Utf8.Invalid | Utf8.Incomplete ->
-          Error.raise_at "invalid-utf8" r.vline r.vcol "the input is not valid UTF-8"
+let hold r s from upto =
+  let from = ref from in
+  while !from < upto do
+    if r.fill = Bytes.length r.block then begin
+      if r.fill > 0 then r.full <- r.block :: r.full;
+      r.block <- Bytes.create block_size;
+      r.fill <- 0
+    end;
+    let n = min (upto - !from) (block_size - r.fill) in
+    Bytes.blit_string s !from r.block r.fill n;
+    r.fill <- r.fill + n;
+    from := !from + n
+  done
+
+(* What is held of the open item, and then [s] from [from] to [upto]. *)
+let joined r s from upto =
+  let blocks = List.rev (String.sub s from (upto - from) :: Bytes.sub_string r.block 0 r.fill :: List.map Bytes.unsafe_to_string r.full) in
+  r.full <- [];
+  r.fill <- 0;
+  String.concat "" blocks
+
+(* Parses the open item, whose text ends at [upto] of [s]: its value, if there
+   is one, and whether a comma came after it. *)
+let parse r s from upto =
+  let s, from, upto =
+    if holds r then
+      let text = joined r s from upto in
+      (text, 0, String.length text)
+    else (s, from, upto)
   in
-  go ()
+  let st = Parser.make ~line:r.line ~col:r.col ~pos:from ~stop:upto r.sc.limits s in
+  match
+    if r.first then Parser.start ~bom:false st;
+    Parser.item st
+  with
+  | exception Error.Haus_error e -> fail r e
+  | node, comma ->
+      r.line <- st.line;
+      r.col <- st.col;
+      r.first <- false;
+      next_item r.sc;
+      (Option.map Cst.value node, comma)
 
-let value_too_long r =
-  Error.raise_at "value-too-long" r.seg_line r.seg_col
-    (Printf.sprintf "a value of the stream longer than %d characters" r.lim.max_value_length)
+(* Reads [s], whole characters from [from] on. [bad]: what follows [upto] is
+   no UTF-8. *)
+let rec read r s from upto ~bad each =
+  match scan r.sc s from upto with
+  | Comma i ->
+      let v, _ = parse r s from (i + 1) in
+      Option.iter each v;
+      read r s (i + 1) upto ~bad each
+  | Ends_early i ->
+      let line = r.line and col = r.col in
+      ignore (parse r s from i);
+      (* the parser finds a mistake at every such place *)
+      fail_at r "unexpected-closer" line col "a value that can't go on"
+  | Too_long -> (
+      try Parser.too_long r.line r.col r.sc.limits "a value of the stream" with Error.Haus_error e -> fail r e)
+  | Open when bad && r.sc.mode = Opening_return ->
+      ignore (parse r s from upto);
+      fail_at r "invalid-utf8" r.line r.col "the input is not valid UTF-8"
+  | Open when bad ->
+      let text = joined r s from upto in
+      let l, c = Utf8.position text (String.length text) in
+      fail_at r "invalid-utf8" (r.line + l - 1) (if l = 1 then r.col + c - 1 else c) "the input is not valid UTF-8"
+  | Open -> hold r s from upto
 
-type found = Comma of int | Wait | Done
-
-(* Scans the checked bytes for the next top-level comma. *)
-let scan r ~final =
-  let ident c = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c = 95 in
-  let ahead k = if r.at + k < r.valid then byte r (r.at + k) else -1 in
-  let enough k = r.at + k < r.valid || final in
-  let count_char () =
-    if byte r r.at land 0xC0 <> 0x80 then begin
-      r.count <- r.count + 1;
-      if r.count > r.lim.max_value_length then value_too_long r
-    end
+(* Where the whole characters of [s] end, and whether what follows is no
+   UTF-8, however it goes on. *)
+let whole_characters s ~last =
+  let n = String.length s in
+  let rec go i =
+    let i = Utf8.ascii_end s i n in
+    if i >= n then (n, false)
+    else match Utf8.check s i n with Valid k -> go (i + k) | Incomplete when not last -> (i, false) | Invalid | Incomplete -> (i, true)
   in
-  let step () = count_char (); r.at <- r.at + 1 in
-  let rec go () =
-    if r.at >= r.valid then if final then Done else Wait
-    else
-      let c = byte r r.at in
-      match r.state with
-      | Normal ->
-          if c = 44 && r.depth = 0 then Comma r.at
-          else if c = 34 then
-            if not (enough 2) then Wait
-            else if ahead 1 = 34 && ahead 2 = 34 then (step (); step (); step (); r.state <- Block_open; r.prev_ident <- false; go ())
-            else (step (); r.state <- Str; r.prev_ident <- false; go ())
-          else if c = 120 && not r.prev_ident then
-            if not (enough 1) then Wait
-            else if ahead 1 = 34 then (step (); step (); r.state <- Byte_string; r.prev_ident <- false; go ())
-            else (step (); r.prev_ident <- true; go ())
-          else if c = 47 then
-            if not (enough 1) then Wait
-            else if ahead 1 = 47 then (step (); step (); r.state <- Line_comment; r.prev_ident <- false; go ())
-            else if ahead 1 = 42 then (step (); step (); r.state <- Block_comment 1; r.prev_ident <- false; go ())
-            else (step (); go ())
-          else begin
-            if c = 91 || c = 123 || c = 40 then r.depth <- r.depth + 1
-            else if c = 93 || c = 125 || c = 41 then r.depth <- max 0 (r.depth - 1);
-            r.prev_ident <- ident c;
-            step ();
-            go ()
-          end
-      | Line_comment ->
-          if c = 10 then r.state <- Normal;
-          step ();
-          go ()
-      | Block_comment n ->
-          if c = 47 || c = 42 then
-            if not (enough 1) then Wait
-            else if c = 47 && ahead 1 = 42 then (step (); step (); r.state <- Block_comment (n + 1); go ())
-            else if c = 42 && ahead 1 = 47 then (step (); step (); r.state <- (if n = 1 then Normal else Block_comment (n - 1)); go ())
-            else (step (); go ())
-          else (step (); go ())
-      | Str ->
-          if c = 92 then r.state <- Str_escape else if c = 34 || c = 10 then r.state <- Normal;
-          step ();
-          go ()
-      | Str_escape ->
-          r.state <- Str;
-          step ();
-          go ()
-      | Block_open ->
-          if c = 10 then r.state <- Block_body;
-          step ();
-          go ()
-      | Block_body ->
-          if c = 92 then (r.state <- Block_escape; step (); go ())
-          else if c = 34 then
-            if not (enough 2) then Wait
-            else if ahead 1 = 34 && ahead 2 = 34 then (step (); step (); step (); r.state <- Normal; go ())
-            else (step (); go ())
-          else (step (); go ())
-      | Block_escape ->
-          r.state <- Block_body;
-          step ();
-          go ()
-      | Byte_string ->
-          if c = 34 || c = 10 then r.state <- Normal;
-          step ();
-          go ()
-  in
-  go ()
+  go 0
 
-(* Parses the text of one item, [seg, stop), with the parser. *)
-let parse_item r stop =
-  let s = Bytes.sub_string r.buf r.seg (stop - r.seg) in
-  let st = Parser.make ~line:r.seg_line ~col:r.seg_col r.lim s in
-  if r.first then Parser.start ~bom:false st;
-  let v, comma = Parser.item st in
-  (v, comma, st)
-
-let next_item r st =
-  r.seg <- r.seg + st.Parser.pos;
-  r.seg_line <- st.line;
-  r.seg_col <- st.col;
-  r.first <- false;
-  r.at <- r.seg;
-  r.state <- Normal;
-  r.depth <- 0;
-  r.count <- 0;
-  r.prev_ident <- false
-
-(* The byte order mark at the start of the stream. *)
-let skip_bom r ~final =
-  if not r.started then
-    if r.valid >= 3 || final then begin
+let take r s ~last each =
+  let s = if r.tail = "" then s else r.tail ^ s in
+  let upto, bad = whole_characters s ~last in
+  r.tail <- (if bad then "" else String.sub s upto (String.length s - upto));
+  let from =
+    if r.started || upto = 0 then 0
+    else begin
       r.started <- true;
-      if r.valid >= 3 && byte r 0 = 0xEF && byte r 1 = 0xBB && byte r 2 = 0xBF then begin
-        r.seg <- 3;
-        r.at <- 3;
-        r.seg_col <- 2
+      if Utf8.has_bom s 0 upto then begin
+        r.col <- 2;
+        3
       end
+      else 0
     end
-    else if r.valid > 0 && byte r 0 <> 0xEF then r.started <- true
+  in
+  if bad || upto > from then
+    try read r s from upto ~bad each
+    with e ->
+      (* an exception of [each]: what follows its value in [s] is lost *)
+      if r.failed = None then r.finished <- true;
+      raise e
 
-let run r ~final =
-  let out = ref [] in
-  check_utf8 r ~final;
-  skip_bom r ~final;
-  if r.started then begin
-    let continue = ref true in
-    while !continue do
-      match scan r ~final with
-      | Comma p ->
-          let v, comma, st = parse_item r (p + 1) in
-          if not comma then failwith "stream reader: the scanner and the parser disagree";
-          Option.iter (fun v -> out := Cst.value v :: !out) v;
-          next_item r st
-      | Wait -> continue := false
-      | Done ->
-          (* the end: the rest is the last item(s) *)
-          let rec last () =
-            let v, comma, st = parse_item r r.len in
-            match v with
-            | Some v when comma ->
-                out := Cst.value v :: !out;
-                next_item r st;
-                last ()
-            | Some v ->
-                if r.strict then
-                  Error.raise_at "stream-truncated" st.line st.col
-                    "the stream ends without a comma after its last value";
-                out := Cst.value v :: !out
-            | None -> ()
-          in
-          last ();
-          continue := false
-    done
-  end;
-  List.rev !out
+let check r = Option.iter (fun e -> raise (Error.Haus_error e)) r.failed
 
-let guard r f =
-  match r.failed with
-  | Some e -> raise (Error.Haus_error e)
-  | None -> (
-      try f () with Error.Haus_error e -> r.failed <- Some e; raise (Error.Haus_error e))
+(* Gives [each] the values that [piece] completes, in order, each before the
+   next is parsed; then raises the first error, if there is one. Every later
+   call raises it again. An exception that [each] raises ends the reading. *)
+let push r piece each =
+  if r.finished then invalid_arg "Stream.push after Stream.finish";
+  check r;
+  take r piece ~last:false each
 
-(* The values completed by a chunk. *)
-let push r (chunk : string) =
-  if r.finished then invalid_arg "Stream.push after finish";
-  guard r (fun () ->
-      append r chunk;
-      run r ~final:false)
-
-(* The values left at the end of the stream. *)
-let finish r =
-  if r.finished then []
-  else begin
+(* The end of the stream: the value after the last comma, if there is one. *)
+let finish r each =
+  check r;
+  if not r.finished then begin
     r.finished <- true;
-    guard r (fun () -> run r ~final:true)
+    take r "" ~last:true each;
+    if holds r then
+      match parse r "" 0 0 with
+      | Some _, _ when r.strict ->
+          fail_at r "stream-truncated" r.line r.col
+            "the stream ends without a comma after its last value, which may be cut off"
+      | v, _ -> Option.iter each v
   end
 
-(* Reads a whole text in chunks of the given sizes, in turn. *)
-let read_chunks ?limits ?strict (s : string) (sizes : int list) =
+(* Checks a text given whole that is to be parsed as a stream: the limit
+   applies to each of its items. *)
+let check_text (limits : Limits.t) s =
+  let upto, bad = whole_characters s ~last:true in
+  let sc = scanner limits in
+  let rec go from =
+    match scan sc s from upto with
+    | Comma i ->
+        next_item sc;
+        go (i + 1)
+    | Too_long ->
+        let line, col = Utf8.position s from in
+        Parser.too_long line col limits "a value of the stream"
+    | Ends_early _ | Open -> ()
+  in
+  go (if Utf8.has_bom s 0 upto then 3 else 0);
+  if bad then Parser.invalid_utf8 s upto
+
+(* The values of a stream whose text comes in [pieces], each read when the
+   values before it are taken. Taking the next value raises the first error of
+   the stream, or what [pieces] raises, after the values before it. *)
+let values ?limits ?strict (pieces : string Seq.t) : Value.t Seq.t =
   let r = create ?limits ?strict () in
-  let sizes = Array.of_list sizes in
-  let out = ref [] in
-  let at = ref 0 and k = ref 0 in
-  while !at < String.length s do
-    let n = min (String.length s - !at) sizes.(!k mod Array.length sizes) in
-    out := List.rev_append (push r (String.sub s !at n)) !out;
-    at := !at + n;
-    incr k
-  done;
-  List.rev_append !out (finish r)
+  let ready = Queue.create () in
+  let pieces = ref pieces and failed = ref None in
+  let each v = Queue.add v ready in
+  let attempt f = try f () with Error.Haus_error _ as e -> failed := Some e in
+  let rec next () =
+    match (Queue.take_opt ready, !failed) with
+    | Some v, _ -> Seq.Cons (v, next)
+    | None, Some e -> raise e
+    | None, None ->
+        if r.finished then Seq.Nil
+        else begin
+          (match !pieces () with
+          | Seq.Nil -> attempt (fun () -> finish r each)
+          | Seq.Cons (piece, rest) ->
+              pieces := rest;
+              attempt (fun () -> push r piece each));
+          next ()
+        end
+  in
+  next
+
+(* The text of a channel in pieces, for [values]. A read waits only for the
+   first byte. *)
+let pieces_of_channel channel : string Seq.t =
+  let buffer = Bytes.create block_size in
+  let rec next () =
+    match input channel buffer 0 block_size with 0 -> Seq.Nil | n -> Seq.Cons (Bytes.sub_string buffer 0 n, next)
+  in
+  next
+
+(* A text in pieces, for [values]. *)
+let pieces_of_string text : string Seq.t =
+  let rec from at () =
+    if at >= String.length text then Seq.Nil
+    else
+      let n = min block_size (String.length text - at) in
+      Seq.Cons (String.sub text at n, from (at + n))
+  in
+  from 0

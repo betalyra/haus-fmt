@@ -41,14 +41,16 @@ let err (e : Error.t) =
 let chunked i text =
   let r = Stream.create () in
   let out = ref [] in
+  let each v = out := v :: !out in
   let at = ref 0 and k = ref 0 in
   while !at < String.length text do
     let n = min (String.length text - !at) sizes.((i + !k) mod 7) in
-    out := List.rev_append (Stream.push r (String.sub text !at n)) !out;
+    Stream.push r (String.sub text !at n) each;
     at := !at + n;
     incr k
   done;
-  List.rev_append !out (Stream.finish r)
+  Stream.finish r each;
+  List.rev !out
 
 let style_of = function
   | "pretty" -> Layout.Pretty
@@ -78,20 +80,7 @@ let schema_check file =
 let stream_stdin () =
   set_binary_mode_in stdin true;
   let line =
-    try
-      let r = Stream.create () in
-      let buf = Bytes.create 65536 in
-      let count = ref 0 in
-      let rec loop () =
-        let n = input stdin buf 0 65536 in
-        if n > 0 then begin
-          count := !count + List.length (Stream.push r (Bytes.sub_string buf 0 n));
-          loop ()
-        end
-      in
-      loop ();
-      count := !count + List.length (Stream.finish r);
-      Printf.sprintf "ok %d" !count
+    try Printf.sprintf "ok %d" (Seq.length (Stream.values (Stream.pieces_of_channel stdin)))
     with Error.Haus_error e -> err e
   in
   print_endline line
