@@ -91,6 +91,11 @@ const Tally = struct {
     }
 
     fn report(t: *const Tally) !void {
+        // A suite that runs nothing has not passed.
+        if (t.passed + t.failed == 0) {
+            failures += 1;
+            try stdout.print("FAIL {s}: no case ran\n", .{t.name});
+        }
         try stdout.print("{s}: {d} passed, {d} failed\n", .{ t.name, t.passed, t.failed });
         failures += t.failed;
     }
@@ -796,8 +801,8 @@ fn jsonEqual(a: haus.json.Json, b: haus.json.Json) bool {
 }
 
 fn sameJson(arena: Allocator, a: []const u8, b: []const u8) bool {
-    const ja = haus.json.parse(arena, gpa, a, 100000, .{}) catch return false;
-    const jb = haus.json.parse(arena, gpa, b, 100000, .{}) catch return false;
+    const ja = haus.json.parse(arena, gpa, a, haus.json.supported_depth, .{}) catch return false;
+    const jb = haus.json.parse(arena, gpa, b, haus.json.supported_depth, .{}) catch return false;
     return jsonEqual(ja, jb);
 }
 
@@ -1219,13 +1224,14 @@ fn hasEntry(case: Value, tag: []const u8) bool {
 }
 
 fn packagesSuite() !void {
-    // test-suite/README.md gives the number of cases of packages/cases.haus:
-    // a case the reader skipped would otherwise go unnoticed.
+    // At least the cases test-suite/README.md counted when this was
+    // written: a file the reader stops in would otherwise go unnoticed,
+    // and new cases need no change here.
     try packageFile("packages/cases.haus", "haus-zig-packages", 104);
-    try packageFile("packages/rules.haus", "haus-zig-rules", null);
+    try packageFile("packages/rules.haus", "haus-zig-rules", 20);
 }
 
-fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, expected: ?usize) !void {
+fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, at_least: usize) !void {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1239,7 +1245,7 @@ fn packageFile(comptime file: []const u8, comptime dir_name: []const u8, expecte
     const now = std.Io.Clock.real.now(io).nanoseconds;
     const base = try std.fmt.allocPrint(arena, "{s}/" ++ dir_name ++ "-{d}", .{ std.mem.trimEnd(u8, tmp, "/\\"), now });
     const cases = try readCases(arena, file);
-    if (expected) |n| if (cases.len != n) tally.check(false, "{d} cases, want {d}", .{ cases.len, n });
+    if (cases.len < at_least) tally.check(false, "{d} cases, want at least {d}", .{ cases.len, at_least });
     for (cases, 0..) |case, i| {
         const fields = case.variant.args[0];
         const name = get(fields, "name").?.string;

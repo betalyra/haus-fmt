@@ -589,8 +589,8 @@ pub const Issue = struct {
     /// For the error: its message, and its line and column when it is an
     /// error in the text (0 otherwise). Hints have none.
     message: []const u8 = "",
-    line: u32 = 0,
-    column: u32 = 0,
+    line: u64 = 0,
+    column: u64 = 0,
     /// For `codec-rejected` and `rule-rejected`: the type id
     /// (`Diagnostic.typeId`).
     type_id: []const u8 = "",
@@ -1020,8 +1020,7 @@ fn CtxOf(comptime all_mode: bool) type {
             if (val != .number) return c.mismatch(path, "an integer", val);
             const lit = val.number;
             if (std.mem.indexOfAny(u8, lit, ".eE") != null) {
-                var buf: [64]u8 = undefined;
-                return c.fail(.@"not-an-integer", path, "expected an integer, found {s} (not a whole number by its spelling)", .{errors.quoteText(&buf, lit)});
+                return c.fail(.@"not-an-integer", path, "expected an integer, found {f} (not a whole number by its spelling)", .{errors.quoted(lit)});
             }
             const text = if (std.mem.eql(u8, lit, "-0")) "0" else lit;
             const range: ?struct { min: i128, max: i128 } = switch (b) {
@@ -1040,8 +1039,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 const digits = if (text[0] == '-') text.len - 1 else text.len;
                 const n: ?i128 = if (digits > 30) null else std.fmt.parseInt(i128, text, 10) catch null;
                 if (n == null or n.? < r.min or n.? > r.max) {
-                    var buf: [64]u8 = undefined;
-                    return c.fail(.@"out-of-range", path, "{s} is outside the range of {s} ({d} to {d})", .{ errors.quoteText(&buf, text), @tagName(b), r.min, r.max });
+                    return c.fail(.@"out-of-range", path, "{f} is outside the range of {s} ({d} to {d})", .{ errors.quoted(text), @tagName(b), r.min, r.max });
                 }
             }
             return .{ .int = text };
@@ -1052,8 +1050,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 .number => |lit| {
                     const x = std.fmt.parseFloat(F, lit) catch return c.fail(.@"type-mismatch", path, "not a number", .{});
                     if (std.math.isInf(x)) {
-                        var buf: [64]u8 = undefined;
-                        return c.fail(.@"out-of-range", path, "{s} is too large for {s}", .{ errors.quoteText(&buf, lit), if (F == f64) "Float64" else "Float32" });
+                        return c.fail(.@"out-of-range", path, "{f} is too large for {s}", .{ errors.quoted(lit), if (F == f64) "Float64" else "Float32" });
                     }
                     return if (F == f64) .{ .float64 = x } else .{ .float32 = x };
                 },
@@ -1107,8 +1104,7 @@ fn CtxOf(comptime all_mode: bool) type {
             var failed = false;
             for (rec.fields, 0..) |f, k| {
                 if (!f.optional and present[k] < 0) {
-                    var buf: [64]u8 = undefined;
-                    const e = c.fail(.@"missing-field", path, "missing field {s}", .{errors.quoteText(&buf, f.key)});
+                    const e = c.fail(.@"missing-field", path, "missing field {f}", .{errors.quoted(f.key)});
                     if (!all_mode) return e;
                     try c.goOn(e);
                     failed = true;
@@ -1146,8 +1142,7 @@ fn CtxOf(comptime all_mode: bool) type {
             const x = val.variant;
             const k = vt.index.get(x.tag) orelse {
                 if (vt.closed) {
-                    var buf: [64]u8 = undefined;
-                    return c.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, x.tag)});
+                    return c.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(x.tag)});
                 }
                 // `< >` lists no tags: any tag is meant, so there is nothing to hint.
                 if (vt.cases.len > 0) try c.hint(.@"unlisted-tag", path);
@@ -1534,6 +1529,7 @@ pub const EncodeOptions = struct {
 /// `invalid-secret`. A `Secret` is refused (`cannot-encode` at the
 /// secret) unless `options.reveal_secrets` is set.
 pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
+    try @import("root.zig").checkLimits(options.limits, options.diagnostic);
     const val = try valueAt(arena, d, options.diagnostic, &Path.root, if (options.reveal_secrets) .write else .refuse_encode);
     // The limits of values built in code (§9 item 8): checked as written.
     try canonical.checkWritable(arena, val, .{ .limits = options.limits, .diagnostic = options.diagnostic });
@@ -1541,13 +1537,9 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
     // A value at a `Secret`'s place that isn't held in one (built in code)
     // is refused there too.
     const decode_options: DecodeOptions = .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets };
-    // `checkWritable` has checked the depth limit as `decode` does: within
-    // the supported depth, `decode` needn't walk the value for it again.
-    const decoded = if (options.limits.max_depth <= v.Limits.supported_depth)
-        decodeWithin(arena, def, val, decode_options)
-    else
-        decode(arena, def, val, decode_options);
-    _ = decoded catch |e| switch (e) {
+    // `checkWritable` has checked the depth limit as `decode` does: it
+    // needn't walk the value for it again.
+    _ = decodeWithin(arena, def, val, decode_options) catch |e| switch (e) {
         error.Haus => {
             if (options.diagnostic) |dg| {
                 if (inner.code == .@"invalid-secret") {
@@ -1699,6 +1691,7 @@ pub fn decodeText(gpa: Allocator, arena: Allocator, def: *const Def, text: []con
 /// Encodes what `decodeText` gave: an array of the items' values for a
 /// stream, the value otherwise.
 pub fn encodeText(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
+    try @import("root.zig").checkLimits(options.limits, options.diagnostic);
     const item = streamItem(def) orelse return encode(arena, def, d, options);
     const out = try arena.alloc(Value, d.array.len);
     for (d.array, 0..) |x, i| {

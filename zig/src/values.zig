@@ -67,9 +67,11 @@ fn fail(diag: ?*Diagnostic, code: Code, comptime fmt: []const u8, args: anytype)
 /// normalized literal `number-too-long` or `exponent-too-large`.
 pub fn number(arena: Allocator, literal: []const u8, diag: ?*Diagnostic) Error!Built {
     if (!number_mod.isLiteral(literal)) {
-        var buf: [64]u8 = undefined;
-        return fail(diag, .@"invalid-number", "{s} is not a number literal", .{errors.quoteText(&buf, literal)});
+        return fail(diag, .@"invalid-number", "{f} is not a number literal", .{errors.quoted(literal)});
     }
+    // Before it is converted (spec §7, "Work"): a long hex literal takes
+    // time quadratic in its length.
+    if (number_mod.normalizedLimit(literal, limits)) |code| return numberFail(diag, code);
     var text: std.ArrayList(u8) = .empty;
     try number_mod.appendNormalized(arena, &text, literal);
     if (checkNumber(text.items)) |code| return numberFail(diag, code);
@@ -108,7 +110,7 @@ pub fn string(s: []const u8, diag: ?*Diagnostic) Error!Built {
 /// A byte string (borrowed). Its hex digits count against the string
 /// limit, two a byte, as written between the quotes.
 pub fn bytes(b: []const u8, diag: ?*Diagnostic) Error!Built {
-    if (2 * @as(u64, b.len) > limits.max_string_length) return fail(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length});
+    if (b.len > limits.max_string_length / 2) return fail(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length});
     return .{ .value = .{ .bytes = b } };
 }
 
@@ -149,8 +151,7 @@ fn checkKeys(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Erro
     const keys = try arena.alloc([]const u8, fields.len);
     for (fields, keys) |f, *k| k.* = f.key;
     if (try repeatedKey(arena, keys)) |i| {
-        var buf: [64]u8 = undefined;
-        return fail(diag, .@"duplicate-key", "the key {s} is there twice", .{errors.quoteText(&buf, keys[i])});
+        return fail(diag, .@"duplicate-key", "the key {f} is there twice", .{errors.quoted(keys[i])});
     }
 }
 
@@ -159,11 +160,11 @@ fn checkKeys(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Erro
 /// hash table, whose keys could all collide).
 pub fn repeatedKey(gpa: Allocator, keys: []const []const u8) Allocator.Error!?usize {
     if (keys.len < 2) return null;
-    const order = try gpa.alloc(u32, keys.len);
+    const order = try gpa.alloc(usize, keys.len);
     defer gpa.free(order);
-    for (order, 0..) |*o, i| o.* = @intCast(i);
-    std.mem.sort(u32, order, keys, struct {
-        fn less(ks: []const []const u8, a: u32, b: u32) bool {
+    for (order, 0..) |*o, i| o.* = i;
+    std.mem.sort(usize, order, keys, struct {
+        fn less(ks: []const []const u8, a: usize, b: usize) bool {
             return switch (std.mem.order(u8, ks[a], ks[b])) {
                 .lt => true,
                 .gt => false,
@@ -186,8 +187,7 @@ pub fn repeatedKey(gpa: Allocator, keys: []const []const u8) Allocator.Error!?us
 /// with its record.
 pub fn variant(arena: Allocator, tag: []const u8, args: []const Built, diag: ?*Diagnostic) Error!Built {
     if (!v.isTag(tag)) {
-        var buf: [64]u8 = undefined;
-        return fail(diag, .@"invalid-tag", "{s} is not a tag: [A-Z][A-Za-z0-9_]*", .{errors.quoteText(&buf, tag)});
+        return fail(diag, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{errors.quoted(tag)});
     }
     if (tag.len > limits.max_string_length) return fail(diag, .@"tag-too-long", "tag longer than {d} characters", .{limits.max_string_length});
     const out = try arena.alloc(Value, args.len);
@@ -293,6 +293,15 @@ test "constructors check what they are given and the default limits" {
     @memset(digits, '7');
     try testing.expectError(error.Haus, number(a, digits, &d));
     try testing.expectEqual(Code.@"number-too-long", d.code);
+    // The normalized literal counts, not the one given: 16^829 has 999
+    // digits, 16^830 has 1000, one too many with a sign.
+    const zeros: [900]u8 = @splat('0');
+    _ = try number(a, "0x1" ++ zeros[0..830], &d);
+    try testing.expectError(error.Haus, number(a, "-0x1" ++ zeros[0..830], &d));
+    try testing.expectError(error.Haus, number(a, "0x1" ++ zeros[0..831], &d));
+    try testing.expectEqual(Code.@"number-too-long", d.code);
+    try testing.expectEqualStrings("1", (try number(a, "0x" ++ zeros ++ zeros ++ "1", &d)).value.number);
+    try testing.expectEqualStrings("1e5", (try number(a, "1e" ++ zeros ++ zeros ++ "5", &d)).value.number);
     try testing.expectError(error.Haus, string("\xff", &d));
     try testing.expectEqual(Code.@"cannot-encode", d.code);
     try testing.expectError(error.Haus, variant(a, "lower", &.{}, &d));
@@ -319,4 +328,25 @@ test "constructors check what they are given and the default limits" {
     const measured = try of(testing.allocator, t.value);
     try testing.expectEqual(t.size, measured.size);
     try testing.expectEqual(t.depth, measured.depth);
+}
+
+test "a long number is refused before it is converted" {
+    // Nothing is allocated for it, so nothing is converted.
+    var d: Diagnostic = .{};
+    const text = try testing.allocator.alloc(u8, 1 << 20);
+    defer testing.allocator.free(text);
+    for ([_]struct { []const u8, u8, Code }{
+        .{ "0x", 'f', .@"number-too-long" },
+        .{ "-0b", '1', .@"number-too-long" },
+        .{ "0.", '7', .@"number-too-long" },
+        .{ "1e", '9', .@"number-too-long" },
+        .{ "1e-6145_", '0', .@"number-too-long" },
+    }) |c| {
+        @memset(text, c[1]);
+        @memcpy(text[0..c[0].len], c[0]);
+        try testing.expectError(error.Haus, number(testing.failing_allocator, text, &d));
+        try testing.expectEqual(c[2], d.code);
+    }
+    try testing.expectError(error.Haus, number(testing.failing_allocator, "0b1e6145"[3..], &d));
+    try testing.expectEqual(Code.@"invalid-number", d.code);
 }

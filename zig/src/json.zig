@@ -17,6 +17,8 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const number = @import("number.zig");
+const trieIndex = @import("parser.zig").trieIndex;
+const checkLimits = @import("root.zig").checkLimits;
 const canonical = @import("canonical.zig");
 const schema_mod = @import("schema.zig");
 const Expr = schema_mod.Expr;
@@ -81,7 +83,7 @@ const Reader = struct {
     /// linear time, §7): children are lists of siblings.
     trie: std.ArrayList(TrieNode) = .empty,
     /// The line of `text[0]` (JSON Lines: the line in the stream).
-    base_line: u32 = 1,
+    base_line: u64 = 1,
 
     fn fail(r: *Reader, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
         if (r.diag) |d| {
@@ -93,7 +95,7 @@ const Reader = struct {
                 start = i + 1;
             };
             d.line = line;
-            d.column = @intCast(1 + v.countCodePoints(r.text[start..@min(at, r.text.len)]));
+            d.column = 1 + v.countCodePoints(r.text[start..@min(at, r.text.len)]);
             d.offset = at;
             d.setPath("$");
         }
@@ -181,7 +183,7 @@ const Reader = struct {
             var child = r.trie.items[node].child;
             while (child != 0 and r.trie.items[child].byte != b) child = r.trie.items[child].sibling;
             if (child == 0) {
-                child = @intCast(r.trie.items.len);
+                child = try trieIndex(r.trie.items.len);
                 try r.trie.append(r.gpa, .{ .byte = b, .sibling = r.trie.items[node].child });
                 r.trie.items[node].child = child;
             }
@@ -204,8 +206,8 @@ const Reader = struct {
         }
         const mark = r.trie.items.len;
         defer r.trie.shrinkRetainingCapacity(mark);
+        const root = try trieIndex(mark);
         try r.trie.append(r.gpa, .{});
-        const root: u32 = @intCast(mark);
         while (true) {
             r.ws();
             if (r.pos >= r.text.len or r.text[r.pos] != '"') return r.syntax("a member name");
@@ -214,8 +216,7 @@ const Reader = struct {
             // I-JSON: no duplicate names, compared after their escapes are
             // read; found as soon as the name is read.
             if (!try r.insertName(root, name)) {
-                var buf: [64]u8 = undefined;
-                return r.fail(.@"duplicate-key", name_at, "duplicate member name {s}", .{errors.quoteText(&buf, name)});
+                return r.fail(.@"duplicate-key", name_at, "duplicate member name {f}", .{errors.quoted(name)});
             }
             r.ws();
             if (r.pos >= r.text.len or r.text[r.pos] != ':') return r.syntax("':'");
@@ -388,8 +389,14 @@ fn readJson(arena: Allocator, gpa: Allocator, text: []const u8, flavor: Flavor, 
     return r.document();
 }
 
-/// Reads any JSON text (RFC 8259, I-JSON), nested at most `max_depth` deep.
+/// The deepest JSON this binding reads: self-describing JSON (§16.2) of a
+/// value of the supported depth (spec §7).
+pub const supported_depth = 4 * Limits.supported_depth + 2;
+
+/// Reads any JSON text (RFC 8259, I-JSON), nested at most `max_depth` deep
+/// (`unsupported-depth` above `supported_depth`).
 pub fn parse(arena: Allocator, gpa: Allocator, text: []const u8, max_depth: u32, options: ReadOptions) Error!Json {
+    if (max_depth > supported_depth) return canonical.failValue(options.diagnostic, .@"unsupported-depth", "a JSON depth limit of {d} is above the {d} levels this binding supports", .{ max_depth, supported_depth });
     return readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = max_depth }, options);
 }
 
@@ -482,6 +489,7 @@ fn importValue(arena: Allocator, j: Json) Allocator.Error!Value {
 
 /// Reads any JSON text as a haus value (§16.1): nothing in it is special.
 pub fn importJson(arena: Allocator, gpa: Allocator, text: []const u8, options: ReadOptions) Error!Value {
+    try checkLimits(options.limits, options.diagnostic);
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = options.limits.max_depth }, options);
     return importValue(arena, j);
 }
@@ -506,8 +514,7 @@ fn hausValue(arena: Allocator, j: Json, path: *const Path, options: ReadOptions)
                 const n = members[0].value;
                 if (n != .string) return failAt(diag, .@"haus-json-number", &p, "_num is not a string", .{});
                 if (!number.isNormalized(n.string)) {
-                    var buf: [64]u8 = undefined;
-                    return failAt(diag, .@"haus-json-number", &p, "{s} is not a normalized number literal", .{errors.quoteText(&buf, n.string)});
+                    return failAt(diag, .@"haus-json-number", &p, "{f} is not a normalized number literal", .{errors.quoted(n.string)});
                 }
                 if (numberLimitCode(n.string, options.limits)) |code| return failAt(diag, code, &p, "the number is outside the limits", .{});
                 return .{ .number = n.string };
@@ -579,6 +586,7 @@ fn hausFlavor(limits: Limits) Flavor {
 
 /// Reads self-describing JSON (§16.2): an envelope around one value.
 pub fn fromHausJson(arena: Allocator, gpa: Allocator, text: []const u8, options: ReadOptions) Error!Value {
+    try checkLimits(options.limits, options.diagnostic);
     const j = try readJson(arena, gpa, text, hausFlavor(options.limits), options);
     return envelope(arena, j, &Path.root, options);
 }
@@ -586,11 +594,12 @@ pub fn fromHausJson(arena: Allocator, gpa: Allocator, text: []const u8, options:
 /// Reads JSON Lines of self-describing JSON (§16 "Streams"): one envelope
 /// per line. An error's place starts with the line's index (`$[3]`).
 pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, options: ReadOptions) Error![]const Value {
+    try checkLimits(options.limits, options.diagnostic);
     var out: std.ArrayList(Value) = .empty;
     var rest = text;
     if (std.mem.startsWith(u8, rest, "\xEF\xBB\xBF")) rest = rest[3..];
     var index: usize = 0;
-    var line_no: u32 = 1;
+    var line_no: u64 = 1;
     while (rest.len > 0) : (index += 1) {
         const nl = std.mem.indexOfScalar(u8, rest, '\n');
         var line = if (nl) |k| rest[0..k] else rest;
@@ -712,6 +721,7 @@ pub fn appendHausValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value) Allo
 /// Writes a value as self-describing JSON (§16.2), in its envelope. The
 /// value is checked as written (values built in code, §11).
 pub fn toHausJson(gpa: Allocator, val: Value, options: canonical.WriteOptions) Error![]u8 {
+    try checkLimits(options.limits, options.diagnostic);
     var sink: std.ArrayList(u8) = .empty;
     defer sink.deinit(gpa);
     try canonical.appendChecked(gpa, &sink, val, options, null);
@@ -1040,13 +1050,11 @@ const JsonReader = struct {
     }
 
     noinline fn failMissingField(r: *JsonReader, path: *const Path, key: []const u8) Error {
-        var buf: [64]u8 = undefined;
-        return r.fail(.@"missing-field", path, "missing field {s}", .{errors.quoteText(&buf, key)});
+        return r.fail(.@"missing-field", path, "missing field {f}", .{errors.quoted(key)});
     }
 
     noinline fn failUnknownTag(r: *JsonReader, path: *const Path, tag: []const u8) Error {
-        var buf: [64]u8 = undefined;
-        return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, tag)});
+        return r.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(tag)});
     }
 
     /// A std/time value's JSON form, its string (spec §16.3), checked with
@@ -1166,15 +1174,14 @@ const JsonReader = struct {
     noinline fn bigInteger(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
         if (j != .string) return r.mismatch(path, "a string holding an integer", j);
         const s = j.string;
-        var buf: [64]u8 = undefined;
         // -?(0|[1-9][0-9]*)
         const body = if (s.len > 0 and s[0] == '-') s[1..] else s;
         const whole = body.len > 0 and (std.mem.eql(u8, body, "0") or (body[0] >= '1' and body[0] <= '9')) and for (body) |c| {
             if (!std.ascii.isDigit(c)) break false;
         } else true;
         if (!whole) {
-            if (isJsonNumber(s)) return r.fail(.@"not-an-integer", path, "{s} is not a whole number", .{errors.quoteText(&buf, s)});
-            return r.fail(.@"invalid-number", path, "{s} is not an integer", .{errors.quoteText(&buf, s)});
+            if (isJsonNumber(s)) return r.fail(.@"not-an-integer", path, "{f} is not a whole number", .{errors.quoted(s)});
+            return r.fail(.@"invalid-number", path, "{f} is not an integer", .{errors.quoted(s)});
         }
         const text = if (std.mem.eql(u8, s, "-0")) "0" else s;
         if (b == .Int) {
@@ -1186,7 +1193,6 @@ const JsonReader = struct {
     }
 
     noinline fn builtinScalar(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
-        var buf: [64]u8 = undefined;
         switch (b) {
             .String => return if (j == .string) .{ .string = j.string } else r.mismatch(path, "a string", j),
             .Bytes => {
@@ -1203,14 +1209,14 @@ const JsonReader = struct {
                     const s = j.string;
                     const x: ?f64 = if (std.mem.eql(u8, s, "NaN")) std.math.nan(f64) else if (std.mem.eql(u8, s, "Infinity")) std.math.inf(f64) else if (std.mem.eql(u8, s, "-Infinity")) -std.math.inf(f64) else null;
                     if (x) |f| return if (b == .Float64) .{ .float64 = f } else .{ .float32 = @floatCast(f) };
-                    return r.fail(.@"type-mismatch", path, "expected a number, \"NaN\", \"Infinity\" or \"-Infinity\", found {s}", .{errors.quoteText(&buf, s)});
+                    return r.fail(.@"type-mismatch", path, "expected a number, \"NaN\", \"Infinity\" or \"-Infinity\", found {f}", .{errors.quoted(s)});
                 }
                 if (j != .number) return r.mismatch(path, "a number", j);
                 return decode_mod.decodeExpr(r.arena, builtinExpr(b), null, .{ .number = try normalized(r.arena, j.number) }, .{ .diagnostic = r.diag, .base = path });
             },
             .Decimal => {
                 if (j != .string) return r.mismatch(path, "a string holding a number", j);
-                if (!isJsonNumber(j.string)) return r.fail(.@"invalid-number", path, "{s} is not a JSON number literal", .{errors.quoteText(&buf, j.string)});
+                if (!isJsonNumber(j.string)) return r.fail(.@"invalid-number", path, "{f} is not a JSON number literal", .{errors.quoted(j.string)});
                 if (numberLimitCode(j.string, r.options.limits)) |code| return r.fail(code, path, "the number is outside the limits", .{});
                 return .{ .decimal = try normalized(r.arena, j.string) };
             },
@@ -1281,10 +1287,9 @@ const JsonReader = struct {
     }
 
     noinline fn variantEnum(r: *JsonReader, vt: *const schema_mod.VariantType, j: Json, path: *const Path) Error!Decoded {
-        var buf: [64]u8 = undefined;
         if (j != .string) return r.mismatch(path, "a string (a tag)", j);
-        if (!v.isTag(j.string)) return r.fail(.@"invalid-tag", path, "{s} is not a tag", .{errors.quoteText(&buf, j.string)});
-        if (vt.index.get(j.string) == null) return r.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, j.string)});
+        if (!v.isTag(j.string)) return r.fail(.@"invalid-tag", path, "{f} is not a tag", .{errors.quoted(j.string)});
+        if (vt.index.get(j.string) == null) return r.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(j.string)});
         return .{ .variant = .{ .tag = j.string } };
     }
 
@@ -1422,6 +1427,7 @@ fn builtinExpr(b: schema_mod.Builtin) *const Expr {
 /// Reads schema-based JSON with `def` (§16.3): the decoded value, as
 /// decoding the haus value would give it.
 pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const u8, options: ReadOptions) Error!Decoded {
+    try checkLimits(options.limits, options.diagnostic);
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = 4 * options.limits.max_depth + 1 }, options);
     var r: JsonReader = .{ .arena = arena, .diag = options.diagnostic, .options = options };
     const d = if (def.isStdUuid())

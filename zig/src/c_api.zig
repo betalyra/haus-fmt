@@ -57,7 +57,8 @@ pub const haus_error = extern struct {
     /// The code of spec §17, NUL-terminated; empty for statuses other than
     /// HAUS_ERROR and HAUS_SCHEMA_ERROR.
     code: [32]u8,
-    /// 1-based (spec §8); 0 where there is no position.
+    /// 1-based (spec §8), 4294967295 for one past it; 0 where there is no
+    /// position.
     line: u32,
     column: u32,
     message: [192]u8,
@@ -215,15 +216,21 @@ fn report(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
         error.Haus => {
             if (err) |out| {
                 copyZ(&out.code, d.code.name());
-                out.line = d.line;
-                out.column = d.column;
-                copyZ(&out.message, d.message());
+                out.line = place(d.line);
+                out.column = place(d.column);
+                const message = haus.errors.printCut(out.message[0 .. out.message.len - 1], "{s}", .{d.message()});
+                out.message[message.len] = 0;
                 copyZ(&out.path, d.path());
                 copyZ(&out.type_id, d.typeId());
             }
             return HAUS_ERROR;
         },
     }
+}
+
+/// A line or column for C: the largest `uint32_t` for one past it.
+fn place(n: u64) u32 {
+    return std.math.lossyCast(u32, n);
 }
 
 /// A mistake in a schema file or a build: HAUS_SCHEMA_ERROR.
@@ -573,24 +580,9 @@ pub export fn haus_new_number(doc: ?*haus_doc, literal: ?[*]const u8, len: usize
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
     const lit = input(literal, len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
-    if (!haus.number.isLiteral(lit)) {
-        var buf: [64]u8 = undefined;
-        return failWith(err, .@"invalid-number", "{s} is not a number literal", .{haus.errors.quoteText(&buf, lit)});
-    }
-    var text: std.ArrayList(u8) = .empty;
-    haus.number.appendNormalized(d.a(), &text, lit) catch return HAUS_OUT_OF_MEMORY;
-    const limits: haus.Limits = .{};
-    switch (haus.number.scan(text.items, 0, limits)) {
-        .ok => {},
-        .err => |code| {
-            text.deinit(d.a());
-            return switch (code) {
-                .@"exponent-too-large" => failWith(err, code, "exponent larger than {d}", .{limits.max_exponent}),
-                else => failWith(err, .@"number-too-long", "number longer than {d} characters", .{limits.max_number_length}),
-            };
-        },
-    }
-    o.* = d.put(.{ .number = text.items }) orelse return HAUS_OUT_OF_MEMORY;
+    var diag: Diagnostic = .{};
+    const n = haus.values.number(d.a(), lit, &diag) catch |e| return report(err, e, &diag);
+    o.* = d.put(n.value) orelse return HAUS_OUT_OF_MEMORY;
     return HAUS_OK;
 }
 
@@ -690,8 +682,7 @@ pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: 
     }
     // Keys twice, found by sorting (spec §7, "Work": no hash table).
     if (haus.values.repeatedKey(allocator, keys) catch return HAUS_OUT_OF_MEMORY) |i| {
-        var buf: [64]u8 = undefined;
-        return failWith(err, .@"duplicate-key", "the key {s} is there twice", .{haus.errors.quoteText(&buf, keys[i])});
+        return failWith(err, .@"duplicate-key", "the key {f} is there twice", .{haus.errors.quoted(keys[i])});
     }
     const v: Value = .{ .record = out_fields };
     const status = d.checkBuilt(v, err);
@@ -710,8 +701,7 @@ pub export fn haus_new_variant(doc: ?*haus_doc, tag: ?[*]const u8, tag_len: usiz
     const t = input(tag, tag_len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (!haus.value.isTag(t)) {
-        var buf: [64]u8 = undefined;
-        return failWith(err, .@"invalid-tag", "{s} is not a tag: [A-Z][A-Za-z0-9_]*", .{haus.errors.quoteText(&buf, if (std.unicode.utf8ValidateSlice(t)) t else "…")});
+        return failWith(err, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{haus.errors.quoted(if (std.unicode.utf8ValidateSlice(t)) t else "…")});
     }
     if (t.len > haus.values.limits.max_string_length) return failWith(err, .@"tag-too-long", "tag longer than {d} characters", .{haus.values.limits.max_string_length});
     var status: c_int = HAUS_OK;
@@ -745,18 +735,18 @@ const Operands = enum {
 /// that of the first way it reached the secret.
 fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int {
     const Step = union(enum) { root: usize, key: []const u8, index: usize, same };
-    const Node = struct { value: *const Value, parent: u32, step: Step };
+    const Node = struct { value: *const Value, parent: usize, step: Step };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
     var nodes: std.ArrayList(Node) = .empty;
-    var stack: std.ArrayList(u32) = .empty;
+    var stack: std.ArrayList(usize) = .empty;
     var seen: std.AutoHashMapUnmanaged(*const Value, void) = .empty;
     for (vs, 0..) |*x, i| {
         nodes.append(a, .{ .value = x, .parent = 0, .step = .{ .root = i } }) catch return HAUS_OUT_OF_MEMORY;
-        stack.append(a, @intCast(i)) catch return HAUS_OUT_OF_MEMORY;
+        stack.append(a, i) catch return HAUS_OUT_OF_MEMORY;
     }
-    std.mem.reverse(u32, stack.items);
+    std.mem.reverse(usize, stack.items);
     while (stack.pop()) |n| {
         const x = nodes.items[n].value;
         const gop = seen.getOrPut(a, x) catch return HAUS_OUT_OF_MEMORY;
@@ -799,7 +789,7 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
             return report(err, error.Haus, &d);
         }
         // Pushed in reverse, so that the first part is looked at first.
-        const first: u32 = @intCast(nodes.items.len);
+        const first = nodes.items.len;
         switch (x.*) {
             .array => |items| for (items, 0..) |*y, i| nodes.append(a, .{ .value = y, .parent = n, .step = .{ .index = i } }) catch return HAUS_OUT_OF_MEMORY,
             .record => |fields| for (fields) |*f| nodes.append(a, .{ .value = &f.value, .parent = n, .step = .{ .key = f.key } }) catch return HAUS_OUT_OF_MEMORY,
@@ -810,7 +800,7 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
             },
             else => {},
         }
-        var k: u32 = @intCast(nodes.items.len);
+        var k = nodes.items.len;
         while (k > first) {
             k -= 1;
             stack.append(a, k) catch return HAUS_OUT_OF_MEMORY;
@@ -1100,8 +1090,8 @@ pub export fn haus_schema_warning(schema: ?*const haus_schema, i: usize, out: ?*
     if (i >= h.schema.warnings.len) return HAUS_INVALID_ARGUMENT;
     const w = h.schema.warnings[i];
     copyZ(&o.code, w.code.name());
-    o.line = w.line;
-    o.column = w.column;
+    o.line = place(w.line);
+    o.column = place(w.column);
     return HAUS_OK;
 }
 
@@ -1369,8 +1359,8 @@ pub export fn haus_issues_get(issues: ?*const haus_issues, i: usize, out: ?*haus
         .path_len = x.path.len,
         .message = x.message.ptr,
         .message_len = x.message.len,
-        .line = x.line,
-        .column = x.column,
+        .line = place(x.line),
+        .column = place(x.column),
         .type_id = x.type_id.ptr,
         .type_len = x.type_id.len,
     };
@@ -1678,6 +1668,40 @@ test "errors through the C ABI" {
     try std.testing.expect(try callCanonical("\"\xff\"", &err) == null);
     try std.testing.expectEqualStrings("invalid-utf8", std.mem.sliceTo(&err.code, 0));
     try std.testing.expectEqual(@as(u32, 0), err.line);
+}
+
+test "an error past what haus_error holds" {
+    var d: Diagnostic = .{};
+    var err: haus_error = undefined;
+    clear(&err);
+    // 188 bytes are kept, never a part of a character or an escape.
+    const fill: [184]u8 = @splat('a');
+    d.set(.@"rule-rejected", "{s}\\u{{202E}} and more", .{&fill});
+    d.line = (1 << 32) - 1;
+    d.column = 1 << 32;
+    try std.testing.expectEqual(HAUS_ERROR, report(&err, error.Haus, &d));
+    try std.testing.expectEqual(std.math.maxInt(u32), err.line);
+    try std.testing.expectEqual(std.math.maxInt(u32), err.column);
+    try std.testing.expectEqualStrings(fill ++ "…", std.mem.sliceTo(&err.message, 0));
+    // One that fits is whole.
+    d.set(.@"rule-rejected", "{s}\u{20AC}{s}", .{ &fill, "abcd" });
+    _ = report(&err, error.Haus, &d);
+    try std.testing.expectEqualStrings(fill ++ "\u{20AC}abcd", std.mem.sliceTo(&err.message, 0));
+}
+
+test "a long number through the C ABI is refused before it is converted" {
+    const doc = haus_doc_new();
+    defer haus_doc_free(doc);
+    var err: haus_error = undefined;
+    var n: ?*const haus_value = null;
+    const text = try std.testing.allocator.alloc(u8, 1 << 20);
+    defer std.testing.allocator.free(text);
+    @memset(text, 'f');
+    @memcpy(text[0..2], "0x");
+    try std.testing.expectEqual(HAUS_ERROR, haus_new_number(doc, text.ptr, text.len, &n, &err));
+    try std.testing.expectEqualStrings("number-too-long", std.mem.sliceTo(&err.code, 0));
+    // Nothing of it was put into the doc.
+    try std.testing.expectEqual(0, docOf(doc).?.arena.queryCapacity());
 }
 
 test "hash through the C ABI" {

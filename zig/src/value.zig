@@ -55,10 +55,12 @@ pub const Limits = struct {
 
     /// The deepest nesting this binding supports (spec §7): the parser,
     /// writers, formatter, decoder and JSON readers recurse, one call per
-    /// level. At 256, every one of them runs on a thread with a 512 KiB
-    /// stack in the release modes (tested in root.zig); a Debug build
-    /// needs about 2 MiB there (its frames are larger). 512 overflowed the
-    /// decoder on 512 KiB in ReleaseSafe, 4096 the parser.
+    /// level. At 256, the paths without a schema run on a thread with a
+    /// 512 KiB stack in the release modes, whatever the shape of the value;
+    /// the decoder, the encoder and schema-based JSON do on most shapes,
+    /// and need up to 608 KiB on nested arrays and record payloads: give
+    /// them 1 MiB (tested in root.zig). A Debug build needs about 2 MiB
+    /// (its frames are larger).
     pub const supported_depth: u32 = 256;
 
     /// The largest h with 16^h ≤ 10^(n−1): every integer of h hex digits has

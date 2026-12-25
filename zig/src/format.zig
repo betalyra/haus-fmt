@@ -79,10 +79,6 @@ const Builder = struct {
         return false;
     }
 
-    fn lineOf(b: *const Builder, at: usize) usize {
-        return std.mem.count(u8, b.text[0..at], "\n");
-    }
-
     const Gap = struct {
         trailing: std.ArrayList([]const u8) = .empty,
         rest: std.ArrayList(Item) = .empty,
@@ -169,7 +165,7 @@ const Builder = struct {
             // After the `}` of `Tag({ … })`, inside the parentheses.
             var after = try b.gap(close + 1, pc, true);
             if (after.trailing.items.len > 0) {
-                const same_line = n > 0 and b.lineOf(close) == b.lineOf(pos);
+                const same_line = n > 0 and !b.hasLineBreak(pos, close);
                 if (same_line) {
                     var t: std.ArrayList([]const u8) = .empty;
                     try t.appendSlice(b.arena, entries[n - 1].trailing);
@@ -254,4 +250,37 @@ pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) Error!
     var writer = w.Writer{ .gpa = gpa, .out = &out, .indent = options.indent, .width = options.width };
     try writer.file(top, options.layout, options.stream);
     return out.toOwnedSlice(gpa);
+}
+
+test "comments between the braces and the parentheses: their place, in linear time" {
+    const gpa = std.testing.allocator;
+    const out = try format(gpa, "[A({a:1}/*c*/),\n A({a:1,\n}/*d*/)]", .{});
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings("[\n  A {\n    a: 1, /*c*/\n  },\n  A {\n    a: 1,\n    /*d*/\n  },\n]\n", out);
+    // As fast as the same comments inside the braces, whatever comes
+    // before. A build with optimisations only, so that it is quick.
+    if (@import("builtin").mode == .debug) return error.SkipZigTest;
+    var ratio: f64 = std.math.inf(f64);
+    for (0..3) |_| {
+        const outside = try timeOf("A({a:1}/**/),");
+        const inside = try timeOf("A({a:1/**/}),");
+        ratio = @min(ratio, outside / inside);
+        if (ratio < 6) return;
+    }
+    std.debug.print("{d:.1} times as slow\n", .{ratio});
+    return error.TestUnexpectedResult;
+}
+
+/// The seconds formatting an array of 1 MiB of `entry` takes.
+fn timeOf(comptime entry: []const u8) !f64 {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const text = try gpa.alloc(u8, 2 + (1 << 20) / entry.len * entry.len);
+    defer gpa.free(text);
+    text[0] = '[';
+    text[text.len - 1] = ']';
+    for (text[1 .. text.len - 1], 0..) |*c, i| c.* = entry[i % entry.len];
+    const start = std.Io.Clock.awake.now(io).nanoseconds;
+    gpa.free(try format(gpa, text, .{}));
+    return @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).nanoseconds - start)) / std.time.ns_per_s;
 }

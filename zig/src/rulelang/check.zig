@@ -104,7 +104,7 @@ pub fn checkNames(gpa: Allocator, p: *Parser, items: []const Item) Error!void {
         },
     };
     if (first) |f| {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         return p.fail(.@"schema-syntax", f.at, "{s} names a character set, pattern or function of this file: give it another name", .{errors.quoteText(&buf, f.name)});
     }
 }

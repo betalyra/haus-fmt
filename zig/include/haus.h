@@ -76,9 +76,9 @@ extern "C" {
 
 typedef struct haus_error {
     char code[32];      /* the code of spec §17 ("missing-comma"), NUL-terminated */
-    uint32_t line;      /* 1-based (spec §8); 0 where there is no position */
-    uint32_t column;    /* in code points */
-    char message[192];  /* for people, NUL-terminated */
+    uint32_t line;      /* 1-based (spec §8); 0 where there is no position; UINT32_MAX past it */
+    uint32_t column;    /* in code points; UINT32_MAX past it */
+    char message[192];  /* for people, NUL-terminated; a longer one is cut and ends with "…" */
     char path[256];     /* the place in a value (spec §15: "$.items[2].price"),
                            for an error of a decoder, encoder or JSON reader; else empty */
     char type_id[256];  /* "rule-rejected": the id of the type whose rule rejected the
