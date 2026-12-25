@@ -1,4 +1,5 @@
 import Haus.Compiled.Proofs.Met
+import Haus.Compiled.Proofs.Building
 
 /-!
 # Every schema that loads checks every value within the budget (core §9 item 8, §15; rules.md §7.4, §7.5)
@@ -16,33 +17,17 @@ open Haus Haus.RuleLang Haus.Schema
 
 /-! ## The types -/
 
-/-- The types of a schema have been checked for what decoding relies on. -/
-theorem compileTypes_sound {units : Array SUnit} {lenient : Bool} {T : Types} {s s' : LoadSt TSt} (h : compileTypes units lenient s = .ok T s') :
-    ∃ F, T.sound F = true := by
+/-- **The types of a schema are as decoding relies on**, whatever its files are: nothing checks it. -/
+theorem compileTypes_sound {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {T : Types} {s s' : LoadSt TSt} (h0 : s.data = {}) (hs : s.cost ≤ loadBudget)
+    (h : compileTypes units lenient s = .ok T s') : ∃ F, T.sound F = true := by
   unfold compileTypes at h
-  obtain ⟨⟨defs, scopes⟩, _, _, h⟩ := bind_ok h
-  obtain ⟨R, _, _, h⟩ := bind_ok h
-  obtain ⟨secrets, _, _, h⟩ := bind_ok h
-  obtain ⟨heads, _, _, h⟩ := bind_ok h
-  obtain ⟨first, _, _, h⟩ := bind_ok h
+  obtain ⟨⟨T', S⟩, t, h1, h⟩ := bind_ok h
+  obtain ⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _⟩, _⟩ := (buildTypes_runs hu lenient h0 hs).ok h1
+  dsimp only at h he
   obtain ⟨_, _, _, h⟩ := bind_ok h
-  obtain ⟨order, _, _, h⟩ := bind_ok h
-  obtain ⟨defs', _, _, h⟩ := bind_ok h
   obtain ⟨_, _, _, h⟩ := bind_ok h
-  obtain ⟨F, _, _, h⟩ := bind_ok h
-  obtain ⟨closed, _, _, h⟩ := bind_ok h
-  obtain ⟨_, _, _, h⟩ := bind_ok h
-  obtain ⟨shapes, _, _, h⟩ := bind_ok h
-  obtain ⟨st, _, _, h⟩ := bind_ok h
-  obtain ⟨_, _, _, h⟩ := bind_ok h
-  dsimp only at h
-  split at h
-  · obtain ⟨_, _, h, _⟩ := bind_ok h; cases h
-  · next hs =>
-    obtain ⟨_, _, _, h⟩ := bind_ok h
-    obtain ⟨_, _, _, h⟩ := bind_ok h
-    obtain ⟨rfl, _⟩ := pure_ok h
-    exact ⟨secrets, by simpa using hs⟩
+  obtain ⟨rfl, _⟩ := pure_ok h
+  exact ⟨S, he ▸ hl.sound⟩
 
 /-- A type of the entry file that a value can be decoded with is a place. -/
 theorem Types.closed_at {T : Types} {F : Array Follow} (h : T.sound F = true) {k : Nat} (hk : k < T.defs.size) (hc : T.closed[k]! ≠ 0) :
@@ -286,14 +271,32 @@ def Loaded (T : Types) (own : Own) (r : TRule) : Prop :=
 theorem Loaded.grow {T : Types} {own own' : Own} {r : TRule} (h : Loaded T own r) (hl : OwnLe own own') : Loaded T own' r :=
   ⟨fun a ha => Nat.le_trans (h.1 a ha) (hl _), h.2⟩
 
-/-- **What a schema that has loaded is**: its types are places that lead to places, and each rule keeps to its steps, all that read one text to 64. -/
-theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
-    (h : loadUnits std units lenient s = .ok S s') :
-    (∃ F, S.types.sound F = true) ∧ S.std = std ∧ ∃ own : Nat → List Nat → Nat, ∀ (d : Nat) r, S.rules[d]? = some r → RuleOk S.types own (uuidSteps std) d r := by
+/-- **The types of a schema that has loaded are places that lead to places**, for files that the parser gives: there is no check of it, it holds (`buildTypes_runs`). -/
+theorem loadUnits_sound {std : Thunk StdRules} {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit} (hs : s.cost ≤ loadBudget)
+    (h : loadUnits std units lenient s = .ok S s') : ∃ F, S.types.sound F = true := by
   unfold loadUnits at h
   obtain ⟨⟨T, _⟩, _, h1, h⟩ := bind_ok h
-  obtain ⟨_, _, _, h1⟩ := building_ok h1
-  have hsound := compileTypes_sound h1
+  have hsound : ∃ F, T.sound F = true := by
+    unfold building at h1
+    dsimp only at h1
+    split at h1
+    · next a t he => cases h1; exact compileTypes_sound hu rfl hs he
+    · cases h1
+  dsimp only at h
+  obtain ⟨ids, _, _, h⟩ := bind_ok h
+  obtain ⟨⟨rules, all, pats, own⟩, t1, _, h⟩ := bind_ok h
+  dsimp only at h
+  obtain ⟨_, t2, _, h⟩ := bind_ok h
+  obtain ⟨st, _, _, h⟩ := bind_ok h
+  obtain ⟨rfl, _⟩ := pure_ok h
+  exact hsound
+
+/-- **What the rules of a schema that has loaded are**: each keeps to its steps, all that read one text to 64. -/
+theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
+    (h : loadUnits std units lenient s = .ok S s') :
+    S.std = std ∧ ∃ own : Nat → List Nat → Nat, ∀ (d : Nat) r, S.rules[d]? = some r → RuleOk S.types own (uuidSteps std) d r := by
+  unfold loadUnits at h
+  obtain ⟨⟨T, _⟩, _, h1, h⟩ := bind_ok h
   dsimp only at h
   obtain ⟨ids, _, _, h⟩ := bind_ok h
   obtain ⟨⟨rules, all, pats, own⟩, t1, h2, h⟩ := bind_ok h
@@ -301,7 +304,7 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
   obtain ⟨_, t2, h3, h⟩ := bind_ok h
   obtain ⟨st, _, _, h⟩ := bind_ok h
   obtain ⟨rfl, _⟩ := pure_ok h
-  refine ⟨hsound, rfl, fun e p => own.getD (e, p) 0, ?_⟩
+  refine ⟨rfl, fun e p => own.getD (e, p) 0, ?_⟩
   -- The rules of the files, one file after the other.
   have hrules : ∀ (d : Nat) (r : TRule), rules[d]? = some r → (r.d = d ∧ Loaded T own r) ∧ r ∈ all := by
     rw [← Array.forIn_toList] at h2
@@ -356,7 +359,7 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
 /-- The rules a loaded schema checks are what decoding relies on, those of the standard modules given. -/
 theorem Schema.rulesOk {std : Thunk StdRules} (hstd : StdOk std.get) {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
     (h : loadUnits std units lenient s = .ok S s') : ∃ own, RulesOk S.types S.ruled own (uuidSteps std) := by
-  obtain ⟨_, he, own, hr⟩ := loadUnits_ok h
+  obtain ⟨he, own, hr⟩ := loadUnits_ok h
   have hr : ∀ (d : Nat) r, S.ruled.rule d = some r → RuleOk S.types own (uuidSteps std) d r := fun d r h => hr d r (by
     rw [← Std.HashMap.get?_eq_getElem?]; exact h)
   refine ⟨own, fun d r h => (hr d r h).root, fun d r h => (hr d r h).cost, fun d r h => (hr d r h).args, fun d r h => (hr d r h).once, fun d r h => (hr d r h).own,
@@ -382,7 +385,7 @@ theorem rulesByName_ok {id text n : String} {r : TRule} (h : (rulesByName id tex
       obtain ⟨imports, _, hl⟩ := except_bind hl
       unfold load at hl
       split at hl
-      · next S' _ he => cases hl; obtain ⟨_, _, own, h⟩ := loadUnits_ok he; exact ⟨own, _, h⟩
+      · next S' _ he => cases hl; obtain ⟨_, own, h⟩ := loadUnits_ok he; exact ⟨own, _, h⟩
       · cases hl
     obtain ⟨own, uuid, hS⟩ := hS
     rw [Std.HashMap.fold_eq_foldl_toList] at h
@@ -424,12 +427,12 @@ theorem Schema.typeOf_at {S : Compiled.Schema} {F : Array Follow} (h : S.types.s
     exact Types.closed_at h hi (by simpa using hc)
 
 /-- `decode_within` for any rules of the standard modules that keep to their steps, and any place of the schema. -/
-theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
-    (h : loadUnits std units lenient s = .ok S s') {p : Pos} (hp : S.types.isAt p = true) (v : Value) :
+theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
+    (hs : s.cost ≤ loadBudget) (h : loadUnits std units lenient s = .ok S s') {p : Pos} (hp : S.types.isAt p = true) (v : Value) :
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧
     (S.decode p v).2.steps ≤ 193 * (S.decode p v).2.values + 65 * (S.decode p v).2.chars ∧
     (S.decode p v).2.values ≤ (measure v).1 ∧ (S.decode p v).2.chars ≤ (measure v).2 := by
-  obtain ⟨⟨F, hF⟩, _⟩ := loadUnits_ok h
+  obtain ⟨F, hF⟩ := loadUnits_sound hu hs h
   obtain ⟨own, hR⟩ := Schema.rulesOk hstd h
   have h1 := Compiled.decode_safe hF hR v p (fun _ => 0) hp (.zero fun _ => rfl) {} (Nat.le_refl _)
   have h2 := decode_meets (T := S.types) (R := S.ruled) v p {}
@@ -449,18 +452,19 @@ theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units 
 /--
 **Checking takes at most 193 steps for each value and 65 for each character**
 (core §9 item 8, §15, "The cost of decoding"; rules.md §7.4, §7.5, §9.6).
-For every schema that `loadUnits` accepts, whatever its files are, each of
+For every schema that `loadUnits` accepts, its files any that the parser
+gives (`parse_parsed`), started as `load` starts it or with any cost within the budget, each of
 its types and each value `v`: decoding `v`, every rule of the schema, of its
 packages and of the standard modules checked, never ends with `step-budget`,
 and takes at most `193 · values + 65 · characters` steps, the values and
 characters being those of `v` (`measure`), with no allowance. It is so
 whether `v` is accepted or not.
 -/
-theorem Schema.decode_within {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
+theorem Schema.decode_within {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit} (hs : s.cost ≤ loadBudget)
     (h : loadUnits stdRules units lenient s = .ok S s') {name : String} {p : Pos} {stream : Bool} (hp : S.typeOf name = some (p, stream)) (v : Value) :
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
-  obtain ⟨⟨F, hF⟩, _⟩ := loadUnits_ok h
-  obtain ⟨h1, h2, h3, h4⟩ := Schema.decode_safe (std := stdRules) stdOk h (Schema.typeOf_at hF hp) v
+  obtain ⟨F, hF⟩ := loadUnits_sound hu hs h
+  obtain ⟨h1, h2, h3, h4⟩ := Schema.decode_safe (std := stdRules) stdOk hu hs h (Schema.typeOf_at hF hp) v
   exact ⟨h1, by omega⟩
 
 /-- `Schema.decode_within` for a schema given as one text (`loadText`). -/
@@ -468,11 +472,15 @@ theorem decode_text_within {text : Text} {S : Compiled.Schema} (h : loadText tex
     (hp : S.typeOf name = some (p, stream)) (v : Value) :
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
   unfold loadText loadTextWith at h
-  obtain ⟨file, _, h⟩ := except_bind h
+  obtain ⟨file, hf, h⟩ := except_bind h
   obtain ⟨imports, _, h⟩ := except_bind h
   unfold load at h
   split at h
-  · next S' _ he => cases h; exact Schema.decode_within he hp v
+  · next S' _ he =>
+    cases h
+    exact Schema.decode_within (fun u hu => by
+      have : u = { id := "./schema", file, imports } := by simpa using hu
+      subst this; exact parse_parsed hf) (Nat.zero_le _) he hp v
   · cases h
 
 end Haus.Compiled

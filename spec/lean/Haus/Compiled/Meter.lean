@@ -121,57 +121,78 @@ theorem chargePairs_within {n u o : Nat} {s s' : LoadSt σ} {a : Unit} (h : char
 
 /-! ## Strongly connected components -/
 
+/-- What `scc` knows so far. -/
+structure SccSt where
+  /-- 0: not visited yet, else 1 + the order of the visit. -/
+  index : Array Nat
+  low : Array Nat
+  /-- 0: not in a complete component yet, else 1 + its number. -/
+  comp : Array Nat
+  stack : List Nat := []
+  next : Nat := 1
+  comps : Nat := 1
+  /-- The vertices being visited, each with the number of its edges taken. -/
+  call : List (Nat × Nat) := []
+
+def SccSt.enter (s : SccSt) (v : Nat) : SccSt :=
+  let { index, low, comp, stack, next, comps, call } := s
+  { index := index.set! v next, low := low.set! v next, comp, stack := v :: stack, next := next + 1, comps, call := (v, 0) :: call }
+
+/-- The vertices on the stack down to `v` are the component `c`. -/
+def popTo (v c : Nat) : List Nat → Array Nat → M σ (List Nat × Array Nat)
+  | [], comp => return ([], comp)
+  | w :: ws, comp => do
+    tick
+    if w == v then return (ws, comp.set! w c) else popTo v c ws (comp.set! w c)
+
+/-- The rounds of `scc`: each takes an edge of the vertex visited last, or leaves it. -/
+def sccLoop (adj : Array (Array Nat)) : Nat → SccSt → M σ SccSt
+  | m, { index, low, comp, stack, next, comps, call } => match m, call with
+    | _, [] => return { index, low, comp, stack, next, comps, call := [] }
+    | 0, _ :: _ => throw { code := .outOfFuel, reason := "components" }
+    | m + 1, (v, i) :: call => do
+      tick
+      if i < adj[v]!.size then
+        let w := adj[v]![i]!
+        if index[w]! == 0 && w < adj.size then
+          sccLoop adj m (SccSt.enter { index, low, comp, stack, next, comps, call := (v, i + 1) :: call } w)
+        else
+          let low := if comp[w]! == 0 && w < adj.size then low.set! v (min low[v]! index[w]!) else low
+          sccLoop adj m { index, low, comp, stack, next, comps, call := (v, i + 1) :: call }
+      else
+        let lowV := low[v]!
+        let low := match call with
+          | (u, _) :: _ => low.set! u (min low[u]! lowV)
+          | [] => low
+        if lowV == index[v]! then
+          let (stack, comp) ← popTo v comps stack comp
+          sccLoop adj m { index, low, comp, stack, next, comps := comps + 1, call }
+        else sccLoop adj m { index, low, comp, stack, next, comps, call }
+
+/-- The components from the vertices `rs` on that aren't visited. -/
+def sccFrom (adj : Array (Array Nat)) (rounds : Nat) : List Nat → SccSt → M σ SccSt
+  | [], s => return s
+  | r :: rs, s => do
+    tick
+    if s.index[r]! != 0 then sccFrom adj rounds rs s
+    else
+      let s ← sccLoop adj rounds (s.enter r)
+      sccFrom adj rounds rs s
+
 /--
 The strongly connected components of a graph given by its successors:
 per vertex the number of its component. A component is numbered when it is
 complete, so an edge between two components leads to the smaller number
-(Tarjan's algorithm, its call stack an array). Each vertex and each edge is
-taken once: `2 (n + e)` rounds.
+(Tarjan's algorithm, its call stack a list). Each vertex and each edge is
+taken once.
 -/
-def scc (adj : Array (Array Nat)) : Array Nat := Id.run do
+def scc (adj : Array (Array Nat)) : M σ (Array Nat) := do
   let n := adj.size
-  let rounds := 2 * (n + adj.foldl (· + ·.size) 0) + 2
-  -- 0: not visited yet, else 1 + the order of the visit.
-  let mut index : Array Nat := Array.replicate n 0
-  let mut low : Array Nat := Array.replicate n 0
-  -- 0: not in a complete component yet, else 1 + its number.
-  let mut comp : Array Nat := Array.replicate n 0
-  let mut stack : Array Nat := #[]
-  let mut next := 1
-  let mut comps := 1
-  for r in [0:n] do
-    if index[r]! != 0 then continue
-    index := index.set! r next
-    low := low.set! r next
-    next := next + 1
-    stack := stack.push r
-    let mut call : Array (Nat × Nat) := #[(r, 0)]
-    for _ in [0:rounds] do
-      let some (v, i) := call.back? | break
-      call := call.pop
-      let out := adj[v]!
-      if h : i < out.size then
-        call := call.push (v, i + 1)
-        let w := out[i]
-        if w ≥ n then continue
-        if index[w]! == 0 then
-          index := index.set! w next
-          low := low.set! w next
-          next := next + 1
-          stack := stack.push w
-          call := call.push (w, 0)
-        else if comp[w]! == 0 then low := low.set! v (min low[v]! index[w]!)
-      else
-        if low[v]! == index[v]! then
-          for _ in [0:stack.size] do
-            let w := stack.back!
-            stack := stack.pop
-            comp := comp.set! w comps
-            if w == v then break
-          comps := comps + 1
-        if let some (u, _) := call.back? then low := low.set! u (min low[u]! low[v]!)
-  return comp.map (· - 1)
+  tick n
+  let zero := Array.replicate n 0
+  let s ← sccFrom adj (adj.foldl (fun k out => k + out.size + 1) 0) (List.range n) { index := zero, low := zero, comp := zero }
+  return s.comp.map (· - 1)
 
-#guard scc #[#[1], #[2], #[0], #[2, 4], #[]] == #[0, 0, 0, 2, 1]
+#guard (match (scc #[#[1], #[2], #[0], #[2, 4], #[]] : M Unit (Array Nat)) { data := () } with | .ok c _ => c | .error _ _ => #[]) == #[0, 0, 0, 2, 1]
 
 end Haus.Compiled
