@@ -3,98 +3,160 @@
 ##
 ## Roc loads no schema at run time: `haus-gen` (part of `haus-fmt-build`)
 ## runs every load check of §8 when it generates a module, and writes the
-## rules of the module's file as a `Program` in bytes (the format of Rust's
-## `haus::rules::Program::to_bytes`). The module reads them with `load` and
-## its decoders and encoders check its types with `check`. A program is
+## rules of the module's file as a `Program` in bytes (Rust's
+## `haus::rules::Program::to_bytes`). The module reads them with `load_hex`
+## and its decoders and encoders check its types with `check`. A program is
 ## plain data: the automaton of each pattern, proven unambiguous when it was
-## compiled, and each condition as a flat list of operations with its calls
-## inlined. Checking a value is linear in its length (§9.6): one pass over
-## its text per pattern, at most one path per position, no backtracking,
-## and no operation that can fail.
+## compiled, and for each clause one list of operations, which its conditions
+## share (§7.2). Checking a value is linear in its length (§9.6): one pass
+## over its text for each pattern, each operation run once, and none that can
+## fail.
 ##
 ##     program = Rules.load(bytes) ?? Rules.empty
-##     Rules.check(program, 0, value)   # Ok({}), or Err("the latitude is out of range")
+##     Rules.check(program, 0, value)   # Ok({}), or Err(Rejected("the latitude is out of range"))
 import Value
 
 Rules := [].{
 
-	## The rules of one schema file, compiled: the rule of each type by its
-	## index, and the conditions of each named pattern with conditions.
-	Program : { types : List(TypeRule), patterns : List(List(Condition)) }
+	## The rules of one schema file, compiled: the messages of its conditions
+	## and its literals, each once, and the rule of each type by its index.
+	Program : { messages : List(Str), literals : Literals, types : List(TypeRule) }
 
-	## A type's rule: its tag clause (§4.3) and its case clauses (§4.2).
-	TypeRule : { tag : [None, Some(TagClause)], clauses : List(CaseClause) }
+	## The literals of a file's rules, prepared once: each string's bytes and
+	## its characters, each number taken apart, each set sorted.
+	Literals : { texts : List(Text), numbers : List(NumberLiteral), sets : List(LiteralSet) }
 
-	## `where tag is PATTERN [otherwise "…"]`.
-	TagClause : { matcher : Matcher, otherwise : [None, Some(Str)] }
+	Text : { bytes : List(U8), chars : U64 }
 
-	## `where Tag(…): conditions`: the case's tag, what each binder name is
-	## bound to, the conditions, and the captures they read.
-	CaseClause : { tag : Str, binds : List(Bind), conditions : List(Condition), captures : List(CapLoc) }
+	## A number literal compared with a compared-only number (§6.6): its
+	## digits, and as a float, which holds one compared with a float exactly.
+	NumberLiteral : { parts : Parts, float : F64 }
 
-	## A binder name: the path of its argument in the case's payload (the
-	## argument's index, then the index inside each nested binder) and its kind.
-	Bind : { path : List(U64), kind : [Text, Bytes, Int, Exact, Float] }
+	## A decimal number (`-12.50e-3`): its sign, its significant digits (no
+	## leading or trailing zeros; none for zero) and the power of ten of its
+	## last digit.
+	Parts : { neg : Bool, digits : List(U8), exp : I128 }
 
-	## A condition of a clause or of a named pattern, with its message, and
-	## the binder names of floats written in it: a NaN among them fails it (§6.6).
-	Condition : { test : [Is(U64, Matcher), Expr(List(Op))], otherwise : [None, Some(Str)], nan : List(U64) }
+	## The elements of `in { … }`, each kind in its own order, searched by halves.
+	LiteralSet : [Ints(List(I128)), Texts(List(List(U8))), Numbers(List(NumberLiteral))]
+
+	## A type's rule: its tag clause (§4.3) and its case clauses (§4.2), in the order of their tags.
+	TypeRule : { tag : [None, Some(Clause)], cases : List(CaseClause) }
+
+	## `where Tag(…): conditions`: the case's tag, the binders nested in its
+	## binder, and what each binder name that the conditions read is bound to.
+	CaseClause : { tag : Str, nested : List(Place), binds : List(Bind), clause : Clause }
+
+	## An argument: at `index` of the payload `of`, 0 the case's own and
+	## `i + 1` that of the `i`-th nested binder.
+	Place : { of : U64, index : U64 }
+
+	Bind : { at : Place, kind : [Text, Bytes, Int, Exact, Float, Collection, UInt64] }
+
+	## The conditions of a clause in source order, the operations they share,
+	## where the captures these read are, and how many operations they are (§7.4).
+	## A tag clause has one condition, an `is` on the bind 0, the tag.
+	Clause : { conditions : List(Condition), ops : List(Op), captures : List(Located), operations : U64 }
+
+	## A condition: `s is p` on the bound text `bind`, or an expression.
+	Condition : { test : [Is({ bind : U64, matcher : Matcher }), Holds(Holds)], otherwise : [None, Some(U64)] }
+
+	## An expression: the operations `from` up to `to` of its clause, which no
+	## condition before it ran, and its result. `nan` are the binder names of
+	## floats written in it: a NaN among them fails it (§6.6). `otherwise` is
+	## the index of its message.
+	Holds : { from : U64, to : U64, result : Operand, otherwise : [None, Some(U64)], nan : List(U64) }
 
 	## A pattern as an `is` checks it (§9.2): length first (the bound N, if
 	## it has one), the match, then the checks after it, in post-order.
 	Matcher : { automaton : Automaton, checks : List(Check), bound : [None, Some(U64)] }
 
-	## A check after a match: an integer capture's range, or a named
-	## pattern's conditions where its use (at `slot`) took part.
-	Check : [Range({ slot : U64, lo : I64, hi : I64 }), Conditions({ slot : U64, pattern : U64, captures : List(CapLoc) })]
+	## A check after a match, of what stands at `slot`, where it took part: an
+	## integer capture's range, or the conditions of a use of a named pattern.
+	Check : [Range({ slot : U64, lo : I128, hi : I128 }), Conditions({ slot : U64, conditions : List(Holds) })]
 
-	## Where a capture's text is: in the match of the `run`-th `is` of a
-	## clause, at slot `slot`; an integer capture's value is the number its digits spell.
-	CapLoc : { run : U64, slot : U64, int : Bool }
+	## Where a capture is: in the text of the binder name `bind`, its slot
+	## counted over those of all matches of the clause.
+	Located : { bind : U64, slot : U64, int : Bool }
 
-	## The position automaton of a pattern (§5.5): state 0 is the start,
-	## states 1… are the positions, each reading one character of its class;
-	## each edge crosses the openings and closings of captures.
-	Automaton : { classes : List(Class), edges : List(List((U64, List(Mark)))), finals : List([None, Some(List(Mark))]), slots : U64 }
+	## The position automaton of a pattern (§5.5): state 0 is the start, the
+	## others are the positions, each reading one character of its set. The
+	## code points are cut where a set begins or ends; `reads` has a row of
+	## bits for each piece, one bit for each state that reads it, `words`
+	## words long, and `successors` one for each entry of `follow`, the states it
+	## leads to. The states that read the next character are found with an
+	## `and` of two rows (§9.6).
+	Automaton : {
+		words : U64,
 
-	## A set of code points: a table for ASCII, and its code points from 128 on
-	## as sorted maximal runs (searched by halves).
-	Class : { ascii : List(Bool), wide : List((U64, U64)) }
+		## Per ASCII character, where its row in `reads` begins.
+		ascii : List(U64),
+
+		## The first code point of each piece, in order.
+		pieces : List(U64),
+		reads : List(U64),
+
+		## Per state, which successors it has.
+		follow : List(U64),
+		successors : List(U64),
+
+		## Beside `successors`: the edges that cross openings and closings of
+		## captures, by their target, in order, and which of `marks` they cross.
+		crossing : List(List((U64, U64))),
+		marks : List(List(Mark)),
+
+		## Per state, what is crossed when the text ends there, if it may.
+		finals : List([None, Some(List(Mark))]),
+		slots : U64,
+	}
 
 	## A capture's opening or closing, by its slot.
 	Mark : [Open(U64), Close(U64)]
 
-	## One operation of a condition on a stack (Rust's `haus::rules::Op`).
+	## What an operation works on: a literal, the value of a binder name, a
+	## capture (by its index in the clause), or the result of an operation before it.
+	Operand : [Bool(Bool), Int(I128), Text(U64), Number(U64), Arg(U64), Capture(U64), Op(U64)]
+
+	## One operation of a clause (§7.4). `Skip(c, when, n)` leaves out the `n`
+	## operations after it unless `c` is `when`: only one side of an `if`, `and`
+	## or `or` needs them.
 	Op : [
-		Int(I64),
-		Text(Str),
-		Lit(Str),
-		Arg(U64),
-		Cap(U64),
+		Neg(Operand),
+		Add(Operand, Operand),
+		Sub(Operand, Operand),
+		Mul(Operand, Operand),
+		Div(Operand, I128),
+		Mod(Operand, I128),
+		Len(Operand),
 		Has(U64),
-		Default(U64, Literal),
-		Len,
-		Neg,
-		Add,
-		Sub,
-		Mul,
-		Div(I64),
-		Mod(I64),
-		Cmp([Eq, Ne, Lt, Le, Gt, Ge]),
-		InRange,
-		InSet(List(Literal)),
-		Not,
-		And,
-		Or,
-		Select,
+		Default(U64, Operand),
+		Compare(Comparison, Operand, Operand),
+		InRange(Operand, Operand, Operand),
+		InSet(Operand, U64),
+		Not(Operand),
+		And(Operand, Operand),
+		Or(Operand, Operand),
+		If(Operand, Operand, Operand),
+		Skip(Operand, Bool, U64),
 	]
 
-	## A literal of a set or a default: a string, or an integer as its decimal text.
-	Literal : [TextLit(Str), NumLit(Str)]
+	Comparison : [Eq, Ne, Lt, Le, Gt, Ge]
+
+	## Why a value isn't accepted: its rule rejects it, with the message of
+	## the first failure (§9.3), or the check took more steps than a rule that
+	## loads can (spec §9.8), a mistake of this binding.
+	Failure : [Rejected(Str), StepBudget]
+
+	## What a failure says to people.
+	reason : Failure -> Str
+	reason = |failure| match failure {
+		Rejected(why) => why
+		StepBudget => "the check of a rule took more steps than its limits allow: a mistake in this binding"
+	}
 
 	## No rules.
 	empty : Program
-	empty = { types: [], patterns: [] }
+	empty = { messages: [], literals: { texts: [], numbers: [], sets: [] }, types: [] }
 
 	## The program in `bytes`, as `haus::rules::Program::to_bytes` writes
 	## it; `BadProgram` for anything else.
@@ -104,7 +166,7 @@ Rules := [].{
 			return Err(BadProgram)
 		}
 		(program, end) = program_at(bytes, 1)?
-		if (end == bytes.len()) Ok(program) else Err(BadProgram)
+		if (end == bytes.len() and is_whole(program)) Ok(program) else Err(BadProgram)
 	}
 
 	## `load` for the bytes written in lowercase hex, as generated modules carry them.
@@ -126,9 +188,8 @@ Rules := [].{
 
 	## Checks the rule of the type at `index` on `value`, the value its
 	## shape decoded (§9.1): its tag clause, then the clause of its case.
-	## The message of the first failure (§9.3), if any. A type without a
-	## rule accepts every value.
-	check : Program, U64, Value -> Try({}, Str)
+	## A type without a rule accepts every value.
+	check : Program, U64, Value -> Try({}, Failure)
 	check = |program, index, value| {
 		rule = match program.types.get(index) {
 			Ok(r) => r
@@ -136,20 +197,21 @@ Rules := [].{
 		}
 		(tag, args) = match value.view() {
 			Tag(t, a) => (t, a)
-			_ => return Err(no_match)
+			_ => return Err(Rejected(no_match))
 		}
 		match rule.tag {
 			Some(clause) => {
 				# A value with a payload is no tag (§4.3), even `T {}`.
 				if !args.is_empty() {
-					return Err(message(clause.otherwise, no_match))
+					otherwise = clause.conditions.first().map_ok(|c| c.otherwise) ?? None
+					return Err(rejected(program, otherwise, no_match))
 				}
 				check_tag_clause(program, clause, tag)?
 			}
 			None => {}
 		}
-		match rule.clauses.find_first(|c| c.tag == tag) {
-			Ok(clause) => check_clause(program, clause, args)
+		match find_case(rule.cases, tag) {
+			Ok(case) => check_case(program, case, args)
 			Err(_) => Ok({})
 		}
 	}
@@ -157,9 +219,9 @@ Rules := [].{
 	## Checks the value without payload whose tag is `tag` with the tag
 	## clause of the type at `index` alone (spec/rules.md Appendix A, `@TYPE`
 	## lines); a type without one accepts it.
-	check_tag : Program, U64, Str -> Try({}, Str)
+	check_tag : Program, U64, Str -> Try({}, Failure)
 	check_tag = |program, index, tag| match program.types.get(index) {
-		Ok({ tag: Some(clause), clauses: _ }) => check_tag_clause(program, clause, tag)
+		Ok({ tag: Some(clause), cases: _ }) => check_tag_clause(program, clause, tag)
 		_ => Ok({})
 	}
 }
@@ -176,109 +238,231 @@ out_of_range = "a capture is out of its range"
 not_holding : Str
 not_holding = "a condition does not hold"
 
-message : [None, Some(Str)], Str -> Str
-message = |otherwise, fixed| match otherwise {
-	Some(own) => own
-	None => fixed
+rejected : Rules.Program, [None, Some(U64)], Str -> Rules.Failure
+rejected = |program, otherwise, fixed| match otherwise {
+	Some(i) => Rejected(program.messages.get(i) ?? fixed)
+	None => Rejected(fixed)
 }
 
-## A value on the stack of a condition, or bound to a binder name.
-V : [Bool(Bool), Int(I64), Text(Str), Bytes(List(U8)), Exact(Str), Float(F64), Lit(Str)]
+## The clause of the case `tag`, searched by halves.
+find_case : List(Rules.CaseClause), Str -> Try(Rules.CaseClause, [NotFound])
+find_case = |cases, tag| {
+	wanted = tag.to_utf8()
+	search(cases, |case| compare_bytes(case.tag.to_utf8(), wanted))
+}
 
-## The text an `is` matched, as UTF-8, and each slot's start and end offsets.
-Run : { text : List(U8), offsets : List(U64) }
+## The element of the sorted `list` that `order` finds equal, searched by halves.
+search : List(a), (a -> [Less, Equal, Greater]) -> Try(a, [NotFound])
+search = |list, order| {
+	var $from = 0
+	var $to = list.len()
+	while $from < $to {
+		middle = ($from + $to) // 2
+		x = list.get(middle).map_err(|_| NotFound)?
+		match order(x) {
+			Less => {
+				$from = middle + 1
+			}
+			Equal => return Ok(x)
+			Greater => {
+				$to = middle
+			}
+		}
+	}
+	Err(NotFound)
+}
 
-## The offset of a capture that took no part in the match.
+## A value that operations work on. An integer is within 64 bits for every
+## text within the default limits (§6.5), and within 128 for a longer one.
+V : [
+	Bool(Bool),
+	Int(I128),
+
+	## A text's bytes, and its characters where they are known: those of a
+	## literal, and of a capture, whose place says them.
+	Text({ bytes : List(U8), chars : [Known(U64), Unknown] }),
+
+	## The bytes of a byte string, the parts of an array or a map: how many.
+	Count(U64),
+
+	## A number of `Int`, `UInt64` or `Decimal`, its characters, and the steps
+	## that a comparison of it takes: none for a `UInt64` (§7.5).
+	Exact({ parts : Rules.Parts, characters : U64, steps : U64 }),
+	Number(Rules.NumberLiteral),
+	Float(F64),
+]
+
+## Where a match opened and closed a slot: the byte offsets, and the
+## characters before each. `from` is `absent` where the slot took no part.
+Span : { from : U64, to : U64, chars_from : U64, chars_to : U64 }
+
 absent : U64
 absent = 18_446_744_073_709_551_615
 
+nowhere : Span
+nowhere = { from: absent, to: absent, chars_from: 0, chars_to: 0 }
+
+## The check of one clause so far: the slots of its matches in order, the
+## value of each integer capture by its slot, the results of the operations
+## by their index, and the steps taken (spec §15, "The cost of decoding").
+State : { spans : List(Span), ints : List(I128), done : List(V), steps : U64 }
+
+## What a clause's conditions read, and the steps they may take.
+Env : { program : Rules.Program, clause : Rules.Clause, args : List(V), allowed : U64 }
+
 ## The tag checked as `s is p` checks a string, without length first (§4.3).
-check_tag_clause : Rules.Program, Rules.TagClause, Str -> Try({}, Str)
-check_tag_clause = |program, clause, tag| {
-	_ = check_is(program, clause.matcher, tag, clause.otherwise, [], [], Bool.False)?
-	Ok({})
-}
+check_tag_clause : Rules.Program, Rules.Clause, Str -> Try({}, Rules.Failure)
+check_tag_clause = |program, clause, tag| check_clause(program, clause, [text_value(tag)])
 
-check_clause : Rules.Program, Rules.CaseClause, List(Value) -> Try({}, Str)
-check_clause = |program, clause, args| {
-	var $binds = []
-	for b in clause.binds {
-		$binds = $binds.append(bind(b, args).map_err(|_| no_match)?)
-	}
-	var $runs = []
-	for c in clause.conditions {
-		if c.nan.any(|i| is_nan(at_v($binds, i))) {
-			return Err(message(c.otherwise, not_holding))
-		}
-		match c.test {
-			Is(i, matcher) => {
-				s = match at_v($binds, i) {
-					Text(t) => t
-					_ => return Err(no_match)
-				}
-				$runs = check_is(program, matcher, s, c.otherwise, $binds, $runs, Bool.True)?
+check_case : Rules.Program, Rules.CaseClause, List(Value) -> Try({}, Rules.Failure)
+check_case = |program, case, payload| {
+	var $payloads = [payload]
+	for place in case.nested {
+		match argument($payloads, place).map_ok(|x| x.view()) {
+			Ok(Tag(_, args)) => {
+				$payloads = $payloads.append(args)
 			}
-			Expr(code) =>
-				if !eval(code, { binds: $binds, runs: $runs, captures: clause.captures }) {
-					return Err(message(c.otherwise, not_holding))
+			_ => return Err(Rejected(no_match))
+		}
+	}
+	var $args = []
+	for b in case.binds {
+		x = argument($payloads, b.at).map_err(|_| Rejected(no_match))?
+		$args = $args.append(bound(b.kind, x).map_err(|_| Rejected(no_match))?)
+	}
+	check_clause(program, case.clause, $args)
+}
+
+argument : List(List(Value)), Rules.Place -> Try(Value, [OutOfBounds])
+argument = |payloads, { of, index }| payloads.get(of)?.get(index)
+
+## The value of a binder name bound to `v`, as a value of its kind.
+bound : [Text, Bytes, Int, Exact, Float, Collection, UInt64], Value -> Try(V, [Shape])
+bound = |kind, v| match (kind, v.view()) {
+	(Text, Text(s)) => Ok(text_value(s))
+	(Bytes, Bytes(bytes)) => Ok(Count(bytes.len()))
+	(Collection, Arr(items)) => Ok(Count(items.len()))
+	(Collection, Rec(fields)) => Ok(Count(fields.len()))
+	(Int, Num(n)) => I128.from_str(n).map_ok(|x| Int(x)).map_err(|_| Shape)
+	(Exact, Num(n)) => Ok(Exact({ parts: parts(n), characters: n.count_utf8_bytes(), steps: n.count_utf8_bytes() }))
+	(UInt64, Num(n)) => Ok(Exact({ parts: parts(n), characters: n.count_utf8_bytes(), steps: 0 }))
+	(Float, Num(n)) => F64.from_str(n).map_ok(|x| Float(x)).map_err(|_| Shape)
+	(Float, Tag("NaN", [])) => Ok(Float(nan))
+	(Float, Tag("Infinity", [])) => Ok(Float(infinity))
+	(Float, Tag("NegInfinity", [])) => Ok(Float(-infinity))
+	_ => Err(Shape)
+}
+
+text_value : Str -> V
+text_value = |s| Text({ bytes: s.to_utf8(), chars: Unknown })
+
+check_clause : Rules.Program, Rules.Clause, List(V) -> Try({}, Rules.Failure)
+check_clause = |program, clause, args| {
+	characters = args.fold(
+		0,
+		|n, v| match v {
+			Text({ bytes, chars: _ }) => n + bytes.len()
+			Exact(x) => n + x.characters
+			_ => n
+		},
+	)
+	# 64 steps for the value and for each character it reads (§7.4, §7.5), and
+	# the fixed number more that spec §9.8 allows.
+	env = { program, clause, args, allowed: 1024 + 64 * (1 + characters) }
+	var $state = {
+		spans: [],
+		ints: [],
+		done: List.repeat(Bool(Bool.False), clause.ops.len()),
+		# A clause that reads nothing was worked out when it was compiled (§7.4).
+		steps: if (args.is_empty()) 0 else clause.operations,
+	}
+	for c in clause.conditions {
+		match c.test {
+			Is({ bind, matcher }) => {
+				$state = check_is(env, matcher, bind, c.otherwise, $state)?
+			}
+			Holds(test) => {
+				(holds, next) = check_holds(env, test, $state)
+				$state = next
+				if !holds {
+					return Err(rejected(program, test.otherwise, not_holding))
 				}
+			}
+		}
+		if $state.steps > env.allowed {
+			return Err(StepBudget)
 		}
 	}
 	Ok({})
 }
 
-## `s is p` (§9.2): length first (unless `length_first` is false, for a
-## tag), the match, then the checks after it. The runs with this match added.
-check_is : Rules.Program, Rules.Matcher, Str, [None, Some(Str)], List(V), List(Run), Bool -> Try(List(Run), Str)
-check_is = |program, m, s, otherwise, binds, runs, length_first| {
-	text = s.to_utf8()
+## Whether a condition that is no `is` holds, once its operations have run.
+check_holds : Env, Rules.Holds, State -> (Bool, State)
+check_holds = |env, test, state| {
+	is_nan = |i| match arg_at(env, i) {
+		Float(x) => x != x
+		_ => Bool.False
+	}
+	if test.nan.any(is_nan) {
+		return (Bool.False, state)
+	}
+	next = run_operations(env, test.from, test.to, state)
+	(is_true(value(env, next, test.result)), next)
+}
+
+## `s is p` (§9.2), `s` the text of the binder name at `bind`: length first,
+## the match, then the checks after it, innermost first.
+check_is : Env, Rules.Matcher, U64, [None, Some(U64)], State -> Try(State, Rules.Failure)
+check_is = |env, m, bind, otherwise, state| {
+	text = match arg_at(env, bind) {
+		Text({ bytes, chars: _ }) => bytes
+		_ => return Err(Rejected(no_match))
+	}
 	match m.bound {
-		Some(n) if length_first and too_long(text, n) => return Err("longer than ${n.to_str()} characters")
+		Some(n) if too_long(text, n) => return Err(Rejected("longer than ${n.to_str()} characters"))
 		_ => {}
 	}
-	offsets = match run(m.automaton, text) {
-		Match(o) => o
-		NoMatch => return Err(message(otherwise, no_match))
+	(spans, steps) = match run(m.automaton, text) {
+		Match(s, n) => (s, n)
+		NoMatch => return Err(rejected(env.program, otherwise, no_match))
 	}
-	all = runs.append({ text, offsets })
-	match post_order(program, m, binds, all, offsets, text) {
-		Ok({}) => Ok(all)
-		# Without a message of its own, the `is` condition's, else the fixed text.
-		Err(Range) => Err(message(otherwise, out_of_range))
-		Err(Condition(Some(own))) => Err(own)
-		Err(Condition(None)) => Err(message(otherwise, not_holding))
+	first = state.spans.len()
+	var $state = {
+		..state,
+		spans: state.spans.concat(spans),
+		ints: state.ints.concat(List.repeat(0, spans.len())),
+		steps: state.steps + steps,
 	}
-}
-
-## The checks of the last match (`offsets` over `text`), innermost first.
-post_order : Rules.Program, Rules.Matcher, List(V), List(Run), List(U64), List(U8) -> Try({}, [Range, Condition([None, Some(Str)])])
-post_order = |program, m, binds, runs, offsets, text| {
-	took_part = |slot| at_u64(offsets, 2 * slot) != absent
 	for check in m.checks {
 		match check {
-			Range({ slot, lo, hi }) if took_part(slot) => {
-				start = at_u64(offsets, 2 * slot)
-				n = digits(text.sublist({ start, len: at_u64(offsets, 2 * slot + 1) - start }))
-				if n < lo or n > hi {
-					return Err(Range)
+			Range({ slot, lo, hi }) => {
+				span = spans.get(slot) ?? nowhere
+				if span.from != absent {
+					n = digits(text.sublist({ start: span.from, len: span.to - span.from }))
+					if n < lo or n > hi {
+						return Err(rejected(env.program, otherwise, out_of_range))
+					}
+					$state = { ..$state, ints: $state.ints.set(first + slot, n) ?? $state.ints }
 				}
 			}
-			Conditions({ slot, pattern, captures }) if took_part(slot) => {
-				env = { binds, runs, captures }
-				for c in program.patterns.get(pattern) ?? [] {
-					holds = match c.test {
-						Expr(code) => eval(code, env)
-						Is(_, _) => Bool.True
-					}
-					if !holds {
-						return Err(Condition(c.otherwise))
+			Conditions({ slot, conditions }) =>
+				if (spans.get(slot) ?? nowhere).from != absent {
+					for c in conditions {
+						(holds, next) = check_holds(env, c, $state)
+						$state = next
+						if !holds {
+							# Without a message of its own, the `is` condition's, else the fixed text.
+							own = match c.otherwise {
+								Some(i) => Some(i)
+								None => otherwise
+							}
+							return Err(rejected(env.program, own, not_holding))
+						}
 					}
 				}
-			}
-			_ => {}
 		}
 	}
-	Ok({})
+	Ok($state)
 }
 
 ## Whether `text` has more than `n` code points, counting at most `n + 1`.
@@ -299,146 +483,121 @@ too_long = |text, n| {
 	Bool.False
 }
 
-## The value a binder name is bound to: its argument, found by its path in
-## the case's payload, as a value of its kind; an error if the payload
-## doesn't have the case's shape there.
-bind : Rules.Bind, List(Value) -> Try(V, [Shape])
-bind = |b, args| {
-	var $args = args
-	var $v = Err(Shape)
-	for i in b.path {
-		x = $args.get(i).map_err(|_| Shape)?
-		$v = Ok(x)
-		$args = match x.view() {
-			Tag(_, inner) => inner
-			_ => []
-		}
-	}
-	v = $v?
-	match (b.kind, v.view()) {
-		(Text, Text(s)) => Ok(Text(s))
-		(Bytes, Bytes(bs)) => Ok(Bytes(bs))
-		(Int, Num(n)) => I64.from_str(n).map_ok(|x| Int(x)).map_err(|_| Shape)
-		(Exact, Num(n)) => Ok(Exact(n))
-		(Float, Num(n)) => F64.from_str(n).map_ok(|x| Float(x)).map_err(|_| Shape)
-		(Float, Tag("NaN", [])) => Ok(Float(nan))
-		(Float, Tag("Infinity", [])) => Ok(Float(infinity))
-		(Float, Tag("NegInfinity", [])) => Ok(Float(-infinity))
-		_ => Err(Shape)
-	}
-}
-
 nan : F64
 nan = 0.0.F64 / 0.0.F64
 
 infinity : F64
 infinity = 1.0.F64 / 0.0.F64
 
-is_nan : V -> Bool
-is_nan = |v| match v {
-	Float(x) => x != x
-	_ => Bool.False
-}
-
-at_v : List(V), U64 -> V
-at_v = |list, i| list.get(i) ?? Bool(Bool.False)
-
 at_u64 : List(U64), U64 -> U64
-at_u64 = |list, i| list.get(i) ?? absent
+at_u64 = |list, i| list.get(i) ?? 0
 
 ## The value of an integer capture: at most 18 digits (§5.4), so it fits.
-digits : List(U8) -> I64
-digits = |text| text.fold(0, |n, b| n * 10 + (b - '0').to_i64())
+digits : List(U8) -> I128
+digits = |text| text.fold(0, |n, b| n * 10 + (b - '0').to_i128())
 
 # ── matching ─────────────────────────────────────────────────
 
-## Runs `a` over `text` (UTF-8) in one pass, one path per position: the
-## byte offsets of each slot's start and end on the accepting path
-## (`absent` where a capture took no part), or NoMatch.
-run : Rules.Automaton, List(U8) -> [Match(List(U64)), NoMatch]
+## The edges with captures' openings and closings that a path took, the last
+## first: which `marks`, and where. Paths share what they have in common, and
+## no capture stands in a repetition (§5.4), so each path has few.
+Path := [Start, Crossed({ before : Path, marks : U64, byte : U64, chars : U64 })]
+
+## Runs `a` over `text` (UTF-8) in one pass, at most one path for each
+## position: where each slot is on the accepted path, and the steps taken (one
+## for each live path looked up and one for each entered, §7.5); or NoMatch.
+run : Rules.Automaton, List(U8) -> [Match(List(Span), U64), NoMatch]
 run = |a, text| {
-	var $live = [(0, List.repeat(absent, 2 * a.slots))]
-	# The step at which each state was last entered: a second path into one
-	# position, impossible in an unambiguous pattern, is never taken.
-	var $stamp = List.repeat(0, a.classes.len())
-	var $step = 0
+	var $live = [(0, Path.Start)]
+	var $steps = 0
 	var $at = 0
+	var $chars = 0
 	while $at < text.len() {
 		(c, width) = code_point(text, $at)
-		$step = $step + 1
+		row = row_of(a, c)
 		var $next = []
-		for (src, offsets) in $live {
-			for (target, marks) in a.edges.get(src) ?? [] {
-				entered = ($stamp.get(target) ?? $step) == $step
-				if !entered and contains(a.classes.get(target) ?? { ascii: [], wide: [] }, c) {
-					$stamp = $stamp.set(target, $step) ?? $stamp
-					$next = $next.append((target, apply(offsets, marks, $at)))
+		for (state, path) in $live {
+			follow = at_u64(a.follow, state)
+			var $word = 0
+			while $word < a.words {
+				var $both = at_u64(a.successors, follow * a.words + $word).bitwise_and(at_u64(a.reads, row + $word))
+				while $both != 0 {
+					target = $word * 64 + $both.count_trailing_zero_bits().to_u64()
+					taken = match search(a.crossing.get(follow) ?? [], |(to, _)| compare(to, target)) {
+						Ok((_, marks)) => Path.Crossed({ before: path, marks, byte: $at, chars: $chars })
+						Err(_) => path
+					}
+					$next = $next.append((target, taken))
+					$both = $both.bitwise_and($both - 1)
 				}
+				$word = $word + 1
 			}
 		}
-		if $next.is_empty() {
+		$steps = $steps + $live.len() + $next.len()
+		# More paths than states enter only a pattern that is ambiguous, which none that loaded is.
+		if $next.is_empty() or $next.len() > a.follow.len() {
 			return NoMatch
 		}
 		$live = $next
 		$at = $at + width
+		$chars = $chars + 1
 	}
-	for (state, offsets) in $live {
+	for (state, path) in $live {
 		match a.finals.get(state) {
-			Ok(Some(marks)) => return Match(apply(offsets, marks, text.len()))
+			Ok(Some(marks)) => return Match(spans_of(a, path, marks, $at, $chars), $steps)
 			_ => {}
 		}
 	}
 	NoMatch
 }
 
-apply : List(U64), List(Rules.Mark), U64 -> List(U64)
-apply = |offsets, marks, at| marks.fold(
-	offsets,
-	|out, mark| match mark {
-		Open(s) => out.set(2 * s, at) ?? out
-		Close(s) => out.set(2 * s + 1, at) ?? out
+## Where each slot is on the path `path`, which ends at `byte` crossing `marks`.
+spans_of : Rules.Automaton, Path, List(Rules.Mark), U64, U64 -> List(Span)
+spans_of = |a, path, marks, byte, chars| {
+	var $spans = mark(List.repeat(nowhere, a.slots), marks, byte, chars)
+	var $path = path
+	while Bool.True {
+		match $path {
+			Crossed(edge) => {
+				$spans = mark($spans, a.marks.get(edge.marks) ?? [], edge.byte, edge.chars)
+				$path = edge.before
+			}
+			Start => return $spans
+		}
+	}
+}
+
+mark : List(Span), List(Rules.Mark), U64, U64 -> List(Span)
+mark = |spans, marks, byte, chars| marks.fold(
+	spans,
+	|out, m| {
+		(slot, opens) = match m {
+			Open(s) => (s, Bool.True)
+			Close(s) => (s, Bool.False)
+		}
+		span = out.get(slot) ?? nowhere
+		out.set(slot, if (opens) { ..span, from: byte, chars_from: chars } else { ..span, to: byte, chars_to: chars }) ?? out
 	},
 )
 
-## Whether `c` is in the class: the table for ASCII, else a search by halves
-## over its runs, in time logarithmic in their number (spec/rules.md §9.6).
-contains : Rules.Class, U64 -> Bool
-contains = |class, c|
-	if c < 128 {
-		class.ascii.get(c) ?? Bool.False
-	} else {
-		# The first run that doesn't end below c.
-		var $lo = 0
-		var $hi = class.wide.len()
-		while $lo < $hi {
-			mid = ($lo + $hi) // 2
-			match class.wide.get(mid) {
-				Ok((_, end)) if end < c => {
-					$lo = mid + 1
-				}
-				_ => {
-					$hi = mid
-				}
-			}
-		}
-		match class.wide.get($lo) {
-			Ok((start, _)) => start <= c
-			Err(_) => Bool.False
+## Where the row of the states that read `c` begins.
+row_of : Rules.Automaton, U64 -> U64
+row_of = |a, c| if (c < 128) at_u64(a.ascii, c) else piece_of(a.pieces, c) * a.words
+
+## The last of the sorted `pieces` that begins at or before `c`; the first begins at 0.
+piece_of : List(U64), U64 -> U64
+piece_of = |pieces, c| {
+	var $from = 1
+	var $to = pieces.len()
+	while $from < $to {
+		middle = ($from + $to) // 2
+		if at_u64(pieces, middle) <= c {
+			$from = middle + 1
+		} else {
+			$to = middle
 		}
 	}
-
-## The code points of `ranges` from 128 on, as sorted maximal runs.
-wide_runs : List((U64, U64)) -> List((U64, U64))
-wide_runs = |ranges| {
-	wide = ranges.keep_if(|(lo, hi)| hi >= 128 and lo <= hi).map(|(lo, hi)| (if (lo < 128) 128 else lo, hi))
-	sorted = wide.sort_with(|(a, _), (b, _)| if (a < b) Before else if (a > b) After else Same)
-	sorted.fold(
-		[],
-		|runs, (lo, hi)| match runs.last() {
-			Ok((plo, phi)) if lo <= phi + 1 => runs.drop_last(1).append((plo, if (hi > phi) hi else phi))
-			_ => runs.append((lo, hi))
-		},
-	)
+	$from - 1
 }
 
 ## The code point at `at` in valid UTF-8, and its length in bytes.
@@ -457,145 +616,206 @@ code_point = |text, at| {
 	}
 }
 
-# ── conditions ───────────────────────────────────────────────
-
-## What conditions read: the values bound by the binder, the texts the
-## `is` conditions matched with their offsets, and the capture table.
-Env : { binds : List(V), runs : List(Run), captures : List(Rules.CapLoc) }
-
-## A capture's value, if it took part in the match.
-capture : Env, U64 -> Try(V, [Absent])
-capture = |env, i| {
-	loc = env.captures.get(i).map_err(|_| Absent)?
-	r = env.runs.get(loc.run).map_err(|_| Absent)?
-	start = at_u64(r.offsets, 2 * loc.slot)
-	if start == absent {
-		return Err(Absent)
+## An automaton as the program's bytes have it, with what a match looks up:
+## `classes` are the sets, as ranges of code points, `reads` the set of each
+## position (state 1 on), `follows` the successors that states share.
+automaton : List(List((U64, U64))), List(U64), List({ successors : List(U64), crossing : List((U64, U64)) }), List(U64), List(List(Rules.Mark)), List([None, Some(List(Rules.Mark))]), U64 -> Rules.Automaton
+automaton = |classes, reads, follows, follow, marks, finals, slots| {
+	words = reads.len() // 64 + 1
+	pieces = distinct(classes.fold([0], |all, runs| runs.fold(all, |out, (lo, hi)| out.append(lo).append(hi + 1))).sort_with(compare_ascending))
+	# The states that read each set, then those that read each piece.
+	var $members = List.repeat(0, classes.len() * words)
+	var $state = 1
+	for class in reads {
+		$members = with_bit($members, class * words, $state)
+		$state = $state + 1
 	}
-	bytes = r.text.sublist({ start, len: at_u64(r.offsets, 2 * loc.slot + 1) - start })
-	if (loc.int) Ok(Int(digits(bytes))) else Ok(Text(Str.from_utf8(bytes) ?? ""))
-}
-
-## Evaluates a condition: a loop over at most 4096 operations (§7.4),
-## however deep the condition nests; nothing in it can fail (§9.4). The
-## intervals of §6.5, checked when the rules were compiled, prove that no
-## integer operation overflows.
-eval : List(Rules.Op), Env -> Bool
-eval = |code, env| {
-	var $stack = []
-	for op in code {
-		v = match op {
-			Int(n) => Int(n)
-			Text(s) => Text(s)
-			Lit(s) => Lit(s)
-			Arg(i) => at_v(env.binds, i)
-			Cap(i) => capture(env, i) ?? Bool(Bool.False)
-			Has(i) => Bool(capture(env, i).is_ok())
-			Default(i, d) =>
-				match capture(env, i) {
-					Ok(x) => x
-					Err(_) =>
-						match d {
-							TextLit(t) => Text(t)
-							NumLit(n) => Int(I64.from_str(n) ?? 0)
-						}
+	var $rows = List.repeat(0, pieces.len() * words)
+	var $class = 0
+	for runs in classes {
+		for (lo, hi) in runs {
+			var $piece = piece_of(pieces, lo)
+			last = piece_of(pieces, hi)
+			while $piece <= last {
+				var $word = 0
+				while $word < words {
+					i = $piece * words + $word
+					$rows = $rows.set(i, at_u64($rows, i).bitwise_or(at_u64($members, $class * words + $word))) ?? $rows
+					$word = $word + 1
 				}
-			Len => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				match a {
-					Text(s) => Int(code_points(s.to_utf8()).to_i64_wrap())
-					Bytes(b) => Int(b.len().to_i64_wrap())
-					_ => Int(0)
-				}
-			}
-			Neg => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				Int(-int(a))
-			}
-			Div(k) => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				Int(floor_div(int(a), k))
-			}
-			Mod(k) => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				Int(floor_mod(int(a), k))
-			}
-			Not => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				Bool(!boolean(a))
-			}
-			InSet(set) => {
-				(a, rest) = pop($stack)
-				$stack = rest
-				Bool(set.any(|l| member(a, l)))
-			}
-			Add | Sub | Mul | Cmp(_) | And | Or => {
-				(b, rest1) = pop($stack)
-				(a, rest2) = pop(rest1)
-				$stack = rest2
-				match op {
-					Add => Int(int(a) + int(b))
-					Sub => Int(int(a) - int(b))
-					Mul => Int(int(a) * int(b))
-					Cmp(c) => Bool(holds(c, order(a, b)))
-					And => Bool(boolean(a) and boolean(b))
-					_ => Bool(boolean(a) or boolean(b))
-				}
-			}
-			InRange | Select => {
-				(c, rest1) = pop($stack)
-				(b, rest2) = pop(rest1)
-				(a, rest3) = pop(rest2)
-				$stack = rest3
-				match op {
-					# `a in b..c`
-					InRange => Bool(holds(Le, order(b, a)) and holds(Le, order(a, c)))
-					# `if a then b else c`: both branches evaluated, nothing can fail (§9.4).
-					_ => if (boolean(a)) b else c
-				}
+				$piece = $piece + 1
 			}
 		}
-		$stack = $stack.append(v)
+		$class = $class + 1
 	}
-	boolean(pop($stack).0)
+	var $successors = List.repeat(0, follows.len() * words)
+	var $follow = 0
+	for f in follows {
+		for target in f.successors {
+			$successors = with_bit($successors, $follow * words, target)
+		}
+		$follow = $follow + 1
+	}
+	{
+		words,
+		ascii: List.repeat(0, 128).map_with_index(|_, c| piece_of(pieces, c) * words),
+		pieces,
+		reads: $rows,
+		follow,
+		successors: $successors,
+		crossing: follows.map(|f| f.crossing),
+		marks,
+		finals,
+		slots,
+	}
 }
 
-pop : List(V) -> (V, List(V))
-pop = |stack| match stack.last() {
-	Ok(v) => (v, stack.drop_last(1))
-	Err(_) => (Bool(Bool.False), stack)
+## `rows` with the bit of `state` set in the row that begins at `row`.
+with_bit : List(U64), U64, U64 -> List(U64)
+with_bit = |rows, row, state| {
+	i = row + state // 64
+	rows.set(i, at_u64(rows, i).bitwise_or((1.U64).shl_wrap((state % 64).to_u8_wrap()))) ?? rows
 }
 
-int : V -> I64
+compare_ascending : U64, U64 -> [Before, Same, After]
+compare_ascending = |a, b| if (a < b) Before else if (a > b) After else Same
+
+## The sorted `list`, each number once.
+distinct : List(U64) -> List(U64)
+distinct = |list| list.fold([], |out, x| if (out.last() == Ok(x)) out else out.append(x))
+
+# ── conditions ───────────────────────────────────────────────
+
+arg_at : Env, U64 -> V
+arg_at = |env, i| env.args.get(i) ?? Bool(Bool.False)
+
+is_true : V -> Bool
+is_true = |v| match v {
+	Bool(b) => b
+	_ => Bool.False
+}
+
+int : V -> I128
 int = |v| match v {
 	Int(n) => n
 	_ => 0
 }
 
-boolean : V -> Bool
-boolean = |v| match v {
-	Bool(b) => b
-	_ => Bool.False
+## Runs the operations `from` up to `to` of the clause, each once: a loop
+## over at most 64 (§7.4), however deep a condition nests.
+run_operations : Env, U64, U64, State -> State
+run_operations = |env, from, to, state| {
+	var $state = state
+	var $i = from
+	while $i < to {
+		match env.clause.ops.get($i) {
+			Ok(Skip(c, when, n)) => {
+				$i = if (is_true(value(env, $state, c)) == when) $i else $i + n
+			}
+			Ok(op) => {
+				(result, steps) = apply(env, $state, op)
+				$state = { ..$state, done: $state.done.set($i, result) ?? $state.done, steps: $state.steps + steps }
+			}
+			Err(_) => {}
+		}
+		$i = $i + 1
+	}
+	$state
+}
+
+## The value of an operand. A capture is read only where it took part in the
+## match: the load checks say so (§6.3).
+value : Env, State, Rules.Operand -> V
+value = |env, state, x| match x {
+	Bool(b) => Bool(b)
+	Int(n) => Int(n)
+	Text(i) => {
+		text = env.program.literals.texts.get(i) ?? { bytes: [], chars: 0 }
+		Text({ bytes: text.bytes, chars: Known(text.chars) })
+	}
+	Number(i) => Number(env.program.literals.numbers.get(i) ?? { parts: parts("0"), float: 0.0 })
+	Arg(i) => arg_at(env, i)
+	Op(i) => state.done.get(i) ?? Bool(Bool.False)
+	Capture(i) => {
+		at = env.clause.captures.get(i) ?? { bind: 0, slot: absent, int: Bool.False }
+		span = state.spans.get(at.slot) ?? nowhere
+		match arg_at(env, at.bind) {
+			_ if at.int => Int(state.ints.get(at.slot) ?? 0)
+			Text({ bytes, chars: _ }) if span.from != absent =>
+				Text({ bytes: bytes.sublist({ start: span.from, len: span.to - span.from }), chars: Known(span.chars_to - span.chars_from) })
+			_ => Bool(Bool.False)
+		}
+	}
+}
+
+## Whether a capture took part in the match.
+is_present : Env, State, U64 -> Bool
+is_present = |env, state, i| match env.clause.captures.get(i) {
+	Ok({ slot, bind: _, int: _ }) => (state.spans.get(slot) ?? nowhere).from != absent
+	Err(_) => Bool.False
+}
+
+## The result of an operation, and the steps it takes for the characters it reads (§7.5).
+apply : Env, State, Rules.Op -> (V, U64)
+apply = |env, state, op| {
+	at = |x| value(env, state, x)
+	n = |x| int(at(x))
+	b = |x| is_true(at(x))
+	match op {
+		Neg(x) => (Int(-n(x)), 0)
+		Add(x, y) => (Int(n(x) + n(y)), 0)
+		Sub(x, y) => (Int(n(x) - n(y)), 0)
+		Mul(x, y) => (Int(n(x) * n(y)), 0)
+		Div(x, k) => (Int(floor_div(n(x), k)), 0)
+		Mod(x, k) => (Int(floor_mod(n(x), k)), 0)
+		Len(x) =>
+			match at(x) {
+				Text({ bytes: _, chars: Known(count) }) => (Int(count.to_i128()), 0)
+				Text({ bytes, chars: Unknown }) => (Int(code_points(bytes).to_i128()), bytes.len())
+				Count(count) => (Int(count.to_i128()), 0)
+				_ => (Int(0), 0)
+			}
+		Has(c) => (Bool(is_present(env, state, c)), 0)
+		Default(c, d) => (at(if (is_present(env, state, c)) Capture(c) else d), 0)
+		Compare(c, x, y) => {
+			(v, w) = (at(x), at(y))
+			# An argument compared with itself is read once (§7.5).
+			(Bool(holds(c, order(v, w))), read_by(v) + (if (x == y) 0 else read_by(w)))
+		}
+		InRange(x, lo, hi) => {
+			v = at(x)
+			(Bool(holds(Le, order(at(lo), v)) and holds(Le, order(v, at(hi)))), read_by(v))
+		}
+		InSet(x, set) => member(at(x), env.program.literals.sets.get(set) ?? Ints([]))
+		Not(x) => (Bool(!b(x)), 0)
+		And(x, y) => (Bool(b(x) and b(y)), 0)
+		Or(x, y) => (Bool(b(x) or b(y)), 0)
+		If(c, x, y) => (at(if (b(c)) x else y), 0)
+		Skip(_, _, _) => (Bool(Bool.False), 0)
+	}
+}
+
+## The steps a comparison takes for the characters of `v`: none for a literal, whose length the schema fixes.
+read_by : V -> U64
+read_by = |v| match v {
+	Text({ bytes, chars: _ }) => bytes.len()
+	Exact(x) => x.steps
+	_ => 0
 }
 
 code_points : List(U8) -> U64
 code_points = |text| text.fold(0, |n, b| if (b < 0x80 or b >= 0xC0) n + 1 else n)
 
 ## Division by a positive literal, rounding down; its remainder, `0..k−1`.
-floor_div : I64, I64 -> I64
+floor_div : I128, I128 -> I128
 floor_div = |a, k| if (a % k < 0) a // k - 1 else a // k
 
-floor_mod : I64, I64 -> I64
+floor_mod : I128, I128 -> I128
 floor_mod = |a, k| if (a % k < 0) a % k + k else a % k
 
 Order : [Less, Equal, Greater, Unordered]
 
-holds : [Eq, Ne, Lt, Le, Gt, Ge], Order -> Bool
+holds : Rules.Comparison, Order -> Bool
 holds = |c, o| match (c, o) {
 	(_, Unordered) => Bool.False
 	(Eq, _) => o == Equal
@@ -606,28 +826,45 @@ holds = |c, o| match (c, o) {
 	(Ge, _) => o != Less
 }
 
-## How two values of one kind compare (§6.2, §6.6): integers, texts (by
-## their code points), compared-only numbers by value (a float as its
-## value, a NaN with nothing).
+## How two values of one kind compare (§6.2, §6.6): integers, texts by their
+## bytes, compared-only numbers by value (a float as its value, a NaN with nothing).
 order : V, V -> Order
 order = |a, b| match (a, b) {
-	(Int(x), Int(y)) => compare_i64(x, y)
-	(Text(x), Text(y)) => compare_bytes(x.to_utf8(), y.to_utf8())
-	(Exact(x), Exact(y)) | (Exact(x), Lit(y)) | (Lit(x), Exact(y)) | (Lit(x), Lit(y)) => decimal_compare(x, y)
-	(Float(x), Float(y)) => compare_f64(x, y)
-	(Float(x), Lit(y)) => compare_f64(x, literal_f64(y))
-	(Lit(x), Float(y)) => compare_f64(literal_f64(x), y)
+	(Int(x), Int(y)) => widen(if (x < y) Less else if (x > y) Greater else Equal)
+	(Text(x), Text(y)) => widen(compare_texts(x.bytes, y.bytes))
+	(Exact(x), Exact(y)) => widen(compare_decimals(x.parts, y.parts))
+	(Exact(x), Number(y)) => widen(compare_decimals(x.parts, y.parts))
+	(Number(x), Exact(y)) => widen(compare_decimals(x.parts, y.parts))
+	(Number(x), Number(y)) => widen(compare_decimals(x.parts, y.parts))
+	(Float(x), Float(y)) => compare_floats(x, y)
+	(Float(x), Number(y)) => compare_floats(x, y.float)
+	(Number(x), Float(y)) => compare_floats(x.float, y)
 	_ => Unordered
 }
 
-compare_i64 : I64, I64 -> Order
-compare_i64 = |x, y| if (x < y) Less else if (x > y) Greater else Equal
+widen : [Less, Equal, Greater] -> Order
+widen = |o| match o {
+	Less => Less
+	Equal => Equal
+	Greater => Greater
+}
 
-compare_f64 : F64, F64 -> Order
-compare_f64 = |x, y| if (x < y) Less else if (x > y) Greater else if (x == y) Equal else Unordered
+compare : U64, U64 -> [Less, Equal, Greater]
+compare = |x, y| if (x < y) Less else if (x > y) Greater else Equal
+
+compare_floats : F64, F64 -> Order
+compare_floats = |x, y| if (x < y) Less else if (x > y) Greater else if (x == y) Equal else Unordered
+
+## The shorter first, then byte by byte: a text is read only beside one as
+## long as it is. Rules compare texts for equality only (§6.2).
+compare_texts : List(U8), List(U8) -> [Less, Equal, Greater]
+compare_texts = |x, y| match compare(x.len(), y.len()) {
+	Equal => compare_bytes(x, y)
+	other => other
+}
 
 ## Byte by byte, which is code point by code point in UTF-8.
-compare_bytes : List(U8), List(U8) -> Order
+compare_bytes : List(U8), List(U8) -> [Less, Equal, Greater]
 compare_bytes = |x, y| {
 	var $i = 0
 	while $i < x.len() and $i < y.len() {
@@ -637,28 +874,30 @@ compare_bytes = |x, y| {
 		}
 		$i = $i + 1
 	}
-	compare_i64(x.len().to_i64_wrap(), y.len().to_i64_wrap())
+	compare(x.len(), y.len())
 }
 
-## A literal compared with a float: at most 2^53 in magnitude (§6.6), so
-## the float holds it exactly.
-literal_f64 : Str -> F64
-literal_f64 = |s| F64.from_str(s) ?? nan
-
-member : V, Rules.Literal -> Bool
-member = |a, l| match (a, l) {
-	(Text(x), TextLit(y)) => x == y
-	(Int(x), NumLit(y)) => I64.from_str(y) == Ok(x)
-	(Exact(_), NumLit(y)) | (Float(_), NumLit(y)) => holds(Eq, order(a, Lit(y)))
-	_ => Bool.False
+## Whether `v` is in the set, searched by halves, and the steps that takes:
+## for each character, one and one for each halving (§7.5).
+member : V, Rules.LiteralSet -> (V, U64)
+member = |v, set| {
+	steps = |characters, count| characters * (1 + halvings(count))
+	(found, taken) = match (v, set) {
+		(Int(x), Ints(list)) => (search(list, |n| if (n < x) Less else if (n > x) Greater else Equal).is_ok(), 0)
+		(Text(x), Texts(list)) => (search(list, |t| compare_texts(t, x.bytes)).is_ok(), steps(x.bytes.len(), list.len()))
+		(Exact(x), Numbers(list)) => (search(list, |n| compare_decimals(n.parts, x.parts)).is_ok(), steps(x.characters, list.len()))
+		# Never a NaN: it fails the condition first (§6.6).
+		(Float(x), Numbers(list)) => (search(list, |n| if (n.float < x) Less else if (n.float > x) Greater else Equal).is_ok(), 0)
+		_ => (Bool.False, 0)
+	}
+	(Bool(found), taken)
 }
 
-## A decimal number literal as normalized (`-12.50e-3`): its sign, its
-## significant digits (no leading or trailing zeros; none for zero) and
-## the power of ten of its last digit.
-Parts : { neg : Bool, digits : List(U8), exp : I128 }
+## How often a list of `k` elements is halved: ⌈log₂ k⌉.
+halvings : U64 -> U64
+halvings = |k| if (k <= 1) 0 else 64 - (k - 1).count_leading_zero_bits().to_u64()
 
-parts : Str -> Parts
+parts : Str -> Rules.Parts
 parts = |s| {
 	b = s.to_utf8()
 	neg = b.first() == Ok('-')
@@ -672,27 +911,20 @@ parts = |s| {
 		Err(_) => (mantissa, [])
 	}
 	all = whole.concat(frac)
-	lead = count_while(all, |c| c == '0')
-	rest = all.drop_first(lead)
-	var $kept = rest.len()
-	while $kept > 0 and rest.get($kept - 1) == Ok('0') {
-		$kept = $kept - 1
-	}
-	trail = rest.len() - $kept
-	{ neg, digits: rest.take_first(rest.len() - trail), exp: exp - frac.len().to_i128() + trail.to_i128() }
+	rest = all.drop_first(all.find_first_index(|c| c != '0') ?? all.len())
+	kept = rest.find_last_index(|c| c != '0').map_ok(|i| i + 1) ?? 0
+	{ neg, digits: rest.take_first(kept), exp: exp - frac.len().to_i128() + (rest.len() - kept).to_i128() }
 }
 
-count_while : List(U8), (U8 -> Bool) -> U64
-count_while = |list, pred| list.find_first_index(|c| !pred(c)) ?? list.len()
-
-## Two decimal literals compared by value: `19.90` equals `19.9`, `-0` equals `0`.
-decimal_compare : Str, Str -> Order
-decimal_compare = |a, b| {
-	(x, y) = (parts(a), parts(b))
-	sign = |p| if (p.digits.is_empty()) 0 else if (p.neg) -1 else 1
+## Two decimal numbers compared by value, in the length of their digits:
+## `19.90` equals `19.9`, `-0` equals `0`.
+compare_decimals : Rules.Parts, Rules.Parts -> [Less, Equal, Greater]
+compare_decimals = |x, y| {
+	# 0 for a negative number, 1 for zero, 2 for a positive one.
+	sign = |p| if (p.digits.is_empty()) 1 else if (p.neg) 0 else 2
 	(sx, sy) = (sign(x), sign(y))
-	if sx != sy or sx == 0 {
-		return compare_i64(sx, sy)
+	if sx != sy or sx == 1 {
+		return compare(sx, sy)
 	}
 	lead = |p| p.digits.len().to_i128() + p.exp
 	magnitude =
@@ -704,14 +936,10 @@ decimal_compare = |a, b| {
 			# Without trailing zeros, digit by digit, the shorter as if padded with zeros.
 			compare_bytes(x.digits, y.digits)
 		}
-	if sx > 0 {
-		magnitude
-	} else {
-		match magnitude {
-			Less => Greater
-			Greater => Less
-			other => other
-		}
+	match magnitude {
+		Less if sx == 0 => Greater
+		Greater if sx == 0 => Less
+		other => other
 	}
 }
 
@@ -724,7 +952,7 @@ decimal_compare = |a, b| {
 
 ## The format's version, the first byte: a program written by another version isn't read.
 version : U8
-version = 1
+version = 3
 
 Read(a) : Try((a, U64), [BadProgram])
 
@@ -742,19 +970,23 @@ u64_at = |bytes, at| {
 	while $i < at + 10 {
 		(b, next) = byte_at(bytes, $i)?
 		$i = next
+		# The tenth byte has the last of the 64 bits.
+		if $i == at + 10 and b > 1 {
+			return Err(BadProgram)
+		}
 		$n = $n + (b % 0x80).to_u64() * $scale
 		if b < 0x80 {
 			return Ok(($n, $i))
 		}
-		$scale = if ($scale < 0x200000000000000) $scale * 0x80 else 0
+		$scale = $scale * 0x80
 	}
 	Err(BadProgram)
 }
 
-i64_at : List(U8), U64 -> Read(I64)
-i64_at = |bytes, at| {
+int_at : List(U8), U64 -> Read(I128)
+int_at = |bytes, at| {
 	(n, next) = u64_at(bytes, at)?
-	half = (n // 2).to_i64_wrap()
+	half = (n // 2).to_i128()
 	Ok((if (n % 2 == 0) half else -half - 1, next))
 }
 
@@ -768,7 +1000,7 @@ bool_at = |bytes, at| match byte_at(bytes, at)? {
 str_at : List(U8), U64 -> Read(Str)
 str_at = |bytes, at| {
 	(n, start) = u64_at(bytes, at)?
-	if start + n > bytes.len() {
+	if n > bytes.len() - start {
 		return Err(BadProgram)
 	}
 	s = Str.from_utf8(bytes.sublist({ start, len: n })).map_err(|_| BadProgram)?
@@ -792,6 +1024,9 @@ list_at = |bytes, at, item| {
 	Ok(($out, $i))
 }
 
+numbers_at : List(U8), U64 -> Read(List(U64))
+numbers_at = |bytes, at| list_at(bytes, at, u64_at)
+
 option_at : List(U8), U64, (List(U8), U64 -> Read(a)) -> Read([None, Some(a)])
 option_at = |bytes, at, item| match bool_at(bytes, at)? {
 	(Bool.False, next) => Ok((None, next))
@@ -801,39 +1036,216 @@ option_at = |bytes, at, item| match bool_at(bytes, at)? {
 	}
 }
 
+pair_at : List(U8), U64 -> Read((U64, U64))
+pair_at = |bytes, at| {
+	(a, a1) = u64_at(bytes, at)?
+	(b, a2) = u64_at(bytes, a1)?
+	Ok(((a, b), a2))
+}
+
 program_at : List(U8), U64 -> Read(Rules.Program)
 program_at = |bytes, at| {
-	(types, a1) = list_at(bytes, at, type_rule_at)?
-	(patterns, a2) = list_at(bytes, a1, |b, i| list_at(b, i, condition_at))?
-	Ok(({ types, patterns }, a2))
+	(messages, a1) = list_at(bytes, at, str_at)?
+	(texts, a2) = list_at(bytes, a1, str_at)?
+	(numerals, a3) = list_at(bytes, a2, str_at)?
+	(sets, a4) = list_at(bytes, a3, |b, i| list_at(b, i, operand_at))?
+	(types, a5) = list_at(bytes, a4, type_rule_at)?
+	literals = {
+		texts: texts.map(
+			|s| {
+				text = s.to_utf8()
+				{ bytes: text, chars: code_points(text) }
+			},
+		),
+		numbers: numerals.map(|s| { parts: parts(s), float: F64.from_str(s) ?? nan }),
+		sets: [],
+	}
+	if !sets.all(|elements| elements.all(|x| is_literal(literals, x))) {
+		return Err(BadProgram)
+	}
+	Ok(({ messages, literals: { ..literals, sets: sets.map(|elements| set_of(elements, literals)) }, types }, a5))
+}
+
+is_literal : Rules.Literals, Rules.Operand -> Bool
+is_literal = |literals, x| match x {
+	Bool(_) => Bool.True
+	Int(_) => Bool.True
+	Text(i) => i < literals.texts.len()
+	Number(i) => i < literals.numbers.len()
+	_ => Bool.False
+}
+
+## Whether everything the program names is there: each message, literal,
+## argument, capture and slot, and of the operations those before the one
+## that reads them. What each automaton names is checked as it is read.
+is_whole : Rules.Program -> Bool
+is_whole = |program| program.types.all(
+	|rule| {
+		tag_clause = match rule.tag {
+			Some(clause) => is_whole_clause(program, clause, 1)
+			None => Bool.True
+		}
+		tag_clause
+			and rule.cases.all(
+				|case| {
+					var $nested = 0
+					var $in_order = Bool.True
+					for place in case.nested {
+						# In the case's payload, or that of a nested binder before it.
+						$in_order = $in_order and place.of <= $nested
+						$nested = $nested + 1
+					}
+					$in_order
+						and case.binds.all(|b| b.at.of <= case.nested.len())
+						and is_whole_clause(program, case.clause, case.binds.len())
+				},
+			)
+	},
+)
+
+is_whole_clause : Rules.Program, Rules.Clause, U64 -> Bool
+is_whole_clause = |program, clause, args| {
+	slots = clause.conditions.fold(
+		0,
+		|n, c| match c.test {
+			Is({ bind: _, matcher }) => n + matcher.automaton.slots
+			Holds(_) => n
+		},
+	)
+	known = |x, ops| match x {
+		Arg(i) => i < args
+		Capture(i) => i < clause.captures.len()
+		Op(i) => i < ops
+		_ => is_literal(program.literals, x)
+	}
+	said = |otherwise| match otherwise {
+		Some(i) => i < program.messages.len()
+		None => Bool.True
+	}
+	holds_whole = |test|
+		test.from <= test.to
+			and test.to <= clause.ops.len()
+			and known(test.result, test.to)
+			and said(test.otherwise)
+			and test.nan.all(|i| i < args)
+	condition = |c| match c.test {
+		Is({ bind, matcher }) =>
+			bind < args
+				and said(c.otherwise)
+				and matcher.checks.all(
+					|check| match check {
+						Range({ slot, lo: _, hi: _ }) => slot < matcher.automaton.slots
+						Conditions({ slot, conditions }) => slot < matcher.automaton.slots and conditions.all(holds_whole)
+					},
+				)
+		Holds(test) => holds_whole(test)
+	}
+	operation = |op, at| {
+		reads = |x| known(x, at)
+		match op {
+			Neg(x) => reads(x)
+			Add(x, y) => reads(x) and reads(y)
+			Sub(x, y) => reads(x) and reads(y)
+			Mul(x, y) => reads(x) and reads(y)
+			Div(x, k) => reads(x) and k > 0
+			Mod(x, k) => reads(x) and k > 0
+			Len(x) => reads(x)
+			Has(c) => c < clause.captures.len()
+			Default(c, d) => c < clause.captures.len() and reads(d)
+			Compare(_, x, y) => reads(x) and reads(y)
+			InRange(x, lo, hi) => reads(x) and reads(lo) and reads(hi)
+			InSet(x, set) => reads(x) and set < program.literals.sets.len()
+			Not(x) => reads(x)
+			And(x, y) => reads(x) and reads(y)
+			Or(x, y) => reads(x) and reads(y)
+			If(c, x, y) => reads(c) and reads(x) and reads(y)
+			Skip(c, _, n) => reads(c) and n < clause.ops.len() - at
+		}
+	}
+	var $at = 0
+	for op in clause.ops {
+		if !operation(op, $at) {
+			return Bool.False
+		}
+		$at = $at + 1
+	}
+	clause.conditions.all(condition) and clause.captures.all(|c| c.slot < slots and c.bind < args)
+}
+
+## The set of the literals `elements`, all of one kind, sorted.
+set_of : List(Rules.Operand), Rules.Literals -> Rules.LiteralSet
+set_of = |elements, literals| {
+	sorted = |list, by| list.sort_with(
+		|x, y| match by(x, y) {
+			Less => Before
+			Equal => Same
+			Greater => After
+		},
+	)
+	match elements.first() {
+		Ok(Text(_)) =>
+			Texts(
+				sorted(
+					elements.map(
+						|x| match x {
+							Text(i) => (literals.texts.get(i) ?? { bytes: [], chars: 0 }).bytes
+							_ => []
+						},
+					),
+					compare_texts,
+				),
+			)
+		Ok(Number(_)) =>
+			Numbers(
+				elements.map(
+					|x| match x {
+						Number(i) => literals.numbers.get(i) ?? { parts: parts("0"), float: 0.0 }
+						_ => { parts: parts("0"), float: 0.0 }
+					},
+				).sort_with(
+					|x, y| match compare_decimals(x.parts, y.parts) {
+						Less => Before
+						Equal => Same
+						Greater => After
+					},
+				),
+			)
+		_ => Ints(
+			elements.map(
+				|x| match x {
+					Int(n) => n
+					_ => 0
+				},
+			).sort_with(|x, y| if (x < y) Before else if (x > y) After else Same),
+		)
+	}
 }
 
 type_rule_at : List(U8), U64 -> Read(Rules.TypeRule)
 type_rule_at = |bytes, at| {
-	(tag, a1) = option_at(bytes, at, tag_clause_at)?
-	(clauses, a2) = list_at(bytes, a1, case_clause_at)?
-	Ok(({ tag, clauses }, a2))
-}
-
-tag_clause_at : List(U8), U64 -> Read(Rules.TagClause)
-tag_clause_at = |bytes, at| {
-	(matcher, a1) = matcher_at(bytes, at)?
-	(otherwise, a2) = option_at(bytes, a1, str_at)?
-	Ok(({ matcher, otherwise }, a2))
+	(tag, a1) = option_at(bytes, at, clause_at)?
+	(cases, a2) = list_at(bytes, a1, case_clause_at)?
+	Ok(({ tag, cases }, a2))
 }
 
 case_clause_at : List(U8), U64 -> Read(Rules.CaseClause)
 case_clause_at = |bytes, at| {
 	(tag, a1) = str_at(bytes, at)?
-	(binds, a2) = list_at(bytes, a1, bind_at)?
-	(conditions, a3) = list_at(bytes, a2, condition_at)?
-	(captures, a4) = list_at(bytes, a3, cap_loc_at)?
-	Ok(({ tag, binds, conditions, captures }, a4))
+	(nested, a2) = list_at(bytes, a1, place_at)?
+	(binds, a3) = list_at(bytes, a2, bind_at)?
+	(clause, a4) = clause_at(bytes, a3)?
+	Ok(({ tag, nested, binds, clause }, a4))
+}
+
+place_at : List(U8), U64 -> Read(Rules.Place)
+place_at = |bytes, at| {
+	((of, index), next) = pair_at(bytes, at)?
+	Ok(({ of, index }, next))
 }
 
 bind_at : List(U8), U64 -> Read(Rules.Bind)
 bind_at = |bytes, at| {
-	(path, a1) = list_at(bytes, at, u64_at)?
+	(place, a1) = place_at(bytes, at)?
 	(k, a2) = byte_at(bytes, a1)?
 	kind = match k {
 		0 => Text
@@ -841,38 +1253,57 @@ bind_at = |bytes, at| {
 		2 => Int
 		3 => Exact
 		4 => Float
+		5 => Collection
+		6 => UInt64
 		_ => return Err(BadProgram)
 	}
-	Ok(({ path, kind }, a2))
+	Ok(({ at: place, kind }, a2))
+}
+
+clause_at : List(U8), U64 -> Read(Rules.Clause)
+clause_at = |bytes, at| {
+	(conditions, a1) = list_at(bytes, at, condition_at)?
+	(ops, a2) = list_at(bytes, a1, op_at)?
+	(captures, a3) = list_at(bytes, a2, located_at)?
+	(operations, a4) = u64_at(bytes, a3)?
+	Ok(({ conditions, ops, captures, operations }, a4))
 }
 
 condition_at : List(U8), U64 -> Read(Rules.Condition)
-condition_at = |bytes, at| {
-	(t, a1) = byte_at(bytes, at)?
-	(test, a2) =
-		match t {
-			0 => {
-				(i, b1) = u64_at(bytes, a1)?
-				(matcher, b2) = matcher_at(bytes, b1)?
-				(Is(i, matcher), b2)
-			}
-			1 => {
-				(code, b1) = list_at(bytes, a1, op_at)?
-				(Expr(code), b1)
-			}
-			_ => return Err(BadProgram)
-		}
-	(otherwise, a3) = option_at(bytes, a2, str_at)?
-	(nan_binds, a4) = list_at(bytes, a3, u64_at)?
-	Ok(({ test, otherwise, nan: nan_binds }, a4))
+condition_at = |bytes, at| match byte_at(bytes, at)? {
+	(0, a1) => {
+		(bind, a2) = u64_at(bytes, a1)?
+		(matcher, a3) = matcher_at(bytes, a2)?
+		(otherwise, a4) = option_at(bytes, a3, u64_at)?
+		(_, a5) = numbers_at(bytes, a4)?
+		Ok(({ test: Is({ bind, matcher }), otherwise }, a5))
+	}
+	_ => {
+		(test, next) = holds_at(bytes, at)?
+		Ok(({ test: Holds(test), otherwise: test.otherwise }, next))
+	}
+}
+
+## A condition that is no `is`, the only kind that a named pattern has (§3.3).
+holds_at : List(U8), U64 -> Read(Rules.Holds)
+holds_at = |bytes, at| {
+	(test, a1) = byte_at(bytes, at)?
+	if test != 1 {
+		return Err(BadProgram)
+	}
+	((from, to), a2) = pair_at(bytes, a1)?
+	(result, a3) = operand_at(bytes, a2)?
+	(otherwise, a4) = option_at(bytes, a3, u64_at)?
+	(nan_binds, a5) = numbers_at(bytes, a4)?
+	Ok(({ from, to, result, otherwise, nan: nan_binds }, a5))
 }
 
 matcher_at : List(U8), U64 -> Read(Rules.Matcher)
 matcher_at = |bytes, at| {
-	(automaton, a1) = automaton_at(bytes, at)?
+	(pattern, a1) = automaton_at(bytes, at)?
 	(checks, a2) = list_at(bytes, a1, check_at)?
-	(bound, a3) = option_at(bytes, a2, u64_at)?
-	Ok(({ automaton, checks, bound }, a3))
+	(bound_at, a3) = option_at(bytes, a2, u64_at)?
+	Ok(({ automaton: pattern, checks, bound: bound_at }, a3))
 }
 
 check_at : List(U8), U64 -> Read(Rules.Check)
@@ -881,56 +1312,70 @@ check_at = |bytes, at| {
 	(slot, a2) = u64_at(bytes, a1)?
 	match t {
 		0 => {
-			(lo, a3) = i64_at(bytes, a2)?
-			(hi, a4) = i64_at(bytes, a3)?
+			(lo, a3) = int_at(bytes, a2)?
+			(hi, a4) = int_at(bytes, a3)?
 			Ok((Range({ slot, lo, hi }), a4))
 		}
 		1 => {
-			(pattern, a3) = u64_at(bytes, a2)?
-			(captures, a4) = list_at(bytes, a3, cap_loc_at)?
-			Ok((Conditions({ slot, pattern, captures }), a4))
+			(conditions, a3) = list_at(bytes, a2, holds_at)?
+			Ok((Conditions({ slot, conditions }), a3))
 		}
 		_ => Err(BadProgram)
 	}
 }
 
-cap_loc_at : List(U8), U64 -> Read(Rules.CapLoc)
-cap_loc_at = |bytes, at| {
-	(r, a1) = u64_at(bytes, at)?
-	(slot, a2) = u64_at(bytes, a1)?
-	(int_capture, a3) = bool_at(bytes, a2)?
-	Ok(({ run: r, slot, int: int_capture }, a3))
+located_at : List(U8), U64 -> Read(Rules.Located)
+located_at = |bytes, at| {
+	((bind, slot), a1) = pair_at(bytes, at)?
+	(int_capture, a2) = bool_at(bytes, a1)?
+	Ok(({ bind, slot, int: int_capture }, a2))
 }
 
 automaton_at : List(U8), U64 -> Read(Rules.Automaton)
 automaton_at = |bytes, at| {
-	(classes, a1) = list_at(bytes, at, class_at)?
-	(edges, a2) = list_at(bytes, a1, |b, i| list_at(b, i, edge_at))?
-	(finals, a3) = list_at(bytes, a2, |b, i| option_at(b, i, |b2, i2| list_at(b2, i2, mark_at)))?
-	(slots, a4) = u64_at(bytes, a3)?
-	Ok(({ classes, edges, finals, slots }, a4))
+	(classes, a1) = list_at(bytes, at, |b, i| list_at(b, i, pair_at))?
+	(reads, a2) = numbers_at(bytes, a1)?
+	(follows, a3) = list_at(bytes, a2, follow_at)?
+	(follow, a4) = numbers_at(bytes, a3)?
+	(marks, a5) = list_at(bytes, a4, marks_at)?
+	(finals, a6) = list_at(bytes, a5, |b, i| option_at(b, i, marks_at))?
+	(slots, a7) = u64_at(bytes, a6)?
+	# Whether each state has its successors, and everything named is there.
+	states = reads.len() + 1
+	marked = |list| list.all(
+		|m| match m {
+			Open(slot) => slot < slots
+			Close(slot) => slot < slots
+		},
+	)
+	whole =
+		follow.len() == states
+			and finals.len() == states
+			# Each slot has an opening and a closing in the bytes.
+			and slots <= bytes.len()
+			and classes.all(|runs| runs.all(|(lo, hi)| lo <= hi and hi <= 0x10FFFF))
+			and reads.all(|i| i < classes.len())
+			and follow.all(|i| i < follows.len())
+			and follows.all(|f| f.successors.all(|to| to < states) and f.crossing.all(|(to, i)| to < states and i < marks.len()))
+			and marks.all(marked)
+			and finals.all(
+				|end| match end {
+					Some(list) => marked(list)
+					None => Bool.True
+				},
+			)
+	if (whole) Ok((automaton(classes, reads, follows, follow, marks, finals, slots), a7)) else Err(BadProgram)
 }
 
-class_at : List(U8), U64 -> Read(Rules.Class)
-class_at = |bytes, at| {
-	(ranges, next) = list_at(bytes, at, range_at)?
-	ascii = List.repeat(0, 128).map_with_index(|_, c| ranges.any(|(lo, hi)| lo <= c and c <= hi))
-	Ok(({ ascii, wide: wide_runs(ranges) }, next))
+follow_at : List(U8), U64 -> Read({ successors : List(U64), crossing : List((U64, U64)) })
+follow_at = |bytes, at| {
+	(successors, a1) = numbers_at(bytes, at)?
+	(crossing, a2) = list_at(bytes, a1, pair_at)?
+	Ok(({ successors, crossing }, a2))
 }
 
-range_at : List(U8), U64 -> Read((U64, U64))
-range_at = |bytes, at| {
-	(lo, a1) = u64_at(bytes, at)?
-	(hi, a2) = u64_at(bytes, a1)?
-	Ok(((lo, hi), a2))
-}
-
-edge_at : List(U8), U64 -> Read((U64, List(Rules.Mark)))
-edge_at = |bytes, at| {
-	(target, a1) = u64_at(bytes, at)?
-	(marks, a2) = list_at(bytes, a1, mark_at)?
-	Ok(((target, marks), a2))
-}
+marks_at : List(U8), U64 -> Read(List(Rules.Mark))
+marks_at = |bytes, at| list_at(bytes, at, mark_at)
 
 mark_at : List(U8), U64 -> Read(Rules.Mark)
 mark_at = |bytes, at| {
@@ -939,39 +1384,34 @@ mark_at = |bytes, at| {
 	Ok((if (close) Close(slot) else Open(slot), a2))
 }
 
-literal_at : List(U8), U64 -> Read(Rules.Literal)
-literal_at = |bytes, at| {
-	(num, a1) = bool_at(bytes, at)?
-	(s, a2) = str_at(bytes, a1)?
-	Ok((if (num) NumLit(s) else TextLit(s), a2))
+operand_at : List(U8), U64 -> Read(Rules.Operand)
+operand_at = |bytes, at| {
+	(code, a1) = byte_at(bytes, at)?
+	match code {
+		0 => bool_at(bytes, a1).map_ok(|(b, a2)| (Bool(b), a2))
+		1 => int_at(bytes, a1).map_ok(|(n, a2)| (Int(n), a2))
+		2 => u64_at(bytes, a1).map_ok(|(i, a2)| (Text(i), a2))
+		3 => u64_at(bytes, a1).map_ok(|(i, a2)| (Number(i), a2))
+		4 => u64_at(bytes, a1).map_ok(|(i, a2)| (Arg(i), a2))
+		5 => u64_at(bytes, a1).map_ok(|(i, a2)| (Capture(i), a2))
+		6 => u64_at(bytes, a1).map_ok(|(i, a2)| (Op(i), a2))
+		_ => Err(BadProgram)
+	}
 }
 
 op_at : List(U8), U64 -> Read(Rules.Op)
 op_at = |bytes, at| {
 	(code, a1) = byte_at(bytes, at)?
-	simple = |op| Ok((op, a1))
 	match code {
-		0 => i64_at(bytes, a1).map_ok(|(n, a2)| (Int(n), a2))
-		1 => str_at(bytes, a1).map_ok(|(s, a2)| (Text(s), a2))
-		2 => str_at(bytes, a1).map_ok(|(s, a2)| (Lit(s), a2))
-		3 => u64_at(bytes, a1).map_ok(|(i, a2)| (Arg(i), a2))
-		4 => u64_at(bytes, a1).map_ok(|(i, a2)| (Cap(i), a2))
-		5 => u64_at(bytes, a1).map_ok(|(i, a2)| (Has(i), a2))
-		6 => {
-			(i, a2) = u64_at(bytes, a1)?
-			(d, a3) = literal_at(bytes, a2)?
-			Ok((Default(i, d), a3))
+		7 => return u64_at(bytes, a1).map_ok(|(c, a2)| (Has(c), a2))
+		8 => {
+			(c, a2) = u64_at(bytes, a1)?
+			(d, a3) = operand_at(bytes, a2)?
+			return Ok((Default(c, d), a3))
 		}
-		7 => simple(Len)
-		8 => simple(Neg)
-		9 => simple(Add)
-		10 => simple(Sub)
-		11 => simple(Mul)
-		12 => i64_at(bytes, a1).map_ok(|(k, a2)| (Div(k), a2))
-		13 => i64_at(bytes, a1).map_ok(|(k, a2)| (Mod(k), a2))
-		14 => {
+		9 => {
 			(c, a2) = byte_at(bytes, a1)?
-			cmp = match c {
+			comparison = match c {
 				0 => Eq
 				1 => Ne
 				2 => Lt
@@ -980,14 +1420,38 @@ op_at = |bytes, at| {
 				5 => Ge
 				_ => return Err(BadProgram)
 			}
-			Ok((Cmp(cmp), a2))
+			(x, a3) = operand_at(bytes, a2)?
+			(y, a4) = operand_at(bytes, a3)?
+			return Ok((Compare(comparison, x, y), a4))
 		}
-		15 => simple(InRange)
-		16 => list_at(bytes, a1, literal_at).map_ok(|(set, a2)| (InSet(set), a2))
-		17 => simple(Not)
-		18 => simple(And)
-		19 => simple(Or)
-		20 => simple(Select)
+		_ => {}
+	}
+	(x, a2) = operand_at(bytes, a1)?
+	two = |op| operand_at(bytes, a2).map_ok(|(y, a3)| (op(x, y), a3))
+	three = |op| {
+		(y, a3) = operand_at(bytes, a2)?
+		(z, a4) = operand_at(bytes, a3)?
+		Ok((op(x, y, z), a4))
+	}
+	match code {
+		0 => Ok((Neg(x), a2))
+		1 => two(|a, b| Add(a, b))
+		2 => two(|a, b| Sub(a, b))
+		3 => two(|a, b| Mul(a, b))
+		4 => int_at(bytes, a2).map_ok(|(k, a3)| (Div(x, k), a3))
+		5 => int_at(bytes, a2).map_ok(|(k, a3)| (Mod(x, k), a3))
+		6 => Ok((Len(x), a2))
+		10 => three(|a, b, c| InRange(a, b, c))
+		11 => u64_at(bytes, a2).map_ok(|(set, a3)| (InSet(x, set), a3))
+		12 => Ok((Not(x), a2))
+		13 => two(|a, b| And(a, b))
+		14 => two(|a, b| Or(a, b))
+		15 => three(|a, b, c| If(a, b, c))
+		16 => {
+			(when, a3) = bool_at(bytes, a2)?
+			(n, a4) = u64_at(bytes, a3)?
+			Ok((Skip(x, when, n), a4))
+		}
 		_ => Err(BadProgram)
 	}
 }
@@ -997,38 +1461,66 @@ op_at = |bytes, at| {
 # `type T = closed < T String >` with `where T(s): s is {d: digit*2 in 10..20}
 # otherwise "m", d != 15 otherwise "n"`, as Rust's load side compiles it.
 two_digits : Rules.Program
-two_digits = Rules.load_hex("0101000101540101000002000003000130390130390301010100000102000003000001010100010100001428010201016d0001030400001e0e0101016e000100000100") ?? Rules.empty
+two_digits = Rules.load_hex("0302016d016e00000001000101540001000000020000010130390200000301010101000102000000030001020101000003000001010100010100001428010201000001000106000101000109010500011e0100000104") ?? Rules.empty
 
 t : Str -> Value
-t = |s| Value.tag("T", [Value.text(s)]) ?? Value.text(s)
+t = |s| match Value.text(s) {
+	Ok(string) => Value.tag("T", [string]) ?? string
+	Err(_) => Value.bool(Bool.False)
+}
 
 expect two_digits != Rules.empty
 expect Rules.check(two_digits, 0, t("12")) == Ok({})
-expect Rules.check(two_digits, 0, t("15")) == Err("n")
+expect Rules.check(two_digits, 0, t("15")) == Err(Rejected("n"))
 # The capture's range, with the `is` condition's message; the match; length first.
-expect Rules.check(two_digits, 0, t("21")) == Err("m")
-expect Rules.check(two_digits, 0, t("1x")) == Err("m")
-expect Rules.check(two_digits, 0, t("123")) == Err("longer than 2 characters")
+expect Rules.check(two_digits, 0, t("21")) == Err(Rejected("m"))
+expect Rules.check(two_digits, 0, t("1x")) == Err(Rejected("m"))
+expect Rules.check(two_digits, 0, t("123")) == Err(Rejected("longer than 2 characters"))
 # Another case, or a type without a rule, is not checked.
-expect Rules.check(two_digits, 0, Value.tag("U", []) ?? t("")) == Ok({})
+expect Rules.check(two_digits, 0, Value.bool(Bool.True)) == Ok({})
 expect Rules.check(two_digits, 1, t("x")) == Ok({})
 expect Rules.check_tag(two_digits, 0, "T") == Ok({})
-expect Rules.load_hex("0101000101540101") == Err(BadProgram)
+expect Rules.load_hex("0301016d") == Err(BadProgram)
 expect Rules.load_hex("0x") == Err(BadProgram)
 
-# A class's runs from 128 on, sorted and merged, searched by halves.
-expect wide_runs([(300, 310), (50, 200), (311, 320), (1000, 1000)]) == [(128, 200), (300, 320), (1000, 1000)]
+# A damaged program: cut after each byte, and each byte replaced by 0x7F. It
+# is refused, except where any value may stand: the two messages and the
+# tag, an argument's index, the end of a range of characters, a capture's
+# range, the bound, a number in a condition and the number of operations.
+expect {
+	hex = "0302016d016e00000001000101540001000000020000010130390200000301010101000102000000030001020101000003000001010100010100001428010201000001000106000101000109010500011e0100000104".to_utf8()
+	at = List.repeat(0, hex.len() // 2).map_with_index(|_, i| 2 * i)
+	refused = |bytes| Rules.load_hex(Str.from_utf8(bytes) ?? "") == Err(BadProgram)
+	cut = at.all(|i| refused(hex.take_first(i)))
+	read = at.keep_if(|i| !refused(hex.take_first(i).concat(['7', 'f']).concat(hex.drop_first(i + 2))))
+	cut and read.map(|i| i // 2) == [3, 5, 13, 17, 25, 59, 60, 62, 80, 85]
+}
+# Numbers of more than 64 bits.
+expect u64_at(List.repeat(0xFF, 9).append(0x01), 0) == Ok((18_446_744_073_709_551_615, 10))
+expect u64_at(List.repeat(0xFF, 9).append(0x02), 0) == Err(BadProgram)
+expect u64_at(List.repeat(0x80, 11), 0) == Err(BadProgram)
+
+# The code points cut where a set begins or ends, and the row of each piece.
+expect {
+	letters = automaton([[(97, 99), (1000, 1010)], [(98, 98), (1005, 2000)]], [0, 1, 1], [{ successors: [1, 2], crossing: [] }], [0, 0, 0, 0], [], [None, Some([]), None, None], 0)
+	row = |c| at_u64(letters.reads, row_of(letters, c))
+	(row(96), row(97), row(98), row(99), row(100)) == (0, 2, 14, 2, 0)
+		and (row(999), row(1000), row(1004), row(1005), row(1010), row(1011), row(2000), row(2001)) == (0, 2, 2, 14, 14, 12, 12, 0)
+}
+# A set of 5,000 runs, and positions in more than one word.
 expect {
 	evens = List.repeat(0, 5000).map_with_index(|_, i| (1000 + 2 * i, 1000 + 2 * i))
-	class = { ascii: List.repeat(Bool.False, 128), wide: wide_runs(evens) }
-	contains(class, 1000) and contains(class, 10998) and contains(class, 5000) and !contains(class, 5001) and !contains(class, 999) and !contains(class, 11000)
+	many = automaton([evens], List.repeat(0, 100), [{ successors: [100], crossing: [] }], List.repeat(0, 101), [], List.repeat(None, 101), 0)
+	reads = |c| at_u64(many.reads, row_of(many, c) + 1) != 0
+	many.words == 2 and reads(1000) and reads(10998) and reads(5000) and !reads(5001) and !reads(999) and !reads(11000)
 }
 expect floor_div(-7, 2) == -4 and floor_mod(-7, 2) == 1 and floor_div(7, 2) == 3 and floor_mod(7, 2) == 1
 expect floor_div(-8, 4) == -2 and floor_mod(-8, 4) == 0
+expect [1, 2, 3, 4, 5, 180, 4000].map(halvings) == [0, 1, 2, 2, 3, 8, 12]
 expect code_point("é€😀".to_utf8(), 0) == (0xE9, 2) and code_point("é€😀".to_utf8(), 2) == (0x20AC, 3) and code_point("é€😀".to_utf8(), 5) == (0x1F600, 4)
 expect code_points("é€😀a".to_utf8()) == 4
 expect too_long("ééé".to_utf8(), 3) == Bool.False and too_long("éééé".to_utf8(), 3)
-expect i64_at([3], 0) == Ok((-2, 1)) and i64_at([4], 0) == Ok((2, 1)) and u64_at([0xAC, 0x02], 0) == Ok((300, 2))
+expect int_at([3], 0) == Ok((-2, 1)) and int_at([4], 0) == Ok((2, 1)) and u64_at([0xAC, 0x02], 0) == Ok((300, 2))
 
 # Decimals compare by value (as Rust's `decimal_cmp`).
 expect {
@@ -1055,5 +1547,5 @@ expect {
 		Greater => Less
 		other => other
 	}
-	cases.all(|(a, b, want)| decimal_compare(a, b) == want and decimal_compare(b, a) == reversed(want))
+	cases.all(|(a, b, want)| compare_decimals(parts(a), parts(b)) == want and compare_decimals(parts(b), parts(a)) == reversed(want))
 }

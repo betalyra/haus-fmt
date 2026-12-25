@@ -44,6 +44,23 @@ type Login = closed < Login String (Secret String) >
   ok  Login("ada", "hunter2")
   bad Login("ada.lovelace", "hunter2")
 
+// A rule that measures an array and a map, and reads inside its last argument.
+type Part = closed < Part String Pos >
+type Crate = closed < Crate (Array Item) (Map Pos) Part >
+  by "test"
+  where Crate(items, names, Part(s, Pos(n))):
+    len(items) <= len(names) otherwise "an item without a name",
+    s != "AB-1" or n > 1 otherwise "too few"
+  ok  Crate([], {}, Part("AB-1", Pos(2)))
+  bad Crate([], {}, Part("AB-1", Pos(1)))
+
+// A type with a rule inside itself.
+type Tree = closed < Tree Int32 (Array Tree) >
+  by "test"
+  where Tree(n, below): n >= len(below) otherwise "too many"
+  ok  Tree(1, [Tree(0, [])])
+  bad Tree(0, [Tree(0, [])])
+
 type Count = Pos
 
 type Order = {

@@ -25,7 +25,7 @@ import haus.Value
 import haus.Encode
 
 point = Value.tag("Point", [Value.num("1E+05")?, Value.num("0xFF")?])?
-Encode.canonical(point)   # Ok("Point(1e5,255)")
+Encode.canonical(point)   # "Point(1e5,255)"
 
 match point.view() {
 	Tag(name, args) => "${name} with ${args.len().to_str()} arguments"
@@ -55,7 +55,7 @@ liked = match thread {
 	Comment(c) => Comment({ ..c, likes: Int.from_i128((c.likes.to_i128() ?? 0) + 1) })
 }
 encoded = Encode.value(liked, Thread.encode_comment)?
-Encode.to_str(encoded)?   # Comment { author: "ada", … }
+Encode.to_str(encoded)   # Comment { author: "ada", … }
 ```
 
 A record is a Roc record, a variant a tag union (an open one gets `Unknown(Str, List(Value))`), `Maybe` is `[None, Some(a)]`, and an optional field is `[Missing, Present(a)]`. `Int` is the package's integer of any size; `Decimal` is the opaque nominal type `haus.Decimal` (`Decimal.from_str` / `Decimal.make`, `.to_str()`, exact normalized literal); `std/time` values are opaque nominal types in `haus.StdTime` (`StdTime.Date`, `StdTime.Instant`, …, each with `from_str` / `make` and `.to_str()`, checked by its rules); and `std/uuid`'s `Uuid` is `StdUuid.Uuid`. A value that doesn't fit is a `Decode.Error` with a `code`, a `path` (`$.likes`) and a `detail`. All the mappings: [host types](/docs/types#host-types-in-each-language).

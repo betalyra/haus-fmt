@@ -743,7 +743,7 @@ SchemaBased := [].{
 
 	read_value_boxed : Value -> Try(Boxed, Decode.Error)
 	read_value_boxed = |v| match v.view() {
-		Tag("Box", [p]) => Ok(Box(Decode.record_arg("Box", p, read_value_box_rec)?))
+		Tag("Box", [p]) => Decode.record_arg("Box", p, read_value_box_rec).map_ok(|r| Box(r))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (Boxed)", v)
@@ -848,7 +848,7 @@ SchemaBased := [].{
 
 	read_value_alias_box : Value -> Try(AliasBox, Decode.Error)
 	read_value_alias_box = |v| match v.view() {
-		Tag("Box", [p]) => Ok(Box(Decode.record_arg("Box", p, read_value_box_alias)?))
+		Tag("Box", [p]) => Decode.record_arg("Box", p, read_value_box_rec).map_ok(|r| Box(r))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (AliasBox)", v)
@@ -856,7 +856,7 @@ SchemaBased := [].{
 
 	encode_alias_box : AliasBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_alias_box = |v, e| match v {
-		Box(a0) => Encode.record_case("Box", e, |e22| encode_box_alias(a0, e22))
+		Box(a0) => Encode.record_case("Box", e, |e22| encode_box_rec(a0, e22))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -867,14 +867,14 @@ SchemaBased := [].{
 	read_json_alias_box = |j| {
 		(tag, ms) = FromJson.variant(j, "AliasBox")?
 		match tag {
-			"Box" => Ok(Box(FromJson.record_case(ms, read_json_box_alias)?))
+			"Box" => Ok(Box(FromJson.record_case(ms, read_json_box_rec)?))
 			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
 		}
 	}
 
 	to_json_alias_box : AliasBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_alias_box = |v, e| match v {
-		Box(a0) => ToJson.record_case("Box", e, |e13| to_json_box_alias(a0, e13))
+		Box(a0) => ToJson.record_case("Box", e, |e13| to_json_box_rec(a0, e13))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -907,7 +907,7 @@ SchemaBased := [].{
 
 	read_value_found : Value -> Try(Found, Decode.Error)
 	read_value_found = |v| match v.view() {
-		Tag("Found", [p]) => Ok(Found(Decode.record_arg("Found", p, |x26| decode_page(x26, Decode.i32))?))
+		Tag("Found", [p]) => Decode.record_arg("Found", p, |x26| decode_page(x26, Decode.i32)).map_ok(|r| Found(r))
 		Tag("Found", _) => Decode.arity("Found", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (Found)", v)
@@ -941,12 +941,15 @@ SchemaBased := [].{
 	GenBox(a) := [Box(a), Unknown(Str, List(Value))]
 
 	decode_gen_box : Value, (Value -> Try(a, Decode.Error)) -> Try(GenBox(a), Decode.Error)
-	decode_gen_box = |v, decode_a| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, decode_a)?))
-		Tag("Box", _) => Decode.arity("Box", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (GenBox)", v)
-	}
+	decode_gen_box = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, decode_a)?))
+			Tag("Box", _) => Decode.arity("Box", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (GenBox)", v)
+		},
+		"GenBox",
+	)
 
 	encode_gen_box : GenBox(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_gen_box = |v, e, encode_a| match v {
@@ -957,13 +960,16 @@ SchemaBased := [].{
 	from_json_gen_box : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(GenBox(a), Decode.Error)
 	from_json_gen_box = |j, from_json_a, _nullable_a| {
 		(tag, ms) = FromJson.variant(j, "GenBox")?
-		match tag {
-			"Box" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Box(FromJson.arg(1, 0, a0, from_json_a)?))
-				_ => FromJson.arity("Box", 1)
-			}
-			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
-		}
+		Decode.around_secret(
+			match tag {
+				"Box" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Box(FromJson.arg(1, 0, a0, from_json_a)?))
+					_ => FromJson.arity("Box", 1)
+				}
+				_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+			},
+			"GenBox",
+		)
 	}
 
 	to_json_gen_box : GenBox(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
@@ -1001,7 +1007,7 @@ SchemaBased := [].{
 
 	read_value_strict_box : Value -> Try(StrictBox, Decode.Error)
 	read_value_strict_box = |v| match v.view() {
-		Tag("Box", [p]) => Ok(Box(Decode.record_arg("Box", p, read_value_strict)?))
+		Tag("Box", [p]) => Decode.record_arg("Box", p, read_value_strict).map_ok(|r| Box(r))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (StrictBox)", v)
@@ -1059,12 +1065,15 @@ SchemaBased := [].{
 	decode_secret_box = |v| Decode.within_depth(v, read_value_secret_box)
 
 	read_value_secret_box : Value -> Try(SecretBox, Decode.Error)
-	read_value_secret_box = |v| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, read_value_secret_rec)?))
-		Tag("Box", _) => Decode.arity("Box", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (SecretBox)", v)
-	}
+	read_value_secret_box = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, read_value_secret_rec)?))
+			Tag("Box", _) => Decode.arity("Box", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (SecretBox)", v)
+		},
+		"SecretBox",
+	)
 
 	encode_secret_box : SecretBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_secret_box = |v, e| match v {
@@ -1078,13 +1087,16 @@ SchemaBased := [].{
 	read_json_secret_box : JsonValue -> Try(SecretBox, Decode.Error)
 	read_json_secret_box = |j| {
 		(tag, ms) = FromJson.variant(j, "SecretBox")?
-		match tag {
-			"Box" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Box(FromJson.arg(1, 0, a0, read_json_secret_rec)?))
-				_ => FromJson.arity("Box", 1)
-			}
-			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
-		}
+		Decode.around_secret(
+			match tag {
+				"Box" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Box(FromJson.arg(1, 0, a0, read_json_secret_rec)?))
+					_ => FromJson.arity("Box", 1)
+				}
+				_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+			},
+			"SecretBox",
+		)
 	}
 
 	to_json_secret_box : SecretBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
@@ -1100,12 +1112,15 @@ SchemaBased := [].{
 	decode_inline_secret_box = |v| Decode.within_depth(v, read_value_inline_secret_box)
 
 	read_value_inline_secret_box : Value -> Try(InlineSecretBox, Decode.Error)
-	read_value_inline_secret_box = |v| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x31| Decode.secret(x31, "Secret { … }", decode_inline_secret_box_box))?))
-		Tag("Box", _) => Decode.arity("Box", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (InlineSecretBox)", v)
-	}
+	read_value_inline_secret_box = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x31| Decode.secret(x31, "Secret { … }", decode_inline_secret_box_box))?))
+			Tag("Box", _) => Decode.arity("Box", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (InlineSecretBox)", v)
+		},
+		"InlineSecretBox",
+	)
 
 	encode_inline_secret_box : InlineSecretBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_inline_secret_box = |v, e| match v {
@@ -1119,13 +1134,16 @@ SchemaBased := [].{
 	read_json_inline_secret_box : JsonValue -> Try(InlineSecretBox, Decode.Error)
 	read_json_inline_secret_box = |j| {
 		(tag, ms) = FromJson.variant(j, "InlineSecretBox")?
-		match tag {
-			"Box" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Box(FromJson.arg(1, 0, a0, |y21| FromJson.secret(y21, "Secret { … }", from_json_inline_secret_box_box))?))
-				_ => FromJson.arity("Box", 1)
-			}
-			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
-		}
+		Decode.around_secret(
+			match tag {
+				"Box" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Box(FromJson.arg(1, 0, a0, |y21| FromJson.secret(y21, "Secret { … }", from_json_inline_secret_box_box))?))
+					_ => FromJson.arity("Box", 1)
+				}
+				_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+			},
+			"InlineSecretBox",
+		)
 	}
 
 	to_json_inline_secret_box : InlineSecretBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
@@ -1195,14 +1213,17 @@ SchemaBased := [].{
 	MyMaybe(a) := [None, Some(a)]
 
 	decode_my_maybe : Value, (Value -> Try(a, Decode.Error)) -> Try(MyMaybe(a), Decode.Error)
-	decode_my_maybe = |v, decode_a| match v.view() {
-		Tag("None", []) => Ok(None)
-		Tag("Some", [a0]) => Ok(Some(Decode.arg("Some", 0, a0, decode_a)?))
-		Tag("None", _) => Decode.arity("None", 0)
-		Tag("Some", _) => Decode.arity("Some", 1)
-		Tag(_, _) => Decode.hidden_tag(["None", "Some"])
-		_ => Decode.expected("a variant (MyMaybe)", v)
-	}
+	decode_my_maybe = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("None", []) => Ok(None)
+			Tag("Some", [a0]) => Ok(Some(Decode.arg("Some", 0, a0, decode_a)?))
+			Tag("None", _) => Decode.arity("None", 0)
+			Tag("Some", _) => Decode.arity("Some", 1)
+			Tag(tag, _) => Decode.unknown_tag(tag, ["None", "Some"])
+			_ => Decode.expected("a variant (MyMaybe)", v)
+		},
+		"MyMaybe",
+	)
 
 	encode_my_maybe : MyMaybe(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_my_maybe = |v, e, encode_a| match v {
@@ -1213,17 +1234,20 @@ SchemaBased := [].{
 	from_json_my_maybe : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(MyMaybe(a), Decode.Error)
 	from_json_my_maybe = |j, from_json_a, _nullable_a| {
 		(tag, ms) = FromJson.variant(j, "MyMaybe")?
-		match tag {
-			"None" => match FromJson.args(ms, 0)? {
-				[] => Ok(None)
-				_ => FromJson.arity("None", 0)
-			}
-			"Some" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Some(FromJson.arg(1, 0, a0, from_json_a)?))
-				_ => FromJson.arity("Some", 1)
-			}
-			_ => Decode.hidden_tag(["None", "Some"])
-		}
+		Decode.around_secret(
+			match tag {
+				"None" => match FromJson.args(ms, 0)? {
+					[] => Ok(None)
+					_ => FromJson.arity("None", 0)
+				}
+				"Some" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Some(FromJson.arg(1, 0, a0, from_json_a)?))
+					_ => FromJson.arity("Some", 1)
+				}
+				_ => Decode.unknown_tag(tag, ["None", "Some"])
+			},
+			"MyMaybe",
+		)
 	}
 
 	to_json_my_maybe : MyMaybe(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
@@ -1623,12 +1647,15 @@ SchemaBased := [].{
 	Inner1(a) : [X(a), Unknown(Str, List(Value))]
 
 	decode_inner1 : Value, (Value -> Try(a, Decode.Error)) -> Try(Inner1(a), Decode.Error)
-	decode_inner1 = |v, decode_a| match v.view() {
-		Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, decode_a)?))
-		Tag("X", _) => Decode.arity("X", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (Inner1)", v)
-	}
+	decode_inner1 = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, decode_a)?))
+			Tag("X", _) => Decode.arity("X", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Inner1)", v)
+		},
+		"Inner1",
+	)
 
 	encode_inner1 : Inner1(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_inner1 = |v, e, encode_a| match v {
@@ -1639,13 +1666,16 @@ SchemaBased := [].{
 	from_json_inner1 : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Inner1(a), Decode.Error)
 	from_json_inner1 = |j, from_json_a, _nullable_a| {
 		(tag, ms) = FromJson.variant(j, "Inner1")?
-		match tag {
-			"X" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(X(FromJson.arg(1, 0, a0, from_json_a)?))
-				_ => FromJson.arity("X", 1)
-			}
-			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
-		}
+		Decode.around_secret(
+			match tag {
+				"X" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(X(FromJson.arg(1, 0, a0, from_json_a)?))
+					_ => FromJson.arity("X", 1)
+				}
+				_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
+			},
+			"Inner1",
+		)
 	}
 
 	to_json_inner1 : Inner1(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)

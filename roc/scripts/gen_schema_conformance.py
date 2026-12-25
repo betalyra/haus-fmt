@@ -76,22 +76,21 @@ OUT.mkdir(exist_ok=True)
 schemas = sorted(s for s in SUITE.glob("*.schema.haus") if s.name != "many-types.schema.haus")
 # Generated code with values built in code (spec §9.8), with `Expr` of
 # types.schema.haus: a decoder checks the depth before it recurses, and an
-# encoder counts the values it makes.
+# encoder counts the length of what it makes.
 VALUES_BUILT_IN_CODE = """
-# A value built far deeper than the parser takes (50,000 levels; `roc test`
-# can't drop much deeper ones of this shape): the decoder stops at the depth limit.
+# A value built with a larger depth limit: the decoder stops at the default one.
 expect {
-	var $v = Value.tag("Num", [Value.num("1") ?? Value.text("")]) ?? Value.text("")
+	var $v = Value.parse("Num(1)") ?? Value.bool(False)
 	var $i = 0
-	while $i < 50_000 {
-		$v = Value.tag("Neg", [Value.rec([("of", $v)]) ?? $v]) ?? $v
+	while $i < 1000 {
+		$v = Value.rec_with([("of", $v)], Value.unlimited).map_ok(|r| Value.tag_with("Neg", [r], Value.unlimited) ?? r) ?? $v
 		$i = $i + 1
 	}
 	Types.decode_expr($v).map_ok(|_| {}).map_err(|e| (e.code, e.path == "(Neg).of".repeat(256))) == Err(("nesting-too-deep", True))
 }
 
 # A value whose parts are shared: 2^41 − 1 values written out. The encoder
-# stops at the budget, a step per value.
+# stops at the text limit.
 expect {
 	var $x = Types.Expr.Num(Int.from_i128(1))
 	var $i = 0
@@ -99,11 +98,11 @@ expect {
 		$x = Types.Expr.Add($x, $x)
 		$i = $i + 1
 	}
-	budget = |max| { ..Value.default_limits, max_steps: max }
+	at_most = |n| { ..Value.default_limits, max_text_length: n }
 	small = Types.Expr.Add(Types.Expr.Num(Int.from_i128(1)), Types.Expr.Num(Int.from_i128(2)))
-	shared = Encode.value_with($x, Types.encode_expr, budget(100_000)).map_err(|e| e.code).map_ok(|_| {}) == Err("step-budget")
-	# `Add(Num(1), Num(2))`: five values.
-	shared and Encode.value_with(small, Types.encode_expr, budget(5)).map_ok(form) == Ok("Add(Num(1),Num(2))") and Encode.value_with(small, Types.encode_expr, budget(4)).is_err()
+	shared = Encode.value_with($x, Types.encode_expr, at_most(100_000)).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("text-too-long", ""))
+	# `Add(Num(1),Num(2))`, a comma and a line break: 20 characters.
+	shared and Encode.value_with(small, Types.encode_expr, at_most(20)).map_ok(form) == Ok("Add(Num(1),Num(2))") and Encode.value_with(small, Types.encode_expr, at_most(19)).is_err()
 }
 """
 
@@ -163,9 +162,9 @@ def item_coders(item: str) -> tuple[str, str]:
 
 
 typed_arms = "".join(
-    "\t{} => Decoded(encoded_items(Decode.all(text, {}), {}))\n".format(roc_str(t), *item_coders(item))
+    "\t{} => Decoded(encoded_items(Decode.all_bytes_with(text, Value.default_limits, {}), {}))\n".format(roc_str(t), *item_coders(item))
     if (item := typed_streams.get(t))
-    else f"\t{roc_str(t)} => Decoded(encoded_one(Decode.one(text, StreamTyped.decode_{snake(t)}), StreamTyped.encode_{snake(t)}))\n"
+    else f"\t{roc_str(t)} => Decoded(encoded_one(Decode.one_bytes_with(text, Value.default_limits, StreamTyped.decode_{snake(t)}), StreamTyped.encode_{snake(t)}))\n"
     for t in re.findall(r"^type\s+([A-Z][A-Za-z0-9_]*)\s*=", typed_text, re.M)
 )
 imports.append('import "../../test-suite/stream/typed.cases.haus" as typed_cases : Str')
@@ -205,11 +204,11 @@ Typed : [Decoded(Try(Value, (Str, Str, Str))), NoType]
 
 typed_case : Value -> Try({}, Str)
 typed_case = |c| match case_of(c) {
-	Ok((tag, fields)) => match (tag, text_field(fields, "type"), text_field(fields, "text")) {
+	Ok((tag, fields)) => match (tag, text_field(fields, "type"), bytes_field(fields, "text")) {
 		("Ok", Ok(ty), Ok(text)) => {
-			want = field(fields, "output") ?? Value.text("(no output)")
+			want = field(fields, "output").map_err(|_| "a case without an output")?
 			match stream_typed(ty, text) {
-				Decoded(Ok(got)) if Encode.equals(got, want) == Ok(True) => Ok({})
+				Decoded(Ok(got)) if Encode.equals(got, want) => Ok({})
 				Decoded(Ok(got)) => Err("wrote ${form(got)}")
 				Decoded(Err((code, place, message))) => Err("failed with ${code} at ${place}: ${message}")
 				NoType => Err("the schema has no type ${ty}")
@@ -230,7 +229,7 @@ typed_case = |c| match case_of(c) {
 }
 
 ## Decode `text` with a type of stream/typed.schema.haus, and encode the result.
-stream_typed : Str, Str -> Typed
+stream_typed : Str, List(U8) -> Typed
 stream_typed = |ty, text| match ty {
 """
     + typed_arms
@@ -252,7 +251,7 @@ encoded_items = |decoded, encode| {
 	for x in items {
 		$out = $out.append(Encode.value(x, encode).map_err(|e| (e.code, "(encoding)", Encode.message(e)))?)
 	}
-	Ok(Value.arr($out))
+	Value.arr($out).map_err(|e| (e.code, "(encoding)", e.reason))
 }
 
 ## The decoded value, encoded again.
@@ -316,11 +315,7 @@ SchemaTest := [].{
 					(Ok(ty), Ok(input)) => {
 						want = field(fields, "output") ?? input
 						match codec(ty, input) {
-							# The writer takes it too (it checks what it writes).
-							Decoded(Ok(got)) if Encode.equals(got.revealed, want) == Ok(True) => match Encode.to_str(got.revealed) {
-								Ok(_) => secrets_refused(got, fields)
-								Err(e) => Err("can't be written: ${Encode.message(e)}")
-							}
+							Decoded(Ok(got)) if Encode.equals(got.revealed, want) => secrets_refused(got, fields)
 							Decoded(Ok(got)) => Err("wrote ${form(got.revealed)}, expected ${form(want)}")
 							Decoded(Err(e)) => Err("didn't decode: ${Decode.message(e)}")
 							NoType => Err("the schema has no type ${ty}")
@@ -368,7 +363,7 @@ secrets_refused : SchemaTest.Encodings, List((Str, Value)) -> Try({}, Str)
 secrets_refused = |got, fields| {
 	secrets = field(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
 	match (secrets, got.refusing) {
-		(Ok([]), Ok(v)) if Encode.equals(v, got.revealed) == Ok(True) => Ok({})
+		(Ok([]), Ok(v)) if Encode.equals(v, got.revealed) => Ok({})
 		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
 		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
 		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
@@ -390,6 +385,14 @@ text_field = |fields, key| match field(fields, key).map_ok(Value.view) {
 	_ => Err(Missing)
 }
 
+## A text as bytes: a string, or a byte string where it isn't UTF-8.
+bytes_field : List((Str, Value)), Str -> Try(List(U8), [Missing])
+bytes_field = |fields, key| match field(fields, key).map_ok(Value.view) {
+	Ok(Text(s)) => Ok(s.to_utf8())
+	Ok(Bytes(b)) => Ok(b)
+	_ => Err(Missing)
+}
+
 ## A case, `Ok { … }` or `Err { … }`: its tag and its fields.
 case_of : Value -> Try((Str, List((Str, Value))), [NotACase])
 case_of = |c| match c.view() {
@@ -400,9 +403,8 @@ case_of = |c| match c.view() {
 	_ => Err(NotACase)
 }
 
-## The canonical form of a value that has one: every parsed or decoded value.
 form : Value -> Str
-form = |v| Encode.canonical(v) ?? "(no canonical form)"
+form = Encode.canonical
 
 """
     + "\n\n".join(tests)

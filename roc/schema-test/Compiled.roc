@@ -1636,10 +1636,10 @@ Compiled := [].{
 	decode_a2 = |v| Decode.within_depth(v, read_value_a2)
 
 	read_value_a2 : Value -> Try(A2, Decode.Error)
-	read_value_a2 = |v| read_value_a1(v)
+	read_value_a2 = |v| read_value_a0(v)
 
 	encode_a2 : A2, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a2 = |v, e| encode_a1(v, e)
+	encode_a2 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A3`.
 	A3 : A2
@@ -1648,10 +1648,10 @@ Compiled := [].{
 	decode_a3 = |v| Decode.within_depth(v, read_value_a3)
 
 	read_value_a3 : Value -> Try(A3, Decode.Error)
-	read_value_a3 = |v| read_value_a2(v)
+	read_value_a3 = |v| read_value_a0(v)
 
 	encode_a3 : A3, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a3 = |v, e| encode_a2(v, e)
+	encode_a3 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A4`.
 	A4 : A3
@@ -1660,10 +1660,10 @@ Compiled := [].{
 	decode_a4 = |v| Decode.within_depth(v, read_value_a4)
 
 	read_value_a4 : Value -> Try(A4, Decode.Error)
-	read_value_a4 = |v| read_value_a3(v)
+	read_value_a4 = |v| read_value_a0(v)
 
 	encode_a4 : A4, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a4 = |v, e| encode_a3(v, e)
+	encode_a4 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A5`.
 	A5 : A4
@@ -1672,10 +1672,10 @@ Compiled := [].{
 	decode_a5 = |v| Decode.within_depth(v, read_value_a5)
 
 	read_value_a5 : Value -> Try(A5, Decode.Error)
-	read_value_a5 = |v| read_value_a4(v)
+	read_value_a5 = |v| read_value_a0(v)
 
 	encode_a5 : A5, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a5 = |v, e| encode_a4(v, e)
+	encode_a5 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A6`.
 	A6 : A5
@@ -1684,10 +1684,10 @@ Compiled := [].{
 	decode_a6 = |v| Decode.within_depth(v, read_value_a6)
 
 	read_value_a6 : Value -> Try(A6, Decode.Error)
-	read_value_a6 = |v| read_value_a5(v)
+	read_value_a6 = |v| read_value_a0(v)
 
 	encode_a6 : A6, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a6 = |v, e| encode_a5(v, e)
+	encode_a6 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A7`.
 	A7 : A6
@@ -1696,10 +1696,10 @@ Compiled := [].{
 	decode_a7 = |v| Decode.within_depth(v, read_value_a7)
 
 	read_value_a7 : Value -> Try(A7, Decode.Error)
-	read_value_a7 = |v| read_value_a6(v)
+	read_value_a7 = |v| read_value_a0(v)
 
 	encode_a7 : A7, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a7 = |v, e| encode_a6(v, e)
+	encode_a7 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A8`.
 	A8 : A7
@@ -1708,10 +1708,10 @@ Compiled := [].{
 	decode_a8 = |v| Decode.within_depth(v, read_value_a8)
 
 	read_value_a8 : Value -> Try(A8, Decode.Error)
-	read_value_a8 = |v| read_value_a7(v)
+	read_value_a8 = |v| read_value_a0(v)
 
 	encode_a8 : A8, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a8 = |v, e| encode_a7(v, e)
+	encode_a8 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A9`.
 	A9 : A8
@@ -1720,10 +1720,10 @@ Compiled := [].{
 	decode_a9 = |v| Decode.within_depth(v, read_value_a9)
 
 	read_value_a9 : Value -> Try(A9, Decode.Error)
-	read_value_a9 = |v| read_value_a8(v)
+	read_value_a9 = |v| read_value_a0(v)
 
 	encode_a9 : A9, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a9 = |v, e| encode_a8(v, e)
+	encode_a9 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A10`.
 	A10 : A9
@@ -1732,10 +1732,10 @@ Compiled := [].{
 	decode_a10 = |v| Decode.within_depth(v, read_value_a10)
 
 	read_value_a10 : Value -> Try(A10, Decode.Error)
-	read_value_a10 = |v| read_value_a9(v)
+	read_value_a10 = |v| read_value_a0(v)
 
 	encode_a10 : A10, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a10 = |v, e| encode_a9(v, e)
+	encode_a10 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A11`.
 	A11 : A10
@@ -1744,10 +1744,10 @@ Compiled := [].{
 	decode_a11 = |v| Decode.within_depth(v, read_value_a11)
 
 	read_value_a11 : Value -> Try(A11, Decode.Error)
-	read_value_a11 = |v| read_value_a10(v)
+	read_value_a11 = |v| read_value_a0(v)
 
 	encode_a11 : A11, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a11 = |v, e| encode_a10(v, e)
+	encode_a11 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A12`.
 	A12 : A11
@@ -1756,10 +1756,10 @@ Compiled := [].{
 	decode_a12 = |v| Decode.within_depth(v, read_value_a12)
 
 	read_value_a12 : Value -> Try(A12, Decode.Error)
-	read_value_a12 = |v| read_value_a11(v)
+	read_value_a12 = |v| read_value_a0(v)
 
 	encode_a12 : A12, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a12 = |v, e| encode_a11(v, e)
+	encode_a12 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A13`.
 	A13 : A12
@@ -1768,10 +1768,10 @@ Compiled := [].{
 	decode_a13 = |v| Decode.within_depth(v, read_value_a13)
 
 	read_value_a13 : Value -> Try(A13, Decode.Error)
-	read_value_a13 = |v| read_value_a12(v)
+	read_value_a13 = |v| read_value_a0(v)
 
 	encode_a13 : A13, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a13 = |v, e| encode_a12(v, e)
+	encode_a13 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A14`.
 	A14 : A13
@@ -1780,10 +1780,10 @@ Compiled := [].{
 	decode_a14 = |v| Decode.within_depth(v, read_value_a14)
 
 	read_value_a14 : Value -> Try(A14, Decode.Error)
-	read_value_a14 = |v| read_value_a13(v)
+	read_value_a14 = |v| read_value_a0(v)
 
 	encode_a14 : A14, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a14 = |v, e| encode_a13(v, e)
+	encode_a14 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A15`.
 	A15 : A14
@@ -1792,10 +1792,10 @@ Compiled := [].{
 	decode_a15 = |v| Decode.within_depth(v, read_value_a15)
 
 	read_value_a15 : Value -> Try(A15, Decode.Error)
-	read_value_a15 = |v| read_value_a14(v)
+	read_value_a15 = |v| read_value_a0(v)
 
 	encode_a15 : A15, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a15 = |v, e| encode_a14(v, e)
+	encode_a15 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A16`.
 	A16 : A15
@@ -1804,10 +1804,10 @@ Compiled := [].{
 	decode_a16 = |v| Decode.within_depth(v, read_value_a16)
 
 	read_value_a16 : Value -> Try(A16, Decode.Error)
-	read_value_a16 = |v| read_value_a15(v)
+	read_value_a16 = |v| read_value_a0(v)
 
 	encode_a16 : A16, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a16 = |v, e| encode_a15(v, e)
+	encode_a16 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A17`.
 	A17 : A16
@@ -1816,10 +1816,10 @@ Compiled := [].{
 	decode_a17 = |v| Decode.within_depth(v, read_value_a17)
 
 	read_value_a17 : Value -> Try(A17, Decode.Error)
-	read_value_a17 = |v| read_value_a16(v)
+	read_value_a17 = |v| read_value_a0(v)
 
 	encode_a17 : A17, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a17 = |v, e| encode_a16(v, e)
+	encode_a17 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A18`.
 	A18 : A17
@@ -1828,10 +1828,10 @@ Compiled := [].{
 	decode_a18 = |v| Decode.within_depth(v, read_value_a18)
 
 	read_value_a18 : Value -> Try(A18, Decode.Error)
-	read_value_a18 = |v| read_value_a17(v)
+	read_value_a18 = |v| read_value_a0(v)
 
 	encode_a18 : A18, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a18 = |v, e| encode_a17(v, e)
+	encode_a18 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A19`.
 	A19 : A18
@@ -1840,10 +1840,10 @@ Compiled := [].{
 	decode_a19 = |v| Decode.within_depth(v, read_value_a19)
 
 	read_value_a19 : Value -> Try(A19, Decode.Error)
-	read_value_a19 = |v| read_value_a18(v)
+	read_value_a19 = |v| read_value_a0(v)
 
 	encode_a19 : A19, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a19 = |v, e| encode_a18(v, e)
+	encode_a19 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A20`.
 	A20 : A19
@@ -1852,10 +1852,10 @@ Compiled := [].{
 	decode_a20 = |v| Decode.within_depth(v, read_value_a20)
 
 	read_value_a20 : Value -> Try(A20, Decode.Error)
-	read_value_a20 = |v| read_value_a19(v)
+	read_value_a20 = |v| read_value_a0(v)
 
 	encode_a20 : A20, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a20 = |v, e| encode_a19(v, e)
+	encode_a20 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A21`.
 	A21 : A20
@@ -1864,10 +1864,10 @@ Compiled := [].{
 	decode_a21 = |v| Decode.within_depth(v, read_value_a21)
 
 	read_value_a21 : Value -> Try(A21, Decode.Error)
-	read_value_a21 = |v| read_value_a20(v)
+	read_value_a21 = |v| read_value_a0(v)
 
 	encode_a21 : A21, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a21 = |v, e| encode_a20(v, e)
+	encode_a21 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A22`.
 	A22 : A21
@@ -1876,10 +1876,10 @@ Compiled := [].{
 	decode_a22 = |v| Decode.within_depth(v, read_value_a22)
 
 	read_value_a22 : Value -> Try(A22, Decode.Error)
-	read_value_a22 = |v| read_value_a21(v)
+	read_value_a22 = |v| read_value_a0(v)
 
 	encode_a22 : A22, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a22 = |v, e| encode_a21(v, e)
+	encode_a22 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A23`.
 	A23 : A22
@@ -1888,10 +1888,10 @@ Compiled := [].{
 	decode_a23 = |v| Decode.within_depth(v, read_value_a23)
 
 	read_value_a23 : Value -> Try(A23, Decode.Error)
-	read_value_a23 = |v| read_value_a22(v)
+	read_value_a23 = |v| read_value_a0(v)
 
 	encode_a23 : A23, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a23 = |v, e| encode_a22(v, e)
+	encode_a23 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A24`.
 	A24 : A23
@@ -1900,10 +1900,10 @@ Compiled := [].{
 	decode_a24 = |v| Decode.within_depth(v, read_value_a24)
 
 	read_value_a24 : Value -> Try(A24, Decode.Error)
-	read_value_a24 = |v| read_value_a23(v)
+	read_value_a24 = |v| read_value_a0(v)
 
 	encode_a24 : A24, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a24 = |v, e| encode_a23(v, e)
+	encode_a24 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A25`.
 	A25 : A24
@@ -1912,10 +1912,10 @@ Compiled := [].{
 	decode_a25 = |v| Decode.within_depth(v, read_value_a25)
 
 	read_value_a25 : Value -> Try(A25, Decode.Error)
-	read_value_a25 = |v| read_value_a24(v)
+	read_value_a25 = |v| read_value_a0(v)
 
 	encode_a25 : A25, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a25 = |v, e| encode_a24(v, e)
+	encode_a25 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A26`.
 	A26 : A25
@@ -1924,10 +1924,10 @@ Compiled := [].{
 	decode_a26 = |v| Decode.within_depth(v, read_value_a26)
 
 	read_value_a26 : Value -> Try(A26, Decode.Error)
-	read_value_a26 = |v| read_value_a25(v)
+	read_value_a26 = |v| read_value_a0(v)
 
 	encode_a26 : A26, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a26 = |v, e| encode_a25(v, e)
+	encode_a26 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A27`.
 	A27 : A26
@@ -1936,10 +1936,10 @@ Compiled := [].{
 	decode_a27 = |v| Decode.within_depth(v, read_value_a27)
 
 	read_value_a27 : Value -> Try(A27, Decode.Error)
-	read_value_a27 = |v| read_value_a26(v)
+	read_value_a27 = |v| read_value_a0(v)
 
 	encode_a27 : A27, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a27 = |v, e| encode_a26(v, e)
+	encode_a27 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A28`.
 	A28 : A27
@@ -1948,10 +1948,10 @@ Compiled := [].{
 	decode_a28 = |v| Decode.within_depth(v, read_value_a28)
 
 	read_value_a28 : Value -> Try(A28, Decode.Error)
-	read_value_a28 = |v| read_value_a27(v)
+	read_value_a28 = |v| read_value_a0(v)
 
 	encode_a28 : A28, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a28 = |v, e| encode_a27(v, e)
+	encode_a28 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A29`.
 	A29 : A28
@@ -1960,10 +1960,10 @@ Compiled := [].{
 	decode_a29 = |v| Decode.within_depth(v, read_value_a29)
 
 	read_value_a29 : Value -> Try(A29, Decode.Error)
-	read_value_a29 = |v| read_value_a28(v)
+	read_value_a29 = |v| read_value_a0(v)
 
 	encode_a29 : A29, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a29 = |v, e| encode_a28(v, e)
+	encode_a29 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A30`.
 	A30 : A29
@@ -1972,10 +1972,10 @@ Compiled := [].{
 	decode_a30 = |v| Decode.within_depth(v, read_value_a30)
 
 	read_value_a30 : Value -> Try(A30, Decode.Error)
-	read_value_a30 = |v| read_value_a29(v)
+	read_value_a30 = |v| read_value_a0(v)
 
 	encode_a30 : A30, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a30 = |v, e| encode_a29(v, e)
+	encode_a30 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A31`.
 	A31 : A30
@@ -1984,10 +1984,10 @@ Compiled := [].{
 	decode_a31 = |v| Decode.within_depth(v, read_value_a31)
 
 	read_value_a31 : Value -> Try(A31, Decode.Error)
-	read_value_a31 = |v| read_value_a30(v)
+	read_value_a31 = |v| read_value_a0(v)
 
 	encode_a31 : A31, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a31 = |v, e| encode_a30(v, e)
+	encode_a31 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A32`.
 	A32 : A31
@@ -1996,10 +1996,10 @@ Compiled := [].{
 	decode_a32 = |v| Decode.within_depth(v, read_value_a32)
 
 	read_value_a32 : Value -> Try(A32, Decode.Error)
-	read_value_a32 = |v| read_value_a31(v)
+	read_value_a32 = |v| read_value_a0(v)
 
 	encode_a32 : A32, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a32 = |v, e| encode_a31(v, e)
+	encode_a32 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A33`.
 	A33 : A32
@@ -2008,10 +2008,10 @@ Compiled := [].{
 	decode_a33 = |v| Decode.within_depth(v, read_value_a33)
 
 	read_value_a33 : Value -> Try(A33, Decode.Error)
-	read_value_a33 = |v| read_value_a32(v)
+	read_value_a33 = |v| read_value_a0(v)
 
 	encode_a33 : A33, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a33 = |v, e| encode_a32(v, e)
+	encode_a33 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A34`.
 	A34 : A33
@@ -2020,10 +2020,10 @@ Compiled := [].{
 	decode_a34 = |v| Decode.within_depth(v, read_value_a34)
 
 	read_value_a34 : Value -> Try(A34, Decode.Error)
-	read_value_a34 = |v| read_value_a33(v)
+	read_value_a34 = |v| read_value_a0(v)
 
 	encode_a34 : A34, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a34 = |v, e| encode_a33(v, e)
+	encode_a34 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A35`.
 	A35 : A34
@@ -2032,10 +2032,10 @@ Compiled := [].{
 	decode_a35 = |v| Decode.within_depth(v, read_value_a35)
 
 	read_value_a35 : Value -> Try(A35, Decode.Error)
-	read_value_a35 = |v| read_value_a34(v)
+	read_value_a35 = |v| read_value_a0(v)
 
 	encode_a35 : A35, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a35 = |v, e| encode_a34(v, e)
+	encode_a35 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A36`.
 	A36 : A35
@@ -2044,10 +2044,10 @@ Compiled := [].{
 	decode_a36 = |v| Decode.within_depth(v, read_value_a36)
 
 	read_value_a36 : Value -> Try(A36, Decode.Error)
-	read_value_a36 = |v| read_value_a35(v)
+	read_value_a36 = |v| read_value_a0(v)
 
 	encode_a36 : A36, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a36 = |v, e| encode_a35(v, e)
+	encode_a36 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A37`.
 	A37 : A36
@@ -2056,10 +2056,10 @@ Compiled := [].{
 	decode_a37 = |v| Decode.within_depth(v, read_value_a37)
 
 	read_value_a37 : Value -> Try(A37, Decode.Error)
-	read_value_a37 = |v| read_value_a36(v)
+	read_value_a37 = |v| read_value_a0(v)
 
 	encode_a37 : A37, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a37 = |v, e| encode_a36(v, e)
+	encode_a37 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A38`.
 	A38 : A37
@@ -2068,10 +2068,10 @@ Compiled := [].{
 	decode_a38 = |v| Decode.within_depth(v, read_value_a38)
 
 	read_value_a38 : Value -> Try(A38, Decode.Error)
-	read_value_a38 = |v| read_value_a37(v)
+	read_value_a38 = |v| read_value_a0(v)
 
 	encode_a38 : A38, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a38 = |v, e| encode_a37(v, e)
+	encode_a38 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A39`.
 	A39 : A38
@@ -2080,10 +2080,10 @@ Compiled := [].{
 	decode_a39 = |v| Decode.within_depth(v, read_value_a39)
 
 	read_value_a39 : Value -> Try(A39, Decode.Error)
-	read_value_a39 = |v| read_value_a38(v)
+	read_value_a39 = |v| read_value_a0(v)
 
 	encode_a39 : A39, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a39 = |v, e| encode_a38(v, e)
+	encode_a39 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A40`.
 	A40 : A39
@@ -2092,10 +2092,10 @@ Compiled := [].{
 	decode_a40 = |v| Decode.within_depth(v, read_value_a40)
 
 	read_value_a40 : Value -> Try(A40, Decode.Error)
-	read_value_a40 = |v| read_value_a39(v)
+	read_value_a40 = |v| read_value_a0(v)
 
 	encode_a40 : A40, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a40 = |v, e| encode_a39(v, e)
+	encode_a40 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A41`.
 	A41 : A40
@@ -2104,10 +2104,10 @@ Compiled := [].{
 	decode_a41 = |v| Decode.within_depth(v, read_value_a41)
 
 	read_value_a41 : Value -> Try(A41, Decode.Error)
-	read_value_a41 = |v| read_value_a40(v)
+	read_value_a41 = |v| read_value_a0(v)
 
 	encode_a41 : A41, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a41 = |v, e| encode_a40(v, e)
+	encode_a41 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A42`.
 	A42 : A41
@@ -2116,10 +2116,10 @@ Compiled := [].{
 	decode_a42 = |v| Decode.within_depth(v, read_value_a42)
 
 	read_value_a42 : Value -> Try(A42, Decode.Error)
-	read_value_a42 = |v| read_value_a41(v)
+	read_value_a42 = |v| read_value_a0(v)
 
 	encode_a42 : A42, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a42 = |v, e| encode_a41(v, e)
+	encode_a42 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A43`.
 	A43 : A42
@@ -2128,10 +2128,10 @@ Compiled := [].{
 	decode_a43 = |v| Decode.within_depth(v, read_value_a43)
 
 	read_value_a43 : Value -> Try(A43, Decode.Error)
-	read_value_a43 = |v| read_value_a42(v)
+	read_value_a43 = |v| read_value_a0(v)
 
 	encode_a43 : A43, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a43 = |v, e| encode_a42(v, e)
+	encode_a43 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A44`.
 	A44 : A43
@@ -2140,10 +2140,10 @@ Compiled := [].{
 	decode_a44 = |v| Decode.within_depth(v, read_value_a44)
 
 	read_value_a44 : Value -> Try(A44, Decode.Error)
-	read_value_a44 = |v| read_value_a43(v)
+	read_value_a44 = |v| read_value_a0(v)
 
 	encode_a44 : A44, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a44 = |v, e| encode_a43(v, e)
+	encode_a44 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A45`.
 	A45 : A44
@@ -2152,10 +2152,10 @@ Compiled := [].{
 	decode_a45 = |v| Decode.within_depth(v, read_value_a45)
 
 	read_value_a45 : Value -> Try(A45, Decode.Error)
-	read_value_a45 = |v| read_value_a44(v)
+	read_value_a45 = |v| read_value_a0(v)
 
 	encode_a45 : A45, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a45 = |v, e| encode_a44(v, e)
+	encode_a45 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A46`.
 	A46 : A45
@@ -2164,10 +2164,10 @@ Compiled := [].{
 	decode_a46 = |v| Decode.within_depth(v, read_value_a46)
 
 	read_value_a46 : Value -> Try(A46, Decode.Error)
-	read_value_a46 = |v| read_value_a45(v)
+	read_value_a46 = |v| read_value_a0(v)
 
 	encode_a46 : A46, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a46 = |v, e| encode_a45(v, e)
+	encode_a46 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A47`.
 	A47 : A46
@@ -2176,10 +2176,10 @@ Compiled := [].{
 	decode_a47 = |v| Decode.within_depth(v, read_value_a47)
 
 	read_value_a47 : Value -> Try(A47, Decode.Error)
-	read_value_a47 = |v| read_value_a46(v)
+	read_value_a47 = |v| read_value_a0(v)
 
 	encode_a47 : A47, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a47 = |v, e| encode_a46(v, e)
+	encode_a47 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A48`.
 	A48 : A47
@@ -2188,10 +2188,10 @@ Compiled := [].{
 	decode_a48 = |v| Decode.within_depth(v, read_value_a48)
 
 	read_value_a48 : Value -> Try(A48, Decode.Error)
-	read_value_a48 = |v| read_value_a47(v)
+	read_value_a48 = |v| read_value_a0(v)
 
 	encode_a48 : A48, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a48 = |v, e| encode_a47(v, e)
+	encode_a48 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A49`.
 	A49 : A48
@@ -2200,10 +2200,10 @@ Compiled := [].{
 	decode_a49 = |v| Decode.within_depth(v, read_value_a49)
 
 	read_value_a49 : Value -> Try(A49, Decode.Error)
-	read_value_a49 = |v| read_value_a48(v)
+	read_value_a49 = |v| read_value_a0(v)
 
 	encode_a49 : A49, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a49 = |v, e| encode_a48(v, e)
+	encode_a49 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A50`.
 	A50 : A49
@@ -2212,10 +2212,10 @@ Compiled := [].{
 	decode_a50 = |v| Decode.within_depth(v, read_value_a50)
 
 	read_value_a50 : Value -> Try(A50, Decode.Error)
-	read_value_a50 = |v| read_value_a49(v)
+	read_value_a50 = |v| read_value_a0(v)
 
 	encode_a50 : A50, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a50 = |v, e| encode_a49(v, e)
+	encode_a50 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A51`.
 	A51 : A50
@@ -2224,10 +2224,10 @@ Compiled := [].{
 	decode_a51 = |v| Decode.within_depth(v, read_value_a51)
 
 	read_value_a51 : Value -> Try(A51, Decode.Error)
-	read_value_a51 = |v| read_value_a50(v)
+	read_value_a51 = |v| read_value_a0(v)
 
 	encode_a51 : A51, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a51 = |v, e| encode_a50(v, e)
+	encode_a51 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A52`.
 	A52 : A51
@@ -2236,10 +2236,10 @@ Compiled := [].{
 	decode_a52 = |v| Decode.within_depth(v, read_value_a52)
 
 	read_value_a52 : Value -> Try(A52, Decode.Error)
-	read_value_a52 = |v| read_value_a51(v)
+	read_value_a52 = |v| read_value_a0(v)
 
 	encode_a52 : A52, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a52 = |v, e| encode_a51(v, e)
+	encode_a52 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A53`.
 	A53 : A52
@@ -2248,10 +2248,10 @@ Compiled := [].{
 	decode_a53 = |v| Decode.within_depth(v, read_value_a53)
 
 	read_value_a53 : Value -> Try(A53, Decode.Error)
-	read_value_a53 = |v| read_value_a52(v)
+	read_value_a53 = |v| read_value_a0(v)
 
 	encode_a53 : A53, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a53 = |v, e| encode_a52(v, e)
+	encode_a53 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A54`.
 	A54 : A53
@@ -2260,10 +2260,10 @@ Compiled := [].{
 	decode_a54 = |v| Decode.within_depth(v, read_value_a54)
 
 	read_value_a54 : Value -> Try(A54, Decode.Error)
-	read_value_a54 = |v| read_value_a53(v)
+	read_value_a54 = |v| read_value_a0(v)
 
 	encode_a54 : A54, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a54 = |v, e| encode_a53(v, e)
+	encode_a54 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A55`.
 	A55 : A54
@@ -2272,10 +2272,10 @@ Compiled := [].{
 	decode_a55 = |v| Decode.within_depth(v, read_value_a55)
 
 	read_value_a55 : Value -> Try(A55, Decode.Error)
-	read_value_a55 = |v| read_value_a54(v)
+	read_value_a55 = |v| read_value_a0(v)
 
 	encode_a55 : A55, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a55 = |v, e| encode_a54(v, e)
+	encode_a55 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A56`.
 	A56 : A55
@@ -2284,10 +2284,10 @@ Compiled := [].{
 	decode_a56 = |v| Decode.within_depth(v, read_value_a56)
 
 	read_value_a56 : Value -> Try(A56, Decode.Error)
-	read_value_a56 = |v| read_value_a55(v)
+	read_value_a56 = |v| read_value_a0(v)
 
 	encode_a56 : A56, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a56 = |v, e| encode_a55(v, e)
+	encode_a56 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A57`.
 	A57 : A56
@@ -2296,10 +2296,10 @@ Compiled := [].{
 	decode_a57 = |v| Decode.within_depth(v, read_value_a57)
 
 	read_value_a57 : Value -> Try(A57, Decode.Error)
-	read_value_a57 = |v| read_value_a56(v)
+	read_value_a57 = |v| read_value_a0(v)
 
 	encode_a57 : A57, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a57 = |v, e| encode_a56(v, e)
+	encode_a57 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A58`.
 	A58 : A57
@@ -2308,10 +2308,10 @@ Compiled := [].{
 	decode_a58 = |v| Decode.within_depth(v, read_value_a58)
 
 	read_value_a58 : Value -> Try(A58, Decode.Error)
-	read_value_a58 = |v| read_value_a57(v)
+	read_value_a58 = |v| read_value_a0(v)
 
 	encode_a58 : A58, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a58 = |v, e| encode_a57(v, e)
+	encode_a58 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A59`.
 	A59 : A58
@@ -2320,10 +2320,10 @@ Compiled := [].{
 	decode_a59 = |v| Decode.within_depth(v, read_value_a59)
 
 	read_value_a59 : Value -> Try(A59, Decode.Error)
-	read_value_a59 = |v| read_value_a58(v)
+	read_value_a59 = |v| read_value_a0(v)
 
 	encode_a59 : A59, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a59 = |v, e| encode_a58(v, e)
+	encode_a59 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A60`.
 	A60 : A59
@@ -2332,10 +2332,10 @@ Compiled := [].{
 	decode_a60 = |v| Decode.within_depth(v, read_value_a60)
 
 	read_value_a60 : Value -> Try(A60, Decode.Error)
-	read_value_a60 = |v| read_value_a59(v)
+	read_value_a60 = |v| read_value_a0(v)
 
 	encode_a60 : A60, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a60 = |v, e| encode_a59(v, e)
+	encode_a60 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A61`.
 	A61 : A60
@@ -2344,10 +2344,10 @@ Compiled := [].{
 	decode_a61 = |v| Decode.within_depth(v, read_value_a61)
 
 	read_value_a61 : Value -> Try(A61, Decode.Error)
-	read_value_a61 = |v| read_value_a60(v)
+	read_value_a61 = |v| read_value_a0(v)
 
 	encode_a61 : A61, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a61 = |v, e| encode_a60(v, e)
+	encode_a61 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A62`.
 	A62 : A61
@@ -2356,10 +2356,10 @@ Compiled := [].{
 	decode_a62 = |v| Decode.within_depth(v, read_value_a62)
 
 	read_value_a62 : Value -> Try(A62, Decode.Error)
-	read_value_a62 = |v| read_value_a61(v)
+	read_value_a62 = |v| read_value_a0(v)
 
 	encode_a62 : A62, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a62 = |v, e| encode_a61(v, e)
+	encode_a62 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A63`.
 	A63 : A62
@@ -2368,10 +2368,10 @@ Compiled := [].{
 	decode_a63 = |v| Decode.within_depth(v, read_value_a63)
 
 	read_value_a63 : Value -> Try(A63, Decode.Error)
-	read_value_a63 = |v| read_value_a62(v)
+	read_value_a63 = |v| read_value_a0(v)
 
 	encode_a63 : A63, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a63 = |v, e| encode_a62(v, e)
+	encode_a63 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A64`.
 	A64 : A63
@@ -2380,10 +2380,10 @@ Compiled := [].{
 	decode_a64 = |v| Decode.within_depth(v, read_value_a64)
 
 	read_value_a64 : Value -> Try(A64, Decode.Error)
-	read_value_a64 = |v| read_value_a63(v)
+	read_value_a64 = |v| read_value_a0(v)
 
 	encode_a64 : A64, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a64 = |v, e| encode_a63(v, e)
+	encode_a64 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A65`.
 	A65 : A64
@@ -2392,10 +2392,10 @@ Compiled := [].{
 	decode_a65 = |v| Decode.within_depth(v, read_value_a65)
 
 	read_value_a65 : Value -> Try(A65, Decode.Error)
-	read_value_a65 = |v| read_value_a64(v)
+	read_value_a65 = |v| read_value_a0(v)
 
 	encode_a65 : A65, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a65 = |v, e| encode_a64(v, e)
+	encode_a65 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A66`.
 	A66 : A65
@@ -2404,10 +2404,10 @@ Compiled := [].{
 	decode_a66 = |v| Decode.within_depth(v, read_value_a66)
 
 	read_value_a66 : Value -> Try(A66, Decode.Error)
-	read_value_a66 = |v| read_value_a65(v)
+	read_value_a66 = |v| read_value_a0(v)
 
 	encode_a66 : A66, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a66 = |v, e| encode_a65(v, e)
+	encode_a66 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A67`.
 	A67 : A66
@@ -2416,10 +2416,10 @@ Compiled := [].{
 	decode_a67 = |v| Decode.within_depth(v, read_value_a67)
 
 	read_value_a67 : Value -> Try(A67, Decode.Error)
-	read_value_a67 = |v| read_value_a66(v)
+	read_value_a67 = |v| read_value_a0(v)
 
 	encode_a67 : A67, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a67 = |v, e| encode_a66(v, e)
+	encode_a67 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A68`.
 	A68 : A67
@@ -2428,10 +2428,10 @@ Compiled := [].{
 	decode_a68 = |v| Decode.within_depth(v, read_value_a68)
 
 	read_value_a68 : Value -> Try(A68, Decode.Error)
-	read_value_a68 = |v| read_value_a67(v)
+	read_value_a68 = |v| read_value_a0(v)
 
 	encode_a68 : A68, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a68 = |v, e| encode_a67(v, e)
+	encode_a68 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A69`.
 	A69 : A68
@@ -2440,10 +2440,10 @@ Compiled := [].{
 	decode_a69 = |v| Decode.within_depth(v, read_value_a69)
 
 	read_value_a69 : Value -> Try(A69, Decode.Error)
-	read_value_a69 = |v| read_value_a68(v)
+	read_value_a69 = |v| read_value_a0(v)
 
 	encode_a69 : A69, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a69 = |v, e| encode_a68(v, e)
+	encode_a69 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A70`.
 	A70 : A69
@@ -2452,10 +2452,10 @@ Compiled := [].{
 	decode_a70 = |v| Decode.within_depth(v, read_value_a70)
 
 	read_value_a70 : Value -> Try(A70, Decode.Error)
-	read_value_a70 = |v| read_value_a69(v)
+	read_value_a70 = |v| read_value_a0(v)
 
 	encode_a70 : A70, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a70 = |v, e| encode_a69(v, e)
+	encode_a70 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A71`.
 	A71 : A70
@@ -2464,10 +2464,10 @@ Compiled := [].{
 	decode_a71 = |v| Decode.within_depth(v, read_value_a71)
 
 	read_value_a71 : Value -> Try(A71, Decode.Error)
-	read_value_a71 = |v| read_value_a70(v)
+	read_value_a71 = |v| read_value_a0(v)
 
 	encode_a71 : A71, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a71 = |v, e| encode_a70(v, e)
+	encode_a71 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A72`.
 	A72 : A71
@@ -2476,10 +2476,10 @@ Compiled := [].{
 	decode_a72 = |v| Decode.within_depth(v, read_value_a72)
 
 	read_value_a72 : Value -> Try(A72, Decode.Error)
-	read_value_a72 = |v| read_value_a71(v)
+	read_value_a72 = |v| read_value_a0(v)
 
 	encode_a72 : A72, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a72 = |v, e| encode_a71(v, e)
+	encode_a72 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A73`.
 	A73 : A72
@@ -2488,10 +2488,10 @@ Compiled := [].{
 	decode_a73 = |v| Decode.within_depth(v, read_value_a73)
 
 	read_value_a73 : Value -> Try(A73, Decode.Error)
-	read_value_a73 = |v| read_value_a72(v)
+	read_value_a73 = |v| read_value_a0(v)
 
 	encode_a73 : A73, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a73 = |v, e| encode_a72(v, e)
+	encode_a73 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A74`.
 	A74 : A73
@@ -2500,10 +2500,10 @@ Compiled := [].{
 	decode_a74 = |v| Decode.within_depth(v, read_value_a74)
 
 	read_value_a74 : Value -> Try(A74, Decode.Error)
-	read_value_a74 = |v| read_value_a73(v)
+	read_value_a74 = |v| read_value_a0(v)
 
 	encode_a74 : A74, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a74 = |v, e| encode_a73(v, e)
+	encode_a74 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A75`.
 	A75 : A74
@@ -2512,10 +2512,10 @@ Compiled := [].{
 	decode_a75 = |v| Decode.within_depth(v, read_value_a75)
 
 	read_value_a75 : Value -> Try(A75, Decode.Error)
-	read_value_a75 = |v| read_value_a74(v)
+	read_value_a75 = |v| read_value_a0(v)
 
 	encode_a75 : A75, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a75 = |v, e| encode_a74(v, e)
+	encode_a75 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A76`.
 	A76 : A75
@@ -2524,10 +2524,10 @@ Compiled := [].{
 	decode_a76 = |v| Decode.within_depth(v, read_value_a76)
 
 	read_value_a76 : Value -> Try(A76, Decode.Error)
-	read_value_a76 = |v| read_value_a75(v)
+	read_value_a76 = |v| read_value_a0(v)
 
 	encode_a76 : A76, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a76 = |v, e| encode_a75(v, e)
+	encode_a76 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A77`.
 	A77 : A76
@@ -2536,10 +2536,10 @@ Compiled := [].{
 	decode_a77 = |v| Decode.within_depth(v, read_value_a77)
 
 	read_value_a77 : Value -> Try(A77, Decode.Error)
-	read_value_a77 = |v| read_value_a76(v)
+	read_value_a77 = |v| read_value_a0(v)
 
 	encode_a77 : A77, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a77 = |v, e| encode_a76(v, e)
+	encode_a77 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A78`.
 	A78 : A77
@@ -2548,10 +2548,10 @@ Compiled := [].{
 	decode_a78 = |v| Decode.within_depth(v, read_value_a78)
 
 	read_value_a78 : Value -> Try(A78, Decode.Error)
-	read_value_a78 = |v| read_value_a77(v)
+	read_value_a78 = |v| read_value_a0(v)
 
 	encode_a78 : A78, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a78 = |v, e| encode_a77(v, e)
+	encode_a78 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A79`.
 	A79 : A78
@@ -2560,10 +2560,10 @@ Compiled := [].{
 	decode_a79 = |v| Decode.within_depth(v, read_value_a79)
 
 	read_value_a79 : Value -> Try(A79, Decode.Error)
-	read_value_a79 = |v| read_value_a78(v)
+	read_value_a79 = |v| read_value_a0(v)
 
 	encode_a79 : A79, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a79 = |v, e| encode_a78(v, e)
+	encode_a79 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A80`.
 	A80 : A79
@@ -2572,10 +2572,10 @@ Compiled := [].{
 	decode_a80 = |v| Decode.within_depth(v, read_value_a80)
 
 	read_value_a80 : Value -> Try(A80, Decode.Error)
-	read_value_a80 = |v| read_value_a79(v)
+	read_value_a80 = |v| read_value_a0(v)
 
 	encode_a80 : A80, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a80 = |v, e| encode_a79(v, e)
+	encode_a80 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A81`.
 	A81 : A80
@@ -2584,10 +2584,10 @@ Compiled := [].{
 	decode_a81 = |v| Decode.within_depth(v, read_value_a81)
 
 	read_value_a81 : Value -> Try(A81, Decode.Error)
-	read_value_a81 = |v| read_value_a80(v)
+	read_value_a81 = |v| read_value_a0(v)
 
 	encode_a81 : A81, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a81 = |v, e| encode_a80(v, e)
+	encode_a81 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A82`.
 	A82 : A81
@@ -2596,10 +2596,10 @@ Compiled := [].{
 	decode_a82 = |v| Decode.within_depth(v, read_value_a82)
 
 	read_value_a82 : Value -> Try(A82, Decode.Error)
-	read_value_a82 = |v| read_value_a81(v)
+	read_value_a82 = |v| read_value_a0(v)
 
 	encode_a82 : A82, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a82 = |v, e| encode_a81(v, e)
+	encode_a82 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A83`.
 	A83 : A82
@@ -2608,10 +2608,10 @@ Compiled := [].{
 	decode_a83 = |v| Decode.within_depth(v, read_value_a83)
 
 	read_value_a83 : Value -> Try(A83, Decode.Error)
-	read_value_a83 = |v| read_value_a82(v)
+	read_value_a83 = |v| read_value_a0(v)
 
 	encode_a83 : A83, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a83 = |v, e| encode_a82(v, e)
+	encode_a83 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A84`.
 	A84 : A83
@@ -2620,10 +2620,10 @@ Compiled := [].{
 	decode_a84 = |v| Decode.within_depth(v, read_value_a84)
 
 	read_value_a84 : Value -> Try(A84, Decode.Error)
-	read_value_a84 = |v| read_value_a83(v)
+	read_value_a84 = |v| read_value_a0(v)
 
 	encode_a84 : A84, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a84 = |v, e| encode_a83(v, e)
+	encode_a84 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A85`.
 	A85 : A84
@@ -2632,10 +2632,10 @@ Compiled := [].{
 	decode_a85 = |v| Decode.within_depth(v, read_value_a85)
 
 	read_value_a85 : Value -> Try(A85, Decode.Error)
-	read_value_a85 = |v| read_value_a84(v)
+	read_value_a85 = |v| read_value_a0(v)
 
 	encode_a85 : A85, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a85 = |v, e| encode_a84(v, e)
+	encode_a85 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A86`.
 	A86 : A85
@@ -2644,10 +2644,10 @@ Compiled := [].{
 	decode_a86 = |v| Decode.within_depth(v, read_value_a86)
 
 	read_value_a86 : Value -> Try(A86, Decode.Error)
-	read_value_a86 = |v| read_value_a85(v)
+	read_value_a86 = |v| read_value_a0(v)
 
 	encode_a86 : A86, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a86 = |v, e| encode_a85(v, e)
+	encode_a86 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A87`.
 	A87 : A86
@@ -2656,10 +2656,10 @@ Compiled := [].{
 	decode_a87 = |v| Decode.within_depth(v, read_value_a87)
 
 	read_value_a87 : Value -> Try(A87, Decode.Error)
-	read_value_a87 = |v| read_value_a86(v)
+	read_value_a87 = |v| read_value_a0(v)
 
 	encode_a87 : A87, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a87 = |v, e| encode_a86(v, e)
+	encode_a87 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A88`.
 	A88 : A87
@@ -2668,10 +2668,10 @@ Compiled := [].{
 	decode_a88 = |v| Decode.within_depth(v, read_value_a88)
 
 	read_value_a88 : Value -> Try(A88, Decode.Error)
-	read_value_a88 = |v| read_value_a87(v)
+	read_value_a88 = |v| read_value_a0(v)
 
 	encode_a88 : A88, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a88 = |v, e| encode_a87(v, e)
+	encode_a88 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A89`.
 	A89 : A88
@@ -2680,10 +2680,10 @@ Compiled := [].{
 	decode_a89 = |v| Decode.within_depth(v, read_value_a89)
 
 	read_value_a89 : Value -> Try(A89, Decode.Error)
-	read_value_a89 = |v| read_value_a88(v)
+	read_value_a89 = |v| read_value_a0(v)
 
 	encode_a89 : A89, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a89 = |v, e| encode_a88(v, e)
+	encode_a89 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A90`.
 	A90 : A89
@@ -2692,10 +2692,10 @@ Compiled := [].{
 	decode_a90 = |v| Decode.within_depth(v, read_value_a90)
 
 	read_value_a90 : Value -> Try(A90, Decode.Error)
-	read_value_a90 = |v| read_value_a89(v)
+	read_value_a90 = |v| read_value_a0(v)
 
 	encode_a90 : A90, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a90 = |v, e| encode_a89(v, e)
+	encode_a90 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A91`.
 	A91 : A90
@@ -2704,10 +2704,10 @@ Compiled := [].{
 	decode_a91 = |v| Decode.within_depth(v, read_value_a91)
 
 	read_value_a91 : Value -> Try(A91, Decode.Error)
-	read_value_a91 = |v| read_value_a90(v)
+	read_value_a91 = |v| read_value_a0(v)
 
 	encode_a91 : A91, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a91 = |v, e| encode_a90(v, e)
+	encode_a91 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A92`.
 	A92 : A91
@@ -2716,10 +2716,10 @@ Compiled := [].{
 	decode_a92 = |v| Decode.within_depth(v, read_value_a92)
 
 	read_value_a92 : Value -> Try(A92, Decode.Error)
-	read_value_a92 = |v| read_value_a91(v)
+	read_value_a92 = |v| read_value_a0(v)
 
 	encode_a92 : A92, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a92 = |v, e| encode_a91(v, e)
+	encode_a92 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A93`.
 	A93 : A92
@@ -2728,10 +2728,10 @@ Compiled := [].{
 	decode_a93 = |v| Decode.within_depth(v, read_value_a93)
 
 	read_value_a93 : Value -> Try(A93, Decode.Error)
-	read_value_a93 = |v| read_value_a92(v)
+	read_value_a93 = |v| read_value_a0(v)
 
 	encode_a93 : A93, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a93 = |v, e| encode_a92(v, e)
+	encode_a93 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A94`.
 	A94 : A93
@@ -2740,10 +2740,10 @@ Compiled := [].{
 	decode_a94 = |v| Decode.within_depth(v, read_value_a94)
 
 	read_value_a94 : Value -> Try(A94, Decode.Error)
-	read_value_a94 = |v| read_value_a93(v)
+	read_value_a94 = |v| read_value_a0(v)
 
 	encode_a94 : A94, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a94 = |v, e| encode_a93(v, e)
+	encode_a94 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A95`.
 	A95 : A94
@@ -2752,10 +2752,10 @@ Compiled := [].{
 	decode_a95 = |v| Decode.within_depth(v, read_value_a95)
 
 	read_value_a95 : Value -> Try(A95, Decode.Error)
-	read_value_a95 = |v| read_value_a94(v)
+	read_value_a95 = |v| read_value_a0(v)
 
 	encode_a95 : A95, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a95 = |v, e| encode_a94(v, e)
+	encode_a95 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A96`.
 	A96 : A95
@@ -2764,10 +2764,10 @@ Compiled := [].{
 	decode_a96 = |v| Decode.within_depth(v, read_value_a96)
 
 	read_value_a96 : Value -> Try(A96, Decode.Error)
-	read_value_a96 = |v| read_value_a95(v)
+	read_value_a96 = |v| read_value_a0(v)
 
 	encode_a96 : A96, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a96 = |v, e| encode_a95(v, e)
+	encode_a96 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A97`.
 	A97 : A96
@@ -2776,10 +2776,10 @@ Compiled := [].{
 	decode_a97 = |v| Decode.within_depth(v, read_value_a97)
 
 	read_value_a97 : Value -> Try(A97, Decode.Error)
-	read_value_a97 = |v| read_value_a96(v)
+	read_value_a97 = |v| read_value_a0(v)
 
 	encode_a97 : A97, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a97 = |v, e| encode_a96(v, e)
+	encode_a97 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A98`.
 	A98 : A97
@@ -2788,10 +2788,10 @@ Compiled := [].{
 	decode_a98 = |v| Decode.within_depth(v, read_value_a98)
 
 	read_value_a98 : Value -> Try(A98, Decode.Error)
-	read_value_a98 = |v| read_value_a97(v)
+	read_value_a98 = |v| read_value_a0(v)
 
 	encode_a98 : A98, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a98 = |v, e| encode_a97(v, e)
+	encode_a98 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A99`.
 	A99 : A98
@@ -2800,10 +2800,10 @@ Compiled := [].{
 	decode_a99 = |v| Decode.within_depth(v, read_value_a99)
 
 	read_value_a99 : Value -> Try(A99, Decode.Error)
-	read_value_a99 = |v| read_value_a98(v)
+	read_value_a99 = |v| read_value_a0(v)
 
 	encode_a99 : A99, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a99 = |v, e| encode_a98(v, e)
+	encode_a99 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A100`.
 	A100 : A99
@@ -2812,10 +2812,10 @@ Compiled := [].{
 	decode_a100 = |v| Decode.within_depth(v, read_value_a100)
 
 	read_value_a100 : Value -> Try(A100, Decode.Error)
-	read_value_a100 = |v| read_value_a99(v)
+	read_value_a100 = |v| read_value_a0(v)
 
 	encode_a100 : A100, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a100 = |v, e| encode_a99(v, e)
+	encode_a100 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A101`.
 	A101 : A100
@@ -2824,10 +2824,10 @@ Compiled := [].{
 	decode_a101 = |v| Decode.within_depth(v, read_value_a101)
 
 	read_value_a101 : Value -> Try(A101, Decode.Error)
-	read_value_a101 = |v| read_value_a100(v)
+	read_value_a101 = |v| read_value_a0(v)
 
 	encode_a101 : A101, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a101 = |v, e| encode_a100(v, e)
+	encode_a101 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A102`.
 	A102 : A101
@@ -2836,10 +2836,10 @@ Compiled := [].{
 	decode_a102 = |v| Decode.within_depth(v, read_value_a102)
 
 	read_value_a102 : Value -> Try(A102, Decode.Error)
-	read_value_a102 = |v| read_value_a101(v)
+	read_value_a102 = |v| read_value_a0(v)
 
 	encode_a102 : A102, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a102 = |v, e| encode_a101(v, e)
+	encode_a102 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A103`.
 	A103 : A102
@@ -2848,10 +2848,10 @@ Compiled := [].{
 	decode_a103 = |v| Decode.within_depth(v, read_value_a103)
 
 	read_value_a103 : Value -> Try(A103, Decode.Error)
-	read_value_a103 = |v| read_value_a102(v)
+	read_value_a103 = |v| read_value_a0(v)
 
 	encode_a103 : A103, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a103 = |v, e| encode_a102(v, e)
+	encode_a103 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A104`.
 	A104 : A103
@@ -2860,10 +2860,10 @@ Compiled := [].{
 	decode_a104 = |v| Decode.within_depth(v, read_value_a104)
 
 	read_value_a104 : Value -> Try(A104, Decode.Error)
-	read_value_a104 = |v| read_value_a103(v)
+	read_value_a104 = |v| read_value_a0(v)
 
 	encode_a104 : A104, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a104 = |v, e| encode_a103(v, e)
+	encode_a104 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A105`.
 	A105 : A104
@@ -2872,10 +2872,10 @@ Compiled := [].{
 	decode_a105 = |v| Decode.within_depth(v, read_value_a105)
 
 	read_value_a105 : Value -> Try(A105, Decode.Error)
-	read_value_a105 = |v| read_value_a104(v)
+	read_value_a105 = |v| read_value_a0(v)
 
 	encode_a105 : A105, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a105 = |v, e| encode_a104(v, e)
+	encode_a105 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A106`.
 	A106 : A105
@@ -2884,10 +2884,10 @@ Compiled := [].{
 	decode_a106 = |v| Decode.within_depth(v, read_value_a106)
 
 	read_value_a106 : Value -> Try(A106, Decode.Error)
-	read_value_a106 = |v| read_value_a105(v)
+	read_value_a106 = |v| read_value_a0(v)
 
 	encode_a106 : A106, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a106 = |v, e| encode_a105(v, e)
+	encode_a106 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A107`.
 	A107 : A106
@@ -2896,10 +2896,10 @@ Compiled := [].{
 	decode_a107 = |v| Decode.within_depth(v, read_value_a107)
 
 	read_value_a107 : Value -> Try(A107, Decode.Error)
-	read_value_a107 = |v| read_value_a106(v)
+	read_value_a107 = |v| read_value_a0(v)
 
 	encode_a107 : A107, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a107 = |v, e| encode_a106(v, e)
+	encode_a107 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A108`.
 	A108 : A107
@@ -2908,10 +2908,10 @@ Compiled := [].{
 	decode_a108 = |v| Decode.within_depth(v, read_value_a108)
 
 	read_value_a108 : Value -> Try(A108, Decode.Error)
-	read_value_a108 = |v| read_value_a107(v)
+	read_value_a108 = |v| read_value_a0(v)
 
 	encode_a108 : A108, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a108 = |v, e| encode_a107(v, e)
+	encode_a108 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A109`.
 	A109 : A108
@@ -2920,10 +2920,10 @@ Compiled := [].{
 	decode_a109 = |v| Decode.within_depth(v, read_value_a109)
 
 	read_value_a109 : Value -> Try(A109, Decode.Error)
-	read_value_a109 = |v| read_value_a108(v)
+	read_value_a109 = |v| read_value_a0(v)
 
 	encode_a109 : A109, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a109 = |v, e| encode_a108(v, e)
+	encode_a109 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A110`.
 	A110 : A109
@@ -2932,10 +2932,10 @@ Compiled := [].{
 	decode_a110 = |v| Decode.within_depth(v, read_value_a110)
 
 	read_value_a110 : Value -> Try(A110, Decode.Error)
-	read_value_a110 = |v| read_value_a109(v)
+	read_value_a110 = |v| read_value_a0(v)
 
 	encode_a110 : A110, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a110 = |v, e| encode_a109(v, e)
+	encode_a110 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A111`.
 	A111 : A110
@@ -2944,10 +2944,10 @@ Compiled := [].{
 	decode_a111 = |v| Decode.within_depth(v, read_value_a111)
 
 	read_value_a111 : Value -> Try(A111, Decode.Error)
-	read_value_a111 = |v| read_value_a110(v)
+	read_value_a111 = |v| read_value_a0(v)
 
 	encode_a111 : A111, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a111 = |v, e| encode_a110(v, e)
+	encode_a111 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A112`.
 	A112 : A111
@@ -2956,10 +2956,10 @@ Compiled := [].{
 	decode_a112 = |v| Decode.within_depth(v, read_value_a112)
 
 	read_value_a112 : Value -> Try(A112, Decode.Error)
-	read_value_a112 = |v| read_value_a111(v)
+	read_value_a112 = |v| read_value_a0(v)
 
 	encode_a112 : A112, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a112 = |v, e| encode_a111(v, e)
+	encode_a112 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A113`.
 	A113 : A112
@@ -2968,10 +2968,10 @@ Compiled := [].{
 	decode_a113 = |v| Decode.within_depth(v, read_value_a113)
 
 	read_value_a113 : Value -> Try(A113, Decode.Error)
-	read_value_a113 = |v| read_value_a112(v)
+	read_value_a113 = |v| read_value_a0(v)
 
 	encode_a113 : A113, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a113 = |v, e| encode_a112(v, e)
+	encode_a113 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A114`.
 	A114 : A113
@@ -2980,10 +2980,10 @@ Compiled := [].{
 	decode_a114 = |v| Decode.within_depth(v, read_value_a114)
 
 	read_value_a114 : Value -> Try(A114, Decode.Error)
-	read_value_a114 = |v| read_value_a113(v)
+	read_value_a114 = |v| read_value_a0(v)
 
 	encode_a114 : A114, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a114 = |v, e| encode_a113(v, e)
+	encode_a114 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A115`.
 	A115 : A114
@@ -2992,10 +2992,10 @@ Compiled := [].{
 	decode_a115 = |v| Decode.within_depth(v, read_value_a115)
 
 	read_value_a115 : Value -> Try(A115, Decode.Error)
-	read_value_a115 = |v| read_value_a114(v)
+	read_value_a115 = |v| read_value_a0(v)
 
 	encode_a115 : A115, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a115 = |v, e| encode_a114(v, e)
+	encode_a115 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A116`.
 	A116 : A115
@@ -3004,10 +3004,10 @@ Compiled := [].{
 	decode_a116 = |v| Decode.within_depth(v, read_value_a116)
 
 	read_value_a116 : Value -> Try(A116, Decode.Error)
-	read_value_a116 = |v| read_value_a115(v)
+	read_value_a116 = |v| read_value_a0(v)
 
 	encode_a116 : A116, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a116 = |v, e| encode_a115(v, e)
+	encode_a116 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A117`.
 	A117 : A116
@@ -3016,10 +3016,10 @@ Compiled := [].{
 	decode_a117 = |v| Decode.within_depth(v, read_value_a117)
 
 	read_value_a117 : Value -> Try(A117, Decode.Error)
-	read_value_a117 = |v| read_value_a116(v)
+	read_value_a117 = |v| read_value_a0(v)
 
 	encode_a117 : A117, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a117 = |v, e| encode_a116(v, e)
+	encode_a117 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A118`.
 	A118 : A117
@@ -3028,10 +3028,10 @@ Compiled := [].{
 	decode_a118 = |v| Decode.within_depth(v, read_value_a118)
 
 	read_value_a118 : Value -> Try(A118, Decode.Error)
-	read_value_a118 = |v| read_value_a117(v)
+	read_value_a118 = |v| read_value_a0(v)
 
 	encode_a118 : A118, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a118 = |v, e| encode_a117(v, e)
+	encode_a118 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A119`.
 	A119 : A118
@@ -3040,10 +3040,10 @@ Compiled := [].{
 	decode_a119 = |v| Decode.within_depth(v, read_value_a119)
 
 	read_value_a119 : Value -> Try(A119, Decode.Error)
-	read_value_a119 = |v| read_value_a118(v)
+	read_value_a119 = |v| read_value_a0(v)
 
 	encode_a119 : A119, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a119 = |v, e| encode_a118(v, e)
+	encode_a119 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A120`.
 	A120 : A119
@@ -3052,10 +3052,10 @@ Compiled := [].{
 	decode_a120 = |v| Decode.within_depth(v, read_value_a120)
 
 	read_value_a120 : Value -> Try(A120, Decode.Error)
-	read_value_a120 = |v| read_value_a119(v)
+	read_value_a120 = |v| read_value_a0(v)
 
 	encode_a120 : A120, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a120 = |v, e| encode_a119(v, e)
+	encode_a120 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A121`.
 	A121 : A120
@@ -3064,10 +3064,10 @@ Compiled := [].{
 	decode_a121 = |v| Decode.within_depth(v, read_value_a121)
 
 	read_value_a121 : Value -> Try(A121, Decode.Error)
-	read_value_a121 = |v| read_value_a120(v)
+	read_value_a121 = |v| read_value_a0(v)
 
 	encode_a121 : A121, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a121 = |v, e| encode_a120(v, e)
+	encode_a121 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A122`.
 	A122 : A121
@@ -3076,10 +3076,10 @@ Compiled := [].{
 	decode_a122 = |v| Decode.within_depth(v, read_value_a122)
 
 	read_value_a122 : Value -> Try(A122, Decode.Error)
-	read_value_a122 = |v| read_value_a121(v)
+	read_value_a122 = |v| read_value_a0(v)
 
 	encode_a122 : A122, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a122 = |v, e| encode_a121(v, e)
+	encode_a122 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A123`.
 	A123 : A122
@@ -3088,10 +3088,10 @@ Compiled := [].{
 	decode_a123 = |v| Decode.within_depth(v, read_value_a123)
 
 	read_value_a123 : Value -> Try(A123, Decode.Error)
-	read_value_a123 = |v| read_value_a122(v)
+	read_value_a123 = |v| read_value_a0(v)
 
 	encode_a123 : A123, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a123 = |v, e| encode_a122(v, e)
+	encode_a123 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A124`.
 	A124 : A123
@@ -3100,10 +3100,10 @@ Compiled := [].{
 	decode_a124 = |v| Decode.within_depth(v, read_value_a124)
 
 	read_value_a124 : Value -> Try(A124, Decode.Error)
-	read_value_a124 = |v| read_value_a123(v)
+	read_value_a124 = |v| read_value_a0(v)
 
 	encode_a124 : A124, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a124 = |v, e| encode_a123(v, e)
+	encode_a124 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A125`.
 	A125 : A124
@@ -3112,10 +3112,10 @@ Compiled := [].{
 	decode_a125 = |v| Decode.within_depth(v, read_value_a125)
 
 	read_value_a125 : Value -> Try(A125, Decode.Error)
-	read_value_a125 = |v| read_value_a124(v)
+	read_value_a125 = |v| read_value_a0(v)
 
 	encode_a125 : A125, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a125 = |v, e| encode_a124(v, e)
+	encode_a125 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A126`.
 	A126 : A125
@@ -3124,10 +3124,10 @@ Compiled := [].{
 	decode_a126 = |v| Decode.within_depth(v, read_value_a126)
 
 	read_value_a126 : Value -> Try(A126, Decode.Error)
-	read_value_a126 = |v| read_value_a125(v)
+	read_value_a126 = |v| read_value_a0(v)
 
 	encode_a126 : A126, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a126 = |v, e| encode_a125(v, e)
+	encode_a126 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A127`.
 	A127 : A126
@@ -3136,10 +3136,10 @@ Compiled := [].{
 	decode_a127 = |v| Decode.within_depth(v, read_value_a127)
 
 	read_value_a127 : Value -> Try(A127, Decode.Error)
-	read_value_a127 = |v| read_value_a126(v)
+	read_value_a127 = |v| read_value_a0(v)
 
 	encode_a127 : A127, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a127 = |v, e| encode_a126(v, e)
+	encode_a127 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A128`.
 	A128 : A127
@@ -3148,10 +3148,10 @@ Compiled := [].{
 	decode_a128 = |v| Decode.within_depth(v, read_value_a128)
 
 	read_value_a128 : Value -> Try(A128, Decode.Error)
-	read_value_a128 = |v| read_value_a127(v)
+	read_value_a128 = |v| read_value_a0(v)
 
 	encode_a128 : A128, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a128 = |v, e| encode_a127(v, e)
+	encode_a128 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A129`.
 	A129 : A128
@@ -3160,10 +3160,10 @@ Compiled := [].{
 	decode_a129 = |v| Decode.within_depth(v, read_value_a129)
 
 	read_value_a129 : Value -> Try(A129, Decode.Error)
-	read_value_a129 = |v| read_value_a128(v)
+	read_value_a129 = |v| read_value_a0(v)
 
 	encode_a129 : A129, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a129 = |v, e| encode_a128(v, e)
+	encode_a129 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A130`.
 	A130 : A129
@@ -3172,10 +3172,10 @@ Compiled := [].{
 	decode_a130 = |v| Decode.within_depth(v, read_value_a130)
 
 	read_value_a130 : Value -> Try(A130, Decode.Error)
-	read_value_a130 = |v| read_value_a129(v)
+	read_value_a130 = |v| read_value_a0(v)
 
 	encode_a130 : A130, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a130 = |v, e| encode_a129(v, e)
+	encode_a130 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A131`.
 	A131 : A130
@@ -3184,10 +3184,10 @@ Compiled := [].{
 	decode_a131 = |v| Decode.within_depth(v, read_value_a131)
 
 	read_value_a131 : Value -> Try(A131, Decode.Error)
-	read_value_a131 = |v| read_value_a130(v)
+	read_value_a131 = |v| read_value_a0(v)
 
 	encode_a131 : A131, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a131 = |v, e| encode_a130(v, e)
+	encode_a131 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A132`.
 	A132 : A131
@@ -3196,10 +3196,10 @@ Compiled := [].{
 	decode_a132 = |v| Decode.within_depth(v, read_value_a132)
 
 	read_value_a132 : Value -> Try(A132, Decode.Error)
-	read_value_a132 = |v| read_value_a131(v)
+	read_value_a132 = |v| read_value_a0(v)
 
 	encode_a132 : A132, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a132 = |v, e| encode_a131(v, e)
+	encode_a132 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A133`.
 	A133 : A132
@@ -3208,10 +3208,10 @@ Compiled := [].{
 	decode_a133 = |v| Decode.within_depth(v, read_value_a133)
 
 	read_value_a133 : Value -> Try(A133, Decode.Error)
-	read_value_a133 = |v| read_value_a132(v)
+	read_value_a133 = |v| read_value_a0(v)
 
 	encode_a133 : A133, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a133 = |v, e| encode_a132(v, e)
+	encode_a133 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A134`.
 	A134 : A133
@@ -3220,10 +3220,10 @@ Compiled := [].{
 	decode_a134 = |v| Decode.within_depth(v, read_value_a134)
 
 	read_value_a134 : Value -> Try(A134, Decode.Error)
-	read_value_a134 = |v| read_value_a133(v)
+	read_value_a134 = |v| read_value_a0(v)
 
 	encode_a134 : A134, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a134 = |v, e| encode_a133(v, e)
+	encode_a134 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A135`.
 	A135 : A134
@@ -3232,10 +3232,10 @@ Compiled := [].{
 	decode_a135 = |v| Decode.within_depth(v, read_value_a135)
 
 	read_value_a135 : Value -> Try(A135, Decode.Error)
-	read_value_a135 = |v| read_value_a134(v)
+	read_value_a135 = |v| read_value_a0(v)
 
 	encode_a135 : A135, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a135 = |v, e| encode_a134(v, e)
+	encode_a135 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A136`.
 	A136 : A135
@@ -3244,10 +3244,10 @@ Compiled := [].{
 	decode_a136 = |v| Decode.within_depth(v, read_value_a136)
 
 	read_value_a136 : Value -> Try(A136, Decode.Error)
-	read_value_a136 = |v| read_value_a135(v)
+	read_value_a136 = |v| read_value_a0(v)
 
 	encode_a136 : A136, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a136 = |v, e| encode_a135(v, e)
+	encode_a136 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A137`.
 	A137 : A136
@@ -3256,10 +3256,10 @@ Compiled := [].{
 	decode_a137 = |v| Decode.within_depth(v, read_value_a137)
 
 	read_value_a137 : Value -> Try(A137, Decode.Error)
-	read_value_a137 = |v| read_value_a136(v)
+	read_value_a137 = |v| read_value_a0(v)
 
 	encode_a137 : A137, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a137 = |v, e| encode_a136(v, e)
+	encode_a137 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A138`.
 	A138 : A137
@@ -3268,10 +3268,10 @@ Compiled := [].{
 	decode_a138 = |v| Decode.within_depth(v, read_value_a138)
 
 	read_value_a138 : Value -> Try(A138, Decode.Error)
-	read_value_a138 = |v| read_value_a137(v)
+	read_value_a138 = |v| read_value_a0(v)
 
 	encode_a138 : A138, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a138 = |v, e| encode_a137(v, e)
+	encode_a138 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A139`.
 	A139 : A138
@@ -3280,10 +3280,10 @@ Compiled := [].{
 	decode_a139 = |v| Decode.within_depth(v, read_value_a139)
 
 	read_value_a139 : Value -> Try(A139, Decode.Error)
-	read_value_a139 = |v| read_value_a138(v)
+	read_value_a139 = |v| read_value_a0(v)
 
 	encode_a139 : A139, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a139 = |v, e| encode_a138(v, e)
+	encode_a139 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A140`.
 	A140 : A139
@@ -3292,10 +3292,10 @@ Compiled := [].{
 	decode_a140 = |v| Decode.within_depth(v, read_value_a140)
 
 	read_value_a140 : Value -> Try(A140, Decode.Error)
-	read_value_a140 = |v| read_value_a139(v)
+	read_value_a140 = |v| read_value_a0(v)
 
 	encode_a140 : A140, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a140 = |v, e| encode_a139(v, e)
+	encode_a140 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A141`.
 	A141 : A140
@@ -3304,10 +3304,10 @@ Compiled := [].{
 	decode_a141 = |v| Decode.within_depth(v, read_value_a141)
 
 	read_value_a141 : Value -> Try(A141, Decode.Error)
-	read_value_a141 = |v| read_value_a140(v)
+	read_value_a141 = |v| read_value_a0(v)
 
 	encode_a141 : A141, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a141 = |v, e| encode_a140(v, e)
+	encode_a141 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A142`.
 	A142 : A141
@@ -3316,10 +3316,10 @@ Compiled := [].{
 	decode_a142 = |v| Decode.within_depth(v, read_value_a142)
 
 	read_value_a142 : Value -> Try(A142, Decode.Error)
-	read_value_a142 = |v| read_value_a141(v)
+	read_value_a142 = |v| read_value_a0(v)
 
 	encode_a142 : A142, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a142 = |v, e| encode_a141(v, e)
+	encode_a142 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A143`.
 	A143 : A142
@@ -3328,10 +3328,10 @@ Compiled := [].{
 	decode_a143 = |v| Decode.within_depth(v, read_value_a143)
 
 	read_value_a143 : Value -> Try(A143, Decode.Error)
-	read_value_a143 = |v| read_value_a142(v)
+	read_value_a143 = |v| read_value_a0(v)
 
 	encode_a143 : A143, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a143 = |v, e| encode_a142(v, e)
+	encode_a143 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A144`.
 	A144 : A143
@@ -3340,10 +3340,10 @@ Compiled := [].{
 	decode_a144 = |v| Decode.within_depth(v, read_value_a144)
 
 	read_value_a144 : Value -> Try(A144, Decode.Error)
-	read_value_a144 = |v| read_value_a143(v)
+	read_value_a144 = |v| read_value_a0(v)
 
 	encode_a144 : A144, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a144 = |v, e| encode_a143(v, e)
+	encode_a144 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A145`.
 	A145 : A144
@@ -3352,10 +3352,10 @@ Compiled := [].{
 	decode_a145 = |v| Decode.within_depth(v, read_value_a145)
 
 	read_value_a145 : Value -> Try(A145, Decode.Error)
-	read_value_a145 = |v| read_value_a144(v)
+	read_value_a145 = |v| read_value_a0(v)
 
 	encode_a145 : A145, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a145 = |v, e| encode_a144(v, e)
+	encode_a145 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A146`.
 	A146 : A145
@@ -3364,10 +3364,10 @@ Compiled := [].{
 	decode_a146 = |v| Decode.within_depth(v, read_value_a146)
 
 	read_value_a146 : Value -> Try(A146, Decode.Error)
-	read_value_a146 = |v| read_value_a145(v)
+	read_value_a146 = |v| read_value_a0(v)
 
 	encode_a146 : A146, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a146 = |v, e| encode_a145(v, e)
+	encode_a146 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A147`.
 	A147 : A146
@@ -3376,10 +3376,10 @@ Compiled := [].{
 	decode_a147 = |v| Decode.within_depth(v, read_value_a147)
 
 	read_value_a147 : Value -> Try(A147, Decode.Error)
-	read_value_a147 = |v| read_value_a146(v)
+	read_value_a147 = |v| read_value_a0(v)
 
 	encode_a147 : A147, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a147 = |v, e| encode_a146(v, e)
+	encode_a147 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A148`.
 	A148 : A147
@@ -3388,10 +3388,10 @@ Compiled := [].{
 	decode_a148 = |v| Decode.within_depth(v, read_value_a148)
 
 	read_value_a148 : Value -> Try(A148, Decode.Error)
-	read_value_a148 = |v| read_value_a147(v)
+	read_value_a148 = |v| read_value_a0(v)
 
 	encode_a148 : A148, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a148 = |v, e| encode_a147(v, e)
+	encode_a148 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A149`.
 	A149 : A148
@@ -3400,10 +3400,10 @@ Compiled := [].{
 	decode_a149 = |v| Decode.within_depth(v, read_value_a149)
 
 	read_value_a149 : Value -> Try(A149, Decode.Error)
-	read_value_a149 = |v| read_value_a148(v)
+	read_value_a149 = |v| read_value_a0(v)
 
 	encode_a149 : A149, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a149 = |v, e| encode_a148(v, e)
+	encode_a149 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A150`.
 	A150 : A149
@@ -3412,10 +3412,10 @@ Compiled := [].{
 	decode_a150 = |v| Decode.within_depth(v, read_value_a150)
 
 	read_value_a150 : Value -> Try(A150, Decode.Error)
-	read_value_a150 = |v| read_value_a149(v)
+	read_value_a150 = |v| read_value_a0(v)
 
 	encode_a150 : A150, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a150 = |v, e| encode_a149(v, e)
+	encode_a150 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A151`.
 	A151 : A150
@@ -3424,10 +3424,10 @@ Compiled := [].{
 	decode_a151 = |v| Decode.within_depth(v, read_value_a151)
 
 	read_value_a151 : Value -> Try(A151, Decode.Error)
-	read_value_a151 = |v| read_value_a150(v)
+	read_value_a151 = |v| read_value_a0(v)
 
 	encode_a151 : A151, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a151 = |v, e| encode_a150(v, e)
+	encode_a151 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A152`.
 	A152 : A151
@@ -3436,10 +3436,10 @@ Compiled := [].{
 	decode_a152 = |v| Decode.within_depth(v, read_value_a152)
 
 	read_value_a152 : Value -> Try(A152, Decode.Error)
-	read_value_a152 = |v| read_value_a151(v)
+	read_value_a152 = |v| read_value_a0(v)
 
 	encode_a152 : A152, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a152 = |v, e| encode_a151(v, e)
+	encode_a152 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A153`.
 	A153 : A152
@@ -3448,10 +3448,10 @@ Compiled := [].{
 	decode_a153 = |v| Decode.within_depth(v, read_value_a153)
 
 	read_value_a153 : Value -> Try(A153, Decode.Error)
-	read_value_a153 = |v| read_value_a152(v)
+	read_value_a153 = |v| read_value_a0(v)
 
 	encode_a153 : A153, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a153 = |v, e| encode_a152(v, e)
+	encode_a153 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A154`.
 	A154 : A153
@@ -3460,10 +3460,10 @@ Compiled := [].{
 	decode_a154 = |v| Decode.within_depth(v, read_value_a154)
 
 	read_value_a154 : Value -> Try(A154, Decode.Error)
-	read_value_a154 = |v| read_value_a153(v)
+	read_value_a154 = |v| read_value_a0(v)
 
 	encode_a154 : A154, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a154 = |v, e| encode_a153(v, e)
+	encode_a154 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A155`.
 	A155 : A154
@@ -3472,10 +3472,10 @@ Compiled := [].{
 	decode_a155 = |v| Decode.within_depth(v, read_value_a155)
 
 	read_value_a155 : Value -> Try(A155, Decode.Error)
-	read_value_a155 = |v| read_value_a154(v)
+	read_value_a155 = |v| read_value_a0(v)
 
 	encode_a155 : A155, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a155 = |v, e| encode_a154(v, e)
+	encode_a155 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A156`.
 	A156 : A155
@@ -3484,10 +3484,10 @@ Compiled := [].{
 	decode_a156 = |v| Decode.within_depth(v, read_value_a156)
 
 	read_value_a156 : Value -> Try(A156, Decode.Error)
-	read_value_a156 = |v| read_value_a155(v)
+	read_value_a156 = |v| read_value_a0(v)
 
 	encode_a156 : A156, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a156 = |v, e| encode_a155(v, e)
+	encode_a156 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A157`.
 	A157 : A156
@@ -3496,10 +3496,10 @@ Compiled := [].{
 	decode_a157 = |v| Decode.within_depth(v, read_value_a157)
 
 	read_value_a157 : Value -> Try(A157, Decode.Error)
-	read_value_a157 = |v| read_value_a156(v)
+	read_value_a157 = |v| read_value_a0(v)
 
 	encode_a157 : A157, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a157 = |v, e| encode_a156(v, e)
+	encode_a157 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A158`.
 	A158 : A157
@@ -3508,10 +3508,10 @@ Compiled := [].{
 	decode_a158 = |v| Decode.within_depth(v, read_value_a158)
 
 	read_value_a158 : Value -> Try(A158, Decode.Error)
-	read_value_a158 = |v| read_value_a157(v)
+	read_value_a158 = |v| read_value_a0(v)
 
 	encode_a158 : A158, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a158 = |v, e| encode_a157(v, e)
+	encode_a158 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A159`.
 	A159 : A158
@@ -3520,10 +3520,10 @@ Compiled := [].{
 	decode_a159 = |v| Decode.within_depth(v, read_value_a159)
 
 	read_value_a159 : Value -> Try(A159, Decode.Error)
-	read_value_a159 = |v| read_value_a158(v)
+	read_value_a159 = |v| read_value_a0(v)
 
 	encode_a159 : A159, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a159 = |v, e| encode_a158(v, e)
+	encode_a159 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A160`.
 	A160 : A159
@@ -3532,10 +3532,10 @@ Compiled := [].{
 	decode_a160 = |v| Decode.within_depth(v, read_value_a160)
 
 	read_value_a160 : Value -> Try(A160, Decode.Error)
-	read_value_a160 = |v| read_value_a159(v)
+	read_value_a160 = |v| read_value_a0(v)
 
 	encode_a160 : A160, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a160 = |v, e| encode_a159(v, e)
+	encode_a160 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A161`.
 	A161 : A160
@@ -3544,10 +3544,10 @@ Compiled := [].{
 	decode_a161 = |v| Decode.within_depth(v, read_value_a161)
 
 	read_value_a161 : Value -> Try(A161, Decode.Error)
-	read_value_a161 = |v| read_value_a160(v)
+	read_value_a161 = |v| read_value_a0(v)
 
 	encode_a161 : A161, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a161 = |v, e| encode_a160(v, e)
+	encode_a161 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A162`.
 	A162 : A161
@@ -3556,10 +3556,10 @@ Compiled := [].{
 	decode_a162 = |v| Decode.within_depth(v, read_value_a162)
 
 	read_value_a162 : Value -> Try(A162, Decode.Error)
-	read_value_a162 = |v| read_value_a161(v)
+	read_value_a162 = |v| read_value_a0(v)
 
 	encode_a162 : A162, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a162 = |v, e| encode_a161(v, e)
+	encode_a162 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A163`.
 	A163 : A162
@@ -3568,10 +3568,10 @@ Compiled := [].{
 	decode_a163 = |v| Decode.within_depth(v, read_value_a163)
 
 	read_value_a163 : Value -> Try(A163, Decode.Error)
-	read_value_a163 = |v| read_value_a162(v)
+	read_value_a163 = |v| read_value_a0(v)
 
 	encode_a163 : A163, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a163 = |v, e| encode_a162(v, e)
+	encode_a163 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A164`.
 	A164 : A163
@@ -3580,10 +3580,10 @@ Compiled := [].{
 	decode_a164 = |v| Decode.within_depth(v, read_value_a164)
 
 	read_value_a164 : Value -> Try(A164, Decode.Error)
-	read_value_a164 = |v| read_value_a163(v)
+	read_value_a164 = |v| read_value_a0(v)
 
 	encode_a164 : A164, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a164 = |v, e| encode_a163(v, e)
+	encode_a164 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A165`.
 	A165 : A164
@@ -3592,10 +3592,10 @@ Compiled := [].{
 	decode_a165 = |v| Decode.within_depth(v, read_value_a165)
 
 	read_value_a165 : Value -> Try(A165, Decode.Error)
-	read_value_a165 = |v| read_value_a164(v)
+	read_value_a165 = |v| read_value_a0(v)
 
 	encode_a165 : A165, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a165 = |v, e| encode_a164(v, e)
+	encode_a165 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A166`.
 	A166 : A165
@@ -3604,10 +3604,10 @@ Compiled := [].{
 	decode_a166 = |v| Decode.within_depth(v, read_value_a166)
 
 	read_value_a166 : Value -> Try(A166, Decode.Error)
-	read_value_a166 = |v| read_value_a165(v)
+	read_value_a166 = |v| read_value_a0(v)
 
 	encode_a166 : A166, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a166 = |v, e| encode_a165(v, e)
+	encode_a166 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A167`.
 	A167 : A166
@@ -3616,10 +3616,10 @@ Compiled := [].{
 	decode_a167 = |v| Decode.within_depth(v, read_value_a167)
 
 	read_value_a167 : Value -> Try(A167, Decode.Error)
-	read_value_a167 = |v| read_value_a166(v)
+	read_value_a167 = |v| read_value_a0(v)
 
 	encode_a167 : A167, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a167 = |v, e| encode_a166(v, e)
+	encode_a167 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A168`.
 	A168 : A167
@@ -3628,10 +3628,10 @@ Compiled := [].{
 	decode_a168 = |v| Decode.within_depth(v, read_value_a168)
 
 	read_value_a168 : Value -> Try(A168, Decode.Error)
-	read_value_a168 = |v| read_value_a167(v)
+	read_value_a168 = |v| read_value_a0(v)
 
 	encode_a168 : A168, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a168 = |v, e| encode_a167(v, e)
+	encode_a168 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A169`.
 	A169 : A168
@@ -3640,10 +3640,10 @@ Compiled := [].{
 	decode_a169 = |v| Decode.within_depth(v, read_value_a169)
 
 	read_value_a169 : Value -> Try(A169, Decode.Error)
-	read_value_a169 = |v| read_value_a168(v)
+	read_value_a169 = |v| read_value_a0(v)
 
 	encode_a169 : A169, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a169 = |v, e| encode_a168(v, e)
+	encode_a169 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A170`.
 	A170 : A169
@@ -3652,10 +3652,10 @@ Compiled := [].{
 	decode_a170 = |v| Decode.within_depth(v, read_value_a170)
 
 	read_value_a170 : Value -> Try(A170, Decode.Error)
-	read_value_a170 = |v| read_value_a169(v)
+	read_value_a170 = |v| read_value_a0(v)
 
 	encode_a170 : A170, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a170 = |v, e| encode_a169(v, e)
+	encode_a170 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A171`.
 	A171 : A170
@@ -3664,10 +3664,10 @@ Compiled := [].{
 	decode_a171 = |v| Decode.within_depth(v, read_value_a171)
 
 	read_value_a171 : Value -> Try(A171, Decode.Error)
-	read_value_a171 = |v| read_value_a170(v)
+	read_value_a171 = |v| read_value_a0(v)
 
 	encode_a171 : A171, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a171 = |v, e| encode_a170(v, e)
+	encode_a171 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A172`.
 	A172 : A171
@@ -3676,10 +3676,10 @@ Compiled := [].{
 	decode_a172 = |v| Decode.within_depth(v, read_value_a172)
 
 	read_value_a172 : Value -> Try(A172, Decode.Error)
-	read_value_a172 = |v| read_value_a171(v)
+	read_value_a172 = |v| read_value_a0(v)
 
 	encode_a172 : A172, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a172 = |v, e| encode_a171(v, e)
+	encode_a172 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A173`.
 	A173 : A172
@@ -3688,10 +3688,10 @@ Compiled := [].{
 	decode_a173 = |v| Decode.within_depth(v, read_value_a173)
 
 	read_value_a173 : Value -> Try(A173, Decode.Error)
-	read_value_a173 = |v| read_value_a172(v)
+	read_value_a173 = |v| read_value_a0(v)
 
 	encode_a173 : A173, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a173 = |v, e| encode_a172(v, e)
+	encode_a173 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A174`.
 	A174 : A173
@@ -3700,10 +3700,10 @@ Compiled := [].{
 	decode_a174 = |v| Decode.within_depth(v, read_value_a174)
 
 	read_value_a174 : Value -> Try(A174, Decode.Error)
-	read_value_a174 = |v| read_value_a173(v)
+	read_value_a174 = |v| read_value_a0(v)
 
 	encode_a174 : A174, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a174 = |v, e| encode_a173(v, e)
+	encode_a174 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A175`.
 	A175 : A174
@@ -3712,10 +3712,10 @@ Compiled := [].{
 	decode_a175 = |v| Decode.within_depth(v, read_value_a175)
 
 	read_value_a175 : Value -> Try(A175, Decode.Error)
-	read_value_a175 = |v| read_value_a174(v)
+	read_value_a175 = |v| read_value_a0(v)
 
 	encode_a175 : A175, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a175 = |v, e| encode_a174(v, e)
+	encode_a175 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A176`.
 	A176 : A175
@@ -3724,10 +3724,10 @@ Compiled := [].{
 	decode_a176 = |v| Decode.within_depth(v, read_value_a176)
 
 	read_value_a176 : Value -> Try(A176, Decode.Error)
-	read_value_a176 = |v| read_value_a175(v)
+	read_value_a176 = |v| read_value_a0(v)
 
 	encode_a176 : A176, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a176 = |v, e| encode_a175(v, e)
+	encode_a176 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A177`.
 	A177 : A176
@@ -3736,10 +3736,10 @@ Compiled := [].{
 	decode_a177 = |v| Decode.within_depth(v, read_value_a177)
 
 	read_value_a177 : Value -> Try(A177, Decode.Error)
-	read_value_a177 = |v| read_value_a176(v)
+	read_value_a177 = |v| read_value_a0(v)
 
 	encode_a177 : A177, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a177 = |v, e| encode_a176(v, e)
+	encode_a177 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A178`.
 	A178 : A177
@@ -3748,10 +3748,10 @@ Compiled := [].{
 	decode_a178 = |v| Decode.within_depth(v, read_value_a178)
 
 	read_value_a178 : Value -> Try(A178, Decode.Error)
-	read_value_a178 = |v| read_value_a177(v)
+	read_value_a178 = |v| read_value_a0(v)
 
 	encode_a178 : A178, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a178 = |v, e| encode_a177(v, e)
+	encode_a178 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A179`.
 	A179 : A178
@@ -3760,10 +3760,10 @@ Compiled := [].{
 	decode_a179 = |v| Decode.within_depth(v, read_value_a179)
 
 	read_value_a179 : Value -> Try(A179, Decode.Error)
-	read_value_a179 = |v| read_value_a178(v)
+	read_value_a179 = |v| read_value_a0(v)
 
 	encode_a179 : A179, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a179 = |v, e| encode_a178(v, e)
+	encode_a179 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A180`.
 	A180 : A179
@@ -3772,10 +3772,10 @@ Compiled := [].{
 	decode_a180 = |v| Decode.within_depth(v, read_value_a180)
 
 	read_value_a180 : Value -> Try(A180, Decode.Error)
-	read_value_a180 = |v| read_value_a179(v)
+	read_value_a180 = |v| read_value_a0(v)
 
 	encode_a180 : A180, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a180 = |v, e| encode_a179(v, e)
+	encode_a180 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A181`.
 	A181 : A180
@@ -3784,10 +3784,10 @@ Compiled := [].{
 	decode_a181 = |v| Decode.within_depth(v, read_value_a181)
 
 	read_value_a181 : Value -> Try(A181, Decode.Error)
-	read_value_a181 = |v| read_value_a180(v)
+	read_value_a181 = |v| read_value_a0(v)
 
 	encode_a181 : A181, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a181 = |v, e| encode_a180(v, e)
+	encode_a181 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A182`.
 	A182 : A181
@@ -3796,10 +3796,10 @@ Compiled := [].{
 	decode_a182 = |v| Decode.within_depth(v, read_value_a182)
 
 	read_value_a182 : Value -> Try(A182, Decode.Error)
-	read_value_a182 = |v| read_value_a181(v)
+	read_value_a182 = |v| read_value_a0(v)
 
 	encode_a182 : A182, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a182 = |v, e| encode_a181(v, e)
+	encode_a182 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A183`.
 	A183 : A182
@@ -3808,10 +3808,10 @@ Compiled := [].{
 	decode_a183 = |v| Decode.within_depth(v, read_value_a183)
 
 	read_value_a183 : Value -> Try(A183, Decode.Error)
-	read_value_a183 = |v| read_value_a182(v)
+	read_value_a183 = |v| read_value_a0(v)
 
 	encode_a183 : A183, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a183 = |v, e| encode_a182(v, e)
+	encode_a183 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A184`.
 	A184 : A183
@@ -3820,10 +3820,10 @@ Compiled := [].{
 	decode_a184 = |v| Decode.within_depth(v, read_value_a184)
 
 	read_value_a184 : Value -> Try(A184, Decode.Error)
-	read_value_a184 = |v| read_value_a183(v)
+	read_value_a184 = |v| read_value_a0(v)
 
 	encode_a184 : A184, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a184 = |v, e| encode_a183(v, e)
+	encode_a184 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A185`.
 	A185 : A184
@@ -3832,10 +3832,10 @@ Compiled := [].{
 	decode_a185 = |v| Decode.within_depth(v, read_value_a185)
 
 	read_value_a185 : Value -> Try(A185, Decode.Error)
-	read_value_a185 = |v| read_value_a184(v)
+	read_value_a185 = |v| read_value_a0(v)
 
 	encode_a185 : A185, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a185 = |v, e| encode_a184(v, e)
+	encode_a185 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A186`.
 	A186 : A185
@@ -3844,10 +3844,10 @@ Compiled := [].{
 	decode_a186 = |v| Decode.within_depth(v, read_value_a186)
 
 	read_value_a186 : Value -> Try(A186, Decode.Error)
-	read_value_a186 = |v| read_value_a185(v)
+	read_value_a186 = |v| read_value_a0(v)
 
 	encode_a186 : A186, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a186 = |v, e| encode_a185(v, e)
+	encode_a186 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A187`.
 	A187 : A186
@@ -3856,10 +3856,10 @@ Compiled := [].{
 	decode_a187 = |v| Decode.within_depth(v, read_value_a187)
 
 	read_value_a187 : Value -> Try(A187, Decode.Error)
-	read_value_a187 = |v| read_value_a186(v)
+	read_value_a187 = |v| read_value_a0(v)
 
 	encode_a187 : A187, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a187 = |v, e| encode_a186(v, e)
+	encode_a187 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A188`.
 	A188 : A187
@@ -3868,10 +3868,10 @@ Compiled := [].{
 	decode_a188 = |v| Decode.within_depth(v, read_value_a188)
 
 	read_value_a188 : Value -> Try(A188, Decode.Error)
-	read_value_a188 = |v| read_value_a187(v)
+	read_value_a188 = |v| read_value_a0(v)
 
 	encode_a188 : A188, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a188 = |v, e| encode_a187(v, e)
+	encode_a188 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A189`.
 	A189 : A188
@@ -3880,10 +3880,10 @@ Compiled := [].{
 	decode_a189 = |v| Decode.within_depth(v, read_value_a189)
 
 	read_value_a189 : Value -> Try(A189, Decode.Error)
-	read_value_a189 = |v| read_value_a188(v)
+	read_value_a189 = |v| read_value_a0(v)
 
 	encode_a189 : A189, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a189 = |v, e| encode_a188(v, e)
+	encode_a189 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A190`.
 	A190 : A189
@@ -3892,10 +3892,10 @@ Compiled := [].{
 	decode_a190 = |v| Decode.within_depth(v, read_value_a190)
 
 	read_value_a190 : Value -> Try(A190, Decode.Error)
-	read_value_a190 = |v| read_value_a189(v)
+	read_value_a190 = |v| read_value_a0(v)
 
 	encode_a190 : A190, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a190 = |v, e| encode_a189(v, e)
+	encode_a190 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A191`.
 	A191 : A190
@@ -3904,10 +3904,10 @@ Compiled := [].{
 	decode_a191 = |v| Decode.within_depth(v, read_value_a191)
 
 	read_value_a191 : Value -> Try(A191, Decode.Error)
-	read_value_a191 = |v| read_value_a190(v)
+	read_value_a191 = |v| read_value_a0(v)
 
 	encode_a191 : A191, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a191 = |v, e| encode_a190(v, e)
+	encode_a191 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A192`.
 	A192 : A191
@@ -3916,10 +3916,10 @@ Compiled := [].{
 	decode_a192 = |v| Decode.within_depth(v, read_value_a192)
 
 	read_value_a192 : Value -> Try(A192, Decode.Error)
-	read_value_a192 = |v| read_value_a191(v)
+	read_value_a192 = |v| read_value_a0(v)
 
 	encode_a192 : A192, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a192 = |v, e| encode_a191(v, e)
+	encode_a192 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A193`.
 	A193 : A192
@@ -3928,10 +3928,10 @@ Compiled := [].{
 	decode_a193 = |v| Decode.within_depth(v, read_value_a193)
 
 	read_value_a193 : Value -> Try(A193, Decode.Error)
-	read_value_a193 = |v| read_value_a192(v)
+	read_value_a193 = |v| read_value_a0(v)
 
 	encode_a193 : A193, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a193 = |v, e| encode_a192(v, e)
+	encode_a193 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A194`.
 	A194 : A193
@@ -3940,10 +3940,10 @@ Compiled := [].{
 	decode_a194 = |v| Decode.within_depth(v, read_value_a194)
 
 	read_value_a194 : Value -> Try(A194, Decode.Error)
-	read_value_a194 = |v| read_value_a193(v)
+	read_value_a194 = |v| read_value_a0(v)
 
 	encode_a194 : A194, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a194 = |v, e| encode_a193(v, e)
+	encode_a194 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A195`.
 	A195 : A194
@@ -3952,10 +3952,10 @@ Compiled := [].{
 	decode_a195 = |v| Decode.within_depth(v, read_value_a195)
 
 	read_value_a195 : Value -> Try(A195, Decode.Error)
-	read_value_a195 = |v| read_value_a194(v)
+	read_value_a195 = |v| read_value_a0(v)
 
 	encode_a195 : A195, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a195 = |v, e| encode_a194(v, e)
+	encode_a195 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A196`.
 	A196 : A195
@@ -3964,10 +3964,10 @@ Compiled := [].{
 	decode_a196 = |v| Decode.within_depth(v, read_value_a196)
 
 	read_value_a196 : Value -> Try(A196, Decode.Error)
-	read_value_a196 = |v| read_value_a195(v)
+	read_value_a196 = |v| read_value_a0(v)
 
 	encode_a196 : A196, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a196 = |v, e| encode_a195(v, e)
+	encode_a196 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A197`.
 	A197 : A196
@@ -3976,10 +3976,10 @@ Compiled := [].{
 	decode_a197 = |v| Decode.within_depth(v, read_value_a197)
 
 	read_value_a197 : Value -> Try(A197, Decode.Error)
-	read_value_a197 = |v| read_value_a196(v)
+	read_value_a197 = |v| read_value_a0(v)
 
 	encode_a197 : A197, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a197 = |v, e| encode_a196(v, e)
+	encode_a197 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A198`.
 	A198 : A197
@@ -3988,10 +3988,10 @@ Compiled := [].{
 	decode_a198 = |v| Decode.within_depth(v, read_value_a198)
 
 	read_value_a198 : Value -> Try(A198, Decode.Error)
-	read_value_a198 = |v| read_value_a197(v)
+	read_value_a198 = |v| read_value_a0(v)
 
 	encode_a198 : A198, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a198 = |v, e| encode_a197(v, e)
+	encode_a198 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A199`.
 	A199 : A198
@@ -4000,10 +4000,10 @@ Compiled := [].{
 	decode_a199 = |v| Decode.within_depth(v, read_value_a199)
 
 	read_value_a199 : Value -> Try(A199, Decode.Error)
-	read_value_a199 = |v| read_value_a198(v)
+	read_value_a199 = |v| read_value_a0(v)
 
 	encode_a199 : A199, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a199 = |v, e| encode_a198(v, e)
+	encode_a199 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A200`.
 	A200 : A199
@@ -4012,10 +4012,10 @@ Compiled := [].{
 	decode_a200 = |v| Decode.within_depth(v, read_value_a200)
 
 	read_value_a200 : Value -> Try(A200, Decode.Error)
-	read_value_a200 = |v| read_value_a199(v)
+	read_value_a200 = |v| read_value_a0(v)
 
 	encode_a200 : A200, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a200 = |v, e| encode_a199(v, e)
+	encode_a200 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A201`.
 	A201 : A200
@@ -4024,10 +4024,10 @@ Compiled := [].{
 	decode_a201 = |v| Decode.within_depth(v, read_value_a201)
 
 	read_value_a201 : Value -> Try(A201, Decode.Error)
-	read_value_a201 = |v| read_value_a200(v)
+	read_value_a201 = |v| read_value_a0(v)
 
 	encode_a201 : A201, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a201 = |v, e| encode_a200(v, e)
+	encode_a201 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A202`.
 	A202 : A201
@@ -4036,10 +4036,10 @@ Compiled := [].{
 	decode_a202 = |v| Decode.within_depth(v, read_value_a202)
 
 	read_value_a202 : Value -> Try(A202, Decode.Error)
-	read_value_a202 = |v| read_value_a201(v)
+	read_value_a202 = |v| read_value_a0(v)
 
 	encode_a202 : A202, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a202 = |v, e| encode_a201(v, e)
+	encode_a202 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A203`.
 	A203 : A202
@@ -4048,10 +4048,10 @@ Compiled := [].{
 	decode_a203 = |v| Decode.within_depth(v, read_value_a203)
 
 	read_value_a203 : Value -> Try(A203, Decode.Error)
-	read_value_a203 = |v| read_value_a202(v)
+	read_value_a203 = |v| read_value_a0(v)
 
 	encode_a203 : A203, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a203 = |v, e| encode_a202(v, e)
+	encode_a203 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A204`.
 	A204 : A203
@@ -4060,10 +4060,10 @@ Compiled := [].{
 	decode_a204 = |v| Decode.within_depth(v, read_value_a204)
 
 	read_value_a204 : Value -> Try(A204, Decode.Error)
-	read_value_a204 = |v| read_value_a203(v)
+	read_value_a204 = |v| read_value_a0(v)
 
 	encode_a204 : A204, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a204 = |v, e| encode_a203(v, e)
+	encode_a204 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A205`.
 	A205 : A204
@@ -4072,10 +4072,10 @@ Compiled := [].{
 	decode_a205 = |v| Decode.within_depth(v, read_value_a205)
 
 	read_value_a205 : Value -> Try(A205, Decode.Error)
-	read_value_a205 = |v| read_value_a204(v)
+	read_value_a205 = |v| read_value_a0(v)
 
 	encode_a205 : A205, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a205 = |v, e| encode_a204(v, e)
+	encode_a205 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A206`.
 	A206 : A205
@@ -4084,10 +4084,10 @@ Compiled := [].{
 	decode_a206 = |v| Decode.within_depth(v, read_value_a206)
 
 	read_value_a206 : Value -> Try(A206, Decode.Error)
-	read_value_a206 = |v| read_value_a205(v)
+	read_value_a206 = |v| read_value_a0(v)
 
 	encode_a206 : A206, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a206 = |v, e| encode_a205(v, e)
+	encode_a206 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A207`.
 	A207 : A206
@@ -4096,10 +4096,10 @@ Compiled := [].{
 	decode_a207 = |v| Decode.within_depth(v, read_value_a207)
 
 	read_value_a207 : Value -> Try(A207, Decode.Error)
-	read_value_a207 = |v| read_value_a206(v)
+	read_value_a207 = |v| read_value_a0(v)
 
 	encode_a207 : A207, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a207 = |v, e| encode_a206(v, e)
+	encode_a207 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A208`.
 	A208 : A207
@@ -4108,10 +4108,10 @@ Compiled := [].{
 	decode_a208 = |v| Decode.within_depth(v, read_value_a208)
 
 	read_value_a208 : Value -> Try(A208, Decode.Error)
-	read_value_a208 = |v| read_value_a207(v)
+	read_value_a208 = |v| read_value_a0(v)
 
 	encode_a208 : A208, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a208 = |v, e| encode_a207(v, e)
+	encode_a208 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A209`.
 	A209 : A208
@@ -4120,10 +4120,10 @@ Compiled := [].{
 	decode_a209 = |v| Decode.within_depth(v, read_value_a209)
 
 	read_value_a209 : Value -> Try(A209, Decode.Error)
-	read_value_a209 = |v| read_value_a208(v)
+	read_value_a209 = |v| read_value_a0(v)
 
 	encode_a209 : A209, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a209 = |v, e| encode_a208(v, e)
+	encode_a209 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A210`.
 	A210 : A209
@@ -4132,10 +4132,10 @@ Compiled := [].{
 	decode_a210 = |v| Decode.within_depth(v, read_value_a210)
 
 	read_value_a210 : Value -> Try(A210, Decode.Error)
-	read_value_a210 = |v| read_value_a209(v)
+	read_value_a210 = |v| read_value_a0(v)
 
 	encode_a210 : A210, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a210 = |v, e| encode_a209(v, e)
+	encode_a210 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A211`.
 	A211 : A210
@@ -4144,10 +4144,10 @@ Compiled := [].{
 	decode_a211 = |v| Decode.within_depth(v, read_value_a211)
 
 	read_value_a211 : Value -> Try(A211, Decode.Error)
-	read_value_a211 = |v| read_value_a210(v)
+	read_value_a211 = |v| read_value_a0(v)
 
 	encode_a211 : A211, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a211 = |v, e| encode_a210(v, e)
+	encode_a211 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A212`.
 	A212 : A211
@@ -4156,10 +4156,10 @@ Compiled := [].{
 	decode_a212 = |v| Decode.within_depth(v, read_value_a212)
 
 	read_value_a212 : Value -> Try(A212, Decode.Error)
-	read_value_a212 = |v| read_value_a211(v)
+	read_value_a212 = |v| read_value_a0(v)
 
 	encode_a212 : A212, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a212 = |v, e| encode_a211(v, e)
+	encode_a212 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A213`.
 	A213 : A212
@@ -4168,10 +4168,10 @@ Compiled := [].{
 	decode_a213 = |v| Decode.within_depth(v, read_value_a213)
 
 	read_value_a213 : Value -> Try(A213, Decode.Error)
-	read_value_a213 = |v| read_value_a212(v)
+	read_value_a213 = |v| read_value_a0(v)
 
 	encode_a213 : A213, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a213 = |v, e| encode_a212(v, e)
+	encode_a213 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A214`.
 	A214 : A213
@@ -4180,10 +4180,10 @@ Compiled := [].{
 	decode_a214 = |v| Decode.within_depth(v, read_value_a214)
 
 	read_value_a214 : Value -> Try(A214, Decode.Error)
-	read_value_a214 = |v| read_value_a213(v)
+	read_value_a214 = |v| read_value_a0(v)
 
 	encode_a214 : A214, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a214 = |v, e| encode_a213(v, e)
+	encode_a214 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A215`.
 	A215 : A214
@@ -4192,10 +4192,10 @@ Compiled := [].{
 	decode_a215 = |v| Decode.within_depth(v, read_value_a215)
 
 	read_value_a215 : Value -> Try(A215, Decode.Error)
-	read_value_a215 = |v| read_value_a214(v)
+	read_value_a215 = |v| read_value_a0(v)
 
 	encode_a215 : A215, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a215 = |v, e| encode_a214(v, e)
+	encode_a215 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A216`.
 	A216 : A215
@@ -4204,10 +4204,10 @@ Compiled := [].{
 	decode_a216 = |v| Decode.within_depth(v, read_value_a216)
 
 	read_value_a216 : Value -> Try(A216, Decode.Error)
-	read_value_a216 = |v| read_value_a215(v)
+	read_value_a216 = |v| read_value_a0(v)
 
 	encode_a216 : A216, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a216 = |v, e| encode_a215(v, e)
+	encode_a216 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A217`.
 	A217 : A216
@@ -4216,10 +4216,10 @@ Compiled := [].{
 	decode_a217 = |v| Decode.within_depth(v, read_value_a217)
 
 	read_value_a217 : Value -> Try(A217, Decode.Error)
-	read_value_a217 = |v| read_value_a216(v)
+	read_value_a217 = |v| read_value_a0(v)
 
 	encode_a217 : A217, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a217 = |v, e| encode_a216(v, e)
+	encode_a217 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A218`.
 	A218 : A217
@@ -4228,10 +4228,10 @@ Compiled := [].{
 	decode_a218 = |v| Decode.within_depth(v, read_value_a218)
 
 	read_value_a218 : Value -> Try(A218, Decode.Error)
-	read_value_a218 = |v| read_value_a217(v)
+	read_value_a218 = |v| read_value_a0(v)
 
 	encode_a218 : A218, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a218 = |v, e| encode_a217(v, e)
+	encode_a218 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A219`.
 	A219 : A218
@@ -4240,10 +4240,10 @@ Compiled := [].{
 	decode_a219 = |v| Decode.within_depth(v, read_value_a219)
 
 	read_value_a219 : Value -> Try(A219, Decode.Error)
-	read_value_a219 = |v| read_value_a218(v)
+	read_value_a219 = |v| read_value_a0(v)
 
 	encode_a219 : A219, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a219 = |v, e| encode_a218(v, e)
+	encode_a219 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A220`.
 	A220 : A219
@@ -4252,10 +4252,10 @@ Compiled := [].{
 	decode_a220 = |v| Decode.within_depth(v, read_value_a220)
 
 	read_value_a220 : Value -> Try(A220, Decode.Error)
-	read_value_a220 = |v| read_value_a219(v)
+	read_value_a220 = |v| read_value_a0(v)
 
 	encode_a220 : A220, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a220 = |v, e| encode_a219(v, e)
+	encode_a220 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A221`.
 	A221 : A220
@@ -4264,10 +4264,10 @@ Compiled := [].{
 	decode_a221 = |v| Decode.within_depth(v, read_value_a221)
 
 	read_value_a221 : Value -> Try(A221, Decode.Error)
-	read_value_a221 = |v| read_value_a220(v)
+	read_value_a221 = |v| read_value_a0(v)
 
 	encode_a221 : A221, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a221 = |v, e| encode_a220(v, e)
+	encode_a221 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A222`.
 	A222 : A221
@@ -4276,10 +4276,10 @@ Compiled := [].{
 	decode_a222 = |v| Decode.within_depth(v, read_value_a222)
 
 	read_value_a222 : Value -> Try(A222, Decode.Error)
-	read_value_a222 = |v| read_value_a221(v)
+	read_value_a222 = |v| read_value_a0(v)
 
 	encode_a222 : A222, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a222 = |v, e| encode_a221(v, e)
+	encode_a222 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A223`.
 	A223 : A222
@@ -4288,10 +4288,10 @@ Compiled := [].{
 	decode_a223 = |v| Decode.within_depth(v, read_value_a223)
 
 	read_value_a223 : Value -> Try(A223, Decode.Error)
-	read_value_a223 = |v| read_value_a222(v)
+	read_value_a223 = |v| read_value_a0(v)
 
 	encode_a223 : A223, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a223 = |v, e| encode_a222(v, e)
+	encode_a223 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A224`.
 	A224 : A223
@@ -4300,10 +4300,10 @@ Compiled := [].{
 	decode_a224 = |v| Decode.within_depth(v, read_value_a224)
 
 	read_value_a224 : Value -> Try(A224, Decode.Error)
-	read_value_a224 = |v| read_value_a223(v)
+	read_value_a224 = |v| read_value_a0(v)
 
 	encode_a224 : A224, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a224 = |v, e| encode_a223(v, e)
+	encode_a224 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A225`.
 	A225 : A224
@@ -4312,10 +4312,10 @@ Compiled := [].{
 	decode_a225 = |v| Decode.within_depth(v, read_value_a225)
 
 	read_value_a225 : Value -> Try(A225, Decode.Error)
-	read_value_a225 = |v| read_value_a224(v)
+	read_value_a225 = |v| read_value_a0(v)
 
 	encode_a225 : A225, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a225 = |v, e| encode_a224(v, e)
+	encode_a225 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A226`.
 	A226 : A225
@@ -4324,10 +4324,10 @@ Compiled := [].{
 	decode_a226 = |v| Decode.within_depth(v, read_value_a226)
 
 	read_value_a226 : Value -> Try(A226, Decode.Error)
-	read_value_a226 = |v| read_value_a225(v)
+	read_value_a226 = |v| read_value_a0(v)
 
 	encode_a226 : A226, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a226 = |v, e| encode_a225(v, e)
+	encode_a226 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A227`.
 	A227 : A226
@@ -4336,10 +4336,10 @@ Compiled := [].{
 	decode_a227 = |v| Decode.within_depth(v, read_value_a227)
 
 	read_value_a227 : Value -> Try(A227, Decode.Error)
-	read_value_a227 = |v| read_value_a226(v)
+	read_value_a227 = |v| read_value_a0(v)
 
 	encode_a227 : A227, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a227 = |v, e| encode_a226(v, e)
+	encode_a227 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A228`.
 	A228 : A227
@@ -4348,10 +4348,10 @@ Compiled := [].{
 	decode_a228 = |v| Decode.within_depth(v, read_value_a228)
 
 	read_value_a228 : Value -> Try(A228, Decode.Error)
-	read_value_a228 = |v| read_value_a227(v)
+	read_value_a228 = |v| read_value_a0(v)
 
 	encode_a228 : A228, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a228 = |v, e| encode_a227(v, e)
+	encode_a228 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A229`.
 	A229 : A228
@@ -4360,10 +4360,10 @@ Compiled := [].{
 	decode_a229 = |v| Decode.within_depth(v, read_value_a229)
 
 	read_value_a229 : Value -> Try(A229, Decode.Error)
-	read_value_a229 = |v| read_value_a228(v)
+	read_value_a229 = |v| read_value_a0(v)
 
 	encode_a229 : A229, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a229 = |v, e| encode_a228(v, e)
+	encode_a229 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A230`.
 	A230 : A229
@@ -4372,10 +4372,10 @@ Compiled := [].{
 	decode_a230 = |v| Decode.within_depth(v, read_value_a230)
 
 	read_value_a230 : Value -> Try(A230, Decode.Error)
-	read_value_a230 = |v| read_value_a229(v)
+	read_value_a230 = |v| read_value_a0(v)
 
 	encode_a230 : A230, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a230 = |v, e| encode_a229(v, e)
+	encode_a230 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A231`.
 	A231 : A230
@@ -4384,10 +4384,10 @@ Compiled := [].{
 	decode_a231 = |v| Decode.within_depth(v, read_value_a231)
 
 	read_value_a231 : Value -> Try(A231, Decode.Error)
-	read_value_a231 = |v| read_value_a230(v)
+	read_value_a231 = |v| read_value_a0(v)
 
 	encode_a231 : A231, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a231 = |v, e| encode_a230(v, e)
+	encode_a231 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A232`.
 	A232 : A231
@@ -4396,10 +4396,10 @@ Compiled := [].{
 	decode_a232 = |v| Decode.within_depth(v, read_value_a232)
 
 	read_value_a232 : Value -> Try(A232, Decode.Error)
-	read_value_a232 = |v| read_value_a231(v)
+	read_value_a232 = |v| read_value_a0(v)
 
 	encode_a232 : A232, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a232 = |v, e| encode_a231(v, e)
+	encode_a232 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A233`.
 	A233 : A232
@@ -4408,10 +4408,10 @@ Compiled := [].{
 	decode_a233 = |v| Decode.within_depth(v, read_value_a233)
 
 	read_value_a233 : Value -> Try(A233, Decode.Error)
-	read_value_a233 = |v| read_value_a232(v)
+	read_value_a233 = |v| read_value_a0(v)
 
 	encode_a233 : A233, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a233 = |v, e| encode_a232(v, e)
+	encode_a233 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A234`.
 	A234 : A233
@@ -4420,10 +4420,10 @@ Compiled := [].{
 	decode_a234 = |v| Decode.within_depth(v, read_value_a234)
 
 	read_value_a234 : Value -> Try(A234, Decode.Error)
-	read_value_a234 = |v| read_value_a233(v)
+	read_value_a234 = |v| read_value_a0(v)
 
 	encode_a234 : A234, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a234 = |v, e| encode_a233(v, e)
+	encode_a234 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A235`.
 	A235 : A234
@@ -4432,10 +4432,10 @@ Compiled := [].{
 	decode_a235 = |v| Decode.within_depth(v, read_value_a235)
 
 	read_value_a235 : Value -> Try(A235, Decode.Error)
-	read_value_a235 = |v| read_value_a234(v)
+	read_value_a235 = |v| read_value_a0(v)
 
 	encode_a235 : A235, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a235 = |v, e| encode_a234(v, e)
+	encode_a235 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A236`.
 	A236 : A235
@@ -4444,10 +4444,10 @@ Compiled := [].{
 	decode_a236 = |v| Decode.within_depth(v, read_value_a236)
 
 	read_value_a236 : Value -> Try(A236, Decode.Error)
-	read_value_a236 = |v| read_value_a235(v)
+	read_value_a236 = |v| read_value_a0(v)
 
 	encode_a236 : A236, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a236 = |v, e| encode_a235(v, e)
+	encode_a236 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A237`.
 	A237 : A236
@@ -4456,10 +4456,10 @@ Compiled := [].{
 	decode_a237 = |v| Decode.within_depth(v, read_value_a237)
 
 	read_value_a237 : Value -> Try(A237, Decode.Error)
-	read_value_a237 = |v| read_value_a236(v)
+	read_value_a237 = |v| read_value_a0(v)
 
 	encode_a237 : A237, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a237 = |v, e| encode_a236(v, e)
+	encode_a237 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A238`.
 	A238 : A237
@@ -4468,10 +4468,10 @@ Compiled := [].{
 	decode_a238 = |v| Decode.within_depth(v, read_value_a238)
 
 	read_value_a238 : Value -> Try(A238, Decode.Error)
-	read_value_a238 = |v| read_value_a237(v)
+	read_value_a238 = |v| read_value_a0(v)
 
 	encode_a238 : A238, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a238 = |v, e| encode_a237(v, e)
+	encode_a238 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A239`.
 	A239 : A238
@@ -4480,10 +4480,10 @@ Compiled := [].{
 	decode_a239 = |v| Decode.within_depth(v, read_value_a239)
 
 	read_value_a239 : Value -> Try(A239, Decode.Error)
-	read_value_a239 = |v| read_value_a238(v)
+	read_value_a239 = |v| read_value_a0(v)
 
 	encode_a239 : A239, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a239 = |v, e| encode_a238(v, e)
+	encode_a239 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A240`.
 	A240 : A239
@@ -4492,10 +4492,10 @@ Compiled := [].{
 	decode_a240 = |v| Decode.within_depth(v, read_value_a240)
 
 	read_value_a240 : Value -> Try(A240, Decode.Error)
-	read_value_a240 = |v| read_value_a239(v)
+	read_value_a240 = |v| read_value_a0(v)
 
 	encode_a240 : A240, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a240 = |v, e| encode_a239(v, e)
+	encode_a240 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A241`.
 	A241 : A240
@@ -4504,10 +4504,10 @@ Compiled := [].{
 	decode_a241 = |v| Decode.within_depth(v, read_value_a241)
 
 	read_value_a241 : Value -> Try(A241, Decode.Error)
-	read_value_a241 = |v| read_value_a240(v)
+	read_value_a241 = |v| read_value_a0(v)
 
 	encode_a241 : A241, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a241 = |v, e| encode_a240(v, e)
+	encode_a241 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A242`.
 	A242 : A241
@@ -4516,10 +4516,10 @@ Compiled := [].{
 	decode_a242 = |v| Decode.within_depth(v, read_value_a242)
 
 	read_value_a242 : Value -> Try(A242, Decode.Error)
-	read_value_a242 = |v| read_value_a241(v)
+	read_value_a242 = |v| read_value_a0(v)
 
 	encode_a242 : A242, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a242 = |v, e| encode_a241(v, e)
+	encode_a242 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A243`.
 	A243 : A242
@@ -4528,10 +4528,10 @@ Compiled := [].{
 	decode_a243 = |v| Decode.within_depth(v, read_value_a243)
 
 	read_value_a243 : Value -> Try(A243, Decode.Error)
-	read_value_a243 = |v| read_value_a242(v)
+	read_value_a243 = |v| read_value_a0(v)
 
 	encode_a243 : A243, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a243 = |v, e| encode_a242(v, e)
+	encode_a243 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A244`.
 	A244 : A243
@@ -4540,10 +4540,10 @@ Compiled := [].{
 	decode_a244 = |v| Decode.within_depth(v, read_value_a244)
 
 	read_value_a244 : Value -> Try(A244, Decode.Error)
-	read_value_a244 = |v| read_value_a243(v)
+	read_value_a244 = |v| read_value_a0(v)
 
 	encode_a244 : A244, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a244 = |v, e| encode_a243(v, e)
+	encode_a244 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A245`.
 	A245 : A244
@@ -4552,10 +4552,10 @@ Compiled := [].{
 	decode_a245 = |v| Decode.within_depth(v, read_value_a245)
 
 	read_value_a245 : Value -> Try(A245, Decode.Error)
-	read_value_a245 = |v| read_value_a244(v)
+	read_value_a245 = |v| read_value_a0(v)
 
 	encode_a245 : A245, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a245 = |v, e| encode_a244(v, e)
+	encode_a245 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A246`.
 	A246 : A245
@@ -4564,10 +4564,10 @@ Compiled := [].{
 	decode_a246 = |v| Decode.within_depth(v, read_value_a246)
 
 	read_value_a246 : Value -> Try(A246, Decode.Error)
-	read_value_a246 = |v| read_value_a245(v)
+	read_value_a246 = |v| read_value_a0(v)
 
 	encode_a246 : A246, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a246 = |v, e| encode_a245(v, e)
+	encode_a246 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A247`.
 	A247 : A246
@@ -4576,10 +4576,10 @@ Compiled := [].{
 	decode_a247 = |v| Decode.within_depth(v, read_value_a247)
 
 	read_value_a247 : Value -> Try(A247, Decode.Error)
-	read_value_a247 = |v| read_value_a246(v)
+	read_value_a247 = |v| read_value_a0(v)
 
 	encode_a247 : A247, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a247 = |v, e| encode_a246(v, e)
+	encode_a247 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A248`.
 	A248 : A247
@@ -4588,10 +4588,10 @@ Compiled := [].{
 	decode_a248 = |v| Decode.within_depth(v, read_value_a248)
 
 	read_value_a248 : Value -> Try(A248, Decode.Error)
-	read_value_a248 = |v| read_value_a247(v)
+	read_value_a248 = |v| read_value_a0(v)
 
 	encode_a248 : A248, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a248 = |v, e| encode_a247(v, e)
+	encode_a248 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A249`.
 	A249 : A248
@@ -4600,10 +4600,10 @@ Compiled := [].{
 	decode_a249 = |v| Decode.within_depth(v, read_value_a249)
 
 	read_value_a249 : Value -> Try(A249, Decode.Error)
-	read_value_a249 = |v| read_value_a248(v)
+	read_value_a249 = |v| read_value_a0(v)
 
 	encode_a249 : A249, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a249 = |v, e| encode_a248(v, e)
+	encode_a249 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A250`.
 	A250 : A249
@@ -4612,10 +4612,10 @@ Compiled := [].{
 	decode_a250 = |v| Decode.within_depth(v, read_value_a250)
 
 	read_value_a250 : Value -> Try(A250, Decode.Error)
-	read_value_a250 = |v| read_value_a249(v)
+	read_value_a250 = |v| read_value_a0(v)
 
 	encode_a250 : A250, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a250 = |v, e| encode_a249(v, e)
+	encode_a250 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A251`.
 	A251 : A250
@@ -4624,10 +4624,10 @@ Compiled := [].{
 	decode_a251 = |v| Decode.within_depth(v, read_value_a251)
 
 	read_value_a251 : Value -> Try(A251, Decode.Error)
-	read_value_a251 = |v| read_value_a250(v)
+	read_value_a251 = |v| read_value_a0(v)
 
 	encode_a251 : A251, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a251 = |v, e| encode_a250(v, e)
+	encode_a251 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A252`.
 	A252 : A251
@@ -4636,10 +4636,10 @@ Compiled := [].{
 	decode_a252 = |v| Decode.within_depth(v, read_value_a252)
 
 	read_value_a252 : Value -> Try(A252, Decode.Error)
-	read_value_a252 = |v| read_value_a251(v)
+	read_value_a252 = |v| read_value_a0(v)
 
 	encode_a252 : A252, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a252 = |v, e| encode_a251(v, e)
+	encode_a252 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A253`.
 	A253 : A252
@@ -4648,10 +4648,10 @@ Compiled := [].{
 	decode_a253 = |v| Decode.within_depth(v, read_value_a253)
 
 	read_value_a253 : Value -> Try(A253, Decode.Error)
-	read_value_a253 = |v| read_value_a252(v)
+	read_value_a253 = |v| read_value_a0(v)
 
 	encode_a253 : A253, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a253 = |v, e| encode_a252(v, e)
+	encode_a253 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A254`.
 	A254 : A253
@@ -4660,10 +4660,10 @@ Compiled := [].{
 	decode_a254 = |v| Decode.within_depth(v, read_value_a254)
 
 	read_value_a254 : Value -> Try(A254, Decode.Error)
-	read_value_a254 = |v| read_value_a253(v)
+	read_value_a254 = |v| read_value_a0(v)
 
 	encode_a254 : A254, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a254 = |v, e| encode_a253(v, e)
+	encode_a254 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A255`.
 	A255 : A254
@@ -4672,10 +4672,10 @@ Compiled := [].{
 	decode_a255 = |v| Decode.within_depth(v, read_value_a255)
 
 	read_value_a255 : Value -> Try(A255, Decode.Error)
-	read_value_a255 = |v| read_value_a254(v)
+	read_value_a255 = |v| read_value_a0(v)
 
 	encode_a255 : A255, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a255 = |v, e| encode_a254(v, e)
+	encode_a255 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A256`.
 	A256 : A255
@@ -4684,10 +4684,10 @@ Compiled := [].{
 	decode_a256 = |v| Decode.within_depth(v, read_value_a256)
 
 	read_value_a256 : Value -> Try(A256, Decode.Error)
-	read_value_a256 = |v| read_value_a255(v)
+	read_value_a256 = |v| read_value_a0(v)
 
 	encode_a256 : A256, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a256 = |v, e| encode_a255(v, e)
+	encode_a256 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A257`.
 	A257 : A256
@@ -4696,10 +4696,10 @@ Compiled := [].{
 	decode_a257 = |v| Decode.within_depth(v, read_value_a257)
 
 	read_value_a257 : Value -> Try(A257, Decode.Error)
-	read_value_a257 = |v| read_value_a256(v)
+	read_value_a257 = |v| read_value_a0(v)
 
 	encode_a257 : A257, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a257 = |v, e| encode_a256(v, e)
+	encode_a257 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A258`.
 	A258 : A257
@@ -4708,10 +4708,10 @@ Compiled := [].{
 	decode_a258 = |v| Decode.within_depth(v, read_value_a258)
 
 	read_value_a258 : Value -> Try(A258, Decode.Error)
-	read_value_a258 = |v| read_value_a257(v)
+	read_value_a258 = |v| read_value_a0(v)
 
 	encode_a258 : A258, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a258 = |v, e| encode_a257(v, e)
+	encode_a258 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A259`.
 	A259 : A258
@@ -4720,10 +4720,10 @@ Compiled := [].{
 	decode_a259 = |v| Decode.within_depth(v, read_value_a259)
 
 	read_value_a259 : Value -> Try(A259, Decode.Error)
-	read_value_a259 = |v| read_value_a258(v)
+	read_value_a259 = |v| read_value_a0(v)
 
 	encode_a259 : A259, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a259 = |v, e| encode_a258(v, e)
+	encode_a259 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A260`.
 	A260 : A259
@@ -4732,10 +4732,10 @@ Compiled := [].{
 	decode_a260 = |v| Decode.within_depth(v, read_value_a260)
 
 	read_value_a260 : Value -> Try(A260, Decode.Error)
-	read_value_a260 = |v| read_value_a259(v)
+	read_value_a260 = |v| read_value_a0(v)
 
 	encode_a260 : A260, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a260 = |v, e| encode_a259(v, e)
+	encode_a260 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A261`.
 	A261 : A260
@@ -4744,10 +4744,10 @@ Compiled := [].{
 	decode_a261 = |v| Decode.within_depth(v, read_value_a261)
 
 	read_value_a261 : Value -> Try(A261, Decode.Error)
-	read_value_a261 = |v| read_value_a260(v)
+	read_value_a261 = |v| read_value_a0(v)
 
 	encode_a261 : A261, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a261 = |v, e| encode_a260(v, e)
+	encode_a261 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A262`.
 	A262 : A261
@@ -4756,10 +4756,10 @@ Compiled := [].{
 	decode_a262 = |v| Decode.within_depth(v, read_value_a262)
 
 	read_value_a262 : Value -> Try(A262, Decode.Error)
-	read_value_a262 = |v| read_value_a261(v)
+	read_value_a262 = |v| read_value_a0(v)
 
 	encode_a262 : A262, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a262 = |v, e| encode_a261(v, e)
+	encode_a262 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A263`.
 	A263 : A262
@@ -4768,10 +4768,10 @@ Compiled := [].{
 	decode_a263 = |v| Decode.within_depth(v, read_value_a263)
 
 	read_value_a263 : Value -> Try(A263, Decode.Error)
-	read_value_a263 = |v| read_value_a262(v)
+	read_value_a263 = |v| read_value_a0(v)
 
 	encode_a263 : A263, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a263 = |v, e| encode_a262(v, e)
+	encode_a263 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A264`.
 	A264 : A263
@@ -4780,10 +4780,10 @@ Compiled := [].{
 	decode_a264 = |v| Decode.within_depth(v, read_value_a264)
 
 	read_value_a264 : Value -> Try(A264, Decode.Error)
-	read_value_a264 = |v| read_value_a263(v)
+	read_value_a264 = |v| read_value_a0(v)
 
 	encode_a264 : A264, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a264 = |v, e| encode_a263(v, e)
+	encode_a264 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A265`.
 	A265 : A264
@@ -4792,10 +4792,10 @@ Compiled := [].{
 	decode_a265 = |v| Decode.within_depth(v, read_value_a265)
 
 	read_value_a265 : Value -> Try(A265, Decode.Error)
-	read_value_a265 = |v| read_value_a264(v)
+	read_value_a265 = |v| read_value_a0(v)
 
 	encode_a265 : A265, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a265 = |v, e| encode_a264(v, e)
+	encode_a265 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A266`.
 	A266 : A265
@@ -4804,10 +4804,10 @@ Compiled := [].{
 	decode_a266 = |v| Decode.within_depth(v, read_value_a266)
 
 	read_value_a266 : Value -> Try(A266, Decode.Error)
-	read_value_a266 = |v| read_value_a265(v)
+	read_value_a266 = |v| read_value_a0(v)
 
 	encode_a266 : A266, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a266 = |v, e| encode_a265(v, e)
+	encode_a266 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A267`.
 	A267 : A266
@@ -4816,10 +4816,10 @@ Compiled := [].{
 	decode_a267 = |v| Decode.within_depth(v, read_value_a267)
 
 	read_value_a267 : Value -> Try(A267, Decode.Error)
-	read_value_a267 = |v| read_value_a266(v)
+	read_value_a267 = |v| read_value_a0(v)
 
 	encode_a267 : A267, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a267 = |v, e| encode_a266(v, e)
+	encode_a267 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A268`.
 	A268 : A267
@@ -4828,10 +4828,10 @@ Compiled := [].{
 	decode_a268 = |v| Decode.within_depth(v, read_value_a268)
 
 	read_value_a268 : Value -> Try(A268, Decode.Error)
-	read_value_a268 = |v| read_value_a267(v)
+	read_value_a268 = |v| read_value_a0(v)
 
 	encode_a268 : A268, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a268 = |v, e| encode_a267(v, e)
+	encode_a268 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A269`.
 	A269 : A268
@@ -4840,10 +4840,10 @@ Compiled := [].{
 	decode_a269 = |v| Decode.within_depth(v, read_value_a269)
 
 	read_value_a269 : Value -> Try(A269, Decode.Error)
-	read_value_a269 = |v| read_value_a268(v)
+	read_value_a269 = |v| read_value_a0(v)
 
 	encode_a269 : A269, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a269 = |v, e| encode_a268(v, e)
+	encode_a269 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A270`.
 	A270 : A269
@@ -4852,10 +4852,10 @@ Compiled := [].{
 	decode_a270 = |v| Decode.within_depth(v, read_value_a270)
 
 	read_value_a270 : Value -> Try(A270, Decode.Error)
-	read_value_a270 = |v| read_value_a269(v)
+	read_value_a270 = |v| read_value_a0(v)
 
 	encode_a270 : A270, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a270 = |v, e| encode_a269(v, e)
+	encode_a270 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A271`.
 	A271 : A270
@@ -4864,10 +4864,10 @@ Compiled := [].{
 	decode_a271 = |v| Decode.within_depth(v, read_value_a271)
 
 	read_value_a271 : Value -> Try(A271, Decode.Error)
-	read_value_a271 = |v| read_value_a270(v)
+	read_value_a271 = |v| read_value_a0(v)
 
 	encode_a271 : A271, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a271 = |v, e| encode_a270(v, e)
+	encode_a271 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A272`.
 	A272 : A271
@@ -4876,10 +4876,10 @@ Compiled := [].{
 	decode_a272 = |v| Decode.within_depth(v, read_value_a272)
 
 	read_value_a272 : Value -> Try(A272, Decode.Error)
-	read_value_a272 = |v| read_value_a271(v)
+	read_value_a272 = |v| read_value_a0(v)
 
 	encode_a272 : A272, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a272 = |v, e| encode_a271(v, e)
+	encode_a272 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A273`.
 	A273 : A272
@@ -4888,10 +4888,10 @@ Compiled := [].{
 	decode_a273 = |v| Decode.within_depth(v, read_value_a273)
 
 	read_value_a273 : Value -> Try(A273, Decode.Error)
-	read_value_a273 = |v| read_value_a272(v)
+	read_value_a273 = |v| read_value_a0(v)
 
 	encode_a273 : A273, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a273 = |v, e| encode_a272(v, e)
+	encode_a273 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A274`.
 	A274 : A273
@@ -4900,10 +4900,10 @@ Compiled := [].{
 	decode_a274 = |v| Decode.within_depth(v, read_value_a274)
 
 	read_value_a274 : Value -> Try(A274, Decode.Error)
-	read_value_a274 = |v| read_value_a273(v)
+	read_value_a274 = |v| read_value_a0(v)
 
 	encode_a274 : A274, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a274 = |v, e| encode_a273(v, e)
+	encode_a274 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A275`.
 	A275 : A274
@@ -4912,10 +4912,10 @@ Compiled := [].{
 	decode_a275 = |v| Decode.within_depth(v, read_value_a275)
 
 	read_value_a275 : Value -> Try(A275, Decode.Error)
-	read_value_a275 = |v| read_value_a274(v)
+	read_value_a275 = |v| read_value_a0(v)
 
 	encode_a275 : A275, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a275 = |v, e| encode_a274(v, e)
+	encode_a275 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A276`.
 	A276 : A275
@@ -4924,10 +4924,10 @@ Compiled := [].{
 	decode_a276 = |v| Decode.within_depth(v, read_value_a276)
 
 	read_value_a276 : Value -> Try(A276, Decode.Error)
-	read_value_a276 = |v| read_value_a275(v)
+	read_value_a276 = |v| read_value_a0(v)
 
 	encode_a276 : A276, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a276 = |v, e| encode_a275(v, e)
+	encode_a276 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A277`.
 	A277 : A276
@@ -4936,10 +4936,10 @@ Compiled := [].{
 	decode_a277 = |v| Decode.within_depth(v, read_value_a277)
 
 	read_value_a277 : Value -> Try(A277, Decode.Error)
-	read_value_a277 = |v| read_value_a276(v)
+	read_value_a277 = |v| read_value_a0(v)
 
 	encode_a277 : A277, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a277 = |v, e| encode_a276(v, e)
+	encode_a277 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A278`.
 	A278 : A277
@@ -4948,10 +4948,10 @@ Compiled := [].{
 	decode_a278 = |v| Decode.within_depth(v, read_value_a278)
 
 	read_value_a278 : Value -> Try(A278, Decode.Error)
-	read_value_a278 = |v| read_value_a277(v)
+	read_value_a278 = |v| read_value_a0(v)
 
 	encode_a278 : A278, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a278 = |v, e| encode_a277(v, e)
+	encode_a278 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A279`.
 	A279 : A278
@@ -4960,10 +4960,10 @@ Compiled := [].{
 	decode_a279 = |v| Decode.within_depth(v, read_value_a279)
 
 	read_value_a279 : Value -> Try(A279, Decode.Error)
-	read_value_a279 = |v| read_value_a278(v)
+	read_value_a279 = |v| read_value_a0(v)
 
 	encode_a279 : A279, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a279 = |v, e| encode_a278(v, e)
+	encode_a279 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A280`.
 	A280 : A279
@@ -4972,10 +4972,10 @@ Compiled := [].{
 	decode_a280 = |v| Decode.within_depth(v, read_value_a280)
 
 	read_value_a280 : Value -> Try(A280, Decode.Error)
-	read_value_a280 = |v| read_value_a279(v)
+	read_value_a280 = |v| read_value_a0(v)
 
 	encode_a280 : A280, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a280 = |v, e| encode_a279(v, e)
+	encode_a280 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A281`.
 	A281 : A280
@@ -4984,10 +4984,10 @@ Compiled := [].{
 	decode_a281 = |v| Decode.within_depth(v, read_value_a281)
 
 	read_value_a281 : Value -> Try(A281, Decode.Error)
-	read_value_a281 = |v| read_value_a280(v)
+	read_value_a281 = |v| read_value_a0(v)
 
 	encode_a281 : A281, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a281 = |v, e| encode_a280(v, e)
+	encode_a281 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A282`.
 	A282 : A281
@@ -4996,10 +4996,10 @@ Compiled := [].{
 	decode_a282 = |v| Decode.within_depth(v, read_value_a282)
 
 	read_value_a282 : Value -> Try(A282, Decode.Error)
-	read_value_a282 = |v| read_value_a281(v)
+	read_value_a282 = |v| read_value_a0(v)
 
 	encode_a282 : A282, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a282 = |v, e| encode_a281(v, e)
+	encode_a282 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A283`.
 	A283 : A282
@@ -5008,10 +5008,10 @@ Compiled := [].{
 	decode_a283 = |v| Decode.within_depth(v, read_value_a283)
 
 	read_value_a283 : Value -> Try(A283, Decode.Error)
-	read_value_a283 = |v| read_value_a282(v)
+	read_value_a283 = |v| read_value_a0(v)
 
 	encode_a283 : A283, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a283 = |v, e| encode_a282(v, e)
+	encode_a283 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A284`.
 	A284 : A283
@@ -5020,10 +5020,10 @@ Compiled := [].{
 	decode_a284 = |v| Decode.within_depth(v, read_value_a284)
 
 	read_value_a284 : Value -> Try(A284, Decode.Error)
-	read_value_a284 = |v| read_value_a283(v)
+	read_value_a284 = |v| read_value_a0(v)
 
 	encode_a284 : A284, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a284 = |v, e| encode_a283(v, e)
+	encode_a284 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A285`.
 	A285 : A284
@@ -5032,10 +5032,10 @@ Compiled := [].{
 	decode_a285 = |v| Decode.within_depth(v, read_value_a285)
 
 	read_value_a285 : Value -> Try(A285, Decode.Error)
-	read_value_a285 = |v| read_value_a284(v)
+	read_value_a285 = |v| read_value_a0(v)
 
 	encode_a285 : A285, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a285 = |v, e| encode_a284(v, e)
+	encode_a285 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A286`.
 	A286 : A285
@@ -5044,10 +5044,10 @@ Compiled := [].{
 	decode_a286 = |v| Decode.within_depth(v, read_value_a286)
 
 	read_value_a286 : Value -> Try(A286, Decode.Error)
-	read_value_a286 = |v| read_value_a285(v)
+	read_value_a286 = |v| read_value_a0(v)
 
 	encode_a286 : A286, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a286 = |v, e| encode_a285(v, e)
+	encode_a286 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A287`.
 	A287 : A286
@@ -5056,10 +5056,10 @@ Compiled := [].{
 	decode_a287 = |v| Decode.within_depth(v, read_value_a287)
 
 	read_value_a287 : Value -> Try(A287, Decode.Error)
-	read_value_a287 = |v| read_value_a286(v)
+	read_value_a287 = |v| read_value_a0(v)
 
 	encode_a287 : A287, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a287 = |v, e| encode_a286(v, e)
+	encode_a287 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A288`.
 	A288 : A287
@@ -5068,10 +5068,10 @@ Compiled := [].{
 	decode_a288 = |v| Decode.within_depth(v, read_value_a288)
 
 	read_value_a288 : Value -> Try(A288, Decode.Error)
-	read_value_a288 = |v| read_value_a287(v)
+	read_value_a288 = |v| read_value_a0(v)
 
 	encode_a288 : A288, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a288 = |v, e| encode_a287(v, e)
+	encode_a288 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A289`.
 	A289 : A288
@@ -5080,10 +5080,10 @@ Compiled := [].{
 	decode_a289 = |v| Decode.within_depth(v, read_value_a289)
 
 	read_value_a289 : Value -> Try(A289, Decode.Error)
-	read_value_a289 = |v| read_value_a288(v)
+	read_value_a289 = |v| read_value_a0(v)
 
 	encode_a289 : A289, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a289 = |v, e| encode_a288(v, e)
+	encode_a289 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A290`.
 	A290 : A289
@@ -5092,10 +5092,10 @@ Compiled := [].{
 	decode_a290 = |v| Decode.within_depth(v, read_value_a290)
 
 	read_value_a290 : Value -> Try(A290, Decode.Error)
-	read_value_a290 = |v| read_value_a289(v)
+	read_value_a290 = |v| read_value_a0(v)
 
 	encode_a290 : A290, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a290 = |v, e| encode_a289(v, e)
+	encode_a290 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A291`.
 	A291 : A290
@@ -5104,10 +5104,10 @@ Compiled := [].{
 	decode_a291 = |v| Decode.within_depth(v, read_value_a291)
 
 	read_value_a291 : Value -> Try(A291, Decode.Error)
-	read_value_a291 = |v| read_value_a290(v)
+	read_value_a291 = |v| read_value_a0(v)
 
 	encode_a291 : A291, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a291 = |v, e| encode_a290(v, e)
+	encode_a291 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A292`.
 	A292 : A291
@@ -5116,10 +5116,10 @@ Compiled := [].{
 	decode_a292 = |v| Decode.within_depth(v, read_value_a292)
 
 	read_value_a292 : Value -> Try(A292, Decode.Error)
-	read_value_a292 = |v| read_value_a291(v)
+	read_value_a292 = |v| read_value_a0(v)
 
 	encode_a292 : A292, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a292 = |v, e| encode_a291(v, e)
+	encode_a292 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A293`.
 	A293 : A292
@@ -5128,10 +5128,10 @@ Compiled := [].{
 	decode_a293 = |v| Decode.within_depth(v, read_value_a293)
 
 	read_value_a293 : Value -> Try(A293, Decode.Error)
-	read_value_a293 = |v| read_value_a292(v)
+	read_value_a293 = |v| read_value_a0(v)
 
 	encode_a293 : A293, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a293 = |v, e| encode_a292(v, e)
+	encode_a293 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A294`.
 	A294 : A293
@@ -5140,10 +5140,10 @@ Compiled := [].{
 	decode_a294 = |v| Decode.within_depth(v, read_value_a294)
 
 	read_value_a294 : Value -> Try(A294, Decode.Error)
-	read_value_a294 = |v| read_value_a293(v)
+	read_value_a294 = |v| read_value_a0(v)
 
 	encode_a294 : A294, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a294 = |v, e| encode_a293(v, e)
+	encode_a294 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A295`.
 	A295 : A294
@@ -5152,10 +5152,10 @@ Compiled := [].{
 	decode_a295 = |v| Decode.within_depth(v, read_value_a295)
 
 	read_value_a295 : Value -> Try(A295, Decode.Error)
-	read_value_a295 = |v| read_value_a294(v)
+	read_value_a295 = |v| read_value_a0(v)
 
 	encode_a295 : A295, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a295 = |v, e| encode_a294(v, e)
+	encode_a295 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A296`.
 	A296 : A295
@@ -5164,10 +5164,10 @@ Compiled := [].{
 	decode_a296 = |v| Decode.within_depth(v, read_value_a296)
 
 	read_value_a296 : Value -> Try(A296, Decode.Error)
-	read_value_a296 = |v| read_value_a295(v)
+	read_value_a296 = |v| read_value_a0(v)
 
 	encode_a296 : A296, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a296 = |v, e| encode_a295(v, e)
+	encode_a296 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A297`.
 	A297 : A296
@@ -5176,10 +5176,10 @@ Compiled := [].{
 	decode_a297 = |v| Decode.within_depth(v, read_value_a297)
 
 	read_value_a297 : Value -> Try(A297, Decode.Error)
-	read_value_a297 = |v| read_value_a296(v)
+	read_value_a297 = |v| read_value_a0(v)
 
 	encode_a297 : A297, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a297 = |v, e| encode_a296(v, e)
+	encode_a297 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A298`.
 	A298 : A297
@@ -5188,10 +5188,10 @@ Compiled := [].{
 	decode_a298 = |v| Decode.within_depth(v, read_value_a298)
 
 	read_value_a298 : Value -> Try(A298, Decode.Error)
-	read_value_a298 = |v| read_value_a297(v)
+	read_value_a298 = |v| read_value_a0(v)
 
 	encode_a298 : A298, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a298 = |v, e| encode_a297(v, e)
+	encode_a298 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A299`.
 	A299 : A298
@@ -5200,10 +5200,10 @@ Compiled := [].{
 	decode_a299 = |v| Decode.within_depth(v, read_value_a299)
 
 	read_value_a299 : Value -> Try(A299, Decode.Error)
-	read_value_a299 = |v| read_value_a298(v)
+	read_value_a299 = |v| read_value_a0(v)
 
 	encode_a299 : A299, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a299 = |v, e| encode_a298(v, e)
+	encode_a299 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#A300`.
 	A300 : A299
@@ -5212,10 +5212,10 @@ Compiled := [].{
 	decode_a300 = |v| Decode.within_depth(v, read_value_a300)
 
 	read_value_a300 : Value -> Try(A300, Decode.Error)
-	read_value_a300 = |v| read_value_a299(v)
+	read_value_a300 = |v| read_value_a0(v)
 
 	encode_a300 : A300, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a300 = |v, e| encode_a299(v, e)
+	encode_a300 = |v, e| encode_a0(v, e)
 
 	## haus type `./compiled#I0`.
 	I0(a) : { x : [Missing, Present(a)] }
@@ -5242,2692 +5242,2692 @@ Compiled := [].{
 	I2(a) : I1(a)
 
 	decode_i2 : Value, (Value -> Try(a, Decode.Error)) -> Try(I2(a), Decode.Error)
-	decode_i2 = |v, decode_a| decode_i1(v, decode_a)
+	decode_i2 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i2 : I2(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i2 = |v, e, encode_a| encode_i1(v, e, encode_a)
+	encode_i2 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I3`.
 	I3(a) : I2(a)
 
 	decode_i3 : Value, (Value -> Try(a, Decode.Error)) -> Try(I3(a), Decode.Error)
-	decode_i3 = |v, decode_a| decode_i2(v, decode_a)
+	decode_i3 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i3 : I3(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i3 = |v, e, encode_a| encode_i2(v, e, encode_a)
+	encode_i3 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I4`.
 	I4(a) : I3(a)
 
 	decode_i4 : Value, (Value -> Try(a, Decode.Error)) -> Try(I4(a), Decode.Error)
-	decode_i4 = |v, decode_a| decode_i3(v, decode_a)
+	decode_i4 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i4 : I4(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i4 = |v, e, encode_a| encode_i3(v, e, encode_a)
+	encode_i4 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I5`.
 	I5(a) : I4(a)
 
 	decode_i5 : Value, (Value -> Try(a, Decode.Error)) -> Try(I5(a), Decode.Error)
-	decode_i5 = |v, decode_a| decode_i4(v, decode_a)
+	decode_i5 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i5 : I5(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i5 = |v, e, encode_a| encode_i4(v, e, encode_a)
+	encode_i5 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I6`.
 	I6(a) : I5(a)
 
 	decode_i6 : Value, (Value -> Try(a, Decode.Error)) -> Try(I6(a), Decode.Error)
-	decode_i6 = |v, decode_a| decode_i5(v, decode_a)
+	decode_i6 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i6 : I6(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i6 = |v, e, encode_a| encode_i5(v, e, encode_a)
+	encode_i6 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I7`.
 	I7(a) : I6(a)
 
 	decode_i7 : Value, (Value -> Try(a, Decode.Error)) -> Try(I7(a), Decode.Error)
-	decode_i7 = |v, decode_a| decode_i6(v, decode_a)
+	decode_i7 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i7 : I7(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i7 = |v, e, encode_a| encode_i6(v, e, encode_a)
+	encode_i7 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I8`.
 	I8_(a) : I7(a)
 
 	decode_i8 : Value, (Value -> Try(a, Decode.Error)) -> Try(I8_(a), Decode.Error)
-	decode_i8 = |v, decode_a| decode_i7(v, decode_a)
+	decode_i8 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i8 : I8_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i8 = |v, e, encode_a| encode_i7(v, e, encode_a)
+	encode_i8 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I9`.
 	I9(a) : I8_(a)
 
 	decode_i9 : Value, (Value -> Try(a, Decode.Error)) -> Try(I9(a), Decode.Error)
-	decode_i9 = |v, decode_a| decode_i8(v, decode_a)
+	decode_i9 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i9 : I9(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i9 = |v, e, encode_a| encode_i8(v, e, encode_a)
+	encode_i9 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I10`.
 	I10(a) : I9(a)
 
 	decode_i10 : Value, (Value -> Try(a, Decode.Error)) -> Try(I10(a), Decode.Error)
-	decode_i10 = |v, decode_a| decode_i9(v, decode_a)
+	decode_i10 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i10 : I10(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i10 = |v, e, encode_a| encode_i9(v, e, encode_a)
+	encode_i10 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I11`.
 	I11(a) : I10(a)
 
 	decode_i11 : Value, (Value -> Try(a, Decode.Error)) -> Try(I11(a), Decode.Error)
-	decode_i11 = |v, decode_a| decode_i10(v, decode_a)
+	decode_i11 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i11 : I11(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i11 = |v, e, encode_a| encode_i10(v, e, encode_a)
+	encode_i11 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I12`.
 	I12(a) : I11(a)
 
 	decode_i12 : Value, (Value -> Try(a, Decode.Error)) -> Try(I12(a), Decode.Error)
-	decode_i12 = |v, decode_a| decode_i11(v, decode_a)
+	decode_i12 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i12 : I12(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i12 = |v, e, encode_a| encode_i11(v, e, encode_a)
+	encode_i12 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I13`.
 	I13(a) : I12(a)
 
 	decode_i13 : Value, (Value -> Try(a, Decode.Error)) -> Try(I13(a), Decode.Error)
-	decode_i13 = |v, decode_a| decode_i12(v, decode_a)
+	decode_i13 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i13 : I13(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i13 = |v, e, encode_a| encode_i12(v, e, encode_a)
+	encode_i13 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I14`.
 	I14(a) : I13(a)
 
 	decode_i14 : Value, (Value -> Try(a, Decode.Error)) -> Try(I14(a), Decode.Error)
-	decode_i14 = |v, decode_a| decode_i13(v, decode_a)
+	decode_i14 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i14 : I14(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i14 = |v, e, encode_a| encode_i13(v, e, encode_a)
+	encode_i14 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I15`.
 	I15(a) : I14(a)
 
 	decode_i15 : Value, (Value -> Try(a, Decode.Error)) -> Try(I15(a), Decode.Error)
-	decode_i15 = |v, decode_a| decode_i14(v, decode_a)
+	decode_i15 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i15 : I15(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i15 = |v, e, encode_a| encode_i14(v, e, encode_a)
+	encode_i15 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I16`.
 	I16_(a) : I15(a)
 
 	decode_i16 : Value, (Value -> Try(a, Decode.Error)) -> Try(I16_(a), Decode.Error)
-	decode_i16 = |v, decode_a| decode_i15(v, decode_a)
+	decode_i16 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i16 : I16_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i16 = |v, e, encode_a| encode_i15(v, e, encode_a)
+	encode_i16 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I17`.
 	I17(a) : I16_(a)
 
 	decode_i17 : Value, (Value -> Try(a, Decode.Error)) -> Try(I17(a), Decode.Error)
-	decode_i17 = |v, decode_a| decode_i16(v, decode_a)
+	decode_i17 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i17 : I17(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i17 = |v, e, encode_a| encode_i16(v, e, encode_a)
+	encode_i17 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I18`.
 	I18(a) : I17(a)
 
 	decode_i18 : Value, (Value -> Try(a, Decode.Error)) -> Try(I18(a), Decode.Error)
-	decode_i18 = |v, decode_a| decode_i17(v, decode_a)
+	decode_i18 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i18 : I18(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i18 = |v, e, encode_a| encode_i17(v, e, encode_a)
+	encode_i18 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I19`.
 	I19(a) : I18(a)
 
 	decode_i19 : Value, (Value -> Try(a, Decode.Error)) -> Try(I19(a), Decode.Error)
-	decode_i19 = |v, decode_a| decode_i18(v, decode_a)
+	decode_i19 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i19 : I19(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i19 = |v, e, encode_a| encode_i18(v, e, encode_a)
+	encode_i19 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I20`.
 	I20(a) : I19(a)
 
 	decode_i20 : Value, (Value -> Try(a, Decode.Error)) -> Try(I20(a), Decode.Error)
-	decode_i20 = |v, decode_a| decode_i19(v, decode_a)
+	decode_i20 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i20 : I20(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i20 = |v, e, encode_a| encode_i19(v, e, encode_a)
+	encode_i20 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I21`.
 	I21(a) : I20(a)
 
 	decode_i21 : Value, (Value -> Try(a, Decode.Error)) -> Try(I21(a), Decode.Error)
-	decode_i21 = |v, decode_a| decode_i20(v, decode_a)
+	decode_i21 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i21 : I21(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i21 = |v, e, encode_a| encode_i20(v, e, encode_a)
+	encode_i21 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I22`.
 	I22(a) : I21(a)
 
 	decode_i22 : Value, (Value -> Try(a, Decode.Error)) -> Try(I22(a), Decode.Error)
-	decode_i22 = |v, decode_a| decode_i21(v, decode_a)
+	decode_i22 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i22 : I22(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i22 = |v, e, encode_a| encode_i21(v, e, encode_a)
+	encode_i22 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I23`.
 	I23(a) : I22(a)
 
 	decode_i23 : Value, (Value -> Try(a, Decode.Error)) -> Try(I23(a), Decode.Error)
-	decode_i23 = |v, decode_a| decode_i22(v, decode_a)
+	decode_i23 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i23 : I23(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i23 = |v, e, encode_a| encode_i22(v, e, encode_a)
+	encode_i23 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I24`.
 	I24(a) : I23(a)
 
 	decode_i24 : Value, (Value -> Try(a, Decode.Error)) -> Try(I24(a), Decode.Error)
-	decode_i24 = |v, decode_a| decode_i23(v, decode_a)
+	decode_i24 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i24 : I24(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i24 = |v, e, encode_a| encode_i23(v, e, encode_a)
+	encode_i24 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I25`.
 	I25(a) : I24(a)
 
 	decode_i25 : Value, (Value -> Try(a, Decode.Error)) -> Try(I25(a), Decode.Error)
-	decode_i25 = |v, decode_a| decode_i24(v, decode_a)
+	decode_i25 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i25 : I25(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i25 = |v, e, encode_a| encode_i24(v, e, encode_a)
+	encode_i25 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I26`.
 	I26(a) : I25(a)
 
 	decode_i26 : Value, (Value -> Try(a, Decode.Error)) -> Try(I26(a), Decode.Error)
-	decode_i26 = |v, decode_a| decode_i25(v, decode_a)
+	decode_i26 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i26 : I26(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i26 = |v, e, encode_a| encode_i25(v, e, encode_a)
+	encode_i26 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I27`.
 	I27(a) : I26(a)
 
 	decode_i27 : Value, (Value -> Try(a, Decode.Error)) -> Try(I27(a), Decode.Error)
-	decode_i27 = |v, decode_a| decode_i26(v, decode_a)
+	decode_i27 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i27 : I27(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i27 = |v, e, encode_a| encode_i26(v, e, encode_a)
+	encode_i27 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I28`.
 	I28(a) : I27(a)
 
 	decode_i28 : Value, (Value -> Try(a, Decode.Error)) -> Try(I28(a), Decode.Error)
-	decode_i28 = |v, decode_a| decode_i27(v, decode_a)
+	decode_i28 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i28 : I28(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i28 = |v, e, encode_a| encode_i27(v, e, encode_a)
+	encode_i28 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I29`.
 	I29(a) : I28(a)
 
 	decode_i29 : Value, (Value -> Try(a, Decode.Error)) -> Try(I29(a), Decode.Error)
-	decode_i29 = |v, decode_a| decode_i28(v, decode_a)
+	decode_i29 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i29 : I29(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i29 = |v, e, encode_a| encode_i28(v, e, encode_a)
+	encode_i29 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I30`.
 	I30(a) : I29(a)
 
 	decode_i30 : Value, (Value -> Try(a, Decode.Error)) -> Try(I30(a), Decode.Error)
-	decode_i30 = |v, decode_a| decode_i29(v, decode_a)
+	decode_i30 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i30 : I30(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i30 = |v, e, encode_a| encode_i29(v, e, encode_a)
+	encode_i30 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I31`.
 	I31(a) : I30(a)
 
 	decode_i31 : Value, (Value -> Try(a, Decode.Error)) -> Try(I31(a), Decode.Error)
-	decode_i31 = |v, decode_a| decode_i30(v, decode_a)
+	decode_i31 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i31 : I31(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i31 = |v, e, encode_a| encode_i30(v, e, encode_a)
+	encode_i31 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I32`.
 	I32_(a) : I31(a)
 
 	decode_i32 : Value, (Value -> Try(a, Decode.Error)) -> Try(I32_(a), Decode.Error)
-	decode_i32 = |v, decode_a| decode_i31(v, decode_a)
+	decode_i32 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i32 : I32_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i32 = |v, e, encode_a| encode_i31(v, e, encode_a)
+	encode_i32 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I33`.
 	I33(a) : I32_(a)
 
 	decode_i33 : Value, (Value -> Try(a, Decode.Error)) -> Try(I33(a), Decode.Error)
-	decode_i33 = |v, decode_a| decode_i32(v, decode_a)
+	decode_i33 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i33 : I33(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i33 = |v, e, encode_a| encode_i32(v, e, encode_a)
+	encode_i33 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I34`.
 	I34(a) : I33(a)
 
 	decode_i34 : Value, (Value -> Try(a, Decode.Error)) -> Try(I34(a), Decode.Error)
-	decode_i34 = |v, decode_a| decode_i33(v, decode_a)
+	decode_i34 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i34 : I34(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i34 = |v, e, encode_a| encode_i33(v, e, encode_a)
+	encode_i34 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I35`.
 	I35(a) : I34(a)
 
 	decode_i35 : Value, (Value -> Try(a, Decode.Error)) -> Try(I35(a), Decode.Error)
-	decode_i35 = |v, decode_a| decode_i34(v, decode_a)
+	decode_i35 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i35 : I35(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i35 = |v, e, encode_a| encode_i34(v, e, encode_a)
+	encode_i35 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I36`.
 	I36(a) : I35(a)
 
 	decode_i36 : Value, (Value -> Try(a, Decode.Error)) -> Try(I36(a), Decode.Error)
-	decode_i36 = |v, decode_a| decode_i35(v, decode_a)
+	decode_i36 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i36 : I36(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i36 = |v, e, encode_a| encode_i35(v, e, encode_a)
+	encode_i36 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I37`.
 	I37(a) : I36(a)
 
 	decode_i37 : Value, (Value -> Try(a, Decode.Error)) -> Try(I37(a), Decode.Error)
-	decode_i37 = |v, decode_a| decode_i36(v, decode_a)
+	decode_i37 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i37 : I37(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i37 = |v, e, encode_a| encode_i36(v, e, encode_a)
+	encode_i37 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I38`.
 	I38(a) : I37(a)
 
 	decode_i38 : Value, (Value -> Try(a, Decode.Error)) -> Try(I38(a), Decode.Error)
-	decode_i38 = |v, decode_a| decode_i37(v, decode_a)
+	decode_i38 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i38 : I38(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i38 = |v, e, encode_a| encode_i37(v, e, encode_a)
+	encode_i38 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I39`.
 	I39(a) : I38(a)
 
 	decode_i39 : Value, (Value -> Try(a, Decode.Error)) -> Try(I39(a), Decode.Error)
-	decode_i39 = |v, decode_a| decode_i38(v, decode_a)
+	decode_i39 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i39 : I39(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i39 = |v, e, encode_a| encode_i38(v, e, encode_a)
+	encode_i39 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I40`.
 	I40(a) : I39(a)
 
 	decode_i40 : Value, (Value -> Try(a, Decode.Error)) -> Try(I40(a), Decode.Error)
-	decode_i40 = |v, decode_a| decode_i39(v, decode_a)
+	decode_i40 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i40 : I40(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i40 = |v, e, encode_a| encode_i39(v, e, encode_a)
+	encode_i40 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I41`.
 	I41(a) : I40(a)
 
 	decode_i41 : Value, (Value -> Try(a, Decode.Error)) -> Try(I41(a), Decode.Error)
-	decode_i41 = |v, decode_a| decode_i40(v, decode_a)
+	decode_i41 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i41 : I41(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i41 = |v, e, encode_a| encode_i40(v, e, encode_a)
+	encode_i41 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I42`.
 	I42(a) : I41(a)
 
 	decode_i42 : Value, (Value -> Try(a, Decode.Error)) -> Try(I42(a), Decode.Error)
-	decode_i42 = |v, decode_a| decode_i41(v, decode_a)
+	decode_i42 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i42 : I42(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i42 = |v, e, encode_a| encode_i41(v, e, encode_a)
+	encode_i42 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I43`.
 	I43(a) : I42(a)
 
 	decode_i43 : Value, (Value -> Try(a, Decode.Error)) -> Try(I43(a), Decode.Error)
-	decode_i43 = |v, decode_a| decode_i42(v, decode_a)
+	decode_i43 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i43 : I43(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i43 = |v, e, encode_a| encode_i42(v, e, encode_a)
+	encode_i43 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I44`.
 	I44(a) : I43(a)
 
 	decode_i44 : Value, (Value -> Try(a, Decode.Error)) -> Try(I44(a), Decode.Error)
-	decode_i44 = |v, decode_a| decode_i43(v, decode_a)
+	decode_i44 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i44 : I44(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i44 = |v, e, encode_a| encode_i43(v, e, encode_a)
+	encode_i44 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I45`.
 	I45(a) : I44(a)
 
 	decode_i45 : Value, (Value -> Try(a, Decode.Error)) -> Try(I45(a), Decode.Error)
-	decode_i45 = |v, decode_a| decode_i44(v, decode_a)
+	decode_i45 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i45 : I45(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i45 = |v, e, encode_a| encode_i44(v, e, encode_a)
+	encode_i45 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I46`.
 	I46(a) : I45(a)
 
 	decode_i46 : Value, (Value -> Try(a, Decode.Error)) -> Try(I46(a), Decode.Error)
-	decode_i46 = |v, decode_a| decode_i45(v, decode_a)
+	decode_i46 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i46 : I46(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i46 = |v, e, encode_a| encode_i45(v, e, encode_a)
+	encode_i46 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I47`.
 	I47(a) : I46(a)
 
 	decode_i47 : Value, (Value -> Try(a, Decode.Error)) -> Try(I47(a), Decode.Error)
-	decode_i47 = |v, decode_a| decode_i46(v, decode_a)
+	decode_i47 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i47 : I47(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i47 = |v, e, encode_a| encode_i46(v, e, encode_a)
+	encode_i47 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I48`.
 	I48(a) : I47(a)
 
 	decode_i48 : Value, (Value -> Try(a, Decode.Error)) -> Try(I48(a), Decode.Error)
-	decode_i48 = |v, decode_a| decode_i47(v, decode_a)
+	decode_i48 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i48 : I48(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i48 = |v, e, encode_a| encode_i47(v, e, encode_a)
+	encode_i48 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I49`.
 	I49(a) : I48(a)
 
 	decode_i49 : Value, (Value -> Try(a, Decode.Error)) -> Try(I49(a), Decode.Error)
-	decode_i49 = |v, decode_a| decode_i48(v, decode_a)
+	decode_i49 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i49 : I49(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i49 = |v, e, encode_a| encode_i48(v, e, encode_a)
+	encode_i49 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I50`.
 	I50(a) : I49(a)
 
 	decode_i50 : Value, (Value -> Try(a, Decode.Error)) -> Try(I50(a), Decode.Error)
-	decode_i50 = |v, decode_a| decode_i49(v, decode_a)
+	decode_i50 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i50 : I50(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i50 = |v, e, encode_a| encode_i49(v, e, encode_a)
+	encode_i50 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I51`.
 	I51(a) : I50(a)
 
 	decode_i51 : Value, (Value -> Try(a, Decode.Error)) -> Try(I51(a), Decode.Error)
-	decode_i51 = |v, decode_a| decode_i50(v, decode_a)
+	decode_i51 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i51 : I51(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i51 = |v, e, encode_a| encode_i50(v, e, encode_a)
+	encode_i51 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I52`.
 	I52(a) : I51(a)
 
 	decode_i52 : Value, (Value -> Try(a, Decode.Error)) -> Try(I52(a), Decode.Error)
-	decode_i52 = |v, decode_a| decode_i51(v, decode_a)
+	decode_i52 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i52 : I52(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i52 = |v, e, encode_a| encode_i51(v, e, encode_a)
+	encode_i52 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I53`.
 	I53(a) : I52(a)
 
 	decode_i53 : Value, (Value -> Try(a, Decode.Error)) -> Try(I53(a), Decode.Error)
-	decode_i53 = |v, decode_a| decode_i52(v, decode_a)
+	decode_i53 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i53 : I53(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i53 = |v, e, encode_a| encode_i52(v, e, encode_a)
+	encode_i53 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I54`.
 	I54(a) : I53(a)
 
 	decode_i54 : Value, (Value -> Try(a, Decode.Error)) -> Try(I54(a), Decode.Error)
-	decode_i54 = |v, decode_a| decode_i53(v, decode_a)
+	decode_i54 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i54 : I54(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i54 = |v, e, encode_a| encode_i53(v, e, encode_a)
+	encode_i54 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I55`.
 	I55(a) : I54(a)
 
 	decode_i55 : Value, (Value -> Try(a, Decode.Error)) -> Try(I55(a), Decode.Error)
-	decode_i55 = |v, decode_a| decode_i54(v, decode_a)
+	decode_i55 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i55 : I55(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i55 = |v, e, encode_a| encode_i54(v, e, encode_a)
+	encode_i55 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I56`.
 	I56(a) : I55(a)
 
 	decode_i56 : Value, (Value -> Try(a, Decode.Error)) -> Try(I56(a), Decode.Error)
-	decode_i56 = |v, decode_a| decode_i55(v, decode_a)
+	decode_i56 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i56 : I56(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i56 = |v, e, encode_a| encode_i55(v, e, encode_a)
+	encode_i56 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I57`.
 	I57(a) : I56(a)
 
 	decode_i57 : Value, (Value -> Try(a, Decode.Error)) -> Try(I57(a), Decode.Error)
-	decode_i57 = |v, decode_a| decode_i56(v, decode_a)
+	decode_i57 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i57 : I57(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i57 = |v, e, encode_a| encode_i56(v, e, encode_a)
+	encode_i57 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I58`.
 	I58(a) : I57(a)
 
 	decode_i58 : Value, (Value -> Try(a, Decode.Error)) -> Try(I58(a), Decode.Error)
-	decode_i58 = |v, decode_a| decode_i57(v, decode_a)
+	decode_i58 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i58 : I58(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i58 = |v, e, encode_a| encode_i57(v, e, encode_a)
+	encode_i58 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I59`.
 	I59(a) : I58(a)
 
 	decode_i59 : Value, (Value -> Try(a, Decode.Error)) -> Try(I59(a), Decode.Error)
-	decode_i59 = |v, decode_a| decode_i58(v, decode_a)
+	decode_i59 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i59 : I59(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i59 = |v, e, encode_a| encode_i58(v, e, encode_a)
+	encode_i59 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I60`.
 	I60(a) : I59(a)
 
 	decode_i60 : Value, (Value -> Try(a, Decode.Error)) -> Try(I60(a), Decode.Error)
-	decode_i60 = |v, decode_a| decode_i59(v, decode_a)
+	decode_i60 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i60 : I60(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i60 = |v, e, encode_a| encode_i59(v, e, encode_a)
+	encode_i60 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I61`.
 	I61(a) : I60(a)
 
 	decode_i61 : Value, (Value -> Try(a, Decode.Error)) -> Try(I61(a), Decode.Error)
-	decode_i61 = |v, decode_a| decode_i60(v, decode_a)
+	decode_i61 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i61 : I61(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i61 = |v, e, encode_a| encode_i60(v, e, encode_a)
+	encode_i61 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I62`.
 	I62(a) : I61(a)
 
 	decode_i62 : Value, (Value -> Try(a, Decode.Error)) -> Try(I62(a), Decode.Error)
-	decode_i62 = |v, decode_a| decode_i61(v, decode_a)
+	decode_i62 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i62 : I62(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i62 = |v, e, encode_a| encode_i61(v, e, encode_a)
+	encode_i62 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I63`.
 	I63(a) : I62(a)
 
 	decode_i63 : Value, (Value -> Try(a, Decode.Error)) -> Try(I63(a), Decode.Error)
-	decode_i63 = |v, decode_a| decode_i62(v, decode_a)
+	decode_i63 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i63 : I63(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i63 = |v, e, encode_a| encode_i62(v, e, encode_a)
+	encode_i63 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I64`.
 	I64_(a) : I63(a)
 
 	decode_i64 : Value, (Value -> Try(a, Decode.Error)) -> Try(I64_(a), Decode.Error)
-	decode_i64 = |v, decode_a| decode_i63(v, decode_a)
+	decode_i64 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i64 : I64_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i64 = |v, e, encode_a| encode_i63(v, e, encode_a)
+	encode_i64 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I65`.
 	I65(a) : I64_(a)
 
 	decode_i65 : Value, (Value -> Try(a, Decode.Error)) -> Try(I65(a), Decode.Error)
-	decode_i65 = |v, decode_a| decode_i64(v, decode_a)
+	decode_i65 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i65 : I65(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i65 = |v, e, encode_a| encode_i64(v, e, encode_a)
+	encode_i65 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I66`.
 	I66(a) : I65(a)
 
 	decode_i66 : Value, (Value -> Try(a, Decode.Error)) -> Try(I66(a), Decode.Error)
-	decode_i66 = |v, decode_a| decode_i65(v, decode_a)
+	decode_i66 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i66 : I66(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i66 = |v, e, encode_a| encode_i65(v, e, encode_a)
+	encode_i66 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I67`.
 	I67(a) : I66(a)
 
 	decode_i67 : Value, (Value -> Try(a, Decode.Error)) -> Try(I67(a), Decode.Error)
-	decode_i67 = |v, decode_a| decode_i66(v, decode_a)
+	decode_i67 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i67 : I67(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i67 = |v, e, encode_a| encode_i66(v, e, encode_a)
+	encode_i67 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I68`.
 	I68(a) : I67(a)
 
 	decode_i68 : Value, (Value -> Try(a, Decode.Error)) -> Try(I68(a), Decode.Error)
-	decode_i68 = |v, decode_a| decode_i67(v, decode_a)
+	decode_i68 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i68 : I68(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i68 = |v, e, encode_a| encode_i67(v, e, encode_a)
+	encode_i68 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I69`.
 	I69(a) : I68(a)
 
 	decode_i69 : Value, (Value -> Try(a, Decode.Error)) -> Try(I69(a), Decode.Error)
-	decode_i69 = |v, decode_a| decode_i68(v, decode_a)
+	decode_i69 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i69 : I69(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i69 = |v, e, encode_a| encode_i68(v, e, encode_a)
+	encode_i69 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I70`.
 	I70(a) : I69(a)
 
 	decode_i70 : Value, (Value -> Try(a, Decode.Error)) -> Try(I70(a), Decode.Error)
-	decode_i70 = |v, decode_a| decode_i69(v, decode_a)
+	decode_i70 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i70 : I70(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i70 = |v, e, encode_a| encode_i69(v, e, encode_a)
+	encode_i70 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I71`.
 	I71(a) : I70(a)
 
 	decode_i71 : Value, (Value -> Try(a, Decode.Error)) -> Try(I71(a), Decode.Error)
-	decode_i71 = |v, decode_a| decode_i70(v, decode_a)
+	decode_i71 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i71 : I71(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i71 = |v, e, encode_a| encode_i70(v, e, encode_a)
+	encode_i71 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I72`.
 	I72(a) : I71(a)
 
 	decode_i72 : Value, (Value -> Try(a, Decode.Error)) -> Try(I72(a), Decode.Error)
-	decode_i72 = |v, decode_a| decode_i71(v, decode_a)
+	decode_i72 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i72 : I72(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i72 = |v, e, encode_a| encode_i71(v, e, encode_a)
+	encode_i72 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I73`.
 	I73(a) : I72(a)
 
 	decode_i73 : Value, (Value -> Try(a, Decode.Error)) -> Try(I73(a), Decode.Error)
-	decode_i73 = |v, decode_a| decode_i72(v, decode_a)
+	decode_i73 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i73 : I73(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i73 = |v, e, encode_a| encode_i72(v, e, encode_a)
+	encode_i73 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I74`.
 	I74(a) : I73(a)
 
 	decode_i74 : Value, (Value -> Try(a, Decode.Error)) -> Try(I74(a), Decode.Error)
-	decode_i74 = |v, decode_a| decode_i73(v, decode_a)
+	decode_i74 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i74 : I74(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i74 = |v, e, encode_a| encode_i73(v, e, encode_a)
+	encode_i74 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I75`.
 	I75(a) : I74(a)
 
 	decode_i75 : Value, (Value -> Try(a, Decode.Error)) -> Try(I75(a), Decode.Error)
-	decode_i75 = |v, decode_a| decode_i74(v, decode_a)
+	decode_i75 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i75 : I75(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i75 = |v, e, encode_a| encode_i74(v, e, encode_a)
+	encode_i75 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I76`.
 	I76(a) : I75(a)
 
 	decode_i76 : Value, (Value -> Try(a, Decode.Error)) -> Try(I76(a), Decode.Error)
-	decode_i76 = |v, decode_a| decode_i75(v, decode_a)
+	decode_i76 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i76 : I76(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i76 = |v, e, encode_a| encode_i75(v, e, encode_a)
+	encode_i76 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I77`.
 	I77(a) : I76(a)
 
 	decode_i77 : Value, (Value -> Try(a, Decode.Error)) -> Try(I77(a), Decode.Error)
-	decode_i77 = |v, decode_a| decode_i76(v, decode_a)
+	decode_i77 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i77 : I77(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i77 = |v, e, encode_a| encode_i76(v, e, encode_a)
+	encode_i77 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I78`.
 	I78(a) : I77(a)
 
 	decode_i78 : Value, (Value -> Try(a, Decode.Error)) -> Try(I78(a), Decode.Error)
-	decode_i78 = |v, decode_a| decode_i77(v, decode_a)
+	decode_i78 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i78 : I78(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i78 = |v, e, encode_a| encode_i77(v, e, encode_a)
+	encode_i78 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I79`.
 	I79(a) : I78(a)
 
 	decode_i79 : Value, (Value -> Try(a, Decode.Error)) -> Try(I79(a), Decode.Error)
-	decode_i79 = |v, decode_a| decode_i78(v, decode_a)
+	decode_i79 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i79 : I79(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i79 = |v, e, encode_a| encode_i78(v, e, encode_a)
+	encode_i79 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I80`.
 	I80(a) : I79(a)
 
 	decode_i80 : Value, (Value -> Try(a, Decode.Error)) -> Try(I80(a), Decode.Error)
-	decode_i80 = |v, decode_a| decode_i79(v, decode_a)
+	decode_i80 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i80 : I80(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i80 = |v, e, encode_a| encode_i79(v, e, encode_a)
+	encode_i80 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I81`.
 	I81(a) : I80(a)
 
 	decode_i81 : Value, (Value -> Try(a, Decode.Error)) -> Try(I81(a), Decode.Error)
-	decode_i81 = |v, decode_a| decode_i80(v, decode_a)
+	decode_i81 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i81 : I81(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i81 = |v, e, encode_a| encode_i80(v, e, encode_a)
+	encode_i81 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I82`.
 	I82(a) : I81(a)
 
 	decode_i82 : Value, (Value -> Try(a, Decode.Error)) -> Try(I82(a), Decode.Error)
-	decode_i82 = |v, decode_a| decode_i81(v, decode_a)
+	decode_i82 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i82 : I82(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i82 = |v, e, encode_a| encode_i81(v, e, encode_a)
+	encode_i82 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I83`.
 	I83(a) : I82(a)
 
 	decode_i83 : Value, (Value -> Try(a, Decode.Error)) -> Try(I83(a), Decode.Error)
-	decode_i83 = |v, decode_a| decode_i82(v, decode_a)
+	decode_i83 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i83 : I83(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i83 = |v, e, encode_a| encode_i82(v, e, encode_a)
+	encode_i83 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I84`.
 	I84(a) : I83(a)
 
 	decode_i84 : Value, (Value -> Try(a, Decode.Error)) -> Try(I84(a), Decode.Error)
-	decode_i84 = |v, decode_a| decode_i83(v, decode_a)
+	decode_i84 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i84 : I84(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i84 = |v, e, encode_a| encode_i83(v, e, encode_a)
+	encode_i84 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I85`.
 	I85(a) : I84(a)
 
 	decode_i85 : Value, (Value -> Try(a, Decode.Error)) -> Try(I85(a), Decode.Error)
-	decode_i85 = |v, decode_a| decode_i84(v, decode_a)
+	decode_i85 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i85 : I85(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i85 = |v, e, encode_a| encode_i84(v, e, encode_a)
+	encode_i85 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I86`.
 	I86(a) : I85(a)
 
 	decode_i86 : Value, (Value -> Try(a, Decode.Error)) -> Try(I86(a), Decode.Error)
-	decode_i86 = |v, decode_a| decode_i85(v, decode_a)
+	decode_i86 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i86 : I86(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i86 = |v, e, encode_a| encode_i85(v, e, encode_a)
+	encode_i86 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I87`.
 	I87(a) : I86(a)
 
 	decode_i87 : Value, (Value -> Try(a, Decode.Error)) -> Try(I87(a), Decode.Error)
-	decode_i87 = |v, decode_a| decode_i86(v, decode_a)
+	decode_i87 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i87 : I87(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i87 = |v, e, encode_a| encode_i86(v, e, encode_a)
+	encode_i87 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I88`.
 	I88(a) : I87(a)
 
 	decode_i88 : Value, (Value -> Try(a, Decode.Error)) -> Try(I88(a), Decode.Error)
-	decode_i88 = |v, decode_a| decode_i87(v, decode_a)
+	decode_i88 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i88 : I88(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i88 = |v, e, encode_a| encode_i87(v, e, encode_a)
+	encode_i88 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I89`.
 	I89(a) : I88(a)
 
 	decode_i89 : Value, (Value -> Try(a, Decode.Error)) -> Try(I89(a), Decode.Error)
-	decode_i89 = |v, decode_a| decode_i88(v, decode_a)
+	decode_i89 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i89 : I89(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i89 = |v, e, encode_a| encode_i88(v, e, encode_a)
+	encode_i89 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I90`.
 	I90(a) : I89(a)
 
 	decode_i90 : Value, (Value -> Try(a, Decode.Error)) -> Try(I90(a), Decode.Error)
-	decode_i90 = |v, decode_a| decode_i89(v, decode_a)
+	decode_i90 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i90 : I90(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i90 = |v, e, encode_a| encode_i89(v, e, encode_a)
+	encode_i90 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I91`.
 	I91(a) : I90(a)
 
 	decode_i91 : Value, (Value -> Try(a, Decode.Error)) -> Try(I91(a), Decode.Error)
-	decode_i91 = |v, decode_a| decode_i90(v, decode_a)
+	decode_i91 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i91 : I91(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i91 = |v, e, encode_a| encode_i90(v, e, encode_a)
+	encode_i91 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I92`.
 	I92(a) : I91(a)
 
 	decode_i92 : Value, (Value -> Try(a, Decode.Error)) -> Try(I92(a), Decode.Error)
-	decode_i92 = |v, decode_a| decode_i91(v, decode_a)
+	decode_i92 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i92 : I92(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i92 = |v, e, encode_a| encode_i91(v, e, encode_a)
+	encode_i92 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I93`.
 	I93(a) : I92(a)
 
 	decode_i93 : Value, (Value -> Try(a, Decode.Error)) -> Try(I93(a), Decode.Error)
-	decode_i93 = |v, decode_a| decode_i92(v, decode_a)
+	decode_i93 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i93 : I93(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i93 = |v, e, encode_a| encode_i92(v, e, encode_a)
+	encode_i93 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I94`.
 	I94(a) : I93(a)
 
 	decode_i94 : Value, (Value -> Try(a, Decode.Error)) -> Try(I94(a), Decode.Error)
-	decode_i94 = |v, decode_a| decode_i93(v, decode_a)
+	decode_i94 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i94 : I94(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i94 = |v, e, encode_a| encode_i93(v, e, encode_a)
+	encode_i94 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I95`.
 	I95(a) : I94(a)
 
 	decode_i95 : Value, (Value -> Try(a, Decode.Error)) -> Try(I95(a), Decode.Error)
-	decode_i95 = |v, decode_a| decode_i94(v, decode_a)
+	decode_i95 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i95 : I95(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i95 = |v, e, encode_a| encode_i94(v, e, encode_a)
+	encode_i95 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I96`.
 	I96(a) : I95(a)
 
 	decode_i96 : Value, (Value -> Try(a, Decode.Error)) -> Try(I96(a), Decode.Error)
-	decode_i96 = |v, decode_a| decode_i95(v, decode_a)
+	decode_i96 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i96 : I96(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i96 = |v, e, encode_a| encode_i95(v, e, encode_a)
+	encode_i96 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I97`.
 	I97(a) : I96(a)
 
 	decode_i97 : Value, (Value -> Try(a, Decode.Error)) -> Try(I97(a), Decode.Error)
-	decode_i97 = |v, decode_a| decode_i96(v, decode_a)
+	decode_i97 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i97 : I97(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i97 = |v, e, encode_a| encode_i96(v, e, encode_a)
+	encode_i97 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I98`.
 	I98(a) : I97(a)
 
 	decode_i98 : Value, (Value -> Try(a, Decode.Error)) -> Try(I98(a), Decode.Error)
-	decode_i98 = |v, decode_a| decode_i97(v, decode_a)
+	decode_i98 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i98 : I98(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i98 = |v, e, encode_a| encode_i97(v, e, encode_a)
+	encode_i98 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I99`.
 	I99(a) : I98(a)
 
 	decode_i99 : Value, (Value -> Try(a, Decode.Error)) -> Try(I99(a), Decode.Error)
-	decode_i99 = |v, decode_a| decode_i98(v, decode_a)
+	decode_i99 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i99 : I99(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i99 = |v, e, encode_a| encode_i98(v, e, encode_a)
+	encode_i99 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I100`.
 	I100(a) : I99(a)
 
 	decode_i100 : Value, (Value -> Try(a, Decode.Error)) -> Try(I100(a), Decode.Error)
-	decode_i100 = |v, decode_a| decode_i99(v, decode_a)
+	decode_i100 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i100 : I100(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i100 = |v, e, encode_a| encode_i99(v, e, encode_a)
+	encode_i100 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I101`.
 	I101(a) : I100(a)
 
 	decode_i101 : Value, (Value -> Try(a, Decode.Error)) -> Try(I101(a), Decode.Error)
-	decode_i101 = |v, decode_a| decode_i100(v, decode_a)
+	decode_i101 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i101 : I101(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i101 = |v, e, encode_a| encode_i100(v, e, encode_a)
+	encode_i101 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I102`.
 	I102(a) : I101(a)
 
 	decode_i102 : Value, (Value -> Try(a, Decode.Error)) -> Try(I102(a), Decode.Error)
-	decode_i102 = |v, decode_a| decode_i101(v, decode_a)
+	decode_i102 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i102 : I102(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i102 = |v, e, encode_a| encode_i101(v, e, encode_a)
+	encode_i102 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I103`.
 	I103(a) : I102(a)
 
 	decode_i103 : Value, (Value -> Try(a, Decode.Error)) -> Try(I103(a), Decode.Error)
-	decode_i103 = |v, decode_a| decode_i102(v, decode_a)
+	decode_i103 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i103 : I103(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i103 = |v, e, encode_a| encode_i102(v, e, encode_a)
+	encode_i103 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I104`.
 	I104(a) : I103(a)
 
 	decode_i104 : Value, (Value -> Try(a, Decode.Error)) -> Try(I104(a), Decode.Error)
-	decode_i104 = |v, decode_a| decode_i103(v, decode_a)
+	decode_i104 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i104 : I104(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i104 = |v, e, encode_a| encode_i103(v, e, encode_a)
+	encode_i104 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I105`.
 	I105(a) : I104(a)
 
 	decode_i105 : Value, (Value -> Try(a, Decode.Error)) -> Try(I105(a), Decode.Error)
-	decode_i105 = |v, decode_a| decode_i104(v, decode_a)
+	decode_i105 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i105 : I105(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i105 = |v, e, encode_a| encode_i104(v, e, encode_a)
+	encode_i105 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I106`.
 	I106(a) : I105(a)
 
 	decode_i106 : Value, (Value -> Try(a, Decode.Error)) -> Try(I106(a), Decode.Error)
-	decode_i106 = |v, decode_a| decode_i105(v, decode_a)
+	decode_i106 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i106 : I106(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i106 = |v, e, encode_a| encode_i105(v, e, encode_a)
+	encode_i106 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I107`.
 	I107(a) : I106(a)
 
 	decode_i107 : Value, (Value -> Try(a, Decode.Error)) -> Try(I107(a), Decode.Error)
-	decode_i107 = |v, decode_a| decode_i106(v, decode_a)
+	decode_i107 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i107 : I107(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i107 = |v, e, encode_a| encode_i106(v, e, encode_a)
+	encode_i107 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I108`.
 	I108(a) : I107(a)
 
 	decode_i108 : Value, (Value -> Try(a, Decode.Error)) -> Try(I108(a), Decode.Error)
-	decode_i108 = |v, decode_a| decode_i107(v, decode_a)
+	decode_i108 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i108 : I108(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i108 = |v, e, encode_a| encode_i107(v, e, encode_a)
+	encode_i108 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I109`.
 	I109(a) : I108(a)
 
 	decode_i109 : Value, (Value -> Try(a, Decode.Error)) -> Try(I109(a), Decode.Error)
-	decode_i109 = |v, decode_a| decode_i108(v, decode_a)
+	decode_i109 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i109 : I109(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i109 = |v, e, encode_a| encode_i108(v, e, encode_a)
+	encode_i109 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I110`.
 	I110(a) : I109(a)
 
 	decode_i110 : Value, (Value -> Try(a, Decode.Error)) -> Try(I110(a), Decode.Error)
-	decode_i110 = |v, decode_a| decode_i109(v, decode_a)
+	decode_i110 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i110 : I110(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i110 = |v, e, encode_a| encode_i109(v, e, encode_a)
+	encode_i110 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I111`.
 	I111(a) : I110(a)
 
 	decode_i111 : Value, (Value -> Try(a, Decode.Error)) -> Try(I111(a), Decode.Error)
-	decode_i111 = |v, decode_a| decode_i110(v, decode_a)
+	decode_i111 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i111 : I111(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i111 = |v, e, encode_a| encode_i110(v, e, encode_a)
+	encode_i111 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I112`.
 	I112(a) : I111(a)
 
 	decode_i112 : Value, (Value -> Try(a, Decode.Error)) -> Try(I112(a), Decode.Error)
-	decode_i112 = |v, decode_a| decode_i111(v, decode_a)
+	decode_i112 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i112 : I112(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i112 = |v, e, encode_a| encode_i111(v, e, encode_a)
+	encode_i112 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I113`.
 	I113(a) : I112(a)
 
 	decode_i113 : Value, (Value -> Try(a, Decode.Error)) -> Try(I113(a), Decode.Error)
-	decode_i113 = |v, decode_a| decode_i112(v, decode_a)
+	decode_i113 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i113 : I113(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i113 = |v, e, encode_a| encode_i112(v, e, encode_a)
+	encode_i113 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I114`.
 	I114(a) : I113(a)
 
 	decode_i114 : Value, (Value -> Try(a, Decode.Error)) -> Try(I114(a), Decode.Error)
-	decode_i114 = |v, decode_a| decode_i113(v, decode_a)
+	decode_i114 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i114 : I114(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i114 = |v, e, encode_a| encode_i113(v, e, encode_a)
+	encode_i114 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I115`.
 	I115(a) : I114(a)
 
 	decode_i115 : Value, (Value -> Try(a, Decode.Error)) -> Try(I115(a), Decode.Error)
-	decode_i115 = |v, decode_a| decode_i114(v, decode_a)
+	decode_i115 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i115 : I115(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i115 = |v, e, encode_a| encode_i114(v, e, encode_a)
+	encode_i115 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I116`.
 	I116(a) : I115(a)
 
 	decode_i116 : Value, (Value -> Try(a, Decode.Error)) -> Try(I116(a), Decode.Error)
-	decode_i116 = |v, decode_a| decode_i115(v, decode_a)
+	decode_i116 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i116 : I116(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i116 = |v, e, encode_a| encode_i115(v, e, encode_a)
+	encode_i116 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I117`.
 	I117(a) : I116(a)
 
 	decode_i117 : Value, (Value -> Try(a, Decode.Error)) -> Try(I117(a), Decode.Error)
-	decode_i117 = |v, decode_a| decode_i116(v, decode_a)
+	decode_i117 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i117 : I117(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i117 = |v, e, encode_a| encode_i116(v, e, encode_a)
+	encode_i117 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I118`.
 	I118(a) : I117(a)
 
 	decode_i118 : Value, (Value -> Try(a, Decode.Error)) -> Try(I118(a), Decode.Error)
-	decode_i118 = |v, decode_a| decode_i117(v, decode_a)
+	decode_i118 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i118 : I118(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i118 = |v, e, encode_a| encode_i117(v, e, encode_a)
+	encode_i118 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I119`.
 	I119(a) : I118(a)
 
 	decode_i119 : Value, (Value -> Try(a, Decode.Error)) -> Try(I119(a), Decode.Error)
-	decode_i119 = |v, decode_a| decode_i118(v, decode_a)
+	decode_i119 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i119 : I119(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i119 = |v, e, encode_a| encode_i118(v, e, encode_a)
+	encode_i119 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I120`.
 	I120(a) : I119(a)
 
 	decode_i120 : Value, (Value -> Try(a, Decode.Error)) -> Try(I120(a), Decode.Error)
-	decode_i120 = |v, decode_a| decode_i119(v, decode_a)
+	decode_i120 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i120 : I120(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i120 = |v, e, encode_a| encode_i119(v, e, encode_a)
+	encode_i120 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I121`.
 	I121(a) : I120(a)
 
 	decode_i121 : Value, (Value -> Try(a, Decode.Error)) -> Try(I121(a), Decode.Error)
-	decode_i121 = |v, decode_a| decode_i120(v, decode_a)
+	decode_i121 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i121 : I121(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i121 = |v, e, encode_a| encode_i120(v, e, encode_a)
+	encode_i121 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I122`.
 	I122(a) : I121(a)
 
 	decode_i122 : Value, (Value -> Try(a, Decode.Error)) -> Try(I122(a), Decode.Error)
-	decode_i122 = |v, decode_a| decode_i121(v, decode_a)
+	decode_i122 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i122 : I122(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i122 = |v, e, encode_a| encode_i121(v, e, encode_a)
+	encode_i122 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I123`.
 	I123(a) : I122(a)
 
 	decode_i123 : Value, (Value -> Try(a, Decode.Error)) -> Try(I123(a), Decode.Error)
-	decode_i123 = |v, decode_a| decode_i122(v, decode_a)
+	decode_i123 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i123 : I123(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i123 = |v, e, encode_a| encode_i122(v, e, encode_a)
+	encode_i123 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I124`.
 	I124(a) : I123(a)
 
 	decode_i124 : Value, (Value -> Try(a, Decode.Error)) -> Try(I124(a), Decode.Error)
-	decode_i124 = |v, decode_a| decode_i123(v, decode_a)
+	decode_i124 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i124 : I124(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i124 = |v, e, encode_a| encode_i123(v, e, encode_a)
+	encode_i124 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I125`.
 	I125(a) : I124(a)
 
 	decode_i125 : Value, (Value -> Try(a, Decode.Error)) -> Try(I125(a), Decode.Error)
-	decode_i125 = |v, decode_a| decode_i124(v, decode_a)
+	decode_i125 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i125 : I125(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i125 = |v, e, encode_a| encode_i124(v, e, encode_a)
+	encode_i125 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I126`.
 	I126(a) : I125(a)
 
 	decode_i126 : Value, (Value -> Try(a, Decode.Error)) -> Try(I126(a), Decode.Error)
-	decode_i126 = |v, decode_a| decode_i125(v, decode_a)
+	decode_i126 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i126 : I126(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i126 = |v, e, encode_a| encode_i125(v, e, encode_a)
+	encode_i126 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I127`.
 	I127(a) : I126(a)
 
 	decode_i127 : Value, (Value -> Try(a, Decode.Error)) -> Try(I127(a), Decode.Error)
-	decode_i127 = |v, decode_a| decode_i126(v, decode_a)
+	decode_i127 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i127 : I127(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i127 = |v, e, encode_a| encode_i126(v, e, encode_a)
+	encode_i127 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I128`.
 	I128_(a) : I127(a)
 
 	decode_i128 : Value, (Value -> Try(a, Decode.Error)) -> Try(I128_(a), Decode.Error)
-	decode_i128 = |v, decode_a| decode_i127(v, decode_a)
+	decode_i128 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i128 : I128_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i128 = |v, e, encode_a| encode_i127(v, e, encode_a)
+	encode_i128 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I129`.
 	I129(a) : I128_(a)
 
 	decode_i129 : Value, (Value -> Try(a, Decode.Error)) -> Try(I129(a), Decode.Error)
-	decode_i129 = |v, decode_a| decode_i128(v, decode_a)
+	decode_i129 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i129 : I129(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i129 = |v, e, encode_a| encode_i128(v, e, encode_a)
+	encode_i129 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I130`.
 	I130(a) : I129(a)
 
 	decode_i130 : Value, (Value -> Try(a, Decode.Error)) -> Try(I130(a), Decode.Error)
-	decode_i130 = |v, decode_a| decode_i129(v, decode_a)
+	decode_i130 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i130 : I130(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i130 = |v, e, encode_a| encode_i129(v, e, encode_a)
+	encode_i130 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I131`.
 	I131(a) : I130(a)
 
 	decode_i131 : Value, (Value -> Try(a, Decode.Error)) -> Try(I131(a), Decode.Error)
-	decode_i131 = |v, decode_a| decode_i130(v, decode_a)
+	decode_i131 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i131 : I131(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i131 = |v, e, encode_a| encode_i130(v, e, encode_a)
+	encode_i131 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I132`.
 	I132(a) : I131(a)
 
 	decode_i132 : Value, (Value -> Try(a, Decode.Error)) -> Try(I132(a), Decode.Error)
-	decode_i132 = |v, decode_a| decode_i131(v, decode_a)
+	decode_i132 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i132 : I132(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i132 = |v, e, encode_a| encode_i131(v, e, encode_a)
+	encode_i132 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I133`.
 	I133(a) : I132(a)
 
 	decode_i133 : Value, (Value -> Try(a, Decode.Error)) -> Try(I133(a), Decode.Error)
-	decode_i133 = |v, decode_a| decode_i132(v, decode_a)
+	decode_i133 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i133 : I133(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i133 = |v, e, encode_a| encode_i132(v, e, encode_a)
+	encode_i133 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I134`.
 	I134(a) : I133(a)
 
 	decode_i134 : Value, (Value -> Try(a, Decode.Error)) -> Try(I134(a), Decode.Error)
-	decode_i134 = |v, decode_a| decode_i133(v, decode_a)
+	decode_i134 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i134 : I134(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i134 = |v, e, encode_a| encode_i133(v, e, encode_a)
+	encode_i134 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I135`.
 	I135(a) : I134(a)
 
 	decode_i135 : Value, (Value -> Try(a, Decode.Error)) -> Try(I135(a), Decode.Error)
-	decode_i135 = |v, decode_a| decode_i134(v, decode_a)
+	decode_i135 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i135 : I135(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i135 = |v, e, encode_a| encode_i134(v, e, encode_a)
+	encode_i135 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I136`.
 	I136(a) : I135(a)
 
 	decode_i136 : Value, (Value -> Try(a, Decode.Error)) -> Try(I136(a), Decode.Error)
-	decode_i136 = |v, decode_a| decode_i135(v, decode_a)
+	decode_i136 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i136 : I136(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i136 = |v, e, encode_a| encode_i135(v, e, encode_a)
+	encode_i136 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I137`.
 	I137(a) : I136(a)
 
 	decode_i137 : Value, (Value -> Try(a, Decode.Error)) -> Try(I137(a), Decode.Error)
-	decode_i137 = |v, decode_a| decode_i136(v, decode_a)
+	decode_i137 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i137 : I137(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i137 = |v, e, encode_a| encode_i136(v, e, encode_a)
+	encode_i137 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I138`.
 	I138(a) : I137(a)
 
 	decode_i138 : Value, (Value -> Try(a, Decode.Error)) -> Try(I138(a), Decode.Error)
-	decode_i138 = |v, decode_a| decode_i137(v, decode_a)
+	decode_i138 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i138 : I138(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i138 = |v, e, encode_a| encode_i137(v, e, encode_a)
+	encode_i138 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I139`.
 	I139(a) : I138(a)
 
 	decode_i139 : Value, (Value -> Try(a, Decode.Error)) -> Try(I139(a), Decode.Error)
-	decode_i139 = |v, decode_a| decode_i138(v, decode_a)
+	decode_i139 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i139 : I139(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i139 = |v, e, encode_a| encode_i138(v, e, encode_a)
+	encode_i139 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I140`.
 	I140(a) : I139(a)
 
 	decode_i140 : Value, (Value -> Try(a, Decode.Error)) -> Try(I140(a), Decode.Error)
-	decode_i140 = |v, decode_a| decode_i139(v, decode_a)
+	decode_i140 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i140 : I140(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i140 = |v, e, encode_a| encode_i139(v, e, encode_a)
+	encode_i140 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I141`.
 	I141(a) : I140(a)
 
 	decode_i141 : Value, (Value -> Try(a, Decode.Error)) -> Try(I141(a), Decode.Error)
-	decode_i141 = |v, decode_a| decode_i140(v, decode_a)
+	decode_i141 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i141 : I141(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i141 = |v, e, encode_a| encode_i140(v, e, encode_a)
+	encode_i141 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I142`.
 	I142(a) : I141(a)
 
 	decode_i142 : Value, (Value -> Try(a, Decode.Error)) -> Try(I142(a), Decode.Error)
-	decode_i142 = |v, decode_a| decode_i141(v, decode_a)
+	decode_i142 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i142 : I142(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i142 = |v, e, encode_a| encode_i141(v, e, encode_a)
+	encode_i142 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I143`.
 	I143(a) : I142(a)
 
 	decode_i143 : Value, (Value -> Try(a, Decode.Error)) -> Try(I143(a), Decode.Error)
-	decode_i143 = |v, decode_a| decode_i142(v, decode_a)
+	decode_i143 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i143 : I143(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i143 = |v, e, encode_a| encode_i142(v, e, encode_a)
+	encode_i143 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I144`.
 	I144(a) : I143(a)
 
 	decode_i144 : Value, (Value -> Try(a, Decode.Error)) -> Try(I144(a), Decode.Error)
-	decode_i144 = |v, decode_a| decode_i143(v, decode_a)
+	decode_i144 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i144 : I144(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i144 = |v, e, encode_a| encode_i143(v, e, encode_a)
+	encode_i144 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I145`.
 	I145(a) : I144(a)
 
 	decode_i145 : Value, (Value -> Try(a, Decode.Error)) -> Try(I145(a), Decode.Error)
-	decode_i145 = |v, decode_a| decode_i144(v, decode_a)
+	decode_i145 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i145 : I145(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i145 = |v, e, encode_a| encode_i144(v, e, encode_a)
+	encode_i145 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I146`.
 	I146(a) : I145(a)
 
 	decode_i146 : Value, (Value -> Try(a, Decode.Error)) -> Try(I146(a), Decode.Error)
-	decode_i146 = |v, decode_a| decode_i145(v, decode_a)
+	decode_i146 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i146 : I146(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i146 = |v, e, encode_a| encode_i145(v, e, encode_a)
+	encode_i146 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I147`.
 	I147(a) : I146(a)
 
 	decode_i147 : Value, (Value -> Try(a, Decode.Error)) -> Try(I147(a), Decode.Error)
-	decode_i147 = |v, decode_a| decode_i146(v, decode_a)
+	decode_i147 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i147 : I147(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i147 = |v, e, encode_a| encode_i146(v, e, encode_a)
+	encode_i147 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I148`.
 	I148(a) : I147(a)
 
 	decode_i148 : Value, (Value -> Try(a, Decode.Error)) -> Try(I148(a), Decode.Error)
-	decode_i148 = |v, decode_a| decode_i147(v, decode_a)
+	decode_i148 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i148 : I148(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i148 = |v, e, encode_a| encode_i147(v, e, encode_a)
+	encode_i148 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I149`.
 	I149(a) : I148(a)
 
 	decode_i149 : Value, (Value -> Try(a, Decode.Error)) -> Try(I149(a), Decode.Error)
-	decode_i149 = |v, decode_a| decode_i148(v, decode_a)
+	decode_i149 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i149 : I149(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i149 = |v, e, encode_a| encode_i148(v, e, encode_a)
+	encode_i149 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I150`.
 	I150(a) : I149(a)
 
 	decode_i150 : Value, (Value -> Try(a, Decode.Error)) -> Try(I150(a), Decode.Error)
-	decode_i150 = |v, decode_a| decode_i149(v, decode_a)
+	decode_i150 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i150 : I150(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i150 = |v, e, encode_a| encode_i149(v, e, encode_a)
+	encode_i150 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I151`.
 	I151(a) : I150(a)
 
 	decode_i151 : Value, (Value -> Try(a, Decode.Error)) -> Try(I151(a), Decode.Error)
-	decode_i151 = |v, decode_a| decode_i150(v, decode_a)
+	decode_i151 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i151 : I151(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i151 = |v, e, encode_a| encode_i150(v, e, encode_a)
+	encode_i151 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I152`.
 	I152(a) : I151(a)
 
 	decode_i152 : Value, (Value -> Try(a, Decode.Error)) -> Try(I152(a), Decode.Error)
-	decode_i152 = |v, decode_a| decode_i151(v, decode_a)
+	decode_i152 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i152 : I152(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i152 = |v, e, encode_a| encode_i151(v, e, encode_a)
+	encode_i152 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I153`.
 	I153(a) : I152(a)
 
 	decode_i153 : Value, (Value -> Try(a, Decode.Error)) -> Try(I153(a), Decode.Error)
-	decode_i153 = |v, decode_a| decode_i152(v, decode_a)
+	decode_i153 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i153 : I153(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i153 = |v, e, encode_a| encode_i152(v, e, encode_a)
+	encode_i153 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I154`.
 	I154(a) : I153(a)
 
 	decode_i154 : Value, (Value -> Try(a, Decode.Error)) -> Try(I154(a), Decode.Error)
-	decode_i154 = |v, decode_a| decode_i153(v, decode_a)
+	decode_i154 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i154 : I154(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i154 = |v, e, encode_a| encode_i153(v, e, encode_a)
+	encode_i154 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I155`.
 	I155(a) : I154(a)
 
 	decode_i155 : Value, (Value -> Try(a, Decode.Error)) -> Try(I155(a), Decode.Error)
-	decode_i155 = |v, decode_a| decode_i154(v, decode_a)
+	decode_i155 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i155 : I155(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i155 = |v, e, encode_a| encode_i154(v, e, encode_a)
+	encode_i155 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I156`.
 	I156(a) : I155(a)
 
 	decode_i156 : Value, (Value -> Try(a, Decode.Error)) -> Try(I156(a), Decode.Error)
-	decode_i156 = |v, decode_a| decode_i155(v, decode_a)
+	decode_i156 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i156 : I156(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i156 = |v, e, encode_a| encode_i155(v, e, encode_a)
+	encode_i156 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I157`.
 	I157(a) : I156(a)
 
 	decode_i157 : Value, (Value -> Try(a, Decode.Error)) -> Try(I157(a), Decode.Error)
-	decode_i157 = |v, decode_a| decode_i156(v, decode_a)
+	decode_i157 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i157 : I157(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i157 = |v, e, encode_a| encode_i156(v, e, encode_a)
+	encode_i157 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I158`.
 	I158(a) : I157(a)
 
 	decode_i158 : Value, (Value -> Try(a, Decode.Error)) -> Try(I158(a), Decode.Error)
-	decode_i158 = |v, decode_a| decode_i157(v, decode_a)
+	decode_i158 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i158 : I158(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i158 = |v, e, encode_a| encode_i157(v, e, encode_a)
+	encode_i158 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I159`.
 	I159(a) : I158(a)
 
 	decode_i159 : Value, (Value -> Try(a, Decode.Error)) -> Try(I159(a), Decode.Error)
-	decode_i159 = |v, decode_a| decode_i158(v, decode_a)
+	decode_i159 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i159 : I159(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i159 = |v, e, encode_a| encode_i158(v, e, encode_a)
+	encode_i159 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I160`.
 	I160(a) : I159(a)
 
 	decode_i160 : Value, (Value -> Try(a, Decode.Error)) -> Try(I160(a), Decode.Error)
-	decode_i160 = |v, decode_a| decode_i159(v, decode_a)
+	decode_i160 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i160 : I160(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i160 = |v, e, encode_a| encode_i159(v, e, encode_a)
+	encode_i160 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I161`.
 	I161(a) : I160(a)
 
 	decode_i161 : Value, (Value -> Try(a, Decode.Error)) -> Try(I161(a), Decode.Error)
-	decode_i161 = |v, decode_a| decode_i160(v, decode_a)
+	decode_i161 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i161 : I161(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i161 = |v, e, encode_a| encode_i160(v, e, encode_a)
+	encode_i161 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I162`.
 	I162(a) : I161(a)
 
 	decode_i162 : Value, (Value -> Try(a, Decode.Error)) -> Try(I162(a), Decode.Error)
-	decode_i162 = |v, decode_a| decode_i161(v, decode_a)
+	decode_i162 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i162 : I162(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i162 = |v, e, encode_a| encode_i161(v, e, encode_a)
+	encode_i162 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I163`.
 	I163(a) : I162(a)
 
 	decode_i163 : Value, (Value -> Try(a, Decode.Error)) -> Try(I163(a), Decode.Error)
-	decode_i163 = |v, decode_a| decode_i162(v, decode_a)
+	decode_i163 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i163 : I163(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i163 = |v, e, encode_a| encode_i162(v, e, encode_a)
+	encode_i163 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I164`.
 	I164(a) : I163(a)
 
 	decode_i164 : Value, (Value -> Try(a, Decode.Error)) -> Try(I164(a), Decode.Error)
-	decode_i164 = |v, decode_a| decode_i163(v, decode_a)
+	decode_i164 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i164 : I164(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i164 = |v, e, encode_a| encode_i163(v, e, encode_a)
+	encode_i164 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I165`.
 	I165(a) : I164(a)
 
 	decode_i165 : Value, (Value -> Try(a, Decode.Error)) -> Try(I165(a), Decode.Error)
-	decode_i165 = |v, decode_a| decode_i164(v, decode_a)
+	decode_i165 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i165 : I165(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i165 = |v, e, encode_a| encode_i164(v, e, encode_a)
+	encode_i165 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I166`.
 	I166(a) : I165(a)
 
 	decode_i166 : Value, (Value -> Try(a, Decode.Error)) -> Try(I166(a), Decode.Error)
-	decode_i166 = |v, decode_a| decode_i165(v, decode_a)
+	decode_i166 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i166 : I166(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i166 = |v, e, encode_a| encode_i165(v, e, encode_a)
+	encode_i166 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I167`.
 	I167(a) : I166(a)
 
 	decode_i167 : Value, (Value -> Try(a, Decode.Error)) -> Try(I167(a), Decode.Error)
-	decode_i167 = |v, decode_a| decode_i166(v, decode_a)
+	decode_i167 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i167 : I167(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i167 = |v, e, encode_a| encode_i166(v, e, encode_a)
+	encode_i167 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I168`.
 	I168(a) : I167(a)
 
 	decode_i168 : Value, (Value -> Try(a, Decode.Error)) -> Try(I168(a), Decode.Error)
-	decode_i168 = |v, decode_a| decode_i167(v, decode_a)
+	decode_i168 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i168 : I168(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i168 = |v, e, encode_a| encode_i167(v, e, encode_a)
+	encode_i168 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I169`.
 	I169(a) : I168(a)
 
 	decode_i169 : Value, (Value -> Try(a, Decode.Error)) -> Try(I169(a), Decode.Error)
-	decode_i169 = |v, decode_a| decode_i168(v, decode_a)
+	decode_i169 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i169 : I169(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i169 = |v, e, encode_a| encode_i168(v, e, encode_a)
+	encode_i169 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I170`.
 	I170(a) : I169(a)
 
 	decode_i170 : Value, (Value -> Try(a, Decode.Error)) -> Try(I170(a), Decode.Error)
-	decode_i170 = |v, decode_a| decode_i169(v, decode_a)
+	decode_i170 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i170 : I170(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i170 = |v, e, encode_a| encode_i169(v, e, encode_a)
+	encode_i170 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I171`.
 	I171(a) : I170(a)
 
 	decode_i171 : Value, (Value -> Try(a, Decode.Error)) -> Try(I171(a), Decode.Error)
-	decode_i171 = |v, decode_a| decode_i170(v, decode_a)
+	decode_i171 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i171 : I171(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i171 = |v, e, encode_a| encode_i170(v, e, encode_a)
+	encode_i171 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I172`.
 	I172(a) : I171(a)
 
 	decode_i172 : Value, (Value -> Try(a, Decode.Error)) -> Try(I172(a), Decode.Error)
-	decode_i172 = |v, decode_a| decode_i171(v, decode_a)
+	decode_i172 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i172 : I172(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i172 = |v, e, encode_a| encode_i171(v, e, encode_a)
+	encode_i172 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I173`.
 	I173(a) : I172(a)
 
 	decode_i173 : Value, (Value -> Try(a, Decode.Error)) -> Try(I173(a), Decode.Error)
-	decode_i173 = |v, decode_a| decode_i172(v, decode_a)
+	decode_i173 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i173 : I173(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i173 = |v, e, encode_a| encode_i172(v, e, encode_a)
+	encode_i173 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I174`.
 	I174(a) : I173(a)
 
 	decode_i174 : Value, (Value -> Try(a, Decode.Error)) -> Try(I174(a), Decode.Error)
-	decode_i174 = |v, decode_a| decode_i173(v, decode_a)
+	decode_i174 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i174 : I174(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i174 = |v, e, encode_a| encode_i173(v, e, encode_a)
+	encode_i174 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I175`.
 	I175(a) : I174(a)
 
 	decode_i175 : Value, (Value -> Try(a, Decode.Error)) -> Try(I175(a), Decode.Error)
-	decode_i175 = |v, decode_a| decode_i174(v, decode_a)
+	decode_i175 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i175 : I175(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i175 = |v, e, encode_a| encode_i174(v, e, encode_a)
+	encode_i175 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I176`.
 	I176(a) : I175(a)
 
 	decode_i176 : Value, (Value -> Try(a, Decode.Error)) -> Try(I176(a), Decode.Error)
-	decode_i176 = |v, decode_a| decode_i175(v, decode_a)
+	decode_i176 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i176 : I176(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i176 = |v, e, encode_a| encode_i175(v, e, encode_a)
+	encode_i176 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I177`.
 	I177(a) : I176(a)
 
 	decode_i177 : Value, (Value -> Try(a, Decode.Error)) -> Try(I177(a), Decode.Error)
-	decode_i177 = |v, decode_a| decode_i176(v, decode_a)
+	decode_i177 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i177 : I177(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i177 = |v, e, encode_a| encode_i176(v, e, encode_a)
+	encode_i177 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I178`.
 	I178(a) : I177(a)
 
 	decode_i178 : Value, (Value -> Try(a, Decode.Error)) -> Try(I178(a), Decode.Error)
-	decode_i178 = |v, decode_a| decode_i177(v, decode_a)
+	decode_i178 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i178 : I178(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i178 = |v, e, encode_a| encode_i177(v, e, encode_a)
+	encode_i178 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I179`.
 	I179(a) : I178(a)
 
 	decode_i179 : Value, (Value -> Try(a, Decode.Error)) -> Try(I179(a), Decode.Error)
-	decode_i179 = |v, decode_a| decode_i178(v, decode_a)
+	decode_i179 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i179 : I179(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i179 = |v, e, encode_a| encode_i178(v, e, encode_a)
+	encode_i179 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I180`.
 	I180(a) : I179(a)
 
 	decode_i180 : Value, (Value -> Try(a, Decode.Error)) -> Try(I180(a), Decode.Error)
-	decode_i180 = |v, decode_a| decode_i179(v, decode_a)
+	decode_i180 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i180 : I180(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i180 = |v, e, encode_a| encode_i179(v, e, encode_a)
+	encode_i180 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I181`.
 	I181(a) : I180(a)
 
 	decode_i181 : Value, (Value -> Try(a, Decode.Error)) -> Try(I181(a), Decode.Error)
-	decode_i181 = |v, decode_a| decode_i180(v, decode_a)
+	decode_i181 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i181 : I181(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i181 = |v, e, encode_a| encode_i180(v, e, encode_a)
+	encode_i181 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I182`.
 	I182(a) : I181(a)
 
 	decode_i182 : Value, (Value -> Try(a, Decode.Error)) -> Try(I182(a), Decode.Error)
-	decode_i182 = |v, decode_a| decode_i181(v, decode_a)
+	decode_i182 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i182 : I182(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i182 = |v, e, encode_a| encode_i181(v, e, encode_a)
+	encode_i182 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I183`.
 	I183(a) : I182(a)
 
 	decode_i183 : Value, (Value -> Try(a, Decode.Error)) -> Try(I183(a), Decode.Error)
-	decode_i183 = |v, decode_a| decode_i182(v, decode_a)
+	decode_i183 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i183 : I183(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i183 = |v, e, encode_a| encode_i182(v, e, encode_a)
+	encode_i183 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I184`.
 	I184(a) : I183(a)
 
 	decode_i184 : Value, (Value -> Try(a, Decode.Error)) -> Try(I184(a), Decode.Error)
-	decode_i184 = |v, decode_a| decode_i183(v, decode_a)
+	decode_i184 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i184 : I184(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i184 = |v, e, encode_a| encode_i183(v, e, encode_a)
+	encode_i184 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I185`.
 	I185(a) : I184(a)
 
 	decode_i185 : Value, (Value -> Try(a, Decode.Error)) -> Try(I185(a), Decode.Error)
-	decode_i185 = |v, decode_a| decode_i184(v, decode_a)
+	decode_i185 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i185 : I185(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i185 = |v, e, encode_a| encode_i184(v, e, encode_a)
+	encode_i185 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I186`.
 	I186(a) : I185(a)
 
 	decode_i186 : Value, (Value -> Try(a, Decode.Error)) -> Try(I186(a), Decode.Error)
-	decode_i186 = |v, decode_a| decode_i185(v, decode_a)
+	decode_i186 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i186 : I186(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i186 = |v, e, encode_a| encode_i185(v, e, encode_a)
+	encode_i186 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I187`.
 	I187(a) : I186(a)
 
 	decode_i187 : Value, (Value -> Try(a, Decode.Error)) -> Try(I187(a), Decode.Error)
-	decode_i187 = |v, decode_a| decode_i186(v, decode_a)
+	decode_i187 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i187 : I187(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i187 = |v, e, encode_a| encode_i186(v, e, encode_a)
+	encode_i187 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I188`.
 	I188(a) : I187(a)
 
 	decode_i188 : Value, (Value -> Try(a, Decode.Error)) -> Try(I188(a), Decode.Error)
-	decode_i188 = |v, decode_a| decode_i187(v, decode_a)
+	decode_i188 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i188 : I188(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i188 = |v, e, encode_a| encode_i187(v, e, encode_a)
+	encode_i188 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I189`.
 	I189(a) : I188(a)
 
 	decode_i189 : Value, (Value -> Try(a, Decode.Error)) -> Try(I189(a), Decode.Error)
-	decode_i189 = |v, decode_a| decode_i188(v, decode_a)
+	decode_i189 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i189 : I189(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i189 = |v, e, encode_a| encode_i188(v, e, encode_a)
+	encode_i189 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I190`.
 	I190(a) : I189(a)
 
 	decode_i190 : Value, (Value -> Try(a, Decode.Error)) -> Try(I190(a), Decode.Error)
-	decode_i190 = |v, decode_a| decode_i189(v, decode_a)
+	decode_i190 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i190 : I190(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i190 = |v, e, encode_a| encode_i189(v, e, encode_a)
+	encode_i190 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I191`.
 	I191(a) : I190(a)
 
 	decode_i191 : Value, (Value -> Try(a, Decode.Error)) -> Try(I191(a), Decode.Error)
-	decode_i191 = |v, decode_a| decode_i190(v, decode_a)
+	decode_i191 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i191 : I191(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i191 = |v, e, encode_a| encode_i190(v, e, encode_a)
+	encode_i191 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I192`.
 	I192(a) : I191(a)
 
 	decode_i192 : Value, (Value -> Try(a, Decode.Error)) -> Try(I192(a), Decode.Error)
-	decode_i192 = |v, decode_a| decode_i191(v, decode_a)
+	decode_i192 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i192 : I192(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i192 = |v, e, encode_a| encode_i191(v, e, encode_a)
+	encode_i192 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I193`.
 	I193(a) : I192(a)
 
 	decode_i193 : Value, (Value -> Try(a, Decode.Error)) -> Try(I193(a), Decode.Error)
-	decode_i193 = |v, decode_a| decode_i192(v, decode_a)
+	decode_i193 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i193 : I193(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i193 = |v, e, encode_a| encode_i192(v, e, encode_a)
+	encode_i193 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I194`.
 	I194(a) : I193(a)
 
 	decode_i194 : Value, (Value -> Try(a, Decode.Error)) -> Try(I194(a), Decode.Error)
-	decode_i194 = |v, decode_a| decode_i193(v, decode_a)
+	decode_i194 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i194 : I194(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i194 = |v, e, encode_a| encode_i193(v, e, encode_a)
+	encode_i194 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I195`.
 	I195(a) : I194(a)
 
 	decode_i195 : Value, (Value -> Try(a, Decode.Error)) -> Try(I195(a), Decode.Error)
-	decode_i195 = |v, decode_a| decode_i194(v, decode_a)
+	decode_i195 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i195 : I195(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i195 = |v, e, encode_a| encode_i194(v, e, encode_a)
+	encode_i195 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I196`.
 	I196(a) : I195(a)
 
 	decode_i196 : Value, (Value -> Try(a, Decode.Error)) -> Try(I196(a), Decode.Error)
-	decode_i196 = |v, decode_a| decode_i195(v, decode_a)
+	decode_i196 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i196 : I196(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i196 = |v, e, encode_a| encode_i195(v, e, encode_a)
+	encode_i196 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I197`.
 	I197(a) : I196(a)
 
 	decode_i197 : Value, (Value -> Try(a, Decode.Error)) -> Try(I197(a), Decode.Error)
-	decode_i197 = |v, decode_a| decode_i196(v, decode_a)
+	decode_i197 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i197 : I197(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i197 = |v, e, encode_a| encode_i196(v, e, encode_a)
+	encode_i197 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I198`.
 	I198(a) : I197(a)
 
 	decode_i198 : Value, (Value -> Try(a, Decode.Error)) -> Try(I198(a), Decode.Error)
-	decode_i198 = |v, decode_a| decode_i197(v, decode_a)
+	decode_i198 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i198 : I198(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i198 = |v, e, encode_a| encode_i197(v, e, encode_a)
+	encode_i198 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I199`.
 	I199(a) : I198(a)
 
 	decode_i199 : Value, (Value -> Try(a, Decode.Error)) -> Try(I199(a), Decode.Error)
-	decode_i199 = |v, decode_a| decode_i198(v, decode_a)
+	decode_i199 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i199 : I199(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i199 = |v, e, encode_a| encode_i198(v, e, encode_a)
+	encode_i199 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I200`.
 	I200(a) : I199(a)
 
 	decode_i200 : Value, (Value -> Try(a, Decode.Error)) -> Try(I200(a), Decode.Error)
-	decode_i200 = |v, decode_a| decode_i199(v, decode_a)
+	decode_i200 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i200 : I200(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i200 = |v, e, encode_a| encode_i199(v, e, encode_a)
+	encode_i200 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I201`.
 	I201(a) : I200(a)
 
 	decode_i201 : Value, (Value -> Try(a, Decode.Error)) -> Try(I201(a), Decode.Error)
-	decode_i201 = |v, decode_a| decode_i200(v, decode_a)
+	decode_i201 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i201 : I201(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i201 = |v, e, encode_a| encode_i200(v, e, encode_a)
+	encode_i201 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I202`.
 	I202(a) : I201(a)
 
 	decode_i202 : Value, (Value -> Try(a, Decode.Error)) -> Try(I202(a), Decode.Error)
-	decode_i202 = |v, decode_a| decode_i201(v, decode_a)
+	decode_i202 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i202 : I202(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i202 = |v, e, encode_a| encode_i201(v, e, encode_a)
+	encode_i202 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I203`.
 	I203(a) : I202(a)
 
 	decode_i203 : Value, (Value -> Try(a, Decode.Error)) -> Try(I203(a), Decode.Error)
-	decode_i203 = |v, decode_a| decode_i202(v, decode_a)
+	decode_i203 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i203 : I203(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i203 = |v, e, encode_a| encode_i202(v, e, encode_a)
+	encode_i203 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I204`.
 	I204(a) : I203(a)
 
 	decode_i204 : Value, (Value -> Try(a, Decode.Error)) -> Try(I204(a), Decode.Error)
-	decode_i204 = |v, decode_a| decode_i203(v, decode_a)
+	decode_i204 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i204 : I204(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i204 = |v, e, encode_a| encode_i203(v, e, encode_a)
+	encode_i204 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I205`.
 	I205(a) : I204(a)
 
 	decode_i205 : Value, (Value -> Try(a, Decode.Error)) -> Try(I205(a), Decode.Error)
-	decode_i205 = |v, decode_a| decode_i204(v, decode_a)
+	decode_i205 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i205 : I205(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i205 = |v, e, encode_a| encode_i204(v, e, encode_a)
+	encode_i205 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I206`.
 	I206(a) : I205(a)
 
 	decode_i206 : Value, (Value -> Try(a, Decode.Error)) -> Try(I206(a), Decode.Error)
-	decode_i206 = |v, decode_a| decode_i205(v, decode_a)
+	decode_i206 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i206 : I206(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i206 = |v, e, encode_a| encode_i205(v, e, encode_a)
+	encode_i206 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I207`.
 	I207(a) : I206(a)
 
 	decode_i207 : Value, (Value -> Try(a, Decode.Error)) -> Try(I207(a), Decode.Error)
-	decode_i207 = |v, decode_a| decode_i206(v, decode_a)
+	decode_i207 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i207 : I207(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i207 = |v, e, encode_a| encode_i206(v, e, encode_a)
+	encode_i207 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I208`.
 	I208(a) : I207(a)
 
 	decode_i208 : Value, (Value -> Try(a, Decode.Error)) -> Try(I208(a), Decode.Error)
-	decode_i208 = |v, decode_a| decode_i207(v, decode_a)
+	decode_i208 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i208 : I208(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i208 = |v, e, encode_a| encode_i207(v, e, encode_a)
+	encode_i208 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I209`.
 	I209(a) : I208(a)
 
 	decode_i209 : Value, (Value -> Try(a, Decode.Error)) -> Try(I209(a), Decode.Error)
-	decode_i209 = |v, decode_a| decode_i208(v, decode_a)
+	decode_i209 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i209 : I209(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i209 = |v, e, encode_a| encode_i208(v, e, encode_a)
+	encode_i209 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I210`.
 	I210(a) : I209(a)
 
 	decode_i210 : Value, (Value -> Try(a, Decode.Error)) -> Try(I210(a), Decode.Error)
-	decode_i210 = |v, decode_a| decode_i209(v, decode_a)
+	decode_i210 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i210 : I210(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i210 = |v, e, encode_a| encode_i209(v, e, encode_a)
+	encode_i210 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I211`.
 	I211(a) : I210(a)
 
 	decode_i211 : Value, (Value -> Try(a, Decode.Error)) -> Try(I211(a), Decode.Error)
-	decode_i211 = |v, decode_a| decode_i210(v, decode_a)
+	decode_i211 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i211 : I211(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i211 = |v, e, encode_a| encode_i210(v, e, encode_a)
+	encode_i211 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I212`.
 	I212(a) : I211(a)
 
 	decode_i212 : Value, (Value -> Try(a, Decode.Error)) -> Try(I212(a), Decode.Error)
-	decode_i212 = |v, decode_a| decode_i211(v, decode_a)
+	decode_i212 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i212 : I212(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i212 = |v, e, encode_a| encode_i211(v, e, encode_a)
+	encode_i212 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I213`.
 	I213(a) : I212(a)
 
 	decode_i213 : Value, (Value -> Try(a, Decode.Error)) -> Try(I213(a), Decode.Error)
-	decode_i213 = |v, decode_a| decode_i212(v, decode_a)
+	decode_i213 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i213 : I213(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i213 = |v, e, encode_a| encode_i212(v, e, encode_a)
+	encode_i213 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I214`.
 	I214(a) : I213(a)
 
 	decode_i214 : Value, (Value -> Try(a, Decode.Error)) -> Try(I214(a), Decode.Error)
-	decode_i214 = |v, decode_a| decode_i213(v, decode_a)
+	decode_i214 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i214 : I214(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i214 = |v, e, encode_a| encode_i213(v, e, encode_a)
+	encode_i214 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I215`.
 	I215(a) : I214(a)
 
 	decode_i215 : Value, (Value -> Try(a, Decode.Error)) -> Try(I215(a), Decode.Error)
-	decode_i215 = |v, decode_a| decode_i214(v, decode_a)
+	decode_i215 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i215 : I215(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i215 = |v, e, encode_a| encode_i214(v, e, encode_a)
+	encode_i215 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I216`.
 	I216(a) : I215(a)
 
 	decode_i216 : Value, (Value -> Try(a, Decode.Error)) -> Try(I216(a), Decode.Error)
-	decode_i216 = |v, decode_a| decode_i215(v, decode_a)
+	decode_i216 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i216 : I216(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i216 = |v, e, encode_a| encode_i215(v, e, encode_a)
+	encode_i216 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I217`.
 	I217(a) : I216(a)
 
 	decode_i217 : Value, (Value -> Try(a, Decode.Error)) -> Try(I217(a), Decode.Error)
-	decode_i217 = |v, decode_a| decode_i216(v, decode_a)
+	decode_i217 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i217 : I217(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i217 = |v, e, encode_a| encode_i216(v, e, encode_a)
+	encode_i217 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I218`.
 	I218(a) : I217(a)
 
 	decode_i218 : Value, (Value -> Try(a, Decode.Error)) -> Try(I218(a), Decode.Error)
-	decode_i218 = |v, decode_a| decode_i217(v, decode_a)
+	decode_i218 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i218 : I218(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i218 = |v, e, encode_a| encode_i217(v, e, encode_a)
+	encode_i218 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I219`.
 	I219(a) : I218(a)
 
 	decode_i219 : Value, (Value -> Try(a, Decode.Error)) -> Try(I219(a), Decode.Error)
-	decode_i219 = |v, decode_a| decode_i218(v, decode_a)
+	decode_i219 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i219 : I219(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i219 = |v, e, encode_a| encode_i218(v, e, encode_a)
+	encode_i219 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I220`.
 	I220(a) : I219(a)
 
 	decode_i220 : Value, (Value -> Try(a, Decode.Error)) -> Try(I220(a), Decode.Error)
-	decode_i220 = |v, decode_a| decode_i219(v, decode_a)
+	decode_i220 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i220 : I220(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i220 = |v, e, encode_a| encode_i219(v, e, encode_a)
+	encode_i220 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I221`.
 	I221(a) : I220(a)
 
 	decode_i221 : Value, (Value -> Try(a, Decode.Error)) -> Try(I221(a), Decode.Error)
-	decode_i221 = |v, decode_a| decode_i220(v, decode_a)
+	decode_i221 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i221 : I221(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i221 = |v, e, encode_a| encode_i220(v, e, encode_a)
+	encode_i221 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I222`.
 	I222(a) : I221(a)
 
 	decode_i222 : Value, (Value -> Try(a, Decode.Error)) -> Try(I222(a), Decode.Error)
-	decode_i222 = |v, decode_a| decode_i221(v, decode_a)
+	decode_i222 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i222 : I222(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i222 = |v, e, encode_a| encode_i221(v, e, encode_a)
+	encode_i222 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I223`.
 	I223(a) : I222(a)
 
 	decode_i223 : Value, (Value -> Try(a, Decode.Error)) -> Try(I223(a), Decode.Error)
-	decode_i223 = |v, decode_a| decode_i222(v, decode_a)
+	decode_i223 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i223 : I223(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i223 = |v, e, encode_a| encode_i222(v, e, encode_a)
+	encode_i223 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I224`.
 	I224(a) : I223(a)
 
 	decode_i224 : Value, (Value -> Try(a, Decode.Error)) -> Try(I224(a), Decode.Error)
-	decode_i224 = |v, decode_a| decode_i223(v, decode_a)
+	decode_i224 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i224 : I224(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i224 = |v, e, encode_a| encode_i223(v, e, encode_a)
+	encode_i224 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I225`.
 	I225(a) : I224(a)
 
 	decode_i225 : Value, (Value -> Try(a, Decode.Error)) -> Try(I225(a), Decode.Error)
-	decode_i225 = |v, decode_a| decode_i224(v, decode_a)
+	decode_i225 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i225 : I225(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i225 = |v, e, encode_a| encode_i224(v, e, encode_a)
+	encode_i225 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I226`.
 	I226(a) : I225(a)
 
 	decode_i226 : Value, (Value -> Try(a, Decode.Error)) -> Try(I226(a), Decode.Error)
-	decode_i226 = |v, decode_a| decode_i225(v, decode_a)
+	decode_i226 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i226 : I226(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i226 = |v, e, encode_a| encode_i225(v, e, encode_a)
+	encode_i226 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I227`.
 	I227(a) : I226(a)
 
 	decode_i227 : Value, (Value -> Try(a, Decode.Error)) -> Try(I227(a), Decode.Error)
-	decode_i227 = |v, decode_a| decode_i226(v, decode_a)
+	decode_i227 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i227 : I227(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i227 = |v, e, encode_a| encode_i226(v, e, encode_a)
+	encode_i227 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I228`.
 	I228(a) : I227(a)
 
 	decode_i228 : Value, (Value -> Try(a, Decode.Error)) -> Try(I228(a), Decode.Error)
-	decode_i228 = |v, decode_a| decode_i227(v, decode_a)
+	decode_i228 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i228 : I228(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i228 = |v, e, encode_a| encode_i227(v, e, encode_a)
+	encode_i228 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I229`.
 	I229(a) : I228(a)
 
 	decode_i229 : Value, (Value -> Try(a, Decode.Error)) -> Try(I229(a), Decode.Error)
-	decode_i229 = |v, decode_a| decode_i228(v, decode_a)
+	decode_i229 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i229 : I229(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i229 = |v, e, encode_a| encode_i228(v, e, encode_a)
+	encode_i229 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I230`.
 	I230(a) : I229(a)
 
 	decode_i230 : Value, (Value -> Try(a, Decode.Error)) -> Try(I230(a), Decode.Error)
-	decode_i230 = |v, decode_a| decode_i229(v, decode_a)
+	decode_i230 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i230 : I230(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i230 = |v, e, encode_a| encode_i229(v, e, encode_a)
+	encode_i230 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I231`.
 	I231(a) : I230(a)
 
 	decode_i231 : Value, (Value -> Try(a, Decode.Error)) -> Try(I231(a), Decode.Error)
-	decode_i231 = |v, decode_a| decode_i230(v, decode_a)
+	decode_i231 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i231 : I231(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i231 = |v, e, encode_a| encode_i230(v, e, encode_a)
+	encode_i231 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I232`.
 	I232(a) : I231(a)
 
 	decode_i232 : Value, (Value -> Try(a, Decode.Error)) -> Try(I232(a), Decode.Error)
-	decode_i232 = |v, decode_a| decode_i231(v, decode_a)
+	decode_i232 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i232 : I232(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i232 = |v, e, encode_a| encode_i231(v, e, encode_a)
+	encode_i232 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I233`.
 	I233(a) : I232(a)
 
 	decode_i233 : Value, (Value -> Try(a, Decode.Error)) -> Try(I233(a), Decode.Error)
-	decode_i233 = |v, decode_a| decode_i232(v, decode_a)
+	decode_i233 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i233 : I233(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i233 = |v, e, encode_a| encode_i232(v, e, encode_a)
+	encode_i233 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I234`.
 	I234(a) : I233(a)
 
 	decode_i234 : Value, (Value -> Try(a, Decode.Error)) -> Try(I234(a), Decode.Error)
-	decode_i234 = |v, decode_a| decode_i233(v, decode_a)
+	decode_i234 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i234 : I234(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i234 = |v, e, encode_a| encode_i233(v, e, encode_a)
+	encode_i234 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I235`.
 	I235(a) : I234(a)
 
 	decode_i235 : Value, (Value -> Try(a, Decode.Error)) -> Try(I235(a), Decode.Error)
-	decode_i235 = |v, decode_a| decode_i234(v, decode_a)
+	decode_i235 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i235 : I235(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i235 = |v, e, encode_a| encode_i234(v, e, encode_a)
+	encode_i235 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I236`.
 	I236(a) : I235(a)
 
 	decode_i236 : Value, (Value -> Try(a, Decode.Error)) -> Try(I236(a), Decode.Error)
-	decode_i236 = |v, decode_a| decode_i235(v, decode_a)
+	decode_i236 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i236 : I236(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i236 = |v, e, encode_a| encode_i235(v, e, encode_a)
+	encode_i236 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I237`.
 	I237(a) : I236(a)
 
 	decode_i237 : Value, (Value -> Try(a, Decode.Error)) -> Try(I237(a), Decode.Error)
-	decode_i237 = |v, decode_a| decode_i236(v, decode_a)
+	decode_i237 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i237 : I237(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i237 = |v, e, encode_a| encode_i236(v, e, encode_a)
+	encode_i237 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I238`.
 	I238(a) : I237(a)
 
 	decode_i238 : Value, (Value -> Try(a, Decode.Error)) -> Try(I238(a), Decode.Error)
-	decode_i238 = |v, decode_a| decode_i237(v, decode_a)
+	decode_i238 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i238 : I238(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i238 = |v, e, encode_a| encode_i237(v, e, encode_a)
+	encode_i238 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I239`.
 	I239(a) : I238(a)
 
 	decode_i239 : Value, (Value -> Try(a, Decode.Error)) -> Try(I239(a), Decode.Error)
-	decode_i239 = |v, decode_a| decode_i238(v, decode_a)
+	decode_i239 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i239 : I239(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i239 = |v, e, encode_a| encode_i238(v, e, encode_a)
+	encode_i239 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I240`.
 	I240(a) : I239(a)
 
 	decode_i240 : Value, (Value -> Try(a, Decode.Error)) -> Try(I240(a), Decode.Error)
-	decode_i240 = |v, decode_a| decode_i239(v, decode_a)
+	decode_i240 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i240 : I240(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i240 = |v, e, encode_a| encode_i239(v, e, encode_a)
+	encode_i240 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I241`.
 	I241(a) : I240(a)
 
 	decode_i241 : Value, (Value -> Try(a, Decode.Error)) -> Try(I241(a), Decode.Error)
-	decode_i241 = |v, decode_a| decode_i240(v, decode_a)
+	decode_i241 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i241 : I241(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i241 = |v, e, encode_a| encode_i240(v, e, encode_a)
+	encode_i241 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I242`.
 	I242(a) : I241(a)
 
 	decode_i242 : Value, (Value -> Try(a, Decode.Error)) -> Try(I242(a), Decode.Error)
-	decode_i242 = |v, decode_a| decode_i241(v, decode_a)
+	decode_i242 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i242 : I242(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i242 = |v, e, encode_a| encode_i241(v, e, encode_a)
+	encode_i242 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I243`.
 	I243(a) : I242(a)
 
 	decode_i243 : Value, (Value -> Try(a, Decode.Error)) -> Try(I243(a), Decode.Error)
-	decode_i243 = |v, decode_a| decode_i242(v, decode_a)
+	decode_i243 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i243 : I243(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i243 = |v, e, encode_a| encode_i242(v, e, encode_a)
+	encode_i243 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I244`.
 	I244(a) : I243(a)
 
 	decode_i244 : Value, (Value -> Try(a, Decode.Error)) -> Try(I244(a), Decode.Error)
-	decode_i244 = |v, decode_a| decode_i243(v, decode_a)
+	decode_i244 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i244 : I244(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i244 = |v, e, encode_a| encode_i243(v, e, encode_a)
+	encode_i244 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I245`.
 	I245(a) : I244(a)
 
 	decode_i245 : Value, (Value -> Try(a, Decode.Error)) -> Try(I245(a), Decode.Error)
-	decode_i245 = |v, decode_a| decode_i244(v, decode_a)
+	decode_i245 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i245 : I245(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i245 = |v, e, encode_a| encode_i244(v, e, encode_a)
+	encode_i245 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I246`.
 	I246(a) : I245(a)
 
 	decode_i246 : Value, (Value -> Try(a, Decode.Error)) -> Try(I246(a), Decode.Error)
-	decode_i246 = |v, decode_a| decode_i245(v, decode_a)
+	decode_i246 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i246 : I246(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i246 = |v, e, encode_a| encode_i245(v, e, encode_a)
+	encode_i246 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I247`.
 	I247(a) : I246(a)
 
 	decode_i247 : Value, (Value -> Try(a, Decode.Error)) -> Try(I247(a), Decode.Error)
-	decode_i247 = |v, decode_a| decode_i246(v, decode_a)
+	decode_i247 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i247 : I247(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i247 = |v, e, encode_a| encode_i246(v, e, encode_a)
+	encode_i247 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I248`.
 	I248(a) : I247(a)
 
 	decode_i248 : Value, (Value -> Try(a, Decode.Error)) -> Try(I248(a), Decode.Error)
-	decode_i248 = |v, decode_a| decode_i247(v, decode_a)
+	decode_i248 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i248 : I248(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i248 = |v, e, encode_a| encode_i247(v, e, encode_a)
+	encode_i248 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I249`.
 	I249(a) : I248(a)
 
 	decode_i249 : Value, (Value -> Try(a, Decode.Error)) -> Try(I249(a), Decode.Error)
-	decode_i249 = |v, decode_a| decode_i248(v, decode_a)
+	decode_i249 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i249 : I249(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i249 = |v, e, encode_a| encode_i248(v, e, encode_a)
+	encode_i249 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I250`.
 	I250(a) : I249(a)
 
 	decode_i250 : Value, (Value -> Try(a, Decode.Error)) -> Try(I250(a), Decode.Error)
-	decode_i250 = |v, decode_a| decode_i249(v, decode_a)
+	decode_i250 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i250 : I250(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i250 = |v, e, encode_a| encode_i249(v, e, encode_a)
+	encode_i250 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I251`.
 	I251(a) : I250(a)
 
 	decode_i251 : Value, (Value -> Try(a, Decode.Error)) -> Try(I251(a), Decode.Error)
-	decode_i251 = |v, decode_a| decode_i250(v, decode_a)
+	decode_i251 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i251 : I251(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i251 = |v, e, encode_a| encode_i250(v, e, encode_a)
+	encode_i251 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I252`.
 	I252(a) : I251(a)
 
 	decode_i252 : Value, (Value -> Try(a, Decode.Error)) -> Try(I252(a), Decode.Error)
-	decode_i252 = |v, decode_a| decode_i251(v, decode_a)
+	decode_i252 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i252 : I252(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i252 = |v, e, encode_a| encode_i251(v, e, encode_a)
+	encode_i252 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I253`.
 	I253(a) : I252(a)
 
 	decode_i253 : Value, (Value -> Try(a, Decode.Error)) -> Try(I253(a), Decode.Error)
-	decode_i253 = |v, decode_a| decode_i252(v, decode_a)
+	decode_i253 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i253 : I253(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i253 = |v, e, encode_a| encode_i252(v, e, encode_a)
+	encode_i253 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I254`.
 	I254(a) : I253(a)
 
 	decode_i254 : Value, (Value -> Try(a, Decode.Error)) -> Try(I254(a), Decode.Error)
-	decode_i254 = |v, decode_a| decode_i253(v, decode_a)
+	decode_i254 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i254 : I254(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i254 = |v, e, encode_a| encode_i253(v, e, encode_a)
+	encode_i254 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I255`.
 	I255(a) : I254(a)
 
 	decode_i255 : Value, (Value -> Try(a, Decode.Error)) -> Try(I255(a), Decode.Error)
-	decode_i255 = |v, decode_a| decode_i254(v, decode_a)
+	decode_i255 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i255 : I255(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i255 = |v, e, encode_a| encode_i254(v, e, encode_a)
+	encode_i255 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I256`.
 	I256(a) : I255(a)
 
 	decode_i256 : Value, (Value -> Try(a, Decode.Error)) -> Try(I256(a), Decode.Error)
-	decode_i256 = |v, decode_a| decode_i255(v, decode_a)
+	decode_i256 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i256 : I256(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i256 = |v, e, encode_a| encode_i255(v, e, encode_a)
+	encode_i256 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I257`.
 	I257(a) : I256(a)
 
 	decode_i257 : Value, (Value -> Try(a, Decode.Error)) -> Try(I257(a), Decode.Error)
-	decode_i257 = |v, decode_a| decode_i256(v, decode_a)
+	decode_i257 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i257 : I257(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i257 = |v, e, encode_a| encode_i256(v, e, encode_a)
+	encode_i257 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I258`.
 	I258(a) : I257(a)
 
 	decode_i258 : Value, (Value -> Try(a, Decode.Error)) -> Try(I258(a), Decode.Error)
-	decode_i258 = |v, decode_a| decode_i257(v, decode_a)
+	decode_i258 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i258 : I258(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i258 = |v, e, encode_a| encode_i257(v, e, encode_a)
+	encode_i258 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I259`.
 	I259(a) : I258(a)
 
 	decode_i259 : Value, (Value -> Try(a, Decode.Error)) -> Try(I259(a), Decode.Error)
-	decode_i259 = |v, decode_a| decode_i258(v, decode_a)
+	decode_i259 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i259 : I259(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i259 = |v, e, encode_a| encode_i258(v, e, encode_a)
+	encode_i259 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I260`.
 	I260(a) : I259(a)
 
 	decode_i260 : Value, (Value -> Try(a, Decode.Error)) -> Try(I260(a), Decode.Error)
-	decode_i260 = |v, decode_a| decode_i259(v, decode_a)
+	decode_i260 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i260 : I260(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i260 = |v, e, encode_a| encode_i259(v, e, encode_a)
+	encode_i260 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I261`.
 	I261(a) : I260(a)
 
 	decode_i261 : Value, (Value -> Try(a, Decode.Error)) -> Try(I261(a), Decode.Error)
-	decode_i261 = |v, decode_a| decode_i260(v, decode_a)
+	decode_i261 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i261 : I261(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i261 = |v, e, encode_a| encode_i260(v, e, encode_a)
+	encode_i261 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I262`.
 	I262(a) : I261(a)
 
 	decode_i262 : Value, (Value -> Try(a, Decode.Error)) -> Try(I262(a), Decode.Error)
-	decode_i262 = |v, decode_a| decode_i261(v, decode_a)
+	decode_i262 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i262 : I262(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i262 = |v, e, encode_a| encode_i261(v, e, encode_a)
+	encode_i262 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I263`.
 	I263(a) : I262(a)
 
 	decode_i263 : Value, (Value -> Try(a, Decode.Error)) -> Try(I263(a), Decode.Error)
-	decode_i263 = |v, decode_a| decode_i262(v, decode_a)
+	decode_i263 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i263 : I263(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i263 = |v, e, encode_a| encode_i262(v, e, encode_a)
+	encode_i263 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I264`.
 	I264(a) : I263(a)
 
 	decode_i264 : Value, (Value -> Try(a, Decode.Error)) -> Try(I264(a), Decode.Error)
-	decode_i264 = |v, decode_a| decode_i263(v, decode_a)
+	decode_i264 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i264 : I264(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i264 = |v, e, encode_a| encode_i263(v, e, encode_a)
+	encode_i264 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I265`.
 	I265(a) : I264(a)
 
 	decode_i265 : Value, (Value -> Try(a, Decode.Error)) -> Try(I265(a), Decode.Error)
-	decode_i265 = |v, decode_a| decode_i264(v, decode_a)
+	decode_i265 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i265 : I265(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i265 = |v, e, encode_a| encode_i264(v, e, encode_a)
+	encode_i265 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I266`.
 	I266(a) : I265(a)
 
 	decode_i266 : Value, (Value -> Try(a, Decode.Error)) -> Try(I266(a), Decode.Error)
-	decode_i266 = |v, decode_a| decode_i265(v, decode_a)
+	decode_i266 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i266 : I266(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i266 = |v, e, encode_a| encode_i265(v, e, encode_a)
+	encode_i266 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I267`.
 	I267(a) : I266(a)
 
 	decode_i267 : Value, (Value -> Try(a, Decode.Error)) -> Try(I267(a), Decode.Error)
-	decode_i267 = |v, decode_a| decode_i266(v, decode_a)
+	decode_i267 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i267 : I267(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i267 = |v, e, encode_a| encode_i266(v, e, encode_a)
+	encode_i267 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I268`.
 	I268(a) : I267(a)
 
 	decode_i268 : Value, (Value -> Try(a, Decode.Error)) -> Try(I268(a), Decode.Error)
-	decode_i268 = |v, decode_a| decode_i267(v, decode_a)
+	decode_i268 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i268 : I268(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i268 = |v, e, encode_a| encode_i267(v, e, encode_a)
+	encode_i268 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I269`.
 	I269(a) : I268(a)
 
 	decode_i269 : Value, (Value -> Try(a, Decode.Error)) -> Try(I269(a), Decode.Error)
-	decode_i269 = |v, decode_a| decode_i268(v, decode_a)
+	decode_i269 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i269 : I269(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i269 = |v, e, encode_a| encode_i268(v, e, encode_a)
+	encode_i269 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I270`.
 	I270(a) : I269(a)
 
 	decode_i270 : Value, (Value -> Try(a, Decode.Error)) -> Try(I270(a), Decode.Error)
-	decode_i270 = |v, decode_a| decode_i269(v, decode_a)
+	decode_i270 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i270 : I270(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i270 = |v, e, encode_a| encode_i269(v, e, encode_a)
+	encode_i270 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I271`.
 	I271(a) : I270(a)
 
 	decode_i271 : Value, (Value -> Try(a, Decode.Error)) -> Try(I271(a), Decode.Error)
-	decode_i271 = |v, decode_a| decode_i270(v, decode_a)
+	decode_i271 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i271 : I271(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i271 = |v, e, encode_a| encode_i270(v, e, encode_a)
+	encode_i271 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I272`.
 	I272(a) : I271(a)
 
 	decode_i272 : Value, (Value -> Try(a, Decode.Error)) -> Try(I272(a), Decode.Error)
-	decode_i272 = |v, decode_a| decode_i271(v, decode_a)
+	decode_i272 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i272 : I272(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i272 = |v, e, encode_a| encode_i271(v, e, encode_a)
+	encode_i272 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I273`.
 	I273(a) : I272(a)
 
 	decode_i273 : Value, (Value -> Try(a, Decode.Error)) -> Try(I273(a), Decode.Error)
-	decode_i273 = |v, decode_a| decode_i272(v, decode_a)
+	decode_i273 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i273 : I273(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i273 = |v, e, encode_a| encode_i272(v, e, encode_a)
+	encode_i273 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I274`.
 	I274(a) : I273(a)
 
 	decode_i274 : Value, (Value -> Try(a, Decode.Error)) -> Try(I274(a), Decode.Error)
-	decode_i274 = |v, decode_a| decode_i273(v, decode_a)
+	decode_i274 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i274 : I274(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i274 = |v, e, encode_a| encode_i273(v, e, encode_a)
+	encode_i274 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I275`.
 	I275(a) : I274(a)
 
 	decode_i275 : Value, (Value -> Try(a, Decode.Error)) -> Try(I275(a), Decode.Error)
-	decode_i275 = |v, decode_a| decode_i274(v, decode_a)
+	decode_i275 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i275 : I275(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i275 = |v, e, encode_a| encode_i274(v, e, encode_a)
+	encode_i275 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I276`.
 	I276(a) : I275(a)
 
 	decode_i276 : Value, (Value -> Try(a, Decode.Error)) -> Try(I276(a), Decode.Error)
-	decode_i276 = |v, decode_a| decode_i275(v, decode_a)
+	decode_i276 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i276 : I276(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i276 = |v, e, encode_a| encode_i275(v, e, encode_a)
+	encode_i276 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I277`.
 	I277(a) : I276(a)
 
 	decode_i277 : Value, (Value -> Try(a, Decode.Error)) -> Try(I277(a), Decode.Error)
-	decode_i277 = |v, decode_a| decode_i276(v, decode_a)
+	decode_i277 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i277 : I277(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i277 = |v, e, encode_a| encode_i276(v, e, encode_a)
+	encode_i277 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I278`.
 	I278(a) : I277(a)
 
 	decode_i278 : Value, (Value -> Try(a, Decode.Error)) -> Try(I278(a), Decode.Error)
-	decode_i278 = |v, decode_a| decode_i277(v, decode_a)
+	decode_i278 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i278 : I278(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i278 = |v, e, encode_a| encode_i277(v, e, encode_a)
+	encode_i278 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I279`.
 	I279(a) : I278(a)
 
 	decode_i279 : Value, (Value -> Try(a, Decode.Error)) -> Try(I279(a), Decode.Error)
-	decode_i279 = |v, decode_a| decode_i278(v, decode_a)
+	decode_i279 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i279 : I279(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i279 = |v, e, encode_a| encode_i278(v, e, encode_a)
+	encode_i279 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I280`.
 	I280(a) : I279(a)
 
 	decode_i280 : Value, (Value -> Try(a, Decode.Error)) -> Try(I280(a), Decode.Error)
-	decode_i280 = |v, decode_a| decode_i279(v, decode_a)
+	decode_i280 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i280 : I280(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i280 = |v, e, encode_a| encode_i279(v, e, encode_a)
+	encode_i280 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I281`.
 	I281(a) : I280(a)
 
 	decode_i281 : Value, (Value -> Try(a, Decode.Error)) -> Try(I281(a), Decode.Error)
-	decode_i281 = |v, decode_a| decode_i280(v, decode_a)
+	decode_i281 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i281 : I281(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i281 = |v, e, encode_a| encode_i280(v, e, encode_a)
+	encode_i281 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I282`.
 	I282(a) : I281(a)
 
 	decode_i282 : Value, (Value -> Try(a, Decode.Error)) -> Try(I282(a), Decode.Error)
-	decode_i282 = |v, decode_a| decode_i281(v, decode_a)
+	decode_i282 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i282 : I282(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i282 = |v, e, encode_a| encode_i281(v, e, encode_a)
+	encode_i282 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I283`.
 	I283(a) : I282(a)
 
 	decode_i283 : Value, (Value -> Try(a, Decode.Error)) -> Try(I283(a), Decode.Error)
-	decode_i283 = |v, decode_a| decode_i282(v, decode_a)
+	decode_i283 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i283 : I283(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i283 = |v, e, encode_a| encode_i282(v, e, encode_a)
+	encode_i283 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I284`.
 	I284(a) : I283(a)
 
 	decode_i284 : Value, (Value -> Try(a, Decode.Error)) -> Try(I284(a), Decode.Error)
-	decode_i284 = |v, decode_a| decode_i283(v, decode_a)
+	decode_i284 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i284 : I284(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i284 = |v, e, encode_a| encode_i283(v, e, encode_a)
+	encode_i284 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I285`.
 	I285(a) : I284(a)
 
 	decode_i285 : Value, (Value -> Try(a, Decode.Error)) -> Try(I285(a), Decode.Error)
-	decode_i285 = |v, decode_a| decode_i284(v, decode_a)
+	decode_i285 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i285 : I285(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i285 = |v, e, encode_a| encode_i284(v, e, encode_a)
+	encode_i285 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I286`.
 	I286(a) : I285(a)
 
 	decode_i286 : Value, (Value -> Try(a, Decode.Error)) -> Try(I286(a), Decode.Error)
-	decode_i286 = |v, decode_a| decode_i285(v, decode_a)
+	decode_i286 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i286 : I286(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i286 = |v, e, encode_a| encode_i285(v, e, encode_a)
+	encode_i286 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I287`.
 	I287(a) : I286(a)
 
 	decode_i287 : Value, (Value -> Try(a, Decode.Error)) -> Try(I287(a), Decode.Error)
-	decode_i287 = |v, decode_a| decode_i286(v, decode_a)
+	decode_i287 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i287 : I287(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i287 = |v, e, encode_a| encode_i286(v, e, encode_a)
+	encode_i287 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I288`.
 	I288(a) : I287(a)
 
 	decode_i288 : Value, (Value -> Try(a, Decode.Error)) -> Try(I288(a), Decode.Error)
-	decode_i288 = |v, decode_a| decode_i287(v, decode_a)
+	decode_i288 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i288 : I288(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i288 = |v, e, encode_a| encode_i287(v, e, encode_a)
+	encode_i288 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I289`.
 	I289(a) : I288(a)
 
 	decode_i289 : Value, (Value -> Try(a, Decode.Error)) -> Try(I289(a), Decode.Error)
-	decode_i289 = |v, decode_a| decode_i288(v, decode_a)
+	decode_i289 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i289 : I289(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i289 = |v, e, encode_a| encode_i288(v, e, encode_a)
+	encode_i289 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I290`.
 	I290(a) : I289(a)
 
 	decode_i290 : Value, (Value -> Try(a, Decode.Error)) -> Try(I290(a), Decode.Error)
-	decode_i290 = |v, decode_a| decode_i289(v, decode_a)
+	decode_i290 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i290 : I290(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i290 = |v, e, encode_a| encode_i289(v, e, encode_a)
+	encode_i290 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I291`.
 	I291(a) : I290(a)
 
 	decode_i291 : Value, (Value -> Try(a, Decode.Error)) -> Try(I291(a), Decode.Error)
-	decode_i291 = |v, decode_a| decode_i290(v, decode_a)
+	decode_i291 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i291 : I291(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i291 = |v, e, encode_a| encode_i290(v, e, encode_a)
+	encode_i291 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I292`.
 	I292(a) : I291(a)
 
 	decode_i292 : Value, (Value -> Try(a, Decode.Error)) -> Try(I292(a), Decode.Error)
-	decode_i292 = |v, decode_a| decode_i291(v, decode_a)
+	decode_i292 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i292 : I292(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i292 = |v, e, encode_a| encode_i291(v, e, encode_a)
+	encode_i292 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I293`.
 	I293(a) : I292(a)
 
 	decode_i293 : Value, (Value -> Try(a, Decode.Error)) -> Try(I293(a), Decode.Error)
-	decode_i293 = |v, decode_a| decode_i292(v, decode_a)
+	decode_i293 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i293 : I293(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i293 = |v, e, encode_a| encode_i292(v, e, encode_a)
+	encode_i293 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I294`.
 	I294(a) : I293(a)
 
 	decode_i294 : Value, (Value -> Try(a, Decode.Error)) -> Try(I294(a), Decode.Error)
-	decode_i294 = |v, decode_a| decode_i293(v, decode_a)
+	decode_i294 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i294 : I294(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i294 = |v, e, encode_a| encode_i293(v, e, encode_a)
+	encode_i294 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I295`.
 	I295(a) : I294(a)
 
 	decode_i295 : Value, (Value -> Try(a, Decode.Error)) -> Try(I295(a), Decode.Error)
-	decode_i295 = |v, decode_a| decode_i294(v, decode_a)
+	decode_i295 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i295 : I295(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i295 = |v, e, encode_a| encode_i294(v, e, encode_a)
+	encode_i295 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I296`.
 	I296(a) : I295(a)
 
 	decode_i296 : Value, (Value -> Try(a, Decode.Error)) -> Try(I296(a), Decode.Error)
-	decode_i296 = |v, decode_a| decode_i295(v, decode_a)
+	decode_i296 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i296 : I296(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i296 = |v, e, encode_a| encode_i295(v, e, encode_a)
+	encode_i296 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I297`.
 	I297(a) : I296(a)
 
 	decode_i297 : Value, (Value -> Try(a, Decode.Error)) -> Try(I297(a), Decode.Error)
-	decode_i297 = |v, decode_a| decode_i296(v, decode_a)
+	decode_i297 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i297 : I297(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i297 = |v, e, encode_a| encode_i296(v, e, encode_a)
+	encode_i297 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I298`.
 	I298(a) : I297(a)
 
 	decode_i298 : Value, (Value -> Try(a, Decode.Error)) -> Try(I298(a), Decode.Error)
-	decode_i298 = |v, decode_a| decode_i297(v, decode_a)
+	decode_i298 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i298 : I298(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i298 = |v, e, encode_a| encode_i297(v, e, encode_a)
+	encode_i298 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I299`.
 	I299(a) : I298(a)
 
 	decode_i299 : Value, (Value -> Try(a, Decode.Error)) -> Try(I299(a), Decode.Error)
-	decode_i299 = |v, decode_a| decode_i298(v, decode_a)
+	decode_i299 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i299 : I299(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i299 = |v, e, encode_a| encode_i298(v, e, encode_a)
+	encode_i299 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#I300`.
 	I300(a) : I299(a)
 
 	decode_i300 : Value, (Value -> Try(a, Decode.Error)) -> Try(I300(a), Decode.Error)
-	decode_i300 = |v, decode_a| decode_i299(v, decode_a)
+	decode_i300 = |v, decode_a| decode_i0(v, decode_a)
 
 	encode_i300 : I300(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_i300 = |v, e, encode_a| encode_i299(v, e, encode_a)
+	encode_i300 = |v, e, encode_a| encode_i0(v, e, encode_a)
 
 	## haus type `./compiled#Instance`.
 	Instance : I300(Int)
@@ -7936,10 +7936,10 @@ Compiled := [].{
 	decode_instance = |v| Decode.within_depth(v, read_value_instance)
 
 	read_value_instance : Value -> Try(Instance, Decode.Error)
-	read_value_instance = |v| decode_i300(v, Decode.int)
+	read_value_instance = |v| decode_i0(v, Decode.int)
 
 	encode_instance : Instance, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_instance = |v, e| encode_i300(v, e, Encode.int)
+	encode_instance = |v, e| encode_i0(v, e, Encode.int)
 
 	## Each record copies the one before into two fields: 9 entries a step.
 	##
@@ -8701,14 +8701,17 @@ Compiled := [].{
 	L(a) := [C(a, L(LC11)), N, Unknown(Str, List(Value))]
 
 	decode_l : Value, (Value -> Try(a, Decode.Error)) -> Try(L(a), Decode.Error)
-	decode_l = |v, decode_a| match v.view() {
-		Tag("C", [a0, a1]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?, Decode.arg("C", 1, a1, |x595| decode_l(x595, decode_l_c11))?))
-		Tag("N", []) => Ok(N)
-		Tag("C", _) => Decode.arity("C", 2)
-		Tag("N", _) => Decode.arity("N", 0)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (L)", v)
-	}
+	decode_l = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("C", [a0, a1]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?, Decode.arg("C", 1, a1, |x595| decode_l(x595, decode_l_c11))?))
+			Tag("N", []) => Ok(N)
+			Tag("C", _) => Decode.arity("C", 2)
+			Tag("N", _) => Decode.arity("N", 0)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (L)", v)
+		},
+		"L",
+	)
 
 	encode_l : L(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_l = |v, e, encode_a| match v {

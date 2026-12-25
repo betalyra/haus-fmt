@@ -36,14 +36,17 @@ Types := [].{
 	List_(a) := [Nil, Cons(a, List_(a)), Unknown(Str, List(Value))]
 
 	decode_list : Value, (Value -> Try(a, Decode.Error)) -> Try(List_(a), Decode.Error)
-	decode_list = |v, decode_a| match v.view() {
-		Tag("Nil", []) => Ok(Nil)
-		Tag("Cons", [a0, a1]) => Ok(Cons(Decode.arg("Cons", 0, a0, decode_a)?, Decode.arg("Cons", 1, a1, |x1| decode_list(x1, decode_a))?))
-		Tag("Nil", _) => Decode.arity("Nil", 0)
-		Tag("Cons", _) => Decode.arity("Cons", 2)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (List)", v)
-	}
+	decode_list = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("Nil", []) => Ok(Nil)
+			Tag("Cons", [a0, a1]) => Ok(Cons(Decode.arg("Cons", 0, a0, decode_a)?, Decode.arg("Cons", 1, a1, |x1| decode_list(x1, decode_a))?))
+			Tag("Nil", _) => Decode.arity("Nil", 0)
+			Tag("Cons", _) => Decode.arity("Cons", 2)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (List)", v)
+		},
+		"List",
+	)
 
 	encode_list : List_(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_list = |v, e, encode_a| match v {
@@ -198,7 +201,7 @@ Types := [].{
 	read_value_code : Value -> Try(Code, Decode.Error)
 	read_value_code = |v| match v.view() {
 		Tag("Num", [a0]) => Ok(Num(Decode.arg("Num", 0, a0, Decode.int)?))
-		Tag("Call", [p]) => Ok(Call(Decode.record_arg("Call", p, |x18| decode_apply(x18, read_value_code))?))
+		Tag("Call", [p]) => Decode.record_arg("Call", p, |x18| decode_apply(x18, read_value_code)).map_ok(|r| Call(r))
 		Tag("Num", _) => Decode.arity("Num", 1)
 		Tag("Call", _) => Decode.arity("Call", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
@@ -228,14 +231,17 @@ Types := [].{
 	Swap(a, b) := [S(a, Swap_1(a, b)), E, Unknown(Str, List(Value))]
 
 	decode_swap : Value, (Value -> Try(a, Decode.Error)), (Value -> Try(b, Decode.Error)) -> Try(Swap(a, b), Decode.Error)
-	decode_swap = |v, decode_a, decode_b| match v.view() {
-		Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_a)?, Decode.arg("S", 1, a1, |x22| decode_swap_1(x22, decode_a, decode_b))?))
-		Tag("E", []) => Ok(E)
-		Tag("S", _) => Decode.arity("S", 2)
-		Tag("E", _) => Decode.arity("E", 0)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (Swap)", v)
-	}
+	decode_swap = |v, decode_a, decode_b| Decode.around_secret(
+		match v.view() {
+			Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_a)?, Decode.arg("S", 1, a1, |x22| decode_swap_1(x22, decode_a, decode_b))?))
+			Tag("E", []) => Ok(E)
+			Tag("S", _) => Decode.arity("S", 2)
+			Tag("E", _) => Decode.arity("E", 0)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Swap)", v)
+		},
+		"Swap",
+	)
 
 	encode_swap : Swap(a, b), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_swap = |v, e, encode_a, encode_b| match v {
@@ -248,14 +254,17 @@ Types := [].{
 	Swap_1(a, b) := [S(b, Swap(a, b)), E, Unknown(Str, List(Value))]
 
 	decode_swap_1 : Value, (Value -> Try(a, Decode.Error)), (Value -> Try(b, Decode.Error)) -> Try(Swap_1(a, b), Decode.Error)
-	decode_swap_1 = |v, decode_a, decode_b| match v.view() {
-		Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_b)?, Decode.arg("S", 1, a1, |x25| decode_swap(x25, decode_a, decode_b))?))
-		Tag("E", []) => Ok(E)
-		Tag("S", _) => Decode.arity("S", 2)
-		Tag("E", _) => Decode.arity("E", 0)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (Swap)", v)
-	}
+	decode_swap_1 = |v, decode_a, decode_b| Decode.around_secret(
+		match v.view() {
+			Tag("S", [a0, a1]) => Ok(S(Decode.arg("S", 0, a0, decode_b)?, Decode.arg("S", 1, a1, |x25| decode_swap(x25, decode_a, decode_b))?))
+			Tag("E", []) => Ok(E)
+			Tag("S", _) => Decode.arity("S", 2)
+			Tag("E", _) => Decode.arity("E", 0)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Swap)", v)
+		},
+		"Swap",
+	)
 
 	encode_swap_1 : Swap_1(a, b), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_swap_1 = |v, e, encode_a, encode_b| match v {
@@ -280,14 +289,17 @@ Types := [].{
 	K(a) := [X(K(Int)), Y(a), Unknown(Str, List(Value))]
 
 	decode_k : Value, (Value -> Try(a, Decode.Error)) -> Try(K(a), Decode.Error)
-	decode_k = |v, decode_a| match v.view() {
-		Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, |x28| decode_k(x28, Decode.int))?))
-		Tag("Y", [a0]) => Ok(Y(Decode.arg("Y", 0, a0, decode_a)?))
-		Tag("X", _) => Decode.arity("X", 1)
-		Tag("Y", _) => Decode.arity("Y", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (K)", v)
-	}
+	decode_k = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, |x28| decode_k(x28, Decode.int))?))
+			Tag("Y", [a0]) => Ok(Y(Decode.arg("Y", 0, a0, decode_a)?))
+			Tag("X", _) => Decode.arity("X", 1)
+			Tag("Y", _) => Decode.arity("Y", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (K)", v)
+		},
+		"K",
+	)
 
 	encode_k : K(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_k = |v, e, encode_a| match v {
@@ -312,12 +324,15 @@ Types := [].{
 	Up(a) := [Lift(Down(List(a))), Unknown(Str, List(Value))]
 
 	decode_up : Value, (Value -> Try(a, Decode.Error)) -> Try(Up(a), Decode.Error)
-	decode_up = |v, decode_a| match v.view() {
-		Tag("Lift", [a0]) => Ok(Lift(Decode.arg("Lift", 0, a0, |x33| decode_down(x33, |x31| Decode.list(x31, decode_a)))?))
-		Tag("Lift", _) => Decode.arity("Lift", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (Up)", v)
-	}
+	decode_up = |v, decode_a| Decode.around_secret(
+		match v.view() {
+			Tag("Lift", [a0]) => Ok(Lift(Decode.arg("Lift", 0, a0, |x33| decode_down(x33, |x31| Decode.list(x31, decode_a)))?))
+			Tag("Lift", _) => Decode.arity("Lift", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Up)", v)
+		},
+		"Up",
+	)
 
 	encode_up : Up(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_up = |v, e, encode_a| match v {
@@ -329,14 +344,17 @@ Types := [].{
 	Down(b) := [Val(b), Restart(Up(Int)), Unknown(Str, List(Value))]
 
 	decode_down : Value, (Value -> Try(b, Decode.Error)) -> Try(Down(b), Decode.Error)
-	decode_down = |v, decode_b| match v.view() {
-		Tag("Val", [a0]) => Ok(Val(Decode.arg("Val", 0, a0, decode_b)?))
-		Tag("Restart", [a0]) => Ok(Restart(Decode.arg("Restart", 0, a0, |x36| decode_up(x36, Decode.int))?))
-		Tag("Val", _) => Decode.arity("Val", 1)
-		Tag("Restart", _) => Decode.arity("Restart", 1)
-		Tag(tag, args) => Ok(Unknown(tag, args))
-		_ => Decode.expected("a variant (Down)", v)
-	}
+	decode_down = |v, decode_b| Decode.around_secret(
+		match v.view() {
+			Tag("Val", [a0]) => Ok(Val(Decode.arg("Val", 0, a0, decode_b)?))
+			Tag("Restart", [a0]) => Ok(Restart(Decode.arg("Restart", 0, a0, |x36| decode_up(x36, Decode.int))?))
+			Tag("Val", _) => Decode.arity("Val", 1)
+			Tag("Restart", _) => Decode.arity("Restart", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Down)", v)
+		},
+		"Down",
+	)
 
 	encode_down : Down(b), Encode.Encoder, (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_down = |v, e, encode_b| match v {
@@ -390,10 +408,10 @@ Types := [].{
 	decode_a3 = |v| Decode.within_depth(v, read_value_a3)
 
 	read_value_a3 : Value -> Try(A3, Decode.Error)
-	read_value_a3 = |v| read_value_a2(v)
+	read_value_a3 = |v| read_value_a1(v)
 
 	encode_a3 : A3, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a3 = |v, e| encode_a2(v, e)
+	encode_a3 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A4`.
 	A4 : A3
@@ -402,10 +420,10 @@ Types := [].{
 	decode_a4 = |v| Decode.within_depth(v, read_value_a4)
 
 	read_value_a4 : Value -> Try(A4, Decode.Error)
-	read_value_a4 = |v| read_value_a3(v)
+	read_value_a4 = |v| read_value_a1(v)
 
 	encode_a4 : A4, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a4 = |v, e| encode_a3(v, e)
+	encode_a4 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A5`.
 	A5 : A4
@@ -414,10 +432,10 @@ Types := [].{
 	decode_a5 = |v| Decode.within_depth(v, read_value_a5)
 
 	read_value_a5 : Value -> Try(A5, Decode.Error)
-	read_value_a5 = |v| read_value_a4(v)
+	read_value_a5 = |v| read_value_a1(v)
 
 	encode_a5 : A5, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a5 = |v, e| encode_a4(v, e)
+	encode_a5 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A6`.
 	A6 : A5
@@ -426,10 +444,10 @@ Types := [].{
 	decode_a6 = |v| Decode.within_depth(v, read_value_a6)
 
 	read_value_a6 : Value -> Try(A6, Decode.Error)
-	read_value_a6 = |v| read_value_a5(v)
+	read_value_a6 = |v| read_value_a1(v)
 
 	encode_a6 : A6, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a6 = |v, e| encode_a5(v, e)
+	encode_a6 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A7`.
 	A7 : A6
@@ -438,10 +456,10 @@ Types := [].{
 	decode_a7 = |v| Decode.within_depth(v, read_value_a7)
 
 	read_value_a7 : Value -> Try(A7, Decode.Error)
-	read_value_a7 = |v| read_value_a6(v)
+	read_value_a7 = |v| read_value_a1(v)
 
 	encode_a7 : A7, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a7 = |v, e| encode_a6(v, e)
+	encode_a7 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A8`.
 	A8 : A7
@@ -450,10 +468,10 @@ Types := [].{
 	decode_a8 = |v| Decode.within_depth(v, read_value_a8)
 
 	read_value_a8 : Value -> Try(A8, Decode.Error)
-	read_value_a8 = |v| read_value_a7(v)
+	read_value_a8 = |v| read_value_a1(v)
 
 	encode_a8 : A8, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a8 = |v, e| encode_a7(v, e)
+	encode_a8 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A9`.
 	A9 : A8
@@ -462,10 +480,10 @@ Types := [].{
 	decode_a9 = |v| Decode.within_depth(v, read_value_a9)
 
 	read_value_a9 : Value -> Try(A9, Decode.Error)
-	read_value_a9 = |v| read_value_a8(v)
+	read_value_a9 = |v| read_value_a1(v)
 
 	encode_a9 : A9, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a9 = |v, e| encode_a8(v, e)
+	encode_a9 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A10`.
 	A10 : A9
@@ -474,10 +492,10 @@ Types := [].{
 	decode_a10 = |v| Decode.within_depth(v, read_value_a10)
 
 	read_value_a10 : Value -> Try(A10, Decode.Error)
-	read_value_a10 = |v| read_value_a9(v)
+	read_value_a10 = |v| read_value_a1(v)
 
 	encode_a10 : A10, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a10 = |v, e| encode_a9(v, e)
+	encode_a10 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A11`.
 	A11 : A10
@@ -486,10 +504,10 @@ Types := [].{
 	decode_a11 = |v| Decode.within_depth(v, read_value_a11)
 
 	read_value_a11 : Value -> Try(A11, Decode.Error)
-	read_value_a11 = |v| read_value_a10(v)
+	read_value_a11 = |v| read_value_a1(v)
 
 	encode_a11 : A11, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a11 = |v, e| encode_a10(v, e)
+	encode_a11 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A12`.
 	A12 : A11
@@ -498,10 +516,10 @@ Types := [].{
 	decode_a12 = |v| Decode.within_depth(v, read_value_a12)
 
 	read_value_a12 : Value -> Try(A12, Decode.Error)
-	read_value_a12 = |v| read_value_a11(v)
+	read_value_a12 = |v| read_value_a1(v)
 
 	encode_a12 : A12, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a12 = |v, e| encode_a11(v, e)
+	encode_a12 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A13`.
 	A13 : A12
@@ -510,10 +528,10 @@ Types := [].{
 	decode_a13 = |v| Decode.within_depth(v, read_value_a13)
 
 	read_value_a13 : Value -> Try(A13, Decode.Error)
-	read_value_a13 = |v| read_value_a12(v)
+	read_value_a13 = |v| read_value_a1(v)
 
 	encode_a13 : A13, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a13 = |v, e| encode_a12(v, e)
+	encode_a13 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A14`.
 	A14 : A13
@@ -522,10 +540,10 @@ Types := [].{
 	decode_a14 = |v| Decode.within_depth(v, read_value_a14)
 
 	read_value_a14 : Value -> Try(A14, Decode.Error)
-	read_value_a14 = |v| read_value_a13(v)
+	read_value_a14 = |v| read_value_a1(v)
 
 	encode_a14 : A14, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a14 = |v, e| encode_a13(v, e)
+	encode_a14 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A15`.
 	A15 : A14
@@ -534,10 +552,10 @@ Types := [].{
 	decode_a15 = |v| Decode.within_depth(v, read_value_a15)
 
 	read_value_a15 : Value -> Try(A15, Decode.Error)
-	read_value_a15 = |v| read_value_a14(v)
+	read_value_a15 = |v| read_value_a1(v)
 
 	encode_a15 : A15, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a15 = |v, e| encode_a14(v, e)
+	encode_a15 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A16`.
 	A16 : A15
@@ -546,10 +564,10 @@ Types := [].{
 	decode_a16 = |v| Decode.within_depth(v, read_value_a16)
 
 	read_value_a16 : Value -> Try(A16, Decode.Error)
-	read_value_a16 = |v| read_value_a15(v)
+	read_value_a16 = |v| read_value_a1(v)
 
 	encode_a16 : A16, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a16 = |v, e| encode_a15(v, e)
+	encode_a16 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A17`.
 	A17 : A16
@@ -558,10 +576,10 @@ Types := [].{
 	decode_a17 = |v| Decode.within_depth(v, read_value_a17)
 
 	read_value_a17 : Value -> Try(A17, Decode.Error)
-	read_value_a17 = |v| read_value_a16(v)
+	read_value_a17 = |v| read_value_a1(v)
 
 	encode_a17 : A17, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a17 = |v, e| encode_a16(v, e)
+	encode_a17 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A18`.
 	A18 : A17
@@ -570,10 +588,10 @@ Types := [].{
 	decode_a18 = |v| Decode.within_depth(v, read_value_a18)
 
 	read_value_a18 : Value -> Try(A18, Decode.Error)
-	read_value_a18 = |v| read_value_a17(v)
+	read_value_a18 = |v| read_value_a1(v)
 
 	encode_a18 : A18, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a18 = |v, e| encode_a17(v, e)
+	encode_a18 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A19`.
 	A19 : A18
@@ -582,10 +600,10 @@ Types := [].{
 	decode_a19 = |v| Decode.within_depth(v, read_value_a19)
 
 	read_value_a19 : Value -> Try(A19, Decode.Error)
-	read_value_a19 = |v| read_value_a18(v)
+	read_value_a19 = |v| read_value_a1(v)
 
 	encode_a19 : A19, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a19 = |v, e| encode_a18(v, e)
+	encode_a19 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#A20`.
 	A20 : A19
@@ -594,10 +612,10 @@ Types := [].{
 	decode_a20 = |v| Decode.within_depth(v, read_value_a20)
 
 	read_value_a20 : Value -> Try(A20, Decode.Error)
-	read_value_a20 = |v| read_value_a19(v)
+	read_value_a20 = |v| read_value_a1(v)
 
 	encode_a20 : A20, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_a20 = |v, e| encode_a19(v, e)
+	encode_a20 = |v, e| encode_a1(v, e)
 
 	## haus type `./types#Aliased20`.
 	Aliased20 : List(A20)
@@ -606,9 +624,9 @@ Types := [].{
 	decode_aliased20 = |v| Decode.within_depth(v, read_value_aliased20)
 
 	read_value_aliased20 : Value -> Try(Aliased20, Decode.Error)
-	read_value_aliased20 = |v| Decode.list(v, read_value_a20)
+	read_value_aliased20 = |v| Decode.list(v, read_value_a1)
 
 	encode_aliased20 : Aliased20, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_aliased20 = |v, e| Encode.list(v, e, encode_a20)
+	encode_aliased20 = |v, e| Encode.list(v, e, encode_a1)
 
 }

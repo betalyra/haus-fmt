@@ -3,6 +3,7 @@
 import geo.HausFmtGeo
 
 GeoJson := [].{
+
 	## (longitude, latitude)
 	Target : (F64, F64)
 

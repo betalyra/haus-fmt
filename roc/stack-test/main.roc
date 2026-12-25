@@ -56,19 +56,19 @@ paths = [
 			if (values.len() == 1) Ok({}) else Err("not one value")
 		},
 	),
-	("write", |d| Encode.to_str_with(neg(d)?, limits(d)).map_ok(|_| {}).map_err(Encode.message)),
-	("canonical", |d| Encode.canonical(neg(d)?).map_ok(|_| {}).map_err(Encode.message)),
+	("write", |d| if (Encode.to_str(neg(d)?).is_empty()) Err("nothing") else Ok({})),
+	("canonical", |d| if (Encode.canonical(neg(d)?).is_empty()) Err("nothing") else Ok({})),
+	("build", |d| if (Value.depth(built(d)?) == d) Ok({}) else Err("another depth")),
 	("equals", |d| if (neg(d)? == neg(d)?) Ok({}) else Err("not equal")),
 	("inspect", |d| if (Str.inspect(neg(d)?).is_empty()) Err("nothing") else Ok({})),
 	("decode", |d| expr(d).map_ok(|_| {})),
 	("encode", |d| Encode.value_with(expr(d)?, TypesJson.encode_expr, limits(d)).map_ok(|_| {}).map_err(Encode.message)),
 	("import-json", |d| JsonValue.import_json_with(nested("{\"a\":", "1", "}", d), limits(d)).map_ok(|_| {}).map_err(read_error)),
-	("write-haus-json", |d| JsonValue.to_haus_json_with(neg(d)?, limits(d)).map_ok(|_| {}).map_err(Encode.message)),
+	("write-haus-json", |d| if (JsonValue.to_haus_json(neg(d)?).is_empty()) Err("nothing") else Ok({})),
 	(
 		"read-haus-json",
 		|d| {
-			json = JsonValue.to_haus_json_with(neg(d)?, limits(d)).map_err(Encode.message)?
-			JsonValue.from_haus_json_with(json, limits(d)).map_ok(|_| {}).map_err(read_error)
+			JsonValue.from_haus_json_with(JsonValue.to_haus_json(neg(d)?), limits(d)).map_ok(|_| {}).map_err(read_error)
 		},
 	),
 	("write-json", |d| expr_json(d).map_ok(|_| {})),
@@ -94,11 +94,21 @@ parsed = |open, inside, close, depth| Value.parse_with(nested(open, inside, clos
 neg : U64 -> Try(Value, Str)
 neg = |depth| Value.parse_with(nested("Neg { of: ", "Num(1)", " }", depth - 1), limits(depth)).map_err(|e| e.reason)
 
+## `[[…[]…]]`, `depth` levels, built from the inside out.
+built : U64 -> Try(Value, Str)
+built = |depth| {
+	var $v = Value.arr([]).map_err(|e| e.reason)?
+	while Value.depth($v) < depth {
+		$v = Value.arr_with([$v], limits(depth)).map_err(|e| e.reason)?
+	}
+	Ok($v)
+}
+
 expr : U64 -> Try(TypesJson.Expr, Str)
 expr = |depth| Decode.within_limits(neg(depth)?, TypesJson.read_value_expr, limits(depth)).map_err(Decode.message)
 
 expr_json : U64 -> Try(Str, Str)
-expr_json = |depth| ToJson.to_str_with(expr(depth)?, TypesJson.to_json_expr, TypesJson.encode_expr, limits(depth)).map_err(Encode.message)
+expr_json = |depth| ToJson.to_str_with(expr(depth)?, TypesJson.to_json_expr, limits(depth)).map_err(Encode.message)
 
 read_error : [Syntax(Value.ParseError), Decode(Decode.Error)] -> Str
 read_error = |e| match e {
