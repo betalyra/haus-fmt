@@ -481,7 +481,8 @@ def test_deepest_values_at_the_default_limits() -> None:
     value: object = Tagged("Nil")
     for i in range(255):
         value = Tagged("Cons", (i, value))
-    assert t.from_json(t.to_json(value)) == value
+    # Compared as text: `==` of nested dataclasses recurses in Python itself, here past 3.11's limit of 1000.
+    assert t.canonical(t.from_json(t.to_json(value))) == t.canonical(value)
     raw = SCHEMA["Raw"]
     assert haus.equals(raw.from_json(raw.to_json(deep)), deep)
 

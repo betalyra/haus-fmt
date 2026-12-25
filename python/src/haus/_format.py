@@ -31,7 +31,7 @@ from typing import Any, Final, Literal, TypeAlias
 
 from . import _accel
 from ._canonical import changed
-from ._errors import NO_ROOM, HausSyntaxError, PathKey, needs_room, no_room_to_write
+from ._errors import NO_ROOM_TO_PARSE, NO_ROOM_TO_WRITE, HausSyntaxError, PathKey, needs_room
 from ._parser import DEFAULT_LIMITS, Limits, Parser, native_limits
 from ._scan import (
     BIDI,
@@ -814,10 +814,6 @@ def _innermost_first(n: _Node) -> list[_Node]:
 # ── entry points ─────────────────────────────────────────────
 
 
-def _no_room() -> HausSyntaxError:
-    return HausSyntaxError(NO_ROOM, 0, 1, 1, "nesting-too-deep")
-
-
 def _options(style: object, indent: object, width: object, stream: object) -> None:
     if style not in _STYLES:
         raise ValueError(f"style must be 'pretty', 'compact' or 'minimised', not {style!r}")
@@ -853,7 +849,7 @@ def _scan(text: str | bytes, limits: Limits) -> tuple[_Scanner, list[_Item], lis
     return scanner, items, dangling
 
 
-@needs_room(_no_room)
+@needs_room(NO_ROOM_TO_PARSE)
 def format(
     text: str | bytes,
     *,
@@ -900,7 +896,7 @@ def format(
     return printer.pretty(items, dangling) if style == "pretty" else printer.lines(items)
 
 
-@needs_room(_no_room)
+@needs_room(NO_ROOM_TO_PARSE)
 def has_comments(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> bool:
     """Whether haus text has comments, which the compact and minimised layouts drop.
 
@@ -947,7 +943,7 @@ def stringify_all(
     return _written(values, style, indent, width, stream, indexed=True)
 
 
-@needs_room(no_room_to_write)
+@needs_room(NO_ROOM_TO_WRITE)
 def _written(values: Iterable[Value], style: Style, indent: int, width: int, stream: bool, *, indexed: bool) -> str:
     """`stringify_all`; its errors under `$[i]` if `indexed`, else (one value, `stringify`) under `$`."""
     _options(style, indent, width, stream)
