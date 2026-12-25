@@ -1,4 +1,4 @@
-(* haus grammar, draft 0.1 (prose: spec/README.md, spec/rules.md)
+(* haus grammar, draft of 1.0 (prose: spec/README.md, spec/rules.md)
    Notation: W3C EBNF (as used in the XML spec).
    Input is UTF-8 text. A leading byte order mark (U+FEFF) is ignored.
 
@@ -225,16 +225,18 @@ cmp         ::= sum [ ws ( cmpop ws sum
 cmpop       ::= "==" | "!=" | "<=" | ">=" | "<" | ">"
 sum         ::= term ( ws ( "+" | "-" ) ws term )*
 term        ::= unary ( ws ( "*" | "div" | "mod" ) ws unary )*
-unary       ::= "-" ws unary | nat | basic_string | "(" ws expr ws ")"
+unary       ::= "-" ws unary | decnum | basic_string | "(" ws expr ws ")"
               | ( "len" | "has" ) ws "(" ws args ")"
               | name [ ws "(" ws args ")" | ws "??" ws literal ]
 args        ::= [ expr ( ws "," ws expr )* ws ]
-literal     ::= "-"? nat | basic_string                  (* "-5": no blank after "-" *)
+literal     ::= "-"? decnum | basic_string                (* "-5": no blank after "-" *)
 
 name        ::= [a-z_] [A-Za-z0-9_]*   (* not "_", a word, "import", or a built-in character set name *)
 pname       ::= [a-z_] [A-Za-z0-9_]*   (* a character set or a named pattern: not "_", a word, or "import" *)
 nat         ::= "0" | [1-9] ( "_"? [0-9] )*
-                (* not followed by a digit, "_", or a "." that doesn't start "..";
+decnum      ::= nat [ "." [0-9] ( "_"? [0-9] )* ]
+                (* neither is followed by a digit, "_", or a "." that doesn't start
+                   "..": 0..0.25 is a range, 1. and a count *1.5 are errors;
                    a letter may follow: 2in is 2 and in *)
                 (* The words: type fn pattern chars where is otherwise in by ok
                    bad tag if then else and or not div mod has len. The

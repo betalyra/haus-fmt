@@ -25,7 +25,7 @@ type Value = ReturnType<typeof parseAll>[number]
 /** The categories, in order: the tag in errors.haus, its id in code, its title. */
 export const CATEGORIES = [
   ["Syntax", "syntax", "Syntax", "Reading haus text (§1–§5, [grammar.ebnf](grammar.ebnf))."],
-  ["Limits", "limits", "Limits", "The resource limits of §7. Each can be configured; the defaults are in §7."],
+  ["Limits", "limits", "Limits", "The resource limits of §7. Each can be configured; the defaults are in §7. The fixed limits of schemas are among the schema-file codes."],
   ["Streams", "streams", "Streams", "Sequences of values (§6)."],
   ["SchemaFiles", "schema-files", "Schema files", "Schema files that implementations must reject (§14)."],
   ["Imports", "imports", "Imports", "Standard modules, schema packages and files (§13.3), and where packages are found ([packages.md](packages.md))."],
