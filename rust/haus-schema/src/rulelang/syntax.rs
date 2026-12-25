@@ -5,17 +5,19 @@
 //! Patterns, expressions and binders are kept in arenas, each node after the
 //! nodes inside it, so a node's subtree is the run of ids that ends at it:
 //! every pass over a tree is a loop over that run, with no recursion, however
-//! deep the text nests. The reader is an explicit stack machine for the same
-//! reason (§7.7): it reads text nested up to [`MAX_TEXT_DEPTH`] levels, and
-//! operator chains of any length, without recursing per level or per operator.
+//! deep the text nests. The reader is a stack machine: it reads text nested
+//! up to [`MAX_NESTING`] levels, and operator chains of any length, without
+//! recursing per level or per operator (§7.6).
 
+use crate::lexical::{blanks, string, value_end};
 use crate::syntax::Fail;
 use haus::ErrorCode as Code;
 use haus::rules::CmpOp;
+use std::sync::Arc;
 
-/// The deepest text the reader reads, as §7.5 counts levels before
-/// inlining; deeper is `rule-too-large` (§7.7).
-pub const MAX_TEXT_DEPTH: u32 = 2000;
+/// The most levels a pattern, an expression or a binder nests, as it is
+/// written (§7.6); deeper is `rule-too-large`.
+pub const MAX_NESTING: u32 = 128;
 
 /// The words of the rule language (§3.1).
 pub const WORDS: [&str; 22] = [
@@ -67,27 +69,32 @@ pub struct Name {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Num {
     pub neg: bool,
-    /// Its decimal digits, without `_` or leading zeros (`0` for zero).
+    /// Its decimal digits before the point, without `_` or leading zeros (`0` for zero).
     pub digits: String,
+    /// The digits after the point, without `_`, if it has a fraction.
+    pub fraction: Option<String>,
 }
 
 impl Num {
-    /// Its value, if it has at most 38 digits.
-    pub fn value(&self) -> Option<i128> {
-        let n = self.digits.parse::<i128>().ok().filter(|_| self.digits.len() <= 38)?;
-        Some(if self.neg { -n } else { n })
-    }
-
-    /// Its value, if its digits fit 64 bits before the minus (§6.5:
+    /// Its value, if it is an integer that fits 64 bits before the minus (§6.5:
     /// `-9223372036854775808` can't be written).
     pub fn as_i64(&self) -> Option<i64> {
-        let n = self.digits.parse::<i64>().ok()?;
+        let n = self.digits.parse::<i64>().ok().filter(|_| self.fraction.is_none())?;
         Some(if self.neg { -n } else { n })
     }
 
-    /// As decimal text: `-5`.
+    /// Whether it is an integer of at most `max` in magnitude.
+    pub fn at_most(&self, max: i64) -> bool {
+        self.as_i64().is_some_and(|n| -max <= n && n <= max)
+    }
+
+    /// As decimal text: `-5`, `273.15`.
     pub fn text(&self) -> String {
-        if self.neg && self.digits != "0" { format!("-{}", self.digits) } else { self.digits.clone() }
+        let sign = if self.neg { "-" } else { "" };
+        match &self.fraction {
+            Some(fraction) => format!("{sign}{}.{fraction}", self.digits),
+            None => format!("{sign}{}", self.digits),
+        }
     }
 }
 
@@ -190,9 +197,16 @@ pub enum Pat {
     Opt(P),
     /// `p*`: one node more than `p` (§7.2), where `p*0..` has two.
     Star(P),
-    /// `p*n`, `p*n..m`, `p*n..`: at least, at most (None: no bound);
-    /// counts beyond `u128` are its maximum (over the limit in any case).
-    Rep(P, u128, Option<u128>),
+    /// `p*n`, `p*n..m`, `p*n..`: at least, at most (None: no bound); a count
+    /// beyond `u64` is its maximum (its cost is over the budget in any case,
+    /// unless it is of no use).
+    Rep {
+        body: P,
+        least: u64,
+        most: Option<u64>,
+        /// `m` is below `n`.
+        reversed: bool,
+    },
     /// `( p )`: a level.
     Group(P),
     Cap {
@@ -281,8 +295,8 @@ pub fn pat_children(p: &Pat) -> Vec<P> {
     match p {
         Pat::Lit(_) | Pat::Range(..) | Pat::Class(_) | Pat::Ref(_) => vec![],
         Pat::Seq(ps) | Pat::Alt(ps) => ps.clone(),
-        Pat::Opt(q) | Pat::Star(q) | Pat::Rep(q, ..) | Pat::Group(q) => vec![*q],
-        Pat::Cap { body, .. } => vec![*body],
+        Pat::Opt(q) | Pat::Star(q) | Pat::Group(q) => vec![*q],
+        Pat::Rep { body, .. } | Pat::Cap { body, .. } => vec![*body],
     }
 }
 
@@ -290,7 +304,7 @@ pub fn pat_children(p: &Pat) -> Vec<P> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cond {
     pub test: Test,
-    pub otherwise: Option<String>,
+    pub otherwise: Option<Arc<str>>,
     pub pos: usize,
 }
 
@@ -305,7 +319,7 @@ pub enum Clause {
     /// `where Tag(…): conditions`.
     Case { binder: B, conds: Vec<Cond>, pos: usize },
     /// `where tag is p [otherwise "…"]`.
-    Tag { pattern: P, otherwise: Option<String>, pos: usize },
+    Tag { pattern: P, otherwise: Option<Arc<str>>, pos: usize },
 }
 
 impl Clause {
@@ -332,8 +346,6 @@ pub struct Rule {
     pub examples: Vec<Example>,
     /// Where `by` is.
     pub pos: usize,
-    /// The tags of the cases written in the variant itself, not copied by a spread.
-    pub own_cases: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,19 +402,18 @@ pub fn read_definition(text: &str, start: usize, ast: &mut Ast) -> Result<(Defin
 }
 
 /// Reads a type's rule at `start` of `text` (at `by`): it and where the text
-/// after it starts. `own_cases` are the tags of the cases written in the
-/// type's variant itself.
-pub fn read_rule(text: &str, start: usize, ast: &mut Ast, own_cases: Vec<String>) -> Result<(Rule, usize), Fail> {
+/// after it starts.
+pub fn read_rule(text: &str, start: usize, ast: &mut Ast) -> Result<(Rule, usize), Fail> {
     let mut p = Reader::new(text, start, ast)?;
-    let rule = p.rule(own_cases)?;
+    let rule = p.rule()?;
     Ok((rule, p.cur.start))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Tok {
     Str(String),
-    /// A number's digits, without `_`.
-    Num(String),
+    /// A number, without `_`: its digits, and those after the point if it has one.
+    Num(String, Option<String>),
     /// `[a-z_][A-Za-z0-9_]*`: names and words.
     Low(String),
     /// `[A-Z][A-Za-z0-9_]*`: tags and type names.
@@ -420,62 +431,70 @@ struct Token {
     spaced: bool,
 }
 
+/// The mistakes in comments, whitespace and strings (core §4), and those
+/// beyond a default limit (core §7), whose codes an example keeps (§8.1).
+const KEPT: [Code; 16] = [
+    Code::NumberTooLong,
+    Code::ExponentTooLarge,
+    Code::NestingTooDeep,
+    Code::StraySlash,
+    Code::LoneCarriageReturn,
+    Code::UnterminatedComment,
+    Code::ControlCharacter,
+    Code::BidiControl,
+    Code::UnterminatedString,
+    Code::StringLineBreak,
+    Code::InvalidEscape,
+    Code::InvalidUnicodeEscape,
+    Code::UnterminatedBlockString,
+    Code::BlockStringOpening,
+    Code::BlockStringClosing,
+    Code::BlockStringIndent,
+];
+
 const SYMBOLS: [&str; 20] =
     ["..", "??", "<=", ">=", "==", "!=", "(", ")", "{", "}", "<", ">", "=", ",", ":", "|", "?", "*", "+", "-"];
 
-/// The most characters of a number of the rule language, its `_` counted (§3.2).
+/// The most characters of a number of the rule language, its `_` and `.` counted (§3.2).
 const MAX_NUMBER: usize = 1000;
 
 fn syntax<T>(pos: usize, reason: impl Into<String>) -> Result<T, Fail> {
     Err((pos, Code::SchemaSyntax, reason.into()))
 }
 
-/// The token at or after `i`, after blanks and comments.
-fn lex(text: &str, mut i: usize) -> Result<Token, Fail> {
+/// The token at or after `from`, after blanks and comments.
+fn lex(text: &str, from: usize) -> Result<Token, Fail> {
     let b = text.as_bytes();
-    let from = i;
-    loop {
-        match (b.get(i), b.get(i + 1)) {
-            (Some(b' ' | b'\t' | b'\n' | b'\r'), _) => i += 1,
-            (Some(b'/'), Some(b'/')) => i = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n),
-            (Some(b'/'), Some(b'*')) => {
-                i = after_comment(b, i).ok_or((i, Code::UnterminatedComment, "unterminated comment".to_owned()))?
-            }
-            _ => break,
-        }
-    }
+    let i = blanks(text, from)?;
     let spaced = i > from;
     let token = |tok, end| Ok(Token { tok, start: i, end, spaced });
     let Some(&c) = b.get(i) else { return token(Tok::Eof, i) };
     match c {
         b'"' => {
-            let end = after_string(b, i + 1).ok_or((i, Code::UnterminatedString, "unterminated string".to_owned()))?;
-            match haus::parse(&text[i..end]).as_deref() {
-                Ok([haus::Value::String(s)]) => token(Tok::Str(s.as_str().to_owned()), end),
-                Ok(_) => syntax(i, "expected a string"),
-                Err(e) => Err((i + e.offset, e.code, e.reason.clone())),
-            }
+            let (s, end) = string(text, i)?;
+            token(Tok::Str(s), end)
         }
         b'0'..=b'9' => {
-            let end = i + b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count();
-            let raw = &text[i..end];
-            // At most 1000 characters, `_` counted, as a number literal of the core (§3.2).
-            if raw.len() > MAX_NUMBER {
-                let reason = format!("a number of {} characters: at most {MAX_NUMBER}", raw.len());
+            let digits = |i: usize| i + b[i..].iter().take_while(|c| c.is_ascii_digit() || **c == b'_').count();
+            let whole = digits(i);
+            // A point that isn't followed by another one starts a fraction (§3.2).
+            let pointed = |at: usize| b.get(at) == Some(&b'.') && b.get(at + 1) != Some(&b'.');
+            let end = if pointed(whole) { digits(whole + 1) } else { whole };
+            // At most 1000 characters, as a number literal of the core.
+            if end - i > MAX_NUMBER {
+                let reason = format!("a number of {} characters: at most {MAX_NUMBER}", end - i);
                 return Err((i, Code::NumberTooLong, reason));
             }
-            // `0`, or a digit 1–9 then digits with single `_` between digits (§3.2).
-            let ok = (raw == "0" || !raw.starts_with('0'))
-                && !raw.ends_with('_')
-                && !raw.contains("__")
-                && !raw.starts_with('_');
-            if !ok {
-                return syntax(i, format!("{raw} is not a number of the rule language"));
+            // Digits with single `_` between them; before the point `0`, or a digit 1–9 first.
+            let grouped =
+                |raw: &str| !raw.is_empty() && !raw.starts_with('_') && !raw.ends_with('_') && !raw.contains("__");
+            let int = &text[i..whole];
+            let fraction = (end > whole).then(|| &text[whole + 1..end]);
+            let ok = grouped(int) && (int == "0" || !int.starts_with('0')) && fraction.is_none_or(grouped);
+            if !ok || pointed(end) {
+                return syntax(i, format!("{} is not a number of the rule language", crate::quote(&text[i..end])));
             }
-            if b.get(end) == Some(&b'.') && b.get(end + 1) != Some(&b'.') {
-                return syntax(end, "a number of the rule language has no fraction");
-            }
-            token(Tok::Num(raw.replace('_', "")), end)
+            token(Tok::Num(int.replace('_', ""), fraction.map(|f| f.replace('_', ""))), end)
         }
         c if c.is_ascii_alphabetic() || c == b'_' => {
             let end = i + b[i..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
@@ -490,41 +509,6 @@ fn lex(text: &str, mut i: usize) -> Result<Token, Fail> {
                 syntax(i, format!("unexpected {}", crate::quote(&ch.to_string())))
             }
         },
-    }
-}
-
-/// After the `"` that ends the string whose text starts at `i`; None if it is unterminated.
-fn after_string(b: &[u8], mut i: usize) -> Option<usize> {
-    while let Some(&c) = b.get(i) {
-        match c {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            b'\n' => return None,
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-/// After the (nested) block comment starting at `i`.
-fn after_comment(b: &[u8], mut i: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    loop {
-        let rest = b.get(i..)?;
-        if rest.starts_with(b"/*") {
-            depth += 1;
-            i += 2;
-        } else if rest.starts_with(b"*/") {
-            depth -= 1;
-            i += 2;
-            if depth == 0 {
-                return Some(i);
-            }
-        } else if rest.is_empty() {
-            return None;
-        } else {
-            i += 1;
-        }
     }
 }
 
@@ -557,7 +541,7 @@ enum Frame {
     Sum(Vec<E>, Vec<BinOp>),
     Term(Vec<E>, Vec<BinOp>),
     Paren,
-    Call { name: Name, args: Vec<E>, level: bool },
+    Call { name: Name, args: Vec<E> },
     Alt(Vec<P>),
     Seq(Vec<P>),
     Suffix,
@@ -566,13 +550,18 @@ enum Frame {
 }
 
 impl Frame {
-    /// Whether the frame is a level of nesting, as §7.5 counts them before inlining.
+    /// Whether the frame is a level of nesting (§7.6).
     fn level(&self) -> bool {
-        match self {
-            Frame::If { .. } | Frame::Not | Frame::Neg | Frame::Paren | Frame::Group | Frame::Cap { .. } => true,
-            Frame::Call { level, .. } => *level,
-            _ => false,
-        }
+        matches!(
+            self,
+            Frame::If { .. }
+                | Frame::Not
+                | Frame::Neg
+                | Frame::Paren
+                | Frame::Call { .. }
+                | Frame::Group
+                | Frame::Cap { .. }
+        )
     }
 }
 
@@ -652,7 +641,7 @@ impl<'s, 'a> Reader<'s, 'a> {
         let found = match &self.cur.tok {
             Tok::Eof => "end of file".to_owned(),
             Tok::Str(_) => "a string".to_owned(),
-            Tok::Num(n) => n.clone(),
+            Tok::Num(n, _) => crate::quote(n),
             Tok::Low(w) | Tok::Up(w) => format!("'{}'", crate::quote(w)),
             Tok::Sym(s) => format!("'{s}'"),
         };
@@ -712,10 +701,11 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
     }
 
-    fn nat(&mut self) -> Result<String, Fail> {
+    /// `decnum`, after the minus of a negative literal if `neg`.
+    fn number(&mut self, neg: bool) -> Result<Num, Fail> {
         match &self.cur.tok {
-            Tok::Num(n) => {
-                let n = n.clone();
+            Tok::Num(digits, fraction) => {
+                let n = Num { neg, digits: digits.clone(), fraction: fraction.clone() };
                 self.bump()?;
                 Ok(n)
             }
@@ -723,16 +713,16 @@ impl<'s, 'a> Reader<'s, 'a> {
         }
     }
 
-    /// `literal ::= "-"? nat | basic_string`: a negative literal is one token (§3.2).
+    /// `literal ::= "-"? decnum | basic_string`: a negative literal is one token (§3.2).
     fn literal(&mut self) -> Result<Lit, Fail> {
         match &self.cur.tok {
             Tok::Str(_) => self.string().map(Lit::Str),
             Tok::Sym("-") => {
                 self.bump()?;
                 self.glued("a negative literal")?;
-                Ok(Lit::Num(Num { neg: true, digits: self.nat()? }))
+                self.number(true).map(Lit::Num)
             }
-            _ => Ok(Lit::Num(Num { neg: false, digits: self.nat()? })),
+            _ => self.number(false).map(Lit::Num),
         }
     }
 
@@ -805,7 +795,7 @@ impl<'s, 'a> Reader<'s, 'a> {
     }
 
     /// `by "…" clause* example+`.
-    fn rule(&mut self, own_cases: Vec<String>) -> Result<Rule, Fail> {
+    fn rule(&mut self) -> Result<Rule, Fail> {
         let pos = self.pos();
         self.word("by")?;
         let by = self.string()?;
@@ -842,12 +832,12 @@ impl<'s, 'a> Reader<'s, 'a> {
         if examples.is_empty() {
             return self.fail("an example: ok VALUE or bad VALUE");
         }
-        Ok(Rule { by, clauses, examples, pos, own_cases })
+        Ok(Rule { by, clauses, examples, pos })
     }
 
-    fn otherwise(&mut self) -> Result<Option<String>, Fail> {
+    fn otherwise(&mut self) -> Result<Option<Arc<str>>, Fail> {
         match self.eat_word("otherwise")? {
-            true => self.string().map(Some),
+            true => Ok(Some(self.string()?.into())),
             false => Ok(None),
         }
     }
@@ -889,9 +879,6 @@ impl<'s, 'a> Reader<'s, 'a> {
             // A tag was read: with parentheses its binder opens, without it is done.
             let mut done = match self.eat_sym("(")? {
                 true => {
-                    if stack.len() as u32 >= MAX_TEXT_DEPTH {
-                        return Err((self.pos(), Code::RuleTooLarge, "binders nested too deep to read".into()));
-                    }
                     stack.push((tag, vec![]));
                     None
                 }
@@ -913,6 +900,9 @@ impl<'s, 'a> Reader<'s, 'a> {
                         Sub::Skip
                     }
                     Tok::Up(_) => {
+                        if stack.len() as u32 > MAX_NESTING {
+                            return Err(self.too_deep());
+                        }
                         tag = self.up()?;
                         break;
                     }
@@ -943,33 +933,20 @@ impl<'s, 'a> Reader<'s, 'a> {
     /// The example value after `ok`, `bad` or a comma (which ends at `from`): a
     /// haus value, read by the data parser (§3.3), and where it starts.
     fn example(&mut self, from: usize) -> Result<(haus::Value, usize), Fail> {
-        let b = self.text.as_bytes();
-        let mut start = from;
-        loop {
-            match (b.get(start), b.get(start + 1)) {
-                (Some(b' ' | b'\t' | b'\n' | b'\r'), _) => start += 1,
-                (Some(b'/'), Some(b'/')) => {
-                    start = b[start..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| start + n)
-                }
-                (Some(b'/'), Some(b'*')) => {
-                    start = after_comment(b, start).ok_or((
-                        start,
-                        Code::UnterminatedComment,
-                        "unterminated comment".to_owned(),
-                    ))?
-                }
-                _ => break,
-            }
-        }
-        let missing = match b.get(from - 1) {
+        let start = blanks(self.text, from)?;
+        let missing = match self.text.as_bytes().get(from - 1) {
             Some(b',') => "expected an example value after the comma (no comma after an example's last value)",
             _ => "expected an example value",
         };
-        let end = value_end(b, start).ok_or((start, Code::SchemaSyntax, missing.to_owned()))?;
+        let end = value_end(self.text.as_bytes(), start).ok_or((start, Code::SchemaSyntax, missing.to_owned()))?;
         let value = match haus::parse(&self.text[start..end]) {
             Ok(mut values) if values.len() == 1 => values.swap_remove(0),
             Ok(_) => return syntax(start, "expected one example value"),
-            Err(e) => return syntax(start + e.offset, format!("the example is not a haus value: {}", e.reason)),
+            Err(e) => {
+                let code = if KEPT.contains(&e.code) { e.code } else { Code::SchemaSyntax };
+                let what = if code == Code::SchemaSyntax { "is not a haus value" } else { "can't be read" };
+                return Err((start + e.offset, code, format!("the example {what}: {}", e.reason)));
+            }
         };
         self.reset(end)?;
         Ok((value, start))
@@ -999,13 +976,16 @@ impl<'s, 'a> Reader<'s, 'a> {
     fn push(&mut self, f: Frame) -> Result<(), Fail> {
         if f.level() {
             self.depth += 1;
-            if self.depth > MAX_TEXT_DEPTH {
-                let reason = format!("nested more than {MAX_TEXT_DEPTH} levels deep");
-                return Err((self.pos(), Code::RuleTooLarge, reason));
+            if self.depth > MAX_NESTING {
+                return Err(self.too_deep());
             }
         }
         self.frames.push(f);
         Ok(())
+    }
+
+    fn too_deep(&self) -> Fail {
+        (self.pos(), Code::RuleTooLarge, format!("nested more than {MAX_NESTING} levels deep"))
     }
 
     fn expr(&mut self, e: Expr) -> Step {
@@ -1070,19 +1050,19 @@ impl<'s, 'a> Reader<'s, 'a> {
         let pos = self.pos();
         Ok(match self.cur.tok.clone() {
             // `-5` is one literal (one node, no level); `-x` and `-(5)` are a unary minus.
-            Tok::Sym("-") if matches!(self.peek2()?, Tok::Num(_)) => {
+            Tok::Sym("-") if matches!(self.peek2()?, Tok::Num(..)) => {
                 self.bump()?;
-                let digits = self.nat()?;
-                self.expr(Expr::Num(Num { neg: true, digits }))
+                let n = self.number(true)?;
+                self.expr(Expr::Num(n))
             }
             Tok::Sym("-") => {
                 self.bump()?;
                 self.push(Frame::Neg)?;
                 Step::Start(Want::Unary)
             }
-            Tok::Num(digits) => {
-                self.bump()?;
-                self.expr(Expr::Num(Num { neg: false, digits }))
+            Tok::Num(..) => {
+                let n = self.number(false)?;
+                self.expr(Expr::Num(n))
             }
             Tok::Str(s) => {
                 self.bump()?;
@@ -1096,13 +1076,12 @@ impl<'s, 'a> Reader<'s, 'a> {
             Tok::Low(w) if (w == "len" || w == "has") && *self.peek2()? == Tok::Sym("(") => {
                 self.bump()?;
                 self.bump()?;
-                // `len(…)` is a level with its argument, `has(x)` none (§7.5).
-                self.call(Name { text: w.clone(), pos }, w == "len")?
+                self.call(Name { text: w, pos })?
             }
             Tok::Low(_) => {
                 let name = self.name()?;
                 if self.eat_sym("(")? {
-                    self.call(name, true)?
+                    self.call(name)?
                 } else if self.eat_sym("??")? {
                     let d = self.literal()?;
                     self.expr(Expr::Default(name, d))
@@ -1115,11 +1094,14 @@ impl<'s, 'a> Reader<'s, 'a> {
     }
 
     /// After `name(`: the arguments, then `)`.
-    fn call(&mut self, name: Name, level: bool) -> Result<Step, Fail> {
+    fn call(&mut self, name: Name) -> Result<Step, Fail> {
+        if self.depth >= MAX_NESTING {
+            return Err(self.too_deep());
+        }
         if self.eat_sym(")")? {
             return Ok(self.expr(Expr::Call(name, vec![])));
         }
-        self.push(Frame::Call { name, args: vec![], level })?;
+        self.push(Frame::Call { name, args: vec![] })?;
         Ok(Step::Start(Want::Expr))
     }
 
@@ -1163,11 +1145,13 @@ impl<'s, 'a> Reader<'s, 'a> {
         })
     }
 
-    /// A count of a repetition: a number right after `*` or `..`, of any length.
-    fn count(&mut self) -> Result<u128, Fail> {
+    /// A count of a repetition: the digits of an integer right after `*` or `..`, of any length.
+    fn count(&mut self) -> Result<String, Fail> {
         self.glued("a repetition")?;
-        let digits = self.nat()?;
-        Ok(digits.parse::<u128>().unwrap_or(u128::MAX))
+        match self.number(false)? {
+            Num { digits, fraction: None, .. } => Ok(digits),
+            _ => syntax(self.pos(), "a count has no fraction"),
+        }
     }
 
     fn resume(&mut self, f: Frame, v: u32) -> Result<Step, Fail> {
@@ -1280,10 +1264,10 @@ impl<'s, 'a> Reader<'s, 'a> {
                 self.sym(")")?;
                 self.expr(Expr::Group(v))
             }
-            Frame::Call { name, mut args, level } => {
+            Frame::Call { name, mut args } => {
                 args.push(v);
                 if self.eat_sym(",")? {
-                    self.push(Frame::Call { name, args, level })?;
+                    self.push(Frame::Call { name, args })?;
                     return Ok(Step::Start(Want::Expr));
                 }
                 self.sym(")")?;
@@ -1328,20 +1312,23 @@ impl<'s, 'a> Reader<'s, 'a> {
                     return Ok(self.pat(Pat::Opt(v)));
                 }
                 self.bump()?;
-                if !matches!(self.cur.tok, Tok::Num(_)) {
+                if !matches!(self.cur.tok, Tok::Num(..)) {
                     return Ok(self.pat(Pat::Star(v)));
                 }
+                let value = |digits: &str| digits.parse::<u64>().unwrap_or(u64::MAX);
                 let n = self.count()?;
+                let least = value(&n);
                 if !self.is_sym("..") {
-                    return Ok(self.pat(Pat::Rep(v, n, Some(n))));
+                    return Ok(self.pat(Pat::Rep { body: v, least, most: Some(least), reversed: false }));
                 }
                 self.glued("a repetition")?;
                 self.bump()?;
-                if !matches!(self.cur.tok, Tok::Num(_)) {
-                    return Ok(self.pat(Pat::Rep(v, n, None)));
+                if !matches!(self.cur.tok, Tok::Num(..)) {
+                    return Ok(self.pat(Pat::Rep { body: v, least, most: None, reversed: false }));
                 }
                 let m = self.count()?;
-                self.pat(Pat::Rep(v, n, Some(m)))
+                let reversed = (m.len(), &m) < (n.len(), &n);
+                self.pat(Pat::Rep { body: v, least, most: Some(value(&m)), reversed })
             }
             Frame::Group => {
                 self.sym(")")?;
@@ -1376,78 +1363,6 @@ impl<'s, 'a> Reader<'s, 'a> {
     }
 }
 
-/// Where the haus value starting at `i` ends (spec/grammar.ebnf `value`): a
-/// string, bytes, a number, an array, a record, or a tag with its payload
-/// (only spaces and tabs between them). None if no value starts there. The
-/// data parser reads the text up to there, and says what is wrong with it.
-fn value_end(b: &[u8], i: usize) -> Option<usize> {
-    let word_end = |i: usize| i + b[i..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-    match *b.get(i)? {
-        b'"' if b[i..].starts_with(b"\"\"\"") => after_block_string(b, i + 3).or(Some(b.len())),
-        b'"' => Some(after_string(b, i + 1).unwrap_or(b.len())),
-        b'x' if b.get(i + 1) == Some(&b'"') => Some(after_string(b, i + 2).unwrap_or(b.len())),
-        b'[' | b'{' => Some(closing(b, i).map_or(b.len(), |end| end + 1)),
-        b'-' | b'0'..=b'9' => {
-            let hex = b[i..].starts_with(b"0x") || b[i..].starts_with(b"-0x");
-            let mut end = i + 1;
-            while let Some(&c) = b.get(end) {
-                let sign = matches!(c, b'+' | b'-') && !hex && matches!(b[end - 1], b'e' | b'E');
-                if !(c.is_ascii_alphanumeric() || c == b'_' || c == b'.' || sign) {
-                    break;
-                }
-                end += 1;
-            }
-            Some(end)
-        }
-        c if c.is_ascii_uppercase() => {
-            let end = word_end(i);
-            let after = end + b[end..].iter().take_while(|c| matches!(c, b' ' | b'\t')).count();
-            match b.get(after) {
-                Some(b'(' | b'{') => Some(closing(b, after).map_or(b.len(), |close| close + 1)),
-                _ => Some(end),
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The bracket that closes the one at `i`, skipping strings and comments.
-fn closing(b: &[u8], i: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut k = i;
-    while let Some(&c) = b.get(k) {
-        k = match c {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                k + 1
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(k);
-                }
-                k + 1
-            }
-            b'"' if b[k..].starts_with(b"\"\"\"") => after_block_string(b, k + 3)?,
-            b'"' => after_string(b, k + 1)?,
-            b'/' if b[k..].starts_with(b"//") => k + b[k..].iter().position(|&c| c == b'\n')?,
-            b'/' if b[k..].starts_with(b"/*") => after_comment(b, k)?,
-            _ => k + 1,
-        };
-    }
-    None
-}
-
-fn after_block_string(b: &[u8], mut i: usize) -> Option<usize> {
-    loop {
-        match b.get(i)? {
-            b'\\' => i += 2,
-            b'"' if b[i..].starts_with(b"\"\"\"") => return Some(i + 3),
-            _ => i += 1,
-        }
-    }
-}
-
 /// A capture, parameter or binder named like a character set, named pattern
 /// or function of the file, also one defined after it: `schema-syntax`,
 /// checked once the whole file is read (§3.1). The first in source order.
@@ -1469,6 +1384,7 @@ pub fn name_clash(rules: &RuleSyntax) -> Option<Fail> {
     });
     let clash =
         captures.chain(binders).chain(params).filter(|n| defs.contains(n.text.as_str())).min_by_key(|n| n.pos)?;
-    let reason = format!("{} names a definition, so it can't name a capture, parameter or binder", clash.text);
+    let reason =
+        format!("{} names a definition, so it can't name a capture, parameter or binder", crate::quote(&clash.text));
     Some((clash.pos, Code::SchemaSyntax, reason))
 }

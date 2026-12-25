@@ -3,7 +3,7 @@
 fn main() -> Result<(), haus_build::Error> {
     let schema = "../../../examples/order.schema.haus";
 
-    // The schema's own types: Money is haus_money::Money(Decimal, AnyTag).
+    // The schema's own types: Money is haus_money::Money(Decimal, Currency).
     haus_build::Config::new().compile_as(schema, "plain")?;
 
     // The app's types: each codec replaces one named type, selected by its id.

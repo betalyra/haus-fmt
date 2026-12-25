@@ -52,3 +52,11 @@ type Order = {
   total: Count,
   pin?: Secret Pos,
 }
+
+// A type with a rule behind an alias, in an array, in a generic type and as a map's value.
+type SameCode = Code
+type Codes = Array Code
+type Held a = { item: a }
+type HeldCode = Held Code
+type CodeByName = Map Code
+type CodeRow = { code: Code, same?: SameCode, all: Codes, held: HeldCode, by: CodeByName, any: < > }

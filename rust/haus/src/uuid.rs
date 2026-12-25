@@ -25,9 +25,7 @@ impl Uuid {
     /// otherwise why not. Does not normalize.
     pub fn new(text: impl Into<String>) -> Result<Self, String> {
         let text = text.into();
-        let value =
-            Value::string(text.as_str()).and_then(|s| Value::variant("Uuid", vec![s])).map_err(|e| e.to_string())?;
-        __haus_rules::Uuid::check(&value).map(|()| Uuid(text))
+        __haus_rules::Uuid::check(&crate::rule::tagged("Uuid", &text), &mut 0).map(|()| Uuid(text))
     }
 
     pub fn as_str(&self) -> &str {
@@ -58,7 +56,7 @@ impl Decode for Uuid {
 
     fn decode_with_value(v: &Value, d: Decoder) -> Result<Seen<Self>, DecodeError> {
         let shape = {
-            let (tag, args) = crate::de::variant(v, "Uuid")?;
+            let (tag, args, d) = crate::de::variant(v, d, "Uuid")?;
             if tag != "Uuid" {
                 return Err(crate::de::unknown_tag(tag, &["Uuid"]));
             }
@@ -98,7 +96,9 @@ impl FromJson for Uuid {
 
 impl ToJson for Uuid {
     fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
-        crate::ser::check_tag("Uuid", e.limits())?;
-        self.0.to_json_with(e.payload()?)
+        let json = self.0.to_json_with(e.payload()?)?;
+        e.parentheses(1)?;
+        e.tag("Uuid")?;
+        Ok(json)
     }
 }

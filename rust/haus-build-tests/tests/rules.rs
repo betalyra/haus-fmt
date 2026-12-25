@@ -321,15 +321,16 @@ type Rule = haus_money::__haus_rules::Currency;
 fn a_value_decoded_as_a_codecs_type_runs_the_codec() {
     // Spec §13.4: decoding CHF as a Currency runs the codec for Currency; the generated type is the base.
     assert_eq!(decode::<CurrencyCodec>("CHF").unwrap(), code("CHF"));
-    // `Currency` is an alias in Rust, which checks no rule; the codec's base,
-    // `CurrencyCode`, checks it: `rule-rejected` with the type's id.
+    // The codec's base, `CurrencyCode`, checks the rule: `rule-rejected` with the type's id.
     let Err(haus::Error::Decode(e)) = haus::from_str::<Coded<CurrencyCodec>>("Bitcoin") else { panic!() };
     assert_eq!(e.code, haus::ErrorCode::RuleRejected);
     assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
     // Decoded as generated code decodes a Currency field, the rule rejects first.
     let e = decode_ruled::<CurrencyCodec, Rule>("Bitcoin").unwrap_err();
     assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));
-    assert!(haus::from_str::<haus_money::Currency>("Bitcoin").is_ok(), "the alias alone takes it");
+    // And so does the type without a codec, wherever it stands.
+    let e = haus::from_str::<Vec<haus_money::Currency>>("[EUR, Bitcoin]").unwrap_err();
+    assert_eq!(e.code(), Some(haus::ErrorCode::RuleRejected));
     // In schema-based JSON too.
     let json = haus::json::to_string(&Coded::<CurrencyCodec>(code("EUR"))).unwrap();
     assert_eq!(haus::json::from_str::<Coded<CurrencyCodec>>(&json).unwrap(), Coded(code("EUR")));
@@ -343,7 +344,7 @@ fn a_rules_rejection_names_the_type() {
     assert_eq!((e.code, e.place()), (haus::ErrorCode::RuleRejected, "$[1]".to_owned()));
     assert_eq!(e.rejection().expect("a rule's rejection").type_id(), haus_money::CURRENCY_ID);
     assert!(std::error::Error::source(&e).is_none(), "a rule has no cause");
-    let reason = <Rule as haus::Ruled>::check(&haus::parse_one("US").unwrap()).unwrap_err();
+    let reason = <Rule as haus::Ruled>::check(&haus::parse_one("US").unwrap(), &mut 0).unwrap_err();
     assert_eq!(e.reason, reason);
     assert_eq!(reason, "a currency is three capital letters A-Z, without payload");
     // The JSON form: the member type (spec §17).
@@ -356,7 +357,7 @@ fn a_rules_rejection_names_the_type() {
     assert_eq!((e.code, e.rejection().is_none()), (haus::ErrorCode::InvalidSecret, true));
     assert!(!e.to_json().contains("Currency"), "{}", e.to_json());
     // Encoding a value the rule rejects: cannot-encode.
-    let us = haus::AnyTag::Bare(haus::Tag::new("US").unwrap());
+    let us = haus_money::Currency(haus::AnyTag::Bare(haus::Tag::new("US").unwrap()));
     let money = haus_money::Money(haus::Decimal::parse("1").unwrap(), us);
     assert_eq!(haus::to_string(&money).unwrap_err().code, haus::ErrorCode::CannotEncode);
     assert_eq!(haus::json::to_string(&money).unwrap_err().code, haus::ErrorCode::CannotEncode);

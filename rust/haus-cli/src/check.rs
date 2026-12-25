@@ -13,7 +13,9 @@ use crate::pieces::{Piece, Pieces};
 use annotate_snippets::Renderer;
 use haus::json::Json;
 use haus::{ErrorCode, Limits};
-use haus_schema::{CheckOptions, CheckReport, Explicit, MAX_ERRORS, MAX_HINTS, Manifest, Options, Schema, StreamCheck};
+use haus_schema::{
+    CheckOptions, CheckReport, Explicit, MAX_ERRORS, MAX_HINTS, MAX_WARNINGS, Manifest, Options, Schema, StreamCheck,
+};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io::{self, Read, stdout};
@@ -34,6 +36,8 @@ struct Report {
     stopped: bool,
     /// The hints found past their cap ([`MAX_HINTS`]): not shown.
     hints_left_out: usize,
+    /// The warnings found past their cap ([`MAX_WARNINGS`]): not shown.
+    warnings_left_out: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -49,7 +53,16 @@ type DataReport = (Option<String>, Vec<Diagnostic>, bool, usize);
 
 impl Report {
     fn new(name: String, kind: Kind) -> Report {
-        Report { name, kind, schema: None, error: None, diagnostics: vec![], stopped: false, hints_left_out: 0 }
+        Report {
+            name,
+            kind,
+            schema: None,
+            error: None,
+            diagnostics: vec![],
+            stopped: false,
+            hints_left_out: 0,
+            warnings_left_out: 0,
+        }
     }
 
     fn errors(&self) -> usize {
@@ -82,6 +95,8 @@ impl Report {
         m.opt("stopped", self.stopped.then(|| b(true)));
         // How many hints past the cap aren't listed (spec §14, schema.check.hints-cap).
         m.opt("hintsNotShown", (self.hints_left_out > 0).then(|| n(self.hints_left_out)));
+        // The same for warnings about a schema (spec §14).
+        m.opt("warningsNotShown", (self.warnings_left_out > 0).then(|| n(self.warnings_left_out)));
         m.into()
     }
 }
@@ -103,6 +118,12 @@ fn stopped_note(name: &str) -> String {
 /// The note that hints past their cap weren't shown (spec §14, schema.check.hints-cap).
 fn hints_note(name: &str, left_out: usize) -> String {
     format!("note: {name}: {} not shown (after {MAX_HINTS})\n\n", more_hints(left_out))
+}
+
+/// The note that warnings past their cap weren't shown (spec §14, schema.warnings.cap).
+fn warnings_note(name: &str, left_out: usize) -> String {
+    let more = if left_out == 1 { "warning" } else { "warnings" };
+    format!("note: {name}: {left_out} more {more} not shown (after {MAX_WARNINGS})\n\n")
 }
 
 /// `4900 more hints`, `1 more hint`.
@@ -289,6 +310,9 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
                     tally.hints += report.hints_left_out;
                     out.push_str(&hints_note(&name, report.hints_left_out));
                 }
+                if report.warnings_left_out > 0 {
+                    out.push_str(&warnings_note(&name, report.warnings_left_out));
+                }
                 output::write(&out)
             }
         };
@@ -361,9 +385,12 @@ impl Checker {
         let kind = if target.is_schema() { Kind::Schema } else { Kind::Data };
         let mut report = Report::new(target.name(), kind);
         let checked = match (kind, target) {
-            (Kind::Schema, Target::File(path) | Target::Found(path)) => {
-                input::read_linked(path).map(|text| (None, self.check_schema(path, text.as_deref()), false, 0))
-            }
+            (Kind::Schema, Target::File(path) | Target::Found(path)) => input::read_linked(path).map(|text| {
+                let diagnostics = self.check_schema(path, text.as_deref());
+                let schema = self.load(path);
+                report.warnings_left_out = schema.map_or(0, |s| s.warnings_left_out());
+                (None, diagnostics, false, 0)
+            }),
             (_, Target::File(path) | Target::Found(path)) => {
                 target.read().map(|bytes| self.check_data(adjacent_schema(path), &bytes))
             }

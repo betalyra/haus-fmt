@@ -115,8 +115,14 @@ fn compared_only_numbers() {
     assert_eq!(decode(&schema, "P", "P(1, 1, 18446744073709551614, -5, 0)"), rejected("$", "u"));
     assert_eq!(decode(&schema, "P", "P(1, 1, 18446744073709551615, 5, 0)"), rejected("$", "i"));
     assert_eq!(decode(&schema, "P", "P(1, 1, 18446744073709551615, -5, Infinity)"), rejected("$", "f"));
-    // A literal a float doesn't hold exactly or beyond 64 bits, arithmetic, two types: rule-invalid.
-    for bad in ["f > 16777217", "i + 1 > 0", "a < u", "f in {16777217}", "u > 18446744073709551614"] {
+    // Literals of any size, and with a fraction for a Decimal (§6.6).
+    for good in ["u > 18446744073709551614", "a in 0..99.5", "a >= -273.15"] {
+        let src = src.replace("a == b otherwise \"equal\"", good);
+        let schema = Schema::parse(&src).unwrap_or_else(|e| panic!("{good}: {e}"));
+        assert_eq!(decode(&schema, "P", "P(19.90, 0, 18446744073709551615, -5, 1.5)"), Ok(()), "{good}");
+    }
+    // A literal a float doesn't hold exactly, arithmetic, two types, a fraction for an Int: rule-invalid.
+    for bad in ["f > 16777217", "i + 1 > 0", "a < u", "f in {16777217}", "i == -5.0"] {
         let src = src.replace("a == b otherwise \"equal\"", bad);
         assert_eq!(Schema::parse(&src).unwrap_err().code(), Some(Code::RuleInvalid), "{bad}");
     }
@@ -188,7 +194,7 @@ fn every_decoder_checks_the_rules() {
 
 #[test]
 fn rule_errors_are_at_the_definition() {
-    let src = "type A = Int\n\ntype T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"*256\n  ok T(\"a\")\n  bad T(\"b\")";
+    let src = "type A = Int\n\ntype T = closed < T String >\n  by \"t\"\n  where T(s): s is {d: digit*19 in 0..9}\n  ok T(\"a\")\n  bad T(\"b\")";
     let e = Schema::parse(src).unwrap_err();
     assert_eq!(e.code(), Some(Code::RuleTooLarge));
     assert_eq!(e.position().map(|p| p.0), Some(5), "{e}");
@@ -200,9 +206,10 @@ fn rule_errors_are_at_the_definition() {
     assert_eq!(e.code(), Some(Code::SchemaSyntax), "{e}");
 }
 
-/// Text nested 2000 levels deep, and long operator chains, load (or fail
-/// with `rule-too-large`) on a thread with a small stack: half of a spawned
-/// thread's default 2 MiB (§7.7).
+/// Text nested deeper than the limit, and chains of operators and of
+/// pattern parts, functions and named patterns of any length, are read and
+/// loaded on a thread with a small stack: half of a spawned thread's default
+/// 2 MiB (§7.6).
 #[test]
 fn deep_text_loads_on_half_a_stack() {
     let rule = |cond: &str| {
@@ -210,22 +217,23 @@ fn deep_text_loads_on_half_a_stack() {
     };
     let deep = |open: &str, inner: &str, close: &str, n: usize| format!("{}{inner}{}", open.repeat(n), close.repeat(n));
     let chain = |n: usize| format!("len(s){} > 0", " + -1".repeat(n));
+    let functions: String = (1..5000).map(|i| format!("fn f{i}(x) = f{}(x)\n", i - 1)).collect();
+    let patterns: String =
+        (1..5000).map(|i| format!("pattern p{i} = {}\n", deep("(", &format!("p{}", i - 1), ")", 50))).collect();
     let cases: Vec<(String, Option<Code>)> = vec![
-        // Deeper than 128 after inlining: too large; deeper than 2000: too deep to read.
-        (rule(&deep("(", "len(s) > 0", ")", 1999)), Some(Code::RuleTooLarge)),
-        (rule(&deep("(", "len(s) > 0", ")", 5000)), Some(Code::RuleTooLarge)),
-        (rule(&deep("not ", "len(s) > 0", "", 1999)), Some(Code::RuleTooLarge)),
-        (rule(&format!("len(s) > {}", deep("-", "5", "", 1999))), Some(Code::RuleTooLarge)),
-        (rule(&format!("s is {}", deep("(", "\"a\"", ")", 1999))), Some(Code::RuleTooLarge)),
-        // Captures nested deep, each named x: bound twice, a step-2 error.
-        (rule(&format!("s is {}", deep("{x: ", "\"a\"", "}", 1999))), Some(Code::RuleInvalid)),
-        (rule(&deep("if len(s) > 0 then ", "len(s) > 0", " else len(s) > 1", 1999)), Some(Code::RuleTooLarge)),
-        // A step-2 error comes before the nesting limit (step 3).
-        (rule(&deep("(", "len(s) > \"x\"", ")", 1999)), Some(Code::RuleInvalid)),
-        // Chains of any length: 2046 terms load, 20,000 are too large.
-        (rule(&chain(2046)), None),
+        (rule(&deep("(", "len(s) > 0", ")", 50_000)), Some(Code::RuleTooLarge)),
+        (rule(&deep("not ", "len(s) > 0", "", 50_000)), Some(Code::RuleTooLarge)),
+        (rule(&format!("s is {}", deep("(", "\"a\"", ")", 50_000))), Some(Code::RuleTooLarge)),
+        (rule(&deep("if len(s) > 0 then ", "len(s) > 0", " else len(s) > 1", 50_000)), Some(Code::RuleTooLarge)),
+        // Chains: too many operations, or none that differs.
         (rule(&chain(20_000)), Some(Code::RuleTooLarge)),
-        (rule(&format!("len(s) > 0{}", " and len(s) > 0".repeat(800))), None),
+        (rule(&format!("len(s) > 0{}", " and len(s) > 0".repeat(20_000))), Some(Code::RuleTooLarge)),
+        (rule(&vec!["len(s) > 0"; 20_000].join(", ")), None),
+        (rule(&format!("s is \"a\"{}", " (\"\" | \"\")".repeat(5000))), None),
+        (format!("fn f0(x) = x\n{functions}{}", rule("f4999(len(s)) > 0")), None),
+        (format!("pattern p0 = \"a\"\n{patterns}{}", rule("s is p4999")), None),
+        // A comment nested as deep as it likes.
+        (format!("{}{}\n{}", "/*".repeat(100_000), "*/".repeat(100_000), rule("len(s) > 0")), None),
     ];
     let worker = std::thread::Builder::new().stack_size(1 << 20).spawn(move || {
         cases.iter().map(|(src, want)| (Schema::parse(src).err().and_then(|e| e.code()), *want)).collect::<Vec<_>>()
@@ -235,35 +243,49 @@ fn deep_text_loads_on_half_a_stack() {
     }
 }
 
-/// A long chain evaluates without recursion, and the schema checks it per value.
+/// What a rule takes to check is its operations, however many conditions and
+/// clauses are written: equal conditions are checked once, and the clause of
+/// a value's case is looked up.
 #[test]
-fn a_long_chain_checks_values() {
+fn a_check_takes_its_operations() {
+    let conditions = vec!["len(s) > 0 otherwise \"empty\""; 50_000].join(", ");
+    let cases: Vec<String> = (0..5000).map(|i| format!("C{i} Int32")).collect();
+    let clauses: String = (0..5000).rev().map(|i| format!("where C{i}(n): n == {i} otherwise \"C{i}\"\n")).collect();
     let src = format!(
-        "type T = closed < T String >\n  by \"t\"\n  where T(s): len(s){} > 0 otherwise \"short\"\n  ok T(\"{}\")\n  bad T(\"b\")\n",
-        " + -1".repeat(2046),
-        "a".repeat(2047)
+        "type T = closed < T String > by \"t\" where T(s): {conditions} ok T(\"a\") bad T(\"\")\n\
+         type U = closed < {} > by \"t\" {clauses} ok C7(7) bad C7(8)",
+        cases.join(" | ")
     );
     let schema = Schema::parse(&src).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(decode(&schema, "T", &format!("T(\"{}\")", "a".repeat(2047))), Ok(()));
-    assert_eq!(decode(&schema, "T", &format!("T(\"{}\")", "a".repeat(2046))), rejected("$", "short"));
+    let (t, u) = (value("T(\"a\")"), value("C4999(4999)"));
+    let start = std::time::Instant::now();
+    for _ in 0..5_000 {
+        assert!(schema.decode("T", &t).is_ok() && schema.decode("U", &u).is_ok());
+    }
+    assert!(start.elapsed().as_millis() < 2000, "{:?}", start.elapsed());
+    assert_eq!(decode(&schema, "T", "T(\"\")"), rejected("$", "empty"));
+    assert_eq!(decode(&schema, "U", "C4998(1)"), rejected("$", "C4998"));
 }
 
-/// A capture range's ends count as condition nodes before they are
-/// evaluated (§7.4): a doubling chain of functions there is `rule-too-large`
-/// at once, however long, instead of being evaluated.
+/// `len` of an array and of a map: their parts (§6.2).
 #[test]
-fn a_doubling_chain_in_a_range_end_is_too_large_at_once() {
-    let fns: String = (2..=60).map(|i| format!("fn f{i}(x) = f{}(x) + f{}(x)\n", i - 1, i - 1)).collect();
-    let rule = |n: usize| {
-        format!(
-            "fn f1(x) = x\n{fns}type T = closed < T String >\n  by \"t\"\n  where T(s): s is {{d: digit in 0..f{n}(0)}}\n  ok T(\"0\")\n  bad T(\"a\")\n"
-        )
-    };
-    let start = std::time::Instant::now();
-    assert_eq!(Schema::parse(&rule(60)).unwrap_err().code(), Some(Code::RuleTooLarge));
-    assert_eq!(Schema::parse(&rule(13)).unwrap_err().code(), Some(Code::RuleTooLarge));
-    // f12(0) is 4095 nodes, with the lower end 4096: it loads (but f13…f60 are uncalled).
-    let e = Schema::parse(&rule(12)).unwrap_err();
-    assert_eq!((e.code(), e.reason().contains("f13")), (Some(Code::RuleInvalid), true), "{e}");
-    assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+fn collections_are_measured() {
+    let src = r#"
+        type T = closed < T (Array Int) (Map (Array String)) >
+          by "test"
+          where T(items, names):
+            len(items) in 1..3 otherwise "items",
+            len(names) < len(items) otherwise "names"
+          ok  T([1, 2], { a: [] })
+          bad T([], {})
+    "#;
+    let schema = Schema::parse(src).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(decode(&schema, "T", "T([1, 2], { a: [] })"), Ok(()));
+    assert_eq!(decode(&schema, "T", "T([1, 2, 3, 4], {})"), rejected("$", "items"));
+    assert_eq!(decode(&schema, "T", "T([1], { a: [\"x\", \"y\"] })"), rejected("$", "names"));
+    // Nothing but their length.
+    for bad in ["items == items", "items is \"a\"", "len(items) > names"] {
+        let src = src.replace("len(items) in 1..3", bad);
+        assert_eq!(Schema::parse(&src).unwrap_err().code(), Some(Code::RuleInvalid), "{bad}");
+    }
 }

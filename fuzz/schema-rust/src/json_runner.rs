@@ -9,6 +9,9 @@
 //! - `haus-json-read`: `HEX` (JSON text): `haus::from_haus_json`, the canonical form;
 //! - `import`: `HEX` (JSON text): `haus::import_json` (§16.1), the canonical form.
 
+// The schema suite has types nested 300 deep, more than rustc follows by default.
+#![recursion_limit = "1024"]
+
 mod schemas {
     include!(concat!(env!("OUT_DIR"), "/schemas.rs"));
 }

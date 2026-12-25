@@ -25,6 +25,26 @@ pub fn describe(json: &Json) -> String {
     }
 }
 
+/// What kind of value a JSON value is, without anything it says: for a
+/// message where a type with a `Secret` inside may be expected (spec §15).
+fn kind(json: &Json) -> &'static str {
+    match json {
+        Json::Null => "null",
+        Json::Bool(_) => "a boolean",
+        Json::Number(_) => "a number",
+        Json::String(_) => "a string",
+        Json::Array(_) => "an array",
+        Json::Object(_) => "an object",
+    }
+}
+
+/// `expected <what>, found <the kind of json>`: JSON of another kind
+/// (`type-mismatch`) in the place of a container, whose parts may be secrets.
+fn other_kind(what: &str, json: &Json) -> DecodeError {
+    let found = kind(json);
+    DecodeError::new(Code::TypeMismatch, format!("expected {what}, found {found}")).with_expected_found(what, found)
+}
+
 /// `expected <what>, found <json>`: JSON of another kind (`type-mismatch`).
 pub fn mismatch(what: &str, json: &Json) -> DecodeError {
     let found = describe(json);
@@ -58,17 +78,18 @@ impl<'a> Object<'a> {
     /// `json` as a record, at `d`; `what` names the expected type in errors.
     pub fn new(json: &'a Json, d: Decoder, what: &str) -> R<Object<'a>> {
         let object = Object::any(json, d, what)?;
-        Ok(Object { d: d.nested()?, in_tag: d.is_in_tag(), ..object })
+        Ok(Object { d: object.d.nested()?, in_tag: d.is_in_tag(), ..object })
     }
 
     /// `json` as an object, at `d`.
     fn any(json: &'a Json, d: Decoder, what: &str) -> R<Object<'a>> {
+        let d = d.read_json(json)?;
         match json {
             Json::Object(members) => {
                 let index = members.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 Ok(Object { members, index, tagged: false, in_tag: false, d })
             }
-            _ => Err(mismatch(&format!("an object ({what})"), json)),
+            _ => Err(other_kind(&format!("an object ({what})"), json)),
         }
     }
 
@@ -85,7 +106,7 @@ impl<'a> Object<'a> {
 
     /// A closed record has only the fields listed.
     pub fn closed(&self, known: &[&str]) -> R<()> {
-        match self.fields().find(|k| !known.contains(k)) {
+        match crate::de::unlisted(self.fields(), known) {
             // At the member, as when decoding (spec §17).
             Some(k) => Err(DecodeError::new(
                 Code::UnknownField,
@@ -99,8 +120,11 @@ impl<'a> Object<'a> {
     pub fn required<T>(&self, key: &str, f: impl FnOnce(&Json, Decoder) -> R<T>) -> R<T> {
         match self.index.get(key) {
             Some(v) => f(v, self.inner()?).map_err(|e| e.field(key)),
-            None => Err(DecodeError::new(Code::MissingField, format!("missing member {key}"))
-                .with_expected_found(format!("the member \"{key}\""), "none")),
+            None => {
+                let reason = format!("missing member {}", crate::error::shown_key(key));
+                let expected = format!("the member \"{}\"", crate::scan::shown_quoted(key).0);
+                Err(DecodeError::new(Code::MissingField, reason).with_expected_found(expected, "none"))
+            }
         }
     }
 
@@ -139,7 +163,7 @@ impl<'a> Object<'a> {
                 return Err(DecodeError::new(Code::WrongPayload, reason));
             }
             (Some(n), Some(v)) => {
-                return Err(mismatch(&format!("an array of {N} values (\"{n}\")"), v).with_code(Code::WrongPayload));
+                return Err(other_kind(&format!("an array of {N} values (\"{n}\")"), v).with_code(Code::WrongPayload));
             }
         };
         values.try_into().map_err(|_| DecodeError::new(Code::WrongPayload, "wrong number of values"))
@@ -152,7 +176,7 @@ impl<'a> Object<'a> {
     /// import (§16.1), so that a newer writer's case `{"_tag": "Hexagon",
     /// "sides": 6}` reads as `Hexagon { sides: 6 }`.
     pub fn unknown(&self, tag: &str) -> R<Unknown> {
-        let tag = crate::ser::tag_name(tag, self.d.limits()).map_err(EncodeError::into_decode)?;
+        let tag = crate::Tag::with_limits(tag, &crate::value::any())?;
         let args = match (self.fields().collect::<Vec<_>>().as_slice(), self.index.get("_args")) {
             ([], _) => vec![],
             (["_args"], Some(Json::Array(items))) if !items.is_empty() => {
@@ -166,7 +190,10 @@ impl<'a> Object<'a> {
             }
             (["_args"], Some(args)) => return Err(super::haus_json::bad_args(args)),
             _ => {
-                let payload = self.members.iter().filter(|(k, _)| k != "_tag").cloned().collect();
+                // The members' names are counted with the object.
+                let members = self.members.iter().filter(|(k, _)| k != "_tag");
+                members.clone().try_for_each(|(_, v)| self.d.read_whole_json(v).map(drop))?;
+                let payload = members.cloned().collect();
                 let (limits, depth) = (self.d.limits(), self.d.depth());
                 vec![super::import::import_at(&Json::Object(JsonObject::from_unique(payload)), limits, depth)?]
             }
@@ -184,7 +211,7 @@ pub fn variant<'a>(json: &'a Json, d: Decoder, what: &str) -> R<(&'a str, Object
         Some(Json::String(tag)) if crate::value::is_tag(tag) => {
             Ok((tag, Object { tagged: true, in_tag: true, ..object }))
         }
-        Some(other) => Err(super::haus_json::tag_name(other, d.limits())
+        Some(other) => Err(super::haus_json::tag_name(other)
             .err()
             .unwrap_or_else(|| DecodeError::new(Code::InvalidTag, r#"expected a tag name in "_tag""#))),
         None => {
@@ -208,9 +235,10 @@ pub fn record_case<T>(json: &Json, d: Decoder, f: impl FnOnce(&Json, Decoder) ->
     f(json, d.in_tag())
 }
 
-/// A closed variant whose tags have no payload: the tag as a string. A
+/// A closed variant whose tags have no payload, at `d`: the tag as a string. A
 /// string that isn't a tag name is `invalid-tag`, as in `"_tag"` (spec §16.3).
-pub fn tag_name<'a>(json: &'a Json, what: &str) -> R<&'a str> {
+pub fn tag_name<'a>(json: &'a Json, d: Decoder, what: &str) -> R<&'a str> {
+    d.read_json(json)?;
     match json {
         Json::String(tag) if crate::value::is_tag(tag) => Ok(tag),
         Json::String(_) => {
@@ -218,7 +246,7 @@ pub fn tag_name<'a>(json: &'a Json, what: &str) -> R<&'a str> {
             let reason = format!("{found} is not a tag name (A to Z, then letters, digits and _); expected {what}");
             Err(DecodeError::new(Code::InvalidTag, reason).with_expected_found(what, found))
         }
-        _ => Err(mismatch(&format!("a string ({what})"), json)),
+        _ => Err(other_kind(&format!("a string ({what})"), json)),
     }
 }
 
@@ -232,30 +260,26 @@ pub fn no_json_form(tag: &str, field: &str) -> DecodeError {
 
 /// `Array a`, at `d`.
 pub fn array<T>(json: &Json, d: Decoder, f: impl Fn(&Json, Decoder) -> R<T>) -> R<Vec<T>> {
+    let d = d.read_json(json)?;
     match json {
         Json::Array(items) => {
             let inner = d.nested()?;
             items.iter().enumerate().map(|(i, x)| f(x, inner).map_err(|e| e.index(i))).collect()
         }
-        _ => Err(mismatch("an array", json)),
+        _ => Err(other_kind("an array", json)),
     }
 }
 
 /// `Map v`, at `d`: an object used as a dictionary, whose member names are
-/// the map's keys, within the string limit.
+/// the map's keys.
 pub fn map<T>(json: &Json, d: Decoder, f: impl Fn(&Json, Decoder) -> R<T>) -> R<BTreeMap<String, T>> {
+    let d = d.read_json(json)?;
     match json {
         Json::Object(members) => {
             let inner = d.nested()?;
-            members
-                .iter()
-                .map(|(k, x)| {
-                    super::import::key(k, d.limits())?;
-                    Ok((k.clone(), f(x, inner).map_err(|e| e.field(k))?))
-                })
-                .collect()
+            members.iter().map(|(k, x)| Ok((k.clone(), f(x, inner).map_err(|e| e.field(k))?))).collect()
         }
-        _ => Err(mismatch("an object (Map)", json)),
+        _ => Err(other_kind("an object (Map)", json)),
     }
 }
 
@@ -264,7 +288,7 @@ pub fn map<T>(json: &Json, d: Decoder, f: impl Fn(&Json, Decoder) -> R<T>) -> R<
 /// "value": …}`. `Some` is a level of the haus value either way.
 pub fn maybe<T>(json: &Json, d: Decoder, nullable: bool, f: impl FnOnce(&Json, Decoder) -> R<T>) -> R<Option<T>> {
     match (nullable, json) {
-        (false, Json::Null) => Ok(None),
+        (false, Json::Null) => d.read_json(json).map(|_| None),
         (false, _) => f(json, d.nested()?).map(Some),
         (true, _) => match variant(json, d, "Maybe")? {
             ("None", o) => o.args::<0>().map(|[]| None),
@@ -300,7 +324,8 @@ pub fn result<A, E>(
 /// `Secret a`: read as `a`, but an error says only that the value isn't a
 /// valid `what` (`Secret String`), never what was found or where in it (spec §15).
 pub fn secret<T>(json: &Json, d: Decoder, what: &str, f: impl FnOnce(&Json, Decoder) -> R<T>) -> R<Secret<T>> {
-    f(json, d).map(Secret::new).map_err(|_| crate::de::hidden(what))
+    // A step for the secret, beside those of the value in it.
+    f(json, d).and_then(|x| d.steps(1).map(|()| Secret::new(x))).map_err(|_| crate::de::hidden(what))
 }
 
 /// A type with a codec: its base type first, then the codec (spec §13.4).
@@ -431,6 +456,7 @@ macro_rules! seen_encoded {
 impl FromJson for Value {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_whole_json(json)?;
         super::haus_json::from_value_at(json, d.limits(), d.depth())
     }
 }
@@ -445,36 +471,33 @@ impl FromJson for AnyTag {
     }
 }
 
-/// A string, within the string limit: its characters after escapes are read (spec §16).
 impl FromJson for String {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_json(json)?;
         match json {
-            Json::String(s) => {
-                crate::ser::check_length(s, d.limits()).map_err(EncodeError::into_decode)?;
-                Ok(s.clone())
-            }
+            Json::String(s) => Ok(s.clone()),
             _ => Err(mismatch("a string", json)),
         }
     }
 }
 
-/// `Bytes`: base64 with padding (RFC 4648 §4), within the string limit as
-/// the haus byte string's hex: two characters per byte (spec §16).
+/// `Bytes`: base64 with padding (RFC 4648 §4).
 impl FromJson for Bytes {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_json(json)?;
         let Json::String(text) = json else { return Err(mismatch("a base64 string (Bytes)", json)) };
         let bytes = base64::decode(text)
             .ok_or_else(|| DecodeError::new(Code::InvalidBase64, "not base64 with padding (Bytes)"))?;
-        crate::ser::check_bytes(&bytes, d.limits()).map_err(EncodeError::into_decode)?;
         Ok(Bytes(bytes))
     }
 }
 
 impl FromJson for bool {
     seen_encoded!();
-    fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
+    fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_json(json)?;
         match json {
             Json::Bool(b) => Ok(*b),
             _ => Err(mismatch("true or false", json)),
@@ -494,11 +517,12 @@ macro_rules! numbers {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
             seen_encoded!();
-            fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
+            fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+                d.read_json(json)?;
                 let Json::Number(text) = json else { return Err(mismatch(concat!("a number (", $name, ")"), json)) };
                 let n = integer(text).ok_or_else(|| {
                     DecodeError::new(Code::NotAnInteger, format!("expected a whole number ({}), found {}", $name, crate::scan::shown(text)))
-                        .with_expected_found($name, text.as_str())
+                        .with_expected_found($name, crate::scan::shown(text))
                 })?;
                 n.parse().map_err(|_| out_of_range(text, $name, <$t>::MIN, <$t>::MAX))
             }
@@ -511,7 +535,7 @@ numbers!(i8 => "Int8", i16 => "Int16", i32 => "Int32", u8 => "UInt8", u16 => "UI
 fn out_of_range(text: &str, name: &str, min: impl std::fmt::Display, max: impl std::fmt::Display) -> DecodeError {
     let range = format!("{name} ({min} to {max})");
     DecodeError::new(Code::OutOfRange, format!("{} is out of range for {range}", crate::scan::shown(text)))
-        .with_expected_found(range, text)
+        .with_expected_found(range, crate::scan::shown(text))
 }
 
 /// The decimal integer in a JSON string (`Int`, `Int64`, `UInt64`).
@@ -529,7 +553,8 @@ macro_rules! strings {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
             seen_encoded!();
-            fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
+            fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+                d.read_json(json)?;
                 let n = integer_string(json, $name)?;
                 n.parse().map_err(|_| out_of_range(n, $name, <$t>::MIN, <$t>::MAX))
             }
@@ -542,6 +567,7 @@ strings!(i64 => "Int64", u64 => "UInt64");
 impl FromJson for Int {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_json(json)?;
         let n = Number::from_normalized(integer_string(json, "Int")?.to_owned());
         crate::ser::check_number(&n, d.limits()).map_err(number_error)?;
         Ok(Int(n))
@@ -552,10 +578,13 @@ impl FromJson for Int {
 impl FromJson for Decimal {
     seen_encoded!();
     fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+        d.read_json(json)?;
         match json {
             Json::String(text) if super::is_number(text) => {
                 let n = Number::from_normalized(super::import::normalize_number(text));
-                crate::ser::check_number(&n, d.limits()).map_err(number_error)?;
+                // The limit of characters is that of the literal as written (spec §16).
+                let long = text.len() > d.limits().max_number_length;
+                crate::ser::check_number(if long { text } else { &n }, d.limits()).map_err(number_error)?;
                 Ok(Decimal(n))
             }
             Json::String(_) => Err(DecodeError::new(Code::InvalidNumber, "expected a number in a string (Decimal)")),
@@ -571,12 +600,13 @@ macro_rules! floats {
     ($($t:ty => $name:literal),*) => {$(
         impl FromJson for $t {
             seen_encoded!();
-            fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
+            fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+                d.read_json(json)?;
                 match json {
                     Json::Number(text) => match text.parse::<$t>() {
                         Ok(x) if x.is_finite() => Ok(x),
                         Ok(_) => Err(DecodeError::new(Code::OutOfRange, format!("{} is too large for {}", crate::scan::shown(text), $name))
-                            .with_expected_found($name, text.as_str())),
+                            .with_expected_found($name, crate::scan::shown(text))),
                         Err(_) => Err(DecodeError::new(Code::TypeMismatch, format!("{} is not a {}", crate::scan::shown(text), $name))),
                     },
                     Json::String(s) if s == "NaN" => Ok(<$t>::NAN),
@@ -595,7 +625,8 @@ macro_rules! times {
     ($($name:ident),*) => {$(
         impl FromJson for crate::time::$name {
             seen_encoded!();
-            fn from_json_with(json: &Json, _: Decoder) -> R<Self> {
+            fn from_json_with(json: &Json, d: Decoder) -> R<Self> {
+                d.read_json(json)?;
                 match json {
                     Json::String(s) => {
                         crate::time::$name::new(s.as_str()).map_err(|e| DecodeError::new(Code::InvalidTime, e))

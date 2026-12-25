@@ -4,8 +4,8 @@
 ## ../scripts/rule-runner.sh.
 ##
 ## Roc loads no schema at run time: haus-gen compiles a schema's rules when
-## it generates a module. So the Rust helper rule_compile (beside Rust's
-## rule_runner, rust/haus-schema/examples) runs the load checks of §8 on each
+## it generates a module. So the Rust helper rule_compile (in
+## rust/haus-build/examples) runs the load checks of §8 on each
 ## DIR/k.rules, and writes on standard output, for each k, one haus value: the
 ## load error's code, or the compiled program with the index of each type's
 ## rule (and, for `=TYPE` lines, the file's types as resolved). This runner

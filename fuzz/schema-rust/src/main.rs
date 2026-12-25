@@ -4,6 +4,9 @@
 //! each: `ok <canonical form>` or `err <place> <code> <reason>`, the place as
 //! `$.items[2].price` and the code of spec §17 (`-` for none).
 
+// The schema suite has types nested 300 deep, more than rustc follows by default.
+#![recursion_limit = "1024"]
+
 mod schemas {
     include!(concat!(env!("OUT_DIR"), "/schemas.rs"));
 }

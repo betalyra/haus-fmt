@@ -105,4 +105,22 @@ Records := [].{
 	encode_quoted : Quoted, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_quoted = |v, e| Encode.record(e, [("content-type", Encode.required(v.content_type, Encode.str)), ("tab\there", Encode.required(v.tab_here, Encode.int)), ("line\nbreak", Encode.required(v.line_break, Encode.int)), ("smile😀", Encode.required(v.smile_, Encode.bool)), ("q\"\\", Encode.required(v.q_, Encode.int))])
 
+	## A name with a control character, which no message shows raw (spec §9, item 2).
+	##
+	## haus type `./records#OddName`.
+	OddName : { a_2_jb : Int }
+
+	decode_odd_name : Value -> Try(OddName, Decode.Error)
+	decode_odd_name = |v| Decode.within_depth(v, read_value_odd_name)
+
+	read_value_odd_name : Value -> Try(OddName, Decode.Error)
+	read_value_odd_name = |v| {
+		fs = Decode.strict_record(v)?
+		Decode.closed(fs, ["a\u(1B)[2Jb"])?
+		Ok({ a_2_jb: Decode.field(fs, "a\u(1B)[2Jb", Decode.int)? })
+	}
+
+	encode_odd_name : OddName, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_odd_name = |v, e| Encode.record(e, [("a\u(1B)[2Jb", Encode.required(v.a_2_jb, Encode.int))])
+
 }

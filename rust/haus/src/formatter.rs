@@ -9,9 +9,10 @@
 //! recursing, so any depth the parser accepts formats in a small stack.
 
 use crate::parser::{Limits, parse_with};
-use crate::ser::{key, quote};
-use crate::{SyntaxError, Value};
+use crate::ser::{Out, Pieces, key, quote};
+use crate::{EncodeError, Error, ErrorCode, SyntaxError, Value};
 use std::fmt::Write as _;
+use std::io;
 
 /// The layout [`format()`] writes (spec §11).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -37,7 +38,7 @@ pub enum Style {
 pub struct FormatOptions {
     /// The layout (default: [`Style::Pretty`]).
     pub style: Style,
-    /// Spaces per indentation level (default 2).
+    /// Spaces per indentation level (default 2): at most [`FormatOptions::MAX_INDENT`].
     pub indent: usize,
     /// Line width for scalar arrays like `["a", "b"]` and positional payloads
     /// like `Money(7.90, EUR)` to stay inline (default 80). Counted in code
@@ -50,8 +51,38 @@ pub struct FormatOptions {
     /// written the same either way).
     pub stream: bool,
     /// The limits the text is parsed with (spec §7; default: the spec's).
+    /// Its text limit is that of the formatted text too. It is for the whole
+    /// text, or for each item of a [`stream`](FormatOptions::stream).
     pub limits: Limits,
 }
+
+impl FormatOptions {
+    /// The largest indent (spec §11): each line of a value nested *d* deep
+    /// has *d* times the indent of spaces before it.
+    pub const MAX_INDENT: usize = 16;
+
+    /// Fails for an indent above [`FormatOptions::MAX_INDENT`]: a misuse of
+    /// [`format()`], which rejects it, not a mistake in the text (so it has
+    /// no code of spec §17).
+    pub fn check(&self) -> Result<(), IndentError> {
+        match self.indent > FormatOptions::MAX_INDENT {
+            true => Err(IndentError(self.indent)),
+            false => Ok(()),
+        }
+    }
+}
+
+/// An indent larger than [`FormatOptions::MAX_INDENT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndentError(usize);
+
+impl std::fmt::Display for IndentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "an indent of {} spaces: at most {}", self.0, FormatOptions::MAX_INDENT)
+    }
+}
+
+impl std::error::Error for IndentError {}
 
 impl Default for FormatOptions {
     fn default() -> Self {
@@ -69,7 +100,9 @@ impl Default for FormatOptions {
 ///
 /// Fails with the parser's error if `text` isn't valid haus within
 /// `options.limits`, or if those limits aren't supported
-/// ([`crate::MAX_SUPPORTED_DEPTH`]).
+/// ([`crate::MAX_SUPPORTED_DEPTH`]); and with `text-too-long` if the
+/// formatted text would be longer than the text limit, so that no reader
+/// with that limit could read it back.
 ///
 /// ```
 /// let text = "{ name: \"Ada\", // who\n tags: [0xFF] }";
@@ -80,21 +113,61 @@ impl Default for FormatOptions {
 /// let minimised = haus::FormatOptions { style: haus::Style::Minimised, ..Default::default() };
 /// assert_eq!(haus::format(text, &minimised).unwrap(), "{name:\"Ada\",tags:[0xFF]}\n");
 /// ```
-pub fn format(text: &str, options: &FormatOptions) -> Result<String, SyntaxError> {
-    let values = parse_with(text, &options.limits)?;
-    let doc = Document::scan(text, values);
-    let f = Formatter {
-        src: text,
-        doc: &doc,
-        step: options.indent,
-        width: i64::try_from(options.width).unwrap_or(i64::MAX),
-        gaps: if options.style == Style::Minimised { Gaps::NONE } else { Gaps::SPACED },
-        stream: options.stream,
-    };
-    Ok(match options.style {
-        Style::Pretty => f.pretty(),
-        Style::Compact | Style::Minimised => f.lines(),
-    })
+///
+/// # Panics
+///
+/// If `options.indent` is above [`FormatOptions::MAX_INDENT`]
+/// ([`FormatOptions::check`] says so without panicking).
+pub fn format(text: &str, options: &FormatOptions) -> Result<String, Error> {
+    let doc = Document::scan(text, checked(text, options)?);
+    let mut out = String::new();
+    match Limited::write(&mut out, options, |out| Formatter::new(text, &doc, options).write(options.style, out)) {
+        Ok(()) => Ok(out),
+        Err(Stopped::TooLong(e)) => Err(e.into()),
+    }
+}
+
+/// [`format()`], to `sink`, in pieces: the formatted text, which can be much
+/// longer than `text` (spec §11, "Sizes"), is never held whole. When it is
+/// longer than the text limit, `sink` has got what is before the place
+/// where it goes over.
+///
+/// ```
+/// let mut out = Vec::new();
+/// haus::format_to("[1,2]", &haus::FormatOptions::default(), &mut out).unwrap();
+/// assert_eq!(out, b"[1, 2]\n");
+/// ```
+///
+/// # Panics
+///
+/// As [`format()`].
+pub fn format_to(text: &str, options: &FormatOptions, sink: impl io::Write) -> Result<(), Error> {
+    let doc = Document::scan(text, checked(text, options)?);
+    let mut long = None;
+    Pieces::write(sink, |out| {
+        match Limited::write(out, options, |out| Formatter::new(text, &doc, options).write(options.style, out)) {
+            Err(Stopped::Sink(e)) => Err(e),
+            Err(Stopped::TooLong(e)) => {
+                long = Some(e);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    })?;
+    long.map_or(Ok(()), |e| Err(e.into()))
+}
+
+/// The values of `text`, if the options are valid: a stream is read as one,
+/// its text limit that of each item.
+fn checked(text: &str, options: &FormatOptions) -> Result<Vec<Value>, Error> {
+    if let Err(e) = options.check() {
+        panic!("{e}");
+    }
+    if options.stream {
+        let options = crate::stream::Options { limits: options.limits, require_terminator: false };
+        return crate::stream::values_with(text.as_bytes(), options).collect();
+    }
+    Ok(parse_with(text, &options.limits)?)
 }
 
 /// Whether a text has comments: a tool that rewrites a file in place in the
@@ -474,19 +547,83 @@ enum Task<'a> {
     Close { level: usize, close: char },
     Value { node: &'a Node, level: usize, used: i64 },
     Entries(usize),
-    EntryEnd { list: usize, index: usize, mark: usize },
+    EntryEnd { list: usize, index: usize, breaks: usize },
 }
 
-/// One line being rendered, and its width in code points.
+/// One line being rendered, at most `left` more code points wide.
 struct Line {
-    out: String,
-    width: i64,
+    text: String,
+    left: i64,
 }
 
-impl Line {
-    fn push(&mut self, s: &str) {
-        self.out.push_str(s);
-        self.width += width(s);
+/// A line that doesn't fit.
+struct TooWide;
+
+impl Out for Line {
+    type Error = TooWide;
+    fn text(&mut self, s: &str) -> Result<(), TooWide> {
+        // Too wide to stay inline: stop early, so nested payloads aren't
+        // rendered in full at every level (quadratic in the depth).
+        self.left -= width(s);
+        if self.left < 0 {
+            return Err(TooWide);
+        }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+
+/// Formatted text within the text limit, counted over the whole of it or,
+/// in a stream, over each item, between the commas around it (spec §7.2).
+struct Limited<'o, O> {
+    out: &'o mut O,
+    most: usize,
+    left: usize,
+    stream: bool,
+    /// The item being written.
+    item: usize,
+}
+
+/// Why formatted text isn't written to its end.
+enum Stopped<E> {
+    TooLong(EncodeError),
+    Sink(E),
+}
+
+impl<'o, O: Out> Limited<'o, O> {
+    /// Runs `write`, whose text goes to `out`, up to the limit.
+    fn write(
+        out: &'o mut O,
+        options: &FormatOptions,
+        write: impl FnOnce(&mut Limited<'o, O>) -> Result<(), Stopped<O::Error>>,
+    ) -> Result<(), Stopped<O::Error>> {
+        let most = options.limits.max_text_length;
+        write(&mut Limited { out, most, left: most, stream: options.stream, item: 0 })
+    }
+}
+
+impl<O: Out> Out for Limited<'_, O> {
+    type Error = Stopped<O::Error>;
+
+    fn text(&mut self, s: &str) -> Result<(), Stopped<O::Error>> {
+        let n = if s.is_ascii() { s.len() } else { s.chars().count() };
+        let Some(left) = self.left.checked_sub(n) else {
+            let e = EncodeError::new(
+                ErrorCode::TextTooLong,
+                format!("the formatted text is longer than {} characters", self.most),
+            );
+            return Err(Stopped::TooLong(if self.stream { e.item(self.item) } else { e }));
+        };
+        self.left = left;
+        self.out.text(s).map_err(Stopped::Sink)
+    }
+
+    fn item_end(&mut self, comma: &str) -> Result<(), Stopped<O::Error>> {
+        if !self.stream {
+            return self.text(comma);
+        }
+        (self.left, self.item) = (self.most, self.item + 1);
+        self.out.text(comma).map_err(Stopped::Sink)
     }
 }
 
@@ -507,115 +644,136 @@ enum Piece<'a> {
 }
 
 /// The state of a multi-line layout.
-struct Writer<'a> {
-    out: String,
+struct Writer<'a, 'o, O> {
+    out: &'o mut O,
+    /// The line breaks written so far.
+    breaks: usize,
     lists: Vec<EntryList<'a>>,
     tasks: Vec<Task<'a>>,
 }
 
+impl<O: Out> Writer<'_, '_, O> {
+    fn line_break(&mut self) -> Result<(), O::Error> {
+        self.breaks += 1;
+        self.out.text("\n")
+    }
+
+    /// Text that may hold line breaks.
+    fn lines(&mut self, text: &str) -> Result<(), O::Error> {
+        self.breaks += text.bytes().filter(|&b| b == b'\n').count();
+        self.out.text(text)
+    }
+
+    fn spaces(&mut self, n: usize) -> Result<(), O::Error> {
+        const SPACES: &str = "                                                                ";
+        let mut left = n;
+        while left > 0 {
+            let now = left.min(SPACES.len());
+            self.out.text(&SPACES[..now])?;
+            left -= now;
+        }
+        Ok(())
+    }
+}
+
 impl<'a> Formatter<'a> {
+    fn new(src: &'a str, doc: &'a Document, options: &FormatOptions) -> Formatter<'a> {
+        Formatter {
+            src,
+            doc,
+            step: options.indent,
+            width: i64::try_from(options.width).unwrap_or(i64::MAX),
+            gaps: if options.style == Style::Minimised { Gaps::NONE } else { Gaps::SPACED },
+            stream: options.stream,
+        }
+    }
+
     fn node(&self, i: usize) -> &'a Node {
         &self.doc.nodes[i]
     }
 
-    fn pretty(&self) -> String {
+    fn write<O: Out>(&self, style: Style, out: &mut O) -> Result<(), O::Error> {
+        match style {
+            Style::Pretty => self.pretty(out),
+            Style::Compact | Style::Minimised => self.items_on_lines(out),
+        }
+    }
+
+    fn pretty<O: Out>(&self, out: &mut O) -> Result<(), O::Error> {
         let roots: Vec<Entry<'a>> = self.doc.roots.iter().map(|&i| self.entry_of(i)).collect();
         let stream = self.stream || roots.len() > 1;
-        let mut w = Writer { out: String::new(), lists: Vec::new(), tasks: Vec::new() };
+        let mut w = Writer { out, breaks: 0, lists: Vec::new(), tasks: Vec::new() };
         let list = self.entry_list(0, self.src.len(), roots, 0, if stream { "," } else { "" }, stream);
         w.lists.push(list);
         w.tasks.push(Task::Entries(0));
-        self.run(&mut w);
-        let mut out = w.out;
-        if out.ends_with('\n') {
-            out.pop();
-        }
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out
+        // Every entry and comment ends its line, so a text that isn't empty ends with a line break.
+        self.run(&mut w)
     }
 
     /// The compact or minimised layout: every top-level item on one line.
-    fn lines(&self) -> String {
-        let line = |&i: &usize| self.inline(self.node(i), false, i64::MAX).unwrap_or_default();
-        match self.doc.roots.as_slice() {
-            [] => String::new(),
-            [one] if !self.stream => line(one) + "\n",
-            roots => roots.iter().map(|i| line(i) + ",\n").collect(),
-        }
+    fn items_on_lines<O: Out>(&self, out: &mut O) -> Result<(), O::Error> {
+        let roots = self.doc.roots.as_slice();
+        let comma = if self.stream || roots.len() > 1 { "," } else { "" };
+        roots.iter().try_for_each(|&i| {
+            self.inline(self.node(i), false, out)?;
+            out.item_end(comma)?;
+            out.text("\n")
+        })
     }
 
     // ── single line ────────────────────────────────────────────
 
-    /// `node` on one line, or None if it is wider than `budget`. Pretty: also
-    /// None if it can't be written on one line (a block string, a non-empty
-    /// record, or a non-scalar array). Loops over a stack, like `run`.
-    fn inline(&self, node: &'a Node, pretty: bool, budget: i64) -> Option<String> {
-        let mut line = Line { out: String::new(), width: 0 };
+    /// `node` on one line, written to `out`; whether it can be, in the
+    /// pretty layout (not a block string, a non-empty record or a non-scalar
+    /// array). Loops over a stack, like `run`.
+    fn inline<O: Out>(&self, node: &'a Node, pretty: bool, out: &mut O) -> Result<bool, O::Error> {
         let mut work = vec![Piece::Node(node)];
         // Pretty: inside an inline array, only scalars (no records or arrays) may appear.
         let mut in_array = 0usize;
         while let Some(piece) = work.pop() {
             match piece {
-                Piece::Text(t) => line.push(t),
+                Piece::Text(t) => out.text(t)?,
                 Piece::CloseArray => {
-                    line.push("]");
+                    out.text("]")?;
                     in_array -= 1;
                 }
                 Piece::Key(k, first) => {
-                    if !first {
-                        line.push(self.gaps.comma);
-                    }
-                    let mut text = String::new();
-                    key(k, &mut text);
-                    text.push_str(self.gaps.colon);
-                    line.push(&text);
+                    out.text(if first { "" } else { self.gaps.comma })?;
+                    key(k, out)?;
+                    out.text(self.gaps.colon)?;
                 }
                 Piece::Node(n) => match &n.kind {
-                    Kind::Number | Kind::Bytes => line.push(self.original(n)),
-                    Kind::String(s) => {
-                        if pretty && s.contains('\n') {
-                            return None;
-                        }
-                        line.push(&self.basic_string(n, s));
-                    }
+                    Kind::Number | Kind::Bytes => out.text(self.original(n))?,
+                    Kind::String(s) if pretty && s.contains('\n') => return Ok(false),
+                    Kind::String(s) => self.basic_string(n, s, out)?,
+                    Kind::Array(_) if pretty && in_array > 0 => return Ok(false),
+                    Kind::Array(items) if items.is_empty() => out.text("[]")?,
                     Kind::Array(items) => {
-                        if pretty && in_array > 0 {
-                            return None;
-                        }
-                        if items.is_empty() {
-                            line.push("[]");
-                        } else {
-                            line.push("[");
-                            in_array += 1;
-                            self.items(&mut work, items, Piece::CloseArray);
-                        }
+                        out.text("[")?;
+                        in_array += 1;
+                        self.items(&mut work, items, Piece::CloseArray);
                     }
-                    Kind::Record(fields) => self.inline_record(&mut line, &mut work, fields, pretty, in_array)?,
+                    Kind::Record(fields) if pretty && (in_array > 0 || !fields.is_empty()) => return Ok(false),
+                    Kind::Record(fields) => self.inline_record(out, &mut work, fields)?,
                     Kind::Variant { tag_end, args, .. } => {
-                        line.push(&self.src[n.start..*tag_end]);
+                        out.text(&self.src[n.start..*tag_end])?;
                         match self.record_payload(args) {
+                            Some(fields) if pretty && (in_array > 0 || !fields.is_empty()) => return Ok(false),
                             Some(fields) => {
-                                line.push(self.gaps.tag);
-                                self.inline_record(&mut line, &mut work, fields, pretty, in_array)?;
+                                out.text(self.gaps.tag)?;
+                                self.inline_record(out, &mut work, fields)?;
                             }
                             None if args.is_empty() => {}
                             None => {
-                                line.push("(");
+                                out.text("(")?;
                                 self.items(&mut work, args, Piece::Text(")"));
                             }
                         }
                     }
                 },
             }
-            // Too wide to stay inline anyway: stop early, so nested payloads
-            // aren't rendered in full at every level (quadratic in the depth).
-            if line.width > budget {
-                return None;
-            }
         }
-        Some(line.out)
+        Ok(true)
     }
 
     /// `items` next, separated by commas, then `close`.
@@ -629,30 +787,22 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    /// A record on one line; None in the pretty layout unless it is empty and
-    /// not inside an array.
-    fn inline_record(
+    /// A record on one line.
+    fn inline_record<O: Out>(
         &self,
-        line: &mut Line,
+        out: &mut O,
         work: &mut Vec<Piece<'a>>,
         fields: &'a [Field],
-        pretty: bool,
-        in_array: usize,
-    ) -> Option<()> {
-        if pretty && (in_array > 0 || !fields.is_empty()) {
-            return None;
-        }
+    ) -> Result<(), O::Error> {
         if fields.is_empty() {
-            line.push("{}");
-        } else {
-            line.push(self.gaps.open);
-            work.push(Piece::Text(self.gaps.close));
-            for (i, f) in fields.iter().enumerate().rev() {
-                work.push(Piece::Node(self.node(f.value)));
-                work.push(Piece::Key(&f.key, i == 0));
-            }
+            return out.text("{}");
         }
-        Some(())
+        work.push(Piece::Text(self.gaps.close));
+        for (i, f) in fields.iter().enumerate().rev() {
+            work.push(Piece::Node(self.node(f.value)));
+            work.push(Piece::Key(&f.key, i == 0));
+        }
+        out.text(self.gaps.open)
     }
 
     /// The fields of a variant's payload if it is one record (`Tag { … }`, `Tag({ … })`).
@@ -669,52 +819,64 @@ impl<'a> Formatter<'a> {
     // ── multi-line ─────────────────────────────────────────────
 
     /// Write the tasks of `w` until none are left.
-    fn run(&self, w: &mut Writer<'a>) {
+    fn run<O: Out>(&self, w: &mut Writer<'a, '_, O>) -> Result<(), O::Error> {
         while let Some(task) = w.tasks.pop() {
             match task {
                 Task::Close { level, close } => {
-                    self.indent(&mut w.out, level);
-                    w.out.push(close);
+                    w.spaces(level * self.step)?;
+                    w.out.char(close)?;
                 }
-                Task::Value { node, level, used } => self.write_value(w, node, level, used),
-                Task::Entries(list) => self.next_entry(w, list),
-                Task::EntryEnd { list, index, mark } => {
+                Task::Value { node, level, used } => self.write_value(w, node, level, used)?,
+                Task::Entries(list) => self.next_entry(w, list)?,
+                Task::EntryEnd { list, index, breaks } => {
                     let l = &mut w.lists[list];
-                    let multiline = l.blank_after_multiline && w.out[mark..].contains('\n');
-                    w.out.push_str(l.sep);
-                    for c in &l.trailing[index] {
-                        w.out.push(' ');
-                        w.out.push_str(&self.text(*c));
+                    l.prev_multiline = l.blank_after_multiline && w.breaks > breaks;
+                    let (sep, comments) = (l.sep, std::mem::take(&mut l.trailing[index]));
+                    l.cursor = comments.last().map_or(l.entries[index].end, |c| c.1);
+                    if list == 0 {
+                        w.out.item_end(sep)?
+                    } else {
+                        w.out.text(sep)?
                     }
-                    w.out.push('\n');
-                    l.cursor = l.trailing[index].last().map_or(l.entries[index].end, |c| c.1);
-                    l.prev_multiline = multiline;
+                    for c in comments {
+                        w.out.text(" ")?;
+                        w.lines(&self.text(c))?;
+                    }
+                    w.line_break()?;
                 }
             }
         }
+        Ok(())
     }
 
     /// `node` at indentation `level`, with `used` columns already taken on
     /// the current line: inline if it fits, else broken.
-    fn write_value(&self, w: &mut Writer<'a>, node: &'a Node, level: usize, used: i64) {
-        if !self.has_comments(node.start, node.end)
-            && let Some(flat) = self.inline(node, true, self.width.saturating_sub(used))
-        {
-            return w.out.push_str(&flat);
+    fn write_value<O: Out>(
+        &self,
+        w: &mut Writer<'a, '_, O>,
+        node: &'a Node,
+        level: usize,
+        used: i64,
+    ) -> Result<(), O::Error> {
+        if !self.has_comments(node.start, node.end) {
+            let mut line = Line { text: String::new(), left: self.width.saturating_sub(used) };
+            if matches!(self.inline(node, true, &mut line), Ok(true)) {
+                return w.out.text(&line.text);
+            }
         }
         match &node.kind {
-            Kind::Number | Kind::Bytes => w.out.push_str(self.original(node)),
-            Kind::String(s) if s.contains('\n') => self.block_string(&mut w.out, s, level + 1),
-            Kind::String(s) => w.out.push_str(&self.basic_string(node, s)),
+            Kind::Number | Kind::Bytes => w.out.text(self.original(node)),
+            Kind::String(s) if s.contains('\n') => self.block_string(w, s, level + 1),
+            Kind::String(s) => self.basic_string(node, s, w.out),
             Kind::Array(items) => {
                 let entries = items.iter().map(|&i| self.entry_of(i)).collect();
-                self.container(w, ('[', ']'), (node.start + 1, node.end - 1), entries, level);
+                self.container(w, ('[', ']'), (node.start + 1, node.end - 1), entries, level)
             }
             Kind::Record(fields) => self.record(w, fields, (node.start + 1, node.end - 1), level),
             Kind::Variant { tag_end, args, paren } => {
-                w.out.push_str(&self.src[node.start..*tag_end]);
+                w.out.text(&self.src[node.start..*tag_end])?;
                 if args.is_empty() {
-                    return;
+                    return Ok(());
                 }
                 let record = self.node(args[0]);
                 // `Tag(…)`: between the parentheses; `Tag { … }`: between the braces.
@@ -726,48 +888,55 @@ impl<'a> Formatter<'a> {
                     && let Kind::Record(fields) = &record.kind
                 {
                     // In `Tag({ … })`, comments between the parentheses and the braces move inside the braces.
-                    w.out.push(' ');
+                    w.out.text(" ")?;
                     return self.record(w, fields, span, level);
                 }
                 let entries = args.iter().map(|&i| self.entry_of(i)).collect();
-                self.container(w, ('(', ')'), span, entries, level);
+                self.container(w, ('(', ')'), span, entries, level)
             }
         }
     }
 
     /// A record broken over lines, with the comments in `span`.
-    fn record(&self, w: &mut Writer<'a>, fields: &'a [Field], span: Span, level: usize) {
+    fn record<O: Out>(
+        &self,
+        w: &mut Writer<'a, '_, O>,
+        fields: &'a [Field],
+        span: Span,
+        level: usize,
+    ) -> Result<(), O::Error> {
         let entries = fields
             .iter()
             .map(|f| {
                 let value = self.node(f.value);
                 let mut prefix = String::new();
-                key(&f.key, &mut prefix);
+                let Ok(()) = key(&f.key, &mut prefix);
                 prefix.push_str(": ");
                 Entry { start: f.start, end: value.end, value_start: value.start, prefix, node: value }
             })
             .collect();
-        self.container(w, ('{', '}'), span, entries, level);
+        self.container(w, ('{', '}'), span, entries, level)
     }
 
     /// `open` + one entry per line (comments and blank lines kept) + `close`.
-    fn container(
+    fn container<O: Out>(
         &self,
-        w: &mut Writer<'a>,
+        w: &mut Writer<'a, '_, O>,
         (open, close): (char, char),
         (from, to): Span,
         entries: Vec<Entry<'a>>,
         level: usize,
-    ) {
-        w.out.push(open);
+    ) -> Result<(), O::Error> {
+        w.out.char(open)?;
         if entries.is_empty() && !self.has_comments(from, to) {
-            return w.out.push(close);
+            return w.out.char(close);
         }
-        w.out.push('\n');
+        w.line_break()?;
         let list = self.entry_list(from, to, entries, level + 1, ",", false);
         w.lists.push(list);
         w.tasks.push(Task::Close { level, close });
         w.tasks.push(Task::Entries(w.lists.len() - 1));
+        Ok(())
     }
 
     /// Entries at indentation `level`, each to be written on its own line(s)
@@ -833,54 +1002,49 @@ impl<'a> Formatter<'a> {
 
     /// Write the next entry of a list (its leading comments, then the
     /// entry), or the comments after the last one.
-    fn next_entry(&self, w: &mut Writer<'a>, list: usize) {
+    fn next_entry<O: Out>(&self, w: &mut Writer<'a, '_, O>, list: usize) -> Result<(), O::Error> {
         let l = &mut w.lists[list];
         let (i, level) = (l.next, l.level);
-        let Some(e) = l.entries.get(i) else {
+        let Some(e) = l.entries.get_mut(i) else {
             l.prev_multiline = false;
-            for c in std::mem::take(&mut l.dangling) {
-                self.comment_line(&mut w.out, l, c);
-            }
-            return;
+            let comments = std::mem::take(&mut l.dangling);
+            return comments.into_iter().try_for_each(|c| self.comment_line(w, list, c));
         };
-        let (start, node, prefix) = (e.start, e.node, std::mem::take(&mut l.entries[i].prefix));
+        let (start, node, prefix) = (e.start, e.node, std::mem::take(&mut e.prefix));
         l.next += 1;
-        for c in std::mem::take(&mut l.leading[i]) {
-            self.comment_line(&mut w.out, l, c);
-        }
-        self.start_line(&mut w.out, l, start);
+        let (leading, comma) = (std::mem::take(&mut l.leading[i]), l.sep.len());
+        leading.into_iter().try_for_each(|c| self.comment_line(w, list, c))?;
+        self.start_line(w, list, start)?;
         let ind = level * self.step;
-        push_spaces(&mut w.out, ind);
-        w.out.push_str(&prefix);
+        w.spaces(ind)?;
+        w.out.text(&prefix)?;
         // The comma after the entry counts towards the width.
-        let used = i64::try_from(ind + l.sep.len()).unwrap_or(i64::MAX).saturating_add(width(&prefix));
+        let used = i64::try_from(ind + comma).unwrap_or(i64::MAX).saturating_add(width(&prefix));
         w.tasks.push(Task::Entries(list));
-        w.tasks.push(Task::EntryEnd { list, index: i, mark: w.out.len() });
+        w.tasks.push(Task::EntryEnd { list, index: i, breaks: w.breaks });
         w.tasks.push(Task::Value { node, level, used });
+        Ok(())
     }
 
     /// A comment on a line of its own.
-    fn comment_line(&self, out: &mut String, l: &mut EntryList<'a>, c: Span) {
-        self.start_line(out, l, c.0);
-        push_spaces(out, l.level * self.step);
-        out.push_str(&self.text(c));
-        out.push('\n');
-        l.cursor = c.1;
+    fn comment_line<O: Out>(&self, w: &mut Writer<'a, '_, O>, list: usize, c: Span) -> Result<(), O::Error> {
+        self.start_line(w, list, c.0)?;
+        w.spaces(w.lists[list].level * self.step)?;
+        w.lines(&self.text(c))?;
+        w.line_break()?;
+        w.lists[list].cursor = c.1;
+        Ok(())
     }
 
     /// Before a line starting at source offset `start`: a blank line if the
     /// source had one there (at most one), or after a multi-line entry.
-    fn start_line(&self, out: &mut String, l: &mut EntryList<'a>, start: usize) {
+    fn start_line<O: Out>(&self, w: &mut Writer<'a, '_, O>, list: usize, start: usize) -> Result<(), O::Error> {
+        let l = &mut w.lists[list];
         let blank = start > l.cursor && has_blank_line(&self.src.as_bytes()[l.cursor..start]);
-        if !l.first && (blank || l.prev_multiline) {
-            out.push('\n');
-        }
+        let wanted = !l.first && (blank || l.prev_multiline);
         l.first = false;
         l.prev_multiline = false;
-    }
-
-    fn indent(&self, out: &mut String, level: usize) {
-        push_spaces(out, level * self.step);
+        if wanted { w.line_break() } else { Ok(()) }
     }
 
     /// A comment's text, with LF line endings (a carriage return in a
@@ -912,30 +1076,35 @@ impl<'a> Formatter<'a> {
     /// The original spelling, unless it was a block string (those span
     /// lines). Raw line and paragraph separators, which the parser accepts
     /// but some software breaks lines at, are escaped (spec §11).
-    fn basic_string(&self, n: &Node, s: &str) -> String {
+    fn basic_string<O: Out>(&self, n: &Node, s: &str, out: &mut O) -> Result<(), O::Error> {
         let original = self.original(n);
-        if original.starts_with('"') && !original.starts_with("\"\"\"") {
-            return original.replace('\u{2028}', "\\u{2028}").replace('\u{2029}', "\\u{2029}");
+        if !original.starts_with('"') || original.starts_with("\"\"\"") {
+            return quote(s, out);
         }
-        let mut out = String::new();
-        quote(s, &mut out);
-        out
+        let mut run = 0;
+        for (i, separator) in original.match_indices(['\u{2028}', '\u{2029}']) {
+            out.text(&original[run..i])?;
+            out.text(if separator == "\u{2028}" { "\\u{2028}" } else { "\\u{2029}" })?;
+            run = i + separator.len();
+        }
+        out.text(&original[run..])
     }
 
     /// A `"""` block string whose content and closing quotes sit at `level`.
-    fn block_string(&self, out: &mut String, s: &str, level: usize) {
+    fn block_string<O: Out>(&self, w: &mut Writer<'a, '_, O>, s: &str, level: usize) -> Result<(), O::Error> {
         let ind = level * self.step;
-        out.push_str("\"\"\"\n");
+        w.out.text("\"\"\"")?;
+        w.line_break()?;
         for line in s.split('\n') {
             let escaped = block_line(line);
             if !escaped.is_empty() {
-                push_spaces(out, ind);
-                out.push_str(&escaped);
+                w.spaces(ind)?;
+                w.out.text(&escaped)?;
             }
-            out.push('\n');
+            w.line_break()?;
         }
-        push_spaces(out, ind);
-        out.push_str("\"\"\"");
+        w.spaces(ind)?;
+        w.out.text("\"\"\"")
     }
 }
 
@@ -994,8 +1163,4 @@ fn has_blank_line(b: &[u8]) -> bool {
         }
         b.get(j) == Some(&b'\n')
     })
-}
-
-fn push_spaces(out: &mut String, n: usize) {
-    out.extend(std::iter::repeat_n(' ', n));
 }

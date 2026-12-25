@@ -82,13 +82,12 @@ fn the_reader_rejects_what_i_json_forbids() {
 
 #[test]
 fn the_reader_enforces_limits() {
-    let limits = Limits { max_depth: 2, max_string_length: 3, ..Limits::default() };
+    let limits = Limits { max_depth: 2, ..Limits::default() };
     // JSON may nest 4·d + 1 levels: a mapping can take several JSON levels for one haus level.
     let nested = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
     assert!(json::parse_with(&nested(9), &limits).is_ok());
     assert_eq!(json::parse_with(&nested(10), &limits).unwrap_err().reason, "JSON nested deeper than 9 levels");
-    // Self-describing JSON one more, for the envelope (whose member names
-    // the string limit must leave room for).
+    // Self-describing JSON one more, for the envelope.
     let shallow = Limits { max_depth: 2, ..Limits::default() };
     let enveloped = |n: usize| format!(r#"{{"_haus":1,"_value":{}"a"{}}}"#, "[".repeat(n), "]".repeat(n));
     assert!(json::from_haus_json_with(&enveloped(2), &shallow).is_ok());
@@ -113,108 +112,24 @@ fn the_reader_enforces_limits() {
             .to_string()
             .contains("JSON nested deeper than 2 levels")
     );
-    // Lengths are the haus value's (below): the JSON text reader leaves them to the forms.
-    assert!(json::parse_with("\"abcd\"", &limits).is_ok());
     // The import's JSON nests as haus does.
     assert!(haus::import_json(&format!("{}1{}", "[".repeat(256), "]".repeat(256))).is_ok());
     let deep = format!("{}1{}", "[".repeat(257), "]".repeat(257));
     assert_eq!(haus::import_json(&deep).unwrap_err().to_string(), "JSON nested deeper than 256 levels at 1:257");
 }
 
-/// The code of a read's error, or "ok".
-fn outcome<T>(read: Result<T, Error>) -> String {
-    match read {
-        Ok(_) => "ok".into(),
-        Err(e) => e.code().map_or_else(|| e.to_string(), |c| c.as_str().to_owned()),
-    }
-}
-
+/// The number limits are those of the literal as written, in a string that a
+/// type reads as a number too (spec §16).
 #[test]
-fn lengths_count_on_the_haus_value() {
-    // Spec §16 "Limits": a string's characters after its escapes are read,
-    // keys and tags as haus keys and tags, bytes as two characters per byte
-    // (the hex of a haus byte string), in hex or base64. Exactly at the limit
-    // is accepted, one more is not.
-    let four = Limits { max_string_length: 4, ..Limits::default() };
-    let typed = |json: &str| outcome(json::from_str_with::<String>(json, &four));
-    assert_eq!(typed(r#""\u00e9\u00e9\u00e9\u00e9""#), "ok");
-    assert_eq!(typed(r#""\u00e9\u00e9\u00e9\u00e9\u00e9""#), "string-too-long");
-    assert_eq!(typed(r#""\ud83d\ude00abc""#), "ok");
-    let described =
-        |value: &str| outcome(json::from_haus_json_with(&format!(r#"{{"_haus":1,"_value":{value}}}"#), &four));
-    assert_eq!(described(r#""\u00e9\n\t\"""#), "ok");
-    assert_eq!(described(r#""\u00e9\n\t\"x""#), "string-too-long");
-    let imported = |json: &str| outcome(json::import_json_with(json, &four));
-    assert_eq!(imported(r#"["\u00e9\u00e9\u00e9\u00e9"]"#), "ok");
-    assert_eq!(imported(r#"["\u00e9\u00e9\u00e9\u00e9\u00e9"]"#), "string-too-long");
-    // Bytes: 2 bytes are 4 characters, in base64 ("AAA=") as in hex ("0000").
-    let bytes = |json: &str| outcome(json::from_str_with::<Bytes>(json, &four));
-    assert_eq!(bytes(r#""AAA=""#), "ok");
-    assert_eq!(bytes(r#""AAAA""#), "string-too-long");
-    let six = Limits { max_string_length: 6, ..Limits::default() };
-    assert_eq!(outcome(json::from_str_with::<Bytes>(r#""AAAA""#, &six)), "ok");
-    assert_eq!(outcome(json::from_str_with::<Bytes>(r#""AAAAAA==""#, &six)), "string-too-long");
-    // One byte is 2 characters, although its base64 has 4.
-    let two = Limits { max_string_length: 2, ..Limits::default() };
-    assert_eq!(outcome(json::from_str_with::<Bytes>(r#""AA==""#, &two)), "ok");
-    assert_eq!(described(r#"{"_bytes":"0b34"}"#), "ok");
-    assert_eq!(described(r#"{"_bytes":"0b34ff"}"#), "string-too-long");
-    // Keys and tags, with their own codes.
-    assert_eq!(imported(r#"{"abcd":1}"#), "ok");
-    assert_eq!(imported(r#"{"abcde":1}"#), "key-too-long");
-    assert_eq!(described(r#"{"_rec":{"abcde":1}}"#), "key-too-long");
-    assert_eq!(outcome(json::from_str_with::<BTreeMap<String, i32>>(r#"{"abcd":1}"#, &four)), "ok");
-    assert_eq!(outcome(json::from_str_with::<BTreeMap<String, i32>>(r#"{"abcde":1}"#, &four)), "key-too-long");
-    assert_eq!(described(r#"{"_tag":"Abcd"}"#), "ok");
-    assert_eq!(described(r#"{"_tag":"Abcde"}"#), "tag-too-long");
-    // What isn't a string of the value doesn't count: the forms' member names,
-    // and number literals, which the number limit bounds.
-    assert_eq!(outcome(json::from_haus_json_with(r#"{"_haus":1,"_value":"ab"}"#, &two)), "ok");
-    assert_eq!(described(r#"{"_num":"123456"}"#), "ok");
-    assert_eq!(outcome(json::from_str_with::<i64>(r#""123456""#, &four)), "ok");
-    assert_eq!(outcome(json::from_str_with::<Decimal>(r#""1.23456""#, &four)), "ok");
-    assert_eq!(outcome(json::from_str_with::<Int>(r#""123456""#, &four)), "ok");
-}
-
-/// The code of a write's error, or "ok".
-fn written(write: Result<String, haus::EncodeError>) -> String {
-    write.map_or_else(|e| e.code.as_str().to_owned(), |_| "ok".into())
-}
-
-#[test]
-fn writers_count_lengths_on_the_haus_value() {
-    // What the readers take (above), the writers write, for the same limits:
-    // exactly at the limit is written, one more is not (spec §16 "Limits").
-    let (two, four) =
-        (Limits { max_string_length: 2, ..Limits::default() }, Limits { max_string_length: 4, ..Limits::default() });
-    let (two, four) = (Encoder::new(&two), Encoder::new(&four));
-    // A string's characters, not its escapes: `é\n\t"` is 4 characters, 9 in JSON.
-    assert_eq!(written(json::to_string_with("é\n\t\"", four)), "ok");
-    assert_eq!(written(json::to_string_with("é\n\t\"x", four)), "string-too-long");
-    // Bytes: two characters per byte, in base64 as in hex.
-    let bytes = |n: usize, e: Encoder| written(json::to_string_with(&Bytes(vec![0; n]), e));
-    assert_eq!((bytes(2, four), bytes(3, four)), ("ok".into(), "string-too-long".into()));
-    // One byte is 2 characters, although its base64 ("AA==") has 4.
-    assert_eq!((bytes(1, two), bytes(2, two)), ("ok".into(), "string-too-long".into()));
-    // Keys, with their own code.
-    let map = |k: &str| written(json::to_string_with(&BTreeMap::from([(k.to_owned(), 1)]), four));
-    assert_eq!((map("abcd"), map("abcde")), ("ok".into(), "key-too-long".into()));
-    // What isn't a string of the value doesn't count: the forms' member names
-    // (`_tag`, `value`), and numbers held in strings, which the number limit bounds.
-    assert_eq!(written(json::to_string_with(&123456i64, two)), "ok");
-    assert_eq!(written(json::to_string_with(&Int::from(123456i64), two)), "ok");
-    assert_eq!(written(json::to_string_with(&f64::INFINITY, two)), "ok");
-    // std/time: the string inside `Date("…")`, and the tag.
-    let ten = Encoder::new(&Limits { max_string_length: 10, ..Limits::default() });
-    let date = haus::time::Date::new("2026-11-18").unwrap();
-    assert_eq!(written(json::to_string_with(&date, ten)), "ok");
-    let nine = Encoder::new(&Limits { max_string_length: 9, ..Limits::default() });
-    assert_eq!(written(json::to_string_with(&date, nine)), "string-too-long");
-    // Self-describing JSON is written from a value that exists, without limits.
-    let parsed = haus::parse_one_with("\"abcde\"", &Limits::default()).unwrap();
-    assert!(haus::to_haus_json(&parsed).contains("abcde"));
-    // JSON built in code has no haus value: only its numbers and nesting are checked.
-    assert_eq!(written(json::write_with(&Json::String("abcde".into()), four.limits())), "ok");
+fn numbers_in_strings_are_within_the_number_limits() {
+    let code = |json: &str| json::from_str::<Decimal>(json).map(|d| d.to_string()).map_err(|e| e.code().unwrap());
+    assert_eq!(code(r#""1E-0005""#), Ok("1e-5".to_owned()));
+    assert_eq!(code(r#""1e-7000""#), Err(haus::ErrorCode::ExponentTooLarge));
+    let zeros = |n: usize| format!("\"1e{}5\"", "0".repeat(n));
+    assert_eq!((code(&zeros(997)), code(&zeros(998))), (Ok("1e5".to_owned()), Err(haus::ErrorCode::NumberTooLong)));
+    let int =
+        |n: usize| json::from_str::<Int>(&format!("\"{}\"", "1".repeat(n))).map(drop).map_err(|e| e.code().unwrap());
+    assert_eq!((int(1000), int(1001)), (Ok(()), Err(haus::ErrorCode::NumberTooLong)));
 }
 
 #[test]
@@ -514,4 +429,17 @@ fn json_lines() {
     );
     // As Any, the lines hold no envelope.
     assert_eq!(json::to_string_all(&values).unwrap(), "{\"_num\":\"1\"}\n{\"_tag\":\"Some\",\"_args\":[\"a\"]}\n");
+}
+
+/// An error while encoding is at its place in the haus value (spec §15),
+/// also inside a `Maybe` whose JSON is the value itself, without `Some`.
+#[test]
+fn an_encoding_error_in_a_maybe_is_at_its_place_in_the_value() {
+    let secret = || Secret::new(1.5);
+    let place = |json: Result<String, haus::EncodeError>| json.unwrap_err().place();
+    assert_eq!(place(to_string(&Some(secret()))), "$[0]");
+    assert_eq!(place(to_string(&vec![None, Some(secret())])), "$[1][0]");
+    // As in the haus text, and where the JSON has the tag `Some`.
+    assert_eq!(haus::to_string(&vec![None, Some(secret())]).unwrap_err().place(), "$[1][0]");
+    assert_eq!(place(to_string(&Some(Some(secret())))), "$[0][0]");
 }

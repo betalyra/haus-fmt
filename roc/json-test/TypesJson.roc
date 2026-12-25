@@ -358,7 +358,7 @@ TypesJson := [].{
 	encode_code : Code, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_code = |v, e| match v {
 		Num(a0) => Encode.tagged("Num", e, |e17| Encode.int(a0, e17))
-		Call(a0) => Encode.tagged("Call", e, |e19| encode_apply(a0, e19, encode_code))
+		Call(a0) => Encode.record_case("Call", e, |e19| encode_apply(a0, e19, encode_code))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
