@@ -88,7 +88,7 @@ theorem loadFn_means {env : Env} {ds : List Def} {n : String} {off : Nat} {param
     rw [getElem?_of_lt hlt, Array.getElem?_eq_none (Nat.le_refl _)] at this; cases this
   have S2 := hM.sem.grow hM.file a2 hsz
   let F : Fn := { name := n, off, arity := params.size, body := b, weight := w }
-  let D' : FileSt := { t2.data with fns := t2.data.fns.push F }
+  let D' : FileSt := { t2.data with fnNodes := t2.data.fnNodes + b.size + 1, fns := t2.data.fns.push F }
   have hle : FileLe t2.data D' := ⟨fun _ _ h => h, fun _ _ h => h, fun _ _ h => h, by simp [D'], fun f G hG => ⟨G, getElem?_push_some hG, rfl, rfl, fun _ h => ⟨h, rfl⟩⟩⟩
   have htab : TabsOk D' := a1.congr rfl rfl rfl rfl
   have hwf : BodyWF t2.data t2.data.fns.size params.size b := .of_reads a4 a5 a6
@@ -213,7 +213,23 @@ theorem written_of {κ : String → Kind} {may : String → Bool} {callN : Strin
 def CapsKinds (κ : String → Kind) (may : String → Bool) (its : List KItem) : Prop :=
   ∀ c ∈ its.flatMap KItem.caps, κ c.name = (capSlot c).kind ∧ may c.name = !c.present
 
-theorem kindConds_ok {env : Env} {all : Array Cond} {floats : Std.HashMap String Nat} {callN : String → List Inl → Inl} {nA : Nat}
+/-- The names that were taken before don't matter to `Names.caps`, which is given all of them. -/
+theorem caps_fresh (k : Names) (caps : Array Cap) (taken : Std.HashSet String) :
+    Names.caps { slots := k.slots, names := k.names } caps taken = k.caps caps taken := by
+  have key : ∀ (cs : List Cap) (k k' : Names), k.slots = k'.slots → k.names = k'.names →
+      (cs.foldl (fun (k : Names) c => k.bind c.name (capSlot c)) k).slots = (cs.foldl (fun (k : Names) c => k.bind c.name (capSlot c)) k').slots ∧
+      (cs.foldl (fun (k : Names) c => k.bind c.name (capSlot c)) k).names = (cs.foldl (fun (k : Names) c => k.bind c.name (capSlot c)) k').names := by
+    intro cs
+    induction cs with
+    | nil => intro k k' h1 h2; exact ⟨h1, h2⟩
+    | cons c cs ih => intro k k' h1 h2; exact ih _ _ (by simp [Names.bind, h1]) (by simp [Names.bind, h1, h2])
+  obtain ⟨h1, h2⟩ := key caps.toList { slots := k.slots, names := k.names } k rfl rfl
+  unfold Names.caps
+  rw [← Array.foldl_toList, ← Array.foldl_toList]
+  dsimp only
+  rw [h1, h2]
+
+theorem kindConds_ok {env : Env} {all : Std.HashMap String Nat} {floats : Std.HashMap String Nat} {callN : String → List Inl → Inl} {nA : Nat}
     (hfl : ∀ (x : String) a, floats[x]? = some a → a < nA) : ∀ {cds : List Cond} {k : Names} {L : List String} {items items' : Array KItem} {t t' : LoadSt FileSt},
     Means t.data call callN env.fns → NamesOk k L → (∀ x ∈ L, k.taken.contains x = true) → (∀ j, nA ≤ j → j < k.slots.size → k.slots[j]!.capture = true) →
     kindConds env all floats cds k items t = .ok items' t' →
@@ -244,6 +260,7 @@ theorem kindConds_ok {env : Env} {all : Array Cond} {floats : Std.HashMap String
         dsimp only at h2
         obtain ⟨hc, h3⟩ := guard_ok h2
         obtain ⟨⟨facts, caps, taken⟩, t2, h4, h5⟩ := bind_ok h3
+        replace h5 : kindConds env all floats cds (k.caps caps taken) _ t2 = _ := (congrArg (fun k => kindConds env all floats cds k _ t2) (caps_fresh k caps taken)).symm.trans h5
         obtain ⟨a1, a2, a3, a4, a5, a6⟩ := scopePat_names hM.file hM.fns.lt h4
         have hdis : ∀ c ∈ caps, c.name ∉ L := fun c hc' hm => by
           have := (a6 c hc').1; rw [ht _ hm] at this; cases this

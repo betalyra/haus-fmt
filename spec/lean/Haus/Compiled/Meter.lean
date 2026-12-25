@@ -46,7 +46,7 @@ structure LoadSt (σ : Type) where
   entries : Nat := 0
   pairs : Nat := 0
   work : Nat := 0
-  /-- The first `maxWarnings` warnings, and how many there are. -/
+  /-- The first `maxWarnings` warnings by file, then source order, and how many there are. -/
   warnings : Array Warning := #[]
   warned : Nat := 0
   /-- An error of core §14 that a runner of rules.md Appendix A only notes: the file still loads. -/
@@ -80,9 +80,18 @@ def chargePairs (n unit off : Nat) : M σ Unit := do
 /-- Counts `n` steps of loading. -/
 @[inline] def tick (n : Nat := 1) : M σ Unit := modify fun s => { s with work := s.work + n }
 
+/-- Whether a warning's place is before another's: by file, then source order. -/
+def Warning.before (a b : Warning) : Bool := a.unit < b.unit || a.unit == b.unit && a.off < b.off
+
+/--
+A warning more, in its place: the first `maxWarnings` by file and then source
+order are kept, whatever step of loading finds them, and the rest are only
+counted (core §14). It takes at most `maxWarnings` steps.
+-/
 def warn (w : Warning) : M σ Unit := modify fun s =>
+  let ws := s.warnings.toList
   { s with warned := s.warned + 1
-           warnings := if s.warned < maxWarnings then s.warnings.push w else s.warnings }
+           warnings := ((ws.takeWhile (!w.before ·) ++ w :: ws.dropWhile (!w.before ·)).take maxWarnings).toArray }
 
 /--
 **No step passes the budget**: whatever `charge` records is within it, so

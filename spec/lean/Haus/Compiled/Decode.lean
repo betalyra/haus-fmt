@@ -13,7 +13,7 @@ or a tag is a lookup by its number, and a missing field is found by counting
 
 It is metered as core §9 item 8 asks: `spend` counts the steps of core §15
 as they are taken, `meet` the values and characters of the input, and more
-than 257 steps for each value and 65 for each character is `step-budget`.
+than 193 steps for each value and 65 for each character is `step-budget`.
 The function that is counted is the function that runs.
 `Compiled/Proofs/Checking.lean` proves that no schema that loads needs more.
 -/
@@ -39,7 +39,7 @@ structure Met where
   deriving Repr, Inhabited
 
 /-- What no schema that loads needs more than (core §9 item 8). -/
-def Met.bound (m : Met) : Nat := 257 * m.values + 65 * m.chars
+def Met.bound (m : Met) : Nat := 193 * m.values + 65 * m.chars
 
 abbrev DM := EStateM DErr Met
 
@@ -75,8 +75,9 @@ def DNum.ofInt (n : Int) : DNum := .make (n < 0) (Nat.toDigits 10 n.natAbs) 0
 
 /--
 What a condition reads of a decoded value; `reads` says that it reads its
-characters (rules.md §7.5): of a text, and of an `Int` or a `Decimal`, which
-are compared digit by digit (§9.6). The other integers fit 64 bits.
+characters (rules.md §7.5): of a text, and of an `Int`, a `UInt64` or a
+`Decimal`, which are compared digit by digit (§9.6). The other integers fit
+64 bits with a sign.
 -/
 def ofTyped (reads : Bool) (x : Typed) : V :=
   match reads, x with
@@ -107,16 +108,19 @@ def V.chars : V → Nat
   | .dec d => d.digits.length
   | _ => 0
 
-/-- The characters of the value an operation reads: a step for each (rules.md §7.5). -/
+/--
+The characters of the value an operation reads (rules.md §7.5): `Op.perChar`
+steps for each. The `len` of an argument counts those of a text.
+-/
 def Op.chars (get : Nat → V) (o : Op) : Nat :=
   match o with
-  | .cmp _ _ _ | .range _ _ _ | .set _ _ => o.operands.foldl (fun n a => max n (get a).chars) 0
+  | .cmp _ _ _ _ | .range _ _ _ _ | .set _ _ _ | .len _ true => o.operands.foldl (fun n a => max n (get a).chars) 0
   | _ => 0
 
 /-- An operation done, its steps added up. -/
 def ROp.run (sets : Array PSet) (st : Array V × Nat) (o : ROp) : Array V × Nat :=
   let (vs, n) := st
-  let n := n + 1 + o.op.chars fun a => vs[a]!
+  let n := n + (o.op.weight + o.op.perChar * o.op.chars fun a => vs[a]!)
   let v := o.op.run sets fun a => vs[a]!
   (vs.set! o.dst v, n)
 
@@ -206,7 +210,15 @@ def TRule.checkTag (r : TRule) (tag : String) : DM (Option String) :=
   | none => return none
   | some c => c.run r.sets (c.init.set! 0 (.text tag tag.length))
 
-/-- **A type's rule on a value** whose tag is `tag` and arguments `args` (rules.md §9.1): the message it is rejected with. -/
+/--
+**A type's rule on a value** whose tag is `tag` and arguments `args` (rules.md
+§9.1): the message it is rejected with. A value has the operations of one
+clause (§7.4): a tag clause passes a value without payload only, and the case
+clause that may follow then binds no name, so that its conditions rest on
+literals alone and were worked out when the schema was loaded. (A clause that
+binds names on a value without arguments doesn't come from decoding, which
+has counted the arguments; it is rejected.)
+-/
 def TRule.check (r : TRule) (tag : String) (args : List Typed) : DM (Option String) := do
   if let some c := r.tag then
     if !args.isEmpty then
@@ -214,7 +226,7 @@ def TRule.check (r : TRule) (tag : String) (args : List Typed) : DM (Option Stri
     if let some m ← r.checkTag tag then return some m
   match r.cases.get? tag with
   | none => return none
-  | some c => c.run r.sets (fill c.takes args.toArray c.init)
+  | some c => if args.isEmpty && c.names != 0 then return some noMatch else c.run r.sets (fill c.takes args.toArray c.init)
 
 /-! ## Decoding -/
 

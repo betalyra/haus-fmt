@@ -491,7 +491,21 @@ about the function that runs:
    `work ≤ c · (Σ text length + cost)`. Per phase: `follow` takes each node at
    most 3 times; `scc` `2 (n + e)` rounds; `expand` one round for each node of
    a charged instance; `valueOf` one for each charged node; no loop ends by
-   its fuel (`outOfFuel` is unreachable).
+   its fuel (`outOfFuel` is unreachable). The phases, in order: reading
+   (`parse`); `declare`; `resolve`; `follow` twice ✅ (`follow_ok`, at most 3
+   steps a node, no fuel end); `starts`; `checkGrowth`; `spreadOrder`; `sizes`;
+   the charge of every definition; `facts`; `instances` (`expand` for each);
+   `instHeads`; `members`; `Types.sound`; `uninhabited`; then for each file
+   `loadDefs`: `loadChars`, `loadFn`, `loadPat`, `loadRule` (place, kinds,
+   sizes, patterns), examples; `stepsOk` over all rules. `Pays`
+   (`Proofs/Work.lean`) adds up what the parts take, a charge paying for the
+   work after it. Work that `work` doesn't count yet must be ticked before
+   the claim means anything: member lists in `starts`, inline arguments in
+   `expand`, sorting in `segment`. Found by going through them (2026-12-25)
+   and fixed: the length bounds of a clause were looked up in all its
+   conditions for each `is`, and the fuel of `kindOf` summed over all
+   functions for each condition; both took quadratic time in a schema that
+   costs little.
 2. **C2, counts** ✅ (`Compiled/Proofs/Counts.lean`, `Runs.lean`,
    `FileCounts.lean`, `Expansion.lean`). `loadRules_counts`: every use of a
    file whose rules load has `N`, `P` and `R` of its expansion; `use_counts`
@@ -514,7 +528,7 @@ about the function that runs:
 5. **C5, check** ✅ (`Compiled/Proofs/Binding.lean`, `Cost.lean`,
    `Budget.lean`, `Met.lean`, `Checking.lean`). `Schema.decode_within`: for
    every schema that `loadUnits` accepts, each type and each value, no
-   `step-budget`, and `steps ≤ 257 · values + 65 · characters` of the input,
+   `step-budget`, and `steps ≤ 193 · values + 65 · characters` of the input,
    with no allowance. The parts: `chars_le` (whose characters a value has),
    `patClause_weigh` and `rootsChars_le` (the steps for each character),
    `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths
@@ -524,7 +538,13 @@ about the function that runs:
    always holds** (so no schema is refused for it): `follow` gives each node
    the `Secret`s that its parts need, `expand` runs for every instance and
    fills its `refs`, `instHeads` ends every chain, `members` keeps nodes in
-   the definitions of their instances. None of 10,000 random type schemas
+   the definitions of their instances. Done: `follow` (`follow_ok`: `Followed`,
+   for nodes in bounds, `Resolved.Bounded`). The plan for the rest: `resolve`
+   gives `Bounded`, the arities and the ranges (it needs that the parser puts
+   the parts of a type before it); a term's `Secret`s are those of its key, so
+   a term found again has the right number; a chain of names ends, by the
+   number of the instance and, in it, by `Followed`: an instance's arguments
+   are terms made before it. None of 10,000 random type schemas
    that load, nor any suite, has met it.
 6. **C6, order.** `load`'s cost is the same for any order of the units and of
    the definitions of a file that keeps every name defined before its use.

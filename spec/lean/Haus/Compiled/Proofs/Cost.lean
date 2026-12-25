@@ -48,10 +48,10 @@ theorem le_sum_of_mem {x : Nat} {l : List Nat} (h : x ∈ l) : x ≤ l.sum := by
 section
 variable {D : FileSt}
 
-/-- What an operation reads of its arguments' characters is counted once for each argument it reads. -/
+/-- What an operation reads of its arguments' characters is counted for each argument it reads, as many times as `Op.perChar` says. -/
 theorem addReads_weigh {P : Prog} {L : Nat → Nat} {n v : Nat} {sem : Nat → V} (steps : Std.HashMap Nat Nat)
     (h : ∀ o, P.vals[v]!.key = .op o → ∀ a ∈ o.operands, (∀ i, P.vals[a]!.origin = some i → i < n) ∧ (sem a).chars ≤ orgLen P L a) :
-    weigh steps L n + (opAt P.vals v).chars sem ≤ weigh (addReads P steps v) L n := by
+    weigh steps L n + (opAt P.vals v).perChar * (opAt P.vals v).chars sem ≤ weigh (addReads P steps v) L n := by
   by_cases hv : ∃ o, P.vals[v]!.key = .op o
   case neg =>
     unfold addReads opAt
@@ -67,20 +67,20 @@ theorem addReads_weigh {P : Prog} {L : Nat → Nat} {n v : Nat} {sem : Nat → V
   dsimp only
   -- Each argument read adds its characters.
   have add : ∀ (l : List Nat) (steps : Std.HashMap Nat Nat), (∀ i ∈ l, i < n) →
-      weigh (l.foldl (fun s a => s.insert a (s.getD a 0 + 1)) steps) L n = weigh steps L n + (l.map L).sum := by
+      weigh (l.foldl (fun s a => s.insert a (s.getD a 0 + o.perChar)) steps) L n = weigh steps L n + o.perChar * (l.map L).sum := by
     intro l
     induction l with
     | nil => intro steps _; simp
     | cons a l ih =>
       intro steps hl
-      rw [List.foldl_cons, ih _ fun i hi => hl i (List.mem_cons_of_mem _ hi), weigh_add, ite_eq_left (hl a List.mem_cons_self), List.map_cons, List.sum_cons]
+      rw [List.foldl_cons, ih _ fun i hi => hl i (List.mem_cons_of_mem _ hi), weigh_add, ite_eq_left (hl a List.mem_cons_self), List.map_cons, List.sum_cons, Nat.mul_add]
       omega
   have key : ∀ {ops : List Nat}, (∀ a ∈ ops, a ∈ o.operands) → ops = o.operands → o.reads (fun a => P.vals[a]!.origin) = (ops.filterMap fun a => P.vals[a]!.origin).eraseDups →
       o.chars sem = ops.foldl (fun n a => max n (sem a).chars) 0 →
-      weigh steps L n + o.chars sem ≤ weigh ((o.reads fun a => P.vals[a]!.origin).foldl (fun s a => s.insert a (s.getD a 0 + 1)) steps) L n := by
+      weigh steps L n + o.perChar * o.chars sem ≤ weigh ((o.reads fun a => P.vals[a]!.origin).foldl (fun s a => s.insert a (s.getD a 0 + o.perChar)) steps) L n := by
     intro ops hsub _ hr hc
     rw [hr, hc, add _ _ fun i hi => ?_]
-    · refine Nat.add_le_add_left ?_ _
+    · refine Nat.add_le_add_left (Nat.mul_le_mul_left _ ?_) _
       have mx : ∀ (l : List Nat) (m B : Nat), m ≤ B → (∀ a ∈ l, (sem a).chars ≤ B) → l.foldl (fun n a => max n (sem a).chars) m ≤ B := by
         intro l
         induction l with
@@ -98,7 +98,11 @@ theorem addReads_weigh {P : Prog} {L : Nat → Nat} {n v : Nat} {sem : Nat → V
     · obtain ⟨a, ha, hor⟩ := List.mem_filterMap.mp (List.mem_eraseDups.mp hi)
       exact (h a (hsub a ha)).1 i hor
   cases o with
-  | cmp _ _ _ | range _ _ _ | set _ _ => exact key (fun _ h => h) rfl rfl rfl
+  | cmp _ _ _ _ | range _ _ _ _ | set _ _ _ => exact key (fun _ h => h) rfl rfl rfl
+  | len _ arg =>
+    cases arg with
+    | true => exact key (fun _ h => h) rfl rfl rfl
+    | false => exact Nat.le_refl _
   | _ => simp only [Op.reads, Op.chars, List.foldl_nil]; exact Nat.le_refl _
 
 /-- The characters read by the conditions of a clause, those of its matches apart. -/
@@ -138,7 +142,7 @@ theorem rootsChars_le {P : Prog} {L : Nat → Nat} {n : Nat} {sem : Array V} (hP
     ∀ (rs : List Root) (steps : Std.HashMap Nat Nat), FoundLt P rs →
       weigh steps L n + rootsChars P.vals sem rs ≤ weigh ((foundIn rs).foldl (addReads P) steps) L n := by
   have one : ∀ (l : List Nat) (steps : Std.HashMap Nat Nat), (∀ v ∈ l, v < P.vals.size) →
-      weigh steps L n + (l.map fun v => (opAt P.vals v).chars (sem[·]!)).sum ≤ weigh (l.foldl (addReads P) steps) L n := by
+      weigh steps L n + (l.map fun v => (opAt P.vals v).perChar * (opAt P.vals v).chars (sem[·]!)).sum ≤ weigh (l.foldl (addReads P) steps) L n := by
     intro l
     induction l with
     | nil => intro steps _; exact Nat.le_refl _
@@ -411,6 +415,7 @@ theorem ClauseMeans.cost {callN : String → List Inl → Inl} {env : Env} {sc :
     {steps : Std.HashMap Nat Nat} {ws : Array Nat} {takes : (Nat → Option Nat) → Takes} {cl : RClause} {t t1 t2 t3 : LoadSt FileSt}
     (hp : patClause env sc t = .ok (Ms, steps, ws) t1) (hf : finish sc.st sc.out Ms sc.named takes t2 = .ok cl t3) :
     ∃ place : Nat → Nat, cl.takes = takes (fun v => if (placesRead cl.items cl.init.size)[place v]! then some (place v) else none) ∧ cl.ops = sc.st.ops ∧
+      (cl.names = (sc.clause.args sc.binds).length ∧ ((sc.clause.args sc.binds).length = 0 → Quiet cl)) ∧
       (∀ j, j < (sc.clause.args sc.binds).length → j < cl.init.size ∧ cl.init[j]! = .absent ∧ place sc.named[j]! = j) ∧
       ∀ {sets : Array PSet}, (∀ (i : Nat) T, D.psets[i]? = some T → sets[i]? = some T) → ∀ (a : Nat → V) (vs : Array V),
         (∀ j, VOk D (a j) ∧ (a j).plain = a j) → (∀ (j : Nat) b, (sc.clause.args sc.binds)[j]? = some b → b.reads = false → (a j).chars = 0) →
@@ -418,8 +423,8 @@ theorem ClauseMeans.cost {callN : String → List Inl → Inl} {env : Env} {sc :
         (∀ i, (sc.clause.args sc.binds).length ≤ i → vs[i]! = cl.init[i]!) →
         ∃ r k, Gives (cl.run sets vs) r k ∧ k ≤ cl.ops + weigh steps (fun j => (a j).chars) (sc.clause.args sc.binds).length ∧ Decides callN sc Ms a r := by
   obtain ⟨names, ms, κ, ι, h1, h2, h3, h4, h5, hT, hnd, hma, hrun⟩ := h
-  obtain ⟨place, k1, k2, k3, k4, k5⟩ := hrun hf
-  refine ⟨place, k1, k2, fun j hj => ?_, ?_⟩
+  obtain ⟨place, k1, k2, kq, k3, k4, k5⟩ := hrun hf
+  refine ⟨place, k1, k2, by rw [h1]; exact kq, fun j hj => ?_, ?_⟩
   · rw [h1] at hj
     obtain ⟨g1, g2⟩ := k3 j hj
     rw [k4 j hj] at g1 g2
@@ -655,16 +660,18 @@ theorem weigh_args {tag : String} {steps : Std.HashMap Nat Nat} {xs : List Typed
   exact key _ fun i hi => List.mem_range.mp hi
 
 /--
-**The rule of a value takes at most 128 operations, 64 steps for each
-character of its tag and, for each character of its arguments, the steps
-that the compile report gives** (rules.md §7.4, §7.5): whatever the tag and
-the arguments are, the check ends without the meter's word if so many steps
-are left. `sets` of `R` are the file's, as `loadRules` puts them in.
+**The rule of a value takes at most the operations and, for each character
+of its tag and of its arguments, the steps that the compile report gives**
+(rules.md §7.4, §7.5): whatever the tag and the arguments are, the check ends
+without the meter's word if so many steps are left. The operations are those
+of its longest clause, although a value without payload can have two: the
+case clause then takes nothing (`Quiet`). `sets` of `R` are the file's, as
+`loadRules` puts them in.
 -/
 theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule} (h : RuleParts D env callN T k r R)
     (hsets : ∀ (i : Nat) S, D.psets[i]? = some S → R.sets[i]? = some S) (tag : String) (xs : List Typed) :
-    ∃ res n, Gives (R.check tag xs) res n ∧ n ≤ maxOps + maxSteps * tag.length + R.reads tag xs := by
-  obtain ⟨compiled, st, c1, c2, c3, c4, r1, r2, r3⟩ := h.made
+    ∃ res n, Gives (R.check tag xs) res n ∧ n ≤ R.ops + maxSteps * tag.length + R.reads tag xs := by
+  obtain ⟨compiled, st, c1, c2, c3, c4, r0, r1, r2, r3⟩ := h.made
   have hmade := c4.madeOf ⟨rfl, rfl, rfl⟩
   obtain ⟨o1, o2⟩ := ops_le (l := compiled) (by rw [c1]; exact h.apart)
   -- The tag clause.
@@ -677,7 +684,7 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
       rw [r1] at ht
       obtain ⟨sc, h1, ⟨p, m, o, h2⟩, steps, Ms, ws, t, t1, t2, t3, h3, h4⟩ := hmade.tag cl ht
       obtain ⟨_, g1, _⟩ := c2 sc h1
-      obtain ⟨place, _, k2, k3, k4⟩ := g1.cost h3 h4
+      obtain ⟨place, _, k2, _, k3, k4⟩ := g1.cost h3 h4
       have hargs : (sc.clause.args sc.binds) = [{ name := "", path := [], through := [], kind := .text, reads := true }] := by rw [h2]; rfl
       rw [hargs] at k3 k4
       simp only [List.length_singleton] at k3 k4
@@ -697,18 +704,26 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
   -- The clause of its case.
   have hcase : ∃ res n, Gives (match R.cases.get? tag with
       | none => (return none : DM (Option String))
-      | some c => c.run R.sets (fill c.takes xs.toArray c.init)) res n ∧ n ≤ caseOps compiled + R.reads tag xs := by
+      | some c => if xs.isEmpty && c.names != 0 then return some noMatch else c.run R.sets (fill c.takes xs.toArray c.init)) res n ∧
+      n ≤ caseOps compiled + R.reads tag xs ∧ (xs = [] → n = 0) := by
     rw [Std.HashMap.get?_eq_getElem?]
     cases hc : R.cases[tag]? with
-    | none => exact ⟨none, 0, .pure _, Nat.zero_le _⟩
+    | none => exact ⟨none, 0, .pure _, Nat.zero_le _, fun _ => rfl⟩
     | some cl =>
       dsimp only
+      by_cases hguard : (xs.isEmpty && cl.names != 0) = true
+      · rw [ite_eq_left hguard]; exact ⟨_, 0, .pure _, Nat.zero_le _, fun _ => rfl⟩
+      rw [ite_eq_right hguard]
       rw [r2] at hc
       obtain ⟨sc, h1, b, cs, o, h2, h6, steps, ⟨Ms, ws, t, t1, t2, t3, h3, h4⟩, h5⟩ := hmade.cases tag cl hc
       obtain ⟨g0, g1, _⟩ := c2 sc h1
       rw [h2] at g0
       obtain ⟨_, _, _, hpaths, _⟩ := g0
-      obtain ⟨place, k1, k2, k3, k4⟩ := g1.cost h3 h4
+      obtain ⟨place, k1, k2, kq, k3, k4⟩ := g1.cost h3 h4
+      by_cases hxs : xs = []
+      · subst hxs
+        obtain ⟨res, hq⟩ := (kq.2 (by rw [← kq.1]; simpa using hguard)).run R.sets (fill cl.takes ([] : List Typed).toArray cl.init)
+        exact ⟨res, 0, hq, Nat.zero_le _, fun _ => rfl⟩
       have hargs : (sc.clause.args sc.binds) = sc.binds.toList := by rw [h2]; rfl
       rw [hargs] at k3 k4
       simp only [Array.length_toList] at k3 k4
@@ -760,7 +775,7 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
         (fun i hi => p3 i fun j r hj ht => by
           rw [Nat.zero_add] at ht
           have := (htks j i r (by omega) ht).2.1; omega)
-      refine ⟨res, n, g4, Nat.le_trans g5 ?_⟩
+      refine ⟨res, n, g4, Nat.le_trans g5 ?_, fun h => absurd h hxs⟩
       rw [k2]
       refine Nat.add_le_add (o2 sc h1 ⟨b, cs, o, h2⟩) (Nat.le_trans (weigh_args (tag := b.tag) (xs := xs) fun j hj => ?_) ?_)
       · simp only [a]; split
@@ -776,7 +791,10 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
           obtain ⟨i, hi, rfl⟩ := Array.mem_mapIdx.mp (Array.mem_toList_iff.mp ha)
           simpa using h6
   obtain ⟨r1', n1, t1', t2'⟩ := htag
-  obtain ⟨r2', n2, t3', t4'⟩ := hcase
+  obtain ⟨r2', n2, t3', t4', t5'⟩ := hcase
+  have m1 := Nat.le_max_left (tagOps compiled) (caseOps compiled)
+  have m2 := Nat.le_max_right (tagOps compiled) (caseOps compiled)
+  rw [← r0] at m1 m2
   unfold TRule.check
   cases ht : R.tag with
   | none =>
@@ -790,7 +808,16 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
     · rw [ite_eq_right he]
       cases r1' with
       | some m => exact ⟨some m, n1 + 0, t1'.bind (.pure _), by omega⟩
-      | none => exact ⟨r2', n1 + n2, t1'.bind t3', by omega⟩
+      | none =>
+        have := t5' (by simpa using he)
+        exact ⟨r2', n1 + n2, t1'.bind t3', by omega⟩
+
+/-- The operations that a rule's compile report gives are at most 64, whichever of its clauses is the longest. -/
+theorem RuleParts.ops_le {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule} (h : RuleParts D env callN T k r R) :
+    R.ops ≤ maxCaseOps := by
+  obtain ⟨_, _, _, _, c3, _, r0, _⟩ := h.made
+  rw [r0]
+  exact Nat.max_le.mpr ⟨Nat.le_trans c3.1 (by decide), c3.2⟩
 
 /-! ## The arguments of a rule -/
 
@@ -887,7 +914,7 @@ theorem Added.nodup {env : Env} {T : Types} {k : Nat} {l : List SClause} {st0 st
 theorem RuleParts.args {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule} (h : RuleParts D env callN T k r R) :
     (∀ a ∈ R.args, ∃ cc i p x, T.case? k a.tag = some cc ∧ a.path = i :: p ∧ i < cc.args.size ∧ NameAt T cc.args[i]! p a.through x) ∧
     ∀ tag, ((R.args.toList.filter (·.tag == tag)).map (·.path)).Nodup := by
-  obtain ⟨compiled, st, c1, c2, _, c4, _, _, r3⟩ := h.made
+  obtain ⟨compiled, st, c1, c2, _, c4, _, _, _, r3⟩ := h.made
   rw [r3]
   refine ⟨fun a ha => ?_, c4.nodup (T := T) (k := k) ⟨rfl, rfl, rfl⟩ (by rw [c1]; exact h.apart) fun sc hsc => (c2 sc hsc).1⟩
   obtain ⟨sc, h1, b, cs, o, h2, h3, x, h4, h5, h6⟩ := (c4.madeOf ⟨rfl, rfl, rfl⟩).args a ha

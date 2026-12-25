@@ -215,8 +215,10 @@ theorem kindClause_ok {env : Env} {c : Clause} {bs : Array Bound} {s s' : LoadSt
   | case b conds off =>
     simp only [kindClause] at h
     obtain ⟨⟨k, floats⟩, t, _, h⟩ := bind_ok h
+    obtain ⟨_, t, _, h⟩ := bind_ok h
+    generalize lenBounds conds = lens at h
     have key : ∀ (cs pre : List Cond) (k : Names) (its : Array KItem) (t : LoadSt FileSt), KindsOk env pre its →
-        kindConds env conds floats cs k its t = .ok items s' → KindsOk env (pre ++ cs) items := by
+        kindConds env lens floats cs k its t = .ok items s' → KindsOk env (pre ++ cs) items := by
       intro cs
       induction cs with
       | nil => intro pre k its t hi hr; obtain ⟨rfl, -⟩ := pure_ok hr; simpa using hi
@@ -261,6 +263,14 @@ theorem sizeItem_ok {env : Env} {isTag : Bool} {sz sz' : SizeSt} {it : KItem} {s
       exact sizePat_within h1
 
 /-- A test that the budget or a limit rejects, before what comes after it. -/
+theorem tooLarge_guard {σ α β : Type} {c : Prop} [Decidable c] {unit off : Nat} {reason : String} {f : α → M σ β} {g : M σ β}
+    {s s' : LoadSt σ} {x : β}
+    (h : (if c then ((tooLarge unit off reason : M σ α) >>= f) else g) s = .ok x s') : ¬ c ∧ g s = .ok x s' := by
+  by_cases hc : c
+  · rw [ite_eq_left hc] at h
+    obtain ⟨_, _, h1, _⟩ := bind_ok h; cases h1
+  · rw [ite_eq_right hc] at h; exact ⟨hc, h⟩
+
 theorem tooLarge_ite {σ α β : Type} {c : Prop} [Decidable c] {unit off : Nat} {reason : String} {f : α → M σ β} {g : M σ β}
     {s s' : LoadSt σ} {x : β}
     (h : (if c then ((tooLarge unit off reason : M σ α) >>= f) else g) s = .ok x s') : g s = .ok x s' := by
@@ -347,7 +357,6 @@ theorem loadRule_counts {env : Env} {named : Array PTree} (he : EnvOk env named)
   obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨compiled, _, h3, h⟩ := bind_ok h
-  replace h := tooLarge_ite h
   have fin : ∃ widths, R.uses = usesOf kinded widths := by
     generalize Array.foldl (fun (u : Option String) (sc : SClause) => u <|> sc.unfit) none compiled = u at h
     cases u with
@@ -433,9 +442,9 @@ theorem RuleFrom.more {u : Nat} {ds : List Def} {R : TRule} (h : RuleFrom u ds R
   obtain ⟨pre, t, r, env, named, h1, h2⟩ := h
   exact ⟨pre, t, r, env, named, h1.trans (List.prefix_append _ _), h2⟩
 
-theorem loadTypeRule_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadTypeRule_ok {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {k : Nat} {d : TypeDef} {ds : List Def} {st st' : Defined} {named : Array PTree}
-    (h : DefsOk u ds st named) {s s' : LoadSt FileSt} (hr : loadTypeRule T std u file skip ids k d st s = .ok st' s') :
+    (h : DefsOk u ds st named) {s s' : LoadSt FileSt} (hr : loadTypeRule T u file skip ids k d st s = .ok st' s') :
     DefsOk u (ds ++ [.type d]) st' named := by
   have base : DefsOk u (ds ++ [.type d]) st named := ⟨.type h.env, h.pats, fun R hR => (h.rules R hR).more _⟩
   have key : ∀ {s s'}, (match d.rule with
@@ -445,7 +454,6 @@ theorem loadTypeRule_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : Fil
         let { names, fns, defs, taken, rules, pats, own } := st
         let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
         let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
-        stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
         let closed := T.closed[id]!
         for e in r.examples do
           tick
@@ -466,7 +474,6 @@ theorem loadTypeRule_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : Fil
         simp only [hd, hi] at hr
         obtain ⟨R, t, hR, hr⟩ := bind_ok hr
         obtain ⟨_, _, _, hr⟩ := bind_ok hr
-        obtain ⟨_, _, _, hr⟩ := bind_ok hr
         obtain ⟨rfl, -⟩ := pure_ok hr
         refine ⟨base.env, base.pats, fun R' hR' => ?_⟩
         rcases Array.mem_push.mp hR' with hR' | rfl
@@ -482,9 +489,9 @@ theorem loadTypeRule_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : Fil
     · exact key hr
   · exact key hr
 
-theorem loadDef_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadDef_ok {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {k : Nat} {d : Def} {ds : List Def} {st st' : Defined} {named : Array PTree}
-    (h : DefsOk u ds st named) {s s' : LoadSt FileSt} (hr : loadDef T std u file skip ids k d st s = .ok st' s') :
+    (h : DefsOk u ds st named) {s s' : LoadSt FileSt} (hr : loadDef T u file skip ids k d st s = .ok st' s') :
     ∃ named', DefsOk u (ds ++ [d]) st' named' := by
   cases d with
   | chars n off items =>
@@ -508,17 +515,17 @@ theorem loadDef_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {s
   | type d =>
     exact ⟨named, loadTypeRule_ok h hr⟩
 
-theorem loadDefs_ok' {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadDefs_ok' {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} : ∀ (ds pre : List Def) (k : Nat) (st st' : Defined) (named : Array PTree) (s s' : LoadSt FileSt),
-    DefsOk u pre st named → loadDefs T std u file skip ids ds k st s = .ok st' s' → ∃ named', DefsOk u (pre ++ ds) st' named'
+    DefsOk u pre st named → loadDefs T u file skip ids ds k st s = .ok st' s' → ∃ named', DefsOk u (pre ++ ds) st' named'
   | [], pre, k, st, st', named, s, s', h, hr => by
     obtain ⟨rfl, -⟩ := pure_ok hr
     exact ⟨named, by simpa using h⟩
   | d :: ds, pre, k, st, st', named, s, s', h, hr => by
     unfold loadDefs at hr
     obtain ⟨_, t, _, hr⟩ := bind_ok hr
-    have key : ∀ {taken : Std.HashSet String} {t}, (loadDef T std u file skip ids k d { st with taken := taken } >>= fun st =>
-        loadDefs T std u file skip ids ds (k + 1) st) t = .ok st' s' → ∃ named', DefsOk u (pre ++ d :: ds) st' named' := by
+    have key : ∀ {taken : Std.HashSet String} {t}, (loadDef T u file skip ids k d { st with taken := taken } >>= fun st =>
+        loadDefs T u file skip ids ds (k + 1) st) t = .ok st' s' → ∃ named', DefsOk u (pre ++ d :: ds) st' named' := by
       intro taken t hr
       obtain ⟨st1, t1, h1, hr⟩ := bind_ok hr
       obtain ⟨named', h2⟩ := loadDef_ok (st := { st with taken := taken }) ⟨h.env, h.pats, h.rules⟩ h1
@@ -539,9 +546,9 @@ for each has `N`, `P` and `R` of its expansion. And so has, for every type
 with a rule, each use of its clauses (`RuleFrom`). These are the uses that
 the load cost takes and that the compile report prints.
 -/
-theorem loadRules_counts {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadRules_counts {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {own own' : Own} {s s' : LoadSt FileSt} {rules : Array TRule} {pats : Array (String × Use)}
-    (h : loadRules T std u file skip ids own s = .ok (rules, pats, own') s') :
+    (h : loadRules T u file skip ids own s = .ok (rules, pats, own') s') :
     ∃ env named, FileEnv u file.defs.toList env named ∧
       pats.toList.map (fun p => p.2.counts) = named.toList.map PTree.counts ∧
       ∀ R ∈ rules, RuleFrom u file.defs.toList R := by

@@ -403,7 +403,7 @@ theorem RuleParts.decides {env : Env} {callN : String → List Inl → Inl} {T :
       ∀ xs : List Typed, ∃ ms ρ n, WrittenAs callN conds.toList ms ∧ (∀ x ∈ bs, ρ x.name = ofTyped x.reads (argAt xs.toArray x.path)) ∧ MatchEnv ρ ms Ms ∧
         Gives (cl.run R.sets (fill cl.takes xs.toArray cl.init)) (mItems ρ ms Ms) n := by
   obtain ⟨_, _, _, _, _, cl, _, _, _, _, _, _, _, _, hcl, _⟩ := h.means _ hc
-  obtain ⟨compiled, st, c1, c2, _, c4, _, r2, _⟩ := h.made
+  obtain ⟨compiled, st, c1, c2, _, c4, _, _, r2, _⟩ := h.made
   have hcl' := hcl
   rw [r2] at hcl'
   obtain ⟨sc, h1, b', cs, o', h2, h6, steps, ⟨Ms, ws, t, t1, t2, t3, h3, h4⟩, _⟩ := (c4.madeOf ⟨rfl, rfl, rfl⟩).cases _ cl hcl'
@@ -415,7 +415,7 @@ theorem RuleParts.decides {env : Env} {callN : String → List Inl → Inl} {T :
   rw [h2] at g0
   refine ⟨cl, sc.binds, Ms.toList, hcl, g0, fun xs => ?_⟩
   obtain ⟨_, _, _, hpaths, _⟩ := g0
-  obtain ⟨place, k1, _, k3, k4⟩ := g1.cost h3 h4
+  obtain ⟨place, k1, _, _, k3, k4⟩ := g1.cost h3 h4
   have hargs : (sc.clause.args sc.binds) = sc.binds.toList := by rw [h2]; rfl
   rw [hargs] at k3 k4
   simp only [Array.length_toList] at k3 k4
@@ -492,9 +492,9 @@ theorem RuleParts.decides {env : Env} {callN : String → List Inl → Inl} {T :
 for `loadRules`): for every type with a rule in a file whose rules load, each
 of its case clauses, run on the arguments of a value as decoding runs it.
 -/
-theorem loadRules_decides {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadRules_decides {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {own own' : Own} {t t' : LoadSt FileSt} {rules : Array TRule} {pats : Array (String × Use)} (ht : t.data = {})
-    (h : loadRules T std u file skip ids own t = .ok (rules, pats, own') t') :
+    (h : loadRules T u file skip ids own t = .ok (rules, pats, own') t') :
     ∀ R ∈ rules, ∃ (pre : List Def) (d : TypeDef) (r : Rule), pre ++ [.type d] <+: file.defs.toList ∧ d.rule = some r ∧
       ∀ b conds o, Clause.case b conds o ∈ r.clauses →
         ∃ (cl : RClause) (bs : Array Bound) (Ms : List Matcher), R.cases[b.tag]? = some cl ∧ ClauseBinds T R.d (.case b conds o) bs ∧

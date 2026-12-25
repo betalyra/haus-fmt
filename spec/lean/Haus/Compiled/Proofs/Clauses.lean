@@ -84,10 +84,16 @@ theorem addReads_grow {P P' : Prog} (hP : ProgOk D P) (h : P.Le P') : ∀ (vs : 
     rw [List.foldl_cons, List.foldl_cons, e]
     exact ih _ fun w hw => hv w (List.mem_cons_of_mem _ hw)
 
+theorem condOps_grow {P P' : Prog} (h : P.Le P') {R : Root} (hv : ∀ v ∈ R.1.toList, v < P.vals.size) : condOps P'.vals R = condOps P.vals R := by
+  unfold condOps
+  congr 1
+  refine List.map_congr_left fun v hm => ?_
+  rw [opAt, opAt, h.get (hv v hm)]
+
 /-- What a condition needs is found once. -/
 theorem root_ok {c c' : CSt} {r : Nat} {R : Root} {t t' : LoadSt FileSt} (h : CInv D c) (hr : r < c.P.vals.size)
     (hc : c.root r t = .ok (R, c') t') : t'.data = t.data ∧ R.2 = r ∧ c'.P = c.P ∧ c'.caps = c.caps ∧ CInv D c' ∧ CondFacts c.P c.seen c'.seen R ∧
-      c'.ops = c.ops + condOps R ∧ c'.steps = R.1.toList.foldl (addReads c.P) c.steps := by
+      c'.ops = c.ops + condOps c.P.vals R ∧ c'.steps = R.1.toList.foldl (addReads c.P) c.steps := by
   unfold CSt.root at hc
   obtain ⟨⟨found, seen⟩, t1, h1, h2⟩ := bind_ok hc
   obtain ⟨h3, rfl⟩ := pure_ok h2
@@ -293,7 +299,7 @@ theorem condition_ok {c c' : CSt} {calls calls' : Calls} {body : Array RNode} {f
     (h2 : CSt.root { c with P } v t1 = .ok (R, c') t') :
     t'.data = D ∧ CInv D c' ∧ Grown D c.P c'.P ∧ CallsOk κ may ι A D call str c'.P calls' ∧ Den D κ ι A c'.P R.2 x ∧
       (c'.P.unfit = none ↔ c.P.unfit = none ∧ x.Fits κ ι) ∧ CondFacts c'.P c.seen c'.seen R ∧ c'.caps = c.caps ∧
-      c'.ops = c.ops + condOps R ∧ c'.steps = R.1.toList.foldl (addReads c'.P) c.steps ∧
+      c'.ops = c.ops + condOps c'.P.vals R ∧ c'.steps = R.1.toList.foldl (addReads c'.P) c.steps ∧
       ∀ L : Key → Prop, (∀ j, j < names.length → Within c.P L slots[j]!) → Within c'.P L R.2 := by
   obtain ⟨nf, slotsK, ks, C, rfl⟩ := hb
   obtain ⟨k1, k2, k3, k4, k5, k6⟩ := valueOf_ok hA ht h.prog hC C hn (fun _ _ => trivial) h1
@@ -477,7 +483,7 @@ theorem useConds_ok {slots : Array Nat} {unit off : Nat} {κ : String → Kind} 
     Alike (fun (pc : PCond) x => BodyIs κ may D call str names pc.body pc.free x.1 ∧ x.2 = pc.msg) pcs xs → NamesAre D κ ι A c.P names slots →
     useConds slots unit off pcs c calls roots t = .ok (roots', c') t' →
     t'.data = D ∧ ∃ new, roots'.toList = roots.toList ++ new ∧ StepOk D c c' (new.map (·.1)) ∧ FoundLt c'.P (new.map (·.1)) ∧ c'.caps = c.caps ∧
-      c'.ops = c.ops + (new.map fun r => condOps r.1).sum ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ x ∈ xs, x.1.Fits κ ι) ∧
+      (∀ P', c'.P.Le P' → c'.ops = c.ops + (new.map fun r => condOps P'.vals r.1).sum) ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ x ∈ xs, x.1.Fits κ ι) ∧
       (∀ L : Key → Prop, (∀ j, j < names.length → Within c.P L slots[j]!) → ∀ P', ProgOk D P' → c'.P.Le P' → CondsFacts P' L c.seen new c'.seen) ∧
       ∀ P', ProgOk D P' → c'.P.Le P' → Alike (fun (r : Root × Option String) x => Den D κ ι A P' r.1.2 x.1 ∧ x.2 = r.2) new xs := by
   intro pcs
@@ -509,7 +515,10 @@ theorem useConds_ok {slots : Array Nat} {unit off : Nat} {κ : String → Kind} 
       rcases hv with hv | hv
       · obtain ⟨o, ho⟩ := k6.ops v (Array.mem_toList_iff.mp hv); exact Nat.lt_of_lt_of_le ho.1 l2.grown.le.1
       · exact l3 v hv
-    · rw [l5, k8]; simp only [List.map_cons, List.sum_cons]; omega
+    · intro P' hP'
+      rw [l5 P' hP', k8, List.map_cons, List.sum_cons, condOps_grow (l2.grown.le.trans hP') fun v hv => ?_]
+      · dsimp only; omega
+      · obtain ⟨o, ho⟩ := k6.ops v (Array.mem_toList_iff.mp hv); exact ho.1
     · rw [l6, k5]; simp only [List.forall_mem_cons]; constructor
       · rintro ⟨⟨a, b⟩, c⟩; exact ⟨a, b, c⟩
       · rintro ⟨a, b, c⟩; exact ⟨⟨a, b⟩, c⟩
@@ -597,7 +606,7 @@ theorem addCaps_names {origin : Option Nat} {mcaps : List MCap} {c c' : CSt} {vs
 def usedRoots : UCheck → List Root
   | .range _ _ _ => []
   | .conds u => u.conds.toList.map (·.1)
-def usedOps (chs : List UCheck) : Nat := ((chs.flatMap usedRoots).map condOps).sum
+def usedOps (vals : Array VInfo) (chs : List UCheck) : Nat := ((chs.flatMap usedRoots).map (condOps vals)).sum
 
 /-- The numbers of the captures of uses, in order. -/
 def capNo (P : Prog) (c : Nat × Bool × Nat) : Nat := match P.vals[c.2.2]!.key with | .cap i => i | _ => 0
@@ -615,7 +624,7 @@ theorem CapsOrg.grow {P P' : Prog} (h : P.Le P') {origin : Option Nat} {caps : A
 theorem useChecks_ok {origin : Option Nat} {unit off : Nat} : ∀ {chs : List PCheck} {ms : List MCheck} {c c' : CSt} {out out' : Array UCheck}
     {t t' : LoadSt FileSt}, t.data = D → CInv D c → Alike (CheckIs D call str) chs ms → useChecks origin unit off chs c out t = .ok (out', c') t' →
     t'.data = D ∧ ∃ new, out'.toList = out.toList ++ new ∧ StepOk D c c' (new.flatMap usedRoots) ∧ FoundLt c'.P (new.flatMap usedRoots) ∧
-      c'.ops = c.ops + usedOps new ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ m ∈ ms, m.Fits) ∧
+      (∀ P', c'.P.Le P' → c'.ops = c.ops + usedOps P'.vals new) ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ m ∈ ms, m.Fits) ∧
       (∀ Lf : Key → Prop, (∀ i, c.caps ≤ i → i < c'.caps → ¬ Lf (.cap i)) → ∀ P', ProgOk D P' → c'.P.Le P' → ChecksFacts P' Lf c.seen new c'.seen) ∧
       (∀ u, UCheck.conds u ∈ new → CapsFrom c'.P c.caps c'.caps u.caps ∧ CapsOrg c'.P origin u.caps) ∧
       (∀ P', c'.P.Le P' → useNos P' new = List.range' c.caps (c'.caps - c.caps)) ∧
@@ -707,9 +716,10 @@ theorem useChecks_ok {origin : Option Nat} {unit off : Nat} : ∀ {chs : List PC
         rcases hv with hv | hv
         · exact Nat.lt_of_lt_of_le (k3 v hv) l2.grown.le.1
         · exact l3 v hv
-      · rw [usedOps, heq, l4, k5, a5]
+      · intro P' hP'
+        rw [usedOps, heq, l4 P' hP', k5 P' (l2.grown.le.trans hP'), a5]
         simp only [usedOps, List.map_append, List.sum_append, List.map_map]
-        have : (new1.map (condOps ∘ (·.1))) = new1.map fun r => condOps r.1 := rfl
+        have : (new1.map (condOps P'.vals ∘ (·.1))) = new1.map fun r => condOps P'.vals r.1 := rfl
         rw [this]; omega
       · rw [l5, k6, a3]; simp only [List.forall_mem_cons, MCheck.Fits]
         constructor

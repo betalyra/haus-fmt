@@ -332,11 +332,13 @@ def readHausJson (L : Limits) (t : Text) : Except Error Value := readHausJsonTex
 
 /--
 **Self-describing JSON Lines** (§16, "Streams"): one envelope per line, as
-`parseLines` reads lines.
+`parseLines` reads lines. The text limit is each line's, its line end not
+counted, and comes before any other error of the line.
 -/
 def readHausJsonLines (L : Limits) (t : Text) : Except Error (List Value) :=
   (lines (dropBom t)).mapM fun l =>
-    if l.isEmpty then .error ⟨.jsonSyntax, "empty line"⟩ else readHausJsonText L l
+    if l.length > L.maxTextLength then .error ⟨.textTooLong, s!"a line of more than {L.maxTextLength} characters"⟩
+    else if l.isEmpty then .error ⟨.jsonSyntax, "empty line"⟩ else readHausJsonText L l
 
 /-! ## Places (§16.3 "Places")
 
@@ -433,7 +435,7 @@ def readHausJsonLinesAt (L : Limits) (t : Text) : Except (List Step × Error) (L
   | .ok vs => .ok vs
   | .error e =>
     let ls := lines (dropBom t)
-    let rejected (l : Text) : Bool := l.isEmpty || (readHausJsonText L l).toOption.isNone
+    let rejected (l : Text) : Bool := l.length > L.maxTextLength || l.isEmpty || (readHausJsonText L l).toOption.isNone
     let i := (ls.findIdx? rejected).getD 0
     .error (.index i :: hausJsonTextPlace L (ls.getD i []), e)
 

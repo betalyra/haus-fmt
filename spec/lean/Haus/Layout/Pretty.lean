@@ -1,4 +1,5 @@
 import Haus.Layout.Compact
+import Haus.Layout.Limit
 import Haus.Pretty.BlockString
 
 /-!
@@ -138,6 +139,9 @@ def prettyAll (o : Options) : List Value → Text
   | [] => []
   | [v] => if o.stream then prettyStream o [v] else pretty o [] 0 v ++ ['\n']
   | v :: w :: ws => prettyStream o (v :: w :: ws)
+
+/-- **The writer in the pretty layout** (§11): `prettyAll`, or `text-too-long` over the text limit. -/
+def writePretty (L : Limits) (o : Options) (vs : List Value) : Except Parser.Error Text := fitText L o.stream (prettyAll o vs)
 
 /-! ## Examples -/
 

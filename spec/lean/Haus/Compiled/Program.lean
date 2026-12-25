@@ -1,4 +1,5 @@
 import Haus.Compiled.Pattern
+import Haus.Compiled.Lookup
 import Haus.RuleLang.Eval
 import Haus.RuleLang.Interval
 
@@ -80,6 +81,27 @@ def DNum.compare (a b : DNum) : Ordering :=
   | true, false => .lt
   | false, true => .gt
 
+/--
+An order for looking one up in a set (`Sorted`), not that of the numbers: by
+sign, power and digits. It takes no longer than `compare`.
+-/
+instance : Ord DNum where
+  compare a b := (Ord.compare a.neg b.neg).then ((Ord.compare a.top b.top).then (Ord.compare a.digits b.digits))
+
+theorem DNum.compare_def (a b : DNum) :
+    Ord.compare a b = (Ord.compare a.neg b.neg).then ((Ord.compare a.top b.top).then (Ord.compare a.digits b.digits)) := rfl
+
+instance : Std.LawfulEqOrd DNum where
+  compare_self {a} := by simp [DNum.compare_def, Ordering.then]
+  eq_of_compare {a b} h := by
+    rw [DNum.compare_def, Ordering.then_eq_eq, Ordering.then_eq_eq] at h
+    cases a; cases b
+    simp only [DNum.mk.injEq]
+    exact ⟨Std.LawfulEqOrd.eq_of_compare h.1, Std.LawfulEqOrd.eq_of_compare h.2.1, Std.LawfulEqOrd.eq_of_compare h.2.2⟩
+
+instance : Std.TransOrd DNum :=
+  inferInstanceAs (Std.TransCmp (compareLex (compareOn DNum.neg) (compareLex (compareOn DNum.top) (compareOn DNum.digits))))
+
 /-- The integer a number is, if it is one: of `1.0` as of `1`, whatever its spelling was. -/
 def DNum.int? (d : DNum) : Option Int :=
   if (d.digits.length : Int) ≤ d.top then
@@ -123,13 +145,13 @@ inductive V where
   | absent
   deriving Repr, Inhabited, BEq
 
-/-- An `in { … }` made ready when the schema is loaded: a lookup, never a scan (rules.md §7.4). -/
+/-- An `in { … }` made ready when the schema is loaded: sorted, for a lookup, never a scan (rules.md §7.4). -/
 structure PSet where
-  ints : Std.HashSet Int := {}
-  decs : Std.HashSet DNum := {}
-  strs : Std.HashSet String := {}
+  ints : Sorted Int := {}
+  decs : Sorted DNum := {}
+  strs : Sorted String := {}
   /-- The numbers of its strings. -/
-  ids : Std.HashSet Nat := {}
+  ids : Sorted Nat := {}
   deriving Inhabited
 
 deriving instance Hashable for RuleLang.BinOp, RuleLang.CmpOp
@@ -138,31 +160,53 @@ deriving instance Hashable for RuleLang.BinOp, RuleLang.CmpOp
 inductive Op where
   | has (a : Nat)
   | dflt (a d : Nat)
-  | len (a : Nat)
+  /--
+  `len`; `arg` says that `a` is an argument of the clause: the length of a
+  text is then found by counting its characters. That of a capture comes with
+  its match, and that of a literal is found when the schema is loaded.
+  -/
+  | len (a : Nat) (arg : Bool)
   | neg (a : Nat)
   | not (a : Nat)
   | bin (op : BinOp) (a b : Nat)
-  | cmp (op : CmpOp) (a b : Nat)
+  /-- A comparison; `u64` says that it is of a `UInt64`, which compares as one number of 64 bits: no step for its characters. -/
+  | cmp (op : CmpOp) (a b : Nat) (u64 : Bool)
   | and (a b : Nat)
   | or (a b : Nat)
-  | range (a lo hi : Nat)
-  /-- `a in { … }`, the set by its number. -/
-  | set (a s : Nat)
+  /-- `a in lo..hi`; `u64` as for a comparison. -/
+  | range (a lo hi : Nat) (u64 : Bool)
+  /-- `a in { … }`, the set by its number, of `k` elements as written. -/
+  | set (a s k : Nat)
   | ite (c a b : Nat)
   deriving Repr, DecidableEq, Inhabited, Hashable
 
 
 def Op.operands : Op → List Nat
-  | .has a | .len a | .neg a | .not a | .set a _ => [a]
-  | .dflt a b | .bin _ a b | .cmp _ a b | .and a b | .or a b => [a, b]
-  | .range a b c | .ite a b c => [a, b, c]
+  | .has a | .len a _ | .neg a | .not a | .set a _ _ => [a]
+  | .dflt a b | .bin _ a b | .cmp _ a b _ | .and a b | .or a b => [a, b]
+  | .range a b c _ | .ite a b c => [a, b, c]
+
+/-- How many operations it counts as (rules.md §7.4): the rounds of the lookup for a set, 1 for any other. -/
+def Op.weight : Op → Nat
+  | .set _ _ k => lookupSteps k
+  | _ => 1
+
+/--
+How many steps it counts for each character it reads (rules.md §7.5): the
+rounds of the lookup for a set, as each may compare them all; none for the
+comparison of a `UInt64`.
+-/
+def Op.perChar : Op → Nat
+  | .set _ _ k => lookupSteps k
+  | .cmp _ _ _ u64 | .range _ _ _ u64 => if u64 then 0 else 1
+  | _ => 1
 
 /-- The operands of an operation renumbered. -/
 def Op.map (f : Nat → Nat) : Op → Op
-  | .has a => .has (f a) | .len a => .len (f a) | .neg a => .neg (f a) | .not a => .not (f a) | .set a s => .set (f a) s
-  | .dflt a b => .dflt (f a) (f b) | .bin o a b => .bin o (f a) (f b) | .cmp o a b => .cmp o (f a) (f b)
+  | .has a => .has (f a) | .len a g => .len (f a) g | .neg a => .neg (f a) | .not a => .not (f a) | .set a s k => .set (f a) s k
+  | .dflt a b => .dflt (f a) (f b) | .bin o a b => .bin o (f a) (f b) | .cmp o a b u => .cmp o (f a) (f b) u
   | .and a b => .and (f a) (f b) | .or a b => .or (f a) (f b)
-  | .range a b c => .range (f a) (f b) (f c) | .ite a b c => .ite (f a) (f b) (f c)
+  | .range a b c u => .range (f a) (f b) (f c) u | .ite a b c => .ite (f a) (f b) (f c)
 
 def V.isTrue : V → Bool
   | .bool b => b
@@ -211,7 +255,7 @@ that it compares (rules.md §7.5).
 def Op.run (sets : Array PSet) (get : Nat → V) : Op → V
   | .has a => .bool (match get a with | .absent => false | _ => true)
   | .dflt a d => match get a with | .absent => get d | v => v
-  | .len a => match get a with
+  | .len a _ => match get a with
     | .text _ n | .tlit _ _ n | .size n => .int n
     | _ => .absent
   | .neg a => match (get a).int? with | some x => .int (-x) | none => .absent
@@ -219,19 +263,19 @@ def Op.run (sets : Array PSet) (get : Nat → V) : Op → V
   | .bin op a b => match (get a).int?, (get b).int? with
     | some x, some y => .int (op.int x y)
     | _, _ => .absent
-  | .cmp op a b => match textEq (get a) (get b) with
+  | .cmp op a b _ => match textEq (get a) (get b) with
     | some e => .bool (match op with | .eq => e | .ne => !e | _ => false)
     | none => .bool (op.ord ((get a).compare (get b)))
   | .and a b => .bool ((get a).isTrue && (get b).isTrue)
   | .or a b => .bool ((get a).isTrue || (get b).isTrue)
-  | .range a lo hi => .bool (CmpOp.le.ord ((get lo).compare (get a)) && CmpOp.le.ord ((get a).compare (get hi)))
-  | .set a s => .bool (match sets[s]?, get a with
-    | some S, .text t _ => S.strs.contains t
-    | some S, .tlit id _ _ => S.ids.contains id
-    | some S, .dec d => S.decs.contains d
+  | .range a lo hi _ => .bool (CmpOp.le.ord ((get lo).compare (get a)) && CmpOp.le.ord ((get a).compare (get hi)))
+  | .set a s k => .bool (match sets[s]?, get a with
+    | some S, .text t _ => S.strs.has (lookupSteps k) t
+    | some S, .tlit id _ _ => S.ids.has (lookupSteps k) id
+    | some S, .dec d => S.decs.has (lookupSteps k) d
     -- The literals compared with a float are integers it holds exactly (§6.6).
-    | some S, .flt (.rat n d) => n % d == 0 && S.ints.contains (n / d)
-    | some S, v => match v.int? with | some n => S.ints.contains n | none => false
+    | some S, .flt (.rat n d) => n % d == 0 && S.ints.has (lookupSteps k) (n / d)
+    | some S, v => match v.int? with | some n => S.ints.has (lookupSteps k) n | none => false
     | none, _ => false)
   | .ite c a b => if (get c).isTrue then get a else get b
 
@@ -305,6 +349,8 @@ structure Fn where
 /-- What the rules of one file share: its functions, strings and sets. -/
 structure FileSt where
   fns : Array Fn := #[]
+  /-- The nodes of all their bodies, and one more for each. -/
+  fnNodes : Nat := 0
   strs : Array (String × Nat) := #[]
   strIds : Std.HashMap String Nat := {}
   /-- Each set by its elements: numbers by their value, strings by their number. -/
@@ -333,21 +379,25 @@ def litKeys : List ELit → Array (Bool × DNum × Nat) → RM (Array (Bool × D
     let i ← strId s
     litKeys ls (key.push (false, .zero, i))
 
-/-- One literal more in a set: a number by its value, however it is written. -/
-def PSet.add (S : PSet) : ELit × (Bool × DNum × Nat) → PSet
-  | (.num d, _) =>
-    let n := d.dnum
-    { S with decs := S.decs.insert n, ints := match n.int? with | some k => S.ints.insert k | none => S.ints }
-  | (.str s, (_, _, i)) => { S with strs := S.strs.insert s, ids := S.ids.insert i }
+/-- The numbers of a set by their value, however they are written, and its strings with their numbers. -/
+def setNums (ls : List ELit) : List DNum := ls.filterMap fun | .num d => some d.dnum | _ => none
+def setStrs (ls : List ELit) : List String := ls.filterMap fun | .str s => some s | _ => none
+def setStrIds (key : List (Bool × DNum × Nat)) : List Nat := key.filterMap fun (num, _, i) => if num then none else some i
+
+/-- The literals `ls` of a set, whose key is `key`, sorted. -/
+def PSet.of (ls : List ELit) (key : List (Bool × DNum × Nat)) : PSet :=
+  let nums := setNums ls
+  { ints := .of (nums.filterMap DNum.int?), decs := .of nums, strs := .of (setStrs ls), ids := .of (setStrIds key) }
 
 /-- The number of a set, made ready for lookups (rules.md §7.2, §7.4). -/
 def setId (ls : Array ELit) : RM Nat := do
-  tick ls.size
+  -- Sorting takes a logarithm more than the elements.
+  tick (ls.size * lookupSteps ls.size)
   let key ← litKeys ls.toList (Array.mkEmpty ls.size)
   match (← get).data.setIds.get? key with
   | some i => return i
   | none =>
-    let p := (ls.zip key).foldl PSet.add {}
+    let p := PSet.of ls.toList key.toList
     modifyGet fun st =>
       let i := st.data.psets.size
       (i, { st with data := { st.data with setIds := st.data.setIds.insert key i, psets := st.data.psets.push p } })
@@ -384,7 +434,8 @@ def RNode.literals : RNode → Nat
 
 /-- Marks the nodes `as` as parts of a node; false when one was a part already. -/
 def markKids (st : Array Bool × Bool) (as : List Nat) : Array Bool × Bool :=
-  as.foldl (fun (u, ok) a => (u.set! a true, ok && !u[a]!)) st
+  -- Looked at before it is marked, so that nothing else holds the array then.
+  as.foldl (fun (u, ok) a => let was := u[a]!; let ok := ok && !was; (u.set! a true, ok)) st
 
 /--
 Whether the nodes are a tree, as the reader writes one: the parts of each are
@@ -600,7 +651,7 @@ def kindLoop (unit off : Nat) : Nat → List KFrame → RM (Kind × Array Bool)
 /-- The kind of an expression, and which of its literals are compared with a compared-only number. -/
 def kindOf (body : Array RNode) (slots : Array Slot) (unit off : Nat) : RM (Kind × Array Bool) := do
   -- Every round is a node of the expression or of a body checked for the first time, a call taken twice.
-  let bound := 2 * ((← get).data.fns.foldl (fun n F => n + F.body.size + 1) 0 + body.size + 1)
+  let bound := 2 * ((← get).data.fnNodes + body.size + 1)
   kindLoop unit off bound [{ fn := none, body, slots, free := Array.replicate body.size false }]
 
 /-! ## The program (rules.md §7.2) -/
@@ -623,6 +674,8 @@ structure VInfo where
   origin : Option Nat := none
   /-- Its value, when everything it is made of is a literal. -/
   const : Option V := none
+  /-- Whether it is a `UInt64` argument: comparing it reads no characters (rules.md §7.5). -/
+  u64 : Bool := false
   deriving Repr, Inhabited
 
 /-- The values of one clause, or of one end of a capture's range. -/
@@ -641,7 +694,7 @@ def Prog.add (P : Prog) (v : VInfo) : Nat × Prog :=
 /-- The interval of an operation from its operands' (rules.md §6.5): none for one that is no integer. -/
 def Op.interval (iv : Nat → Option Iv) (lit : Nat → Option Int) : Op → Option Iv
   | .neg a => (iv a).map Iv.neg
-  | .len _ => some Iv.len
+  | .len _ _ => some Iv.len
   | .dflt a d => match iv a, iv d with | some x, some y => some (x.hull y) | _, _ => none
   | .ite _ a b => match iv a, iv b with | some x, some y => some (x.hull y) | _, _ => none
   | .bin .add a b => match iv a, iv b with | some x, some y => some (x.add y) | _, _ => none
@@ -659,23 +712,28 @@ def Op.origin (origin : Nat → Option Nat) : Op → Option Nat
   | .dflt a _ => origin a
   | _ => none
 
+/-- What is known of an operation from its operands. Apart from `Prog.op`, so that nothing holds the program while a value is added to it. -/
+@[noinline] def Prog.info (P : Prog) (psets : Array PSet) (o : Op) : VInfo :=
+  let info (a : Nat) : VInfo := P.vals.getD a default
+  let lit (a : Nat) : Option Int := match (info a).key, (info a).const with
+    | .num _, some (.lit n _) => n
+    | _, _ => none
+  { key := .op o
+    iv := o.interval (fun a => (info a).iv) lit
+    origin := o.origin fun a => (info a).origin
+    const := if o.operands.all fun a => (info a).const.isSome then
+      some (o.run psets fun a => (info a).const.getD .absent) else none }
+
 /-- A program with one operation more, or the same if it has it; its interval is checked. -/
 def Prog.op (P : Prog) (psets : Array PSet) (o : Op) : Nat × Prog :=
   match P.ids.get? (.op o) with
   | some i => (i, P)
   | none =>
-    let info (a : Nat) : VInfo := P.vals.getD a default
-    let lit (a : Nat) : Option Int := match (info a).key, (info a).const with
-      | .num _, some (.lit n _) => n
-      | _, _ => none
-    let iv := o.interval (fun a => (info a).iv) lit
-    let const := if o.operands.all fun a => (info a).const.isSome then
-        some (o.run psets fun a => (info a).const.getD .absent) else none
-    let origin := o.origin fun a => (info a).origin
-    let P := match iv with
+    let v := P.info psets o
+    let P := match v.iv with
       | some x => if x.fits || P.unfit.isSome then P else { P with unfit := some "an integer expression may not fit 64 bits" }
       | none => P
-    P.add { key := .op o, iv, origin, const }
+    P.add v
 
 /--
 The value of a number literal. Literals of equal value are one (rules.md
@@ -712,6 +770,12 @@ def litValue (strs : Array (String × Nat)) (P : Prog) (id : Nat) : ELit → Nat
   | .num d => P.num d false
   | .str _ => P.str id (strs[id]?.getD default)
 
+/-- Whether a value is an argument of the clause, or the tag. -/
+def Prog.isArg (P : Prog) (v : Nat) : Bool := match P.vals[v]!.key with | .arg _ => true | _ => false
+
+/-- Whether a value is an argument of type `UInt64`. -/
+def Prog.isU64 (P : Prog) (v : Nat) : Bool := P.vals[v]!.u64
+
 /-- The value of a node, from those of the slots and of the nodes before it. A call has a frame of its own (`valueLoop`). -/
 def nodeValue (psets : Array PSet) (strs : Array (String × Nat)) (P : Prog) (slots vals : Array Nat) (free : Bool) :
     RNode → Nat × Prog
@@ -723,13 +787,13 @@ def nodeValue (psets : Array PSet) (strs : Array (String × Nat)) (P : Prog) (sl
   | .dflt i d id =>
     let (dv, P) := litValue strs P id d
     P.op psets (.dflt slots[i]! dv)
-  | .len a => P.op psets (.len vals[a]!)
+  | .len a => P.op psets (.len vals[a]! (P.isArg vals[a]!))
   | .neg a => P.op psets (.neg vals[a]!)
   | .not a => P.op psets (.not vals[a]!)
   | .bin o a b => P.op psets (.bin o vals[a]! vals[b]!)
-  | .cmp o a b => P.op psets (.cmp o vals[a]! vals[b]!)
-  | .set a _ s => P.op psets (.set vals[a]! s)
-  | .range a lo hi => P.op psets (.range vals[a]! vals[lo]! vals[hi]!)
+  | .cmp o a b => P.op psets (.cmp o vals[a]! vals[b]! (P.isU64 vals[a]! || P.isU64 vals[b]!))
+  | .set a ls s => P.op psets (.set vals[a]! s ls.size)
+  | .range a lo hi => P.op psets (.range vals[a]! vals[lo]! vals[hi]! (P.isU64 vals[a]!))
   | .and a b => P.op psets (.and vals[a]! vals[b]!)
   | .or a b => P.op psets (.or vals[a]! vals[b]!)
   | .ite c a b => P.op psets (.ite vals[c]! vals[a]! vals[b]!)
@@ -806,10 +870,13 @@ def segment {σ : Type} (P : Prog) (seen : Array Bool) (root : Nat) : M σ (Arra
   -- A value's operands were made before it, so the order of the numbers will do.
   return ((found.toList.mergeSort (· ≤ ·)).toArray, seen)
 
-/-- The arguments whose characters an operation reads, each once (rules.md §7.5): a comparison, a range or a set. -/
+/-- The operation that a value is; for a value that is none, one that is never run. -/
+def opAt (vals : Array VInfo) (v : Nat) : Op := match vals[v]!.key with | .op o => o | _ => .not 0
+
+/-- The arguments whose characters an operation reads, each once (rules.md §7.5): a comparison, a range, a set, or the `len` of an argument. -/
 def Op.reads (origin : Nat → Option Nat) (o : Op) : List Nat :=
   match o with
-  | .cmp _ _ _ | .range _ _ _ | .set _ _ => (o.operands.filterMap origin).eraseDups
+  | .cmp _ _ _ _ | .range _ _ _ _ | .set _ _ _ | .len _ true => (o.operands.filterMap origin).eraseDups
   | _ => []
 
 end Haus.Compiled

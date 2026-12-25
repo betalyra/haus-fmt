@@ -246,7 +246,7 @@ theorem sizeItem_sized {D : FileSt} {env : Env} {isTag : Bool} {it : KItem} {its
   | is a p facts caps bound msg off =>
     have key : ∀ {t : LoadSt FileSt}, t.data = D → (do
         let (ranges, e, _) ← sizePat env facts caps off
-        if sz.st.ops + facts.ops + 1 > maxOps then tooLarge env.unit off s!"more than {maxOps} operations for one value"
+        if sz.st.ops + facts.ops + 1 > maxOps isTag then tooLarge env.unit off s!"more than {maxOps isTag} operations for one value"
         let B ← buildPat env p ranges
         if B.checks.foldl (fun n ch => n + ch.ops) caps.size > facts.ops then
           throw { code := .outOfFuel, reason := "operations of a match", unit := env.unit, off }
@@ -474,7 +474,7 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
     (∀ j, j < nA → ∃ i, sz.st.P.vals[sz.slots[j]!]!.key = .arg i) → (∀ x ∈ b, ι x.1 = x.2.2 ∧ ∀ lam ρ, A lam ρ → (lam x.2.1).plain = ρ x.1) →
     (∀ x ∈ b, κ x.1 = .int ∨ κ x.1 = .bool → x.2.2.isSome = true) →
     ∃ new ms, sz'.out.toList = sz.out.toList ++ new ∧ Mean κ may D call str env names its ms ∧ StepOk D sz.st sz'.st (new.flatMap itemRoots) ∧
-      FoundLt sz'.st.P (new.flatMap itemRoots) ∧ sz.st.ops + (new.map itemOps).sum ≤ sz'.st.ops ∧
+      FoundLt sz'.st.P (new.flatMap itemRoots) ∧ (∀ P', sz'.st.P.Le P' → sz.st.ops + (new.map (itemOps P'.vals)).sum ≤ sz'.st.ops) ∧
       (sz'.st.P.unfit = none ↔ sz.st.P.unfit = none ∧ ∀ m ∈ ms, m.Fits κ ι) ∧
       ((∀ x ∈ b, ∃ i, x.2.1 = .cap i ∧ sz.st.caps ≤ i ∧ i < sz'.st.caps) ∧ (b.map (·.2.1)).Nodup) ∧
       (∀ (Lf L : Key → Prop), (∀ k, L k → Lf k) → (∀ x ∈ b, Lf x.2.1) → (∀ i, sz.st.caps ≤ i → i < sz'.st.caps → Lf (.cap i) → ∃ x ∈ b, x.2.1 = .cap i) →
@@ -522,7 +522,10 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         rcases hv with hv | hv
         · exact Nat.lt_of_lt_of_le (hRlt v hv) l3.grown.le.1
         · exact l4 v hv
-      · simp only [List.map_cons, List.sum_cons, itemOps, Array.size_map]; omega
+      · intro P' hP'
+        have := l5 P' hP'
+        have : condOps P'.vals R = condOps st'.P.vals R := condOps_grow (l3.grown.le.trans hP') hRlt
+        simp only [List.map_cons, List.sum_cons, itemOps, Array.size_map]; omega
       · rw [l6, k5]; simp only [List.forall_mem_cons, MItem.Fits]
         constructor
         · rintro ⟨⟨a, b⟩, c⟩; exact ⟨a, b, c⟩
@@ -648,9 +651,10 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         · exact Nat.lt_of_lt_of_le (c3 v hv) l3.grown.le.1
         · exact l4 v hv
       · -- Its operations: the match, its captures and checks, and the conditions of its uses.
-        have hcount : (checks.toList.map checkOps).sum + own.size ≤ facts.ops + usedOps chs := by
-          have key : ∀ {chs : List UCheck} {pcs : List PCheck}, Alike (fun u (pc : PCheck) => checkOps u = pc.ops + ((usedRoots u).map condOps).sum) chs pcs →
-              ∀ n, (chs.map checkOps).sum + n = pcs.foldl (fun n ch => n + ch.ops) n + usedOps chs := by
+        intro P' hP'
+        have hcount : (checks.toList.map (checkOps P'.vals)).sum + own.size ≤ facts.ops + usedOps P'.vals chs := by
+          have key : ∀ {chs : List UCheck} {pcs : List PCheck}, Alike (fun u (pc : PCheck) => checkOps P'.vals u = pc.ops + ((usedRoots u).map (condOps P'.vals)).sum) chs pcs →
+              ∀ n, (chs.map (checkOps P'.vals)).sum + n = pcs.foldl (fun n ch => n + ch.ops) n + usedOps P'.vals chs := by
             intro chs pcs h
             induction h with
             | nil => intro n; simp [usedOps]
@@ -660,9 +664,9 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
               have := ih (n + pc.ops)
               simp only [usedOps, List.flatMap_cons, List.map_append, List.sum_append] at this ⊢
               omega
-          have hal : Alike (fun u (pc : PCheck) => checkOps u = pc.ops + ((usedRoots u).map condOps).sum) chs B.checks.toList := by
+          have hal : Alike (fun u (pc : PCheck) => checkOps P'.vals u = pc.ops + ((usedRoots u).map (condOps P'.vals)).sum) chs B.checks.toList := by
             have h9 := c9 st2.P c2.inv.prog (.refl _)
-            clear key c4 c5 c6 c7 c8 c3 c2 hroots hchs c1 c9 huc h2 hle0
+            clear key hP' c4 c5 c6 c7 c8 c3 c2 hroots hchs c1 c9 huc h2 hle0
             generalize B.checks.toList = pcs at hmch
             induction hmch generalizing chs with
             | nil => cases h9; exact .nil
@@ -685,6 +689,8 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
           have := key hal caps.size
           rw [Array.foldl_toList] at this
           rw [hchs]; omega
+        have := l5 P' hP'
+        have := c4 P' (l3.grown.le.trans hP')
         simp only [List.map_cons, List.sum_cons, itemOps]; omega
       · rw [l6, c5, a3]; simp only [List.forall_mem_cons, MItem.Fits]
         constructor
