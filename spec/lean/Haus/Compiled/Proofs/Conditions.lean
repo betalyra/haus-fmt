@@ -348,6 +348,30 @@ def UsesAre (sem : Array V) : List CItem' → List Matcher → Prop
   | .is arg _ _ checks _ _ :: its, ms => (∀ s len at_ n, sem[arg]! = .text s len → (ms.headD default).run s.toList = (some at_, n) →
       ∀ u, UCheck.conds u ∈ checks → CapsAre sem s.toList.toArray at_ u.caps) ∧ UsesAre sem its ms.tail
 
+/--
+Where the characters of a clause's captures come from: `s is p` matches one
+of the first `nA` names, the arguments, and what its captures and those of
+its uses hold are texts of that argument, or integers.
+-/
+def ItemsOrg (P : Prog) (slots : Array Nat) (nA : Nat) : List CItem' → Prop
+  | [] => True
+  | .expr _ _ _ :: its => ItemsOrg P slots nA its
+  | .is arg _ _ checks caps _ :: its => (∃ a, a < nA ∧ arg = slots[a]! ∧ CapsOrg P (some a) caps ∧ ∀ u, UCheck.conds u ∈ checks.toList → CapsOrg P (some a) u.caps) ∧
+      ItemsOrg P slots nA its
+
+theorem ItemsOrg.slots {P : Prog} {slots slots' : Array Nat} {nA : Nat} (h : ∀ a, a < nA → slots'[a]! = slots[a]!) :
+    ∀ {its : List CItem'}, ItemsOrg P slots' nA its → ItemsOrg P slots nA its := by
+  intro its
+  induction its with
+  | nil => intro _; trivial
+  | cons it its ih =>
+    intro hi
+    cases it with
+    | expr _ _ _ => exact ih hi
+    | is arg B bound checks caps msg =>
+      obtain ⟨⟨a, h1, h2, h3⟩, h4⟩ := hi
+      exact ⟨⟨a, h1, by rw [← h a h1]; exact h2, h3⟩, ih h4⟩
+
 /-- What stands for the names is an argument or a capture. -/
 def LeafAt (P : Prog) (L : Key → Prop) (v : Nat) : Prop := v < P.vals.size ∧ ((∃ i, P.vals[v]!.key = .arg i ∧ L (.arg i)) ∨ ∃ i, P.vals[v]!.key = .cap i ∧ L (.cap i))
 
@@ -445,9 +469,10 @@ counted.
 -/
 theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k).plain = lam k) (hpm : PatsMean D call str env) {nA : Nat} :
     ∀ {its : List KItem} {names : List String} {sz sz' : SizeSt} {b : List Bind}, Sized D env its sz sz' b → CInv D sz.st →
-    sz.slots.size = names.length → NamesAre D ι A sz.st.P names sz.slots → CallsOk κ may ι A D call str sz.st.P sz.calls →
+    sz.slots.size = names.length → NamesAre D κ ι A sz.st.P names sz.slots → CallsOk κ may ι A D call str sz.st.P sz.calls →
     ItemsAre κ may D call str nA names its → nA ≤ names.length →
     (∀ j, j < nA → ∃ i, sz.st.P.vals[sz.slots[j]!]!.key = .arg i) → (∀ x ∈ b, ι x.1 = x.2.2 ∧ ∀ lam ρ, A lam ρ → (lam x.2.1).plain = ρ x.1) →
+    (∀ x ∈ b, κ x.1 = .int ∨ κ x.1 = .bool → x.2.2.isSome = true) →
     ∃ new ms, sz'.out.toList = sz.out.toList ++ new ∧ Mean κ may D call str env names its ms ∧ StepOk D sz.st sz'.st (new.flatMap itemRoots) ∧
       FoundLt sz'.st.P (new.flatMap itemRoots) ∧ sz.st.ops + (new.map itemOps).sum ≤ sz'.st.ops ∧
       (sz'.st.P.unfit = none ↔ sz.st.P.unfit = none ∧ ∀ m ∈ ms, m.Fits κ ι) ∧
@@ -460,29 +485,33 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         refItems (P'.sem D.psets lam) new Ms = mItems ρ ms Ms) ∧
       (∀ P', ProgOk D P' → sz'.st.P.Le P' → ∀ lam ρ, A lam ρ → ∀ Ms, MatchEnv ρ ms Ms → UsesAre (P'.sem D.psets lam) new Ms →
         MatchesAre (P'.sem D.psets lam) new Ms) ∧
+      (∀ P', sz'.st.P.Le P' → ItemsOrg P' sz.slots nA new) ∧
+      (∀ x ∈ b, ∀ P', ProgOk D P' → sz'.st.P.Le P' → ∃ a, a < nA ∧
+        (∃ bd chs caps msg t, MItem.is names[a]! bd chs caps msg ∈ ms ∧ (t, x.2.2, x.1) ∈ caps) ∧
+        ∀ v, v < P'.vals.size → P'.vals[v]!.key = x.2.1 → P'.vals[v]!.origin = if x.2.2.isSome then none else some a) ∧
       ∀ m ∈ ms, ∀ c ∈ m.caps, (∃ x ∈ b, x.1 = c.2.2 ∧ x.2.2 = c.2.1) ∧ ∃ it ∈ its, ∃ c' ∈ it.caps, c'.name = c.2.2 ∧ c'.range.isSome = c.2.1.isSome := by
   intro its
   induction its with
   | nil =>
-    intro names sz sz' b hs h _ _ _ _ _ _ _
+    intro names sz sz' b hs h _ _ _ _ _ _ _ _
     obtain ⟨rfl, rfl⟩ := hs
     exact ⟨[], [], by simp, trivial, ⟨h, .refl h.prog, Nat.le_refl _, fun _ _ => rfl⟩, by simp [FoundLt, foundIn], by simp, by simp, by simp,
-      fun _ _ _ _ _ _ _ _ _ _ => trivial, by simp, fun _ _ _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ => trivial, by simp⟩
+      fun _ _ _ _ _ _ _ _ _ _ => trivial, by simp, fun _ _ _ _ _ _ _ _ => rfl, fun _ _ _ _ _ _ _ _ _ => trivial, fun _ _ => trivial, by simp, by simp⟩
   | cons it its ih =>
-    intro names sz sz' b hs h hsl hn hC hi hnA harg0 hb
+    intro names sz sz' b hs h hsl hn hC hi hnA harg0 hb hbk
     cases it with
     | expr body free wt fs msg off =>
       obtain ⟨t, t1, t2, v, P, calls, R, st', ht, h1, h2, hrest⟩ := hs
       obtain ⟨⟨x, hx⟩, hfs, hi⟩ := hi
       obtain ⟨k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10⟩ := condition_ok (fun lam ρ h k => (hA lam ρ h k).1) ht h hC hx hn h1 h2
       have hinv : CInv D { st' with ops := st'.ops + fs.size } := ⟨k1.prog, k1.size, k1.caps, k1.seen⟩
-      obtain ⟨new, ms, l1, l2, l3, l4, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l12⟩ := ih hrest hinv hsl (hn.grow k2) k3 hi hnA
-        (fun j hj => by obtain ⟨i, g3⟩ := harg0 j hj; exact ⟨i, by dsimp only; rw [k2.le.get (hn j (by omega)).lt]; exact g3⟩) hb
+      obtain ⟨new, ms, l1, l2, l3, l4, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l13, l14, l12⟩ := ih hrest hinv hsl (hn.grow k2) k3 hi hnA
+        (fun j hj => by obtain ⟨i, g3⟩ := harg0 j hj; exact ⟨i, by dsimp only; rw [k2.le.get (hn j (by omega)).lt]; exact g3⟩) hb hbk
       have hRlt : ∀ v ∈ R.1.toList, v < st'.P.vals.size := fun v hv => by
         obtain ⟨o, ho⟩ := k6.ops v (Array.mem_toList_iff.mp hv); exact ho.1
       dsimp only at l3 l4 l5 l6 l7 l8 l9
       refine ⟨.expr R (fs.map fun a => sz.slots[a]!) msg :: new, .expr x (fs.toList.map (names[·]!)) msg :: ms, by rw [l1]; simp, ⟨hx, rfl, rfl, l2⟩,
-        ⟨l3.inv, k2.trans l3.grown, by rw [← k7]; exact l3.caps, fun P' hP' => ?_⟩, ?_, ?_, ?_, ⟨by rw [← k7]; exact l7, l7n⟩, ?_, ?_, ?_, fun P' hP' hle lam ρ ha Ms hM hU => l11 P' hP' hle lam ρ ha Ms hM hU, fun m hm c hc => ?_⟩
+        ⟨l3.inv, k2.trans l3.grown, by rw [← k7]; exact l3.caps, fun P' hP' => ?_⟩, ?_, ?_, ?_, ⟨by rw [← k7]; exact l7, l7n⟩, ?_, ?_, ?_, fun P' hP' hle lam ρ ha Ms hM hU => l11 P' hP' hle lam ρ ha Ms hM hU, l13, fun x hx P' hP' hle => ?_, fun m hm c hc => ?_⟩
       · rw [l3.steps P' hP']
         dsimp only
         rw [k9]
@@ -527,6 +556,8 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
           rw [show ρ names[a]! = Inl.eval ρ (.var names[a]!) from rfl, ← this, plain_flt]
         unfold refItems mItems
         rw [hf, ← hr, plain_isTrue, l10 P' hP' hle lam ρ ha Ms hM]
+      · obtain ⟨a, g1, ⟨bd, chs, caps, msg', t, g2, g3⟩, g4⟩ := l14 x hx P' hP' hle
+        exact ⟨a, g1, ⟨bd, chs, caps, msg', t, List.mem_cons_of_mem _ g2, g3⟩, g4⟩
       · rcases List.mem_cons.mp hm with rfl | hm
         · cases hc
         · obtain ⟨g1, it, g2, g3⟩ := l12 m hm c hc
@@ -548,8 +579,9 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         rw [bindsOf, List.getElem?_mapIdx, hj]; rfl
       obtain ⟨a1, a2, a3, a4, a5, a6, a7, _⟩ := addCaps_ok _ hinv0 hac
       rw [List.length_map] at a7
-      obtain ⟨b1, b2, b3⟩ := addCaps_names (A := A) (ι := ι) (mcaps := mcaps) hinv0 hac
+      obtain ⟨b1, b2, b3, b4⟩ := addCaps_names (A := A) (ι := ι) (κ := κ) (mcaps := mcaps) hinv0 hac
         (fun m hm => by obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm; exact (hb _ (List.mem_append_left _ (hbind j m hj))).1)
+        (fun m hm => by obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm; exact hbk _ (List.mem_append_left _ (hbind j m hj)))
         (fun lam ρ hl j m hj => (hb _ (List.mem_append_left _ (hbind j m hj))).2 lam ρ hl)
       dsimp only at a2 a3 a4 a5 a6 a7 b2 b3
       obtain ⟨c0, chs, c1, c2, c3, c4, c5, c6, c7, c8, c9⟩ := useChecks_ok ht4 a1 hmch huc
@@ -568,7 +600,7 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         intro j hj; rw [hnames]
         rw [List.getElem!_eq_getElem?_getD, List.getElem!_eq_getElem?_getD, List.getElem?_append_right (by omega), Nat.add_sub_cancel_left]
       have hlen : (names ++ caps.toList.map (·.name)).length = names.length + mcaps.length := by rw [List.length_append, ← hnames, List.length_map]
-      have hn' : NamesAre D ι A st2.P (names ++ caps.toList.map (·.name)) (sz.slots ++ vs) := by
+      have hn' : NamesAre D κ ι A st2.P (names ++ caps.toList.map (·.name)) (sz.slots ++ vs) := by
         intro j hj
         rw [hlen] at hj
         by_cases hlt : j < names.length
@@ -576,9 +608,9 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         · obtain ⟨j', rfl⟩ : ∃ j', j = names.length + j' := ⟨j - names.length, by omega⟩
           rw [hslots2, hnm2 j' (by omega)]
           exact b2.grow c2.grown j' (by rw [List.length_map]; omega)
-      obtain ⟨new, ms, l1, l2, l3, l4, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l12⟩ := ih hrest c2.inv (by rw [hlen]; simp [hsl, b1]) hn' (hC.grow g1) hi (by omega)
+      obtain ⟨new, ms, l1, l2, l3, l4, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l13, l14, l12⟩ := ih hrest c2.inv (by rw [hlen]; simp [hsl, b1]) hn' (hC.grow g1) hi (by omega)
         (fun j hj => by obtain ⟨i, g3⟩ := harg0 j hj; exact ⟨i, by dsimp only; rw [hslots j (by omega), g1.le.get (hn j (by omega)).lt]; exact g3⟩)
-        (fun x hx => hb x (List.mem_append_right _ hx))
+        (fun x hx => hb x (List.mem_append_right _ hx)) (fun x hx => hbk x (List.mem_append_right _ hx))
       dsimp only at l3 l4 l5 l6 l7 l8 l9 l10
       have hcapsle := c2.caps
       have hcapsle2 := l3.caps
@@ -605,7 +637,7 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         have g5 := c2.grown.le.trans hle
         exact ⟨Nat.lt_of_lt_of_le g3 g5.1, _, by rw [g5.get g3]; exact g4⟩
       refine ⟨.is sz.slots[a]! B bound checks own msg :: new, .is names[a]! bound mchs mcaps msg :: ms, by rw [l1]; simp,
-        ⟨rfl, rfl, rfl, ⟨ranges, B, t2, t3, h2, hmch, hmc.symm⟩, l2⟩, ⟨l3.inv, g1.trans l3.grown, by omega, fun P' hP' => ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+        ⟨rfl, rfl, rfl, ⟨ranges, B, t2, t3, h2, hmch, hmc.symm⟩, l2⟩, ⟨l3.inv, g1.trans l3.grown, by omega, fun P' hP' => ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
       · rw [hroots, l3.steps P' hP']
         rw [c2.steps P' (l3.grown.le.trans hP'), a6]
         simp only [foundIn, List.flatMap_append, List.foldl_append]
@@ -774,7 +806,7 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         have hcaps : ∀ u, UCheck.conds u ∈ checks.toList → CapVals P' u.caps := by
           intro u hu c hc
           rw [hchs] at hu
-          obtain ⟨g5, i', g6, _⟩ := c7 u hu c hc
+          obtain ⟨g5, i', g6, _⟩ := (c7 u hu).1 c hc
           exact ⟨Nat.lt_of_lt_of_le g5 hle1.1, i', by rw [hle1.get g5]; exact g6⟩
         unfold refIs mIs
         rw [hs, ← hav]
@@ -805,6 +837,28 @@ theorem sized_ok (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k) ∧ (lam k)
         have hav := ((hn a (by omega)).le h.prog hP' (g1.le.trans hle1)).val lam ρ hl
         rw [h3] at hav
         exact hsv.trans (hbm.trans (hM1 s len at_ n hav.symm h4 m (List.mem_of_getElem? hj)))
+      · intro P' hle
+        have hle1 := l3.grown.le.trans hle
+        refine ⟨⟨a, ha, rfl, CapsOrg.grow (c2.grown.le.trans hle1) fun c hc => ?_, fun u hu => (c7 u (by rw [← hchs]; exact hu)).2.grow hle1⟩,
+          ItemsOrg.slots (fun j hj => hslots j (by omega)) (l13 P' hle)⟩
+        obtain ⟨j, m, hj, rfl⟩ := hownmem c hc
+        exact ⟨(b3 j m hj).1, ⟨_, (b3 j m hj).2⟩, b4 j m hj⟩
+      · intro x hx P' hP' hle
+        have hle1 := l3.grown.le.trans hle
+        rcases List.mem_append.mp hx with hx | hx
+        · obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hx
+          rw [bindsOf, List.getElem?_mapIdx] at hj
+          cases hm : mcaps[j]? with
+          | none => rw [hm] at hj; cases hj
+          | some m =>
+            rw [hm] at hj; cases hj
+            obtain ⟨g3, g4⟩ := b3 j m hm
+            have g5 := c2.grown.le.trans hle1
+            refine ⟨a, ha, ⟨_, _, _, _, m.1, List.mem_cons_self, List.mem_of_getElem? hm⟩, fun v hv hk => ?_⟩
+            have : v = vs[j]! := key_inj hP' hv (Nat.lt_of_lt_of_le g3 g5.1) (by rw [hk, g5.get g3, g4])
+            rw [this, g5.get g3]; exact b4 j m hm
+        · obtain ⟨a', g1, ⟨bd, chs', caps', msg', t, g2, g3⟩, g4⟩ := l14 x hx P' hP' hle
+          exact ⟨a', g1, ⟨bd, chs', caps', msg', t, by rw [← hnm a' (by omega)]; exact List.mem_cons_of_mem _ g2, g3⟩, g4⟩
       · intro m hm c hc
         rcases List.mem_cons.mp hm with rfl | hm
         · obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp (show c ∈ mcaps from hc)

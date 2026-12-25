@@ -306,7 +306,6 @@ theorem placeRule_size {T : Types} {unit k : Nat} {td : TypeDef} {r : Rule} {s s
     replace h := badRule_ite h
     replace h := badRule_ite h
     replace h := badRule_ite h
-    obtain ⟨_, _, _, h⟩ := bind_ok h
     obtain ⟨st, _, h1, h⟩ := bind_ok h
     obtain ⟨rfl, -⟩ := pure_ok h
     have := forIn_array_inv (Inv := fun pre (st : Std.HashSet String × Bool × Array (Array Bound)) =>
@@ -317,7 +316,7 @@ theorem placeRule_size {T : Types} {unit k : Nat} {td : TypeDef} {r : Rule} {s s
       cases c with
       | case b conds off =>
         replace hr := badRule_ite hr
-        generalize Std.HashMap.get? _ b.tag = a at hr
+        generalize Option.filter _ (T.case? k b.tag) = a at hr
         cases a with
         | none => exact (badRule_bind hr).elim
         | some args =>
@@ -445,7 +444,7 @@ theorem loadTypeRule_ok {T : Types} {std : Thunk StdRules} {u : Nat} {file : Fil
         let some id := ids.get? k | badRule u d.off "the type isn't resolved"
         let { names, fns, defs, taken, rules, pats, own } := st
         let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
-        let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) a.steps else own) own
+        let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
         stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
         let closed := T.closed[id]!
         for e in r.examples do

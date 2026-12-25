@@ -902,13 +902,30 @@ def clause (n off : Nat) : P Clause := do
   punct ':'
   return .case b (← conds n clauseEnd n #[]) off
 
+/--
+The code of an error in an example's value: its own for a comment,
+whitespace, a string or a limit (rules.md §8.1, core §14); that it is no haus
+value otherwise is `schema-syntax`.
+-/
+def exampleCode (c : Code) : Code :=
+  match c with
+  | .expectedValue | .missingComma | .payloadNewline | .unexpectedCloser | .unclosedBracket | .nullLiteral | .booleanLiteral
+  | .bareIdentifier | .expectedKey | .uppercaseKey | .blockStringKey | .missingColon | .duplicateKey | .emptyPayload
+  | .invalidNumber | .unterminatedBytes | .bytesNotHex | .bytesOddDigits => .schemaSyntax
+  | c => c
+
+/-- The value of an example. -/
+def exampleValue (fuel : Nat) : P Value := fun s => match value fuel s with
+  | .error e s => .error { e with code := exampleCode e.code } s
+  | r => r
+
 /-- `( "ok" | "bad" ) value ( "," value )*`, as many as follow (rules.md §4.4). -/
 def examples (n : Nat) : Nat → Option Bool → Array Example → P (Array Example)
   | 0, _, _ => fail .outOfFuel "out of fuel"
   | k + 1, some ok, acc => do
     ws
     let off := (← get).off
-    let v ← value n
+    let v ← exampleValue n
     let acc := acc.push ⟨ok, v, off⟩
     if ← isNext ',' then
       adv 1

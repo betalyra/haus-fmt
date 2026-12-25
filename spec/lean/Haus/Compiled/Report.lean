@@ -23,7 +23,7 @@ def reportLines (S : Schema) : Array String := Id.run do
     if let some r := r then
       if r.tag.isSome then out := out.push s!"argument {d.id} - - {r.tagSteps}"
       for a in r.args do
-        if a.steps > 0 then out := out.push s!"argument {d.id} {a.tag} {showArgPath a.path} {a.steps}"
+        if a.steps > 0 then out := out.push s!"argument {d.id} {a.tag} {showArgPath a.path} {a.total}"
       for h : k in [0:r.uses.size] do
         let u := r.uses[k]
         out := out.push s!"use {d.id} {k} {u.nodes} {u.positions} {u.runs} {u.width}"

@@ -192,6 +192,173 @@ theorem uses_exist {P : Prog} (hP : ProgOk D P) {Lf : Key → Prop} {lam : Key �
         · exact hL k hk
         · obtain ⟨_, i, g4⟩ := hcv c hc; exact .inr ⟨i, g4⟩
 
+/-! ## Whose characters a value has (rules.md §7.5) -/
+
+/-- The characters of the argument that the characters of the value `v` come from; `L` gives those of each argument. -/
+def orgLen (P : Prog) (L : Nat → Nat) (v : Nat) : Nat := (P.vals[v]!.origin).elim 0 L
+
+/-- `ρ` gives each capture no more characters than the text it is taken from has, and an integer one none. -/
+def CapsText (ρ : String → V) (ms : List MItem) : Prop :=
+  ∀ arg bd chs caps msg, MItem.is arg bd chs caps msg ∈ ms → ∀ t iv n, (t, iv, n) ∈ caps → (ρ n).chars ≤ if iv.isSome then 0 else (ρ arg).chars
+
+theorem capVal_chars (s : String) (at_ : Array (Option Nat)) (t : Nat) (i : Bool) :
+    (capVal s.toList.toArray at_ t i).chars ≤ if i then 0 else s.length := by
+  unfold capVal
+  split
+  · dsimp only
+    cases i
+    · simp only [Bool.false_eq_true, ↓reduceIte, V.chars, Array.length_toList, Array.size_extract, List.size_toArray, String.length_toList]
+      omega
+    · simp [V.chars]
+  · simp [V.chars]
+
+/-- What a capture of a use took is a text of the argument it was matched with, or an integer. -/
+theorem useVals_chars {P : Prog} {av : Nat → V} {slots : Array Nat} {nA : Nat} (hav : ∀ a, VOk D (av a)) :
+    ∀ {its : List CItem'} {ms : List Matcher} {i : Nat} {v : V}, ItemsOrg P slots nA its → (i, v) ∈ useVals P av its ms →
+      ∃ (a u : Nat) (int : Bool), a < nA ∧ u < P.vals.size ∧ P.vals[u]!.key = .cap i ∧ P.vals[u]!.origin = (if int then none else some a) ∧
+        v.chars ≤ if int then 0 else (av slots[a]!).chars := by
+  intro its
+  induction its with
+  | nil => intro ms i v _ h; cases h
+  | cons it its ih =>
+    intro ms i v ho h
+    cases it with
+    | expr _ _ _ => exact ih ho h
+    | is arg B bound checks caps msg =>
+      obtain ⟨⟨a, h1, h2, _, h3⟩, h4⟩ := ho
+      rcases List.mem_append.mp h with h | h
+      · cases hv : av arg with
+        | text s len =>
+          rw [hv] at h; dsimp only at h
+          cases hr : ((ms.headD default).run s.toList).1 with
+          | none => rw [hr] at h; cases h
+          | some at_ =>
+            rw [hr] at h
+            obtain ⟨u, hu, h⟩ := List.mem_flatMap.mp h
+            cases u with
+            | range _ _ _ => cases h
+            | conds u =>
+              obtain ⟨c, hc, h⟩ := List.mem_map.mp h
+              cases h
+              obtain ⟨g1, ⟨j, g2⟩, g3⟩ := h3 u hu c (Array.mem_toList_iff.mp hc)
+              refine ⟨a, c.2.2, c.2.1, h1, g1, by rw [capNo, g2], g3, ?_⟩
+              have hl := hav arg
+              rw [hv] at hl
+              rw [← h2, hv]
+              have := capVal_chars s at_ c.1 c.2.1
+              simp only [V.chars]
+              rw [show len = s.length from hl]; exact this
+        | _ => rw [hv] at h; cases h
+      · exact ih h4 h
+
+theorem itemNos_org {P : Prog} {slots : Array Nat} {nA : Nat} : ∀ {its : List CItem'} {i : Nat}, ItemsOrg P slots nA its → i ∈ its.flatMap (itemNos P) →
+    ∃ (a u : Nat) (int : Bool), a < nA ∧ u < P.vals.size ∧ P.vals[u]!.key = .cap i ∧ P.vals[u]!.origin = if int then none else some a := by
+  intro its
+  induction its with
+  | nil => intro i _ h; cases h
+  | cons it its ih =>
+    intro i ho h
+    rw [List.flatMap_cons] at h
+    cases it with
+    | expr _ _ _ => exact ih ho (by simpa [itemNos] using h)
+    | is arg B bound checks caps msg =>
+      obtain ⟨⟨a, h1, _, h2, h3⟩, h4⟩ := ho
+      have own : ∀ (cs : Array (Nat × Bool × Nat)), CapsOrg P (some a) cs → i ∈ cs.toList.map (capNo P) → ∃ (a u : Nat) (int : Bool), a < nA ∧ u < P.vals.size ∧
+          P.vals[u]!.key = .cap i ∧ P.vals[u]!.origin = if int then none else some a := by
+        intro cs hcs h
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.mp h
+        obtain ⟨g1, ⟨j, g2⟩, g3⟩ := hcs c (Array.mem_toList_iff.mp hc)
+        exact ⟨a, c.2.2, c.2.1, h1, g1, by rw [capNo, g2], g3⟩
+      rcases List.mem_append.mp h with h | h
+      · rcases List.mem_append.mp h with h | h
+        · exact own caps h2 h
+        · obtain ⟨u, hu, h⟩ := List.mem_flatMap.mp h
+          cases u with
+          | range _ _ _ => cases h
+          | conds u => exact own u.caps (h3 u hu) h
+      · exact ih h4 h
+
+/--
+**A value has no more characters than the argument they come from** (rules.md
+§7.5): what an operation reads of a value it can read only of a text or number
+of an argument, or of a capture of it. Kinds see to that (`Orgs`): `if`
+chooses between integers and conditions only.
+-/
+theorem chars_le {P : Prog} (hP : ProgOk D P) (ho : Orgs P) {lam : Key → V} {L : Nat → Nat} {nA : Nat}
+    (hl : ∀ v, v < P.vals.size → (∃ i, P.vals[v]!.key = .arg i) ∨ (∃ i, P.vals[v]!.key = .cap i) →
+      (∀ a, P.vals[v]!.origin = some a → a < nA) ∧ (lam P.vals[v]!.key).chars ≤ orgLen P L v) :
+    ∀ v, v < P.vals.size → (∀ a, P.vals[v]!.origin = some a → a < nA) ∧ ((P.sem D.psets lam)[v]!).chars ≤ orgLen P L v := by
+  intro v
+  induction v using Nat.strongRecOn with
+  | _ v ih =>
+  intro hv
+  have hi := hP.info v _ (getElem?_of_lt hv)
+  rw [hP.sem_node lam hv]
+  unfold InfoOk at hi
+  unfold VInfo.at
+  cases hk : P.vals[v]!.key with
+  | arg i => have := hl v hv (.inl ⟨i, hk⟩); rw [hk] at this; exact this
+  | cap i => have := hl v hv (.inr ⟨i, hk⟩); rw [hk] at this; exact this
+  | num d =>
+    rw [hk] at hi
+    refine ⟨fun a ha => (by rw [hi.2.2] at ha; cases ha), ?_⟩
+    dsimp only; rw [hi.2.1]; exact Nat.zero_le _
+  | str d =>
+    rw [hk] at hi
+    obtain ⟨_, h2, s, _, h3⟩ := hi
+    refine ⟨fun a ha => (by rw [h2] at ha; cases ha), ?_⟩
+    dsimp only; rw [h3]; exact Nat.zero_le _
+  | op o =>
+    rw [hk] at hi
+    obtain ⟨h1, _, _, h4, _⟩ := hi
+    have hs : ∀ a ∈ o.operands, a < P.vals.size := fun a ha => Nat.lt_trans (h1 a ha) hv
+    dsimp only
+    cases o with
+    | dflt a d =>
+      have ha := ih a (h1 a (by simp [Op.operands])) (hs a (by simp [Op.operands]))
+      have hd := ih d (h1 d (by simp [Op.operands])) (hs d (by simp [Op.operands]))
+      have hd0 := (ho v _ hv hk).2 a d rfl
+      simp only [Op.origin] at h4
+      refine ⟨by rw [h4]; exact ha.1, ?_⟩
+      simp only [Op.run, orgLen, h4]
+      split
+      · have := hd.2; rw [orgLen, hd0] at this; exact Nat.le_trans this (Nat.zero_le _)
+      · exact ha.2
+    | ite c a b =>
+      have ha := ih a (h1 a (by simp [Op.operands])) (hs a (by simp [Op.operands]))
+      have hb := ih b (h1 b (by simp [Op.operands])) (hs b (by simp [Op.operands]))
+      obtain ⟨ha0, hb0⟩ := (ho v _ hv hk).1 c a b rfl
+      simp only [Op.origin] at h4
+      refine ⟨fun a ha => (by rw [h4] at ha; cases ha), ?_⟩
+      simp only [Op.run]
+      split
+      · have := ha.2; rw [orgLen, ha0] at this; exact Nat.le_trans this (Nat.zero_le _)
+      · have := hb.2; rw [orgLen, hb0] at this; exact Nat.le_trans this (Nat.zero_le _)
+    | len a | neg a | bin _ a b =>
+      simp only [Op.origin] at h4
+      refine ⟨fun a ha => (by rw [h4] at ha; cases ha), ?_⟩
+      simp only [Op.run]; split <;> exact Nat.zero_le _
+    | cmp _ a b =>
+      simp only [Op.origin] at h4
+      refine ⟨fun a ha => (by rw [h4] at ha; cases ha), ?_⟩
+      simp only [Op.run]; split <;> exact Nat.zero_le _
+    | _ =>
+      simp only [Op.origin] at h4
+      exact ⟨fun a ha => (by rw [h4] at ha; cases ha), Nat.zero_le _⟩
+
+/--
+What loading knows of the characters a clause's conditions read, `n` the
+number of names its binder binds (rules.md §7.5): the steps it has added up
+are those of the operations found, whose characters come from the arguments.
+-/
+structure Tallied (D : FileSt) (c : CSt) (its : List CItem') (named : Array Nat) (args : List Bound) : Prop where
+  prog : ProgOk D c.P
+  steps : c.steps = (foundIn (its.flatMap itemRoots)).foldl (addReads c.P) {}
+  found : FoundLt c.P (its.flatMap itemRoots)
+  items : ItemsOrg c.P named args.length its
+  args : ∀ (j : Nat) b, args[j]? = some b → named[j]! < c.P.vals.size ∧ c.P.vals[named[j]!]!.key = .arg j ∧
+    c.P.vals[named[j]!]!.origin = if b.reads then some j else none
+
 /-! ## The clause -/
 
 variable {call : Nat → List Inl → Inl} {str : Nat → String} {κ : String → Kind} {may : String → Bool} {ι : String → Option Iv} {env : Env}
@@ -218,6 +385,32 @@ theorem sized_names : ∀ {its : List KItem} {sz sz' : SizeSt} {b : List Bind}, 
       have : j < caps.size := by simpa [KItem.caps] using h2
       simp [bindsOf, ownCaps, KItem.caps, this]
 
+/-- What a run binds are the captures of its patterns, an interval for each that is an integer. -/
+theorem sized_ranges : ∀ {its : List KItem} {sz sz' : SizeSt} {b : List Bind}, Sized D env its sz sz' b →
+    ∀ x ∈ b, ∃ it ∈ its, ∃ c ∈ it.caps, c.name = x.1 ∧ c.range.isSome = x.2.2.isSome := by
+  intro its
+  induction its with
+  | nil => intro sz sz' b h x hx; obtain ⟨_, rfl⟩ := h; cases hx
+  | cons it its ih =>
+    intro sz sz' b h x hx
+    cases it with
+    | expr _ _ _ _ _ _ =>
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, h⟩ := h
+      obtain ⟨it, h1, h2⟩ := ih h x hx; exact ⟨it, List.mem_cons_of_mem _ h1, h2⟩
+    | is a p facts caps bound msg off =>
+      obtain ⟨_, _, _, _, _, _, ranges, _, _, B, _, _, _, _, b', _, hp, _, _, _, _, _, h, rfl⟩ := h
+      rcases List.mem_append.mp hx with hx | hx
+      · obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hx
+        rw [bindsOf, List.getElem?_mapIdx, ownCaps, List.getElem?_map] at hj
+        by_cases hjl : j < caps.size
+        · rw [List.getElem?_range hjl] at hj
+          cases hj
+          refine ⟨_, List.mem_cons_self, caps[j]!, ?_, rfl, ?_⟩
+          · rw [getElem!_pos caps j hjl]; exact Array.mem_toList_iff.mpr (Array.getElem_mem _)
+          · simp only [capIv, Option.isSome_map]; exact ((sizePat_data hp).2.2 j hjl).symm
+        · rw [List.getElem?_eq_none (by simp; omega)] at hj; cases hj
+      · obtain ⟨it, h1, h2⟩ := ih h x hx; exact ⟨it, List.mem_cons_of_mem _ h1, h2⟩
+
 theorem find_name {l : List (String × Option Iv × Key)} (h : (l.map (·.1)).Nodup) {x : String × Option Iv × Key} (hx : x ∈ l) :
     l.find? (fun y => y.1 == x.1) = some x := by
   induction l with
@@ -229,6 +422,52 @@ theorem find_name {l : List (String × Option Iv × Key)} (h : (l.map (·.1)).No
     · simp
     · have : y.1 ≠ x.1 := fun he => h.1 (he ▸ List.mem_map.mpr ⟨_, hx, rfl⟩)
       rw [beq_eq_false_iff_ne.mpr this]; exact ih h.2 hx
+
+/-- Values without a place get the next ones, in order. -/
+theorem puts_at {vals : Array VInfo} : ∀ (l : List Nat) {p : Placed}, l.Nodup → (∀ v ∈ l, p.place[v]? = none) →
+    ∀ (j v : Nat), l[j]? = some v → (l.foldl (Placed.put vals) p).place[v]? = some (p.init.size + j) := by
+  intro l
+  induction l with
+  | nil => intro p _ _ j v h; simp at h
+  | cons w l ih =>
+    intro p hn hp j v h
+    rw [List.nodup_cons] at hn
+    have hw := hp w List.mem_cons_self
+    have e : p.put vals w = { place := p.place.insert w p.init.size, init := p.init.push (vals[w]!.const.getD .absent) } := by
+      unfold Placed.put
+      rw [ite_eq_right (by rw [Std.HashMap.contains_eq_isSome_getElem?, hw]; simp)]
+    rw [List.foldl_cons, e]
+    have hrest : ∀ u ∈ l, (p.place.insert w p.init.size)[u]? = none := by
+      intro u hu
+      rw [Std.HashMap.getElem?_insert]
+      have : w ≠ u := fun he => hn.1 (he ▸ hu)
+      rw [ite_eq_right (by simpa using this)]
+      exact hp u (List.mem_cons_of_mem _ hu)
+    cases j with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at h; subst h
+      have keep : ∀ (l : List Nat) (q : Placed), q.place[w]? = some p.init.size → (l.foldl (Placed.put vals) q).place[w]? = some p.init.size := by
+        intro l
+        induction l with
+        | nil => intro q h; exact h
+        | cons u l ih =>
+          intro q h
+          refine ih _ ?_
+          unfold Placed.put
+          split
+          · exact h
+          · next hc =>
+            dsimp only
+            rw [Std.HashMap.getElem?_insert]
+            split
+            · next he =>
+              rw [beq_iff_eq] at he; subst he
+              rw [Std.HashMap.contains_eq_isSome_getElem?, h] at hc; simp at hc
+            · exact h
+      exact keep l _ (by simp)
+    | succ j =>
+      rw [ih hn.2 hrest j v (by simpa using h)]
+      simp; omega
 
 theorem find_key {b : List Bind} (h : (b.map (·.2.1)).Nodup) {x : Bind} (hx : x ∈ b) : b.find? (fun y => y.2.1 == x.2.1) = some x := by
   induction b with
@@ -261,20 +500,26 @@ Then there are the conditions `ms` with their calls written out, such that:
 -/
 theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {sc : SClause} {names : List String} {t t' : LoadSt FileSt}
     (ht : t.data = D) (h : sizeClause env tdOff kc t = .ok sc t') (hlen : (kc.clause.args kc.binds).length = names.length)
-    (hi : ItemsAre κ may D call str names.length names kc.items.toList) (hnd : (clauseNames names kc.items.toList).Nodup) :
+    (hi : ItemsAre κ may D call str names.length names kc.items.toList) (hnd : (clauseNames names kc.items.toList).Nodup)
+    (hκa : ∀ (j : Nat) b, (kc.clause.args kc.binds)[j]? = some b → κ names[j]! = .int ∨ κ names[j]! = .bool → b.reads = false)
+    (hκc : ∀ it ∈ kc.items.toList, ∀ c ∈ it.caps, κ c.name = .int ∨ κ c.name = .bool → c.range.isSome = true) :
     t'.data = D ∧ ∃ ms ι, Mean κ may D call str env names kc.items.toList ms ∧
       (∀ (j : Nat) b, (kc.clause.args kc.binds)[j]? = some b → ι names[j]! = b.iv) ∧ (sc.st.P.unfit = none ↔ ∀ m ∈ ms, m.Fits κ ι) ∧
+      Tallied D sc.st sc.out.toList sc.named (kc.clause.args kc.binds) ∧
       (∀ m ∈ ms, ∀ c ∈ m.caps, ι c.2.2 = c.2.1 ∧ ∃ it ∈ kc.items.toList, ∃ c' ∈ it.caps, c'.name = c.2.2 ∧ c'.range.isSome = c.2.1.isSome) ∧
-      ∀ {Ms : Array Matcher} {takes : (Nat → Nat) → Takes} {cl : RClause} {t1 t2 : LoadSt FileSt}, finish sc.st sc.out Ms sc.named takes t1 = .ok cl t2 →
-        ∃ place : Nat → Nat, cl.takes = takes place ∧ cl.ops = sc.st.ops ∧
-          (∀ j, j < names.length → place sc.named[j]! < cl.init.size) ∧
-          (∀ i j, i < names.length → j < names.length → place sc.named[i]! = place sc.named[j]! → i = j) ∧
+      ∀ {Ms : Array Matcher} {takes : (Nat → Option Nat) → Takes} {cl : RClause} {t1 t2 : LoadSt FileSt}, finish sc.st sc.out Ms sc.named takes t1 = .ok cl t2 →
+        ∃ place : Nat → Nat, cl.takes = takes (fun v => if (placesRead cl.items cl.init.size)[place v]! then some (place v) else none) ∧ cl.ops = sc.st.ops ∧
+          (∀ j, j < names.length → place sc.named[j]! < cl.init.size ∧ cl.init[place sc.named[j]!]! = .absent) ∧
+          (∀ j, j < names.length → place sc.named[j]! = j) ∧
           ∀ {sets : Array PSet}, (∀ (i : Nat) T, D.psets[i]? = some T → sets[i]? = some T) → ∀ (ρ : String → V) (vs : Array V),
             (∀ n, VOk D (ρ n) ∧ (ρ n).plain = ρ n) → MatchEnv ρ ms Ms.toList → vs.size = cl.init.size →
             (∀ j, j < names.length → vs[place sc.named[j]!]! = ρ names[j]!) →
             (∀ i, (∀ j, j < names.length → i ≠ place sc.named[j]!) → vs[i]! = cl.init[i]!) →
             ∃ lam n, (∀ j, j < names.length → lam (.arg j) = ρ names[j]!) ∧ Gives (cl.run sets vs) (mItems ρ ms Ms.toList) n ∧
-              n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList := by
+              n ≤ sc.st.ops + itemsChars sc.st.P.vals (sc.st.P.sem D.psets lam) sc.out.toList Ms.toList ∧
+              ((∀ (j : Nat) b, (kc.clause.args kc.binds)[j]? = some b → b.reads = false → (ρ names[j]!).chars = 0) → CapsText ρ ms →
+                ∀ v, v < sc.st.P.vals.size → (∀ a, sc.st.P.vals[v]!.origin = some a → a < names.length) ∧
+                  ((sc.st.P.sem D.psets lam)[v]!).chars ≤ orgLen sc.st.P (fun a => (ρ names[a]!).chars) v) := by
   unfold sizeClause at h
   dsimp only at h
   generalize hargs : kc.clause.args kc.binds = args at *
@@ -290,12 +535,14 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
   have hnsz : named.size = names.length := by rw [← Array.length_toList, hnamed, a6, hlen]
   obtain ⟨hd, b, hs⟩ := sizeItems_sized ht h1
   -- What each name stands for.
-  have hnv : ∀ (j : Nat) c, args[j]? = some c → named[j]! < P0.vals.size ∧ P0.vals[named[j]!]!.key = .arg j ∧ P0.iv named[j]! = c.iv := by
+  have hnv : ∀ (j : Nat) c, args[j]? = some c → named[j]! < P0.vals.size ∧ P0.vals[named[j]!]!.key = .arg j ∧ P0.iv named[j]! = c.iv ∧
+      P0.vals[named[j]!]!.origin = if c.reads then some j else none := by
     intro j c hj
-    obtain ⟨v, w, l1, l2, l3, l4, _⟩ := a7 j c hj
+    obtain ⟨v, w, l1, l2, l3, l4, l5⟩ := a7 j c hj
     have e : named[j]! = v := by rw [← hnamed] at l1; exact getElem!_of_getElem? (by simpa using l1)
     rw [e]
-    exact ⟨lt_of_getElem? l2, by rw [getElem!_of_getElem? l2, l3, Nat.zero_add], by rw [Prog.iv, getElem!_of_getElem? l2, l4]⟩
+    exact ⟨lt_of_getElem? l2, by rw [getElem!_of_getElem? l2, l3, Nat.zero_add], by rw [Prog.iv, getElem!_of_getElem? l2, l4],
+      by rw [getElem!_of_getElem? l2, l5, Nat.zero_add]⟩
   have hargj : ∀ j, j < names.length → ∃ c, args[j]? = some c := fun j hj => ⟨_, List.getElem?_eq_getElem (by omega)⟩
   -- The intervals of all names, by name.
   let all : List (String × Option Iv × Key) := (names.zip args).map (fun x => (x.1, x.2.iv, .arg 0)) ++ b.map fun x => (x.1, x.2.2, x.2.1)
@@ -323,20 +570,30 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
     (∀ j, j < names.length → lam (.arg j) = ρ names[j]!) ∧ ∀ x ∈ b, lam x.2.1 = ρ x.1
   have hinv : CInv D ({ P := P0, ops := match kc.clause with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0 } : CSt) :=
     ⟨a1, Nat.zero_le _, fun v i hv hk => (by obtain ⟨j, h, _⟩ := a4 v _ hv rfl; rw [hk] at h; cases h), fun v hv => (by simp at hv)⟩
-  have hnames : NamesAre D ι A P0 names named := by
+  have hnames : NamesAre D κ ι A P0 names named := by
     intro j hj
     obtain ⟨c, hc⟩ := hargj j hj
-    obtain ⟨l1, l2, l3⟩ := hnv j c hc
-    refine ⟨l1, by rw [l3]; exact (hιa j c hc).symm, by rw [Prog.lit, l2]; rfl, fun lam ρ ha => ?_⟩
+    obtain ⟨l1, l2, l3, l4⟩ := hnv j c hc
+    refine ⟨l1, fun hk => by rw [l4, hκa j c hc hk]; rfl, by rw [l3]; exact (hιa j c hc).symm, by rw [Prog.lit, l2]; rfl, fun lam ρ ha => ?_⟩
     rw [sem_leaf a1 lam l1 l2 (.inl ⟨j, rfl⟩), (ha.1 _).2, ha.2.1 j hj]; rfl
   have harg0 : ∀ j, j < names.length → P0.vals[named[j]!]!.key = .arg j := fun j hj => by
     obtain ⟨c, hc⟩ := hargj j hj; exact (hnv j c hc).2.1
-  obtain ⟨new, ms, l1, l2, l3, _, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l12⟩ := sized_ok (κ := κ) (may := may) (ι := ι) (A := A) (nA := names.length)
+  obtain ⟨new, ms, l1, l2, l3, l4, l5, l6, ⟨l7, l7n⟩, l8, l9, l10, l11, l13, l14, l12⟩ := sized_ok (κ := κ) (may := may) (ι := ι) (A := A) (nA := names.length)
     (fun lam ρ h => h.1) hpm hs hinv hnsz hnames (fun f args r hr => by simp at hr) hi (Nat.le_refl _) (fun j hj => ⟨j, harg0 j hj⟩)
     (fun x hx => ⟨hιb x hx, fun lam ρ h => by rw [(h.1 _).2]; exact h.2.2 x hx⟩)
+    (fun x hx hk => by
+      obtain ⟨it, g1, c, g2, g3, g4⟩ := sized_ranges hs x hx
+      rw [← g4]; exact hκc it g1 c g2 (by rw [g3]; exact hk))
   have l1 : sz.out.toList = new := by simpa using l1
   dsimp only at l3 l5 l6 l8 l9
-  refine ⟨hd, ms, ι, l2, hιa, by rw [l6, a3]; simp, fun m hm c hc => ?_, ?_⟩
+  have hP := l3.inv.prog
+  have hle := l3.grown.le
+  have hO : Orgs sz.st.P := l3.grown.orgs fun v o hv hk => (by obtain ⟨j, h, _⟩ := a4 v _ hv rfl; rw [hk] at h; cases h)
+  have hT : Tallied D sz.st sz.out.toList named args := by
+    refine ⟨hP, by rw [l1]; exact l3.steps _ (.refl _), by rw [l1]; exact l4, by rw [l1, hlen]; exact l13 _ (.refl _), fun j c hj => ?_⟩
+    obtain ⟨g1, g2, _, g3⟩ := hnv j c hj
+    exact ⟨Nat.lt_of_lt_of_le g1 hle.1, by rw [hle.get g1]; exact g2, by rw [hle.get g1]; exact g3⟩
+  refine ⟨hd, ms, ι, l2, hιa, by rw [l6, a3]; simp, hT, fun m hm c hc => ?_, ?_⟩
   · obtain ⟨⟨x, g1, g2, g3⟩, g4⟩ := l12 m hm c hc
     exact ⟨by rw [← g2, ← g3]; exact hιb x g1, g4⟩
   intro Ms takes cl t1 t2 hf
@@ -350,14 +607,12 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
   rw [hit] at hf
   obtain ⟨rfl, _⟩ := pure_ok hf
   dsimp only
-  have hP := l3.inv.prog
   obtain ⟨p1, p2, p3⟩ := puts_ok (vals := sz.st.P.vals) named.toList (p := {}) ⟨fun v i h => by simp at h, fun v w i h => by simp at h⟩
   obtain ⟨rits, q1, q2⟩ := placedItems_ok _ hit
   have q1 : out.toList = rits := by simpa using q1
   rw [l1] at q2
   let L0 : Key → Prop := fun k => ∃ j, j < names.length ∧ k = .arg j
   let Lf : Key → Prop := fun k => L0 k ∨ ∃ x ∈ b, x.2.1 = k
-  have hle := l3.grown.le
   have hnl : ∀ j, j < names.length → named[j]! < sz.st.P.vals.size ∧ sz.st.P.vals[named[j]!]!.key = .arg j := by
     intro j hj
     have := (hnames j hj).lt
@@ -369,15 +624,26 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
   obtain ⟨r1, r2⟩ := placedItems_le p1 F q2
   have hhas : ∀ j, j < names.length → ∃ i, q.place[named[j]!]? = some i := fun j hj =>
     (p3 named[j]! (by simp [show j < named.size by omega])).le r2
-  refine ⟨q.at, rfl, rfl, fun j hj => ?_, fun i j hi' hj he => ?_, ?_⟩
-  · obtain ⟨i, hi⟩ := hhas j hj; rw [Placed.at_eq hi]; exact (r1.get _ _ hi).1
-  · obtain ⟨u, hu⟩ := hhas i hi'
-    obtain ⟨w, hw⟩ := hhas j hj
-    rw [Placed.at_eq hu, Placed.at_eq hw] at he
-    subst he
-    have h3 := (hnl i hi').2
-    rw [r1.inj _ _ _ hu hw, (hnl j hj).2] at h3
-    cases h3; rfl
+  refine ⟨q.at, rfl, rfl, fun j hj => ?_, fun j hj => ?_, ?_⟩
+  · obtain ⟨i, hi⟩ := hhas j hj
+    obtain ⟨g1, g2⟩ := r1.get _ _ hi
+    rw [Placed.at_eq hi]
+    refine ⟨g1, g2.trans ?_⟩
+    obtain ⟨g3, g4⟩ := hnl j hj
+    have h3 := hP.info _ _ (getElem?_of_lt g3)
+    unfold InfoOk at h3
+    rw [g4] at h3
+    rw [h3]; rfl
+  · have hnd : named.toList.Nodup := by
+      rw [List.nodup_iff_pairwise_ne, List.pairwise_iff_getElem]
+      intro i j hi hj hij he
+      have e1 : named[i]! = named.toList[i] := by simp [show i < named.size by simpa using hi]
+      have e2 : named[j]! = named.toList[j] := by simp [show j < named.size by simpa using hj]
+      have h3 := (hnl i (by simp at hi; omega)).2
+      rw [e1, he, ← e2, (hnl j (by simp at hj; omega)).2] at h3
+      cases h3; omega
+    have := puts_at (vals := sz.st.P.vals) named.toList (p := {}) hnd (by simp) j named[j]! (by simp [show j < named.size by omega])
+    rw [Placed.at_eq (r2.place _ _ this)]; simp
   intro sets hsets ρ vs hρ hM hvs hva hvi
   -- The captures' values: of the clause by name, of the uses by number.
   let av : Nat → V := fun a => match sz.st.P.vals[a]!.key with | .arg j => ρ names[j]! | _ => .absent
@@ -488,10 +754,64 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
       cases e3
       rw [key_inj hP e1 (hnl _ hj).1 (e2.trans (hnl _ hj).2.symm)]
       exact p3 _ (by simp [show i < named.size by omega])) hMA
-  refine ⟨lam, n, fun _ _ => rfl, ?_, ?_⟩
+  refine ⟨lam, n, fun _ _ => rfl, ?_, ?_, fun hr hct => chars_le hP hO fun v hv hk => ?_⟩
   · unfold RClause.run
     rw [q1, ← l10 sz.st.P hP (.refl _) lam ρ hAl Ms.toList hMA]; exact g1
   · rw [l1]; omega
+  · rcases hk with ⟨i, hk⟩ | ⟨i, hk⟩
+    · -- An argument: one that the binder binds.
+      have hv0 := l3.grown.args v i hv hk
+      dsimp only at hv0
+      obtain ⟨j, h3, h4⟩ := a4 v _ hv0 rfl
+      rw [← hle.get hv0, hk] at h3; cases h3
+      have hj : i < names.length := by omega
+      obtain ⟨c, hc⟩ := hargj i hj
+      obtain ⟨g1, g2, g3⟩ := hT.args i c hc
+      have e : v = named[i]! := key_inj hP hv g1 (hk.trans g2.symm)
+      rw [orgLen, hk, e, g3]
+      show _ ∧ (ρ names[i]!).chars ≤ _
+      cases hcr : c.reads with
+      | true => exact ⟨fun a ha => by simp at ha; omega, Nat.le_refl _⟩
+      | false => exact ⟨fun a ha => by simp at ha, by rw [hr i c hc hcr]; exact Nat.zero_le _⟩
+    · rw [orgLen, hk]
+      simp only [lam]
+      cases hf : b.find? fun x => x.2.1 == .cap i with
+      | some x =>
+        have hx := List.mem_of_find?_eq_some hf
+        have hxi : x.2.1 = .cap i := by simpa using List.find?_some hf
+        obtain ⟨a, g1, ⟨bd, chs, caps, msg, t, g2, g3⟩, g4⟩ := l14 x hx sz.st.P hP (.refl _)
+        rw [g4 v hv (by rw [hk, hxi])]
+        have := hct _ _ _ _ _ g2 _ _ _ g3
+        cases hs : x.2.2.isSome with
+        | true => rw [hs] at this; exact ⟨fun a ha => by simp at ha, this⟩
+        | false => rw [hs] at this; exact ⟨fun a' ha => by simp at ha; omega, this⟩
+      | none =>
+        cases hl : (useVals sz.st.P av new Ms.toList).lookup i with
+        | none =>
+          refine ⟨?_, Nat.zero_le _⟩
+          intro a ha
+          have hi := l3.inv.caps v i hv hk
+          obtain ⟨a', u, int, g1, g2, g3, g4⟩ := itemNos_org (l13 _ (.refl _)) (i := i) (by
+            rw [l9 _ (.refl _)]; exact List.mem_range'.mpr ⟨i, by simp; omega, by simp⟩)
+          rw [key_inj hP hv g2 (hk.trans g3.symm), g4] at ha
+          cases int <;> simp at ha
+          omega
+        | some w =>
+          have hm : (i, w) ∈ useVals sz.st.P av new Ms.toList := by
+            obtain ⟨l1, l2, h, _⟩ := List.lookup_eq_some_iff.mp hl
+            rw [h]; simp
+          have hav' : ∀ a, VOk D (av a) := by
+            intro a; simp only [av]; split
+            · exact (hρ _).1
+            · trivial
+          obtain ⟨a, u, int, g1, g2, g3, g4, g5⟩ := useVals_chars hav' (l13 _ (.refl _)) hm
+          have e : v = u := key_inj hP hv g2 (hk.trans g3.symm)
+          have ha : av named[a]! = ρ names[a]! := by simp only [av, (hnl a g1).2]
+          rw [ha] at g5
+          rw [e, g4]
+          cases int with
+          | true => exact ⟨fun a ha => by simp at ha, g5⟩
+          | false => exact ⟨fun a' ha => by simp at ha; omega, g5⟩
 
 /-- A condition that loads has the kinds its places ask for, in every part (rules.md §6.1). -/
 theorem BodyIs.wk {names : List String} {body : Array RNode} {free : Array Bool} {x : Inl} (h : BodyIs κ may D call str names body free x) :

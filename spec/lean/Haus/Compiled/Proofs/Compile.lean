@@ -20,8 +20,10 @@ The value `v` of a program is the expression `x`: in its interval (`ι` those
 of the names), as a literal, and in what it computes, whenever the arguments
 and captures `lam` are the values `ρ` of the names (`A`).
 -/
-structure Den (D : FileSt) (ι : String → Option Iv) (A : (Key → V) → (String → V) → Prop) (P : Prog) (v : Nat) (x : Inl) : Prop where
+structure Den (D : FileSt) (κ : String → Kind) (ι : String → Option Iv) (A : (Key → V) → (String → V) → Prop) (P : Prog) (v : Nat) (x : Inl) : Prop where
   lt : v < P.vals.size
+  /-- An integer or a condition, by the kinds `κ` of the names, has none of an argument's characters. -/
+  org : x.kind κ = .int ∨ x.kind κ = .bool → P.vals[v]!.origin = none
   iv : P.iv v = x.iv ι
   lit : P.lit v = x.lit?
   val : ∀ lam ρ, A lam ρ → (P.sem D.psets lam)[v]!.plain = x.eval ρ
@@ -64,57 +66,58 @@ theorem Within.mono {P : Prog} {L L' : Key → Prop} (h : ∀ k, L k → L' k) {
   | str h1 h2 => exact .str h1 h2
   | op h1 h2 _ ih => exact .op h1 h2 ih
 
-variable {D : FileSt} {ι : String → Option Iv} {A : (Key → V) → (String → V) → Prop}
+variable {D : FileSt} {κ : String → Kind} {ι : String → Option Iv} {A : (Key → V) → (String → V) → Prop}
 
 theorem lit_get {P P' : Prog} {v : Nat} (h : P'.vals[v]! = P.vals[v]!) : P'.lit v = P.lit v := by simp only [Prog.lit, h]
 
-theorem Den.le {P P' : Prog} (hP : ProgOk D P) (hP' : ProgOk D P') (hl : P.Le P') {v : Nat} {x : Inl} (h : Den D ι A P v x) :
-    Den D ι A P' v x :=
-  ⟨Nat.lt_of_lt_of_le h.lt hl.1, by rw [Prog.iv, hl.get h.lt]; exact h.iv, by rw [lit_get (hl.get h.lt)]; exact h.lit,
+theorem Den.le {P P' : Prog} (hP : ProgOk D P) (hP' : ProgOk D P') (hl : P.Le P') {v : Nat} {x : Inl} (h : Den D κ ι A P v x) :
+    Den D κ ι A P' v x :=
+  ⟨Nat.lt_of_lt_of_le h.lt hl.1, fun hk => by rw [hl.get h.lt]; exact h.org hk, by rw [Prog.iv, hl.get h.lt]; exact h.iv, by rw [lit_get (hl.get h.lt)]; exact h.lit,
     fun lam ρ ha => by rw [hP.sem_le hP' hl lam v h.lt]; exact h.val lam ρ ha⟩
 
 theorem Den.back {P P' : Prog} (hP : ProgOk D P) (hP' : ProgOk D P') (hl : P.Le P') {v : Nat} {x : Inl} (hv : v < P.vals.size)
-    (h : Den D ι A P' v x) : Den D ι A P v x :=
-  ⟨hv, by rw [← h.iv, Prog.iv, Prog.iv, hl.get hv], by rw [← h.lit, lit_get (hl.get hv)],
+    (h : Den D κ ι A P' v x) : Den D κ ι A P v x :=
+  ⟨hv, fun hk => by rw [← hl.get hv]; exact h.org hk, by rw [← h.iv, Prog.iv, Prog.iv, hl.get hv], by rw [← h.lit, lit_get (hl.get hv)],
     fun lam ρ ha => by rw [← hP.sem_le hP' hl lam v hv]; exact h.val lam ρ ha⟩
 
 /-- A call stands for its body's value: its arguments are only checked. -/
-theorem Den.callInl {P : Prog} {v : Nat} {x : Inl} (args : List Inl) (h : Den D ι A P v x) : Den D ι A P v (callInl args x) :=
-  ⟨h.lt, by rw [callInl_iv]; exact h.iv, by rw [callInl_lit]; exact h.lit, fun lam ρ ha => by rw [callInl_eval]; exact h.val lam ρ ha⟩
+theorem Den.callInl {P : Prog} {v : Nat} {x : Inl} (args : List Inl) (h : Den D κ ι A P v x) : Den D κ ι A P v (callInl args x) :=
+  ⟨h.lt, by rw [callInl_kind]; exact h.org, by rw [callInl_iv]; exact h.iv, by rw [callInl_lit]; exact h.lit, fun lam ρ ha => by rw [callInl_eval]; exact h.val lam ρ ha⟩
 
 /-- A number literal is what is written, whichever literal of that value came first. -/
 theorem Den.num {P : Prog} (hP : ProgOk D P) {r : Nat} {d : Dec} (h : ∃ w, P.vals[r]? = some w ∧ w.key = .num d.dnum) :
-    Den D ι A P r (.num d) := by
+    Den D κ ι A P r (.num d) := by
   obtain ⟨w, h1, h2⟩ := h
   have hi := hP.info r w h1
   unfold InfoOk at hi
   rw [h2] at hi
   have hw := getElem!_of_getElem? h1
-  refine ⟨lt_of_getElem? h1, by rw [Prog.iv, hw]; exact hi.1, by rw [Prog.lit, hw, h2, hi.2.1]; rfl, fun lam ρ _ => ?_⟩
+  refine ⟨lt_of_getElem? h1, fun _ => by rw [hw]; exact hi.2.2, by rw [Prog.iv, hw]; exact hi.1, by rw [Prog.lit, hw, h2, hi.2.1]; rfl, fun lam ρ _ => ?_⟩
   rw [hP.sem_const lam r (lt_of_getElem? h1) _ (by rw [Prog.const, hw]; exact hi.2.1)]; rfl
 
 theorem Den.str {P : Prog} (hP : ProgOk D P) {r id : Nat} {s : String} (hs : D.strs[id]? = some (s, s.length))
-    (h : ∃ w, P.vals[r]? = some w ∧ w.key = .str id) : Den D ι A P r (.str s) := by
+    (h : ∃ w, P.vals[r]? = some w ∧ w.key = .str id) : Den D κ ι A P r (.str s) := by
   obtain ⟨w, h1, h2⟩ := h
   have hi := hP.info r w h1
   unfold InfoOk at hi
   rw [h2] at hi
-  obtain ⟨h3, _, s', h4, h5⟩ := hi
+  obtain ⟨h3, h6, s', h4, h5⟩ := hi
   rw [hs] at h4; cases h4
   have hw := getElem!_of_getElem? h1
-  refine ⟨lt_of_getElem? h1, by rw [Prog.iv, hw]; exact h3, by rw [Prog.lit, hw, h2]; rfl, fun lam ρ _ => ?_⟩
+  refine ⟨lt_of_getElem? h1, fun _ => by rw [hw]; exact h6, by rw [Prog.iv, hw]; exact h3, by rw [Prog.lit, hw, h2]; rfl, fun lam ρ _ => ?_⟩
   rw [hP.sem_const lam r (lt_of_getElem? h1) _ (by rw [Prog.const, hw]; exact h5)]; rfl
 
 /-- An operation is what its operands make. -/
 theorem Den.op {P : Prog} (hP : ProgOk D P) {r : Nat} {o : Op} {x : Inl} (h : ∃ w, P.vals[r]? = some w ∧ w.key = .op o)
     (hiv : o.interval P.iv P.lit = x.iv ι) (hl : x.lit? = none)
-    (hv : ∀ lam ρ, A lam ρ → (o.run D.psets ((P.sem D.psets lam)[·]!)).plain = x.eval ρ) : Den D ι A P r x := by
+    (ho : x.kind κ = .int ∨ x.kind κ = .bool → (o.origin fun a => P.vals[a]!.origin) = none)
+    (hv : ∀ lam ρ, A lam ρ → (o.run D.psets ((P.sem D.psets lam)[·]!)).plain = x.eval ρ) : Den D κ ι A P r x := by
   obtain ⟨w, h1, h2⟩ := h
   have hi := hP.info r w h1
   unfold InfoOk at hi
   rw [h2] at hi
   have hw := getElem!_of_getElem? h1
-  refine ⟨lt_of_getElem? h1, by rw [Prog.iv, hw, hi.2.1]; exact hiv, by rw [Prog.lit, hw, h2, hl], fun lam ρ ha => ?_⟩
+  refine ⟨lt_of_getElem? h1, fun hk => by rw [hw, hi.2.2.2.1]; exact ho hk, by rw [Prog.iv, hw, hi.2.1]; exact hiv, by rw [Prog.lit, hw, h2, hl], fun lam ρ ha => ?_⟩
   rw [hP.sem_node lam (lt_of_getElem? h1), hw, VInfo.at, h2]
   exact hv lam ρ ha
 
@@ -130,9 +133,9 @@ def NodeOk (κ : String → Kind) (ι : String → Option Iv) (A : (Key → V) �
   ProgOk D P' ∧ P.Le P' ∧ r < P'.vals.size ∧
     (∀ L : Key → Prop, (∀ j, j < ns → Within P L slots[j]!) → (∀ a ∈ body[i]!.kids, Within P L vals[a]!) → Within P' L r) ∧
     ∃ ok : Prop, (P'.unfit = none ↔ P.unfit = none ∧ ok) ∧ ∀ (slot : Nat → Inl) (X : Array Inl),
-      (∀ j, j < ns → Den D ι A P slots[j]! (slot j)) → (∀ a ∈ body[i]!.kids, Den D ι A P vals[a]! X[a]!) →
+      (∀ j, j < ns → Den D κ ι A P slots[j]! (slot j)) → (∀ a ∈ body[i]!.kids, Den D κ ι A P vals[a]! X[a]!) →
       X[i]! = nodeInl call str slot X body[i]! →
-      Den D ι A P' r X[i]! ∧ (ok ↔ NodeFits κ ι D call str X body free i)
+      Den D κ ι A P' r X[i]! ∧ (ok ↔ NodeFits κ ι D call str X body free i)
 
 def ELit.inl : ELit → Inl
   | .num d => .num d
@@ -151,19 +154,20 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
   have op : ∀ {o : Op}, (∀ a ∈ o.operands, a < P.vals.size) → (∀ a s, o = .set a s → ∃ S, D.psets[s]? = some S) →
       P.op D.psets o = (r, P') →
       (∀ L : Key → Prop, (∀ j, j < ns → Within P L slots[j]!) → (∀ a ∈ body[i]!.kids, Within P L vals[a]!) → ∀ a ∈ o.operands, Within P L a) →
-      (∀ (slot : Nat → Inl) (X : Array Inl), (∀ j, j < ns → Den D ι A P' slots[j]! (slot j)) →
-        (∀ a ∈ body[i]!.kids, Den D ι A P' vals[a]! X[a]!) → X[i]! = nodeInl call str slot X body[i]! →
+      (∀ (slot : Nat → Inl) (X : Array Inl), (∀ j, j < ns → Den D κ ι A P' slots[j]! (slot j)) →
+        (∀ a ∈ body[i]!.kids, Den D κ ι A P' vals[a]! X[a]!) → X[i]! = nodeInl call str slot X body[i]! →
         o.interval P'.iv P'.lit = (nodeInl call str slot X body[i]!).iv ι ∧ (nodeInl call str slot X body[i]!).lit? = none ∧
         (∀ lam ρ, A lam ρ → (o.run D.psets ((P'.sem D.psets lam)[·]!)).plain = (nodeInl call str slot X body[i]!).eval ρ) ∧
         (IvFits ((nodeInl call str slot X body[i]!).iv ι) ↔ NodeFits κ ι D call str X body free i)) →
+      (hor : ∀ f, o.origin f = none := by intro _; rfl) →
       NodeOk κ ι A D call str P P' slots vals body free ns i r := by
-    intro o h1 h2 h3 h4 h5
+    intro o h1 h2 h3 h4 h5 hor
     obtain ⟨g1, g2, g3, g4⟩ := op_prog hP h1 h2 h3
     refine ⟨g1, g2, lt_of_getElem? g3.choose_spec.1, fun L hL hK => .of_op g3 fun a ha => (h4 L hL hK a ha).le g2, _, g4,
       fun slot X hS hX hx => ?_⟩
     obtain ⟨k1, k2, k3, k4⟩ := h5 slot X (fun j hj => (hS j hj).le hP g1 g2) (fun a ha => (hX a ha).le hP g1 g2) hx
     rw [hx]
-    have d := Den.op g1 g3 k1 k2 k3
+    have d := Den.op (κ := κ) g1 g3 k1 k2 (fun _ => hor _) k3
     exact ⟨d, by rw [d.iv]; exact k4⟩
   have ok : ∀ {lam ρ}, A lam ρ → ProgOk D P' → ∀ v, v < P'.vals.size → VOk D (P'.sem D.psets lam)[v]! :=
     fun ha hP' v hv => hP'.sem_ok (hA _ _ ha) v hv
@@ -173,7 +177,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
   | num d =>
     rw [hn] at h
     obtain ⟨g1, g2, g3, g4⟩ := num_prog hP h
-    have d := Den.num (ι := ι) (A := A) g1 g3
+    have d := Den.num (κ := κ) (ι := ι) (A := A) g1 g3
     unfold NodeOk NodeFits
     rw [hn]
     refine ⟨g1, g2, d.lt, fun L _ _ => ?_, _, g4, fun slot X _ _ hx => ⟨by rw [hx]; exact d, Iff.rfl⟩⟩
@@ -184,7 +188,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     obtain ⟨s, hs'⟩ := hw
     rw [show nodeValue D.psets D.strs P slots vals free[i]! (.str id) = P.str id D.strs[id]! from rfl, getElem!_of_getElem? hs'] at h
     obtain ⟨g1, g2, g3, g4⟩ := str_prog hP hs' h
-    have d := Den.str (ι := ι) (A := A) g1 hs' g3
+    have d := Den.str (κ := κ) (ι := ι) (A := A) g1 hs' g3
     unfold NodeOk NodeFits
     rw [hn]
     refine ⟨g1, g2, d.lt, fun L _ _ => ?_, True, by rw [g4]; simp, fun slot X _ _ hx => ⟨?_, Iff.rfl⟩⟩
@@ -299,7 +303,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     | mk dv P1 =>
     rw [hl] at h
     -- The literal first.
-    have lit : ProgOk D P1 ∧ P.Le P1 ∧ (∀ L, Within P1 L dv) ∧ Den D ι A P1 dv d.inl ∧
+    have lit : ProgOk D P1 ∧ P.Le P1 ∧ (∀ L, Within P1 L dv) ∧ Den D κ ι A P1 dv d.inl ∧
         (P1.unfit = none ↔ P.unfit = none ∧ d.Fits) := by
       cases d with
       | num d =>
@@ -329,8 +333,8 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
       · exact (g3 L).le k2
     · have hS := (hS j hw.1).le hP k1 hle
       have hd := g4.le g1 k1 k2
-      have den : Den D ι A P' r (nodeInl call str slot X (.dflt j d id)) := by
-        refine Den.op k1 k3 ?_ rfl fun lam ρ hl => ?_
+      have den : Den D κ ι A P' r (nodeInl call str slot X (.dflt j d id)) := by
+        refine Den.op k1 k3 ?_ rfl hS.org fun lam ρ hl => ?_
         · simp only [Op.interval, nodeInl, Inl.iv, hS.iv, hd.iv, hull?]
           cases d <;> rfl
         · have e1 := hS.val lam ρ hl
@@ -343,9 +347,235 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
       rw [hx]
       exact ⟨den, by rw [den.iv]⟩
 
+/-! ## Where the characters of a value come from (rules.md §7.5) -/
+
+/-- An operation that chooses between values chooses none with an argument's characters, but for the capture in `x ?? d`. -/
+def Orgs (P : Prog) : Prop := ∀ v o, v < P.vals.size → P.vals[v]!.key = .op o →
+  (∀ c a b, o = .ite c a b → P.vals[a]!.origin = none ∧ P.vals[b]!.origin = none) ∧ ∀ a d, o = .dflt a d → P.vals[d]!.origin = none
+
+/-- What a value makes new in a program: nothing but itself. -/
+theorem add_only {P P' : Prog} {v : VInfo} {r : Nat} (h : P.add v = (r, P')) :
+    ∀ u, u < P'.vals.size → u < P.vals.size ∨ P'.vals[u]!.key = v.key := by
+  unfold Prog.add at h
+  split at h
+  · cases h; exact fun _ hu => .inl hu
+  · cases h
+    intro u hu
+    dsimp only at hu ⊢
+    by_cases hlt : u < P.vals.size
+    · exact .inl hlt
+    · have : u = P.vals.size := by simp at hu; omega
+      subst this; rw [getElem!_push_eq]; exact .inr rfl
+
+theorem op_only {sets : Array PSet} {P P' : Prog} {o : Op} {r : Nat} (h : P.op sets o = (r, P')) :
+    ∀ u, u < P'.vals.size → u < P.vals.size ∨ P'.vals[u]!.key = .op o := by
+  cases hi : P.ids[Key.op o]? with
+  | some i =>
+    unfold Prog.op at h
+    rw [Std.HashMap.get?_eq_getElem?, hi] at h
+    cases h; exact fun _ hu => .inl hu
+  | none =>
+    rw [Prog.op_new hi] at h
+    split at h
+    · split at h
+      · exact add_only h
+      · exact add_only (P := { P with unfit := some "an integer expression may not fit 64 bits" }) h
+    · exact add_only h
+
+theorem num_only {P P' : Prog} {d : Dec} {free : Bool} {r : Nat} (h : P.num d free = (r, P')) :
+    ∀ u, u < P'.vals.size → u < P.vals.size ∨ P'.vals[u]!.key = .num d.dnum := by
+  unfold Prog.num at h
+  dsimp only at h
+  split at h
+  · exact add_only h
+  · exact add_only (P := { P with unfit := some "a number literal that doesn't fit 64 bits" }) h
+
+theorem Orgs.grow {P P' : Prog} (hP : ProgOk D P) (hl : P.Le P') (h : Orgs P)
+    (hn : ∀ u o, u < P'.vals.size → ¬ u < P.vals.size → P'.vals[u]!.key = .op o →
+      (∀ c a b, o = .ite c a b → P'.vals[a]!.origin = none ∧ P'.vals[b]!.origin = none) ∧ ∀ a d, o = .dflt a d → P'.vals[d]!.origin = none) :
+    Orgs P' := by
+  intro v o hv ho
+  by_cases hlt : v < P.vals.size
+  · rw [hl.get hlt] at ho
+    have hk := hP.operand hlt ho
+    obtain ⟨h1, h2⟩ := h v o hlt ho
+    refine ⟨fun c a b he => ?_, fun a d he => ?_⟩
+    · subst he
+      rw [hl.get (Nat.lt_trans (hk a (by simp [Op.operands])) hlt), hl.get (Nat.lt_trans (hk b (by simp [Op.operands])) hlt)]
+      exact h1 c a b rfl
+    · subst he
+      rw [hl.get (Nat.lt_trans (hk d (by simp [Op.operands])) hlt)]
+      exact h2 a d rfl
+  · exact hn v o hv hlt ho
+
+theorem nodeValue_orgs {P P' : Prog} {slots vals : Array Nat} {free : Bool} {n : RNode} {r : Nat} (hP : ProgOk D P) (hP' : ProgOk D P')
+    (hl : P.Le P') (ho : Orgs P) (hite : ∀ c a b, n = .ite c a b → vals[a]! < P.vals.size ∧ vals[b]! < P.vals.size ∧ P.vals[vals[a]!]!.origin = none ∧ P.vals[vals[b]!]!.origin = none)
+    (h : nodeValue D.psets D.strs P slots vals free n = (r, P')) : Orgs P' := by
+  have plain : ∀ {o : Op}, P.op D.psets o = (r, P') → (∀ c a b, o ≠ .ite c a b) → (∀ a d, o ≠ .dflt a d) → Orgs P' := by
+    intro o h h1 h2
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    rcases op_only h u hu with h3 | h3
+    · exact absurd h3 hn
+    · rw [h3] at hk; cases hk
+      exact ⟨fun c a b he => absurd he (h1 c a b), fun a d he => absurd he (h2 a d)⟩
+  cases n with
+  | num d =>
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    rcases num_only h u hu with h3 | h3
+    · exact absurd h3 hn
+    · rw [h3] at hk; cases hk
+  | str id =>
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    rcases add_only h u hu with h3 | h3
+    · exact absurd h3 hn
+    · rw [h3] at hk; cases hk
+  | slot _ | name _ | paren _ | call _ _ => cases h; exact ho
+  | ite c a b =>
+    obtain ⟨h1, h2, h3, h4⟩ := hite c a b rfl
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    rcases op_only h u hu with h5 | h5
+    · exact absurd h5 hn
+    · rw [h5] at hk; cases hk
+      refine ⟨fun c' a' b' he => ?_, fun _ _ he => by cases he⟩
+      cases he
+      rw [hl.get h1, hl.get h2]; exact ⟨h3, h4⟩
+  | dflt i d id =>
+    simp only [nodeValue] at h
+    refine ho.grow hP hl fun u o' hu hn hk => ?_
+    -- The default is a literal.
+    have key : ∀ {dv : Nat} {P1 : Prog}, (∀ u, u < P1.vals.size → u < P.vals.size ∨ ∀ o, P1.vals[u]!.key ≠ .op o) →
+        P1.op D.psets (.dflt slots[i]! dv) = (r, P') → P1.Le P' → (∃ w, P1.vals[dv]? = some w ∧ ((∃ x, w.key = .num x) ∨ ∃ x, w.key = .str x)) →
+        (∀ c a b, o' = .ite c a b → P'.vals[a]!.origin = none ∧ P'.vals[b]!.origin = none) ∧ ∀ a d, o' = .dflt a d → P'.vals[d]!.origin = none := by
+      intro dv P1 h1 h2 h3 ⟨w, h4, h5⟩
+      rcases op_only h2 u hu with h6 | h6
+      · rw [h3.get h6] at hk
+        rcases h1 u h6 with h7 | h7
+        · exact absurd h7 hn
+        · exact absurd hk (h7 _)
+      · rw [h6] at hk; cases hk
+        refine ⟨fun _ _ _ he => (by cases he), fun a d he => ?_⟩
+        cases he
+        have h7 := h3.2 _ _ h4
+        have h8 := hP'.info _ _ h7
+        rw [getElem!_of_getElem? h7]
+        unfold InfoOk at h8
+        rcases h5 with ⟨x, h5⟩ | ⟨x, h5⟩ <;> rw [h5] at h8
+        · exact h8.2.2
+        · exact h8.2.1
+    -- An operation is made of values that are there, so the program with the literal is one of those before.
+    have opLe : ∀ {P1 : Prog} {o : Op}, P1.op D.psets o = (r, P') → P1.Le P' := by
+      intro P1 o h
+      cases hi : P1.ids[Key.op o]? with
+      | some i =>
+        unfold Prog.op at h
+        rw [Std.HashMap.get?_eq_getElem?, hi] at h
+        cases h; exact .refl _
+      | none =>
+        have add : ∀ {P2 : Prog} {v : VInfo}, P2.vals = P1.vals → P2.add v = (r, P') → P1.Le P' := by
+          intro P2 v e h
+          unfold Prog.add at h
+          split at h
+          · cases h; unfold Prog.Le; rw [e]; exact ⟨Nat.le_refl _, fun _ _ h => h⟩
+          · cases h; unfold Prog.Le; dsimp only; rw [e]; exact ⟨by simp, fun i w hw => getElem?_push_some hw⟩
+        rw [Prog.op_new hi] at h
+        split at h
+        · split at h
+          · exact add rfl h
+          · exact add (P2 := { P1 with unfit := some "an integer expression may not fit 64 bits" }) rfl h
+        · exact add rfl h
+    have found : ∀ {P1 P2 : Prog} {v : VInfo} {dv : Nat}, P2.vals = P.vals → P2.ids = P.ids → P2.add v = (dv, P1) → ∃ w, P1.vals[dv]? = some w ∧ w.key = v.key := by
+      intro P1 P2 v dv e1 e2 h
+      unfold Prog.add at h
+      rw [Std.HashMap.get?_eq_getElem?, e2] at h
+      split at h
+      · next i hi =>
+        cases h
+        obtain ⟨w, a, b⟩ := (hP.ids _ _).mp hi
+        exact ⟨w, by rw [e1]; exact a, b⟩
+      · cases h; exact ⟨v, by simp, rfl⟩
+    cases d with
+    | num d =>
+      cases hl' : P.num d false with
+      | mk dv P1 =>
+      simp only [litValue, hl'] at h
+      refine key (fun u hu => (num_only hl' u hu).imp (fun h => h) fun h o => by rw [h]; simp) h (opLe h) ?_
+      have : ∃ w, P1.vals[dv]? = some w ∧ w.key = .num d.dnum := by
+        unfold Prog.num at hl'
+        dsimp only at hl'
+        split at hl'
+        · exact found rfl rfl hl'
+        · exact found (P2 := { P with unfit := some "a number literal that doesn't fit 64 bits" }) rfl rfl hl'
+      obtain ⟨w, a, b⟩ := this
+      exact ⟨w, a, .inl ⟨_, b⟩⟩
+    | str s =>
+      cases hl' : P.str id (D.strs[id]?.getD default) with
+      | mk dv P1 =>
+      simp only [litValue, hl'] at h
+      refine key (fun u hu => (add_only hl' u hu).imp (fun h => h) fun h o => by rw [h]; simp) h (opLe h) ?_
+      obtain ⟨w, a, b⟩ := found rfl rfl hl'
+      exact ⟨w, a, .inr ⟨_, b⟩⟩
+  | _ => exact plain h (fun _ _ _ he => by cases he) fun _ _ he => by cases he
+
+/-- A condition makes no arguments. -/
+theorem nodeValue_args {psets : Array PSet} {strs : Array (String × Nat)} {P P' : Prog} {slots vals : Array Nat} {free : Bool} {n : RNode} {r : Nat}
+    (hl : P.Le P') (h : nodeValue psets strs P slots vals free n = (r, P')) : ∀ (v i : Nat), v < P'.vals.size → P'.vals[v]!.key = .arg i → v < P.vals.size := by
+  have old : ∀ {k : Key}, (∀ i, k ≠ .arg i) → (∀ u, u < P'.vals.size → u < P.vals.size ∨ P'.vals[u]!.key = k) →
+      ∀ (v i : Nat), v < P'.vals.size → P'.vals[v]!.key = .arg i → v < P.vals.size := by
+    intro k hk h v i hv hi
+    rcases h v hv with h1 | h1
+    · exact h1
+    · rw [h1] at hi; exact absurd hi (hk i)
+  cases n with
+  | num d => exact old (by simp) (num_only h)
+  | str id => exact old (by simp) (add_only h)
+  | slot _ | name _ | paren _ | call _ _ => cases h; exact fun v _ hv _ => hv
+  | dflt i d id =>
+    simp only [nodeValue] at h
+    intro v j hv hj
+    have key : ∀ {dv : Nat} {P1 : Prog}, (∀ u, u < P1.vals.size → u < P.vals.size ∨ ∀ i, P1.vals[u]!.key ≠ .arg i) → P1.vals.size ≤ P'.vals.size →
+        (∀ u, u < P1.vals.size → P'.vals[u]! = P1.vals[u]!) → P1.op psets (.dflt slots[i]! dv) = (r, P') → v < P.vals.size := by
+      intro dv P1 h1 _ h3 h2
+      rcases op_only h2 v hv with h6 | h6
+      · rcases h1 v h6 with h7 | h7
+        · exact h7
+        · rw [h3 v h6] at hj; exact absurd hj (h7 _)
+      · rw [h6] at hj; cases hj
+    have opSame : ∀ {P1 : Prog} {o : Op}, P1.op psets o = (r, P') → P1.vals.size ≤ P'.vals.size ∧ ∀ u, u < P1.vals.size → P'.vals[u]! = P1.vals[u]! := by
+      intro P1 o h
+      cases hi : P1.ids[Key.op o]? with
+      | some i =>
+        unfold Prog.op at h
+        rw [Std.HashMap.get?_eq_getElem?, hi] at h
+        cases h; exact ⟨Nat.le_refl _, fun _ _ => rfl⟩
+      | none =>
+        have add : ∀ {P2 : Prog} {v : VInfo}, P2.vals = P1.vals → P2.add v = (r, P') → P1.vals.size ≤ P'.vals.size ∧ ∀ u, u < P1.vals.size → P'.vals[u]! = P1.vals[u]! := by
+          intro P2 v e h
+          unfold Prog.add at h
+          split at h
+          · cases h; rw [e]; exact ⟨Nat.le_refl _, fun _ _ => rfl⟩
+          · cases h; dsimp only; rw [e]; exact ⟨by simp, fun u hu => getElem!_push_lt hu⟩
+        rw [Prog.op_new hi] at h
+        split at h
+        · split at h
+          · exact add rfl h
+          · exact add (P2 := { P1 with unfit := some "an integer expression may not fit 64 bits" }) rfl h
+        · exact add rfl h
+    cases d with
+    | num d =>
+      cases hl' : P.num d false with
+      | mk dv P1 =>
+      simp only [litValue, hl'] at h
+      exact key (fun u hu => (num_only hl' u hu).imp (fun h => h) fun h o => by rw [h]; simp) (opSame h).1 (opSame h).2 h
+    | str s =>
+      cases hl' : P.str id (strs[id]?.getD default) with
+      | mk dv P1 =>
+      simp only [litValue, hl'] at h
+      exact key (fun u hu => (add_only hl' u hu).imp (fun h => h) fun h o => by rw [h]; simp) (opSame h).1 (opSame h).2 h
+  | _ => exact old (by simp) (op_only h)
+
 /-! ## The loop -/
 
-variable {κ : String → Kind} {may : String → Bool} {call : Nat → List Inl → Inl} {str : Nat → String}
+variable {may : String → Bool} {call : Nat → List Inl → Inl} {str : Nat → String}
 
 /--
 A frame of `valueLoop`: the nodes compiled so far are what they mean,
@@ -363,11 +593,11 @@ structure VFrameOk (κ : String → Kind) (may : String → Bool) (ι : String �
   vsize : fr.vals.size = fr.at_
   slots : ∀ j, j < ns → fr.slots[j]! < P.vals.size
   vals : ∀ i, i < fr.at_ → fr.vals[i]! < P.vals.size
-  den : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D ι A P fr.slots[j]! (slot j)) → ∀ i, i < fr.at_ →
-    Den D ι A P fr.vals[i]! (bodyInl call str slot fr.body)[i]! ∧
+  den : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D κ ι A P fr.slots[j]! (slot j)) → ∀ i, i < fr.at_ →
+    Den D κ ι A P fr.vals[i]! (bodyInl call str slot fr.body)[i]! ∧
       (P.unfit = none → NodeFits κ ι D call str (bodyInl call str slot fr.body) fr.body fr.free i)
   within : ∀ L : Key → Prop, (∀ j, j < ns → Within P L fr.slots[j]!) → ∀ i, i < fr.at_ → Within P L fr.vals[i]!
-  ghost : ∃ slot, SlotsAre κ may slotsK slot ns ∧ (∀ j, j < ns → Den D ι A P fr.slots[j]! (slot j)) ∧
+  ghost : ∃ slot, SlotsAre κ may slotsK slot ns ∧ (∀ j, j < ns → Den D κ ι A P fr.slots[j]! (slot j)) ∧
     (Goal → (rootInl call str slot fr.body).Fits κ ι)
 
 /-- A program that has grown is no less checked. -/
@@ -376,10 +606,14 @@ structure Grown (D : FileSt) (P P' : Prog) : Prop where
   new : ProgOk D P'
   le : P.Le P'
   unfit : P'.unfit = none → P.unfit = none
+  orgs : Orgs P → Orgs P'
+  args : ∀ (v i : Nat), v < P'.vals.size → P'.vals[v]!.key = .arg i → v < P.vals.size
 
-theorem Grown.refl {P : Prog} (h : ProgOk D P) : Grown D P P := ⟨h, h, .refl _, id⟩
+theorem Grown.refl {P : Prog} (h : ProgOk D P) : Grown D P P := ⟨h, h, .refl _, id, id, fun _ _ hv _ => hv⟩
 theorem Grown.trans {P Q R : Prog} (h : Grown D P Q) (h' : Grown D Q R) : Grown D P R :=
-  ⟨h.old, h'.new, h.le.trans h'.le, fun hu => h.unfit (h'.unfit hu)⟩
+  ⟨h.old, h'.new, h.le.trans h'.le, fun hu => h.unfit (h'.unfit hu), fun ho => h'.orgs (h.orgs ho), fun v i hv hk => by
+    have h1 := h'.args v i hv hk
+    rw [h'.le.get h1] at hk; exact h.args v i h1 hk⟩
 
 theorem VFrameOk.grow {P P' : Prog} {Goal : Prop} {nf ns : Nat} {slotsK : Array Slot} {ks : Array Kind} {fr : VFrame}
     (g : Grown D P P') (h : VFrameOk κ may ι A D call str P Goal nf ns slotsK ks fr) :
@@ -397,8 +631,8 @@ def CallOk (κ : String → Kind) (may : String → Bool) (ι : String → Optio
     (call : Nat → List Inl → Inl) (str : Nat → String) (P : Prog) (f : Nat) (args : Array Nat) (r : Nat) : Prop :=
   ∃ F ps k, D.fns[f]? = some F ∧ F.kinds = some (ps, k) ∧ args.size = F.arity ∧ (∀ j, j < F.arity → args[j]! < P.vals.size) ∧
     r < P.vals.size ∧
-    (∀ slot, SlotsAre κ may (kindSlots ps) slot F.arity → (∀ j, j < F.arity → Den D ι A P args[j]! (slot j)) →
-      Den D ι A P r (rootInl call str slot F.body) ∧
+    (∀ slot, SlotsAre κ may (kindSlots ps) slot F.arity → (∀ j, j < F.arity → Den D κ ι A P args[j]! (slot j)) →
+      Den D κ ι A P r (rootInl call str slot F.body) ∧
       (P.unfit = none → (∀ j, j < F.arity → (slot j).Fits κ ι) → (rootInl call str slot F.body).Fits κ ι)) ∧
     ∀ L : Key → Prop, (∀ j, j < F.arity → Within P L args[j]!) → Within P L r
 
@@ -459,8 +693,8 @@ structure Compiles (κ : String → Kind) (may : String → Bool) (ι : String �
   calls : CallsOk κ may ι A D call str P' calls'
   dead : P'.unfit ≠ none → ¬ Goal
   lt : r < P'.vals.size
-  den : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D ι A P' slots[j]! (slot j)) →
-    Den D ι A P' r (rootInl call str slot body) ∧
+  den : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D κ ι A P' slots[j]! (slot j)) →
+    Den D κ ι A P' r (rootInl call str slot body) ∧
       (P'.unfit = none → (∀ j, j < ns → (slot j).Fits κ ι) → (rootInl call str slot body).Fits κ ι)
   within : ∀ L : Key → Prop, (∀ j, j < ns → Within P' L slots[j]!) → Within P' L r
 
@@ -468,8 +702,8 @@ structure Compiles (κ : String → Kind) (may : String → Bool) (ι : String �
 theorem VFrameOk.done {P : Prog} {Goal : Prop} {nf ns : Nat} {slotsK : Array Slot} {ks : Array Kind} {fr : VFrame} (hD : FileOk D)
     (S : Sem D call str) (h : VFrameOk κ may ι A D call str P Goal nf ns slotsK ks fr) (he : fr.at_ = fr.body.size) :
     fr.vals.back! < P.vals.size ∧
-    (∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D ι A P fr.slots[j]! (slot j)) →
-      Den D ι A P fr.vals.back! (rootInl call str slot fr.body) ∧
+    (∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D κ ι A P fr.slots[j]! (slot j)) →
+      Den D κ ι A P fr.vals.back! (rootInl call str slot fr.body) ∧
       (P.unfit = none → (∀ j, j < ns → (slot j).Fits κ ι) → (rootInl call str slot fr.body).Fits κ ι)) ∧
     ∀ L : Key → Prop, (∀ j, j < ns → Within P L fr.slots[j]!) → Within P L fr.vals.back! := by
   have hp := h.wf.tree.pos
@@ -482,8 +716,8 @@ theorem VFrameOk.done {P : Prog} {Goal : Prop} {nf ns : Nat} {slotsK : Array Slo
 /-- A frame goes one node on, its value found. -/
 theorem VFrameOk.step {P P' : Prog} {Goal : Prop} {nf ns : Nat} {slotsK : Array Slot} {ks : Array Kind} {fr : VFrame} {r : Nat}
     (g : Grown D P P') (h : VFrameOk κ may ι A D call str P Goal nf ns slotsK ks fr) (hlt : fr.at_ < fr.body.size) (hr : r < P'.vals.size)
-    (hd : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D ι A P' fr.slots[j]! (slot j)) →
-      Den D ι A P' r (bodyInl call str slot fr.body)[fr.at_]! ∧
+    (hd : ∀ slot, SlotsAre κ may slotsK slot ns → (∀ j, j < ns → Den D κ ι A P' fr.slots[j]! (slot j)) →
+      Den D κ ι A P' r (bodyInl call str slot fr.body)[fr.at_]! ∧
         (P'.unfit = none → NodeFits κ ι D call str (bodyInl call str slot fr.body) fr.body fr.free fr.at_))
     (hw : ∀ L : Key → Prop, (∀ j, j < ns → Within P' L fr.slots[j]!) → Within P' L r) :
     VFrameOk κ may ι A D call str P' Goal nf ns slotsK ks (fr.next r) := by
@@ -496,7 +730,7 @@ theorem VFrameOk.step {P P' : Prog} {Goal : Prop} {nf ns : Nat} {slotsK : Array 
     rcases new i hi with hi | rfl
     · rw [get i hi]; exact h'.vals i hi
     · rw [last]; exact hr
-  · show Den D ι A P' (fr.vals.push r)[i]! _ ∧ _
+  · show Den D κ ι A P' (fr.vals.push r)[i]! _ ∧ _
     rcases new i hi with hi | rfl
     · rw [get i hi]; exact h'.den slot hS hds i hi
     · rw [last]; exact hd slot hS hds
@@ -546,9 +780,25 @@ theorem valueLoop_ok {unit off : Nat} {counted : Bool} {Goal : Prop} {nf ns : Na
           rw [hv] at h4
           obtain ⟨g1, g2, g3, g4, ok, g5, g6⟩ := nodeValue_ok (κ := κ) (ι := ι) (A := A) hD S hA hP hw hc hh.slots
             (fun a ha => hh.vals a (kids a ha).1) hv
-          have g : Grown D P P1 := ⟨hP, g1, g2, fun hu => (g5.mp hu).1⟩
-          have node : ∀ slot, SlotsAre κ may slotsK' slot ns' → (∀ j, j < ns' → Den D ι A P fr.slots[j]! (slot j)) →
-              Den D ι A P1 r1 (bodyInl call str slot fr.body)[fr.at_]! ∧
+          have g : Grown D P P1 := by
+            refine ⟨hP, g1, g2, fun hu => (g5.mp hu).1, fun ho => nodeValue_orgs hP g1 g2 ho (fun c a b hn => ?_) hv, nodeValue_args g2 hv⟩
+            obtain ⟨slot, k1, k2, _⟩ := hh.ghost
+            obtain ⟨_, fs, k3, _⟩ := hh.kinded.node fr.at_ hlt
+            have ka : a ∈ fr.body[fr.at_]!.kids := by rw [hn]; simp [RNode.kids]
+            have kb : b ∈ fr.body[fr.at_]!.kids := by rw [hn]; simp [RNode.kids]
+            have ha := (kinded_inl hD S nf' hh.wf hh.kinded k1 a (by have := (kids a ka).1; omega)).1
+            have hb := (kinded_inl hD S nf' hh.wf hh.kinded k1 b (by have := (kids b kb).1; omega)).1
+            rw [hn] at k3
+            simp only [nodeKind] at k3
+            split at k3
+            · cases k3
+            · obtain ⟨k4, _, _⟩ := given_ok k3
+              simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at k4
+              refine ⟨hh.vals a (kids a ka).1, hh.vals b (kids b kb).1, (hh.den slot k1 k2 a (kids a ka).1).1.org ?_, (hh.den slot k1 k2 b (kids b kb).1).1.org ?_⟩
+              · rw [ha]; exact k4.2
+              · rw [hb, ← k4.1]; exact k4.2
+          have node : ∀ slot, SlotsAre κ may slotsK' slot ns' → (∀ j, j < ns' → Den D κ ι A P fr.slots[j]! (slot j)) →
+              Den D κ ι A P1 r1 (bodyInl call str slot fr.body)[fr.at_]! ∧
               (ok ↔ NodeFits κ ι D call str (bodyInl call str slot fr.body) fr.body fr.free fr.at_) :=
             fun slot hS hd => g6 slot _ hd (fun a ha => (hh.den slot hS hd a (kids a ha).1).1) (bodyInl_node hh.wf.tree hlt)
           have dead : P1.unfit ≠ none → ¬ Goal := by
@@ -581,9 +831,9 @@ theorem valueLoop_ok {unit off : Nat} {counted : Bool} {Goal : Prop} {nf ns : Na
           have hargs : ∀ (j : Nat) (hj : j < as.size), (as.map fun a => fr.vals[a]!)[j]! = fr.vals[as[j]]! := by
             intro j hj; simp [hj]
           -- What stands for the parameters, in the caller's terms.
-          have args : ∀ slot, SlotsAre κ may slotsK' slot ns' → (∀ j, j < ns' → Den D ι A P fr.slots[j]! (slot j)) →
+          have args : ∀ slot, SlotsAre κ may slotsK' slot ns' → (∀ j, j < ns' → Den D κ ι A P fr.slots[j]! (slot j)) →
               SlotsAre κ may (kindSlots (as.map (ks'[·]!))) ((as.toList.map ((bodyInl call str slot fr.body)[·]!)).getD · default) F.arity ∧
-              ∀ j, j < F.arity → Den D ι A P (as.map fun a => fr.vals[a]!)[j]! ((as.toList.map ((bodyInl call str slot fr.body)[·]!)).getD j default) := by
+              ∀ j, j < F.arity → Den D κ ι A P (as.map fun a => fr.vals[a]!)[j]! ((as.toList.map ((bodyInl call str slot fr.body)[·]!)).getD j default) := by
             intro slot hS hd
             have e2 : ∀ (j : Nat) (hj : j < as.size), (as.toList.map ((bodyInl call str slot fr.body)[·]!)).getD j default = (bodyInl call str slot fr.body)[as[j]]! := by
               intro j hj; simp [List.getD, hj]
@@ -693,9 +943,9 @@ theorem valueOf_ok {unit off nf ns : Nat} {counted : Bool} {slotsK : Array Slot}
     {slots : Array Nat} {free : Array Bool} {slot : Nat → Inl} {P P' : Prog} {calls calls' : Calls} {r : Nat} {t t' : LoadSt FileSt}
     (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k)) (ht : t.data = D) (hP : ProgOk D P) (hC : CallsOk κ may ι A D call str P calls)
     (C : Checked κ may D call str nf ns body slotsK ks free slot)
-    (hd : ∀ j, j < ns → Den D ι A P slots[j]! (slot j)) (hf : ∀ j, j < ns → (slot j).Fits κ ι)
+    (hd : ∀ j, j < ns → Den D κ ι A P slots[j]! (slot j)) (hf : ∀ j, j < ns → (slot j).Fits κ ι)
     (h : valueOf P calls body free slots unit off counted t = .ok (r, P', calls') t') :
-    t'.data = D ∧ Grown D P P' ∧ CallsOk κ may ι A D call str P' calls' ∧ Den D ι A P' r (rootInl call str slot body) ∧
+    t'.data = D ∧ Grown D P P' ∧ CallsOk κ may ι A D call str P' calls' ∧ Den D κ ι A P' r (rootInl call str slot body) ∧
       (P'.unfit = none ↔ P.unfit = none ∧ (rootInl call str slot body).Fits κ ι) ∧
       ∀ L : Key → Prop, (∀ j, j < ns → Within P L slots[j]!) → Within P' L r := by
   unfold valueOf at h

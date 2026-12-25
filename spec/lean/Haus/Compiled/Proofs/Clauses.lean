@@ -149,7 +149,13 @@ theorem addCaps_ok {origin : Option Nat} : ∀ (ivs : List (Option Iv)) {c c' : 
       · rw [g2.get hu'] at hk; have := h.caps u i hu' hk; simp only; omega
       · rw [getElem!_of_getElem? g4] at hk; cases hk; simp
     obtain ⟨k1, k2, k3, k4, k5, k6, k7, new, k8, k9, k10⟩ := ih h1 hc
-    have g : Grown D c.P P1 := ⟨h.prog, g1, g2, fun hu => by rw [← g3]; exact hu⟩
+    have g : Grown D c.P P1 := ⟨h.prog, g1, g2, fun hu => by rw [← g3]; exact hu, fun ho => ho.grow h.prog g2 fun u o hu hn hk => (by
+      rcases hsz.2 u hu with hu' | rfl
+      · exact absurd hu' hn
+      · rw [getElem!_of_getElem? g4] at hk; cases hk), fun u i hu hk => by
+      rcases hsz.2 u hu with hu' | rfl
+      · exact hu'
+      · rw [getElem!_of_getElem? g4] at hk; cases hk⟩
     refine ⟨k1, g.trans k2, k3.trans g3, k4, k5, k6, by rw [k7, List.length_cons]; simp only; omega, v1 :: new, by rw [k8]; simp, by simp [k9], fun j iv' hj => ?_⟩
     cases j with
     | zero =>
@@ -176,11 +182,11 @@ variable {D : FileSt} {call : Nat → List Inl → Inl} {str : Nat → String} {
   {ι : String → Option Iv} {A : (Key → V) → (String → V) → Prop}
 
 /-- The values of names: what stands for each in the program. -/
-def NamesAre (D : FileSt) (ι : String → Option Iv) (A : (Key → V) → (String → V) → Prop) (P : Prog) (names : List String) (slots : Array Nat) : Prop :=
-  ∀ j, j < names.length → Den D ι A P slots[j]! (.var names[j]!)
+def NamesAre (D : FileSt) (κ : String → Kind) (ι : String → Option Iv) (A : (Key → V) → (String → V) → Prop) (P : Prog) (names : List String) (slots : Array Nat) : Prop :=
+  ∀ j, j < names.length → Den D κ ι A P slots[j]! (.var names[j]!)
 
-theorem NamesAre.grow {P P' : Prog} (g : Grown D P P') {names : List String} {slots : Array Nat} (h : NamesAre D ι A P names slots) :
-    NamesAre D ι A P' names slots := fun j hj => (h j hj).le g.old g.new g.le
+theorem NamesAre.grow {P P' : Prog} (g : Grown D P P') {names : List String} {slots : Array Nat} (h : NamesAre D κ ι A P names slots) :
+    NamesAre D κ ι A P' names slots := fun j hj => (h j hj).le g.old g.new g.le
 
 /-- A condition makes no captures. -/
 def NoCaps (P P' : Prog) : Prop := ∀ (v i : Nat), v < P'.vals.size → P'.vals[v]!.key = .cap i → v < P.vals.size ∧ P.vals[v]!.key = .cap i
@@ -283,9 +289,9 @@ theorem valueLoop_caps {unit off : Nat} {counted : Bool} : ∀ (m : Nat) {frs : 
 theorem condition_ok {c c' : CSt} {calls calls' : Calls} {body : Array RNode} {free : Array Bool} {slots : Array Nat} {unit off : Nat} {counted : Bool}
     {names : List String} {x : Inl} {v : Nat} {P : Prog} {R : Root} {t t1 t' : LoadSt FileSt} (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k))
     (ht : t.data = D) (h : CInv D c) (hC : CallsOk κ may ι A D call str c.P calls) (hb : BodyIs κ may D call str names body free x)
-    (hn : NamesAre D ι A c.P names slots) (h1 : valueOf c.P calls body free slots unit off counted t = .ok (v, P, calls') t1)
+    (hn : NamesAre D κ ι A c.P names slots) (h1 : valueOf c.P calls body free slots unit off counted t = .ok (v, P, calls') t1)
     (h2 : CSt.root { c with P } v t1 = .ok (R, c') t') :
-    t'.data = D ∧ CInv D c' ∧ Grown D c.P c'.P ∧ CallsOk κ may ι A D call str c'.P calls' ∧ Den D ι A c'.P R.2 x ∧
+    t'.data = D ∧ CInv D c' ∧ Grown D c.P c'.P ∧ CallsOk κ may ι A D call str c'.P calls' ∧ Den D κ ι A c'.P R.2 x ∧
       (c'.P.unfit = none ↔ c.P.unfit = none ∧ x.Fits κ ι) ∧ CondFacts c'.P c.seen c'.seen R ∧ c'.caps = c.caps ∧
       c'.ops = c.ops + condOps R ∧ c'.steps = R.1.toList.foldl (addReads c'.P) c.steps ∧
       ∀ L : Key → Prop, (∀ j, j < names.length → Within c.P L slots[j]!) → Within c'.P L R.2 := by
@@ -468,12 +474,12 @@ def FoundLt (P : Prog) (rs : List Root) : Prop := ∀ v ∈ foundIn rs, v < P.va
 theorem useConds_ok {slots : Array Nat} {unit off : Nat} {κ : String → Kind} {may : String → Bool} {ι : String → Option Iv} {A : (Key → V) → (String → V) → Prop}
     {names : List String} (hA : ∀ lam ρ, A lam ρ → ∀ k, VOk D (lam k)) : ∀ {pcs : List PCond} {xs : List (Inl × Option String)} {c c' : CSt} {calls : Calls}
     {roots roots' : Array (Root × Option String)} {t t' : LoadSt FileSt}, t.data = D → CInv D c → CallsOk κ may ι A D call str c.P calls →
-    Alike (fun (pc : PCond) x => BodyIs κ may D call str names pc.body pc.free x.1 ∧ x.2 = pc.msg) pcs xs → NamesAre D ι A c.P names slots →
+    Alike (fun (pc : PCond) x => BodyIs κ may D call str names pc.body pc.free x.1 ∧ x.2 = pc.msg) pcs xs → NamesAre D κ ι A c.P names slots →
     useConds slots unit off pcs c calls roots t = .ok (roots', c') t' →
     t'.data = D ∧ ∃ new, roots'.toList = roots.toList ++ new ∧ StepOk D c c' (new.map (·.1)) ∧ FoundLt c'.P (new.map (·.1)) ∧ c'.caps = c.caps ∧
       c'.ops = c.ops + (new.map fun r => condOps r.1).sum ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ x ∈ xs, x.1.Fits κ ι) ∧
       (∀ L : Key → Prop, (∀ j, j < names.length → Within c.P L slots[j]!) → ∀ P', ProgOk D P' → c'.P.Le P' → CondsFacts P' L c.seen new c'.seen) ∧
-      ∀ P', ProgOk D P' → c'.P.Le P' → Alike (fun (r : Root × Option String) x => Den D ι A P' r.1.2 x.1 ∧ x.2 = r.2) new xs := by
+      ∀ P', ProgOk D P' → c'.P.Le P' → Alike (fun (r : Root × Option String) x => Den D κ ι A P' r.1.2 x.1 ∧ x.2 = r.2) new xs := by
   intro pcs
   induction pcs with
   | nil =>
@@ -560,28 +566,33 @@ theorem fresh_const {c : CSt} {P' : Prog} (h : CInv D c) (hle : c.P.Le P') {hi :
   rw [Prog.const, hle.get hv]; exact this
 
 theorem addCaps_names {origin : Option Nat} {mcaps : List MCap} {c c' : CSt} {vs : Array Nat} {A : (Key → V) → (String → V) → Prop} {ι : String → Option Iv}
-    (h : CInv D c) (hc : c.addCaps origin (mcaps.map (·.2.1)) #[] = (vs, c')) (hι : ∀ m ∈ mcaps, ι m.2.2 = m.2.1)
+    {κ : String → Kind} (h : CInv D c) (hc : c.addCaps origin (mcaps.map (·.2.1)) #[] = (vs, c')) (hι : ∀ m ∈ mcaps, ι m.2.2 = m.2.1)
+    (hκ : ∀ m ∈ mcaps, κ m.2.2 = .int ∨ κ m.2.2 = .bool → m.2.1.isSome = true)
     (hA : ∀ lam ρ, A lam ρ → ∀ (j : Nat) m, mcaps[j]? = some m → (lam (.cap (c.caps + j))).plain = ρ m.2.2) :
-    vs.size = mcaps.length ∧ NamesAre D ι A c'.P (mcaps.map (·.2.2)) vs ∧
-      ∀ (j : Nat) m, mcaps[j]? = some m → vs[j]! < c'.P.vals.size ∧ c'.P.vals[vs[j]!]!.key = .cap (c.caps + j) := by
+    vs.size = mcaps.length ∧ NamesAre D κ ι A c'.P (mcaps.map (·.2.2)) vs ∧
+      (∀ (j : Nat) m, mcaps[j]? = some m → vs[j]! < c'.P.vals.size ∧ c'.P.vals[vs[j]!]!.key = .cap (c.caps + j)) ∧
+      ∀ (j : Nat) m, mcaps[j]? = some m → c'.P.vals[vs[j]!]!.origin = if m.2.1.isSome then none else origin := by
   obtain ⟨g1, g2, _, _, _, _, g7, new, g8, g9, g10⟩ := addCaps_ok _ h hc
   have hnew : vs.toList = new := by simpa using g8
-  have hget : ∀ (j : Nat) m, mcaps[j]? = some m → ∃ w, c'.P.vals[vs[j]!]? = some w ∧ w.key = .cap (c.caps + j) ∧ w.iv = m.2.1 := by
+  have hget : ∀ (j : Nat) m, mcaps[j]? = some m → ∃ w, c'.P.vals[vs[j]!]? = some w ∧ w.key = .cap (c.caps + j) ∧ w.iv = m.2.1 ∧
+      w.origin = if m.2.1.isSome then none else origin := by
     intro j m hj
-    obtain ⟨v, w, h1, _, h3, h4, h5, _⟩ := g10 j m.2.1 (by rw [List.getElem?_map, hj]; rfl)
+    obtain ⟨v, w, h1, _, h3, h4, h5, h6⟩ := g10 j m.2.1 (by rw [List.getElem?_map, hj]; rfl)
     have : vs[j]! = v := by rw [← hnew] at h1; exact getElem!_of_getElem? (by simpa using h1)
-    exact ⟨w, by rw [this]; exact h3, h4, h5⟩
-  refine ⟨by rw [← Array.length_toList, hnew, g9, List.length_map], fun j hj => ?_, fun j m hj => ?_⟩
+    exact ⟨w, by rw [this]; exact h3, h4, h5, h6⟩
+  refine ⟨by rw [← Array.length_toList, hnew, g9, List.length_map], fun j hj => ?_, fun j m hj => ?_, fun j m hj => ?_⟩
   · rw [List.length_map] at hj
-    obtain ⟨w, h1, h2, h3⟩ := hget j mcaps[j] (List.getElem?_eq_getElem hj)
+    obtain ⟨w, h1, h2, h3, h4⟩ := hget j mcaps[j] (List.getElem?_eq_getElem hj)
     have e : (mcaps.map (·.2.2))[j]! = mcaps[j].2.2 := by simp [hj]
     have hw := getElem!_of_getElem? h1
     have hlt := lt_of_getElem? h1
-    refine ⟨hlt, by rw [Prog.iv, hw, h3, e]; exact (hι _ (List.getElem_mem hj)).symm, by rw [Prog.lit, hw, h2]; rfl, fun lam ρ ha => ?_⟩
+    refine ⟨hlt, fun hk => by rw [hw, h4, ite_eq_left (hκ _ (List.getElem_mem hj) (by rw [e] at hk; exact hk))], by rw [Prog.iv, hw, h3, e]; exact (hι _ (List.getElem_mem hj)).symm, by rw [Prog.lit, hw, h2]; rfl, fun lam ρ ha => ?_⟩
     rw [g1.prog.sem_node lam hlt, hw, VInfo.at, h2, e]
     exact hA lam ρ ha j _ (List.getElem?_eq_getElem hj)
   · obtain ⟨w, h1, h2, _⟩ := hget j m hj
     exact ⟨lt_of_getElem? h1, by rw [getElem!_of_getElem? h1]; exact h2⟩
+  · obtain ⟨w, h1, _, _, h4⟩ := hget j m hj
+    rw [getElem!_of_getElem? h1]; exact h4
 
 def usedRoots : UCheck → List Root
   | .range _ _ _ => []
@@ -592,12 +603,21 @@ def usedOps (chs : List UCheck) : Nat := ((chs.flatMap usedRoots).map condOps).s
 def capNo (P : Prog) (c : Nat × Bool × Nat) : Nat := match P.vals[c.2.2]!.key with | .cap i => i | _ => 0
 def useNos (P : Prog) (chs : List UCheck) : List Nat := chs.flatMap fun | .range _ _ _ => [] | .conds u => u.caps.toList.map (capNo P)
 
+/-- The captures of a use are texts of the argument that is matched, or integers. -/
+def CapsOrg (P : Prog) (origin : Option Nat) (caps : Array (Nat × Bool × Nat)) : Prop :=
+  ∀ c ∈ caps, c.2.2 < P.vals.size ∧ (∃ i, P.vals[c.2.2]!.key = .cap i) ∧ P.vals[c.2.2]!.origin = if c.2.1 then none else origin
+
+theorem CapsOrg.grow {P P' : Prog} (h : P.Le P') {origin : Option Nat} {caps : Array (Nat × Bool × Nat)} (hc : CapsOrg P origin caps) :
+    CapsOrg P' origin caps := fun c hm => by
+  obtain ⟨h1, h2⟩ := hc c hm
+  exact ⟨Nat.lt_of_lt_of_le h1 h.1, by rw [h.get h1]; exact h2⟩
+
 theorem useChecks_ok {origin : Option Nat} {unit off : Nat} : ∀ {chs : List PCheck} {ms : List MCheck} {c c' : CSt} {out out' : Array UCheck}
     {t t' : LoadSt FileSt}, t.data = D → CInv D c → Alike (CheckIs D call str) chs ms → useChecks origin unit off chs c out t = .ok (out', c') t' →
     t'.data = D ∧ ∃ new, out'.toList = out.toList ++ new ∧ StepOk D c c' (new.flatMap usedRoots) ∧ FoundLt c'.P (new.flatMap usedRoots) ∧
       c'.ops = c.ops + usedOps new ∧ (c'.P.unfit = none ↔ c.P.unfit = none ∧ ∀ m ∈ ms, m.Fits) ∧
       (∀ Lf : Key → Prop, (∀ i, c.caps ≤ i → i < c'.caps → ¬ Lf (.cap i)) → ∀ P', ProgOk D P' → c'.P.Le P' → ChecksFacts P' Lf c.seen new c'.seen) ∧
-      (∀ u, UCheck.conds u ∈ new → CapsFrom c'.P c.caps c'.caps u.caps) ∧
+      (∀ u, UCheck.conds u ∈ new → CapsFrom c'.P c.caps c'.caps u.caps ∧ CapsOrg c'.P origin u.caps) ∧
       (∀ P', c'.P.Le P' → useNos P' new = List.range' c.caps (c'.caps - c.caps)) ∧
       ∀ P', ProgOk D P' → c'.P.Le P' → Alike (UseIs D P') new ms := by
   intro chs
@@ -640,7 +660,15 @@ theorem useChecks_ok {origin : Option Nat} {unit off : Nat} : ∀ {chs : List PC
         intro m hm'
         obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm'
         rw [capIvs, capOf_get e2 j m hj]; rfl
-      obtain ⟨b1, b2, b3⟩ := addCaps_names (A := A) (ι := capIvs mcaps) h ha hι (fun lam ρ h => h.2)
+      have hκ : ∀ m ∈ mcaps, capKind mcaps m.2.2 = .int ∨ capKind mcaps m.2.2 = .bool → m.2.1.isSome = true := by
+        intro m hm' hk
+        obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm'
+        obtain ⟨a, iv, n⟩ := m
+        rw [capKind, capOf_get e2 j _ hj] at hk
+        cases iv with
+        | some _ => rfl
+        | none => simp at hk
+      obtain ⟨b1, b2, b3, b4⟩ := addCaps_names (A := A) (ι := capIvs mcaps) (κ := capKind mcaps) h ha hι hκ (fun lam ρ h => h.2)
       obtain ⟨k0, new1, k1, k2, k3, k4, k5, k6, k7, k8⟩ := useConds_ok (κ := capKind mcaps) (may := may) (ι := capIvs mcaps) (A := A)
         (fun lam ρ h => h.1) ht1 a1 (fun f args r hr => by simp at hr) e3 b2 h4
       obtain ⟨l0, new, l1, l2, l3, l4, l5, l6, l7, l9, l8⟩ := ih k0 k2.inv hm h5
@@ -714,11 +742,15 @@ theorem useChecks_ok {origin : Option Nat} {unit off : Nat} : ∀ {chs : List PC
       · intro u hu
         rcases List.mem_cons.mp hu with hu | hu
         · cases hu
+          refine ⟨fun x hx => ?_, CapsOrg.grow hg12.le fun x hx => ?_⟩
+          · obtain ⟨h1, i, h2, h3, h4⟩ := hfrom.grow hg12.le x hx
+            exact ⟨h1, i, h2, h3, by have := l2.caps; omega⟩
+          · obtain ⟨j, hj⟩ := Array.mem_iff_getElem?.mp hx
+            obtain ⟨m, h1, rfl⟩ := hownl j x hj
+            exact ⟨(b3 j m h1).1, ⟨_, (b3 j m h1).2⟩, b4 j m h1⟩
+        · refine ⟨?_, (l7 u hu).2⟩
           intro x hx
-          obtain ⟨h1, i, h2, h3, h4⟩ := hfrom.grow hg12.le x hx
-          exact ⟨h1, i, h2, h3, by have := l2.caps; omega⟩
-        · intro x hx
-          obtain ⟨h1, i, h2, h3, h4⟩ := l7 u hu x hx
+          obtain ⟨h1, i, h2, h3, h4⟩ := (l7 u hu).1 x hx
           exact ⟨h1, i, h2, by omega, h4⟩
       · intro P' hle
         have hle1 := hg12.le.trans hle
