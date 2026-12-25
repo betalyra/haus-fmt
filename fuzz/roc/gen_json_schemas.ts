@@ -84,12 +84,12 @@ ${reads.join("")}\t\t_ => NoType
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)
 written = |decoded, to_json| match decoded {
-\tOk(x) => match ToJson.value(x, to_json) {
+\tOk(x) => match ToJson.value(x, Encode.reveal_secrets(to_json)) {
 \t\tOk(j) => JsonValue.to_str(j).map_err(failure)
 \t\tErr(e) => Err(failure({ ..e, reason: "can't write it: \${e.reason}" }))
 \t}

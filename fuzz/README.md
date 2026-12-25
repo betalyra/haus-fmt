@@ -271,6 +271,7 @@ near the budget starts with a comment giving its cost):
 | `messages` | `otherwise`/`by` texts of 1–20,000 characters (511–513 code points with astral characters, escapes, combining marks), with control, bidi and U+2028/9 characters escaped or raw, or allowed neighbours | ≤ 200 KB |
 | `deep-chains` | chains of up to 10,000 definitions (functions, sets, named patterns plain, doubling, counted), calls nested up to 20,000 deep, captures up to 5000 | ≤ 270 KB |
 | `new-limits` | binders, `chars` unions, function parameters and `is` conditions at and past their limits | ≤ 300 KB |
+| `quotes` | quotes in a row (`""""` is two strings, never the start of a block string), and after them types in up to 4000 parentheses or a comment with a character that no file may hold | ≤ 10 KB |
 | `decimal-ext` | comparisons of two `Decimal`s with exponents of ±6144 and literals of 1000 characters, of one value in two spellings, and of values that differ in the last digit; also 1000 of them in one value | ≤ 2 MB of cases |
 
 ## Schema decoding
@@ -662,7 +663,8 @@ node fuzz/src/main.ts --build --shrink-seconds 30  # time for shrinking (default
 ```
 
 CI runs `--runners lean,typescript,rust,go,python,jvm,zig,zig-value`: not yet
-Swift and Roc, which disagree on values built too deep (below).
+Swift, which agrees since its constructors check the depth, and Roc, which
+disagrees on values built too deep (below).
 
 [`src/build.ts`](src/build.ts) generates trees of numbers (the parser
 fuzzer's literals and spellings such as `1E+05`, `0xFF`, `-0.0`, `1_000`,
@@ -706,14 +708,13 @@ can't hold the text.
 | JVM | [`jvm-runner --build`](jvm/src/main/java/org/hausfmt/fuzz/ApiModes.java): `Value.number`, `string`, `bytes`, `array`, `record`, `variant`; `Haus.canonical`, `hash`, `write` |
 | Zig | [`zig-runner --build`](../zig/test/fuzz_api.zig): the C ABI's builders `haus_new_number`, `_string`, `_bytes`, `_array`, `_record`, `_variant`; `haus_value_canonical`, `haus_value_hash`, `haus_stringify` (a lone surrogate's bytes are a string that isn't UTF-8: `cannot-encode`) |
 | Zig (`zig-value`) | [`zig-runner --build-value`](../zig/test/fuzz_api.zig): Zig's own constructors, `haus.values.number`, `string`, `bytes`, `array`, `record`, `variant`; `canonical`, `hash`, `stringify` |
-| Swift | [`swift-runner --build`](swift-runner/Sources/swift-runner/Api.swift): `HausNumber(_:)`, `HausRecord(_:)`, `HausTag(_:)`; `canonical`, `hash` (`-` without CryptoKit), `stringify` (`na` for a lone surrogate) |
+| Swift | [`swift-runner --build`](swift-runner/Sources/swift-runner/Api.swift): `HausNumber(_:)`, `HausValue.array(_:)`, `HausRecord(_:)`, `HausValue.variant(_:_:)`; `canonical`, `hash` (`-` without CryptoKit), `stringify` (`na` for a lone surrogate) |
 | Roc | [`runner.roc --build`](../roc/fuzz/runner.roc): `Value.num`, `text`, `bytes`, `arr`, `rec`, `tag`; `Encode.canonical`, `hash`, `to_str` (`na` for a lone surrogate) |
 
 Known, not yet in CI: values nested too deep (§7, a chain of 257 or more
-containers built in code). TypeScript, Go and Zig refuse them when they are
-built (`nesting-too-deep`); Swift's constructors build them, and its
-canonical form and hash take them, where only its writers refuse them
-(`nesting-too-deep`).
+containers built in code). Every binding refuses them when they are built
+(`nesting-too-deep`), except Roc: its `Value.arr`, `rec` and `tag` build them,
+and its canonical form and hash take them.
 
 ## Relative imports
 
@@ -928,8 +929,8 @@ kind: records, strings with escapes, block strings, byte strings, numbers,
 variants, comments) through each runner's `--stream-stdin` mode (the
 protocol above): made piece by piece as the runner reads them, through a
 pipe, never written to disk. Three streams per runner: 16M (a warm-up:
-garbage-collected heaps grow to their working size; the JVM's grew from
-276 to 673 MB between 16M and 64M), 64M (the reference) and 1G (`--flat-max`;
+garbage-collected heaps grow to their working size; the JVM gets one of 128 MB,
+as its own choice grew from 300 to 690 MB, and up to 256M), 64M (the reference) and 1G (`--flat-max`;
 256M with `--quick`), each checked for the right number of values. A runner
 fails when its peak RSS at the largest stream is more than 32 MB
 (`--slack`) above the reference's, twice: a reader that keeps its values or its
@@ -954,7 +955,7 @@ has no stream reader) is skipped with a note.
 | Python (pure) | 27 | 28 | 29 | 3 | 389 s |
 | Go | 13 | 13 | 13 | 63 | 16 s |
 | Zig | 3 | 3 | 3 | 49 | 21 s |
-| JVM | 301 | 675 | 678 | 77 | 13 s |
+| JVM (`-Xmx128m`, 2026-12-25) | 154 | 153 | 155 | 82 | 13 s |
 | Swift | 6 | 6 | 6 | 33 | 31 s |
 
 The whole `--flat` run takes about 10 minutes, 7 of them Python's pure
@@ -1029,6 +1030,10 @@ quadratic, although it is linear in the data for any one schema.
 - The JVM gets a heap of 2 GB (`-Xmx2g`), and its memory is judged only from
   1 GB: its heap grows a good while before it is collected.
 
+- A cell with a `stackKb` gives the program's main thread a stack of that size
+  (`ulimit -s`). TypeScript, Go and the JVM sit it out: their runtimes give a
+  thread a stack of its own.
+
 **Runners.** A cell uses the modes that the fuzzers above use: `--schema-check`,
 `--imports`, the batch format of the rule runners (also for `decode`: a value
 of any schema), `--all-errors`, `--json`, `--format` and `--build`. A binding
@@ -1045,6 +1050,11 @@ shorter. An entry marked `fullOnly` needs the sizes of the full form to fail. On
 marked `unsteady` is so near the threshold that some runs pass it; it is never
 reported. `until` names a commit that should fix the entry: when it is merged, run
 the cells and take the entry out.
+
+`KNOWN_RULES` in the same file lists the runners that are known to fail on a
+category of hostile rule files ([Rules files](#rules-files)). `rule-diff.ts`
+gives them those files one by one, and counts a failure there without failing
+the run. When a listed runner agrees on all of them, it says so.
 
 Before you add an entry, run the cell alone, twice, on a quiet machine.
 

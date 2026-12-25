@@ -599,9 +599,11 @@ if (a.matrix) {
 
 if (a.flat) {
   // `--flat`: the flat-memory check of the stream readers (fuzz/README.md, "Timing").
+  // A JVM's heap grows as it likes up to a quarter of the machine's memory (300 to 690 MB here), which says nothing. In one of this size a reader that keeps what it read runs out of it.
+  process.env.JAVA_TOOL_OPTIONS = `${process.env.JAVA_TOOL_OPTIONS ?? ""} -Xmx128m`.trim()
   const top = a["flat-max"] ? parseSize(a["flat-max"]) : a.quick ? 256 * MI : 1024 * MI
   const flatSettings: FlatSettings = {
-    // A warm-up stream (garbage-collected heaps grow to their working size: the JVM's from 276 to 673 MB between 16M and 64M), the reference, the largest.
+    // A warm-up stream (garbage-collected heaps grow to their working size), the reference, the largest.
     sizes: [Math.min(64 * MI, top / 4) / 4, Math.min(64 * MI, top / 4), top],
     timeoutMs: (a.timeout ? Number(a.timeout) : 600) * 1000,
     rssMb: a.rss ? Number(a.rss) : 1500,
