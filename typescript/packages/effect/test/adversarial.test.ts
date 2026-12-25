@@ -75,20 +75,13 @@ describe("values built in code", () => {
     const cyclic = forged as unknown as Value
     const exit = Effect.runSyncExit(Haus.decodeValue(Schema.Array(Schema.Unknown))(cyclic))
     expect(Exit.isFailure(exit)).toBe(true)
-    if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("nested deeper than 256")
+    // It has more parts than when it was built, which the budget is for.
+    if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("conversion budget of 1040 steps exceeded")
   })
 
-  it("a shared Value (a DAG) counts each time it is reached, but fails at once beyond the limit", () => {
-    // 2^41 − 1 values when expanded, 41 objects in memory: the core and the adapter both fail with too-many-nodes.
-    // The constructors refuse to build it (too-many-nodes, spec §7); the readers' unchecked ones stand in for a forged value.
-    expect(() => Array.from({ length: 40 }).reduce<Value>((x) => arr([x, x]), arr([]))).toThrow(expect.objectContaining({ code: "too-many-nodes" }))
-    const dag = Array.from({ length: 40 }).reduce<Value>((x) => uncheckedArr([x, x]), uncheckedArr([]))
-    const [codes, ms] = timed(() => [
-      Effect.runSync(Effect.flip(Haus.decodeValue(Tree)(dag))).code,
-      Effect.runSync(Effect.flip(Haus.decodeValue(Haus.Any)(dag))).code,
-    ])
-    expect(ms).toBeLessThan(1000)
-    expect(codes).toEqual(["too-many-nodes", "too-many-nodes"])
+  it("a shared Value (a DAG) counts each time it is reached: one beyond the text limit is never built", () => {
+    // 2^41 − 1 values when expanded, 41 objects in memory (spec §7.2, "Length").
+    expect(() => Array.from({ length: 40 }).reduce<Value>((x) => arr([x, x]), arr([]))).toThrow(expect.objectContaining({ code: "text-too-long" }))
     // Within the limits, a shared Value decodes as the tree it expands to, and is held to maxDepth along every path.
     const small = Array.from({ length: 9 }).reduce<Value>((x) => arr([x, x]), arr([]))
     expect(Effect.runSync(Haus.decodeValue(Tree)(small))).toEqual(sharedTree(10))
@@ -135,7 +128,7 @@ const timed = <A>(f: () => A): [A, number] => {
 }
 
 describe("values built in code: Effect's encoder sees them only within the limits (spec §9.8)", () => {
-  it("objects shared 2^31 times fail fast with step-budget, in every encoder", () => {
+  it("objects shared 2^31 times fail fast with text-too-long, at the value given, in every encoder", () => {
     // Effect's encoder alone would visit 2^31 − 1 nodes (≈ 0.5 s at 2^18 of them, so hours).
     const tree = sharedTree(31)
     const bin = sharedBin(31)
@@ -152,9 +145,10 @@ describe("values built in code: Effect's encoder sees them only within the limit
     expect(ms).toBeLessThan(1000)
     for (const e of errors) {
       expect(e).toBeInstanceOf(Haus.HausSchemaError)
-      expect(e.code).toBe("step-budget")
-      expect(e.message).toContain(`encode budget of ${16 * 1024 * 1024} steps exceeded`)
+      expect(e.code).toBe("text-too-long")
+      expect(e.message).toContain(`longer than ${16 * 1024 * 1024} characters written out`)
     }
+    expect(errors.map((e) => schemaError(e).place)).toEqual(["$", "$", "$", "$", "$", "$[0]", "$[0]", "$"])
   })
 
   it("the walk follows the schema into classes, Options, Redacteds and Maps, and union members by tag", () => {
@@ -170,13 +164,13 @@ describe("values built in code: Effect's encoder sees them only within the limit
     const maps = (n: number) => Array.from({ length: n }).reduce<Node>((x) => new Node({ kids: [], byName: new Map([["a", x], ["b", x]]) }), leaf)
     const [errors, ms] = timed(() => [shapes(40), secrets(40), maps(40)].map((v) => schemaError(Effect.runSync(Effect.flip(Haus.encode(Node)(v))))))
     expect(ms).toBeLessThan(1000)
-    for (const e of errors) expect(e.code).toBe("step-budget")
+    for (const e of errors) expect(e.code).toBe("text-too-long")
     // Small ones encode as before.
     expect(Effect.runSync(Haus.encode(Node)(shapes(1), { style: "compact" }))).toBe("{ kids: [Some { kids: [] }, Some { kids: [] }] }")
     // A tagged union: only the member the tag names is followed.
     const [e, tms] = timed(() => schemaError(Effect.runSync(Effect.flip(Haus.encode(TA)(Array.from({ length: 40 }).reduce<TA>((x) => ({ _tag: "A", a: [x, x] }), { _tag: "A", a: [] }))))))
     expect(tms).toBeLessThan(1000)
-    expect(e.code).toBe("step-budget")
+    expect(e.code).toBe("text-too-long")
   })
 
   it("properties outside the schema aren't walked: back-references and caches there are no error", () => {
@@ -196,12 +190,13 @@ describe("values built in code: Effect's encoder sees them only within the limit
     expect(schemaError(Effect.runSync(Effect.flip(Haus.encode(Loose)({ name: "x", meta: root })))).code).toBe("cyclic-value")
   })
 
-  it("maxSteps is the budget: values counted each time they are reached", () => {
-    const tree = sharedTree(10) // 1023 arrays when expanded
-    expect(Effect.runSync(Haus.encodeValue(Tree)(tree, { maxSteps: 1023 })).kind).toBe("array")
-    const e = Effect.runSync(Effect.flip(Haus.encodeValue(Tree)(tree, { maxSteps: 1022 })))
-    expect(e.code).toBe("step-budget")
-    expect(e.message).toContain("encode budget of 1022 steps exceeded")
+  it("the text limit counts a shared part each time it is written (spec §7.2)", () => {
+    const tree = sharedTree(10) // 1023 arrays when expanded: two brackets each, a comma for each pair, and 2 more
+    const length = 2 * 1023 + 511 + 2
+    expect(Effect.runSync(Haus.encodeValue(Tree)(tree, { maxTextLength: length })).kind).toBe("array")
+    const e = Effect.runSync(Effect.flip(Haus.encodeValue(Tree)([tree], { maxTextLength: length })))
+    expect([e.code, schemaError(e).place]).toEqual(["text-too-long", "$"])
+    expect(e.message).toContain(`longer than ${length} characters`)
   })
 
   it("shared objects within the budget encode as the tree they expand to", () => {
@@ -223,7 +218,7 @@ describe("values built in code: Effect's encoder sees them only within the limit
     }
     // Within that, the value itself is held to maxDepth, as before.
     const e = Effect.runSync(Effect.flip(Haus.encode(Tree)(deep(528))))
-    expect([e.code, e.message]).toEqual(["nesting-too-deep", "value nested deeper than 256 levels (or cyclic)"])
+    expect([e.code, e.message]).toEqual(["nesting-too-deep", "value nested deeper than 256 levels"])
     expect(Effect.runSync(Haus.encode(Tree)(deep(8), { style: "compact" }))).toBe("[".repeat(8) + "]".repeat(8))
     // A lowered maxDepth lowers the bound on objects too.
     expect(Effect.runSync(Effect.flip(Haus.encode(Tree)(deep(21), { limits: { maxDepth: 2 } }))).message).toContain("deeper than 20 levels of objects")

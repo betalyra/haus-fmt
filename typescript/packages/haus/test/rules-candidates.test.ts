@@ -18,7 +18,7 @@ const load = (file: string): Rules => {
   const t = performance.now()
   const r = loadRules(readFileSync(new URL(`../../../../test-suite/rules/candidates/${file}`, import.meta.url), "utf8"))
   if (!r.ok) throw r.error
-  console.log(`${file}: compiled in ${(performance.now() - t).toFixed(1)} ms; ${[...r.rules.stats].map(([t, s]) => `${t} ${s.map((p) => `${p.positions} positions, ${p.captures} captures`).join("; ")}`).join("; ")}`)
+  console.log(`${file}: compiled in ${(performance.now() - t).toFixed(1)} ms; ${r.rules.uses.map((u) => `${"type" in u.of ? u.of.type : u.of.pattern} ${u.positions} positions, width ${u.width}`).join("; ")}`)
   return r.rules
 }
 const checker = (rules: Rules, type: string) => (s: string) => checkRule(rules, type, s) === undefined

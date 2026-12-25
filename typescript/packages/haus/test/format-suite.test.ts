@@ -60,7 +60,7 @@ const givenOptions = (fields: ReadonlyMap<string, Value>): FormatOptions => {
   if (stream !== undefined && !(stream.kind === "variant" && stream.args.length === 0 && (stream.tag === "True" || stream.tag === "False"))) {
     throw new Error("stream: expected True or False")
   }
-  return { ...int("indent"), ...int("width"), ...(stream === undefined ? {} : { stream: stream.tag === "True" }) }
+  return { ...int("indent"), ...int("width"), ...int("maxTextLength"), ...(stream === undefined ? {} : { stream: stream.tag === "True" }) }
 }
 
 /** NAME.options: a record `{ indent: 4, width: 40 }` or `{ stream: True }`, applied to every layout. */
@@ -175,12 +175,16 @@ describe("format options", () => {
     const result = v.fields.get("result")
     if (input?.kind !== "string" || result?.kind !== "variant") throw new Error("not a case")
     const ok = result.tag === "Ok" && result.args[0]?.kind === "string" ? result.args[0].value : undefined
+    const tooLong = result.tag === "TooLong"
     const options = givenOptions(v.fields)
-    return { input: input.value, options, ok, name: `${JSON.stringify(input.value)} ${JSON.stringify(options)}` }
+    return { input: input.value, options, ok, tooLong, name: `${JSON.stringify(input.value)} ${JSON.stringify(options)}` }
   })
-  it.each(options)("$name", ({ input, options, ok }) => {
+  it.each(options)("$name", ({ input, options, ok, tooLong }) => {
     const out = () => run(input, options, "pretty")
-    if (ok === undefined) expect(out).toThrow()
+    if (tooLong) {
+      expect(out).toThrow(expect.objectContaining({ code: "text-too-long" }))
+      expect(() => format(parseAll(input), options)).toThrow(expect.objectContaining({ code: "text-too-long" }))
+    } else if (ok === undefined) expect(out).toThrow()
     else {
       expect(out()).toBe(ok)
       // The inputs have no comments: the writer of values gives the same text.

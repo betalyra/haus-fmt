@@ -118,7 +118,7 @@ describe("work budget", () => {
     const text = "[".repeat(40) + "]".repeat(40)
     const e = within(1000, () => errorOf(() => h.parse(Nest, text)))
     expect(e).toBeInstanceOf(h.HausDecodeError)
-    expect(e.message).toContain("decode budget")
+    expect(e).toMatchObject({ code: "step-budget" })
   })
 
   it("encoding shared sub-objects (a DAG) can't expand without bound", () => {
@@ -126,10 +126,10 @@ describe("work budget", () => {
     const Nest: h.Schema<Nest> = h.Recursive<Nest>("Nest", (self) => h.Array(self), { maxDepth: 100 })
     let x: Nest = []
     for (let i = 0; i < 50; i++) x = [x, x] // 2^50 nodes when written out
-    // Encoded once per object (the value shares parts as the objects do), so the node limit ends it at once (spec §7).
-    const e = within(5000, () => errorOf(() => h.encode(Nest, x, { maxSteps: 100_000 })))
+    // Encoded once per object (the value shares parts as the objects do), so the text limit ends it at once (spec §7).
+    const e = within(5000, () => errorOf(() => h.encode(Nest, x)))
     expect(e).toBeInstanceOf(h.HausEncodeError)
-    expect(e).toMatchObject({ code: "too-many-nodes", path: [] })
+    expect(e).toMatchObject({ code: "text-too-long", path: [] })
   })
 })
 
@@ -159,7 +159,8 @@ describe("encoding hostile JS values", () => {
     const Event = h.OpenVariant({ Ping: h.Unit })
     const cyclic = forgedCycle()
     const fake = { _tag: "@unknown", tag: "X", value: cyclic } as unknown as h.Unknown
-    expect(errorOf(() => h.encode(Event, fake)).message).toContain("deeper than 256")
+    expect(errorOf(() => h.encode(Event, fake))).toMatchObject({ code: "cyclic-value" })
+    expect(errorOf(() => h.encode(h.Any, cyclic))).toMatchObject({ code: "cyclic-value" })
     const notAValue = { _tag: "@unknown", tag: "X", value: { evil: true } } as unknown as h.Unknown
     expect(errorOf(() => h.encode(Event, notAValue)).message).toContain("expected a haus value")
   })

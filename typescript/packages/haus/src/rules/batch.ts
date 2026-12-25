@@ -12,11 +12,12 @@
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
 import { quoteText } from "../chars.js"
+import { overBudget } from "../load-cost.js"
 import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
-import { BUILTINS, parseSchemaSyntax, PRELUDE_ARITY, type SyntaxNode, type SyntaxType } from "../schema-file.js"
-import { compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
+import { isBuiltin, parseSchemaSyntax, PRELUDE_ARITY, typeCost, type SyntaxNode, type SyntaxType } from "../schema-file.js"
+import { checkNested, compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
 
 export { checkValue, LIMITS, type Rules } from "./compile.js"
 
@@ -59,6 +60,7 @@ const shapes = (types: readonly SyntaxType[]) => {
   }
 
   const argOf = (n: SyntaxNode): Arg => {
+    if (n.t === "app" && (n.head === "Array" || n.head === "Map")) return { k: "collection" }
     if (n.t !== "name") return { k: "other" }
     if (n.name in PRELUDE) return { k: "prelude", name: n.name }
     const t = local.get(n.name)
@@ -70,7 +72,7 @@ const shapes = (types: readonly SyntaxType[]) => {
     const cases = spreadCases(t)
     if (cases === undefined || cases.length !== 1) return undefined
     const [only] = cases
-    return { tag: only!.tag, args: only!.args.map(argOf) }
+    return { id: t.name, tag: only!.tag, args: only!.args.map(argOf) }
   }
 
   // An example's shape: each type of the file as the engine decodes it, rules not applied. Record types, inline
@@ -83,6 +85,14 @@ const shapes = (types: readonly SyntaxType[]) => {
     if (known !== undefined) return known
     const t = local.get(name)
     if (t === undefined) throw new Error(`no type ${name}`)
+    // A name that only leads back to itself (`type R = R`) is any value to the types that name it (rules.md Appendix A).
+    const chain = new Set([t])
+    for (let u = t; u.body.t === "name"; chain.add(u)) {
+      const next = local.get(u.body.name)
+      if (next === undefined) break
+      if (chain.has(next)) return h.Any
+      u = next
+    }
     let schema: h.AnySchema | undefined
     built.set(name, h.Recursive(name, () => schema!))
     schema = bodySchema(t)
@@ -115,7 +125,7 @@ const shapes = (types: readonly SyntaxType[]) => {
   const unresolved = (t: SyntaxType): string | undefined => {
     const visited = new Set<string>()
     const named = (name: string): string | undefined => {
-      if ((BUILTINS as readonly string[]).includes(name) || name in PRELUDE_ARITY) return undefined
+      if (isBuiltin(name) || name in PRELUDE_ARITY) return undefined
       const target = local.get(name)
       return target === undefined ? name : inType(target)
     }
@@ -145,6 +155,7 @@ const shapes = (types: readonly SyntaxType[]) => {
   return (t: SyntaxType): TypeItem => ({
     k: "type",
     name: t.name,
+    id: t.name,
     pos: t.pos,
     misplaced: t.params.length > 0 ? "has type parameters" : !t.direct ? "is not a variant written directly" : undefined,
     cases: new Map(casesOf(t).map((c) => [c.tag, c.args.map(argOf)] as const)),
@@ -164,7 +175,7 @@ const shapes = (types: readonly SyntaxType[]) => {
  * The codes a batch runner reports: the rule language's (`number-too-long` for a number of a rule, rules.md §3.2),
  * and `schema-syntax` for every other error of reading (rules.md Appendix A).
  */
-const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example"])
+const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example", "schema-too-large"])
 
 export type Loaded = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: { readonly code: ErrorCode; readonly message: string } }
 
@@ -174,7 +185,12 @@ export function loadRules(text: string, options: CompileOptions = {}): Loaded {
     const { types, definitions } = parseSchemaSyntax(text)
     const typeItem = shapes(types)
     const items: Item[] = [...types.map(typeItem), ...definitions].sort((a, b) => a.pos - b.pos)
-    return { ok: true, rules: compileRules(items, options) }
+    // The file's types count in the same budget (core §14), where they resolve.
+    const cost = options.cost ?? typeCost(text)
+    if (cost === "over") return { ok: false, error: { code: "schema-too-large", message: overBudget } }
+    const rules = compileRules(items, { ...options, ...(cost === undefined ? {} : { cost }) })
+    checkNested(items, rules.costs)
+    return { ok: true, rules }
   } catch (e) {
     if (e instanceof PlacedRuleError) return { ok: false, error: { code: e.code, message: e.message } }
     if (e instanceof HausSchemaFileError) return { ok: false, error: { code: RULE_CODES.has(e.code) ? e.code : "schema-syntax", message: e.message } }

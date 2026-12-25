@@ -79,6 +79,23 @@ export const highSurrogates = (s: string, from = 0): number => {
 /** The number of code points (characters, as the limits and widths count them): a surrogate pair counts once. */
 export const codePoints = (s: string): number => s.length - highSurrogates(s)
 
+// ── strings as haus writes them ──────────────────────────────
+
+/** A character that a `"…"` string escapes: `"`, `\`, control characters (C0, DEL, C1), separators, bidirectional controls. */
+export const NEEDS_ESCAPE = /["\\\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+
+/** The characters of `s` as a `"…"` string with the minimal escapes (format.ts `escaped`). */
+export const quotedLength = (s: string): number => {
+  let n = codePoints(s) + 2
+  if (!NEEDS_ESCAPE.test(s)) return n
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c === QUOTE || c === BACKSLASH || c === LF || c === CR || c === TAB) n++
+    else if (isControl(c) || isBidiControl(c) || isLineSeparator(c)) n += 3 + c.toString(16).length // \u{…} for one
+  }
+  return n
+}
+
 // ── unpaired surrogates ──────────────────────────────────────
 
 /** An unpaired surrogate: a high one without a low one after it, or a low one without a high one before it. */
@@ -152,7 +169,7 @@ export const cutType = (text: string, max = MAX_TYPE_SHOWN): string =>
 export const BARE_KEY = /^[a-z_][A-Za-z0-9_]*$/
 
 /** A key in a message (spec §9.2: escaped, at most 40 characters), as the data would write it: bare, or quoted. */
-export const quoteKey = (key: string): string => (BARE_KEY.test(key) ? quoteText(key) : `"${quoteText(key)}"`)
+export const quoteKey = (key: string): string => (BARE_KEY.test(key.length > 40 ? key.slice(0, 40) : key) ? quoteText(key) : `"${quoteText(key)}"`)
 
 /** A tag: an identifier starting with an uppercase letter. */
 export const TAG = /^[A-Z][A-Za-z0-9_]*$/

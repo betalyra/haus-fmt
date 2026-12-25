@@ -65,8 +65,8 @@ describe("reading JSON (I-JSON)", () => {
     expect(() => parseJson("1e00006144")).not.toThrow()
     expect(() => parseJson("[".repeat(256) + "]".repeat(256))).not.toThrow()
     expect(() => parseJson("[".repeat(257) + "]".repeat(257))).toThrow(/nesting/)
-    expect(() => parseJson(`"${"x".repeat(11)}"`, { maxStringLength: 10 })).toThrow(/longer than 10/)
-    expect(() => parseJson(`"${"😀".repeat(10)}"`, { maxStringLength: 10 })).not.toThrow()
+    expect(() => parseJson(`"${"x".repeat(9)}"`, { maxTextLength: 10 })).toThrow(/longer than 10/)
+    expect(() => parseJson(`"${"😀".repeat(8)}"`, { maxTextLength: 10 })).not.toThrow()
   })
 
   it("keeps __proto__ as data", () => {

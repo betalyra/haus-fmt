@@ -49,7 +49,7 @@ import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
 import { readValue, readVariantAfter } from "./parser.js"
 import { ARGS, ARRAY, BYTES, CLOSE_ARGS, CLOSE_ARRAY, NO_PAYLOAD, NUMBER, PAYLOAD_RECORD, Reader, RECORD, STRING, VARIANT } from "./reader.js"
-import { At, checkedValue, decodeContext, decodeSteps, encodeContext, Maybe, recursionOf, shapeOf, type AnySchema, type CaseShape, type Context, type Limits, type Shape, type Unknown } from "./schema.js"
+import { At, checkedValue, decodeContext, decodeSteps, encodeContext, Maybe, recursionOf, shapeOf, type AnySchema, type CaseShape, type Context, type Limits, type Meter, type Shape, type Unknown } from "./schema.js"
 import { Secret } from "./secret.js"
 import { uncheckedVariant, type HVariant, type Value } from "./value.js"
 
@@ -261,9 +261,17 @@ const recordPayload = (r: Reader, cx: Context, depth: number, payload: number, f
 /** Reads a variant's payload, after its tag. */
 type CaseRead = (r: Reader, cx: Context, depth: number, tag: string) => unknown
 
+/**
+ * How deep a compilation goes into the types that types refer to, on the call stack: beyond it, a type is compiled
+ * when the first value gets there. Values nest at most as deep as the depth limit; types may refer to each other in
+ * chains of any length.
+ */
+export const MAX_COMPILED = 32
+
 /** One compilation of a schema's reader: every schema it reaches, once. */
 export class ReadCompiler {
   private readonly readers = new Map<AnySchema, Read>()
+  private nesting = 0
   private readonly records = new Map<AnySchema, RecordRead>()
 
   /** The reader of `s`; a schema that reaches itself (a Recursive) gets a link to its reader while it is built. */
@@ -271,10 +279,21 @@ export class ReadCompiler {
     const known = this.readers.get(s)
     if (known !== undefined) return known
     let built: Read | undefined
-    this.readers.set(s, (r, cx, depth) => built!(r, cx, depth))
-    built = this.build(s)
+    const link: Read = (r, cx, depth) => (built ??= this.compile(s))(r, cx, depth)
+    this.readers.set(s, link)
+    if (this.nesting >= MAX_COMPILED) return link
+    built = this.compile(s)
     this.readers.set(s, built)
     return built
+  }
+
+  private compile(s: AnySchema): Read {
+    this.nesting++
+    try {
+      return this.build(s)
+    } finally {
+      this.nesting--
+    }
   }
 
   private build(s: AnySchema): Read {
@@ -444,10 +463,10 @@ export class ReadCompiler {
       case "refine": {
         checkChain(s)
         const inner = this.read(shape.inner)
-        const check = shape.check as (a: unknown) => string | undefined
+        const check = shape.check as (a: unknown, meter: Meter) => string | undefined
         return (r, cx, depth) => {
           const a = inner(r, cx, depth)
-          return check(a) === undefined ? a : fail()
+          return check(a, cx) === undefined ? a : fail()
         }
       }
       case "transform": {
@@ -492,6 +511,14 @@ export class ReadCompiler {
     return built
   }
 
+  /** Whether a key is written bare: each key is read once, however many records have it. */
+  private readonly bareKeys = new Map<string, boolean>()
+  private isBare(key: string): boolean {
+    let bare = this.bareKeys.get(key)
+    if (bare === undefined) this.bareKeys.set(key, (bare = BARE_KEY.test(key)))
+    return bare
+  }
+
   private buildRecordRead(s: AnySchema): RecordRead {
     const shape = shapeOf(s)
     if (shape?.kind === "recursive") {
@@ -514,7 +541,7 @@ export class ReadCompiler {
       special: keys.map((k) => k in {}),
       required: shape.entries.filter(([, schema]) => schema.optional !== true).length,
       closed: shape.closed,
-      bare: keys.map((k) => BARE_KEY.test(k)),
+      bare: keys.map((k) => this.isBare(k)),
     }
     // The readers after the plan is registered: a field may refer back to this record.
     for (const [, schema] of shape.entries) f.readers.push(this.read(schema))
@@ -627,9 +654,9 @@ export const compiledReader = (schema: AnySchema): Read | undefined => compiledO
  */
 const decodeOne = (read: Read, text: string, origin: Origin | undefined, limits: Limits, item: boolean): { readonly value: unknown } | undefined => {
   try {
-    // A text has at most as many values as characters: the default step
-    // budget for that many bounds the work; the exact one is checked below.
-    const cx = decodeContext(limits, text.length)
+    // A text has at most as many values as characters: the budget for that
+    // many bounds the work; the exact one is checked below.
+    const cx = decodeContext(limits, text.length, text.length)
     const r = new Reader(text, origin, cx.values)
     r.begin()
     if (r.atEnd()) return undefined // no value
@@ -637,7 +664,7 @@ const decodeOne = (read: Read, text: string, origin: Origin | undefined, limits:
     if (item) r.endSingle()
     else if (r.nextTop()) return undefined // more values
     // The budget of the generic path, now that the values are counted.
-    if (cx.steps > decodeSteps(limits, r.valueCount)) return undefined
+    if (cx.steps > decodeSteps(r.valueCount, text.length)) return undefined
     return { value }
   } catch {
     return undefined
@@ -875,16 +902,28 @@ export const argumentForm = (s: AnySchema, seen: Set<AnySchema> = new Set()): Ar
 /** One compilation of a schema's writer: every schema it reaches, once. */
 export class WriteCompiler {
   private readonly writers = new Map<AnySchema, Write>()
+  private nesting = 0
   private readonly records = new Map<AnySchema, RecordWrite>()
 
   write(s: AnySchema): Write {
     const known = this.writers.get(s)
     if (known !== undefined) return known
     let built: Write | undefined
-    this.writers.set(s, (w, a, cx, depth) => built!(w, a, cx, depth))
-    built = this.build(s)
+    const link: Write = (w, a, cx, depth) => (built ??= this.compile(s))(w, a, cx, depth)
+    this.writers.set(s, link)
+    if (this.nesting >= MAX_COMPILED) return link
+    built = this.compile(s)
     this.writers.set(s, built)
     return built
+  }
+
+  private compile(s: AnySchema): Write {
+    this.nesting++
+    try {
+      return this.build(s)
+    } finally {
+      this.nesting--
+    }
   }
 
   private build(s: AnySchema): Write {
@@ -895,7 +934,7 @@ export class WriteCompiler {
         return (w, a, cx) => {
           step(cx)
           // Within the string limit (spec §7: encoding checks what the constructors check), else the generic path reports it.
-          w.s += typeof a === "string" && a.length <= cx.values.maxStringLength ? quote(a) : fail()
+          w.s += typeof a === "string" ? quote(a) : fail()
         }
       case "int":
         return (w, a, cx) => {
@@ -938,7 +977,7 @@ export class WriteCompiler {
         return (w, a, cx) => {
           step(cx)
           // Two hex digits a byte, within the string limit (spec §7), else the generic path reports it.
-          w.s += a instanceof Uint8Array && a.length * 2 <= cx.values.maxStringLength ? `x"${toHex(a)}"` : fail()
+          w.s += a instanceof Uint8Array ? `x"${toHex(a)}"` : fail()
         }
       case "tagged": {
         const { tag, format, convert } = shape
@@ -975,8 +1014,7 @@ export class WriteCompiler {
           const colon = w.tight ? ":" : ": "
           let first = true
           for (const [k, x] of m) {
-            // Within the string limit, as the generic path checks a key (spec §7, key-too-long), which reports it.
-            if (typeof k !== "string" || k.length > cx.values.maxStringLength) fail()
+            if (typeof k !== "string") fail()
             w.s += (first ? w.open : w.comma) + keyText(k as string) + colon
             first = false
             value(w, x, cx, depth + 1)
@@ -1036,8 +1074,8 @@ export class WriteCompiler {
       case "refine": {
         checkChain(s)
         const inner = this.write(shape.inner)
-        const check = shape.check as (a: unknown) => string | undefined
-        return (w, a, cx, depth) => (check(a) === undefined ? inner(w, a, cx, depth) : fail())
+        const check = shape.check as (a: unknown, meter: Meter) => string | undefined
+        return (w, a, cx, depth) => (check(a, cx) === undefined ? inner(w, a, cx, depth) : fail())
       }
       case "transform": {
         checkChain(s)
@@ -1220,10 +1258,13 @@ export const compiledWriter = (schema: AnySchema): Write | undefined => compiled
 export const encodeCompiled = (write: Write, value: unknown, limits: Limits, style: "compact" | "minimised"): string | undefined => {
   try {
     const cx = encodeContext(limits)
+    // Each value written is a character at least: a program's objects that share each other don't expand beyond the limit.
+    const max = cx.values.maxTextLength
+    cx.maxSteps = max
     const w = new Out(style)
     write(w, value, cx, 0)
-    // Generated code counts a leaf's step without checking it (codegen.ts): the budget, checked once more.
-    return cx.steps > cx.maxSteps ? undefined : w.s
+    // The canonical form (spec §7.2, "Length") is never longer than the text written; at the limit, the generic path counts it.
+    return w.s.length + 2 > max ? undefined : w.s
   } catch {
     return undefined
   }

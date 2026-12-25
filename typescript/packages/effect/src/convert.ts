@@ -11,7 +11,7 @@
  * the error with its path (errors.ts gives Effect's issues their codes).
  */
 import {
-  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, MAX_DEPTH, payloadHint, quoteKey, quoteNames, quoteText, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
+  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, longerWritten, MAX_DEPTH, payloadHint, quoteKey, quoteNames, quoteText, reaching, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
   uncheckedRec, uncheckedStr, uncheckedVariant, unpairedSurrogate, type CasePayload, type ErrorCode, type FloatType, type HVariant, type StdTimeType, type Value,
 } from "@haus-fmt/haus/internal"
 import { h } from "@haus-fmt/haus/internal"
@@ -91,7 +91,8 @@ export const RULE = "hausRule"
 export interface RuleCheck {
   /** The id of the type whose rule it is. */
   readonly type: string
-  readonly check: (value: Value, limits?: h.Limits) => string | undefined
+  /** The checks of a value and its parts share a `session`, in which each part is decoded once. */
+  readonly check: (value: Value, session?: h.RuleSession) => string | undefined
 }
 
 /** Which type's rule rejected a value: the type's id. */
@@ -109,13 +110,26 @@ export interface RuleOf {
  */
 export class ConversionError {
   /** `hint`: a concrete fix (`wrong-payload`: what the tag's case takes); without one, the catalogue's. */
-  constructor(readonly message: string, readonly code: ErrorCode, readonly path: ReadonlyArray<string | number> = [], readonly hint?: string, readonly rule?: RuleOf) {}
+  constructor(
+    readonly message: string, readonly code: ErrorCode, readonly path: ReadonlyArray<string | number> = [], readonly hint?: string, readonly rule?: RuleOf,
+    /** For a value of another type: the type expected, without anything of the value. */
+    readonly expected?: string,
+  ) {}
 
-  /** The same error, one step further out: at `key`. */
+  /** The same error, one step further out: at `key`. A value over the text limit is one as a whole, wherever that was found (spec §7.2). */
   within(key: string | number): ConversionError {
-    return new ConversionError(this.message, this.code, [key, ...this.path], this.hint, this.rule)
+    return this.code === "text-too-long" ? this : new ConversionError(this.message, this.code, [key, ...this.path], this.hint, this.rule, this.expected)
+  }
+
+  /** The error of a value where the type holds a secret (spec §15): it may be that secret, so only its kind is named. */
+  concealed(v: Value): ConversionError {
+    return this.path.length > 0 || this.expected === undefined ? this
+      : new ConversionError(`expected ${this.expected}, got ${h.kindOf(v)} ${NOT_SHOWN}`, this.code, [], undefined, undefined, this.expected)
   }
 }
+
+/** What an error says instead of the value where the type holds a secret. */
+export const NOT_SHOWN = "(the type holds a Secret: the value is not shown)"
 
 /** Convert the value at `key`: an error inside names its place. */
 const at = <A>(key: string | number, f: () => A): A => {
@@ -157,7 +171,7 @@ const describe = (v: Value): string => {
  * schema might accept (a struct takes any object, a string literal any equal string).
  */
 const mismatch = (expected: string, v: Value, code: ErrorCode = "type-mismatch", hint?: string): never => {
-  throw new ConversionError(`expected ${expected}, got ${describe(v)}`, code, [], hint)
+  throw new ConversionError(`expected ${expected}, got ${describe(v)}`, code, [], hint, undefined, expected)
 }
 
 /** A listed tag with another payload than its case takes (spec §15): the hint names the case. */
@@ -205,11 +219,15 @@ const scalarString = (v: Value, tag?: string): Option.Option<string> =>
 interface Guard {
   steps: number
   readonly maxSteps: number
+  /** The error of a conversion beyond `maxSteps`. */
+  readonly overBudget: () => ConversionError
   depth: number
   /** Most nested converter calls (see `maxNesting`). */
   readonly maxNesting: number
-  /** The call's limits, for checking raw values and decimals when encoding (spec §9.8). */
+  /** The call's limits, for numbers and raw values when encoding (spec §9.8); the text limit is the whole value's (`encoding`). */
   readonly limits: h.Limits
+  /** What the rules checked in this call decoded: each part once, however many rules are around it. */
+  readonly rules: { session?: h.RuleSession }
   /** Encoding: write every secret in full (spec §15, "Encoding a secret"); off, a secret is `cannot-encode`. */
   readonly revealSecrets: boolean
   /** Encoding: check the rules (`cannot-encode`); off only when the value is decoded right after, which checks them. */
@@ -221,20 +239,30 @@ const NESTING_PER_LEVEL = 8
 /**
  * Nested converter calls for values within `maxDepth` levels: at least 2048,
  * comfortably above the parser's default 256 levels. A guard against cycles
- * and runaway schemas: the depth itself is checked on the value (`decodeBudget`, `encoding`).
+ * and runaway schemas: the depth itself is checked on the value (`checkDepth`).
  */
 const maxNesting = (maxDepth: number): number => Math.max(2048, NESTING_PER_LEVEL * maxDepth)
 /** Steps per input value when decoding: conversion stays linear in the input. */
 const STEPS_PER_VALUE = 16
-/** Default budget when encoding, which also bounds objects shared many times (a DAG). */
-const DEFAULT_ENCODE_STEPS = 16 * 1024 * 1024
-/** Values beyond the node limit (`maxNodes`, default 64 Mi, spec §7) are rejected: the parser's 64 Mi characters can't produce more. */
-const nodesOf = (limits: h.Limits): number => limits.maxNodes ?? DEFAULT_LIMITS.maxNodes
 
 /** The nesting limit of a call (spec §7): `maxDepth`, 256 by default. */
 const depthOf = (limits: h.Limits): number => limits.maxDepth ?? MAX_DEPTH
+/** The text limit of a call (spec §7.2): `maxTextLength`, 16 Mi by default. */
+const textLimitOf = (limits: h.Limits): number => limits.maxTextLength ?? DEFAULT_LIMITS.maxTextLength
 
-let guard: Guard = { steps: 0, maxSteps: Infinity, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, revealSecrets: false, checkRules: true }
+/**
+ * The most values a value to encode may hold, counting a shared object each
+ * time it is reached, as Effect's encoder visits it. Each is a character at
+ * least when it is written, so more are over the text limit; where that is
+ * lowered, the length of the value written decides.
+ */
+const encodeStepsOf = (limits: h.Limits): number => Math.max(DEFAULT_LIMITS.maxTextLength, textLimitOf(limits))
+
+const conversionBudget = (): ConversionError => new ConversionError(`conversion budget of ${guard.maxSteps} steps exceeded`, "step-budget")
+const NO_BUDGET: Guard = {
+  steps: 0, maxSteps: Infinity, overBudget: conversionBudget, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, rules: {}, revealSecrets: false, checkRules: true,
+}
+let guard: Guard = NO_BUDGET
 
 /**
  * The engine's stack overflow: V8's and JavaScriptCore's RangeError "Maximum
@@ -249,9 +277,11 @@ export const isStackOverflow = (e: unknown): boolean =>
  * stack overflow (on a small stack: JavaScript can't choose its own) is
  * `nesting-too-deep` (spec §7), not a RangeError.
  */
-const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false, checkRules = true): R => {
+const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false, checkRules = true, overBudget = conversionBudget): R => {
   const saved = guard
-  guard = { steps: 0, maxSteps, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits, revealSecrets, checkRules }
+  guard = {
+    steps: 0, maxSteps, overBudget, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits: { ...limits, maxTextLength: Infinity }, rules: {}, revealSecrets, checkRules,
+  }
   try {
     return f()
   } catch (e) {
@@ -263,7 +293,7 @@ const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecret
 }
 
 const enter = () => {
-  if (++guard.steps > guard.maxSteps) throw new ConversionError(`conversion budget of ${guard.maxSteps} steps exceeded`, "step-budget")
+  if (++guard.steps > guard.maxSteps) throw guard.overBudget()
   if (guard.depth >= guard.maxNesting) throw new ConversionError(`value nested deeper than ${guard.maxNesting} levels (or cyclic)`, "nesting-too-deep")
   guard.depth++
 }
@@ -275,117 +305,35 @@ const leave = () => {
 /** Whether the parser counts `v` as a level of nesting: records, arrays and `Tag(…)`. */
 const isNested = (v: Value): boolean => v.kind === "array" || v.kind === "record" || (v.kind === "variant" && v.args.length > 0)
 
-/** A container being counted by `countValues`. */
-interface Counting {
-  readonly value: Value
-  readonly depth: number
-  /** Its children: an array's items or a variant's arguments by index, a record's fields by iterator. */
-  readonly items: ReadonlyArray<Value> | undefined
-  readonly fields: Iterator<Value> | undefined
-  next: number
-  /** `Tag { … }`: its record is at its own level, as in the parser; `Tag(a, b)` nests its arguments. */
-  readonly payload: boolean
-  /** Values in it, counting a shared one each time it is reached. */
-  size: number
-  /** Levels it needs, its own included. */
-  need: number
-  /** Whether it holds containers: only then can it be in a cycle, and is it remembered. */
-  holds: boolean
+/** A value's depth, recorded when it was built, against the limit of the call. */
+const checkDepth = (value: Value, limits: h.Limits): void => {
+  const maxDepth = depthOf(limits)
+  if (value.depth > maxDepth) throw new ConversionError(`value nested deeper than ${maxDepth} levels`, "nesting-too-deep")
 }
 
-/** How `countValues` marks a container while counting it: reaching it again is a cycle. */
-const OPEN = { size: 0, need: 0 }
-
 /**
- * Count the values in a tree, failing when it nests deeper than `maxDepth`
- * levels (counted as the parser counts them) or has too many values. A
- * parsed value is a tree within the parser's limits; a `Value` built in code
- * might be deeper, share nodes (a DAG) or even contain itself. A shared value
- * counts each time it is reached, as decoding visits it, but is walked once:
- * its count and the levels it needs are remembered, so a DAG that expands
- * beyond the limit fails at once instead of after 64 Mi steps.
+ * Decode `value` with `convert`, within `limits`: a budget proportional to its
+ * size, which counts a shared part each time it is reached, as decoding does.
  */
-const countValues = (value: Value, maxDepth: number, maxNodes: number): number => {
-  const tooMany = () => {
-    throw new ConversionError(`value has more than ${maxNodes} nodes`, "too-many-nodes")
-  }
-  const tooDeep = () => {
-    throw new ConversionError(`value nested deeper than ${maxDepth} levels (or cyclic)`, "nesting-too-deep")
-  }
-  if (!isNested(value)) return 1
-  /** Containers holding containers, counted (or `OPEN`, being counted). */
-  const known = new Map<Value, { readonly size: number; readonly need: number }>()
-  const stack: Counting[] = []
-  const enter = (v: Value, depth: number) => {
-    if (depth >= maxDepth) tooDeep()
-    const items = v.kind === "array" ? v.items : v.kind === "variant" ? v.args : undefined
-    const fields = v.kind === "record" ? v.fields.values() : undefined
-    const payload = v.kind === "variant" && v.args.length === 1 && v.args[0]!.kind === "record"
-    stack.push({ value: v, depth, items, fields, next: 0, payload, size: 1, need: 1, holds: false })
-  }
-  enter(value, 0)
-  for (;;) {
-    const top = stack[stack.length - 1]!
-    let child: Value
-    if (top.items !== undefined && top.next < top.items.length) child = top.items[top.next++]!
-    else {
-      const field = top.fields?.next()
-      if (field !== undefined && field.done !== true) child = field.value
-      else {
-        stack.pop()
-        if (top.holds) known.set(top.value, { size: top.size, need: top.need })
-        const parent = stack[stack.length - 1]
-        if (parent === undefined) return top.size
-        parent.size += top.size
-        parent.need = Math.max(parent.need, top.depth - parent.depth + top.need)
-        if (parent.size > maxNodes) tooMany()
-        continue
-      }
-    }
-    if (!isNested(child)) {
-      if (++top.size > maxNodes) tooMany()
-      continue
-    }
-    if (!top.holds) {
-      top.holds = true
-      known.set(top.value, OPEN)
-    }
-    const seen = known.get(child)
-    // A value that contains itself nests without end.
-    if (seen === OPEN) tooDeep()
-    const depth = top.payload ? top.depth : top.depth + 1
-    if (seen === undefined) enter(child, depth)
-    else {
-      if (depth + seen.need > maxDepth) tooDeep()
-      top.size += seen.size
-      top.need = Math.max(top.need, depth - top.depth + seen.need)
-      if (top.size > maxNodes) tooMany()
-    }
-  }
+export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Value) => R): R => {
+  checkDepth(value, limits)
+  return guarded(limits, STEPS_PER_VALUE * value.size + 1024, () => convert(value))
 }
 
-/**
- * The decode budget for `value`: proportional to its size (or `maxSteps`).
- * Fails on values too deep (beyond `maxDepth`) or too large to be parsed input.
- */
-const decodeBudget = (value: Value, limits: h.Limits): number => {
-  const budget = STEPS_PER_VALUE * countValues(value, depthOf(limits), nodesOf(limits)) + 1024
-  return limits.maxSteps ?? budget
-}
-
-/** Decode `value` with `convert`, within `limits` (see `decodeBudget`). */
-export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Value) => R): R =>
-  guarded(limits, decodeBudget(value, limits), () => convert(value))
+/** A value longer than the text limit, written out (spec §7.2): at the value given, wherever that was found. */
+const tooLong = (limits: h.Limits): ConversionError =>
+  new ConversionError(`the value is longer than ${textLimitOf(limits)} characters written out`, "text-too-long")
 
 /**
- * Encode with `encode`, within `limits`: a budget of `maxSteps` (16 Mi by
- * default), and a value nested at most `maxDepth` levels, as the parser reads
- * it. A secret is written only with `revealSecrets` (spec §15). Without
- * `checkRules`, the rules are left to the decoding that follows.
+ * Encode with `encode`, within `limits`: a value nested at most `maxDepth`
+ * levels, as the parser reads it, and at most `maxTextLength` characters long
+ * written out. A secret is written only with `revealSecrets` (spec §15).
+ * Without `checkRules`, the rules are left to the decoding that follows.
  */
 export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false, checkRules = true): Value => {
-  const value = guarded(limits, limits.maxSteps ?? DEFAULT_ENCODE_STEPS, encode, revealSecrets, checkRules)
-  countValues(value, depthOf(limits), nodesOf(limits))
+  const value = guarded(limits, NESTING_PER_LEVEL * encodeStepsOf(limits), encode, revealSecrets, checkRules, () => tooLong(limits))
+  checkDepth(value, limits)
+  if (longerWritten(value, textLimitOf(limits))) throw tooLong(limits)
   return value
 }
 
@@ -632,8 +580,9 @@ const doneBy = (list: Done | undefined, guide: Guide): Done | undefined => {
  * Maps, Sets, Chunks), visits each object once per schema node, remembering
  * how many values it holds and how deep it nests, and fails like `h.*` when
  * encoding:
- * - `step-budget` beyond `maxSteps` values (16 Mi by default), counting a
- *   shared object each time it is reached, as Effect's encoder visits them;
+ * - `text-too-long` for more values than characters fit in the text limit (at
+ *   least 16 Mi), counting a shared object each time it is reached, as
+ *   Effect's encoder visits them;
  * - `cyclic-value` for an object that contains itself along the schema;
  * - `nesting-too-deep` beyond `hostLevelsOf(maxDepth)` levels of objects.
  * Its work is bounded by the budget, and by the objects in the value: far
@@ -652,13 +601,12 @@ const doneBy = (list: Done | undefined, guide: Guide): Done | undefined => {
  */
 export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void => {
   if (typeof js !== "object" || js === null || isOpaque(js)) return
-  const maxSteps = limits.maxSteps ?? DEFAULT_ENCODE_STEPS
+  const maxSize = encodeStepsOf(limits)
   const maxDepth = depthOf(limits)
   const maxLevels = hostLevelsOf(maxDepth)
   const done = new Map<object, Done>()
   const open = new Map<object, Open>()
   const stack: Frame[] = []
-  let work = 0
 
   /** The place of the top object's `key`, stopping at a secret. */
   const path = (key: Key | undefined): ReadonlyArray<Key> => {
@@ -673,8 +621,9 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
   const fail = (message: string, code: ErrorCode, key?: Key): never => {
     throw new ConversionError(message, code, path(key))
   }
-  const tooLarge = (key?: Key) =>
-    fail(`encode budget of ${maxSteps} steps exceeded: the value holds more values, counting an object shared in it each time it is reached`, "step-budget", key)
+  const tooLarge = () => {
+    throw tooLong(limits)
+  }
   const tooDeep = (key?: Key) => fail(`value nested deeper than ${maxLevels} levels of objects (twice maxDepth ${maxDepth}, plus 16)`, "nesting-too-deep", key)
 
   const push = (node: object, guide: Guide, key: Key | undefined, depth: number) => {
@@ -697,7 +646,6 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
       }
       count = props.length + (edges?.length ?? 0)
     } else count = (edges = declarationEdges(guide, node)).length
-    if ((work += count + 1) > maxSteps) tooLarge(key)
     stack.push({ node, guide, key, depth, keys, props, edges, count, next: 0, pending: undefined, holdsObjects: false, size: 1, height: 0 })
   }
 
@@ -729,7 +677,7 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
         if (parent !== undefined) {
           parent.size += top.size
           parent.height = Math.max(parent.height, top.depth - parent.depth + top.height)
-          if (parent.size > maxSteps) tooLarge()
+          if (parent.size > maxSize) tooLarge()
         }
         continue
       }
@@ -760,8 +708,9 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
       }
       const g = typeof child !== "object" || child === null || at === undefined || isOpaque(child) ? undefined : at === GENERIC ? GENERIC : guideOf(at, child)
       if (g === undefined) {
-        // A primitive, or an object where Effect doesn't look inside (a scalar's place, an excess element).
-        if (++top.size > maxSteps) tooLarge()
+        // A primitive, or an object where Effect doesn't look inside (a scalar's place, an excess element); an absent
+        // field isn't written.
+        if (child !== undefined && ++top.size > maxSize) tooLarge()
         continue
       }
       value = child as object
@@ -789,7 +738,7 @@ export const checkEncodable = (js: unknown, ast: AST, limits: h.Limits): void =>
     if (top.depth + levels + seen.height > maxLevels) tooDeep(key)
     top.size += seen.size
     top.height = Math.max(top.height, levels + seen.height)
-    if (top.size > maxSteps) tooLarge()
+    if (top.size > maxSize) tooLarge()
   }
 }
 
@@ -834,6 +783,21 @@ export const declarationId = (ast: SchemaAST.Declaration): Option.Option<unknown
 /** Whether `ast` is a `Schema.Redacted`. */
 export const isRedacted = (ast: AST): boolean => ast._tag === "Declaration" && Option.contains(declarationId(ast), "effect/schema/Redacted")
 
+/** The schemas a schema is made of, directly. */
+const partsOf = (ast: AST): ReadonlyArray<AST> => {
+  switch (ast._tag) {
+    case "Suspend": return [ast.thunk()]
+    case "Arrays": return [...ast.elements, ...ast.rest]
+    case "Objects": return [...ast.propertySignatures.map((p) => p.type), ...ast.indexSignatures.map((i) => i.type)]
+    case "Union": return ast.types
+    case "Declaration": return ast.typeParameters
+    default: return []
+  }
+}
+
+/** Whether a secret stands in a schema, at any depth. */
+export const holdsSecret: (ast: AST) => boolean = reaching<AST>(isRedacted, partsOf)
+
 /** What a secret's errors say instead of anything about its value (spec §15): its type. */
 export const secretMessage = (ast: AST): string => {
   const type = ast.annotations?.[SECRET]
@@ -873,6 +837,8 @@ export const compile = (ast: AST): Converter => {
     enter()
     try {
       return (compiled ??= compileNode(resolve(ast)))(v)
+    } catch (e) {
+      throw e instanceof ConversionError && holdsSecret(ast) ? e.concealed(v) : e
     } finally {
       leave()
     }
@@ -892,7 +858,7 @@ const compileNode = (ast: AST): Converter => {
     const out = convert(v)
     let why: string | undefined
     try {
-      why = rule.check(v, guard.limits)
+      why = rule.check(v, (guard.rules.session ??= h.ruleSession()))
     } catch (e) {
       // Not a value of the type's schema: Effect's decoder reports that, at its place.
       if (!h.isValueDecodeError(e)) throw e
@@ -1173,24 +1139,12 @@ const TAG_NAME = /^[A-Z][A-Za-z0-9_]*$/
 // The values written, checked as the core's encoder checks them (spec §7,
 // §11): against the limits of the call (`guard.limits`, the defaults for
 // those not given), not the constructors' defaults, so that a value decoded
-// with raised limits encodes again with them. Depth and nodes are counted on
+// with raised limits encodes again with them. Depth and length are those of
 // the whole value once it is built (`encoding`).
 
-/** Longer than `max` characters (code points, spec §7). */
-const longerThan = (s: string, max: number): boolean => {
-  if (s.length <= max) return false
-  let n = 0
-  for (const _ of s) if (++n > max) return true
-  return false
-}
-
-/** Text with a UTF-8 form (spec §4) within the string limit: a string, a key or a tag's. */
-const writable = (s: string, what: "string" | "key" | "tag"): string => {
-  if (what !== "tag" && unpairedSurrogate(s) >= 0) fail(`a ${what} with an unpaired surrogate, which has no UTF-8 form`, "cannot-encode")
-  const max = guard.limits.maxStringLength ?? DEFAULT_LIMITS.maxStringLength
-  if (longerThan(s, max)) fail(`${what} longer than ${max} characters`, what === "key" ? "key-too-long" : what === "tag" ? "tag-too-long" : "string-too-long")
-  return s
-}
+/** Text with a UTF-8 form (spec §4): a string or a key. */
+const writable = (s: string, what: "string" | "key"): string =>
+  unpairedSurrogate(s) >= 0 ? fail(`a ${what} with an unpaired surrogate, which has no UTF-8 form`, "cannot-encode") : s
 
 const vStr = (s: string): Value => uncheckedStr(writable(s, "string"))
 
@@ -1200,10 +1154,7 @@ const vNum = (text: string): Value => {
   return text.length > max ? fail(`number literal longer than ${max} characters`, "number-too-long") : uncheckedNum(text)
 }
 
-const vBytes = (data: Uint8Array): Value => {
-  const max = guard.limits.maxStringLength ?? DEFAULT_LIMITS.maxStringLength
-  return data.length * 2 > max ? fail(`byte string longer than ${max} hex digits`, "string-too-long") : uncheckedBytes(new Uint8Array(data))
-}
+const vBytes = (data: Uint8Array): Value => uncheckedBytes(new Uint8Array(data))
 
 const vArr = (items: readonly Value[]): Value => uncheckedArr(Object.freeze(items))
 
@@ -1214,7 +1165,7 @@ const vRec = (fields: ReadonlyMap<string, Value>): Value => {
 
 const vVariant = (tag: string, args: readonly Value[] = []): Value => {
   if (!TAG_NAME.test(tag)) fail(`the tag '${quoteText(tag)}' is not [A-Z][A-Za-z0-9_]*`, "invalid-tag")
-  return uncheckedVariant(writable(tag, "tag"), Object.freeze(args))
+  return uncheckedVariant(tag, Object.freeze(args))
 }
 
 /** A float in its one spelling (spec §15); a Float32 as the nearest binary32 value. */
@@ -1386,7 +1337,7 @@ const encodeNode = (ast: AST): Encoder => {
     if (!guard.checkRules) return v
     let why: string | undefined
     try {
-      why = rule.check(v, guard.limits)
+      why = rule.check(v, (guard.rules.session ??= h.ruleSession()))
     } catch (e) {
       // What was written is not a value of the type's schema (a tag `eur`): nothing else checks that here.
       // Its place in what was written, as a place in `js`.
@@ -1659,42 +1610,22 @@ const containerKind = (m: AST): string | undefined => {
  * can keep a server busy for hours. Members told apart by a `_tag` are fine.
  */
 export const checkSchema = (root: AST): void => {
-  const seen = new Set<AST>()
+  // Each schema once, those met on the way included: a loop, however long a chain of references is.
+  const seen = new Set<AST>([root])
   let recursive = false
   const ambiguous = new Set<string>()
-  const visit = (ast: AST): void => {
-    if (seen.has(ast)) return
-    seen.add(ast)
-    switch (ast._tag) {
-      case "Suspend":
-        recursive = true
-        return visit(ast.thunk())
-      case "Objects":
-        ast.propertySignatures.forEach((p) => visit(p.type))
-        ast.indexSignatures.forEach((i) => visit(i.type))
-        return
-      case "Arrays":
-        ast.elements.forEach(visit)
-        ast.rest.forEach(visit)
-        return
-      case "Declaration":
-        ast.typeParameters.forEach(visit)
-        return
-      case "Union": {
-        const kinds = new Map<string, number>()
-        for (const m of members(ast)) {
-          const kind = containerKind(m)
-          if (kind !== undefined) kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
-        }
-        for (const [kind, n] of kinds) if (n > 1) ambiguous.add(`${n} members of kind ${kind}`)
-        ast.types.forEach(visit)
-        return
+  for (const ast of seen) {
+    if (ast._tag === "Suspend") recursive = true
+    if (ast._tag === "Union") {
+      const kinds = new Map<string, number>()
+      for (const m of members(ast)) {
+        const kind = containerKind(m)
+        if (kind !== undefined) kinds.set(kind, (kinds.get(kind) ?? 0) + 1)
       }
-      default:
-        return
+      for (const [kind, n] of kinds) if (n > 1) ambiguous.add(`${n} members of kind ${kind}`)
     }
+    for (const part of partsOf(ast)) seen.add(part)
   }
-  visit(root)
   if (recursive && ambiguous.size > 0) {
     throw new Error(
       `Haus: a recursive schema contains a union whose members can't be told apart (${[...ambiguous].join("; ")}). ` +

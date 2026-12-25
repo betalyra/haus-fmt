@@ -14,13 +14,13 @@
  *   types nested in themselves       → named type aliases (type Comment = …)
  */
 import { defineOwn } from "./own.js"
-import { checkWellFormed, decodeTooDeep, guardStack } from "./errors.js"
-import { Parser } from "./parser.js"
+import { decodeTooDeep, guardStack } from "./errors.js"
+import { checkText, DEFAULT_LIMITS, Parser } from "./parser.js"
 import { infer, isMaybeShape, printShape, recursiveNames, resolve, type RecordShape, type Shape, type VariantShape } from "./infer.js"
 import { isContainer, type Value } from "./value.js"
 
 const parseAll = (text: string): Value[] => {
-  checkWellFormed(text)
+  checkText(text, DEFAULT_LIMITS)
   return new Parser(text).parseSequence()
 }
 const INTEGER = /^-?\d+$/

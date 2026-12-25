@@ -50,7 +50,7 @@
  */
 import { BARE_KEY } from "./chars.js"
 import {
-  argumentForm, checkChain, compiledReader, compiledWriter, fail, HOLE, isEnumerable, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
+  argumentForm, checkChain, compiledReader, compiledWriter, fail, HOLE, isEnumerable, MAX_COMPILED, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
   type Read, type RecordShape, type RecursiveShape, type Write,
 } from "./codec.js"
 import { keyText, quote } from "./format.js"
@@ -156,10 +156,15 @@ const leafNote = (s: AnySchema, shape: Shape | undefined): string => {
   }
 }
 
-/** `o.key` (or `o["key"]`) in source. */
-const member = (key: string) => (IDENTIFIER.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)
+/**
+ * A string literal in generated source, printable ASCII only: every key of a schema stands in the source as one
+ * (tags and type names only in comments, `commentSafe`). JSON escapes what would end it.
+ */
+const inSource = (text: string): string => commentSafe(JSON.stringify(text))
 
-/** A property of an object literal: a quoted key, `__proto__` computed (a plain `__proto__:` would set the prototype). */
+/** `o.key` (or `o["key"]`) in source. */
+const member = (key: string) => (IDENTIFIER.test(key) ? `.${key}` : `[${inSource(key)}]`)
+
 /**
  * Text for a `//` comment in generated source, printable ASCII only: keys,
  * tags and type names come from schemas (packages from anyone), and U+2028,
@@ -168,7 +173,8 @@ const member = (key: string) => (IDENTIFIER.test(key) ? `.${key}` : `[${JSON.str
 export const commentSafe = (text: string): string =>
   text.replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)
 
-const literalKey = (key: string) => (key === "__proto__" ? `["__proto__"]` : JSON.stringify(key))
+/** A property of an object literal: a quoted key, `__proto__` computed (a plain `__proto__:` would set the prototype). */
+const literalKey = (key: string) => (key === "__proto__" ? `["__proto__"]` : inSource(key))
 
 /**
  * One generation: the functions of every schema the roots reach, once. With
@@ -189,6 +195,8 @@ class Generator {
   private readonly leafReaders = new ReadCompiler()
   private readonly leafWriters = new WriteCompiler()
   private count = 0
+  /** How deep the types being generated are inside each other: beyond `MAX_COMPILED`, the closures read them. */
+  private nesting = 0
 
   constructor(private readonly reuse: boolean) {}
 
@@ -233,7 +241,7 @@ class Generator {
     const known = this.readers.get(s)
     if (known !== undefined) return known
     const shape = shapeOf(s)
-    if (shape === undefined || LEAVES.has(shape.kind)) {
+    if (shape === undefined || LEAVES.has(shape.kind) || this.nesting >= MAX_COMPILED) {
       const name = this.ref(this.leafReaders.read(s), `read ${leafNote(s, shape)}`)
       this.readers.set(s, name)
       return name
@@ -246,7 +254,9 @@ class Generator {
     const name = this.name("r")
     // Named before its body is generated: a Recursive refers back to it.
     this.readers.set(s, name)
+    this.nesting++
     this.define("read", s, name, "r, cx, depth", this.readBody(s, shape))
+    this.nesting--
     return name
   }
 
@@ -307,7 +317,7 @@ ${oneArgument("value", inner)}
         checkChain(s)
         const inner = this.read(shape.inner)
         const check = this.ref(shape.check, "a refinement's check")
-        return `  const a = ${inner}(r, cx, depth)\n  return ${check}(a) === undefined ? a : fail()`
+        return `  const a = ${inner}(r, cx, depth)\n  return ${check}(a, cx) === undefined ? a : fail()`
       }
       case "recursive": {
         checkChain(s)
@@ -374,7 +384,7 @@ ${oneArgument("value", inner)}
     lines.push("  for (;;) {")
     lines.push("    let i = -1")
     // The next field in order, compared in place (bare keys only).
-    const inOrder = keys.map((k, i) => (BARE_KEY.test(k) ? `      case ${i}: if (r.keyIs(${JSON.stringify(k)})) i = ${i}; break\n` : "")).join("")
+    const inOrder = keys.map((k, i) => (BARE_KEY.test(k) ? `      case ${i}: if (r.keyIs(${inSource(k)})) i = ${i}; break\n` : "")).join("")
     if (inOrder !== "") lines.push(`    switch (next) {\n${inOrder}    }`)
     lines.push("    if (i < 0) {")
     lines.push("      const key = r.key()")
@@ -413,7 +423,7 @@ ${oneArgument("value", inner)}
       lines.push("  const out = tag === undefined ? {} : { _tag: tag }")
       keys.forEach((k, i) => {
         // A key of the prototype chain (`__proto__`, `toString`, …) is defined, as `setOwn` does.
-        const set = k in {} ? `define(out, ${JSON.stringify(k)}, ${v(i)})` : `out${member(k)} = ${v(i)}`
+        const set = k in {} ? `define(out, ${inSource(k)}, ${v(i)})` : `out${member(k)} = ${v(i)}`
         lines.push(optional[i] ? `  if (${v(i)} !== HOLE) ${set}` : `  ${set}`)
       })
       lines.push("  return out")
@@ -478,7 +488,7 @@ ${reads}
     const known = this.writers.get(s)
     if (known !== undefined) return known
     const shape = shapeOf(s)
-    if (shape === undefined || LEAVES.has(shape.kind)) {
+    if (shape === undefined || LEAVES.has(shape.kind) || this.nesting >= MAX_COMPILED) {
       const name = this.ref(this.leafWriters.write(s), `write ${leafNote(s, shape)}`)
       this.writers.set(s, name)
       return name
@@ -490,7 +500,9 @@ ${reads}
     }
     const name = this.name("w")
     this.writers.set(s, name)
+    this.nesting++
     this.define("write", s, name, "w, a, cx, depth", this.writeBody(s, shape))
+    this.nesting--
     return name
   }
 
@@ -517,7 +529,7 @@ ${reads}
   const colon = w.tight ? ":" : ": "
   let first = true
   for (const [k, x] of a) {
-    if (typeof k !== "string" || k.length > cx.values.maxStringLength) fail()
+    if (typeof k !== "string") fail()
     w.s += (first ? w.open : w.comma) + keyText(k) + colon
     first = false
     ${value}(w, x, cx, depth + 1)
@@ -558,7 +570,7 @@ ${inner}`
         checkChain(s)
         const inner = this.write(shape.inner)
         const check = this.ref(shape.check, "a refinement's check")
-        return `  if (${check}(a) !== undefined) fail()\n  ${inner}(w, a, cx, depth)`
+        return `  if (${check}(a, cx) !== undefined) fail()\n  ${inner}(w, a, cx, depth)`
       }
       case "recursive": {
         checkChain(s)
@@ -615,7 +627,7 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
     const integer = `t = ${v}.toString(); if (t.length > cx.values.maxNumberLength) fail()`
     switch (shape?.kind) {
       case "string":
-        return { check: `if (typeof ${v} !== "string" || ${v}.length > cx.values.maxStringLength) fail(); cx.steps++`, text: `quote(${v})` }
+        return { check: `if (typeof ${v} !== "string") fail(); cx.steps++`, text: `quote(${v})` }
       case "bool":
         return { check: `if (typeof ${v} !== "boolean") fail(); cx.steps++`, text: `(${v} ? "True" : "False")` }
       case "int":
@@ -679,9 +691,9 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
     if (usesFirst) lines.push("  let first = true")
     /** The separator and key in both layouts, as an expression. */
     const prefix = (separator: "{" | ",", text: string) =>
-      `(tight ? ${JSON.stringify(`${separator}${text}:`)} : ${JSON.stringify(separator === "{" ? `{ ${text}: ` : `, ${text}: `)})`
+      `(tight ? ${inSource(`${separator}${text}:`)} : ${inSource(separator === "{" ? `{ ${text}: ` : `, ${text}: `)})`
     for (const [key, schema] of shape.entries) {
-      const k = JSON.stringify(key)
+      const k = inSource(key)
       const text = keyText(key)
       const before = written === "no" ? prefix("{", text) : written === "yes" ? prefix(",", text) : `(first ? ${prefix("{", text)} : ${prefix(",", text)})`
       const write = `${this.writeAfter(schema, "v", before)}${usesFirst ? "; first = false" : ""}`

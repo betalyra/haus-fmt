@@ -218,8 +218,8 @@ describe("limits and stream safety", () => {
     Effect.gen(function* () {
       const e = yield* Effect.flip(syntax(() => parseAll("123456", { maxNumberLength: 5 })))
       expect(e.message).toContain("number literal longer than 5")
-      const s = yield* Effect.flip(syntax(() => parseAll('"abcdef"', { maxStringLength: 3 })))
-      expect(s.message).toContain("string longer than 3")
+      const s = yield* Effect.flip(syntax(() => parseAll('"abcdef"', { maxTextLength: 3 })))
+      expect(s.message).toContain("text longer than 3")
     }))
 
   it.effect("a hex literal has at most as many hex digits as fit the number limit in decimal (spec §7)", () =>
@@ -244,8 +244,8 @@ describe("limits and stream safety", () => {
     }))
 
   it("a number literal of any length is number-too-long, or invalid-number when it runs into a letter, never nesting-too-deep", { timeout: 30_000 }, () => {
-    // 16 Mi characters: a regular expression over them overflowed the engine's stack.
-    const n = 16 * 1024 * 1024
+    // Near the text limit: a regular expression over them overflowed the engine's stack.
+    const n = 16 * 1024 * 1024 - 8
     const code = (text: string) => {
       try {
         return parse(text).kind
@@ -285,11 +285,11 @@ describe("limits and stream safety", () => {
       expect(e.message).toContain("truncated")
     }))
 
-  it.effect("maxValueLength bounds memory for a value that never ends", () =>
+  it.effect("the text limit bounds memory for a value that never ends", () =>
     Effect.gen(function* () {
-      const r = new StreamReader({ maxValueLength: 100 })
+      const r = new StreamReader({ limits: { maxTextLength: 100 } })
       const e = yield* Effect.flip(syntax(() => r.push("[" + "1, ".repeat(100))))
-      expect(e.message).toContain("value longer than 100")
+      expect(e.message).toContain("text longer than 100")
     }))
 
   it("error columns count code points, not UTF-16 units", () => {
@@ -302,10 +302,24 @@ describe("limits and stream safety", () => {
   })
 })
 
-describe("string length limit", () => {
-  it("counts characters, not UTF-16 units", () => {
+describe("text limit (spec §7.2)", () => {
+  it("counts characters, not UTF-16 units, a byte order mark aside", () => {
     const emoji = "😀".repeat(3) // 3 characters, 6 UTF-16 units
-    expect(parseAll(`"${emoji}"`, { maxStringLength: 3 }).length).toBe(1)
-    expect(() => parseAll(`"${emoji}x"`, { maxStringLength: 3 })).toThrow("longer than 3 characters")
+    expect(parseAll(`"${emoji}"`, { maxTextLength: 5 }).length).toBe(1)
+    expect(parseAll(`\ufeff"${emoji}"`, { maxTextLength: 5 }).length).toBe(1)
+    expect(() => parseAll(`"${emoji}x"`, { maxTextLength: 5 })).toThrow("text longer than 5 characters at 1:1")
+    expect(() => parseAll(`\ufeff"${emoji}x"`, { maxTextLength: 5 })).toThrow("text longer than 5 characters at 1:2")
   })
+  it("is counted before the text is parsed; an unpaired surrogate within the limit comes first", () => {
+    const code = (text: string) => {
+      try {
+        return String(parseAll(text, { maxTextLength: 5 }).length)
+      } catch (e) {
+        return errorCode(e)
+      }
+    }
+    expect(code("[1,,2,3,4]")).toBe("text-too-long")
+    expect(code("12345\udc00")).toBe("invalid-utf8")
+    expect(code("123456\udc00")).toBe("text-too-long")
+})
 })

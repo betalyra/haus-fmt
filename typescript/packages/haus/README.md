@@ -47,9 +47,9 @@ const text = `{ id: 1042, total: 30.30, status: Shipped, note: None }`
 parse(text)                          // Result<Value, HausSyntaxError>: the haus data model
 parseAll(text)                       // every top-level value (a stream)
 parsePlain(text)                     // plain JS values: { id: 1042n, total: "30.30", status: "Shipped", note: { _tag: "None" } }
-stringify(value, { style: "compact" })        // total: a value is always writable
+stringify(value, { style: "compact" })        // Result<string, HausEncodeError>: only a pretty text can be too long
 format(values, { stream: true })              // a file: a comma after each value, a single one too
-formatText(text, { style: "pretty" })         // reformat text, comments kept: Result<string, HausSyntaxError>
+formatText(text, { style: "pretty" })         // reformat text, comments kept: Result<string, HausSyntaxError | HausEncodeError>
 const wide = WriteOptions.make({ indent: 4, width: 120 })   // checked when made: Result<WriteOptions, HausConfigError>
 ```
 
@@ -79,18 +79,18 @@ Value.record([["a", x], ["a", y]])   // Failure: duplicate-key
 
 A `Value` is always a valid haus value within the limits it was built with
 (spec §7, §11). Constructors check what they are given, with the default
-limits: 16 Mi characters per string, key and tag (`string-too-long`,
-`key-too-long`, `tag-too-long`), 1000 characters and an exponent of 6144 per
-number on its normalized literal (`number-too-long`, `exponent-too-large`), 256
-levels (`nesting-too-deep`), and 64 Mi values written out (`too-many-nodes`):
-each container records its `size` (itself and every value inside it, a part
-shared by two places counted twice) and its `depth` when it is built, so a
+limits: 1000 characters and an exponent of 6144 per number on its normalized
+literal (`number-too-long`, `exponent-too-large`), 256 levels
+(`nesting-too-deep`), and a length of 16 Mi characters written out
+(`text-too-long`). The length counts a part shared by two places twice, so a
 value whose parts share each other too much (`x(n+1) = [x(n), x(n)]`) is
 refused where it is built. A part parsed with larger limits keeps them.
 
-So what takes a value is total: `stringify`, `format`, `toHausJson`,
-`canonical`, `equals`, `compare` give a result for every value, and `hash`
-and `hashAll` a Promise (Web Crypto) that never rejects.
+So what takes a value is total: `toHausJson`, `canonical`, `equals`, `compare`
+give a result for every value, and `hash` and `hashAll` a Promise (Web Crypto)
+that never rejects. `stringify` and `format` write every value on one line
+(compact, minimised). Pretty indents each line by its depth, so a deep value can
+become hundreds of times longer: beyond `maxTextLength` it is `text-too-long`.
 
 Values are read-only: their types are readonly and the arrays inside them
 frozen. Changing one anyway (a cast, a `Map`'s `set`) is a programming error;
@@ -244,6 +244,10 @@ part's host value. Two codecs for one id, or one for a type that can't have
 one (a generic type, a `Stream`), are a `HausConfigError`; a codec for an id
 no type has adds the warning `unused-codec` to `schema.warnings`.
 
+`schema.warnings` has the entry file's own warnings (a deprecated type used, a
+type no value can have, …); `schema.file.files` has those of every file, the
+entry file's first, at most 200 in all.
+
 `Schema.optimize(schema, Order)` makes `decode` and `stringify` of a type
 read and written very often use generated code (`new Function`, or code
 `@haus-fmt/import` built ahead): about 5–25% faster for one type, or a few,
@@ -277,10 +281,17 @@ Schema-based JSON (§16.3) is `Schema.toJson` and `Schema.fromJson`.
 ## Limits
 
 Readers and encoders take the limits of spec §7: `maxDepth` (256 by default),
-`maxNumberLength` (1000), `maxExponent` (6144), `maxStringLength` (16 Mi
-characters, for strings, record keys and tags), `maxNodes` (64 Mi), plus
-`maxSteps` for schemas. Writers, the canonical form and hashing take none: a
-value is within the limits it was built with.
+`maxNumberLength` (1000), `maxExponent` (6144) and `maxTextLength` (16 Mi): the
+characters of a text, of each value of a stream (from the comma before it to the
+next), and of an encoded value written out. A longer one is `text-too-long`,
+found before it is parsed; a long file of many values is read with
+`parseStream`, or with a larger limit. The canonical form and hashing take none:
+a value is within the limits it was built with. Writers take `maxTextLength`, for
+the pretty layout and for text that is formatted.
+
+A schema has one limit too, on what it costs to load (spec §14): a fixed budget,
+the same in every binding (`schema-too-large`). `compileReport(schema.file)`
+gives the cost and what it is made of, for tests.
 
 `maxDepth` is at most `MAX_SUPPORTED_DEPTH`, 512: the parser, the schema
 decoders and encoders and the JSON mappings recurse, and 512 levels fit

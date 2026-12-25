@@ -81,40 +81,30 @@ describe("haus text", () => {
   it.effect("the other limits of the parser pass through", () =>
     Effect.gen(function* () {
       const S = Schema.Struct({ s: Schema.String, n: Haus.Decimal })
-      yield* Haus.decode(S)(`{ s: "abcd", n: 1234 }`, { maxStringLength: 4, maxNumberLength: 4 })
-      expect((yield* Effect.flip(Haus.decode(S)(`{ s: "abcde", n: 1 }`, { maxStringLength: 4 }))).message).toContain("longer than 4")
+      yield* Haus.decode(S)(`{ s: "abcd", n: 1234 }`, { maxTextLength: 22, maxNumberLength: 4 })
+      expect((yield* Effect.flip(Haus.decode(S)(`{ s: "abcde", n: 1234 }`, { maxTextLength: 22 }))).code).toBe("text-too-long")
       expect((yield* Effect.flip(Haus.decode(S)(`{ s: "", n: 12345 }`, { maxNumberLength: 4 }))).message).toContain("number literal longer than 4")
       yield* Haus.decode(S)(`{ s: "", n: 1e10 }`, { maxExponent: 10 })
       expect((yield* Effect.flip(Haus.decode(S)(`{ s: "", n: 1e11 }`, { maxExponent: 10 })))._tag).toBe("HausParseError")
     }))
 
-  it.effect("the string limit counts record keys and tags too, in text and in raw values built in code", () =>
+  it.effect("the text limit counts keys and tags too, and an encoded value as it is written out, plus 2 (spec §7.2)", () =>
     Effect.gen(function* () {
-      const four = { maxStringLength: 4 }
-      yield* Haus.decode(Haus.Any)("{ abcd: Abcd(1) }", four)
-      for (const [text, reason] of [["{ abcde: 1 }", "key longer than 4 characters"], ["[Abcde]", "tag longer than 4 characters"]] as const) {
-        const e = yield* Effect.flip(Haus.decode(Haus.Any)(text, four))
-        expect(e._tag).toBe("HausParseError")
-        expect(e.message).toContain(reason)
+      const twelve = { maxTextLength: 12 }
+      yield* Haus.decode(Haus.Any)("{ab: Abcd(1)", twelve).pipe(Effect.flip)
+      for (const text of ["{ abcde: 1  }", "[Abcdefghijk]"]) {
+        const e = yield* Effect.flip(Haus.decode(Haus.Any)(text, twelve))
+        expect([e._tag, e.code]).toEqual(["HausParseError", "text-too-long"])
       }
-      const S = Schema.Struct({ m: Schema.Record(Schema.String, Schema.Finite) })
-      expect((yield* Effect.flip(Haus.decode(S)("{ m: { abcde: 1 } }", four))).message).toContain("key longer than 4 characters")
-      const encode = Haus.encode(Haus.Any, { style: "compact", limits: four })
-      expect(yield* encode(variant("Abcd", [rec(new Map([["abcd", arr([])]]))]))).toBe("Abcd { abcd: [] }")
-      for (const [value, reason] of [[rec(new Map([["abcde", arr([])]])), "key longer than 4"], [arr([variant("Abcde")]), "tag longer than 4"]] as const) {
+      const encode = Haus.encode(Haus.Any, { style: "compact", limits: twelve })
+      expect(yield* encode(variant("Abc", [rec(new Map([["a", arr([])]]))]))).toBe("Abc { a: [] }")
+      for (const value of [variant("Abcde", [rec(new Map([["a", arr([])]]))]), arr([variant("Abcdefghijk")])]) {
         const e = yield* Effect.flip(encode(value))
-        expect(e._tag).toBe("HausSchemaError")
-        expect(e.message).toContain(reason)
+        expect([e._tag, e.code]).toEqual(["HausSchemaError", "text-too-long"])
       }
-    }))
-
-  it.effect("maxSteps bounds the conversion", () =>
-    Effect.gen(function* () {
-      const text = `[${Array.from({ length: 100 }, () => "[]").join(", ")}]`
-      yield* Haus.decode(Nest)(text)
-      const e = yield* Effect.flip(Haus.decode(Nest)(text, { maxSteps: 50 }))
-      expect(e._tag).toBe("HausSchemaError")
-      expect(e.message).toContain("budget of 50 steps")
+      // Found in a part, it is the whole value's.
+      const e = yield* Effect.flip(Haus.encode(Schema.Struct({ a: Haus.Any }))({ a: arr([variant("Abcdefghijk")]) }, { limits: twelve }))
+      expect(e).toMatchObject({ code: "text-too-long", place: "$" })
     }))
 })
 
@@ -266,24 +256,17 @@ describe("JSON", () => {
       expect((yield* Effect.flip(Haus.fromHausJson(json, { maxDepth: LOWERED })))._tag).toBe("HausParseError")
     }))
 
-  it.effect("lengths count on the resulting value, not the JSON text (spec §16, Limits)", () =>
+  it.effect("the text limit counts the characters of the JSON text, or of each line (spec §16, Limits)", () =>
     Effect.gen(function* () {
-      const four = { maxStringLength: 4 }
-      // `é` is six JSON characters and one haus character.
-      const escaped = (n: number) => `"${"\\u00e9".repeat(n)}"`
-      expect(yield* Haus.fromJson(Schema.String)(escaped(4), four)).toBe("éééé")
-      expect(yield* Stream.runCollect(Haus.decodeJsonLines(Schema.String)(chunked(`${escaped(4)}\n`), four))).toEqual(["éééé"])
-      const long = yield* Effect.flip(Haus.fromJson(Schema.String)(escaped(5), four))
-      expect([long._tag, long.code]).toEqual(["HausSchemaError", "string-too-long"])
-      // Bytes: two characters per byte. With 8, 4 bytes are accepted; 5 are not, though "AAECAwQ=" is 8 JSON characters.
-      const eight = { maxStringLength: 8 }
-      expect(yield* Haus.fromJson(Schema.Uint8Array)('"AAECAw=="', eight)).toEqual(new Uint8Array([0, 1, 2, 3]))
-      const bytes = yield* Effect.flip(Haus.fromJson(Schema.Uint8Array)('"AAECAwQ="', eight))
-      expect([bytes._tag, bytes.code]).toEqual(["HausSchemaError", "string-too-long"])
-      // Keys and tags as haus keys and tags; escapes read.
-      expect((yield* Haus.importJson(`{"\\u0061bcd": []}`, four)).kind).toBe("record")
-      expect((yield* Effect.flip(Haus.importJson(`{"\\u0061bcde": []}`, four))).code).toBe("key-too-long")
-      expect((yield* Effect.flip(Haus.fromHausJson(`{"_haus": 1, "_value": {"_tag": "Abcde"}}`, four))).code).toBe("tag-too-long")
+      const limits = { maxTextLength: 8 }
+      expect(yield* Haus.fromJson(Schema.String)('"abcdef"', limits)).toBe("abcdef")
+      expect(yield* Stream.runCollect(Haus.decodeJsonLines(Schema.String)(chunked('"abcdef"\n"ab"\n'), limits))).toEqual(["abcdef", "ab"])
+      for (const read of [Haus.fromJson(Schema.String), Haus.importJson, Haus.fromHausJson]) {
+        const long = yield* Effect.flip(read('"abcdefg"', limits) as Effect.Effect<unknown, { readonly code: string }>)
+        expect(long.code).toBe("text-too-long")
+      }
+      const line = yield* Effect.flip(Stream.runCollect(Haus.decodeJsonLines(Schema.String)(chunked('"ab"\n"abcdefg"\n'), limits)))
+      expect(line.code).toBe("text-too-long")
     }))
 })
 

@@ -10,13 +10,14 @@
  * - Cases the suites don't reach: Recursive schemas, schemas written by hand,
  *   refinements, keys of the prototype chain, payload forms, limits.
  */
-import { describe, expect, it } from "@effect/vitest"
+import { describe, expect, it, vi } from "@effect/vitest"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { compileSchemaFile, parse, stringify as stringifyValue, type Value } from "../src/index.js"
+import { compileSchemaFile, parse, quote, str, stringify as stringifyValue, type Value } from "../src/index.js"
 import { decodeCompiled, encodeCompiled } from "../src/codec.js"
-import { generatedOrigin, readerFor, withCodec, writerFor, type CodecChoice } from "../src/codegen.js"
+import { generate, generatedOrigin, readerFor, withCodec, writerFor, type CodecChoice } from "../src/codegen.js"
 import * as h from "../src/schema.js"
+import { HOSTILE } from "./hostile-names.js"
 import { schemaCases } from "./schema-conformance.test.js"
 
 // ── comparing outcomes ───────────────────────────────────────
@@ -311,14 +312,14 @@ describe("schemas in code", () => {
     }
   })
 
-  it("limits: depth, string, number and step budget", () => {
+  it("limits: depth, text and number", () => {
     const deep = (n: number) => `${"Neg(".repeat(n)}Lit(1)${")".repeat(n)}`
     for (const n of [3, 4, 5, 254, 255, 256, 300]) decodeSame(Expr, deep(n))
-    for (const limits of [{ maxDepth: 3 }, { maxDepth: 4 }, { maxDepth: 5 }, { maxSteps: 3 }, { maxSteps: 9 }, { maxSteps: 10 }, { maxDepth: 600 }]) {
+    for (const limits of [{ maxDepth: 3 }, { maxDepth: 4 }, { maxDepth: 5 }, { maxTextLength: 10 }, { maxTextLength: 18 }, { maxTextLength: 20 }, { maxDepth: 600 }]) {
       decodeSame(Expr, deep(3), limits)
       encodeSame(Expr, h.parse(Expr, deep(3)), limits)
     }
-    decodeSame(Everything, `{ s: "${"x".repeat(20)}" }`, { maxStringLength: 10 })
+    decodeSame(Everything, `{ s: "${"x".repeat(20)}" }`, { maxTextLength: 10 })
     decodeSame(h.Int, "1".repeat(30), { maxNumberLength: 20 })
     decodeSame(h.Decimal, "1e100", { maxExponent: 10 })
     encodeSame(h.Int, 10n ** 30n, { maxNumberLength: 20 })
@@ -410,9 +411,9 @@ describe("schemas in code", () => {
     // A field `_tag`: checked, as before.
     const Tagged = h.Variant({ T: h.Record({ a: o, b: o, c: o, d: o, e: o, _tag: o, f: h.Int32 }), N: h.Unit })
     for (const value of [{ _tag: "T", f: 1 }, { _tag: "T", a: 1, f: 2 }, { f: 1, _tag: "T" }]) encodeSame(Tagged, value)
-    // Nested, against the depth and step limits.
+    // Nested, against the depth and text limits.
     const Nested = h.Record({ a: o, b: o, c: o, d: o, inner: h.Optional(Wide), e: o, f: o })
-    for (const limits of [{}, { maxDepth: 1 }, { maxDepth: 2 }, { maxSteps: 2 }, { maxSteps: 4 }, { maxSteps: 5 }]) {
+    for (const limits of [{}, { maxDepth: 1 }, { maxDepth: 2 }, { maxTextLength: 2 }, { maxTextLength: 20 }, { maxTextLength: 200 }]) {
       encodeSame(Nested, { inner: { d: 1, g: some } }, limits)
       encodeSame(Nested, { b: 1, inner: { a: 1, d: 1, g: none }, f: 2 }, limits)
     }
@@ -503,17 +504,59 @@ describe("h.optimize", () => {
     expect(generatedOrigin(Other)).toBeUndefined() // only what is marked
   })
 
-  it("keys from a schema never become code: U+2028, U+2029, CR and LF stay inside the comments", () => {
+  /** Marks `schema`, and checks that its generated code runs and gives what the generic path gives, and nothing of the schema runs. */
+  const harmless = (schema: h.Schema<unknown>, text: string, what: string) => {
     const g = globalThis as { hausInjected?: number }
-    // The same escape in the schema's key and the data's (haus strings, spec §4).
-    for (const end of ["\\u{2028}", "\\u{2029}", "\\r", "\\n"]) {
-      const key = `"${end}globalThis.hausInjected = 1//"`
-      const { schemas } = compileSchemaFile(`type Root = { ${key}: Int, n: Int }`)
-      const Root = h.optimize(schemas.Root as h.Schema<unknown>)
-      const value = h.parse(Root, `{ ${key}: 1, n: 2 }`)
-      expect(generatedOrigin(Root)).toBe("new Function")
-      expect(h.stringify(Root, value, { style: "minimised" })).toContain("n:2")
-      expect(g.hausInjected).toBeUndefined()
+    const Root = h.optimize(schema)
+    const value = h.parse(Root, text)
+    expect(generatedOrigin(Root), what).toBe("new Function")
+    expect(difference(value, h.parse(Root, text, withCodec({}, "generic"))), what).toBeUndefined()
+    for (const style of ["compact", "minimised"] as const) expect(h.stringify(Root, value, { style }), what).toBe(h.stringify(Root, value, withCodec({ style }, "generic")))
+    expect(g.hausInjected, what).toBeUndefined()
+    // The source is printable ASCII: no line break in it but the generator's.
+    expect(generate([Root]).source, what).toMatch(/^[\x20-\x7e\n]*$/)
+  }
+
+  it.each(HOSTILE.map((key) => [JSON.stringify(key), key] as const))("a key of a schema never becomes code: %s", (what, key) => {
+    const k = quote(key)
+    const { schemas } = compileSchemaFile(`type Root = { ${k}: Int, n: Int, in: In, by: < A { x: Int, ${k}?: String } | B > }\ntype In = { a?: Int, ${k}?: Maybe Int, z?: Array String }\n`)
+    harmless(schemas["Root"]!, `{ ${k}: 1, n: 2, in: { ${k}: Some(3) }, by: A { x: 1, ${k}: "x" } }`, what)
+    harmless(schemas["In"]!, `{ a: 1, ${k}: None, z: ["y"], other: 1 }`, what)
+  })
+
+  it("all of them together, and names that only schemas in code can have: tags, names, descriptions", () => {
+    const { schemas } = compileSchemaFile(`type Root = { ${HOSTILE.map((k) => `${quote(k)}?: Int`).join(", ")} }\n`)
+    harmless(schemas["Root"]!, `{ ${HOSTILE.map((k, i) => `${quote(k)}: ${i}`).join(", ")} }`, "all keys")
+    for (const name of HOSTILE) {
+      const byHand = h.withStandard<unknown, Omit<h.Schema<unknown>, "~standard">>({ expected: name, decode: (v) => (v as { readonly value: string }).value, encode: (s) => str(s as string) })
+      const cases = h.Variant(Object.fromEntries<h.AnySchema>([[name, h.Bool], ["Ok", h.Record({ x: byHand })], ["E", h.Enum("One", name)]]))
+      const list: h.Schema<unknown> = h.Recursive<unknown>(name, (self) => h.Record({ v: cases, next: h.Optional(self) }) as h.Schema<unknown>)
+      harmless(list, `{ v: Ok { x: "a" }, next: { v: E(One) } }`, JSON.stringify(name))
+    }
+  })
+
+  it("`new Function` is not even tried while no schema is marked", async () => {
+    vi.resetModules()
+    const tried: unknown[][] = []
+    const original = globalThis.Function
+    globalThis.Function = new Proxy(original, {
+      construct: (target, args: string[]) => (tried.push(args), new target(...args)),
+      apply: (target, self, args: string[]) => (tried.push(args), Reflect.apply(target, self, args) as object),
+    })
+    try {
+      const fresh = await import("../src/index.js")
+      const { file, schemas } = fresh.compileSchemaFile(`type Root = { a: Int, b?: < C | D String >, s: Secret String }\n`)
+      const Root = schemas["Root"]!
+      const data = `{ a: 1, b: D("x"), s: "y" }`
+      const value = fresh.h.parse(Root, data)
+      for (const style of ["compact", "minimised", "pretty"] as const) fresh.h.stringify(Root, value, { style, revealSecrets: true })
+      fresh.h.fromJson(Root, fresh.h.toJson(Root, value, { revealSecrets: true }))
+      fresh.checkText(file, "Root", data)
+      expect(tried).toEqual([])
+      fresh.h.parse(fresh.h.optimize(Root), data)
+      expect(tried.length).toBe(2) // whether it works here, then the code
+    } finally {
+      globalThis.Function = original
     }
   })
 })

@@ -7,71 +7,41 @@
  *
  * Blanks, comments and basic strings are the core's, read by the data parser,
  * with the core's error codes; an example is a haus value, read by the data
- * parser too. Everything nests on an explicit stack (`run`), so text nested
- * 2000 levels deep reads without the JavaScript stack (rules.md §7.7).
+ * parser too. Patterns, expressions and binders nest at most 128 levels
+ * (rules.md §7.6), so they are read on the call stack.
  */
+import { codePoints, isDigit, quoteText } from "../chars.js"
 import { HausSyntaxError, START, type ErrorCode } from "../errors.js"
 import { DEFAULT_LIMITS, Parser } from "../parser.js"
 import type { Value } from "../value.js"
+import { numberLiteral, type Literal, type TextLiteral } from "./literal.js"
 
 /** A load check's error (rules.md §8.3): the place is the caller's, the definition being checked. */
 export class RuleError extends Error {
-  constructor(readonly code: "rule-invalid" | "rule-too-large" | "rule-example", message: string) {
+  constructor(readonly code: "rule-invalid" | "rule-too-large" | "rule-example" | "schema-too-large", message: string) {
     super(message)
-  }
-}
-
-// ── an explicit stack ────────────────────────────────────────
-
-/**
- * A computation that asks for sub-computations by yielding them (`yield* sub(task)`): `run` keeps them on an
- * explicit stack, so the passes over a rule nest as deep as the rule (2000 levels) on the heap, whatever the
- * host's stack.
- */
-export type Task<T> = Generator<Task<unknown>, T, unknown>
-
-/** A sub-computation's result, typed: `const x = yield* sub(task)`. */
-export function* sub<T>(task: Task<T>): Generator<Task<unknown>, T, unknown> {
-  return (yield task) as T
-}
-
-/** Runs a task and the tasks it asks for, depth first, in a loop. */
-export function run<T>(task: Task<T>): T {
-  const stack: Task<unknown>[] = [task]
-  let input: unknown
-  for (;;) {
-    const step = stack[stack.length - 1]!.next(input)
-    if (!step.done) {
-      stack.push(step.value)
-      input = undefined
-      continue
-    }
-    stack.pop()
-    if (stack.length === 0) return step.value as T
-    input = step.value
   }
 }
 
 // ── the syntax tree ──────────────────────────────────────────
 
-/** `group` / `paren`: how many parentheses directly enclose the node, for the nesting limit (rules.md §7.5). */
+/** `group`, `paren`: written in parentheses. A literal in parentheses is no literal (rules.md §6.2). */
 export type PatAst = (
   | { readonly k: "str"; readonly text: string }
   | { readonly k: "range"; readonly lo: string; readonly hi: string }
   | { readonly k: "ref"; readonly name: string }
   | { readonly k: "seq" | "alt"; readonly items: readonly PatAst[] }
   | { readonly k: "opt"; readonly p: PatAst }
-  /** `star`: written `p*` (one node more than `p`), not `p*0..` (rules.md §7.2). */
+  /** `star`: written `p*` (one node more than `p`), not `p*0..` (rules.md §7.3). */
   | { readonly k: "rep"; readonly p: PatAst; readonly min: number; readonly max: number | undefined; readonly star?: true }
   | { readonly k: "cap"; readonly name: string; readonly p: PatAst; readonly range: readonly [Expr, Expr] | undefined }
-) & { readonly group?: number }
+) & { readonly group?: true }
 
 export type Expr = (
-  | { readonly k: "num"; readonly v: bigint }
-  | { readonly k: "str"; readonly v: string }
+  | { readonly k: "lit"; readonly v: Literal }
   | { readonly k: "var"; readonly name: string }
   | { readonly k: "call"; readonly name: string; readonly args: readonly Expr[] }
-  | { readonly k: "dflt"; readonly name: string; readonly v: Expr }
+  | { readonly k: "dflt"; readonly name: string; readonly v: Literal }
   /** A comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`. */
   | { readonly k: "bin"; readonly op: string; readonly a: Expr; readonly b: Expr }
   /**
@@ -83,11 +53,14 @@ export type Expr = (
   | { readonly k: "not" | "neg"; readonly a: Expr }
   | { readonly k: "if"; readonly c: Expr; readonly t: Expr; readonly e: Expr }
   | { readonly k: "inr"; readonly a: Expr; readonly lo: Expr; readonly hi: Expr }
-  | { readonly k: "ins"; readonly a: Expr; readonly set: readonly Expr[] }
+  | { readonly k: "ins"; readonly a: Expr; readonly set: LiteralSet }
   | { readonly k: "is"; readonly name: string; readonly p: PatAst }
-) & { readonly paren?: number }
+) & { readonly paren?: true }
 
-/** A condition, with its `otherwise` message and its text (for messages). */
+/** The elements of `in { … }` as written; `id` is the same for sets of equal elements in the same order. */
+export interface LiteralSet { readonly items: readonly Literal[]; readonly id: string }
+
+/** A condition, with its `otherwise` message and the start of its text (for messages). */
 export interface Cond { readonly e: Expr; readonly msg: string | undefined; readonly src: string }
 /** What a clause's binder puts in an argument: a name, `_`, or the case of an inner closed variant. */
 export type Sub = string | Binder
@@ -127,17 +100,17 @@ export const DEFINITION_WORDS: ReadonlySet<string> = new Set(["chars", "fn", "pa
 const TOP = new Set(["type", "fn", "pattern", "chars"])
 /** Not a word, and no name either (rules.md §3.1): it ends a pattern and a named pattern's conditions. */
 const IMPORT = "import"
-/**
- * The nesting depth at which reading stops with `rule-too-large` (rules.md §7.7: at least 2000). A guard for the
- * stack only: the nesting limit (128) is a size check, after inlining (compile.ts).
- */
-const MAX_NESTING = 2000
+/** Levels of nesting of a pattern, an expression or a binder, as written (rules.md §7.6). */
+const MAX_NESTING = 128
 /** The characters of a number of the rule language, `_` counted (rules.md §3.2), as a number literal of the core (core §7). */
 const MAX_NUMBER = 1000
 
-/** The core's lexical errors, which keep their codes inside an example too (core §14); any other is `schema-syntax`. */
-const LEXICAL: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
-  "invalid-utf8", "lone-carriage-return", "control-character", "bidi-control", "unterminated-string", "unterminated-comment", "invalid-escape", "stray-slash",
+/** The core's errors that keep their codes inside an example (rules.md §8.1); any other is `schema-syntax`. */
+const EXAMPLE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
+  "invalid-utf8", "stray-slash", "unterminated-comment", "lone-carriage-return", "control-character", "bidi-control",
+  "unterminated-string", "string-line-break", "invalid-escape", "invalid-unicode-escape",
+  "block-string-opening", "block-string-closing", "block-string-indent", "unterminated-block-string",
+  "number-too-long", "exponent-too-large", "nesting-too-deep",
 ])
 
 // ── tokens ───────────────────────────────────────────────────
@@ -153,8 +126,8 @@ interface Token {
 
 const OPS = ["..", "??", "==", "!=", "<=", ">=", "(", ")", "{", "}", "[", "]", "<", ">", ",", ":", "|", "?", "*", "=", "+", "-", "."]
 const IDENT = /[A-Za-z_][A-Za-z0-9_]*/y
-/** An integer as haus writes one: digits with single `_` between them; its value without them. */
-const NUMBER = /[0-9](?:_?[0-9])*/y
+/** Digits with single `_` between them, and a fraction (rules.md §3.2); its value without the `_`. */
+const NUMBER = /[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?/y
 
 /** Fails with a schema file's error at an offset of its text. */
 export type Fail = (code: ErrorCode, reason: string, pos: number) => never
@@ -270,7 +243,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   }
   const is = (v: string, k = 0) => peek(k).v === v && peek(k).t !== "str"
   const isWord = () => peek().t === "id" && WORDS.has(peek().v)
-  const found = () => (peek().t === "end" ? "the end of the file" : JSON.stringify(peek().v))
+  const found = () => (peek().t === "end" ? "the end of the file" : `"${quoteText(peek().v)}"`)
   const syntax = (what: string): never => fail("schema-syntax", `${what}, found ${found()}`, peek().at)
   const eat = (v: string) => (is(v) ? take() : syntax(`expected ${v}`))
   const ident = () => (peek().t === "id" ? take().v : syntax("expected a name"))
@@ -282,34 +255,44 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   /** A capture's, a parameter's or a binder's name: as `fresh`, and not a character set, pattern or function of the file. */
   const bound = () => (peek().t === "id" && defined.has(peek().v) ? syntax("a character set, pattern or function name can't name a capture, a parameter or a binder's argument") : fresh())
   const string = () => (peek().t === "str" ? take().v : syntax("expected a string"))
+  const texts = new Map<string, TextLiteral>()
+  /** A string literal: equal ones of the file are one object, so that comparing two takes no time (rules.md §7.2). */
+  const textLiteral = (): TextLiteral => {
+    const value = string()
+    let known = texts.get(value)
+    if (known === undefined) texts.set(value, (known = { k: "str", id: `"${texts.size}`, value, length: codePoints(value) }))
+    return known
+  }
   /**
-   * An integer of the rule language: no leading zero (core grammar `int`: `007` is not a number), at most
-   * `MAX_NUMBER` characters, its `_` counted (rules.md §3.2): a longer one is `number-too-long`, read with the syntax.
+   * A number of the rule language (rules.md §3.2): no leading zero, at most `MAX_NUMBER` characters as written, and
+   * neither a `_` nor a `.` after it that isn't `..`.
    */
   const number = (): string => {
     const t = peek()
     if (t.t !== "num") return syntax("expected a number")
-    if (/^0[0-9_]/.test(text.slice(t.at, t.end))) syntax("a number has no leading zero")
+    // No regular expression: compiling one takes more stack than may be left inside 128 parentheses.
+    if (text[t.at] === "0" && (text[t.at + 1] === "_" || isDigit(text.charCodeAt(t.at + 1)))) syntax("a number has no leading zero")
+    if (text[t.end] === "_" || (text[t.end] === "." && text[t.end + 1] !== ".")) syntax("a number is digits with single _ between them, and a fraction with a digit after the '.'")
     if (t.end - t.at > MAX_NUMBER) fail("number-too-long", `a number of more than ${MAX_NUMBER} characters`, t.at)
     return take().v
   }
-  const nat = () => Number(number())
+  /** A count of a pattern. */
+  const nat = (): number => (peek().t === "num" && peek().v.includes(".") ? syntax("a count takes no fraction") : Number(number()))
   /** The next token follows the last one without a blank. */
   const touching = () => lastEnd === peek().at
-  /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (rules.md §7.5). */
+  /** One level of nesting: groups, captures, parentheses, call arguments, `not`, unary `-`, `if` (rules.md §7.6). */
   const enter = (): void => {
     if (++depth > MAX_NESTING) fail("rule-too-large", `nesting deeper than ${MAX_NESTING} levels`, peek().at)
   }
   const leave = <T>(v: T): T => (depth--, v)
 
   // ── patterns ──
-  // Tasks on an explicit stack (`run`): a pattern nests on the heap, not on the JavaScript stack. Alternatives,
-  // sequences and counts are loops.
-  function* patternT(): Task<PatAst> {
+  // Alternatives, sequences and counts are loops: only what is written inside brackets recurses.
+  const pattern = (): PatAst => {
     const alts: PatAst[] = []
     for (;;) {
       const items: PatAst[] = []
-      do items.push(postfix(yield* sub(pprimT())))
+      do items.push(postfix(primary()))
       while (startsPrim())
       alts.push(items.length === 1 ? items[0]! : { k: "seq", items })
       if (!is("|")) return alts.length === 1 ? alts[0]! : { k: "alt", items: alts }
@@ -337,7 +320,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     if (peek().t !== "str" || !touching()) syntax('a range is written "a".."f", without blanks')
     return { k: "range", lo, hi: string() }
   }
-  function* pprimT(): Task<PatAst> {
+  const primary = (): PatAst => {
     if (peek().t === "str") {
       const lo = string()
       return is("..") && touching() ? range(lo) : { k: "str", text: lo }
@@ -345,17 +328,17 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     if (is("(")) {
       take()
       enter()
-      const p = leave(yield* sub(patternT()))
+      const p = leave(pattern())
       eat(")")
-      return { ...p, group: (p.group ?? 0) + 1 }
+      return { ...p, group: true }
     }
     if (is("{")) {
       take()
       enter()
       const name = bound()
       eat(":")
-      const p = yield* sub(patternT())
-      const ends = is("in") ? [(take(), yield* sub(operandT(SUM))), (eat(".."), yield* sub(operandT(SUM)))] as const : undefined
+      const p = pattern()
+      const ends = is("in") ? [(take(), sum()), (eat(".."), sum())] as const : undefined
       eat("}")
       return leave({ k: "cap", name, p, range: ends })
     }
@@ -364,119 +347,99 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   }
 
   // ── expressions ──
-  // Precedence climbing over the grammar's levels, loosest first: `or` chains of `and` chains of `not` or a
-  // comparison, a comparison of sums, sums of terms, terms of unary operands. Each level's operators are a loop;
-  // nesting is a task on the explicit stack.
-  function* exprT(): Task<Expr> {
-    return is("if") ? yield* sub(ifT()) : yield* sub(operandT(OR))
-  }
-  function* ifT(): Task<Expr> {
+  // One function for each level of precedence (rules.md §3.3), its operators a loop: only what is written inside
+  // brackets, `not`, `-` and `if` recurse.
+  const expr = (): Expr => {
+    if (!is("if")) return disjunction()
     take()
     enter()
-    const c = yield* sub(exprT())
+    const c = expr()
     eat("then")
-    const t = yield* sub(exprT())
+    const t = expr()
     eat("else")
-    return leave({ k: "if", c, t, e: yield* sub(exprT()) })
-  }
-  /** An expression of level `min`: a `not` where the level allows one, or a unary operand, and the operators after it. */
-  function* operandT(min: Level): Task<Expr> {
-    if (min <= NOT && is("not")) {
-      take()
-      enter()
-      const a = leave(yield* sub(operandT(NOT)))
-      return yield* sub(climbT({ k: "not", a }, AND, min))
-    }
-    return yield* sub(climbT(yield* sub(unaryT()), TERM, min))
-  }
-  /** The operators after `first`, an operand of level `from`, through level `min`: each level a flat chain, a comparison one operator. */
-  function* climbT(first: Expr, from: Level, min: Level): Task<Expr> {
-    const at = (level: Level) => from >= level && min <= level
-    const t = at(TERM) ? yield* sub(chainT(first, ["*", "div", "mod"], unaryT)) : first
-    const s = at(SUM) ? yield* sub(chainT(t, ["+", "-"], () => operandT(TERM))) : t
-    const c = at(NOT) ? yield* sub(comparisonT(s)) : s
-    const a = at(AND) ? yield* sub(chainT(c, ["and"], () => operandT(NOT))) : c
-    return min <= OR ? yield* sub(chainT(a, ["or"], () => operandT(AND))) : a
+    return leave({ k: "if", c, t, e: expr() })
   }
   /** One precedence level: its operands and operators in a flat chain (a single operand stands alone). */
-  function* chainT(first: Expr, ops: readonly string[], operand: () => Task<Expr>): Task<Expr> {
-    const xs = [first]
+  const chain = (ops: readonly string[], operand: () => Expr): Expr => {
+    const xs = [operand()]
     const seen: string[] = []
     while (ops.some((o) => is(o))) {
       seen.push(take().v)
-      xs.push(yield* sub(operand()))
+      xs.push(operand())
     }
-    return seen.length === 0 ? first : { k: "chain", xs, ops: seen }
+    return seen.length === 0 ? xs[0]! : { k: "chain", xs, ops: seen }
   }
-  function* comparisonT(a: Expr): Task<Expr> {
-    if (["==", "!=", "<", "<=", ">", ">="].some((o) => is(o))) {
-      const op = take().v
-      return { k: "bin", op, a, b: yield* sub(operandT(SUM)) }
-    }
+  const disjunction = (): Expr => chain(["or"], conjunction)
+  const conjunction = (): Expr => chain(["and"], negation)
+  const negation = (): Expr => {
+    if (!is("not")) return comparison()
+    take()
+    enter()
+    return leave({ k: "not", a: negation() })
+  }
+  const sum = (): Expr => chain(["+", "-"], term)
+  const term = (): Expr => chain(["*", "div", "mod"], unary)
+  const comparison = (): Expr => {
+    const a = sum()
+    if (["==", "!=", "<", "<=", ">", ">="].some((o) => is(o))) return { k: "bin", op: take().v, a, b: sum() }
     if (!is("in")) return a
     take()
-    if (is("{")) {
+    if (!is("{")) return { k: "inr", a, lo: sum(), hi: (eat(".."), sum()) }
+    take()
+    const items = [literal()]
+    while (is(",")) {
       take()
-      const set = [literal()]
-      while (is(",")) {
-        take()
-        set.push(literal())
-      }
-      eat("}")
-      return { k: "ins", a, set }
+      items.push(literal())
     }
-    const lo = yield* sub(operandT(SUM))
-    eat("..")
-    return { k: "inr", a, lo, hi: yield* sub(operandT(SUM)) }
+    eat("}")
+    return { k: "ins", a, set: { items, id: items.map((x) => x.id).join() } }
   }
-  function* unaryT(): Task<Expr> {
-    const tk = peek()
+  const unary = (): Expr => {
     if (is("-")) {
       take()
+      // `-5` is a literal, also with blanks between, and no level; `-x` and `-(5)` are a unary minus (rules.md §6.2).
+      if (peek().t === "num") return { k: "lit", v: numberLiteral(number(), true) }
       enter()
-      return { k: "neg", a: leave(yield* sub(unaryT())) }
+      return leave({ k: "neg", a: unary() })
     }
-    if (tk.t === "num") return { k: "num", v: BigInt(number()) }
-    if (tk.t === "str") return { k: "str", v: string() }
+    if (peek().t === "num") return { k: "lit", v: numberLiteral(number()) }
+    if (peek().t === "str") return { k: "lit", v: textLiteral() }
     if (is("(")) {
       take()
       enter()
-      const e = leave(yield* sub(exprT()))
+      const e = leave(expr())
       eat(")")
-      return { ...e, paren: (e.paren ?? 0) + 1 }
+      return { ...e, paren: true }
     }
     // `has` and `len` stand only as calls; any other word of the language or built-in character set is no name here either.
     const builtin = (is("has") || is("len")) && is("(", 1)
     const name = builtin ? ident() : fresh()
     if (is("(")) {
       take()
-      if (is(")")) return take(), { k: "call", name, args: [] }
       enter()
-      const args = [yield* sub(exprT())]
-      while (is(",")) {
-        take()
-        args.push(yield* sub(exprT()))
+      const args: Expr[] = []
+      if (!is(")")) {
+        args.push(expr())
+        while (is(",")) {
+          take()
+          args.push(expr())
+        }
       }
       eat(")")
-      return { k: "call", name, args: leave(args) }
+      return leave({ k: "call", name, args })
     }
     if (!is("??")) return { k: "var", name }
     take()
     return { k: "dflt", name, v: literal() }
   }
-  /**
-   * `literal ::= "-"? nat | basic_string`: an element of a set and the default after `??`. A negative literal is
-   * one token, `-5`, with no blank inside (rules.md §3.2).
-   */
-  const literal = (): Expr => {
-    if (peek().t === "str") return { k: "str", v: string() }
-    if (!is("-")) return { k: "num", v: BigInt(number()) }
+  /** An element of a set, or the default after `??`; a negative literal is one token there, `-5` (rules.md §3.2). */
+  const literal = (): Literal => {
+    if (peek().t === "str") return textLiteral()
+    if (!is("-")) return numberLiteral(number())
     take()
     if (peek().t !== "num" || !touching()) syntax("a negative literal is written -5, without a blank")
-    return { k: "neg", a: { k: "num", v: BigInt(number()) } }
+    return numberLiteral(number(), true)
   }
-  const expr = (): Expr => run(exprT())
-  const pattern = (): PatAst => run(patternT())
 
   // ── conditions, binders, examples ──
   const cond = (): Cond => {
@@ -485,7 +448,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
     const e: Expr = isCond ? { k: "is", name: fresh(), p: (take(), pattern()) } : expr()
     const to = lastEnd
     const msg = is("otherwise") ? (take(), string()) : undefined
-    return { e, msg, src: text.slice(from, to).trim().replace(/\s+/g, " ") }
+    return { e, msg, src: text.slice(from, Math.min(to, from + 80)).trim().replace(/\s+/g, " ") }
   }
   /** Conditions separated by commas, a trailing comma allowed before what ends them (rules.md §3.3). */
   const conds = (): Cond[] => {
@@ -532,12 +495,12 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
   const example = (ok: boolean): Example => {
     const from = peek().at
     try {
-      const { value, end } = new Parser(text, START, DEFAULT_LIMITS).valueAt(from)
+      const { value, end } = data.valueAt(from)
       resume(end)
       return { ok, value, text: text.slice(from, end) }
     } catch (e) {
       if (!(e instanceof HausSyntaxError)) throw e
-      return fail(LEXICAL.has(e.code) ? e.code : "schema-syntax", `an example must be one haus value: ${e.reason}`, e.offset)
+      return fail(EXAMPLE_CODES.has(e.code) ? e.code : "schema-syntax", `an example must be one haus value: ${e.reason}`, e.offset)
     }
   }
   const classItem = (): ClassItem => {
@@ -603,7 +566,7 @@ export function ruleReader(text: string, fail: Fail, defined: ReadonlySet<string
       }
       if (!is("ok") && !is("bad")) syntax("a rule ends with its examples (ok …, bad …)")
       const list: Example[] = []
-      while (is("ok") || is("bad")) list.push(...examples())
+      while (is("ok") || is("bad")) for (const x of examples()) list.push(x)
       return { rule: { by, clauses, examples: list }, end: lastEnd }
     },
   }

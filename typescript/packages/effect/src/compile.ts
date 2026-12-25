@@ -147,7 +147,7 @@ const ruleChecks = (schema: CompiledCore): ReadonlyMap<string, RuleCheck> =>
   new Map([...schema.instances].flatMap(([id, inst]) => {
     if (inst.definition.rule === undefined) return []
     let check: RuleCheck["check"] | undefined
-    const run: RuleCheck["check"] = (value, limits) => (check ??= schema.engine().ruleOf(inst) ?? (() => undefined))(value, limits)
+    const run: RuleCheck["check"] = (value, session) => (check ??= schema.engine().ruleOf(inst) ?? (() => undefined))(value, session)
     return [[id, { type: id, check: run }] as const]
   }))
 

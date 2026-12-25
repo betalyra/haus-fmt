@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { canonical, compileSchemaFile, errorCode, formatPath, HausSchemaFileError, parseAll, withoutAttributes, type Value } from "../src/index.js"
 import * as h from "../src/schema.js"
-import { checkSecrets } from "./secrets.js"
+import { checkHides, checkSecrets } from "./secrets.js"
 
 const DIR = join(import.meta.dirname, "../../../../test-suite/schema")
 
@@ -19,8 +19,12 @@ interface Case {
   readonly path: string | undefined
   /** For `Ok`: the places of the secrets in the decoded value (spec §15, "Encoding a secret"). */
   readonly secrets: readonly string[]
+  /** For `Err`: what no part of the error may show. */
+  readonly hides: readonly string[]
   readonly name: string
 }
+
+const strings = (v: Value | undefined): readonly string[] => (v?.kind === "array" ? v.items.map((s) => (s.kind === "string" ? s.value : "")) : [])
 
 /** The cases of one file: `Ok { type, input, output?, secrets? }` and `Err { type, input, code, path }`. */
 export const schemaCases = (text: string): Case[] =>
@@ -34,11 +38,11 @@ export const schemaCases = (text: string): Case[] =>
     const path = f.get("path")
     if (v.tag === "Err" && code?.kind !== "string") throw new Error(`an Err case without a code: ${canonical(v)}`)
     if (v.tag === "Err" && path?.kind !== "string") throw new Error(`an Err case without a path: ${canonical(v)}`)
-    const secrets = f.get("secrets")
     return {
       ok: v.tag === "Ok", type: type.value, input, output: f.get("output") ?? input,
       code: code?.kind === "string" ? code.value : undefined, path: path?.kind === "string" ? path.value : undefined,
-      secrets: secrets?.kind === "array" ? secrets.items.map((s) => (s.kind === "string" ? s.value : "")) : [],
+      secrets: strings(f.get("secrets")),
+      hides: strings(f.get("hides")),
       name: `${v.tag} ${type.value} ${canonical(input)}`,
     }
   })
@@ -61,6 +65,7 @@ const run = (schemas: Readonly<Record<string, h.Schema<unknown>>>, c: Case) => {
       expect(e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError, String(e)).toBe(true)
       expect(errorCode(e)).toBe(c.code)
       expect((e instanceof h.HausDecodeError || e instanceof h.HausRuleRejectedError) && formatPath(e.path), String(e)).toBe(c.path)
+      checkHides(e, c.hides)
     }
   }
 }

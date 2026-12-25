@@ -143,10 +143,14 @@ describe("schemas from schema files", () => {
     // A type parameter is never a record, even where its argument is one.
     expect(h.parse(schemas.Gen!, "Box { w: 1 }")).toEqual({ _tag: "Box", values: [{ w: 1 }] })
     expect(h.toJson(schemas.Gen!, h.parse(schemas.Gen!, "Box { w: 1 }"))).toBe(`{"_tag":"Box","value":{"w":1}}`)
-    // The declarations agree: the record's fields beside the tag.
+    // The declarations agree: the record's fields beside the tag, by its name where it has one.
     const decl = schemaDeclarations(file)
     const box = `{ readonly _tag: "Box"; readonly w: h$.Host<H$, "prelude#Int32", number>; readonly tags?: ReadonlyArray<h$.Host<H$, "prelude#String", string>> }`
-    for (const name of ["Inline", "Paren", "Named", "Chain", "Applied", "ById"]) expect(decl).toContain(`export type ${name}<H$ = {}> = ${box} | { readonly _tag: "Empty" } | h$.Unknown;`)
+    const named = (type: string) => `{ readonly _tag: "Box" } & ${type}`
+    for (const [name, type] of [
+      ["Inline", box], ["Paren", box], ["Named", named("Rec<H$>")], ["Chain", named("Alias2<H$>")], ["Applied", named(`Page<H$, h$.Host<H$, "prelude#Int32", number>>`)],
+      ["ById", named(`Id<H$, h$.Host<H$, "./schema#Rec", Rec<H$>>>`)],
+    ] as const) expect(decl).toContain(`export type ${name}<H$ = {}> = ${type} | { readonly _tag: "Empty" } | h$.Unknown;`)
   })
 
   it("agree with hand-written schemas where a Recursive record is a case's one argument (spec §15)", () => {

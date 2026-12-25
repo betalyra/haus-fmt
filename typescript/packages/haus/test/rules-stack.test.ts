@@ -1,8 +1,8 @@
 /**
- * The rule language: the stack it needs at the parser's nesting limit (2000 levels, rules.md §7.7). Every shape
- * that nests, at 2000 levels (1999 where the shape adds a level of its own), loaded in a worker thread with half
- * of Node's default stack (984 KiB), called from 200 frames deep: each must reach its error, never the engine's
- * RangeError. Loaded twice: alone (the batch format, rules.md Appendix A, examples run), and as a schema file
+ * The stack that loading a schema needs (rules.md §7.6, core §14, "The work of loading"): what is written nests 128
+ * levels at most, and chains of references of any length are not followed on the stack. Every shape is loaded in a
+ * worker thread with half of Node's default stack (984 KiB), called from 200 frames deep: each must load or reach
+ * its error, never the engine's RangeError. Loaded twice: alone (the batch format, rules.md Appendix A, examples run), and as a schema file
  * (`compileSchemaFile`, the load of every schema). Runs the built package (dist/), as a worker can't load the
  * TypeScript sources.
  */
@@ -23,39 +23,30 @@ const T = (where: string, ok = "a", bad = "b") =>
 const rule = (cond: string, before = 's is "a"') => T(`${before}, ${cond}`)
 const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
 const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
-/** The same with a text capture: no range ends, which count as conditions (rules.md §7.4). */
-const optionalText = (cond: string) => T(`s is {x: digit}?, ${cond}`, "1", "a")
 const calls = (body: string, n: number) => `fn f(x) = ${body}\n${rule(`${around(n, "f(", "len(s)", ")")} != 0`)}`
-const ones = (op: string, n: number) => Array.from({ length: n }, () => "has(x)").join(` ${op} `)
 
-/** Each shape, and the error code it must give (or "ok"). */
+const flat = (op: string, n: number) => Array.from({ length: n }, () => "has(x)").join(` ${op} `)
+const chain = (n: number, first: string, next: (i: number) => string) => [first, ...Array.from({ length: n }, (_, i) => next(i + 1))].join("\n")
+
+/** Each shape, and the error code it must give (or "ok"). Brackets are read on the stack, 128 levels at most; references of any length are not. */
 const SHAPES: Readonly<Record<string, readonly [string, string]>> = {
-  "parentheses": [rule(`len(s) > ${around(2000, "(", "1", ")")}`), "rule-too-large"],
-  "-(…)": [rule(`len(s) > ${around(1000, "-(", "1", ")")}`), "rule-too-large"],
-  "not": [rule(`${"not ".repeat(2000)}1 > 0`), "rule-too-large"],
-  "(if … then (if …) else 0)": [rule(`len(s) >= ${around(1000, "(if 1 > 0 then ", "1", " else 0)")}`), "rule-too-large"],
-  "(if … else if …)": [rule(`len(s) >= (${"if 1 > 0 then 0 else ".repeat(1999)}1)`), "rule-too-large"],
-  "len(len(…))": [rule(`${around(2000, "len(", "s", ")")} > 0`), "rule-invalid"],
-  "has in parentheses": [optional(around(1999, "(", "has(x)", ")")), "rule-too-large"],
-  "?? in parentheses": [optional(`len(s) >= ${around(2000, "(", "x ?? 0", ")")}`), "rule-too-large"],
-  "f(f(…)), f(x) = x": [calls("x", 1999), "rule-too-large"],
-  "f(f(…)), f(x) = x + 1": [calls("x + 1", 1999), "rule-too-large"],
-  "f(f(…)), f(x) = 1 + x": [calls("1 + x", 1999), "rule-too-large"],
-  "f(f(…)), f(x) = -x": [calls("-x", 1999), "rule-too-large"],
-  "f(f(…)), f(x) = x + x": [calls("x + x", 1999), "rule-too-large"],
-  "a chain of 2000 functions": [
-    ["fn f1(x) = x", ...Array.from({ length: 1999 }, (_, i) => `fn f${i + 2}(x) = f${i + 1}(x)`), rule("f2000(len(s)) > 0")].join("\n"),
-    "rule-too-large",
-  ],
-  "pattern groups": [`pattern p = ${around(2000, "(", '"x"', ")")}`, "rule-too-large"],
-  "pattern options": [`pattern p = ${around(2000, "(", '"x"', ")?")}`, "rule-too-large"],
-  "pattern alternatives": [`pattern p = ${around(1000, '("a" | (', '"x"', "))")}`, "rule-too-large"],
-  "captures": [rule("len(s) > 0", `s is ${Array.from({ length: 2000 }, (_, i) => `{c${i}: `).join("")}"a"${"}".repeat(2000)}`), "rule-too-large"],
-  "a chain of 2000 pattern references": [['pattern p0 = "x"', ...Array.from({ length: 2000 }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n"), "rule-too-large"],
-  "flat or at 4096 nodes": [optionalText(`${ones("or", 2046)} or len(s) == 1`), "ok"],
-  "flat and at 4096 nodes": [optionalText(`${ones("and", 2046)} and len(s) == 1`), "ok"],
-  "beyond 2000: parentheses": [rule(`len(s) > ${around(5000, "(", "1", ")")}`), "rule-too-large"],
-  "beyond 2000: calls": [calls("x + 1", 2000), "rule-too-large"],
+  "128 parentheses": [rule(`len(s) > ${around(128, "(", "0", ")")}`), "ok"],
+  "128 pattern groups": [`pattern p = ${around(128, "(", '"x"', ")")}`, "ok"],
+  "128 pattern options": [`pattern p = ${around(128, "(", '"x"', ")?")}`, "ok"],
+  "5000 parentheses": [rule(`len(s) > ${around(5000, "(", "1", ")")}`), "rule-too-large"],
+  "5000 captures": [rule("len(s) > 0", `s is ${Array.from({ length: 5000 }, (_, i) => `{c${i}: `).join("")}"a"${"}".repeat(5000)}`), "rule-too-large"],
+  "f(f(…))": [calls("x", 5000), "rule-too-large"],
+  "a chain of 20,000 functions": [`${chain(20_000, "fn f0(x) = x", (i) => `fn f${i}(x) = f${i - 1}(x)`)}\n${rule("f20000(len(s)) > 0")}`, "ok"],
+  "a chain of 20,000 pattern references": [`${chain(20_000, 'pattern p0 = {c: "a"} where len(c) == 1', (i) => `pattern p${i} = p${i - 1}`)}\n${T("s is p20000")}`, "ok"],
+  "a chain of 900 patterns, each an option of the one before": [`${chain(900, 'pattern p0 = "a"', (i) => `pattern p${i} = (p${i - 1})?`)}\n${T("s is p900")}`, "ok"],
+  "60 patterns nested 128 levels each": [`${chain(60, 'pattern p0 = "a"', (i) => `pattern p${i} = ${around(128, "(", `p${i - 1}`, ")?")}`)}\n${T("s is p60")}`, "ok"],
+  "2,800 optional copies": [T('s is "a"*0..2800'), "ok"],
+  "a sum of 100,000 terms in a range's end": [`pattern p = {d: digit in 0..${Array.from({ length: 100_000 }, () => "1").join(" + ")}}`, "ok"],
+  "a flat or of 100,000 terms": [optional(`${flat("or", 100_000)}`), "rule-too-large"],
+  "a chain of 20,000 records": [chain(20_000, "type R0 = { x: Int }", (i) => `type R${i} = { x: R${i - 1} }`), "ok"],
+  "a chain of 20,000 aliases, the last first": [chain(20_000, "type A0 = A1", (i) => `type A${i} = ${i === 20_000 ? "Int" : `A${i + 1}`}`), "ok"],
+  "a chain of 20,000 instances": [`${chain(20_000, "type G0 a = { x: a }", (i) => `type G${i} a = G${i - 1} a`)}\ntype R = G20000 Int`, "ok"],
+  "a chain of 500 spreads, the last first": [chain(500, "type S0 = { ...S1 }", (i) => `type S${i} = { ${i === 500 ? "" : `...S${i + 1}, `}f${i}: Int }`), "ok"],
 }
 
 /** Loads every shape in a worker with `stackSizeMb`, from 200 frames deep: the code of each, or the thrown error. */
@@ -90,8 +81,8 @@ const { parentPort, workerData } = require("node:worker_threads")
   })
 }
 
-describe("rules: the stack at 2000 levels of nesting", () => {
-  it(`every nesting shape reaches its error on ${HALF_STACK_MB} MB of stack, half of Node's default`, async () => {
+describe("rules: the stack of loading", () => {
+  it(`every shape loads or reaches its error on ${HALF_STACK_MB} MB of stack, half of Node's default`, async () => {
     expect(existsSync(BATCH) && existsSync(SCHEMA), "build the package first (tsc -p tsconfig.build.json): the worker loads dist/").toBe(true)
     const results = await compileAll(HALF_STACK_MB)
     expect(results).toEqual(Object.fromEntries(Object.entries(SHAPES).flatMap(([name, [, code]]) => [[name, code], [`schema: ${name}`, code]])))

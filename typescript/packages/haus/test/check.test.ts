@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { fileURLToPath } from "node:url"
-import { checkData, checkText, compileSchemaFile, formatPath, MAX_ERRORS, MAX_HINTS, parseSchemaFile, parseWithLocations, schemaFileAt, shownPath } from "../src/index.js"
+import { checkData, checkText, compileSchemaFile, MAX_ERRORS, MAX_HINTS, parseSchemaFile, parseWithLocations, schemaFileAt } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { nodeFiles } from "../src/node.js"
 
@@ -189,15 +189,15 @@ describe("checkText", () => {
     expect(checkText(nested, "Root", `{ k: { p: "a", q: "b" }, n: "c" }`, { first: true }).issues.map((i) => i.path)).toEqual(["$.k"])
   })
 
-  it("gives each issue's path whole, and shows long keys cut at 40 (spec §14, schema.check.shown-paths)", () => {
+  it("gives each issue's path with long keys cut at 40, and its steps whole (spec §14, schema.check.shown-paths)", () => {
     const key = "k".repeat(41)
     const deep = "x\u202Ey".repeat(30)
     const report = checkText(parseSchemaFile("type Root = Map (Map Int)"), "Root", `{ ${key}: { "${"x\\u{202E}y".repeat(30)}": "no" } }`)
     const [issue] = report.issues
-    expect(issue!.path).toBe(formatPath([key, deep]))
-    expect(shownPath(issue!)).toBe(`$["${"k".repeat(39)}…"]["${"x\\u{202E}y".repeat(3)}x\\u{202E}…"]`)
+    expect(issue!.steps).toEqual([key, deep])
+    expect(issue!.path).toBe(`$["${"k".repeat(39)}…"]["${"x\\u{202E}y".repeat(3)}x\\u{202E}…"]`)
     // A syntax error has no path.
-    expect(shownPath(checkText(parseSchemaFile("type Root = Int"), "Root", "{").issues[0]!)).toBeUndefined()
+    expect(checkText(parseSchemaFile("type Root = Int"), "Root", "{").issues[0]!.path).toBeUndefined()
   })
 
   it("open types: unknown fields and tags are hints; closed ones are errors", () => {

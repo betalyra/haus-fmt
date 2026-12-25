@@ -1,24 +1,33 @@
-/** The stream suite (test-suite/stream, spec §6, §7): every case whole, one character at a time, and split at every position. */
+/** The stream suite (test-suite/stream, spec §6, §7): every case whole, one character (or byte) at a time, and split at every position. */
 import { readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { describe, expect, it } from "vitest"
-import { arr, canonical, compileSchemaFile, equals, errorCode, formatPath, HausDecodeError, HausSyntaxError, parse, parseAll, StreamReader, type Value } from "../src/index.js"
+import { arr, canonical, compileSchemaFile, equals, errorCode, formatPath, HausDecodeError, HausSyntaxError, parse, parseAll, parseStream, type Value } from "../src/index.js"
 import * as h from "../src/schema.js"
+import { hostText } from "./host-text.js"
 
 /** HAUS_STREAM_SUITE: another directory with the suite's limits.cases.haus. */
 const CASES = join(process.env.HAUS_STREAM_SUITE ?? join(import.meta.dirname, "../../../../test-suite/stream"), "limits.cases.haus")
 
+type Text = string | Uint8Array
+
 interface Case {
-  readonly text: string
+  readonly text: Text
   readonly maxValueLength: number
   readonly strict: boolean
-  readonly result: { readonly ok: true; readonly values: readonly Value[] } | { readonly ok: false; readonly code: string; readonly at?: string }
+  readonly result: Outcome
 }
 
 const field = (v: Value, key: string): Value | undefined => (v.kind === "record" ? v.fields.get(key) : undefined)
 
-const toCase = (v: Value): Case => {
+/** A text that isn't UTF-8 is a byte string. */
+const textOf = (v: Value): Text => {
   const text = field(v, "text")
+  if (text?.kind !== "string" && text?.kind !== "bytes") throw new Error(`not a case: ${canonical(v)}`)
+  return text.kind === "string" ? text.value : text.bytes
+}
+
+const toCase = (v: Value): Case => {
   const max = field(v, "maxValueLength")
   const strict = field(v, "strict")
   const result = field(v, "result")
@@ -27,51 +36,56 @@ const toCase = (v: Value): Case => {
   // `line` and `column`, both or neither: where the error is, for every split.
   if ((line === undefined) !== (column === undefined)) throw new Error(`line without column: ${canonical(v)}`)
   const at = line?.kind === "number" && column?.kind === "number" ? `${line.text}:${column.text}` : undefined
-  if (text?.kind !== "string" || max?.kind !== "number" || result?.kind !== "variant") throw new Error(`not a case: ${canonical(v)}`)
+  if (max?.kind !== "number" || result?.kind !== "variant") throw new Error(`not a case: ${canonical(v)}`)
   const arg = result.args[0]
+  const before = field(v, "before")
   return {
-    text: text.value,
+    text: textOf(v),
     maxValueLength: Number(max.text),
     strict: strict?.kind === "variant" && strict.tag === "True",
     result:
       result.tag === "Ok" && arg?.kind === "array"
         ? { ok: true, values: arg.items }
         : result.tag === "Err" && arg?.kind === "string"
-          ? { ok: false, code: arg.value, ...(at === undefined ? {} : { at }) }
+          ? { ok: false, code: arg.value, ...(at === undefined ? {} : { at }), ...(before?.kind === "array" ? { before: before.items } : {}) }
           : (() => { throw new Error(`not a result: ${canonical(result)}`) })(),
   }
 }
 
-type Outcome = { readonly ok: true; readonly values: readonly Value[] } | { readonly ok: false; readonly code: string; readonly at?: string }
+type Outcome = { readonly ok: true; readonly values: readonly Value[] } | { readonly ok: false; readonly code: string; readonly at?: string; readonly before?: readonly Value[] }
 
-const read = (c: Case, chunks: readonly string[]): Outcome => {
-  const reader = new StreamReader({ maxValueLength: c.maxValueLength, requireTerminator: c.strict })
+const read = async (c: Case, chunks: readonly Text[]): Promise<Outcome> => {
   const values: Value[] = []
   try {
-    for (const chunk of chunks) values.push(...reader.push(chunk))
-    values.push(...reader.end())
+    for await (const v of parseStream(chunks, { limits: { maxTextLength: c.maxValueLength }, requireTerminator: c.strict })) values.push(v)
     return { ok: true, values }
   } catch (e) {
-    return { ok: false, code: errorCode(e) ?? String(e), ...(e instanceof HausSyntaxError ? { at: `${e.line}:${e.column}` } : {}) }
+    return { ok: false, code: errorCode(e) ?? String(e), ...(e instanceof HausSyntaxError ? { at: `${e.line}:${e.column}` } : {}), before: values }
   }
 }
 
 /** Whole, one character at a time, and in two pieces split at every position (in code points). */
-const splits = (text: string): [string, readonly string[]][] => {
+const splits = (text: Text): [string, readonly Text[]][] => {
+  if (typeof text !== "string") {
+    const bytes = Array.from(text, (_, i) => text.slice(i, i + 1))
+    return [["whole", [text]], ["by byte", bytes], ...bytes.map((_, k): [string, readonly Text[]] => [`split at byte ${k}`, [text.slice(0, k), text.slice(k)]])]
+  }
   const chars = [...text]
   return [
     ["whole", [text]],
     ["by character", chars],
-    ...chars.map((_, k): [string, readonly string[]] => [`split at ${k}`, [chars.slice(0, k).join(""), chars.slice(k).join("")]]),
+    ...chars.map((_, k): [string, readonly Text[]] => [`split at ${k}`, [chars.slice(0, k).join(""), chars.slice(k).join("")]]),
   ]
 }
 
-const same = (got: Outcome, want: Case["result"]): boolean =>
+const sameValues = (got: readonly Value[], want: readonly Value[]): boolean => got.length === want.length && got.every((v, i) => equals(v, want[i]!))
+/** The place of an invalid byte is informative (spec §8): the reader gives the decoder's error, without one. */
+const same = (got: Outcome, want: Outcome): boolean =>
   got.ok && want.ok
-    ? got.values.length === want.values.length && got.values.every((v, i) => equals(v, want.values[i]!))
-    : !got.ok && !want.ok && got.code === want.code && (want.at === undefined || got.at === want.at)
+    ? sameValues(got.values, want.values)
+    : !got.ok && !want.ok && got.code === want.code && (want.at === undefined || want.code === "invalid-utf8" || got.at === want.at) && (want.before === undefined || sameValues(got.before!, want.before))
 
-const show = (o: Outcome): string => (o.ok ? `Ok [${o.values.map((v) => canonical(v)).join(", ")}]` : `Err ${o.code} at ${o.at ?? "?"}`)
+const show = (o: Outcome): string => (o.ok ? `Ok [${o.values.map((v) => canonical(v)).join(", ")}]` : `Err ${o.code} at ${o.at ?? "?"} after ${(o.before ?? []).map((v) => canonical(v)).join(", ")}`)
 
 const cases = parseAll(readFileSync(CASES, "utf8")).map(toCase)
 
@@ -79,36 +93,46 @@ describe("stream suite", () => {
   it("has its cases", () => expect(cases.length).toBeGreaterThanOrEqual(32))
   it("has cases with a place", () => expect(cases.filter((c) => !c.result.ok && c.result.at !== undefined).length).toBeGreaterThan(0))
   for (const c of cases) {
-    it(`${JSON.stringify(c.text)} max ${c.maxValueLength}${c.strict ? " strict" : ""}`, () => {
-      const failures = splits(c.text).flatMap(([how, chunks]) => {
-        const got = read(c, chunks)
-        return same(got, c.result) ? [] : [`${how}: ${show(got)}`]
-      })
+    it(`${typeof c.text === "string" ? JSON.stringify(c.text) : Buffer.from(c.text).toString("latin1")} max ${c.maxValueLength}${c.strict ? " strict" : ""}`, async () => {
+      const failures: string[] = []
+      for (const [how, chunks] of splits(c.text)) {
+        const got = await read(c, chunks)
+        if (!same(got, c.result)) failures.push(`${how}: ${show(got)}`)
+      }
       expect(failures).toEqual([])
     })
   }
 })
 
-/** `whole`: parsing the whole text doesn't apply the value limit (spec §7). */
+/** `whole`: parsing the same text whole, with the default limits. */
 describe("stream suite, parsed whole", () => {
   const wholes = parseAll(readFileSync(CASES, "utf8")).flatMap((v) => {
     const whole = field(v, "whole")
-    const text = field(v, "text")
     if (whole === undefined) return []
-    if (text?.kind !== "string" || whole.kind !== "variant" || whole.tag !== "Ok" || whole.args[0]?.kind !== "array") throw new Error(`not a case: ${canonical(v)}`)
-    return [{ text: text.value, values: whole.args[0].items }]
+    const text = textOf(v)
+    const arg = whole.kind === "variant" ? whole.args[0] : undefined
+    if (arg?.kind !== "array" && arg?.kind !== "string") throw new Error(`not a case: ${canonical(v)}`)
+    return [{ text: typeof text === "string" ? text : hostText(text), want: arg.kind === "string" ? `Err ${arg.value}` : canonical(arg) }]
   })
   it("has cases", () => expect(wholes.length).toBeGreaterThan(0))
-  it.each(wholes)("$text", ({ text, values }) => expect(parseAll(text).map((v) => canonical(v))).toEqual(values.map((v) => canonical(v))))
+  it.each(wholes)("$text", ({ text, want }) => {
+    let got: string
+    try {
+      got = canonical(arr(parseAll(text)))
+    } catch (e) {
+      got = `Err ${errorCode(e) ?? String(e)}`
+    }
+    expect(got).toBe(want)
+  })
 })
 
 /** document.cases.haus: single documents (spec §6). */
 describe("single documents", () => {
   const docs = parseAll(readFileSync(join(dirname(CASES), "document.cases.haus"), "utf8")).map((v) => {
-    const text = field(v, "text")
+    const text = textOf(v)
     const result = field(v, "result")
-    if (text?.kind !== "string" || result?.kind !== "variant" || result.args[0] === undefined) throw new Error(`not a case: ${canonical(v)}`)
-    return { text: text.value, want: result.tag === "Ok" ? `Ok ${canonical(result.args[0])}` : `Err ${result.args[0].kind === "string" ? result.args[0].value : "?"}` }
+    if (result?.kind !== "variant" || result.args[0] === undefined) throw new Error(`not a case: ${canonical(v)}`)
+    return { text: typeof text === "string" ? text : hostText(text), want: result.tag === "Ok" ? `Ok ${canonical(result.args[0])}` : `Err ${result.args[0].kind === "string" ? result.args[0].value : "?"}` }
   })
   it("has cases", () => expect(docs.length).toBeGreaterThan(0))
   it.each(docs)("$text", ({ text, want }) => {
@@ -130,10 +154,9 @@ describe("typed streams", () => {
     if (v.kind !== "variant" || v.args[0] === undefined) throw new Error(`not a case: ${canonical(v)}`)
     const f = (k: string) => field(v.args[0]!, k)
     const type = f("type")
-    const text = f("text")
-    if (type?.kind !== "string" || text?.kind !== "string") throw new Error(`not a case: ${canonical(v)}`)
+    if (type?.kind !== "string") throw new Error(`not a case: ${canonical(v)}`)
     const want = v.tag === "Ok" ? `Ok ${canonical(f("output")!)}` : `Err ${(f("code") as { value: string }).value} ${(f("path") as { value: string }).value}`
-    return { type: type.value, text: text.value, want }
+    return { type: type.value, text: textOf(v.args[0]!), want }
   })
   it("has cases", () => expect(typed.length).toBeGreaterThan(0))
   it.each(typed)("$type $text", async ({ type, text, want }) => {
@@ -144,7 +167,7 @@ describe("typed streams", () => {
         const out: Value[] = []
         for await (const item of h.decodeStream(schema, [text])) out.push(h.encode(schema, item))
         got = `Ok ${canonical(arr(out))}`
-      } else got = `Ok ${canonical(h.encode(schema, h.parse(schema, text)))}`
+      } else got = `Ok ${canonical(h.encode(schema, h.parse(schema, typeof text === "string" ? text : hostText(text))))}`
     } catch (e) {
       got = `Err ${errorCode(e) ?? String(e)} ${e instanceof HausDecodeError ? formatPath(e.path) : "-"}`
     }
