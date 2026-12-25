@@ -15,7 +15,9 @@
 //! every value that is complete. [`values`], [`decode`] and [`encode`] use it
 //! with `std::io`; an async adapter is the same loop around `.await`.
 //!
-//! Memory is bounded by the largest single value, not by the stream.
+//! Memory is bounded by the largest single value, not by the stream: each
+//! chunk is checked for UTF-8 as it arrives (spec §4), so what is kept is
+//! text, whose characters the value limit counts.
 
 use crate::error::Position;
 use crate::parser::{parse_item, parse_rest, parse_single};
@@ -51,25 +53,30 @@ enum Mode {
     Comment { depth: usize },
 }
 
-/// Reads a stream from chunks of bytes. After an error it must not be used again.
+/// Reads a stream from chunks of bytes. An error ends the stream: every call
+/// after it gives the same error.
 #[derive(Debug)]
 pub struct Reader {
     options: Options,
-    /// Bytes received and not yet parsed. The current value starts at `start`;
-    /// the bytes before it belong to values already returned, and are dropped
+    /// Text received and not yet parsed. The current value starts at `start`;
+    /// the text before it belongs to values already returned, and is dropped
     /// once per chunk rather than after each value, which would make a chunk
     /// with many values take quadratic time.
-    buf: Vec<u8>,
+    buf: String,
+    /// The start of a character whose other bytes haven't arrived: at most 3 bytes.
+    incomplete: Vec<u8>,
     start: usize,
     /// How far `buf` has been scanned.
     scanned: usize,
-    /// Characters scanned in the current value (bytes that start a code point).
+    /// Characters scanned in the current value.
     chars: usize,
     mode: Mode,
     depth: usize,
     /// Where the current value starts in the whole input.
     origin: Position,
     started: bool,
+    /// The error the stream ended with.
+    failed: Option<SyntaxError>,
 }
 
 impl Default for Reader {
@@ -82,7 +89,8 @@ impl Reader {
     pub fn new(options: Options) -> Reader {
         Reader {
             options,
-            buf: Vec::new(),
+            buf: String::new(),
+            incomplete: Vec::new(),
             start: 0,
             scanned: 0,
             chars: 0,
@@ -90,35 +98,54 @@ impl Reader {
             depth: 0,
             origin: Position::START,
             started: false,
+            failed: None,
         }
     }
 
-    /// Add a chunk; returns the values it completed. Fails at once if
-    /// `options.limits.max_depth` is more than [`crate::MAX_SUPPORTED_DEPTH`].
+    /// Add a chunk; returns the values it completed. Values it completed
+    /// before an error in it (invalid UTF-8, a syntax error, a limit) are
+    /// returned first, and the error comes from the next call, to `push` or
+    /// `finish`. Fails at once if `options.limits.max_depth` is more than
+    /// [`crate::MAX_SUPPORTED_DEPTH`].
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<Value>, SyntaxError> {
         self.supported()?;
-        self.buf.extend_from_slice(chunk);
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let valid = self.receive(chunk);
         if !self.started && !self.buf.is_empty() {
-            if self.buf.len() < 3 && b"\xEF\xBB\xBF".starts_with(&self.buf) {
-                return Ok(vec![]); // maybe a byte order mark: wait for more
-            }
             self.started = true;
-            if self.buf.starts_with(b"\xEF\xBB\xBF") {
-                self.buf.drain(..3);
+            if self.buf.starts_with('\u{FEFF}') {
+                self.buf.drain(..'\u{FEFF}'.len_utf8());
                 self.origin = Position::AFTER_BOM;
             }
         }
-        self.scan(false)
+        let mut out = Vec::new();
+        let scanned = self.scan(false, &mut out);
+        // Errors come in the order of the stream, however it is cut: that of
+        // an item before the bad byte first.
+        self.failed = scanned.err().or_else(|| (!valid).then(|| self.invalid_utf8()));
+        match &self.failed {
+            Some(e) if out.is_empty() => Err(e.clone()),
+            _ => Ok(out),
+        }
     }
 
     /// The input is complete: returns the last value, if it had no comma after it.
     pub fn finish(mut self) -> Result<Vec<Value>, SyntaxError> {
         self.supported()?;
-        let mut out = self.scan(true)?;
+        if let Some(e) = self.failed {
+            return Err(e);
+        }
+        if !self.incomplete.is_empty() {
+            return Err(self.invalid_utf8());
+        }
+        let mut out = Vec::new();
+        self.scan(true, &mut out)?;
         // The scan checks a value's length before each character, so the last
         // value, with no comma after it, is checked here, after its last character (§7).
         self.check_length()?;
-        let text = self.text(self.buf.len())?;
+        let text = self.text(self.buf.len());
         let rest = parse_rest(text, &self.options.limits, self.at_file_start()).map_err(|e| e.from(self.origin))?;
         if !rest.is_empty() && self.options.require_terminator {
             let end = self.origin.after(text);
@@ -127,6 +154,41 @@ impl Reader {
         }
         out.extend(rest);
         Ok(out)
+    }
+
+    /// Adds the text of `chunk` to `buf`, up to its first byte that isn't
+    /// UTF-8; whether it has none. The start of a character at its end waits
+    /// for the next chunk.
+    fn receive(&mut self, chunk: &[u8]) -> bool {
+        let joined;
+        let bytes = match self.incomplete.is_empty() {
+            true => chunk,
+            false => {
+                joined = [std::mem::take(&mut self.incomplete).as_slice(), chunk].concat();
+                &joined
+            }
+        };
+        match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                self.buf.push_str(text);
+                true
+            }
+            Err(e) => {
+                let (text, rest) = bytes.split_at(e.valid_up_to());
+                self.buf.push_str(std::str::from_utf8(text).unwrap_or_default());
+                let incomplete = e.error_len().is_none();
+                if incomplete {
+                    self.incomplete = rest.to_owned();
+                }
+                incomplete
+            }
+        }
+    }
+
+    /// `invalid-utf8`, after the text received.
+    fn invalid_utf8(&self) -> SyntaxError {
+        let at = self.origin.after(self.text(self.buf.len()));
+        SyntaxError::new(ErrorCode::InvalidUtf8, "invalid UTF-8", at)
     }
 
     /// Whether this binding supports the limits (spec §7).
@@ -146,21 +208,20 @@ impl Reader {
         Err(SyntaxError::new(ErrorCode::ValueTooLong, reason, self.origin))
     }
 
-    /// Finds the commas between values and parses what is before them.
-    fn scan(&mut self, last: bool) -> Result<Vec<Value>, SyntaxError> {
-        let mut out = Vec::new();
+    /// Finds the commas between values and parses what is before them, into `out`.
+    fn scan(&mut self, last: bool, out: &mut Vec<Value>) -> Result<(), SyntaxError> {
         // Is the byte `n` places ahead there (or will it never come)?
-        let has = |buf: &[u8], i: usize, n: usize| last || i + n < buf.len();
+        let has = |buf: &str, i: usize, n: usize| last || i + n < buf.len();
         let mut i = self.scanned;
         while i < self.buf.len() {
             self.check_length()?;
-            let c = self.buf[i];
+            let c = self.buf.as_bytes()[i];
             // `step` bytes are part of the value; 0: wait for more input.
             let step = match self.mode {
                 Mode::Normal => match c {
                     b'/' if !has(&self.buf, i, 1) => 0,
                     // At the end of the input (`last`), there may be no next byte.
-                    b'/' => match self.buf.get(i + 1) {
+                    b'/' => match self.buf.as_bytes().get(i + 1) {
                         Some(b'/') => {
                             self.mode = Mode::LineComment;
                             2
@@ -172,7 +233,7 @@ impl Reader {
                         _ => 1,
                     },
                     b'"' if !has(&self.buf, i, 2) => 0,
-                    b'"' if self.buf[i..].starts_with(b"\"\"\"") => {
+                    b'"' if self.buf.as_bytes()[i..].starts_with(b"\"\"\"") => {
                         self.mode = Mode::Block;
                         3
                     }
@@ -204,11 +265,11 @@ impl Reader {
                 }
                 Mode::Comment { depth } => match c {
                     b'/' | b'*' if !has(&self.buf, i, 1) => 0,
-                    _ if self.buf[i..].starts_with(b"/*") => {
+                    _ if self.buf.as_bytes()[i..].starts_with(b"/*") => {
                         self.mode = Mode::Comment { depth: depth + 1 };
                         2
                     }
-                    _ if self.buf[i..].starts_with(b"*/") => {
+                    _ if self.buf.as_bytes()[i..].starts_with(b"*/") => {
                         self.mode = if depth == 1 { Mode::Normal } else { Mode::Comment { depth: depth - 1 } };
                         2
                     }
@@ -228,7 +289,7 @@ impl Reader {
                     b'\\' if !has(&self.buf, i, 1) => 0,
                     b'\\' => 2,
                     b'"' if !has(&self.buf, i, 2) => 0,
-                    b'"' if self.buf[i..].starts_with(b"\"\"\"") => {
+                    b'"' if self.buf.as_bytes()[i..].starts_with(b"\"\"\"") => {
                         self.mode = Mode::Normal;
                         3
                     }
@@ -239,13 +300,13 @@ impl Reader {
                 break;
             }
             let end = (i + step).min(self.buf.len());
-            self.chars += self.buf[i..end].iter().filter(|&&b| b & 0xC0 != 0x80).count();
+            self.chars += self.buf.as_bytes()[i..end].iter().filter(|&&b| b & 0xC0 != 0x80).count();
             i = end;
         }
         self.buf.drain(..self.start);
         self.scanned = i - self.start;
         self.start = 0;
-        Ok(out)
+        Ok(())
     }
 
     /// Parse the value before the comma at `comma`; the next one starts after it.
@@ -253,7 +314,7 @@ impl Reader {
     /// whole-file parser does: `1,,2` is "expected a value, found ','".
     fn cut(&mut self, comma: usize) -> Result<Value, SyntaxError> {
         let origin = self.origin;
-        let text = self.text(comma + 1)?;
+        let text = self.text(comma + 1);
         let value = parse_item(text, &self.options.limits, self.at_file_start()).map_err(|e| e.from(origin))?;
         self.origin = origin.after(text);
         self.start = comma + 1;
@@ -267,27 +328,19 @@ impl Reader {
     }
 
     /// The current value's text, up to `end`.
-    fn text(&self, end: usize) -> Result<&str, SyntaxError> {
-        let bytes = &self.buf[self.start..end];
-        std::str::from_utf8(bytes).map_err(|e| {
-            let valid = std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default();
-            let at = self.origin.after(valid);
-            SyntaxError::new(ErrorCode::InvalidUtf8, "invalid UTF-8", at)
-        })
+    fn text(&self, end: usize) -> &str {
+        &self.buf[self.start..end]
     }
 
     /// A closing bracket without an opening one: let the parser say what's wrong.
     fn unbalanced(&self, at: usize) -> SyntaxError {
-        let error = |text: &str| match parse_single(text, &self.options.limits, self.at_file_start()) {
+        let text = self.text(at + 1);
+        match parse_single(text, &self.options.limits, self.at_file_start()) {
             Err(e) => e.from(self.origin),
             Ok(_) => {
-                let reason = format!("unexpected '{}'", self.buf[at] as char);
+                let reason = format!("unexpected '{}'", self.buf.as_bytes()[at] as char);
                 SyntaxError::at(text, at - self.start, ErrorCode::UnexpectedCloser, reason).from(self.origin)
             }
-        };
-        match self.text(at + 1) {
-            Ok(text) => error(text),
-            Err(e) => e,
         }
     }
 }
@@ -316,6 +369,10 @@ impl<R: Read> Values<R> {
     fn fill(&mut self) -> Result<(), Error> {
         while self.ready.is_empty() {
             let Some(reader) = self.reader.as_mut() else { return Ok(()) };
+            // An error after the values just returned: known without reading on.
+            if let Some(e) = reader.failed.take() {
+                return Err(e.into());
+            }
             let n = match self.input.read(&mut self.chunk) {
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 result => result?,

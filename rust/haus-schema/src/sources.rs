@@ -74,8 +74,9 @@ impl Package {
     /// (`package-version`, read leniently).
     pub fn read(dir: impl AsRef<Path>) -> Result<Package> {
         let dir = dir.as_ref();
-        let real = dir.canonicalize().map_err(|e| Error::at(dir, Code::ImportNotFound, e))?;
-        let mut cache = FileCache::new();
+        let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), Code::ImportNotFound, e))?;
+        let shown_dir = files::shown_given(&real);
+        let mut cache = FileCache::of_package(&real);
         let (manifest, manifest_text) = cache.manifest(&real)?;
         if let Some(version) = crate::locator::explicit_version(&real, &mut cache)
             && version != manifest.version
@@ -85,15 +86,15 @@ impl Package {
                 quote(&manifest.name),
                 quote(&manifest.version),
                 quote(&version),
-                shown(dir)
+                shown_dir
             );
             return Err(Error::new(Code::PackageVersion, reason));
         }
         let path = real.join(SCHEMA);
         let schema = cache.schema(&path, Kind::PackageSchema, || {
-            format!("{} has no {SCHEMA} next to its manifest ({})", quote(&manifest.name), shown(dir))
+            format!("{} has no {SCHEMA} next to its manifest ({shown_dir})", quote(&manifest.name))
         })?;
-        let text = PackageText { manifest: manifest_text, schema };
+        let text = PackageText { manifest: manifest_text, schema: schema.to_string() };
         Ok(Package { manifest, text: Arc::new(text), dir: Some(real) })
     }
 
@@ -116,6 +117,14 @@ impl Package {
     /// of its own for one made from data.
     pub(crate) fn place(&self) -> PathBuf {
         self.dir.clone().unwrap_or_else(|| PathBuf::from(format!("<{}>", self.manifest.name)))
+    }
+
+    /// [`Package::place`], for a message.
+    pub(crate) fn shown_place(&self) -> String {
+        match &self.dir {
+            Some(dir) => files::shown_given(dir),
+            None => shown(&self.place()),
+        }
     }
 
     /// Whether two packages are copies of one: the same manifest and schema
@@ -220,7 +229,7 @@ impl Sources {
         // A package's schema.haus as the entry file is that package, its manifest read and checked: it imports no files.
         let entry_package =
             files::package_of(&entry, &mut cache).map_err(|e| e.in_file(&files::relative(&root, &entry)))?;
-        let mut files = BTreeMap::from([(entry.clone(), text)]);
+        let mut files = BTreeMap::from([(entry.clone(), text.to_string())]);
         let mut todo = if entry_package.is_some() { vec![] } else { vec![entry.clone()] };
         while let Some(from) = todo.pop() {
             let text = files[&from].clone();
@@ -234,14 +243,15 @@ impl Sources {
                     Error::from(syntax::error(&text, import.pos, code, reason)).in_file(Path::new(&shown_from))
                 };
                 let source = files::file(&import.module, Some(&from), None, &mut cache).map_err(at)?;
+                if files.contains_key(&source.path) {
+                    continue;
+                }
                 if files.len() >= crate::resolve::MAX_FILES {
                     let reason = format!("more than {} schema files are imported", crate::resolve::MAX_FILES);
                     return Err(Error::new(Code::TooManyFiles, reason));
                 }
-                if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(source.path) {
-                    todo.push(entry.key().clone());
-                    entry.insert(source.text);
-                }
+                todo.push(source.path.clone());
+                files.insert(source.path, source.text.to_string());
             }
         }
         Ok(Sources { entry, root, files, packages: Explicit::new(), entry_package })
@@ -272,7 +282,7 @@ impl Sources {
     /// The text of the file a relative import `module` of the file at `from`
     /// names, compiled without reading files: resolved on the paths, inside
     /// the root (`import-outside-root`), or `import-not-found`.
-    pub(crate) fn file(&self, module: &str, from: &Path) -> Result<(PathBuf, String)> {
+    pub(crate) fn file(&self, module: &str, from: &Path) -> Result<(PathBuf, &str)> {
         let dir = from.parent().unwrap_or(&self.root);
         let path = normal(dir, &format!("{module}{}", files::EXTENSION))
             .filter(|p| p.starts_with(&self.root))
@@ -281,7 +291,7 @@ impl Sources {
                 Error::new(Code::ImportOutsideRoot, reason)
             })?;
         match self.files.get(&path) {
-            Some(text) => Ok((path, text.clone())),
+            Some(text) => Ok((path, text)),
             None => Err(Error::new(
                 Code::ImportNotFound,
                 format!("file not found: {}", shown(&files::relative(&self.root, &path))),

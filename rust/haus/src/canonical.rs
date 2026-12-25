@@ -26,6 +26,8 @@
 
 use crate::Value;
 use crate::ser::{key, quote};
+#[cfg(feature = "hash")]
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::fmt::Write;
 
@@ -130,14 +132,18 @@ pub fn hash(value: &Value) -> String {
 /// The hash of a list of values, such as a whole file (spec §12): the
 /// SHA-256 digest of their canonical forms joined by `,`. A list of one value
 /// hashes like the value. The items of a stream are hashed one by one with
-/// [`hash`]. Needs the `hash` feature.
+/// [`hash`]. Takes the values or references to them, and keeps none: an
+/// iterator that reads them hashes a file in the memory of its largest
+/// value. Needs the `hash` feature.
 ///
 /// ```
 /// let vs = haus::parse("1, \"a\",").unwrap();
 /// assert_eq!(haus::hash_all(&vs[..1]), haus::hash(&vs[0]));
+/// let read = haus::stream::values("1, \"a\",".as_bytes()).map_while(Result::ok);
+/// assert_eq!(haus::hash_all(read), haus::hash_all(&vs));
 /// ```
 #[cfg(feature = "hash")]
-pub fn hash_all<'a>(values: impl IntoIterator<Item = &'a Value>) -> String {
+pub fn hash_all<V: Borrow<Value>>(values: impl IntoIterator<Item = V>) -> String {
     use sha2::{Digest, Sha256};
     let mut sha = Sha256::new();
     let mut text = String::new();
@@ -146,7 +152,7 @@ pub fn hash_all<'a>(values: impl IntoIterator<Item = &'a Value>) -> String {
             sha.update(b",");
         }
         text.clear();
-        write(v, &mut text);
+        write(v.borrow(), &mut text);
         sha.update(text.as_bytes());
     }
     hex(&sha.finalize())

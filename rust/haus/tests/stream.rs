@@ -120,13 +120,187 @@ fn max_value_length_bounds_memory_for_a_value_that_never_ends() {
 fn limits_apply_to_each_value() {
     let limits = Limits { max_number_length: 5, ..Limits::default() };
     let mut r = Reader::new(Options { limits, ..Options::default() });
-    assert!(r.push(b"12345, 123456,").unwrap_err().reason.contains("number literal longer than 5"));
+    assert_eq!(r.push(b"12345, 123456,").unwrap(), [Value::from(12345)]);
+    assert!(r.finish().unwrap_err().reason.contains("number literal longer than 5"));
 }
 
 #[test]
 fn utf8_split_across_chunks() {
     let bytes = "\"Olá 😀\",".as_bytes();
     assert_eq!(chunked(bytes, 1).unwrap(), [Value::string("Olá 😀").unwrap()]);
+}
+
+/// The values `reader` gives for `chunks`, and the code of the error it ends with.
+fn values_then_error(chunks: &[&[u8]]) -> (Vec<Value>, Option<haus::ErrorCode>) {
+    let mut reader = Reader::default();
+    let mut values = vec![];
+    for chunk in chunks {
+        match reader.push(chunk) {
+            Ok(more) => values.extend(more),
+            Err(e) => return (values, Some(e.code)),
+        }
+    }
+    match reader.finish() {
+        Ok(more) => (values.into_iter().chain(more).collect(), None),
+        Err(e) => (values, Some(e.code)),
+    }
+}
+
+/// Each chunk is checked for UTF-8 as it arrives (spec §4), so bytes that
+/// aren't characters are never kept: a run of continuation bytes, which
+/// start none, isn't read past its first chunk (spec §7,
+/// `limits.memory.stream-reader`).
+#[test]
+fn invalid_utf8_is_found_in_the_chunk_that_has_it() {
+    /// `start`, then `0x80` without end; counts the bytes read.
+    struct Endless<'a>(&'a [u8], &'a std::cell::Cell<usize>);
+    impl std::io::Read for Endless<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            assert!(self.1.get() < 1 << 20, "still reading after 1 MiB");
+            let n = std::io::Read::read(&mut self.0, buf)?;
+            buf[n..].fill(0x80);
+            self.1.set(self.1.get() + buf.len());
+            Ok(buf.len())
+        }
+    }
+    for start in ["", "\"", "// ", "\"\"\"\n", "[1, "] {
+        let read = std::cell::Cell::new(0);
+        let e = values(Endless(start.as_bytes(), &read)).next().unwrap().unwrap_err();
+        assert_eq!(e.code(), Some(haus::ErrorCode::InvalidUtf8), "{start:?}: {e}");
+    }
+}
+
+/// Only the start of a character waits for the next chunk: bytes that can't
+/// become one are an error at once, and one the input ends in is too.
+#[test]
+fn an_incomplete_character_waits_for_the_next_chunk() {
+    let mut r = Reader::default();
+    assert_eq!(r.push(b"\"\xF0\x9F").unwrap(), []);
+    assert_eq!(r.push(b"\x98").unwrap(), []);
+    assert_eq!(r.push(b"\x80\",").unwrap(), [Value::string("😀").unwrap()]);
+    for bad in [b"\"\xE0\x80".as_slice(), b"\"\xED\xA0", b"\"\xF0\x80", b"\"\xF5", b"\"\xC0"] {
+        assert_eq!(Reader::default().push(bad).unwrap_err().code, haus::ErrorCode::InvalidUtf8, "{bad:?}");
+    }
+    let mut r = Reader::default();
+    assert_eq!(r.push(b"1 \xE2\x82").unwrap(), []);
+    let e = r.finish().unwrap_err();
+    assert_eq!((e.code, e.line, e.column), (haus::ErrorCode::InvalidUtf8, 1, 3));
+}
+
+/// The values before the bad byte come first, then `invalid-utf8`, at its
+/// place in the stream, in every way to cut the input.
+#[test]
+fn values_before_invalid_utf8_come_first() {
+    let text = b"1,\n2,\n \"a\xFF\", 3,";
+    let expected = (vec![Value::from(1), Value::from(2)], Some(haus::ErrorCode::InvalidUtf8));
+    for size in 1..=text.len() {
+        assert_eq!(values_then_error(&text.chunks(size).collect::<Vec<_>>()), expected, "chunk size {size}");
+    }
+
+    let mut read = values(text.as_slice());
+    assert!(read.next().unwrap().is_ok() && read.next().unwrap().is_ok());
+    let Some(Err(haus::Error::Syntax(e))) = read.next() else { panic!("no error") };
+    assert_eq!((e.code, e.line, e.column, e.offset), (haus::ErrorCode::InvalidUtf8, 3, 4, 9));
+    assert!(read.next().is_none());
+}
+
+/// The errors of a stream come in its order, item by item, however the input
+/// is cut: a syntax error in an item before the bad byte comes first, and
+/// `invalid-utf8` before one in the item the byte is in.
+#[test]
+fn errors_come_in_stream_order() {
+    use haus::ErrorCode::{InvalidUtf8, MissingComma, ValueTooLong};
+    for (text, code) in [
+        (b"1, [2 3], \xFF".as_slice(), MissingComma),
+        (b"1, [2 3],\xFF 4,", MissingComma),
+        (b"1, [2 3 \xFF], 4,", InvalidUtf8),
+        (b"1, [2 \xFF 3 4], 5,", InvalidUtf8),
+        (b"1, // \xFF\n [2 3],", InvalidUtf8),
+        (b"1, [2 3 \xE2\x82", InvalidUtf8),
+    ] {
+        for size in 1..=text.len() {
+            let got = values_then_error(&text.chunks(size).collect::<Vec<_>>());
+            assert_eq!(got, (vec![Value::from(1)], Some(code)), "{text:?}, chunk size {size}");
+        }
+    }
+    // The value limit is reached before the bad byte.
+    for size in 1..=12 {
+        let mut r = Reader::new(Options { max_value_length: 5, ..Options::default() });
+        let mut pushed = b"\"1234567\xFF\",".chunks(size).map(|c| r.push(c));
+        assert_eq!(pushed.find_map(Result::err).unwrap().code, ValueTooLong, "chunk size {size}");
+    }
+}
+
+/// So do the values before a syntax error in the same chunk: an item's error
+/// comes before a syntax error in a later item (spec §15, "Streams").
+#[test]
+fn values_before_a_syntax_error_come_first() {
+    let expected = (vec![Value::from(1)], Some(haus::ErrorCode::MissingComma));
+    assert_eq!(values_then_error(&[b"1, [1 2], 3,"]), expected);
+    let e = decode::<String, _>("1, [1 2],".as_bytes()).next().unwrap().unwrap_err();
+    assert_eq!(e.code(), Some(haus::ErrorCode::TypeMismatch), "{e}");
+}
+
+/// A source that gives each of its chunks to one read, then `end`s.
+struct Chunks<'a, F>(std::slice::Iter<'a, &'a str>, F);
+
+impl<F: FnMut() -> std::io::Result<usize>> std::io::Read for Chunks<'_, F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.next() {
+            Some(chunk) => std::io::Read::read(&mut chunk.as_bytes(), buf),
+            None => (self.1)(),
+        }
+    }
+}
+
+/// A value is returned once its comma is read, whatever it ends with: a peer
+/// that waits for an answer to it sends nothing more until then.
+#[test]
+fn a_value_waits_for_nothing_after_its_comma() {
+    let ends = [
+        "1,",
+        "1,\n",
+        "\"\",",
+        "\"a\",",
+        "x\"\",",
+        "\"\"\"\n  a\n  \"\"\",",
+        "\"\\\\\",",
+        "[1, 2],",
+        "T(1),",
+        "1 /* c */,",
+        "1 // c\n,",
+    ];
+    for text in ends {
+        let expected = haus::parse(text).unwrap();
+        // Whole, then one byte at a time.
+        let bytes: Vec<&str> = (0..text.len()).map(|i| &text[i..i + 1]).collect();
+        for chunks in [&[text][..], &bytes] {
+            let blocked = || panic!("reads on after {text:?}");
+            let read: Vec<Value> = values(Chunks(chunks.iter(), blocked)).take(1).map(Result::unwrap).collect();
+            assert_eq!(read, expected, "{text:?}");
+        }
+    }
+}
+
+/// When a read fails, the values completed by the data read before it come
+/// first, then the error.
+#[test]
+fn values_before_a_failed_read_come_first() {
+    let failed = || Err(std::io::Error::other("connection reset"));
+    let mut read = values(Chunks(["1,\n2, 3", "4, 5"].iter(), failed));
+    let first: Vec<Value> = read.by_ref().take(3).map(Result::unwrap).collect();
+    assert_eq!(first, [Value::from(1), Value::from(2), Value::from(34)]);
+    assert!(matches!(read.next(), Some(Err(haus::Error::Io(_)))));
+    assert!(read.next().is_none());
+}
+
+/// An error ends the stream: the reader gives it again, whatever comes after it.
+#[test]
+fn an_error_is_final() {
+    let mut r = Reader::default();
+    let e = r.push(b"1 2,").unwrap_err();
+    assert_eq!(r.push(b"3,").unwrap_err(), e);
+    assert_eq!(r.finish().unwrap_err(), e);
 }
 
 #[test]

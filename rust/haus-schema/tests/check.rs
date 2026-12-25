@@ -202,3 +202,17 @@ fn empty_containers_built_in_code_are_levels() {
     assert_eq!(decode("Items", "[[[]]]"), Err("nesting-too-deep"));
     assert_eq!(decode("Items", "[[]]"), Ok(()));
 }
+
+/// "Did you mean" doesn't read a long key again for each field it could
+/// have meant: 500 fields and a key of 1 Mi characters, 500 Mi characters
+/// that way, take a moment.
+#[test]
+fn a_long_key_is_compared_with_no_field() {
+    let fields: String = (0..500).map(|i| format!("  field{i}?: Int,\n")).collect();
+    let schema = Schema::parse(&format!("type Root = closed {{\n{fields}}}")).unwrap();
+    let data = format!("{{ {}: 1 }}", "k".repeat(1 << 20));
+    let started = std::time::Instant::now();
+    let issues = schema.check_text("Root", &data);
+    assert!(issues.iter().any(|i| i.code == haus::ErrorCode::UnknownField && !i.message.contains("Did you mean")));
+    assert!(started.elapsed() < std::time::Duration::from_secs(3), "took {:?}", started.elapsed());
+}

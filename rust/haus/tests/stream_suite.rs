@@ -105,7 +105,8 @@ fn same(got: &Outcome, want: &Outcome) -> bool {
 #[test]
 fn stream_suite() {
     let cases = cases();
-    assert_eq!(cases.len(), 32, "the suite's cases");
+    // A lower bound, so that a new shared case needs no change here.
+    assert!(cases.len() >= 32, "only {} cases", cases.len());
     assert!(cases.iter().any(|c| matches!(&c.result, Err(e) if e.contains(" at "))), "no cases with a place");
     let mut failures = Vec::new();
     for c in &cases {

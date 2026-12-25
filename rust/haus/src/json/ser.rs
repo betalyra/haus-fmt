@@ -10,7 +10,7 @@
 
 use super::{Json, JsonNumber, JsonObject, ToJson, base64};
 use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
-use crate::ser::{check_bytes, check_key, check_length, check_number, check_tag};
+use crate::ser::{apart, check_bytes, check_key, check_length, check_number, check_tag};
 use crate::{Codec, Encode, EncodeError, Encoder, ErrorCode, Ruled, Secret, Segment, Value};
 use std::collections::BTreeMap;
 
@@ -178,15 +178,16 @@ pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R
 where
     C::Base: ToJson,
 {
-    C::encode(x).to_json_with(e)
+    apart(|| C::encode(x)).to_json_with(e)
 }
 
 /// A value `x` of a type with the rule `Ru` (rules.md §9.1): the
 /// rule decides on the haus value `x` encodes to, and a value it rejects is
-/// `cannot-encode`, at the place of the type; then `x` is written.
+/// `cannot-encode`, at the place of the type; then `x` is written. Only what
+/// is written counts against the node limit, not the value checked.
 pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
     let checked = match e.checks_rules() {
-        true => crate::ser::ruled::<Ru>(x.encode_with(e)?, e).map(|_| e.without_rules())?,
+        true => apart(|| crate::ser::ruled::<Ru>(x.encode_with(e)?, e)).map(|_| e.without_rules())?,
         false => e,
     };
     x.to_json_with(checked)
@@ -199,7 +200,7 @@ pub fn ruled<Ru: Ruled, T: Encode + ToJson + ?Sized>(x: &T, e: Encoder) -> R {
 /// it (spec §7, `limits.work.proportional`).
 pub fn rules_checked<T: Encode + ?Sized>(x: &T, e: Encoder) -> Result<Encoder, EncodeError> {
     match e.checks_rules() {
-        true => x.encode_with(e).map(|_| e.without_rules()),
+        true => apart(|| x.encode_with(e)).map(|_| e.without_rules()),
         false => Ok(e),
     }
 }
@@ -210,7 +211,7 @@ pub fn codec_ruled<C: Codec, Ru: Ruled>(x: &C::Target, e: Encoder) -> R
 where
     C::Base: ToJson,
 {
-    ruled::<Ru, _>(&C::encode(x), e)
+    ruled::<Ru, _>(&apart(|| C::encode(x)), e)
 }
 
 impl<T: ToJson + ?Sized> ToJson for &T {

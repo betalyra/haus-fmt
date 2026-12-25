@@ -126,6 +126,16 @@ impl Budget {
     }
 }
 
+/// Runs `f`, which may start encodings of its own (a codec's code), or make
+/// values that aren't written: they don't count in the encoding around it,
+/// whose count goes on from where it was.
+pub(crate) fn apart<T>(f: impl FnOnce() -> T) -> T {
+    let around = STEPS.get();
+    let out = f();
+    STEPS.set(around);
+    out
+}
+
 /// The error for a value that writes more than `max` values (spec §7).
 #[cold]
 pub(crate) fn too_many_nodes(max: u64) -> EncodeError {
@@ -455,7 +465,7 @@ pub(crate) fn invalid_secret(what: &str) -> EncodeError {
 
 /// A type with a codec: back to its base type, then encoded.
 pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R {
-    C::encode(x).encode_with(e)
+    apart(|| C::encode(x)).encode_with(e)
 }
 
 /// A value of a type with the rule `Ru`, encoded with `e`: the rule decides

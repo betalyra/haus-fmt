@@ -13,7 +13,7 @@ use crate::pieces::{Piece, Pieces};
 use annotate_snippets::Renderer;
 use haus::json::Json;
 use haus::{ErrorCode, Limits};
-use haus_schema::{CheckOptions, Explicit, MAX_ERRORS, MAX_HINTS, Manifest, Options, Schema, StreamCheck};
+use haus_schema::{CheckOptions, CheckReport, Explicit, MAX_ERRORS, MAX_HINTS, Manifest, Options, Schema, StreamCheck};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::io::{self, Read, stdout};
@@ -42,9 +42,9 @@ enum Kind {
     Schema,
 }
 
-/// What the schema found in a data file: the schema's label, the
-/// diagnostics, whether the check stopped at the cap on errors, and how many
-/// hints it left out past theirs.
+/// What was found in a data file: the label of the schema it was checked
+/// against, the diagnostics, whether the check stopped at the cap on errors,
+/// and how many hints it left out past theirs.
 type DataReport = (Option<String>, Vec<Diagnostic>, bool, usize);
 
 impl Report {
@@ -146,6 +146,12 @@ impl Checking {
         (self.schema.definition(&self.type_name))
             .is_some_and(|d| d.params.is_empty() && self.schema.instance(d.template).stream)
     }
+
+    /// Whether data of the type can have a secret in it: then only what
+    /// can't be one is shown of its text.
+    fn has_secret(&self) -> bool {
+        self.schema.has_secret(&self.type_name)
+    }
 }
 
 pub fn run(args: &CheckArgs, color: Color) -> Status {
@@ -206,7 +212,7 @@ fn fail(json: bool, failure: Failure) -> Status {
 pub(crate) fn explicit(args: &PackageArgs) -> Result<Explicit, Failure> {
     let given = |flag: &str, arg: &str, e: haus_schema::Error| Failure {
         code: diagnostic::schema_code(&e),
-        message: format!("{flag} {arg}: {e}"),
+        message: format!("{flag} {}: {e}", output::escaped(arg)),
         hint: e.hint().to_owned(),
     };
     let built_in = official::packages().into_iter().try_fold(Explicit::new(), Explicit::value);
@@ -218,8 +224,14 @@ pub(crate) fn explicit(args: &PackageArgs) -> Result<Explicit, Failure> {
         match (name, Manifest::read(Path::new(dir))) {
             (Some(name), Ok(manifest)) if manifest.name != name => Err(Failure {
                 code: ErrorCode::ImportNotFound,
-                message: format!("--package {arg}: its package.haus names the package {}, not {name}", manifest.name),
-                hint: format!("Give the directory of {name}, or leave out {name}= to use the name its manifest gives."),
+                message: format!(
+                    "--package {}: its package.haus names the package {}, not {}",
+                    output::escaped(arg),
+                    manifest.name,
+                    output::escaped(name)
+                ),
+                hint: "Give the directory of the package named, or leave out NAME= to use the name its manifest gives."
+                    .into(),
             }),
             _ => Ok(all),
         }
@@ -237,7 +249,7 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
     let render = |d: &Diagnostic, name: &str| format!("{}\n\n", d.render(name, renderer));
     for target in targets {
         tally.files += 1;
-        let name = target.name();
+        let name = output::escaped(&target.name());
         let shown = match target {
             Target::Stdin => {
                 let mut show = |shown: Shown| match shown {
@@ -254,7 +266,7 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
                 match checker.check_stream(io::stdin().lock(), &mut show) {
                     Ok(Some(e)) => {
                         tally.unreadable += 1;
-                        output::write(&format!("error: cannot read {name}: {e}\n\n"))
+                        output::write(&format!("error: cannot read {name}: {}\n\n", output::escaped(&e)))
                     }
                     shown => shown.map(drop),
                 }
@@ -264,7 +276,7 @@ fn text(checker: &mut Checker, targets: &[Target], renderer: &Renderer) -> Statu
                 let mut out = String::new();
                 if let Some(e) = &report.error {
                     tally.unreadable += 1;
-                    out.push_str(&format!("error: cannot read {name}: {e}\n\n"));
+                    out.push_str(&format!("error: cannot read {name}: {}\n\n", output::escaped(e)));
                 }
                 for d in &report.diagnostics {
                     tally.add(d);
@@ -348,30 +360,28 @@ impl Checker {
     fn check(&mut self, target: &Target) -> Report {
         let kind = if target.is_schema() { Kind::Schema } else { Kind::Data };
         let mut report = Report::new(target.name(), kind);
-        let bytes = match target.read() {
-            Ok(bytes) => bytes,
-            Err(e) => return Report { error: Some(e.to_string()), ..report },
-        };
-        match (kind, target) {
-            (Kind::Schema, Target::File(path)) => report.diagnostics = self.check_schema(path, &bytes),
-            _ => {
-                let adjacent = match target {
-                    Target::File(path) => adjacent_schema(path),
-                    _ => None,
-                };
-                (report.schema, report.diagnostics, report.stopped, report.hints_left_out) =
-                    self.check_data(adjacent, &bytes);
+        let checked = match (kind, target) {
+            (Kind::Schema, Target::File(path) | Target::Found(path)) => {
+                input::read_linked(path).map(|text| (None, self.check_schema(path, text.as_deref()), false, 0))
             }
+            (_, Target::File(path) | Target::Found(path)) => {
+                target.read().map(|bytes| self.check_data(adjacent_schema(path), &bytes))
+            }
+            _ => target.read().map(|bytes| self.check_data(None, &bytes)),
+        };
+        match checked {
+            Ok(found) => (report.schema, report.diagnostics, report.stopped, report.hints_left_out) = found,
+            Err(e) => report.error = Some(e.to_string()),
         }
         report
     }
 
-    /// A schema file: its errors, or its warnings and its rules' examples
+    /// A schema file, whose text is `text` (None if it is too large, which
+    /// loading it says): its errors, or its warnings and its rules' examples
     /// that don't hold (`rule-example`, rules.md §10).
-    fn check_schema(&mut self, path: &Path, bytes: &[u8]) -> Vec<Diagnostic> {
-        let text = String::from_utf8_lossy(bytes);
+    fn check_schema(&mut self, path: &Path, text: Option<&str>) -> Vec<Diagnostic> {
         match self.load(path) {
-            Err(e) => vec![Diagnostic::schema(&e, Severity::Error, Some(&text))],
+            Err(e) => vec![Diagnostic::schema(&e, Severity::Error, text)],
             // Shown in the text the schema was loaded from.
             Ok(schema) => {
                 let text = &schema.files()[0].text;
@@ -394,30 +404,31 @@ impl Checker {
     /// stopped at the cap, and the hints left out past theirs. A `Stream` is
     /// checked item by item: a syntax error ends its check, after the issues
     /// of the items before it, and so does invalid UTF-8, an error of the
-    /// item it is in.
+    /// item it is in. No value is kept once it is checked.
     fn check_data(&mut self, adjacent: Option<PathBuf>, bytes: &[u8]) -> DataReport {
         // Places are counted in this text: `bytes` up to the first byte that isn't UTF-8.
         let text = String::from_utf8_lossy(bytes);
+        let (label, checking) = match self.checking(adjacent) {
+            Some((label, Ok(c))) => {
+                let report = c.schema.check_bytes_report(&c.type_name, bytes, &self.options());
+                let diagnostics = report.issues.iter().map(|i| Diagnostic::issue(i, &text)).collect();
+                // A document with a syntax error wasn't checked against the schema.
+                let label = (c.stream() || !has_syntax_error(&report)).then_some(label);
+                return (label, diagnostics, report.stopped, report.hints_left_out);
+            }
+            Some((label, Err(diagnostics))) => (Some(label), diagnostics),
+            None => (None, vec![]),
+        };
+        // No schema, or none that can be used: the syntax only.
         let syntax = match std::str::from_utf8(bytes) {
-            Ok(text) => haus::parse_with(text, &self.limits).err(),
+            Ok(text) => haus::parse_each(text, &self.limits).find_map(Result::err),
             Err(_) => haus::parse_bytes(bytes).err(),
         };
-        match (syntax, self.checking(adjacent)) {
-            (Some(e), checking) if !matches!(&checking, Some((_, Ok(c))) if c.stream()) => {
-                (None, vec![Diagnostic::syntax(&e, Some(&text))], false, 0)
-            }
-            (_, None) => (None, vec![], false, 0),
-            (_, Some((label, Err(diagnostics)))) => (Some(label), diagnostics, false, 0),
-            (_, Some((label, Ok(c)))) => {
-                let report = c.schema.check_bytes_report(&c.type_name, bytes, &self.options());
-                let diagnostics = (report.issues.iter())
-                    .map(|i| match i.syntax() {
-                        Some(e) => Diagnostic::syntax(e, Some(&text)),
-                        None => Diagnostic::issue(i, &text),
-                    })
-                    .collect();
-                (Some(label), diagnostics, report.stopped, report.hints_left_out)
-            }
+        match syntax {
+            // Whether the text has secrets can't be told without its schema.
+            Some(e) if label.is_some() => (None, vec![hidden(e)], false, 0),
+            Some(e) => (None, vec![Diagnostic::syntax(&e, Some(&text))], false, 0),
+            None => (label, checking, false, 0),
         }
     }
 
@@ -426,12 +437,12 @@ impl Checker {
     /// used, why. None: no schema.
     fn checking(&mut self, adjacent: Option<PathBuf>) -> Option<(String, Result<Checking, Vec<Diagnostic>>)> {
         let r = self.schema_for(adjacent)?;
-        let label = format!("{}#{}", output::shown(&r.file), r.type_name);
+        let label = format!("{}#{}", output::name(&r.file), r.type_name);
         let checking = match self.load(&r.file) {
             Err(e) if e.position().is_some() => {
-                let schema_text = std::fs::read_to_string(&r.file).ok();
+                let schema_text = input::read_linked(&r.file).ok().flatten();
                 Err(vec![
-                    Diagnostic::schema(&e, Severity::Error, schema_text.as_deref()).in_file(output::shown(&r.file)),
+                    Diagnostic::schema(&e, Severity::Error, schema_text.as_deref()).in_file(output::name(&r.file)),
                 ])
             }
             Err(e) => {
@@ -477,7 +488,13 @@ impl Checker {
             let piece = match piece {
                 Ok(piece) => piece,
                 Err(haus::Error::Syntax(e)) => {
-                    show(Shown::Diagnostic(&pieces.diagnostic(&e)))?;
+                    // At the first value, the schema isn't loaded yet; one that can't be may have secrets.
+                    let secret = match found.get() {
+                        Some(Some(c)) => c.has_secret(),
+                        _ => self.checking(None).is_some_and(|(_, c)| c.as_ref().map_or(true, Checking::has_secret)),
+                    };
+                    let d = if secret { hidden(e) } else { pieces.diagnostic(&e) };
+                    show(Shown::Diagnostic(&d))?;
                     break;
                 }
                 Err(e) => return Ok(Some(e.to_string())),
@@ -552,6 +569,8 @@ impl Checker {
             let message = format!("expected one value ({} is not a Stream), found more than one", c.type_name);
             let mut d = Diagnostic::new(Severity::Error, ErrorCode::NotOneValue, message);
             d.path = Some("$".to_owned());
+            // It has no type.
+            let d = if c.has_secret() { d.hidden() } else { d };
             return (vec![piece.place(d, value_span(&piece.text))], false, false, 0);
         }
         let report = c.schema.check_text_report(&c.type_name, &piece.text, &self.options());
@@ -586,6 +605,16 @@ impl Checker {
         let load = || Schema::load_with(path, &options).map(Rc::new).map_err(Rc::new);
         self.schemas.entry(key).or_insert_with(load).clone()
     }
+}
+
+/// A syntax error of a text that may hold a secret where it is.
+fn hidden(e: haus::SyntaxError) -> Diagnostic {
+    Diagnostic::syntax(&e.without_text(), None).hidden()
+}
+
+/// Whether a check ended at a syntax or limit error of the text.
+fn has_syntax_error(report: &CheckReport) -> bool {
+    report.issues.iter().any(|i| i.syntax().is_some())
 }
 
 /// Where the value is in a value's `text`, without the whitespace and

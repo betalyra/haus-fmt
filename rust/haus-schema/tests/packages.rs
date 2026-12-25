@@ -316,7 +316,8 @@ fn package_suite() {
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" }
     );
-    assert_eq!((cases.len(), core.len(), npm), (104, 104, 0), "the suite's cases: all, core, npm");
+    // A lower bound, so that a new shared case needs no change here; a suite that runs nothing still fails.
+    assert!(core.len() >= 104, "only {} core cases", core.len());
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }
 

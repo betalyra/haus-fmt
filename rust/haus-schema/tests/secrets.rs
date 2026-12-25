@@ -95,3 +95,52 @@ fn a_whole_secret_and_secrets_in_secrets() {
     assert_eq!(decoded.iter().map(ToString::to_string).collect::<Vec<_>>(), ["<redacted>", "<redacted>"]);
     assert_eq!(decoded.into_iter().map(Decoded::reveal).collect::<Vec<_>>(), values);
 }
+
+/// Which types have a secret below them, however they reach it: a tool shows
+/// less of the text of data checked with one.
+#[test]
+fn types_with_a_secret() {
+    let schema = Schema::parse(
+        "type Direct = Secret Int
+type Deep = Array (Map (Maybe Direct))
+type Tree = { value: Int, kids: Array Tree }
+type Keyed = { key?: Secret String, next: Maybe Keyed }
+type Loop = < Go Loop2 | Stop >
+type Loop2 = { back: Maybe Loop, keyed: Maybe Keyed }
+type Inline = < A { b: Direct } >
+type Box a = { value: a }
+type Full = Box Direct
+type Empty = Box Int
+type Many = Stream Keyed
+type Few = Stream Tree",
+    )
+    .unwrap();
+    for name in ["Direct", "Deep", "Keyed", "Loop", "Loop2", "Inline", "Full", "Many"] {
+        assert!(schema.has_secret(name), "{name}");
+    }
+    for name in ["Tree", "Empty", "Few"] {
+        assert!(!schema.has_secret(name), "{name}");
+    }
+    // Which can't describe a file: the schema has a secret somewhere.
+    assert!(schema.has_secret("Box") && schema.has_secret("Nowhere"));
+    assert!(!Schema::parse("type Box a = { value: a }").unwrap().has_secret("Box"));
+}
+
+/// The forgotten `Some` of a `Maybe (Secret a)`: the value is not in the
+/// message, when decoding and when checking.
+#[test]
+fn a_secret_without_its_some_is_not_shown() {
+    let schema = Schema::parse("type Root = { key: Maybe (Secret String), n: Maybe Int }").unwrap();
+    for value in [r#""hunter2""#, "4711", "Hunter2", "[Hunter2]"] {
+        let data = format!("{{ key: {value}, n: Some(1) }}");
+        let e = schema.decode("Root", &haus::parse_one(&data).unwrap()).unwrap_err();
+        let issues = schema.check_text("Root", &data);
+        for e in issues.iter().chain([&e]) {
+            assert_eq!(e.visible(), haus_schema::Visible::Nothing, "{e}");
+            assert!(e.to_json().contains("expected None or Some"), "{e}");
+            assert!(!["unter2", "4711"].iter().any(|s| e.to_json().contains(s)), "{e}");
+        }
+    }
+    let e = &schema.check_text("Root", r#"{ key: None, n: "x" }"#)[0];
+    assert!(e.message.ends_with(r#"found the string "x""#) && e.visible() == haus_schema::Visible::Span, "{e}");
+}

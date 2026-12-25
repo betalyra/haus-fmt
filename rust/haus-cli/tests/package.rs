@@ -214,6 +214,45 @@ fn package_files_are_not_links() {
     };
     error(link("schema.haus"), "package-path", "schema.haus", "symbolic link");
     error(link("package.json"), "package-path", "package.json", "symbolic link");
+    error(link("Cargo.toml"), "package-path", "Cargo.toml", "symbolic link");
+    error(link("pyproject.toml"), "package-path", "pyproject.toml", "symbolic link");
+}
+
+/// A wrapper that links to another file shows nothing of it, and one that is
+/// a FIFO is refused rather than waited for; so is a FIFO where a workspace's
+/// `Cargo.toml` or an ignore file would be.
+#[cfg(unix)]
+#[test]
+fn wrappers_are_regular_files() {
+    let fifo = |path: PathBuf| {
+        let _ = fs::remove_file(&path);
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+    };
+    let check = |dir: &Path| {
+        let mut cmd = cargo_bin_cmd!("haus");
+        cmd.current_dir(dir).args(["package", "check", "good"]).timeout(std::time::Duration::from_secs(20));
+        let out = cmd.output().unwrap();
+        (out.status.code(), String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
+    };
+    for file in ["Cargo.toml", "pyproject.toml", "package.json"] {
+        let dir = copy();
+        fs::write(dir.path().join("secret.txt"), "API_TOKEN hunter2").unwrap();
+        fs::remove_file(dir.path().join("good").join(file)).unwrap();
+        std::os::unix::fs::symlink("../secret.txt", dir.path().join("good").join(file)).unwrap();
+        let (code, text) = check(dir.path());
+        assert_eq!(code, Some(1), "{text}");
+        assert!(text.contains("package-path") && !text.contains("API_TOKEN"), "{file}: {text}");
+
+        let dir = copy();
+        fifo(dir.path().join("good").join(file));
+        let (code, text) = check(dir.path());
+        assert_eq!(code, Some(1), "{file}: {text}");
+        assert!(text.contains("not a regular file"), "{file}: {text}");
+    }
+    let dir = copy();
+    edit(dir.path(), "Cargo.toml", "version = \"1.0.0\"", "version.workspace = true");
+    fifo(dir.path().join("Cargo.toml"));
+    assert_eq!(check(dir.path()).0, Some(0));
 }
 
 // ── versions and names ──────────────────────────────────────

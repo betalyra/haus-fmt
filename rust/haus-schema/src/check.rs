@@ -16,8 +16,9 @@
 //! its value, a key or a tag of it.
 
 use crate::decoded::{Decoded, hide};
-use crate::locate::{Lines, Node, locate};
+use crate::locate::{Node, locate, positions};
 use crate::resolve::{Schema, TypeRule, tags};
+use crate::secrets::Visible;
 use crate::types::{Builtin, Case, Deprecation, Payload, Record, Type, Variant};
 use haus::stream::{Options as StreamOptions, Reader};
 use haus::{Encode, EncodeError, Encoder, ErrorCode as Code, Limits, Number, SyntaxError, Tag, Value};
@@ -128,6 +129,7 @@ pub struct Issue {
     pub span: Option<Range<usize>>,
     /// Where `span` starts.
     pub position: Option<Position>,
+    visible: Visible,
     /// What few issues have (boxed: errors are returned by value, and stay
     /// small this way).
     more: Option<Box<More>>,
@@ -148,7 +150,7 @@ enum More {
 
 impl Issue {
     fn new(severity: Severity, code: Code, message: String, path: Vec<Segment>) -> Issue {
-        Issue { severity, code, message, path, span: None, position: None, more: None }
+        Issue { severity, code, message, path, span: None, position: None, visible: Visible::Nothing, more: None }
     }
 
     fn with_syntax(self, e: SyntaxError) -> Issue {
@@ -177,6 +179,11 @@ impl Issue {
             (Code::RuleRejected, Some(More::Rule { type_id })) => Some(haus::Rejection::Rule { type_id }),
             _ => None,
         }
+    }
+
+    /// What may be shown of the line the issue is on.
+    pub fn visible(&self) -> Visible {
+        self.visible
     }
 
     /// A concrete fix: the one for this case (`Point takes 2 arguments …`),
@@ -286,7 +293,7 @@ impl Schema {
     /// Decode `value` with any type of this schema (such as the body of an
     /// instance of a generic type).
     pub fn decode_type(&self, ty: &Type, value: &Value, limits: &Limits) -> Result<Decoded, Issue> {
-        let mut w = Walker::new(self, *limits, Mode::Decode, None);
+        let mut w = Walker::new(self, ty, *limits, Mode::Decode, None);
         w.budget(std::slice::from_ref(value)).map_err(Issue::error)?;
         match w.value(value, ty, None) {
             Some(out) if w.issues.is_empty() => Ok(hide(out, &w.secrets)),
@@ -359,7 +366,7 @@ impl Schema {
     /// [`Schema::check`] with options: every error (spec §14, "Every
     /// error") or only the first, and whether it stopped at [`MAX_ERRORS`].
     pub fn check_report(&self, name: &str, values: &[Value], options: &CheckOptions) -> CheckReport {
-        self.check_mode(name, values, None, options)
+        self.guard(name, self.check_mode(name, values, None, options))
     }
 
     /// [`Schema::check_text`] with options: every error (spec §14, "Every
@@ -371,18 +378,37 @@ impl Schema {
     /// the check, after the issues of the items before it, and when stopping
     /// at the first error, an item's error before it is the only error.
     pub fn check_text_report(&self, name: &str, text: &str, options: &CheckOptions) -> CheckReport {
-        let mut report = match haus::parse_with(text, &options.limits) {
-            Ok(values) => {
-                let nodes = locate(text).filter(|n| n.len() == values.len());
-                self.check_mode(name, &values, nodes.as_deref(), options)
-            }
-            Err(e) => match self.root(name) {
-                Ok(root) if root.stream => self.check_stream_text(root.body, text.as_bytes(), text, options),
-                _ => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
-            },
+        let mut report = match self.root(name) {
+            Ok(root) if root.stream => self.check_stream_text(root.body, text.as_bytes(), text, options),
+            _ => self.check_document_text(name, text, options),
         };
         place(&mut report.issues, text);
-        report
+        self.guard(name, report)
+    }
+
+    /// Whether a value of the type `name` can have a secret in it: a tool
+    /// that shows the text of data checked with it then shows only what
+    /// [`Issue::visible`] allows, and of a syntax error
+    /// [without the text](haus::SyntaxError::without_text). For a type that
+    /// can't describe a file (unknown, or with parameters), whether the schema has
+    /// any `Secret`.
+    pub fn has_secret(&self, name: &str) -> bool {
+        self.root(name).map_or_else(|_| self.secrets().any(), |root| self.secrets().below(&root.body))
+    }
+
+    /// The report of a check with the type `name`: if it has no secret,
+    /// every line may be shown; if it has, a syntax error has nothing of the text.
+    fn guard(&self, name: &str, report: CheckReport) -> CheckReport {
+        let guarded = self.has_secret(name);
+        let guard = |i: Issue| match (guarded, i.more.as_deref()) {
+            (false, _) => Issue { visible: Visible::Line, ..i },
+            (true, Some(More::Syntax(e))) => {
+                let e = e.clone().without_text();
+                Issue { message: e.reason.clone(), more: Some(Box::new(More::Syntax(e))), ..i }
+            }
+            (true, _) => i,
+        };
+        CheckReport { issues: report.issues.into_iter().map(guard).collect(), ..report }
     }
 
     /// [`Schema::check_text_report`] of a file's bytes, which may not be
@@ -402,16 +428,43 @@ impl Schema {
             (_, Ok(_)) => unreachable!("bytes that aren't UTF-8 don't parse"),
         };
         place(&mut report.issues, &text);
-        report
+        self.guard(name, report)
     }
 
-    /// A stream whose text has a syntax or limit error (or isn't UTF-8),
-    /// checked item by item up to it: its items are read one at a time from
-    /// `bytes`, each parsed, then checked. Places are in `text`, which is
-    /// `bytes` up to the error.
+    /// A document's text: its one value, checked. The values after it are
+    /// parsed too, for a syntax error, but not kept.
+    fn check_document_text(&self, name: &str, text: &str, options: &CheckOptions) -> CheckReport {
+        let mut values = haus::parse_each(text, &options.limits);
+        let read = values.next().transpose().and_then(|first| {
+            let more = values.try_fold(0, |n, value| value.map(|_| n + 1))?;
+            Ok((first, more))
+        });
+        match read {
+            Err(e) => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
+            Ok((Some(value), 0)) => {
+                let node = locate(text, 0);
+                self.check_mode(name, &[value], node.as_ref().map(std::slice::from_ref), options)
+            }
+            Ok((first, more)) => {
+                let issue = match self.root(name) {
+                    Ok(_) => not_one_value(name, usize::from(first.is_some()) + more, locate(text, 1).as_ref()),
+                    Err(e) => Issue::error(e),
+                };
+                CheckReport { issues: vec![issue], ..CheckReport::default() }
+            }
+        }
+    }
+
+    /// A stream's text (which may not be UTF-8), checked item by item: its
+    /// items are read one at a time from `bytes`, each parsed, then checked,
+    /// and none kept, up to a syntax or limit error. Places are in `text`,
+    /// which is `bytes` up to the error. The whole text is here, so the
+    /// value limit, which bounds what a stream reader holds, doesn't apply
+    /// (spec §7).
     fn check_stream_text(&self, body: Cow<'_, Type>, bytes: &[u8], text: &str, options: &CheckOptions) -> CheckReport {
         let mut check = StreamCheck::new(self, body, *options);
-        let mut reader = Reader::new(StreamOptions { limits: options.limits, ..StreamOptions::default() });
+        let limits = StreamOptions { limits: options.limits, max_value_length: usize::MAX, require_terminator: false };
+        let mut reader = Reader::new(limits);
         let mut issues = vec![];
         // The current item's text: from `start`, up to the comma of the last part pushed.
         let (mut start, mut end) = (0, 0);
@@ -473,7 +526,7 @@ impl Schema {
             Err(e) => return CheckReport { issues: vec![Issue::error(e)], ..CheckReport::default() },
         };
         let mode = if options.first { Mode::First } else { Mode::Check };
-        let mut w = Walker::new(self, options.limits, mode, nodes);
+        let mut w = Walker::new(self, &root.body, options.limits, mode, nodes);
         let node = |i: usize| nodes.and_then(|n| n.get(i));
         // The node limit applies to each value of a stream on its own, its error at `$[i]` (spec §7, §15).
         let budget = match root.stream {
@@ -500,12 +553,10 @@ impl Schema {
                 w.value(v, &root.body, node(i));
                 w.path.pop();
             }
-        } else if values.len() != 1 {
-            let span = node(1).map(|n| n.start..n.end);
-            let message = format!("expected one value ({name} is not a Stream), found {}", values.len());
-            w.report(Severity::Error, Code::NotOneValue, message, span);
+        } else if let [value] = values {
+            w.value(value, &root.body, node(0));
         } else {
-            w.value(&values[0], &root.body, node(0));
+            return CheckReport { issues: vec![not_one_value(name, values.len(), node(1))], ..CheckReport::default() };
         }
         CheckReport { issues: w.issues, stopped: w.capped, hints_left_out: w.hints_left_out }
     }
@@ -601,25 +652,24 @@ impl<'s> StreamCheck<'s> {
 
     /// The next value, parsed from `text[range]`: its issues with spans in `text`.
     fn located(&mut self, value: &Value, text: &str, range: Range<usize>) -> Vec<Issue> {
-        let nodes = locate(&text[range.clone()]).filter(|n| n.len() == 1);
-        let mut issues = self.item(value, nodes.as_deref());
+        let node = locate(&text[range.clone()], 0);
+        let mut issues = self.item(value, node.as_ref());
         for span in issues.iter_mut().filter_map(|i| i.span.as_mut()) {
             *span = span.start + range.start..span.end + range.start;
         }
         issues
     }
 
-    /// The issues of the next value, at `$[i]`, with `nodes` its place in its text.
-    fn item(&mut self, value: &Value, nodes: Option<&[Node]>) -> Vec<Issue> {
+    /// The issues of the next value, at `$[i]`, with `node` its place in its text.
+    fn item(&mut self, value: &Value, node: Option<&Node>) -> Vec<Issue> {
         if self.done {
             return vec![];
         }
         let index = self.index;
         self.index += 1;
         let mode = if self.options.first { Mode::First } else { Mode::Check };
-        let mut w = Walker::new(self.schema, self.options.limits, mode, nodes);
+        let mut w = Walker::new(self.schema, &self.body, self.options.limits, mode, node.map(std::slice::from_ref));
         (w.errors, w.hints, w.hints_left_out) = (self.errors, self.hints, self.hints_left_out);
-        let node = nodes.and_then(|n| n.first());
         w.path.push(Step::Index(index));
         match w.budget(std::slice::from_ref(value)) {
             Ok(()) => {
@@ -637,6 +687,13 @@ impl<'s> StreamCheck<'s> {
     }
 }
 
+/// `not-one-value`: a document of the type `name` with `found` values, at
+/// the second, `node`, if there is one.
+fn not_one_value(name: &str, found: usize, node: Option<&Node>) -> Issue {
+    let message = format!("expected one value ({name} is not a Stream), found {found}");
+    Issue { span: span(node), ..Issue::error((Code::NotOneValue, message)) }
+}
+
 /// The issue of a syntax or limit error of `text`: it ends the check.
 fn syntax_issue(text: &str, e: SyntaxError) -> Issue {
     let next = text.get(e.offset..).and_then(|rest| rest.chars().next());
@@ -652,12 +709,11 @@ fn syntax_issue(text: &str, e: SyntaxError) -> Issue {
 /// Spans and positions in `text` for the issues that have no position yet;
 /// one without a span is at the start of the file (an empty file, say).
 fn place(issues: &mut [Issue], text: &str) {
-    let lines = Lines::new(text);
-    for i in issues.iter_mut().filter(|i| i.position.is_none()) {
-        let span = i.span.clone().unwrap_or(0..text.chars().next().map_or(0, char::len_utf8));
-        let (line, column) = lines.position(span.start);
+    let mut unplaced: Vec<&mut Issue> = issues.iter_mut().filter(|i| i.position.is_none()).collect();
+    let first = 0..text.chars().next().map_or(0, char::len_utf8);
+    let offsets: Vec<usize> = (unplaced.iter_mut()).map(|i| i.span.get_or_insert(first.clone()).start).collect();
+    for (i, (line, column)) in unplaced.into_iter().zip(positions(text, &offsets)) {
         i.position = Some(Position { line, column });
-        i.span = Some(span);
     }
 }
 
@@ -678,6 +734,8 @@ type Loc<'n> = Option<&'n Node>;
 
 struct Walker<'s, 'v> {
     schema: &'s Schema,
+    /// The type of the whole value.
+    root: &'s Type,
     limits: Limits,
     mode: Mode,
     issues: Vec<Issue>,
@@ -782,9 +840,10 @@ fn variant(tag: &haus::Tag, args: Vec<Value>) -> Value {
 }
 
 impl<'s, 'v> Walker<'s, 'v> {
-    fn new(schema: &'s Schema, limits: Limits, mode: Mode, nodes: Option<&[Node]>) -> Walker<'s, 'v> {
+    fn new(schema: &'s Schema, root: &'s Type, limits: Limits, mode: Mode, nodes: Option<&[Node]>) -> Walker<'s, 'v> {
         Walker {
             schema,
+            root,
             limits,
             mode,
             issues: vec![],
@@ -898,19 +957,33 @@ impl<'s, 'v> Walker<'s, 'v> {
             || (self.decoding() && !self.issues.is_empty())
     }
 
-    fn report(&mut self, severity: Severity, code: Code, message: String, span: Option<Range<usize>>) {
-        self.report_more(severity, code, message, None, span);
+    /// Whether the value walked can have a secret in it, somewhere.
+    fn guarded(&self) -> bool {
+        self.schema.secrets().below(self.root)
     }
 
-    fn report_fix(
-        &mut self,
-        severity: Severity,
-        code: Code,
-        message: String,
-        fix: Option<String>,
-        span: Option<Range<usize>>,
-    ) {
-        self.report_more(severity, code, message, fix.map(More::Fix), span);
+    /// What of `v`, in the place of a value of the type `ty`, an issue at it
+    /// may show: nothing if it may be, or have in it, a secret; also of a
+    /// container put where another value goes, whose parts have no type.
+    fn visible(&self, v: &Value, ty: &Type) -> Visible {
+        match is_container(v) || self.schema.secrets().below(ty) {
+            true => Visible::Nothing,
+            false => Visible::Span,
+        }
+    }
+
+    /// What `v` is, for the message of an issue in the place of a value of
+    /// the type `ty`: without what it says if it may be a secret.
+    fn found(&self, v: &Value, ty: &Type) -> String {
+        if self.schema.secrets().below(ty) { kind(v).into() } else { found(v) }
+    }
+
+    fn report(&mut self, severity: Severity, code: Code, message: String, at: At) {
+        self.report_more(severity, code, message, None, at);
+    }
+
+    fn report_fix(&mut self, severity: Severity, code: Code, message: String, fix: Option<String>, at: At) {
+        self.report_more(severity, code, message, fix.map(More::Fix), at);
     }
 
     fn report_more(
@@ -919,7 +992,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         code: Code,
         message: String,
         more: Option<More>,
-        span: Option<Range<usize>>,
+        At(span, visible): At,
     ) {
         if severity == Severity::Hint && self.decoding() {
             return;
@@ -941,20 +1014,24 @@ impl<'s, 'v> Walker<'s, 'v> {
             let span = span.filter(|_| self.located).map(|s| s.start..s.end.max(s.start + 1));
             self.issues.push(Issue {
                 span,
+                visible: if self.guarded() { visible } else { Visible::Line },
                 more: more.map(Box::new),
                 ..Issue::new(severity, code, message, self.path.iter().map(Step::segment).collect())
             });
         }
     }
 
-    fn error<T>(&mut self, code: Code, message: String, loc: Loc) -> Option<T> {
-        self.report(Severity::Error, code, message, span(loc));
+    /// An error at a value that `visible` says what to show of.
+    fn error<T>(&mut self, code: Code, message: String, loc: Loc, visible: Visible) -> Option<T> {
+        self.report(Severity::Error, code, message, At(span(loc), visible));
         None
     }
 
-    /// A `wrong-payload` error, with a hint that says what `tag` takes.
-    fn wrong_payload<T>(&mut self, message: String, fix: String, loc: Loc) -> Option<T> {
-        self.report_fix(Severity::Error, Code::WrongPayload, message, Some(fix), span(loc));
+    /// A `wrong-payload` error, with a hint that says what `tag` takes. Its
+    /// `args` have no type, if there are any.
+    fn wrong_payload<T>(&mut self, message: String, fix: String, args: &[Value], loc: Loc) -> Option<T> {
+        let visible = if args.is_empty() { Visible::Span } else { Visible::Nothing };
+        self.report_fix(Severity::Error, Code::WrongPayload, message, Some(fix), At(span(loc), visible));
         None
     }
 
@@ -996,7 +1073,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn fatal<T>(&mut self, code: Code, message: String) -> Option<T> {
-        self.report(Severity::Error, code, message, None);
+        self.report(Severity::Error, code, message, At(None, Visible::Nothing));
         self.fatal = true;
         None
     }
@@ -1087,7 +1164,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.in_rules += 1;
         let out = self.shape(v, t, ty, loc);
         self.in_rules -= 1;
-        self.ruled(&rules, out?, loc)
+        self.ruled(&rules, out?, ty, loc)
     }
 
     /// The rules of the types a value was decoded as, checked on the value
@@ -1095,11 +1172,13 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// and when only checking alike. A value a rule rejects is
     /// `rule-rejected`, at the place of the type, with its id; the message
     /// is the rule's.
-    fn ruled(&mut self, rules: &[Ruling], out: Value, loc: Loc) -> Option<Value> {
+    fn ruled(&mut self, rules: &[Ruling], out: Value, ty: &Type, loc: Loc) -> Option<Value> {
         for Ruling(rule, id) in rules {
             if let Err(reason) = rule.program.check(rule.index, &out) {
                 let rejected = More::Rule { type_id: (*id).to_owned() };
-                self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
+                // Every part of it has a type.
+                let visible = if self.schema.secrets().below(ty) { Visible::Nothing } else { Visible::Span };
+                self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), At(span(loc), visible));
                 return None;
             }
         }
@@ -1174,7 +1253,10 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// `v` with the type `ty`, `Maybe item`, isn't `None` or `Some(…)`.
     #[inline(never)]
     fn not_maybe(&mut self, v: &Value, item: &Type, ty: &Type, loc: Loc) -> Option<Value> {
-        let message = format!("expected None or Some(…) ({}), found {}", self.schema.describe(ty), found(v));
+        // `Some` and `None` themselves are no secret.
+        let named = matches!(v, Value::Variant { tag, .. } if tag == "None" || tag == "Some");
+        let found = if named { found(v) } else { self.found(v, ty) };
+        let message = format!("expected None or Some(…) ({}), found {found}", self.schema.describe(ty));
         let fix = match v {
             Value::Variant { tag, .. } if tag == "None" => Some(self.payload_fix(tag, &Payload::None)),
             Value::Variant { tag, .. } if tag == "Some" => {
@@ -1182,7 +1264,8 @@ impl<'s, 'v> Walker<'s, 'v> {
             }
             _ => None,
         };
-        self.report_fix(Severity::Error, not_case(v, &["None", "Some"]), message, fix, span(loc));
+        let at = At(span(loc), self.visible(v, ty));
+        self.report_fix(Severity::Error, not_case(v, &["None", "Some"]), message, fix, at);
         None
     }
 
@@ -1199,8 +1282,8 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn mismatch_as<T>(&mut self, code: Code, v: &Value, ty: &Type, loc: Loc) -> Option<T> {
-        let message = format!("expected {}, found {}", self.schema.describe(ty), found(v));
-        self.error(code, message, loc)
+        let message = format!("expected {}, found {}", self.schema.describe(ty), self.found(v, ty));
+        self.error(code, message, loc, self.visible(v, ty))
     }
 
     /// Check what's inside, then replace whatever was found there (messages
@@ -1215,7 +1298,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.errors -= errors;
         if errors > 0 {
             let message = format!("expected {} (a Secret: the value is not shown)", self.schema.describe(item));
-            return self.error(Code::InvalidSecret, message, loc);
+            return self.error(Code::InvalidSecret, message, loc, Visible::Nothing);
         }
         if self.decoding() && out.is_some() {
             self.secrets.push(self.path.iter().map(Step::segment).collect());
@@ -1236,10 +1319,10 @@ impl<'s, 'v> Walker<'s, 'v> {
             {
                 Some(self.keep(v))
             }
-            (Builtin::Bool, Value::Variant { tag, .. }) if tag == "True" || tag == "False" => {
+            (Builtin::Bool, Value::Variant { tag, args }) if tag == "True" || tag == "False" => {
                 let message = format!("expected {}, found {}", self.schema.describe(ty), found(v));
                 let fix = self.payload_fix(tag, &Payload::None);
-                self.wrong_payload(message, fix, loc)
+                self.wrong_payload(message, fix, args, loc)
             }
             (Builtin::Bool, Value::Variant { .. }) => self.mismatch_as(not_case(v, &["True", "False"]), v, ty, loc),
             (Builtin::Float64 | Builtin::Float32, Value::Number(text)) if self.spelled(b, text) => {
@@ -1264,7 +1347,7 @@ impl<'s, 'v> Walker<'s, 'v> {
                     Ok(x) if (min..=max).contains(&x) => Some(self.out(|| Value::Number(integer(text, n)))),
                     _ => {
                         let message = format!("{} is out of range for {name} ({min} to {max})", short(text));
-                        self.error(Code::OutOfRange, message, loc)
+                        self.error(Code::OutOfRange, message, loc, Visible::Span)
                     }
                 }
             }
@@ -1273,7 +1356,8 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn not_whole<T>(&mut self, name: &str, text: &str, loc: Loc) -> Option<T> {
-        self.error(Code::NotAnInteger, format!("expected a whole number ({name}), found {}", short(text)), loc)
+        let message = format!("expected a whole number ({name}), found {}", short(text));
+        self.error(Code::NotAnInteger, message, loc, Visible::Span)
     }
 
     /// Whether `text` is already the one spelling (spec §15) of the float of
@@ -1302,7 +1386,9 @@ impl<'s, 'v> Walker<'s, 'v> {
                 },
                 false => Some(NOTHING),
             },
-            Ok(_) => self.error(Code::OutOfRange, format!("{} is too large for {name}", short(text)), loc),
+            Ok(_) => {
+                self.error(Code::OutOfRange, format!("{} is too large for {name}", short(text)), loc, Visible::Span)
+            }
             Err(_) => self.mismatch(v, ty, loc),
         }
     }
@@ -1320,7 +1406,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// here (what a writer can't encode is of the wrong type for a reader).
     fn encode_error<T>(&mut self, e: EncodeError, loc: Loc) -> Option<T> {
         let code = if e.code == Code::CannotEncode { Code::TypeMismatch } else { e.code };
-        self.error(code, e.to_string(), loc)
+        self.error(code, e.to_string(), loc, Visible::Nothing)
     }
 
     fn time(&mut self, v: &Value, name: &str, ty: &Type, loc: Loc) -> Option<Value> {
@@ -1329,14 +1415,17 @@ impl<'s, 'v> Walker<'s, 'v> {
             return self.mismatch(v, ty, loc);
         }
         let [Value::String(s)] = args.as_slice() else {
-            return self.error(Code::TypeMismatch, format!("write {name}(\"…\") with one string"), loc);
+            let message = format!("write {name}(\"…\") with one string");
+            return self.error(Code::TypeMismatch, message, loc, self.visible(v, ty));
         };
         // The std/time profile (spec/std/time.md): built-in rules, like the ranges of Int8.
         match haus::time::check(name, s) {
             Ok(()) => Some(self.keep(v)),
             Err(reason) => {
                 // The reason shows the string as messages do (§9): escaped, and shortened if long.
-                self.child(Step::Index(0), |w| w.error::<Value>(Code::InvalidTime, reason, item_of(loc, 0)));
+                self.child(Step::Index(0), |w| {
+                    w.error::<Value>(Code::InvalidTime, reason, item_of(loc, 0), Visible::Span)
+                });
                 None
             }
         }
@@ -1361,7 +1450,7 @@ impl<'s, 'v> Walker<'s, 'v> {
             match self.marks.place(mark, i).map(|place| &r.fields[place]) {
                 Some(f) => {
                     if let Some(d) = &f.deprecated {
-                        self.deprecated_field(key, d, key_span(at, loc));
+                        self.deprecated_field(key, d, at_key(at, loc));
                     }
                     match self.child(Step::Field(key), |w| w.value(x, &f.ty, at.map(|(_, n)| n))) {
                         Some(x) => out.push((key.clone(), x)),
@@ -1369,7 +1458,7 @@ impl<'s, 'v> Walker<'s, 'v> {
                     }
                 }
                 None if self.decoding() && !r.closed => {}
-                None => ok &= self.unlisted_field(key, r, mark, key_span(at, loc)),
+                None => ok &= self.unlisted_field(key, r, mark, at_key(at, loc)),
             }
         }
         ok.then(|| self.out(|| Value::Record(unique(out))))
@@ -1389,23 +1478,24 @@ impl<'s, 'v> Walker<'s, 'v> {
                 return None;
             }
             let start = loc.map(|n| n.start..n.start + 1);
-            self.report(Severity::Error, Code::MissingField, format!("missing field {key}"), start);
+            let visible = if self.schema.secrets().below_record(r) { Visible::Nothing } else { Visible::Span };
+            self.report(Severity::Error, Code::MissingField, format!("missing field {key}"), At(start, visible));
         }
         Some(missing.is_empty())
     }
 
     /// The hint for the deprecated field `key`, at the field's value, as `unlisted-field` is (spec §14).
     #[inline(never)]
-    fn deprecated_field(&mut self, key: &'v str, d: &Deprecation, key_span: Option<Range<usize>>) {
+    fn deprecated_field(&mut self, key: &'v str, d: &Deprecation, at: At) {
         self.path.push(Step::Field(key));
-        self.report(Severity::Hint, Code::Deprecated, d.note(&quote_key(key)), key_span);
+        self.report(Severity::Hint, Code::Deprecated, d.note(&quote_key(key)), at);
         self.path.pop();
     }
 
     /// The field `key`, which the record's type doesn't list: an error in a
     /// closed record, else a hint. Whether it is allowed.
     #[inline(never)]
-    fn unlisted_field(&mut self, key: &'v str, r: &Record, mark: Mark, key_span: Option<Range<usize>>) -> bool {
+    fn unlisted_field(&mut self, key: &'v str, r: &Record, mark: Mark, at: At) -> bool {
         // A hint past the cap is only counted: no suggestion is looked for.
         if !r.closed && !self.decoding() && self.hints >= MAX_HINTS {
             self.hints_left_out += 1;
@@ -1417,10 +1507,10 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.path.push(Step::Field(key));
         if r.closed {
             let message = format!("{} is not a field of this closed record.{hint}", quote_key(key));
-            self.report(Severity::Error, Code::UnknownField, message, key_span);
+            self.report(Severity::Error, Code::UnknownField, message, at);
         } else {
             let message = format!("{} is not in the schema; a reader ignores it.{hint}", quote_key(key));
-            self.report(Severity::Hint, Code::UnlistedField, message, key_span);
+            self.report(Severity::Hint, Code::UnlistedField, message, at);
         }
         self.path.pop();
         !r.closed
@@ -1430,7 +1520,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         let Value::Variant { tag, args } = v else { return self.mismatch(v, ty, loc) };
         let Some(case) = var.case(tag) else { return self.unlisted_tag(v, tag, var, loc) };
         if let Some(d) = &case.deprecated {
-            self.report(Severity::Hint, Code::Deprecated, d.note(tag), tag_span(loc));
+            self.report(Severity::Hint, Code::Deprecated, d.note(tag), at_tag(loc));
         }
         self.payload(tag, args, case, loc)
     }
@@ -1447,12 +1537,12 @@ impl<'s, 'v> Walker<'s, 'v> {
             // `< >` lists no tags: any tag is meant, so there is nothing to hint.
             if !var.cases.is_empty() {
                 let message = format!("{tag} is not in the schema; a reader keeps it as an unknown value.{hint}");
-                self.report(Severity::Hint, Code::UnlistedTag, message, tag_span(loc));
+                self.report(Severity::Hint, Code::UnlistedTag, message, at_tag(loc));
             }
             return self.raw(v, loc);
         }
         let message = format!("{tag} is not allowed here: expected {}.{hint}", tags(var));
-        self.report(Severity::Error, Code::UnknownTag, message, tag_span(loc));
+        self.report(Severity::Error, Code::UnknownTag, message, at_tag(loc));
         None
     }
 
@@ -1461,10 +1551,12 @@ impl<'s, 'v> Walker<'s, 'v> {
         let fix = self.payload_fix(tag, &case.payload);
         let got = match args {
             [] => "no payload".to_owned(),
+            // It has no type here.
+            [x] if self.guarded() => kind(x).into(),
             [x] => found(x),
             _ => format!("{} arguments", args.len()),
         };
-        self.wrong_payload(format!("{tag} takes one argument, a record; found {got}"), fix, loc)
+        self.wrong_payload(format!("{tag} takes one argument, a record; found {got}"), fix, args, loc)
     }
 
     fn payload(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Value> {
@@ -1503,9 +1595,12 @@ impl<'s, 'v> Walker<'s, 'v> {
             _ => format!("{tag} takes no payload"),
         };
         let fix = self.payload_fix(tag, &case.payload);
-        self.wrong_payload(message, fix, loc)
+        self.wrong_payload(message, fix, args, loc)
     }
 }
+
+/// Where an issue is, and what may be shown of it (a schema without secrets shows its line).
+struct At(Option<Range<usize>>, Visible);
 
 /// Whether a value has values inside it: an array, a record, or a variant
 /// with a payload.
@@ -1562,9 +1657,9 @@ fn span(loc: Loc) -> Option<Range<usize>> {
     loc.map(|n| n.start..n.end)
 }
 
-/// The span of a variant's tag.
-fn tag_span(loc: Loc) -> Option<Range<usize>> {
-    loc.map(|n| n.start..n.tag_end)
+/// At a variant's tag: a name, as the keys of a path are.
+fn at_tag(loc: Loc) -> At {
+    At(loc.map(|n| n.start..n.tag_end), Visible::Span)
 }
 
 fn item_of<'n>(loc: Loc<'n>, i: usize) -> Loc<'n> {
@@ -1575,9 +1670,12 @@ fn field_of<'n>(loc: Loc<'n>, i: usize) -> Option<&'n ((usize, usize), Node)> {
     loc.and_then(|n| n.field(i))
 }
 
-/// The span of a record field's key (`at`, [`field_of`]), else of the record.
-fn key_span(at: Option<&((usize, usize), Node)>, loc: Loc) -> Option<Range<usize>> {
-    at.map(|((s, e), _)| *s..*e).or_else(|| span(loc))
+/// At a record field's key (`at`, [`field_of`]), else at the record.
+fn at_key(at: Option<&((usize, usize), Node)>, loc: Loc) -> At {
+    match at {
+        Some(((s, e), _)) => At(Some(*s..*e), Visible::Span),
+        None => At(span(loc), Visible::Nothing),
+    }
 }
 
 /// The range of an integer type.
@@ -1674,6 +1772,18 @@ fn found(v: &Value) -> String {
     }
 }
 
+/// What a value is, for messages, without anything it says.
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::String(_) => "a string",
+        Value::Number(_) => "a number",
+        Value::Bytes(_) => "bytes",
+        Value::Array(_) => "an array",
+        Value::Record(_) => "a record",
+        Value::Variant { .. } => "a tag",
+    }
+}
+
 /// A key as written, for a message: bare if it can be, else quoted; at most
 /// 40 characters as shown, a cut marked with `…`, and escaped (spec §9, item 2).
 fn quote_key(k: &str) -> String {
@@ -1709,10 +1819,20 @@ fn json_quote(s: &str) -> String {
     out
 }
 
-/// Edit distance, for "did you mean"; 3 or more for strings far apart in length.
-fn distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    if a.len().abs_diff(b.len()) > 2 || a.len() > 64 || b.len() > 64 {
+/// The most characters of a word "did you mean" looks at.
+const MAX_WORD: usize = 64;
+
+/// The characters of `word` in lowercase, for "did you mean"; None for one
+/// with more than [`MAX_WORD`], found without reading on: a key of the data
+/// may have millions.
+fn lowercase(word: &str) -> Option<Vec<char>> {
+    let short = word.chars().nth(MAX_WORD).is_none();
+    short.then(|| word.to_lowercase().chars().collect()).filter(|chars: &Vec<char>| chars.len() <= MAX_WORD)
+}
+
+/// Edit distance, for "did you mean"; 3 or more for words far apart in length.
+fn distance(a: &[char], b: &[char]) -> usize {
+    if a.len().abs_diff(b.len()) > 2 {
         return 3;
     }
     let mut prev: Vec<usize> = (0..=b.len()).collect();
@@ -1728,10 +1848,10 @@ fn distance(a: &str, b: &str) -> usize {
 
 /// ` Did you mean quantity?`, for the closest candidate within two edits; or nothing.
 fn suggest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> String {
-    let word = word.to_lowercase();
+    let Some(word) = lowercase(word) else { return String::new() };
     let mut best: Option<(&str, usize)> = None;
     for c in candidates {
-        let d = distance(&word, &c.to_lowercase());
+        let d = lowercase(c).map_or(3, |c| distance(&word, &c));
         if d < best.map_or(3, |(_, b)| b) {
             best = Some((c, d));
         }

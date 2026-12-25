@@ -344,3 +344,68 @@ fn messages_escape_and_cut_text_from_files() {
     assert!(message.contains("\"@acme/\\u{202E}xxxx") && message.contains("x…\""), "{message}");
     assert!(!message.contains('\u{202e}') && !message.contains(&"x".repeat(40)), "{message}");
 }
+
+/// A schema of exactly 256 files, one of them imported again after the last,
+/// is within the limit however it is read.
+#[test]
+fn importing_a_file_again_doesnt_count() {
+    let files: Vec<(String, String)> =
+        (0..255).map(|i| (format!("app/f{i}.schema.haus"), format!("type T{i} = Int\ntype U{i} = Int"))).collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let imports: String = (0..255).map(|i| format!("import ./f{i} (T{i})\n")).collect();
+    let app = App::new(&files, &format!("{imports}import ./f0 (U0)\ntype Root = U0"));
+    assert_eq!(app.load().unwrap().files().len(), 256);
+    assert_eq!(haus_schema::Sources::read(app.path("app/main.schema.haus")).unwrap().files().len(), 256);
+}
+
+/// Messages about a package given by its directory, or in a folder, before a
+/// build has a root show it relative to the directory above it, never by an
+/// absolute path (spec §13.3, packages.root.relative-messages).
+#[test]
+fn messages_about_packages_given_show_no_absolute_path() {
+    let manifest = |version: &str| format!("{{ name: \"@acme/evil\", version: \"{version}\" }}");
+    let (good, other) = (manifest("1.2.0"), manifest("1.3.0"));
+    let large = format!("{MONEY}\n// {}", "x".repeat(1024 * 1024));
+    let app = App::new(
+        &[
+            ("p/no-manifest/schema.haus", MONEY),
+            ("p/bad-manifest/package.haus", "{ name: 1 }"),
+            ("p/link/x", ""),
+            ("p/no-schema/package.haus", &good),
+            ("p/large/package.haus", &good),
+            ("p/large/schema.haus", &large),
+            ("p/version/package.haus", &good),
+            ("p/version/package.json", "{\"version\": \"9.0.0\"}"),
+            ("p/version/schema.haus", MONEY),
+            ("p/good/package.haus", &good),
+            ("p/good/schema.haus", MONEY),
+            ("p/other/package.haus", &other),
+            ("p/other/schema.haus", MONEY),
+            ("p/syntax/package.haus", &good),
+            ("p/syntax/schema.haus", "type = 1"),
+        ],
+        "type Root = Int",
+    );
+    symlink(app.path("secret/creds.txt"), app.path("p/link/package.haus")).unwrap();
+    let (temp, real) = (app.dir.path().to_owned(), app.dir.path().canonicalize().unwrap());
+    let shown = |name: &str, error: Option<Error>| {
+        let message = error.unwrap_or_else(|| panic!("{name} is accepted")).to_string();
+        assert!(!message.contains(temp.to_str().unwrap()) && !message.contains(real.to_str().unwrap()), "{message}");
+        assert!(message.contains(name), "{name} in {message}");
+    };
+    let read = |name: &str| haus_schema::Package::read(app.path("p").join(name));
+    for name in ["missing", "no-manifest", "bad-manifest", "link", "no-schema", "large", "version"] {
+        shown(name, read(name).err());
+    }
+    for name in ["missing", "no-manifest", "bad-manifest", "link"] {
+        shown(name, Explicit::new().package(app.path("p").join(name)).err());
+    }
+    for name in ["missing", "no-schema", "bad-manifest", "syntax"] {
+        shown(name, Packages::none().with(&app.path("p").join(name), "krate").err());
+    }
+    shown("other", Explicit::new().package(app.path("p/good")).unwrap().package(app.path("p/other")).err());
+    shown("nowhere", Explicit::new().folder(app.path("nowhere")).err());
+    // A package given as a value has no directory: its name is shown whole.
+    let value = haus_schema::Package::make(&other, MONEY).unwrap();
+    shown("<@acme/evil>", Explicit::new().package(app.path("p/good")).unwrap().value(value).err());
+}

@@ -1,7 +1,5 @@
 //! `haus canonical` and `haus hash` (spec §12), on a stream: values are
-//! handled as they are read, so memory stays bounded by the largest value
-//! (except `haus hash` of a whole file, which hashes all its values at the
-//! end; `--each` hashes them one by one).
+//! handled as they are read, so memory stays bounded by the largest value.
 //! When the input may come slowly (a pipe, a terminal, a FIFO), what was
 //! written for the values so far is flushed before waiting for more.
 
@@ -31,16 +29,60 @@ pub fn hash(args: &HashArgs, color: Color) -> Status {
     if args.each {
         return each_value(file, &args.limits, color, |out, v| writeln!(out, "{}", haus::hash(v)));
     }
-    let mut values = Vec::new();
-    let add = |_: &mut dyn Write, v: &Value| {
-        values.push(v.clone());
-        Ok(())
+    let Input { name, input, .. } = match open(file) {
+        Ok(input) => input,
+        Err(status) => return status,
     };
-    match each_value(file, &args.limits, color, add) {
-        Status::Ok => {
-            output::print(&format!("{}\n", haus::hash_all(&values))).map_or_else(output::fail, |()| Status::Ok)
+    let mut failed = None;
+    let pieces = Pieces::new(input, stream_options(&args.limits));
+    let values = pieces.map_while(|piece| piece.map_err(|e| failed = Some(e)).ok()).flat_map(|piece| piece.values);
+    let hash = haus::hash_all(values);
+    match failed {
+        None => output::print(&format!("{hash}\n")).map_or_else(output::fail, |()| Status::Ok),
+        Some(e) => unread(&e, &name, color),
+    }
+}
+
+/// What the values are read from.
+struct Input {
+    name: String,
+    input: Box<dyn Read>,
+    /// The input may come slowly: a pipe, a terminal, a FIFO.
+    live: bool,
+}
+
+/// Opens `file` (None or `-`: standard input), or says why it can't be.
+fn open(file: Option<&Path>) -> Result<Input, Status> {
+    match file.filter(|f| *f != Path::new("-")) {
+        Some(path) => match File::open(path) {
+            Ok(f) => {
+                let live = !pieces::is_file(&f);
+                Ok(Input { name: output::name(path), input: Box::new(f), live })
+            }
+            Err(e) => Err(output::fail(format!("cannot read {}: {e}", output::shown(path)))),
+        },
+        None if file.is_none() && io::stdin().is_terminal() => {
+            Err(output::fail("no input: give a FILE, or pipe the data in (`-` reads standard input)"))
         }
-        status => status,
+        None => {
+            Ok(Input { name: STDIN.to_owned(), input: Box::new(io::stdin().lock()), live: !pieces::stdin_is_file() })
+        }
+    }
+}
+
+fn stream_options(limits: &LimitArgs) -> haus::stream::Options {
+    haus::stream::Options { limits: limits.limits(), ..Default::default() }
+}
+
+/// Reports the error the stream in `name` ended with, on standard error.
+fn unread(e: &haus::Error, name: &str, color: Color) -> Status {
+    match e {
+        haus::Error::Syntax(e) => {
+            let renderer = output::renderer(output::colored(color, &stderr()));
+            output::eprint(&format!("{}\n", Diagnostic::syntax(e, None).render(name, &renderer)));
+            Status::Invalid
+        }
+        e => output::fail(format!("cannot read {name}: {e}")),
     }
 }
 
@@ -53,22 +95,12 @@ fn each_value(
     color: Color,
     mut value: impl FnMut(&mut dyn Write, &Value) -> io::Result<()>,
 ) -> Status {
-    let (name, input, live): (String, Box<dyn Read>, bool) = match file.filter(|f| *f != Path::new("-")) {
-        Some(path) => match File::open(path) {
-            Ok(f) => {
-                let live = !pieces::is_file(&f);
-                (output::shown(path), Box::new(f), live)
-            }
-            Err(e) => return output::fail(format!("cannot read {}: {e}", output::shown(path))),
-        },
-        None if file.is_none() && io::stdin().is_terminal() => {
-            return output::fail("no input: give a FILE, or pipe the data in (`-` reads standard input)");
-        }
-        None => (STDIN.to_owned(), Box::new(io::stdin().lock()), !pieces::stdin_is_file()),
+    let Input { name, input, live } = match open(file) {
+        Ok(input) => input,
+        Err(status) => return status,
     };
-    let options = haus::stream::Options { limits: limits.limits(), ..Default::default() };
     let mut out = BufWriter::new(io::stdout().lock());
-    let mut pieces = Pieces::new(input, options);
+    let mut pieces = Pieces::new(input, stream_options(limits));
     let written = loop {
         if live
             && pieces.waiting()
@@ -79,13 +111,10 @@ fn each_value(
         let piece = match pieces.next() {
             None => break Ok(()),
             Some(Ok(piece)) => piece,
-            Some(Err(haus::Error::Syntax(e))) => {
+            Some(Err(e)) => {
                 let _ = out.flush();
-                let renderer = output::renderer(output::colored(color, &stderr()));
-                output::eprint(&format!("{}\n", Diagnostic::syntax(&e, None).render(&name, &renderer)));
-                return Status::Invalid;
+                return unread(&e, &name, color);
             }
-            Some(Err(e)) => return output::fail(format!("cannot read {name}: {e}")),
         };
         if let Err(e) = piece.values.iter().try_for_each(|v| value(&mut out, v)) {
             break Err(e);

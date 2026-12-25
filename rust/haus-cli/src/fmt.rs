@@ -36,7 +36,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
     };
     let mut status = Status::Ok;
     for target in input::collect(&args.paths, is_data) {
-        let name = target.name();
+        let name = output::escaped(&target.name());
         if target.is_schema() {
             status = status.max(output::fail(format!("{name}: schema files are not formatted, only data files")));
             continue;
@@ -46,7 +46,8 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
             status = status.max(stream(&options, &renderer, colored));
             continue;
         }
-        let bytes = match target.read() {
+        // Written back in place: a regular file. Only looked at, whatever the user names.
+        let bytes = match if args.check { target.read() } else { target.read_regular() } {
             Ok(bytes) => bytes,
             Err(e) => {
                 status = status.max(output::fail(format!("cannot read {name}: {e}")));
@@ -72,7 +73,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
                 status = status.max(Status::Invalid);
                 output::print(&format!("{name}\n"))
             }
-            (Target::File(_), false) if drops_comments(text, &options, args.drop_comments) => {
+            (Target::File(_) | Target::Found(_), false) if drops_comments(text, &options, args.drop_comments) => {
                 let layout = if options.style == Style::Compact { "compact" } else { "minimised" };
                 status = status.max(output::fail(format!(
                     "{name}: not rewritten: it has comments, which the {layout} layout drops \
@@ -80,7 +81,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
                 )));
                 Ok(())
             }
-            (Target::File(path), false) => {
+            (Target::File(path) | Target::Found(path), false) => {
                 std::fs::write(path, &formatted).and_then(|()| output::print(&format!("{name}\n")))
             }
             (Target::Failed(..), false) => Ok(()),

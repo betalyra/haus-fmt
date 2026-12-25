@@ -16,7 +16,7 @@
 //! in `node_modules` (spec §13.3, "Installed packages"). Give the packages
 //! a schema imports explicitly, or take them from Cargo.
 
-use crate::files::FileCache;
+use crate::files::{self, FileCache};
 use crate::packages::{Manifest, has_manifest, same_files};
 use crate::sources::{Package, PackageText};
 use crate::{Error, Result, quote, shown};
@@ -181,7 +181,7 @@ impl Explicit {
     /// `package.haus` and `schema.haus`).
     pub fn package(self, dir: impl AsRef<Path>) -> Result<Explicit> {
         let dir = dir.as_ref();
-        let real = dir.canonicalize().map_err(|e| Error::at(dir, ErrorCode::ImportNotFound, e))?;
+        let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), ErrorCode::ImportNotFound, e))?;
         let manifest = Manifest::read(&real)?;
         self.add(manifest, real, false)
     }
@@ -196,15 +196,17 @@ impl Explicit {
     /// spec §13.3).
     pub fn folder(mut self, folder: impl AsRef<Path>) -> Result<Explicit> {
         let given = folder.as_ref();
-        let folder = &given.canonicalize().map_err(|e| Error::at(given, ErrorCode::ImportNotFound, e))?;
-        let entries = fs::read_dir(folder).map_err(|e| Error::at(folder, ErrorCode::ImportNotFound, e))?;
+        let folder =
+            &given.canonicalize().map_err(|e| Error::at(&files::given(given), ErrorCode::ImportNotFound, e))?;
+        let entries =
+            fs::read_dir(folder).map_err(|e| Error::at(&files::given(folder), ErrorCode::ImportNotFound, e))?;
         let mut dirs = vec![];
         for (i, entry) in entries.enumerate() {
             if i >= MAX_FOLDER_ENTRIES {
                 let reason = format!("the folder of packages has more than {MAX_FOLDER_ENTRIES} entries");
-                return Err(Error::at(folder, ErrorCode::TooManyFiles, reason));
+                return Err(Error::at(&files::given(folder), ErrorCode::TooManyFiles, reason));
             }
-            let path = entry.map_err(|e| Error::at(folder, ErrorCode::ImportNotFound, e))?.path();
+            let path = entry.map_err(|e| Error::at(&files::given(folder), ErrorCode::ImportNotFound, e))?.path();
             if has_manifest(&path) {
                 dirs.push(path);
             }
@@ -213,7 +215,7 @@ impl Explicit {
         let last = |path: &Path| path.file_name().map(PathBuf::from).unwrap_or_default();
         for dir in dirs {
             let named = shown(&last(folder).join(last(&dir)));
-            let read = dir.canonicalize().map_err(|e| Error::at(&dir, ErrorCode::ImportNotFound, e));
+            let read = dir.canonicalize().map_err(|e| Error::new(ErrorCode::ImportNotFound, e));
             match read.and_then(|real| Ok((Manifest::read_as(&real, &named)?, real))) {
                 Ok((manifest, real)) => match explicit_version(&real, &mut FileCache::new()) {
                     // Skipped as one with an invalid manifest is (spec §13.3).
@@ -238,14 +240,16 @@ impl Explicit {
     pub fn value(mut self, package: Package) -> Result<Explicit> {
         let name = package.name().to_owned();
         if let Some(given) = self.packages.iter().find(|g| g.manifest.name == name) {
-            let place = package.place();
-            return Err(duplicate((&given.manifest, &shown(&given.dir)), (package.manifest(), &shown(&place))));
+            return Err(duplicate(
+                (&given.manifest, &files::shown_given(&given.dir)),
+                (package.manifest(), &package.shown_place()),
+            ));
         }
         match self.values.iter_mut().find(|v| v.name() == name) {
             // A copy is that package.
             Some(old) if old.same_as(&package) => {}
             Some(old) => {
-                let (a, b) = (shown(&old.place()), shown(&package.place()));
+                let (a, b) = (old.shown_place(), package.shown_place());
                 return Err(duplicate((old.manifest(), &a), (package.manifest(), &b)));
             }
             None => self.values.push(package),
@@ -268,7 +272,7 @@ impl Explicit {
         for given in &self.packages {
             match Package::read(&given.dir) {
                 Ok(package) => values.push(package),
-                Err(e) => unreadable.push((shown(&given.dir), e)),
+                Err(e) => unreadable.push((files::shown_given(&given.dir), e)),
             }
         }
         (values, unreadable)
@@ -279,7 +283,9 @@ impl Explicit {
         if let Some(value) = self.values.iter().find(|v| v.name() == manifest.name) {
             return match same_texts(&dir, &value.text) {
                 true => Ok(self),
-                false => Err(duplicate((value.manifest(), &shown(&value.place())), (&manifest, &shown(&dir)))),
+                false => {
+                    Err(duplicate((value.manifest(), &value.shown_place()), (&manifest, &files::shown_given(&dir))))
+                }
             };
         }
         match self.packages.iter_mut().find(|g| g.manifest.name == manifest.name) {
@@ -288,7 +294,10 @@ impl Explicit {
             Some(given) if given.scanned && !scanned => *given = Given { manifest, dir, scanned },
             Some(given) if !given.scanned && scanned => {}
             Some(given) => {
-                return Err(duplicate((&given.manifest, &shown(&given.dir)), (&manifest, &shown(&dir))));
+                return Err(duplicate(
+                    (&given.manifest, &files::shown_given(&given.dir)),
+                    (&manifest, &files::shown_given(&dir)),
+                ));
             }
             None => self.packages.push(Given { manifest, dir, scanned }),
         }

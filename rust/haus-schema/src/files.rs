@@ -44,10 +44,10 @@ use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, SCHEMA, has_manifest, is
 use crate::{Error, Result, quote, shown};
 use haus::ErrorCode;
 use haus::json::Json;
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, Metadata, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -85,8 +85,9 @@ impl Kind {
 }
 
 /// A file opened and read, or why it wasn't.
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub(crate) enum Opened {
+pub enum Opened {
     /// Not there, or not listed by its directory with that spelling.
     Missing,
     /// A symbolic link, a directory, a FIFO, …: not read.
@@ -100,7 +101,7 @@ pub(crate) enum Opened {
 /// Opens the file at `path` as `kind` says and reads it: a regular file,
 /// within the limit, checked on the opened file.
 pub(crate) fn open(path: &Path, kind: Kind) -> Opened {
-    match unlisted(path, kind) {
+    match unlisted(path, kind, listed) {
         true => Opened::Missing,
         false => read(path, kind.limit()),
     }
@@ -108,7 +109,7 @@ pub(crate) fn open(path: &Path, kind: Kind) -> Opened {
 
 /// Whether `path` is a name the build looks up itself (`kind`) that its
 /// directory doesn't list with that spelling.
-fn unlisted(path: &Path, kind: Kind) -> bool {
+fn unlisted(path: &Path, kind: Kind, listed: impl FnOnce(&Path, &OsStr) -> bool) -> bool {
     kind.named() && !path.parent().zip(path.file_name()).is_some_and(|(dir, name)| listed(dir, name))
 }
 
@@ -123,43 +124,70 @@ pub(crate) fn listed(dir: &Path, name: &OsStr) -> bool {
 /// largest limit, and checks each use's own limit on what it read.
 const MAX_READ: u64 = if MAX_FILE > MAX_MANIFEST { MAX_FILE } else { MAX_MANIFEST };
 
+/// The file at `path`, read as a build reads its files (spec §13.3, "Files
+/// read"): a regular file of at most `limit` bytes, never through a link at
+/// its last name, never blocking. For the command line, whose other files
+/// are read by the same rules.
+#[doc(hidden)]
+pub fn read_regular(path: &Path, limit: u64) -> Opened {
+    read(path, limit)
+}
+
+/// [`read_regular`], opened only: for a file without a limit.
+#[doc(hidden)]
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
+    opened(path).map_err(|why| match why {
+        Opened::Missing => io::Error::from(ErrorKind::NotFound),
+        Opened::Failed(e) => io::Error::other(e),
+        _ => io::Error::other("not a regular file"),
+    })
+}
+
 /// Opens the file at `path` without following a link at its last name, and
 /// reads it: a regular file of at most `limit` bytes, the same file `lstat`
 /// saw, checked on the opened file (spec §13.3, "Files read").
 fn read(path: &Path, limit: u64) -> Opened {
+    opened(path).map_or_else(|why| why, |file| read_opened(file, limit))
+}
+
+/// Opens the file at `path` as [`read`] does; or why it isn't.
+fn opened(path: &Path) -> Result<fs::File, Opened> {
     #[cfg(test)]
     tests::OPENED.with(|o| o.borrow_mut().push(path.to_owned()));
     let before = match fs::symlink_metadata(path) {
         Ok(m) if m.is_file() => m,
         // A link, a directory, a FIFO, a device: never opened.
-        Ok(_) => return Opened::NotRegular,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Opened::Missing,
-        Err(e) => return Opened::Failed(e.to_string()),
+        Ok(_) => return Err(Opened::NotRegular),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(Opened::Missing),
+        Err(e) => return Err(Opened::Failed(e.to_string())),
     };
-    let file = match options().open(path) {
-        Ok(file) => file,
+    match options().open(path) {
+        Ok(file) => regular(file, |meta| same_file(&before, meta)),
         // Replaced by a link (ELOOP) or by something else since the check, …
-        Err(e) => {
-            return match fs::symlink_metadata(path) {
-                Ok(m) if !m.is_file() => Opened::NotRegular,
-                _ if e.kind() == ErrorKind::NotFound => Opened::Missing,
-                _ => Opened::Failed(e.to_string()),
-            };
-        }
-    };
-    read_opened(file, |meta| same_file(&before, meta), limit)
+        Err(e) => Err(match fs::symlink_metadata(path) {
+            Ok(m) if !m.is_file() => Opened::NotRegular,
+            _ if e.kind() == ErrorKind::NotFound => Opened::Missing,
+            _ => Opened::Failed(e.to_string()),
+        }),
+    }
 }
 
-/// Reads the file opened, `file`: a regular file, the one checked before
-/// (`same`, on its metadata), of at most `limit` bytes.
-fn read_opened(file: fs::File, same: impl FnOnce(&Metadata) -> bool, limit: u64) -> Opened {
+/// The file opened, `file`, if it is a regular file, the one checked before
+/// (`same`, on its metadata).
+fn regular(file: fs::File, same: impl FnOnce(&Metadata) -> bool) -> Result<fs::File, Opened> {
+    match file.metadata() {
+        Ok(meta) if meta.is_file() && same(&meta) => Ok(file),
+        Ok(_) => Err(Opened::NotRegular),
+        Err(e) => Err(Opened::Failed(e.to_string())),
+    }
+}
+
+/// Reads the regular file opened, `file`, of at most `limit` bytes.
+fn read_opened(file: fs::File, limit: u64) -> Opened {
     let meta = match file.metadata() {
         Ok(meta) => meta,
         Err(e) => return Opened::Failed(e.to_string()),
     };
-    if !meta.is_file() || !same(&meta) {
-        return Opened::NotRegular;
-    }
     if meta.len() > limit {
         return Opened::TooLarge(meta.len());
     }
@@ -242,15 +270,34 @@ fn within(opened: Opened, kind: Kind) -> Opened {
 /// size limit. [`Schema::load`](crate::Schema::load) makes one for each
 /// schema, with the build's root, which messages show paths relative to; a
 /// [`Locator`] reads `package.json` files through it.
+///
+/// What an import names is looked up once too, and each directory is listed
+/// once: a schema may import from one file thousands of times, next to
+/// thousands of other files.
 #[derive(Debug, Default)]
 pub struct FileCache {
     /// By real path; a file that isn't there by the path it was looked for at.
     opened: HashMap<PathBuf, Opened>,
     /// The `package.json` files parsed, by real path: `null` if not valid JSON.
     json: HashMap<PathBuf, Rc<Json>>,
+    /// The names of the directories listed.
+    listings: HashMap<DirId, Rc<Names>>,
+    /// What imports name, by where they are looked up from and the module as written.
+    resolved: HashMap<(Option<PathBuf>, String), Source>,
     /// The real path of the build's root (spec §13.3, "The root"), if known.
     root: Option<PathBuf>,
 }
+
+/// The names a directory lists.
+type Names = HashSet<OsString>;
+
+/// Which directory a listing is of: on Unix the device and inode of the
+/// handle it was read through, so that a directory put in another's place is
+/// never taken for it.
+#[cfg(unix)]
+type DirId = (u64, u64);
+#[cfg(not(unix))]
+type DirId = PathBuf;
 
 impl FileCache {
     pub fn new() -> FileCache {
@@ -266,6 +313,13 @@ impl FileCache {
         self.root = Some(root);
     }
 
+    /// For reading the package in `dir` (a real path) before a build has a
+    /// root: messages show paths relative to the directory above it
+    /// (`orders/package.haus`, see [`given`]).
+    pub(crate) fn of_package(dir: &Path) -> FileCache {
+        FileCache { root: dir.parent().map(Path::to_owned), ..FileCache::default() }
+    }
+
     /// A path, for a message: relative to the build's root if it is known
     /// (`common.schema.haus`, `../vendor/x`), so that messages don't show
     /// the directories above it (spec §13.3, "The root").
@@ -276,13 +330,46 @@ impl FileCache {
         }
     }
 
+    /// What the import `module` names, looked up from `from`: found by
+    /// `find` the first time, with every check, and the same after that.
+    pub(crate) fn once(
+        &mut self,
+        from: Option<&Path>,
+        module: &str,
+        find: impl FnOnce(&mut FileCache) -> Result<Source>,
+    ) -> Result<Source> {
+        let key = (from.map(Path::to_owned), module.to_owned());
+        if let Some(source) = self.resolved.get(&key) {
+            return Ok(source.clone());
+        }
+        let source = find(self)?;
+        self.resolved.insert(key, source.clone());
+        Ok(source)
+    }
+
+    /// The names the directory at `dir` lists; None if it can't be listed, or not to the end.
+    #[cfg(unix)]
+    fn list(&mut self, dir: &Path) -> Option<Rc<Names>> {
+        handle::list(&handle::open_dir(dir).ok()?, self)
+    }
+
+    /// The names the directory at `dir` lists; None if it can't be listed, or not to the end.
+    #[cfg(not(unix))]
+    fn list(&mut self, dir: &Path) -> Option<Rc<Names>> {
+        if let Some(names) = self.listings.get(dir) {
+            return Some(names.clone());
+        }
+        let names: Names = fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name()).ok()).collect::<Option<_>>()?;
+        Some(self.listings.entry(dir.to_owned()).or_insert(Rc::new(names)).clone())
+    }
+
     pub(crate) fn open(&mut self, path: &Path, kind: Kind) -> Opened {
         self.opened_at(path, kind).1
     }
 
     /// The file at `path`, read as `kind` says, and the path it is cached by.
     fn opened_at(&mut self, path: &Path, kind: Kind) -> (PathBuf, Opened) {
-        if unlisted(path, kind) {
+        if unlisted(path, kind, |dir, name| self.list(dir).is_some_and(|names| names.contains(name))) {
             return (path.to_owned(), Opened::Missing);
         }
         // Never through a link at its last name (checked again on the opened file).
@@ -321,12 +408,12 @@ impl FileCache {
     /// The manifest of the package in `dir` (a real path), and its text.
     pub(crate) fn manifest(&mut self, dir: &Path) -> Result<(Manifest, String)> {
         let opened = self.open(&dir.join(MANIFEST), Kind::Manifest);
-        manifest(dir, &self.shown(dir), opened)
+        manifest(&self.shown(dir), opened)
     }
 
     /// A schema file's text: a package's `schema.haus`, or a file outside
     /// packages at its real path. `missing` says why a missing one is missing.
-    pub(crate) fn schema(&mut self, path: &Path, kind: Kind, missing: impl FnOnce() -> String) -> Result<String> {
+    pub(crate) fn schema(&mut self, path: &Path, kind: Kind, missing: impl FnOnce() -> String) -> Result<Rc<str>> {
         let opened = self.open(path, kind);
         self.schema_text(path, kind, opened, missing)
     }
@@ -335,7 +422,7 @@ impl FileCache {
     /// which [`handle::walk`] reached and opened as `last`: read from that
     /// handle, unless the file was read already.
     #[cfg(unix)]
-    fn schema_walked(&mut self, path: &Path, last: handle::Last, missing: impl FnOnce() -> String) -> Result<String> {
+    fn schema_walked(&mut self, path: &Path, last: handle::Last, missing: impl FnOnce() -> String) -> Result<Rc<str>> {
         let opened = match self.opened.get(path) {
             Some(opened) => opened.clone(),
             None => {
@@ -350,9 +437,16 @@ impl FileCache {
     }
 
     /// A schema file's text, from the file at `path` opened as `opened`.
-    fn schema_text(&self, path: &Path, kind: Kind, opened: Opened, missing: impl FnOnce() -> String) -> Result<String> {
+    fn schema_text(
+        &self,
+        path: &Path,
+        kind: Kind,
+        opened: Opened,
+        missing: impl FnOnce() -> String,
+    ) -> Result<Rc<str>> {
         match opened {
-            Opened::Read(bytes) => String::from_utf8(bytes.to_vec())
+            Opened::Read(bytes) => std::str::from_utf8(&bytes)
+                .map(Rc::from)
                 .map_err(|_| Error::new(ErrorCode::InvalidUtf8, format!("{} is not UTF-8 text", self.shown(path)))),
             Opened::Missing => Err(not_found(missing())),
             Opened::NotRegular if kind == Kind::PackageSchema => {
@@ -364,6 +458,18 @@ impl FileCache {
             Opened::Failed(e) => Err(not_found(format!("{}: {e}", self.shown(path)))),
         }
     }
+}
+
+/// A directory given to a build before it has a root, for a message:
+/// relative to the directory above it, never absolute (spec §13.3,
+/// packages.root.relative-messages).
+pub(crate) fn given(dir: &Path) -> PathBuf {
+    dir.file_name().map_or_else(|| dir.to_owned(), PathBuf::from)
+}
+
+/// [`given`], as shown.
+pub(crate) fn shown_given(dir: &Path) -> String {
+    shown(&given(dir))
 }
 
 /// `path` relative to the directory `base` (both absolute): `x`,
@@ -379,9 +485,9 @@ pub(crate) fn relative(base: &Path, path: &Path) -> PathBuf {
     }
 }
 
-/// The manifest at `dir/package.haus` (`dir` shown as `shown_dir`), opened: checked (spec §13.3).
-pub(crate) fn manifest(dir: &Path, shown_dir: &str, opened: Opened) -> Result<(Manifest, String)> {
-    let path = dir.join(MANIFEST);
+/// The manifest `package.haus` of the directory shown as `shown_dir`, opened: checked (spec §13.3).
+pub(crate) fn manifest(shown_dir: &str, opened: Opened) -> Result<(Manifest, String)> {
+    let path = PathBuf::from(format!("{}{MANIFEST}", with_separator(shown_dir)));
     let invalid = |reason: String| Error::at(&path, ErrorCode::PackageManifest, reason);
     match opened {
         Opened::Read(bytes) => {
@@ -411,12 +517,13 @@ fn with_separator(dir: &str) -> String {
 }
 
 /// A schema file an import names, read.
+#[derive(Debug, Clone)]
 pub(crate) struct Source {
     /// Its real path: two imports reach the same file when it is the same.
     pub path: PathBuf,
-    pub text: String,
+    pub text: Rc<str>,
     /// The package, for a package's `schema.haus`.
-    pub package: Option<Found>,
+    pub package: Option<Rc<Found>>,
 }
 
 /// A package, with its manifest checked.
@@ -441,6 +548,11 @@ pub(crate) fn package(
     from: Option<&Path>,
     files: &mut FileCache,
 ) -> Result<Source> {
+    files.once(from, name, |files| locate(packages, name, from, files))
+}
+
+/// [`package`], looked up.
+fn locate(packages: &dyn Locator, name: &str, from: Option<&Path>, files: &mut FileCache) -> Result<Source> {
     let location = packages.locate_in(name, from, files)?;
     if let Some(value) = &location.value {
         return value_package(&location.dir, name, value);
@@ -463,7 +575,7 @@ fn value_package(dir: &Path, name: &str, value: &crate::sources::PackageText) ->
         return Err(not_found(format!("the package given names itself {}, not {name}", quote(&manifest.name))));
     }
     let found = Found { manifest, dir: dir.to_owned(), manifest_text: value.manifest.clone() };
-    Ok(Source { path: dir.join(SCHEMA), text: value.schema.clone(), package: Some(found) })
+    Ok(Source { path: dir.join(SCHEMA), text: value.schema.as_str().into(), package: Some(Rc::new(found)) })
 }
 
 /// The package in `dir`, which must be called `name`, with `version` from its package manager.
@@ -495,7 +607,7 @@ fn open_package(dir: &Path, name: &str, version: Option<&str>, files: &mut FileC
     let shown_dir = files.shown(&dir);
     let text = files
         .schema(&path, Kind::PackageSchema, || format!("{name} has no {SCHEMA} next to its manifest ({shown_dir})"))?;
-    Ok(Source { path, text, package: Some(Found { manifest, dir, manifest_text }) })
+    Ok(Source { path, text, package: Some(Rc::new(Found { manifest, dir, manifest_text })) })
 }
 
 /// The file `module` (`./common`, `../shared/money`, a path of grammar
@@ -530,6 +642,12 @@ pub(crate) fn file(module: &str, from: Option<&Path>, package: Option<&str>, fil
         let reason = format!("the schema of {name} can't import files, only packages by name");
         return Err(Error::new(ErrorCode::PackagePath, reason));
     }
+    files.once(from.parent(), module, |files| walk_to(module, from, files))
+}
+
+/// [`file`], looked up: every check but whether the importing file, at
+/// `from`, may import files.
+fn walk_to(module: &str, from: &Path, files: &mut FileCache) -> Result<Source> {
     // `..` only at the start (grammar `path`): from the real directory of the
     // importing file, going up is the same on the text and on the file system.
     let names: Vec<&str> = module.split('/').filter(|n| *n != ".").collect();
@@ -578,11 +696,6 @@ pub(crate) fn file(module: &str, from: Option<&Path>, package: Option<&str>, fil
 /// The hint for `import-outside-root`.
 const ROOT_HINT: &str = "Give the build a root option that contains both files (the directory of the schema file \
                          it starts from is the root by default), or import a schema package by its name.";
-
-/// The names `dir` lists; None if it can't be listed, or not to the end.
-fn list(dir: &Path) -> Option<Vec<std::ffi::OsString>> {
-    fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name()).ok()).collect()
-}
 
 /// The messages of the walk down a relative import's names: `wanted` is the
 /// path it was walking to.
@@ -634,7 +747,7 @@ mod walked {
 /// followed: opening it in its parent's handle fails.
 #[cfg(unix)]
 mod handle {
-    use super::{FileCache, Opened, walked};
+    use super::{FileCache, Names, Opened, walked};
     use crate::Result;
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::{File, Metadata};
@@ -643,6 +756,7 @@ mod handle {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
 
     /// The file a walk reached, opened (with the device and inode `fstatat`
     /// saw before it was opened), or why it wasn't; not read yet, so that
@@ -660,9 +774,8 @@ mod handle {
             #[cfg(not(test))]
             let _ = path;
             match self {
-                Last::File(file, id) => {
-                    super::read_opened(file, |meta: &Metadata| (meta.dev(), meta.ino()) == id, limit)
-                }
+                Last::File(file, id) => super::regular(file, |meta: &Metadata| (meta.dev(), meta.ino()) == id)
+                    .map_or_else(|why| why, |file| super::read_opened(file, limit)),
                 Last::Not(opened) => opened,
             }
         }
@@ -681,7 +794,7 @@ mod handle {
     }
 
     /// The directory at `path`, a real path, opened.
-    fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+    pub(super) fn open_dir(path: &Path) -> io::Result<OwnedFd> {
         let path = c_name(path.as_os_str())?;
         // SAFETY: `path` is a NUL-terminated string that outlives the call.
         owned(unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) })
@@ -757,9 +870,22 @@ mod handle {
         ))
     }
 
-    /// The names the directory `dir` lists, read through its handle; None if
-    /// it can't be listed, or not to the end.
-    fn list(dir: &OwnedFd) -> Option<Vec<OsString>> {
+    /// The names the directory `dir` lists, read once for a build, through
+    /// its handle; None if it can't be listed, or not to the end.
+    pub(super) fn list(dir: &OwnedFd, files: &mut FileCache) -> Option<Rc<Names>> {
+        let id = id(&stat_at(dir, OsStr::new(".")).ok()?);
+        if let Some(names) = files.listings.get(&id) {
+            return Some(names.clone());
+        }
+        let names = Rc::new(read_names(dir)?);
+        files.listings.insert(id, names.clone());
+        Some(names)
+    }
+
+    /// [`list`], read from the directory.
+    fn read_names(dir: &OwnedFd) -> Option<Names> {
+        #[cfg(test)]
+        super::tests::LISTED.with(|n| n.set(n.get() + 1));
         // A handle of its own, at the start of the directory, which the stream takes.
         let own = open_at(dir, OsStr::new("."), libc::O_RDONLY | libc::O_DIRECTORY).ok()?.into_raw_fd();
         // SAFETY: `own` is an open directory descriptor; a stream made of it owns it from then on.
@@ -769,7 +895,7 @@ mod handle {
             unsafe { libc::close(own) };
             return None;
         }
-        let mut names = vec![];
+        let mut names = Names::new();
         let complete = loop {
             let cleared = clear_errno();
             // SAFETY: `stream` is an open directory stream, used by this thread only.
@@ -781,7 +907,7 @@ mod handle {
             // SAFETY: the `d_name` of an entry `readdir` returned is a NUL-terminated
             // string, valid until the next call on the stream.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-            names.push(OsString::from_vec(name.to_bytes().to_vec()));
+            names.insert(OsString::from_vec(name.to_bytes().to_vec()));
         };
         // SAFETY: the stream is open, and closed once (which closes `own`).
         unsafe { libc::closedir(stream) };
@@ -791,15 +917,15 @@ mod handle {
     /// The path `names` lead to from the real directory `dir`, walked as
     /// [`super`]'s `walk` describes, by handle; and the file at its end,
     /// opened in its directory's handle.
-    pub(crate) fn walk(dir: &Path, names: &[String], files: &FileCache) -> Result<(PathBuf, Last)> {
+    pub(crate) fn walk(dir: &Path, names: &[String], files: &mut FileCache) -> Result<(PathBuf, Last)> {
         let wanted = names.iter().fold(dir.to_owned(), |path, name| path.join(name));
         let mut handle = open_dir(dir).map_err(|e| walked::failed(files, &wanted, e))?;
         let mut at = dir.to_owned();
         for (i, name) in names.iter().enumerate() {
-            let Some(listed) = list(&handle) else {
+            let Some(listed) = list(&handle, files) else {
                 return Err(walked::unlistable(files, &wanted, &at));
             };
-            if !listed.iter().any(|n| n == name.as_str()) {
+            if !listed.contains(OsStr::new(name)) {
                 return Err(walked::unspelled(files, &wanted, name));
             }
             at.push(name);
@@ -879,14 +1005,14 @@ fn is_link(meta: &Metadata) -> bool {
 /// §13.3, packages.files.walk-by-handle; the file opened is still checked to
 /// be a regular file). On Unix, [`handle::walk`] walks by handle.
 #[cfg(not(unix))]
-fn walk(dir: &Path, names: &[String], files: &FileCache) -> Result<PathBuf> {
+fn walk(dir: &Path, names: &[String], files: &mut FileCache) -> Result<PathBuf> {
     let wanted = names.iter().fold(dir.to_owned(), |path, name| path.join(name));
     let mut at = dir.to_owned();
     for (i, name) in names.iter().enumerate() {
-        let Some(listed) = list(&at) else {
+        let Some(listed) = files.list(&at) else {
             return Err(walked::unlistable(files, &wanted, &at));
         };
-        if !listed.iter().any(|n| n == name.as_str()) {
+        if !listed.contains(OsStr::new(name)) {
             return Err(walked::unspelled(files, &wanted, name));
         }
         at.push(name);
@@ -906,15 +1032,15 @@ fn walk(dir: &Path, names: &[String], files: &FileCache) -> Result<PathBuf> {
 /// `root`, the root included, each a package's when it lists `package.haus`.
 /// One that can't be listed can't show whether it is a package's: the import
 /// fails (`import-not-found`), never passes as one outside a package.
-fn in_package(path: &Path, root: Option<&Path>, files: &FileCache) -> Result<()> {
+fn in_package(path: &Path, root: Option<&Path>, files: &mut FileCache) -> Result<()> {
     for dir in path.ancestors().skip(1).take_while(|d| root.is_none_or(|root| d.starts_with(root))) {
-        let Some(names) = list(dir) else {
+        let Some(names) = files.list(dir) else {
             return Err(not_found(format!(
                 "whether {} is a package's directory can't be checked (it can't be listed); it is not read",
                 files.shown(dir)
             )));
         };
-        if names.iter().any(|n| n == MANIFEST) {
+        if names.contains(OsStr::new(MANIFEST)) {
             let (path, dir) = (files.shown(path), files.shown(dir));
             let reason = format!("{path} is in the package directory {dir}: import the package by its name");
             return Err(Error::new(ErrorCode::PackagePath, reason));
@@ -932,7 +1058,7 @@ pub(crate) fn root_path(path: &Path) -> Result<PathBuf> {
 
 /// The text of the root schema file `path`, whose real path is `real`
 /// ([`root_path`]). A package's `schema.haus` is read as one.
-pub(crate) fn read_root(path: &Path, real: &Path, files: &mut FileCache) -> Result<String> {
+pub(crate) fn read_root(path: &Path, real: &Path, files: &mut FileCache) -> Result<Rc<str>> {
     let kind = match is_package_schema(real) {
         true => Kind::PackageSchema,
         false => Kind::Schema,
@@ -1039,12 +1165,14 @@ fn too_large(path: &str, size: u64) -> Error {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::path::{Path, PathBuf};
 
     thread_local! {
         /// Every file opened on this thread, in order.
         pub(crate) static OPENED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
+        /// How many directories were listed on this thread for a [`super::FileCache`].
+        pub(crate) static LISTED: Cell<usize> = const { Cell::new(0) };
     }
 
     /// A file imported by two files is read once, by its real path (spec
@@ -1065,6 +1193,34 @@ pub(crate) mod tests {
         let opened = OPENED.with(|o| o.borrow().clone());
         let x_opens = opened.iter().filter(|p| p.canonicalize().ok().as_ref() == Some(&x)).count();
         assert_eq!(x_opens, 1, "{opened:?}");
+    }
+
+    /// What an import names is looked up once for a build, however many
+    /// imports name it, and each directory is listed once, for all the files
+    /// in it, for spelling and to see that it is no package's: 100 imports
+    /// of `./sub/x`, then one of `./sub/y`, list the root and `sub`.
+    #[cfg(unix)]
+    #[test]
+    fn imports_are_looked_up_once() {
+        use crate::{NoImports, Schema, Sources};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let types = |n: usize| (0..n).map(|i| format!("type T{i} = Int\n")).collect::<String>();
+        fs::write(sub.join("x.schema.haus"), types(100)).unwrap();
+        fs::write(sub.join("y.schema.haus"), "type Y = Int").unwrap();
+        let imports: String = (0..100).map(|i| format!("import ./sub/x (T{i})\n")).collect();
+        let entry = dir.path().join("a.schema.haus");
+        fs::write(&entry, imports + "import ./sub/y (Y)\ntype A = { t: T99, y: Y }").unwrap();
+        let counted = |load: &dyn Fn()| {
+            OPENED.with(|o| o.borrow_mut().clear());
+            LISTED.set(0);
+            load();
+            (OPENED.with(|o| o.borrow().len()), LISTED.get())
+        };
+        assert_eq!(counted(&|| drop(Schema::load(&entry, &NoImports).unwrap())), (3, 2));
+        assert_eq!(counted(&|| drop(Sources::read(&entry).unwrap())), (3, 2));
     }
 
     /// Loads `app/a.schema.haus`, which imports `./sub/x`, with `swap` run

@@ -267,3 +267,80 @@ fn shared_parts_expand_only_within_the_node_limit() {
 fn dag_text(levels: usize) -> String {
     haus::to_string(&Dag::new(levels)).unwrap()
 }
+
+/// A value of a type with a rule is encoded to check the rule, then written
+/// as JSON: only what is written counts, once.
+#[test]
+fn a_value_checked_by_its_rule_counts_once() {
+    struct Short;
+    impl haus::Ruled for Short {
+        const ID: &'static str = "./test#Short";
+        fn check(value: &Value) -> Result<(), String> {
+            (value.size() <= 4).then_some(()).ok_or_else(|| "too many".to_owned())
+        }
+    }
+    struct Shorts(Vec<Vec<u8>>);
+    impl ToJson for Shorts {
+        fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
+            json::ser::array(&self.0, e, json::ser::ruled::<Short, _>)
+        }
+    }
+    /// The same, its rules checked before any of it is written.
+    struct Checked(Vec<u8>);
+    impl ToJson for Checked {
+        fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
+            self.0.to_json_with(json::ser::rules_checked(&self.0, e)?)
+        }
+    }
+    let budget = |max: usize| Encoder::new(&Limits { max_nodes: max, ..Limits::default() });
+    // An array of three arrays of three numbers: 1 + 3 · 4 values.
+    let value = Shorts(vec![vec![1, 2, 3]; 3]);
+    assert_eq!(json::to_string_with(&value, budget(13)).unwrap(), "[[1,2,3],[1,2,3],[1,2,3]]");
+    assert_eq!(json::to_string_with(&value, budget(12)).unwrap_err().code, ErrorCode::TooManyNodes);
+    assert!(json::to_string_with(&Checked(vec![1, 2, 3]), budget(4)).is_ok());
+    assert_eq!(json::to_string_with(&Checked(vec![1, 2, 3]), budget(3)).unwrap_err().code, ErrorCode::TooManyNodes);
+}
+
+/// A codec whose code encodes values of its own doesn't start the count of
+/// the encoding around it again: a value whose parts are shared still ends
+/// at the node limit (spec §7, §9.8).
+#[test]
+fn an_encoding_inside_a_codec_leaves_the_count_around_it() {
+    struct Text;
+    impl haus::Codec for Text {
+        const ID: &'static str = "./test#Text";
+        type Base = String;
+        type Target = u8;
+        type Error = String;
+        fn decode(base: String) -> Result<u8, String> {
+            haus::from_str(&base).map_err(|e| e.to_string())
+        }
+        fn encode(value: &u8) -> String {
+            // By each way to encode: with a text written, and without.
+            assert_eq!(haus::canonical(&value.encode().unwrap()), json::to_string(value).unwrap());
+            haus::to_string(value).unwrap()
+        }
+    }
+    /// Encodes by hand, with an encoding of its own inside.
+    struct ByHand(u8);
+    impl Encode for ByHand {
+        fn encode_with(&self, e: Encoder) -> Result<Value, EncodeError> {
+            e.string(&haus::to_string(&self.0)?)
+        }
+    }
+    let budget = |max: usize| Encoder::new(&Limits { max_nodes: max, ..Limits::default() });
+    // An array of nine is ten values.
+    let coded: Vec<haus::Coded<Text>> = (0..9).map(haus::Coded).collect();
+    let by_hand: Vec<ByHand> = (0..9).map(ByHand).collect();
+    let results = |max: usize| {
+        [
+            haus::to_string_with(&coded, budget(max)),
+            json::to_string_with(&coded, budget(max)),
+            haus::to_string_with(&by_hand, budget(max)),
+        ]
+    };
+    assert!(results(10).iter().all(Result::is_ok), "{:?}", results(10));
+    for result in results(9) {
+        assert_eq!(result.unwrap_err().code, ErrorCode::TooManyNodes);
+    }
+}
