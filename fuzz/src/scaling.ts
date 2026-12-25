@@ -77,11 +77,13 @@ export interface Cell {
   readonly expect?: readonly string[]
   /** An input past a limit, or past the load budget of the design, may be refused: with one of `LIMITS`. */
   readonly refusable?: boolean
+  /** The stack of the runner's main thread, in KiB, for the bindings that read on it (matrix.ts, `OWN_STACK`). */
+  readonly stackKb?: number
 }
 
 /** The codes of a clean refusal: a limit, never a mistake in the input (spec §17). */
 export const LIMITS: ReadonlySet<string> = new Set([
-  "type-too-deep", "rule-too-large", "growing-recursion", "step-budget", "nesting-too-deep", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
+  "type-too-deep", "rule-too-large", "schema-too-large", "growing-recursion", "step-budget", "nesting-too-deep", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
 ])
 
 /** `construct/shape/op`, and the variant. */
@@ -200,6 +202,10 @@ export const CELLS: readonly Cell[] = [
     gen: (n) => ({ schema: `${rep(n, (i) => `type R${i} = { f${i}: Int }\n`)}type Root = { ${rep(n, (i) => `...R${i}`, ", ")} }\n` }),
   },
   { construct: "spread", shape: "deep", op: "schema-load", about: "n nested records, each with a spread", sizes: DEEP, refusable: true, gen: (n) => ({ schema: `type R = { x: Int }\ntype Root = ${nested(n, "{ ...R, a: ", " }", "Int")}\n` }) },
+  {
+    construct: "spread", shape: "fan", op: "rule-load", variant: "warnings", about: "n types that spread the cases of a type with a rule: a warning each, 200 of them reported", sizes: [1000, 16_000, 24_000],
+    gen: (n) => ({ schema: `${intRule("a >= 0")}${rep(n, (i) => `type S${i} = closed < ...T >\n`)}` }),
+  },
 
   // ── generic
   {
@@ -244,6 +250,11 @@ export const CELLS: readonly Cell[] = [
   // ── import
   {
     construct: "import", shape: "chain", op: "schema-load", about: "n files, each importing the next", sizes: [16, 512, 1024], refusable: true,
+    gen: (n) => ({ tree: { entry: "f0.schema.haus", files: Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}.schema.haus`, i + 1 < n ? `import ./f${i + 1} (T${i + 1})\ntype T${i} = { x: T${i + 1} }\n` : `type T${i} = { x: Int }\n`])) } }),
+  },
+  {
+    // 256 files are the most a schema may have. 1 MiB is what the main thread has on Windows.
+    construct: "import", shape: "chain", op: "schema-load", variant: "small-stack", about: "n files, each importing the next, on a stack of 1 MiB", sizes: [125, 250, 250], stackKb: 1024,
     gen: (n) => ({ tree: { entry: "f0.schema.haus", files: Object.fromEntries(Array.from({ length: n }, (_, i) => [`f${i}.schema.haus`, i + 1 < n ? `import ./f${i + 1} (T${i + 1})\ntype T${i} = { x: T${i + 1} }\n` : `type T${i} = { x: Int }\n`])) } }),
   },
   {
@@ -310,7 +321,7 @@ export const CELLS: readonly Cell[] = [
       schema: `${costly(n)}type T = closed < ${rep(n, (i) => `C${i} Int8`, " | ")} >\n  by "x"\n${rep(n, (i) => `  where C${i}(a): h(a) >= -600000\n`)}  ok C0(0)\n  bad C0(1)\n`,
     }),
   },
-  { construct: "function", shape: "diamond", op: "rule-load", about: "f_i(x) = f_(i-1)(x) + f_(i-1)(x)", sizes: [8, 2048, 16_384], refusable: true, gen: (n) => ({ schema: `${doubling(n)}${stringRule(`f${n}(len(s)) == 1`)}` }) },
+  { construct: "function", shape: "diamond", op: "rule-load", about: "f_i(x) = f_(i-1)(x) + f_(i-1)(x); past 38 of them the sum may leave 64 bits", sizes: [8, 2048, 16_384], expect: ["ok", "rule-invalid"], refusable: true, gen: (n) => ({ schema: `${doubling(n)}${stringRule(`f${n}(len(s)) == 1`)}` }) },
   {
     construct: "function", shape: "diamond", op: "check", about: "64·n values under a condition of about n nodes", sizes: [125, 4000, 4000], refusable: true,
     gen: (n) => ({ schema: `${costly(n)}${intRule("h(a) >= -600000")}type Root = Array T\n`, data: array(64 * n, () => "T(1)") }),
@@ -333,6 +344,18 @@ export const CELLS: readonly Cell[] = [
   { construct: "pattern", shape: "diamond", op: "rule-load", about: "p_i = p_(i-1) p_(i-1)", sizes: [8, 2048, 16_384], refusable: true, gen: (n) => ({ schema: `pattern p0 = "a"\n${steps(n, (i, b) => `pattern p${i} = p${b} p${b}\n`)}${stringRule(`s is p${n}`)}` }) },
   { construct: "pattern", shape: "wide", op: "rule-load", about: "one alternation of n patterns", sizes: [125, 8000, 16_000], refusable: true, gen: (n) => ({ schema: `${rep(n, (i) => `pattern p${i} = "${run(i)}"\n`)}${stringRule(`s is ${rep(n, (i) => `p${i}`, " | ")}`)}` }) },
   { construct: "pattern", shape: "deep", op: "rule-load", about: "a pattern in n parentheses", sizes: DEEP, refusable: true, gen: (n) => ({ schema: stringRule(`s is ${nested(n, "(", ")", '"a"')}`) }) },
+  {
+    construct: "pattern", shape: "fan", op: "rule-load", variant: "messages", about: "n types use a pattern of n conditions, each with a message of 512 characters", sizes: [32, 512, 1024], refusable: true,
+    gen: (n) => ({ schema: `pattern p = {x: "a"*} where ${rep(n, (i) => `len(x) >= 0 otherwise "${String(i).padStart(512, "m")}"`, ", ")}\n${rep(n, (i) => stringRule("s is p", `T${i}`))}` }),
+  },
+  {
+    construct: "pattern", shape: "wide", op: "rule-load", variant: "captures", about: "a pattern of n captures and n conditions that read none", sizes: [16, 4096, 16_384], refusable: true,
+    gen: (n) => ({ schema: `pattern p = ${rep(n, (i) => `{x${i}: "a"}`, " ")} where ${rep(n, () => "1 < 2", ", ")}\n${stringRule("s is p")}` }),
+  },
+  {
+    construct: "pattern", shape: "deep", op: "rule-load", variant: "quotes", about: 'n parentheses after `""""`, which is two strings: a reader that takes `"""` for a block string doesn\'t see them', sizes: DEEP, refusable: true,
+    gen: (n) => ({ schema: `pattern p = """"\ntype R = ${nested(n, "(", ")", "Int")}\n` }),
+  },
 
   // ── chars
   {
@@ -382,18 +405,33 @@ export const CELLS: readonly Cell[] = [
     construct: "binder", shape: "deep", op: "rule-load", about: "A(A(…)), n deep", sizes: DEEP, expect: ["rule-invalid"], refusable: true,
     gen: (n) => ({ schema: `type A = closed < A A >\n  by "x"\n  where ${nested(n, "A(", ")", "_")}: 1 == 1\n  ok A(A)\n  bad A\n` }),
   },
+  {
+    construct: "binder", shape: "wide", op: "rule-load", variant: "conditions", about: "a binder of n names and n conditions that read none", sizes: [250, 16_000, 32_000], refusable: true,
+    gen: (n) => ({ schema: `type T = closed < T ${rep(n, () => "Int8", " ")} >\n  by "x"\n  where T(${rep(n, (i) => `a${i}`, ", ")}): ${rep(n, () => "1 < 2", ", ")}\n  ok T(${rep(n, () => "0", ", ")})\n  bad T(${rep(n, () => "-1", ", ")})\n` }),
+  },
+  {
+    construct: "binder", shape: "chain", op: "check", variant: "unread", about: "one string that the clauses of n nested types name and don't read", sizes: [8, 64, 64], refusable: true,
+    gen: (n) => {
+      const wrap = (k: number, inner: string) => `${rep(k, (i) => `T${k - i}(`)}T0(${inner})${")".repeat(k)}`
+      const rule = (i: number) => `  by "x"\n  where ${wrap(i, "s")}: 1 < 2\n  ok ${wrap(i, '"a"')}\n  bad ${wrap(i, '"x"')}\n`
+      return { schema: `type T0 = closed < T0 String >\n${rule(0)}${steps(n, (i, b) => `type T${i} = closed < T${i} T${b} >\n${rule(i)}`)}type Root = T${n}\n`, data: wrap(n, `"${ab(65_536 * n)}"`) }
+    },
+  },
 
   // ── field
   { construct: "field", shape: "chain", op: "schema-load", about: "N_i = { x: N_(i+1) }", sizes: [250, 16_000, 32_000], gen: (n) => ({ schema: `${rep(n, (i) => `type N${i} = { x: N${i + 1} }\n`)}type N${n} = Int\n` }) },
   { construct: "field", shape: "chain", op: "schema-load", variant: "bottom-up", about: "N_i = { x: N_(i-1) }", sizes: [250, 16_000, 32_000], gen: (n) => ({ schema: `type N0 = Int\n${steps(n, (i, b) => `type N${i} = { x: N${b} }\n`)}` }) },
   { construct: "field", shape: "chain", op: "schema-load", variant: "cycle", about: "N_i = { x: Maybe N_(i+1) }, the last one back to the first", sizes: [250, 16_000, 24_000], gen: (n) => ({ schema: rep(n, (i) => `type N${i} = { x: Maybe N${(i + 1) % n} }\n`) }) },
   { construct: "field", shape: "fan", op: "schema-load", about: "n records with a field of the same type", sizes: [1000, 32_000, 40_000], gen: (n) => ({ schema: rep(n, (i) => `type T${i} = { a: Int }\n`) }) },
+  { construct: "field", shape: "fan", op: "schema-load", variant: "uninhabited", about: "n records that hold themselves: a warning each, 200 of them reported", sizes: [1000, 32_000, 36_000], gen: (n) => ({ schema: rep(n, (i) => `type T${i} = { a: T${i} }\n`) }) },
   { construct: "field", shape: "diamond", op: "schema-load", about: "D_i = { l: D_(i-1), r: D_(i-1) }", sizes: [250, 16_000, 24_000], gen: (n) => ({ schema: `type D0 = Int\n${steps(n, (i, b) => `type D${i} = { l: D${b}, r: D${b} }\n`)}` }) },
   { construct: "field", shape: "wide", op: "schema-load", about: "a record of n fields", sizes: [1125, 36_000, 72_000], gen: (n) => ({ schema: `type R = { ${rep(n, (i) => `f${i}: Int`, ", ")} }\n` }) },
   { construct: "field", shape: "wide", op: "schema-load", variant: "variant", about: "a variant of n tags", sizes: [1125, 36_000, 72_000], gen: (n) => ({ schema: `type V = < ${rep(n, (i) => `T${i}`, " | ")} >\n` }) },
+  { construct: "field", shape: "wide", op: "schema-load", variant: "no-json-form", about: "a variant of n tags without a JSON form, on one line: a warning each, 200 of them reported", sizes: [1000, 32_000, 40_000], gen: (n) => ({ schema: `type V = < ${rep(n, (i) => `T${i} { _tag: Int }`, " | ")} >\n` }) },
   { construct: "field", shape: "wide", op: "decode", about: "64·n records without any of the type's n optional fields", sizes: [32, 4096, 8192], gen: sparse },
   { construct: "field", shape: "wide", op: "decode", variant: "variant", about: "each of a variant's n tags, eight times", sizes: [500, 16_000, 64_000], gen: (n) => ({ schema: `type V = < ${rep(n, (i) => `T${i}`, " | ")} >\ntype Root = Array V\n`, data: array(8 * n, (i) => `T${i % n}`) }) },
   { construct: "field", shape: "wide", op: "all-errors", about: "the same records, checked", sizes: [32, 4096, 8192], gen: sparse },
+  { construct: "field", shape: "wide", op: "all-errors", variant: "unknown", about: "a record with n fields that a type of n others doesn't have: a hint each, 200 of them reported, and \"did you mean\" only for those", sizes: [500, 16_000, 32_000], gen: (n) => ({ schema: `type Root = { ${rep(n, (i) => `f${i}?: Int`, ", ")} }\n`, data: `{ ${rep(n, (i) => `g${i}: 1`, ", ")} }` }) },
   { construct: "field", shape: "wide", op: "json", about: "the same records, written as JSON", sizes: [32, 4096, 8192], gen: sparse },
   { construct: "field", shape: "wide", op: "format", about: "a record of n fields", sizes: [4000, 128_000, 512_000], gen: (n) => ({ data: `{ ${rep(n, (i) => `f${i}: ${i}`, ", ")} }` }) },
   { construct: "field", shape: "wide", op: "hash", about: "a record of n fields, in falling order", sizes: [4000, 128_000, 512_000], gen: (n) => ({ data: `r:${n} ${rep(n, (i) => `k:${Buffer.from(`f${String(n - i).padStart(7, "0")}`).toString("hex")} n:31`, " ")}` }) },
@@ -418,6 +456,8 @@ export const CELLS: readonly Cell[] = [
   { construct: "is", shape: "fan", op: "check", variant: "captures", about: "the same, each with a capture", sizes: [16, 256, 256], refusable: true, gen: (n) => ({ schema: AB + stringRule(rep(n, (i) => `s is {x${i}: c*} "a" c*62`, ", ")), type: "T", argument: true, data: matching(64 * n, 63) }) },
   { construct: "is", shape: "wide", op: "rule-load", about: "a pattern of n positions, all live: the load cost of rules.md §7.8 is n²", sizes: [64, 4096, 8192], refusable: true, cost: (n) => n * n, gen: (n) => ({ schema: AB + stringRule(`s is ${tail(n)}`) }) },
   { construct: "is", shape: "wide", op: "check", about: "a pattern with n live positions on 256·n characters", sizes: [64, 1024, 1024], refusable: true, gen: (n) => ({ schema: AB + stringRule(`s is ${tail(n)}`), type: "T", argument: true, data: matching(256 * n, n - 1) }) },
+  { construct: "is", shape: "fan", op: "rule-load", variant: "lengths", about: "n conditions on one string and n on its length, which each `is` looks at first", sizes: [16, 4096, 16_384], refusable: true, gen: (n) => ({ schema: stringRule(rep(n, (i) => `s is "a"*, len(s) <= ${i + 9}`, ", ")) }) },
+  { construct: "is", shape: "fan", op: "check", variant: "lengths", about: "4096 short strings under n such conditions and n on the length", sizes: [16, 256, 256], refusable: true, cost: (n) => n, gen: (n) => ({ schema: `${stringRule(rep(n, (i) => `s is "a"*, len(s) <= ${i + 9}`, ", "))}type Root = Array T\n`, data: array(4096, () => 'T("a")') }) },
 
   // ── clause
   { construct: "clause", shape: "fan", op: "rule-load", about: "n types with a rule each", sizes: [125, 8000, 8000], gen: (n) => ({ schema: rep(n, (i) => intRule("a >= 0", `T${i}`)) }) },
@@ -432,6 +472,18 @@ export const CELLS: readonly Cell[] = [
   {
     construct: "clause", shape: "wide", op: "check", variant: "texts", about: "n comparisons of two equal strings of 4096·n characters", sizes: [32, 1024, 1024], refusable: true,
     gen: (n) => ({ schema: `type T = closed < T String String >\n  by "x"\n  where T(a, b): ${rep(n, () => "a == b", ", ")}\n  ok T("a", "a")\n  bad T("a", "b")\ntype Root = T\n`, data: `T("${ab(4096 * n)}", "${ab(4096 * n)}")` }),
+  },
+  {
+    construct: "clause", shape: "wide", op: "check", variant: "lengths", about: "n conditions on the length of a string of 4096·n characters", sizes: [32, 1024, 1024], refusable: true,
+    gen: (n) => ({ schema: stringRule(rep(n, () => "len(s) >= 1", ", ")), type: "T", argument: true, data: ab(4096 * n) }),
+  },
+  {
+    construct: "clause", shape: "wide", op: "check", variant: "binders", about: "256 values of n numbers, each number named and read by a condition of its own", sizes: [64, 1024, 1024], refusable: true,
+    gen: (n) => ({ schema: `type T = closed < T ${rep(n, () => "Int8", " ")} >\n  by "x"\n  where T(${rep(n, (i) => `a${i}`, ", ")}): ${rep(n, (i) => `a${i} >= 0`, ", ")}\n  ok T(${rep(n, () => "0", ", ")})\n  bad T(${rep(n, () => "-1", ", ")})\ntype Root = Array T\n`, data: array(256, () => `T(${rep(n, () => "1", ",")})`) }),
+  },
+  {
+    construct: "clause", shape: "wide", op: "check", variant: "captures", about: "4096 short strings under n `is` with a capture each and n conditions that each read one", sizes: [16, 256, 256], refusable: true, cost: (n) => n,
+    gen: (n) => ({ schema: `${stringRule(`${rep(n, (i) => `s is {x${i}: "a"*}`, ", ")}, ${rep(n, (i) => `len(x${i}) >= 0`, ", ")}`)}type Root = Array T\n`, data: array(4096, () => 'T("a")') }),
   },
   { construct: "clause", shape: "deep", op: "rule-load", about: "not not …, n deep", sizes: DEEP, refusable: true, gen: (n) => ({ schema: stringRule(`${"not ".repeat(n)}1 == 1`) }) },
 

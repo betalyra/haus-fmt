@@ -65,6 +65,10 @@
  * - `new-limits`: binders, `chars` unions, parameters and `is` conditions at and past their limits;
  * - `decimal-ext`: comparisons of `Decimal`s with exponents of ±6144 and literals of 1000 characters.
  *
+ * And of the review of the cost-model round (2026-12):
+ * - `quotes`: `"""` in a rule is `""` and the start of a string, no block string. A reader that takes it for one doesn't
+ *   see what follows: types in up to 4000 parentheses, a comment with a character that no file may hold.
+ *
  * Files stay under about 400 KB (grid(200)'s sets, crossed sets and the
  * longest texts are the largest), as every runner reads every batch.
  */
@@ -73,7 +77,7 @@ import type { GenFile, Rng } from "./rule-gen.ts"
 export const HOSTILE = [
   "fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs",
   "budget-uses", "budget-nodes", "wide-sets", "ambig-grid", "empty-readings", "big-numbers", "messages", "deep-chains",
-  "new-limits", "decimal-ext",
+  "new-limits", "decimal-ext", "quotes",
 ] as const
 export type Category = (typeof HOSTILE)[number]
 
@@ -982,6 +986,8 @@ function newLimits(f: File): void {
       for (let i = 1; i <= d; i++) defs.push(`type B${i} = closed < B${i} B${i - 1} >`)
       let bind = "x", ok = "1", bad = "0"
       for (let i = 0; i <= d; i++) { bind = `B${i}(${bind})`; ok = `B${i}(${ok})`; bad = `B${i}(${bad})` }
+      // Past core §7's 256 levels an example is no haus value, and a reader may report that or the binder first (rules.md §7.7).
+      if (d > 250) [ok, bad] = ["1", "0"]
       f.defs.push(`${defs.join("\n")}\n  by "hostile"\n  where ${bind}: x > 0 otherwise "m"\n  ok ${ok}\n  bad ${bad}`)
       return
     }
@@ -1046,6 +1052,21 @@ function decimalExt(f: File): void {
   f.cases.push({ type: "=Many", s: `[${repeat(r.pick([200, 1000]), () => again, ", ")}]` })
 }
 
+/** Quotes in a row, and after them what a reader must still see: too many parentheses, a forbidden character. */
+function quotes(f: File): void {
+  const { r } = f
+  const run = r.pick(['""""', '"""" ""', '"""a"', '"a"""', '""""""', '"" ""'])
+  const depth = r.pick([1, 128, 129, 200, 4000])
+  const hidden = r.pick([
+    () => `type X = ${"(".repeat(depth)}Int${")".repeat(depth)}`,
+    () => `// ${r.pick(["\u202E", "\u2066", "\u0001", "\u007F", "plain", "a \" quote"])}`,
+    () => `/* ${r.pick(["\u202E", "\u0001", "plain", '"""'])} */`,
+  ])()
+  f.defs.push(`pattern p0 = ${run}`, hidden)
+  if (r.chance(0.3)) f.defs.push('pattern p1 = """"') // a block string would end here
+  stringType(f, "T0", ["s is p0"], ["", "a", "aa", '"', "b"])
+}
+
 // ── files ────────────────────────────────────────────────────
 
 const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
@@ -1072,6 +1093,7 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "deep-chains": deepChains,
   "new-limits": newLimits,
   "decimal-ext": decimalExt,
+  quotes,
 }
 
 /** One worst-case file of a category. */
