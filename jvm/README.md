@@ -11,7 +11,7 @@ Two modules, for the JVM and Android:
 | `haus` | the Java library, package `org.hausfmt`; codecs for the official packages' types in `org.hausfmt.ext.money` and `org.hausfmt.ext.geo`, and for std/uuid's in `org.hausfmt.ext.uuid` | nothing |
 | `haus-kotlin` | Kotlin extensions over it, package `org.hausfmt.kotlin` | `haus`, `kotlin-stdlib` |
 
-They follow the [specification](../spec): exact numbers, limits enforced while parsing, error positions in code points, and an error code from the catalogue on every error. The code is Java 17 (bytecode and APIs), built and tested with JDK 25; the Kotlin wrapper targets JVM 17 and calls the Java code, so it is as fast.
+They follow the [specification](../spec): exact numbers, limits enforced while parsing, error positions in code points, and an error code from the catalogue on every error. The code is Java 17 (bytecode and APIs), built and tested with JDK 17 and 25; the Kotlin wrapper targets JVM 17 and calls the Java code, so it is as fast.
 
 ## Java
 

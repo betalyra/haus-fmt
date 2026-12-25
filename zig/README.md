@@ -33,13 +33,18 @@ A C project builds the library from this directory (or takes it from the
 release, built for several targets):
 
 ```sh
-zig build -Doptimize=ReleaseFast                       # zig-out/lib/libhaus.a, zig-out/include/haus.h
-zig build -Doptimize=ReleaseFast -Dlinkage=dynamic     # libhaus.so / .dylib / haus.dll
+zig build -Doptimize=ReleaseSafe                       # zig-out/lib/libhaus.a, zig-out/include/haus.h
+zig build -Doptimize=ReleaseSafe -Dlinkage=dynamic     # libhaus.so / .dylib / haus.dll
 cc app.c $(PKG_CONFIG_PATH=zig-out/lib/pkgconfig pkg-config --cflags --libs haus)
 ```
 
 The static library carries Zig's compiler runtime, so any C toolchain links
 it; it needs no libc.
+
+The released library is built ReleaseSafe, the mode CI tests: where Zig's
+checks catch a bug (an overflow, an index out of bounds), the program stops,
+and ReleaseFast would go on with undefined behaviour. It costs about a quarter
+of the speed, and no size.
 
 ## What is implemented
 
@@ -439,7 +444,8 @@ A tag `zig-vX.Y.Z` (the version of `build.zig.zon`) runs
 [`.github/workflows/zig-release.yml`](../.github/workflows/zig-release.yml): it
 tests, packs `zig/` as `haus-zig-X.Y.Z.tar.gz` (Zig can't fetch a package from
 a subdirectory of a repository) with its hash in the release notes, and attaches
-`libhaus` for Linux (glibc, musl), macOS and Windows, static and shared.
+`libhaus` for Linux (glibc, musl), macOS and Windows, static and shared,
+built ReleaseSafe.
 
 ## Fuzzing
 

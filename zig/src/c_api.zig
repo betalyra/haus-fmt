@@ -18,7 +18,7 @@ const Diagnostic = haus.Diagnostic;
 const Decoded = haus.Decoded;
 const Def = haus.schema.Def;
 
-const allocator = std.heap.smp_allocator;
+const allocator = if (@import("c_options").malloc) std.heap.c_allocator else std.heap.smp_allocator;
 
 pub const HAUS_OK: c_int = 0;
 /// A mistake with a code of spec §17: see the `haus_error`.

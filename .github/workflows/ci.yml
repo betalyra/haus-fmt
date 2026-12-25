@@ -59,8 +59,9 @@ jobs:
       go: ${{ steps.diff.outputs.go }}
       wheels: ${{ steps.diff.outputs.wheels }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: diff
         run: |
@@ -108,11 +109,13 @@ jobs:
     if: needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -134,8 +137,10 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: leanprover/lean-action@v1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
         with:
           lake-package-directory: spec/lean
           auto-config: false
@@ -173,7 +178,7 @@ jobs:
         working-directory: spec/lean
         run: .lake/build/bin/haus-ref --format-suite ../../test-suite/format
       # The rules suite (spec/rules.md, Appendix A) through the Lean rule engine; check.ts is plain Node.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Rules suite
@@ -185,11 +190,14 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
       - name: Format
@@ -206,7 +214,7 @@ jobs:
       - name: Test the 512 KiB stack (release)
         working-directory: rust
         run: cargo test --workspace --all-features --release -- 512_kib_thread
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Rules suite (test-suite/rules)
@@ -214,17 +222,51 @@ jobs:
           cargo build --release --manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner
           node test-suite/rules/check.ts -- rust/target/release/examples/rule_runner
 
+  # The oldest Rust the crates say they build with (rust-version in rust/Cargo.toml and
+  # python/native/Cargo.toml); the job above has the newest.
+  rust-minimum:
+    name: Rust (minimum version)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: The minimum version
+        id: minimum
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' rust/Cargo.toml)
+          grep -qx "rust-version = \"$version\"" python/native/Cargo.toml || { echo "python/native has another rust-version than rust/ ($version)"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.minimum.outputs.version }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            rust
+            python/native
+      - name: Test
+        working-directory: rust
+        run: cargo test --workspace --all-features --locked
+      - name: Build Python's native core
+        working-directory: python/native
+        run: cargo build --locked
+
   typescript:
     name: TypeScript
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -255,17 +297,46 @@ jobs:
       - name: The skill's cheat sheet is up to date
         run: node claude-plugin/scripts/sync.ts --check
 
+  # The packages state no minimum ("engines"); the job above runs the newest Node. 24 is the oldest maintained
+  # line on which every test passes: on 22, decoding at MAX_SUPPORTED_DEPTH needs more than the default stack.
+  typescript-minimum:
+    name: TypeScript (Node 24)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - name: Build and test
+        working-directory: typescript
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+
   roc:
     name: Roc
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Install Roc
         run: sh .github/install-roc.sh
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
       - name: Generated code is up to date
@@ -289,11 +360,14 @@ jobs:
           (cd closure-test && roc test main.roc)
           (cd rules-test && roc test main.roc)
           (cd rule-language-test && roc test main.roc)
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Rules suite (test-suite/rules)
         run: node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh
+      # Every recursive path on the stack roc/README.md documents for its depth (spec §7).
+      - name: Small stack
+        run: python3 roc/scripts/small_stack.py
 
   python:
     name: Python
@@ -301,13 +375,16 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10.3.3
-      # The native core (python/native/, Rust): built from rust/haus.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      # The native core (python/native/, Rust): built from rust/haus.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
           components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: python/native
       - name: Lint and type check
@@ -341,7 +418,7 @@ jobs:
           ls "$RUNNER_TEMP/pure"/haus_fmt-*-py3-none-any.whl
           ! unzip -Z1 "$RUNNER_TEMP"/pure/*.whl | grep -E '\.(so|pyd)$'
           ! tar -tzf "$RUNNER_TEMP"/pure/*.tar.gz | grep -E '\.(so|pyd)$'
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       # The rules conformance suite (test-suite/rules) through the batch runner (spec/rules.md, Appendix A),
@@ -356,6 +433,37 @@ jobs:
           for dir in extensions/money/python extensions/geo/python; do
             (cd "$dir" && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pyright && uv run pytest)
           done
+
+  # The oldest Python the package takes (requires-python), pure and native; the job above has the runner's.
+  python-minimum:
+    name: Python (minimum version)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.11"
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: python/native
+      - name: It is the minimum version
+        run: grep -qx "requires-python = \">=$UV_PYTHON\"" pyproject.toml
+      - name: Test (pure Python)
+        run: uv run pytest
+      - name: Test (native core)
+        run: |
+          uv run --group native maturin develop --release --locked --uv
+          HAUS_EXPECT_NATIVE=1 uv run pytest
 
   # The native wheels of haus-fmt (python/README.md, "The native core"): one abi3 wheel per platform
   # (CPython 3.11 and later), built with maturin from python/pyproject.toml's [tool.maturin], Linux's in
@@ -376,12 +484,14 @@ jobs:
           - { name: macos-x86_64, os: macos-latest, target: x86_64-apple-darwin }
           - { name: windows-x64, os: windows-latest, target: x64 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - if: runner.os != 'Linux'
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - uses: PyO3/maturin-action@v1
+      - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           working-directory: python
           target: ${{ matrix.target }}
@@ -389,7 +499,7 @@ jobs:
           maturin-version: "1.16.0"
           rust-toolchain: stable
           args: --release --locked --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: python-wheel-${{ matrix.name }}
           path: python/dist/*.whl
@@ -413,11 +523,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: python-wheel-${{ matrix.name }}
           path: wheels
@@ -443,8 +555,10 @@ jobs:
       run:
         working-directory: go
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6.5.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: ${{ matrix.go }}
           cache-dependency-path: go/go.mod
@@ -465,7 +579,7 @@ jobs:
         run: go test -race -short ./...
       # The rules suite (test-suite/rules, spec/rules.md Appendix A) on the
       # batch runner of the rule engine; check.ts is plain Node.
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         if: matrix.go == '1.27.x'
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -486,8 +600,10 @@ jobs:
       run:
         working-directory: go
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6.5.0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.x"
           cache-dependency-path: go/go.mod
@@ -516,21 +632,28 @@ jobs:
         include:
           - { name: Linux, os: ubuntu-latest, container: "swift:6.4" }
           - { name: macOS, os: macos-latest }
+          # The oldest Swift the package takes (swift-tools-version in Package.swift): it builds and its
+          # tests pass; formatting and warnings, which differ by version, are the other two's.
+          - { name: minimum version, os: ubuntu-latest, container: "swift:6.0", minimum: true }
     defaults:
       run:
         working-directory: swift
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - run: swift --version
       - name: Format
+        if: ${{ !matrix.minimum }}
         run: swift format lint --strict --configuration .swift-format -r Sources Tests Examples Package.swift ../fuzz/swift-runner
       - name: Build
-        run: swift build -Xswiftc -warnings-as-errors
+        run: swift build ${{ !matrix.minimum && '-Xswiftc -warnings-as-errors' || '' }}
       - name: Test
         run: swift test --skip RuleLoadCostTests
       # The rule-load timing tests (time limits) alone, with no other suite running beside them:
       # side by side on the shared runner, a case that takes 4 s took 19 s.
       - name: Rule-load timing
+        if: ${{ !matrix.minimum }}
         run: swift test --skip-build --filter RuleLoadCostTests
       # The examples print what the other bindings' examples print (Examples/*/expected.txt, Go's output).
       - name: Examples
@@ -540,12 +663,13 @@ jobs:
             diff "$RUNNER_TEMP/$example.out" "Examples/$example/expected.txt"
           done
       - name: Build the fuzz runner
+        if: ${{ !matrix.minimum }}
         working-directory: fuzz/swift-runner
         run: swift build -c release -Xswiftc -warnings-as-errors
       # The rules suite (test-suite/rules) through the batch runner of the rule
       # language; `swift test` runs it in process on both systems.
       - if: matrix.name == 'macOS'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Rules suite
@@ -555,7 +679,7 @@ jobs:
           cd .. && node test-suite/rules/check.ts -- swift/.build/release/haus-rule-runner
       - name: Build the root manifest (Package.swift, for SwiftPM users)
         working-directory: .
-        run: swift build -Xswiftc -warnings-as-errors
+        run: swift build ${{ !matrix.minimum && '-Xswiftc -warnings-as-errors' || '' }}
 
   # The Zig binding (zig/, written from the spec and the suites only, so that it
   # checks them: the data format, schemas, decoding, JSON, packages, codecs and
@@ -569,11 +693,13 @@ jobs:
       run:
         working-directory: zig
     steps:
-      - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2.2.1
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Format
@@ -617,8 +743,10 @@ jobs:
       run:
         working-directory: ocaml
     steps:
-      - uses: actions/checkout@v5
-      - uses: ocaml/setup-ocaml@v3
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
         with:
           ocaml-compiler: "5.4"
       - name: Dependencies
@@ -628,7 +756,7 @@ jobs:
       # The unit tests and the conformance suite's directories it covers.
       - name: Test
         run: opam exec -- dune test
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       # The rules suite (test-suite/rules) through the batch runner.
@@ -636,25 +764,32 @@ jobs:
         run: node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 
   jvm:
-    name: JVM (Java and Kotlin)
+    name: JVM (Java and Kotlin, JDK ${{ matrix.java }})
     needs: changes
     if: needs.changes.outputs.jvm == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest JDK the libraries take, and a current one.
+        java: ["17", "25"]
     defaults:
       run:
         working-directory: jvm
     steps:
-      - uses: actions/checkout@v5
-      # Built and tested with a current JDK; the code is Java 17 bytecode and APIs (release 17).
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The code is Java 17 bytecode and APIs (release 17) with either JDK.
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
-          java-version: "25"
-      - uses: gradle/actions/setup-gradle@v5
+          java-version: ${{ matrix.java }}
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
       - name: Build and test
         # The conformance, format, stream and JSON suites, the linearity tests, Kotlin and the examples.
         run: ./gradlew build :haus:javadoc --no-daemon
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       # The rules suite (test-suite/rules) through the batch runner, from the build's class directories.
@@ -668,11 +803,13 @@ jobs:
     if: needs.changes.outputs.tree_sitter == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
@@ -712,21 +849,25 @@ jobs:
     steps:
       # The suites are raw bytes: no line ending conversion.
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
           cache-dependency-path: typescript/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - uses: astral-sh/setup-uv@v10.3.3
-      - uses: actions/setup-go@v6.5.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.x"
       - name: TypeScript
@@ -764,21 +905,25 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
           cache-dependency-path: typescript/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
-      - uses: astral-sh/setup-uv@v10.3.3
-      - uses: actions/setup-go@v6.5.0
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.x"
       - name: TypeScript
@@ -854,45 +999,49 @@ jobs:
           - part: ocaml
             files: ocaml/_build/default/fuzz/runner.exe ocaml/_build/default/fuzz/rule_runner.exe
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - if: matrix.part == 'lean'
-        uses: leanprover/lean-action@v1
+        uses: leanprover/lean-action@841eaf6e2f0625d0822542fb7d8c2ebde453927c # v1.8.0
         with:
           lake-package-directory: spec/lean
           auto-config: false
           build: false
       # Roc's schema and JSON runners are generated with haus-gen (Rust).
       - if: matrix.part == 'rust' || matrix.part == 'roc'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
       - if: matrix.part == 'rust' || matrix.part == 'roc'
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: fuzz-${{ matrix.part }}
           workspaces: |
             rust
             fuzz/schema-rust
       - if: matrix.part == 'go zig'
-        uses: actions/setup-go@v6.5.0
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version: "1.27.x"
           cache-dependency-path: fuzz/go/go.mod
       - if: matrix.part == 'go zig'
-        uses: mlugg/setup-zig@v2.2.1
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
       - if: matrix.part == 'jvm'
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "25"
       - if: matrix.part == 'jvm'
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
       - if: matrix.part == 'typescript'
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
       - if: matrix.part == 'typescript' || matrix.part == 'roc'
-        uses: actions/setup-node@v5
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - if: matrix.part == 'typescript'
@@ -902,7 +1051,7 @@ jobs:
         name: Install Roc
         run: sh .github/install-roc.sh
       - if: matrix.part == 'swift'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             fuzz/swift-runner/.build
@@ -910,7 +1059,7 @@ jobs:
           key: fuzz-swift-${{ runner.os }}-${{ hashFiles('swift/Package.swift', 'swift/Sources/**', 'fuzz/swift-runner/Package.swift', 'fuzz/swift-runner/Sources/**') }}
           restore-keys: fuzz-swift-${{ runner.os }}-
       - if: matrix.part == 'ocaml'
-        uses: ocaml/setup-ocaml@v3
+        uses: ocaml/setup-ocaml@ff66428f72b64472e749b22e0ad4dded4b2ddca6 # v3.9.1
         with:
           ocaml-compiler: "5.4"
       - if: matrix.part == 'ocaml'
@@ -920,7 +1069,7 @@ jobs:
       # Artifacts drop the executable bit, so the runners travel as a tarball.
       - name: Pack
         run: tar -czf "fuzz-runners-$(echo '${{ matrix.part }}' | tr ' ' -).tgz" ${{ matrix.files }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-runners-${{ strategy.job-index }}
           path: fuzz-runners-*.tgz
@@ -979,22 +1128,24 @@ jobs:
           - { mode: scaling-3, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0 }
           - { mode: scaling-4, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0 }
     steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v10.3.3
-      - uses: pnpm/action-setup@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
           cache-dependency-path: typescript/pnpm-lock.yaml
       # The JVM runner needs a Java runtime.
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
         with:
           distribution: temurin
           java-version: "25"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: fuzz-runners-*
           merge-multiple: true
@@ -1016,9 +1167,71 @@ jobs:
         run: node fuzz/src/timing.ts --flat --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc
       - name: Keep the failures
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-failures-${{ matrix.mode }}
           path: |
             fuzz/.out/**/failures*
             fuzz/.out/rule-diff/fail-*
+
+  # Python's native core (python/native/, Rust) on what the `fuzz` job's Python, which is the pure code, gets:
+  # the parser, the canonical form, the formatter and writers, and decoding with a schema, each against Lean
+  # and TypeScript. The native core gives every error to the pure code, so a wrong acceptance, a wrong value
+  # and a crash are what this can find.
+  fuzz-python-native:
+    name: Fuzzing / Python's native core
+    needs: fuzz-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 150 || 20 }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: python/native
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: fuzz-runners-*
+          merge-multiple: true
+      - name: Unpack the runners
+        run: |
+          for f in fuzz-runners-*.tgz; do tar -xzf "$f"; done
+          (cd typescript && pnpm install --frozen-lockfile)
+      # Into python/.venv and python/src/haus, where the fuzzer's Python runner finds it.
+      - name: Build the native core
+        working-directory: python
+        run: |
+          uv run --group native maturin develop --release --locked --uv
+          .venv/bin/python -c 'import haus; assert haus.NATIVE'
+      - name: Fuzz
+        run: |
+          nightly=${{ github.event_name == 'schedule' || inputs.nightly == true }}
+          seed=$(( ${{ github.run_id }} % 1000000 ))
+          fuzz() {
+            count=$1; if [ "$nightly" = true ]; then count=$2; fi; shift 2
+            (set -x; node fuzz/src/main.ts "$@" --runners lean,typescript,python --count "$count" --seed "$seed")
+          }
+          # Pull requests, nightly.
+          fuzz 50000 500000
+          fuzz 50000 500000 --canonical
+          fuzz 3000 50000 --format
+          fuzz 10000 250000 --schema
+      - name: Keep the failures
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-failures-python-native
+          path: fuzz/.out/**/failures*
