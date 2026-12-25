@@ -14,7 +14,7 @@ import type { ErrorCode, SchemaErrorDetails } from "./errors.js"
 import { overBudget, type LoadCost } from "./load-cost.js"
 import { reaching } from "./reach.js"
 import { importHint, isBuiltin, moduleOfType, PRELUDE_ARITY, type Builtin, type StdType } from "./schema-names.js"
-import { Instance, partsOf, payloadTypes, type Attribute, type Case, type Definition, type Field, type Payload, type RecordType, type Type, type VariantType } from "./schema-types.js"
+import { Instance, isTypeList, nodesOf, payloadNode, type Attribute, type Case, type Definition, type Field, type Payload, type RecordType, type Type, type TypeNode, type VariantType } from "./schema-types.js"
 import { run, sub, type Task } from "./task.js"
 
 // ── syntax tree ──────────────────────────────────────────────
@@ -643,15 +643,17 @@ function checkSecrets(secrets: readonly { readonly type: Extract<Type, { kind: "
 
 // ── types without a value (spec §14) ─────────────────────────
 
-/** What a type waits for to have a value: every one of these, or for a closed variant (`any`) all of one group. */
-type Needs = { readonly all: readonly Type[] } | { readonly any: readonly (readonly Type[])[] }
+/** What a type waits for to have a value: every one of these, or for a closed variant (`any`) one of its payloads (none is had at once). */
+type Needs = { readonly all: readonly TypeNode[] } | { readonly any: readonly (TypeNode | undefined)[] }
 
-const needsOf = (t: Type): Needs => {
+const needsOf = (t: TypeNode): Needs => {
+  if (t instanceof Instance) return { all: [t.body] }
+  if (isTypeList(t)) return { all: t }
   switch (t.kind) {
-    case "ref": return { all: [t.instance.body] }
+    case "ref": return { all: [t.instance] }
     case "secret": return { all: [t.item] }
     case "record": return { all: t.fields.filter((f) => !f.optional).map((f) => f.type) }
-    case "variant": return t.open ? { all: [] } : { any: t.cases.map(payloadTypes) }
+    case "variant": return t.open ? { all: [] } : { any: t.cases.map(payloadNode) }
     default: return { all: [] } // also an array, a map and a `Maybe`: the empty one
   }
 }
@@ -660,18 +662,18 @@ const needsOf = (t: Type): Needs => {
  * recursive ones that a least fixpoint, in time linear in the graph, never finds a value for.
  */
 export function uninhabited(instances: readonly Instance[]): readonly Instance[] {
-  // The graph: each instance and each type in one, once.
-  const index = new Map<Instance | Type, number>()
-  const types: Type[] = []
-  const add = (t: Type): number => {
-    const key = t.kind === "ref" ? t.instance : t
-    let i = index.get(key)
-    if (i === undefined) index.set(key, (i = types.push(t) - 1))
+  // The graph: each instance, each type in one and each list of arguments, once.
+  const index = new Map<TypeNode, number>()
+  const types: TypeNode[] = []
+  const add = (t: TypeNode): number => {
+    const node = "kind" in t && t.kind === "ref" ? t.instance : t
+    let i = index.get(node)
+    if (i === undefined) index.set(node, (i = types.push(node) - 1))
     return i
   }
-  for (const inst of instances) add({ kind: "ref", instance: inst })
+  for (const inst of instances) add(inst)
   const parts: number[][] = []
-  for (let i = 0; i < types.length; i++) parts.push(partsOf(types[i]!).map(add))
+  for (let i = 0; i < types.length; i++) parts.push(nodesOf(types[i]!).map(add))
   const component = components(parts)
   const size = new Int32Array(types.length)
   for (const c of component) size[c]!++
@@ -682,7 +684,7 @@ export function uninhabited(instances: readonly Instance[]): readonly Instance[]
   const has = new Uint8Array(types.length)
   const users: { left: number; readonly type: number }[][] = types.map(() => [])
   const found: number[] = []
-  const wait = (type: number, group: readonly Type[]) => {
+  const wait = (type: number, group: readonly TypeNode[]) => {
     if (group.length === 0) found.push(type)
     const w = { left: group.length, type }
     for (const t of group) users[add(t)]!.push(w)
@@ -690,7 +692,7 @@ export function uninhabited(instances: readonly Instance[]): readonly Instance[]
   types.forEach((t, i) => {
     const needs = needsOf(t)
     if ("all" in needs) wait(i, needs.all)
-    else for (const group of needs.any) wait(i, group)
+    else for (const payload of needs.any) wait(i, payload === undefined ? [] : [payload])
   })
   while (found.length > 0) {
     const i = found.pop()!

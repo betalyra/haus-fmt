@@ -205,6 +205,14 @@ SCHEMAS: dict[str, tuple[int, Callable[[int], str]]] = {
         250,
         lambda n: f'type R = {{ "{"k" * 200 * n}": Int }}\n' + _each(n, lambda i: f"type S{i} = {{ ...R }}\n"),
     ),
+    "a case of many arguments spread often": (
+        500,
+        lambda n: (
+            f"type V = < A {_each(n, lambda i: 'Int', ' ')} >\n"
+            + _each(n, lambda i: f"type S{i} = < ...V | B S{i} >\n")
+            + "type K = Secret Int\n"
+        ),
+    ),
     "types without a value": (
         1000,
         lambda n: _each(n, lambda i: f"type E{i} = {{ next: E{(i + 1) % n}, n: Int }}\n"),
@@ -328,6 +336,20 @@ def test_types_around_a_secret_are_found_in_linear_time() -> None:
         return lambda: compile_schema(text)
 
     assert_linear(500, work)
+
+
+def test_copies_of_a_case_share_the_decoders_of_its_arguments() -> None:
+    """Spec §14, "The work of loading": n variants that each copy a case of n arguments."""
+
+    def work(n: int) -> Callable[[], object]:
+        arguments = _each(n, lambda i: "Int32", " ")
+        types = _each(n, lambda i: f"type S{i} = < ...V | B >\n")
+        fields = _each(n, lambda i: f"f{i}: S{i}", ", ")
+        text = f"type V = < A {arguments} >\n{types}type T = {{ k?: Secret Int32, {fields} }}"
+        value = joined(n, "{ ", " }", lambda i: f"f{i}: B")
+        return lambda: compile_schema(text)["T"].parse(value)
+
+    assert_linear(250, work)
 
 
 def test_a_chain_of_maybes_is_linear_and_takes_no_stack() -> None:

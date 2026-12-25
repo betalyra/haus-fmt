@@ -375,6 +375,8 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
   const definitions = new Map<string, Definition>()
   const seenInstances = new Set<Instance>()
   const seenTypes = new Set<SchemaType>()
+  // The arguments of a case: its copies share them.
+  const seenLists = new Set<readonly SchemaType[]>()
   // An explicit stack: types nest as deep as schema files allow, and instances form cycles.
   const stack: SchemaType[] = []
   const visit = (inst: Instance): void => {
@@ -406,8 +408,11 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
         break
       case "variant":
         for (const c of t.cases) {
-          if (c.payload.kind === "positional") for (const item of c.payload.items) stack.push(item)
-          else if (c.payload.kind === "record") stack.push(c.payload.named ?? c.payload.record)
+          if (c.payload.kind === "record") stack.push(c.payload.named ?? c.payload.record)
+          else if (c.payload.kind === "positional" && !seenLists.has(c.payload.items)) {
+            seenLists.add(c.payload.items)
+            for (const item of c.payload.items) stack.push(item)
+          }
         }
         break
       default:

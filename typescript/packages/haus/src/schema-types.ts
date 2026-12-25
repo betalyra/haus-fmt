@@ -198,3 +198,25 @@ export const partsOf = (t: Type): readonly Type[] => {
     default: return []
   }
 }
+
+/**
+ * @internal A node of the graph of types: a type, an instance, or the arguments of a case. A spread copies a case
+ * and not its arguments, so the copies share that list: as a node of its own it is looked at once, and not again
+ * for each copy (spec §14, "The work of loading").
+ */
+export type TypeNode = Type | Instance | readonly Type[]
+export const isTypeList = (x: TypeNode): x is readonly Type[] => Array.isArray(x)
+
+/** @internal The node a case's payload is, if it has one. */
+export const payloadNode = (c: Case): TypeNode | undefined =>
+  c.payload.kind === "positional" ? c.payload.items : c.payload.kind === "record" ? c.payload.named ?? c.payload.record : undefined
+
+/** @internal The nodes directly in a node. */
+export const nodesOf = (x: TypeNode): readonly TypeNode[] => {
+  if (x instanceof Instance) return [x.body]
+  if (isTypeList(x)) return x
+  if (x.kind === "ref") return [x.instance]
+  // Not `flatMap`, which would take the lists apart.
+  if (x.kind === "variant") return x.cases.map(payloadNode).filter((p) => p !== undefined)
+  return partsOf(x)
+}

@@ -14,7 +14,7 @@
  * is reported as one error at the secret, with its type and not its value.
  */
 import { cutType, MAX_TYPE_SHOWN, quoteKey, quoteNames, quoteText } from "./chars.js"
-import { deprecationNote, partsOf, Instance, type Case, type Field, type RecordType, type SchemaFile, type StdType, type Type, type VariantType } from "./schema-file.js"
+import { deprecationNote, nodesOf, type Instance, type Case, type Field, type RecordType, type SchemaFile, type StdType, type Type, type TypeNode, type VariantType } from "./schema-file.js"
 import { argsOf, checkWellFormed, formatShownPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode, type Path } from "./errors.js"
 import { checkRules, fileCheckRules, Schema, type CheckRules } from "./compile.js"
 import { Parser, checkText as checkTextLimit, withDefaults, type Limits } from "./parser.js"
@@ -112,7 +112,7 @@ const suggest = (word: string, names: readonly string[], show: (candidate: strin
 }
 
 /** Whether a `Secret` stands in a type, at any depth and through names. */
-const holdsSecret = reaching<Type | Instance>((t) => !(t instanceof Instance) && t.kind === "secret", (t) => (t instanceof Instance ? [t.body] : t.kind === "ref" ? [t.instance] : partsOf(t)))
+const holdsSecret = reaching<TypeNode>((t) => "kind" in t && t.kind === "secret", nodesOf)
 
 /** The cases of a variant by tag, and the fields of a record by key: made once for each type, whatever a value has of them. */
 const casesByTag = new WeakMap<VariantType, ReadonlyMap<string, Case>>()

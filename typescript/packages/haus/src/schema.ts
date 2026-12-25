@@ -410,21 +410,25 @@ const describeJs = (value: unknown): string => {
 const mismatch = (expected: string, v: Value, at: At, code: ErrorCode = "type-mismatch", hint?: string): never =>
   at.reject(code, `expected ${expected}, found ${describe(v)}`, { expected, found: describe(v), ...(hint === undefined ? {} : { hint }) })
 
+/** A schema, or the arguments of a case: the copies of a case share that list, which is looked at once. */
+type SchemaNode = AnySchema | readonly AnySchema[]
+const isSchemaList = (s: SchemaNode): s is readonly AnySchema[] => globalThis.Array.isArray(s)
 /** The schemas that `s` applies to a value or its parts. */
-const partsOf = (s: AnySchema): readonly AnySchema[] => {
+const partsOf = (s: SchemaNode): readonly SchemaNode[] => {
+  if (isSchemaList(s)) return s
   const shape = shapeOf(s)
   switch (shape?.kind) {
     case "array": return [shape.item]
     case "map": return [shape.value]
     case "maybe": case "secret": case "refine": case "transform": return [shape.inner]
     case "record": return shape.entries.map(([, field]) => field)
-    case "variant": return [...shape.cases().values()].flatMap((c) => (c.kind === "unit" ? [] : c.kind === "tuple" ? c.items : [c.schema]))
+    case "variant": return [...shape.cases().values()].flatMap((c): readonly SchemaNode[] => (c.kind === "unit" ? [] : [c.kind === "tuple" ? c.items : c.schema]))
     case "recursive": return [shape.body()]
     default: return []
   }
 }
 /** Whether a `Secret` stands in what `s` describes, at any depth. */
-const holdsSecret = reaching<AnySchema>((s) => shapeOf(s)?.kind === "secret", partsOf)
+const holdsSecret = reaching<SchemaNode>((s) => !isSchemaList(s) && shapeOf(s)?.kind === "secret", partsOf)
 
 /** A value's kind alone. */
 export const kindOf = (v: Value): string => (v.kind === "array" ? "an array" : v.kind === "bytes" ? "bytes" : `a ${v.kind}`)
@@ -1319,11 +1323,19 @@ const caseShape = (c: Case): CaseShape => {
   }
 }
 
+/** The JSON forms of a case's arguments: made once for a list, which the copies of a case share. */
+const jsonLists = new WeakMap<readonly AnySchema[], readonly JsonType[]>()
+const jsonTypes = (items: readonly AnySchema[]): readonly JsonType[] => {
+  let made = jsonLists.get(items)
+  if (made === undefined) jsonLists.set(items, (made = items.map(jsonType)))
+  return made
+}
+
 /** The schema-based JSON form of a variant case: a record payload's fields go beside `_tag`, other payloads are positional. */
 const jsonCase = (c: Case): JsonCase => {
   if (c === Unit) return { kind: "unit" }
   if (isRecordSchema(c)) return c.json?.kind === "record" ? { kind: "record", record: c.json } : { kind: "positional", items: [jsonType(c)] }
-  if (isTuple(c)) return { kind: "positional", items: c.items.map(jsonType) }
+  if (isTuple(c)) return { kind: "positional", items: jsonTypes(c.items) }
   return { kind: "positional", items: [jsonType(c as AnySchema)] }
 }
 

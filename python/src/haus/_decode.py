@@ -628,8 +628,8 @@ class _Node:
         `_MISS`: for anything else, and for every error, `decode` with the place is called."""
         return _MISS
 
-    def parts(self) -> Iterable[_Node]:
-        """The nodes of the types directly in it."""
+    def parts(self) -> Iterable[_Node | tuple[_Node, ...]]:
+        """The nodes of the types directly in it; the arguments of a case as the one tuple that its copies share."""
         return ()
 
     def encode(self, x: object, at: _At) -> _Encoded:
@@ -1743,9 +1743,10 @@ class _Variant(_Node):
         self.cases = cases
         self.as_string = not self.open and all(p is None for p in cases.values())
 
-    def parts(self) -> Iterable[_Node]:
+    def parts(self) -> Iterable[_Node | tuple[_Node, ...]]:
         for payload in self.cases.values():
-            yield from (payload.node,) if isinstance(payload, _RecordCase) else payload or ()
+            if payload:
+                yield payload.node if isinstance(payload, _RecordCase) else payload
 
     def _unknown_tag(self, tag: str, at: _At) -> Never:
         expected = f"one of {self.tags}"
@@ -2334,6 +2335,8 @@ class Builder:
         """The node of each type object, by its id (the object kept, so the id stays its own)."""
         self.fields: dict[int, _Field] = {}
         """The field of each field of a record type, by its id."""
+        self.arguments: dict[int, tuple[_Node, ...]] = {}
+        """The nodes of each case's arguments, by the id of the payload: the copies of a case share them."""
         self.todo: list[tuple[Type, _Node]] = []
         """The nodes whose parts aren't set yet."""
         self.secrets = False
@@ -2345,25 +2348,28 @@ class Builder:
             self._plain.finish()
         if not self.secrets:
             return
-        around: dict[int, list[_Node]] = {}
-        todo: list[_Node] = []
+        around: dict[int, list[_Node | tuple[_Node, ...]]] = {}
+        todo: list[_Node | tuple[_Node, ...]] = []
         every = {id(n): n for n in (*(node for _, node in self.nodes.values()), *self.named.values())}
         for node in every.values():
             if isinstance(node, _Secret):
                 todo.append(node)
             # Between two names there can be nodes that neither table has: a rule in a codec.
             while True:
-                parts = list(node.parts())
-                for part in parts:
+                for part in node.parts():
+                    # The arguments of a case, which its copies share, are gone through for the first that has them.
+                    if isinstance(part, tuple) and id(part) not in around:
+                        for x in part:
+                            around.setdefault(id(x), []).append(part)
                     around.setdefault(id(part), []).append(node)
                 if not isinstance(node, _Named) or id(node.inner) in every:
                     break
                 node = node.inner
         while todo:
-            node = todo.pop()
-            if not node.holds_secret:
-                node.holds_secret = True
-                todo += around.get(id(node), ())
+            part = todo.pop()
+            if not isinstance(part, tuple):
+                part.holds_secret = True
+            todo += around.pop(id(part), ())
 
     def build(self, inst: _Instance) -> _Node:
         """The node of a named type, whole."""
@@ -2478,7 +2484,9 @@ class Builder:
             case PositionalPayload(items):
                 if p.record is not None:  # a record case by name: the named type's node, with its codecs (spec §15)
                     return _RecordCase(self.node(items[0]))
-                return tuple(map(self.node, items))
+                if (known := self.arguments.get(id(p))) is None:
+                    known = self.arguments[id(p)] = tuple(map(self.node, items))
+                return known
 
 
 # ── the native core's plan (python/native/src/schema.rs) ─────
@@ -2490,6 +2498,8 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
     codec (an application's code, which only the pure code runs) or a node the native core doesn't know."""
     index: dict[int, int] = {}
     order: list[_Node] = []
+    # The arguments of a case, one tuple for all its copies: the native core reads it once, too.
+    arguments: dict[int, tuple[int, ...]] = {}
 
     def at(n: _Node) -> int:
         if (i := index.get(id(n))) is None:
@@ -2505,7 +2515,9 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
             if type(node) is not _Record:
                 raise _Unplanned  # a codec around the record: `chain` applies it
             return (tag, 1, at(node))
-        return (tag, 2, tuple(at(x) for x in payload))
+        if (known := arguments.get(id(payload))) is None:
+            known = arguments[id(payload)] = tuple(at(x) for x in payload)
+        return (tag, 2, known)
 
     out: list[tuple[object, ...]] = []
     at(root)
