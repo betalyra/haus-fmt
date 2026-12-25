@@ -1,59 +1,127 @@
 ## Writing haus: the compact layout (spec §11: one value per line, normal
-## spacing), the minimised layout (the same without spaces), and the building
-## blocks that generated encoders use.
+## spacing), the minimised layout (the same without spaces), the canonical
+## form (§12) with hashing, equality and order, and the building blocks that
+## generated encoders use.
 ##
-##     ada = Value.rec([("name", Value.text("Ada"))])?
-##     Encode.to_str(ada)      # Ok("{ name: \"Ada\" }")
-##     Encode.minimised(ada)   # Ok("{name:\"Ada\"}")
+##     ada = Value.rec([("name", Value.text("Ada")?)])?
+##     Encode.to_str(ada)      # "{ name: \"Ada\" }"
+##     Encode.minimised(ada)   # "{name:\"Ada\"}"
 ##
-## Every `Value` is a haus value: its constructors reject anything else
-## (spec §11, "Values built in code"). So the writers check only that a
-## value is within what a reader takes, every limit of spec §7 it can break:
-## its nesting (a `Tag { … }` record payload one level, an empty container
-## a level), the length of its strings, keys and tags (a byte string two
-## characters per byte), the length and exponent of its numbers, and the
-## values written for it (the node limit, `max_nodes`). The canonical form,
-## hashing, equality and order apply only the node limit (spec §12).
+## Every `Value` is a haus value within the limits it was built or parsed
+## with (spec §11, "Values built in code"), so writing one never fails.
+## Encoding a native value can: it builds a `Value`, and checks it as the
+## constructors do.
 import Decimal
 import ErrorCode
 import Int
+import Rules
 import Secret
 import StdTime
 import Value
 
 Encode := [].{
 
-	## One value on one line, checked as it is written against the parser's
-	## limits (nesting depth 256, number literals of 1000 characters,
-	## exponents up to 6144, strings of 16 Mi characters). Numbers are
-	## written as their normalized literal, integers always in decimal.
-	to_str : Value -> Try(Str, Error)
-	to_str = |v| to_str_with(v, Value.default_limits)
-
-	## `to_str` for a reader with other limits (see `Value.Limits`): the value
-	## must be within them, so an integer whose decimal form is longer than the
-	## number limit is `number-too-long`. Fails if `limits.max_depth` is more
-	## than `Value.max_supported_depth`.
-	to_str_with : Value, Value.Limits -> Try(Str, Error)
-	to_str_with = |v, limits| written_line(v, { limits, spaced: True })
+	## One value on one line. Numbers are written as their normalized
+	## literal, integers always in decimal.
+	to_str : Value -> Str
+	to_str = |v| bytes_to_str(all_of(writer(v, Compact)))
 
 	## One value on one line in the minimised layout (spec §11): the compact
 	## layout without the whitespace between tokens, for the wire and storage.
-	## Checked as `to_str` checks it.
 	##
 	##     person = Value.tag("Person", [Value.rec([("age", Value.num("30")?)])?])?
-	##     Encode.minimised(person)   # Ok("Person{age:30}")
-	minimised : Value -> Try(Str, Error)
-	minimised = |v| minimised_with(v, Value.default_limits)
+	##     Encode.minimised(person)   # "Person{age:30}"
+	minimised : Value -> Str
+	minimised = |v| bytes_to_str(all_of(writer(v, Minimised)))
 
-	## `minimised` for a reader with other limits (see `to_str_with`).
-	minimised_with : Value, Value.Limits -> Try(Str, Error)
-	minimised_with = |v, limits| written_line(v, { limits, spaced: False })
+	## A stream: one value per line, each followed by a comma.
+	stream : List(Value) -> Str
+	stream = |values| Str.join_with(values.map(|v| "${to_str(v)},\n"), "")
+
+	## A stream in the minimised layout (spec §11): one value per line, each
+	## followed by a comma, without spaces: `Person{age:30},`.
+	stream_minimised : List(Value) -> Str
+	stream_minimised = |values| Str.join_with(values.map(|v| "${minimised(v)},\n"), "")
+
+	## The canonical form (spec §12): one exact text per value, the same in
+	## every binding, so equal values (§2) give identical text.
+	##
+	##     Encode.canonical(Value.rec([("b", Value.num("1")?), ("a", Value.num("0xFF")?)])?)   # "{a:255,b:1}"
+	canonical : Value -> Str
+	canonical = |v| bytes_to_str(canonical_bytes(v))
+
+	## The SHA-256 digest of the canonical form, as 64 lowercase hex digits
+	## (spec §12): the same whatever the layout, comments or key order.
+	hash : Value -> Str
+	hash = |v| Crypto.SHA256.hash(canonical_bytes(v)).to_hex()
+
+	## The hash of a list of values, such as a whole file (spec §12): the
+	## SHA-256 digest of their canonical forms joined by `,`. A list of one
+	## value hashes like the value: `hash_all([v])` is `hash(v)`. The items of
+	## a stream are hashed one by one with `hash`.
+	hash_all : List(Value) -> Str
+	hash_all = |values| {
+		var $bytes = []
+		for v in values {
+			$bytes = (if ($bytes.is_empty()) $bytes else $bytes.append(',')).concat(canonical_bytes(v))
+		}
+		Crypto.SHA256.hash($bytes).to_hex()
+	}
+
+	## Whether two values are equal (spec §2): the same canonical form.
+	equals : Value, Value -> Bool
+	equals = |a, b| Value.length(a) == Value.length(b) and canonical_bytes(a) == canonical_bytes(b)
+
+	## Orders values by the bytes of their canonical forms (spec §12): a total
+	## order consistent with `equals`. Not numeric order: `10` sorts before
+	## `9`. To sort values: `values.sort_with(Encode.compare)`.
+	compare : Value, Value -> [Before, Same, After]
+	compare = |a, b| compare_bytes(canonical_bytes(a), canonical_bytes(b))
+
+	# ── writing in pieces ───────────────────────────────────
+
+	## How a value is written: `Compact` and `Minimised` (spec §11), or the
+	## canonical form (§12), which has sorted keys.
+	Layout : [Compact, Minimised, Canonical]
+
+	## What is written of a value so far (see `writer`): the text not given
+	## yet, and the containers open around the place reached, each with the
+	## next of its parts.
+	Writer : { out : List(U8), open : List(Open), layout : Layout }
+
+	## The text of `v` in pieces, for a file or a connection, so that a large
+	## value is never held as one text beside itself:
+	##
+	##     var $writer = Encode.writer(v, Minimised)
+	##     while …
+	##         match Encode.next($writer) {
+	##             Piece(bytes, rest) => …   # write the bytes, go on with rest
+	##             Done => …
+	##         }
+	##
+	## The text of a stream is that of its values, with `,` and a line feed
+	## after each.
+	writer : Value, Layout -> Writer
+	writer = |v, layout| {
+		(out, open) = begin(v, layout)
+		{ out, open, layout }
+	}
+
+	## The next piece of the text, as UTF-8: some 64 KiB, or as long as the
+	## longest string in it.
+	next : Writer -> [Piece(List(U8), Writer), Done]
+	next = |w| {
+		(written, rest) = advance(w, 65_536)
+		if (written.is_empty()) Done else Piece(written, rest)
+	}
+
+	# ── errors ──────────────────────────────────────────────
 
 	## `.extra[1]: number literal longer than 1000 characters`, or just the
-	## reason at the root.
+	## reason at the root. Keys longer than 40 characters are cut; the
+	## error's `path` has them whole.
 	message : Error -> Str
-	message = |e| if (e.path == "") e.reason else "${e.path}: ${e.reason}"
+	message = |e| if (e.path == "") e.reason else "${ErrorCode.shown_path(e.path)}: ${e.reason}"
 
 	## The JSON form of an error (spec §17), on one line, with its place as
 	## `$.extra[1]` (see `ErrorCode.place`):
@@ -61,118 +129,27 @@ Encode := [].{
 	error_json : Error -> Str
 	error_json = |e| ErrorCode.json({ code: e.code, message: e.reason, at: Path(e.path) })
 
-	## The canonical form (spec §12): one exact text per value, the same in
-	## every binding, so equal values (§2) give identical text. Every value
-	## has one, and a number built in another spelling is normalized already
-	## (`Value.num("0xFF")` is `255`). Its one limit is the node limit (spec
-	## §7, `Value.max_nodes` by default): it fails with `too-many-nodes` only
-	## for a `Value` built in code whose parts share each other so much that
-	## its canonical form would hold more values than that, a shared part
-	## counted each time it is written. No other limit applies: an integer is
-	## written in decimal with all its digits, however long, any exponent
-	## goes, and a value of any depth or length has its canonical form
-	## (written with a list rather than recursion). A parsed value never fails.
-	##
-	##     Encode.canonical(Value.rec([("b", Value.num("1")?), ("a", Value.num("0xFF")?)])?)   # Ok("{a:255,b:1}")
-	canonical : Value -> Try(Str, Error)
-	canonical = |v| canonical_with(v, Value.default_limits)
-
-	## `canonical` with another node limit, `limits.max_nodes`; the other limits don't apply.
-	canonical_with : Value, Value.Limits -> Try(Str, Error)
-	canonical_with = |v, limits| canonical_within(v, limits.max_nodes).map_ok(bytes_to_str)
-
-	## The SHA-256 digest of the canonical form, as 64 lowercase hex digits
-	## (spec §12): the same whatever the layout, comments or key order. Fails
-	## as `canonical` does.
-	hash : Value -> Try(Str, Error)
-	hash = |v| hash_with(v, Value.default_limits)
-
-	## `hash` with another node limit, `limits.max_nodes`.
-	hash_with : Value, Value.Limits -> Try(Str, Error)
-	hash_with = |v, limits| canonical_within(v, limits.max_nodes).map_ok(|form| Crypto.SHA256.hash(form).to_hex())
-
-	## The hash of a list of values, such as a whole file (spec §12): the
-	## SHA-256 digest of their canonical forms joined by `,`. A list of one
-	## value hashes like the value: `hash_all([v])` is `hash(v)`. The items of
-	## a stream are hashed one by one with `hash`. Fails as `canonical` does,
-	## for each value on its own, saying which value: `[3]`.
-	hash_all : List(Value) -> Try(Str, Error)
-	hash_all = |values| hash_all_with(values, Value.default_limits)
-
-	## `hash_all` with another node limit, `limits.max_nodes`, for each value.
-	hash_all_with : List(Value), Value.Limits -> Try(Str, Error)
-	hash_all_with = |values, limits| {
-		var $bytes = []
-		var $i = 0.U64
-		for v in values {
-			form = at_index(canonical_within(v, limits.max_nodes), $i, "")?
-			$bytes = if ($i > 0) $bytes.append(',').concat(form) else form
-			$i = $i + 1
-		}
-		Ok(Crypto.SHA256.hash($bytes).to_hex())
-	}
-
-	## Whether two values are equal (spec §2): the same canonical form. Fails
-	## as `canonical` does.
-	equals : Value, Value -> Try(Bool, Error)
-	equals = |a, b| equals_with(a, b, Value.default_limits)
-
-	## `equals` with another node limit, `limits.max_nodes`.
-	equals_with : Value, Value, Value.Limits -> Try(Bool, Error)
-	equals_with = |a, b, limits| Ok(operand(a, "first", limits)? == operand(b, "second", limits)?)
-
-	## Orders values by the bytes of their canonical forms (spec §12): a total
-	## order consistent with `equals`. Not numeric order: `10` sorts before
-	## `9`. Fails as `canonical` does. To sort values, which any parser gave,
-	## `values.sort_with(|a, b| Encode.compare(a, b) ?? Same)`.
-	compare : Value, Value -> Try([Before, Same, After], Error)
-	compare = |a, b| compare_with(a, b, Value.default_limits)
-
-	## `compare` with another node limit, `limits.max_nodes`.
-	compare_with : Value, Value, Value.Limits -> Try([Before, Same, After], Error)
-	compare_with = |a, b, limits| Ok(compare_bytes(operand(a, "first", limits)?, operand(b, "second", limits)?))
-
-	## A stream: one value per line, each followed by a comma. Errors say
-	## which value: `[3].total`. The node limit applies to each value on its own.
-	stream : List(Value) -> Try(Str, Error)
-	stream = |values| stream_with(values, Value.default_limits)
-
-	## `stream` for a reader with other limits (see `to_str_with`).
-	stream_with : List(Value), Value.Limits -> Try(Str, Error)
-	stream_with = |values, limits| write_stream(values, { limits, spaced: True })
-
-	## A stream in the minimised layout (spec §11): one value per line, each
-	## followed by a comma, without spaces: `Person{age:30},`.
-	stream_minimised : List(Value) -> Try(Str, Error)
-	stream_minimised = |values| stream_minimised_with(values, Value.default_limits)
-
-	## `stream_minimised` for a reader with other limits (see `to_str_with`).
-	stream_minimised_with : List(Value), Value.Limits -> Try(Str, Error)
-	stream_minimised_with = |values, limits| write_stream(values, { limits, spaced: False })
-
 	# ── building blocks ─────────────────────────────────────
 	#
 	# What generated encoders (`encode_<name> : T, Encode.Encoder ->
 	# Try(Encode.Encoded(Value), Encode.Error)`) are built from. Each checks
-	# what it builds as the writer will (spec §9.8), at its place: a container
-	# fails with `nesting-too-deep` at the depth limit, before its contents
-	# are encoded, so a native value nested deeper than the limit (a long
-	# linked list, a deep tree) never recurses past it. Each also counts the
-	# values it makes, one step each, and gives the count on with the value:
-	# a value whose parts are shared (a DAG, which Roc can't tell from a
-	# tree) fails with `step-budget` at `limits.max_steps` instead of
-	# expanding without bound.
+	# what it builds as the constructors of `Value` do (spec §7.2), at its
+	# place. A container fails with `nesting-too-deep` at the depth limit
+	# before its contents are encoded, so a native value nested deeper than
+	# the limit (a long linked list, a deep tree) never recurses past it. The
+	# length written so far goes from value to value, so a native value whose
+	# parts are shared (a DAG, which Roc can't tell from a tree) fails with
+	# `text-too-long` when it has written as much as the text limit allows,
+	# instead of expanding without bound.
 
-	## At the top, for a reader with the default limits: `Thread.encode_comment(c, Encode.top)`.
+	## At the top, with the default limits: `Thread.encode_comment(c, Encode.top)`.
 	top : Encoder
 	top = top_with(Value.default_limits)
 
-	## At the top, for a reader with `limits`: encode for the limits you
-	## write with (`to_str_with`), so that every error is found here, where
-	## the type is known (an error inside a `Secret` says nothing of the value).
-	## Secrets are refused (see `reveal_secrets`).
+	## At the top, with your own limits. Secrets are refused (see `reveal_secrets`).
 	top_with : Value.Limits -> Encoder
-	top_with = |limits| { limits, depth: 0, payload: False, steps: 0, reveal_secrets: False }
+	# The length of a value counts the comma and the line break after it.
+	top_with = |limits| { limits, depth: 0, payload: False, length: 2, reveal_secrets: False, levels: All }
 
 	## `encode` (a generated `encode_<name>` or `to_json_<name>`), writing
 	## every `Secret` in full (spec §15, "Encoding a secret"). Without it an
@@ -188,17 +165,25 @@ Encode := [].{
 	reveal_secrets : (a, Encoder -> Try(Encoded(b), Error)) -> (a, Encoder -> Try(Encoded(b), Error))
 	reveal_secrets = |encode| |x, e| encode(x, { ..e, reveal_secrets: True })
 
-	## The value `encode` (a generated `encode_<name>`) gives for `x`, for a
-	## reader with the default limits:
+	## The value `encode` (a generated `encode_<name>`) gives for `x`, within
+	## the default limits:
 	##
-	##     encoded = Encode.value(comment, Thread.encode_comment)?
-	##     text = Encode.to_str(encoded)?
+	##     Encode.to_str(Encode.value(comment, Thread.encode_comment)?)
 	value : a, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Value, Error)
 	value = |x, encode| value_with(x, encode, Value.default_limits)
 
-	## `value` for a reader with `limits` (see `top_with`).
+	## `value` with your own limits.
 	value_with : a, (a, Encoder -> Try(Encoded(Value), Error)), Value.Limits -> Try(Value, Error)
 	value_with = |x, encode, limits| encode(x, top_with(limits)).map_ok(|o| o.value)
+
+	## The value `encode_shape` gives for `x`, only as many `levels` deep as a
+	## rule reads (spec/rules.md §4.2: 1 for the arguments of its tag, and one
+	## more for each binder in a binder), secrets included. A container that is
+	## deeper has its length but not its parts, and no rule of a part is
+	## checked again: so what checking a rule costs doesn't grow with what is
+	## inside the value. `Decode.ruled` and `ToJson.ruled` check it.
+	read_by_rule : a, U64, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Value, Error)
+	read_by_rule = |x, levels, encode_shape| encode_shape(x, { ..top_with(Value.unlimited), reveal_secrets: True, levels: Only(levels) }).map_ok(|o| o.value)
 
 	## Inside one more container (a record, an array, a payload): fails with
 	## `nesting-too-deep` at the depth limit, or `unsupported-depth` if the
@@ -206,42 +191,62 @@ Encode := [].{
 	nested : Encoder -> Try(Encoder, Error)
 	nested = |e| {
 		supported(e.limits)?
-		open(e.depth, e.limits)?
-		Ok({ ..e, depth: e.depth + 1, payload: False })
+		if e.depth >= e.limits.max_depth {
+			return fail(ErrorCode.nesting_too_deep, "nesting deeper than ${e.limits.max_depth.to_str()} levels")
+		}
+		levels = match e.levels {
+			Only(n) if n > 0 => Only(n - 1)
+			other => other
+		}
+		Ok({ ..e, depth: e.depth + 1, payload: False, levels })
 	}
 
-	## Inside a record or map: one more level, unless the record is a tag's
-	## only argument (`Tag { … }`) and so shares its level.
-	record_level : Encoder -> Try(Encoder, Error)
-	record_level = |e| if (e.payload) Ok({ ..e, payload: False }) else nested(e)
+	## Inside an array, or the parentheses of a tag's arguments, with `parts` parts.
+	array_level : Encoder, U64 -> Try(Encoder, Error)
+	array_level = |e, parts| wrote(nested(e)?, 2 + commas(parts))
 
-	## Inside a tag's only argument: one more level, where a record takes none of its own.
-	payload : Encoder -> Try(Encoder, Error)
-	payload = |e| nested(e).map_ok(|inner| { ..inner, payload: True })
+	## Inside a record with `parts` fields: one more level, unless the record
+	## is a tag's only argument (`Tag { … }`), whose level it shares and
+	## whose parentheses its braces stand for.
+	record_level : Encoder, U64 -> Try(Encoder, Error)
+	record_level = |e, parts| if (e.payload) wrote({ ..e, payload: False }, commas(parts)) else array_level(e, parts)
 
-	## The steps after one more value made here: `step-budget` beyond
-	## `limits.max_steps`.
-	step : Encoder -> Try(U64, Error)
-	step = |e| counted(e.steps, e.limits)
+	## Inside the only argument of the tag `name`, where a record takes no level of its own.
+	payload : Str, Encoder -> Try(Encoder, Error)
+	payload = |name, e| {
+		check_tag(name)?
+		inner = wrote(nested(e)?, name.count_utf8_bytes() + 2)?
+		Ok({ ..inner, payload: True })
+	}
 
-	## `x`, one value made here (a scalar): `Encode.made(Number(n.to_str()), e)`.
-	made : a, Encoder -> Try(Encoded(a), Error)
-	made = |x, e| Ok({ value: x, steps: step(e)? })
+	## `e` after `n` more characters: `text-too-long` beyond the text limit.
+	wrote : Encoder, U64 -> Try(Encoder, Error)
+	wrote = |e, n|
+		if n > e.limits.max_text_length or e.length > e.limits.max_text_length - n {
+			fail(ErrorCode.text_too_long, "a value written with more than ${e.limits.max_text_length.to_str()} characters")
+		} else {
+			Ok({ ..e, length: e.length + n })
+		}
+
+	## `v`, a value without parts, or one kept as it was.
+	made : Value, Encoder -> Try(Encoded(Value), Error)
+	made = |v, e| {
+		# Its braces are the parentheses of `payload`.
+		braces = match v.view() {
+			Rec(_) if e.payload => 2
+			_ => 0
+		}
+		Ok({ value: v, length: wrote(e, Value.length(v) - braces)?.length })
+	}
 
 	str : Str, Encoder -> Try(Encoded(Value), Error)
-	str = |s, e| {
-		check_length(s, e.limits)?
-		made(Value.text(s), e)
-	}
+	str = |s, e| made(constructed(Value.text_with(s, e.limits))?, e)
 
 	bytes : List(U8), Encoder -> Try(Encoded(Value), Error)
-	bytes = |b, e| {
-		check_bytes(b, e.limits)?
-		made(Value.bytes(b), e)
-	}
+	bytes = |b, e| made(constructed(Value.bytes_with(b, e.limits))?, e)
 
 	bool : Bool, Encoder -> Try(Encoded(Value), Error)
-	bool = |b, e| tag(if (b) "True" else "False", e)
+	bool = |b, e| made(Value.bool(b), e)
 
 	## `Int`: an integer of any size, as its digits.
 	int : Int, Encoder -> Try(Encoded(Value), Error)
@@ -326,43 +331,47 @@ Encode := [].{
 
 	list : List(a), Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	list = |items, e, encode| {
-		inner = nested(e)?
-		var $steps = step(e)?
+		if e.levels == Only(0) {
+			return Ok({ value: constructed(Value.arr_with(items.map(|_| Value.bool(True)), e.limits))?, length: e.length })
+		}
+		var $e = array_level(e, items.len())?
 		var $out = List.with_capacity(items.len())
 		for x in items {
-			item = at_index(encode(x, { ..inner, steps: $steps }), $out.len(), "")?
+			item = at_index(encode(x, $e), $out.len(), "")?
 			$out = $out.append(item.value)
-			$steps = item.steps
+			$e = { ..$e, length: item.length }
 		}
-		Ok({ value: Value.arr($out), steps: $steps })
+		Ok({ value: constructed(Value.arr_with($out, e.limits))?, length: $e.length })
 	}
 
 	## `Map v`: a record used as a dictionary. A key used twice is
 	## `duplicate-key`, at the key, before any value is encoded.
 	map : List((Str, a)), Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	map = |entries, e, encode| {
-		inner = record_level(e)?
+		if e.levels == Only(0) {
+			return Ok({ value: constructed(Value.rec_with(entries.map(|(k, _)| (k, Value.bool(True))), e.limits))?, length: e.length })
+		}
+		var $e = record_level(e, entries.len())?
 		unique_keys(entries.map(|(k, _)| k))?
-		var $steps = step(e)?
 		var $out = List.with_capacity(entries.len())
 		for (k, x) in entries {
-			entry = field(k, encode(x, { ..inner, steps: $steps }), inner)?
+			entry = field(k, $e, |inner| encode(x, inner))?
 			$out = $out.append((k, entry.value))
-			$steps = entry.steps
+			$e = { ..$e, length: entry.length }
 		}
-		Ok({ value: constructed(Value.rec($out))?, steps: $steps })
+		Ok({ value: constructed(Value.rec_with($out, e.limits))?, length: $e.length })
 	}
 
 	maybe : [None, Some(a)], Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	maybe = |m, e, encode| match m {
 		None => tag("None", e)
-		Some(x) => one_argument("Some", e, |inner| encode(x, inner), |path| "(Some)[0]${path}")
+		Some(x) => tagged("Some", e, |inner| encode(x, inner))
 	}
 
 	result : Try(a, x), Encoder, (a, Encoder -> Try(Encoded(Value), Error)), (x, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	result = |r, e, ok, err| match r {
-		Ok(x) => one_argument("Ok", e, |inner| ok(x, inner), |path| "(Ok)[0]${path}")
-		Err(x) => one_argument("Err", e, |inner| err(x, inner), |path| "(Err)[0]${path}")
+		Ok(x) => tagged("Ok", e, |inner| ok(x, inner))
+		Err(x) => tagged("Err", e, |inner| err(x, inner))
 	}
 
 	## A required field: `x`, encoded with `encode` inside the record, after
@@ -383,84 +392,104 @@ Encode := [].{
 	##     Encode.record(e, [("id", Encode.required(u.id, Encode.int)), ("nick", Encode.optional(u.nick, Encode.str))])
 	record : Encoder, List((Str, [Missing, Present(Encoder -> Try(Encoded(Value), Error))])) -> Try(Encoded(Value), Error)
 	record = |e, fields| {
-		inner = record_level(e)?
-		var $steps = step(e)?
+		if e.levels == Only(0) {
+			return Ok({ value: Value.bool(True), length: e.length })
+		}
+		written = members(fields, record_level(e, present(fields))?)?
+		Ok({ value: constructed(Value.rec_with(written.value, e.limits))?, length: written.length })
+	}
+
+	## The fields that are there, each encoded with the encoder after the one
+	## before, from `e`, inside their record: what `record` writes, for haus
+	## and for JSON (`ToJson.object`).
+	members : List((Str, [Missing, Present(Encoder -> Try(Encoded(a), Error))])), Encoder -> Try(Encoded(List((Str, a))), Error)
+	members = |fields, e| {
+		var $e = e
 		var $out = []
 		for (k, f) in fields {
 			match f {
 				Present(encode) => {
-					entry = field(k, encode({ ..inner, steps: $steps }), inner)?
+					entry = field(k, $e, encode)?
 					$out = $out.append((k, entry.value))
-					$steps = entry.steps
+					$e = { ..$e, length: entry.length }
 				}
 				Missing => {}
 			}
 		}
-		Ok({ value: constructed(Value.rec($out))?, steps: $steps })
+		Ok({ value: $out, length: $e.length })
 	}
+
+	## How many of the fields are there.
+	present : List((Str, [Missing, Present(a)])) -> U64
+	present = |fields| fields.count_if(
+		|(_, f)| match f {
+			Present(_) => True
+			Missing => False
+		},
+	)
 
 	## A tag without payload: `None`, `Circle`.
 	tag : Str, Encoder -> Try(Encoded(Value), Error)
-	tag = |name, e| {
-		check_tag(name, e.limits)?
-		made(constructed(Value.tag(name, []))?, e)
-	}
+	tag = |name, e| made(constructed(Value.tag_with(name, [], e.limits))?, e)
 
 	## A tag with one argument, which `encode` encodes inside it: `Some(1)`.
 	## An error in the argument is in the tag's first one: `(Some)[0]`.
 	tagged : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
-	tagged = |name, e, encode| one_argument(name, e, encode, |path| "(${name})[0]${path}")
+	tagged = |name, e, encode| one_argument(name, e, encode, "(${name})[0]")
 
 	## A record case (spec §15) whose record is a named type: `Wrap Box` is
 	## `Wrap { w: 1 }`, one level for both (§7). An error in one of its
 	## fields is right inside the tag: `(Wrap).w`.
 	record_case : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
-	record_case = |name, e, encode| one_argument(name, e, encode, |path| payload_path(name, path))
+	record_case = |name, e, encode| one_argument(name, e, encode, "(${name})")
 
 	## A tag with two or more arguments, each encoded inside it after the
 	## one before: `Point(1, 2)`.
 	tagged_args : Str, Encoder, List(Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	tagged_args = |name, e, encoders| {
-		check_tag(name, e.limits)?
-		inner = nested(e)?
-		var $steps = step(e)?
+		if e.levels == Only(0) {
+			return Ok({ value: Value.bool(True), length: e.length })
+		}
+		written = arguments(name, e, encoders)?
+		Ok({ value: constructed(Value.tag_with(name, written.value, e.limits))?, length: written.length })
+	}
+
+	## The arguments of the tag `name`, each encoded after the one before: what
+	## `tagged_args` writes, for haus and for JSON (`ToJson.tagged_args`).
+	arguments : Str, Encoder, List(Encoder -> Try(Encoded(a), Error)) -> Try(Encoded(List(a)), Error)
+	arguments = |name, e, encoders| {
+		check_tag(name)?
+		var $e = wrote(array_level(e, encoders.len())?, name.count_utf8_bytes())?
 		var $out = []
 		for encode in encoders {
-			arg = at_index(encode({ ..inner, steps: $steps }), $out.len(), "(${name})")?
+			arg = at_index(encode($e), $out.len(), name)?
 			$out = $out.append(arg.value)
-			$steps = arg.steps
+			$e = { ..$e, length: arg.length }
 		}
-		Ok({ value: constructed(Value.tag(name, $out))?, steps: $steps })
+		Ok({ value: $out, length: $e.length })
 	}
 
 	## A tag with a record payload: `Circle { r: 1.5 }`, as `record` takes it.
 	tagged_record : Str, Encoder, List((Str, [Missing, Present(Encoder -> Try(Encoded(Value), Error))])) -> Try(Encoded(Value), Error)
-	tagged_record = |name, e, fields| {
-		check_tag(name, e.limits)?
-		inner = within(payload(e), "(${name})")?
-		r = within(record({ ..inner, steps: step(e)? }, fields), "(${name})")?
-		Ok({ value: constructed(Value.tag(name, [r.value]))?, steps: r.steps })
-	}
+	tagged_record = |name, e, fields| record_case(name, e, |inner| record(inner, fields))
 
 	## An unknown variant kept as it was (`invalid-tag` if `name` isn't a tag
-	## name), checked as the writer checks it.
+	## name).
 	unknown : Str, List(Value), Encoder -> Try(Encoded(Value), Error)
-	unknown = |name, args, e| any(constructed(Value.tag(name, args))?, e)
+	unknown = |name, args, e| any(constructed(Value.tag_with(name, args, Value.unlimited))?, e)
 
-	## `Any`: the value as it was, checked as the writer checks it here, a
-	## step for each value in it (`step-budget` beyond `limits.max_steps`).
+	## `Any`: the value as it was, if it nests within the depth limit here.
 	any : Value, Encoder -> Try(Encoded(Value), Error)
 	any = |v, e| {
 		supported(e.limits)?
-		left = if (e.steps >= e.limits.max_steps) 0 else e.limits.max_steps - e.steps
-		made_here = Value.count_nodes(v, left).map_err(|_| over_budget(e.limits))?
 		# A record that is a tag's only argument shares the tag's level.
-		depth = match v.view() {
+		around = match v.view() {
 			Rec(_) if e.payload => e.depth - 1
 			_ => e.depth
 		}
-		_ = line(v, depth, { limits: e.limits, spaced: False }, [])?
-		Ok({ value: v, steps: e.steps + made_here })
+		left = if (around > e.limits.max_depth) 0 else e.limits.max_depth - around
+		Value.nests_within(v, left).map_err(|err| { ..err, reason: "nesting deeper than ${e.limits.max_depth.to_str()} levels" })?
+		made(v, e)
 	}
 
 	## `Secret a`: refused (`cannot-encode`), unless the encoder reveals
@@ -468,29 +497,38 @@ Encode := [].{
 	## it is reported at the secret, saying only that it isn't a valid `what`
 	## (`"Secret Any"`), with the code `invalid-secret`: never the value, nor
 	## where in it, since a key of a `Map` or an `Any` in the path could reveal
-	## it (spec §15).
+	## it (spec §15). `text-too-long` is about the whole value given.
 	secret : Secret(a), Str, Encoder, (a, Encoder -> Try(Encoded(b), Error)) -> Try(Encoded(b), Error)
 	secret = |s, what, e, encode|
 		if e.reveal_secrets {
-			encode(s.expose(), e).map_err(|_| { code: ErrorCode.invalid_secret, reason: "not a valid ${what} (the value is hidden)", path: "" })
+			encode(s.expose(), e).map_err(|err| if (err.code == ErrorCode.text_too_long) err else { code: ErrorCode.invalid_secret, reason: "not a valid ${what} (the value is hidden)", path: "" })
 		} else {
 			fail(ErrorCode.cannot_encode, "a ${what} is written only by an encoder that reveals secrets (Encode.reveal_secrets)")
 		}
 
 	## A value of a type with a rule in the rule language (spec/rules.md):
-	## `encoded` by the type's encoder without the rule
+	## `encoded` with `e` by the type's encoder without the rule
 	## (`encode_shape_<name>`), then checked by the rule (`check`, a generated
 	## `rule_<name>`, which runs `Rules.check`) on the value encoded. A value
 	## it rejects is `cannot-encode`, at the place of the type, with the
 	## rule's message and the type's id (§9.5): `the latitude is out of range
 	## (the rule of @haus-fmt/geo@1#LatLng)`.
-	ruled : Try(Encoded(Value), Error), Str, (Value -> Try({}, Str)) -> Try(Encoded(Value), Error)
-	ruled = |encoded, type, check| {
+	ruled : Encoder, Try(Encoded(Value), Error), Str, (Value -> Try({}, Rules.Failure)) -> Try(Encoded(Value), Error)
+	ruled = |e, encoded, type, check| {
 		out = encoded?
-		match check(out.value) {
-			Ok({}) => Ok(out)
-			Err(reason) => fail(ErrorCode.cannot_encode, "${reason} (the rule of ${type})")
+		# The rules of the parts of a value that a rule reads were checked before.
+		if e.levels == All {
+			rule_holds(check(out.value), type)?
 		}
+		Ok(out)
+	}
+
+	## What the check of a rule gave, as an encoder's error (see `ruled`).
+	rule_holds : Try({}, Rules.Failure), Str -> Try({}, Error)
+	rule_holds = |checked, type| match checked {
+		Ok({}) => Ok({})
+		Err(Rejected(reason)) => fail(ErrorCode.cannot_encode, "${reason} (the rule of ${type})")
+		Err(StepBudget) => fail(ErrorCode.step_budget, Rules.reason(StepBudget))
 	}
 
 	## `< >`: a bare tag, or any other variant kept as it was.
@@ -500,28 +538,156 @@ Encode := [].{
 		Other(name, args) => unknown(name, args, e)
 	}
 
+	## Keys are unique (spec §1): a native map might repeat one.
+	unique_keys : List(Str) -> Try({}, Error)
+	unique_keys = |keys| {
+		var $numbered = List.with_capacity(keys.len())
+		for k in keys {
+			$numbered = $numbered.append((k, $numbered.len()))
+		}
+		match Value.first_repeated($numbered) {
+			Ok((k, _)) => Err({ code: ErrorCode.duplicate_key, reason: "duplicate key '${ErrorCode.shown(k)}'", path: ErrorCode.path_key(k) })
+			Err(_) => Ok({})
+		}
+	}
+
+	## An error with `segment` before its path, coming out of a part. A text
+	## that is too long is the whole value's: its place stays `$` (spec §15).
+	within : Try(a, Error), Str -> Try(a, Error)
+	within = |r, segment| r.map_err(|e| if (e.code == ErrorCode.text_too_long) e else { ..e, path: "${segment}${e.path}" })
+
 	## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in the
 	## value (`.extra[1]`, empty at the root): the same paths as `Decode.Error`.
-	## What is beyond the limits has the limit's code (`string-too-long`). An
-	## encoder that builds a value checks it as the constructors do (spec §11,
+	## An encoder checks what it builds as the constructors do (spec §11,
 	## "Values built in code"): a tag that isn't a tag name is `invalid-tag`, a
 	## key used twice `duplicate-key`, and a host number type's text that isn't
 	## a number literal, such as a `Decimal`'s, `cannot-encode`.
 	Error : { code : Str, reason : Str, path : Str }
 
-	## Where a value is encoded (spec §7, §9.8): for a reader with `limits`,
-	## inside `depth` containers (records, arrays, payloads), counted as the
-	## writer counts them, after `steps` values made so far. `payload`: the
+	## Where a value is encoded (spec §7, §9.8): with `limits`, inside `depth`
+	## containers (records, arrays, payloads), after `length` characters
+	## written so far, counted as `Value.length` counts them. `payload`: the
 	## value is a tag's only argument, so a record here is written `Tag { … }`
 	## and takes no level of its own. `reveal_secrets`: secrets are written
-	## in full instead of refused (`Encode.reveal_secrets`). Start with
-	## `Encode.top` or `Encode.top_with(limits)`; containers take `Encode.nested`.
-	Encoder : { limits : Value.Limits, depth : U64, payload : Bool, steps : U64, reveal_secrets : Bool }
+	## in full instead of refused (`Encode.reveal_secrets`). `levels`: how many
+	## levels of containers a rule reads (`Encode.read_by_rule`), else `All`.
+	## Start with `Encode.top` or `Encode.top_with(limits)`.
+	Encoder : { limits : Value.Limits, depth : U64, payload : Bool, length : U64, reveal_secrets : Bool, levels : [All, Only(U64)] }
 
-	## What an encoder gives: the value it made, and the steps taken so far,
-	## its own included, for the next value to count on from.
-	Encoded(a) : { value : a, steps : U64 }
+	## What an encoder gives: the value it made, and the length written so
+	## far, its own included, for the next value to go on from.
+	Encoded(a) : { value : a, length : U64 }
 }
+
+# ── writing ──────────────────────────────────────────────────
+
+## A container being written: its parts, and the next one to write.
+Open : [Items(List(Value), U64, U8), Fields(List((Str, Value)), U64)]
+
+## All the text left to write.
+all_of : Encode.Writer -> List(U8)
+all_of = |w| advance(w, U64.highest).0
+
+canonical_bytes : Value -> List(U8)
+canonical_bytes = |v| all_of(Encode.writer(v, Canonical))
+
+## Writes at least `least` bytes, unless less is left: what it wrote, and
+## the rest. Written with a list of the open containers rather than
+## recursion, so a value of any depth is written.
+advance : Encode.Writer, U64 -> (List(U8), Encode.Writer)
+advance = |w, least| {
+	layout = w.layout
+	var $out = w.out
+	var $open = w.open
+	while $out.len() < least and !$open.is_empty() {
+		top = $open.len() - 1
+		(before, part, container) = match $open.last() {
+			Ok(Items(items, i, close)) => (if (i == 0) [] else comma(layout), items.get(i).map_err(|_| [close]), Items(items, i + 1, close))
+			Ok(Fields(fields, i)) => {
+				start = if (i == 0) space(layout) else comma(layout)
+				(
+					match fields.get(i) {
+						Ok((k, _)) => start.concat(ErrorCode.haus_key(k).to_utf8()).append(':').concat(space(layout))
+						Err(_) => []
+					},
+					fields.get(i).map_ok(|(_, v)| v).map_err(|_| (if (fields.is_empty()) [] else space(layout)).append('}')),
+					Fields(fields, i + 1),
+				)
+			}
+			Err(_) => ([], Err([]), Items([], 0, ' '))
+		}
+		match part {
+			Ok(v) => {
+				$open = $open.set(top, container) ?? $open
+				(text, inside) = begin(v, layout)
+				$out = $out.concat(before).concat(text)
+				$open = $open.concat(inside)
+			}
+			Err(close) => {
+				$out = $out.concat(close)
+				$open = $open.drop_last(1)
+			}
+		}
+	}
+	($out, { ..w, out: [], open: $open })
+}
+
+## The text at the start of `v`, all of it for a value without parts, and
+## the container it opens, if it has parts.
+begin : Value, Encode.Layout -> (List(U8), List(Open))
+begin = |v, layout| match v.view() {
+	Num(literal) => (literal.to_utf8(), [])
+	Text(s) => (ErrorCode.haus_string(s).to_utf8(), [])
+	Bytes(b) => (['x', '"'].concat(hex(b)).append('"'), [])
+	Arr(items) => (['['], [Items(items, 0, ']')])
+	Rec(fields) => (['{'], [Fields(ordered(fields, layout), 0)])
+	Tag(name, []) => (name.to_utf8(), [])
+	Tag(name, args) =>
+		match args.map(Value.view) {
+			[Rec(fields)] => (name.to_utf8().concat(space(layout)).append('{'), [Fields(ordered(fields, layout), 0)])
+			_ => (name.to_utf8().append('('), [Items(args, 0, ')')])
+		}
+}
+
+## A record's fields as the layout has them: in the canonical form sorted by
+## their keys' UTF-8 bytes, which is the order of code points.
+ordered : List((Str, Value)), Encode.Layout -> List((Str, Value))
+ordered = |fields, layout| if (layout == Canonical) fields.sort_with(|(a, _), (b, _)| compare_bytes(a.to_utf8(), b.to_utf8())) else fields
+
+## A space between tokens, in the compact layout.
+space : Encode.Layout -> List(U8)
+space = |layout| if (layout == Compact) [' '] else []
+
+comma : Encode.Layout -> List(U8)
+comma = |layout| [','].concat(space(layout))
+
+compare_bytes : List(U8), List(U8) -> [Before, Same, After]
+compare_bytes = |a, b| {
+	var $i = 0
+	while $i < a.len() and $i < b.len() {
+		(x, y) = (a.get($i) ?? 0, b.get($i) ?? 0)
+		if x != y {
+			return if (x < y) Before else After
+		}
+		$i = $i + 1
+	}
+	if (a.len() < b.len()) Before else if (a.len() > b.len()) After else Same
+}
+
+hex : List(U8) -> List(U8)
+hex = |bytes| {
+	digit = |d| if (d < 10) '0' + d else 'a' + d - 10
+	var $out = List.with_capacity(2 * bytes.len())
+	for b in bytes {
+		$out = $out.append(digit(b // 16)).append(digit(b % 16))
+	}
+	$out
+}
+
+bytes_to_str : List(U8) -> Str
+bytes_to_str = |bytes| Str.from_utf8(bytes) ?? ""
+
+# ── floats ───────────────────────────────────────────────────
 
 ## Roc's float text (`1e20`, `1e-6`, `-0`, `0.30000000000000004`) laid out as
 ## spec §15 says, like JavaScript's `Number.prototype.toString` without `+`
@@ -543,7 +709,7 @@ float_text = |shortest| {
 		(Ok(first), Ok(last)) => {
 			d = digits.sublist({ start: first, len: last + 1 - first })
 			n = whole.count_utf8_bytes().to_i64_wrap() + exp - first.to_i64_wrap()
-			"${sign}${bytes_to_str(layout(d, n))}"
+			"${sign}${bytes_to_str(layout_digits(d, n))}"
 		}
 		_ => "${sign}0"
 	}
@@ -551,8 +717,8 @@ float_text = |shortest| {
 
 ## The digits d₁…dₖ of the value 0.d₁…dₖ × 10ⁿ, laid out like JavaScript's
 ## `Number.prototype.toString`: `123000`, `1.5`, `0.000001`, `1.5e-7`.
-layout : List(U8), I64 -> List(U8)
-layout = |d, n| {
+layout_digits : List(U8), I64 -> List(U8)
+layout_digits = |d, n| {
 	k = d.len().to_i64_wrap()
 	zeros = |count| List.repeat('0', count.to_u64_wrap())
 	digits = |start, len| d.sublist({ start: start.to_u64_wrap(), len: len.to_u64_wrap() })
@@ -568,510 +734,149 @@ layout = |d, n| {
 	}
 }
 
+# ── encoding ─────────────────────────────────────────────────
+
 ## A value a constructor built, or why it didn't, at the current place.
-constructed : Try(Value, Value.ValueError) -> Try(Value, Error)
-constructed = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "" })
+constructed : Try(Value, Value.ValueError) -> Try(Value, Encode.Error)
+constructed = |built| built.map_err(|e| { code: e.code, reason: e.reason, path: "" })
 
-## Prefix the path of an error coming out of a nested value.
-within : Try(a, Error), Str -> Try(a, Error)
-within = |result, segment| result.map_err(|e| { ..e, path: "${segment}${e.path}" })
-
-fail : Str, Str -> Try(a, Error)
+fail : Str, Str -> Try(a, Encode.Error)
 fail = |code, reason| Err({ code, reason, path: "" })
 
-## The steps after one more value made, after `steps`: `step-budget` beyond
-## `limits.max_steps` (spec §9.8).
-counted : U64, Value.Limits -> Try(U64, Error)
-counted = |steps, limits|
-	if steps >= limits.max_steps {
-		Err(over_budget(limits))
-	} else {
-		Ok(steps + 1)
-	}
+## The commas between `parts` parts.
+commas : U64 -> U64
+commas = |parts| if (parts == 0) 0 else parts - 1
 
-over_budget : Value.Limits -> Error
-over_budget = |limits| { code: ErrorCode.step_budget, reason: "encode budget of ${limits.max_steps.to_str()} steps exceeded (a value whose parts are shared expands when written)", path: "" }
+## A field of a record, under its key: `encode` runs inside the record, from `e`.
+field : Str, Encode.Encoder, (Encode.Encoder -> Try(Encode.Encoded(a), Encode.Error)) -> Try(Encode.Encoded(a), Encode.Error)
+field = |k, e, encode| Encode.within(encode(Encode.wrote(e, Value.key_length(k) + 1)?), ErrorCode.path_key(k))
 
-## At most `max_nodes` values written for one value (spec §7, "Values
-## written"), a shared part counted each time: else `too-many-nodes` at the value.
-nodes_within : Value, U64 -> Try({}, Error)
-nodes_within = |v, max_nodes| match Value.count_nodes(v, max_nodes) {
-	Ok(_) => Ok({})
-	Err(TooManyNodes) => too_many_nodes(max_nodes)
-}
-
-too_many_nodes : U64 -> Try(a, Error)
-too_many_nodes = |max_nodes| fail(ErrorCode.too_many_nodes, "more than ${max_nodes.to_str()} values to write (a value whose parts are shared expands when written)")
-
-## A field's value, under its key, with the key checked as the writer checks it.
-field : Str, Try(a, Error), Encoder -> Try(a, Error)
-field = |k, v, e| {
-	segment = ErrorCode.path_key(k)
-	within(check_text(k, "key", e.limits), segment)?
-	within(v, segment)
-}
-
-## Keys are unique (spec §1): a native map might repeat one.
-unique_keys : List(Str) -> Try({}, Error)
-unique_keys = |keys| {
-	var $numbered = List.with_capacity(keys.len())
-	for k in keys {
-		$numbered = $numbered.append((k, $numbered.len()))
-	}
-	match Value.first_repeated($numbered) {
-		Ok((k, _)) => Err({ code: ErrorCode.duplicate_key, reason: "duplicate key '${ErrorCode.shown(k)}'", path: ErrorCode.path_key(k) })
-		Err(_) => Ok({})
-	}
-}
-
-## The canonical form of an operand of `equals` or `compare`: an error is at
-## the value given, and its reason says which one (spec §12).
-operand : Value, Str, Value.Limits -> Try(List(U8), Error)
-operand = |v, which, limits| canonical_within(v, limits.max_nodes).map_err(|e| { ..e, reason: "the ${which} value: ${e.reason}" })
-
-## The result of item `i`, with `[i]` after `prefix` in the path of an error.
-at_index : Try(a, Error), U64, Str -> Try(a, Error)
-at_index = |result, i, prefix| match result {
+## The result of the item `i` of an array, or argument `i` of `tag`, with its
+## place in the path of an error. That is made only for an error: a tag can
+## be long, and it has a place for each of its arguments.
+at_index : Try(a, Encode.Error), U64, Str -> Try(a, Encode.Error)
+at_index = |result, i, tag| match result {
 	Ok(x) => Ok(x)
-	Err(e) => Err({ ..e, path: "${prefix}[${i.to_str()}]${e.path}" })
+	Err(_) => Encode.within(result, "${if (tag == "") "" else "(${tag})"}[${i.to_str()}]")
 }
 
-## A tag with one argument, which `encode` encodes inside it; `place` gives an
-## error's path from its path in the argument.
-one_argument : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)), (Str -> Str) -> Try(Encoded(Value), Error)
+## A tag with one argument, which `encode` encodes inside it, at `place`.
+one_argument : Str, Encode.Encoder, (Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Str -> Try(Encode.Encoded(Value), Encode.Error)
 one_argument = |name, e, encode, place| {
-	check_tag(name, e.limits)?
-	inner = Encode.payload(e)?
-	match encode({ ..inner, steps: Encode.step(e)? }) {
-		Ok(arg) => Ok({ value: constructed(Value.tag(name, [arg.value]))?, steps: arg.steps })
-		Err(err) => Err({ ..err, path: place(err.path) })
+	if e.levels == Only(0) {
+		return Ok({ value: Value.bool(True), length: e.length })
 	}
+	arg = Encode.within(encode(Encode.payload(name, e)?), place)?
+	Ok({ value: constructed(Value.tag_with(name, [arg.value], e.limits))?, length: arg.length })
 }
 
-## Where an error inside a tag's only argument is, as the writer says it: a
-## record's fields are right inside the tag (`(Wrap).w`), anything else is
-## its first argument (`(Some)[0]`).
-payload_path : Str, Str -> Str
-payload_path = |name, path|
-	if path.starts_with(".") or path.starts_with("[\"") {
-		"(${name})${path}"
-	} else {
-		"(${name})[0]${path}"
-	}
-
-## A tag name (`Value.tag` checks it) within the string limit, checked
-## before the arguments are encoded.
-check_tag : Str, Value.Limits -> Try({}, Error)
-check_tag = |name, limits| {
-	_ = constructed(Value.tag(name, []))?
-	check_text(name, "tag", limits)
+## A tag name, checked before its arguments are encoded.
+check_tag : Str -> Try({}, Encode.Error)
+check_tag = |name| {
+	_ = constructed(Value.tag_with(name, [], Value.unlimited))?
+	Ok({})
 }
-
-## A byte string within the string limit: two hex digits per byte.
-check_bytes : List(U8), Value.Limits -> Try({}, Error)
-check_bytes = |b, limits|
-	if b.len() > limits.max_string_length // 2 {
-		fail(ErrorCode.string_too_long, "byte string longer than ${limits.max_string_length.to_str()} characters")
-	} else {
-		Ok({})
-	}
 
 ## Whether this binding supports `limits` (spec §7).
-supported : Value.Limits -> Try({}, Error)
+supported : Value.Limits -> Try({}, Encode.Error)
 supported = |limits| Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })
-
-## How a line is written: for a reader with `limits`, with spaces between
-## tokens (compact) or without (minimised).
-Writer : { limits : Value.Limits, spaced : Bool }
-
-## One value on one line, checked against the writer's limits: first the
-## values written for it (the node limit), then each limit a part of it can
-## break, as it is written.
-written_line : Value, Writer -> Try(Str, Error)
-written_line = |v, writer| {
-	supported(writer.limits)?
-	nodes_within(v, writer.limits.max_nodes)?
-	line(v, 0, writer, []).map_ok(bytes_to_str)
-}
-
-write_stream : List(Value), Writer -> Try(Str, Error)
-write_stream = |values, writer| {
-	supported(writer.limits)?
-	var $out = []
-	var $i = 0.U64
-	for v in values {
-		# The node limit applies to each value on its own.
-		within(nodes_within(v, writer.limits.max_nodes), "[${$i.to_str()}]")?
-		written_out = within(line(v, 0, writer, $out), "[${$i.to_str()}]")?
-		$out = written_out.concat([',', '\n'])
-		$i = $i + 1
-	}
-	Ok(bytes_to_str($out))
-}
-
-## `value`, inside `depth` containers (records, arrays, payloads), written
-## after `out`, checked against the writer's limits as it is written: the
-## depth (`Tag { … }` takes one level), the length of each string, key and
-## tag, and each number's length and exponent. The values written are
-## counted before (`nodes_within`), and the depth limit bounds the recursion.
-line : Value, U64, Writer, List(U8) -> Try(List(U8), Error)
-line = |value, depth, writer, out| {
-	limits = writer.limits
-	match value.view() {
-		Num(literal) => {
-			check_number(literal, limits)?
-			Ok(out.concat(literal.to_utf8()))
-		}
-		Text(s) => {
-			check_length(s, limits)?
-			Ok(out.concat(quote(s)))
-		}
-		Bytes(b) => {
-			check_bytes(b, limits)?
-			Ok(out.concat("x\"".to_utf8()).concat(hex(b)).append('"'))
-		}
-		Arr(items) => {
-			open(depth, limits)?
-			inside = items_line(items, depth + 1, writer, out.append('['))?
-			Ok(inside.append(']'))
-		}
-		Rec(fields) => record_line(fields, depth, writer, out)
-		Tag(name, args) => {
-			check_text(name, "tag", limits)?
-			named = out.concat(name.to_utf8())
-			if args.is_empty() {
-				return Ok(named)
-			}
-			match payload_fields(args) {
-				Ok(fields) => within(record_line(fields, depth, writer, named.concat(space(writer))), "(${name})")
-				Err(_) => {
-					open(depth, limits)?
-					inside = within(items_line(args, depth + 1, writer, named.append('(')), "(${name})")?
-					Ok(inside.append(')'))
-				}
-			}
-		}
-	}
-}
-
-## The fields of a tag's arguments that are one record, written `Tag { … }`.
-payload_fields : List(Value) -> Try(List((Str, Value)), [NotOneRecord])
-payload_fields = |args| match args {
-	[arg] =>
-		match arg.view() {
-			Rec(fields) => Ok(fields)
-			_ => Err(NotOneRecord)
-		}
-	_ => Err(NotOneRecord)
-}
-
-## A space between tokens, unless minimised.
-space : Writer -> List(U8)
-space = |writer| if (writer.spaced) [' '] else []
-
-## Opening a container inside `depth` others.
-open : U64, Value.Limits -> Try({}, Error)
-open = |depth, limits| if (depth >= limits.max_depth) fail(ErrorCode.nesting_too_deep, "nesting deeper than ${limits.max_depth.to_str()} levels") else Ok({})
-
-## Items separated by `, ` (`,` minimised), each at `depth`.
-items_line : List(Value), U64, Writer, List(U8) -> Try(List(U8), Error)
-items_line = |items, depth, writer, before| {
-	separator = [','].concat(space(writer))
-	var $out = before
-	var $i = 0.U64
-	for x in items {
-		$out = if ($i == 0) $out else $out.concat(separator)
-		$out = within(line(x, depth, writer, $out), "[${$i.to_str()}]")?
-		$i = $i + 1
-	}
-	Ok($out)
-}
-
-record_line : List((Str, Value)), U64, Writer, List(U8) -> Try(List(U8), Error)
-record_line = |fields, depth, writer, before| {
-	limits = writer.limits
-	open(depth, limits)?
-	if fields.is_empty() {
-		return Ok(before.concat(['{', '}']))
-	}
-	sp = space(writer)
-	var $out = before.append('{').concat(sp)
-	var $first = True
-	for (k, v) in fields {
-		within(check_text(k, "key", limits), ErrorCode.path_key(k))?
-		separated = if ($first) $out else $out.append(',').concat(sp)
-		$out = within(line(v, depth + 1, writer, separated.concat(key(k)).append(':').concat(sp)), ErrorCode.path_key(k))?
-		$first = False
-	}
-	Ok($out.concat(sp).append('}'))
-}
-
-## A string within the string limit, counted in code points.
-check_length : Str, Value.Limits -> Try({}, Error)
-check_length = |s, limits| check_text(s, "string", limits)
-
-## A string, key or tag (`what`) within the string limit (spec §7), counted in code points.
-check_text : Str, Str, Value.Limits -> Try({}, Error)
-check_text = |s, what, limits| {
-	b = s.to_utf8()
-	too_long = b.len() > limits.max_string_length and b.count_if(|c| c < 0x80 or c >= 0xC0) > limits.max_string_length
-	code = if (what == "key") ErrorCode.key_too_long else if (what == "tag") ErrorCode.tag_too_long else ErrorCode.string_too_long
-	if (too_long) fail(code, "${what} longer than ${limits.max_string_length.to_str()} characters") else Ok({})
-}
-
-## A number's normalized literal (as `Value.num` makes it) within the limits
-## of a reader: its length, then its exponent, as a parser meets them
-## (spec §7). Integers are always written in decimal (spec §11), so one
-## longer than the limit has no text a reader with it takes.
-check_number : Str, Value.Limits -> Try({}, Error)
-check_number = |literal, limits| {
-	b = literal.to_utf8()
-	if b.len() > limits.max_number_length {
-		return fail(ErrorCode.number_too_long, "number literal longer than ${limits.max_number_length.to_str()} characters")
-	}
-	# The exponent: `e`, an optional `-`, digits without leading zeros.
-	match b.find_first_index(|c| c == 'e') {
-		Ok(i) => {
-			digits = b.drop_first(i + 1).drop_if(|c| c == '-')
-			too_large = digits.len() > 18 or (U64.from_str(bytes_to_str(digits)) ?? 0) > limits.max_exponent
-			if (too_large) fail(ErrorCode.exponent_too_large, "exponent larger than ${limits.max_exponent.to_str()}") else Ok({})
-		}
-		Err(_) => Ok({})
-	}
-}
-
-## The canonical form (spec §12): no spaces, fields sorted by key, numbers
-## as their normalized literal, however long. Every value has one; its only
-## limit is the node limit (spec §7): `too-many-nodes` once more than
-## `max_nodes` values are written, a shared part counted each time, so a
-## value built in code whose parts share each other (a DAG) fails after at
-## most `max_nodes` values. Written with a list of what is left to write
-## rather than recursion, so a value of any depth has its canonical form.
-canonical_within : Value, U64 -> Try(List(U8), Error)
-canonical_within = |value, max_nodes| {
-	# What is left to write, the next one last: a value, or text as it is.
-	var $todo = [Write(value)]
-	var $out = []
-	var $nodes = 0.U64
-	while True {
-		match $todo.last() {
-			Err(_) => return Ok($out)
-			Ok(Put(text)) => {
-				$todo = $todo.drop_last(1)
-				$out = $out.concat(text)
-			}
-			Ok(Write(v)) => {
-				$todo = $todo.drop_last(1)
-				$nodes = $nodes + 1
-				if $nodes > max_nodes {
-					return too_many_nodes(max_nodes)
-				}
-				match v.view() {
-					Num(literal) => {
-						$out = $out.concat(literal.to_utf8())
-					}
-					Text(s) => {
-						$out = $out.concat(quote(s))
-					}
-					Bytes(b) => {
-						$out = $out.concat("x\"".to_utf8()).concat(hex(b)).append('"')
-					}
-					Arr(items) => {
-						$out = $out.append('[')
-						$todo = $todo.concat(later(items.map(|x| [Write(x)]), ']'))
-					}
-					Rec(fields) => {
-						$out = $out.append('{')
-						$todo = $todo.concat(later(sorted_fields(fields), '}'))
-					}
-					Tag(name, args) => {
-						$out = $out.concat(name.to_utf8())
-						if payload_fields(args).is_ok() {
-							# `Tag{…}`: the record is the tag's argument, a value of its own.
-							$todo = $todo.concat(args.map(|x| Write(x)))
-						} else if !args.is_empty() {
-							$out = $out.append('(')
-							$todo = $todo.concat(later(args.map(|x| [Write(x)]), ')'))
-						}
-					}
-				}
-			}
-		}
-	}
-}
-
-## What `canonical_within` takes to write `items`, each a value with the text
-## before it (in reverse: the value, then the text), separated by `,`, then
-## `close`: in reverse, as it takes the last first.
-later : List(List([Write(Value), Put(List(U8))])), U8 -> List([Write(Value), Put(List(U8))])
-later = |items, close| {
-	var $out = [Put([close])]
-	var $i = items.len()
-	while $i > 0 {
-		$i = $i - 1
-		if $i + 1 < items.len() {
-			$out = $out.append(Put([',']))
-		}
-		$out = $out.concat(items.get($i) ?? [])
-	}
-	$out
-}
-
-## A record's fields sorted by their keys' UTF-8 bytes, which is the order of
-## code points: each its value, then its key and `:` (in reverse, as `later` takes them).
-sorted_fields : List((Str, Value)) -> List(List([Write(Value), Put(List(U8))]))
-sorted_fields = |fields| {
-	sorted = fields.map(|(k, v)| (k.to_utf8(), k, v)).sort_with(|(a, _, _), (b, _, _)| compare_bytes(a, b))
-	sorted.map(|(_, k, v)| [Write(v), Put(key(k).append(':'))])
-}
-
-compare_bytes : List(U8), List(U8) -> [Before, Same, After]
-compare_bytes = |a, b| {
-	var $i = 0
-	while $i < a.len() and $i < b.len() {
-		x = byte_at(a, $i)
-		y = byte_at(b, $i)
-		if x < y {
-			return Before
-		}
-		if x > y {
-			return After
-		}
-		$i = $i + 1
-	}
-	if (a.len() < b.len()) Before else if (a.len() > b.len()) After else Same
-}
-
-byte_at : List(U8), U64 -> U8
-byte_at = |bytes, i| match bytes.get(i) {
-	Ok(b) => b
-	Err(_) => 0
-}
-
-## Items separated by `,`.
-comma_joined : List(List(U8)) -> List(U8)
-comma_joined = |items| {
-	var $out = []
-	var $first = True
-	for item in items {
-		$out = if ($first) item else $out.append(',').concat(item)
-		$first = False
-	}
-	$out
-}
-
-## A key without quotes if it is an identifier: `name`, `_id`.
-key : Str -> List(U8)
-key = |k| {
-	b = k.to_utf8()
-	first = match b.get(0) {
-		Ok(c) => c
-		Err(_) => 0
-	}
-	bare = ((first >= 'a' and first <= 'z') or first == '_') and b.all(|c| (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_')
-	if (bare) b else quote(k)
-}
-
-## A `"…"` string with the minimal escapes, as in the canonical form (spec §12).
-quote : Str -> List(U8)
-quote = |s| ErrorCode.haus_string(s).to_utf8()
-
-digit_chars : List(U8)
-digit_chars = "0123456789abcdef".to_utf8()
-
-hex : List(U8) -> List(U8)
-hex = |bytes| {
-	var $out = []
-	for b in bytes {
-		$out = $out.append(hex_digit(b // 16)).append(hex_digit(b % 16))
-	}
-	$out
-}
-
-hex_digit : U8 -> U8
-hex_digit = |d| match digit_chars.get(d.to_u64()) {
-	Ok(c) => c
-	Err(_) => '0'
-}
-
-bytes_to_str : List(U8) -> Str
-bytes_to_str = |bytes| match Str.from_utf8(bytes) {
-	Ok(s) => s
-	Err(_) => ""
-}
 
 # ── tests ────────────────────────────────────────────────────
 
-# Values built in code, for the tests: the constructors' value, or a string
+# Values built in code, for the tests: the constructors' value, or a tag
 # that says which one failed.
 num : Str -> Value
-num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? failed("NotANumber")
+
+text : Str -> Value
+text = |s| Value.text(s) ?? failed("TooLong")
+
+arr : List(Value) -> Value
+arr = |items| Value.arr_with(items, Value.unlimited) ?? failed("NotAnArray")
 
 rec : List((Str, Value)) -> Value
-rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
+rec = |fields| Value.rec_with(fields, Value.unlimited) ?? failed("NotARecord")
 
 variant : Str, List(Value) -> Value
-variant = |name, args| Value.tag(name, args) ?? Value.text("(not a tag: ${name})")
+variant = |name, args| Value.tag_with(name, args, Value.unlimited) ?? failed("NotATag")
 
-expect Encode.to_str(rec([("name", Value.text("Ada")), ("pt-BR", num("1"))])) == Ok("{ name: \"Ada\", \"pt-BR\": 1 }")
-expect Encode.to_str(variant("Shipped", [rec([("tracking", Value.text("DE-4711"))])])) == Ok("Shipped { tracking: \"DE-4711\" }")
-expect Encode.to_str(variant("Money", [num("44.40"), variant("EUR", [])])) == Ok("Money(44.40, EUR)")
-expect Encode.to_str(Value.arr([Value.bytes([0x0b, 0xff]), rec([]), Value.arr([])])) == Ok("[x\"0bff\", {}, []]")
-expect Encode.to_str(Value.text("a\"b\\\n\u(202E)")) == Ok("\"a\\\"b\\\\\\n\\u{202E}\"")
-expect Encode.stream([variant("A", []), num("1")]) == Ok("A,\n1,\n")
+failed : Str -> Value
+failed = |what| Value.tag(what, []) ?? Value.bool(False)
+
+bytes_of : List(U8) -> Value
+bytes_of = |b| Value.bytes(b) ?? failed("TooLong")
+
+expect Encode.to_str(rec([("name", text("Ada")), ("pt-BR", num("1"))])) == "{ name: \"Ada\", \"pt-BR\": 1 }"
+expect Encode.to_str(variant("Shipped", [rec([("tracking", text("DE-4711"))])])) == "Shipped { tracking: \"DE-4711\" }"
+expect Encode.to_str(variant("Money", [num("44.40"), variant("EUR", [])])) == "Money(44.40, EUR)"
+expect Encode.to_str(arr([bytes_of([0x0b, 0xff]), rec([]), arr([]), variant("A", [rec([])]), variant("P", [rec([]), arr([num("1")])])])) == "[x\"0bff\", {}, [], A {}, P({}, [1])]"
+expect Encode.to_str(text("a\"b\\\n\u(202E)")) == "\"a\\\"b\\\\\\n\\u{202E}\""
+expect Encode.stream([variant("A", []), num("1")]) == "A,\n1,\n" and Encode.stream([]) == ""
 expect Int.from_str("340282366920938463463374607431768211457").map_ok(|n| written(n, Encode.int)) == Ok(Ok("340282366920938463463374607431768211457"))
 expect written({ a: 1.I32, b: Missing }, |r, e| Encode.record(e, [("a", Present(|inner| Encode.number(r.a.to_str(), inner))), ("b", Encode.optional(r.b, Encode.str))])) == Ok("{ a: 1 }")
 expect written({ a: "x", b: Present("y") }, |r, e| Encode.record(e, [("a", Encode.required(r.a, Encode.str)), ("b", Encode.optional(r.b, Encode.str))])) == Ok("{ a: \"x\", b: \"y\" }")
-expect Encode.to_str(Value.text("\u(1B)\u(7F)\u(85)")) == Ok("\"\\u{1B}\\u{7F}\\u{85}\"")
+expect Encode.to_str(text("\u(1B)\u(7F)\u(85)")) == "\"\\u{1B}\\u{7F}\\u{85}\""
 # U+2028 and U+2029 are escaped too, so a line never ends inside a string (spec §11).
-expect Encode.to_str(Value.text("a\u(2028)b\u(2029)\u(2027)\u(202F)")) == Ok("\"a\\u{2028}b\\u{2029}\u(2027)\u(202F)\"")
+expect Encode.to_str(text("a\u(2028)b\u(2029)\u(2027)\u(202F)")) == "\"a\\u{2028}b\\u{2029}\u(2027)\u(202F)\""
 
 ## `x` encoded with `encode` and written.
-written : a, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Str, Error)
-written = |x, encode| Encode.to_str(Encode.value(x, encode)?)
+written : a, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Str, Encode.Error)
+written = |x, encode| Ok(Encode.to_str(Encode.value(x, encode)?))
 
 # The minimised layout (spec §11): compact without the whitespace between tokens.
 person : Str, Str, Str -> Value
-person = |name, age, kind| variant("Person", [rec([("name", Value.text(name)), ("age", num(age)), ("type", variant(kind, []))])])
+person = |name, age, kind| variant("Person", [rec([("name", text(name)), ("age", num(age)), ("type", variant(kind, []))])])
 
-expect Encode.minimised(person("John Doe", "30", "Engineer")) == Ok("Person{name:\"John Doe\",age:30,type:Engineer}")
-expect Encode.stream_minimised([person("John Doe", "30", "Engineer"), person("Jane Smith", "28", "Designer")]) == Ok("Person{name:\"John Doe\",age:30,type:Engineer},\nPerson{name:\"Jane Smith\",age:28,type:Designer},\n")
-expect Encode.minimised(Value.arr([num("1"), variant("Pair", [num("1E5"), Value.text("a b")]), rec([]), Value.arr([]), Value.bytes([0x0b, 0xff]), variant("None", [])])) == Ok("[1,Pair(1e5,\"a b\"),{},[],x\"0bff\",None]")
-expect Encode.minimised(rec([("pt-BR", rec([("a", Value.arr([num("1"), num("2")]))])), ("b", variant("Circle", [rec([("r", num("1"))])]))])) == Ok("{\"pt-BR\":{a:[1,2]},b:Circle{r:1}}")
+expect Encode.minimised(person("John Doe", "30", "Engineer")) == "Person{name:\"John Doe\",age:30,type:Engineer}"
+expect Encode.stream_minimised([person("John Doe", "30", "Engineer"), person("Jane Smith", "28", "Designer")]) == "Person{name:\"John Doe\",age:30,type:Engineer},\nPerson{name:\"Jane Smith\",age:28,type:Designer},\n"
+expect Encode.minimised(arr([num("1"), variant("Pair", [num("1E5"), text("a b")]), rec([]), arr([]), bytes_of([0x0b, 0xff]), variant("None", [])])) == "[1,Pair(1e5,\"a b\"),{},[],x\"0bff\",None]"
+expect Encode.minimised(rec([("pt-BR", rec([("a", arr([num("1"), num("2")]))])), ("b", variant("Circle", [rec([("r", num("1"))])]))])) == "{\"pt-BR\":{a:[1,2]},b:Circle{r:1}}"
 # Strings as in compact: never across lines.
-expect Encode.minimised(Value.text("two\nlines\t\u(2028)\u(202E)")) == Ok("\"two\\nlines\\t\\u{2028}\\u{202E}\"")
-# Checked as `to_str` checks, with the same places in errors.
-expect Encode.minimised(rec([("extra", Value.arr([num("1"), num("1e7000")]))])).map_err(Encode.message) == Err(".extra[1]: exponent larger than 6144")
-expect Encode.stream_minimised([num("1"), num("1e7000")]) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[1]" })
-expect Encode.minimised_with(Value.arr([Value.arr([num("1")])]), { ..Value.default_limits, max_depth: 1 }).map_err(|e| e.code) == Err("nesting-too-deep")
-# An empty record, array or record payload is a level, written or built (spec §7).
+expect Encode.minimised(text("two\nlines\t\u(2028)\u(202E)")) == "\"two\\nlines\\t\\u{2028}\\u{202E}\""
+
+# Minimised and compact differ only in spaces, both parse back to the value,
+# and the minimised text and the canonical form have the length of the value.
 expect {
-	small_depth = |d| { ..Value.default_limits, max_depth: d }
-	fits = |v, d| Encode.minimised_with(v, small_depth(d)).is_ok()
-	empties = [Value.arr([]), rec([]), variant("A", [rec([])]), variant("Some", [Value.arr([])])]
-	empties.map(|v| (fits(v, 0), fits(v, 1))) == [(False, True), (False, True), (False, True), (False, False)]
-		and Encode.value_with([], |l, e| Encode.list(l, e, |n, e1| Encode.number(n.to_str(), e1)), small_depth(0)).map_err(|e| e.code).map_ok(|_| {}) == Err("nesting-too-deep")
-		and Encode.value_with({}, |_, e| Encode.record(e, []), small_depth(0)).map_err(|e| e.code).map_ok(|_| {}) == Err("nesting-too-deep")
-		and Encode.value_with({}, |_, e| Encode.tagged_record("A", e, []), small_depth(0)).map_err(|e| e.code).map_ok(|_| {}) == Err("nesting-too-deep")
-		and Encode.value_with({}, |_, e| Encode.tagged_record("A", e, []), small_depth(1)).map_ok(canonical_text) == Ok("A{}")
-		and Encode.value_with([], |l, e| Encode.map(l, e, |n, e1| Encode.number(n.to_str(), e1)), small_depth(0)).map_err(|e| e.code).map_ok(|_| {}) == Err("nesting-too-deep")
-}
-expect Encode.stream_minimised_with([num("1000000000000")], { ..Value.default_limits, max_number_length: 13 }) == Ok("1000000000000,\n")
-expect Encode.stream_minimised_with([num("1000000000000")], { ..Value.default_limits, max_number_length: 12 }).map_err(|e| e.code) == Err("number-too-long")
-expect Encode.minimised_with(num("1"), { ..Value.default_limits, max_depth: 1025 }).map_err(|e| e.code) == Err("unsupported-depth")
-# Minimised and compact differ only in spaces, and both parse back to the value.
-expect {
-	texts = ["Order { id: 0xFF, lines: [Line(1, \"A 1\"), Line(2, \"B\")], note: \"\"\"\n  a\n  b\n  \"\"\", \"x-y\": {}, e: [] }", "Some(Circle { r: 1.50 })", "[x\"00 ff\", -0x0, 1_000]"]
+	texts = ["Order { id: 0xFF, lines: [Line(1, \"A 1\"), Line(2, \"B\")], note: \"\"\"\n  a\n  b\n  \"\"\", \"x-y\": {}, e: [] }", "Some(Circle { r: 1.50 })", "[x\"00 ff\", -0x0, 1_000]", "${"[".repeat(256)}${"]".repeat(256)}", "0x${"f".repeat(829)}", "-0x${"F".repeat(829)}", "1e6144", "-0", "A { a: [1, B(2)] }"]
+	characters = |s| s.to_utf8().count_if(|c| c < 0x80 or c >= 0xC0)
 	texts.all(
 		|t| match Value.parse(t) {
 			Ok(v) =>
-				match (Encode.minimised(v), Encode.to_str(v)) {
-					(Ok(m), Ok(c)) => Value.parse(m).map_ok(canonical_text) == Ok(canonical_text(v)) and Value.parse(c).map_ok(canonical_text) == Ok(canonical_text(v)) and m.count_utf8_bytes() < c.count_utf8_bytes()
-					_ => False
-				}
+				[Encode.minimised(v), Encode.to_str(v), Encode.canonical(v)].all(|w| Value.parse(w).map_ok(Encode.canonical) == Ok(Encode.canonical(v)))
+					and characters(Encode.minimised(v)) == Value.length(v)
+					and characters(Encode.canonical(v)) == Value.length(v)
 			Err(_) => False
 		},
 	)
+}
+# The pieces of a text are the text (spec §7.1), about 64 KiB each.
+expect {
+	v = arr(List.repeat(rec([("b", text("é".repeat(9))), ("a", variant("P", [num("1"), arr([])]))]), 5000))
+	pieces = |layout| {
+		var $writer = Encode.writer(v, layout)
+		var $pieces = []
+		while $pieces.len() < 100 {
+			match Encode.next($writer) {
+				Done => return $pieces
+				Piece(bytes, rest) => {
+					$pieces = $pieces.append(bytes)
+					$writer = rest
+				}
+			}
+		}
+		$pieces
+	}
+	[(Compact, Encode.to_str(v)), (Minimised, Encode.minimised(v)), (Canonical, Encode.canonical(v))].all(
+		|(layout, whole)| pieces(layout).join() == whole.to_utf8() and pieces(layout).len() > 2 and pieces(layout).all(|p| p.len() < 66_000),
+	)
+}
+expect match Encode.next(Encode.writer(num("1"), Compact)) {
+	Piece(['1'], rest) =>
+		match Encode.next(rest) {
+			Done => True
+			_ => False
+		}
+	_ => False
 }
 
 # Floats in their one spelling (spec §15).
@@ -1083,27 +888,14 @@ expect [1690060720831323.25, -1690060720831323.25].map(|x| written(x, Encode.f64
 expect [2097152.25.F32, 2097152.75, 1048576.125, 4498.53125].map(|x| written(x, Encode.f32) ?? "") == ["2097152.2", "2097152.8", "1048576.1", "4498.5312"]
 
 # The canonical form (spec §12): the same cases as the TypeScript and Rust bindings.
-canonical_of : Str -> Str
-canonical_of = |src| match Value.parse_all(src) {
-	Ok([v]) => canonical_text(v)
-	_ => "(not one value)"
-}
+parsed : Str -> Value
+parsed = |src| Value.parse(src) ?? failed("NotOneValue")
 
-## The canonical form of a value that has one: every parsed value.
-canonical_text : Value -> Str
-canonical_text = |v| Encode.canonical(v) ?? "(no canonical form)"
+canonical_of : Str -> Str
+canonical_of = |src| Encode.canonical(parsed(src))
 
 equal_texts : Str, Str -> Bool
-equal_texts = |a, b| match (Value.parse_all(a), Value.parse_all(b)) {
-	(Ok([x]), Ok([y])) => Encode.equals(x, y) ?? False
-	_ => False
-}
-
-compare_texts : Str, Str -> [Before, Same, After]
-compare_texts = |a, b| match (Value.parse_all(a), Value.parse_all(b)) {
-	(Ok([x]), Ok([y])) => Encode.compare(x, y) ?? Same
-	_ => Same
-}
+equal_texts = |a, b| Encode.equals(parsed(a), parsed(b))
 
 expect canonical_of("Order { total: 19.90, id: 0xFF, \"x-y\": 1e+5, p: Point(1, 2) }") == "Order{id:255,p:Point(1,2),total:19.90,\"x-y\":1e5}"
 expect canonical_of("{ b: [1_000, 0b11], /* c */ a: Tag({ x: x\"0B 34\" }) }") == "{a:Tag{x:x\"0b34\"},b:[1000,3]}"
@@ -1125,82 +917,77 @@ expect {
 	form.starts_with("16423496480701302824") and form.ends_with("5554113535") and form.count_utf8_bytes() == 999 and canonical_of("-0x${"f".repeat(829)}") == "-${form}"
 }
 expect match Value.parse_all("9, 10, [], \"😀\", { b: 1, a: 2 }, Some(1), -1") {
-	Ok(vs) => vs.sort_with(|a, b| Encode.compare(a, b) ?? Same).map(canonical_text) == ["\"😀\"", "-1", "10", "9", "Some(1)", "[]", "{a:2,b:1}"]
+	Ok(vs) => vs.sort_with(Encode.compare).map(Encode.canonical) == ["\"😀\"", "-1", "10", "9", "Some(1)", "[]", "{a:2,b:1}"]
 	_ => False
 }
-expect compare_texts("{ b: 1, a: 2 }", "{ a: 2, b: 1 }") == Same and compare_texts("1.0", "1") == After
+expect Encode.compare(parsed("{ b: 1, a: 2 }"), parsed("{ a: 2, b: 1 }")) == Same and Encode.compare(parsed("1.0"), parsed("1")) == After
 # Hashing (spec §12): SHA-256 of the canonical form; a list joins the forms with `,`.
-expect match Value.parse_all("{ a: 1 }") {
-	Ok([v]) => Encode.hash(v) == Ok("f09a9231c12685ac5f0b6f0b06c9154f13dc3a5b3548db5142c19bde1383f261")
-	_ => False
-}
-expect Encode.hash_all([]) == Ok("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+expect Encode.hash(parsed("{ a: 1 }")) == "f09a9231c12685ac5f0b6f0b06c9154f13dc3a5b3548db5142c19bde1383f261"
+expect Encode.hash_all([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 # A value built in code is a haus value (spec §11), its numbers normalized when
-# built, so equal values hash alike, and its canonical form has no limits.
-expect Encode.canonical(num("1e+05")) == Ok("1e5") and Encode.canonical(num("0xFF")) == Ok("255") and Encode.canonical(num("1_000")) == Ok("1000")
-expect Encode.hash(num("1E+05")) == Encode.hash(num("1e5")) and Encode.canonical(num("0x${Str.repeat("F", 1200)}")).is_ok()
-expect Encode.canonical(num("1e9999999999999999999")) == Ok("1e9999999999999999999") and Encode.canonical(variant("Point", [num("1E+05"), num("0xFF")])) == Ok("Point(1e5,255)")
-expect Encode.canonical(rec([("b", num("1E+05")), ("a", variant("Some", [rec([("z", Value.bytes([0xAB])), ("pt-BR", Value.arr([]))])]))])) == Ok("{a:Some{\"pt-BR\":[],z:x\"ab\"},b:1e5}")
-expect Encode.equals(rec([("a", num("0x10")), ("b", Value.bool(True))]), rec([("b", Value.bool(True)), ("a", num("16"))])) == Ok(True)
+# built, so equal values hash alike.
+expect Encode.canonical(num("1e+05")) == "1e5" and Encode.canonical(num("0xFF")) == "255" and Encode.canonical(num("1_000")) == "1000"
+expect Encode.hash(num("1E+05")) == Encode.hash(num("1e5"))
+expect Encode.canonical(num("1e9999999999999999999")) == "1e9999999999999999999" and Encode.canonical(variant("Point", [num("1E+05"), num("0xFF")])) == "Point(1e5,255)"
+expect Encode.canonical(rec([("b", num("1E+05")), ("a", variant("Some", [rec([("z", bytes_of([0xAB])), ("pt-BR", arr([]))])]))])) == "{a:Some{\"pt-BR\":[],z:x\"ab\"},b:1e5}"
+expect Encode.equals(rec([("a", num("0x10")), ("b", Value.bool(True))]), rec([("b", Value.bool(True)), ("a", num("16"))]))
 expect match (Value.parse_all("{ b: 1, a: 0x2 }, \"x\", [None]"), Value.parse_all("{a:2,b:1},\"x\",[None]")) {
 	(Ok(vs), Ok(same)) => {
 		joined = Crypto.SHA256.hash("{a:2,b:1},\"x\",[None]".to_utf8()).to_hex()
 		one = vs.take_first(1)
-		Encode.hash_all(vs) == Ok(joined) and Encode.hash_all(same) == Ok(joined) and Encode.hash_all(one) == Encode.hash_all(same.take_first(1)) and one.map(Encode.hash) == [Encode.hash_all(one)]
+		Encode.hash_all(vs) == joined and Encode.hash_all(same) == joined and Encode.hash_all(one) == Encode.hash_all(same.take_first(1)) and one.map(Encode.hash) == [Encode.hash_all(one)]
 	}
 	_ => False
 }
-# Every value has a canonical form and a hash, whatever a reader's limits (spec §12): a 1300-digit
-# integer, parsed with a raised limit or built in code, is written with all its digits.
-huge_digits : Str
-huge_digits = "1${"0".repeat(1299)}"
 
-expect match Value.parse_all_with(huge_digits, { ..Value.default_limits, max_number_length: 2000 }) {
-	Ok([v]) => Encode.canonical(v) == Ok(huge_digits) and Encode.hash(v) == Ok(Crypto.SHA256.hash(huge_digits.to_utf8()).to_hex())
-	_ => False
-}
-expect {
-	built = rec([("b", num("1")), ("a", Value.arr([Value.text("x"), num(huge_digits)]))])
-	form = "{a:[\"x\",${huge_digits}],b:1}"
-	Encode.canonical(built) == Ok(form) and Encode.hash(built) == Ok(Crypto.SHA256.hash(form.to_utf8()).to_hex()) and Encode.hash_all([num("1"), built]) == Ok(Crypto.SHA256.hash("1,${form}".to_utf8()).to_hex()) and Encode.hash_all([built]) == Encode.hash(built)
-}
-expect Encode.equals(num(huge_digits), num("1${"0".repeat(1299)}")) == Ok(True) and Encode.equals(num(huge_digits), num("1")) == Ok(False) and Encode.compare(num(huge_digits), num("2")) == Ok(Before)
-# The compact writer writes a huge integer in decimal (spec §11); one too long for the reader is an error.
-expect match Value.parse_all("0x${"f".repeat(829)}") {
-	Ok([v]) => Encode.to_str(v) == Encode.canonical(v)
-	_ => False
-}
-expect Encode.to_str(num(huge_digits)).map_err(|e| e.code) == Err("number-too-long")
-
-# The writer checks what it writes against a reader's limits (spec §7, §9.8).
-error_of : Value -> Str
-error_of = |v| match Encode.to_str(v) {
-	Ok(text) => "wrote ${text}"
-	Err(e) => Encode.message(e)
-}
-
-expect Encode.to_str(Value.arr([num("1E5"), num("0xFF"), num("1_000"), num("-0x0"), num("1e-0"), num("1E+05")])) == Ok("[1e5, 255, 1000, -0, 1e0, 1e5]")
-expect error_of(rec([("extra", Value.arr([num("1"), num("1e7000")]))])) == ".extra[1]: exponent larger than 6144"
-expect error_of(num("1e6145")) == "exponent larger than 6144"
-expect error_of(num("1e-99999")) == "exponent larger than 6144"
-expect error_of(num("1.${"5".repeat(999)}")) == "number literal longer than 1000 characters"
-expect error_of(num("9".repeat(1300))) == "number literal longer than 1000 characters"
-expect error_of(variant("Hexagon", [num("1"), num("1e9999")])) == "(Hexagon)[1]: exponent larger than 6144"
-expect error_of(variant("Hexagon", [rec([("side", num("9".repeat(1001)))])])) == "(Hexagon).side: number literal longer than 1000 characters"
-expect error_of(Value.bytes(List.repeat(0, 8 * 1024 * 1024 + 1))) == "byte string longer than 16777216 characters"
-expect error_of(Value.text("x".repeat(16 * 1024 * 1024 + 1))) == "string longer than 16777216 characters"
-expect Encode.stream([num("1"), num("1e7000")]) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[1]" })
 # Encoders build values as the constructors do (spec §11): a tag that isn't a tag
 # name, a key used twice, and a number type's text that isn't a number literal fail.
 expect Encode.value({}, |_, e| Encode.tag("lower", e)).map_ok(|_| {}) == Err({ code: "invalid-tag", reason: "invalid tag 'lower': a tag is A to Z, then letters, digits and _", path: "" })
-expect Encode.value([Value.text("a")], |args, e| Encode.unknown("Hexagon", args, e)).map_ok(canonical_text) == Ok("Hexagon(\"a\")")
+expect Encode.value([text("a")], |args, e| Encode.unknown("Hexagon", args, e)).map_ok(Encode.canonical) == Ok("Hexagon(\"a\")")
 expect Encode.value([], |args, e| Encode.unknown("hexagon", args, e)).map_err(|e| e.code).map_ok(|_| {}) == Err("invalid-tag") and Encode.value(Bare("x"), Encode.any_tag).map_err(|e| e.code).map_ok(|_| {}) == Err("invalid-tag")
 expect Encode.value(Some(1.I32), |m, e| Encode.maybe(m, e, |_, e1| Encode.tag("no", e1))).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("invalid-tag", "(Some)[0]"))
 expect Encode.value("19.9O", Encode.number).map_err(|e| (e.code, e.reason)).map_ok(|_| {}) == Err(("cannot-encode", "invalid number '19.9O': not a number literal"))
 expect Encode.value({}, |_, e| Encode.record(e, [("a", Encode.required("x", Encode.str)), ("a", Encode.required("y", Encode.str))])).map_err(|e| (e.code, e.reason)).map_ok(|_| {}) == Err(("duplicate-key", "duplicate key 'a'"))
-# Nesting: as deep as the parser reads, and no deeper.
-wrapped : U64, Value, (Value -> Value) -> Value
-wrapped = |n, inner, wrap| {
+expect Encode.value([("a", 1.I32), ("a", 2)], |m, e| Encode.map(m, e, whole)).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("duplicate-key", ".a"))
+expect Encode.value(["1", "1e7000"], |l, e| Encode.list(l, e, Encode.number)).map_ok(|_| {}).map_err(Encode.error_json) == Err("{\"code\":\"exponent-too-large\",\"message\":\"exponent larger than 6144\",\"path\":\"$[1]\",\"hint\":\"${ErrorCode.hint("exponent-too-large")}\",\"docs\":\"https://haus-fmt.org/docs/errors#exponent-too-large\"}")
+# A long key is cut in the message, and whole in the path (spec §15).
+expect {
+	long = "a".repeat(50)
+	match Encode.value([(long, "x")], |m, e| Encode.map(m, e, Encode.number)) {
+		Err(e) => e.path == ".${long}" and Encode.message(e) == ".${"a".repeat(39)}…: invalid number 'x': not a number literal"
+		Ok(_) => False
+	}
+}
+
+whole : I32, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+whole = |n, e| Encode.number(n.to_str(), e)
+
+at_depth : U64 -> Value.Limits
+at_depth = |d| { ..Value.default_limits, max_depth: d }
+
+# An empty record, array or record payload is a level (spec §7).
+expect {
+	code = |encode, d| Encode.value_with({}, encode, at_depth(d)).map_ok(|_| {}).map_err(|e| e.code)
+	deep = Err("nesting-too-deep")
+	code(|_, e| Encode.list([], e, whole), 0) == deep
+		and code(|_, e| Encode.record(e, []), 0) == deep
+		and code(|_, e| Encode.tagged_record("A", e, []), 0) == deep
+		and code(|_, e| Encode.tagged_record("A", e, []), 1) == Ok({})
+		and code(|_, e| Encode.map([], e, whole), 0) == deep
+		and code(|_, e| Encode.list([1], e, whole), 2000) == Err("unsupported-depth")
+}
+
+# Encoding native values (spec §9.8): checked as each value is encoded.
+Login : { user : Str, creds : Secret(List((Str, Value))) }
+
+encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+encode_login = |l, e| Encode.record(e, [("user", Encode.required(l.user, Encode.str)), ("creds", Present(|inner| Encode.secret(l.creds, "Secret (Map Any)", inner, |m, e1| Encode.map(m, e1, Encode.any))))])
+
+login : Value -> Login
+login = |v| { user: "ada", creds: Secret.new([("ok", text("fine")), ("alice-pw", v)]) }
+
+nested_in : U64, Value, (Value -> Value) -> Value
+nested_in = |n, inner, wrap| {
 	var $v = inner
 	var $i = 0
 	while $i < n {
@@ -1210,114 +997,52 @@ wrapped = |n, inner, wrap| {
 	$v
 }
 
-expect Encode.to_str(wrapped(256, num("1"), |v| Value.arr([v]))).is_ok() and error_of(wrapped(257, num("1"), |v| Value.arr([v]))).ends_with("nesting deeper than 256 levels")
-expect Encode.to_str(wrapped(256, variant("N", []), |v| variant("C", [num("1"), v]))).is_ok() and error_of(wrapped(257, variant("N", []), |v| variant("C", [num("1"), v]))).ends_with("nesting deeper than 256 levels")
-expect Encode.to_str(wrapped(255, rec([]), |v| variant("A", [rec([("a", v)])]))).is_ok() and error_of(wrapped(256, rec([]), |v| variant("A", [rec([("a", v)])]))).ends_with("nesting deeper than 256 levels")
-# Every value the parser gives is written again, and parses back to itself.
-expect {
-	texts = ["${"[".repeat(256)}${"]".repeat(256)}", "0x${"f".repeat(829)}", "-0x${"F".repeat(829)}", "1e6144", "-0", "A { a: [1, B(2)] }"]
-	texts.all(
-		|t| match Value.parse(t) {
-			Ok(v) => Encode.to_str(v).map_ok(|w| Value.parse(w).map_ok(canonical_text)) == Ok(Ok(canonical_text(v)))
-			Err(_) => False
-		},
-	)
-}
-
-# Writing for a reader with other limits (`to_str_with`): at each limit, and just past it.
-small : Value.Limits
-small = { ..Value.default_limits, max_depth: 3, max_number_length: 8, max_exponent: 99, max_string_length: 4 }
-
-error_with : Value -> Str
-error_with = |v| match Encode.to_str_with(v, small) {
-	Ok(_) => ""
-	Err(e) => Encode.message(e)
-}
-
-expect Encode.to_str_with(wrapped(3, num("1"), |v| Value.arr([v])), small) == Ok("[[[1]]]")
-expect error_with(wrapped(4, num("1"), |v| Value.arr([v]))) == "[0][0][0]: nesting deeper than 3 levels"
-expect Encode.to_str_with(num("12345678"), small) == Ok("12345678") and error_with(num("123456789")) == "number literal longer than 8 characters"
-# An integer longer than the number limit is too long, though its hex form would fit: 10^12 is 0xe8d4a51000 (12 characters).
-expect Encode.to_str_with(num("1000000000000"), { ..small, max_number_length: 12 }) == Err({ code: "number-too-long", reason: "number literal longer than 12 characters", path: "" })
-expect Encode.to_str_with(num("1e99"), small) == Ok("1e99") and error_with(num("1e100")) == "exponent larger than 99"
-expect Encode.to_str_with(Value.text("abcd"), small) == Ok("\"abcd\"") and error_with(Value.text("abcde")) == "string longer than 4 characters"
-expect Encode.stream_with([num("1"), num("1e100")], small) == Err({ code: "exponent-too-large", reason: "exponent larger than 99", path: "[1]" })
-# Record keys and tags count against the string limit.
-expect Encode.to_str_with(rec([("abcd", num("1"))]), small) == Ok("{ abcd: 1 }") and error_with(rec([("abcde", num("1"))])) == ".abcde: key longer than 4 characters"
-expect Encode.to_str_with(rec([("äöüß", num("1"))]), small) == Ok("{ \"äöüß\": 1 }")
-expect Encode.to_str_with(variant("Abcd", []), small) == Ok("Abcd") and error_with(variant("Abcde", [])) == "tag longer than 4 characters"
-expect error_with(variant("A", [variant("Abcde", [])])) == "(A)[0]: tag longer than 4 characters"
-# Up to the supported depth; a deeper limit is an error that names the maximum.
-expect Encode.to_str_with(wrapped(1024, num("1"), |v| variant("A", [v])), { ..Value.default_limits, max_depth: Value.max_supported_depth }).is_ok()
-expect Encode.to_str_with(num("1"), { ..Value.default_limits, max_depth: 1025 }) == Err({ code: "unsupported-depth", reason: "max_depth 1025 is more than the supported maximum, 1024", path: "" })
-expect Encode.stream_with([], { ..Value.default_limits, max_depth: 1025 }) == Err({ code: "unsupported-depth", reason: "max_depth 1025 is more than the supported maximum, 1024", path: "" })
-# Larger limits than the defaults: exponents past 9999 too.
-expect Encode.to_str_with(num("1e12345"), { ..Value.default_limits, max_exponent: 20000 }) == Ok("1e12345")
-
-# Error codes (spec §17), and the place in the value.
-code_of : Value -> Str
-code_of = |v| match Encode.to_str(v) {
-	Ok(_) => "ok"
-	Err(e) => "${e.code} at ${ErrorCode.place(e.path)}"
-}
-
-expect code_of(Value.arr([num("1"), num("1e7000")])) == "exponent-too-large at $[1]" and code_of(variant("A", [rec([("b", num("1e9999"))])])) == "exponent-too-large at $.b"
-expect code_of(rec([("pt-BR", Value.arr([Value.arr([num("9".repeat(1300))])]))])) == "number-too-long at $[\"pt-BR\"][0][0]"
-expect code_of(Value.text("x".repeat(16 * 1024 * 1024 + 1))) == "string-too-long at $" and code_of(num("9".repeat(1300))) == "number-too-long at $"
-expect code_of(wrapped(257, num("1"), |v| Value.arr([v]))).starts_with("nesting-too-deep at $[0]")
-expect Encode.to_str_with(rec([("abcde", num("1"))]), small).map_err(|e| e.code) == Err("key-too-long") and Encode.to_str_with(variant("Abcde", []), small).map_err(|e| e.code) == Err("tag-too-long")
-expect Encode.to_str(num("1e7000")).map_err(Encode.error_json) == Err("{\"code\":\"exponent-too-large\",\"message\":\"exponent larger than 6144\",\"path\":\"$\",\"hint\":\"${ErrorCode.hint("exponent-too-large")}\",\"docs\":\"https://haus-fmt.org/docs/errors#exponent-too-large\"}")
-
-# Encoding native values (spec §9.8): what the writer checks, checked as each value is encoded.
-Login : { user : Str, creds : Secret(List((Str, Value))) }
-
-encode_login : Login, Encoder -> Try(Encoded(Value), Error)
-encode_login = |l, e| Encode.record(e, [("user", Encode.required(l.user, Encode.str)), ("creds", Present(|inner| Encode.secret(l.creds, "Secret (Map Any)", inner, |m, e1| Encode.map(m, e1, Encode.any))))])
-
-login : Value -> Login
-login = |v| { user: "ada", creds: Secret.new([("ok", Value.text("fine")), ("alice-pw", v)]) }
+in_arrays : U64 -> Value
+in_arrays = |n| nested_in(n, num("1"), |v| arr([v]))
 
 # An error inside a Secret is at the secret, and says nothing of the value: not the
 # map key, not where in the Any (spec §15), whatever went wrong in it.
 expect {
-	bad = [num("123456"), variant("Hunter2hunter2", []), Value.text("hunter2hunter2"), wrapped(5, num("1"), |v| Value.arr([v]))]
-	bad.all(
-		|v| match encode_login(login(v), { ..Encode.top, reveal_secrets: True, limits: { ..Value.default_limits, max_depth: 4, max_number_length: 5, max_string_length: 10 } }) {
-			Err(e) => e == { code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: ".creds" }
-			Ok(_) => False
-		},
-	)
+	shown = Encode.value_with(login(in_arrays(5)), Encode.reveal_secrets(encode_login), at_depth(4)).map_ok(|_| {})
+	twice = { user: "ada", creds: Secret.new([("alice-pw", num("1")), ("alice-pw", num("2"))]) }
+	hidden = Err({ code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: ".creds" })
+	shown == hidden and Encode.value(twice, Encode.reveal_secrets(encode_login)).map_ok(|_| {}) == hidden
 }
-expect Encode.value(login(num("1")), Encode.reveal_secrets(encode_login)).map_ok(canonical_text) == Ok("{creds:{\"alice-pw\":1,ok:\"fine\"},user:\"ada\"}")
+expect Encode.value(login(num("1")), Encode.reveal_secrets(encode_login)).map_ok(Encode.canonical) == Ok("{creds:{\"alice-pw\":1,ok:\"fine\"},user:\"ada\"}")
 # Without `reveal_secrets` a secret is refused, at the secret, whatever it holds (spec §15).
-expect ["1", "1e7000"].all(|n| Encode.value(login(num(n)), encode_login).map_ok(|_| {}) == Err({ code: "cannot-encode", reason: "a Secret (Map Any) is written only by an encoder that reveals secrets (Encode.reveal_secrets)", path: ".creds" }))
+expect Encode.value(login(num("1")), encode_login).map_ok(|_| {}) == Err({ code: "cannot-encode", reason: "a Secret (Map Any) is written only by an encoder that reveals secrets (Encode.reveal_secrets)", path: ".creds" })
 expect Encode.value(Some(login(num("1"))), |m, e| Encode.maybe(m, e, encode_login)).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("cannot-encode", "(Some)[0].creds"))
 # Revealing reaches the encoder it wraps, and no other.
 expect {
 	both = |(a, b), e| Encode.tagged_args("Pair", e, [|inner| encode_login(a, inner), |inner| Encode.reveal_secrets(encode_login)(b, inner)])
 	Encode.value((login(num("1")), login(num("2"))), both).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("cannot-encode", "(Pair)[0].creds"))
 }
-# Inside a tag's argument: the secret's place, as the writer names it.
-expect Encode.value(Some(login(num("1e7000"))), Encode.reveal_secrets(|m, e| Encode.maybe(m, e, encode_login))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("invalid-secret", "(Some)[0].creds"))
 # A tag's argument is its first one, a record too (`Ok a` with a record for
 # `a`); the fields of a record case are right inside the tag (spec §15).
 expect {
-	one = |e| Encode.record(e, [("w", Encode.required(num("1e7000"), Encode.any))])
+	one = |e| Encode.record(e, [("w", Encode.required("1e7000", Encode.number))])
 	path = |r| r.map_ok(|_| {}).map_err(|e| e.path)
 	path(Encode.tagged("Ok", Encode.top, one)) == Err("(Ok)[0].w")
 		and path(Encode.record_case("Wrap", Encode.top, one)) == Err("(Wrap).w")
+		and path(Encode.tagged_record("Wrap", Encode.top, [("w", Encode.required("1e7000", Encode.number))])) == Err("(Wrap).w")
 }
-# Outside a secret, the place in the value, as the writer gives it.
-expect Encode.value([("a", num("1")), ("pt-BR", Value.arr([num("1e7000")]))], |m, e| Encode.map(m, e, Encode.any)).map_ok(canonical_text) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[\"pt-BR\"][0]" })
-expect Encode.value([("a", 1.I32), ("a", 2)], |m, e| Encode.map(m, e, |n, e1| Encode.number(n.to_str(), e1))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("duplicate-key", ".a"))
+# An `Any` nests within the depth limit where it is, `Tag { … }` one level.
+expect {
+	in_list = |v, e| Encode.list([v], e, Encode.any)
+	code = |v, encode, d| Encode.value_with(v, encode, at_depth(d)).map_ok(|_| {}).map_err(|e| (e.code, e.reason, e.path))
+	wrap = |v, e| Encode.record_case("A", e, |inner| Encode.any(v, inner))
+	code(in_arrays(2), in_list, 3) == Ok({}) and code(in_arrays(3), in_list, 3) == Err(("nesting-too-deep", "nesting deeper than 3 levels", "[0][0][0]"))
+		and code(rec([("a", arr([]))]), wrap, 2) == Ok({}) and code(rec([("a", arr([]))]), wrap, 1) == Err(("nesting-too-deep", "nesting deeper than 1 levels", "(A).a"))
+		and code(num("1"), in_list, 1025).map_err(|(c, _, _)| c) == Err("unsupported-depth")
+}
 
 # A native value wrapped far deeper than any limit: the encoder stops at the
-# limit (nesting-too-deep, at the place the writer names), without recursing on.
-# (Encoding all of a chain of 150,000 links, then checking the depth, overflows
-# the stack of `roc test`; Roc can't drop a chain of 250,000, so 200,000 it is.)
+# limit, without recursing on. (Encoding all of a chain of 150,000 links, then
+# checking the depth, overflows the stack of `roc test`; Roc can't drop a
+# chain of 250,000, so 200,000 it is.)
 Chain := [End, Link(Chain)]
 
-encode_chain : Chain, Encoder -> Try(Encoded(Value), Error)
+encode_chain : Chain, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 encode_chain = |c, e| match c {
 	End => Encode.tag("End", e)
 	Link(next) => Encode.tagged("Link", e, |inner| encode_chain(next, inner))
@@ -1336,31 +1061,15 @@ chain = |n| {
 
 expect {
 	deep = Encode.value(chain(200_000), encode_chain)
-	deep.map_err(|e| (e.code, e.reason, e.path.count_utf8_bytes())).map_ok(canonical_text) == Err(("nesting-too-deep", "nesting deeper than 256 levels", 256 * "(Link)[0]".count_utf8_bytes()))
+	deep.map_err(|e| (e.code, e.reason, e.path.count_utf8_bytes())).map_ok(|_| {}) == Err(("nesting-too-deep", "nesting deeper than 256 levels", 256 * "(Link)[0]".count_utf8_bytes()))
 }
-# At the limit, and one past it: the same as the writer, for every limit.
-expect [1, 2, 255, 256].all(|n| encode_chain(chain(n), Encode.top).is_ok()) and encode_chain(chain(257), Encode.top).is_err()
-expect [0, 1, 3, 1024].all(
-	|d| {
-		limits = { ..Value.default_limits, max_depth: d }
-		Encode.value_with(chain(d), encode_chain, limits).is_ok() and Encode.value_with(chain(d + 1), encode_chain, limits).map_ok(canonical_text) == Encode.to_str_with(wrapped(d + 1, variant("End", []), |v| variant("Link", [v])), limits)
-	},
-)
-# Records as a tag's only argument share its level (`Tag { … }`), as in the writer.
-expect {
-	tree = |n| wrapped(n, rec([]), |v| rec([("a", v)]))
-	wrap = |v, e| Encode.record_case("A", e, |inner| Encode.any(v, inner))
-	limits = { ..Value.default_limits, max_depth: 3 }
-	[2, 3].all(|n| (wrap(tree(n), Encode.top_with(limits)).map_ok(|_| {})) == (Encode.to_str_with(variant("A", [tree(n)]), limits).map_ok(|_| {})))
-}
-expect Encode.value_with([1.I32], |l, e| Encode.list(l, e, |n, e1| Encode.number(n.to_str(), e1)), { ..Value.default_limits, max_depth: 2000 }).map_err(|e| e.code).map_ok(canonical_text) == Err("unsupported-depth")
+expect [0, 1, 3, 256, 1024].all(|d| Encode.value_with(chain(d), encode_chain, at_depth(d)).is_ok() and Encode.value_with(chain(d + 1), encode_chain, at_depth(d)).is_err())
 
 # A native value whose parts are shared (a DAG): each level holds the level
-# below twice, so `levels` levels are 2^(levels + 1) − 1 values when written
-# out. Encoding counts the values it makes (spec §9.8) and stops at the budget.
+# below twice, so `levels` levels are 2^levels times as long when written out.
 Dag := [Leaf, Two(Dag, Dag)]
 
-encode_dag : Dag, Encoder -> Try(Encoded(Value), Error)
+encode_dag : Dag, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 encode_dag = |d, e| match d {
 	Leaf => Encode.list([], e, encode_dag)
 	Two(a, b) => Encode.list([a, b], e, encode_dag)
@@ -1377,171 +1086,53 @@ dag = |levels| {
 	$d
 }
 
-## A DAG of Values built in code, as `dag`.
-# Any depth (spec §12): the canonical form, hashing, equality and order of a
-# value built in code 100,000 levels deep, arrays and variants with record
-# payloads in turn, with no maximum.
-deep_value : U64, Str -> Value
-deep_value = |levels, innermost| {
-	var $v = Value.text(innermost)
-	var $i = 0.U64
-	while $i < levels {
-		$v = if ($i % 2 == 0) Value.arr([$v]) else variant("T", [rec([("a", $v)])])
-		$i = $i + 1
+at_most : U64 -> Value.Limits
+at_most = |n| { ..Value.default_limits, max_text_length: n }
+
+# It stops when as much is written as the limit allows, at the value given.
+expect Encode.value_with(dag(40), encode_dag, at_most(10_000)).map_ok(|_| {}) == Err({ code: "text-too-long", reason: "a value written with more than 10000 characters", path: "" })
+
+# The length counted while encoding is that of the value (spec §7.2), exactly.
+expect {
+	exact = |x, encode| match Encode.value(x, encode) {
+		Ok(v) => {
+			n = Value.length(v) + 2
+			Encode.value_with(x, encode, at_most(n)).is_ok()
+				and encode(x, Encode.top).map_ok(|o| o.length) == Ok(n)
+				and Encode.value_with(x, encode, at_most(n - 1)).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("text-too-long", ""))
+		}
+		Err(_) => False
 	}
-	$v
+	two = |e| Encode.record(e, [("a", Encode.required("é\n", Encode.str)), ("B", Encode.optional(Missing, Encode.str)), ("C", Encode.required([1], |l, e1| Encode.list(l, e1, whole)))])
+	exact(dag(5), encode_dag)
+		and exact([("k", 1), ("K", 22)], |m, e| Encode.map(m, e, whole))
+		and exact({}, |_, e| two(e))
+		and exact({}, |_, e| Encode.record_case("Wrap", e, two))
+		and exact({}, |_, e| Encode.tagged("Some", e, two))
+		and exact({}, |_, e| Encode.tagged("Some", e, |e1| Encode.str("x", e1)))
+		and exact({}, |_, e| Encode.tagged_args("Pair", e, [two, |e1| Encode.bytes([1, 2], e1)]))
+		and exact(rec([("a", num("1"))]), |v, e| Encode.tagged("Some", e, |e1| Encode.any(v, e1)))
+		and exact([text("a"), rec([])], |args, e| Encode.unknown("U", args, e))
+		and exact(Some(2.5), |m, e| Encode.maybe(m, e, Encode.f64))
 }
+# An error of length inside a secret is the whole value's too.
+expect Encode.value_with(login(text("x".repeat(100))), Encode.reveal_secrets(encode_login), at_most(50)).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("text-too-long", ""))
 
+# What a rule reads of a value: so many levels, and the lengths of what is in the last one.
 expect {
-	(a, b, c) = (deep_value(100_000, "x"), deep_value(100_000, "x"), deep_value(100_000, "y"))
-	Encode.canonical(a) == Ok("${"T{a:[".repeat(50_000)}\"x\"${"]}".repeat(50_000)}")
-		and Encode.hash(a) == Encode.hash(b)
-		and Encode.hash_all([a]) == Encode.hash(a)
-		and Encode.equals(a, b) == Ok(True)
-		and Encode.equals(a, c) == Ok(False)
-		and Encode.compare(a, b) == Ok(Same)
-		and Encode.compare(a, c) == Ok(Before)
+	encode = |_, e| Encode.tagged_args(
+		"T",
+		e,
+		[
+			|e1| Encode.str("a", e1),
+			|e1| Encode.list([dag(9), dag(9)], e1, encode_dag),
+			|e1| Encode.map([("k", dag(9))], e1, encode_dag),
+			|e1| Encode.tagged("U", e1, |e2| Encode.tagged("V", e2, |e3| Encode.str("b", e3))),
+			|e1| Encode.secret(Secret.new("s"), "Secret String", e1, Encode.str),
+			|e1| Encode.ruled(e1, Encode.tag("Bad", e1), "m#Bad", |_| Err(Rejected("no"))),
+		],
+	)
+	read = |levels| Encode.read_by_rule({}, levels, encode).map_ok(Encode.canonical)
+	read(1) == Ok("T(\"a\",[True,True],{k:True},True,\"s\",Bad)") and read(2) == Ok("T(\"a\",[[True,True],[True,True]],{k:[True,True]},U(True),\"s\",Bad)")
 }
-
-shared : U64 -> Value
-shared = |levels| {
-	var $v = Value.arr([])
-	var $i = 0
-	while $i < levels {
-		$v = Value.arr([$v, $v])
-		$i = $i + 1
-	}
-	$v
-}
-
-budget : U64 -> Value.Limits
-budget = |max| { ..Value.default_limits, max_steps: max }
-
-# 2^41 − 1 values. (At the default budget, 16 Mi, `roc test` takes some 8 seconds to get there.)
-expect Value.default_limits.max_steps == 16 * 1024 * 1024
-expect {
-	e = Encode.value_with(dag(40), encode_dag, budget(100_000)).map_ok(|_| {})
-	e.map_err(|err| (err.code, err.reason)) == Err(("step-budget", "encode budget of 100000 steps exceeded (a value whose parts are shared expands when written)"))
-}
-expect Encode.value_with(dag(40), encode_dag, budget(1000)).map_err(|err| (err.code, err.path.starts_with("[0][0][0][0][0][0][0][0]"))).map_ok(|_| {}) == Err(("step-budget", True))
-# `Any` counts the values in it as steps of the encoder's budget.
-expect Encode.value_with(shared(40), Encode.any, budget(1000)).map_err(|err| err.code).map_ok(|_| {}) == Err("step-budget")
-# Exactly a step per value: 2^4 − 1 for three levels, at the budget and one under.
-expect Encode.value_with(dag(3), encode_dag, budget(15)).is_ok() and Encode.value_with(dag(3), encode_dag, budget(14)).is_err()
-expect Encode.value_with(shared(3), Encode.any, budget(15)).is_ok() and Encode.value_with(shared(3), Encode.any, budget(14)).is_err()
-expect Encode.value_with([1.I32, 2, 3], |l, e| Encode.list(l, e, |n, e1| Encode.number(n.to_str(), e1)), budget(4)).map_ok(canonical_text) == Ok("[1,2,3]")
-
-# The node limit (spec §7, "Values written"): the writers count the values they
-# write for each top-level value, a shared part each time it is written, and
-# fail with `too-many-nodes` at the value above `max_nodes`.
-nodes : U64 -> Value.Limits
-nodes = |max| { ..Value.default_limits, max_nodes: max }
-
-expect Value.default_limits.max_nodes == 64 * 1024 * 1024 and Value.max_nodes == Value.default_limits.max_nodes
-expect {
-	e = Encode.to_str_with(shared(40), nodes(100_000))
-	e == Err({ code: "too-many-nodes", reason: "more than 100000 values to write (a value whose parts are shared expands when written)", path: "" })
-		and Encode.minimised_with(shared(40), nodes(1000)).map_err(|err| (err.code, err.path)) == Err(("too-many-nodes", ""))
-}
-# A list whose elements share one list many times: 1 + 1000 · 1001 values, from
-# 1001 lists in memory.
-expect {
-	inner = Value.arr(List.repeat(num("1"), 1000))
-	outer = Value.arr(List.repeat(inner, 1000))
-	Encode.to_str_with(outer, nodes(1_000_000)).map_err(|e| e.code) == Err("too-many-nodes")
-		and Encode.minimised_with(outer, nodes(1_001_001)).map_ok(|text| text.count_utf8_bytes()) == Ok(2 + 999 + 1000 * (2 + 999 + 1000))
-		and Encode.canonical_with(outer, nodes(1_001_000)).map_err(|e| e.code) == Err("too-many-nodes")
-		and Encode.hash_with(outer, nodes(1_001_001)).is_ok()
-}
-# Exactly one per value, `Tag { … }` two (the tag and its record): at the limit and one under.
-expect {
-	tree = variant("A", [rec([("a", Value.arr([num("1"), variant("B", [num("2")])]))])])
-	# A, its record, the array, 1, B, 2.
-	Encode.to_str_with(tree, nodes(6)) == Ok("A { a: [1, B(2)] }") and Encode.to_str_with(tree, nodes(5)).map_err(|e| e.code) == Err("too-many-nodes")
-		and Encode.canonical_with(tree, nodes(6)) == Ok("A{a:[1,B(2)]}") and Encode.canonical_with(tree, nodes(5)).map_err(|e| e.code) == Err("too-many-nodes")
-		and Encode.to_str_with(num("1"), nodes(1)).is_ok() and Encode.to_str_with(num("1"), nodes(0)).map_err(|e| e.code) == Err("too-many-nodes")
-}
-expect Encode.to_str_with(shared(3), nodes(15)).is_ok() and Encode.to_str_with(shared(3), nodes(14)).map_err(|e| e.code) == Err("too-many-nodes")
-# The limit applies to each value of a stream on its own, the error at the value.
-expect Encode.stream_with([shared(3), shared(3)], nodes(15)).is_ok() and Encode.stream_minimised_with([num("1"), shared(3)], nodes(14)).map_err(|err| (err.code, err.path)) == Err(("too-many-nodes", "[1]"))
-# A stream of one value too: `[0]` (spec §11), and `hash_all` the same way (§12).
-expect Encode.stream_with([shared(3)], nodes(14)).map_err(|err| (err.code, err.path)) == Err(("too-many-nodes", "[0]"))
-expect Encode.hash_all_with([shared(3)], nodes(14)).map_err(|err| (err.code, err.path)) == Err(("too-many-nodes", "[0]"))
-# `equals` and `compare`: at the value given, the reason saying which operand (spec §12).
-expect Encode.equals_with(num("1"), shared(3), nodes(14)).map_err(|err| (err.code, err.path, err.reason.starts_with("the second value"))) == Err(("too-many-nodes", "", True))
-expect Encode.compare_with(shared(3), num("1"), nodes(14)).map_err(|err| (err.code, err.path, err.reason.starts_with("the first value"))) == Err(("too-many-nodes", "", True))
-# The node limit comes first: a value over it fails with `too-many-nodes`, whatever else is wrong in it.
-expect Encode.to_str_with(Value.arr([num("1e9999"), shared(3)]), nodes(10)).map_err(|e| e.code) == Err("too-many-nodes")
-# Every other limit, for a value built in code, with small limits: each its own code.
-expect {
-	limits = { ..Value.default_limits, max_depth: 2, max_number_length: 4, max_exponent: 9, max_string_length: 4 }
-	codes = [
-		Value.arr([Value.arr([Value.arr([])])]),
-		variant("A", [rec([("b", variant("C", [rec([("d", Value.arr([]))])]))])]),
-		num("12345"),
-		num("1e10"),
-		Value.text("abcde"),
-		Value.bytes([1, 2, 3]),
-		rec([("abcde", num("1"))]),
-		variant("Abcde", []),
-	].map(|v| Encode.to_str_with(v, limits).map_err(|e| e.code).map_ok(|_| {}))
-	fits = [Value.arr([Value.arr([])]), variant("A", [rec([("b", variant("C", [rec([])]))])]), num("1234"), num("1e9"), Value.text("abcd"), Value.bytes([1, 2]), rec([("abcd", num("1"))]), variant("Abcd", [])]
-	codes == ["nesting-too-deep", "nesting-too-deep", "number-too-long", "exponent-too-large", "string-too-long", "string-too-long", "key-too-long", "tag-too-long"].map(|c| Err(c))
-		and fits.all(|v| Encode.to_str_with(v, limits).is_ok())
-}
-# A string, key and tag count code points, not bytes.
-expect Encode.to_str_with(Value.text("äöüß"), { ..Value.default_limits, max_string_length: 4 }) == Ok("\"äöüß\"") and Encode.to_str_with(variant("A", [Value.text("😀😀😀😀😀")]), { ..Value.default_limits, max_string_length: 4 }).map_err(|e| (e.code, e.path)) == Err(("string-too-long", "(A)[0]"))
-
-# The canonical form, the hash and equality of a DAG (spec §12): `shared(n)` is
-# n + 1 arrays in memory, but a tree of 2^(n + 1) − 1 values, which the canonical
-# form writes out. They count the values they write and stop at the limit.
-# (At the default limit, `Value.max_nodes`, that takes some seconds built with
-# `--opt=speed`, but much longer in `roc test`, so these tests take a smaller one.)
-expect {
-	e = canonical_within(shared(40), 100_000).map_ok(|_| {})
-	e == Err({ code: "too-many-nodes", reason: "more than 100000 values to write (a value whose parts are shared expands when written)", path: "" })
-}
-expect canonical_within(shared(40), 1000).map_err(|e| e.code).map_ok(|_| {}) == Err("too-many-nodes")
-expect {
-	limits = nodes(1000)
-	fails = |r| r.map_err(|e| e.code).map_ok(|_| {}) == Err("too-many-nodes")
-	fails(Encode.canonical_with(shared(40), limits))
-		and fails(Encode.hash_with(shared(40), limits))
-		and fails(Encode.hash_all_with([num("1"), shared(40)], limits))
-		and Encode.hash_all_with([num("1"), shared(40)], limits).map_err(|e| e.path) == Err("[1]")
-		and fails(Encode.equals_with(num("1"), shared(40), limits))
-		and fails(Encode.compare_with(shared(40), num("1"), limits))
-}
-# A shared part counts each time it is written: as many values as the tree it
-# stands for, 2^4 − 1 for three levels, at the limit and one under, and the
-# same canonical form, hash and order.
-expect {
-	text = "[[[[],[]],[[],[]]],[[[],[]],[[],[]]]]"
-	tree = Value.parse(text) ?? num("0")
-	[shared(3), tree].all(|v| canonical_within(v, 15).map_ok(bytes_to_str) == Ok(text) and canonical_within(v, 14).map_err(|e| e.code).map_ok(|_| {}) == Err("too-many-nodes"))
-		and Encode.canonical(shared(3)) == Ok(text)
-		and Encode.hash(shared(3)) == Encode.hash(tree)
-		and Encode.hash_all([shared(3), num("1")]) == Encode.hash_all([tree, num("1")])
-		and Encode.equals(shared(3), tree) == Ok(True)
-		and Encode.equals(shared(3), shared(2)) == Ok(False)
-		and Encode.compare(shared(2), tree) == Ok(After)
-		and Encode.hash_all_with([shared(3), shared(3)], nodes(15)).is_ok()
-}
-# `Tag { … }` is two values, the tag and its record, as the parser makes them.
-expect {
-	built = variant("A", [rec([("a", num("1"))])])
-	canonical_within(built, 3).map_ok(bytes_to_str) == Ok("A{a:1}") and canonical_within(built, 2).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("too-many-nodes", ""))
-}
-# Only the node limit applies to the canonical form (spec §12): a value deeper
-# or longer than any writer's limits has one, and so a hash and equality.
-expect {
-	deep = wrapped(20_000, Value.arr([]), |v| Value.arr([v]))
-	form = "${"[".repeat(20_001)}${"]".repeat(20_001)}"
-	tiny = { ..Value.default_limits, max_depth: 1, max_number_length: 1, max_exponent: 1, max_string_length: 1 }
-	Encode.canonical(deep) == Ok(form)
-		and Encode.hash(deep) == Ok(Crypto.SHA256.hash(form.to_utf8()).to_hex())
-		and Encode.equals(deep, wrapped(20_000, Value.arr([]), |v| Value.arr([v]))) == Ok(True)
-		and Encode.compare(deep, num("1")) == Ok(After)
-		and Encode.canonical_with(rec([("long", Value.arr([Value.text("abc"), num("1e99"), num("12345")]))]), tiny) == Ok("{long:[\"abc\",1e99,12345]}")
-		and Encode.to_str(deep).map_err(|e| e.code) == Err("nesting-too-deep")
-}
+expect Encode.value({}, |_, e| Encode.ruled(e, Encode.tag("Bad", e), "m#Bad", |_| Err(Rejected("no")))).map_ok(|_| {}) == Err({ code: "cannot-encode", reason: "no (the rule of m#Bad)", path: "" })

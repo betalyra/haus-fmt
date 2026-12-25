@@ -17,10 +17,8 @@
 ## writes can't display differently from what it holds; the self-describing
 ## reader rejects them raw, the others accept them.
 ##
-## The limits of spec §7 apply to the haus value that results: a string's
-## characters after its escapes are read, keys and tags as haus keys and tags,
-## bytes as two characters per byte, whether JSON spells them in hex or base64
-## (the forms' member names, such as `"_value"`, don't count). A form can
+## The text limit of spec §7.2 applies to a JSON text as it is written, and to
+## each line of JSON Lines. A form can
 ## take several JSON levels for one haus level, so schema-based JSON may nest
 ## 4·256 + 1 = 1025 levels, self-describing JSON one more for the envelope,
 ## and the resulting value is then checked against 256. The import's JSON may
@@ -59,22 +57,20 @@ JsonValue := [
 	parse : Str -> Try(JsonValue, Value.ParseError)
 	parse = |text| parse_with(text, Value.default_limits)
 
-	## `parse` with your own limits (see `Value.Limits`): numbers within them,
-	## and the JSON nested at most 4·d + 1 levels for a depth limit d. The
-	## lengths of strings, keys, tags and bytes are those of the haus value a
-	## form reads (spec §16): the forms' readers check them.
+	## `parse` with your own limits (see `Value.Limits`): the text and its
+	## numbers within them, and the JSON nested at most 4·d + 1 levels for a
+	## depth limit d.
 	parse_with : Str, Value.Limits -> Try(JsonValue, Value.ParseError)
 	parse_with = |text, limits| read_json(text, limits, json_depth(limits), { bom: True, strict: False })
 
 	## Write JSON on one line, without spaces. A `JsonValue` built in code is checked
 	## as it is written: numbers must be JSON numbers within the number limits,
-	## member names unique, the nesting within what the reader takes, and at
-	## most `max_nodes` JSON values written (`too-many-nodes` above it, a
-	## shared part counted each time it is written, spec §7). These errors
-	## say what, not where (the place could be inside a `Secret`).
-	## Lengths count on the haus value, not on the JSON (spec §16, "Limits"),
-	## so the forms check them: `to_haus_json` on the value it writes, and
-	## `ToJson.to_str_with` on the value `encode_<name>` gives.
+	## member names unique, and the nesting within what the reader takes.
+	## These errors say what, not where (the place could be inside a
+	## `Secret`). The length of JSON has no limit when it is written (spec
+	## §16), but JSON built in code whose parts are shared (a DAG) fails with
+	## `text-too-long` after four values for each character of the text limit,
+	## more than any value within it takes, instead of expanding without bound.
 	to_str : JsonValue -> Try(Str, Encode.Error)
 	to_str = |json| to_str_with(json, Value.default_limits)
 
@@ -84,7 +80,7 @@ JsonValue := [
 	to_str_with : JsonValue, Value.Limits -> Try(Str, Encode.Error)
 	to_str_with = |json, limits| {
 		supported(limits)?
-		write(json, 0, json_depth(limits), limits, { bytes: [], nodes: 0 }).map_ok(|out| bytes_to_str(out.bytes))
+		write(json, 0, json_depth(limits), limits, { bytes: [], left: most_values(limits) }).map_ok(|out| bytes_to_str(out.bytes))
 	}
 
 	## The same JSON: the same members in the same order.
@@ -143,18 +139,12 @@ JsonValue := [
 	# ── self-describing JSON (§16.2) ────────────────────────
 
 	## A value as self-describing JSON text, in its envelope:
-	## `{"_haus":1,"_value":{"_num":"19.90"}}`. Fails, saying where, for a
-	## `Value` built in code that isn't a valid haus value within the limits.
-	to_haus_json : Value -> Try(Str, Encode.Error)
-	to_haus_json = |value| to_haus_json_with(value, Value.default_limits)
-
-	## `to_haus_json` for a reader with other limits.
-	to_haus_json_with : Value, Value.Limits -> Try(Str, Encode.Error)
-	to_haus_json_with = |value, limits| {
-		envelope = Object([("_haus", Number("1")), ("_value", haus_json_value_with(value, limits)?)])
-		# The values written are counted on the haus value (`haus_json_value_with`):
-		# its JSON form takes a few JSON values for some of them.
-		write(envelope, 0, haus_json_depth(limits), { ..limits, max_nodes: 18_446_744_073_709_551_615 }, { bytes: [], nodes: 0 }).map_ok(|out| bytes_to_str(out.bytes))
+	## `{"_haus":1,"_value":{"_num":"19.90"}}`.
+	to_haus_json : Value -> Str
+	to_haus_json = |value| {
+		envelope = Object([("_haus", Number("1")), ("_value", haus_json_value(value))])
+		# Every value has this form (spec §16.2), so nothing in it can fail.
+		write(envelope, 0, U64.highest, Value.unlimited, { bytes: [], left: U64.highest }).map_ok(|out| bytes_to_str(out.bytes)) ?? ""
 	}
 
 	## Read self-describing JSON, and nothing else: a text without the
@@ -172,23 +162,9 @@ JsonValue := [
 	}
 
 	## Values as self-describing JSON Lines: each in its own envelope, on its
-	## own line, followed by a line feed. Errors say which value: `[3]`.
-	to_haus_json_lines : List(Value) -> Try(Str, Encode.Error)
-	to_haus_json_lines = |values| to_haus_json_lines_with(values, Value.default_limits)
-
-	## `to_haus_json_lines` for a reader with other limits.
-	to_haus_json_lines_with : List(Value), Value.Limits -> Try(Str, Encode.Error)
-	to_haus_json_lines_with = |values, limits| {
-		supported(limits)?
-		var $out = []
-		var $i = 0.U64
-		for v in values {
-			line = to_haus_json_with(v, limits).map_err(|e| { ..e, path: "[${$i.to_str()}]${e.path}" })?
-			$out = $out.concat(line.to_utf8()).append('\n')
-			$i = $i + 1
-		}
-		Ok(bytes_to_str($out))
-	}
+	## own line, followed by a line feed.
+	to_haus_json_lines : List(Value) -> Str
+	to_haus_json_lines = |values| Str.join_with(values.map(|v| "${to_haus_json(v)}\n"), "")
 
 	## Read self-describing JSON Lines (see `lines`): every line an envelope.
 	## Syntax errors give the line, the others say which value: `[3]._rec.a`.
@@ -197,32 +173,15 @@ JsonValue := [
 
 	## `from_haus_json_lines` with your own limits, for each line.
 	from_haus_json_lines_with : Str, Value.Limits -> Try(List(Value), [Syntax(Value.ParseError), Decode(Decode.Error)])
-	from_haus_json_lines_with = |text, limits| {
-		jsons = read_lines(text, limits, haus_json_depth(limits), True).map_err(|e| Syntax(e))?
-		var $out = []
-		var $i = 0.U64
-		for j in jsons {
-			$out = $out.append(unwrap(j, limits).map_err(|e| Decode({ ..e, path: "[${$i.to_str()}]${e.path}" }))?)
-			$i = $i + 1
-		}
-		Ok($out)
-	}
+	from_haus_json_lines_with = |text, limits| read_lines(text, limits, haus_json_depth(limits), True, |j| unwrap(j, limits))
 
 	## The self-describing form of a value without the envelope, as inside
 	## schema-based JSON (`Any`, an unknown value's `_args`):
 	## `{"_num": "19.90"}`, `{"_bytes": "0b34"}`, `{"_rec": {…}}`,
 	## `{"_tag": "Some", "_args": […]}`; strings and arrays as themselves.
-	## The value is checked against the limits as `Encode.to_str` checks it;
-	## its numbers are normalized (`Value.num("1E5")` is `{"_num": "1e5"}`).
-	haus_json_value : Value -> Try(JsonValue, Encode.Error)
-	haus_json_value = |value| haus_json_value_with(value, Value.default_limits)
-
-	## `haus_json_value` for a reader with other limits.
-	haus_json_value_with : Value, Value.Limits -> Try(JsonValue, Encode.Error)
-	haus_json_value_with = |value, limits| {
-		_ = Encode.to_str_with(value, limits)?
-		Ok(self_describing(value))
-	}
+	## Its numbers are normalized (`Value.num("1E5")` is `{"_num": "1e5"}`).
+	haus_json_value : Value -> JsonValue
+	haus_json_value = |value| self_describing(value)
 
 	## A value from its self-describing form without the envelope, as inside
 	## schema-based JSON. (The JSON is already read, so raw controls in its
@@ -241,7 +200,18 @@ JsonValue := [
 
 	## `lines` with your own limits (see `parse_with`), for each line.
 	lines_with : Str, Value.Limits -> Try(List(JsonValue), Value.ParseError)
-	lines_with = |text, limits| read_lines(text, limits, json_depth(limits), False)
+	lines_with = |text, limits| each_line(text, limits, |json| Ok(json)).map_err(
+		|e| match e {
+			Syntax(at_line) => at_line
+			Decode(d) => { code: d.code, reason: d.reason, line: 1, column: 1 }
+		},
+	)
+
+	## `lines_with`, each JSON text read with `reader` before the next line is
+	## parsed, so that the first error in the order of the lines is given.
+	## Its errors say which value: `[3].total`.
+	each_line : Str, Value.Limits, (JsonValue -> Try(a, Decode.Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Decode.Error)])
+	each_line = |text, limits, reader| read_lines(text, limits, json_depth(limits), False, reader)
 
 	## JSON Lines: each JSON text on its own line, followed by a line feed.
 	## Errors say which value: `[3]`.
@@ -255,8 +225,7 @@ JsonValue := [
 		var $out = []
 		var $i = 0.U64
 		for v in values {
-			# The node limit applies to each value on its own.
-			line = write(v, 0, json_depth(limits), limits, { bytes: $out, nodes: 0 }).map_err(|e| { ..e, path: "[${$i.to_str()}]${e.path}" })?
+			line = write(v, 0, json_depth(limits), limits, { bytes: $out, left: most_values(limits) }).map_err(|e| { ..e, path: "[${$i.to_str()}]${e.path}" })?
 			$out = line.bytes.append('\n')
 			$i = $i + 1
 		}
@@ -304,6 +273,10 @@ read_json = |text, limits, max, { bom, strict }| {
 	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, line: 1, column: 1 })?
 	src = text.to_utf8()
 	start = if (bom and src.starts_with([0xEF, 0xBB, 0xBF])) 3 else 0
+	# The text limit counts every character but the byte order mark (spec §7.2, §16).
+	if src.len() - start > limits.max_text_length and code_points(src.drop_first(start)) > limits.max_text_length {
+		return Err(locate(src, { code: ErrorCode.text_too_long, reason: "text longer than ${limits.max_text_length.to_str()} characters", pos: start }))
+	}
 	(value, after) = read_value(src, skip_ws(src, start), 0, { max, limits, strict }).map_err(|f| locate(src, f))?
 	end = skip_ws(src, after)
 	if end < src.len() {
@@ -313,9 +286,10 @@ read_json = |text, limits, max, { bom, strict }| {
 	}
 }
 
-## The JSON texts of JSON Lines, each nested at most `max` levels.
-read_lines : Str, Value.Limits, U64, Bool -> Try(List(JsonValue), Value.ParseError)
-read_lines = |text, limits, max, strict| {
+## The JSON texts of JSON Lines, each nested at most `max` levels and read
+## with `reader` before the next.
+read_lines : Str, Value.Limits, U64, Bool, (JsonValue -> Try(a, Decode.Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Decode.Error)])
+read_lines = |text, limits, max, strict, reader| {
 	# No text is no lines; a line feed alone is an empty line.
 	if text.is_empty() {
 		return Ok([])
@@ -328,13 +302,13 @@ read_lines = |text, limits, max, strict| {
 		# byte order mark, which is ignored only at the start of the stream (spec §16).
 		l1 = l.drop_suffix("\r")
 		if l1.is_empty() {
-			return Err({ code: ErrorCode.json_syntax, reason: "an empty line, which is no JSON text (JSON Lines)", line: $line, column: 1 })
+			return Err(Syntax({ code: ErrorCode.json_syntax, reason: "an empty line, which is no JSON text (JSON Lines)", line: $line, column: 1 }))
 		}
 		if $line > 1 and l1.starts_with("\u(FEFF)") {
-			return Err({ code: ErrorCode.json_syntax, reason: "a byte order mark at the start of a line after the first (JSON Lines)", line: $line, column: 1 })
+			return Err(Syntax({ code: ErrorCode.json_syntax, reason: "a byte order mark at the start of a line after the first (JSON Lines)", line: $line, column: 1 }))
 		}
-		json = read_json(l1, limits, max, { bom: $line == 1, strict }).map_err(|e| { ..e, line: $line })?
-		$out = $out.append(json)
+		json = read_json(l1, limits, max, { bom: $line == 1, strict }).map_err(|e| Syntax({ ..e, line: $line }))?
+		$out = $out.append(within(reader(json), "[${$out.len().to_str()}]").map_err(|e| Decode(e))?)
 		$line = $line + 1
 	}
 	Ok($out)
@@ -635,19 +609,21 @@ skip_digits = |src, start| {
 supported : Value.Limits -> Try({}, Encode.Error)
 supported = |limits| Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })
 
-## The JSON written so far, and the JSON values written.
-Out : { bytes : List(U8), nodes : U64 }
+## The JSON written so far, and how many more JSON values may be written.
+Out : { bytes : List(U8), left : U64 }
 
-## `json` at `depth`, nested at most `max` levels, written after `before`:
-## counting it and each value in it against `limits.max_nodes` (spec §7,
-## "Values written"), so that JSON built in code whose parts are shared (a
-## DAG) fails with `too-many-nodes` instead of expanding without bound.
+## The most JSON values that a haus value within the text limit has: `1` is
+## `{"_num": "1"}`, and `Tag { … }` takes a few more than its characters.
+most_values : Value.Limits -> U64
+most_values = |limits| if (limits.max_text_length > U64.highest // 4) U64.highest else 4 * limits.max_text_length
+
+## `json` at `depth`, nested at most `max` levels, written after `before`.
 write : JsonValue, U64, U64, Value.Limits, Out -> Try(Out, Encode.Error)
 write = |json, depth, max, limits, before| {
-	if before.nodes >= limits.max_nodes {
-		return fail(ErrorCode.too_many_nodes, "more than ${limits.max_nodes.to_str()} JSON values to write (JSON whose parts are shared expands when written)")
+	if before.left == 0 {
+		return fail(ErrorCode.text_too_long, "JSON of more values than a text of ${limits.max_text_length.to_str()} characters holds (JSON whose parts are shared expands when written)")
 	}
-	out = { ..before, nodes: before.nodes + 1 }
+	out = { ..before, left: before.left - 1 }
 	match json {
 		Null => Ok({ ..out, bytes: out.bytes.concat("null".to_utf8()) })
 		Boolean(b) => Ok({ ..out, bytes: out.bytes.concat((if (b) "true" else "false").to_utf8()) })
@@ -773,8 +749,8 @@ imported : JsonValue, U64, Value.Limits -> Try(Value, Decode.Error)
 imported = |json, depth, limits| match json {
 	Null => built(Value.tag("None", []))
 	Boolean(b) => Ok(Value.bool(b))
-	Number(n) => built(Value.num_with(n, limits))
-	String(s) => text_within(s, "string", limits).map_ok(|_| Value.text(s))
+	Number(n) => built(Value.num_with(n, any_length(limits)))
+	String(s) => built(Value.text_with(s, any_length(limits)))
 	Array(items) => {
 		enter(depth, limits)?
 		var $out = []
@@ -783,36 +759,27 @@ imported = |json, depth, limits| match json {
 			$out = $out.append(within(imported(x, depth + 1, limits), "[${$i.to_str()}]")?)
 			$i = $i + 1
 		}
-		Ok(Value.arr($out))
+		built(Value.arr_with($out, any_length(limits)))
 	}
 	Object(members) => {
 		enter(depth, limits)?
 		var $out = []
 		for (k, x) in members {
-			within(key(k, limits), ErrorCode.path_key(k))?
 			$out = $out.append((k, within(imported(x, depth + 1, limits), ErrorCode.path_key(k))?))
 		}
-		built(Value.rec($out))
+		built(Value.rec_with($out, any_length(limits)))
 	}
 }
+
+## `limits` for the value read from a JSON text: the text limit is the
+## text's, whose characters are counted already (spec §16, "Limits").
+any_length : Value.Limits -> Value.Limits
+any_length = |limits| { ..limits, max_text_length: U64.highest }
 
 ## A value a constructor built, or why it didn't (a `JsonValue` built in
 ## code may hold what is no haus value), at the current place.
 built : Try(Value, Value.ValueError) -> Try(Value, Decode.Error)
 built = |result| result.map_err(|e| Decode.error(e.code, e.reason))
-
-## A member name as a record key: within the string limit (spec §7).
-key : Str, Value.Limits -> Try({}, Decode.Error)
-key = |k, limits| text_within(k, "key", limits)
-
-## A string, key or tag (`what`) within the string limit, counted in code points.
-text_within : Str, Str, Value.Limits -> Try({}, Decode.Error)
-text_within = |s, what, limits| {
-	b = s.to_utf8()
-	max = limits.max_string_length
-	code = if (what == "key") ErrorCode.key_too_long else if (what == "tag") ErrorCode.tag_too_long else ErrorCode.string_too_long
-	if (b.len() > max and code_points(b) > max) Decode.fail(code, "${what} longer than ${max.to_str()} characters") else Ok({})
-}
 
 enter : U64, Value.Limits -> Try({}, Decode.Error)
 enter = |depth, limits| if (depth >= limits.max_depth) Decode.fail(ErrorCode.nesting_too_deep, "nesting deeper than ${limits.max_depth.to_str()} levels") else Ok({})
@@ -858,15 +825,15 @@ forms = "a self-describing value: a string, an array, or an object {\"_num\"}, {
 ## the haus writer counts them: `Tag { … }` is one level).
 described : JsonValue, U64, Value.Limits -> Try(Value, Decode.Error)
 described = |json, depth, limits| match json {
-	String(s) => text_within(s, "string", limits).map_ok(|_| Value.text(s))
+	String(s) => built(Value.text_with(s, any_length(limits)))
 	Array(items) => {
 		enter(depth, limits)?
-		Ok(Value.arr(described_items(items, depth + 1, limits)?))
+		built(Value.arr_with(described_items(items, depth + 1, limits)?, any_length(limits)))
 	}
 	Object([("_num", n)]) => within(described_number(n, limits), "._num")
-	Object([("_bytes", h)]) => within(described_bytes(h, limits), "._bytes")
+	Object([("_bytes", h)]) => within(described_bytes(h), "._bytes")
 	Object([("_rec", r)]) => within(described_record(r, depth, limits), "._rec")
-	Object([("_tag", t)]) => built(Value.tag(described_tag(t, limits)?, []))
+	Object([("_tag", t)]) => built(Value.tag_with(described_tag(t)?, [], any_length(limits)))
 	Object([("_tag", t), ("_args", a)]) => described_variant(t, a, depth, limits)
 	Object([("_args", a), ("_tag", t)]) => described_variant(t, a, depth, limits)
 	_ => Decode.fail(ErrorCode.haus_json_form, "expected ${forms}, found ${describe_json(json)}")
@@ -887,21 +854,18 @@ described_items = |items, depth, limits| {
 ## reader with `limits` takes: one beyond them has the limit's code.
 described_number : JsonValue, Value.Limits -> Try(Value, Decode.Error)
 described_number = |json, limits| match json {
-	String(n) if Decimal.from_str(n).is_ok() => built(Value.num_with(n, limits))
+	String(n) if Decimal.from_str(n).is_ok() => built(Value.num_with(n, any_length(limits)))
 	String(n) => Decode.fail(ErrorCode.haus_json_number, "${quote_str(n)} is not a normalized number literal")
 	_ => Decode.fail(ErrorCode.haus_json_number, "expected a string, found ${describe_json(json)}")
 }
 
-## `"0b34ff"`: two lowercase hex digits per byte, within the string limit
-## as the haus byte string's hex.
-described_bytes : JsonValue, Value.Limits -> Try(Value, Decode.Error)
-described_bytes = |json, limits| match json {
+## `"0b34ff"`: two lowercase hex digits per byte.
+described_bytes : JsonValue -> Try(Value, Decode.Error)
+described_bytes = |json| match json {
 	String(text) => {
 		b = text.to_utf8()
 		is_lower_hex = |c| is_digit(c) or (c >= 'a' and c <= 'f')
-		if b.len() > limits.max_string_length {
-			Decode.fail(ErrorCode.string_too_long, "byte string longer than ${limits.max_string_length.to_str()} characters")
-		} else if b.len() % 2 != 0 or !b.all(is_lower_hex) {
+		if b.len() % 2 != 0 or !b.all(is_lower_hex) {
 			Decode.fail(ErrorCode.haus_json_bytes, "expected two lowercase hex digits per byte")
 		} else {
 			var $out = []
@@ -910,7 +874,7 @@ described_bytes = |json, limits| match json {
 				$out = $out.append((hex_value(at(b, $i)) * 16 + hex_value(at(b, $i + 1))).to_u8_wrap())
 				$i = $i + 2
 			}
-			Ok(Value.bytes($out))
+			built(Value.bytes_with($out, Value.unlimited))
 		}
 	}
 	_ => Decode.fail(ErrorCode.haus_json_bytes, "expected a string, found ${describe_json(json)}")
@@ -928,26 +892,25 @@ described_record = |json, depth, limits| match json {
 				Ok((r, i)) if i == $out.len() => return within(Decode.fail(ErrorCode.duplicate_key, "the key ${quote_str(r)} is used twice"), ErrorCode.path_key(r))
 				_ => {}
 			}
-			within(key(k, limits), ErrorCode.path_key(k))?
 			$out = $out.append((k, within(described(x, depth + 1, limits), ErrorCode.path_key(k))?))
 		}
-		built(Value.rec($out))
+		built(Value.rec_with($out, any_length(limits)))
 	}
 	_ => Decode.fail(ErrorCode.haus_json_form, "expected an object, found ${describe_json(json)}")
 }
 
-## `"Circle"`: a tag name within the string limit. Errors about the tag are
-## at the variant's object, as in schema-based JSON.
-described_tag : JsonValue, Value.Limits -> Try(Str, Decode.Error)
-described_tag = |json, limits| match json {
-	String(t) if is_tag(t) => text_within(t, "tag", limits).map_ok(|_| t)
+## `"Circle"`: a tag name. Errors about the tag are at the variant's object,
+## as in schema-based JSON.
+described_tag : JsonValue -> Try(Str, Decode.Error)
+described_tag = |json| match json {
+	String(t) if is_tag(t) => Ok(t)
 	String(t) => Decode.fail(ErrorCode.invalid_tag, "${quote_str(t)} is not a tag name (A to Z, then letters, digits and _)")
 	_ => Decode.fail(ErrorCode.invalid_tag, "expected a tag name in \"_tag\", found ${describe_json(json)}")
 }
 
 described_variant : JsonValue, JsonValue, U64, Value.Limits -> Try(Value, Decode.Error)
 described_variant = |tag, args, depth, limits| {
-	name = described_tag(tag, limits)?
+	name = described_tag(tag)?
 	values = match args {
 		Array([]) => return within(Decode.fail(ErrorCode.haus_json_form, "a tag without arguments has no \"_args\""), "._args")
 		# `Tag { … }`: the record is the payload's only level.
@@ -958,7 +921,7 @@ described_variant = |tag, args, depth, limits| {
 		}
 		_ => return within(Decode.fail(ErrorCode.haus_json_form, "expected an array, found ${describe_json(args)}"), "._args")
 	}
-	built(Value.tag(name, values))
+	built(Value.tag_with(name, values, any_length(limits)))
 }
 
 ## What a JSON value is, for messages; never the content of a string.
@@ -1179,7 +1142,7 @@ expect JsonValue.to_str(String("\"\\\n\r\t\u(8)\u(C)\u(1)\u(7F)é")) == Ok("\"\\
 expect JsonValue.to_str(Object([("a\u(85)", String("\u(9F)\u(A0)\u(202A)\u(202E)\u(202F)\u(2066)\u(2069)\u(206A)"))])) == Ok("{\"a\\u0085\":\"\\u009f\u(A0)\\u202a\\u202e\u(202F)\\u2066\\u2069\u(206A)\"}")
 # And U+2028 and U+2029, at which some software splits lines; their neighbours stay raw.
 expect JsonValue.to_str(Object([("\u(2028)", String("a\u(2027)\u(2028)\u(2029)\u(202A)b"))])) == Ok("{\"\\u2028\":\"a\u(2027)\\u2028\\u2029\\u202ab\"}")
-expect JsonValue.to_haus_json(Value.text("\u(2028)\u(2029)")) == Ok("{\"_haus\":1,\"_value\":\"\\u2028\\u2029\"}")
+expect JsonValue.to_haus_json(string("\u(2028)\u(2029)")) == "{\"_haus\":1,\"_value\":\"\\u2028\\u2029\"}"
 expect JsonValue.write_lines([String("\u(2029)")]) == Ok("\"\\u2029\"\n")
 expect JsonValue.to_str(Object([("a", Array([Number("1.5"), Null, Boolean(True)]))])) == Ok("{\"a\":[1.5,null,true]}")
 expect JsonValue.to_str(Number("01")) == Err({ code: "cannot-encode", reason: "not a JSON number", path: "" })
@@ -1198,10 +1161,9 @@ env = |value| "{\"_haus\": 1, \"_value\": ${value}}"
 enveloped_as_written : Str -> Str
 enveloped_as_written = |value| "{\"_haus\":1,\"_value\":${value}}"
 
-expect JsonValue.to_haus_json(variant("Point", [num("1"), num("2.50")])) == Ok(enveloped_as_written("{\"_tag\":\"Point\",\"_args\":[{\"_num\":\"1\"},{\"_num\":\"2.50\"}]}"))
-expect JsonValue.to_haus_json(num("1E5")) == Ok(enveloped_as_written("{\"_num\":\"1e5\"}"))
-expect JsonValue.haus_json_value(num("1E5")) == Ok(Object([("_num", String("1e5"))]))
-expect JsonValue.to_haus_json(Value.arr([num("1"), num("1e7000")])) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[1]" })
+expect JsonValue.to_haus_json(variant("Point", [num("1"), num("2.50")])) == enveloped_as_written("{\"_tag\":\"Point\",\"_args\":[{\"_num\":\"1\"},{\"_num\":\"2.50\"}]}")
+expect JsonValue.to_haus_json(num("1E5")) == enveloped_as_written("{\"_num\":\"1e5\"}")
+expect JsonValue.haus_json_value(num("1E5")) == Object([("_num", String("1e5"))])
 expect JsonValue.from_haus_json(env("{\"_num\": \"1E5\"}")).is_err()
 expect JsonValue.from_haus_json(env("{\"_tag\": \"T\", \"_args\": []}")).is_err()
 expect JsonValue.from_haus_json(env("{\"_args\": [{\"_num\": \"1\"}], \"_tag\": \"T\"}")).map_ok(canonical_text) == Ok("T(1)")
@@ -1221,7 +1183,25 @@ expect JsonValue.lines("1\n\n2").map_err(|e| e.line) == Err(2)
 
 # Your own limits (`_with`): at each limit, and just past it.
 small : Value.Limits
-small = { ..Value.default_limits, max_depth: 2, max_number_length: 4, max_exponent: 9, max_string_length: 4 }
+small = { ..Value.default_limits, max_depth: 2, max_number_length: 4, max_exponent: 9 }
+
+## `JsonValue.import_json_with` with a text limit of `n` characters: what it says of `text`.
+limited : U64, Str -> Str
+limited = |n, text| json_code(JsonValue.import_json_with(text, { ..Value.default_limits, max_text_length: n }))
+
+# The text limit counts the JSON text as written (spec §16, "Limits"): its
+# whitespace and escapes too, and not a byte order mark.
+expect limited(5, "[1,2]") == "ok" and limited(5, "\u(FEFF)[1,2]") == "ok" and limited(5, "\"é😀\"") == "ok"
+expect limited(5, "[1,2] ") == "text-too-long at 1:1" and limited(5, "\u(FEFF)[1,2,,") == "text-too-long at 1:2" and limited(5, "\"\\n\\n\"") == "text-too-long at 1:1"
+# In JSON Lines each line, its line end not counted.
+expect {
+	read = |text| json_code(JsonValue.lines_with(text, { ..Value.default_limits, max_text_length: 5 }).map_err(|e| Syntax(e)))
+	read("12345\r\n12345\n12345\r") == "ok" and read("1\n123456\n") == "text-too-long at 2:1" and read("1\n      \n") == "text-too-long at 2:1"
+}
+# Each line is read before the next is parsed: the first error in the order of the lines.
+expect json_code(JsonValue.each_line("1\n2\n\"x\"\nnope", Value.default_limits, |j| if (j == String("x")) Decode.fail("type-mismatch", "no") else Ok(j))) == "type-mismatch at $[2]"
+# A value read from a text within the limit can be longer than the text.
+expect JsonValue.import_json_with("[true]", { ..Value.default_limits, max_text_length: 6 }).map_ok(Encode.canonical) == Ok("[True]")
 
 expect JsonValue.parse_with("[\"abcd\", 1234, 1e9, [[[[[[[[0]]]]]]]]]", small).is_ok()
 # The text reader leaves lengths to the forms, which count them on the haus value.
@@ -1233,39 +1213,9 @@ expect JsonValue.parse_with("[[[[[[[[[[0]]]]]]]]]]", small).map_err(|e| e.reason
 expect JsonValue.import_json_with("[[0]]", small).is_ok() and JsonValue.import_json_with("[[[0]]]", small).is_err()
 expect JsonValue.lines_with("[[0]]\n\"abcde\"", small).is_ok() and JsonValue.lines_with("1\n[[[0]]]", small).is_ok()
 # Self-describing: the value within the limits too.
-small6 : Value.Limits
-small6 = { ..small, max_string_length: 6 }
-
-expect JsonValue.from_haus_json_with(env("[[{\"_num\": \"1e9\"}]]"), small6).is_ok()
-expect JsonValue.from_haus_json_with(env("[[[\"a\"]]]"), small6).is_err()
-# Member names that become keys, and tags, count against the string limit.
-expect JsonValue.import_json_with("{\"abcd\": 1}", small).is_ok()
-expect JsonValue.from_haus_json_with(env("{\"_rec\": {\"abcdef\": \"x\"}}"), small6).is_ok() and JsonValue.from_haus_json_with(env("{\"_tag\": \"Abcdef\"}"), small6).is_ok()
-expect JsonValue.import_value(Object([("abcde", Null)])).is_ok()
-expect imported(Object([("abcde", Null)]), 0, small).map_ok(|_| {}).map_err(Decode.message) == Err(".abcde: key longer than 4 characters")
-expect described(Object([("_rec", Object([("abcde", String("x"))]))]), 0, small).map_ok(|_| {}).map_err(Decode.message) == Err("._rec.abcde: key longer than 4 characters")
-expect described(Object([("_tag", String("Abcde"))]), 0, small).map_ok(|_| {}).map_err(Decode.message) == Err("tag longer than 4 characters")
-expect described(Object([("_tag", String("Abcde")), ("_args", Array([String("x")]))]), 0, small).map_ok(|_| {}).map_err(Decode.message) == Err("tag longer than 4 characters")
-# Lengths count on the haus value (spec §16, "Limits"): a string's characters
-# after its escapes are read, bytes two characters per byte; exactly at the
-# limit is accepted, one more is not. The forms' member names don't count.
-read_code : Try(Value, [Syntax(Value.ParseError), Decode(Decode.Error)]) -> Str
-read_code = |result| match result {
-	Ok(_) => "ok"
-	Err(Decode(e)) => e.code
-	Err(Syntax(e)) => e.code
-}
-
-expect read_code(JsonValue.from_haus_json_with(env("\"\\u00e9\\n\\t\\\"\""), small)) == "ok"
-expect read_code(JsonValue.from_haus_json_with(env("\"\\u00e9\\n\\t\\\"x\""), small)) == "string-too-long"
-expect read_code(JsonValue.import_json_with("[\"\\u00e9\\u00e9\\u00e9\\u00e9\"]", small)) == "ok"
-expect read_code(JsonValue.import_json_with("[\"\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\"]", small)) == "string-too-long"
-expect read_code(JsonValue.from_haus_json_with(env("{\"_bytes\": \"0b34\"}"), small)) == "ok"
-expect read_code(JsonValue.from_haus_json_with(env("{\"_bytes\": \"0b34ff\"}"), small)) == "string-too-long"
-expect read_code(JsonValue.from_haus_json_with(env("{\"_num\": \"123456\"}"), { ..small, max_number_length: 6 })) == "ok"
-expect read_code(JsonValue.from_haus_json_with(env("\"ab\""), { ..small, max_string_length: 2 })) == "ok"
-# Writing for a reader with other limits. The text writer leaves lengths to the
-# forms, which count them on the haus value.
+expect JsonValue.from_haus_json_with(env("[[{\"_num\": \"1e9\"}]]"), small).is_ok()
+expect JsonValue.from_haus_json_with(env("[[[\"a\"]]]"), small).is_err()
+# Writing for a reader with other limits.
 expect JsonValue.to_str_with(Array([Array([String("abcd"), Number("1234")])]), small) == Ok("[[\"abcd\",1234]]")
 expect JsonValue.to_str_with(Object([("abcde", String("abcde"))]), small) == Ok("{\"abcde\":\"abcde\"}")
 expect JsonValue.to_str_with(Number("12345"), small) == Err({ code: "number-too-long", reason: "number literal longer than 4 characters", path: "" })
@@ -1273,25 +1223,25 @@ expect JsonValue.to_str_with(Array([Array([Array([Array([Array([Array([Array([Ar
 expect JsonValue.to_str_with(Array([Array([Array([Array([Array([Array([Array([Array([Array([Array([Null])])])])])])])])])]), small) == Err({ code: "nesting-too-deep", reason: "JSON nested deeper than 9 levels", path: "" })
 expect JsonValue.write_lines_with([Number("1"), String("abcde")], small) == Ok("1\n\"abcde\"\n")
 expect JsonValue.write_lines_with([Number("1"), Number("12345")], small) == Err({ code: "number-too-long", reason: "number literal longer than 4 characters", path: "[1]" })
-expect JsonValue.to_haus_json_with(Value.arr([Value.arr([num("1")])]), small6) == Ok(enveloped_as_written("[[{\"_num\":\"1\"}]]"))
-expect JsonValue.to_haus_json_with(Value.arr([Value.arr([Value.arr([num("1")])])]), small) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 2 levels", path: "[0][0]" })
-expect JsonValue.to_haus_json_with(rec([("abcde", num("1"))]), small) == Err({ code: "key-too-long", reason: "key longer than 4 characters", path: ".abcde" })
-# Self-describing JSON counts lengths on the haus value too: a string's characters,
-# not its escapes; bytes two characters per byte; a number's literal by the
-# number limit, although `_num` spells it as a string. At the limit, and one over.
-expect JsonValue.to_haus_json_with(Value.text("\u(E9)\n\t\""), small) == Ok(enveloped_as_written("\"\u(E9)\\n\\t\\\"\""))
-expect JsonValue.to_haus_json_with(Value.text("\u(E9)\n\t\"x"), small) == Err({ code: "string-too-long", reason: "string longer than 4 characters", path: "" })
-expect JsonValue.to_haus_json_with(Value.bytes([0x0B, 0x34]), small) == Ok(enveloped_as_written("{\"_bytes\":\"0b34\"}"))
-expect JsonValue.to_haus_json_with(Value.bytes([0x0B, 0x34, 0xFF]), small) == Err({ code: "string-too-long", reason: "byte string longer than 4 characters", path: "" })
-expect JsonValue.to_haus_json_with(num("123456"), { ..small, max_string_length: 2, max_number_length: 6 }) == Ok(enveloped_as_written("{\"_num\":\"123456\"}"))
-expect JsonValue.to_haus_json_with(variant("Abcd", []), small) == Ok(enveloped_as_written("{\"_tag\":\"Abcd\"}")) and JsonValue.to_haus_json_with(variant("Abcde", []), small) == Err({ code: "tag-too-long", reason: "tag longer than 4 characters", path: "" })
+# Every value is written, whatever limits it was built with (spec §16.2).
+expect Value.parse("[[\"é\\n\\t\\\"\", x\"0b34\"], { a: 123456, b: Abcde }]").map_ok(JsonValue.to_haus_json) == Ok(enveloped_as_written("[[\"é\\n\\t\\\"\",{\"_bytes\":\"0b34\"}],{\"_rec\":{\"a\":{\"_num\":\"123456\"},\"b\":{\"_tag\":\"Abcde\"}}}]"))
+# JSON whose parts are shared stops at four values for each character of the text limit.
+expect {
+	var $j = Array([])
+	var $i = 0
+	while $i < 60 {
+		$j = Array([$j, $j])
+		$i = $i + 1
+	}
+	JsonValue.to_str_with($j, { ..Value.default_limits, max_text_length: 1000 }).map_err(|e| (e.code, e.path)) == Err(("text-too-long", ""))
+}
 # Up to the supported depth; a deeper limit is an error that names the maximum.
 deepest : Value.Limits
 deepest = { ..Value.default_limits, max_depth: Value.max_supported_depth }
 expect {
 	deep = "${Str.repeat("{\"_tag\":\"A\",\"_args\":[", 1024)}\"a\"${Str.repeat("]}", 1024)}"
 	match JsonValue.from_haus_json_with(env(deep), deepest) {
-		Ok(v) => JsonValue.to_haus_json_with(v, deepest) == Ok(enveloped_as_written(deep))
+		Ok(v) => JsonValue.to_haus_json(v) == enveloped_as_written(deep)
 		Err(_) => Bool.False
 	}
 }
@@ -1308,9 +1258,8 @@ expect JsonValue.import_json_with("1", too_deep).map_ok(|_| {}) == Err(Syntax({ 
 expect JsonValue.from_haus_json_with(env("\"a\""), too_deep).map_ok(|_| {}) == Err(Syntax({ code: "unsupported-depth", reason: unsupported, line: 1, column: 1 }))
 expect JsonValue.to_str_with(Null, too_deep) == Err({ code: "unsupported-depth", reason: unsupported, path: "" })
 expect JsonValue.write_lines_with([], too_deep) == Err({ code: "unsupported-depth", reason: unsupported, path: "" })
-expect JsonValue.to_haus_json_with(num("1"), too_deep) == Err({ code: "unsupported-depth", reason: unsupported, path: "" })
 
-expect JsonValue.from_haus_json_with(env("{\"_num\": \"1e10\"}"), small6).map_ok(|_| {}).map_err(
+expect JsonValue.from_haus_json_with(env("{\"_num\": \"1e10\"}"), small).map_ok(|_| {}).map_err(
 	|e| match e {
 		Decode(d) => Decode.message(d)
 		Syntax(_) => ""
@@ -1327,8 +1276,8 @@ json_code = |result| match result {
 
 # A `_num` within the number limit (spec §16.2): the longest hex literal's decimal form, but nothing longer.
 expect match Value.parse("0x${"f".repeat(829)}") {
-	Ok(v) => match JsonValue.to_haus_json(v).map_ok(JsonValue.from_haus_json) {
-		Ok(Ok(back)) => Encode.equals(back, v) == Ok(True)
+	Ok(v) => match JsonValue.from_haus_json(JsonValue.to_haus_json(v)) {
+		Ok(back) => Encode.equals(back, v)
 		_ => False
 	}
 	Err(_) => False
@@ -1338,7 +1287,6 @@ expect json_code(JsonValue.from_haus_json(env("{\"_num\": \"1${"0".repeat(1000)}
 expect ["0x${"f".repeat(1_000_000)}", "0b${"1".repeat(100_000)}", "0xff", "1E5", "1_000"].all(|n| json_code(JsonValue.from_haus_json(env("{\"_num\": \"${n}\"}"))) == "haus-json-number at $._value._num")
 # JSON built in code: a text that is no JSON number, however long.
 expect JsonValue.import_value(Number("0x${"f".repeat(1_000_000)}")).map_ok(|_| {}).map_err(|e| e.code) == Err("number-too-long")
-expect JsonValue.to_haus_json_with(num("1000000000000"), { ..Value.default_limits, max_number_length: 12 }).map_err(|e| e.code) == Err("number-too-long")
 expect json_code(JsonValue.import_json("[1,]")) == "json-syntax at 1:4" and json_code(JsonValue.import_json("NaN")) == "json-syntax at 1:1" and json_code(JsonValue.import_json("1 2")) == "json-syntax at 1:3"
 expect json_code(JsonValue.import_json("\"\\ud83d\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\u12\"")) == "invalid-unicode-escape at 1:4"
 expect json_code(JsonValue.import_json("\"\\ud83d\\u12\"")) == "invalid-unicode-escape at 1:10" and json_code(JsonValue.import_json("\"\\ud83d\\u0041\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\x\"")) == "invalid-escape at 1:2"
@@ -1375,9 +1323,8 @@ expect JsonValue.from_haus_json_value(Object([("_haus", Number("1")), ("_value",
 # The import reads the envelope as a record.
 expect JsonValue.import_json(env("{\"_num\": \"1\"}")).map_ok(canonical_text) == Ok("{_haus:1,_value:{_num:\"1\"}}")
 # Self-describing JSON Lines: an envelope per line.
-expect JsonValue.to_haus_json_lines([num("1"), Value.text("a")]) == Ok("${enveloped_as_written("{\"_num\":\"1\"}")}\n${enveloped_as_written("\"a\"")}\n")
-expect JsonValue.to_haus_json_lines([]) == Ok("")
-expect JsonValue.to_haus_json_lines([Value.text("a"), num("1e7000")]).map_err(|e| e.path) == Err("[1]")
+expect JsonValue.to_haus_json_lines([num("1"), string("a")]) == "${enveloped_as_written("{\"_num\":\"1\"}")}\n${enveloped_as_written("\"a\"")}\n"
+expect JsonValue.to_haus_json_lines([]) == ""
 expect JsonValue.from_haus_json_lines("\u(FEFF)${env("\"a\"")}\r\n${env("[]")}").map_ok(|vs| vs.map(canonical_text)) == Ok(["\"a\"", "[]"])
 expect JsonValue.from_haus_json_lines("").map_ok(List.len) == Ok(0)
 # An empty line, and a byte order mark at the start of a line after the
@@ -1391,8 +1338,8 @@ expect json_code(JsonValue.from_haus_json_lines("${env("\"a\"")}\n\"b\"\n")) == 
 # `A { a: B { b: 1 } }` nests 2 haus levels and 4·2 + 2 = 10 JSON levels.
 expect {
 	deepest_form = "{\"_tag\":\"A\",\"_args\":[{\"_rec\":{\"a\":{\"_tag\":\"B\",\"_args\":[{\"_rec\":{\"b\":{\"_num\":\"1\"}}}]}}}]}"
-	match JsonValue.from_haus_json_with(env(deepest_form), small6) {
-		Ok(v) => JsonValue.to_haus_json_with(v, small6) == Ok(enveloped_as_written(deepest_form))
+	match JsonValue.from_haus_json_with(env(deepest_form), small) {
+		Ok(v) => JsonValue.to_haus_json(v) == enveloped_as_written(deepest_form)
 		Err(_) => Bool.False
 	}
 }
@@ -1430,17 +1377,15 @@ many_members = |n, more| {
 	"{${Str.join_with($parts, ",")}${more}}"
 }
 
-## The canonical form of a value that has one: every parsed value.
 canonical_text : Value -> Str
-canonical_text = |v| Encode.canonical(v) ?? "(no canonical form)"
+canonical_text = Encode.canonical
 
-# Values built in code, for the tests: the constructors' value, or a string
-# that says which one failed.
+# Values built in code, for the tests: the constructors' value, or `False` where one fails.
 num : Str -> Value
-num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.bool(False)
 
-rec : List((Str, Value)) -> Value
-rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
+string : Str -> Value
+string = |s| Value.text(s) ?? Value.bool(False)
 
 variant : Str, List(Value) -> Value
-variant = |name, args| Value.tag(name, args) ?? Value.text("(not a tag: ${name})")
+variant = |name, args| Value.tag(name, args) ?? Value.bool(False)

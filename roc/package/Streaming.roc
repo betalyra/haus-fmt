@@ -22,31 +22,32 @@ Streaming := [].{
 
 	## A reader's state. `buf` is the current value's text so far, valid
 	## UTF-8; `partial` the start of a character whose last bytes are still
-	## to come (at most 3); `failed` the error found after the values that
-	## the last `push` gave.
+	## to come (at most 3); `open` the closing bracket of each bracket open in
+	## it; `failed` the error found after the values that the last `push` gave.
 	Reader : {
 		buf : List(U8),
 		partial : List(U8),
 		scanned : U64,
 		chars : U64,
 		mode : Mode,
-		depth : U64,
+		open : List(U8),
 		origin : Pos,
 		started : Bool,
 		failed : Try({}, Value.ParseError),
 		options : Options,
 	}
 
-	## `limits`: the parser's limits for each value (spec §7, see `Value.Limits`).
-	## `max_value_length`: the most characters in one value (spec §7: 64 Mi).
+	## `limits`: the parser's limits for each value (spec §7, see
+	## `Value.Limits`). The text limit counts everything between two commas,
+	## whitespace and comments included, so a stream of any length is read.
 	## `require_terminator`: a stream that ends without a comma after its last
 	## value is reported as cut off (recommended for network streams).
 	##
 	##     Streaming.reader({ ..Streaming.defaults, limits: { ..Value.default_limits, max_depth: 64 } })
-	Options : { limits : Value.Limits, max_value_length : U64, require_terminator : Bool }
+	Options : { limits : Value.Limits, require_terminator : Bool }
 
 	defaults : Options
-	defaults = { limits: Value.default_limits, max_value_length: 64 * 1024 * 1024, require_terminator: False }
+	defaults = { limits: Value.default_limits, require_terminator: False }
 
 	reader : Options -> Reader
 	reader = |options| {
@@ -55,7 +56,7 @@ Streaming := [].{
 		scanned: 0,
 		chars: 0,
 		mode: Normal,
-		depth: 0,
+		open: [],
 		origin: { line: 1, column: 1 },
 		started: False,
 		failed: Ok({}),
@@ -78,7 +79,8 @@ Streaming := [].{
 			Partial(bytes) => bytes
 			_ => []
 		}
-		(read, values) = read_values(start({ ..state, buf: state.buf.concat(text), partial }), False)
+		# Nothing follows the text before an invalid byte.
+		(read, values) = read_values(start({ ..state, buf: state.buf.concat(text), partial }), rest == Invalid)
 		next = if (rest == Invalid) or_failed(read, invalid_utf8(read)) else read
 		match next.failed {
 			Err(e) if values.is_empty() => Err(e)
@@ -98,7 +100,7 @@ Streaming := [].{
 		}
 		text = str(rest.buf)
 		directive(text, rest.origin)?
-		last = Value.parse_rest_with(text, rest.options.limits).map_err(|e| shift(e, rest.origin))?
+		last = parse_item(rest, text)?
 		if !last.is_empty() and rest.options.require_terminator {
 			end = after(rest.origin, rest.buf)
 			return Err({ code: ErrorCode.stream_truncated, reason: "stream ended without ',' after the last value (truncated?)", line: end.line, column: end.column })
@@ -124,20 +126,29 @@ Streaming := [].{
 supported : Value.Limits -> Try({}, Value.ParseError)
 supported = |limits| Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, line: 1, column: 1 })
 
-## What the scanner is inside of. It only tracks what it needs to find the
-## commas between values; the parser checks everything else.
-Mode : [Normal, Text, Block, LineComment, Comment(U64)]
+## What the scanner is inside of: a string, a byte string, the line of a
+## block string's opening quotes, its content, or a comment. It only tracks
+## what it needs to find where an item ends (spec §6, "Items"); the parser
+## checks everything else.
+Mode : [Normal, Text, Bytes, Opening, Block, LineComment, Comment(U64)]
 
 Pos : { line : U64, column : U64 }
 
-## The current value has no more characters than the limit (spec §7).
+## The current value has no more characters than the text limit (spec §7.2).
 check_length : Streaming.Reader -> Try({}, Value.ParseError)
-check_length = |s|
-	if s.chars > s.options.max_value_length {
-		Err({ code: ErrorCode.value_too_long, reason: "value longer than ${s.options.max_value_length.to_str()} characters", line: s.origin.line, column: s.origin.column })
+check_length = |s| {
+	limit = s.options.limits.max_text_length
+	if s.chars > limit {
+		Err({ code: ErrorCode.text_too_long, reason: "value longer than ${limit.to_str()} characters", line: s.origin.line, column: s.origin.column })
 	} else {
 		Ok({})
 	}
+}
+
+## The values in `text`, an item from its start on, whose characters are
+## counted already.
+parse_item : Streaming.Reader, Str -> Try(List(Value), Value.ParseError)
+parse_item = |s, text| Value.parse_rest_with(text, { ..s.options.limits, max_text_length: U64.highest }).map_err(|e| shift(e, s.origin))
 
 ## Past a byte order mark at the start of the stream. It is column 1, as in
 ## the whole-text parser.
@@ -174,7 +185,8 @@ read_values = |state, last| {
 or_failed : Streaming.Reader, Value.ParseError -> Streaming.Reader
 or_failed = |s, e| if (s.failed.is_ok()) { ..s, buf: [], partial: [], failed: Err(e) } else s
 
-## Finds the comma after the current value and parses what is before it.
+## Finds where the current item ends, at the comma after its value or early
+## at an error, and parses what is before it.
 next_value : Streaming.Reader, Bool -> Try((Streaming.Reader, [Complete(Value), Incomplete]), Value.ParseError)
 next_value = |state, last| {
 	var $s = state
@@ -184,7 +196,8 @@ next_value = |state, last| {
 		b = $s.buf
 		c = at(b, $i)
 		# `(last or $i + n < b.len())`: is the byte `n` places ahead there (or will it never come)?
-		# `step` bytes are part of the value; 0: wait for more input; Cut: a comma between values.
+		# `Take(n)`: n bytes are part of the value; `Wait` for more input; `Cut`:
+		# a comma between values; `End`: an error ends the item early here.
 		step = match $s.mode {
 			Normal =>
 				if c == '/' {
@@ -200,25 +213,29 @@ next_value = |state, last| {
 						Take(1)
 					}
 				} else if c == '"' {
-					if !(last or $i + 2 < b.len()) {
+					if $i > 0 and at(b, $i - 1) == 'x' and !($i > 1 and is_word(at(b, $i - 2))) {
+						$s = { ..$s, mode: Bytes }
+						Take(1)
+					} else if !(last or $i + 2 < b.len()) {
 						Wait
 					} else if at(b, $i + 1) == '"' and at(b, $i + 2) == '"' {
-						$s = { ..$s, mode: Block }
+						$s = { ..$s, mode: Opening }
 						Take(3)
 					} else {
 						$s = { ..$s, mode: Text }
 						Take(1)
 					}
 				} else if c == '{' or c == '[' or c == '(' {
-					$s = { ..$s, depth: $s.depth + 1 }
+					$s = { ..$s, open: $s.open.append(if (c == '{') '}' else if (c == '[') ']' else ')') }
 					Take(1)
 				} else if c == '}' or c == ']' or c == ')' {
-					if $s.depth == 0 {
-						return Err(unbalanced($s, $i))
+					if $s.open.last() == Ok(c) {
+						$s = { ..$s, open: $s.open.drop_last(1) }
+						Take(1)
+					} else {
+						End
 					}
-					$s = { ..$s, depth: $s.depth - 1 }
-					Take(1)
-				} else if c == ',' and $s.depth == 0 {
+				} else if c == ',' and $s.open.is_empty() {
 					Cut
 				} else {
 					Take(1)
@@ -242,18 +259,41 @@ next_value = |state, last| {
 					Take(1)
 				}
 			Text =>
-				if c == '\\' {
-					if ((last or $i + 1 < b.len())) Take(2) else Wait
-				} else if c == '"' or c == '\n' {
-					# A line break can't be in a string: the parser reports it at the next cut.
+				if c == '\n' {
+					End
+				} else if c == '\\' and !(last or $i + 1 < b.len()) {
+					Wait
+				} else if c == '\\' and at(b, $i + 1) != '\n' {
+					Take(1 + character_length(at(b, $i + 1)))
+				} else if c == '"' {
 					$s = { ..$s, mode: Normal }
 					Take(1)
 				} else {
 					Take(1)
 				}
+			Bytes =>
+				if c == '\n' {
+					End
+				} else if c == '"' {
+					$s = { ..$s, mode: Normal }
+					Take(1)
+				} else {
+					Take(1)
+				}
+			Opening =>
+				if c == ' ' or c == '\t' {
+					Take(1)
+				} else if c == '\r' and !(last or $i + 1 < b.len()) {
+					Wait
+				} else if c == '\n' or (c == '\r' and at(b, $i + 1) == '\n') {
+					$s = { ..$s, mode: Block }
+					Take(if (c == '\n') 1 else 2)
+				} else {
+					End
+				}
 			Block =>
 				if c == '\\' {
-					if ((last or $i + 1 < b.len())) Take(2) else Wait
+					if ((last or $i + 1 < b.len())) Take(1 + character_length(at(b, $i + 1))) else Wait
 				} else if c == '"' {
 					if !(last or $i + 2 < b.len()) {
 						Wait
@@ -275,6 +315,7 @@ next_value = |state, last| {
 				(next, value) = cut($s, $i)?
 				return Ok((next, Complete(value)))
 			}
+			End => return Err(ended_early($s, $i))
 			Take(n) => {
 				end = if ($i + n > b.len()) b.len() else $i + n
 				starts = b.sublist({ start: $i, len: end - $i }).keep_if(|x| x < 0x80 or x >= 0xC0).len()
@@ -295,36 +336,44 @@ cut = |s, comma| {
 	piece = s.buf.sublist({ start: 0, len: comma + 1 })
 	text = str(piece)
 	directive(text, s.origin)?
-	value = match Value.parse_rest_with(text, s.options.limits) {
-		Ok([v]) => v
+	value = match parse_item(s, text)? {
+		[v] => v
 		# The only comma at the top level ends the text: there is one value, or an error.
-		Ok(_) => {
+		_ => {
 			end = after(s.origin, s.buf.sublist({ start: 0, len: comma }))
 			return Err({ code: ErrorCode.expected_value, reason: "expected a value, found ','", line: end.line, column: end.column })
 		}
-		Err(e) => return Err(shift(e, s.origin))
 	}
 	origin = after(s.origin, piece)
 	Ok(({ ..s, buf: s.buf.drop_first(comma + 1), scanned: 0, chars: 0, origin }, value))
 }
 
-## A closing bracket without an opening one: let the parser say what's wrong.
-unbalanced : Streaming.Reader, U64 -> Value.ParseError
-unbalanced = |s, i| {
-	text = str(s.buf.sublist({ start: 0, len: i + 1 }))
+## The error of the item that ends early at the character at `i`: the
+## parser's, there or before it.
+ended_early : Streaming.Reader, U64 -> Value.ParseError
+ended_early = |s, i| {
+	text = str(s.buf.take_first(i + character_length(at(s.buf, i))))
 	# A version directive comes first, as in `cut` and `finish`: `#haus}`.
 	match directive(text, s.origin) {
 		Err(e) => e
 		Ok(_) =>
-			match Value.parse_rest_with(text, s.options.limits) {
-				Err(e) => shift(e, s.origin)
+			match parse_item(s, text) {
+				Err(e) => e
 				Ok(_) => {
-					end = after(s.origin, s.buf.sublist({ start: 0, len: i }))
+					end = after(s.origin, s.buf.take_first(i))
 					{ code: ErrorCode.unexpected_closer, reason: "unexpected closing bracket", line: end.line, column: end.column }
 				}
 			}
 	}
 }
+
+## Whether `c` is in a word, such as a tag: an `x` after it starts no byte string.
+is_word : U8 -> Bool
+is_word = |c| (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'
+
+## The bytes of the character that starts with the byte `first`.
+character_length : U8 -> U64
+character_length = |first| if (first < 0x80) 1 else if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4
 
 ## A version directive at the start of the stream (spec §10): `#haus 2`.
 ## The first value starts at column 1, or 2 after a byte order mark; any
@@ -463,7 +512,7 @@ expect {
 }
 
 expect {
-	options = { ..Streaming.defaults, max_value_length: 100 }
+	options = { ..Streaming.defaults, limits: at_most(100) }
 	bytes = "[".to_utf8().concat(List.repeat("1, ".to_utf8(), 100).join())
 	match Streaming.push(Streaming.reader(options), bytes) {
 		Err({ reason, .. }) => reason.contains("value longer than 100")
@@ -499,17 +548,12 @@ expect Streaming.all(["#haus}".to_utf8()]).map_ok(|vs| vs.len()).map_err(|e| e.c
 
 # The parser's limits apply to each value (`Options.limits`), with positions in the whole stream.
 expect {
-	options = { ..Streaming.defaults, limits: { ..Value.default_limits, max_depth: 3, max_string_length: 4 } }
+	options = { ..Streaming.defaults, limits: { ..Value.default_limits, max_depth: 3 } }
 	read = |text| match Streaming.push(Streaming.reader(options), text.to_utf8()) {
 		Ok((s, values)) => Streaming.finish(s).map_ok(|last| values.concat(last).len()).map_err(|e| "${e.reason} at ${e.line.to_str()}:${e.column.to_str()}")
 		Err(e) => Err("${e.reason} at ${e.line.to_str()}:${e.column.to_str()}")
 	}
-	read("[[[1]]],\n\"abcd\",\n") == Ok(2)
-		and read("[[[1]]],\n[[[[1]]]],\n") == Err("nesting deeper than 3 levels at 2:4")
-		and read("1,\n\"abcde\"") == Err("string longer than 4 characters at 2:1")
-		and read("Abcd,\n{ abcd: 1 },\n") == Ok(2)
-		and read("1,\n{ abcde: 1 },") == Err("key longer than 4 characters at 2:3")
-		and read("1,\nAbcde,") == Err("tag longer than 4 characters at 2:1")
+	read("[[[1]]],\n\"abcd\",\n") == Ok(2) and read("[[[1]]],\n[[[[1]]]],\n") == Err("nesting deeper than 3 levels at 2:4")
 }
 
 # Up to the supported depth; a deeper limit fails at once, naming the maximum.
@@ -525,9 +569,13 @@ expect {
 		and Streaming.finish(Streaming.reader(too_deep)).map_ok(|_| {}) == Err(error)
 }
 
-# `max_value_length`: a value of exactly the limit is taken, one character more is not.
+## Limits with a text limit of `n` characters.
+at_most : U64 -> Value.Limits
+at_most = |n| { ..Value.default_limits, max_text_length: n }
+
+# The text limit: a value of exactly the limit is taken, one character more is not.
 expect {
-	options = { ..Streaming.defaults, max_value_length: 10 }
+	options = { ..Streaming.defaults, limits: at_most(10) }
 	push = |text| Streaming.push(Streaming.reader(options), text.to_utf8()).map_ok(|(_, values)| values.len())
 	push("1234567890,\n 23456789,") == Ok(2) and push("12345678901,").is_err()
 }
@@ -554,12 +602,12 @@ expect {
 		and Value.parse_all("1,/*c*/,2").map_ok(|_| {}).map_err(|e| (e.code, e.reason, e.column)) == Err(("expected-value", "expected a value, found ','", 8))
 }
 expect {
-	options = { ..Streaming.defaults, require_terminator: True, max_value_length: 3 }
+	options = { ..Streaming.defaults, require_terminator: True, limits: at_most(3) }
 	finished = |text| match Streaming.push(Streaming.reader(options), text.to_utf8()) {
 		Ok((s, _)) => Streaming.finish(s).map_ok(|_| {}).map_err(|e| e.code)
 		Err(e) => Err(e.code)
 	}
-	finished("1,\n2") == Err("stream-truncated") and finished("1234,") == Err("value-too-long")
+	finished("1,\n2") == Err("stream-truncated") and finished("1234,") == Err("text-too-long")
 }
 expect Streaming.all([[0x31, 0x2C, 0x0A, 0x22], [0xFF, 0x22, 0x2C]]).map_ok(|_| {}).map_err(|e| (e.code, e.line, e.column)) == Err(("invalid-utf8", 2, 2))
 
@@ -600,7 +648,7 @@ cuts = |bytes| {
 # Values come before the error that follows them, and errors in the order of the
 # stream, item by item, however it is cut (spec §6).
 expect {
-	small = { ..Streaming.defaults, max_value_length: 8 }
+	small = { ..Streaming.defaults, limits: at_most(8) }
 	one = "{\"num\":\"1\"}"
 	cases = [
 		("1, [2 3], ".to_utf8().append(0xFF), [one], Err("missing-comma at 1:7")),
@@ -608,10 +656,25 @@ expect {
 		("1, 2 ] ".to_utf8().append(0xFF), [one], Err("unexpected-closer at 1:6")),
 		("1,1,,".to_utf8(), [one, one], Err("expected-value at 1:5")),
 		("1,\n\"é".to_utf8().append(0xE9).append('"'), [one], Err("invalid-utf8 at 2:3")),
-		("1, 23456789, ".to_utf8().append(0xFF), [one], Err("value-too-long at 1:3")),
+		("1, 23456789, ".to_utf8().append(0xFF), [one], Err("text-too-long at 1:3")),
 		("1,23456789".to_utf8().append(0xFF), [one], Err("invalid-utf8 at 1:11")),
-		("1,234567890".to_utf8().append(0xFF), [one], Err("value-too-long at 1:3")),
+		("1,234567890".to_utf8().append(0xFF), [one], Err("text-too-long at 1:3")),
+		("1,1234567 \"".to_utf8().append(0xFF), [one], Err("text-too-long at 1:3")),
 		("1,\"é😀\",".to_utf8(), [one, "\"é😀\""], Ok({})),
+		# Items that end early (spec §6), at an error of their own, whatever follows.
+		("1,[1}23456789".to_utf8(), [one], Err("unexpected-closer at 1:5")),
+		("1,[1 2}, 3,".to_utf8(), [one], Err("missing-comma at 1:6")),
+		("1,\"a\n2345678".to_utf8(), [one], Err("string-line-break at 1:5")),
+		("1,\"a\r\n2345678".to_utf8(), [one], Err("control-character at 1:5")),
+		("1,\"a\\\n2345678".to_utf8(), [one], Err("invalid-escape at 1:5")),
+		("1,x\"a\n2345678".to_utf8(), [one], Err("bytes-odd-digits at 1:5")),
+		("1,\"\"\" é2345678".to_utf8(), [one], Err("block-string-opening at 1:7")),
+		("1,\"\"\"\r2345678".to_utf8(), [one], Err("block-string-opening at 1:6")),
+		("1,\"\"\"".to_utf8().append(0xFF), [one], Err("invalid-utf8 at 1:6")),
+		# A byte string has no escapes, and `x` after a word starts none.
+		("x\"\\\",1,\"".to_utf8(), [], Err("bytes-not-hex at 1:3")),
+		("Tax\"\\\",12".to_utf8(), [], Err("text-too-long at 1:1")),
+		("x\"\"\",1".to_utf8(), [], Err("missing-comma at 1:4")),
 	]
 	cases.all(|(bytes, values, end)| cuts(bytes).all(|chunks| seen(chunks, small) == (values, end)))
 }

@@ -75,7 +75,7 @@ typed = |mode, suite, ty, input| match Str.from_utf8(input) {
 			match JsonValue.parse(s) {
 				Err(e) => "err $ ${e.code} ${clean(e.reason)}"
 				Ok(j) => match JsonSchemas.read(suite, ty, j) {
-					Read(Ok(v)) => "ok ${Encode.canonical(v) ?? "(no canonical form)"}"
+					Read(Ok(v)) => "ok ${Encode.canonical(v)}"
 					Read(Err(e)) => "err ${clean(e)}"
 					NoType => "crash no type ${suite}.${ty}"
 				}
@@ -89,10 +89,7 @@ untyped = |mode, input| match Str.from_utf8(input) {
 	Err(_) => "err $ invalid-utf8 invalid UTF-8"
 	Ok(s) => match mode {
 		"haus-json-write" => match Value.parse_all(s) {
-			Ok([v]) => match JsonValue.to_haus_json(v) {
-				Ok(json) => "ok ${json}"
-				Err(e) => "err ${ErrorCode.place(e.path)} ${e.code} ${clean(e.reason)}"
-			}
+			Ok([v]) => "ok ${JsonValue.to_haus_json(v)}"
 			_ => "err $ - not a single value"
 		}
 		"haus-json-read" => shown(JsonValue.from_haus_json(s))
@@ -103,7 +100,7 @@ untyped = |mode, input| match Str.from_utf8(input) {
 
 shown : Try(Value, [Syntax(Value.ParseError), Decode(Decode.Error)]) -> Str
 shown = |r| match r {
-	Ok(v) => "ok ${Encode.canonical(v) ?? "(no canonical form)"}"
+	Ok(v) => "ok ${Encode.canonical(v)}"
 	Err(Syntax(e)) => "err $ ${e.code} ${clean(e.reason)}"
 	Err(Decode(e)) => "err ${ErrorCode.place(e.path)} ${e.code} ${clean(e.reason)}"
 }

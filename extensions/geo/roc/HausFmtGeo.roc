@@ -15,10 +15,10 @@ HausFmtGeo := [].{
 	decode_lat_lng = |v| Decode.within_depth(v, read_value_lat_lng)
 
 	read_value_lat_lng : Value -> Try(LatLng, Decode.Error)
-	read_value_lat_lng = |v| Decode.ruled(read_shape_lat_lng(v)?, "@haus-fmt/geo@1#LatLng", rule_lat_lng, encode_shape_lat_lng)
+	read_value_lat_lng = |v| Decode.ruled(read_shape_lat_lng(v)?, "@haus-fmt/geo@1#LatLng", rule_lat_lng, 1, encode_shape_lat_lng)
 
 	encode_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_lat_lng = |v, e| Encode.ruled(encode_shape_lat_lng(v, e), "@haus-fmt/geo@1#LatLng", rule_lat_lng)
+	encode_lat_lng = |v, e| Encode.ruled(e, encode_shape_lat_lng(v, e), "@haus-fmt/geo@1#LatLng", rule_lat_lng)
 
 	## The shape of `LatLng` alone, without its rule: what `read_value_lat_lng` decodes before it checks the rule.
 	read_shape_lat_lng : Value -> Try(LatLng, Decode.Error)
@@ -35,8 +35,8 @@ HausFmtGeo := [].{
 		LatLng(a0, a1) => Encode.tagged_args("LatLng", e, [|e1| Encode.f64(a0, e1), |e2| Encode.f64(a1, e2)])
 	}
 
-	## The rule of `@haus-fmt/geo@1#LatLng` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_lat_lng : Value -> Try({}, Str)
+	## The rule of `@haus-fmt/geo@1#LatLng` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_lat_lng : Value -> Try({}, Rules.Failure)
 	rule_lat_lng = |v| Rules.check(rules, 0, v)
 
 	## A box from its south-west to its north-east corner. Both corners are valid
@@ -50,10 +50,10 @@ HausFmtGeo := [].{
 	decode_b_box = |v| Decode.within_depth(v, read_value_b_box)
 
 	read_value_b_box : Value -> Try(BBox, Decode.Error)
-	read_value_b_box = |v| Decode.ruled(read_shape_b_box(v)?, "@haus-fmt/geo@1#BBox", rule_b_box, encode_shape_b_box)
+	read_value_b_box = |v| Decode.ruled(read_shape_b_box(v)?, "@haus-fmt/geo@1#BBox", rule_b_box, 2, encode_shape_b_box)
 
 	encode_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_b_box = |v, e| Encode.ruled(encode_shape_b_box(v, e), "@haus-fmt/geo@1#BBox", rule_b_box)
+	encode_b_box = |v, e| Encode.ruled(e, encode_shape_b_box(v, e), "@haus-fmt/geo@1#BBox", rule_b_box)
 
 	## The shape of `BBox` alone, without its rule: what `read_value_b_box` decodes before it checks the rule.
 	read_shape_b_box : Value -> Try(BBox, Decode.Error)
@@ -70,13 +70,13 @@ HausFmtGeo := [].{
 		BBox(a0, a1) => Encode.tagged_args("BBox", e, [|e3| encode_lat_lng(a0, e3), |e4| encode_lat_lng(a1, e4)])
 	}
 
-	## The rule of `@haus-fmt/geo@1#BBox` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_b_box : Value -> Try({}, Str)
+	## The rule of `@haus-fmt/geo@1#BBox` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_b_box : Value -> Try({}, Rules.Failure)
 	rule_b_box = |v| Rules.check(rules, 1, v)
 
 	## The rules of `@haus-fmt/geo@1`'s types in the rule language (spec/rules.md), compiled by haus-gen.
 	rules : Rules.Program
-	rules = match Rules.load_hex("01020001064c61744c6e6702010004010104020104030002032d3930020239300f0126746865206c61746974756465206973206e6f74206265747765656e202d393020616e6420393001000104030102042d31383002033138300f0129746865206c6f6e676974756465206973206e6f74206265747765656e202d31383020616e642031383001010000010442426f78020200000402010004010103030003010e03012974686520736f7574682065646765206973206e6f727468206f6620746865206e6f72746820656467650200010000") {
+	rules = match Rules.load_hex("030326746865206c61746974756465206973206e6f74206265747765656e202d393020616e6420393029746865206c6f6e676974756465206973206e6f74206265747765656e202d31383020616e64203138302974686520736f7574682065646765206973206e6f727468206f6620746865206e6f72746820656467650004032d3930023930042d3138300331383000020001064c61744c6e67000200000400010402010001060001000100010102060101010101020a0400030003010a040103020303000400010442426f780200000001020100040200040101000106000102020001010903040004010005") {
 		Ok(program) => program
 		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}

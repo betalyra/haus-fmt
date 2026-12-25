@@ -22,6 +22,7 @@ import Decimal
 import Encode
 import ErrorCode
 import Int
+import Rules
 import Secret
 import Streaming
 import Value
@@ -39,12 +40,17 @@ Decode := [].{
 
 	## `all` with your own parser limits (see `Value.Limits`).
 	all_with : Str, Value.Limits, (Value -> Try(a, Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Error)])
-	all_with = |text, limits, decoder| {
+	all_with = |text, limits, decoder| all_bytes_with(text.to_utf8(), limits, decoder)
+
+	## `all_with` for raw bytes, which must be valid UTF-8 (`invalid-utf8`
+	## where they aren't, after the values before that place).
+	all_bytes_with : List(U8), Value.Limits, (Value -> Try(a, Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Error)])
+	all_bytes_with = |source, limits, decoder| {
 		var $reader = Streaming.reader({ ..Streaming.defaults, limits })
 		var $out = []
 		# A value ends only at a comma, and a comma never waits for more input:
 		# each part that ends at one completes at most one value.
-		for part in after_commas(text.to_utf8()) {
+		for part in after_commas(source) {
 			(next, values) = Streaming.push($reader, part).map_err(|e| Syntax(e))?
 			$reader = next
 			for v in values {
@@ -67,8 +73,13 @@ Decode := [].{
 	## for a deeper limit, decode with `read_value_<name>`: the parser has
 	## checked the depth already.
 	one_with : Str, Value.Limits, (Value -> Try(a, Error)) -> Try(a, [Syntax(Value.ParseError), Decode(Error)])
-	one_with = |text, limits, decoder| {
-		values = Value.parse_all_with(text, limits).map_err(|e| Syntax(e))?
+	one_with = |text, limits, decoder| one_bytes_with(text.to_utf8(), limits, decoder)
+
+	## `one_with` for raw bytes, which must be valid UTF-8 (`invalid-utf8`
+	## where they aren't).
+	one_bytes_with : List(U8), Value.Limits, (Value -> Try(a, Error)) -> Try(a, [Syntax(Value.ParseError), Decode(Error)])
+	one_bytes_with = |source, limits, decoder| {
+		values = Value.parse_bytes_with(source, limits).map_err(|e| Syntax(e))?
 		match values {
 			[v] => decoder(v).map_err(|e| Decode(e))
 			_ => Err(Decode({ code: ErrorCode.not_one_value, reason: "expected exactly one value, found ${values.len().to_str()}", path: "", detail: None }))
@@ -80,26 +91,23 @@ Decode := [].{
 	item = |v, i, decoder| at(decoder(v), "[${i.to_str()}]")
 
 	## What `decoder` (a generated `read_value_<name>`) gives for `v`, if `v`
-	## nests at most 256 levels (spec §7, §9.8), counted as the parser counts
-	## them, and has at most `max_nodes` values (64 Mi by default, spec §7),
-	## a shared part counted each time it is reached: else `nesting-too-deep`,
-	## at the first container too deep, or `too-many-nodes`. A parsed value is
-	## within the parser's limits, but a `Value` built in code may nest
-	## arbitrarily deep, and decoders recurse once per level, so the depth is
-	## checked first, without recursion. It may also share its parts (a DAG),
-	## which decoding visits each time they are reached: 40 levels that each
-	## hold the one below twice are 2^41 − 1 values to decode, so the values
-	## are counted first, and stop at the limit. A generated `decode_<name>`
-	## decodes so; the decoders it is built from don't check.
+	## nests at most 256 levels (spec §7, §9.8), else `nesting-too-deep`, at the
+	## first container too deep. A value parsed or built with a larger limit
+	## may nest deeper. A generated `decode_<name>` decodes so; the decoders it
+	## is built from don't check.
 	within_depth : Value, (Value -> Try(a, Error)) -> Try(a, Error)
 	within_depth = |v, decoder| within_limits(v, decoder, Value.default_limits)
 
 	## `within_depth` for the depth limit of `limits`, which must be at most
-	## `Value.max_supported_depth`, and its node limit, `limits.max_nodes`:
+	## `Value.max_supported_depth`:
 	##
 	##     Decode.within_limits(value, Order.read_value_order, limits)
 	within_limits : Value, (Value -> Try(a, Error)), Value.Limits -> Try(a, Error)
-	within_limits = |v, decoder, limits| decode_within(v, decoder, limits, limits.max_nodes)
+	within_limits = |v, decoder, limits| {
+		Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
+		Value.nests_within(v, limits.max_depth).map_err(|e| { ..error(e.code, e.reason), path: e.path })?
+		decoder(v)
+	}
 
 	# ── scalars ─────────────────────────────────────────────
 
@@ -261,13 +269,50 @@ Decode := [].{
 
 	# ── containers ──────────────────────────────────────────
 
+	## The fields of a record value (`Fields(Value)`) or the members of a JSON
+	## object (`Fields(JsonValue)`): in the order of the data, and those of a
+	## large one sorted by key too, so that finding one takes a time
+	## logarithmic in their number (spec §9.8).
+	Fields(a) : { in_order : List((Str, a)), sorted : List((List(U8), a)) }
+
+	fields_of : List((Str, a)) -> Fields(a)
+	fields_of = |in_order| {
+		sorted = if (in_order.len() <= 8) [] else in_order.map(|(k, x)| (k.to_utf8(), x)).sort_with(|(a, _), (b, _)| compare_bytes(a, b))
+		{ in_order, sorted }
+	}
+
+	## The field `key`, if it is there.
+	find : Fields(a), Str -> Try(a, [NotFound])
+	find = |fields, key| {
+		if fields.sorted.is_empty() {
+			return fields.in_order.find_first(|(k, _)| k == key).map_ok(|(_, x)| x)
+		}
+		wanted = key.to_utf8()
+		var $from = 0
+		var $to = fields.sorted.len()
+		while $from < $to {
+			middle = ($from + $to) // 2
+			(k, x) = fields.sorted.get(middle).map_err(|_| NotFound)?
+			match compare_bytes(k, wanted) {
+				Before => {
+					$from = middle + 1
+				}
+				Same => return Ok(x)
+				After => {
+					$to = middle
+				}
+			}
+		}
+		Err(NotFound)
+	}
+
 	## The fields of a record, or of a variant's record payload (`Circle { … }`).
-	record : Value -> Try(List((Str, Value)), Error)
+	record : Value -> Try(Fields(Value), Error)
 	record = |v| match v.view() {
-		Rec(fields) => Ok(fields)
+		Rec(fields) => Ok(fields_of(fields))
 		Tag(_, [payload_value]) =>
 			match payload_value.view() {
-				Rec(fields) => Ok(fields)
+				Rec(fields) => Ok(fields_of(fields))
 				_ => expected("a record", v)
 			}
 		_ => expected("a record", v)
@@ -275,27 +320,27 @@ Decode := [].{
 
 	## The fields of a record, and only of a record: `User { … }` is a variant,
 	## not a record (spec §15). Generated decoders use this one.
-	strict_record : Value -> Try(List((Str, Value)), Error)
+	strict_record : Value -> Try(Fields(Value), Error)
 	strict_record = |v| match v.view() {
-		Rec(fs) => Ok(fs)
+		Rec(fields) => Ok(fields_of(fields))
 		_ => expected("a record", v)
 	}
 
 	## A required field.
-	field : List((Str, Value)), Str, (Value -> Try(a, Error)) -> Try(a, Error)
-	field = |fields, key, decoder| match fields.find_first(|(k, _)| k == key) {
-		Ok((_, v)) => at(decoder(v), ErrorCode.path_key(key))
-		Err(_) => fail(ErrorCode.missing_field, "missing field '${key}'")
+	field : Fields(Value), Str, (Value -> Try(a, Error)) -> Try(a, Error)
+	field = |fields, key, decoder| match find(fields, key) {
+		Ok(v) => at(decoder(v), ErrorCode.path_key(key))
+		Err(_) => fail(ErrorCode.missing_field, "missing field '${ErrorCode.shown(key)}'")
 	}
 
 	## An optional field (`name?: T` in a schema): `Missing`, or `Present(value)`.
 	## Missing is never `None`: for a `Maybe` value use `Decode.field(fs, key, |v| Decode.maybe(v, …))`,
 	## and for a partial update that can also clear a value, both:
 	## `Decode.optional_field(fs, "nickname", |v| Decode.maybe(v, Decode.str))`.
-	optional_field : List((Str, Value)), Str, (Value -> Try(a, Error)) -> Try([Missing, Present(a)], Error)
-	optional_field = |fields, key, decoder| match fields.find_first(|(k, _)| k == key) {
+	optional_field : Fields(Value), Str, (Value -> Try(a, Error)) -> Try([Missing, Present(a)], Error)
+	optional_field = |fields, key, decoder| match find(fields, key) {
 		Err(_) => Ok(Missing)
-		Ok((_, v)) => Ok(Present(at(decoder(v), ErrorCode.path_key(key))?))
+		Ok(v) => Ok(Present(at(decoder(v), ErrorCode.path_key(key))?))
 	}
 
 	## A `Maybe` value: `None` or `Some(x)`.
@@ -307,10 +352,16 @@ Decode := [].{
 	}
 
 	## A closed record has only the fields listed: another is `unknown-field`, at its place.
-	closed : List((Str, Value)), List(Str) -> Try({}, Error)
-	closed = |fields, known| match fields.find_first(|(k, _)| !known.contains(k)) {
-		Ok((k, _)) => at(fail(ErrorCode.unknown_field, "unknown field '${ErrorCode.shown(k)}' in a closed record"), ErrorCode.path_key(k))
-		Err(_) => Ok({})
+	closed : Fields(a), List(Str) -> Try({}, Error)
+	closed = |fields, known| {
+		if known.count_if(|k| find(fields, k).is_ok()) == fields.in_order.len() {
+			return Ok({})
+		}
+		listed = fields_of(known.map(|k| (k, {})))
+		match fields.in_order.find_first(|(k, _)| find(listed, k).is_err()) {
+			Ok((k, _)) => at(fail(ErrorCode.unknown_field, "unknown field '${ErrorCode.shown(k)}' in a closed record"), ErrorCode.path_key(k))
+			Err(_) => Ok({})
+		}
 	}
 
 	## `Map v`: a record used as a dictionary.
@@ -336,14 +387,14 @@ Decode := [].{
 
 	## Payload value `i` of `tag`.
 	arg : Str, U64, Value, (Value -> Try(a, Error)) -> Try(a, Error)
-	arg = |tag, i, v, decoder| at(decoder(v), "(${tag})[${i.to_str()}]")
+	arg = |tag, i, v, decoder| at_argument(decoder(v), tag, i)
 
 	## The record payload of `Tag { … }`, with errors inside it under `(Tag)`.
 	## An argument that isn't a record (`Circle(1.5)`) is the wrong payload,
 	## a `wrong-payload` at the variant's place (spec §15).
-	payload : Str, Value, (List((Str, Value)) -> Try(a, Error)) -> Try(a, Error)
+	payload : Str, Value, (Fields(Value) -> Try(a, Error)) -> Try(a, Error)
 	payload = |tag, v, decoder| match v.view() {
-		Rec(fields) => at(decoder(fields), "(${tag})")
+		Rec(fields) => at(decoder(fields_of(fields)), "(${tag})")
 		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${kind(v)}: write `${tag} { … }`")
 	}
 
@@ -381,20 +432,26 @@ Decode := [].{
 	## A value of a type with a rule in the rule language (spec/rules.md),
 	## `x` as its shape decoded it, checked by the rule (`check`, a generated
 	## `rule_<name>`, which runs `Rules.check`) on the value its shape decoded:
-	## `x` written back by `encode`, the type's encoder without the rule
+	## `x` written back by `encode_shape`, the type's encoder without the rule
 	## (`encode_shape_<name>`), so that a part reads as its type decoded it (a
-	## `Float32` as the float its literal rounds to, spec/rules.md §2.3). The
+	## `Float32` as the float its literal rounds to, spec/rules.md §2.3), and
+	## only the `levels` that the rule reads (see `Encode.read_by_rule`). The
 	## rules of its parts were checked when they were decoded. A value the
 	## rule rejects is `rule-rejected`, at the place of the type, with
 	## `Rule({ type })`, the type's id, and the rule's message (§9.5).
 	## Generated decoders call it after the shape, before any codec (§9.1).
 	## The rule checks the value with its secrets, which go nowhere else.
-	ruled : a, Str, (Value -> Try({}, Str)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Error)
-	ruled = |x, type, check, encode| {
-		written = Encode.value_with(x, Encode.reveal_secrets(encode), Value.unlimited).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
-		match check(written) {
+	##
+	## The steps of a check are counted and bounded (spec §9.8, `step-budget`);
+	## the rest of a decoder is a plain function that takes each value once,
+	## and counts none.
+	ruled : a, Str, (Value -> Try({}, Rules.Failure)), U64, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Error)
+	ruled = |x, type, check, levels, encode_shape| {
+		read = Encode.read_by_rule(x, levels, encode_shape).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
+		match check(read) {
 			Ok({}) => Ok(x)
-			Err(reason) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type: type }) })
+			Err(Rejected(reason)) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type: type }) })
+			Err(StepBudget) => fail(ErrorCode.step_budget, Rules.reason(StepBudget))
 		}
 	}
 
@@ -431,10 +488,11 @@ Decode := [].{
 	## The fields of a record that have checks, where present.
 	check_fields : Value, List((Str, (Value -> Try({}, Error)))) -> Try({}, Error)
 	check_fields = |v, checks| match v.view() {
-		Rec(fields) => {
-			for (k, x) in fields {
-				match checks.find_first(|(name, _)| name == k) {
-					Ok((_, check)) => at(check(x), ErrorCode.path_key(k))?
+		Rec(in_order) => {
+			fields = fields_of(in_order)
+			for (k, check) in checks {
+				match find(fields, k) {
+					Ok(x) => at(check(x), ErrorCode.path_key(k))?
 					Err(_) => {}
 				}
 			}
@@ -452,7 +510,7 @@ Decode := [].{
 				Ok((_, Args(checks))) if checks.len() == args.len() => {
 					var $i = 0.U64
 					for (x, check) in args.map2(checks, |x, check| (x, check)) {
-						at(check(x), "(${name})[${$i.to_str()}]")?
+						at_argument(check(x), name, $i)?
 						$i = $i + 1
 					}
 					Ok({})
@@ -483,12 +541,46 @@ Decode := [].{
 
 	## A tag a closed variant doesn't list: `unknown-tag`.
 	unknown_tag : Str, List(Str) -> Try(a, Error)
-	unknown_tag = |tag, known| fail(ErrorCode.unknown_tag, "unknown tag ${ErrorCode.shown(tag)}; expected one of ${Str.join_with(known, ", ")}")
+	unknown_tag = |tag, known| {
+		named = Str.join_with(known.take_first(10).map(ErrorCode.shown), ", ")
+		fail(ErrorCode.unknown_tag, "unknown tag ${ErrorCode.shown(tag)}; expected one of ${named}${if (known.len() > 10) ", …" else ""}")
+	}
 
-	## `unknown_tag` where a case of the variant has a `Secret` in it: the tag
-	## found isn't shown, as it may be the secret, written without its case.
-	hidden_tag : List(Str) -> Try(a, Error)
-	hidden_tag = |known| fail(ErrorCode.unknown_tag, "expected one of ${Str.join_with(known, ", ")}, found another tag (hidden, as it may be a secret)")
+	## Where a value was found by its tag: `Ok(i)`, the place of `tag` in
+	## `tags`, which are sorted; found by halves, for a variant of many cases.
+	case_of : Str, List(Str) -> Try(U64, [NotFound])
+	case_of = |tag, tags| {
+		wanted = tag.to_utf8()
+		var $from = 0
+		var $to = tags.len()
+		while $from < $to {
+			middle = ($from + $to) // 2
+			match compare_bytes((tags.get(middle) ?? "").to_utf8(), wanted) {
+				Before => {
+					$from = middle + 1
+				}
+				Same => return Ok(middle)
+				After => {
+					$to = middle
+				}
+			}
+		}
+		Err(NotFound)
+	}
+
+	## What the decoder of a variant with a `Secret` in one of its cases
+	## (`type`) gives: a tag it doesn't list and a wrong payload are said
+	## without the tag found, as the value may be the secret, written without
+	## its case (spec §15).
+	around_secret : Try(a, Error), Str -> Try(a, Error)
+	around_secret = |decoded, type| decoded.map_err(
+		|e|
+			if e.path == "" and (e.code == ErrorCode.unknown_tag or e.code == ErrorCode.wrong_payload) {
+				{ ..e, reason: "expected a variant (${type}), found a variant with another ${if (e.code == ErrorCode.unknown_tag) "tag" else "payload"} (hidden, as it may be a secret)" }
+			} else {
+				e
+			},
+	)
 
 	## An array, decoding each item.
 	list : Value, (Value -> Try(a, Error)) -> Try(List(a), Error)
@@ -507,9 +599,11 @@ Decode := [].{
 
 	# ── errors ──────────────────────────────────────────────
 
-	## `.total: 44.405 has more than 2 decimal places`, or just the reason at the root.
+	## `.total: 44.405 has more than 2 decimal places`, or just the reason at
+	## the root. Keys longer than 40 characters are cut; the error's `path`
+	## has them whole.
 	message : Error -> Str
-	message = |e| if (e.path == "") e.reason else "${e.path}: ${e.reason}"
+	message = |e| if (e.path == "") e.reason else "${ErrorCode.shown_path(e.path)}: ${e.reason}"
 
 	## The JSON form of an error (spec §17), on one line, with its place as
 	## `$.items[2].price` (see `ErrorCode.place`):
@@ -571,23 +665,28 @@ whole = |v, name, min, max, from_str| match v.view() {
 	_ => mismatch("a number (${name})", v)
 }
 
-## `within_limits` with at most `max_nodes` values: what `decoder` gives for
-## `v` if `v` nests within `limits.max_depth` levels, counted as the parser
-## and the writer count them, and has at most `max_nodes` values, a part
-## shared in a value built in code counted each time it is reached, as
-## decoding visits it (spec §9.8): `nesting-too-deep` or `too-many-nodes`
-## otherwise (see `Value.within_bounds`). `too-many-nodes` is at the value
-## given (`$`, or `[i]` for item `i` of a stream), not a place in it (spec §15).
-decode_within : Value, (Value -> Try(a, Error)), Value.Limits, U64 -> Try(a, Error)
-decode_within = |v, decoder, limits, max_nodes| {
-	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
-	Value.within_bounds(v, limits.max_depth, max_nodes).map_err(|e| { ..Decode.error(e.code, e.reason), path: if (e.code == ErrorCode.too_many_nodes) "" else e.path })?
-	decoder(v)
+## Byte by byte, which is code point by code point in UTF-8.
+compare_bytes : List(U8), List(U8) -> [Before, Same, After]
+compare_bytes = |a, b| {
+	var $i = 0
+	while $i < a.len() and $i < b.len() {
+		(x, y) = (a.get($i) ?? 0, b.get($i) ?? 0)
+		if x != y {
+			return if (x < y) Before else After
+		}
+		$i = $i + 1
+	}
+	if (a.len() < b.len()) Before else if (a.len() > b.len()) After else Same
 }
 
 ## Prefix the path of an error coming out of a nested decoder.
 at : Try(a, Error), Str -> Try(a, Error)
 at = |result, segment| result.map_err(|e| { ..e, path: "${segment}${e.path}" })
+
+## The same for the argument `i` of `tag`, whose segment is made only for an
+## error: a tag can be long, and it has one for each of its arguments.
+at_argument : Try(a, Error), Str, U64 -> Try(a, Error)
+at_argument = |result, tag, i| result.map_err(|e| { ..e, path: "(${tag})[${i.to_str()}]${e.path}" })
 
 ## `bytes` in parts that each end at a comma, and what follows the last one.
 after_commas : List(U8) -> List(List(U8))
@@ -658,16 +757,18 @@ describe = |v| match v.view() {
 
 # ── tests ────────────────────────────────────────────────────
 
-# Values built in code, for the tests: the constructors' value, or a string
-# that says which one failed.
+# Values built in code, for the tests: the constructors' value, or `False` where one fails.
 num : Str -> Value
-num = |literal| Value.num(literal) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num(literal) ?? Value.bool(False)
+
+arr : List(Value) -> Value
+arr = |items| Value.arr_with(items, Value.unlimited) ?? Value.bool(False)
 
 rec : List((Str, Value)) -> Value
-rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
+rec = |fields| Value.rec_with(fields, Value.unlimited) ?? Value.bool(False)
 
 variant : Str, List(Value) -> Value
-variant = |name, args| Value.tag(name, args) ?? Value.text("(not a tag: ${name})")
+variant = |name, args| Value.tag_with(name, args, Value.unlimited) ?? Value.bool(False)
 
 Order : { id : U64, note : [Missing, Present(Str)], coupon : [None, Some(Str)], prices : List(Decimal), paid : Bool }
 
@@ -683,13 +784,46 @@ order = |v| {
 	})
 }
 
-# The tag found may be a secret written without its case: it isn't shown.
+# The value found may be a secret written without its case: neither its tag nor its payload is shown.
+expect {
+	key = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Key", [s]) => Decode.arg("Key", 0, s, |x| Decode.secret(x, "Secret String", Decode.str))
+			Tag("Key", _) => Decode.arity("Key", 1)
+			Tag(tag, _) => Decode.unknown_tag(tag, ["Key"])
+			_ => Decode.expected("a variant (Key)", v)
+		},
+		"Key",
+	).map_ok(|_| {})
+	read = |text| Decode.one(text, key).map_err(
+		|e| match e {
+			Decode(d) => (d.code, d.reason, d.path)
+			Syntax(_) => ("", "", "")
+		},
+	)
+	read("Hunter2") == Err(("unknown-tag", "expected a variant (Key), found a variant with another tag (hidden, as it may be a secret)", ""))
+		and read("Key(1, 2)") == Err(("wrong-payload", "expected a variant (Key), found a variant with another payload (hidden, as it may be a secret)", ""))
+		and read("Key(1)") == Err(("invalid-secret", "not a valid Secret String (the value is hidden)", "(Key)[0]"))
+		and read("Key(\"k\")") == Ok({})
+}
+# A message names at most ten tags.
 expect {
 	r : Try({}, Decode.Error)
-	r = Decode.hidden_tag(["Key", "NoKey"])
-	r.map_err(|e| (e.code, e.reason, e.path)) == Err(("unknown-tag", "expected one of Key, NoKey, found another tag (hidden, as it may be a secret)", ""))
+	r = Decode.unknown_tag("X", List.repeat("A", 11))
+	r.map_err(|e| e.reason) == Err("unknown tag X; expected one of A, A, A, A, A, A, A, A, A, A, …")
 }
-
+# Fields and cases are found among many, by halves.
+expect [0, 8, 9, 1000].all(
+	|n| {
+		keys = List.repeat(0, n).map_with_index(|_, i| "k${i.to_str()}")
+		fields = Decode.fields_of(keys.map(|k| (k, k)))
+		sorted = keys.sort_with(|a, b| compare_bytes(a.to_utf8(), b.to_utf8()))
+		keys.all(|k| Decode.find(fields, k) == Ok(k) and Decode.case_of(k, sorted).map_ok(|i| sorted.get(i)) == Ok(Ok(k)))
+			and ["", "k", "l", "k10000"].all(|k| Decode.find(fields, k) == Err(NotFound) and Decode.case_of(k, sorted) == Err(NotFound))
+			and Decode.closed(fields, keys.concat(["more"])) == Ok({})
+			and (n == 0 or Decode.closed(fields, keys.drop_first(1)).map_err(|e| (e.code, e.path)) == Err(("unknown-field", ".k0")))
+	},
+)
 expect Decode.one("{ id: 1, coupon: None, prices: [19.90], paid: True }", order).map_ok(|o| o.prices.map(|d| d.to_str())) == Ok(["19.90"])
 expect Decode.one("{ id: 1, note: \"hi\", coupon: Some(\"X1\"), prices: [], paid: False }", order) == Ok({ id: 1, note: Present("hi"), coupon: Some("X1"), prices: [], paid: False })
 # A Maybe must be written; an optional field is never None.
@@ -760,8 +894,8 @@ expect Decode.one("-0x0", Decode.f64).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0) and 
 expect Decode.one("-0b0", Decode.f32).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0)
 expect Decode.one("-1", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "-1 is out of range for UInt8 (0 to 255)", path: "", detail: None }))
 # A variant with a record payload is not a record.
-expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found a variant", path: "", detail: None }))
-expect Decode.one("{ id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Ok(1)
+expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.in_order.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found a variant", path: "", detail: None }))
+expect Decode.one("{ id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.in_order.len())) == Ok(1)
 
 # Any keeps the value; Secret hides it, from inspection and from errors.
 # So does what a secret is in, when the `Some(…)`, `[…]` or tag around it was
@@ -865,7 +999,7 @@ expect {
 		Ok({}) => "ok"
 		Err(e) => ErrorCode.place(e.path)
 	}
-	place(Value.arr([num("1"), num("2")]), |v| Decode.check_items(v, fails)) == "$[0]"
+	place(arr([num("1"), num("2")]), |v| Decode.check_items(v, fails)) == "$[0]"
 		and place(rec([("pt-BR", num("1"))]), |v| Decode.check_entries(v, fails)) == "$[\"pt-BR\"]"
 		and place(rec([("a", num("1")), ("b", num("2"))]), |v| Decode.check_fields(v, [("b", fails)])) == "$.b"
 		and place(variant("Circle", [rec([("r", num("1"))])]), |v| Decode.check_cases(v, [("Circle", Fields([("r", fails)]))])) == "$.r"
@@ -902,12 +1036,12 @@ expect Decode.record_arg("Wrap", rec([("w", num("1"))]), |v| Decode.field(Decode
 expect Decode.record_arg("Wrap", num("1"), |v| Decode.i32(v)).map_err(|e| e.code) == Err("wrong-payload")
 expect Decode.record_arg("Wrap", rec([]), |v| Decode.field(Decode.record(v)?, "w", Decode.i32)).map_err(|e| (e.code, e.path)) == Err(("missing-field", "(Wrap)"))
 
-# A value built in code may nest deeper than any parser takes (spec §9.8):
-# `within_depth` checks the depth before the decoder recurses, as the parser
-# and the writer count it, and fails at the limit instead of overflowing.
+# A value built with a larger limit may nest deeper than the default one (spec
+# §9.8): `within_depth` checks the depth before the decoder recurses, as the
+# parser counts it.
 deep : U64, (Value -> Value) -> Value
 deep = |n, wrap| {
-	var $v = Value.arr([])
+	var $v = arr([])
 	var $i = 0
 	while $i < n {
 		$v = wrap($v)
@@ -921,16 +1055,13 @@ Nest := [Nest(List(Nest))]
 decode_nest : Value -> Try(Nest, Error)
 decode_nest = |v| Decode.list(v, decode_nest).map_ok(|items| Nest(items))
 
-# Far deeper than the call stack takes: about as deep as `roc test` drops a value
-# (an array 150,000 levels deep; 180,000 overflow its stack, as do 140,000 of `Some`).
 expect {
-	v = deep(150_000, |x| Value.arr([x]))
+	v = deep(1000, |x| arr([x]))
 	Decode.within_depth(v, decode_nest).map_err(|e| (e.code, e.reason, e.path == "[0]".repeat(256))).map_ok(|_| {}) == Err(("nesting-too-deep", "nesting deeper than 256 levels", True))
 }
-expect Decode.within_depth(deep(100_000, |x| variant("Some", [x])), Decode.any).map_err(|e| e.path.count_utf8_bytes()).map_ok(|_| {}) == Err(256 * "(Some)[0]".count_utf8_bytes())
 # At the limit and one past it, at the place the writer names: arrays, records,
 # payloads, and records as a tag's only argument, which share its level (`Tag { … }`).
-expect [(|x| Value.arr([x]), "[0]"), (|x| rec([("a", x)]), ".a"), (|x| variant("Some", [x]), "(Some)[0]"), (|x| variant("A", [rec([("a", x)])]), "(A).a"), (|x| variant("P", [num("1"), x]), "(P)[1]")].all(
+expect [(|x| arr([x]), "[0]"), (|x| rec([("a", x)]), ".a"), (|x| variant("Some", [x]), "(Some)[0]"), (|x| variant("A", [rec([("a", x)])]), "(A).a"), (|x| variant("P", [num("1"), x]), "(P)[1]")].all(
 	|(wrap, place)| {
 		at_limit = deep(255, wrap)
 		decoded = Decode.within_depth(wrap(at_limit), Decode.any).map_ok(|_| {})
@@ -941,10 +1072,10 @@ expect Decode.within_depth(deep(3, |x| variant("A", [rec([("pt-BR", x)])])), Dec
 # Your own limits, at most `Value.max_supported_depth`.
 expect {
 	three = { ..Value.default_limits, max_depth: 3 }
-	ok = Decode.within_limits(deep(2, |x| Value.arr([x])), decode_nest, three).is_ok()
-	ok and Decode.within_limits(deep(3, |x| Value.arr([x])), decode_nest, three).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 3 levels", path: "[0][0][0]", detail: None })
+	ok = Decode.within_limits(deep(2, |x| arr([x])), decode_nest, three).is_ok()
+	ok and Decode.within_limits(deep(3, |x| arr([x])), decode_nest, three).map_ok(|_| {}) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 3 levels", path: "[0][0][0]", detail: None })
 }
-expect Decode.within_limits(deep(1023, |x| Value.arr([x])), decode_nest, { ..Value.default_limits, max_depth: 1024 }).is_ok()
+expect Decode.within_limits(deep(1023, |x| arr([x])), decode_nest, { ..Value.default_limits, max_depth: 1024 }).is_ok()
 expect Decode.within_limits(num("1"), Decode.any, { ..Value.default_limits, max_depth: 1025 }).map_err(|e| e.code).map_ok(|_| {}) == Err("unsupported-depth")
 # An empty record, array or record payload is a level, as the parser counts it
 # (spec §7): a value built in code has the depth of the same value parsed.
@@ -952,46 +1083,21 @@ expect {
 	limits = |d| { ..Value.default_limits, max_depth: d }
 	built = |v, d| Decode.within_limits(v, Decode.any, limits(d)).is_ok()
 	parsed = |text, d| Value.parse_with(text, limits(d)).is_ok()
-	empties = [(Value.arr([]), "[]"), (rec([]), "{}"), (variant("A", [rec([])]), "A {}"), (variant("Some", [Value.arr([])]), "Some([])"), (Value.arr([rec([])]), "[{}]")]
+	empties = [(arr([]), "[]"), (rec([]), "{}"), (variant("A", [rec([])]), "A {}"), (variant("Some", [arr([])]), "Some([])"), (arr([rec([])]), "[{}]")]
 	empties.map(|(v, _)| (built(v, 0), built(v, 1), built(v, 2))) == [(False, True, True), (False, True, True), (False, True, True), (False, False, True), (False, False, True)]
 		and empties.all(|(v, text)| [0, 1, 2].all(|d| built(v, d) == parsed(text, d)))
 }
-expect Decode.within_limits(Value.arr([]), Decode.any, { ..Value.default_limits, max_depth: 0 }).map_err(|e| e.path).map_ok(|_| {}) == Err("") and Decode.within_limits(num("1"), Decode.any, { ..Value.default_limits, max_depth: 0 }).is_ok()
+expect Decode.within_limits(arr([]), Decode.any, { ..Value.default_limits, max_depth: 0 }).map_err(|e| e.path).map_ok(|_| {}) == Err("") and Decode.within_limits(num("1"), Decode.any, { ..Value.default_limits, max_depth: 0 }).is_ok()
 
-# A value built in code may share its parts (a DAG, spec §9.8): `deep(n, twice)`
-# is n + 1 arrays in memory but a tree of 2^(n + 1) − 1 values, which decoding
-# visits. They are counted first, so 2^41 − 1 fail at the limit, without
-# decoding anything. (At the default limit, `Value.max_nodes`, that
-# takes some 1.5 seconds built with `--opt=speed`, but half a minute in `roc
-# test`, so these tests take a smaller one.)
-twice : Value -> Value
-twice = |x| Value.arr([x, x])
-
-## The values in nested arrays, as decoding visits them.
-values_in : Value -> Try(U64, Error)
-values_in = |v| Decode.list(v, values_in).map_ok(|counts| counts.fold(1, |a, b| a + b))
-
-expect Value.max_nodes == 64 * 1024 * 1024
+# A value of a type with a rule: the rule reads what the shape decoded, only
+# as deep as it needs, and a check that takes too many steps is `step-budget`.
 expect {
-	e = decode_within(deep(40, twice), values_in, Value.default_limits, 100_000).map_ok(|_| {})
-	e.map_err(|err| (err.code, err.reason, err.path)) == Err(("too-many-nodes", "value has more than 100000 nodes", ""))
+	encode = |n, e| Encode.tagged("T", e, |e1| Encode.list([n], e1, |m, e2| Encode.number(m.to_str(), e2)))
+	check = |outcome| |v| if (Encode.canonical(v) == "T([True])") outcome else Err(Rejected(Encode.canonical(v)))
+	ruled = |outcome| Decode.ruled(7.I32, "m#T", check(outcome), 1, encode)
+	ruled(Ok({})) == Ok(7)
+		and ruled(Err(Rejected("no"))) == Err({ code: "rule-rejected", reason: "no", path: "", detail: Rule({ type: "m#T" }) })
+		and ruled(Err(StepBudget)).map_err(|e| e.code) == Err("step-budget")
 }
-expect decode_within(deep(40, twice), Decode.any, Value.default_limits, 1000).map_err(|e| e.code).map_ok(|_| {}) == Err("too-many-nodes")
-# A shared part counts each time it is reached: as many values as the tree it
-# stands for, and decoded as it is. 2^4 − 1 for three levels, at the limit and one under.
-expect {
-	tree = Value.parse("[[[[], []], [[], []]], [[[], []], [[], []]]]") ?? num("0")
-	[deep(3, twice), tree].all(
-		|v| decode_within(v, values_in, Value.default_limits, 15) == Ok(15) and decode_within(v, values_in, Value.default_limits, 14).map_err(|e| e.code) == Err("too-many-nodes"),
-	)
-		and Decode.within_depth(deep(3, twice), values_in) == Ok(15)
-}
-# `Tag { … }` is two values, the tag and its record, as the parser makes them.
-expect {
-	built = variant("A", [rec([("a", num("1"))])])
-	parsed = Value.parse("A { a: 1 }") ?? num("0")
-	[built, parsed].all(|v| decode_within(v, Decode.any, Value.default_limits, 3).is_ok() and decode_within(v, Decode.any, Value.default_limits, 2).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("too-many-nodes", "")))
-}
-# At the value given, not a place in it (spec §15); in a stream, at the item.
-expect decode_within(Value.arr([num("1"), rec([("pt-BR", num("2"))])]), Decode.any, Value.default_limits, 3).map_err(|e| e.path).map_ok(|_| {}) == Err("")
-expect Decode.item(Value.arr([num("1"), num("2")]), 3, |v| decode_within(v, Decode.any, Value.default_limits, 2)).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("too-many-nodes", "[3]"))
+# A key is cut in the message, and whole in the path (spec §15).
+expect Decode.message({ code: "missing-field", reason: "no", path: ".${"a".repeat(41)}[0]", detail: None }) == ".${"a".repeat(39)}…[0]: no"

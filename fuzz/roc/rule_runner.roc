@@ -86,7 +86,7 @@ run = |line| {
 typed : Value, (Value -> Try(t, Decode.Error)), (t, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Str
 typed = |v, decode, encode| match decode(v) {
 	Ok(x) => match Encode.value(x, encode) {
-		Ok(encoded) => "ok ${Encode.canonical(encoded) ?? "(no canonical form)"}"
+		Ok(encoded) => "ok ${Encode.canonical(encoded)}"
 		Err(e) => "crash encoding failed: ${one_line(Encode.message(e))}"
 	}
 	Err(e) => "err ${ErrorCode.place(e.path)} ${e.code} ${one_line(e.reason)}"

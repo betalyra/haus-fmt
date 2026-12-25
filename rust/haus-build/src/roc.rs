@@ -44,15 +44,16 @@
 //! of §8 when the schema is loaded here (a rule that doesn't load is the
 //! generator's error, `rule-invalid`, `rule-too-large`, …), and the module of
 //! the type's file carries the file's compiled rules, `rules`, as bytes (in
-//! hex) that `Rules.load_hex` reads. The rule engine doesn't measure arrays
-//! and maps yet, and takes a condition written out, at most 4096 operations
-//! long: a rule it can't check is the generator's error too.
-//! Each such type gets `rule_<name> : Value -> Try({}, Str)`, and its
-//! decoder decodes its shape with `read_shape_<name>`, then checks the rule
-//! on the value its shape decoded (`Decode.ruled`: `rule-rejected`, at the
-//! type's place, before any codec); its encoder encodes with
-//! `encode_shape_<name>`, then checks the rule (`Encode.ruled`:
-//! `cannot-encode`); its JSON reader and writer likewise. A copy of a
+//! hex) that `Rules.load_hex` reads, at most 16 MiB of them.
+//! Each such type gets `rule_<name> : Value -> Try({}, Rules.Failure)`, and
+//! its decoder decodes its shape with `read_shape_<name>`, then checks the
+//! rule on the value its shape decoded (`Decode.ruled`: `rule-rejected`, at
+//! the type's place, before any codec). That value is written back with
+//! `encode_shape_<name>`, only as many levels deep as the rule's binders
+//! read, a number that the generated code gives: so a value takes the same
+//! few steps for each rule however deep it is nested in values with rules.
+//! Its encoder encodes with `encode_shape_<name>`, then checks the rule
+//! (`Encode.ruled`: `cannot-encode`); its JSON reader and writer likewise. A copy of a
 //! package's type (the codec closure) checks the rule its package's module
 //! carries. A module of a schema without rules imports no rule engine.
 //!
@@ -131,6 +132,19 @@ const NAMING: Naming = Naming { map: "Item", maybe: Some("Item"), tag: str::to_o
 
 /// The most types that [`unfold`] makes of one.
 const MAX_ORDERS: usize = 128;
+
+/// The most fields of a record and cases of a variant. A Roc record has a
+/// place for each field, so decoding `{}` fills each optional one in: this
+/// keeps what that takes a fixed amount for every schema (spec §15).
+const MAX_PARTS: usize = 1000;
+
+/// The most cases of a variant whose tag is compared with each in turn; of
+/// a larger one its tag is found by halves.
+const COMPARED_CASES: usize = 16;
+
+/// How many of a variant's tags its decoder has for the message about another
+/// tag: one more than the message names (`Decode.unknown_tag`).
+const SHOWN_TAGS: usize = 11;
 
 /// Roc modules, as (name, code).
 pub type Modules = Vec<(String, String)>;
@@ -414,9 +428,9 @@ fn std_rules_module(text: &str, id: &str, name: &str) -> Result<String> {
          \t## not, the rule's message.\n\
          \tcheck : Str, Str -> Try({{}}, Str)\n\tcheck = |name, text| {{\n\
          \t\tindex = match name {{\n{indices}\t\t\t_ => return Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\
-         \t\tmatch Value.tag(name, [Value.text(text)]) {{\n\
-         \t\t\tOk(value) => Rules.check(rules, index, value)\n\
-         \t\t\tErr(_) => Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\t}}\n"
+         \t\tstring = Value.text_with(text, Value.unlimited).map_err(|e| e.reason)?\n\
+         \t\tvalue = Value.tag_with(name, [string], Value.unlimited).map_err(|e| e.reason)?\n\
+         \t\tRules.check(rules, index, value).map_err(Rules.reason)\n\t}}\n"
     );
     for (ty, _) in &compiled.types {
         let _ = write!(
@@ -633,10 +647,19 @@ struct FileRules {
     /// the file's own module; None for a copy of a package's types, and for
     /// a file without rules.
     program: Option<Vec<u8>>,
-    /// Each type with a rule: its name, its index in the program, and the
-    /// function that checks it (`rule_latlng`, or the package module's
+    /// Each type with a rule, by its name.
+    types: HashMap<String, Ruled>,
+}
+
+/// The rule of a type.
+struct Ruled {
+    /// Its index in the file's program.
+    index: u32,
+    /// The function that checks it (`rule_latlng`, or the package module's
     /// `HausFmtGeo.rule_latlng` in a copy).
-    types: Vec<(String, u32, String)>,
+    check: String,
+    /// How many levels of a value it reads ([`program::levels`]).
+    levels: u32,
 }
 
 /// The rules of `unit`'s file, compiled when the schema was loaded.
@@ -646,20 +669,20 @@ fn file_rules(schema: &Schema, unit: &Unit) -> Result<FileRules> {
         None => format!("rule_{}", snake(name)),
         Some(package) => format!("{}.rule_{}", package_module(package), snake(name)),
     };
-    let types: Vec<(String, u32, String)> =
-        compiled.types.iter().map(|(name, index)| (name.to_string(), *index, check(name))).collect();
+    let rule =
+        |name: &str, index: u32| Ruled { index, check: check(name), levels: program::levels(&compiled.program, index) };
+    let types: HashMap<String, Ruled> =
+        compiled.types.iter().map(|(name, index)| (name.to_string(), rule(name, *index))).collect();
     let carried = unit.package.is_none() && !types.is_empty();
     let program = carried.then(|| rules_bytes(compiled).map_err(|e| in_unit(e, unit))).transpose()?;
     Ok(FileRules { program, types })
 }
 
 /// The compiled rules of a file, as bytes that the Roc rule engine reads
-/// (`haus.Rules`, `Rules.load`); an error for a rule it can't check.
+/// (`haus.Rules`, `Rules.load`); an error if they are too large to carry.
 #[doc(hidden)]
 pub fn rules_bytes(compiled: &haus_schema::rulelang::Compiled) -> Result<Vec<u8>> {
-    let name =
-        |i: usize| compiled.types.iter().find(|(_, index)| *index as usize == i).map(|(name, _)| name.to_string());
-    program::bytes(&compiled.program, |i| name(i).unwrap_or_default())
+    program::bytes(&compiled.program)
 }
 
 /// Roc's recursive types pass their parameters on in order (`Tree(a)` inside
@@ -857,6 +880,8 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
 
     let defs: HashMap<&str, &TypeDef> = file.types.iter().map(|d| (d.name.as_str(), d)).collect();
     let recursive = recursive(&defs, &imports);
+    let has_codec = |name: &str| codecs.iter().any(|(cid, _)| *cid == format!("{id}#{name}"));
+    let names_of = names_of(&defs, &recursive, has_codec);
     let tagged_maybes = crate::codegen::tagged_maybes(&defs);
 
     let mut g = Gen {
@@ -890,7 +915,8 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         nullables,
         inline: VecDeque::new(),
         unfolded,
-        ruled: file_rules.types.iter().map(|(name, index, check)| (name.clone(), (*index, check.clone()))).collect(),
+        names_of,
+        ruled: &file_rules.types,
         carries_rules: file_rules.program.is_some(),
     };
     let mut items = vec![];
@@ -934,6 +960,37 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
     }
     out.push_str("}\n");
     Ok(out)
+}
+
+/// Each type that only names another of `defs`, with its own parameters in
+/// their order, and the type at the end of those names. A type that
+/// `has_codec` ends them too: its functions don't run the codec, those of a
+/// name of it do. So does a `recursive` one, a Roc type of its own.
+fn names_of<'a>(
+    defs: &HashMap<&'a str, &'a TypeDef>,
+    recursive: &HashSet<&str>,
+    has_codec: impl Fn(&str) -> bool,
+) -> HashMap<&'a str, &'a str> {
+    let next = |name: &str| -> Option<&'a str> {
+        let def = defs.get(name).filter(|_| !has_codec(name) && !recursive.contains(name))?;
+        let Ty::Name { name: to, args, .. } = &def.ty else { return None };
+        let same = |(arg, param): (&Ty, &String)| matches!(arg, Ty::Param { name, .. } if name == param);
+        let passed_on = args.len() == def.params.len() && args.iter().zip(&def.params).all(same);
+        let (&target, _) = defs.get_key_value(to.as_str())?;
+        (passed_on && !has_codec(target)).then_some(target)
+    };
+    let mut ends: HashMap<&'a str, &'a str> = HashMap::new();
+    for &name in defs.keys() {
+        let (mut way, mut at) = (vec![], name);
+        while !ends.contains_key(at) {
+            let Some(to) = next(at) else { break };
+            way.push(at);
+            at = to;
+        }
+        let end = ends.get(at).copied().unwrap_or(at);
+        ends.extend(way.into_iter().map(|name| (name, end)));
+    }
+    ends
 }
 
 /// The name a codec module is referred to by: `Cents` for `money.Cents` (a
@@ -1111,9 +1168,10 @@ struct Gen<'a> {
     all_codecs: HashMap<String, String>,
     /// The types [`unfold`] added, and the type each unfolds.
     unfolded: &'a HashMap<String, String>,
-    /// The types with a rule in the rule language: their index in the
-    /// file's program and the function that checks them ([`FileRules`]).
-    ruled: HashMap<String, (u32, String)>,
+    /// The types that are another name of a type of this module, and which ([`Gen::stands_for`]).
+    names_of: HashMap<&'a str, &'a str>,
+    /// The types with a rule in the rule language ([`FileRules`]).
+    ruled: &'a HashMap<String, Ruled>,
     /// Whether this module carries its file's rules (`rules`).
     carries_rules: bool,
 }
@@ -1353,24 +1411,25 @@ impl<'a> Gen<'a> {
         };
         match self.ruled.get(&def.name) {
             // A rule stands only on a type without parameters (spec/rules.md §2.2).
-            Some((index, check)) if !params_given => {
+            Some(rule) if !params_given => {
                 let id = format!("{}#{}", self.id, def.name);
                 // std/uuid#Uuid is a bare JSON string (spec §16.3), while its
                 // haus shape stays `closed < Uuid String >`.
                 let shape_body = if id == "std/uuid#Uuid" {
                     Bodies {
                         from_json: "Ok(Uuid(FromJson.str(j)?))".into(),
-                        to_json: "match v {\n\t\tUuid(a0) => ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })\n\t}"
-                            .into(),
+                        to_json:
+                            "match v {\n\t\tUuid(a0) => ToJson.untagged(\"Uuid\", e, |e1| ToJson.str(a0, e1))\n\t}"
+                                .into(),
                         ..body
                     }
                 } else {
                     body
                 };
                 let shape = shape_functions(&snake_name, &head, &shape_body, self.json);
-                let ruled = ruled_bodies(&snake_name, &id, check);
+                let ruled = ruled_bodies(&snake_name, &id, rule);
                 let own = match self.carries_rules {
-                    true => rule_function(&snake_name, &id, *index),
+                    true => rule_function(&snake_name, &id, rule.index),
                     false => String::new(),
                 };
                 let checked = functions(&doc, &decl, &snake_name, &head, &ruled, &p, v, true, json);
@@ -1399,6 +1458,21 @@ impl<'a> Gen<'a> {
         Ok(R { nullable: self.nullable_of(ty), ..r })
     }
 
+    /// The type of this module whose functions decode and encode `name`: the
+    /// one it is another name of (`type Count = Pos`, `type Id a = Box a`),
+    /// through any number of names, so that a value isn't passed on from
+    /// function to function (spec §15, "The cost of decoding"). A name with a
+    /// codec, or of a type with one, has functions of its own.
+    fn stands_for<'n>(&self, name: &'n str) -> &'n str
+    where
+        'a: 'n,
+    {
+        match self.names_of.get(name) {
+            Some(&target) => target,
+            None => name,
+        }
+    }
+
     fn named(&mut self, name: &str, args: &'a [Ty], pos: usize, hint: &str) -> Result<R> {
         let arity = |n: usize| (args.len() != n).then(|| format!("{name} takes {n} argument(s), found {}", args.len()));
         // A type of this module, or of another one: its id, the module's prefix
@@ -1421,7 +1495,7 @@ impl<'a> Gen<'a> {
             _ => None,
         };
         let (id, base) = if let Some((id, prefix, roc, params)) = named {
-            let s = snake(graph::type_name(name));
+            let s = snake(graph::type_name(self.stands_for(name)));
             if params == 0 {
                 // Its decoder and reader without the depth check (see `functions`).
                 let r = R::named(
@@ -1846,6 +1920,17 @@ impl<'a> Gen<'a> {
         self.roc_names.get(name).cloned().unwrap_or_else(|| name.to_owned())
     }
 
+    /// An error if `place` has more than [`MAX_PARTS`] fields or cases (`what`).
+    fn at_most(&self, n: usize, what: &str, place: &str) -> Result<()> {
+        match n > MAX_PARTS {
+            true => Err(Error::config(format!(
+                "the generated code would be too large: {place} has {n} {what}, \
+                 and haus-gen roc writes a type of at most {MAX_PARTS}"
+            ))),
+            false => Ok(()),
+        }
+    }
+
     /// The fields of the record `place` (`Reactions`, `tag Circle of Shape`), whose
     /// inline types are named after `owner`: two keys that become one Roc
     /// name are an error, before any code.
@@ -1855,6 +1940,7 @@ impl<'a> Gen<'a> {
         place: &str,
         fields: &'a [Field],
     ) -> Result<Vec<(String, &'static str, &'a Field, R)>> {
+        self.at_most(fields.len(), "fields", place)?;
         if let Some((pos, clash)) = crate::field_clash(fields, field_name, place, "Roc") {
             return self.fail(pos, Code::DuplicateField, clash);
         }
@@ -1871,7 +1957,7 @@ impl<'a> Gen<'a> {
     fn record(&mut self, owner: &str, closed: bool, fields: &'a [Field]) -> Result<(String, Bodies)> {
         let place = self.shown(owner).to_owned();
         let fs = self.fields(owner, &place, fields)?;
-        let parts = self.record_parts(&fs, "v");
+        let parts = self.record_parts(&fs, "fs", "v");
         let check =
             |m: &str| if closed { format!("\t\t{m}.closed(fs, [{}])?\n", quoted(fields)) } else { String::new() };
         let fs_name = if fields.is_empty() && !closed { "_fs" } else { "fs" };
@@ -1891,11 +1977,12 @@ impl<'a> Gen<'a> {
     }
 
     /// A record's type, its `{ … }` built from `fs` (a list of fields of a
-    /// haus record or a JSON object), and the fields of the record `var`
-    /// encoded and written as JSON inside it, each after the one before:
+    /// haus record, or `members`, those of a JSON object), and the fields of
+    /// the record `var` encoded and written as JSON inside it, each after the
+    /// one before:
     /// `[("id", Encode.required(v.id, Encode.int)), ("n", Present(|e1| …)), …]`, for
     /// `Encode.record(e, …)` and `ToJson.object(e, …)`.
-    fn record_parts(&mut self, fs: &[(String, &'static str, &Field, R)], var: &str) -> RecordParts {
+    fn record_parts(&mut self, fs: &[(String, &'static str, &Field, R)], members: &str, var: &str) -> RecordParts {
         let ty = fs
             .iter()
             .map(|(n, _, f, r)| {
@@ -1916,7 +2003,7 @@ impl<'a> Gen<'a> {
             .iter()
             .map(|(n, how, f, r)| {
                 let from = self.json_value(&r.from_json);
-                format!("{n}: FromJson.{how}(fs, \"{}\", {from})?", escape(&f.key))
+                format!("{n}: FromJson.{how}({members}, \"{}\", {from})?", escape(&f.key))
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -1981,6 +2068,7 @@ impl<'a> Gen<'a> {
                 "an open variant can't have a tag Unknown in Roc (unknown tags decode to Unknown); close it",
             );
         }
+        self.at_most(cases.len(), "cases", self.shown(owner))?;
         // A closed variant whose tags have no payload is a string in JSON (spec §16.3).
         let names_only = closed && cases.iter().all(|c| c.payload.is_empty());
         let (mut tags, mut de, mut en, mut arity, mut from, mut to) = (vec![], vec![], vec![], vec![], vec![], vec![]);
@@ -2010,7 +2098,7 @@ impl<'a> Gen<'a> {
                 [Ty::Record { closed: rc, fields, .. }] if fields.len() <= graph::WIDE => {
                     let place = format!("tag {tag} of {}", self.shown(owner));
                     let fs = self.fields(&hint, &place, fields)?;
-                    let parts = self.record_parts(&fs, "r");
+                    let parts = self.record_parts(&fs, "ms", "r");
                     let check =
                         if *rc { format!("Decode.closed(fs, [{}])?\n\t\t\t", quoted(fields)) } else { String::new() };
                     tags.push(format!("{tag}({})", parts.ty));
@@ -2039,8 +2127,7 @@ impl<'a> Gen<'a> {
                             String::new()
                         };
                         reads_members |= *rc || !fields.is_empty();
-                        let read = parts.read.replace("(fs, ", "(ms, ");
-                        from.push(format!("\"{tag}\" => {{\n{check}\t\t\tOk({tag}({read}))\n\t\t}}"));
+                        from.push(format!("\"{tag}\" => {{\n{check}\t\t\tOk({tag}({}))\n\t\t}}", parts.read));
                         to.push(format!("{tag}({r}) => ToJson.tagged_object(\"{tag}\", e, {})", parts.written));
                     }
                 }
@@ -2051,7 +2138,9 @@ impl<'a> Gen<'a> {
                     let r = self.lower(one, &hint)?;
                     tags.push(format!("{tag}({})", r.ty));
                     let f = self.value(&r.de);
-                    de.push(format!("Tag(\"{tag}\", [p]) => Ok({tag}(Decode.record_arg(\"{tag}\", p, {f})?))"));
+                    de.push(format!(
+                        "Tag(\"{tag}\", [p]) => Decode.record_arg(\"{tag}\", p, {f}).map_ok(|r| {tag}(r))"
+                    ));
                     let inner = self.fresh_encoder();
                     en.push(format!(
                         "{tag}(a0) => Encode.record_case(\"{tag}\", e, |{inner}| {})",
@@ -2142,43 +2231,63 @@ impl<'a> Gen<'a> {
                 }
             }
         }
-        let names = cases.iter().map(|c| format!("\"{}\"", c.tag)).collect::<Vec<_>>().join(", ");
-        if closed {
-            de.extend(arity);
-            // The tag found may be a secret written without its case: then it isn't shown.
-            if cases.iter().flat_map(|c| &c.payload).any(|t| self.can_hold_secret(t)) {
-                de.push(format!("Tag(_, _) => Decode.hidden_tag([{names}])"));
-                from.push(format!("_ => Decode.hidden_tag([{names}])"));
-            } else {
-                de.push(format!("Tag(tag, _) => Decode.unknown_tag(tag, [{names}])"));
-                // `tag` is bound already, by `FromJson.tag_name` or `FromJson.variant`.
-                from.push(format!("_ => Decode.unknown_tag(tag, [{names}])"));
-            }
+        de.extend(arity);
+        // A message names a few of the tags.
+        let named = cases.iter().take(SHOWN_TAGS).map(|c| format!("\"{}\"", c.tag)).collect::<Vec<_>>().join(", ");
+        // `tag` is bound in the JSON reader, by `FromJson.tag_name` or `FromJson.variant`.
+        let (other, other_json) = if closed {
+            let unknown = format!("Decode.unknown_tag(tag, [{named}])");
+            (unknown.clone(), unknown)
         } else {
             tags.push("Unknown(Str, List(Value))".into());
-            de.extend(arity);
-            de.push("Tag(tag, args) => Ok(Unknown(tag, args))".into());
             en.push("Unknown(tag, args) => Encode.unknown(tag, args, e)".into());
-            from.push("_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))".into());
             to.push("Unknown(tag, args) => ToJson.unknown(tag, args, e)".into());
-        }
+            ("Ok(Unknown(tag, args))".into(), "Ok(Unknown(tag, FromJson.unknown(tag, ms)?))".into())
+        };
         let shown = escape(self.shown(owner));
-        de.push(format!("_ => Decode.expected(\"a variant ({shown})\", v)"));
         let arms = |arms: &[String], indent: &str| arms.iter().map(|a| format!("{indent}{a}\n")).collect::<String>();
-        let from_json = if names_only {
-            format!(
-                "{{\n\t\ttag = FromJson.tag_name(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                shown,
-                arms(&from, "\t\t\t")
-            )
+        let expected = format!("_ => Decode.expected(\"a variant ({shown})\", v)");
+        let (de, found) = if cases.len() <= COMPARED_CASES {
+            let args = if closed { "_" } else { "args" };
+            de.push(format!("Tag(tag, {args}) => {other}"));
+            de.push(expected);
+            (format!("match v.view() {{\n{}\t}}", arms(&de, "\t\t")), "tag".to_owned())
+        } else {
+            // Many cases: the tag's place among them, found by halves (spec §9.8), says which it is.
+            let mut sorted: Vec<&str> = cases.iter().map(|c| c.tag.as_str()).collect();
+            sorted.sort_unstable();
+            let place = |arm: &str, before: &str, after: &str| {
+                let at = |tag: &str| sorted.binary_search(&tag).ok();
+                let (tag, rest) = arm.strip_prefix(before)?.split_once('"')?;
+                Some(format!("Ok({}){}", at(tag)?, rest.strip_prefix(after)?))
+            };
+            let mut by_place: Vec<String> =
+                de.iter().filter_map(|a| place(a, "Tag(\"", "")).map(|a| format!("({a}")).collect();
+            by_place.push(format!("_ => {other}"));
+            from = from.iter().filter_map(|a| place(a, "\"", "")).collect();
+            let list = sorted.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ");
+            let found = format!("Decode.case_of(tag, [{list}])");
+            let code = format!(
+                "match v.view() {{\n\t\tTag(tag, args) => match ({found}, args) {{\n{}\t\t}}\n\t\t{expected}\n\t}}",
+                arms(&by_place, "\t\t\t")
+            );
+            (code, found)
+        };
+        from.push(format!("_ => {other_json}"));
+        let read = if names_only {
+            format!("tag = FromJson.tag_name(j, \"{shown}\")?")
         } else {
             let ms = if reads_members { "ms" } else { "_ms" };
-            format!(
-                "{{\n\t\t(tag, {ms}) = FromJson.variant(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                shown,
-                arms(&from, "\t\t\t")
-            )
+            format!("(tag, {ms}) = FromJson.variant(j, \"{shown}\")?")
         };
+        let from = format!("match {found} {{\n{}\t\t}}", arms(&from, "\t\t\t"));
+        // The value found may be a secret written without its case: then its tag isn't shown.
+        let secret = cases.iter().flat_map(|c| &c.payload).any(|t| self.can_hold_secret(t));
+        let around = |decoded: String| match secret {
+            true => format!("Decode.around_secret({decoded}, \"{shown}\")"),
+            false => decoded,
+        };
+        let (de, from_json) = (around(de), format!("{{\n\t\t{read}\n\t\t{}\n\t}}", around(from)));
         // A closed variant with no tags (`closed < ...E >`, E empty) has no values: decoding
         // any tag is `unknown-tag` (above). Nothing can call its encoders with a value, and Roc
         // has no empty `match`: they fail without looking at their arguments.
@@ -2191,13 +2300,7 @@ impl<'a> Gen<'a> {
         };
         Ok((
             format!("[{}]", tags.join(", ")),
-            Bodies {
-                de: format!("match v.view() {{\n{}\t}}", arms(&de, "\t\t")),
-                en: writes(&en),
-                from_json,
-                to_json: writes(&to),
-                no_value,
-            },
+            Bodies { de, en: writes(&en), from_json, to_json: writes(&to), no_value },
         ))
     }
 }
@@ -2335,14 +2438,14 @@ fn shape_functions(s: &str, head: &str, body: &Bodies, json: bool) -> String {
 }
 
 /// The bodies of the functions of a type with a rule (spec/rules.md §9):
-/// its shape, then its rule (`check`), on the value its shape decoded.
-fn ruled_bodies(s: &str, id: &str, check: &str) -> Bodies {
+/// its shape, then its rule, on the value its shape decoded.
+fn ruled_bodies(s: &str, id: &str, Ruled { check, levels, .. }: &Ruled) -> Bodies {
     let id = escape(id);
     Bodies {
-        de: format!("Decode.ruled(read_shape_{s}(v)?, \"{id}\", {check}, encode_shape_{s})"),
-        en: format!("Encode.ruled(encode_shape_{s}(v, e), \"{id}\", {check})"),
-        from_json: format!("Decode.ruled(read_json_shape_{s}(j)?, \"{id}\", {check}, encode_shape_{s})"),
-        to_json: format!("{{\n\t\t_ = encode_{s}(v, e)?\n\t\tto_json_shape_{s}(v, e)\n\t}}"),
+        de: format!("Decode.ruled(read_shape_{s}(v)?, \"{id}\", {check}, {levels}, encode_shape_{s})"),
+        en: format!("Encode.ruled(e, encode_shape_{s}(v, e), \"{id}\", {check})"),
+        from_json: format!("Decode.ruled(read_json_shape_{s}(j)?, \"{id}\", {check}, {levels}, encode_shape_{s})"),
+        to_json: format!("ToJson.ruled(to_json_shape_{s}(v, e), v, \"{id}\", {check}, {levels}, encode_shape_{s})"),
         no_value: false,
     }
 }
@@ -2350,8 +2453,8 @@ fn ruled_bodies(s: &str, id: &str, check: &str) -> Bodies {
 /// `rule_<s>`, the check of the type `id`'s rule, at `index` in the module's `rules`.
 fn rule_function(s: &str, id: &str, index: u32) -> String {
     format!(
-        "\n\t## The rule of `{id}` (spec/rules.md), on the value its shape decoded: `Ok({{}})`, or the message of the first failure.\n\
-         \trule_{s} : Value -> Try({{}}, Str)\n\trule_{s} = |v| Rules.check(rules, {index}, v)\n"
+        "\n\t## The rule of `{id}` (spec/rules.md), on the value its shape decoded: `Ok({{}})`, or the first failure.\n\
+         \trule_{s} : Value -> Try({{}}, Rules.Failure)\n\trule_{s} = |v| Rules.check(rules, {index}, v)\n"
     )
 }
 
@@ -2455,10 +2558,11 @@ fn recursive<'a>(defs: &HashMap<&'a str, &'a TypeDef>, imports: &HashMap<String,
 
 /// Text from a schema (a doc comment, a key, a deprecation's reason) for one
 /// `##` line of a module: its control characters (a CR, which would end the
-/// line in Roc and break the module), U+2028 and U+2029 escaped as `\u{…}`.
+/// line in Roc and break the module), the bidi controls, U+2028 and U+2029
+/// escaped as `\u{…}`.
 fn doc_text(line: &str) -> String {
     line.chars().fold(String::with_capacity(line.len()), |mut out, c| {
-        match (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}') {
+        match (c.is_control() && c != '\t') || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
             true => {
                 let _ = write!(out, "\\u{{{:X}}}", c as u32);
             }
@@ -2540,9 +2644,12 @@ fn quoted(fields: &[Field]) -> String {
 }
 
 /// `s` inside a Roc string literal: `\`, `"` and `$` escaped, and control
-/// characters (a key may hold any, spec §4) as `\n`, `\r`, `\t` or `\u(…)`.
+/// characters (a key may hold any, spec §4) as `\n`, `\r`, `\t` or `\u(…)`,
+/// so are those that end a line or change the direction of text elsewhere:
+/// the module reads as it is. `{x}` and `{e}`, which stand for arguments in
+/// an [`F::Template`], have their brace escaped.
 fn escape(s: &str) -> String {
-    s.chars().fold(String::new(), |mut out, c| {
+    let escaped = s.chars().fold(String::new(), |mut out, c| {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -2550,13 +2657,14 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
+            c if c.is_control() || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}') => {
                 let _ = write!(out, "\\u({:X})", u32::from(c));
             }
             c => out.push(c),
         }
         out
-    })
+    });
+    escaped.replace("{x}", "\\u(7B)x}").replace("{e}", "\\u(7B)e}")
 }
 
 /// `deliverTo` → `DeliverTo`, `money` → `Money`.
@@ -2587,8 +2695,43 @@ fn snake(s: &str) -> String {
 
 /// Words a Roc field can't be called.
 const KEYWORDS: &[&str] = &[
-    "if", "else", "match", "when", "is", "as", "import", "expect", "dbg", "crash", "return", "var", "for", "while",
-    "and", "or", "has", "where", "module", "package", "app", "platform", "exposing", "break", "continue",
+    "and",
+    "app",
+    "as",
+    "break",
+    "continue",
+    "crash",
+    "dbg",
+    "else",
+    "expect",
+    "exposes",
+    "exposing",
+    "for",
+    "generates",
+    "has",
+    "hosted",
+    "if",
+    "implements",
+    "import",
+    "imports",
+    "in",
+    "interface",
+    "is",
+    "match",
+    "module",
+    "or",
+    "package",
+    "packages",
+    "platform",
+    "provides",
+    "requires",
+    "return",
+    "targets",
+    "var",
+    "when",
+    "where",
+    "while",
+    "with",
 ];
 
 /// A field name in Roc: `deliverTo` → `deliver_to`, `type` → `type`, `if` → `if_`.
@@ -2603,7 +2746,7 @@ fn field_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, generate, std_module};
+    use super::{Code, generate, generate_with_json, std_module};
     use crate::packages::Packages;
 
     fn roc(schema: &str) -> String {
@@ -2721,6 +2864,20 @@ mod tests {
         let code = roc("type A = { @deprecated(\"use b\") \"x\\ry\"?: String }");
         assert!(code.contains("\t## Deprecated field `x\\u{D}y`: use b\n"), "{code}");
         assert!(!code.contains('\r'), "{code}");
+        let code = roc("type A = { @deprecated(\"use b\") \"x\\u{202E}y\"?: String }");
+        assert!(code.contains("\t## Deprecated field `x\\u{202E}y`: use b\n"), "{code}");
+        assert!(!code.contains('\u{202E}'), "{code}");
+    }
+
+    /// A key that reads like a part of the generator's own templates is
+    /// itself in the code, also where a record case reads its JSON.
+    #[test]
+    fn keys_like_the_generators_templates_are_kept() {
+        let schema = "type A = { s: Secret { \"{x}{e}\": Int32 } }\ntype B = closed < T { \"a(fs, b\": Int32 } >";
+        let code = generate_with_json(schema, "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("Decode.field(fs, \"\\u(7B)x}\\u(7B)e}\", Decode.i32)"), "{code}");
+        assert!(!code.contains("{x}") && !code.contains("{e}"), "{code}");
+        assert!(code.contains("FromJson.field(ms, \"a(fs, b\", FromJson.i32)"), "{code}");
     }
 
     #[test]
@@ -2826,16 +2983,16 @@ mod tests {
     fn a_type_with_a_rule_checks_it_with_the_rule_engine() {
         let code = roc(&format!("{RULED}type Count = Pos\ntype Rules = {{ c: Count }}"));
         assert!(code.contains("import haus.Rules\n"), "{code}");
-        assert!(code.contains("rules = match Rules.load_hex(\"01"), "{code}");
+        assert!(code.contains("rules = match Rules.load_hex(\"03"), "{code}");
         assert!(code.contains("rule_pos = |v| Rules.check(rules, 0, v)"), "{code}");
         assert!(
             code.contains(
-                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"./m#Pos\", rule_pos, encode_shape_pos)"
+                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"./m#Pos\", rule_pos, 1, encode_shape_pos)"
             ),
             "{code}"
         );
         assert!(
-            code.contains("encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), \"./m#Pos\", rule_pos)"),
+            code.contains("encode_pos = |v, e| Encode.ruled(e, encode_shape_pos(v, e), \"./m#Pos\", rule_pos)"),
             "{code}"
         );
         // A type that names it has its rule through it; a type named like the module Rules gets a `_`.
@@ -2875,7 +3032,7 @@ mod tests {
         assert!(uuid.contains("from_json_uuid"), "with JSON: {uuid}");
         assert!(
             uuid.contains("Ok(Uuid(FromJson.str(j)?))")
-                && uuid.contains("ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })")
+                && uuid.contains("ToJson.untagged(\"Uuid\", e, |e1| ToJson.str(a0, e1))")
                 && !uuid.contains("FromJson.variant")
                 && !uuid.contains("ToJson.tagged"),
             "std/uuid#Uuid uses bare JSON string: {uuid}"
@@ -2904,27 +3061,92 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_that_the_rule_engine_cannot_check_is_an_error() {
-        let error = |schema: &str| match generate(schema, "M", "m", &[], &Packages::none()) {
-            Err(e) => e.to_string(),
-            Ok(_) => "no error".to_owned(),
-        };
-        // `len` of an array: said, not left out; a name that no condition reads is no matter.
-        let few = |cond: &str| {
-            format!(
-                "type Few = closed < Few (Array Int) Int32 >\n  by \"t\"\n  where Few(xs, n): {cond}\n  \
-                 ok Few([1], 1)\n  bad Few([1, 2], 2)"
-            )
-        };
-        assert!(error(&few("len(xs) < 2")).contains("the rule of Few: the Roc binding can't measure"));
-        assert_eq!(error(&few("n < 2")), "no error");
-        // f20(n) is f19(n) + f19(n), and so on: 21 operations, a million written out.
+    fn every_rule_that_loads_is_carried() {
+        // `len` of an array, and f20(n), which is f19(n) + f19(n) and so on: 41
+        // operations, each there once.
         let functions: String =
             (1..=20).map(|i| format!("fn f{i}(n) = f{}(n) mod 2 + f{}(n) mod 2\n", i - 1, i - 1)).collect();
-        let doubled = format!(
-            "fn f0(n) = n\n{functions}type T = closed < T Int32 >\n  by \"t\"\n  where T(n): f20(n) == 0\n  \
-             ok T(0)\n  bad T(1)"
-        );
-        assert!(error(&doubled).contains("too large written out"), "{}", error(&doubled));
+        let code = roc(&format!(
+            "fn f0(n) = n\n{functions}type T = closed < T (Array Int) Int32 >\n  by \"t\"\n  \
+             where T(xs, n): len(xs) < 2, f20(n) == 0\n  ok T([], 0)\n  bad T([], 1)"
+        ));
+        let rules = code.split("Rules.load_hex(\"").nth(1).and_then(|c| c.split('"').next()).unwrap();
+        assert!(rules.len() < 1000, "{rules}");
+    }
+
+    #[test]
+    fn a_rule_says_how_many_levels_it_reads() {
+        let code =
+            roc("type A = closed < A String >\n  by \"t\"\n  where A(s): s != \"\"\n  ok A(\"a\")\n  bad A(\"\")\n\
+             type B = closed < B Int32 A | C >\n  by \"t\"\n  where B(n, A(s)): n > len(s)\n  \
+             ok B(2, A(\"a\"))\n  bad B(1, A(\"a\"))");
+        assert!(code.contains("\"./m#A\", rule_a, 1, encode_shape_a)"), "{code}");
+        assert!(code.contains("\"./m#B\", rule_b, 2, encode_shape_b)"), "{code}");
+    }
+
+    /// `type A1 = A0`, `type A2 = A1` and so on: a value goes to the function of `A0` at once.
+    #[test]
+    fn a_name_of_a_type_uses_its_functions() {
+        let names: String = (1..=50).map(|i| format!("type A{i} = A{}\n", i - 1)).collect();
+        let code = roc(&format!("type A0 = {{ x: Int32 }}\n{names}type R = {{ a: A50 }}"));
+        assert!(code.contains("a: Decode.field(fs, \"a\", read_value_a0)?"), "{code}");
+        assert!(code.contains("read_value_a50 = |v| read_value_a0(v)"), "{code}");
+        assert!(code.contains("R : { a : A50 }"), "{code}");
+        // A generic one, with its parameters in their order.
+        let code = roc("type Box a = { x: a }\ntype Same a = Box a\ntype Pair a b = { x: a, y: b }\n\
+             type Swapped a b = Pair b a\ntype R = { s: Same Int32, p: Swapped Int32 String }");
+        assert!(code.contains("Decode.field(fs, \"s\", |x3| decode_box(x3, Decode.i32))"), "{code}");
+        assert!(code.contains("decode_swapped(x"), "{code}");
+        // A codec for the type a name stands for is run by the name's own functions.
+        let codecs = [("./m#A0".to_owned(), "Codec".to_owned())];
+        let schema = "type A0 = { x: Int32 }\ntype A1 = A0\ntype R = { a: A1 }";
+        let code = generate(schema, "M", "./m", &codecs, &Packages::none()).unwrap();
+        assert!(code.contains("\"a\", read_value_a1)"), "{code}");
+    }
+
+    #[test]
+    fn a_tag_among_many_is_found_by_halves() {
+        let schema = |n: usize| {
+            let cases: Vec<String> = (0..n).map(|i| format!("T{i} Int32")).collect();
+            format!("type V = closed < {} >", cases.join(" | "))
+        };
+        let code = generate_with_json(&schema(16), "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("Tag(\"T3\", [a0]) =>") && !code.contains("case_of"), "{code}");
+        let code = generate_with_json(&schema(17), "M", "./m", &[], &Packages::none()).unwrap();
+        // In the order of the tags: T0, T1, T10, …, T16, T2, T3.
+        assert!(code.contains("Tag(tag, args) => match (Decode.case_of(tag, [\"T0\", \"T1\", \"T10\","), "{code}");
+        assert!(code.contains("(Ok(9), [a0]) => Ok(T2(") && code.contains("(Ok(9), _) => Decode.arity(\"T2\", 1)"));
+        assert!(code.contains("Ok(9) => match FromJson.args(ms, 1)?"), "{code}");
+        // A message names a few tags, so the code has no more.
+        assert!(!code.contains("unknown_tag(tag, [\"T0\", \"T1\", \"T2\", \"T3\", \"T4\", \"T5\", \"T6\", \"T7\", \"T8\", \"T9\", \"T10\", \"T11\""));
+    }
+
+    #[test]
+    fn a_type_of_too_many_parts_is_refused_as_too_large() {
+        let fields =
+            |n: usize| format!("type R = {{ {} }}", (0..n).map(|i| format!("f{i}?: Int32, ")).collect::<String>());
+        roc(&fields(1000));
+        let e = generate(&fields(1001), "M", "./m", &[], &Packages::none()).unwrap_err();
+        assert_eq!(e.code(), None);
+        assert!(e.to_string().contains("the generated code would be too large: R has 1001 fields"), "{e}");
+    }
+
+    /// What a decoder says of a value around a secret names no part of it.
+    #[test]
+    fn a_variant_around_a_secret_hides_what_it_finds() {
+        let schema = "type K = < Key (Secret String) | NoKey >\ntype L = closed < A Int32 >";
+        let code = generate_with_json(schema, "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("read_value_k = |v| Decode.around_secret(match v.view()"), "{code}");
+        assert_eq!(code.matches("\"K\")\n").count(), 2, "{code}");
+        assert_eq!(code.matches("around_secret").count(), 2, "{code}");
+    }
+
+    /// Roc compiles rule-language-test/hostile.schema.haus too.
+    #[test]
+    fn names_and_texts_are_data_in_the_code() {
+        let code = roc("type R = { \"a\\\"b\\\\${c}\\n\\u{202E}\\u{2028}\": Int32, targets: Int32 }");
+        assert!(code.contains(r#""a\"b\\\${c}\n\u(202E)\u(2028)""#), "{code}");
+        assert!(code.contains("targets_ : I32"), "{code}");
+        assert!(!code.contains('\u{202E}') && !code.contains('\u{2028}'), "{code}");
     }
 }

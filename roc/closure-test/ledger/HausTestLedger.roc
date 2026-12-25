@@ -71,7 +71,7 @@ HausTestLedger := [].{
 
 	read_value_move : Value -> Try(Move, Decode.Error)
 	read_value_move = |v| match v.view() {
-		Tag("Credit", [p]) => Ok(Credit(Decode.record_arg("Credit", p, HausTestMoney.read_value_money)?))
+		Tag("Credit", [p]) => Decode.record_arg("Credit", p, HausTestMoney.read_value_money).map_ok(|r| Credit(r))
 		Tag("Debit", [p]) => Decode.payload(
 			"Debit",
 			p,
@@ -79,8 +79,8 @@ HausTestLedger := [].{
 				Ok(Debit({ amount: Decode.field(fs, "amount", HausTestMoney.read_value_money)? }))
 			},
 		)
-		Tag("Fee", [p]) => Ok(Fee(Decode.record_arg("Fee", p, HausTestMoney.read_value_rate)?))
-		Tag("Memo", [p]) => Ok(Memo(Decode.record_arg("Memo", p, read_value_note)?))
+		Tag("Fee", [p]) => Decode.record_arg("Fee", p, HausTestMoney.read_value_rate).map_ok(|r| Fee(r))
+		Tag("Memo", [p]) => Decode.record_arg("Memo", p, read_value_note).map_ok(|r| Memo(r))
 		Tag("Credit", _) => Decode.arity("Credit", 1)
 		Tag("Debit", _) => Decode.arity("Debit", 1)
 		Tag("Fee", _) => Decode.arity("Fee", 1)

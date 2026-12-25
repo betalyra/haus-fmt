@@ -61,7 +61,7 @@ check = |line| {
 }
 
 nibble : U8 -> U8
-nibble = |c| if c >= 'a' c - 'a' + 10 else c - '0'
+nibble = |c| if (c >= 'a') c - 'a' + 10 else c - '0'
 
 at : List(U8), U64 -> U8
 at = |s, i| match s.get(i) {

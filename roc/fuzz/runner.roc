@@ -21,8 +21,7 @@
 ## each value with the constructors `Value.num`, `text`, `bytes`, `arr`, `rec`
 ## and `tag`, and prints `err <code>` if one refuses it, else `ok C H W`: the
 ## canonical form (`Encode.canonical`, as hex), the hash (`Encode.hash`) and
-## the compact writer's text (`Encode.to_str`, as hex), each `!<code>` if it
-## fails; `na` for text that isn't UTF-8 (a lone surrogate), which a `Str`
+## the compact writer's text (`Encode.to_str`, as hex); `na` for text that isn't UTF-8 (a lone surrogate), which a `Str`
 ## can't hold.
 app [main!] {
 	haus: "../package/main.roc",
@@ -127,33 +126,21 @@ stream_stdin! = || {
 ## With `--canonical`: the canonical form of each value (spec §12), as JSON strings.
 canonical_line : Try(List(Value), Value.ParseError) -> Str
 canonical_line = |result| match result {
-	Ok(values) => "ok [${Str.join_with(values.map(|v| Value.to_test_json(Value.text(Encode.canonical(v) ?? "(no canonical form)"))), ",")}]"
+	Ok(values) => "ok [${Str.join_with(values.map(|v| quoted(Encode.canonical(v))), ",")}]"
 	Err(e) => line(Err(e))
 }
+
+## A text of any length as a JSON string.
+quoted : Str -> Str
+quoted = |text| Value.text_with(text, Value.unlimited).map_ok(Value.to_test_json) ?? "\"\""
 
 ## With `--write`: each value through `write` (`Encode.to_str` or
 ## `Encode.minimised`), and all of them through `stream` (`Encode.stream` or
 ## `Encode.stream_minimised`), as JSON strings.
-write_line : Try(List(Value), Value.ParseError), (Value -> Try(Str, Encode.Error)), (List(Value) -> Try(Str, Encode.Error)) -> Str
+write_line : Try(List(Value), Value.ParseError), (Value -> Str), (List(Value) -> Str) -> Str
 write_line = |result, write, stream| match result {
-	Ok(values) =>
-		match (write_all(values, write), stream(values)) {
-			(Ok(lines), Ok(text)) => {
-				written = Str.join_with(lines.map(|l| Value.to_test_json(Value.text(l))), ",")
-				"ok {\"values\":[${written}],\"stream\":${Value.to_test_json(Value.text(text))}}"
-			}
-			(Err({ code, reason, path: _ }), _) | (_, Err({ code, reason, path: _ })) => "err 0 0 ${code} ${reason.replace_each("\r", "\\r").replace_each("\n", "\\n")}"
-		}
+	Ok(values) => "ok {\"values\":[${Str.join_with(values.map(|v| quoted(write(v))), ",")}],\"stream\":${quoted(stream(values))}}"
 	Err(e) => line(Err(e))
-}
-
-write_all : List(Value), (Value -> Try(Str, Encode.Error)) -> Try(List(Str), Encode.Error)
-write_all = |values, write| {
-	var $lines = []
-	for v in values {
-		$lines = $lines.append(write(v)?)
-	}
-	Ok($lines)
 }
 
 ## The chunks of case `i`, the same in every runner: chunk k has size
@@ -219,10 +206,7 @@ build_line = |instructions| {
 	}
 	match build(tokens, 0) {
 		Ok((v, _)) => {
-			c = part(Encode.canonical(v), |s| to_hex(s.to_utf8()))
-			h = part(Encode.hash(v), |s| s)
-			w = part(Encode.to_str(v), |s| to_hex(s.to_utf8()))
-			"ok ${c} ${h} ${w}"
+			"ok ${to_hex(Encode.canonical(v).to_utf8())} ${Encode.hash(v)} ${to_hex(Encode.to_str(v).to_utf8())}"
 		}
 		Err(Refused(code)) => "err ${code}"
 		Err(NotStr) => "na"
@@ -239,24 +223,18 @@ build = |tokens, i| {
 	token = tokens.get(i) ?? []
 	kind = at(token, 0)
 	if kind == 'n' {
-		match Value.num(text(field(token, 1))?) {
-			Ok(v) => Ok((v, i + 1))
-			Err({ code, .. }) => Err(Refused(code))
-		}
+		Ok((refused(Value.num(text(field(token, 1))?))?, i + 1))
 	} else if kind == 's' {
-		Ok((Value.text(text(field(token, 1))?), i + 1))
+		Ok((refused(Value.text(text(field(token, 1))?))?, i + 1))
 	} else if kind == 'b' {
-		Ok((Value.bytes(unhex(field(token, 1))), i + 1))
+		Ok((refused(Value.bytes(unhex(field(token, 1))))?, i + 1))
 	} else if kind == 'a' {
 		(items, next) = build_all(tokens, i + 1, count(field(token, 1)))?
-		Ok((Value.arr(items), next))
+		Ok((refused(Value.arr(items))?, next))
 	} else if kind == 'v' {
 		name = text(field(token, 1))?
 		(args, next) = build_all(tokens, i + 1, count(field(token, 2)))?
-		match Value.tag(name, args) {
-			Ok(v) => Ok((v, next))
-			Err({ code, .. }) => Err(Refused(code))
-		}
+		Ok((refused(Value.tag(name, args))?, next))
 	} else if kind == 'r' {
 		n = count(field(token, 1))
 		var $fields = []
@@ -273,10 +251,7 @@ build = |tokens, i| {
 			$at = next
 			$k = $k + 1
 		}
-		match Value.rec($fields) {
-			Ok(v) => Ok((v, $at))
-			Err({ code, .. }) => Err(Refused(code))
-		}
+		Ok((refused(Value.rec($fields))?, $at))
 	} else {
 		Err(Bad)
 	}
@@ -297,12 +272,9 @@ build_all = |tokens, start, n| {
 	Ok(($items, $at))
 }
 
-## A writer's text shown by `show`, or `!<code>`.
-part : Try(Str, Encode.Error), (Str -> Str) -> Str
-part = |result, show| match result {
-	Ok(s) => show(s)
-	Err({ code, .. }) => "!${code}"
-}
+## A value a constructor built, or its code.
+refused : Try(Value, Value.ValueError) -> Try(Value, BuildErr)
+refused = |built| built.map_err(|{ code, reason: _ }| Refused(code))
 
 ## The words of a line.
 words : List(U8) -> List(List(U8))

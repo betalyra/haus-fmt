@@ -40,7 +40,7 @@ Variants := [].{
 		)
 		Tag("Point", [a0, a1]) => Ok(Point(Decode.arg("Point", 0, a0, Decode.f64)?, Decode.arg("Point", 1, a1, Decode.f64)?))
 		Tag("Empty", []) => Ok(Empty)
-		Tag("Wrap", [p]) => Ok(Wrap(Decode.record_arg("Wrap", p, read_value_box)?))
+		Tag("Wrap", [p]) => Decode.record_arg("Wrap", p, read_value_box).map_ok(|r| Wrap(r))
 		Tag("Pair", [a0, a1]) => Ok(Pair(Decode.arg("Pair", 0, a0, Decode.int)?, Decode.arg("Pair", 1, a1, Decode.str)?))
 		Tag("Circle", _) => Decode.arity("Circle", 1)
 		Tag("Point", _) => Decode.arity("Point", 2)
@@ -225,7 +225,7 @@ Variants := [].{
 
 	decode_node_s : Value -> Try(NodeS, Decode.Error)
 	decode_node_s = |v| match v.view() {
-		Tag("S", [p]) => Ok(S(Decode.record_arg("S", p, read_value_next)?))
+		Tag("S", [p]) => Decode.record_arg("S", p, read_value_next).map_ok(|r| S(r))
 		Tag("N", []) => Ok(N)
 		Tag("S", _) => Decode.arity("S", 1)
 		Tag("N", _) => Decode.arity("N", 0)
@@ -245,7 +245,7 @@ Variants := [].{
 
 	decode_node_o : Value -> Try(NodeO, Decode.Error)
 	decode_node_o = |v| match v.view() {
-		Tag("T", [p]) => Ok(T(Decode.record_arg("T", p, read_value_next)?))
+		Tag("T", [p]) => Decode.record_arg("T", p, read_value_next).map_ok(|r| T(r))
 		Tag("T", _) => Decode.arity("T", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (NodeO)", v)
