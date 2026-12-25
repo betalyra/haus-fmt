@@ -1,17 +1,63 @@
 // The parser of the rule language (spec/rules.md §3), as more productions of
 // the schema file parser: rules after types, and `chars`, `pattern` and `fn`
 // definitions. Patterns, expressions and binders are read with explicit
-// stacks, so text nested as deep as a file allows never grows the call stack
-// (§7.7); operator chains of any length are read without recursing per
-// operator.
+// stacks, so that they never grow the call stack; how deep they nest is
+// counted while they are read (§7.6).
 
 /// The codes of the core for comments, whitespace and strings (§8.1), which
-/// an error in an example keeps; any other error in an example is
-/// `schema-syntax`.
+/// an error in a string of a rule keeps.
 let textErrorCodes: Set<HausError.Code> = [
     .invalidUtf8, .unterminatedString, .stringLineBreak, .controlCharacter, .bidiControl, .invalidEscape,
     .invalidUnicodeEscape, .loneCarriageReturn, .unterminatedComment, .straySlash,
 ]
+
+/// Those that an error in an example keeps: of block strings too, and of the
+/// limits; any other error in an example is `schema-syntax`.
+let exampleErrorCodes: Set<HausError.Code> = textErrorCodes.union([
+    .blockStringOpening, .blockStringClosing, .blockStringIndent, .unterminatedBlockString, .numberTooLong,
+    .exponentTooLarge, .nestingTooDeep,
+])
+
+/// An operator or a bracket still open in an expression.
+private enum ExprFrame {
+    case neg(Int)
+    case not(Int)
+    case binary(BinaryOp, Int)
+    case paren(Int)
+    case call(String, Int, args: Int)
+    case ifCond(Int), ifThen(Int), ifElse(Int)
+    case inLow(Int), inHigh(Int)
+
+    /// The level of an operator; nil for a bracket.
+    var level: Int? {
+        switch self {
+        case .neg: 7
+        case .not: 3
+        case .binary(let op, _): op.level
+        default: nil
+        }
+    }
+
+    /// The level of what a bracket holds: an expression, or a sum.
+    var holds: Int {
+        switch self {
+        case .inLow, .inHigh: 5
+        default: 0
+        }
+    }
+
+    /// What closes a bracket, for messages.
+    var closer: String {
+        switch self {
+        case .paren: "')'"
+        case .call: "',' or ')'"
+        case .ifCond: "'then'"
+        case .ifThen: "'else'"
+        case .inLow: "'..'"
+        default: "more of the expression"
+        }
+    }
+}
 
 extension SchemaParser {
     // ── tokens ──────────────────────────────────────────────────
@@ -19,6 +65,15 @@ extension SchemaParser {
     /// A schema-syntax error at `at`.
     func syntax(_ at: Int, _ message: String) -> SchemaFailure {
         SchemaFailure(at, .schemaSyntax, message)
+    }
+
+    /// Starts a level of nesting as written (§7.6); the one that ends it
+    /// takes 1 from `ruleDepth`.
+    mutating func enterRule(_ at: Int) throws(SchemaFailure) {
+        ruleDepth += 1
+        if ruleDepth > maxRuleNesting {
+            throw SchemaFailure(at, .ruleTooLarge, "nested deeper than \(maxRuleNesting) levels")
+        }
     }
 
     /// Runs the data parser on the file's bytes from `pos`, and converts its
@@ -49,59 +104,68 @@ extension SchemaParser {
 
     /// A basic string at `pos` (never a block string, §3.2), without the
     /// blanks after it: its code points after escapes.
-    mutating func rawString() throws(SchemaFailure) -> Scalars {
+    mutating func rawString() throws(SchemaFailure) -> String {
         guard byte(pos) == ASCII.quote else { throw expected("a string") }
         // `"""` is the string "" and a '"', as in field names: no block strings here.
         if hasPrefix(#"""""#, at: pos) {
             pos += 2
-            return []
+            return ""
         }
         let (value, end) = try withDataParser(keep: textErrorCodes) { (p) throws(HausError) in
-            try p.basicString(tooLong: .stringTooLong)
+            try p.basicString()
         }
         pos = end
-        return Array(value.unicodeScalars)
+        return value
     }
 
-    /// A basic string and the blanks after it, as a Swift string.
+    /// A basic string and the blanks after it.
     mutating func ruleString() throws(SchemaFailure) -> String {
-        var out = String.UnicodeScalarView()
-        out.append(contentsOf: try rawString())
+        let s = try rawString()
         try ws()
-        return String(out)
+        return s
     }
 
-    /// A number of the rule language at `pos` (§3.2), without the blanks after it.
-    mutating func nat() throws(SchemaFailure) -> Nat {
+    /// Whether a digit is at `i`.
+    func isDigitAt(_ i: Int) -> Bool { byte(i).map(isDigit) ?? false }
+
+    /// A number of the rule language at `pos` (§3.2), possibly with a
+    /// fraction, without the blanks after it: its digits, without `_`.
+    mutating func number() throws(SchemaFailure) -> String {
         let start = pos
-        guard let first = byte(pos), isDigit(first) else { throw expected("a number") }
-        var digits = [first]
-        pos += 1
-        if first != ASCII.zero {
-            while true {
-                if let c = byte(pos), isDigit(c) {
-                    digits.append(c)
-                    pos += 1
-                } else if byte(pos) == ASCII.underscore, let c = byte(pos + 1), isDigit(c) {
-                    digits.append(c)
-                    pos += 2
-                } else {
-                    break
-                }
-            }
+        guard isDigitAt(pos) else { throw expected("a number") }
+        // At most 1000 characters, `_` and `.` counted, as a number literal of the core (§3.2).
+        var end = start
+        while isDigitAt(end) || byte(end) == ASCII.underscore || (byte(end) == ASCII.dot && isDigitAt(end + 1)) {
+            end += 1
         }
-        let next = byte(pos)
-        if let c = next, isDigit(c) || c == ASCII.underscore || (c == ASCII.dot && byte(pos + 1) != ASCII.dot) {
-            throw syntax(
-                start,
-                "a number of the rule language is 0, or digits without a leading zero, with single _ between digits: found \(found(start))"
-            )
-        }
-        // At most 1000 characters, `_` counted, as a number literal of the core (§3.2), read with the syntax.
-        if pos - start > 1000 {
+        if end - start > 1000 {
             throw SchemaFailure(start, .numberTooLong, "a number of more than 1000 characters")
         }
-        return Nat(digits: String(decoding: digits, as: UTF8.self))
+        /// Where the digits that go on at `i` end, with single `_` between them.
+        func digits(_ i: Int) -> Int {
+            var i = i
+            while isDigitAt(i) || (byte(i) == ASCII.underscore && isDigitAt(i + 1)) { i += 1 }
+            return i
+        }
+        var i = start + 1
+        if byte(start) != ASCII.zero { i = digits(i) }
+        if byte(i) == ASCII.dot && isDigitAt(i + 1) { i = digits(i + 2) }
+        if isDigitAt(i) || byte(i) == ASCII.underscore {
+            throw syntax(i, "a number is 0, or digits that don't start with 0, with single _ between digits")
+        }
+        if byte(i) == ASCII.dot && byte(i + 1) != ASCII.dot {
+            throw syntax(i, "a '.' in a number stands between two digits")
+        }
+        pos = i
+        return String(decoding: s[start..<i].filter { $0 != ASCII.underscore }, as: UTF8.self)
+    }
+
+    /// The number of a count, at most ``satMax``.
+    mutating func count() throws(SchemaFailure) -> Int {
+        let start = pos
+        let digits = try number()
+        if hasFraction(digits) { throw syntax(start, "a count has no fraction") }
+        return saturated(digits)
     }
 
     /// Whether a lowercase word (or `_`) starts at `pos`.
@@ -290,7 +354,7 @@ extension SchemaParser {
     /// One example's value at `pos`, and the blanks after it.
     mutating func example(ok: Bool) throws(SchemaFailure) -> RuleExample {
         let vpos = pos
-        let (value, end) = try withDataParser(keep: textErrorCodes) { (p) throws(HausError) in try p.value().0 }
+        let (value, end) = try withDataParser(keep: exampleErrorCodes) { (p) throws(HausError) in try p.value().0 }
         pos = end
         try ws()
         return RuleExample(ok: ok, value: value, pos: vpos)
@@ -311,11 +375,14 @@ extension SchemaParser {
             var item: BinderNode.Sub
             if let c = byte(pos), isUpper(c) {
                 let tag = try upper("a tag: where Tag(…):")
+                // The outermost binder is no level.
+                if !open.isEmpty { try enterRule(at) }
                 if byte(pos) == ASCII.openParen {
                     _ = try symbol("(")
                     open.append(Open(tag: tag.name, pos: at, subs: []))
                     continue
                 }
+                if !open.isEmpty { ruleDepth -= 1 }
                 r.binders.append(BinderNode(tag: tag.name, subs: nil, pos: at))
                 item = .binder(Int32(r.binders.count - 1))
             } else if open.isEmpty {
@@ -338,6 +405,7 @@ extension SchemaParser {
                 if try symbol(",") { break }
                 try need(")")
                 let o = open.removeLast()
+                if !open.isEmpty { ruleDepth -= 1 }
                 r.binders.append(BinderNode(tag: o.tag, subs: o.subs, pos: o.pos))
                 item = .binder(Int32(r.binders.count - 1))
             }
@@ -396,11 +464,13 @@ extension SchemaParser {
                     node = addPattern(&r, .literal(a), at)
                 }
             case ASCII.openParen?:
+                try enterRule(at)
                 pos += 1
                 try ws()
                 frames.append(Frame(kind: .group(at), seqPos: pos, pos: pos))
                 continue
             case ASCII.openBrace?:
+                try enterRule(at)
                 pos += 1
                 try ws()
                 let (name, _) = try ruleName("a capture name: {name: pattern}")
@@ -422,11 +492,12 @@ extension SchemaParser {
                 if byte(pos) == UInt8(ascii: "|") {
                     pos += 1
                     try ws()
-                    let f = frames[frames.count - 1]
-                    let seq = f.seq.count == 1 ? f.seq[0] : addPattern(&r, .seq(f.seq), f.seqPos)
-                    frames[frames.count - 1].alts.append(seq)
-                    frames[frames.count - 1].seq = []
-                    frames[frames.count - 1].seqPos = pos
+                    let top = frames.count - 1
+                    let parts = frames[top].seq
+                    let seq = parts.count == 1 ? parts[0] : addPattern(&r, .seq(parts), frames[top].seqPos)
+                    frames[top].alts.append(seq)
+                    frames[top].seq = []
+                    frames[top].seqPos = pos
                     break
                 }
                 let f = frames.removeLast()
@@ -436,6 +507,7 @@ extension SchemaParser {
                 case .group(let gpos):
                     guard byte(pos) == ASCII.closeParen else { throw expected("')' or more of the pattern") }
                     pos += 1
+                    ruleDepth -= 1
                     node = addPattern(&r, .group(close(f, self, &r)), gpos)
                     at = gpos
                 case .capture(let name, let cpos):
@@ -448,6 +520,7 @@ extension SchemaParser {
                     }
                     guard byte(pos) == ASCII.closeBrace else { throw expected("'}' or more of the pattern") }
                     pos += 1
+                    ruleDepth -= 1
                     node = addPattern(&r, .capture(name, close(f, self, &r), range: range), cpos)
                     at = cpos
                 }
@@ -463,12 +536,11 @@ extension SchemaParser {
         }
         guard byte(pos) == ASCII.star else { return node }
         pos += 1
-        guard let c = byte(pos), isDigit(c) else { return addPattern(&r, .star(node), at) }
-        let n = try nat()
-        guard hasPrefix("..", at: pos) else { return addPattern(&r, .count(node, n, upper: nil, open: false), at) }
+        guard isDigitAt(pos) else { return addPattern(&r, .star(node), at) }
+        let n = try count()
+        guard hasPrefix("..", at: pos) else { return addPattern(&r, .count(node, n, upper: n), at) }
         pos += 2
-        guard let d = byte(pos), isDigit(d) else { return addPattern(&r, .count(node, n, upper: nil, open: true), at) }
-        return addPattern(&r, .count(node, n, upper: try nat(), open: false), at)
+        return addPattern(&r, .count(node, n, upper: isDigitAt(pos) ? try count() : nil), at)
     }
 
     // ── expressions ─────────────────────────────────────────────
@@ -481,31 +553,31 @@ extension SchemaParser {
         return i
     }
 
-    /// The binary operator at `pos`, if one is, and its length.
-    func binaryOperator() -> (op: BinaryOp?, isIn: Bool, length: Int)? {
+    /// The binary operator at `pos`, if one is (nil for `in`), and its length.
+    func binaryOperator() -> (op: BinaryOp?, length: Int)? {
         if byte(pos + 1) == UInt8(ascii: "=") {
             switch byte(pos) {
-            case UInt8(ascii: "=")?: return (.eq, false, 2)
-            case UInt8(ascii: "!")?: return (.ne, false, 2)
-            case UInt8(ascii: "<")?: return (.le, false, 2)
-            case UInt8(ascii: ">")?: return (.ge, false, 2)
+            case UInt8(ascii: "=")?: return (.eq, 2)
+            case UInt8(ascii: "!")?: return (.ne, 2)
+            case UInt8(ascii: "<")?: return (.le, 2)
+            case UInt8(ascii: ">")?: return (.ge, 2)
             default: break
             }
         }
         switch byte(pos) {
-        case UInt8(ascii: "<")?: return (.lt, false, 1)
-        case UInt8(ascii: ">")?: return (.gt, false, 1)
-        case UInt8(ascii: "+")?: return (.add, false, 1)
-        case UInt8(ascii: "-")?: return (.sub, false, 1)
-        case UInt8(ascii: "*")?: return (.mul, false, 1)
+        case UInt8(ascii: "<")?: return (.lt, 1)
+        case UInt8(ascii: ">")?: return (.gt, 1)
+        case UInt8(ascii: "+")?: return (.add, 1)
+        case UInt8(ascii: "-")?: return (.sub, 1)
+        case UInt8(ascii: "*")?: return (.mul, 1)
         default: break
         }
         switch peekWord() {
-        case "or": return (.or, false, 2)
-        case "and": return (.and, false, 3)
-        case "div": return (.div, false, 3)
-        case "mod": return (.mod, false, 3)
-        case "in": return (nil, true, 2)
+        case "or": return (.or, 2)
+        case "and": return (.and, 3)
+        case "div": return (.div, 3)
+        case "mod": return (.mod, 3)
+        case "in": return (nil, 2)
         default: return nil
         }
     }
@@ -513,24 +585,37 @@ extension SchemaParser {
     /// A `literal` (§3.3): a number, possibly negative with no blank after
     /// the minus, or a string; and the blanks after it.
     mutating func literal() throws(SchemaFailure) -> RuleLiteral {
-        if byte(pos) == ASCII.quote { return .text(try rawStringThenBlanks()) }
+        if byte(pos) == ASCII.quote { return .text(try ruleString()) }
         var negative = false
         if byte(pos) == ASCII.minus {
             negative = true
             pos += 1
         }
-        guard let c = byte(pos), isDigit(c) else {
+        guard isDigitAt(pos) else {
             throw expected(negative ? "a number right after '-', with no blank" : "a number or a string")
         }
-        let n = try nat()
+        let n = try number()
         try ws()
         return .number(negative: negative, n)
     }
 
-    mutating func rawStringThenBlanks() throws(SchemaFailure) -> Scalars {
-        let s = try rawString()
-        try ws()
-        return s
+    /// Adds the operator that is last among `frames`, applied to the last
+    /// operands, as an operand.
+    private mutating func applyOperator(_ r: inout RuleFile, _ frames: inout [ExprFrame], _ operands: inout [Int32]) {
+        switch frames.removeLast() {
+        case .neg(let at):
+            ruleDepth -= 1
+            operands.append(addExpr(&r, .neg(operands.removeLast()), at))
+        case .not(let at):
+            ruleDepth -= 1
+            operands.append(addExpr(&r, .not(operands.removeLast()), at))
+        case .binary(let op, let at):
+            let b = operands.removeLast()
+            let a = operands.removeLast()
+            operands.append(addExpr(&r, .binary(op, a, b), at))
+        default:
+            break
+        }
     }
 
     /// An expression (`context` 0) or a sum (`context` 5), read with a stack
@@ -538,55 +623,11 @@ extension SchemaParser {
     /// loosest `if`, `or`, `and`, `not`, comparisons and `in` (not chained),
     /// `+ -`, `* div mod`, unary `-`; binary operators group to the left.
     mutating func expression(_ r: inout RuleFile, context: Int) throws(SchemaFailure) -> Int32 {
-        enum Frame {
-            case neg(Int)
-            case not(Int)
-            case binary(BinaryOp, Int)
-            case paren(Int)
-            case call(String, Int, args: Int)
-            case ifCond(Int), ifThen(Int), ifElse(Int)
-            case inLow(Int), inHigh(Int)
-
-            /// The level of an operator; nil for a bracket.
-            var level: Int? {
-                switch self {
-                case .neg: 7
-                case .not: 3
-                case .binary(let op, _): op.level
-                default: nil
-                }
-            }
-
-            /// The level of what a bracket holds: an expression, or a sum.
-            var holds: Int {
-                switch self {
-                case .inLow, .inHigh: 5
-                default: 0
-                }
-            }
-        }
         var operands: [Int32] = []
-        var frames: [Frame] = []
+        var frames: [ExprFrame] = []
         /// The level of the operand to read: 0 any expression, 2 a conjunction, 3 a negation, 5 a sum, …
         var level = context
 
-        /// Applies the operator on top of the stack.
-        func reduce(_ p: SchemaParser, _ r: inout RuleFile, _ frames: inout [Frame], _ operands: inout [Int32]) {
-            switch frames.removeLast() {
-            case .neg(let at):
-                let a = operands.removeLast()
-                operands.append(p.addExpr(&r, .neg(a), at))
-            case .not(let at):
-                let a = operands.removeLast()
-                operands.append(p.addExpr(&r, .not(a), at))
-            case .binary(let op, let at):
-                let b = operands.removeLast()
-                let a = operands.removeLast()
-                operands.append(p.addExpr(&r, .binary(op, a, b), at))
-            default:
-                break
-            }
-        }
         /// Whether the operand on top is an `in`, which nothing but `and`, `or` and a closer may follow.
         func topIsIn(_ r: RuleFile, _ operands: [Int32]) -> Bool {
             guard let t = operands.last else { return false }
@@ -602,16 +643,17 @@ extension SchemaParser {
                 let at = pos
                 guard let c = byte(pos) else { throw expected("an expression") }
                 if isDigit(c) {
-                    let n = try nat()
+                    let n = try number()
                     try ws()
                     operands.append(addExpr(&r, .number(n), at))
                     break operand
                 }
                 if c == ASCII.quote {
-                    operands.append(addExpr(&r, .text(try rawStringThenBlanks()), at))
+                    operands.append(addExpr(&r, .text(try ruleString()), at))
                     break operand
                 }
                 if c == ASCII.openParen {
+                    try enterRule(at)
                     pos += 1
                     try ws()
                     frames.append(.paren(at))
@@ -621,6 +663,13 @@ extension SchemaParser {
                 if c == ASCII.minus {
                     pos += 1
                     try ws()
+                    if isDigitAt(pos) {  // a negative literal is no level
+                        let literal = addExpr(&r, .number(try number()), at)
+                        try ws()
+                        operands.append(addExpr(&r, .neg(literal), at))
+                        break operand
+                    }
+                    try enterRule(at)
                     frames.append(.neg(at))
                     level = 7
                     continue operand
@@ -630,6 +679,7 @@ extension SchemaParser {
                 switch w {
                 case "if":
                     guard level == 0 else { throw syntax(at, "an if inside an operand is written in parentheses") }
+                    try enterRule(at)
                     pos += 2
                     try ws()
                     frames.append(.ifCond(at))
@@ -637,6 +687,7 @@ extension SchemaParser {
                     continue operand
                 case "not":
                     guard level <= 3 else { throw syntax(at, "a not inside an operand is written in parentheses") }
+                    try enterRule(at)
                     pos += 3
                     try ws()
                     frames.append(.not(at))
@@ -659,9 +710,11 @@ extension SchemaParser {
                     try ws()
                 }
                 if byte(pos) == ASCII.openParen {
+                    try enterRule(pos)
                     pos += 1
                     try ws()
                     if byte(pos) == ASCII.closeParen {
+                        ruleDepth -= 1
                         pos += 1
                         try ws()
                         operands.append(addExpr(&r, .call(w, []), at))
@@ -683,12 +736,12 @@ extension SchemaParser {
             // ── after an operand ──
             after: while true {
                 let at = pos
-                if let (op, isIn, length) = binaryOperator() {
+                if let (op, length) = binaryOperator() {
                     let opLevel = op?.level ?? 4
-                    let comparison = isIn || op!.isComparison
+                    let comparison = op?.isComparison ?? true
                     // Apply the operators that bind at least as tightly (comparisons: more tightly).
                     while let top = frames.last, let l = top.level, comparison ? l > 4 : l >= opLevel {
-                        reduce(self, &r, &frames, &operands)
+                        applyOperator(&r, &frames, &operands)
                     }
                     let holds = frames.last.map(\.holds) ?? context
                     if opLevel < holds {
@@ -696,8 +749,8 @@ extension SchemaParser {
                             closeIn(&r, &frames, &operands)
                             continue after
                         }
-                        if frames.isEmpty { return operands[0] }
-                        throw expected(closerOf(frames.last!))
+                        guard let top = frames.last else { return operands[0] }
+                        throw expected(top.closer)
                     }
                     if opLevel >= 4 && topIsIn(r, operands) {
                         throw syntax(at, "nothing but and, or or the end may follow an in: write it in parentheses")
@@ -707,7 +760,7 @@ extension SchemaParser {
                     }
                     pos += length
                     try ws()
-                    if isIn {
+                    guard let op else {
                         if byte(pos) == ASCII.openBrace {
                             pos += 1
                             try ws()
@@ -722,8 +775,8 @@ extension SchemaParser {
                         level = 5
                         break after
                     }
-                    frames.append(.binary(op!, at))
-                    switch op! {
+                    frames.append(.binary(op, at))
+                    switch op {
                     case .or: level = 2
                     case .and: level = 3
                     case .add, .sub: level = 6
@@ -733,7 +786,7 @@ extension SchemaParser {
                     break after
                 }
                 // A closer, or the end of the expression.
-                while let top = frames.last, top.level != nil { reduce(self, &r, &frames, &operands) }
+                while let top = frames.last, top.level != nil { applyOperator(&r, &frames, &operands) }
                 guard let top = frames.last else {
                     return operands[0]
                 }
@@ -742,6 +795,7 @@ extension SchemaParser {
                     closeIn(&r, &frames, &operands)
                     continue after
                 case .ifElse(let ipos):
+                    ruleDepth -= 1
                     frames.removeLast()
                     let b = operands.removeLast()
                     let a = operands.removeLast()
@@ -750,6 +804,7 @@ extension SchemaParser {
                     continue after
                 case .paren(let ppos):
                     guard byte(pos) == ASCII.closeParen else { throw expected("')'") }
+                    ruleDepth -= 1
                     pos += 1
                     try ws()
                     frames.removeLast()
@@ -763,6 +818,7 @@ extension SchemaParser {
                         break after
                     }
                     guard byte(pos) == ASCII.closeParen else { throw expected("',' or ')'") }
+                    ruleDepth -= 1
                     pos += 1
                     try ws()
                     frames.removeLast()
@@ -793,23 +849,12 @@ extension SchemaParser {
             }
         }
 
-        func closeIn(_ r: inout RuleFile, _ frames: inout [Frame], _ operands: inout [Int32]) {
+        func closeIn(_ r: inout RuleFile, _ frames: inout [ExprFrame], _ operands: inout [Int32]) {
             frames.removeLast()
             let hi = operands.removeLast()
             let lo = operands.removeLast()
             let a = operands.removeLast()
             operands.append(addExpr(&r, .inRange(a, lo, hi), r.exprs[Int(a)].pos))
-        }
-
-        func closerOf(_ f: Frame) -> String {
-            switch f {
-            case .paren: "')'"
-            case .call: "',' or ')'"
-            case .ifCond: "'then'"
-            case .ifThen: "'else'"
-            case .inLow: "'..'"
-            default: "more of the expression"
-            }
         }
     }
 }

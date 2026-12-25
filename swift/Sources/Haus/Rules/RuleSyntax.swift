@@ -5,55 +5,35 @@
 // Patterns, expressions and binders live in flat arenas, one of each per
 // file, in post-order: a node's children come before it, and a node's subtree
 // is the contiguous range from its `start` to itself. Every pass over them is
-// a loop over a range, never a recursion, so text nested as deep as a file
-// allows is read, checked and released without growing the call stack
-// (§7.7).
-
-/// A decimal natural number as written (§3.2), of any length.
-struct Nat: Hashable, Comparable, Sendable, CustomStringConvertible {
-    /// Its digits, without `_`, with no leading zero (but `0` itself).
-    let digits: String
-
-    init(digits: String) {
-        let trimmed = digits.drop { $0 == "0" }
-        self.digits = trimmed.isEmpty ? "0" : String(trimmed)
-    }
-
-    init(_ n: Int64) { self.init(digits: String(n)) }
-
-    /// Its value, or nil above 2⁶³ − 1.
-    var int64: Int64? { Int64(digits) }
-
-    /// Its value, or `cap` when it is larger.
-    func capped(_ cap: Int) -> Int {
-        guard digits.count <= 18, let n = Int(digits) else { return cap }
-        return min(n, cap)
-    }
-
-    var description: String { digits }
-
-    static func < (a: Nat, b: Nat) -> Bool {
-        a.digits.count != b.digits.count ? a.digits.count < b.digits.count : a.digits < b.digits
-    }
-}
-
-/// A text of the rule language: its code points.
-typealias Scalars = [Unicode.Scalar]
+// a loop over a range, never a recursion, so nothing here grows the call
+// stack.
+//
+// Numbers are kept as their digits, without `_`, with a `.` if they have a
+// fraction.
 
 /// A `literal` of the grammar: the elements of `in { … }` and the default after `??`.
-enum RuleLiteral: Hashable, Sendable {
-    case number(negative: Bool, Nat)
-    case text(Scalars)
+enum RuleLiteral: Sendable {
+    case number(negative: Bool, String)
+    case text(String)
 }
+
+/// The value of decimal digits, at most ``satMax``.
+func saturated(_ digits: String) -> Int { min(Int(digits) ?? satMax, satMax) }
+
+/// Whether the digits of a number have a fraction.
+func hasFraction(_ digits: String) -> Bool { digits.utf8.contains(ASCII.dot) }
+
+/// How deep patterns, expressions and binders nest (§7.6).
+let maxRuleNesting = 128
 
 // ── patterns ────────────────────────────────────────────────────
 
 struct PatternNode: Sendable {
     enum Form: Sendable {
         /// `"text"`; `""` is the empty text.
-        case literal(Scalars)
+        case literal(String)
         /// `"a".."f"`, its ends as written (checked to be one code point each, §5.1).
-        case range(Scalars, Scalars)
+        case range(String, String)
         /// A character set (built-in or defined) or a named pattern.
         case ref(String)
         case seq([Int32])
@@ -62,8 +42,8 @@ struct PatternNode: Sendable {
         case opt(Int32)
         /// `p*`
         case star(Int32)
-        /// `p*n` (`upper` nil, `open` false), `p*n..m`, `p*n..` (`open`).
-        case count(Int32, Nat, upper: Nat?, open: Bool)
+        /// `p*n` and `p*n..m`, or `p*n..` without an `upper`; at most ``satMax``.
+        case count(Int32, Int, upper: Int?)
         /// `( p )`
         case group(Int32)
         /// `{name: p}`, or `{name: p in a..b}` with the ends' expression roots.
@@ -81,7 +61,7 @@ struct PatternNode: Sendable {
         switch form {
         case .literal, .range, .ref: []
         case .seq(let items), .alt(let items): items
-        case .opt(let c), .star(let c), .count(let c, _, _, _), .group(let c), .capture(_, let c, _): [c]
+        case .opt(let c), .star(let c), .count(let c, _, _), .group(let c), .capture(_, let c, _): [c]
         }
     }
 }
@@ -110,30 +90,12 @@ enum BinaryOp: Sendable {
         case .mul, .div, .mod: 6
         }
     }
-
-    var symbol: String {
-        switch self {
-        case .add: "+"
-        case .sub: "-"
-        case .mul: "*"
-        case .div: "div"
-        case .mod: "mod"
-        case .eq: "=="
-        case .ne: "!="
-        case .lt: "<"
-        case .le: "<="
-        case .gt: ">"
-        case .ge: ">="
-        case .and: "and"
-        case .or: "or"
-        }
-    }
 }
 
 struct ExprNode: Sendable {
     enum Form: Sendable {
-        case number(Nat)
-        case text(Scalars)
+        case number(String)
+        case text(String)
         case name(String)
         /// A unary minus (`-5` is one whose operand is a number literal).
         case neg(Int32)
@@ -224,8 +186,8 @@ struct RuleText: Sendable {
 
 struct CharsDef: Sendable {
     enum Item: Sendable {
-        case char(Scalars, Int)
-        case range(Scalars, Scalars, Int)
+        case char(String, Int)
+        case range(String, String, Int)
         case name(String, Int)
     }
 

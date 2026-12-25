@@ -19,14 +19,14 @@ public struct Secret<Wrapped>: CustomStringConvertible, CustomDebugStringConvert
     /// The value, given out explicitly.
     public func reveal() -> Wrapped { value }
 
-    public var description: String { "<redacted>" }
-    public var debugDescription: String { "Secret(<redacted>)" }
+    public var description: String { redacted }
+    public var debugDescription: String { "Secret(\(redacted))" }
     public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
-extension Secret: Sendable where Wrapped: Sendable {}
+/// What a secret shows as.
+let redacted = "<redacted>"
 
-/// What the writers that don't apply a secret's schema say when they refuse it.
-let secretRefused = "a Secret, which is written only with its schema (SchemaType.encode): its value is not shown"
+extension Secret: Sendable where Wrapped: Sendable {}
 extension Secret: Equatable where Wrapped: Equatable {}
 extension Secret: Hashable where Wrapped: Hashable {}

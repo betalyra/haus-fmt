@@ -82,6 +82,11 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
         HausError(Details(code, message, position, path, expected, found, type: type, underlying: underlying))
     }
 
+    /// The error at another place.
+    func with(position: SourcePosition? = nil, path: String? = nil) -> HausError {
+        HausError(Details(code, message, position, path, expected, found, type: type, underlying: underlyingError))
+    }
+
     private init(_ details: Details) { self.details = details }
 
     public static func == (a: HausError, b: HausError) -> Bool { a.details.members == b.details.members }
@@ -94,8 +99,9 @@ public struct HausError: Error, Sendable, Hashable, CustomStringConvertible {
     public var docs: String { "https://haus-fmt.org/docs/errors#\(code.rawValue)" }
 
     /// `line:column: message [code]`, leaving out what the error doesn't have.
+    /// A long key in the path is cut (spec §15); ``path`` has it whole.
     public var description: String {
-        let place = position.map { "\($0.line):\($0.column): " } ?? path.map { "\($0): " } ?? ""
+        let place = position.map { "\($0.line):\($0.column): " } ?? path.map { "\(cutPath($0)): " } ?? ""
         return "\(place)\(message) [\(code.rawValue)]"
     }
 
@@ -161,23 +167,25 @@ func quoteForMessage(_ text: String) -> String {
     return "\"" + body + "\""
 }
 
+/// The most characters of a text from the data that a message shows (spec §9).
+let maxShown = 40
+
 /// `text` as a message shows it (spec §9): each character as `shown` writes
-/// it, and at most 40 characters as shown. A longer text keeps the whole
-/// pieces that fit in 39 and ends with `…`, so a cut never falls inside an
-/// escape.
+/// it, and at most ``maxShown`` characters as shown. A longer text keeps the
+/// whole pieces that fit in one less and ends with `…`, so a cut never falls
+/// inside an escape.
 func capped(_ text: String, _ shown: (Unicode.Scalar) -> String) -> String {
-    let maxCharacters = 40
     var pieces: [String] = []
     var used = 0
     for c in text.unicodeScalars {
         let piece = shown(c)
         used += piece.unicodeScalars.count
-        // Past 40 as shown: cut, keeping what fits in 39.
-        if used > maxCharacters {
+        // Too long: cut, keeping what fits with the `…`.
+        if used > maxShown {
             var kept = 0
             let fits = pieces.prefix { p in
                 kept += p.unicodeScalars.count
-                return kept < maxCharacters
+                return kept < maxShown
             }
             return fits.joined() + "…"
         }
@@ -200,7 +208,72 @@ func codePointName(_ c: UInt32) -> String {
 /// A JSON string, with the characters writers never write raw escaped
 /// (spec §16).
 func jsonString(_ s: String) -> String {
-    var out: [UInt8] = []
-    appendJSONString(s, to: &out)
+    var out = [ASCII.quote]
+    withUTF8(s) { b in appendEscaped(b, to: &out, escaping: escapeJSON) }
+    out.append(ASCII.quote)
     return String(decoding: out, as: UTF8.self)
+}
+
+/// A path as a message shows it (spec §15): a key longer than 40 characters
+/// as shown is cut, as quoted text is.
+func cutPath(_ path: String) -> String {
+    guard path.utf8.count > maxShown else { return path }
+    let b = Array(path.utf8)
+    var out: [UInt8] = []
+    var i = 0
+    while i < b.count {
+        var end = i + 1
+        if b[i...].starts(with: #"[""#.utf8) {
+            // `["key"]`: up to the quote that no backslash escapes.
+            end = i + 2
+            while end < b.count, b[end] != ASCII.quote { end += b[end] == ASCII.backslash ? 2 : 1 }
+            out += #"[""#.utf8
+            out += cutEscaped(b[(i + 2)..<min(end, b.count)])
+            out += #""]"#.utf8
+            end += 2
+        } else {
+            while end < b.count, b[end] != ASCII.dot, b[end] != ASCII.openBracket { end += 1 }
+            // `.key`, an identifier, or `$` or `[1]`.
+            if end - i - 1 > maxShown {
+                out += #"[""#.utf8 + b[(i + 1)..<(i + maxShown)] + #"…"]"#.utf8
+            } else {
+                out += b[i..<end]
+            }
+        }
+        i = end
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+
+/// The text between the quotes of a key in a path, cut to ``maxShown``
+/// characters, not inside an escape.
+private func cutEscaped(_ text: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
+    guard codePoints(in: text) > maxShown else { return text }
+    var used = 0
+    var i = text.startIndex
+    while i < text.endIndex {
+        // One piece: a character, or an escape (`\n`, `\u{2028}`).
+        var end = i + 1
+        if text[i] == ASCII.backslash {
+            end += 1
+            if end <= text.endIndex, text[end - 1] == ASCII.u {
+                while end < text.endIndex, text[end - 1] != ASCII.closeBrace { end += 1 }
+            }
+            used += end - i
+        } else {
+            while end < text.endIndex, isContinuation(text[end]) { end += 1 }
+            used += 1
+        }
+        guard used < maxShown else { break }
+        i = end
+    }
+    return text[..<min(i, text.endIndex)] + "…".utf8
+}
+
+/// A type's id as a message shows it: a name (which is ASCII) longer than 40
+/// characters is cut.
+func cutID(_ id: String) -> String {
+    let name = id.utf8.lastIndex(of: ASCII.hash).map { id.utf8.index(after: $0) } ?? id.startIndex
+    guard id.utf8.distance(from: name, to: id.endIndex) > maxShown else { return id }
+    return String(id[..<id.utf8.index(name, offsetBy: maxShown - 1)]) + "…"
 }

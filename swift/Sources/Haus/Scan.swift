@@ -238,6 +238,24 @@ func codePoints(in text: some Sequence<UInt8>) -> Int {
     text.reduce(0) { n, c in isContinuation(c) ? n : n + 1 }
 }
 
+/// The number of characters in the valid UTF-8 from `i` to `end`: its bytes
+/// but those that continue a character, eight at a time.
+func codePoints(_ b: Bytes, from i: Int, to end: Int) -> Int {
+    var i = i
+    var n = 0
+    while i + 8 <= end {
+        let x = word(b, at: i)
+        // The high bit of each byte 10xxxxxx.
+        n += 8 - (x & ~(x << 1) & high).nonzeroBitCount
+        i += 8
+    }
+    while i < end {
+        if !isContinuation(b[i]) { n += 1 }
+        i += 1
+    }
+    return n
+}
+
 /// The special character that starts at `i` in valid UTF-8, if it is one.
 func special(at i: Int, in b: Bytes) -> Special? {
     Special(scalar(at: i, in: b))

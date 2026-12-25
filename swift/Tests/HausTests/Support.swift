@@ -23,17 +23,25 @@ func files(_ dir: URL, _ ext: String) -> [String] {
     return names.filter { $0.hasSuffix(ext) }.map { String($0.dropLast(ext.count)) }.sorted()
 }
 
-/// `v` with every secret a decoder hid in it revealed, for comparing decoded
-/// values with the expected ones.
-func revealed(_ v: HausValue) -> HausValue {
-    switch v {
-    case .secret(let s): return revealed(s.reveal())
-    case .array(let items): return try! .array(items.map(revealed))
-    case .variant(let tag, let args): return try! .variant(tag, args.map(revealed))
-    case .record(let r):
-        return .record(try! HausRecord(r.fields.map { (key: $0.key, value: revealed($0.value)) }))
-    case .number, .string, .bytes: return v
+/// Whether a decoded value, its secrets in full, is the value expected.
+func == (a: DecodedValue, b: HausValue) -> Bool { a.reveal() == b }
+
+/// A random generator that gives the same numbers in each run (SplitMix64).
+struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ z >> 30) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ z >> 27) &* 0x94D0_49BB_1331_11EB
+        return z ^ z >> 31
     }
+}
+
+extension Result {
+    /// The error, if it is one.
+    var failure: Failure? { if case .failure(let error) = self { error } else { nil } }
 }
 
 /// Whether the file exists.

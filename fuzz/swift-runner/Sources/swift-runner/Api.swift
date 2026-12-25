@@ -80,8 +80,12 @@ struct Instructions {
         case "n":
             let literal = try text(t[1])
             return .number(try refusing { () throws(HausError) in try HausNumber(literal) })
-        case "s": return .string(try text(t[1]))
-        case "b": return .bytes(unhex(t[1]))
+        case "s":
+            let s = try text(t[1])
+            return try refusing { () throws(HausError) in try .string(s, limits: Limits()) }
+        case "b":
+            let data = unhex(t[1])
+            return try refusing { () throws(HausError) in try .bytes(data, limits: Limits()) }
         case "a":
             var items: [HausValue] = []
             for _ in 0..<(try count()) { items.append(try value()) }
@@ -144,9 +148,9 @@ func buildLine(_ line: String) -> String {
     }
     // A value deeper than the stack holds is released a level at a time.
     defer { v.release() }
-    let c = part { () throws(HausError) in hexOf(try canonical(v).utf8) }
+    let c = hexOf(canonical(v).utf8)
     #if canImport(CryptoKit)
-        let h = part { () throws(HausError) in try hash(v) }
+        let h = hash(v)
     #else
         let h = "-"
     #endif
