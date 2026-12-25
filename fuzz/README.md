@@ -662,9 +662,8 @@ node fuzz/src/main.ts --build --seed 7 --runners lean,typescript,go
 node fuzz/src/main.ts --build --shrink-seconds 30  # time for shrinking (default 120)
 ```
 
-CI runs `--runners lean,typescript,rust,go,python,jvm,zig,zig-value`: not yet
-Swift, which agrees since its constructors check the depth, and Roc, which
-disagrees on values built too deep (below).
+CI runs `--runners lean,typescript,rust,go,python,jvm,zig,zig-value,swift`: not
+yet Roc, which disagrees on values built too deep (below).
 
 [`src/build.ts`](src/build.ts) generates trees of numbers (the parser
 fuzzer's literals and spellings such as `1E+05`, `0xFF`, `-0.0`, `1_000`,
