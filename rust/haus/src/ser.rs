@@ -2,15 +2,16 @@
 //! minimised writers (spec §11: one value per line), which can't fail.
 
 use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
-use crate::scan::{Special, is_ident, next_special};
-use crate::value::{self, args_depth, is_normalized};
+use crate::scan::{Special, is_ident, next_special, quoted_length};
+use crate::value::{self, args_depth, hex_length, key_length};
 use crate::{
     ByteString, Codec, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Ruled, Secret, Segment, Tag, Text,
     Value,
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
+use std::convert::Infallible;
+use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A Rust type that encodes to a haus value.
@@ -19,11 +20,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// [`Value`] do, with the limits of an [`Encoder`] (spec §7, §9.8): the
 /// nesting depth before each container, so that a value nested deeper than
 /// the limit fails with `nesting-too-deep` instead of recursing on, and
-/// every number, string, key and tag in it. It also counts the values it
-/// makes against the node limit ([`Limits::max_nodes`], 64 Mi by default),
-/// so that a value whose parts are shared (an `Rc` reached many times, a
-/// DAG) fails with `too-many-nodes` instead of expanding without bound. A
-/// [`Secret`] is refused (`cannot-encode`, at the secret) unless the encoder
+/// every number and tag in it. It also counts the characters the value is
+/// written with against the text limit ([`Limits::max_text_length`], 16 Mi
+/// by default), so that a value whose parts are shared (an `Rc` reached many
+/// times, a DAG) fails with `text-too-long` instead of expanding without
+/// bound (spec §7.2). A [`Secret`] is refused (`cannot-encode`, at the secret) unless the encoder
 /// reveals secrets ([`Encoder::reveal_secrets`], spec §15).
 pub trait Encode {
     /// The haus value, checked with `e`'s limits, at `e`'s depth.
@@ -49,10 +50,10 @@ type R = Result<Value, EncodeError>;
 /// writer counts them, and whether secrets are written. Encoding a container
 /// takes [`Encoder::nested`].
 ///
-/// Every value made counts against the node limit ([`Limits::max_nodes`],
-/// spec §7, §9.8) of the encoding the encoder belongs to, which
-/// [`Encoder::new`] starts: the encoders made from it by [`Encoder::nested`]
-/// share the count. The count is kept per thread, for the encoding that
+/// The characters of every value made, as the canonical form writes it, count
+/// against the text limit ([`Limits::max_text_length`], spec §7.2, §9.8) of
+/// the encoding the encoder belongs to, which [`Encoder::new`] starts: the
+/// encoders made from it by [`Encoder::nested`] share the count. The count is kept per thread, for the encoding that
 /// counted last: start another encoding in the middle of one (a hand-written
 /// [`Encode`] that calls [`Encode::encode`] instead of passing its encoder
 /// on) and the outer one counts again from 0 when it continues.
@@ -85,7 +86,7 @@ impl Default for Encoder {
     }
 }
 
-/// The budget of one encoding: its id, and the most values it may make.
+/// The budget of one encoding: its id, and the most characters it may write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Budget {
     id: u64,
@@ -96,33 +97,34 @@ struct Budget {
 static ENCODINGS: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
-    /// The encoding that took a step last on this thread, and its steps.
-    static STEPS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+    /// The encoding that wrote last on this thread, its characters, and
+    /// whether the last value it made is a record (see [`Encoder::made_record`]).
+    static WRITTEN: Cell<(u64, u64, bool)> = const { Cell::new((0, 0, false)) };
 }
 
 impl Budget {
-    /// No budget: the values made are not counted (no encoding has the id 0).
+    /// No budget: the characters are not counted (no encoding has the id 0).
     const UNCOUNTED: Budget = Budget { id: 0, max: u64::MAX };
 
-    fn new(max: u64) -> Budget {
+    /// A new encoding within the text limit, less the comma and the line
+    /// break a value's length counts (spec §7.2).
+    fn new(limits: &Limits) -> Budget {
+        let max = (limits.max_text_length as u64).saturating_sub(2);
         Budget { id: ENCODINGS.fetch_add(1, Ordering::Relaxed), max }
     }
 
-    /// Make `n` more values: `too-many-nodes` beyond the most.
-    fn take(self, n: u64) -> Result<(), EncodeError> {
+    /// Whether `n` more characters fit.
+    fn take(self, n: u64) -> bool {
         if self.id == Budget::UNCOUNTED.id {
-            return Ok(());
+            return true;
         }
-        let steps = STEPS.with(|cell| {
-            let (id, steps) = cell.get();
-            let steps = if id == self.id { steps } else { 0 }.saturating_add(n);
-            cell.set((self.id, steps));
-            steps
+        let written = WRITTEN.with(|cell| {
+            let (id, written, _) = cell.get();
+            let written = if id == self.id { written } else { 0 }.saturating_add(n);
+            cell.set((self.id, written, false));
+            written
         });
-        match steps > self.max {
-            true => Err(too_many_nodes(self.max)),
-            false => Ok(()),
-        }
+        written <= self.max
     }
 }
 
@@ -130,42 +132,21 @@ impl Budget {
 /// values that aren't written: they don't count in the encoding around it,
 /// whose count goes on from where it was.
 pub(crate) fn apart<T>(f: impl FnOnce() -> T) -> T {
-    let around = STEPS.get();
+    let around = WRITTEN.get();
     let out = f();
-    STEPS.set(around);
+    WRITTEN.set(around);
     out
-}
-
-/// The error for a value that writes more than `max` values (spec §7).
-#[cold]
-pub(crate) fn too_many_nodes(max: u64) -> EncodeError {
-    EncodeError::new(
-        Code::TooManyNodes,
-        format!("more than {max} values written for one value (a value whose parts are shared expands when written)"),
-    )
-}
-
-/// The node limit (spec §7), as a count.
-pub(crate) fn max_nodes(limits: &Limits) -> u64 {
-    u64::try_from(limits.max_nodes).unwrap_or(u64::MAX)
 }
 
 impl Encoder {
     /// At the top, for a reader with `limits`, starting an encoding that may
-    /// make at most `limits.max_nodes` values. Secrets are refused.
+    /// write at most `limits.max_text_length` characters. Secrets are refused.
     pub fn new(limits: &Limits) -> Encoder {
-        Encoder {
-            limits: *limits,
-            depth: 0,
-            payload: false,
-            reveal: false,
-            rules: true,
-            budget: Budget::new(max_nodes(limits)),
-        }
+        Encoder { limits: *limits, depth: 0, payload: false, reveal: false, rules: true, budget: Budget::new(limits) }
     }
 
     /// An encoder at the top for a reader with `limits`, which counts no
-    /// values against the node limit: for the parts of the value a decoder
+    /// characters against the text limit: for the parts of the value a decoder
     /// hands a rule ([`crate::de::ruled_value`]), each built from parts it
     /// decoded, so that building them takes no budget of its own (a
     /// [`Budget::new`] for each part would be a step on a counter shared by
@@ -203,17 +184,43 @@ impl Encoder {
     }
 
     /// The same encoder at the top, starting an encoding of its own: for
-    /// each top-level value, which the node limit counts on its own (spec §7).
+    /// each top-level value, which the text limit counts on its own (spec §7.2).
     pub(crate) fn restarted(self) -> Encoder {
-        Encoder { depth: 0, payload: false, budget: Budget::new(max_nodes(&self.limits)), ..self }
+        Encoder { depth: 0, payload: false, budget: Budget::new(&self.limits), ..self }
     }
 
-    /// One more value made: `too-many-nodes` beyond the node limit. Encoders of
-    /// values that are no container and use none of the [`Encoder`]'s
-    /// methods (a `ToJson` for a number, say) take theirs here.
-    pub fn step(&self) -> Result<(), EncodeError> {
+    /// `n` more characters of the value written, as the canonical form writes
+    /// it (spec §12): `text-too-long` beyond the text limit. An encoder that
+    /// uses none of the [`Encoder`]'s methods to make a value (a `ToJson`
+    /// for a number, say) counts its characters here.
+    pub fn count(&self, n: u64) -> Result<(), EncodeError> {
         supported(&self.limits)?;
-        self.budget.take(1)
+        match self.budget.take(n) {
+            true => Ok(()),
+            false => Err(value::too_long(&self.limits).into()),
+        }
+    }
+
+    /// The value just counted is a record: as a tag's only payload it is
+    /// written without parentheses. For the JSON encoders, whose values
+    /// don't say what haus values they stand for.
+    pub(crate) fn made_record(&self) {
+        let (id, written, _) = WRITTEN.get();
+        WRITTEN.set((id, written, true));
+    }
+
+    /// The parentheses around the payload of a tag whose values, `n` of
+    /// them, were just counted.
+    pub(crate) fn parentheses(&self, n: usize) -> Result<(), EncodeError> {
+        match n == 1 && WRITTEN.get().2 {
+            true => Ok(()),
+            false => self.brackets(n),
+        }
+    }
+
+    /// The brackets of a container and the commas between its `n` parts.
+    pub(crate) fn brackets(&self, n: usize) -> Result<(), EncodeError> {
+        self.count(2 + n.saturating_sub(1) as u64)
     }
 
     pub fn limits(&self) -> &Limits {
@@ -229,7 +236,6 @@ impl Encoder {
     /// if the limit is more than [`crate::MAX_SUPPORTED_DEPTH`].
     pub fn nested(self) -> Result<Encoder, EncodeError> {
         let depth = open(&self.limits, self.depth)?;
-        self.step()?;
         Ok(Encoder { depth, payload: false, ..self })
     }
 
@@ -243,7 +249,7 @@ impl Encoder {
     /// only payload and so shares its level.
     pub(crate) fn record_level(self) -> Result<Encoder, EncodeError> {
         match self.payload {
-            true => self.step().map(|()| Encoder { payload: false, ..self }),
+            true => Ok(Encoder { payload: false, ..self }),
             false => self.nested(),
         }
     }
@@ -251,46 +257,50 @@ impl Encoder {
     /// A number literal, normalized (`1E+05` is `1e5`), if it is one
     /// (`invalid-number`) within the number limits.
     pub fn number(self, literal: &str) -> R {
-        self.step()?;
-        Ok(Value::Number(number(literal, &self.limits)?))
+        // The text limit is that of the whole value, counted below.
+        self.number_value(Number::with_limits(literal, &Limits { max_text_length: usize::MAX, ..self.limits })?)
     }
 
     /// A number, if it is within the number limits.
     pub(crate) fn number_value(self, n: Number) -> R {
-        self.step()?;
         check_number(&n, &self.limits)?;
+        self.count(n.len() as u64)?;
         Ok(Value::Number(n))
     }
 
-    /// A tag without a payload: `None`, `Circle`, if it is a tag name within
-    /// the string limit.
+    /// A tag without a payload: `None`, `Circle`, if it is a tag name.
     pub fn tag(self, tag: &str) -> R {
-        self.step()?;
-        Ok(tag_name(tag, &self.limits)?.into())
+        self.tag_name(tag).map(Value::from)
     }
 
-    /// A string, if it is within the string limit.
+    /// The tag `name` of a variant, if it is a tag name (spec §4).
+    pub(crate) fn tag_name(self, name: &str) -> Result<Tag, EncodeError> {
+        self.count(name.len() as u64)?;
+        Ok(Tag::with_limits(name, &value::any())?)
+    }
+
+    /// A string.
     pub fn string(self, s: &str) -> R {
-        self.step()?;
-        Ok(Value::String(Text::with_limits(s, &self.limits)?))
+        self.count(quoted_length(s))?;
+        Ok(Value::String(Text::from_checked(s.to_owned())))
     }
 
-    /// A byte string, if it is within the string limit.
+    /// A byte string.
     pub fn bytes(self, b: &[u8]) -> R {
-        self.step()?;
-        Ok(Value::Bytes(ByteString::with_limits(b, &self.limits)?))
+        self.count(hex_length(b))?;
+        Ok(Value::Bytes(ByteString::from_checked(b.to_vec())))
     }
 
     /// A [`Value`] that exists (an `Any`), if it nests within the depth
-    /// limit here: a step for each value in it. Its parts keep the limits
-    /// they were built with (spec §7).
+    /// limit here, counted with its length. Its parts keep the limits they
+    /// were built with (spec §7).
     pub fn value(self, v: &Value) -> R {
         self.check(v)?;
         Ok(v.clone())
     }
 
     /// Whether `v` nests within the depth limit here, as [`Encoder::value`]
-    /// checks it, without copying it: a step for each value in it.
+    /// checks it, without copying it.
     pub fn check(self, v: &Value) -> Result<(), EncodeError> {
         // A record that is a tag's only payload shares the payload's level.
         let at = match (self.payload, v) {
@@ -298,7 +308,7 @@ impl Encoder {
             _ => self.depth,
         };
         self.fits(at, v.depth())?;
-        self.budget.take(v.size())
+        self.count(v.written())
     }
 
     /// Whether a value `depth` levels deep fits inside `at` containers.
@@ -310,12 +320,15 @@ impl Encoder {
         }
     }
 
-    /// Whether the unknown variant `u` (its tag and arguments) fits here: a
-    /// step for each value in it.
+    /// Whether the unknown variant `u` (its tag and arguments) fits here.
     pub(crate) fn check_unknown(self, u: &Unknown) -> Result<(), EncodeError> {
-        check_tag_length(&u.tag, &self.limits)?;
         self.fits(self.depth, args_depth(&u.args))?;
-        self.budget.take(1 + u.args.iter().map(Value::size).sum::<u64>())
+        self.count(u.tag.len() as u64 + u.args.iter().map(Value::written).sum::<u64>())?;
+        match u.args.as_slice() {
+            // `Tag { … }` and a bare tag have no parentheses.
+            [] | [Value::Record(_)] => Ok(()),
+            args => self.brackets(args.len()),
+        }
     }
 }
 
@@ -344,13 +357,17 @@ pub fn tagged<const N: usize>(tag: &str, e: Encoder, values: impl FnOnce(Encoder
     if N == 0 {
         return e.tag(tag);
     }
-    let tag = tag_name(tag, &e.limits)?;
+    let tag = e.tag_name(tag)?;
     let inner = if N == 1 { e.payload()? } else { e.nested()? };
     let args = values(inner)
         .into_iter()
         .enumerate()
         .map(|(i, v)| v.map_err(|e| e.within(Segment::Index(i)).within(Segment::Tag(tag.to_string()))))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    // `Tag { … }` is written without parentheses.
+    if !matches!(args.as_slice(), [Value::Record(_)]) {
+        e.brackets(N)?;
+    }
     Ok(Value::Variant { tag, args: List::from_checked(args) })
 }
 
@@ -361,7 +378,7 @@ pub fn tagged_record<'k, const N: usize>(
     e: Encoder,
     fields: impl FnOnce(Encoder) -> [(&'k str, Option<R>); N],
 ) -> R {
-    let tag = tag_name(tag, &e.limits)?;
+    let tag = e.tag_name(tag)?;
     let payload = record(e, fields).map_err(|e| e.within(Segment::Tag(tag.to_string())))?;
     Ok(Value::Variant { tag, args: List::from_checked(vec![payload]) })
 }
@@ -370,19 +387,19 @@ pub fn tagged_record<'k, const N: usize>(
 /// for a key given twice (`duplicate-key`).
 pub fn record<'k, const N: usize>(e: Encoder, fields: impl FnOnce(Encoder) -> [(&'k str, Option<R>); N]) -> R {
     let inner = e.record_level()?;
-    let fields: Vec<(&str, Value)> = fields(inner)
+    let fields: Vec<(String, Value)> = fields(inner)
         .into_iter()
-        .filter_map(|(k, v)| {
-            let field = v?.and_then(|v| check_key(k, &inner.limits).map(|()| (k, v)));
-            Some(field.map_err(|e| e.within(Segment::Field(k.to_owned()))))
-        })
+        .filter_map(|(k, v)| Some(v?.map(|v| (k.to_owned(), v)).map_err(|e| e.within(Segment::Field(k.to_owned())))))
         .collect::<Result<_, _>>()?;
-    // The depth was checked as the fields were encoded.
-    Ok(Record::from_fields_with(fields, &value::any())?.into())
+    e.brackets(fields.len())?;
+    e.count(fields.iter().map(|(k, _)| key_length(k) + 1).sum())?;
+    // The depth and the length were checked as the fields were encoded.
+    Ok(Record::distinct(fields)?.into())
 }
 
 pub fn array<T>(items: &[T], e: Encoder, f: impl Fn(&T, Encoder) -> R) -> R {
     let inner = e.nested()?;
+    e.brackets(items.len())?;
     items
         .iter()
         .enumerate()
@@ -399,20 +416,17 @@ pub(crate) fn array_of(items: Vec<Value>, e: Encoder) -> R {
 
 /// A map of values built already, in key order, as [`map`] builds it.
 pub(crate) fn map_of(entries: Vec<(String, Value)>, e: Encoder) -> R {
-    let inner = e.record_level()?;
-    entries
-        .iter()
-        .try_for_each(|(k, _)| check_key(k, &inner.limits).map_err(|e| e.within(Segment::Field(k.clone()))))?;
+    e.record_level()?;
     Ok(Value::Record(Record::from_unique(entries)))
 }
 
 pub fn map<T>(m: &BTreeMap<String, T>, e: Encoder, f: impl Fn(&T, Encoder) -> R) -> R {
     let inner = e.record_level()?;
+    e.brackets(m.len())?;
     m.iter()
         .map(|(k, v)| {
-            let within = |e: EncodeError| e.within(Segment::Field(k.clone()));
-            check_key(k, &inner.limits).map_err(within)?;
-            Ok((k.clone(), f(v, inner).map_err(within)?))
+            e.count(key_length(k) + 1)?;
+            Ok((k.clone(), f(v, inner).map_err(|e| e.within(Segment::Field(k.clone())))?))
         })
         .collect::<Result<_, _>>()
         .map(|fields| Value::Record(Record::from_unique(fields)))
@@ -473,7 +487,7 @@ pub fn codec<C: Codec>(x: &C::Target, e: Encoder) -> R {
 /// `cannot-encode`, at the place of the type.
 pub fn ruled<Ru: Ruled>(value: Value, e: Encoder) -> R {
     match e.rules {
-        true => Ru::check(&value).map(|()| value).map_err(cannot_encode::<Ru>),
+        true => Ru::check(&value, &mut 0).map(|()| value).map_err(cannot_encode::<Ru>),
         false => Ok(value),
     }
 }
@@ -612,19 +626,82 @@ impl Encode for Unknown {
 impl Encode for AnyTag {
     fn encode_with(&self, e: Encoder) -> R {
         match self {
-            AnyTag::Bare(tag) => e.value(&tag.clone().into()),
+            AnyTag::Bare(tag) => {
+                e.count(tag.len() as u64)?;
+                Ok(tag.clone().into())
+            }
             AnyTag::Other(u) => u.encode_with(e),
         }
+    }
+}
+
+// ── where writers write ──────────────────────────────────────
+
+/// Where a writer writes text: a string, which can't fail, or a sink.
+pub(crate) trait Out {
+    type Error;
+    fn text(&mut self, s: &str) -> Result<(), Self::Error>;
+    fn char(&mut self, c: char) -> Result<(), Self::Error> {
+        self.text(c.encode_utf8(&mut [0; 4]))
+    }
+    /// The end of an item of a file, with the comma after it, if it has one.
+    fn item_end(&mut self, comma: &str) -> Result<(), Self::Error> {
+        self.text(comma)
+    }
+}
+
+impl Out for String {
+    type Error = Infallible;
+    #[inline]
+    fn text(&mut self, s: &str) -> Result<(), Infallible> {
+        self.push_str(s);
+        Ok(())
+    }
+    #[inline]
+    fn char(&mut self, c: char) -> Result<(), Infallible> {
+        self.push(c);
+        Ok(())
+    }
+}
+
+/// Text written to a sink in pieces (spec §7.1, "Memory of writers"): a
+/// file, a socket, a hash. Holds one piece.
+pub(crate) struct Pieces<W> {
+    sink: W,
+    piece: String,
+}
+
+impl<W: io::Write> Pieces<W> {
+    const SIZE: usize = 16 * 1024;
+
+    /// Runs `write`, whose text goes to `sink`.
+    pub(crate) fn write(sink: W, write: impl FnOnce(&mut Pieces<W>) -> io::Result<()>) -> io::Result<()> {
+        let mut out = Pieces { sink, piece: String::with_capacity(Pieces::<W>::SIZE) };
+        write(&mut out)?;
+        out.sink.write_all(out.piece.as_bytes())
+    }
+}
+
+impl<W: io::Write> Out for Pieces<W> {
+    type Error = io::Error;
+    fn text(&mut self, s: &str) -> io::Result<()> {
+        if self.piece.len() + s.len() > Pieces::<W>::SIZE {
+            self.sink.write_all(self.piece.as_bytes())?;
+            self.piece.clear();
+            if s.len() > Pieces::<W>::SIZE {
+                return self.sink.write_all(s.as_bytes());
+            }
+        }
+        self.piece.push_str(s);
+        Ok(())
     }
 }
 
 // ── the compact and minimised writers ────────────────────────
 
 /// One value on one line, in the compact layout (spec §11). It can't fail:
-/// a value that exists is within the limits it was built with (spec §7), so
-/// a reader with those limits reads the text back, a reader with the default
-/// limits for every value built by the constructors. Integers are written
-/// in decimal.
+/// a value that exists is within the limits it was built with (spec §7).
+/// Integers are written in decimal. [`write_to`] writes it to a sink.
 ///
 /// ```
 /// let v = haus::parse_one(r#"Person { name: "Ada", tags: [0x10, 2] }"#).unwrap();
@@ -634,41 +711,56 @@ pub fn write(v: &Value) -> String {
     write_line(v, true)
 }
 
+/// [`write()`], to `sink`, in pieces: the text is never held whole.
+///
+/// ```
+/// let v = haus::parse_one("[1, 2]").unwrap();
+/// let mut out = Vec::new();
+/// haus::ser::write_to(&v, &mut out).unwrap();
+/// assert_eq!(out, b"[1, 2]");
+/// ```
+pub fn write_to(v: &Value, sink: impl io::Write) -> io::Result<()> {
+    Pieces::write(sink, |out| Writer { out, spaced: true }.value(v))
+}
+
 /// One value on one line in the minimised layout (spec §11): the compact
 /// layout without the whitespace between tokens, `Person{name:"Ada",tags:[1,2]}`.
 pub fn write_minimised(v: &Value) -> String {
     write_line(v, false)
 }
 
+/// [`write_minimised`], to `sink`, in pieces.
+pub fn write_minimised_to(v: &Value, sink: impl io::Write) -> io::Result<()> {
+    Pieces::write(sink, |out| Writer { out, spaced: false }.value(v))
+}
+
 /// One value on one line: compact if `spaced`, minimised otherwise.
 pub(crate) fn write_line(v: &Value, spaced: bool) -> String {
     let mut out = String::new();
-    Writer { out: &mut out, spaced }.value(v);
+    let Ok(()) = Writer { out: &mut out, spaced }.value(v);
     out
 }
 
-struct Writer<'a> {
-    out: &'a mut String,
+struct Writer<'a, O> {
+    out: &'a mut O,
     /// Compact has spaces between tokens; minimised has none.
     spaced: bool,
 }
 
-impl Writer<'_> {
+impl<O: Out> Writer<'_, O> {
     /// `v`. Recurses once per level: a value nests at most
     /// [`crate::MAX_SUPPORTED_DEPTH`] levels. The steps that don't recurse
     /// are functions of their own, so that this frame stays small.
-    fn value(&mut self, v: &Value) {
+    fn value(&mut self, v: &Value) -> Result<(), O::Error> {
         match v {
             Value::Array(items) => self.list('[', items, ']'),
             Value::Record(r) => self.record(r.as_slice()),
             Value::Variant { tag, args } => {
-                self.out.push_str(tag);
+                self.out.text(tag)?;
                 match args.as_slice() {
-                    [] => {}
+                    [] => Ok(()),
                     [Value::Record(r)] => {
-                        if self.spaced {
-                            self.out.push(' ');
-                        }
+                        self.out.text(self.gap(" ", ""))?;
                         self.record(r.as_slice())
                     }
                     _ => self.list('(', args, ')'),
@@ -678,46 +770,41 @@ impl Writer<'_> {
         }
     }
 
-    fn scalar(&mut self, v: &Value) {
+    fn scalar(&mut self, v: &Value) -> Result<(), O::Error> {
         match v {
-            Value::Number(n) => self.out.push_str(n.as_str()),
+            Value::Number(n) => self.out.text(n.as_str()),
             Value::String(s) => quote(s, self.out),
-            Value::Bytes(b) => {
-                self.out.push_str("x\"");
-                hex(b, self.out);
-                self.out.push('"');
-            }
-            _ => {}
+            Value::Bytes(b) => bytes(b, self.out),
+            _ => Ok(()),
         }
     }
 
     /// `open item, item, … close`: an array or a payload.
-    fn list(&mut self, open: char, items: &[Value], close: char) {
-        self.out.push(open);
+    fn list(&mut self, open: char, items: &[Value], close: char) -> Result<(), O::Error> {
+        self.out.char(open)?;
         for (i, x) in items.iter().enumerate() {
             if i > 0 {
-                self.out.push_str(self.gap(", ", ","));
+                self.out.text(self.gap(", ", ","))?;
             }
-            self.value(x);
+            self.value(x)?;
         }
-        self.out.push(close);
+        self.out.char(close)
     }
 
-    fn record(&mut self, fields: &[(String, Value)]) {
+    fn record(&mut self, fields: &[(String, Value)]) -> Result<(), O::Error> {
         if fields.is_empty() {
-            self.out.push_str("{}");
-            return;
+            return self.out.text("{}");
         }
-        self.out.push_str(self.gap("{ ", "{"));
+        self.out.text(self.gap("{ ", "{"))?;
         for (i, (k, v)) in fields.iter().enumerate() {
             if i > 0 {
-                self.out.push_str(self.gap(", ", ","));
+                self.out.text(self.gap(", ", ","))?;
             }
-            key(k, self.out);
-            self.out.push_str(self.gap(": ", ":"));
-            self.value(v);
+            key(k, self.out)?;
+            self.out.text(self.gap(": ", ":"))?;
+            self.value(v)?;
         }
-        self.out.push_str(self.gap(" }", "}"));
+        self.out.text(self.gap(" }", "}"))
     }
 
     /// `spaced` as written in compact, or `minimised`, the same without its spaces.
@@ -726,72 +813,37 @@ impl Writer<'_> {
     }
 }
 
+/// A byte string, `x"…"`: two lowercase hex digits for each byte.
+pub(crate) fn bytes<O: Out>(b: &[u8], out: &mut O) -> Result<(), O::Error> {
+    out.text("x\"")?;
+    hex(b, out)?;
+    out.text("\"")
+}
+
 /// Bytes as two lowercase hex digits each.
-fn hex(b: &[u8], out: &mut String) {
+pub(crate) fn hex<O: Out>(b: &[u8], out: &mut O) -> Result<(), O::Error> {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    out.reserve(2 * b.len());
-    for &x in b {
-        out.push(char::from(DIGITS[usize::from(x >> 4)]));
-        out.push(char::from(DIGITS[usize::from(x & 0xF)]));
-    }
+    b.chunks(64).try_for_each(|chunk| {
+        let mut digits = [0; 128];
+        for (pair, x) in digits.chunks_mut(2).zip(chunk) {
+            pair.copy_from_slice(&[DIGITS[usize::from(x >> 4)], DIGITS[usize::from(x & 0xF)]]);
+        }
+        out.text(std::str::from_utf8(&digits[..2 * chunk.len()]).unwrap_or_default())
+    })
 }
 
 // ── checks against an encoder's limits ───────────────────────
 
 type W = Result<(), EncodeError>;
 
-/// Whether a record key is within the string limit (spec §7).
-pub(crate) fn check_key(k: &str, limits: &Limits) -> W {
-    Ok(value::check_text(k, Code::KeyTooLong, limits)?)
-}
-
-/// The tag `name`, if it is a tag name (spec §4) within the string limit (§7).
-pub(crate) fn tag_name(name: &str, limits: &Limits) -> Result<Tag, EncodeError> {
-    Ok(Tag::with_limits(name, limits)?)
-}
-
-/// Whether `tag` is a tag name (spec §4) within the string limit (§7): for
-/// the JSON forms, which write it as a string.
-pub(crate) fn check_tag(tag: &str, limits: &Limits) -> W {
-    tag_name(tag, limits).map(drop)
-}
-
-/// Whether a tag is within the string limit (§7).
-pub(crate) fn check_tag_length(tag: &Tag, limits: &Limits) -> W {
-    Ok(value::check_text(tag, Code::TagTooLong, limits)?)
-}
-
-/// Whether a string is within the string limit.
-pub(crate) fn check_length(s: &str, limits: &Limits) -> W {
-    Ok(value::check_text(s, Code::StringTooLong, limits)?)
-}
-
-/// Whether a byte string's hex is within the string limit: two characters
-/// per byte, also where JSON spells them in base64 (spec §16).
-pub(crate) fn check_bytes(b: &[u8], limits: &Limits) -> W {
-    Ok(value::check_bytes(b, limits)?)
-}
-
 /// A key: bare if it is an identifier (`[a-z_][A-Za-z0-9_]*`), quoted otherwise.
-pub(crate) fn key(k: &str, out: &mut String) {
-    if is_bare_key(k) { out.push_str(k) } else { quote(k, out) }
+pub(crate) fn key<O: Out>(k: &str, out: &mut O) -> Result<(), O::Error> {
+    if is_bare_key(k) { out.text(k) } else { quote(k, out) }
 }
 
 /// Whether a key is an identifier (`[a-z_][A-Za-z0-9_]*`), written bare.
-fn is_bare_key(k: &str) -> bool {
+pub(crate) fn is_bare_key(k: &str) -> bool {
     k.as_bytes().first().is_some_and(|&c| c.is_ascii_lowercase() || c == b'_') && k.bytes().all(is_ident)
-}
-
-/// The number of a literal (`1E5` is `1e5`), if it is one (`invalid-number`)
-/// within the number limits of `limits` (see [`check_number`]). Text longer
-/// than the number limit that isn't normalized fails before it is converted,
-/// as the parser rejects it (a long hex literal takes long to convert).
-pub(crate) fn number(literal: &str, limits: &Limits) -> Result<Number, EncodeError> {
-    if literal.len() > limits.max_number_length && !is_normalized(literal) {
-        let reason = format!("number literal longer than {} characters", limits.max_number_length);
-        return Err(EncodeError::new(Code::NumberTooLong, reason));
-    }
-    Ok(Number::with_limits(literal, limits)?)
 }
 
 /// Whether a number is within the number limits (spec §7): one longer than
@@ -806,27 +858,26 @@ pub(crate) fn check_number(n: &str, limits: &Limits) -> W {
 /// and `\u{…}` (uppercase hex) for the other control characters, the bidi
 /// controls and the line and paragraph separators U+2028 and U+2029 (spec
 /// §11, §12). The same in every layout and in the canonical form.
-pub(crate) fn quote(s: &str, out: &mut String) {
-    out.reserve(s.len() + 2);
-    out.push('"');
+pub(crate) fn quote<O: Out>(s: &str, out: &mut O) -> Result<(), O::Error> {
+    out.char('"')?;
     // Runs of characters written as they are, copied whole.
     let mut run = 0;
     while let Some((at, special)) = next_special(s, run) {
-        out.push_str(&s[run..at]);
+        out.text(&s[run..at])?;
         match (special, s.as_bytes()[at]) {
-            (Special::Quote, _) => out.push_str("\\\""),
-            (Special::Backslash, _) => out.push_str("\\\\"),
-            (Special::Control, b'\n') => out.push_str("\\n"),
-            (Special::Control, b'\r') => out.push_str("\\r"),
-            (Special::Control, b'\t') => out.push_str("\\t"),
+            (Special::Quote, _) => out.text("\\\"")?,
+            (Special::Backslash, _) => out.text("\\\\")?,
+            (Special::Control, b'\n') => out.text("\\n")?,
+            (Special::Control, b'\r') => out.text("\\r")?,
+            (Special::Control, b'\t') => out.text("\\t")?,
             // The other controls, the bidirectional ones and the separators.
             (Special::Control | Special::C1 | Special::Bidi | Special::LineSeparator, _) => {
                 let c = s[at..].chars().next().unwrap_or_default();
-                let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
+                out.text(&format!("\\u{{{:X}}}", u32::from(c)))?;
             }
         }
         run = at + special.width();
     }
-    out.push_str(&s[run..]);
-    out.push('"');
+    out.text(&s[run..])?;
+    out.char('"')
 }

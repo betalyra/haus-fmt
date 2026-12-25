@@ -1,0 +1,4 @@
+// Types that spreads.schema.haus copies the members of, from another file.
+type Inner = { status: < Open | Done { at: Int } >, parts: Array { n: Int8 } }
+
+type Parcel = < Placed { id: Int, by: { name: String } } | Paid Int >

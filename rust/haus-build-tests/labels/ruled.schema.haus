@@ -1,0 +1,13 @@
+// plain.schema.haus with a rule (tests/labels.rs).
+type Label = < >
+  by "three capital letters"
+  where tag is upper*3 otherwise "not a label"
+  ok  EUR
+  bad Eur
+
+type Same = Label
+type Labels = Array Label
+type Box a = { item: a }
+type Boxed = Box Label
+type ByName = Map Label
+type Row = { label: Label, same?: Same, all: Labels, boxed: Boxed, by: ByName, any: < > }

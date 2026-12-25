@@ -77,8 +77,8 @@ fn rejected(result: Result<Value, haus::Error>, fields: &Value) -> Option<String
 /// The place of an error in a value (spec §17 `path`); None for an error in text.
 fn place(e: &haus::Error) -> Option<String> {
     match e {
-        haus::Error::Decode(e) => Some(e.place()),
-        haus::Error::Encode(e) => Some(e.place()),
+        haus::Error::Decode(e) => Some(e.whole_place()),
+        haus::Error::Encode(e) => Some(e.whole_place()),
         _ => None,
     }
 }
@@ -135,13 +135,18 @@ fn import() {
 /// `Ok { json, output }`: reading `json` as self-describing JSON Lines gives
 /// the values `output`. `Err { json, code, path? }`: reading fails with
 /// `code`, at `path` (which starts with the line's index) if it gives one.
+/// `maxTextLength` is the text limit of each line.
 #[test]
 fn json_lines() {
     let failures: Vec<String> = cases("lines.cases.haus")
         .iter()
         .filter_map(|(tag, fields)| {
             let json = text(fields, "json");
-            let read = haus::json::from_haus_json_lines(&json);
+            let mut limits = haus::Limits::default();
+            if let Some(Value::Number(max)) = fields.get("maxTextLength") {
+                limits.max_text_length = max.parse().unwrap();
+            }
+            let read = haus::json::haus_values(json.as_bytes(), limits).collect::<Result<Vec<_>, _>>();
             let failure = match (tag.as_str(), fields.get("output")) {
                 ("Ok", Some(Value::Array(output))) => match read {
                     Ok(v) if v.len() == output.len() && v.iter().zip(output).all(|(a, b)| haus::equals(a, b)) => None,

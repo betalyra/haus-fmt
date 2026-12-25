@@ -163,3 +163,33 @@ expect
 expect Rules.load_hex("02") == Err(BadProgram)
 expect Rules.load_hex("010000") == Ok(Rules.empty)
 expect Rules.load_hex("0100") == Err(BadProgram)
+
+# The rule of a `< >` is checked wherever its type stands: a field, an alias, an array, a generic type and a map.
+code_row : Str, Str, Str, Str, Str -> Str
+code_row = |code, same, all, held, by| "{ code: ${code}, same: ${same}, all: [${all}], held: { item: ${held} }, by: { a: ${by} }, any: Eur }"
+
+code_row_json : Str, Str, Str, Str, Str -> Str
+code_row_json = |code, same, all, held, by| {
+	tag = |t| "{\"_tag\": \"${t}\"}"
+	"{\"code\": ${tag(code)}, \"same\": ${tag(same)}, \"all\": [${tag(all)}], \"held\": {\"item\": ${tag(held)}}, \"by\": {\"a\": ${tag(by)}}, \"any\": ${tag("Eur")}}"
+}
+
+rejected_code : Str -> Str
+rejected_code = |place| "rule-rejected at ${place}: not three capital letters (./ruled#Code)"
+
+expect decoded(code_row("EUR", "EUR", "EUR", "EUR", "EUR"), Ruled.decode_code_row) == "ok"
+expect decoded(code_row("Eur", "EUR", "EUR", "EUR", "EUR"), Ruled.decode_code_row) == rejected_code("$.code")
+expect decoded(code_row("EUR", "Eur", "EUR", "EUR", "EUR"), Ruled.decode_code_row) == rejected_code("$.same")
+expect decoded(code_row("EUR", "EUR", "Eur", "EUR", "EUR"), Ruled.decode_code_row) == rejected_code("$.all[0]")
+expect decoded(code_row("EUR", "EUR", "EUR", "Eur", "EUR"), Ruled.decode_code_row) == rejected_code("$.held.item")
+expect decoded(code_row("EUR", "EUR", "EUR", "EUR", "Eur"), Ruled.decode_code_row) == rejected_code("$.by.a")
+expect from_json(code_row_json("EUR", "EUR", "EUR", "EUR", "EUR"), Ruled.from_json_code_row) == "ok"
+expect from_json(code_row_json("Eur", "EUR", "EUR", "EUR", "EUR"), Ruled.from_json_code_row) == rejected_code("$.code")
+expect from_json(code_row_json("EUR", "Eur", "EUR", "EUR", "EUR"), Ruled.from_json_code_row) == rejected_code("$.same")
+expect from_json(code_row_json("EUR", "EUR", "Eur", "EUR", "EUR"), Ruled.from_json_code_row) == rejected_code("$.all[0]")
+expect from_json(code_row_json("EUR", "EUR", "EUR", "Eur", "EUR"), Ruled.from_json_code_row) == rejected_code("$.held.item")
+expect from_json(code_row_json("EUR", "EUR", "EUR", "EUR", "Eur"), Ruled.from_json_code_row) == rejected_code("$.by.a")
+expect decoded("Eur", Ruled.decode_same_code) == rejected_code("$")
+expect decoded("[EUR, Eur]", Ruled.decode_codes) == rejected_code("$[1]")
+expect decoded("{ item: Eur }", Ruled.decode_held_code) == rejected_code("$.item")
+expect decoded("{ a: Eur }", Ruled.decode_code_by_name) == rejected_code("$.a")

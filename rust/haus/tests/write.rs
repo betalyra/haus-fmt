@@ -47,7 +47,8 @@ fn writes_every_parsed_value_again() {
     for text in ["1".repeat(2500), "0x".to_owned() + &"f".repeat(2490), "1e9000".into()] {
         roundtrip(&text, &raised);
     }
-    let lowered = Limits { max_number_length: 20, max_string_length: 4, max_depth: 2, ..limits };
+    // Formatted as a file, the longest has a line break after its 19 digits.
+    let lowered = Limits { max_number_length: 20, max_text_length: 20, max_depth: 2, ..limits };
     for text in ["0xFFFFFFFFFFFFFFF", "\"abcd\"", "x\"0102\"", "[[1]]", "A { a: [1] }"] {
         roundtrip(text, &lowered);
     }

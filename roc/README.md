@@ -61,6 +61,7 @@ examples/gen.sh
 | `Date`, `Instant`, … (`std/time`) | `StdTime.Date`, `StdTime.Instant`, … (`haus.StdTime`, opaque nominal wrappers over `Str`), checked by their rules (`invalid-time`) |
 | `Uuid` (std/uuid) | `StdUuid.Uuid` (`haus.StdUuid`), checked by its rule |
 | `< >` | `[Bare(Str), Other(Str, List(Value))]`: any variant, kept as it was |
+| a record or variant written inline | structural, with an alias named after its place: `Order.status` is `OrderStatus`; a field or tag that a spread copies has the alias of the place where it is written |
 | `type Pair a = …` | `Pair(a)`, decoded with `decode_pair(v, decode_a)` |
 | `Any` | `Value`: any value, as parsed |
 | `Secret a` | `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`; `.expose()` gives the value; encoders refuse it unless told to reveal it (below) |
@@ -253,8 +254,7 @@ one pass over the text's code points, at most one path per position, with
 its captures; each condition as a flat list of operations on a stack, in
 `I64` (the load checks prove that no operation overflows). Its batch
 runner, for the conformance suite and the differential fuzzer, takes the
-load side from Rust (`rule_compile`, beside `rule_runner` in
-`rust/haus-schema/examples`) and checks every case with `Rules`:
+load side from Rust (`rule_compile` in `rust/haus-build/examples`) and checks every case with `Rules`:
 
 ```sh
 node test-suite/rules/check.ts -- sh roc/scripts/rule-runner.sh

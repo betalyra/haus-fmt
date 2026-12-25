@@ -94,7 +94,7 @@ fn errors_say_where() {
     );
 
     let deep = decode_error::<Person>(&ADA.replace("Node(Leaf, Leaf)", "Node(Leaf, 1)"));
-    assert_eq!(deep.to_string(), ".tree(Node)[1](Node)[1]: expected a variant (Tree), found the number 1");
+    assert_eq!(deep.to_string(), ".tree(Node)[1](Node)[1]: expected a variant (Tree), found a number");
 }
 
 #[test]
@@ -239,8 +239,8 @@ fn secrets_are_refused_unless_revealed_and_errors_inside_name_only_the_secret() 
     {
         assert_eq!(e.to_string(), hidden);
     }
-    // A Map key longer than the string limit, for a reader with small limits.
-    let small = haus::Limits { max_string_length: 5, ..haus::Limits::default() };
+    // A Map longer than the text limit, for a reader with small limits.
+    let small = haus::Limits { max_text_length: 12, ..haus::Limits::default() };
     let e = haus::to_string_with(&vault(Value::array(vec![]).unwrap()), haus::Encoder::new(&small).reveal_secrets());
     assert_eq!(e.unwrap_err().to_string(), hidden);
 }
@@ -276,30 +276,24 @@ fn deep_native_values_fail_at_the_depth_limit() {
 }
 
 #[test]
-fn generated_keys_and_tags_count_against_the_string_limit() {
-    // Written for a reader whose string limit is lower than a tag or key.
-    let limits = |n: usize| haus::Encoder::new(&haus::Limits { max_string_length: n, ..haus::Limits::default() });
-    let (leaf, tree) = (Tree::Leaf, Tree::Node(Box::new(Tree::Leaf), Box::new(Tree::Leaf)));
-    assert!(haus::to_string_with(&leaf, limits(4)).is_ok());
-    assert_eq!(haus::to_string_with(&leaf, limits(3)).unwrap_err().to_string(), "tag longer than 3 characters");
-    assert_eq!(haus::to_string_with(&tree, limits(3)).unwrap_err().to_string(), "tag longer than 3 characters");
-    let item = Item { id: haus::Int::from(1i64), label: String::new() };
-    assert!(haus::to_string_with(&item, limits(5)).is_ok());
-    assert_eq!(haus::to_string_with(&item, limits(4)).unwrap_err().to_string(), ".label: key longer than 4 characters");
-
-    // Schema-based JSON counts them alike, on the haus value; the form's
-    // member names (`_tag`, `values`) don't count.
-    fn json<T: haus::ToJson>(x: &T, n: usize) -> Result<String, String> {
-        let limits = haus::Limits { max_string_length: n, ..haus::Limits::default() };
-        haus::json::to_string_with(x, haus::Encoder::new(&limits)).map_err(|e| e.to_string())
+fn generated_values_count_against_the_text_limit() {
+    // Written for a reader whose text limit is lower than the value's length:
+    // its canonical form's, and the comma and line break after it (spec §7.2).
+    // Schema-based JSON counts the haus value alike.
+    fn check<T: haus::Encode + haus::ToJson>(x: &T) {
+        let n = haus::canonical(&x.encode().unwrap()).len() + 2;
+        let written = |n: usize| {
+            let e = haus::Encoder::new(&haus::Limits { max_text_length: n, ..haus::Limits::default() });
+            [haus::to_string_with(x, e), haus::json::to_string_with(x, e)]
+        };
+        assert!(written(n).iter().all(Result::is_ok));
+        for result in written(n - 1) {
+            assert_eq!(result.unwrap_err().code, haus::ErrorCode::TextTooLong);
+        }
     }
-    assert!(json(&leaf, 4).is_ok() && json(&tree, 4).is_ok());
-    assert_eq!(json(&leaf, 3).unwrap_err(), "tag longer than 3 characters");
-    assert_eq!(json(&tree, 3).unwrap_err(), "tag longer than 3 characters");
-    assert!(json(&item, 5).is_ok());
-    assert_eq!(json(&item, 4).unwrap_err(), ".label: key longer than 4 characters");
+    check(&Tree::Leaf);
+    check(&Tree::Node(Box::new(Tree::Leaf), Box::new(Tree::Leaf)));
+    check(&Item { id: haus::Int::from(1i64), label: String::new() });
     // A record case whose record is a named type.
-    let sized = ByName::Sized(Dims { w: 1, h: None });
-    assert!(json(&sized, 5).is_ok());
-    assert_eq!(json(&sized, 4).unwrap_err(), "tag longer than 4 characters");
+    check(&ByName::Sized(Dims { w: 1, h: None }));
 }

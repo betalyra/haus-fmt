@@ -32,10 +32,10 @@ fn text<'a>(fields: &'a Value, key: &str) -> &'a str {
 /// for a stream), or the error's code and path. A stream is read item by
 /// item (`haus::stream::values`), each decoded before the next is read: an
 /// item's error comes before a later item's syntax error.
-fn decode(schema: &Schema, ty: &str, text: &str) -> Result<Value, (String, String)> {
+fn decode(schema: &Schema, ty: &str, text: &[u8]) -> Result<Value, (String, String)> {
     let definition = schema.definition(ty).unwrap_or_else(|| panic!("no type {ty}"));
     if schema.instance(definition.template).stream {
-        let items = haus::stream::values(text.as_bytes())
+        let items = haus::stream::values(text)
             .enumerate()
             .map(|(i, item)| {
                 let value = item.map_err(|e| match e {
@@ -45,19 +45,28 @@ fn decode(schema: &Schema, ty: &str, text: &str) -> Result<Value, (String, Strin
                 schema
                     .decode_item(ty, i, &value)
                     .map(Decoded::reveal)
-                    .map_err(|e| (e.code.to_string(), e.path_string()))
+                    .map_err(|e| (e.code.to_string(), e.whole_path_string()))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Value::array(items).expect("a few values decoded"))
     } else {
-        let value = haus::from_str::<Value>(text).map_err(|e| {
+        let value = haus::from_str::<Value>(std::str::from_utf8(text).expect("one value is UTF-8")).map_err(|e| {
             let place = match &e {
-                haus::Error::Decode(d) => d.place(),
+                haus::Error::Decode(d) => d.whole_place(),
                 other => format!("{other}"),
             };
             (e.code().map(|c| c.to_string()).unwrap_or_default(), place)
         })?;
-        schema.decode(ty, &value).map(Decoded::reveal).map_err(|e| (e.code.to_string(), e.path_string()))
+        schema.decode(ty, &value).map(Decoded::reveal).map_err(|e| (e.code.to_string(), e.whole_path_string()))
+    }
+}
+
+/// The text of a case: a string, or a byte string for one that isn't UTF-8.
+fn source(fields: &Value) -> Vec<u8> {
+    match fields.get("text") {
+        Some(Value::String(s)) => s.as_bytes().to_vec(),
+        Some(Value::Bytes(b)) => b.to_vec(),
+        _ => panic!("not a case: {}", canonical(fields)),
     }
 }
 
@@ -71,8 +80,8 @@ fn typed_streams() {
         .filter_map(|c| {
             let Value::Variant { tag, args } = c else { panic!("not a case: {}", canonical(c)) };
             let [fields] = args.as_slice() else { panic!("not a case: {}", canonical(c)) };
-            let (ty, source) = (text(fields, "type"), text(fields, "text"));
-            let got = decode(&schema, ty, source);
+            let (ty, source) = (text(fields, "type"), source(fields));
+            let got = decode(&schema, ty, &source);
             let failure = match (tag.as_str(), &got) {
                 ("Ok", Ok(value)) => {
                     let output = fields.get("output").unwrap_or_else(|| panic!("not a case: {}", canonical(c)));
@@ -90,7 +99,7 @@ fn typed_streams() {
                 }
                 _ => panic!("not a case: {}", canonical(c)),
             };
-            failure.map(|why| format!("{tag} {ty} {source:?}: {why}"))
+            failure.map(|why| format!("{tag} {ty} \"{}\": {why}", source.escape_ascii()))
         })
         .collect();
     assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));

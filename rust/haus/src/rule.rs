@@ -12,13 +12,20 @@
 //! type (inside a `Secret`, `invalid-secret`). haus-fmt-schema's check-only
 //! mode (`Schema::check_text`) checks the same value.
 
-use crate::Value;
+use crate::{List, Tag, Text, Value};
 
 /// The rule of one type: a check of the value the schema decoded.
 pub trait Ruled {
     /// The id of the type it checks: `@haus-fmt/money@1#Currency`.
     const ID: &'static str;
     /// Ok if the rule accepts `value`, the value the schema decoded (spec
-    /// §15: the value an encoder writes back); otherwise its message.
-    fn check(value: &Value) -> Result<(), String>;
+    /// §15: the value an encoder writes back); otherwise its message. The
+    /// steps it takes are added to `steps` ([`crate::rules::Program::check`]).
+    fn check(value: &Value, steps: &mut u64) -> Result<(), String>;
+}
+
+/// `tag("text")`, for its rule to check: of any length, which the rule bounds.
+pub(crate) fn tagged(tag: &str, text: &str) -> Value {
+    let text = Value::String(Text::from_checked(text.to_owned()));
+    Value::Variant { tag: Tag::from_valid(tag.to_owned()), args: List::from_checked(vec![text]) }
 }

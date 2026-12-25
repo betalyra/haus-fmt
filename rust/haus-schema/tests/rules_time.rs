@@ -201,7 +201,7 @@ fn length_first() {
     let msg = |ty: &str, t: &str| r.check(ty, t).unwrap_err().message;
     // The other messages are the schema's (test-suite/rules/cases/std-time.batch).
     assert_eq!(msg("TimeZone", &"a".repeat(256)), "longer than 255 characters");
-    assert_eq!(msg("TimeZone", &"a".repeat(16 * 1024 * 1024)), "longer than 255 characters");
+    assert_eq!(msg("TimeZone", &"a".repeat(16_000_000)), "longer than 255 characters");
     assert_eq!(msg("Date", "2026-11-09T"), "longer than 10 characters");
 }
 

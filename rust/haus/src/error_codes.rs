@@ -6,7 +6,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum ErrorCode {
-    /// `invalid-utf8`: The input is not valid UTF-8 (§4): a byte sequence that encodes no character, an overlong form or a surrogate. Also an unpaired surrogate in a string of the language (UTF-16) given to a parser instead of bytes. Reported at: Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. Text is checked before it is parsed (§4), a stream's chunk by chunk as it arrives; a `Stream` checked item by item, in the item it is in (§14). An unpaired surrogate in a string of the language: at it, one column.
+    /// `invalid-utf8`: The input is not valid UTF-8 (§4): a byte sequence that encodes no character, an overlong form or a surrogate. Also an unpaired surrogate in a string of the language (UTF-16) given to a parser instead of bytes. Reported at: Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. A text given whole is checked before it is parsed; in a stream, and in a `Stream` checked item by item, it is an error of the item it stands in, after the items before it (§4, §6). An unpaired surrogate in a string of the language: at it, one column.
     InvalidUtf8,
     /// `version-directive`: The data or schema file starts with a `#haus` version directive (§10, §14): it was written for a later, incompatible edition of haus. Reported at: The `#` (line 1, column 2 after a byte order mark).
     VersionDirective,
@@ -78,21 +78,15 @@ pub enum ErrorCode {
     NumberTooLong,
     /// `exponent-too-large`: A number's exponent is larger than the limit (default 6144), in either direction. A number built in code is measured on its normalized literal when it is built (§11), as for `number-too-long`. Reported at: The literal's first character. In JSON, and building a value in code, as `number-too-long`.
     ExponentTooLarge,
-    /// `string-too-long`: A string or byte string has more characters than the limit (default 16 Mi). Reported at: The opening quote; for a byte string, its `x` (§8). Building a value in code: the constructor, informative (§11).
-    StringTooLong,
-    /// `key-too-long`: A record key has more characters than the string limit (default 16 Mi). Reported at: The key's first character. Building a value in code: the constructor, informative (§11).
-    KeyTooLong,
-    /// `tag-too-long`: A tag has more characters than the string limit (default 16 Mi). Reported at: The tag's first character. Building a value in code: the constructor, informative (§11).
-    TagTooLong,
-    /// `value-too-long`: One top-level value of a haus stream has more characters than the limit (default 64 Mi). A line of JSON Lines has no such limit (§16). Reported at: The start of the value's text: the character after the previous top-level comma, whatever it is (`1,⏎ 1234567`: line 1, column 3, the line break), or the start of the stream, after a byte order mark (column 2).
-    ValueTooLong,
+    /// `text-too-long`: A text has more characters than the text limit (default 16 Mi, §7.2): a haus or JSON text given whole, one value of a stream, or one line of JSON Lines (§16). Strings, keys and tags have no limit of their own. Also a value built in code, by a constructor or by an encoder with a schema, that would be longer than that when written out, such as one whose parts share each other so much that it expands. And a result that would be longer: that of a formatter, or of a writer in the pretty layout, over the text limit (§11, "Sizes"), and any writer's that is too long for one string of the host (§7.1). Reported at: The first character counted: the start of the text (column 2 after a byte order mark), or in a stream the character after the previous top-level comma, whatever it is (`1,⏎ 1234567`: line 1, column 3, the line break). Building a value in code: the constructor, informative (§11). Encoding with a schema: `$`, the value given; `$\[i\]` for the i-th item of a stream encoded (§15). Formatting or writing: the same, `$` or `$\[i\]`.
+    TextTooLong,
     /// `unsupported-depth`: The configured depth limit is above the deepest nesting the binding supports, or isn't a whole number (§7). Raised when the limits are set, not by any input. Reported at: No place: an error of the API that sets the limits.
     UnsupportedDepth,
     /// `not-one-value`: One value was expected (a single document, a type that isn't a `Stream`), and the input holds none or several. Reported at: The end of the input; `$` when decoding with a type.
     NotOneValue,
-    /// `stream-truncated`: In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6). Reported at: The end of the stream.
+    /// `stream-truncated`: In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6). Reported at: The end of the stream. A source that fails is reported with its own error, not this one (§6).
     StreamTruncated,
-    /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace, strings and values a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, … Reported at (informative): The token found, or the end of the file.
+    /// `schema-syntax`: A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace and strings a schema file shares with data files (§14) have the codes they have there, and so has an example beyond a limit (rules.md §8.1): `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, … Any other mistake in an example of a rule, which is then no haus value (`ok T(abc)`), is `schema-syntax`. Reported at (informative): The token found, or the end of the file.
     SchemaSyntax,
     /// `unknown-type`: A type name that is neither defined in the file, imported, nor a prelude type. A type a standard module or official extension has needs its import. Reported at (informative): The type's name where it is used.
     UnknownType,
@@ -124,11 +118,13 @@ pub enum ErrorCode {
     MisplacedStream,
     /// `unguarded-recursion`: A type refers to itself without a record field, array element or variant payload in between (§9.9), so decoding it would consume no input. `Secret` and names don't count as a step. Reported at (informative): A definition in the cycle, at its `type`.
     UnguardedRecursion,
-    /// `growing-recursion`: Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10). Also a schema whose generic types make more instances than the bound a binding documents, at least 10,000 (definitions without parameters don't count, §14). Reported at (informative): The reference on the cycle that passes the parameter in a bigger type.
+    /// `growing-recursion`: Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10). A schema whose types are finite but too many is `schema-too-large`. Reported at (informative): The reference on the cycle that passes the parameter in a bigger type.
     GrowingRecursion,
-    /// `type-too-deep`: Type expressions are nested deeper than the schema parser's limit (128), or a definition's expanded type tree after resolving spreads has more than 65,536 nodes (§14). Reported at (informative): The bracket that opens the first level too deep.
+    /// `type-too-deep`: Type expressions are nested more than 128 levels deep as they are written, or more than 128 `Secret`s stand directly inside each other, through names too (§14). Reported at (informative): The bracket that opens the first level too deep; for `Secret`s, the definition.
     TypeTooDeep,
-    /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string. Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
+    /// `schema-too-large`: What the schema stands for costs more to load than the budget allows (§14, "The compiled schema and its cost"): all its files together, 32 for each entry (a type, a field or case after spreads, those of each instance of a generic type again, a node of a rule's conditions or of a pattern, a run of a character set) plus P × (P + R) for each use of a pattern (rules.md §7.3) is above 2^24. A short schema can be over it: a long chain of records that each spread the one before, a big generic type used with thousands of arguments, a long pattern used many times. Reported at (informative): A definition, an instance or a pattern that brings the cost above the budget; which one may differ.
+    SchemaTooLarge,
+    /// `attribute-arguments`: An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute. Reported at (informative): The attribute's `@`.
     AttributeArguments,
     /// `attribute-twice`: The same attribute twice on one type, field or tag, for an attribute this version defines. One it doesn't define may appear twice, with a warning each (`unknown-attribute`). Reported at (informative): The second attribute's `@`.
     AttributeTwice,
@@ -136,9 +132,9 @@ pub enum ErrorCode {
     AttributeSpace,
     /// `attribute-on-spread`: An attribute on a spread. The fields and tags a spread copies keep their own attributes. Reported at (informative): The attribute's `@`.
     AttributeOnSpread,
-    /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls, a `by` or `otherwise` text that holds a control or bidirectional character, U+2028 or U+2029 after its escapes. Reported in the order of rules.md §8.1. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+    /// `rule-invalid`: A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, a literal with a fraction that isn't compared with a `Decimal`, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls, a `by` or `otherwise` text that holds a control or bidirectional character, U+2028 or U+2029 after its escapes. Reported in the order of rules.md §8.1. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
     RuleInvalid,
-    /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, more than 256 `is` conditions in one clause, more than 32 parameters on a function, more than 4096 runs expanded in one `chars` definition, patterns, expressions or binders nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind, a `by` or `otherwise` text of more than 512 characters, patterns whose load cost in one schema, all its files together, is above 2^24 (rules.md §7.8); also text nested too deep to read (at least 2000 levels). Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+    /// `rule-too-large`: A rule beyond a limit of the rule language (rules.md §7.1), computed when the schema is loaded: a tag clause that takes more than 32 operations for one value, or a case clause more than 64 (a set counts 1 and the logarithm of its elements), a string, tag or number of which rules take more than 64 steps for each character (patterns with many ways open at once, many conditions on one string, or large sets looked up often), a pattern, expression or binder nested more than 128 levels deep as written, an integer capture of more than 18 digits, a `by` or `otherwise` text of more than 512 characters. A schema whose rules cost too much to load, all together, is `schema-too-large`. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
     RuleTooLarge,
     /// `rule-example`: An example of a rule that doesn't hold, found by a tool that runs examples (`haus package check`, `haus check`, editors, the conformance suite; rules.md §10): an `ok` value that doesn't decode as the type, or a `bad` value that doesn't fail with `rule-rejected` at `$` for the type's own rule. A binding's runtime compile doesn't run examples. Reported at (informative): The example.
     RuleExample,
@@ -182,7 +178,7 @@ pub enum ErrorCode {
     CodecUnreachable,
     /// `file-too-large`: A schema file is larger than the tool allows (1 MiB by default). It is not read. Reported at (informative): The import that reaches the file.
     FileTooLarge,
-    /// `too-many-files`: A schema imports more schema files, directly or not, than the tool allows (256 by default, the root included), or a folder of packages has more entries than allowed (4096). Reported at (informative): The import that reaches one file too many, or the folder.
+    /// `too-many-files`: A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together. Reported at (informative): The import that reaches one file or byte too many, or the folder.
     TooManyFiles,
     /// `type-mismatch`: A value of another kind than the type accepts: a string for an `Int`, an array for a record, a tag that isn't `True` or `False` for a `Bool`. Decoders never convert between kinds (§15). Reported at: The value (§15): `$.items\[2\]`. For a std/time type, any value that isn't its tag around one string, at the value (`Date(1)` at `$`).
     TypeMismatch,
@@ -200,7 +196,7 @@ pub enum ErrorCode {
     WrongPayload,
     /// `invalid-time`: A std/time value whose text its type's rule rejects: a day that doesn't exist, a missing offset, a lowercase `t`. The rules are written in the rule language in `spec/std/time.schema.haus`; std/time's types are built in and report this code instead of `rule-rejected` (§15). Reported at: The string: `$\[0\]` for `Date("2026-02-30")`.
     InvalidTime,
-    /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). Reported at: The secret itself, never a place inside it.
+    /// `invalid-secret`: A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only. Reported at: The secret itself, never a place inside it.
     InvalidSecret,
     /// `rule-rejected`: A value its type's shape accepts and the type's rule rejects (rules.md §9): a rule written in the rule language, in any schema file, a package's `schema.haus` too, such as a latitude of 91 for `@haus-fmt/geo`'s `LatLng`. Every schema binding checks rules, always, also in a check-only mode and in schema-based JSON. The error names the type id of the type whose rule it is (`type`); its message is the failing condition's message (rules.md §9.3). A rule rejects the same value whatever codecs the application sets. Reported at: The place of the type whose rule rejects: `$.at` for `{ at: LatLng(91, 0) }`. Inside a `Secret` the error is `invalid-secret`, at the secret, with no type.
     RuleRejected,
@@ -210,12 +206,10 @@ pub enum ErrorCode {
     CannotEncode,
     /// `cyclic-value`: Encoding: a value contains itself, so it has no finite text. Reported at: The place of the value that contains itself, or `$`.
     CyclicValue,
-    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. A binding whose values are plain data, which records no size (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `too-many-nodes` there (§11, "Plain-data values"). Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
+    /// `value-changed`: A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values"). Reported at: `$`: the value given to the writer, the canonical form or the hash; `$\[i\]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$\[0\]`). From `equals` or `compare`: `$`, and the message says which operand.
     ValueChanged,
-    /// `step-budget`: Decoding or encoding took more steps than the input justifies, a sign of a schema doing unbounded work. Bindings MUST bound the work of one decode (§9.8). Reported at: `$`: the whole decode or encode.
+    /// `step-budget`: Decoding or encoding took more steps than any schema that loads can need for the input, 193 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Reported at: `$`: the whole decode or encode.
     StepBudget,
-    /// `too-many-nodes`: A value built in code (not parsed) has a size over the node limit (default 64 Mi, §7): its parts share each other so much that it would expand beyond the limit when written out. Raised when the value is built: by the constructor of the container that goes over the limit (§11), or by an encoder with a schema given objects of the program that share parts (§15). Never by parsing, decoding, the writers, the canonical form, the hash, equality or order. Reported at: Building a value in code: the constructor, informative (§11). Encoding with a schema: `$`, the value given; `$\[i\]` for the i-th item of a stream encoded (§15).
-    TooManyNodes,
     /// `json-syntax`: Text that isn't JSON (RFC 8259): a missing comma or colon, an unquoted name, a trailing comma, a comment, text after the value. Also an empty line in JSON Lines, or a byte order mark at the start of a line after the first. A string that isn't closed, and a bad escape, have the codes of haus text: `unterminated-string`, `invalid-escape`, `invalid-unicode-escape`. Reported at: `$`, with the line and column of the token found or of the end of the text. In JSON Lines, the line: `$\[3\]`.
     JsonSyntax,
     /// `unpaired-surrogate`: A JSON string with half of a UTF-16 surrogate pair, raw or as `\uD800`. I-JSON forbids them, and they are no Unicode characters (§16). Reported at: `$`, with the line and column of the escape's backslash, or of the raw character.
@@ -242,6 +236,10 @@ pub enum ErrorCode {
     UnknownAttribute,
     /// `deprecated`: A hint: the schema or the data uses a type, field or tag marked `@deprecated` (§14). Reported at: In a schema, the type's name where it is used (after `...` for a spread); in data, the field's value or the tagged value: `$.lines\[0\].count`.
     Deprecated,
+    /// `spread-drops-rule`: A warning: a type spreads the cases of a type that has a rule (§14). The spread copies the cases, not the rule, so the new type accepts values that the rule rejects. Reported at: The name after `...`.
+    SpreadDropsRule,
+    /// `uninhabited-type`: A warning: a type that no value has and that leads back to itself (§14): most often because each value would have to hold another one, without end. Reported at: The definition.
+    UninhabitedType,
     /// `unlisted-field`: A hint: a field an open record doesn't list. A reader ignores it, but it may be a typo. Reported at: The field: `$.nmae`. Never inside a `Secret` (§14).
     UnlistedField,
     /// `unlisted-tag`: A hint: a tag an open variant doesn't list. A reader keeps it as an unknown value, but it may be a typo. Reported at: The variant. Never inside a `Secret` (§14).
@@ -282,7 +280,7 @@ impl ErrorCategory {
 
 impl ErrorCode {
     /// Every code, in the catalogue's order.
-    pub const ALL: [ErrorCode; 121] = [
+    pub const ALL: [ErrorCode; 120] = [
         ErrorCode::InvalidUtf8,
         ErrorCode::VersionDirective,
         ErrorCode::ExpectedValue,
@@ -319,10 +317,7 @@ impl ErrorCode {
         ErrorCode::NestingTooDeep,
         ErrorCode::NumberTooLong,
         ErrorCode::ExponentTooLarge,
-        ErrorCode::StringTooLong,
-        ErrorCode::KeyTooLong,
-        ErrorCode::TagTooLong,
-        ErrorCode::ValueTooLong,
+        ErrorCode::TextTooLong,
         ErrorCode::UnsupportedDepth,
         ErrorCode::NotOneValue,
         ErrorCode::StreamTruncated,
@@ -344,6 +339,7 @@ impl ErrorCode {
         ErrorCode::UnguardedRecursion,
         ErrorCode::GrowingRecursion,
         ErrorCode::TypeTooDeep,
+        ErrorCode::SchemaTooLarge,
         ErrorCode::AttributeArguments,
         ErrorCode::AttributeTwice,
         ErrorCode::AttributeSpace,
@@ -387,7 +383,6 @@ impl ErrorCode {
         ErrorCode::CyclicValue,
         ErrorCode::ValueChanged,
         ErrorCode::StepBudget,
-        ErrorCode::TooManyNodes,
         ErrorCode::JsonSyntax,
         ErrorCode::UnpairedSurrogate,
         ErrorCode::HausJsonForm,
@@ -401,6 +396,8 @@ impl ErrorCode {
         ErrorCode::NoJsonForm,
         ErrorCode::UnknownAttribute,
         ErrorCode::Deprecated,
+        ErrorCode::SpreadDropsRule,
+        ErrorCode::UninhabitedType,
         ErrorCode::UnlistedField,
         ErrorCode::UnlistedTag,
         ErrorCode::UnusedCodec,
@@ -445,10 +442,7 @@ impl ErrorCode {
             ErrorCode::NestingTooDeep => "nesting-too-deep",
             ErrorCode::NumberTooLong => "number-too-long",
             ErrorCode::ExponentTooLarge => "exponent-too-large",
-            ErrorCode::StringTooLong => "string-too-long",
-            ErrorCode::KeyTooLong => "key-too-long",
-            ErrorCode::TagTooLong => "tag-too-long",
-            ErrorCode::ValueTooLong => "value-too-long",
+            ErrorCode::TextTooLong => "text-too-long",
             ErrorCode::UnsupportedDepth => "unsupported-depth",
             ErrorCode::NotOneValue => "not-one-value",
             ErrorCode::StreamTruncated => "stream-truncated",
@@ -470,6 +464,7 @@ impl ErrorCode {
             ErrorCode::UnguardedRecursion => "unguarded-recursion",
             ErrorCode::GrowingRecursion => "growing-recursion",
             ErrorCode::TypeTooDeep => "type-too-deep",
+            ErrorCode::SchemaTooLarge => "schema-too-large",
             ErrorCode::AttributeArguments => "attribute-arguments",
             ErrorCode::AttributeTwice => "attribute-twice",
             ErrorCode::AttributeSpace => "attribute-space",
@@ -513,7 +508,6 @@ impl ErrorCode {
             ErrorCode::CyclicValue => "cyclic-value",
             ErrorCode::ValueChanged => "value-changed",
             ErrorCode::StepBudget => "step-budget",
-            ErrorCode::TooManyNodes => "too-many-nodes",
             ErrorCode::JsonSyntax => "json-syntax",
             ErrorCode::UnpairedSurrogate => "unpaired-surrogate",
             ErrorCode::HausJsonForm => "haus-json-form",
@@ -527,6 +521,8 @@ impl ErrorCode {
             ErrorCode::NoJsonForm => "no-json-form",
             ErrorCode::UnknownAttribute => "unknown-attribute",
             ErrorCode::Deprecated => "deprecated",
+            ErrorCode::SpreadDropsRule => "spread-drops-rule",
+            ErrorCode::UninhabitedType => "uninhabited-type",
             ErrorCode::UnlistedField => "unlisted-field",
             ErrorCode::UnlistedTag => "unlisted-tag",
             ErrorCode::UnusedCodec => "unused-codec",
@@ -572,10 +568,7 @@ impl ErrorCode {
             ErrorCode::NestingTooDeep => ErrorCategory::Limits,
             ErrorCode::NumberTooLong => ErrorCategory::Limits,
             ErrorCode::ExponentTooLarge => ErrorCategory::Limits,
-            ErrorCode::StringTooLong => ErrorCategory::Limits,
-            ErrorCode::KeyTooLong => ErrorCategory::Limits,
-            ErrorCode::TagTooLong => ErrorCategory::Limits,
-            ErrorCode::ValueTooLong => ErrorCategory::Limits,
+            ErrorCode::TextTooLong => ErrorCategory::Limits,
             ErrorCode::UnsupportedDepth => ErrorCategory::Limits,
             ErrorCode::NotOneValue => ErrorCategory::Streams,
             ErrorCode::StreamTruncated => ErrorCategory::Streams,
@@ -597,6 +590,7 @@ impl ErrorCode {
             ErrorCode::UnguardedRecursion => ErrorCategory::SchemaFiles,
             ErrorCode::GrowingRecursion => ErrorCategory::SchemaFiles,
             ErrorCode::TypeTooDeep => ErrorCategory::SchemaFiles,
+            ErrorCode::SchemaTooLarge => ErrorCategory::SchemaFiles,
             ErrorCode::AttributeArguments => ErrorCategory::SchemaFiles,
             ErrorCode::AttributeTwice => ErrorCategory::SchemaFiles,
             ErrorCode::AttributeSpace => ErrorCategory::SchemaFiles,
@@ -640,7 +634,6 @@ impl ErrorCode {
             ErrorCode::CyclicValue => ErrorCategory::Decoding,
             ErrorCode::ValueChanged => ErrorCategory::Decoding,
             ErrorCode::StepBudget => ErrorCategory::Decoding,
-            ErrorCode::TooManyNodes => ErrorCategory::Decoding,
             ErrorCode::JsonSyntax => ErrorCategory::Json,
             ErrorCode::UnpairedSurrogate => ErrorCategory::Json,
             ErrorCode::HausJsonForm => ErrorCategory::Json,
@@ -654,6 +647,8 @@ impl ErrorCode {
             ErrorCode::NoJsonForm => ErrorCategory::Json,
             ErrorCode::UnknownAttribute => ErrorCategory::Hints,
             ErrorCode::Deprecated => ErrorCategory::Hints,
+            ErrorCode::SpreadDropsRule => ErrorCategory::Hints,
+            ErrorCode::UninhabitedType => ErrorCategory::Hints,
             ErrorCode::UnlistedField => ErrorCategory::Hints,
             ErrorCode::UnlistedTag => ErrorCategory::Hints,
             ErrorCode::UnusedCodec => ErrorCategory::Hints,
@@ -699,10 +694,7 @@ impl ErrorCode {
             ErrorCode::NestingTooDeep => "Flatten the data, or raise the depth limit if you trust the input.",
             ErrorCode::NumberTooLong => "Write a shorter number (a `String` or `Bytes` for very long data), or raise the number length limit.",
             ErrorCode::ExponentTooLarge => "Write a number with a smaller exponent, or raise the exponent limit.",
-            ErrorCode::StringTooLong => "Split the string, or raise the string length limit.",
-            ErrorCode::KeyTooLong => "Use a shorter key, or raise the string length limit.",
-            ErrorCode::TagTooLong => "Use a shorter tag, or raise the string length limit.",
-            ErrorCode::ValueTooLong => "Send smaller values, or raise the value length limit.",
+            ErrorCode::TextTooLong => "Read a long file of many values with a stream reader, send smaller values, or raise the text limit where the reader accepts it. For formatted text, use a smaller indent, or the compact or minimised layout.",
             ErrorCode::UnsupportedDepth => "Configure a depth limit within the binding's documented maximum.",
             ErrorCode::NotOneValue => "Give exactly one value, or read the input as a stream.",
             ErrorCode::StreamTruncated => "End every value with a comma, or check that the stream wasn't cut off.",
@@ -724,12 +716,13 @@ impl ErrorCode {
             ErrorCode::UnguardedRecursion => "Put the recursion inside a record field, array element or variant payload.",
             ErrorCode::GrowingRecursion => "Refer to the type inside itself with exactly its own parameters.",
             ErrorCode::TypeTooDeep => "Name the inner types with definitions of their own.",
-            ErrorCode::AttributeArguments => "Give the attribute only the arguments it takes: `@deprecated` takes none, or one string.",
+            ErrorCode::SchemaTooLarge => "Copy fewer fields by spreads (put the shared record in a field instead), use fewer instances of big generic types, or shorten the patterns.",
+            ErrorCode::AttributeArguments => "Give the attribute only the arguments it takes: `@deprecated` takes none, or one short string.",
             ErrorCode::AttributeTwice => "Keep one of them.",
             ErrorCode::AttributeSpace => "Write the parenthesis right after the attribute's name, without a space.",
             ErrorCode::AttributeOnSpread => "Put the attribute on the fields or tags in the spread type.",
             ErrorCode::RuleInvalid => "Change the rule as the message says; for an ambiguous pattern, restructure it so that the text the message gives has one reading.",
-            ErrorCode::RuleTooLarge => "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.",
+            ErrorCode::RuleTooLarge => "Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit.",
             ErrorCode::RuleExample => "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects.",
             ErrorCode::UnknownModule => "Fix the module's name; a former standard module is now a package, which the message names.",
             ErrorCode::UnknownImport => "Import a type the module defines; the message lists them.",
@@ -751,7 +744,7 @@ impl ErrorCode {
             ErrorCode::PackageWrapper => "Fix the file so that its package manager can read it.",
             ErrorCode::CodecUnreachable => "Give the codec's type a place of its own (a field), or decode the outer type yourself; the message names where the type occurs.",
             ErrorCode::FileTooLarge => "Split the schema into several files, or raise the limit if you trust the file.",
-            ErrorCode::TooManyFiles => "Import fewer files.",
+            ErrorCode::TooManyFiles => "Import fewer or smaller files, or raise the limit if you trust them.",
             ErrorCode::TypeMismatch => "Write a value of the expected type; the message says which.",
             ErrorCode::NotAnInteger => "Write the integer without a fraction or exponent.",
             ErrorCode::OutOfRange => "Write a value within the range, or use a larger type (`Int`, `Float64`, `Decimal`).",
@@ -766,8 +759,7 @@ impl ErrorCode {
             ErrorCode::CannotEncode => "Pass a value of the host type the binding documents for the type. For a secret, encode with `revealSecrets` if the program means to write it.",
             ErrorCode::CyclicValue => "Break the cycle before encoding.",
             ErrorCode::ValueChanged => "Don't change a value after it is built: build a new one from its parts.",
-            ErrorCode::StepBudget => "Simplify the schema, or raise the step limit if the work is expected.",
-            ErrorCode::TooManyNodes => "Build a value whose parts share each other less, or raise the limit where the binding lets you.",
+            ErrorCode::StepBudget => "Change the composed decoder so that it decodes each value once; if there is none, report the bug to the binding.",
             ErrorCode::JsonSyntax => "Write valid JSON; the message says what was expected.",
             ErrorCode::UnpairedSurrogate => "Write both halves of the surrogate pair, or the character itself.",
             ErrorCode::HausJsonForm => "Write the envelope with one of the forms of §16.2 in `_value`: a string, an array, or an object with `_num`, `_bytes`, `_rec`, or `_tag` (and `_args`). For ordinary JSON, read it with a schema or import it instead.",
@@ -781,6 +773,8 @@ impl ErrorCode {
             ErrorCode::NoJsonForm => "Rename the field, or use self-describing JSON.",
             ErrorCode::UnknownAttribute => "Check the spelling; attributes of a later version are fine.",
             ErrorCode::Deprecated => "Use what the deprecation note says instead.",
+            ErrorCode::SpreadDropsRule => "Use the type in a payload (`closed < Tcp Port | Socket String >`), or write a rule for the new type.",
+            ErrorCode::UninhabitedType => "Make the field or payload that leads back to the type optional (`next?: Node`), or a `Maybe`.",
             ErrorCode::UnlistedField => "Fix the spelling, add the field to the schema, or leave it if it is meant for newer readers.",
             ErrorCode::UnlistedTag => "Fix the spelling, add the tag to the schema, or leave it if it is meant for newer readers.",
             ErrorCode::UnusedCodec => "Fix the codec's id: the package's name and major version, and the type's name, as the schema imports them.",

@@ -1,5 +1,4 @@
-// A tag clause in an imported file: `< >` is an alias in Rust (haus::AnyTag),
-// so its uses check its rule.
+// A tag clause in an imported file: in Rust, a struct around haus::AnyTag.
 type Code = < >
   by "three capital letters"
   where tag is upper*3 otherwise "not a code"

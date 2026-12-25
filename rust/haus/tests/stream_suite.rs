@@ -15,11 +15,14 @@ use std::path::PathBuf;
 type Outcome = Result<Vec<Value>, String>;
 
 struct Case {
-    text: String,
+    /// UTF-8, but where the case gives a byte string.
+    text: Vec<u8>,
     max_value_length: usize,
     strict: bool,
     result: Outcome,
-    /// The values of the text parsed whole, where the case gives them.
+    /// The values given before the error, where the case says them.
+    before: Option<Vec<Value>>,
+    /// What parsing the text whole gives, where the case says it.
     whole: Option<Outcome>,
 }
 
@@ -35,11 +38,18 @@ fn outcome(v: &Value) -> Option<Outcome> {
     }
 }
 
+/// The text of a case: a string, or a byte string for one that isn't UTF-8.
+fn text(v: &Value) -> Vec<u8> {
+    match v.get("text") {
+        Some(Value::String(text)) => text.as_bytes().to_vec(),
+        Some(Value::Bytes(text)) => text.to_vec(),
+        _ => panic!("not a case: {}", canonical(v)),
+    }
+}
+
 fn case(v: &Value) -> Case {
     let fail = || panic!("not a case: {}", canonical(v));
-    let (Some(Value::String(text)), Some(Value::Number(max))) = (v.get("text"), v.get("maxValueLength")) else {
-        fail()
-    };
+    let Some(Value::Number(max)) = v.get("maxValueLength") else { fail() };
     let Some(mut result) = v.get("result").and_then(outcome) else { fail() };
     // `line` and `column`, both or neither: where the error is, for every split.
     match (v.get("line"), v.get("column"), &mut result) {
@@ -51,7 +61,8 @@ fn case(v: &Value) -> Case {
     }
     let whole = v.get("whole").map(|w| outcome(w).unwrap_or_else(|| fail()));
     let strict = matches!(v.get("strict"), Some(Value::Variant { tag, .. }) if tag == "True");
-    Case { text: text.to_string(), max_value_length: max.parse().unwrap(), strict, result, whole }
+    let before = v.get("before").map(|b| b.as_array().unwrap_or_else(|| fail()).to_vec());
+    Case { text: text(v), max_value_length: max.parse().unwrap(), strict, result, before, whole }
 }
 
 /// The error's code, with its place if the case gives one.
@@ -75,28 +86,41 @@ fn cases() -> Vec<Case> {
     suite_file("limits.cases.haus").iter().map(case).collect()
 }
 
-fn read(c: &Case, chunks: &[&str]) -> Outcome {
-    let options = Options { max_value_length: c.max_value_length, require_terminator: c.strict, ..Options::default() };
+/// The values read, and the error after them, if there is one.
+fn read(c: &Case, chunks: &[&[u8]]) -> (Vec<Value>, Option<String>) {
+    let limits = haus::Limits { max_text_length: c.max_value_length, ..haus::Limits::default() };
+    let options = Options { limits, require_terminator: c.strict };
     let mut reader = Reader::new(options);
     let mut values = Vec::new();
     for chunk in chunks {
-        values.extend(reader.push(chunk.as_bytes()).map_err(|e| error_of(c, e))?);
+        match reader.push(chunk) {
+            Ok(more) => values.extend(more),
+            Err(e) => return (values, Some(error_of(c, e))),
+        }
     }
-    values.extend(reader.finish().map_err(|e| error_of(c, e))?);
-    Ok(values)
+    match reader.finish() {
+        Ok(more) => (values.into_iter().chain(more).collect(), None),
+        Err(e) => (values, Some(error_of(c, e))),
+    }
 }
 
-/// Whole, one character at a time, and in two pieces split at every character boundary.
-fn splits(text: &str) -> Vec<(String, Vec<&str>)> {
-    let by_char = text.char_indices().map(|(i, c)| &text[i..i + c.len_utf8()]).collect();
-    let mut out = vec![("whole".to_string(), vec![text]), ("by character".to_string(), by_char)];
-    out.extend(text.char_indices().map(|(i, _)| (format!("split at byte {i}"), vec![&text[..i], &text[i..]])));
-    out
+/// Whole, one character at a time, and in two pieces split at every byte.
+fn splits(text: &[u8]) -> Vec<(String, Vec<&[u8]>)> {
+    let characters = match std::str::from_utf8(text) {
+        Ok(text) => text.split_inclusive(|_| true).map(str::as_bytes).collect(),
+        Err(_) => text.chunks(1).collect(),
+    };
+    let halves = (0..=text.len()).map(|i| (format!("split at byte {i}"), vec![&text[..i], &text[i..]]));
+    [("whole".to_owned(), vec![text]), ("by character".to_owned(), characters)].into_iter().chain(halves).collect()
+}
+
+fn all_same(a: &[Value], b: &[Value]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equals(x, y))
 }
 
 fn same(got: &Outcome, want: &Outcome) -> bool {
     match (got, want) {
-        (Ok(a), Ok(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| equals(x, y)),
+        (Ok(a), Ok(b)) => all_same(a, b),
         (Err(a), Err(b)) => a == b,
         _ => false,
     }
@@ -111,10 +135,21 @@ fn stream_suite() {
     let mut failures = Vec::new();
     for c in &cases {
         for (how, chunks) in splits(&c.text) {
-            let got = read(c, &chunks);
-            if !same(&got, &c.result) {
-                let shown = got.map(|vs| vs.iter().map(canonical).collect::<Vec<_>>());
-                failures.push(format!("{:?} max {} strict {}, {how}: {shown:?}", c.text, c.max_value_length, c.strict));
+            let (values, error) = read(c, &chunks);
+            let pass = match (&c.result, &error) {
+                (Ok(want), None) => all_same(&values, want),
+                (Err(want), Some(error)) => {
+                    want == error && c.before.as_ref().is_none_or(|before| all_same(&values, before))
+                }
+                _ => false,
+            };
+            if !pass {
+                let shown: Vec<String> = values.iter().map(canonical).collect();
+                let text = c.text.escape_ascii();
+                failures.push(format!(
+                    "\"{text}\" max {} strict {}, {how}: {shown:?}, {error:?}",
+                    c.max_value_length, c.strict
+                ));
             }
         }
     }
@@ -130,10 +165,10 @@ fn parsed_whole() {
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|(c, want)| {
-            let got: Outcome = haus::parse(&c.text).map_err(|e| e.code.to_string());
+            let got: Outcome = haus::parse_bytes(&c.text).map_err(|e| e.code.to_string());
             (!same(&got, want)).then(|| {
                 let shown = got.map(|vs| vs.iter().map(canonical).collect::<Vec<_>>());
-                format!("{:?} parsed whole: {shown:?}", c.text)
+                format!("\"{}\" parsed whole: {shown:?}", c.text.escape_ascii())
             })
         })
         .collect();
@@ -149,16 +184,17 @@ fn single_documents() {
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|c| {
-            let (Some(Value::String(text)), Some(Value::Variant { tag, args })) = (c.get("text"), c.get("result"))
-            else {
-                panic!("not a case: {}", canonical(c))
-            };
+            let Some(Value::Variant { tag, args }) = c.get("result") else { panic!("not a case: {}", canonical(c)) };
+            let source = text(c);
             let want: Result<Value, String> = match (tag.as_str(), args.as_slice()) {
                 ("Ok", [value]) => Ok(value.clone()),
                 ("Err", [Value::String(code)]) => Err(code.to_string()),
                 _ => panic!("not a case: {}", canonical(c)),
             };
-            let got = haus::from_str::<Value>(text);
+            let got = match std::str::from_utf8(&source) {
+                Ok(text) => haus::from_str::<Value>(text),
+                Err(_) => haus::parse_bytes(&source).map(|_| Value::from(false)).map_err(haus::Error::from),
+            };
             let pass = match (&got, &want) {
                 (Ok(a), Ok(b)) => equals(a, b),
                 (Err(e), Err(code)) => e.code().map(|c| c.as_str()) == Some(code.as_str()),
@@ -166,7 +202,7 @@ fn single_documents() {
             };
             (!pass).then(|| {
                 let shown = got.as_ref().map(canonical).map_err(|e| format!("{:?} ({e})", e.code()));
-                format!("{text:?}: {shown:?}, expected {:?}", want.as_ref().map(canonical))
+                format!("\"{}\": {shown:?}, expected {:?}", source.escape_ascii(), want.as_ref().map(canonical))
             })
         })
         .collect();

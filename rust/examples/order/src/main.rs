@@ -17,7 +17,7 @@ mod typed {
 const ORDER: &str = include_str!("../../../../examples/order.haus");
 
 fn main() -> Result<(), haus::Error> {
-    // Without codecs: Money is haus_money::Money(Decimal, AnyTag).
+    // Without codecs: Money is haus_money::Money(Decimal, Currency).
     let plain: plain::Root = haus::from_str(ORDER)?;
     let haus_money::Money(amount, currency) = &plain.total;
     println!("plain:  {} pays {} {currency}", plain.customer.0, amount.as_str());

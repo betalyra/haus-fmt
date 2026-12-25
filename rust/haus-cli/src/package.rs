@@ -467,7 +467,7 @@ impl Package<'_> {
                 Err(_) => unreadable("it is not UTF-8 text"),
             },
             Opened::NotRegular => refused(ErrorCode::PackagePath, "is a symbolic link or not a regular file"),
-            Opened::TooLarge(_) => refused(ErrorCode::FileTooLarge, "has more than 1 MiB"),
+            Opened::TooLarge(_) | Opened::TooMany(_) => refused(ErrorCode::FileTooLarge, "has more than 1 MiB"),
             Opened::Failed(e) => unreadable(&output::escaped(&e)),
         };
         self.report(problem, file, None);

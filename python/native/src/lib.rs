@@ -13,12 +13,14 @@
 mod build;
 mod model;
 mod schema;
+mod string_limit;
 mod write;
 
 use model::{Obj, model};
 use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
+use string_limit::limits;
 
 /// Texts at least this long are parsed without holding the GIL.
 const DETACH_AT: usize = 16 * 1024;
@@ -66,20 +68,6 @@ impl<'py> Source<'py> {
     }
 }
 
-/// The limits of the Rust parser for those of a `haus.Limits`: the same, but
-/// a depth of at most the Rust parser's maximum, 256 (deeper text falls back
-/// to the pure code, which reads up to 512 levels).
-fn limits(max_depth: usize, max_number_length: usize, max_exponent: u64, max_string_length: usize) -> haus::Limits {
-    haus::Limits {
-        max_depth: max_depth.min(haus::MAX_SUPPORTED_DEPTH),
-        max_number_length,
-        // u64::MAX is no limit in Rust: one less is the largest that is one.
-        max_exponent: max_exponent.min(u64::MAX - 1),
-        max_string_length,
-        ..haus::Limits::default()
-    }
-}
-
 /// Runs `f` on the text, without the GIL if the text is long.
 fn on_text<T: Send>(py: Python<'_>, text: &str, f: impl FnOnce(&str) -> T + Send) -> T {
     if text.len() >= DETACH_AT { py.detach(|| f(text)) } else { f(text) }
@@ -98,8 +86,9 @@ fn parse<'py>(
     let m = model(py)?;
     let Some(source) = Source::of(text) else { return Ok(None) };
     let Some(src) = source.text() else { return Ok(None) };
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
-    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else { return Ok(None) };
+    let limits = limits(max_depth, max_number_length, max_exponent);
+    let values = on_text(py, src, |src| string_limit::parse(src, &limits, max_string_length));
+    let Some(values) = values else { return Ok(None) };
     build::Builder::new(py, m).list(&values).map(Some)
 }
 
@@ -131,9 +120,11 @@ fn format(
         indent,
         width,
         stream,
-        limits: limits(max_depth, max_number_length, max_exponent, max_string_length),
+        limits: limits(max_depth, max_number_length, max_exponent),
     };
-    on_text(py, src, |src| haus::format(src, &options).ok())
+    on_text(py, src, |src| {
+        haus::format(src, &options).ok().filter(|_| string_limit::text_fits(src, &options.limits, max_string_length))
+    })
 }
 
 /// `haus.has_comments`, or None.
@@ -148,8 +139,10 @@ fn has_comments(
 ) -> Option<bool> {
     let source = Source::of(text)?;
     let src = source.text()?;
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
-    on_text(py, src, |src| haus::has_comments(src, &limits).ok())
+    let limits = limits(max_depth, max_number_length, max_exponent);
+    on_text(py, src, |src| {
+        haus::has_comments(src, &limits).ok().filter(|_| string_limit::text_fits(src, &limits, max_string_length))
+    })
 }
 
 /// `haus.canonical`, or None.
@@ -218,8 +211,9 @@ fn schema_parse<'py>(
     let m = model(py)?;
     let Some(source) = Source::of(text) else { return Ok(None) };
     let Some(src) = source.text() else { return Ok(None) };
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
-    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else { return Ok(None) };
+    let limits = limits(max_depth, max_number_length, max_exponent);
+    let values = on_text(py, src, |src| string_limit::parse(src, &limits, max_string_length));
+    let Some(values) = values else { return Ok(None) };
     let [root] = values.as_slice() else { return Ok(None) };
     schema::run(py, m, plan.get(), schema::Val::R(root), limits.max_depth as u64, max_nodes, max_steps)
 }

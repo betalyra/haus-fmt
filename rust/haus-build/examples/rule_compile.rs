@@ -5,7 +5,7 @@
 //! the compiled rules for the Roc runner (roc/rules-runner) to check every
 //! case with the Roc rule engine (roc/package/Rules.roc).
 //!
-//!   cargo build --release -p haus-fmt-schema --example rule_compile
+//!   cargo build --release -p haus-fmt-build --example rule_compile
 //!   target/release/examples/rule_compile DIR N | roc-rule-runner DIR N
 //!
 //! For each k in 0…N−1 (five digits, 00000), it reads DIR/k.rules (and
@@ -14,7 +14,7 @@
 //!
 //! - `Failed("CODE")`: the file doesn't load, with the code of its first error;
 //! - `Loaded { program: x"…", types: { T: Some(0), U: None }, schema: … }`:
-//!   the program (`haus::rules::Program::to_bytes`) and, for each type of the
+//!   the program (`haus_build::roc::rules_bytes`) and, for each type of the
 //!   file, the index of its rule in it. `schema` is for `=TYPE` lines, which
 //!   decode a whole value: `NotNeeded` when the cases have none,
 //!   `Unresolved("CODE")` when the file's types don't resolve (core §14), or
@@ -24,16 +24,17 @@
 //!
 //! Exit status 0 unless the input can't be read.
 
-use haus::{ByteString, Limits, Value};
+use haus::{ByteString, ErrorCode, Limits, Value};
+use haus_build::roc::rules_bytes;
 use haus_schema::rulelang::batch;
-use haus_schema::{InstanceId, Payload, Record, Schema, Type};
+use haus_schema::{InstanceId, Payload, Record, Schema, Type, TypeId};
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::Path;
 
 /// No limit on what is written: the Roc runner reads it with limits as large.
 fn unlimited() -> Limits {
-    Limits { max_string_length: usize::MAX, max_nodes: usize::MAX, ..Limits::default() }
+    Limits { max_text_length: usize::MAX, ..Limits::default() }
 }
 
 fn text(s: &str) -> Value {
@@ -79,18 +80,23 @@ fn compile(rules: &[u8], cases: &str) -> Value {
         Err((code, _)) => return tag("Failed", vec![text(code.as_str())]),
     };
     let compiled = loaded.compiled();
-    let types = compiled.types.iter().map(|(name, index)| (name.clone(), option(*index))).collect();
+    // As haus-gen: a rule the Roc rule engine can't check is an error.
+    let Ok(program) = compiled.map(rules_bytes).transpose() else {
+        return tag("Failed", vec![text(ErrorCode::RuleTooLarge.as_str())]);
+    };
+    let rule_of = |name: &str| option(compiled.and_then(|c| c.rule_of(name)));
+    let types = loaded.types().map(|name| (name.to_owned(), rule_of(name))).collect::<HashMap<_, _>>();
     let whole = cases.lines().any(|l| l.starts_with('='));
     let schema = match whole {
         false => tag("NotNeeded", vec![]),
-        true => match Schema::parse(source) {
-            Ok(schema) => resolved(&schema),
-            Err(e) => tag("Unresolved", vec![text(e.code().map_or("schema-syntax", |c| c.as_str()))]),
+        true => match loaded.schema() {
+            Ok(schema) => resolved(schema),
+            Err(code) => tag("Unresolved", vec![text(code.as_str())]),
         },
     };
     let fields = vec![
-        ("program".to_owned(), bytes(compiled.program.to_bytes())),
-        ("types".to_owned(), record(types)),
+        ("program".to_owned(), bytes(program.unwrap_or_default())),
+        ("types".to_owned(), record(types.into_iter().collect())),
         ("schema".to_owned(), schema),
     ];
     tag("Loaded", vec![record(fields)])
@@ -100,22 +106,20 @@ fn compile(rules: &[u8], cases: &str) -> Value {
 fn resolved(schema: &Schema) -> Value {
     let file = &schema.files()[0];
     let rules = file.rules();
-    let program = rules.map(|c| c.program.to_bytes()).unwrap_or_default();
-    let mut instances = Instances { index: HashMap::new(), order: vec![] };
-    let named = file.definitions().iter().map(|d| (d.name.clone(), number(instances.of(d.template)))).collect();
+    let program = rules.and_then(|c| rules_bytes(c).ok()).unwrap_or_default();
+    let mut instances = Instances { schema, index: HashMap::new(), order: vec![] };
+    // A value is decoded with a type without parameters only.
+    let plain = || file.definitions().iter().filter(|d| d.params.is_empty());
+    let named = plain().map(|d| (d.name.to_string(), number(instances.of(d.template)))).collect();
     // The rule of each own type without parameters, by its template.
-    let ruled: HashMap<InstanceId, u32> = file
-        .definitions()
-        .iter()
-        .filter(|d| d.params.is_empty())
-        .filter_map(|d| Some((d.template, rules?.rule_of(&d.name)??)))
-        .collect();
+    let ruled: HashMap<InstanceId, u32> =
+        plain().filter_map(|d| Some((d.template, rules?.rule_of(&d.name)?))).collect();
     let mut out = vec![];
     // The list grows as the types are written: each named type once.
     while out.len() < instances.order.len() {
         let id = instances.order[out.len()];
         let instance = schema.instance(id);
-        let body = instances.ty(&instance.body);
+        let body = instances.ty(instance.body);
         out.push(record(vec![
             ("id".to_owned(), text(&instance.id)),
             ("rule".to_owned(), option(ruled.get(&id).copied())),
@@ -131,12 +135,13 @@ fn resolved(schema: &Schema) -> Value {
 }
 
 /// The named types written so far, each with its index.
-struct Instances {
+struct Instances<'s> {
+    schema: &'s Schema,
     index: HashMap<InstanceId, usize>,
     order: Vec<InstanceId>,
 }
 
-impl Instances {
+impl Instances<'_> {
     fn of(&mut self, id: InstanceId) -> usize {
         *self.index.entry(id).or_insert_with(|| {
             self.order.push(id);
@@ -148,15 +153,15 @@ impl Instances {
     /// `Array(T)`, `Map(T)`, `Maybe(T)`, `Secret(T)`, `Record(closed, [Field(key,
     /// optional, T), …])`, `Variant(open, [Case(tag, payload), …])` with the
     /// payload `NoPayload`, `RecordCase(Record(…))`, `Named(T)` or `Args([T, …])`,
-    /// `Ref(i)` for a named type, `Param("a")`.
-    fn ty(&mut self, t: &Type) -> Value {
-        match t {
+    /// `Ref(i)` for a named type.
+    fn ty(&mut self, t: TypeId) -> Value {
+        match self.schema.ty(t) {
             Type::Builtin(b) => tag(b.name(), vec![]),
             Type::Time(name) => tag("Time", vec![text(name)]),
-            Type::Array(a) => tag("Array", vec![self.ty(a)]),
-            Type::Map(a) => tag("Map", vec![self.ty(a)]),
-            Type::Maybe(a) => tag("Maybe", vec![self.ty(a)]),
-            Type::Secret(a) => tag("Secret", vec![self.ty(a)]),
+            Type::Array(a) => tag("Array", vec![self.ty(*a)]),
+            Type::Map(a) => tag("Map", vec![self.ty(*a)]),
+            Type::Maybe(a) => tag("Maybe", vec![self.ty(*a)]),
+            Type::Secret(a) => tag("Secret", vec![self.ty(*a)]),
             Type::Record(r) => self.record(r),
             Type::Variant(v) => {
                 let cases = v
@@ -165,10 +170,12 @@ impl Instances {
                     .map(|c| {
                         let payload = match &c.payload {
                             Payload::None => tag("NoPayload", vec![]),
-                            Payload::Record(r) => tag("RecordCase", vec![self.record(r)]),
-                            Payload::Named(t) => tag("Named", vec![self.ty(t)]),
+                            Payload::Record(t) => match self.schema.ty(*t) {
+                                Type::Record(r) => tag("RecordCase", vec![self.record(r)]),
+                                _ => tag("Named", vec![self.ty(*t)]),
+                            },
                             Payload::Positional(ts) => {
-                                tag("Args", vec![array(ts.iter().map(|t| self.ty(t)).collect())])
+                                tag("Args", vec![array(ts.iter().map(|t| self.ty(*t)).collect())])
                             }
                         };
                         tag("Case", vec![text(&c.tag), payload])
@@ -177,13 +184,13 @@ impl Instances {
                 tag("Variant", vec![boolean(v.open), array(cases)])
             }
             Type::Ref(id) => tag("Ref", vec![number(self.of(*id))]),
-            Type::Param(p) => tag("Param", vec![text(p)]),
+            Type::Param(_) | Type::Applied(..) => unreachable!("only in the template of a generic type"),
         }
     }
 
     fn record(&mut self, r: &Record) -> Value {
         let fields =
-            r.fields.iter().map(|f| tag("Field", vec![text(&f.key), boolean(f.optional), self.ty(&f.ty)])).collect();
+            r.fields.iter().map(|f| tag("Field", vec![text(&f.key), boolean(f.optional), self.ty(f.ty)])).collect();
         tag("Record", vec![boolean(r.closed), array(fields)])
     }
 }

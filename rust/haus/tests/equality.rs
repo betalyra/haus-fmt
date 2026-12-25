@@ -39,3 +39,17 @@ fn equality_and_order() {
         .collect();
     assert!(failures.is_empty(), "{} of {} cases failed:\n{}", failures.len(), cases.len(), failures.join("\n"));
 }
+
+#[test]
+fn equality_ignores_key_order_at_every_level() {
+    let a = haus::parse(r#"{ a: [1, { x: 1, y: Some({ p: "q", r: x"00" }) }], b: T { c: 1, d: 2 } }"#).unwrap();
+    let b = haus::parse(r#"{ b: T { d: 2, c: 1 }, a: [1, { y: Some({ r: x"00", p: "q" }), x: 1 }] }"#).unwrap();
+    assert!(haus::equals(&a[0], &b[0]) && haus::equals(&b[0], &a[0]));
+    for other in ["{ a: [1, { x: 1, y: Some({ p: \"q\", r: x\"01\" }) }], b: T { c: 1, d: 2 } }", "{ a: 1, c: 2 }"] {
+        let c = haus::parse(other).unwrap();
+        assert!(!haus::equals(&a[0], &c[0]), "{other}");
+    }
+    // `T { … }` and `T({ … })` are one value; `T { … }` and `T({ … }, 1)` aren't.
+    let [x, y, z] = ["T { a: 1 }", "T({ a: 1 })", "T({ a: 1 }, 1)"].map(|t| haus::parse(t).unwrap().remove(0));
+    assert!(haus::equals(&x, &y) && !haus::equals(&x, &z));
+}

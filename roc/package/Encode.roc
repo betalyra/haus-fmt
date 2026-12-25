@@ -406,10 +406,16 @@ Encode := [].{
 		made(constructed(Value.tag(name, []))?, e)
 	}
 
-	## A tag with one argument, which `encode` encodes inside it: `Some(1)`,
-	## and `Wrap { w: 1 }` for a record (`Tag { … }` takes one level, spec §7).
+	## A tag with one argument, which `encode` encodes inside it: `Some(1)`.
+	## An error in the argument is in the tag's first one: `(Some)[0]`.
 	tagged : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
-	tagged = |name, e, encode| one_argument(name, e, encode, |path| payload_path(name, path))
+	tagged = |name, e, encode| one_argument(name, e, encode, |path| "(${name})[0]${path}")
+
+	## A record case (spec §15) whose record is a named type: `Wrap Box` is
+	## `Wrap { w: 1 }`, one level for both (§7). An error in one of its
+	## fields is right inside the tag: `(Wrap).w`.
+	record_case : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
+	record_case = |name, e, encode| one_argument(name, e, encode, |path| payload_path(name, path))
 
 	## A tag with two or more arguments, each encoded inside it after the
 	## one before: `Point(1, 2)`.
@@ -1293,6 +1299,14 @@ expect {
 }
 # Inside a tag's argument: the secret's place, as the writer names it.
 expect Encode.value(Some(login(num("1e7000"))), Encode.reveal_secrets(|m, e| Encode.maybe(m, e, encode_login))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("invalid-secret", "(Some)[0].creds"))
+# A tag's argument is its first one, a record too (`Ok a` with a record for
+# `a`); the fields of a record case are right inside the tag (spec §15).
+expect {
+	one = |e| Encode.record(e, [("w", Encode.required(num("1e7000"), Encode.any))])
+	path = |r| r.map_ok(|_| {}).map_err(|e| e.path)
+	path(Encode.tagged("Ok", Encode.top, one)) == Err("(Ok)[0].w")
+		and path(Encode.record_case("Wrap", Encode.top, one)) == Err("(Wrap).w")
+}
 # Outside a secret, the place in the value, as the writer gives it.
 expect Encode.value([("a", num("1")), ("pt-BR", Value.arr([num("1e7000")]))], |m, e| Encode.map(m, e, Encode.any)).map_ok(canonical_text) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[\"pt-BR\"][0]" })
 expect Encode.value([("a", 1.I32), ("a", 2)], |m, e| Encode.map(m, e, |n, e1| Encode.number(n.to_str(), e1))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("duplicate-key", ".a"))
@@ -1335,7 +1349,7 @@ expect [0, 1, 3, 1024].all(
 # Records as a tag's only argument share its level (`Tag { … }`), as in the writer.
 expect {
 	tree = |n| wrapped(n, rec([]), |v| rec([("a", v)]))
-	wrap = |v, e| Encode.tagged("A", e, |inner| Encode.any(v, inner))
+	wrap = |v, e| Encode.record_case("A", e, |inner| Encode.any(v, inner))
 	limits = { ..Value.default_limits, max_depth: 3 }
 	[2, 3].all(|n| (wrap(tree(n), Encode.top_with(limits)).map_ok(|_| {})) == (Encode.to_str_with(variant("A", [tree(n)]), limits).map_ok(|_| {})))
 }

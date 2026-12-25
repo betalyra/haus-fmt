@@ -91,10 +91,10 @@ HausTestLedger := [].{
 
 	encode_move : Move, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_move = |v, e| match v {
-		Credit(a0) => Encode.tagged("Credit", e, |e1| HausTestMoney.encode_money(a0, e1))
+		Credit(a0) => Encode.record_case("Credit", e, |e1| HausTestMoney.encode_money(a0, e1))
 		Debit(r) => Encode.tagged_record("Debit", e, [("amount", Encode.required(r.amount, HausTestMoney.encode_money))])
-		Fee(a0) => Encode.tagged("Fee", e, |e2| HausTestMoney.encode_rate(a0, e2))
-		Memo(a0) => Encode.tagged("Memo", e, |e3| encode_note(a0, e3))
+		Fee(a0) => Encode.record_case("Fee", e, |e2| HausTestMoney.encode_rate(a0, e2))
+		Memo(a0) => Encode.record_case("Memo", e, |e3| encode_note(a0, e3))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

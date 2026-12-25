@@ -485,6 +485,11 @@ Decode := [].{
 	unknown_tag : Str, List(Str) -> Try(a, Error)
 	unknown_tag = |tag, known| fail(ErrorCode.unknown_tag, "unknown tag ${ErrorCode.shown(tag)}; expected one of ${Str.join_with(known, ", ")}")
 
+	## `unknown_tag` where a case of the variant has a `Secret` in it: the tag
+	## found isn't shown, as it may be the secret, written without its case.
+	hidden_tag : List(Str) -> Try(a, Error)
+	hidden_tag = |known| fail(ErrorCode.unknown_tag, "expected one of ${Str.join_with(known, ", ")}, found another tag (hidden, as it may be a secret)")
+
 	## An array, decoding each item.
 	list : Value, (Value -> Try(a, Error)) -> Try(List(a), Error)
 	list = |v, decoder| match v.view() {
@@ -676,6 +681,13 @@ order = |v| {
 		prices: Decode.field(fs, "prices", |p| Decode.list(p, Decode.decimal))?,
 		paid: Decode.field(fs, "paid", Decode.bool)?,
 	})
+}
+
+# The tag found may be a secret written without its case: it isn't shown.
+expect {
+	r : Try({}, Decode.Error)
+	r = Decode.hidden_tag(["Key", "NoKey"])
+	r.map_err(|e| (e.code, e.reason, e.path)) == Err(("unknown-tag", "expected one of Key, NoKey, found another tag (hidden, as it may be a secret)", ""))
 }
 
 expect Decode.one("{ id: 1, coupon: None, prices: [19.90], paid: True }", order).map_ok(|o| o.prices.map(|d| d.to_str())) == Ok(["19.90"])

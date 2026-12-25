@@ -54,7 +54,7 @@ pub mod roc;
 use haus_schema::{Schema, packages, syntax as schema};
 
 use codegen::Imported;
-use graph::{Origin, Unit};
+use graph::{Place, Unit};
 use haus::ErrorCode as Code;
 use packages::{MANIFEST, Manifest};
 use proc_macro2::TokenStream;
@@ -115,7 +115,7 @@ impl Config {
     /// The codecs for `schema`: those given by id, and those given by a type's name, with its id.
     fn codecs_of(&self, schema: &Schema) -> Result<Vec<Codec>> {
         let named = self.named.iter().map(|(name, path)| match schema.definition(name) {
-            Some(d) => Ok(Codec { id: d.id.clone(), path: path.clone() }),
+            Some(d) => Ok(Codec { id: d.id.to_string(), path: path.clone() }),
             // A mistake of the build's configuration, as two codecs for one id.
             None => Err(Error::config(format!(
                 "codec_for({name:?}): the schema has no type {name} (it neither defines nor imports one)"
@@ -237,8 +237,7 @@ impl Config {
     fn load(&self, path: &Path, options: &Options, krate: &dyn Fn(&str) -> String) -> Result<(Schema, String)> {
         let schema = Schema::load_with(path, &Options { without_attributes: self.without_attributes, ..*options })?;
         let codecs = self.codecs_of(&schema)?;
-        let units = graph::units_with(&schema, self.without_attributes, &codec_ids(&codecs), true)?;
-        let code = generate_units(&schema, &units, &codecs, krate)?;
+        let code = code_of(&schema, self.without_attributes, &codecs, krate)?;
         Ok((schema, code))
     }
 
@@ -251,18 +250,29 @@ impl Config {
         let (schema, code) = self.load(path, options, &krate)?;
         schema.files().iter().filter_map(|f| f.path.as_deref()).for_each(rerun_if_changed);
         if !self.quiet {
-            // The files code is generated for: the root and the application's files.
-            let files =
-                schema.files().iter().enumerate().filter(|(i, f)| *i == 0 || (f.package.is_none() && !f.is_standard()));
-            for file in files.map(|(_, f)| f) {
-                let path = file.path.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
-                file.warnings().iter().for_each(|w| println!("cargo::warning={path}:{w}"));
-            }
+            warnings(&schema, None).iter().for_each(|w| println!("cargo::warning={w}"));
         }
         let out = PathBuf::from(var("OUT_DIR")?).join(format!("{name}.rs"));
         fs::write(&out, code + more).map_err(|e| Error::at(&out, Code::ImportNotFound, e))?;
         Ok(schema)
     }
+}
+
+/// The warnings about the files that code is generated for, the root and the
+/// application's files, each with its file's path; the root's is `root` if given.
+fn warnings(schema: &Schema, root: Option<&Path>) -> Vec<String> {
+    let files = schema.files().iter().enumerate().filter(|(i, f)| *i == 0 || (f.package.is_none() && !f.is_standard()));
+    let mut all: Vec<String> = files
+        .flat_map(|(i, f)| {
+            let path = root.filter(|_| i == 0).or(f.path.as_deref());
+            let path = path.map(|p| p.display().to_string()).unwrap_or_default();
+            f.warnings().iter().map(move |w| format!("{path}:{w}"))
+        })
+        .collect();
+    if schema.warnings_left_out() > 0 {
+        all.push(format!("{} more warnings are not shown", schema.warnings_left_out()));
+    }
+    all
 }
 
 /// For a package crate: a module that re-exports the crates of the schema
@@ -289,10 +299,17 @@ pub fn package() -> Result<()> {
     Config::new().package()
 }
 
-/// Check a schema on its own, without its imports (spec §14): its syntax and
-/// the rules that need no other file. Returns its warnings.
+/// Check a schema on its own, without the files and packages it imports
+/// (spec §14). Returns its warnings. One that imports nothing but standard
+/// modules is checked as a whole; of another, its syntax and what the file
+/// says by itself: what its names stand for is known only with its imports.
 pub fn check(text: &str) -> Result<Vec<Warning>> {
-    Ok(schema::parse_with_imported_spreads(text)?.warnings.into_iter().map(Error::from).collect())
+    let file = schema::parse(text)?;
+    if file.imports.iter().all(|i| i.module.starts_with("std/")) {
+        return Ok(Schema::parse(text)?.warnings().to_vec());
+    }
+    let at = |(pos, code, reason)| Error::from(schema::error(text, pos, code, reason));
+    Ok(file.warnings.into_iter().map(at).collect())
 }
 
 /// The Rust code for a schema given as text, with the id `id`, without
@@ -301,9 +318,8 @@ pub fn check(text: &str) -> Result<Vec<Warning>> {
 pub fn generate(text: &str, id: &str, codecs: &[Codec], packages: &Packages) -> Result<String> {
     let options = Options { packages, id: Some(id), ..Options::default() };
     let schema = Schema::parse_with(text, &options)?;
-    let units = graph::units_with(&schema, false, &codec_ids(codecs), true)?;
     let krate = |package: &str| packages.find(package).map(|p| p.krate.clone()).unwrap_or_default();
-    generate_units(&schema, &units, codecs, &krate)
+    code_of(&schema, false, codecs, &krate)
 }
 
 /// The checks of the rules of the schema given as text, with the id `id`
@@ -314,17 +330,43 @@ pub fn generate(text: &str, id: &str, codecs: &[Codec], packages: &Packages) -> 
 pub fn rules_module(text: &str, id: &str) -> Result<String> {
     let schema = Schema::parse_with(text, &Options { id: Some(id), ..Options::default() })?;
     let Some(compiled) = schema.files()[0].rules() else { return codegen::print(quote! {}, id) };
-    let ruled: Vec<(&str, String, u32)> = compiled
-        .types
-        .iter()
-        .filter_map(|(name, index)| Some((name.as_str(), format!("{id}#{name}"), (*index)?)))
-        .collect();
-    let own: Vec<(&str, &str, u32)> = ruled.iter().map(|(name, id, index)| (*name, id.as_str(), *index)).collect();
+    let ids: Vec<String> = compiled.types.iter().map(|(name, _)| format!("{id}#{name}")).collect();
+    let own: Vec<(&str, &str, u32)> =
+        compiled.types.iter().zip(&ids).map(|((name, index), id)| (&**name, id.as_str(), *index)).collect();
     codegen::print(codegen::rule_checks(&compiled.program.to_bytes(), &own), id)
 }
 
 fn codec_ids(codecs: &[Codec]) -> Vec<&str> {
     codecs.iter().map(|c| c.id.as_str()).collect()
+}
+
+/// The stack that code is generated on. A type nests at most 128 levels
+/// deep (spec §14), but reading and printing the code of one takes several
+/// calls a level, in `syn` too: more than the main thread of a build script
+/// has on Windows (1 MiB), or a test's (2 MiB).
+const STACK: usize = 64 << 20;
+
+/// Runs `make` on a stack of [`STACK`] bytes, whatever the caller's has.
+fn on_large_stack<T: Send>(make: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, make);
+        let thread = thread.map_err(|e| Error::config(format!("can't start a thread to generate code on: {e}")))?;
+        thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// The code of a schema's files, the package `@org/name` being the crate `krate(name)`.
+fn code_of(
+    schema: &Schema,
+    without_attributes: bool,
+    codecs: &[Codec],
+    krate: &dyn Fn(&str) -> String,
+) -> Result<String> {
+    let crates: HashMap<String, String> = schema.packages().iter().map(|p| (p.name.clone(), krate(&p.name))).collect();
+    on_large_stack(|| {
+        let units = graph::units(schema, without_attributes, &codec_ids(codecs), true, codegen::NAMING)?;
+        generate_units(schema, &units, codecs, &|package| crates.get(package).cloned().unwrap_or_default())
+    })
 }
 
 /// The code of a schema's files: the root's types, then a module for each
@@ -339,29 +381,19 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
     // package's by its crate's.
     let unit_of: HashMap<usize, usize> =
         units.iter().enumerate().filter(|(_, unit)| unit.package.is_none()).map(|(u, unit)| (unit.index, u)).collect();
-    let ruled: Vec<(usize, String, String, u32)> = schema
+    let ruled: Vec<(usize, &str, String, u32)> = schema
         .files()
         .iter()
         .enumerate()
-        .filter_map(|(i, f)| Some((i, f, f.rules()?)))
-        .flat_map(|(i, f, compiled)| {
-            let id = f.id.clone().unwrap_or_default();
-            compiled.types.iter().filter_map(move |(name, index)| {
-                let ty_id = if id.is_empty() { name.clone() } else { format!("{id}#{name}") };
-                Some((i, name.clone(), ty_id, (*index)?))
-            })
+        .filter_map(|(i, f)| Some((i, f.id.as_deref().unwrap_or_default(), f.rules()?)))
+        .flat_map(|(i, id, compiled)| {
+            compiled.types.iter().map(move |(name, index)| (i, &**name, format!("{id}#{name}"), *index))
         })
         .collect();
     // The path of a type's rule from the module of unit `u`.
     let rule_path = |u: usize, file: usize, name: &str| -> Option<String> {
         match (unit_of.get(&file), &schema.files()[file].package) {
-            (Some(0), _) if u == 0 => Some(format!("self::__haus_rules::{name}")),
-            (Some(0), _) => Some(format!("super::__haus_rules::{name}")),
-            (Some(&v), _) if v == u => Some(format!("self::__haus_rules::{name}")),
-            (Some(&v), _) => {
-                let at = if u == 0 { "self" } else { "super" };
-                Some(format!("{at}::{}::__haus_rules::{name}", modules[v - 1]))
-            }
+            (Some(&v), _) => Some(format!("{}::__haus_rules::{name}", unit_path(&modules, u, v))),
             (None, Some(package)) => Some(format!("::{}::__haus_rules::{name}", krate(package))),
             (None, None) => None,
         }
@@ -375,22 +407,28 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
                 .iter()
                 .map(|(key, origin)| {
                     let name = graph::type_name(key);
-                    // The application's copy of a package's type (the codec closure).
-                    let copy = matches!(origin, Origin::File { unit: to, .. } if units[*to].package.is_some());
-                    let (path, params) = match origin {
-                        Origin::Std(module) => (format!("::haus::{module}::{name}"), 0),
-                        Origin::Package { package, params, .. } => (format!("::{}::{name}", krate(package)), *params),
-                        Origin::File { unit: 0, params, .. } => (format!("super::{name}"), *params),
-                        Origin::File { unit: to, params, .. } => {
-                            let at = if u == 0 { "self" } else { "super" };
-                            (format!("{at}::{}::{name}", modules[to - 1]), *params)
-                        }
+                    let path = match &origin.place {
+                        Place::Std(module) => format!("::haus::{module}::{name}"),
+                        Place::Package(package) => format!("::{}::{name}", krate(package)),
+                        // A type of its own that a copied member names.
+                        Place::Unit(to) if *to == u => name.to_owned(),
+                        Place::Unit(to) => format!("{}::{name}", unit_path(&modules, u, *to)),
                     };
-                    let nominal = origin.nominal(schema);
-                    (
-                        key.clone(),
-                        Imported { id: origin.id(key), path, params, shape: origin.shape(schema), copy, nominal },
-                    )
+                    // The application's copy of a package's type (the codec closure).
+                    let copy = matches!(origin.place, Place::Unit(to) if units[to].package.is_some());
+                    let within = origin.inline.as_ref().filter(|_| origin.place == Place::Unit(u));
+                    let imported = Imported {
+                        id: origin.id.clone(),
+                        path,
+                        params: origin.params,
+                        shape: origin.shape.clone(),
+                        copy,
+                        nominal: origin.nominal,
+                        secret: origin.secret,
+                        inline: origin.inline.as_ref().map(|i| i.shown.clone()),
+                        within: within.map(|i| i.within.clone()),
+                    };
+                    (key.clone(), imported)
                 })
                 .collect::<HashMap<_, _>>();
             // The checks of the rules of every type with one, by id.
@@ -402,6 +440,7 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
                 text: &unit.text,
                 id: &unit.id,
                 imports: &imports,
+                own: &unit.own,
                 codecs,
                 rules: &rules,
                 check_codecs: u == 0,
@@ -419,7 +458,7 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
             let own: Vec<(&str, &str, u32)> = ruled
                 .iter()
                 .filter(|(i, ..)| *i == unit.index && unit.package.is_none())
-                .map(|(_, name, id, index)| (name.as_str(), id.as_str(), *index))
+                .map(|(_, name, id, index)| (*name, id.as_str(), *index))
                 .collect();
             let items = match (file.rules(), own.is_empty()) {
                 (Some(compiled), false) => {
@@ -454,6 +493,17 @@ fn generate_units(schema: &Schema, units: &[Unit], codecs: &[Codec], krate: &dyn
         })
         .collect::<Result<Vec<TokenStream>>>()?;
     codegen::print(quote! { #(#items)* }, &units[0].id)
+}
+
+/// The path of the module of the unit `to` from that of the unit `from`:
+/// the root's types stand beside the modules of the others.
+fn unit_path(modules: &[String], from: usize, to: usize) -> String {
+    match (from, to) {
+        _ if from == to => "self".to_owned(),
+        (_, 0) => "super".to_owned(),
+        (0, _) => format!("self::{}", modules[to - 1]),
+        _ => format!("super::{}", modules[to - 1]),
+    }
 }
 
 /// Keys of one record that become the same field name in `language`, with

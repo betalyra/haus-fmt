@@ -1,0 +1,30 @@
+// Types whose members are copied by spreads, and types with secrets and
+// rules inside others: tests/spreads.rs.
+
+import ./lang/codes (Code)
+import ./lang/shapes (Inner, Parcel)
+
+// The types written inline in what is copied are those of the type copied.
+type Base = { status: < Open | Done >, next?: { base: Maybe Base } }
+type Copy = { ...Base, x: Int }
+type Both = closed { a: { ...Copy }, ...Inner }
+type Event = closed < ...Parcel | Note String >
+
+// Through a name for an applied generic type.
+type Page a = { items: Array a, at: { cursor: a, more: Bool } }
+type Numbers = Page (Maybe Int8)
+type Listing = { ...Numbers, total: Int }
+
+// A tag with a record of more than 32 fields.
+type Form = < Filled { f0: Int8, f1: Int8, f2: Int8, f3: Int8, f4: Int8, f5: Int8, f6: Int8, f7: Int8, f8: Int8, f9: Int8, f10: Int8, f11: Int8, f12: Int8, f13: Int8, f14: Int8, f15: Int8, f16: Int8, f17: Int8, f18: Int8, f19: Int8, f20: Int8, f21: Int8, f22: Int8, f23: Int8, f24: Int8, f25: Int8, f26: Int8, f27: Int8, f28: Int8, f29: Int8, f30: Int8, f31: Int8, f32: Int8, last: { z: Bool } } | Empty >
+type Form2 = closed < ...Form | Lost >
+
+// A tag that may be a secret written without its case isn't shown.
+type Access = closed < Key (Secret < Admin | Guest >) | NoKey >
+type Pin = closed < Pin { digits: Secret String } >
+type Plain = closed < On | Off >
+
+// A rule holds wherever its type stands.
+type Codes = Array Code
+type Pair a b = { first: a, second: b }
+type Coded = { codes: Codes, pair: Pair Code (Maybe Code), map: Map Code }

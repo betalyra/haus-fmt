@@ -81,7 +81,7 @@ impl App {
 fn a_package_is_its_manifest_and_schema_haus() {
     let app = App::importing(&[("package.haus", MANIFEST), ("schema.haus", MONEY)]);
     let schema = app.load().unwrap();
-    let ids: Vec<&str> = schema.imported().iter().map(|d| d.id.as_str()).collect();
+    let ids: Vec<&str> = schema.imported().iter().map(|d| &*d.id).collect();
     assert_eq!(ids, ["@acme/evil@1#Money"]);
 }
 
@@ -114,7 +114,7 @@ fn a_link_to_the_package_is_followed_a_link_inside_it_is_not() {
     symlink(app.path("store/evil"), app.path(PKG)).unwrap();
     write(&app.path("app/main.schema.haus"), "import @acme/evil (Money)\ntype Root = { m: Money }");
     let schema = app.load().unwrap();
-    assert_eq!(schema.imported()[0].id, "@acme/evil@1#Money");
+    assert_eq!(&*schema.imported()[0].id, "@acme/evil@1#Money");
     // schema.haus is a regular file, also when its link stays inside the package.
     fs::rename(app.path("store/evil/schema.haus"), app.path("store/evil/real.haus")).unwrap();
     symlink("real.haus", app.path("store/evil/schema.haus")).unwrap();

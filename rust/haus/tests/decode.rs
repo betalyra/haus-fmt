@@ -124,3 +124,60 @@ fn json_built_a_million_levels_deep_fails_at_the_depth_limit() {
     assert_eq!(e.to_string(), format!("{}: nesting deeper than 256 levels", "[0]".repeat(256)));
     assert!(json::import(&j, &Limits::default()).is_err());
 }
+
+/// A value of another kind than a container's may be a secret in the wrong
+/// place: the error names its kind, and nothing of its text (spec §15).
+#[test]
+fn errors_name_the_kind_of_what_was_found_not_its_text() {
+    use haus::json;
+    use std::collections::BTreeMap;
+    type S = haus::Secret<String>;
+    fn hidden<T: haus::Decode + haus::FromJson + haus::Encode>(expected: &str) {
+        let shown = |e: haus::Error| {
+            let haus::Error::Decode(e) = e else { panic!("{e}") };
+            format!("{e} {e:?} {}", e.to_json())
+        };
+        for (text, kind) in [("\"hunter2\"", "a string"), ("4711", "a number"), ("x\"4711\"", "a byte string")] {
+            let e = shown(haus::from_str::<T>(text).err().unwrap());
+            assert!(!e.contains("hunter2") && !e.contains("4711"), "{e}");
+            assert!(e.contains(expected) && e.contains(kind), "{e}");
+        }
+        let e = shown(json::from_str::<T>("\"hunter2\"").err().unwrap());
+        assert!(!e.contains("hunter2"), "{e}");
+    }
+    hidden::<Vec<S>>("an array");
+    hidden::<BTreeMap<String, S>>("a record (Map)");
+    hidden::<Result<S, S>>("Ok(…) or Err(…)");
+    // Secret in both: a JSON string is one of `Option<S>`.
+    for text in ["\"hunter2\"", "[\"hunter2\"]", "Some(\"hunter2\", 1)", "Hunter2(\"hunter2\")"] {
+        let e = haus::from_str::<Option<S>>(text).unwrap_err().to_string();
+        assert!(!e.to_lowercase().contains("hunter2"), "{e}");
+    }
+    let e = haus::from_str::<Option<S>>("Some(4711)").unwrap_err();
+    assert_eq!(e.code(), Some(haus::ErrorCode::InvalidSecret));
+    assert!(!e.to_string().contains("4711"), "{e}");
+}
+
+/// The names of a schema that a message shows are escaped and cut, as text of the data is (spec §9, item 2).
+#[test]
+fn names_of_the_schema_are_shown_as_text_is() {
+    use haus::de::{Decoder, Record, args, payload};
+    let (long, odd) = ("k".repeat(100_000), "a\u{1B}[2Jb");
+    let empty = haus::parse_one("{}").unwrap();
+    let record = Record::new(&empty, Decoder::default(), &long).unwrap();
+    let missing = |key: &str| record.required(key, |_, _| Ok(())).unwrap_err();
+    assert_eq!(missing(odd).reason, "missing field \"a\\u{1B}[2Jb\"");
+    let tag = format!("T{long}");
+    let errors = [
+        missing(&long),
+        missing(odd),
+        args::<1>(&tag, &[]).unwrap_err(),
+        payload(&tag, &[], Decoder::default()).err().unwrap(),
+        Record::new(&haus::parse_one("1").unwrap(), Decoder::default(), &long).err().unwrap(),
+    ];
+    for e in errors {
+        for part in [e.to_string(), e.hint().to_owned(), e.expected().unwrap_or_default().to_owned()] {
+            assert!(!part.contains('\u{1B}') && part.len() < 300, "{part:.400}");
+        }
+    }
+}

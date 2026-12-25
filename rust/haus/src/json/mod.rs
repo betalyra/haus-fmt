@@ -35,7 +35,8 @@
 //! the other forms accept them. Writers escape them, and every character
 //! below U+0020.
 //!
-//! The limits of spec §7 apply to the haus value that results. A form can
+//! The limits of spec §7 apply to the JSON text: its characters (each line's,
+//! in JSON Lines) and its numbers. A form can
 //! take several JSON levels for one haus level, so schema-based JSON may nest
 //! 4·d + 1 levels (d is [`Limits::max_depth`]), self-describing JSON one more
 //! for its envelope, and the depth of the resulting value is then checked
@@ -52,19 +53,22 @@ mod base64;
 pub mod de;
 mod haus_json;
 mod import;
+mod lines;
 mod read;
 pub mod ser;
 
 use crate::error::Position;
 use crate::keys::{FEW, Keys, first_repeated};
+use crate::ser::{Out, Pieces};
 use crate::{
     DecodeError, Decoder, Encode, EncodeError, Encoder, Error, ErrorCode, Limits, SyntaxError, Value, ValueError,
 };
 use read::Form;
-use std::io::{BufRead, Read, Write};
+use std::io::{self, Write};
 
 pub use haus_json::{from_self_describing, to_self_describing};
 pub use import::import;
+pub use lines::{decode, decode_with, haus_values};
 
 /// A JSON value. Numbers are kept as their exact text, and objects as their
 /// members in order, each name once (I-JSON, RFC 7493).
@@ -587,13 +591,7 @@ pub fn parse_with(text: &str, limits: &Limits) -> Result<Json, SyntaxError> {
 
 /// Read raw bytes, which must be UTF-8.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Json, SyntaxError> {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => parse(text),
-        Err(e) => {
-            let valid = std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or_default();
-            Err(SyntaxError::at(valid, e.valid_up_to(), ErrorCode::InvalidUtf8, "invalid UTF-8"))
-        }
-    }
+    parse(crate::utf8(bytes, &Limits::default())?)
 }
 
 /// Write JSON on one line, without spaces, for a reader with the default limits.
@@ -605,91 +603,110 @@ pub fn write(json: &Json) -> Result<String, EncodeError> {
 /// code is checked as it is written: numbers must be within the number
 /// limits, an object may have each member name once, and the nesting must
 /// be within what the reader takes. These errors
-/// say what, not where: the place could be inside a `Secret`. Lengths count
-/// on the haus value, not on the JSON (spec §16 "Limits"), so the forms check
-/// them where they build the JSON, as the readers do: a string's characters,
-/// keys and tags, bytes as two characters per byte, in hex or base64.
+/// say what, not where: the place could be inside a `Secret`. The length of
+/// the JSON has no limit (spec §16 "Limits").
 pub fn write_with(json: &Json, limits: &Limits) -> Result<String, EncodeError> {
-    write_form(json, limits, Form::SchemaBased)
+    check_written(json, limits)?;
+    let mut out = String::new();
+    let Ok(()) = render(json, &mut out);
+    Ok(out)
 }
 
-/// [`write_with`], for a reader of `form`: it nests as deep as that reader takes.
-fn write_form(json: &Json, limits: &Limits, form: Form) -> Result<String, EncodeError> {
+/// Whether a reader of schema-based JSON with `limits` takes `json`: its
+/// numbers and how deep it nests.
+fn check_written(json: &Json, limits: &Limits) -> Result<(), EncodeError> {
     crate::ser::supported(limits)?;
-    let max = form.max_depth(limits);
-    let too_deep = || EncodeError::new(ErrorCode::NestingTooDeep, format!("JSON nested deeper than {max} levels"));
-    render(json, |part, depth| match part {
-        Json::Number(n) => check_number(n, limits),
-        Json::Array(_) | Json::Object(_) if depth >= max => Err(too_deep()),
+    let max = Form::SchemaBased.max_depth(limits);
+    walk(json, &mut |step| match step {
+        Step::Number(n) => check_number(n, limits),
+        Step::Open(_, depth) if depth >= max => {
+            let reason = format!("JSON nested deeper than {max} levels");
+            Err(EncodeError::new(ErrorCode::NestingTooDeep, reason))
+        }
         _ => Ok(()),
     })
 }
 
-/// JSON built from a value that exists (self-describing JSON, spec §16.2),
-/// on one line: it needs no check, so it can't fail.
-pub(crate) fn write_unchecked(json: &Json) -> String {
-    match render(json, |_, _| Ok::<(), std::convert::Infallible>(())) {
-        Ok(text) => text,
-        Err(never) => match never {},
-    }
+/// JSON on one line, written to `out`.
+fn render<O: Out>(json: &Json, out: &mut O) -> Result<(), O::Error> {
+    walk(json, &mut |step| match step {
+        Step::Null => out.text("null"),
+        Step::Bool(b) => out.text(if b { "true" } else { "false" }),
+        Step::Number(n) => out.text(n),
+        Step::String(s) => escape(s, out),
+        Step::Open(bracket, _) | Step::Close(bracket) => out.text(bracket),
+        Step::Comma => out.text(","),
+        Step::Name(name) => {
+            escape(name, out)?;
+            out.text(":")
+        }
+    })
 }
 
-/// JSON on one line, each value checked by `check` (with the number of
-/// arrays and objects it is inside) before it is written.
-fn render<E>(json: &Json, mut check: impl FnMut(&Json, usize) -> Result<(), E>) -> Result<String, E> {
-    /// What is left to write, last first: a stack rather than recursion, so
-    /// that deep nesting takes no call stack.
-    enum Next<'a> {
-        Value(&'a Json),
-        Name(&'a str),
-        Text(&'static str),
-        Close(char),
+/// A step of [`walk`], in the order JSON is written.
+enum Step<'a> {
+    Null,
+    Bool(bool),
+    Number(&'a JsonNumber),
+    String(&'a str),
+    /// An opening bracket, and the number of arrays and objects it is inside.
+    Open(&'static str, usize),
+    Close(&'static str),
+    Comma,
+    Name(&'a str),
+}
+
+/// Calls `f` for each step of `json`. A stack of the arrays and objects open
+/// rather than recursion, so that deep nesting takes no call stack.
+fn walk<'a, E>(json: &'a Json, f: &mut impl FnMut(Step<'a>) -> Result<(), E>) -> Result<(), E> {
+    enum Open<'a> {
+        Array(std::slice::Iter<'a, Json>),
+        Object(std::slice::Iter<'a, (String, Json)>),
     }
-    let (mut out, mut depth, mut todo) = (String::new(), 0, vec![Next::Value(json)]);
-    while let Some(next) = todo.pop() {
-        if let Next::Value(part) = next {
-            check(part, depth)?;
-        }
-        match next {
-            Next::Text(t) => out.push_str(t),
-            Next::Name(k) => {
-                escape(k, &mut out);
-                out.push(':');
+    // The containers open, each with whether nothing of it was given yet.
+    let mut open: Vec<(Open, bool)> = Vec::new();
+    let mut next = Some(json);
+    loop {
+        match next.take() {
+            None => {}
+            Some(Json::Null) => f(Step::Null)?,
+            Some(Json::Bool(b)) => f(Step::Bool(*b))?,
+            Some(Json::Number(n)) => f(Step::Number(n))?,
+            Some(Json::String(s)) => f(Step::String(s))?,
+            Some(Json::Array(items)) => {
+                f(Step::Open("[", open.len()))?;
+                open.push((Open::Array(items.iter()), true));
             }
-            Next::Close(c) => {
-                out.push(c);
-                depth -= 1;
-            }
-            Next::Value(Json::Null) => out.push_str("null"),
-            Next::Value(Json::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
-            Next::Value(Json::Number(n)) => out.push_str(n),
-            Next::Value(Json::String(s)) => escape(s, &mut out),
-            Next::Value(Json::Array(items)) => {
-                depth += 1;
-                out.push('[');
-                todo.push(Next::Close(']'));
-                for (i, x) in items.iter().enumerate().rev() {
-                    todo.push(Next::Value(x));
-                    if i > 0 {
-                        todo.push(Next::Text(","));
-                    }
-                }
-            }
-            Next::Value(Json::Object(members)) => {
-                depth += 1;
-                out.push('{');
-                todo.push(Next::Close('}'));
-                for (i, (k, v)) in members.iter().enumerate().rev() {
-                    todo.push(Next::Value(v));
-                    todo.push(Next::Name(k));
-                    if i > 0 {
-                        todo.push(Next::Text(","));
-                    }
-                }
+            Some(Json::Object(members)) => {
+                f(Step::Open("{", open.len()))?;
+                open.push((Open::Object(members.iter()), true));
             }
         }
+        // The next part of the innermost container, or its end.
+        let Some((container, first)) = open.last_mut() else { return Ok(()) };
+        let (name, close) = match container {
+            Open::Array(items) => {
+                next = items.next();
+                (None, "]")
+            }
+            Open::Object(members) => {
+                let member = members.next();
+                next = member.map(|(_, x)| x);
+                (member.map(|(k, _)| k), "}")
+            }
+        };
+        if next.is_none() {
+            f(Step::Close(close))?;
+            open.pop();
+            continue;
+        }
+        if !std::mem::take(first) {
+            f(Step::Comma)?;
+        }
+        if let Some(name) = name {
+            f(Step::Name(name))?;
+        }
     }
-    Ok(out)
 }
 
 /// Whether `n` is within the number limits.
@@ -721,24 +738,31 @@ pub(crate) fn is_number(n: &str) -> bool {
 /// C1 and the bidi controls are escaped, so that the JSON can't display
 /// differently from what it holds, and U+2028 and U+2029, so that JSON Lines
 /// can be split at any line break software knows (spec §16).
-pub(crate) fn escape(s: &str, out: &mut String) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if crate::scan::is_control(c) || crate::scan::is_bidi(c) || matches!(c, '\u{2028}' | '\u{2029}') => {
-                out.push_str(&format!("\\u{:04x}", u32::from(c)));
-            }
-            c => out.push(c),
+pub(crate) fn escape<O: Out>(s: &str, out: &mut O) -> Result<(), O::Error> {
+    out.char('"')?;
+    // Runs of characters written as they are, copied whole.
+    let mut run = 0;
+    for (i, c) in s.char_indices() {
+        let short = match c {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            '\u{8}' => "\\b",
+            '\u{c}' => "\\f",
+            c if crate::scan::is_control(c) || crate::scan::is_bidi(c) || matches!(c, '\u{2028}' | '\u{2029}') => "",
+            _ => continue,
+        };
+        out.text(&s[run..i])?;
+        match short {
+            "" => out.text(&format!("\\u{:04x}", u32::from(c)))?,
+            short => out.text(short)?,
         }
+        run = i + c.len_utf8();
     }
-    out.push('"');
+    out.text(&s[run..])?;
+    out.char('"')
 }
 
 // ── schema-based JSON ────────────────────────────────────────
@@ -759,8 +783,10 @@ pub fn from_str_with<T: FromJson + Encode>(text: &str, limits: &Limits) -> Resul
 /// it is encoded to check that, and an error encoding it is the error.
 fn typed<T: FromJson + Encode>(json: &Json, limits: &Limits) -> Result<T, Error> {
     let x = T::from_json_with(json, Decoder::new(limits))?;
-    // Checked as a haus value, its secrets included (they are only counted).
-    match x.encode_with(Encoder::new(limits).reveal_secrets()) {
+    // Checked as a haus value, its secrets included; what the text holds has
+    // no limit of length but the text's own (spec §16).
+    let any_length = Limits { max_text_length: usize::MAX, ..*limits };
+    match x.encode_with(Encoder::new(&any_length).reveal_secrets()) {
         Ok(_) => Ok(x),
         Err(e) => Err(e.into_decode().into()),
     }
@@ -808,6 +834,23 @@ pub fn to_string_all<T: ToJson>(values: &[T]) -> Result<String, EncodeError> {
 /// followed by a line feed. It can't fail (spec §11).
 pub fn to_haus_json_lines(values: &[Value]) -> String {
     values.iter().map(|v| crate::to_haus_json(v) + "\n").collect()
+}
+
+/// [`crate::to_haus_json`], to `sink`, in pieces: the text is never held whole.
+pub fn write_haus_json_to(value: &Value, sink: impl Write) -> io::Result<()> {
+    Pieces::write(sink, |out| haus_json::write(value, out))
+}
+
+/// [`write_with`], to `sink`, in pieces: `json` is checked before anything is written.
+pub fn write_to(json: &Json, limits: &Limits, sink: impl Write) -> Result<(), Error> {
+    check_written(json, limits)?;
+    Ok(Pieces::write(sink, |out| render(json, out))?)
+}
+
+pub(crate) fn haus_json_text(value: &Value) -> String {
+    let mut out = String::new();
+    let Ok(()) = haus_json::write(value, &mut out);
+    out
 }
 
 /// Each value written by `write`, followed by a line feed.
@@ -863,8 +906,10 @@ fn line_json<T>(
     read: impl FnOnce(&Json) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let at = Position { offset: 0, line: i + 1, column: 1 };
+    // The line end isn't part of the text: a carriage return before the line feed neither.
+    let line = line.strip_suffix('\r').unwrap_or(line);
     let content = if i == 0 { line.strip_prefix('\u{FEFF}').unwrap_or(line) } else { line };
-    if content.strip_suffix('\r').unwrap_or(content).is_empty() {
+    if content.is_empty() {
         let reason = format!("JSON Lines: line {} is empty (a line holds one JSON text)", i + 1);
         return Err(SyntaxError::new(ErrorCode::JsonSyntax, reason, at).into());
     }
@@ -885,52 +930,14 @@ fn line_json<T>(
 /// Write `values` as schema-based JSON Lines. A value that can't be written
 /// stops the output before it, with an error that says which: `[3].total: …`.
 pub fn encode<T: ToJson, W: Write>(mut output: W, values: impl IntoIterator<Item = T>) -> Result<(), Error> {
+    let limits = Limits::default();
     for (i, v) in values.into_iter().enumerate() {
-        let line = to_string(&v).map_err(|e| e.item(i))?;
-        writeln!(output, "{line}")?;
+        let json = crate::ser::apart(|| v.to_json()).map_err(|e| e.item(i))?;
+        check_written(&json, &limits).map_err(|e| e.item(i))?;
+        Pieces::write(&mut output, |out| render(&json, out))?;
+        output.write_all(b"\n")?;
     }
     Ok(output.flush()?)
-}
-
-/// The values of schema-based JSON Lines read from `input`, as `T`, one line
-/// at a time, as [`from_str_all`] reads them. A line may hold at most 64 Mi
-/// characters (spec §7). The iterator ends after the first error.
-pub fn decode<T: FromJson + Encode, R: BufRead>(input: R) -> impl Iterator<Item = Result<T, Error>> {
-    const MAX_LINE: usize = 64 * 1024 * 1024;
-    let mut input = Some(input);
-    let mut index = 0;
-    std::iter::from_fn(move || {
-        let reader = input.as_mut()?;
-        let mut line = Vec::new();
-        let result = match Read::take(reader, 4 * MAX_LINE as u64 + 2).read_until(b'\n', &mut line) {
-            Ok(0) => {
-                input = None;
-                return None;
-            }
-            Ok(_) => read_line(index, &line, MAX_LINE),
-            Err(e) => Err(e.into()),
-        };
-        index += 1;
-        if result.is_err() {
-            input = None;
-        }
-        Some(result)
-    })
-}
-
-/// One line of JSON Lines (with its line feed, if any), as a `T`.
-fn read_line<T: FromJson + Encode>(i: usize, line: &[u8], max: usize) -> Result<T, Error> {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    let at = Position { offset: 0, line: i + 1, column: 1 };
-    let text = std::str::from_utf8(line).map_err(|e| {
-        let valid = std::str::from_utf8(&line[..e.valid_up_to()]).unwrap_or_default();
-        SyntaxError::at(valid, e.valid_up_to(), ErrorCode::InvalidUtf8, "invalid UTF-8").from(at)
-    })?;
-    if text.len() > max && text.chars().count() > max {
-        let reason = format!("JSON Lines: line {} is longer than {max} characters", i + 1);
-        return Err(SyntaxError::new(ErrorCode::ValueTooLong, reason, at).into());
-    }
-    typed_line(i, text, &Limits::default())
 }
 
 // ── depth while decoding ─────────────────────────────────────

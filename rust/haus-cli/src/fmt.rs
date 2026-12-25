@@ -55,7 +55,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
             }
         };
         let formatted = diagnostic::utf8(&bytes).and_then(|text| {
-            let formatted = haus::format(text, &options).map_err(|e| Box::new(Diagnostic::syntax(&e, Some(text))))?;
+            let formatted = haus::format(text, &options).map_err(|e| Box::new(Diagnostic::format(&e, Some(text))))?;
             Ok((text, formatted))
         });
         let (text, formatted) = match formatted {
@@ -96,7 +96,9 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
 /// Whether rewriting a file in place would drop its comments without the
 /// user asking for it (spec §11, "Comments and layouts").
 fn drops_comments(text: &str, options: &FormatOptions, drop_comments: bool) -> bool {
-    !drop_comments && options.style != Style::Pretty && haus::has_comments(text, &options.limits).unwrap_or(true)
+    // It was read already: as a stream, it can be longer than the text limit.
+    let limits = haus::Limits { max_text_length: usize::MAX, ..options.limits };
+    !drop_comments && options.style != Style::Pretty && haus::has_comments(text, &limits).unwrap_or(true)
 }
 
 /// Standard input in the compact or minimised layout, value by value: each
@@ -132,7 +134,8 @@ fn stream(options: &FormatOptions, renderer: &Renderer, colored: bool) -> Status
             Ok(formatted) => formatted,
             Err(e) => {
                 let _ = out.flush();
-                return syntax_error(piece.place(Diagnostic::syntax(&e, None), e.offset..e.offset));
+                let at = if let haus::Error::Syntax(e) = &e { e.offset } else { 0 };
+                return syntax_error(piece.place(Diagnostic::format(&e, None), at..at));
             }
         };
         let body = formatted.strip_suffix('\n').unwrap_or(&formatted);

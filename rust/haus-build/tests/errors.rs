@@ -54,7 +54,7 @@ fn spreads() {
     );
     assert_eq!(
         error("type A = < X | ...B >\ntype B = < Y | ...A >"),
-        "2:6: type B spreads itself (directly or through another type)"
+        "1:6: type A spreads itself (directly or through another type)"
     );
     // An imported std/time type is known, just not a variant.
     assert_eq!(
@@ -463,4 +463,47 @@ fn an_open_variant_with_a_tag_unknown() {
     );
     let closed = generate("type A = closed < B | Unknown >", "test/schema", &[], &Packages::none()).unwrap();
     assert!(closed.contains("Unknown,"), "{closed}");
+}
+
+/// Rust has no type parameters that a type doesn't use: said here, not by rustc.
+#[test]
+fn a_type_parameter_that_is_not_used_is_an_error() {
+    assert_eq!(
+        error("type Tag a b = { x: b }"),
+        "1:6: in Tag, the type parameter `a` is not used, which Rust doesn't allow: remove it"
+    );
+    generate("type Tag a = Int", "./m", &[], &Packages::none()).expect("an alias may leave it out");
+}
+
+/// A chain of records that each copy the one before into two fields has nine
+/// entries at each step (spec §14), and code in proportion: a type written
+/// inline in what is copied is generated once.
+#[test]
+fn the_code_is_as_large_as_the_schema_however_often_its_types_are_copied() {
+    let chain = |n: usize| {
+        let steps = (1..n).map(|i| format!("type R{i} = {{ a: {{ ...R{} }}, b: {{ ...R{} }} }}\n", i - 1, i - 1));
+        "type R0 = { x: Int }\n".to_owned() + &steps.collect::<String>()
+    };
+    let size = |n: usize| {
+        let rust = generate(&chain(n), "./m", &[], &Packages::none()).unwrap();
+        let roc = haus_build::roc::generate_with_json(&chain(n), "M", "./m", &[], &Packages::none()).unwrap();
+        [rust.len(), roc.len()]
+    };
+    let (small, large) = (size(20), size(80));
+    assert!(large[0] < 5 * small[0] && large[1] < 5 * small[1], "{small:?} {large:?}");
+}
+
+/// What a copy adds isn't bounded by the load cost where it is long: a name,
+/// or many values of one tag.
+#[test]
+fn copies_that_would_fill_the_memory_are_refused() {
+    let types = |n: usize| (0..n).map(|i| format!("type B{i} = < ...A >\n")).collect::<String>();
+    let schema = format!("type A = < T{} >\n{}", " Int".repeat(2000), types(1000));
+    for e in [
+        generate(&schema, "./m", &[], &Packages::none()).unwrap_err(),
+        haus_build::roc::generate(&schema, "M", "./m", &[], &Packages::none()).unwrap_err(),
+    ] {
+        assert_eq!(e.code(), Some(haus::ErrorCode::SchemaTooLarge));
+        assert!(e.to_string().contains("the generated code would be too large"), "{e}");
+    }
 }

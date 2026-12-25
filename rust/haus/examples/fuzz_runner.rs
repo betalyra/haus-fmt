@@ -15,10 +15,11 @@
 //! every value with the value writer, `haus::to_string` (`compact`) or
 //! `haus::to_string_minimised` (`minimised`), and the values as a stream with
 //! `haus::to_string_all` (`compact`; `null` for `minimised`, which has no
-//! stream writer), and prints `ok {"values": [<line>, …], "stream": …}`. An
+//! writer of lists), and prints `ok {"values": [<line>, …], "stream": …,
+//! "file": …}`, `file` being the list as `--stream` or not says. An
 //! encoding error is `err 0 0 <code> <reason>`. With `--format` or `--write`,
 //! `--stream` anywhere before DIR says the file is a stream (spec §11):
-//! `FormatOptions::stream`; `to_string_all` writes a stream anyway.
+//! `FormatOptions::stream`, and `WriteOptions::stream` of `to_string_all_with`.
 
 use haus::Value;
 use serde_json::{Map, Value as Json, json};
@@ -104,7 +105,7 @@ fn format_line(bytes: &[u8], options: &haus::FormatOptions) -> String {
 /// through the stream writer, as JSON strings. The stream writer writes a
 /// comma after every value, a single one included: what a writer told that
 /// the file is a stream writes (spec §11), so `--stream` changes nothing.
-fn write_line(bytes: &[u8], style: haus::Style) -> String {
+fn write_line(bytes: &[u8], style: haus::Style, as_stream: bool) -> String {
     let values = match haus::parse_bytes(bytes) {
         Ok(values) => values,
         Err(e) => return line(Err(e)),
@@ -115,8 +116,11 @@ fn write_line(bytes: &[u8], style: haus::Style) -> String {
             .iter()
             .map(|v| if minimised { haus::to_string_minimised(v) } else { haus::to_string(v) })
             .collect::<Result<Vec<_>, _>>()?;
-        let stream = if minimised { None } else { Some(haus::to_string_all(&values)?) };
-        Ok(json!({ "values": lines, "stream": stream }))
+        if minimised {
+            return Ok(json!({ "values": lines, "stream": null }));
+        }
+        let all = |stream| haus::to_string_all_with(&values, haus::WriteOptions { stream, ..Default::default() });
+        Ok(json!({ "values": lines, "stream": all(true)?, "file": all(as_stream)? }))
     };
     match written() {
         Ok(out) => format!("ok {out}"),
@@ -174,7 +178,6 @@ fn main() {
         [] => Mode::Parse,
         [flag] if flag == "--stream" => Mode::Stream,
         [flag] if flag == "--canonical" => Mode::Canonical,
-        // `to_string_all` writes a stream, with or without `--stream`.
         [flag, name] if flag == "--write" => Mode::Write(style(name)),
         [flag, name, rest @ ..] if flag == "--format" => {
             let mut options = haus::FormatOptions { style: style(name), stream: as_stream, ..Default::default() };
@@ -197,7 +200,7 @@ fn main() {
             Mode::Canonical => canonical_line(haus::parse_bytes(&bytes)),
             Mode::Parse => line(haus::parse_bytes(&bytes)),
             Mode::Format(options) => format_line(&bytes, options),
-            Mode::Write(style) => write_line(&bytes, *style),
+            Mode::Write(style) => write_line(&bytes, *style, as_stream),
         };
         writeln!(out, "{result}").unwrap();
     }

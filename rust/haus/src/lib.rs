@@ -59,6 +59,7 @@ mod float;
 mod formatter;
 pub mod json;
 mod keys;
+pub mod meter;
 mod parser;
 mod rule;
 pub mod rules;
@@ -77,15 +78,16 @@ mod value;
 // Generated code names this crate `::haus`, also the standard modules' code here.
 extern crate self as haus;
 
-pub use canonical::{canonical, compare, equals};
+pub use canonical::{canonical, canonical_to, compare, equals};
 #[cfg(feature = "hash")]
 pub use canonical::{hash, hash_all};
 pub use codec::{Codec, Coded, same_id};
 pub use de::{AnyTag, Bytes, Decimal, Decode, Decoder, Int, Unknown};
 pub use error::{
     DecodeError, EncodeError, Error, ErrorCategory, ErrorCode, ErrorJson, Rejection, Segment, SyntaxError, ValueError,
+    path_step, whole_path_step,
 };
-pub use formatter::{FormatOptions, Style, format, has_comments};
+pub use formatter::{FormatOptions, Style, format, format_to, has_comments};
 pub use json::{FromJson, Json, ToJson};
 pub use parser::{DEBUG_DEPTH, Limits, MAX_SUPPORTED_DEPTH, parse_each, parse_with};
 pub use rule::Ruled;
@@ -179,13 +181,24 @@ pub fn parse_one_with(src: &str, limits: &Limits) -> Result<Value, SyntaxError> 
 
 /// Parse raw bytes, which must be UTF-8.
 pub fn parse_bytes(src: &[u8]) -> Result<Vec<Value>, SyntaxError> {
-    match std::str::from_utf8(src) {
-        Ok(s) => parse(s),
-        Err(e) => {
-            let valid = std::str::from_utf8(&src[..e.valid_up_to()]).unwrap_or_default();
-            Err(SyntaxError::at(valid, e.valid_up_to(), ErrorCode::InvalidUtf8, "invalid UTF-8"))
-        }
-    }
+    parse_bytes_with(src, &Limits::default())
+}
+
+/// [`parse_bytes`] with the given limits. Bytes that aren't UTF-8 are
+/// `invalid-utf8`, unless more characters than the text limit stand before
+/// them (spec §7.2).
+pub fn parse_bytes_with(src: &[u8], limits: &Limits) -> Result<Vec<Value>, SyntaxError> {
+    parse_with(utf8(src, limits)?, limits)
+}
+
+/// The text `src` is, a byte order mark at its start included.
+pub(crate) fn utf8<'a>(src: &'a [u8], limits: &Limits) -> Result<&'a str, SyntaxError> {
+    std::str::from_utf8(src).map_err(|e| {
+        let valid = std::str::from_utf8(&src[..e.valid_up_to()]).unwrap_or_default();
+        let start = if valid.starts_with('\u{FEFF}') { 3 } else { 0 };
+        let invalid = || SyntaxError::at(valid, e.valid_up_to(), ErrorCode::InvalidUtf8, "invalid UTF-8");
+        parser::check_text(valid, start, limits).err().unwrap_or_else(invalid)
+    })
 }
 
 /// Text from data as error messages show it (spec §9): control, bidi and
@@ -211,9 +224,24 @@ pub fn from_str<T: Decode>(src: &str) -> Result<T, Error> {
     }
 }
 
-/// Read a stream: every top-level value as a `T`.
+/// Read a stream: every top-level value as a `T`, item by item (spec §7.2,
+/// §15). The text limit is that of each value, not of the text, and the
+/// error of a value comes before a mistake in a later one.
+///
+/// ```
+/// let e = haus::from_str_all::<String>("1,\n\"ok\",\n\"ok\" \"oops\"").unwrap_err();
+/// assert_eq!((e.code().unwrap(), e.to_string().starts_with("[0]")), (haus::ErrorCode::TypeMismatch, true));
+/// ```
 pub fn from_str_all<T: Decode>(src: &str) -> Result<Vec<T>, Error> {
-    parse(src)?.iter().enumerate().map(|(i, v)| T::decode(v).map_err(|e| e.index(i).into())).collect()
+    let limits = Limits::default();
+    match scan::longer(src, limits.max_text_length) {
+        true => stream::decode(src.as_bytes()).collect(),
+        // No value is longer than the text: nothing to count.
+        false => parse_each(src, &limits)
+            .enumerate()
+            .map(|(i, value)| Ok(T::decode(&value?).map_err(|e| e.index(i))?))
+            .collect(),
+    }
 }
 
 /// Encode a value and write it on one line (the compact layout, spec §11).
@@ -263,9 +291,41 @@ pub fn to_string_minimised_with<T: Encode + ?Sized>(value: &T, e: Encoder) -> Re
     }
 }
 
-/// Write a stream: one value per line, each followed by `,`. Errors say which value: `[3].total: …`.
+/// Write a list of values as a file, one per line in the compact layout, as
+/// the formatter does (spec §11): with a comma after every value, or none if
+/// there is one value. The file of a stream, to which more values may be
+/// appended, needs the comma after a single value too: [`to_string_all_with`].
+/// Errors say which value: `[3].total: …`.
+///
+/// ```
+/// assert_eq!(haus::to_string_all(&[1, 2]).unwrap(), "1,\n2,\n");
+/// assert_eq!(haus::to_string_all(&[1]).unwrap(), "1\n");
+/// ```
 pub fn to_string_all<T: Encode>(values: &[T]) -> Result<String, EncodeError> {
-    values.iter().enumerate().map(|(i, v)| to_string(v).map(|line| line + ",\n").map_err(|e| e.item(i))).collect()
+    to_string_all_with(values, WriteOptions::default())
+}
+
+/// How [`to_string_all_with`] writes a list of values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WriteOptions {
+    /// The file is a stream (spec §11): a comma after every value, a single
+    /// one too, so that the next can be appended.
+    pub stream: bool,
+    /// What each value is encoded with (see [`to_string_with`]).
+    pub encoder: Encoder,
+}
+
+/// [`to_string_all`], with `options`.
+///
+/// ```
+/// let stream = haus::WriteOptions { stream: true, ..Default::default() };
+/// assert_eq!(haus::to_string_all_with(&[1], stream).unwrap(), "1,\n");
+/// assert_eq!(haus::to_string_all_with::<i32>(&[], stream).unwrap(), "");
+/// ```
+pub fn to_string_all_with<T: Encode>(values: &[T], options: WriteOptions) -> Result<String, EncodeError> {
+    let end = if options.stream || values.len() > 1 { ",\n" } else { "\n" };
+    let line = |(i, v): (usize, &T)| to_string_with(v, options.encoder).map(|line| line + end).map_err(|e| e.item(i));
+    values.iter().enumerate().map(line).collect()
 }
 
 /// Read any JSON as a haus value, without a schema (JSON import, spec
@@ -287,7 +347,7 @@ pub fn import_json(text: &str) -> Result<Value, Error> {
 /// `{"_haus":1,"_value":{"_tag":"Some","_args":[{"_num":"1"}]}}`. It can't
 /// fail: a value that exists is within the limits it was built with.
 pub fn to_haus_json(value: &Value) -> String {
-    json::write_unchecked(&json::to_self_describing(value))
+    json::haus_json_text(value)
 }
 
 /// Read self-describing JSON (spec §16.2), and nothing else: a text without

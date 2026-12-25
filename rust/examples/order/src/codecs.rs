@@ -6,7 +6,7 @@
 
 use haus::{AnyTag, Codec, Decimal, Tag, time};
 use haus_geo::LatLng;
-use haus_money::Money;
+use haus_money::{Currency, Money};
 use std::convert::Infallible;
 
 /// Integer cents, as payment APIs want them.
@@ -31,12 +31,12 @@ impl Codec for Cents {
     fn decode(Money(amount, currency): Money) -> Result<Amount, String> {
         let cents = amount.scaled(2).ok_or_else(|| format!("{} has more than 2 decimal places", amount.as_str()))?;
         // The rule took only a tag without payload.
-        let AnyTag::Bare(currency) = currency else { return Err(format!("{currency} is not a currency")) };
+        let AnyTag::Bare(currency) = currency.0 else { return Err("not a currency".into()) };
         Ok(Amount { cents, currency })
     }
 
     fn encode(amount: &Amount) -> Money {
-        Money(Decimal::from_scaled(amount.cents, 2), AnyTag::Bare(amount.currency.clone()))
+        Money(Decimal::from_scaled(amount.cents, 2), Currency(AnyTag::Bare(amount.currency.clone())))
     }
 }
 

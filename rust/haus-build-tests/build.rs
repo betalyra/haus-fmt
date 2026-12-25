@@ -25,6 +25,8 @@
 //!
 //! lang.schema.haus has rules in the rule language (spec/rules.md), one in
 //! an imported file: tests/rule_language.rs decodes and encodes with its types.
+//! spreads.schema.haus has the members that spreads copy: tests/spreads.rs.
+//! labels/ has a `< >` without and with a rule: tests/labels.rs.
 //!
 //! travel.schema.haus uses a package (packages/travel) that uses the
 //! official packages: tests/rules.rs uses its types with the codecs of
@@ -52,6 +54,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_as("app/main/order.schema.haus", "app_typed")?;
     haus_build::Config::new().compile_as("shop.schema.haus", "shop")?;
     haus_build::Config::new().compile_as("lang.schema.haus", "lang")?;
+    haus_build::Config::new().compile_as("spreads.schema.haus", "spreads")?;
+    haus_build::Config::new().compile_as("labels/plain.schema.haus", "labels_plain")?;
+    haus_build::Config::new().compile_as("labels/ruled.schema.haus", "labels_ruled")?;
     haus_build::Config::new()
         .codec("@haus-test/money@1#Money", "crate::Cents")
         .compile_as("shop.schema.haus", "shop_typed")?;

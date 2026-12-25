@@ -87,6 +87,38 @@ fn pretty(json: &Json) -> String {
     out
 }
 
+// ── schema report ───────────────────────────────────────────────
+
+#[test]
+fn schema_report_prints_the_cost_of_a_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = "type Order = { id: Int, tags?: Array String }\ntype Copy = { ...Order }\n";
+    fs::write(dir.path().join("order.schema.haus"), schema).unwrap();
+    let run = |file: &str| haus().current_dir(dir.path()).args(["schema", "report", file]).output().unwrap();
+    let out = run("order.schema.haus");
+    // 32 for each entry: a record, two fields and three names; a record and two copies.
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "cost 288 9 0\ntype ./order#Copy 3 0\ntype ./order#Order 6 0\n");
+    assert_eq!((out.status.code(), out.stderr.as_slice()), (Some(0), &[][..]));
+
+    fs::write(dir.path().join("bad.schema.haus"), "type A = Missing\n").unwrap();
+    let out = run("bad.schema.haus");
+    assert_eq!((out.status.code(), String::from_utf8(out.stdout).unwrap().as_str()), (Some(1), "error unknown-type\n"));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("bad.schema.haus:1:10"));
+    assert_eq!(run("none.schema.haus").status.code(), Some(2));
+}
+
+#[test]
+fn check_says_how_many_warnings_it_does_not_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let types: String = (0..203).map(|i| format!("@since type T{i} = Int\n")).collect();
+    fs::write(dir.path().join("x.schema.haus"), types).unwrap();
+    let out = haus().current_dir(dir.path()).args(["check", "x.schema.haus"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("note: x.schema.haus: 3 more warnings not shown (after 200)"), "{text}");
+    let (code, json) = check_json(dir.path(), &["x.schema.haus"]);
+    assert_eq!((code, array(&json, "files")[0].get("warningsNotShown")), (0, Some(&Json::Number(3.into()))));
+}
+
 // ── version, help, completions ──────────────────────────────────
 
 #[test]
@@ -359,7 +391,7 @@ fn check_caps_hints_and_cuts_what_it_shows() {
     let (code, json) = check_json(dir.path(), &["y.haus"]);
     assert_eq!(code, 1);
     let issue = &array(&array(&json, "files")[0], "diagnostics")[0];
-    assert_eq!(str_of(issue, "path"), format!("$.{}….id", "k".repeat(39)));
+    assert_eq!(str_of(issue, "path"), format!("$[\"{}…\"].id", "k".repeat(39)));
 }
 
 #[test]

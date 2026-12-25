@@ -4,7 +4,7 @@
 //! ```
 //! let m: haus_money::Money = haus::from_str("Money(19.90, EUR)").unwrap();
 //! assert_eq!(m.0.as_str(), "19.90");
-//! assert_eq!(m.1, haus::AnyTag::Bare("EUR".parse().unwrap()));
+//! assert_eq!(m.1, haus_money::Currency(haus::AnyTag::Bare("EUR".parse().unwrap())));
 //! ```
 //!
 //! **The rule.** `Currency` has a rule in `schema.haus`, in the rule
@@ -21,9 +21,8 @@
 //! assert_eq!(e.rejection().unwrap().type_id(), haus_money::CURRENCY_ID);
 //! ```
 //!
-//! `Currency` is an alias of [`haus::AnyTag`] in Rust, the shape only: decoded
-//! on its own, it checks no rule. [`CurrencyCode`] is the `Currency` that
-//! checks it, so decode a bare currency as that (or as `Coded<CurrencyCodec>`).
+//! `Currency` holds the tag, a [`haus::AnyTag`]; [`CurrencyCode`] is the same
+//! as three letters. Both check the rule, decoded on their own too.
 //!
 //! **The codecs** choose Rust types (spec §13.4), which an application
 //! registers in its build script: [`MoneyCodec`] for `Money` and [`CurrencyCodec`]

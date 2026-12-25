@@ -143,26 +143,33 @@ fn examples_of_an_open_variant_take_any_tag() {
 fn tag_clause_scope_and_size() {
     fails(&probe("", "upper q"), Code::Invalid, "no pattern or character set q");
     fails(&probe("", "upper {x: lower}*"), Code::Invalid, "inside a repetition");
-    fails(&probe("", "upper*256"), Code::TooLarge, "count");
-    fails(&probe("", "{x: upper \"a\"*255 \"b\"}"), Code::TooLarge, "positions");
+    fails(&probe("", "{x: upper \"a\"*2888}"), Code::SchemaTooLarge, "the load cost");
     // A capture's range is checked when the schema loads, too.
     fails(&probe("", "upper {d: digit in 2..1}"), Code::Invalid, "empty");
 }
 
-/// `pattern q = {d: digit in 0..9} where d in { 0, …, k − 1 }`: 1 + 1 + k nodes.
-fn counted(k: usize) -> String {
-    let set = (0..k).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-    format!("pattern q = {{d: digit in 0..9}} where d in {{ {set} }}")
-}
-
+/// The operations of a tag clause count toward the type's rule, with those
+/// of its longest case clause (rules.md §7.4).
 #[test]
-fn tag_clause_condition_nodes_count_toward_4096() {
-    let file = |k: usize, tag: &str| probe(&counted(k), tag).replace("ok Aa", "ok A12");
-    // Each use of a named pattern counts its conditions and its capture range's ends: 2 × (k + 2 + 2).
-    loads(&file(2044, "upper q q"));
-    fails(&file(2045, "upper q q"), Code::TooLarge, "the tag clause's conditions");
-    // One use of the same pattern is within the limit, and so is its definition.
-    loads(&file(2045, "upper q digit"));
+fn tag_clause_operations() {
+    // The match, and for each use of q its capture, the range, the use and a comparison.
+    let q = "pattern q = {d: digit in 0..9} where d != 5";
+    let file = |uses: usize, tag: &str| {
+        probe(q, &format!("upper {tag}{}", " q".repeat(uses))).replace("ok Aa", &format!("ok A{}", "1".repeat(uses)))
+    };
+    loads(&file(7, "{a: \"\"} {b: \"\"} {c: \"\"}"));
+    let more = "{a: \"\"} {b: \"\"} {c: \"\"} {e: \"\"}";
+    fails(&file(7, more), Code::TooLarge, "a tag clause takes more than 32 operations");
+    // Each clause by itself: beside this one, a case clause has all of its own 64.
+    let both = |terms: usize| {
+        format!(
+            "type T = < T String | U > by \"t\" where tag is upper {{x: \"\"}} \
+             where T(s): len(s){} > 0 ok U bad T(\"a\")",
+            " + 1".repeat(terms)
+        )
+    };
+    loads(&both(62));
+    fails(&both(63), Code::TooLarge, "a case clause takes more than 64 operations");
 }
 
 #[test]

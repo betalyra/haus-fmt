@@ -2,7 +2,7 @@
 //! TypeScript reference parser (typescript/packages/haus/src/parser.ts).
 
 use crate::keys::Keys;
-use crate::scan::{Special, ident_end, is_bidi, is_control, is_ident, next_special, plain_decimal, shown};
+use crate::scan::{Special, ident_end, is_bidi, is_control, is_ident, longer, next_special, plain_decimal, shown};
 use crate::{ByteString, ErrorCode as Code, List, Number, Record, SyntaxError as Error, Tag, Text, Value};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -27,17 +27,17 @@ pub const MAX_SUPPORTED_DEPTH: usize = 256;
 pub const DEBUG_DEPTH: usize = 64;
 
 /// Resource limits (spec §7): enforced while parsing, when a value is built
-/// in code (its constructors apply the defaults, `with_limits` others), and
-/// by encoders, which check what they build against the limits of the reader
-/// it is for (§11, §15). A value that exists is within the limits it was
-/// built with: the writers, the canonical form and hashing apply none.
+/// in code (its constructors apply the defaults, the ones that take limits
+/// others), and by encoders, which check what they build against the limits
+/// of the reader it is for (§11, §15). A value that exists is within the
+/// limits it was built with: the writers, the canonical form and hashing
+/// apply none.
 ///
 /// ```
-/// let limits = haus::Limits { max_nodes: 3, ..haus::Limits::default() };
-/// let v = haus::parse("[1, [2, 3]]").unwrap().remove(0);
-/// // An encoder counts the values it makes, an `Any` included.
-/// let e = haus::Encode::encode_with(&vec![v], haus::Encoder::new(&limits)).unwrap_err();
-/// assert_eq!(e.code, haus::ErrorCode::TooManyNodes);
+/// let limits = haus::Limits { max_text_length: 5, ..haus::Limits::default() };
+/// assert!(haus::parse_with("[1,2]", &limits).is_ok());
+/// let e = haus::parse_with("[1, 2]", &limits).unwrap_err();
+/// assert_eq!((e.code, e.line, e.column), (haus::ErrorCode::TextTooLong, 1, 1));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -52,17 +52,11 @@ pub struct Limits {
     /// Largest absolute exponent: 6144 allows `1e6144` but not `1e6145`.
     /// `u64::MAX` is no limit: an exponent of any size is read.
     pub max_exponent: u64,
-    /// Characters (code points) in one decoded string, record key or tag,
-    /// or between the quotes of a byte string.
-    pub max_string_length: usize,
-    /// The size of one value (spec §7, "Size"): the value itself and every
-    /// element, field value and argument in it, each as often as it is
-    /// written. Encoding fails with `too-many-nodes` beyond it, for each
-    /// top-level value on its own: it ends a native value whose parts are
-    /// shared (an `Rc`), which expands when written. Nothing else uses it: a
-    /// [`Value`] owns its parts, so it can't share them, and is as large in
-    /// memory as it is written out. 64 Mi (67,108,864).
-    pub max_nodes: usize,
+    /// The text limit (spec §7.2), in characters (code points): of a text
+    /// given whole, of one value of a stream or one line of JSON Lines, and
+    /// of a value built in code as it is written out ([`Value::length`]).
+    /// Strings, keys and tags have no limit of their own. 16 Mi (16,777,216).
+    pub max_text_length: usize,
 }
 
 impl Limits {
@@ -87,7 +81,7 @@ impl Limits {
 
     /// Why this binding can't use these limits: a depth limit above
     /// [`MAX_SUPPORTED_DEPTH`].
-    pub(crate) fn unsupported(&self) -> Option<String> {
+    pub fn unsupported(&self) -> Option<String> {
         (self.max_depth > MAX_SUPPORTED_DEPTH)
             .then(|| format!("max_depth {} is more than the supported maximum, {MAX_SUPPORTED_DEPTH}", self.max_depth))
     }
@@ -95,13 +89,7 @@ impl Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits {
-            max_depth: 256,
-            max_number_length: 1000,
-            max_exponent: 6144,
-            max_string_length: 16 * 1024 * 1024,
-            max_nodes: 64 * 1024 * 1024,
-        }
+        Limits { max_depth: 256, max_number_length: 1000, max_exponent: 6144, max_text_length: 16 * 1024 * 1024 }
     }
 }
 
@@ -109,8 +97,27 @@ impl Default for Limits {
 /// Fails, before reading anything, if `limits.max_depth` is more than
 /// [`MAX_SUPPORTED_DEPTH`].
 pub fn parse_with(src: &str, limits: &Limits) -> Result<Vec<Value>, Error> {
+    whole(src, limits)?.sequence()
+}
+
+/// A parser of a text given whole, after a byte order mark: its characters
+/// are counted before anything is parsed (spec §7.2).
+fn whole<'a>(src: &'a str, limits: &'a Limits) -> Result<Parser<'a>, Error> {
     let start = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
-    Parser::new(src, limits, start, Some(start))?.sequence()
+    let parser = Parser::new(src, limits, start, Some(start))?;
+    check_text(src, start, limits)?;
+    Ok(parser)
+}
+
+/// `text-too-long`, at `start`, if `src` has more characters from there than the text limit.
+pub(crate) fn check_text(src: &str, start: usize, limits: &Limits) -> Result<(), Error> {
+    match longer(&src[start..], limits.max_text_length) {
+        true => {
+            let reason = format!("text longer than {} characters", limits.max_text_length);
+            Err(Error::at(src, start, Code::TextTooLong, reason))
+        }
+        false => Ok(()),
+    }
 }
 
 /// [`parse_with`], one value at a time: each is parsed when it is asked for,
@@ -125,9 +132,8 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Vec<Value>, Error> {
 /// assert_eq!(haus::parse_each("1 2", &limits).next().unwrap().unwrap_err().code, haus::ErrorCode::MissingComma);
 /// ```
 pub fn parse_each<'a>(src: &'a str, limits: &'a Limits) -> impl Iterator<Item = Result<Value, Error>> + use<'a> {
-    let start = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
     // None after the last value, or an error.
-    let mut parser = Some(Parser::new(src, limits, start, Some(start)));
+    let mut parser = Some(whole(src, limits));
     std::iter::from_fn(move || {
         let item = parser.take()?.and_then(|mut p| Ok((p.item()?, p)));
         match item {
@@ -159,13 +165,32 @@ pub(crate) fn parse_item(src: &str, limits: &Limits, at_start: bool) -> Result<V
     Parser::new(src, limits, 0, at_start.then_some(0))?.single(true)
 }
 
+/// A number with more digits than the limits allow.
+pub(crate) struct TooLong;
+
 /// `text` as exactly one number literal (`1E5`, `0xFF`, `1_000`), normalized
-/// as the parser reads it (`1e5`, `255`, `1000`); None if it isn't one or is
-/// beyond the limits.
-pub(crate) fn number_literal(text: &str, limits: &Limits) -> Option<Number> {
-    let mut p = Parser::build(text, limits, 0, None);
+/// as the parser reads it (`1e5`, `255`, `1000`), whatever its spelling: a
+/// number built in code meets the limits on its normalized literal (spec
+/// §11). None if it isn't one. A hex or binary literal that has more digits
+/// in decimal than `limits` allow is `number-too-long` without being
+/// converted, which takes more than linear time (spec §7.1).
+pub(crate) fn number_literal(text: &str, limits: &Limits) -> Option<Result<Number, TooLong>> {
+    let any = Limits { max_number_length: usize::MAX, max_exponent: u64::MAX, ..Limits::default() };
+    let mut p = Parser::build(text, &any, 0, None);
+    let body = usize::from(text.starts_with('-'));
+    if let Some((radix, end)) = p.radix_literal(body) {
+        if end != text.len() {
+            return None;
+        }
+        let significant = text[body + 2..].bytes().filter(|&c| c != b'_').skip_while(|&c| c == b'0').count();
+        let hex_digits = if radix == 16 { significant } else { significant.div_ceil(4) };
+        // From 16^(max + 2) on, a number has a digit more than the limit.
+        if hex_digits > limits.max_hex_digits().saturating_add(2) {
+            return Some(Err(TooLong));
+        }
+    }
     match p.number() {
-        Ok(n) if p.pos == text.len() => Some(n),
+        Ok(n) if p.pos == text.len() => Some(Ok(n)),
         _ => None,
     }
 }
@@ -436,9 +461,8 @@ impl<'a> Parser<'a> {
             Some(b'"') if self.b[self.pos..].starts_with(b"\"\"\"") => {
                 Err(self.fail(Code::BlockStringKey, "block strings can't be record keys"))
             }
-            // A quoted key is a string: the string limit says so.
             Some(b'"') => self.string(),
-            Some(c) if is_lower_start(c) => self.name(Code::KeyTooLong).map(Cow::Borrowed),
+            Some(c) if is_lower_start(c) => Ok(Cow::Borrowed(self.ident())),
             Some(c) if c.is_ascii_uppercase() => {
                 let start = self.pos;
                 let word = self.ident();
@@ -549,7 +573,7 @@ impl<'a> Parser<'a> {
     }
 
     fn variant(&mut self) -> R<Value> {
-        let tag = self.name(Code::TagTooLong)?.to_owned();
+        let tag = self.ident().to_owned();
         let args = match self.payload() {
             Some(b'(') => {
                 let paren = self.pos;
@@ -770,10 +794,6 @@ impl<'a> Parser<'a> {
             };
             out.push(hi * 16 + lo);
             self.pos += 2;
-            if self.pos - open - 2 > self.limits.max_string_length {
-                let reason = format!("byte string longer than {} characters", self.limits.max_string_length);
-                return Err(self.fail_at(open, Code::StringTooLong, reason));
-            }
         }
         self.pos += 1; // "
         Ok(Value::Bytes(ByteString::from_checked(out)))
@@ -812,7 +832,7 @@ impl<'a> Parser<'a> {
             }
         };
         self.pos += 1; // "
-        self.check_length(text, open, Code::StringTooLong)
+        Ok(text)
     }
 
     /// The plain text of a string from `i`: where it ends, at a quote, a
@@ -955,7 +975,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.pos = close + 3;
-        self.check_length(out.join("\n"), open, Code::StringTooLong)
+        Ok(out.join("\n"))
     }
 
     /// Escapes in one block-string line, which starts at `at` in the source.
@@ -989,22 +1009,6 @@ impl<'a> Parser<'a> {
         self.pos = saved;
         out.push_str(&text[chunk..]);
         Ok(out)
-    }
-
-    /// `s`, a string, key or tag (`code` says which) that starts at `open`,
-    /// if it is within the string limit (spec §7).
-    fn check_length<S: AsRef<str>>(&self, s: S, open: usize, code: Code) -> R<S> {
-        let (text, max) = (s.as_ref(), self.limits.max_string_length);
-        // Bytes bound code points from above: count only when it could matter.
-        if text.len() > max && text.chars().count() > max {
-            let what = match code {
-                Code::KeyTooLong => "key",
-                Code::TagTooLong => "tag",
-                _ => "string",
-            };
-            return Err(self.fail_at(open, code, format!("{what} longer than {max} characters")));
-        }
-        Ok(s)
     }
 
     // ── trivia & helpers ───────────────────────────────────────
@@ -1090,13 +1094,6 @@ impl<'a> Parser<'a> {
             }
             None => Ok(()),
         }
-    }
-
-    /// An identifier key or a tag (`code`: the error if it is too long), within the string limit.
-    fn name(&mut self, code: Code) -> R<&'a str> {
-        let start = self.pos;
-        let word = self.ident();
-        self.check_length(word, start, code)
     }
 
     fn ident(&mut self) -> &'a str {

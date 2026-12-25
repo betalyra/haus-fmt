@@ -41,9 +41,9 @@ fn imports_files_and_packages() {
     assert_eq!(decode(&schema, "Root", wrong), r#"error: expected Float64, found the string "2" at $.home.at[1]"#);
 
     // Ids come from the manifest (spec §13.3).
-    let ids: Vec<&str> = schema.imported().iter().map(|d| d.id.as_str()).collect();
+    let ids: Vec<&str> = schema.imported().iter().map(|d| &*d.id).collect();
     assert!(ids.contains(&"@acme/ids@1#UserId") && ids.contains(&"./common#Address"), "{ids:?}");
-    assert_eq!(schema.definition("Address").unwrap().doc, "A postal address.");
+    assert_eq!(&*schema.definition("Address").unwrap().doc, "A postal address.");
 }
 
 #[test]
@@ -294,7 +294,7 @@ fn parameters_that_grow_along_a_cycle_are_rejected() {
         (
             "type S a b = < X a (S b (Array a)) | E >",
             (1, 21),
-            "S passes its parameter a to itself inside a bigger type, and it comes back (S → S → S): instances could grow without bound",
+            "S passes its parameter a to itself inside a bigger type: instances could grow without bound",
         ),
         // One expanding edge on a cycle through three definitions.
         (
@@ -568,7 +568,8 @@ fn files_outside_packages_have_ids_from_their_paths() {
     let path = dir.path().join("shop/app.schema.haus");
     let ids = |options: &Options| {
         let schema = Schema::load_with(&path, options).unwrap_or_else(|e| panic!("{e}"));
-        let mut ids: Vec<String> = schema.definitions().iter().chain(schema.imported()).map(|d| d.id.clone()).collect();
+        let mut ids: Vec<String> =
+            schema.definitions().iter().chain(schema.imported()).map(|d| d.id.to_string()).collect();
         ids.sort();
         ids
     };
@@ -584,7 +585,7 @@ fn files_outside_packages_have_ids_from_their_paths() {
     // An entry file not named *.schema.haus keeps its whole name.
     write("shop/app.haus", "type Root = Int");
     let schema = Schema::load_with(dir.path().join("shop/app.haus"), &Options::default()).unwrap();
-    assert_eq!(schema.definitions()[0].id, "./app.haus#Root");
+    assert_eq!(&*schema.definitions()[0].id, "./app.haus#Root");
     // A name that isn't a path name has no id: import-not-found, naming it, before the file is read
     // (packages.identity.entry-names).
     write("shop/x@1.schema.haus", "type X = Int");
@@ -592,7 +593,7 @@ fn files_outside_packages_have_ids_from_their_paths() {
     assert_eq!(e.code(), Some(haus::ErrorCode::ImportNotFound), "{e}");
     assert!(e.to_string().contains("\"x@1.schema.haus\""), "{e}");
     // A schema from text has the id ./schema (packages.identity.text-schema).
-    assert_eq!(Schema::parse("type Root = Int").unwrap().definitions()[0].id, "./schema#Root");
+    assert_eq!(&*Schema::parse("type Root = Int").unwrap().definitions()[0].id, "./schema#Root");
 }
 
 #[test]
@@ -609,7 +610,7 @@ fn a_packages_schema_as_the_entry_file_is_that_package() {
     write("orders/schema.haus", "type Order = { id: Int }");
     let sources = haus_schema::Sources::read(dir.path().join("orders/schema.haus")).unwrap();
     let schema = Schema::compile(&sources).unwrap();
-    assert_eq!(schema.definition("Order").map(|d| d.id.as_str()), Some("@acme/orders@1#Order"));
+    assert_eq!(schema.definition("Order").map(|d| &*d.id), Some("@acme/orders@1#Order"));
     assert_eq!(schema.packages().iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["@acme/orders"]);
     let other =
         haus_schema::Package::make("{ name: \"@acme/orders\", version: \"1.1.0\" }", "type Order = { id: Int }");
@@ -650,7 +651,7 @@ fn an_entry_file_below_a_package_directory_imports_files() {
     let options = Options { root: Some(Path::new("..")), ..Options::default() };
     let schema = Schema::load_with(&path, &options).unwrap_or_else(|e| panic!("{e}"));
     // Its path from the root (app), the same in every binding (spec §13.3, packages.identity.file-prefix).
-    assert_eq!(schema.imported()[0].id, "./main/common#Money");
+    assert_eq!(&*schema.imported()[0].id, "./main/common#Money");
     // The package's own schema, read as the entry file, still imports no files.
     write("schema.haus", "import ./app/main/common (Money)\ntype Root = Money");
     let e = Schema::load_with(dir.path().join("schema.haus"), &Options::default()).expect_err("rejected");
@@ -661,12 +662,14 @@ fn an_entry_file_below_a_package_directory_imports_files() {
 /// The payload of `tag` in the variant `ty`: "record", "named", "positional" or "none".
 fn payload_kind(schema: &Schema, ty: &str, tag: &str) -> &'static str {
     let def = schema.definition(ty).unwrap_or_else(|| panic!("no type {ty}"));
-    let haus_schema::Type::Variant(v) = schema.resolve(&schema.instance(def.template).body) else {
+    let haus_schema::Type::Variant(v) = schema.resolve(schema.instance(def.template).body) else {
         panic!("{ty} is not a variant")
     };
     match v.case(tag).map(|c| &c.payload) {
-        Some(haus_schema::Payload::Record(_)) => "record",
-        Some(haus_schema::Payload::Named(_)) => "named",
+        Some(haus_schema::Payload::Record(ty)) => match schema.ty(*ty) {
+            haus_schema::Type::Ref(_) => "named",
+            _ => "record",
+        },
         Some(haus_schema::Payload::Positional(_)) => "positional",
         Some(haus_schema::Payload::None) => "none",
         None => panic!("{ty} has no tag {tag}"),
@@ -719,14 +722,14 @@ fn record_cases_by_name() {
 /// The payload of `tag` in the variant of field `key` of the record `ty`.
 fn field_payload_kind(schema: &Schema, ty: &str, key: &str, tag: &str) -> &'static str {
     let def = schema.definition(ty).unwrap_or_else(|| panic!("no type {ty}"));
-    let haus_schema::Type::Record(r) = schema.resolve(&schema.instance(def.template).body) else {
+    let haus_schema::Type::Record(r) = schema.resolve(schema.instance(def.template).body) else {
         panic!("{ty} is not a record")
     };
-    let haus_schema::Type::Variant(v) = schema.resolve(&r.field(key).expect("no such field").ty) else {
+    let haus_schema::Type::Variant(v) = schema.resolve(r.field(key).expect("no such field").ty) else {
         panic!("{ty}.{key} is not a variant")
     };
     match v.case(tag).map(|c| &c.payload) {
-        Some(haus_schema::Payload::Named(_)) => "named",
+        Some(haus_schema::Payload::Record(ty)) if matches!(schema.ty(*ty), haus_schema::Type::Ref(_)) => "named",
         Some(haus_schema::Payload::Positional(_)) => "positional",
         _ => "other",
     }
@@ -807,4 +810,21 @@ fn record_cases_without_a_json_form_through_imports() {
     );
     // The imported file has no case: nothing to point out there.
     assert!(schema.files()[1].warnings().is_empty());
+}
+
+/// A record written in an argument of a generic type, in which none of its
+/// parameters occurs, holds instances of the generic types it names.
+#[test]
+fn records_in_the_arguments_of_a_generic_type() {
+    let schema = Schema::parse(
+        "type P a b = { x: a, y: b }\ntype G a = { g: P a { q: P Int String } }\ntype Root = { r: G Bool, s: G Int }",
+    )
+    .unwrap();
+    let with = |y: &str| {
+        format!(
+            "{{ r: {{ g: {{ x: True, y: {{ q: {{ x: 1, y: {y} }} }} }} }}, s: {{ g: {{ x: 2, y: {{ q: {{ x: 1, y: \"b\" }} }} }} }} }}"
+        )
+    };
+    assert!(!decode(&schema, "Root", &with("\"a\"")).starts_with("error"));
+    assert_eq!(decode(&schema, "Root", &with("1")), "error: expected String, found the number 1 at $.r.g.y.q.y");
 }

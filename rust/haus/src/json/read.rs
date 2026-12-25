@@ -1,8 +1,8 @@
 //! A strict JSON reader: RFC 8259 restricted to I-JSON (RFC 7493), as spec §16
 //! asks. Numbers keep their exact text, member names are unique, `\u`
-//! escapes pair their surrogates, and the depth and number limits of spec §7
-//! apply. Lengths of strings, keys, tags and bytes are checked on the haus
-//! value that results, by the reader of each form.
+//! escapes pair their surrogates, and the limits of spec §7 apply: the text's
+//! characters are counted before it is read, and the nesting and the numbers
+//! as they are read, those of members that a type ignores included.
 
 use super::{Json, JsonNumber, JsonObject};
 use crate::scan::{is_bidi, is_control};
@@ -47,6 +47,7 @@ pub(crate) fn parse(src: &str, limits: &Limits, form: Form, bom: bool) -> R<Json
         return Err(SyntaxError::at(src, 0, Code::UnsupportedDepth, reason));
     }
     let start = if bom && src.starts_with('\u{FEFF}') { 3 } else { 0 };
+    crate::parser::check_text(src, start, limits)?;
     let mut reader =
         Reader { src, b: src.as_bytes(), pos: start, depth: 0, limits, max_depth: form.max_depth(limits), form };
     reader.whitespace();
@@ -285,9 +286,6 @@ impl Reader<'_> {
                 None => return Err(self.fail_at(open, Code::UnterminatedString, "unclosed string")),
             }
         }
-        // Lengths are counted on the haus value that results (spec §16), by
-        // the reader of each form: a member name may be a key or a form's
-        // own (`"_tag"`), a string a string, a tag, bytes or a number.
         Ok(out)
     }
 

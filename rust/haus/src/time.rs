@@ -12,6 +12,7 @@
 //! `jiff`, `chrono` or `time` types (spec §13.4).
 
 use crate::de::{Decode, Decoder, mismatch, variant};
+use crate::rule::tagged;
 use crate::ser::{self, Encode};
 use crate::time_rules::__haus_rules as rules;
 use crate::{DecodeError, ErrorCode, Ruled, Value};
@@ -30,7 +31,7 @@ macro_rules! types {
                 /// The value, if its rule accepts `text`; otherwise why not.
                 pub fn new(text: impl Into<String>) -> Result<Self, String> {
                     let text = text.into();
-                    checked::<rules::$name>(stringify!($name), &text).map(|()| $name(text))
+                    checked::<rules::$name>(stringify!($name), &text, &mut 0).map(|()| $name(text))
                 }
 
                 pub fn as_str(&self) -> &str {
@@ -51,14 +52,18 @@ macro_rules! types {
 
                 fn decode_with(v: &Value, d: Decoder) -> Result<Self, DecodeError> {
                     const NAME: &str = stringify!($name);
-                    match variant(v, NAME)? {
+                    match variant(v, d, NAME)? {
                         // The string is a payload, a level of its own (spec §7).
-                        (NAME, [Value::String(s)]) => {
-                            d.payload()?;
-                            $name::new(s.as_str())
-                                .map_err(|e| DecodeError::new(ErrorCode::InvalidTime, e).index(0).tag(NAME))
+                        (NAME, [string @ Value::String(s)], d) => {
+                            d.payload()?.read(string)?;
+                            let mut steps = 0;
+                            let checked = rules::$name::check(v, &mut steps);
+                            d.steps(steps)?;
+                            checked.map(|()| $name(s.to_string())).map_err(|why| {
+                                DecodeError::new(ErrorCode::InvalidTime, rejected(NAME, s, &why)).index(0).tag(NAME)
+                            })
                         }
-                        (NAME, _) => Err(DecodeError::new(
+                        (NAME, ..) => Err(DecodeError::new(
                             ErrorCode::TypeMismatch,
                             concat!("write ", stringify!($name), "(\"…\") with one string"),
                         )),
@@ -80,8 +85,14 @@ macro_rules! types {
         /// Whether `text` is a valid value of the std/time type `ty`, by the
         /// type's rule, and if not, why.
         pub fn check(ty: &str, text: &str) -> Result<(), String> {
+            check_counted(ty, text, &mut 0)
+        }
+
+        /// [`check`], the steps the rule takes added to `steps` (spec §15,
+        /// "The cost of decoding").
+        pub fn check_counted(ty: &str, text: &str, steps: &mut u64) -> Result<(), String> {
             match ty {
-                $(stringify!($name) => checked::<rules::$name>(ty, text),)*
+                $(stringify!($name) => checked::<rules::$name>(ty, text, steps),)*
                 _ => Err(format!("{ty} is not a std/time type")),
             }
         }
@@ -91,8 +102,10 @@ macro_rules! types {
 types!(Date, Time, DateTime, Instant, ZonedDateTime, Duration, YearMonth, TimeZone);
 
 /// `ty("text")` checked by the rule `R`: the message of `invalid-time` if it rejects it.
-fn checked<R: Ruled>(ty: &str, text: &str) -> Result<(), String> {
-    let invalid = |why: String| format!("\"{}\" is not a valid {ty}: {why}", crate::scan::shown(text));
-    let value = Value::string(text).and_then(|s| Value::variant(ty, vec![s])).map_err(|e| invalid(e.to_string()))?;
-    R::check(&value).map_err(invalid)
+fn checked<R: Ruled>(ty: &str, text: &str, steps: &mut u64) -> Result<(), String> {
+    R::check(&tagged(ty, text), steps).map_err(|why| rejected(ty, text, &why))
+}
+
+fn rejected(ty: &str, text: &str, why: &str) -> String {
+    format!("\"{}\" is not a valid {ty}: {why}", crate::scan::shown(text))
 }

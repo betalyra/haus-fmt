@@ -1,12 +1,11 @@
 //! One schema file (`.schema.haus`): syntax tree and parser, following
 //! spec/grammar.ebnf. Parsing builds the tree; `check` then reports what
 //! the grammar allows but the spec doesn't (duplicates, `closed < >`,
-//! attributes with the wrong arguments), and `expand` copies spread types
-//! in (`< ...UserEvent | Ping >`), so the generators and the resolver only
-//! ever see plain records and variants.
+//! attributes with the wrong arguments). The tree is the text: a spread
+//! (`< ...UserEvent | Ping >`) stays where it is written.
 //!
-//! What needs other files (names, arities, imports) is checked by
-//! [`Schema`](crate::Schema), and by the code generators of haus-fmt-build.
+//! What names stand for (spreads, arities, imports, recursion) is checked
+//! when the file is loaded, by [`Schema`](crate::Schema).
 //!
 //! The rule language (spec/rules.md) is read where it stands: `chars`, `fn`
 //! and `pattern` definitions, and a type's rule after its definition (`by …`),
@@ -14,19 +13,14 @@
 //! [`File::rules`] and [`TypeDef::rule`]. Their load checks run when a
 //! schema is loaded.
 
+use crate::lexical::{blanks, closing, string};
 use crate::packages::is_package_name;
-use crate::quote;
 use crate::rulelang::syntax::{self as rules, RuleSyntax, is_rule_word};
+use crate::{MAX_TEXT, MAX_WARNINGS, is_long, quote, quote_module, unshowable};
 use haus::{ErrorCode as Code, Value};
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fmt;
-use winnow::ascii::{multispace1, till_line_ending};
-use winnow::combinator::{alt, cut_err, delimited, eof, fail, not, opt, peek, preceded, repeat, separated, terminated};
-use winnow::error::{ContextError, ErrMode, ModalResult, StrContext, StrContextValue};
-use winnow::prelude::*;
-use winnow::stream::{LocatingSlice, Location, Stateful};
-use winnow::token::{any, literal, none_of, one_of, take_while};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
@@ -54,8 +48,7 @@ pub fn import_version(module: &str) -> Option<String> {
     let major = digits.trim_start_matches('0');
     let major = if major.is_empty() { "0" } else { major };
     let rest = &version[digits.len()..];
-    // Quoted as messages quote text from files (spec §9): at most 40 characters.
-    let (shown, like) = (quote(module), |major: &str| quote(&format!("@{name}@{major}")));
+    let (shown, like) = (quote_module(module), |major: &str| quote_module(&format!("@{name}@{major}")));
     if digits.is_empty() || !(rest.is_empty() || rest.starts_with('.')) {
         Some(format!("{shown}: expected a major version after '@', like {}", like("1")))
     } else if !rest.is_empty() {
@@ -155,7 +148,7 @@ pub fn unknown_type(name: &str) -> String {
         ),
         "Uuid" => format!("unknown type {name} (import it with: import std/uuid ({name}))"),
         _ if STD_TIME.contains(&name) => format!("unknown type {name} (import it with: import std/time ({name}))"),
-        _ => format!("unknown type {name}"),
+        _ => format!("unknown type {}", quote(name)),
     }
 }
 
@@ -163,8 +156,11 @@ pub fn unknown_type(name: &str) -> String {
 pub struct File {
     pub imports: Vec<Import>,
     pub types: Vec<TypeDef>,
-    /// What is allowed but probably not meant: unknown attributes, uses of deprecated types.
-    pub warnings: Vec<Error>,
+    /// What is allowed but probably not meant: unknown attributes, the first
+    /// [`MAX_WARNINGS`] in source order.
+    pub warnings: Vec<Fail>,
+    /// How many more there are.
+    pub warnings_left_out: usize,
     /// The rule language's definitions (`chars`, `fn`, `pattern`) in source
     /// order, and the trees of every rule of the file.
     pub rules: RuleSyntax,
@@ -184,7 +180,7 @@ pub struct TypeDef {
     pub ty: Ty,
     pub pos: usize,
     /// The `//` lines directly above.
-    pub doc: String,
+    pub doc: Arc<str>,
     pub attrs: Vec<Attribute>,
     /// Its type is a variant written directly, not in parentheses: where a
     /// rule may stand (spec/rules.md §2.2).
@@ -222,24 +218,21 @@ pub enum Ty {
     Record {
         closed: bool,
         fields: Vec<Field>,
-        /// `...Name`; once the file is expanded, only spreads of imported
-        /// types, kept by [`parse_with_imported_spreads`].
+        /// `...Name`, in order.
         spreads: Vec<Spread>,
         pos: usize,
     },
     Variant {
         closed: bool,
         cases: Vec<Case>,
-        /// `...Name`; once the file is expanded, only spreads of imported
-        /// types, kept by [`parse_with_imported_spreads`].
+        /// `...Name`, in order.
         spreads: Vec<Spread>,
         pos: usize,
     },
 }
 
 /// `...Name`: the fields or tags of the named type, copied in where it is
-/// written. `at` is how many own fields or cases come before it (after
-/// expanding, how many fields or cases, the copied ones included).
+/// written. `at` is how many own fields or cases come before it.
 #[derive(Debug, Clone)]
 pub struct Spread {
     pub name: String,
@@ -295,34 +288,28 @@ pub struct Case {
 
 /// Parse and check a schema file.
 pub fn parse(text: &str) -> Result<File, Error> {
-    parse_file(text, false, false)
+    let at = |(pos, code, reason): Fail| error(text, pos, code, reason);
+    let file = read(text)?;
+    let (warnings, warnings_left_out) = check(&file).map_err(at)?;
+    Ok(File { warnings, warnings_left_out, ..file })
 }
 
 /// [`parse`] for the batch format of the rule language's differential
-/// runners (spec/rules.md Appendix A), which leaves out core §14's checks
-/// of a type defined twice and of `closed < >`: the rules report those.
-pub fn parse_for_rules(text: &str) -> Result<File, Error> {
-    parse_file(text, false, true)
+/// runners (spec/rules.md Appendix A), which reports no error of core §14
+/// when it loads a file: the first one of the file as it is written comes
+/// beside it. An import of no type is no import (grammar.ebnf).
+pub(crate) fn parse_for_rules(text: &str) -> Result<(File, Option<Fail>), Error> {
+    let file = read(text)?;
+    if let Some(imp) = file.imports.iter().find(|imp| imp.names.is_empty()) {
+        return Err(error(text, imp.pos, Code::SchemaSyntax, "an import names at least one type"));
+    }
+    let wrong = check(&file).err();
+    Ok((file, wrong))
 }
 
-/// [`parse`], but spreads of imported types (`< ...UserEvent >` with
-/// `UserEvent` imported) are left in `spreads`, after the file's own fields
-/// or tags, for [`Schema`](crate::Schema), which loads the imported files.
-pub fn parse_with_imported_spreads(text: &str) -> Result<File, Error> {
-    parse_file(text, true, false)
-}
-
-/// What the parser keeps beside its input: the whole text, which the rule
-/// language's reader reads from, the trees of the rules read so far, and
-/// the first error in a rule, which ends the parse.
-#[derive(Debug)]
-struct State<'t> {
-    text: &'t str,
-    rules: RefCell<RuleSyntax>,
-    error: RefCell<Option<Fail>>,
-}
-
-fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<File, Error> {
+/// The file as it is written: its syntax only. The first mistake in source
+/// order: blanks, strings and nesting are checked as they are read.
+fn read(text: &str) -> Result<File, Error> {
     // Reserved for a version directive at the start of the file (after an optional BOM, spec §10, §14).
     let start = if text.starts_with('\u{feff}') { 3 } else { 0 };
     if text[start..].starts_with("#haus") {
@@ -333,81 +320,31 @@ fn parse_file(text: &str, imported_spreads: bool, for_rules: bool) -> Result<Fil
             "the file starts with a version directive (#haus): it needs a newer version of haus",
         ));
     }
-    // The first mistake of the file, read from its start: a lexical one (or
-    // types nested too deep) only if the grammar has no complaint before it.
-    // So the text is parsed up to it, never past it; types nested too deep
-    // aren't parsed at all, which would take as deep a stack.
-    let lexical = lexis(text).err();
-    if let Some((pos, Code::TypeTooDeep, reason)) = lexical {
-        return Err(error(text, pos, Code::TypeTooDeep, reason));
-    }
-    let upto = lexical.as_ref().map_or(text.len(), |(pos, _, _)| *pos);
-    let state = State { text: &text[..upto], rules: RefCell::default(), error: RefCell::default() };
-    let input = Stateful { input: LocatingSlice::new(&text[..upto]), state: &state };
-    let file = file.parse(input).map_err(|e| {
-        // A rule language part's error: the reader's, at its place.
-        if let Some((pos, code, reason)) = state.error.borrow_mut().take() {
-            return match &lexical {
-                Some((at, lcode, lreason)) if *at <= pos => error(text, *at, *lcode, lreason.clone()),
-                _ => error(text, pos, code, reason),
-            };
-        }
-        let expected = e.inner().context().find_map(|c| match c {
-            StrContext::Expected(StrContextValue::Description(d)) => Some(d.to_string()),
-            StrContext::Expected(StrContextValue::StringLiteral(s)) => Some(format!("'{s}'")),
-            _ => None,
-        });
-        // Reached the lexical mistake (attribute arguments without their `)`
-        // are one, which `lexis` describes).
-        // Whatever follows `...` without a name, a comment too, is the spread's mistake (§14).
-        let spread = expected.as_deref() == Some(SPREAD_ONE_WORD);
-        if let Some((pos, code, reason)) = &lexical
-            && (e.offset() > *pos || (e.offset() == *pos && !spread) || expected.as_deref() == Some(ATTRIBUTE_CLOSE))
-        {
-            return error(text, *pos, *code, reason.clone());
-        }
-        let rest = &text[e.offset()..];
-        // A '/' that doesn't start a comment, where whitespace may be: as in data (§14).
-        if rest.starts_with('/') && !spread {
-            return error(text, e.offset(), Code::StraySlash, "unexpected '/' (comments are // or /* */)");
-        }
-        let found = found(rest);
-        let code = expected.as_deref().map_or(Code::SchemaSyntax, syntax_code);
-        error(
-            text,
-            e.offset(),
-            code,
-            expected.map_or_else(|| format!("unexpected {found}"), |what| format!("expected {what}, found {found}")),
-        )
-    })?;
-    if let Some((pos, code, reason)) = lexical {
-        return Err(error(text, pos, code, reason));
-    }
     let at = |(pos, code, reason): Fail| error(text, pos, code, reason);
-    let file = File { rules: state.rules.into_inner(), ..file };
+    let parser = Parser { text, at: start, depth: 0, rules: RuleSyntax::default() };
+    let file = parser.file().map_err(at)?;
     definition_names(&file).map_err(at)?;
-    // The batch format reports no error of core §14 (rules.md Appendix A):
-    // spreads that can't be copied stay in place.
-    if for_rules {
-        // An import of no type is no import (grammar.ebnf).
-        if let Some(imp) = file.imports.iter().find(|imp| imp.names.is_empty()) {
-            return Err(error(text, imp.pos, Code::SchemaSyntax, "an import names at least one type"));
+    Ok(File { types: with_docs(text, file.types), ..file })
+}
+
+/// The types with their doc comments: the lines above each, read once for
+/// all the types that stand on one line.
+fn with_docs(text: &str, types: Vec<TypeDef>) -> Vec<TypeDef> {
+    let (mut line, mut doc) = (None, Arc::<str>::from(""));
+    // Where the line of the last type starts, and how far the text was looked through for it.
+    let (mut start, mut seen) = (0, 0);
+    let with_doc = |d: TypeDef| {
+        let pos = d.attrs.first().map_or(d.pos, |a| a.pos);
+        if let Some(n) = text[seen..pos].rfind('\n') {
+            start = seen + n + 1;
         }
-        let file = expand(file.clone(), true, true).unwrap_or(file);
-        return Ok(File { warnings: vec![], ..file });
-    }
-    let mut warnings = check(&file).map_err(at)?;
-    // Before spreads are copied in, so each use is reported once, where it is written.
-    warnings.extend(deprecated_uses(&file));
-    let file = expand(file, imported_spreads, false).map_err(at)?;
-    guarded(&file).map_err(at)?;
-    warnings.sort_by_key(|(pos, _, _)| *pos);
-    let types = file
-        .types
-        .into_iter()
-        .map(|d| TypeDef { doc: doc_comment(text, d.attrs.first().map_or(d.pos, |a| a.pos)), ..d })
-        .collect();
-    Ok(File { types, warnings: warnings.into_iter().map(at).collect(), ..file })
+        seen = pos;
+        if line != Some(start) {
+            (line, doc) = (Some(start), doc_comment(&text[..start]).into());
+        }
+        TypeDef { doc: doc.clone(), ..d }
+    };
+    types.into_iter().map(with_doc).collect()
 }
 
 /// The same file without its attributes: they never change decoding (spec §15).
@@ -435,29 +372,27 @@ pub fn without_attributes(file: File) -> File {
             d
         })
         .collect();
-    File { types, warnings: vec![], ..file }
+    File { types, warnings: vec![], warnings_left_out: 0, ..file }
 }
 
 /// The code of a syntax error, by what was expected there (spec §17).
 fn syntax_code(expected: &str) -> Code {
     match expected {
-        COMMENT_END => Code::UnterminatedComment,
-        STRING_END => Code::UnterminatedString,
-        ATTRIBUTE_CLOSE => Code::UnclosedBracket,
         ATTRIBUTE_PAREN => Code::AttributeSpace,
         _ => Code::SchemaSyntax,
     }
 }
 
-const COMMENT_END: &str = "*/ closing the comment";
-const STRING_END: &str = "'\"' closing the string";
-const ATTRIBUTE_CLOSE: &str = "')' closing the attribute's arguments";
+const ATTRIBUTE_NAME: &str = "an attribute name after '@': @deprecated";
 const ATTRIBUTE_PAREN: &str = "'(' right after the attribute's name, without a space";
 const SPREAD_ONE_WORD: &str = "the type name right after '...' (...Name is one word)";
+const ITEM: &str = "'type', 'import', 'chars', 'fn' or 'pattern'";
+const NOT_A_PATH: &str = "a file path: ./ or ../ (repeated), then names of A-Z, a-z, 0-9, _, . and - that don't \
+                          start with '.', with one '/' between them and none at the end";
 
 /// What the parser stopped at, for messages.
 fn found(rest: &str) -> String {
-    let word = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+    let word = rest.bytes().take_while(is_word).count();
     match rest.chars().next() {
         None => "end of file".into(),
         Some(_) if word > 0 => format!("'{}'", quote(&rest[..word])),
@@ -468,169 +403,413 @@ fn found(rest: &str) -> String {
 
 // ── grammar ──────────────────────────────────────────────────
 
-type Input<'a> = Stateful<LocatingSlice<&'a str>, &'a State<'a>>;
-type E = ErrMode<ContextError>;
-
 const KEYWORDS: [&str; 3] = ["type", "import", "closed"];
-
-fn expected(what: &'static str) -> StrContext {
-    StrContext::Expected(StrContextValue::Description(what))
-}
-
-/// Whitespace and comments (`//`, nested `/* */`).
-fn ws(i: &mut Input) -> ModalResult<()> {
-    repeat(0.., alt((multispace1.void(), ("//", till_line_ending).void(), block_comment))).parse_next(i)
-}
-
-fn block_comment(i: &mut Input) -> ModalResult<()> {
-    let inner = alt((block_comment, (not(alt(("/*", "*/"))), any).void()));
-    ("/*", cut_err((repeat(0.., inner).map(|()| ()), "*/").context(expected(COMMENT_END)))).void().parse_next(i)
-}
-
-/// `p`, then whitespace.
-fn token<'a, O>(p: impl Parser<Input<'a>, O, E>) -> impl Parser<Input<'a>, O, E> {
-    terminated(p, ws)
-}
-
-fn sym<'a>(s: &'static str) -> impl Parser<Input<'a>, &'a str, E> {
-    token(literal(s)).context(StrContext::Expected(StrContextValue::StringLiteral(s)))
-}
-
-fn keyword<'a>(w: &'static str) -> impl Parser<Input<'a>, (), E> {
-    token(terminated(literal(w), not(one_of(|c: char| c.is_ascii_alphanumeric() || c == '_')))).void()
-}
-
-fn pos(i: &mut Input) -> ModalResult<usize> {
-    Ok(i.current_token_start())
-}
-
-fn word<'a>(first: fn(char) -> bool) -> impl Parser<Input<'a>, String, E> {
-    token((one_of(first), take_while(0.., |c: char| c.is_ascii_alphanumeric() || c == '_')).take().map(str::to_owned))
-}
-
-/// A type name or tag: `Money`.
-fn upper(i: &mut Input) -> ModalResult<String> {
-    word(|c| c.is_ascii_uppercase()).context(expected("a type name")).parse_next(i)
-}
-
-/// A lower-case word, keywords included (record keys may be `type`).
-fn lower(i: &mut Input) -> ModalResult<String> {
-    word(|c| c.is_ascii_lowercase() || c == '_').parse_next(i)
-}
-
-/// A type parameter: a lower-case word that isn't a keyword. One starting
-/// with `_` is read too, for [`check`] to say what is wrong with it.
-fn param(i: &mut Input) -> ModalResult<String> {
-    lower
-        .verify(|w: &String| !KEYWORDS.contains(&w.as_str()) && !is_rule_word(w))
-        .context(expected("a type parameter"))
-        .parse_next(i)
-}
-
-/// A `"…"` string, with the escapes of data strings (spec §4): [`lexis`]
-/// has checked it, and the data parser reads it.
-fn string(i: &mut Input) -> ModalResult<String> {
-    let escape = ('\\', any).void();
-    let raw = ('"', repeat::<_, _, (), _, _>(0.., alt((none_of(['"', '\\', '\n']).void(), escape))), cut_err('"'))
-        .take()
-        .context(expected(STRING_END));
-    token(raw)
-        .map(|raw: &str| match haus::parse(raw).as_deref() {
-            Ok([Value::String(s)]) => s.to_string(),
-            _ => raw.to_owned(),
-        })
-        .parse_next(i)
-}
 
 /// The deepest nesting of parentheses, records and variants in a type (as in every binding).
 const MAX_TYPE_NESTING: usize = 128;
 
-/// Comments, whitespace and `"…"` strings are those of data files (spec
-/// §14): each run of whitespace and comments, and each string, is read by
-/// the data parser, so their mistakes have the codes they have there
-/// (`lone-carriage-return`, `control-character`, `bidi-control`,
-/// `invalid-escape`, `unterminated-string`, …). The arguments of attributes
-/// are data values, read by it later; anything else is left to the grammar.
-/// It also counts how deep types nest (`type-too-deep`), and reports
-/// attribute arguments without their `)`.
+/// Whether a word goes on with `b`: `[A-Za-z0-9_]`.
+fn is_word(b: &u8) -> bool {
+    b.is_ascii_alphanumeric() || *b == b'_'
+}
+
+/// Reads a file by recursive descent, a level of the call stack for each
+/// level of a type, at most [`MAX_TYPE_NESTING`] (their frames are kept
+/// small: a file of any types fits a stack of 512 KiB). Its place is always
+/// at a token, or at the end: the blanks before it are read, and checked.
 ///
-/// Everything it looks for is ASCII, and in UTF-8 an ASCII byte is never part
-/// of another character, so it scans bytes and slices only at ASCII.
-fn lexis(text: &str) -> Result<(), Fail> {
-    let b = text.as_bytes();
-    let data = |start: usize, end: usize| -> Result<(), Fail> {
-        haus::parse(&text[start..end]).map(|_| ()).map_err(|e| (start + e.offset, e.code, e.reason))
-    };
-    let mut i = if text.starts_with('\u{feff}') { 3 } else { 0 };
-    // Parentheses, records and variants nest within a type (type-too-deep).
-    let mut depth = 0usize;
-    // In a part of the rule language (from `by`, `fn`, `pattern` or `chars`
-    // at the top level up to the next `type`, `import` or attribute), whose
-    // brackets and comparisons are no types: its depth is the reader's (§7.7).
-    let mut rule = false;
-    while let Some(&c) = b.get(i) {
-        let rest = &b[i..];
-        i = match c {
-            b' ' | b'\t' | b'\n' | b'\r' => trivia(b, i, &data)?,
-            c if c.is_ascii_alphabetic() || c == b'_' => {
-                let end = i + rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-                let word = &text[i..end];
-                if depth == 0 && !rule && matches!(word, "by" | "fn" | "pattern" | "chars") {
-                    rule = true;
-                } else if depth == 0 && rule && matches!(word, "type" | "import") {
-                    rule = false;
-                }
-                end
-            }
-            b'"' if rule && rest.starts_with(b"\"\"\"") => match after_block_string(b, i + 3) {
-                Some(end) => end,
-                None => return Ok(()),
-            },
-            b'(' | b'{' | b'[' if rule => {
-                depth += 1;
-                i + 1
-            }
-            b')' | b'}' | b']' if rule => {
-                depth = depth.saturating_sub(1);
-                i + 1
-            }
-            b'@' if rule && depth == 0 => {
-                rule = false;
-                i
-            }
-            b'(' | b'{' | b'<' if !rule => {
-                depth += 1;
-                if depth > MAX_TYPE_NESTING {
-                    return Err((i, Code::TypeTooDeep, format!("types nested deeper than {MAX_TYPE_NESTING} levels")));
-                }
-                i + 1
-            }
-            b')' | b'}' | b'>' if !rule => {
-                depth = depth.saturating_sub(1);
-                i + 1
-            }
-            b'/' if rest.starts_with(b"//") || rest.starts_with(b"/*") => trivia(b, i, &data)?,
-            // Only in the arguments of attributes, where the data parser reads them.
-            b'"' if rest.starts_with(b"\"\"\"") => return Ok(()),
-            b'"' => {
-                let end = after_string(b, i + 1);
-                data(i, end)?;
-                end
-            }
-            b'@' => {
-                let name = i + 1 + rest[1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
-                match b.get(name) {
-                    Some(b'(') => match closing_paren(&text[name..]) {
-                        Some(close) => name + close + 1,
-                        None => return Err(unclosed_arguments(text, &text[i + 1..name], name)),
-                    },
-                    _ => name,
-                }
-            }
-            _ => i + 1,
-        };
+/// The rule language's parts are read by its own reader, which starts at
+/// the parser's place and gives back where it ends.
+struct Parser<'t> {
+    text: &'t str,
+    at: usize,
+    /// How many parentheses, records and variants of the type being read are open.
+    depth: usize,
+    rules: RuleSyntax,
+}
+
+impl<'t> Parser<'t> {
+    fn rest(&self) -> &'t str {
+        &self.text[self.at..]
     }
-    Ok(())
+
+    fn starts_with(&self, s: &str) -> bool {
+        self.rest().starts_with(s)
+    }
+
+    /// Goes on `n` bytes further, after the blanks there.
+    fn skip(&mut self, n: usize) -> Result<(), Fail> {
+        self.at = blanks(self.text, self.at + n)?;
+        Ok(())
+    }
+
+    /// The error of a place where `what` should be.
+    fn fail<T>(&self, what: &str) -> Result<T, Fail> {
+        // A '/' that doesn't start a comment, where whitespace may be: as in data (§14).
+        // Whatever follows `...` or an `@` without a name, a comment too, is their mistake.
+        if self.starts_with("/") && ![SPREAD_ONE_WORD, ATTRIBUTE_NAME].contains(&what) {
+            return Err((self.at, Code::StraySlash, "unexpected '/' (comments are // or /* */)".into()));
+        }
+        Err((self.at, syntax_code(what), format!("expected {what}, found {}", found(self.rest()))))
+    }
+
+    fn eat(&mut self, s: &str) -> Result<bool, Fail> {
+        match self.starts_with(s) {
+            true => self.skip(s.len()).map(|()| true),
+            false => Ok(false),
+        }
+    }
+
+    fn sym(&mut self, s: &str) -> Result<(), Fail> {
+        match self.eat(s)? {
+            true => Ok(()),
+            false => self.fail(&format!("'{s}'")),
+        }
+    }
+
+    /// The word at this place, if it starts with a character that `first` takes.
+    fn peek(&self, first: impl Fn(u8) -> bool) -> Option<&'t str> {
+        let rest = self.rest();
+        let starts = rest.bytes().next().is_some_and(|b| is_word(&b) && first(b));
+        starts.then(|| &rest[..rest.bytes().take_while(is_word).count()])
+    }
+
+    fn eat_keyword(&mut self, w: &str) -> Result<bool, Fail> {
+        match self.peek(|_| true) == Some(w) {
+            true => self.skip(w.len()).map(|()| true),
+            false => Ok(false),
+        }
+    }
+
+    /// A type name or tag: `Money`.
+    fn upper(&mut self) -> Result<Option<String>, Fail> {
+        self.word(|b| b.is_ascii_uppercase())
+    }
+
+    /// A lower-case word, keywords included (record keys may be `type`).
+    fn lower(&mut self) -> Result<Option<String>, Fail> {
+        self.word(|b| b.is_ascii_lowercase() || b == b'_')
+    }
+
+    fn word(&mut self, first: impl Fn(u8) -> bool) -> Result<Option<String>, Fail> {
+        let Some(w) = self.peek(first) else { return Ok(None) };
+        self.skip(w.len())?;
+        Ok(Some(w.to_owned()))
+    }
+
+    fn type_name(&mut self) -> Result<String, Fail> {
+        match self.upper()? {
+            Some(name) => Ok(name),
+            None => self.fail("a type name"),
+        }
+    }
+
+    /// A type parameter: a lower-case word that isn't a keyword. One starting
+    /// with `_` is read too, for [`check`] to say what is wrong with it.
+    fn param(&mut self) -> Result<Option<String>, Fail> {
+        match self.peek(|b| b.is_ascii_lowercase() || b == b'_') {
+            Some(w) if !KEYWORDS.contains(&w) && !is_rule_word(w) => self.lower(),
+            _ => Ok(None),
+        }
+    }
+
+    // ── definitions ─────────────────────────────────────────────
+
+    fn file(mut self) -> Result<File, Fail> {
+        self.skip(0)?;
+        let (mut imports, mut types) = (vec![], vec![]);
+        while self.at < self.text.len() {
+            let pos = self.at;
+            let attrs = self.attributes()?;
+            match self.peek(|_| true) {
+                Some("type") => types.push(self.typedef(attrs)?),
+                _ if !attrs.is_empty() => return self.fail("'type' after the attributes"),
+                Some("import") => {
+                    self.skip("import".len())?;
+                    imports.push(self.import(pos)?);
+                }
+                Some("chars" | "fn" | "pattern") => {
+                    let def = self.rule_part(rules::read_definition)?;
+                    self.rules.definitions.push(def);
+                }
+                _ => return self.fail(ITEM),
+            }
+        }
+        Ok(File { imports, types, warnings: vec![], warnings_left_out: 0, rules: self.rules })
+    }
+
+    /// A part of the rule language, read by its reader at this place, which
+    /// `read` gives back with where the text after it starts.
+    fn rule_part<T>(
+        &mut self,
+        read: impl FnOnce(&str, usize, &mut rules::Ast) -> Result<(T, usize), Fail>,
+    ) -> Result<T, Fail> {
+        let (part, end) = read(self.text, self.at, &mut self.rules.ast)?;
+        self.at = end;
+        Ok(part)
+    }
+
+    /// An import, after its keyword at `pos`.
+    fn import(&mut self, pos: usize) -> Result<Import, Fail> {
+        let module = self.module()?;
+        self.sym("(")?;
+        // At least one name, which `check` says.
+        let mut names = vec![];
+        loop {
+            let at = self.at;
+            let Some(name) = self.upper()? else { break };
+            names.push((name, at));
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        if names.is_empty() {
+            self.eat(",")?;
+        }
+        self.sym(")")?;
+        Ok(Import { module, names, pos })
+    }
+
+    fn module(&mut self) -> Result<String, Fail> {
+        let rest = self.rest();
+        let run = |of: &str, more: &str| {
+            let more = |b: &u8| b.is_ascii_alphanumeric() || more.as_bytes().contains(b);
+            of.len() + rest[of.len()..].bytes().take_while(more).count()
+        };
+        // A package's version may hold `~` (`@a/b@1~x`, an `import-version`); a
+        // file path can't (grammar `path`): `./a~b` ends before it.
+        let len = match rest.as_bytes() {
+            [b'@', ..] => run("@", "_.-/@~"),
+            // One that starts with `.` and is no path otherwise (`.../a`) is an
+            // unknown module, said when it is resolved.
+            [b'.', ..] => {
+                let len = run(".", "_.-/");
+                if (rest.starts_with("./") || rest.starts_with("../")) && !is_path(&rest[..len]) {
+                    return self.fail(NOT_A_PATH);
+                }
+                len
+            }
+            _ if rest.starts_with("std/") && rest[4..].starts_with(|c: char| c.is_ascii_lowercase() || c == '_') => {
+                run("std/", "_")
+            }
+            _ => 0,
+        };
+        if len < 2 {
+            return self.fail("a module (std/time, @org/name, ./file)");
+        }
+        self.skip(len)?;
+        Ok(rest[..len].to_owned())
+    }
+
+    fn typedef(&mut self, attrs: Vec<Attribute>) -> Result<TypeDef, Fail> {
+        self.skip("type".len())?;
+        let pos = self.at;
+        let name = self.type_name()?;
+        let mut params = vec![];
+        while let Some(p) = self.param()? {
+            params.push(p);
+        }
+        self.sym("=")?;
+        let paren = self.starts_with("(");
+        let ty = self.ty()?;
+        let direct = !paren && matches!(ty, Ty::Variant { .. });
+        // A rule after the type (spec/rules.md §4): `by …`.
+        let rule = match self.peek(|_| true) {
+            Some("by") => Some(Box::new(self.rule_part(rules::read_rule)?)),
+            _ => None,
+        };
+        // The doc comment is filled in by `read`, once the file is.
+        Ok(TypeDef { name, params, ty, pos, doc: "".into(), attrs, direct, rule })
+    }
+
+    // ── attributes ──────────────────────────────────────────────
+
+    /// The attributes at this place.
+    fn attributes(&mut self) -> Result<Vec<Attribute>, Fail> {
+        let mut attrs = vec![];
+        while self.starts_with("@") {
+            attrs.push(self.attribute()?);
+        }
+        Ok(attrs)
+    }
+
+    /// `@name` or `@name(value, …)`. The arguments are haus values, read by
+    /// the data parser; what is wrong with them is reported by [`check`].
+    fn attribute(&mut self) -> Result<Attribute, Fail> {
+        let pos = self.at;
+        self.at += 1;
+        let Some(name) = self.peek(|b| b.is_ascii_lowercase() || b == b'_') else {
+            return self.fail(ATTRIBUTE_NAME);
+        };
+        let name = name.to_owned();
+        let open = self.at + name.len();
+        if self.text.as_bytes().get(open) != Some(&b'(') {
+            self.skip(name.len())?;
+            // `@deprecated ("x")` would be an attribute without arguments, then `("x")`.
+            if self.starts_with("(") {
+                self.at = open;
+                return self.fail(ATTRIBUTE_PAREN);
+            }
+            return Ok(Attribute { name, args: Ok(vec![]), pos });
+        }
+        let b = self.text.as_bytes();
+        let Some(close) = closing(b, open).filter(|&close| b[close] == b')') else {
+            return Err(unclosed_arguments(self.text, &name, open));
+        };
+        let args = match arguments(&self.text[open + 1..close]) {
+            Ok(args) if args.is_empty() => Err((
+                open,
+                Code::AttributeArguments,
+                format!("empty parentheses: write @{} without them", quote(&name)),
+            )),
+            Ok(args) => Ok(args),
+            Err(e) => Err((open + e.offset, e.code, format!("in the arguments of @{}: {}", quote(&name), e.reason))),
+        };
+        self.at = close;
+        self.skip(1)?;
+        Ok(Attribute { name, args, pos })
+    }
+
+    // ── types ───────────────────────────────────────────────────
+
+    /// `Name atom* | atom`.
+    fn ty(&mut self) -> Result<Ty, Fail> {
+        let pos = self.at;
+        if let Some(name) = self.upper()? {
+            return Ok(Ty::Name { name, args: self.atoms()?, pos });
+        }
+        match self.atom()? {
+            Some(ty) => Ok(ty),
+            None => self.fail("a type"),
+        }
+    }
+
+    /// The atoms at this place: the arguments of a name, the payload of a tag.
+    fn atoms(&mut self) -> Result<Vec<Ty>, Fail> {
+        let mut atoms = vec![];
+        while let Some(atom) = self.atom()? {
+            atoms.push(atom);
+        }
+        Ok(atoms)
+    }
+
+    /// An atom, if one starts here.
+    fn atom(&mut self) -> Result<Option<Ty>, Fail> {
+        let pos = self.at;
+        if let Some(name) = self.upper()? {
+            return Ok(Some(Ty::Name { name, args: vec![], pos }));
+        }
+        let closed = self.eat_keyword("closed")?;
+        if !closed && let Some(name) = self.param()? {
+            return Ok(Some(Ty::Param { name, pos }));
+        }
+        match self.rest().as_bytes().first() {
+            Some(b'(') if !closed => self.nested(Parser::parenthesized).map(Some),
+            Some(b'{') => self.nested(|p| p.record(closed)).map(Some),
+            Some(b'<') => self.nested(|p| p.variant(closed)).map(Some),
+            _ if closed => self.fail("'{' or '<' after closed"),
+            _ => Ok(None),
+        }
+    }
+
+    /// `part`, a level deeper, after the bracket that opens it.
+    fn nested(&mut self, part: impl FnOnce(&mut Self) -> Result<Ty, Fail>) -> Result<Ty, Fail> {
+        if self.depth == MAX_TYPE_NESTING {
+            let reason = format!("types nested deeper than {MAX_TYPE_NESTING} levels");
+            return Err((self.at, Code::TypeTooDeep, reason));
+        }
+        self.depth += 1;
+        let ty = part(self)?;
+        self.depth -= 1;
+        Ok(ty)
+    }
+
+    fn parenthesized(&mut self) -> Result<Ty, Fail> {
+        self.skip(1)?;
+        let ty = self.ty()?;
+        self.sym(")")?;
+        Ok(ty)
+    }
+
+    fn record(&mut self, closed: bool) -> Result<Ty, Fail> {
+        let pos = self.at;
+        self.skip(1)?;
+        let (mut fields, mut spreads) = (vec![], vec![]);
+        loop {
+            let attrs = self.attributes()?;
+            if self.starts_with("...") {
+                spreads.push(self.spread(attrs, fields.len())?);
+            } else {
+                let pos = self.at;
+                let Some(key) = self.key()? else {
+                    if !attrs.is_empty() {
+                        return self.fail("a field after the attributes");
+                    }
+                    break;
+                };
+                let optional = self.eat("?")?;
+                self.sym(":")?;
+                fields.push(Field { key, optional, ty: self.ty()?, pos, attrs });
+            }
+            // A trailing comma only after a member: `{,}` is not a record (grammar: record_type).
+            if !self.eat(",")? {
+                break;
+            }
+        }
+        self.sym("}")?;
+        Ok(Ty::Record { closed, fields, spreads, pos })
+    }
+
+    /// A field's key, if one is here: a word, or a string with the escapes of data strings.
+    fn key(&mut self) -> Result<Option<String>, Fail> {
+        if !self.starts_with("\"") {
+            return self.lower();
+        }
+        let (key, end) = string(self.text, self.at)?;
+        self.at = end;
+        self.skip(0)?;
+        Ok(Some(key))
+    }
+
+    fn variant(&mut self, closed: bool) -> Result<Ty, Fail> {
+        let pos = self.at;
+        self.skip(1)?;
+        let (mut cases, mut spreads) = (vec![], vec![]);
+        // Where the last `|` between two cases is: one after the last case is a mistake.
+        let mut bar = None;
+        self.eat("|")?;
+        loop {
+            let attrs = self.attributes()?;
+            let pos = self.at;
+            if self.starts_with("...") {
+                spreads.push(self.spread(attrs, cases.len())?);
+            } else if let Some(tag) = self.upper()? {
+                cases.push(Case { tag, payload: self.atoms()?, pos, attrs });
+            } else if !attrs.is_empty() {
+                return self.fail("a tag after the attributes");
+            } else {
+                self.at = bar.unwrap_or(self.at);
+                break;
+            }
+            bar = Some(self.at);
+            if !self.eat("|")? {
+                break;
+            }
+        }
+        self.sym(">")?;
+        Ok(Ty::Variant { closed, cases, spreads, pos })
+    }
+
+    /// `...Name`, after `at` entries of its own; [`check`] rejects a lower-case `...r`. One token
+    /// (spec §14): no whitespace, line break or comment between `...` and the name, `schema-syntax` after `...`.
+    fn spread(&mut self, attrs: Vec<Attribute>, at: usize) -> Result<Spread, Fail> {
+        self.at += "...".len();
+        let pos = self.at;
+        match self.word(|b| !b.is_ascii_digit())? {
+            Some(name) => Ok(Spread { name, at, pos, attrs }),
+            None => self.fail(SPREAD_ONE_WORD),
+        }
+    }
 }
 
 /// The error of attribute arguments whose `(` at `open` has no `)`: what
@@ -641,11 +820,13 @@ fn lexis(text: &str) -> Result<(), Fail> {
 fn unclosed_arguments(text: &str, attribute: &str, open: usize) -> Fail {
     let inner = &text[open + 1..];
     match arguments(inner) {
-        Err(e) => (open + e.offset, e.code, format!("in the arguments of @{attribute}: {}", e.reason)),
+        Err(e) => (open + e.offset, e.code, format!("in the arguments of @{}: {}", quote(attribute), e.reason)),
         Ok(values) if values.is_empty() || inner.trim_end().ends_with(',') => {
-            (open, Code::UnclosedBracket, format!("unclosed '(' of @{attribute}"))
+            (open, Code::UnclosedBracket, format!("unclosed '(' of @{}", quote(attribute)))
         }
-        Ok(_) => (text.len(), Code::MissingComma, format!("expected ',' or ')' in the arguments of @{attribute}")),
+        Ok(_) => {
+            (text.len(), Code::MissingComma, format!("expected ',' or ')' in the arguments of @{}", quote(attribute)))
+        }
     }
 }
 
@@ -657,119 +838,6 @@ fn unclosed_arguments(text: &str, attribute: &str, open: usize) -> Fail {
 fn arguments(inner: &str) -> Result<Vec<Value>, haus::SyntaxError> {
     haus::parse(&format!(" {inner}"))
 }
-
-/// After the run of whitespace and comments at `i`, which `data` has checked.
-fn trivia(b: &[u8], start: usize, data: &impl Fn(usize, usize) -> Result<(), Fail>) -> Result<usize, Fail> {
-    let mut i = start;
-    while let Some(&c) = b.get(i) {
-        let rest = &b[i..];
-        i = match c {
-            b' ' | b'\t' | b'\n' | b'\r' => i + 1,
-            b'/' if rest.starts_with(b"//") => rest.iter().position(|&c| c == b'\n').map_or(b.len(), |n| i + n),
-            // Unterminated: the data parser says so.
-            b'/' if rest.starts_with(b"/*") => after_block_comment(b, i).unwrap_or(b.len()),
-            _ => break,
-        };
-    }
-    data(start, i)?;
-    Ok(i)
-}
-
-const ITEM: &str = "'type', 'import', 'chars', 'fn' or 'pattern'";
-
-fn file(i: &mut Input) -> ModalResult<File> {
-    enum Item {
-        Import(Import),
-        Type(TypeDef),
-        Rule,
-    }
-    let item = alt((import.map(Item::Import), typedef.map(Item::Type), rule_definition.map(|()| Item::Rule)))
-        .context(expected(ITEM));
-    let items: Vec<Item> =
-        delimited((opt('\u{feff}'), ws), repeat(0.., item), eof.context(expected(ITEM))).parse_next(i)?;
-    let (imports, types) = items.into_iter().fold((vec![], vec![]), |(mut imports, mut types), item| {
-        match item {
-            Item::Import(imp) => imports.push(imp),
-            Item::Type(def) => types.push(def),
-            Item::Rule => {}
-        }
-        (imports, types)
-    });
-    Ok(File { imports, types, warnings: vec![], rules: RuleSyntax::default() })
-}
-
-/// A part of the rule language read by its reader at the current place,
-/// which `read` gives back with where the text after it starts; the parse
-/// goes on there. Its error ends the parse.
-fn rule_part<T>(
-    i: &mut Input,
-    read: impl FnOnce(&str, usize, &mut rules::Ast) -> Result<(T, usize), Fail>,
-) -> ModalResult<T> {
-    let state = i.state;
-    let start = i.current_token_start();
-    let read = read(state.text, start, &mut state.rules.borrow_mut().ast);
-    match read {
-        Ok((x, end)) => {
-            let _ = i.next_slice(end - start);
-            ws.parse_next(i)?;
-            Ok(x)
-        }
-        Err(why) => {
-            *state.error.borrow_mut() = Some(why);
-            cut_err(fail.context(expected("a part of the rule language"))).parse_next(i)
-        }
-    }
-}
-
-/// `chars`, `fn` or `pattern`: a definition of the rule language.
-fn rule_definition(i: &mut Input) -> ModalResult<()> {
-    peek(alt((keyword("chars"), keyword("fn"), keyword("pattern")))).parse_next(i)?;
-    let def = rule_part(i, rules::read_definition)?;
-    i.state.rules.borrow_mut().definitions.push(def);
-    Ok(())
-}
-
-fn import(i: &mut Input) -> ModalResult<Import> {
-    let module = alt((
-        preceded("std/", lower).map(|m| format!("std/{m}")),
-        // A package's version may hold `~` (`@a/b@1~x`, an `import-version`); a
-        // file path can't (grammar `path`): `./a~b` ends before it.
-        token(('@', take_while(1.., |c: char| module_char(c) || c == '~')).take().map(str::to_owned)),
-        token(file_path),
-    ))
-    .context(expected("a module (std/time, @org/name, ./file)"));
-    // At least one, which `check` says.
-    let names = separated(0.., (pos, upper).map(|(p, n)| (n, p)), sym(","));
-    let (pos, (module, names)) =
-        (pos, preceded(keyword("import"), cut_err((module, delimited(sym("("), names, (opt(sym(",")), sym(")")))))))
-            .parse_next(i)?;
-    Ok(Import { module, names, pos })
-}
-
-/// A character of a package module after its first: `[A-Za-z0-9_./@-]`.
-fn module_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || "_.-/@".contains(c)
-}
-
-/// A module that starts with `.`: up to the first character that is not
-/// one of `[A-Za-z0-9_./-]` (a path has no `@`, `~`, `\`, `:`, `%`). One that
-/// starts with `./` or `../` must be a path (grammar `path`, spec §13.3):
-/// `./a/../b`, `./a/`, `./a//b`, `./.x` and `./` are syntax errors. One that
-/// starts with `.` otherwise (`.../a`) is an unknown module, said when it is
-/// resolved.
-fn file_path(i: &mut Input) -> ModalResult<String> {
-    let start = i.checkpoint();
-    let module: &str =
-        ('.', take_while(1.., |c: char| c.is_ascii_alphanumeric() || "_.-/".contains(c))).take().parse_next(i)?;
-    if (module.starts_with("./") || module.starts_with("../")) && !is_path(module) {
-        i.reset(&start);
-        return cut_err(fail.context(expected(NOT_A_PATH))).parse_next(i);
-    }
-    Ok(module.to_owned())
-}
-
-const NOT_A_PATH: &str = "a file path: ./ or ../ (repeated), then names of A-Z, a-z, 0-9, _, . and - that don't \
-                          start with '.', with one '/' between them and none at the end";
 
 /// Whether `module` is a path (grammar `path`): `./` or one or more `../`,
 /// then names, each starting with `[A-Za-z0-9_-]` and made of
@@ -792,261 +860,11 @@ pub fn is_path(module: &str) -> bool {
     names.is_some_and(|names| names.split('/').all(name))
 }
 
-fn typedef(i: &mut Input) -> ModalResult<TypeDef> {
-    let (attrs, (pos, name, params, (paren, ty))) = attributed(
-        "'type' after the attributes",
-        preceded(keyword("type"), cut_err((pos, upper, repeat(0.., param), preceded(sym("="), (opt(peek('(')), ty))))),
-    )
-    .parse_next(i)?;
-    let direct = paren.is_none() && matches!(ty, Ty::Variant { .. });
-    // A rule after the type (spec/rules.md §4): `by …`.
-    let rule = match peek(opt(keyword("by"))).parse_next(i)? {
-        Some(()) => {
-            let own: Vec<String> = match &ty {
-                Ty::Variant { cases, .. } => cases.iter().map(|c| c.tag.clone()).collect(),
-                _ => vec![],
-            };
-            Some(Box::new(rule_part(i, |text, at, ast| rules::read_rule(text, at, ast, own))?))
-        }
-        None => None,
-    };
-    // The doc comment is filled in by `parse`, which has the whole text.
-    Ok(TypeDef { name, params, ty, pos, doc: String::new(), attrs, direct, rule })
-}
-
-/// `@name` or `@name(value, …)`, then whitespace. The arguments are haus
-/// values, read by the data parser; what is wrong with them is reported by
-/// [`check`].
-fn attribute(i: &mut Input) -> ModalResult<Attribute> {
-    let pos = i.current_token_start();
-    let name = (
-        one_of(|c: char| c.is_ascii_lowercase() || c == '_'),
-        take_while(0.., |c: char| c.is_ascii_alphanumeric() || c == '_'),
-    )
-        .take()
-        .map(str::to_owned)
-        .context(expected("an attribute name after '@': @deprecated"));
-    let name = preceded('@', cut_err(name)).parse_next(i)?;
-    let rest: &str = i;
-    let args = if rest.starts_with('(') {
-        let Some(close) = closing_paren(rest) else {
-            return cut_err(fail.context(expected(ATTRIBUTE_CLOSE))).parse_next(i);
-        };
-        let open = i.current_token_start();
-        let inner = &rest[1..close];
-        let _ = i.next_slice(close + 1);
-        match arguments(inner) {
-            Ok(args) if args.is_empty() => {
-                Err((open, Code::AttributeArguments, format!("empty parentheses: write @{name} without them")))
-            }
-            Ok(args) => Ok(args),
-            Err(e) => Err((open + e.offset, e.code, format!("in the arguments of @{name}: {}", e.reason))),
-        }
-    } else {
-        // `@deprecated ("x")` would be an attribute without arguments, then `("x")`.
-        let before = i.checkpoint();
-        ws.parse_next(i)?;
-        if i.starts_with('(') {
-            i.reset(&before);
-            return cut_err(fail.context(expected(ATTRIBUTE_PAREN))).parse_next(i);
-        }
-        Ok(vec![])
-    };
-    ws.parse_next(i)?;
-    Ok(Attribute { name, args, pos })
-}
-
-/// The attributes before `p`, and `p`, which must follow if there are any
-/// (`what`, for the message if it doesn't).
-fn attributed<'a, O>(
-    what: &'static str,
-    mut p: impl Parser<Input<'a>, O, E>,
-) -> impl Parser<Input<'a>, (Vec<Attribute>, O), E> {
-    move |i: &mut Input<'a>| {
-        let attrs: Vec<Attribute> = repeat(0.., attribute).parse_next(i)?;
-        if attrs.is_empty() {
-            return Ok((attrs, p.parse_next(i)?));
-        }
-        let start = i.checkpoint();
-        match p.parse_next(i) {
-            Ok(x) => Ok((attrs, x)),
-            // Nothing of `p` was read: say what should have come.
-            Err(ErrMode::Backtrack(_)) => {
-                i.reset(&start);
-                cut_err(fail.context(expected(what))).parse_next(i)
-            }
-            Err(e) => Err(e.cut()),
-        }
-    }
-}
-
-/// Where the `)` matching the `(` that `s` starts with is, skipping strings,
-/// comments and nested brackets.
-///
-/// Everything it looks for is ASCII, and in UTF-8 an ASCII byte is never part
-/// of another character, so it scans bytes and never slices the text.
-fn closing_paren(s: &str) -> Option<usize> {
-    let b = s.as_bytes();
-    let mut depth = 0usize;
-    let mut i = 0;
-    while let Some(&c) = b.get(i) {
-        i = match c {
-            b'(' | b'[' | b'{' => {
-                depth += 1;
-                i + 1
-            }
-            b')' | b']' | b'}' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return (c == b')').then_some(i);
-                }
-                i + 1
-            }
-            b'"' if b[i..].starts_with(b"\"\"\"") => after_block_string(b, i + 3)?,
-            b'"' => after_string(b, i + 1),
-            b'/' if b[i..].starts_with(b"//") => i + b[i..].iter().position(|&c| c == b'\n')?,
-            b'/' if b[i..].starts_with(b"/*") => after_block_comment(b, i)?,
-            _ => i + 1,
-        };
-    }
-    None
-}
-
-/// After the `"` that ends the string whose text starts at `i` (or the line
-/// break or end where it stops, unterminated: the data parser reports that).
-fn after_string(b: &[u8], mut i: usize) -> usize {
-    while let Some(&c) = b.get(i) {
-        match c {
-            b'\\' => i += 2,
-            b'"' | b'\n' => return i + 1,
-            _ => i += 1,
-        }
-    }
-    i
-}
-
-/// After the `"""` that ends the block string whose text starts at `i`.
-fn after_block_string(b: &[u8], mut i: usize) -> Option<usize> {
-    loop {
-        match b.get(i)? {
-            b'\\' => i += 2,
-            b'"' if b[i..].starts_with(b"\"\"\"") => return Some(i + 3),
-            _ => i += 1,
-        }
-    }
-}
-
-/// After the `*/` that ends the (nested) block comment starting at `i`.
-fn after_block_comment(b: &[u8], mut i: usize) -> Option<usize> {
-    let mut nested = 0usize;
-    loop {
-        let rest = b.get(i..)?;
-        if rest.starts_with(b"/*") {
-            nested += 1;
-            i += 2;
-        } else if rest.starts_with(b"*/") {
-            nested -= 1;
-            i += 2;
-            if nested == 0 {
-                return Some(i);
-            }
-        } else if rest.is_empty() {
-            return None;
-        } else {
-            i += 1;
-        }
-    }
-}
-
-/// `Name atom+ | atom`.
-fn ty(i: &mut Input) -> ModalResult<Ty> {
-    alt(((pos, upper, repeat(0.., atom)).map(|(pos, name, args)| Ty::Name { name, args, pos }), atom)).parse_next(i)
-}
-
-fn atom(i: &mut Input) -> ModalResult<Ty> {
-    alt((
-        (pos, upper).map(|(pos, name)| Ty::Name { name, args: vec![], pos }),
-        preceded(
-            keyword("closed"),
-            cut_err(preceded(
-                peek(one_of(['{', '<'])).context(expected("'{' or '<' after closed")),
-                alt((record(true), variant(true))),
-            )),
-        ),
-        (pos, param).map(|(pos, name)| Ty::Param { name, pos }),
-        delimited(sym("("), cut_err(ty), cut_err(sym(")"))),
-        record(false),
-        variant(false),
-    ))
-    .context(expected("a type"))
-    .parse_next(i)
-}
-
-/// One entry of a record or variant: its own field or case, or a spread.
-enum Member<T> {
-    Own(T),
-    Spread(String, usize),
-}
-
-/// `...Name`, after which [`check`] rejects a lower-case `...r`. One token (spec §14): no
-/// whitespace, line break or comment between `...` and the name, `schema-syntax` after `...`.
-fn spread<T>(i: &mut Input) -> ModalResult<Member<T>> {
-    let name = word(|c| c.is_ascii_alphabetic() || c == '_').context(expected("a type name after '...': ...UserEvent"));
-    let joined = peek(one_of(|c: char| c.is_ascii_alphabetic() || c == '_')).context(expected(SPREAD_ONE_WORD));
-    preceded(literal("..."), cut_err(preceded(joined, (pos, name))))
-        .map(|(pos, name)| Member::Spread(name, pos))
-        .parse_next(i)
-}
-
-/// Own entries and spreads, each spread remembering how many entries came before it.
-/// `with` gives an own entry its attributes.
-fn split<T>(members: Vec<(Vec<Attribute>, Member<T>)>, with: impl Fn(T, Vec<Attribute>) -> T) -> (Vec<T>, Vec<Spread>) {
-    members.into_iter().fold((vec![], vec![]), |(mut own, mut spreads), (attrs, m)| {
-        match m {
-            Member::Own(x) => own.push(with(x, attrs)),
-            Member::Spread(name, pos) => spreads.push(Spread { name, at: own.len(), pos, attrs }),
-        }
-        (own, spreads)
-    })
-}
-
-fn record<'a>(closed: bool) -> impl Parser<Input<'a>, Ty, E> {
-    let key = alt((lower, string)).context(expected("a field name"));
-    let field = (pos, key, cut_err((opt(sym("?")), preceded(sym(":"), ty)))).map(|(pos, key, (optional, ty))| {
-        Member::Own(Field { key, optional: optional.is_some(), ty, pos, attrs: vec![] })
-    });
-    // A trailing comma only after a member: `{,}` is not a record (grammar: record_type).
-    let body = opt(terminated(
-        separated(1.., attributed("a field after the attributes", alt((spread, field))), sym(",")),
-        opt(sym(",")),
-    ))
-    .map(Option::unwrap_or_default);
-    (pos, preceded(sym("{"), cut_err(terminated(body, sym("}"))))).map(move |(pos, members)| {
-        let (fields, spreads) = split(members, |f, attrs| Field { attrs, ..f });
-        Ty::Record { closed, fields, spreads, pos }
-    })
-}
-
-fn variant<'a>(closed: bool) -> impl Parser<Input<'a>, Ty, E> {
-    let case = (pos, upper, repeat(0.., atom))
-        .map(|(pos, tag, payload)| Member::Own(Case { tag, payload, pos, attrs: vec![] }));
-    let body = preceded(
-        opt(sym("|")),
-        separated(0.., attributed("a tag after the attributes", alt((spread, case))), sym("|")),
-    );
-    (pos, preceded(sym("<"), cut_err(terminated(body, sym(">"))))).map(move |(pos, members)| {
-        let (cases, spreads) = split(members, |c, attrs| Case { attrs, ..c });
-        Ty::Variant { closed, cases, spreads, pos }
-    })
-}
-
-/// The `//` lines directly above the line of `pos` (no blank line in between).
-fn doc_comment(text: &str, pos: usize) -> String {
-    let before = &text[..pos];
-    let lines: Vec<&str> = before
+/// The `//` lines at the end of `above`, the text above a line (no blank line in between).
+fn doc_comment(above: &str) -> String {
+    let lines: Vec<&str> = above
         .lines()
         .rev()
-        .skip(usize::from(!before.ends_with('\n')))
         .map_while(|l| l.trim().strip_prefix("//").map(|l| l.strip_prefix(' ').unwrap_or(l)))
         .collect();
     lines.into_iter().rev().collect::<Vec<_>>().join("\n")
@@ -1057,21 +875,26 @@ fn doc_comment(text: &str, pos: usize) -> String {
 /// What the grammar allows but the spec doesn't (§14): types defined twice
 /// or named like a prelude type, duplicate fields and tags, `closed < >`,
 /// row parameters (`...r`), and attributes with arguments they don't take,
-/// twice on one thing, or on a spread. Returns the warnings: unknown attributes.
-fn check(file: &File) -> Result<Vec<Fail>, Fail> {
+/// twice on one thing, or on a spread. Returns the warnings, unknown
+/// attributes: the first [`MAX_WARNINGS`] in source order, and how many more there are.
+fn check(file: &File) -> Result<(Vec<Fail>, usize), Fail> {
     fn first_duplicate<'a>(mut names: impl Iterator<Item = (&'a str, usize)>) -> Option<(&'a str, usize)> {
         let mut seen = HashSet::new();
         names.find(|(n, _)| !seen.insert(*n))
     }
     let types = file.types.iter().map(|d| (d.name.as_str(), d.pos));
     if let Some((name, pos)) = first_duplicate(types) {
-        return Err((pos, Code::DuplicateType, format!("{name} is defined twice")));
+        return Err((pos, Code::DuplicateType, format!("{} is defined twice", quote(name))));
     }
     if let Some(d) = file.types.iter().find(|d| PRELUDE.iter().any(|(n, _)| *n == d.name)) {
-        return Err((d.pos, Code::RedefinePrelude, format!("{} is a prelude type and can't be redefined", d.name)));
+        return Err((
+            d.pos,
+            Code::RedefinePrelude,
+            format!("{} is a prelude type and can't be redefined", quote(&d.name)),
+        ));
     }
     if let Some(imp) = file.imports.iter().find(|imp| imp.names.is_empty()) {
-        let module = quote(&imp.module);
+        let module = quote_module(&imp.module);
         let reason = format!("import {module} names no type: import {module} (Name, …)");
         return Err((imp.pos, Code::UnknownImport, reason));
     }
@@ -1083,7 +906,7 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
     {
         let reason = format!(
             "unknown module {}: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)",
-            quote(&imp.module)
+            quote_module(&imp.module)
         );
         return Err((imp.pos, Code::UnknownModule, reason));
     }
@@ -1091,11 +914,12 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
         let mut seen = HashSet::new();
         for p in &d.params {
             if p.starts_with('_') {
-                let reason = format!("{p} can't be a parameter name: a parameter starts with a lowercase letter");
+                let reason =
+                    format!("{} can't be a parameter name: a parameter starts with a lowercase letter", quote(p));
                 return Err((d.pos, Code::InvalidParameter, reason));
             }
             if !seen.insert(p) {
-                return Err((d.pos, Code::InvalidParameter, format!("parameter {p} appears twice")));
+                return Err((d.pos, Code::InvalidParameter, format!("parameter {} appears twice", quote(p))));
             }
         }
     }
@@ -1108,14 +932,17 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
             return Err((
                 s.pos,
                 Code::RowParameter,
-                format!("row parameters (...{}) aren't supported; spread a named type instead: ...UserEvent", s.name),
+                format!(
+                    "row parameters (...{}) aren't supported; spread a named type instead: ...UserEvent",
+                    quote(&s.name)
+                ),
             ));
         }
         if let Some((s, a)) = rows.iter().find_map(|s| s.attrs.first().map(|a| (s, a))) {
             return Err((
                 a.pos,
                 Code::AttributeOnSpread,
-                format!("a spread can't have attributes; the fields or tags of {} keep their own", s.name),
+                format!("a spread can't have attributes; the fields or tags of {} keep their own", quote(&s.name)),
             ));
         }
         match t {
@@ -1127,21 +954,32 @@ fn check(file: &File) -> Result<Vec<Fail>, Fail> {
             )),
             Ty::Param { .. } => Ok(()),
             Ty::Record { fields, .. } => match first_duplicate(fields.iter().map(|f| (f.key.as_str(), f.pos))) {
-                Some((key, pos)) => Err((pos, Code::DuplicateField, format!("duplicate field {key}"))),
+                Some((key, pos)) => Err((pos, Code::DuplicateField, format!("duplicate field {}", quote(key)))),
                 None => fields.iter().try_for_each(|f| ty(&f.ty)),
             },
             Ty::Variant { closed: true, cases, spreads, pos } if cases.is_empty() && spreads.is_empty() => {
                 Err((*pos, Code::ClosedEmptyVariant, "a closed variant needs at least one tag".into()))
             }
             Ty::Variant { cases, .. } => match first_duplicate(cases.iter().map(|c| (c.tag.as_str(), c.pos))) {
-                Some((tag, pos)) => Err((pos, Code::DuplicateTag, format!("duplicate tag {tag}"))),
+                Some((tag, pos)) => Err((pos, Code::DuplicateTag, format!("duplicate tag {}", quote(tag)))),
                 None => cases.iter().flat_map(|c| &c.payload).try_for_each(ty),
             },
         }
     }
     file.types.iter().try_for_each(|d| ty(&d.ty))?;
-    let warnings = attribute_lists(file).into_iter().map(attributes).collect::<Result<Vec<_>, _>>()?;
-    Ok(warnings.concat())
+    let (mut warnings, mut left_out) = (vec![], 0);
+    for a in attribute_lists(file).into_iter().map(attributes) {
+        for a in a? {
+            // One that isn't reported is counted, and nothing made for it.
+            if warnings.len() == MAX_WARNINGS {
+                left_out += 1;
+                continue;
+            }
+            let reason = format!("unknown attribute @{}: this version of haus ignores it", quote(&a.name));
+            warnings.push((a.pos, Code::UnknownAttribute, reason));
+        }
+    }
+    Ok((warnings, left_out))
 }
 
 /// Every list of attributes in a file: of its types, fields and tags.
@@ -1169,15 +1007,14 @@ fn attribute_lists(file: &File) -> Vec<&[Attribute]> {
 }
 
 /// The attributes of one type, field or tag: defined ones with the right
-/// arguments, once each. Unknown ones are accepted with a warning, which this
-/// returns: they may come from a later version of haus (spec §14).
-fn attributes(attrs: &[Attribute]) -> Result<Vec<Fail>, Fail> {
-    let mut warnings = vec![];
+/// arguments, once each. Unknown ones, which this returns, are accepted with
+/// a warning: they may come from a later version of haus (spec §14).
+fn attributes(attrs: &[Attribute]) -> Result<Vec<&Attribute>, Fail> {
+    let mut unknown = vec![];
     for (i, a) in attrs.iter().enumerate() {
         let args = a.args.as_ref().map_err(Clone::clone)?;
         if !DEFINED_ATTRIBUTES.contains(&a.name.as_str()) {
-            let reason = format!("unknown attribute @{}: this version of haus ignores it", a.name);
-            warnings.push((a.pos, Code::UnknownAttribute, reason));
+            unknown.push(a);
             continue;
         }
         if attrs[..i].iter().any(|b| b.name == a.name) {
@@ -1187,383 +1024,19 @@ fn attributes(attrs: &[Attribute]) -> Result<Vec<Fail>, Fail> {
             let reason = "@deprecated takes at most one argument, a string: @deprecated(\"use email\")";
             return Err((a.pos, Code::AttributeArguments, reason.into()));
         }
+        // Messages show it whole, like the texts of rules (rules.md §4.1).
+        if let [Value::String(text)] = args.as_slice() {
+            let why = unshowable(text).or(is_long(text).then(|| format!("has more than {MAX_TEXT} characters")));
+            if let Some(why) = why {
+                return Err((a.pos, Code::AttributeArguments, format!("the text of @{} {why}", a.name)));
+            }
+        }
     }
-    Ok(warnings)
+    Ok(unknown)
 }
-
-/// Every cycle of definitions consumes input (spec §9.9): `type A = B`,
-/// `type B = A` would apply a type to the same value again and again. A
-/// definition reaches another without consuming input if its whole type is
-/// that one, or a `Secret` of it, or an argument a generic type passes through
-/// (`type Id a = a`).
-fn guarded(file: &File) -> Result<(), Fail> {
-    let defs: HashMap<&str, &TypeDef> = file.types.iter().map(|d| (d.name.as_str(), d)).collect();
-    // The parameters a definition's whole type may be (`type Id a = a`, `type S a = Secret a`).
-    fn passes<'a>(def: &'a TypeDef, defs: &HashMap<&str, &'a TypeDef>, busy: &mut Vec<&'a str>) -> Vec<usize> {
-        if busy.contains(&def.name.as_str()) {
-            return vec![];
-        }
-        busy.push(&def.name);
-        let mut out = vec![];
-        let mut names = vec![];
-        reaches(&def.ty, defs, busy, &mut names, &mut out, &def.params);
-        busy.pop();
-        out
-    }
-    /// The definitions `t` reaches without consuming input, and the parameters (by index) it may be.
-    fn reaches<'a>(
-        t: &'a Ty,
-        defs: &HashMap<&str, &'a TypeDef>,
-        busy: &mut Vec<&'a str>,
-        names: &mut Vec<&'a str>,
-        params: &mut Vec<usize>,
-        own: &[String],
-    ) {
-        match t {
-            Ty::Name { name, args, .. } if name == "Secret" => {
-                args.iter().for_each(|a| reaches(a, defs, busy, names, params, own));
-            }
-            Ty::Name { name, args, .. } => {
-                if let Some(def) = defs.get(name.as_str()) {
-                    names.push(&def.name);
-                    for i in passes(def, defs, busy) {
-                        if let Some(a) = args.get(i) {
-                            reaches(a, defs, busy, names, params, own);
-                        }
-                    }
-                }
-            }
-            Ty::Param { name, .. } => params.extend(own.iter().position(|p| p == name)),
-            Ty::Record { .. } | Ty::Variant { .. } => {}
-        }
-    }
-    let edges: HashMap<&str, Vec<&str>> = file
-        .types
-        .iter()
-        .map(|d| {
-            let mut names = vec![];
-            reaches(&d.ty, &defs, &mut vec![], &mut names, &mut vec![], &d.params);
-            (d.name.as_str(), names)
-        })
-        .collect();
-    for d in &file.types {
-        let (mut seen, mut todo) = (HashSet::new(), edges[d.name.as_str()].clone());
-        while let Some(n) = todo.pop() {
-            if n == d.name {
-                return Err((
-                    d.pos,
-                    Code::UnguardedRecursion,
-                    format!(
-                        "{} refers to itself without a record field, array element or variant payload in between, \
-                         so decoding it would never end",
-                        d.name
-                    ),
-                ));
-            }
-            if seen.insert(n) {
-                todo.extend(edges.get(n).into_iter().flatten());
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Warnings for uses of deprecated types, outside deprecated types (spec §14),
-/// in the file as written: a spread of a deprecated type (`...OldEvent`) is a
-/// use, and a field or tag that is spread elsewhere is still one use.
-fn deprecated_uses(file: &File) -> Vec<Fail> {
-    fn walk(t: &Ty, f: &mut impl FnMut(&str, usize)) {
-        match t {
-            Ty::Name { name, args, pos } => {
-                f(name, *pos);
-                args.iter().for_each(|a| walk(a, f));
-            }
-            Ty::Param { .. } => {}
-            Ty::Record { fields, spreads, .. } => {
-                spreads.iter().for_each(|s| f(&s.name, s.pos));
-                fields.iter().for_each(|x| walk(&x.ty, f));
-            }
-            Ty::Variant { cases, spreads, .. } => {
-                spreads.iter().for_each(|s| f(&s.name, s.pos));
-                cases.iter().flat_map(|c| &c.payload).for_each(|p| walk(p, f));
-            }
-        }
-    }
-    let deprecated: HashMap<&str, Option<&str>> =
-        file.types.iter().filter_map(|d| deprecation(&d.attrs).map(|why| (d.name.as_str(), why))).collect();
-    let mut out = vec![];
-    for d in file.types.iter().filter(|d| !deprecated.contains_key(d.name.as_str())) {
-        walk(&d.ty, &mut |name, pos| {
-            if let Some(why) = deprecated.get(name) {
-                out.push((
-                    pos,
-                    Code::Deprecated,
-                    why.map_or(format!("{name} is deprecated"), |why| format!("{name} is deprecated: {why}")),
-                ));
-            }
-        });
-    }
-    out
-}
-
-// ── spreads ──────────────────────────────────────────────────
 
 /// What is wrong, at a byte offset, and its code.
 pub type Fail = (usize, Code, String);
-
-/// Copies every `...Name` in: a variant gets the named variant's tags, a
-/// record the named record's fields, in the place they are written. Whether
-/// the result is open or closed stays its own (spec §14).
-/// With `keep_imported`, spreads of imported types stay (see [`parse_with_imported_spreads`]).
-fn expand(file: File, keep_imported: bool, loose: bool) -> Result<File, Fail> {
-    let mut x = Expander {
-        defs: file.types.iter().map(|d| (d.name.clone(), d.clone())).collect(),
-        imported: names(file.imports.iter().filter(|i| !i.module.starts_with("std/"))),
-        std: names(file.imports.iter().filter(|i| i.module.starts_with("std/"))),
-        keep_imported,
-        loose,
-        done: HashMap::new(),
-        busy: vec![],
-    };
-    let types =
-        file.types.iter().map(|d| Ok(TypeDef { ty: x.ty(&d.ty)?, ..d.clone() })).collect::<Result<Vec<_>, Fail>>()?;
-    Ok(File { types, ..file })
-}
-
-/// The names the imports bring in.
-fn names<'a>(imports: impl Iterator<Item = &'a Import>) -> HashSet<String> {
-    imports.flat_map(|i| i.names.iter().map(|(n, _)| n.clone())).collect()
-}
-
-struct Expander {
-    defs: HashMap<String, TypeDef>,
-    /// Names imported from files and packages.
-    imported: HashSet<String>,
-    /// Names imported from standard modules (std/time): types, but not records or variants.
-    std: HashSet<String>,
-    /// Leave spreads of imported types in place, for the resolver.
-    keep_imported: bool,
-    /// Leave spreads of names the file doesn't define in place too (the
-    /// rule language's batch format, which resolves nothing).
-    loose: bool,
-    /// Bodies of definitions already expanded.
-    done: HashMap<String, Ty>,
-    /// Definitions being expanded, to catch a type that spreads itself.
-    busy: Vec<String>,
-}
-
-impl Expander {
-    fn ty(&mut self, t: &Ty) -> Result<Ty, Fail> {
-        Ok(match t {
-            Ty::Name { name, args, pos } => Ty::Name {
-                name: name.clone(),
-                args: args.iter().map(|a| self.ty(a)).collect::<Result<_, _>>()?,
-                pos: *pos,
-            },
-            Ty::Param { .. } => t.clone(),
-            Ty::Record { closed, fields, spreads, pos } => {
-                let own = fields
-                    .iter()
-                    .map(|f| Ok((Field { ty: self.ty(&f.ty)?, ..f.clone() }, None)))
-                    .collect::<Result<Vec<_>, Fail>>()?;
-                let (fields, spreads) = self.merge(own, spreads, |x, s| match x.body(s, "record")? {
-                    Ty::Record { fields, .. } => Ok(fields),
-                    _ => Err((
-                        s.pos,
-                        Code::InvalidSpread,
-                        format!("{} is not a record, so it can't be spread here", s.name),
-                    )),
-                })?;
-                if let Some((key, pos)) = duplicate(fields.iter().map(|(f, from)| (f.key.as_str(), f.pos, *from))) {
-                    return Err((pos, Code::DuplicateField, format!("duplicate field {key}")));
-                }
-                Ty::Record { closed: *closed, fields: fields.into_iter().map(|(f, _)| f).collect(), spreads, pos: *pos }
-            }
-            Ty::Variant { closed, cases, spreads, pos } => {
-                let own = cases
-                    .iter()
-                    .map(|c| {
-                        let payload = c.payload.iter().map(|p| self.ty(p)).collect::<Result<_, _>>()?;
-                        Ok((Case { payload, ..c.clone() }, None))
-                    })
-                    .collect::<Result<Vec<_>, Fail>>()?;
-                let (cases, spreads) = self.merge(own, spreads, |x, s| match x.body(s, "variant")? {
-                    Ty::Variant { cases, .. } => Ok(cases),
-                    _ => Err((
-                        s.pos,
-                        Code::InvalidSpread,
-                        format!("{} is not a variant, so it can't be spread here", s.name),
-                    )),
-                })?;
-                if let Some((tag, pos)) = duplicate(cases.iter().map(|(c, from)| (c.tag.as_str(), c.pos, *from))) {
-                    return Err((pos, Code::DuplicateTag, format!("duplicate tag {tag}")));
-                }
-                Ty::Variant { closed: *closed, cases: cases.into_iter().map(|(c, _)| c).collect(), spreads, pos: *pos }
-            }
-        })
-    }
-
-    /// Whether `name` is imported, or an alias of an imported type.
-    fn imports(&self, name: &str) -> bool {
-        let mut name = name;
-        for _ in 0..=self.defs.len() {
-            match self.defs.get(name) {
-                Some(TypeDef { params, ty: Ty::Name { name: next, args, .. }, .. })
-                    if params.is_empty() && args.is_empty() =>
-                {
-                    name = next
-                }
-                Some(_) => return false,
-                None => return self.imported.contains(name) || self.loose,
-            }
-        }
-        false
-    }
-
-    /// Own entries with each spread's entries inserted where it was written.
-    /// Copied entries carry the spread's position, for error messages. The
-    /// spreads left for the resolver (of imported types, when they are kept)
-    /// come back with their place among the entries.
-    #[allow(clippy::type_complexity)]
-    fn merge<T: Clone>(
-        &mut self,
-        own: Vec<(T, Option<usize>)>,
-        spreads: &[Spread],
-        copied: impl Fn(&mut Self, &Spread) -> Result<Vec<T>, Fail>,
-    ) -> Result<(Vec<(T, Option<usize>)>, Vec<Spread>), Fail> {
-        let (mut out, mut kept) = (vec![], vec![]);
-        let n = own.len();
-        for (i, entry) in own.into_iter().map(Some).chain([None]).enumerate() {
-            for s in spreads.iter().filter(|s| s.at == i) {
-                match self.keep_imported && self.imports(&s.name) {
-                    true => kept.push(Spread { at: out.len(), ..s.clone() }),
-                    false => out.extend(copied(self, s)?.into_iter().map(|x| (x, Some(s.pos)))),
-                }
-            }
-            if i < n {
-                out.extend(entry);
-            }
-        }
-        Ok((out, kept))
-    }
-
-    /// The expanded body of the type a spread names, following aliases and
-    /// instances of generic types (spec §14): `type C = Page Int` is spread
-    /// as the body of `Page`, its parameters replaced by the arguments.
-    /// `want`: a record or a variant, for errors.
-    fn body(&mut self, s: &Spread, want: &str) -> Result<Ty, Fail> {
-        let (mut name, mut args) = (s.name.clone(), Vec::new());
-        // Every hop goes to another definition, unless the names go round in
-        // a circle, which `guarded` would report later.
-        for _ in 0..=self.defs.len() {
-            let Some(def) = self.defs.get(&name).cloned() else {
-                // A standard or built-in type is known, just not a record or variant.
-                let known = self.std.contains(&name) || PRELUDE.iter().any(|(n, _)| *n == name);
-                return match (known, self.imported.contains(&name)) {
-                    (true, _) => Err((
-                        s.pos,
-                        Code::InvalidSpread,
-                        format!("{} is not a {want}, so it can't be spread here", s.name),
-                    )),
-                    (false, true) => Err((
-                        s.pos,
-                        Code::InvalidSpread,
-                        format!(
-                            "{name} is imported; spreading it needs the files it comes from (load the schema with its imports)"
-                        ),
-                    )),
-                    (false, false) => Err((s.pos, Code::UnknownType, unknown_type(&name))),
-                };
-            };
-            if def.params.len() != args.len() {
-                let params = def.params.join(" ");
-                return Err(match args.is_empty() {
-                    true => (
-                        s.pos,
-                        Code::InvalidSpread,
-                        format!(
-                            "{name} has parameters ({name} {params}); only a type without parameters can be spread"
-                        ),
-                    ),
-                    false => (
-                        s.pos,
-                        Code::WrongArity,
-                        format!("{name} takes {} argument(s), found {}", def.params.len(), args.len()),
-                    ),
-                });
-            }
-            let body = match self.done.get(&name) {
-                Some(t) => t.clone(),
-                None => {
-                    if self.busy.contains(&name) {
-                        return Err((
-                            def.pos,
-                            Code::SpreadCycle,
-                            format!("type {name} spreads itself (directly or through another type)"),
-                        ));
-                    }
-                    self.busy.push(name.clone());
-                    let t = self.ty(&def.ty)?;
-                    self.busy.pop();
-                    self.done.insert(name.clone(), t.clone());
-                    t
-                }
-            };
-            let env: Vec<(String, Ty)> = def.params.iter().cloned().zip(args).collect();
-            match substitute(&body, &env) {
-                Ty::Name { name: stream, .. } if stream == "Stream" => {
-                    return Err((s.pos, Code::InvalidSpread, format!("{} is a Stream and can't be spread", s.name)));
-                }
-                Ty::Name { name: next, args: next_args, .. } => (name, args) = (next, next_args),
-                other => return Ok(other),
-            }
-        }
-        let def = &self.defs[&s.name];
-        Err((
-            def.pos,
-            Code::UnguardedRecursion,
-            format!(
-                "{} refers to itself without a record field, array element or variant payload in between, \
-                 so decoding it would never end",
-                s.name
-            ),
-        ))
-    }
-}
-
-/// `t` with each type parameter that `env` names replaced by its argument.
-fn substitute(t: &Ty, env: &[(String, Ty)]) -> Ty {
-    if env.is_empty() {
-        return t.clone();
-    }
-    match t {
-        Ty::Param { name, .. } => env.iter().find(|(p, _)| p == name).map_or_else(|| t.clone(), |(_, a)| a.clone()),
-        Ty::Name { name, args, pos } => {
-            Ty::Name { name: name.clone(), args: args.iter().map(|a| substitute(a, env)).collect(), pos: *pos }
-        }
-        Ty::Record { closed, fields, spreads, pos } => Ty::Record {
-            closed: *closed,
-            fields: fields.iter().map(|f| Field { ty: substitute(&f.ty, env), ..f.clone() }).collect(),
-            spreads: spreads.clone(),
-            pos: *pos,
-        },
-        Ty::Variant { closed, cases, spreads, pos } => Ty::Variant {
-            closed: *closed,
-            cases: cases
-                .iter()
-                .map(|c| Case { payload: c.payload.iter().map(|p| substitute(p, env)).collect(), ..c.clone() })
-                .collect(),
-            spreads: spreads.clone(),
-            pos: *pos,
-        },
-    }
-}
-
-/// The first name that appears twice, at the later entry (or the spread that brought it).
-fn duplicate<'a>(mut names: impl Iterator<Item = (&'a str, usize, Option<usize>)>) -> Option<(&'a str, usize)> {
-    let mut seen = HashSet::new();
-    names.find(|(n, _, _)| !seen.insert(*n)).map(|(n, pos, from)| (n, from.unwrap_or(pos)))
-}
 
 /// Names of the rule language's definitions as names of captures,
 /// parameters or binders (spec/rules.md §3.1): checked once the file is read.

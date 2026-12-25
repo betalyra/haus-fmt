@@ -7,11 +7,11 @@
 //!
 //! What the suite lists and Rust can't express: a string or key with an
 //! unpaired surrogate (`cannot-encode`; a Rust `str` is UTF-8), a value
-//! whose parts share each other (`too-many-nodes` at a constructor; a
-//! [`Value`] owns its parts) and a value changed after it was built
+//! whose parts share each other (a [`Value`] owns its parts, and its length
+//! is checked all the same: text_limit.rs) and a value changed after it was built
 //! (`value-changed`; parts are reached by shared reference only).
 
-use haus::{ByteString, ErrorCode, Limits, List, Number, Record, Tag, Text, Value, canonical};
+use haus::{ErrorCode, Limits, List, Number, Record, Tag, Value, canonical};
 use std::collections::BTreeMap;
 
 #[test]
@@ -70,30 +70,6 @@ fn tags_are_tag_names() {
         assert_eq!(e.code, ErrorCode::InvalidTag, "{name:?}");
         assert_eq!(name.parse::<Tag>().unwrap_err(), e);
     }
-}
-
-/// Spec §7: 16 Mi characters for a string, a key and a tag; a byte string's
-/// hex counts two characters per byte.
-#[test]
-fn strings_keys_and_tags_are_within_the_string_limit() {
-    const MAX: usize = 16 * 1024 * 1024;
-    assert!(Text::new("x".repeat(MAX)).is_ok());
-    assert_eq!(Text::new("x".repeat(MAX + 1)).unwrap_err().code, ErrorCode::StringTooLong);
-    assert_eq!(Value::string("x".repeat(MAX + 1)).unwrap_err().code, ErrorCode::StringTooLong);
-    // Characters, not bytes: 16 Mi two-byte characters fit.
-    assert!(Text::new("ä".repeat(MAX)).is_ok());
-    assert!(ByteString::new(vec![0u8; MAX / 2]).is_ok());
-    assert_eq!(ByteString::new(vec![0u8; MAX / 2 + 1]).unwrap_err().code, ErrorCode::StringTooLong);
-    let long_key = "k".repeat(MAX + 1);
-    assert_eq!(Record::new().insert(long_key.as_str(), 1).unwrap_err().code, ErrorCode::KeyTooLong);
-    assert_eq!(Value::record([(long_key, Value::from(1))]).unwrap_err().code, ErrorCode::KeyTooLong);
-    assert_eq!(Tag::new(&format!("T{}", "a".repeat(MAX))).unwrap_err().code, ErrorCode::TagTooLong);
-    // A tag that breaks the tag rule is invalid-tag, whatever its length.
-    assert_eq!(Tag::new(&"a".repeat(MAX + 1)).unwrap_err().code, ErrorCode::InvalidTag);
-    // Smaller limits.
-    let small = Limits { max_string_length: 3, ..Limits::default() };
-    assert_eq!(Text::with_limits("abcd", &small).unwrap_err().code, ErrorCode::StringTooLong);
-    assert!(Text::with_limits("äöü", &small).is_ok());
 }
 
 /// 256 levels, counted as spec §7 counts values built in code: a record

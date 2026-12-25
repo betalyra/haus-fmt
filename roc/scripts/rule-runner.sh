@@ -6,7 +6,7 @@
 #   node fuzz/src/rule-diff.ts --runner roc="sh roc/scripts/rule-runner.sh" …
 #
 # Roc loads no schema at run time (haus-gen compiles rules when it generates
-# a module), so the load side is Rust's: rule_compile (rust/haus-schema/
+# a module), so the load side is Rust's: rule_compile (rust/haus-build/
 # examples) runs the load checks of §8 on each rules file and writes the
 # compiled rules, and the Roc runner (roc/rules-runner) reads them on its
 # standard input and checks every case with haus.Rules. Both are built when
@@ -16,7 +16,7 @@ set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 compile=$root/rust/target/release/examples/rule_compile
 runner=$root/fuzz/.build/roc-rules-runner
-cargo build -q --release --manifest-path "$root/rust/Cargo.toml" -p haus-fmt-schema --example rule_compile >&2
+cargo build -q --release --manifest-path "$root/rust/Cargo.toml" -p haus-fmt-build --example rule_compile >&2
 if [ ! -x "$runner" ] || [ -n "$(find "$root/roc/package" "$root/roc/rules-runner" -name '*.roc' -newer "$runner")" ]; then
   mkdir -p "$root/fuzz/.build"
   (cd "$root/roc/rules-runner" && roc build --output="$runner" main.roc >&2)

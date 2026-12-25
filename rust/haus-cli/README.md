@@ -29,6 +29,7 @@ installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?
 | `haus canonical [FILE]` | the canonical form (spec §12) of each value, one per line |
 | `haus hash [FILE]` | `hashAll` of the file's values (spec §12); `--each` hashes each value |
 | `haus package check [DIR…]` | a schema package before it is published: its manifest (no `rules` field), its schema with its rules and their examples, and its `package.json`, `Cargo.toml` and `pyproject.toml` (versions, files shipped, dependencies declared: `undeclared-package`); see [docs/cli.md](../../docs/cli.md) |
+| `haus schema report FILE` | what a schema costs to load, against the limit, and its rules to check (spec §14, "The compile report") |
 | `haus completions SHELL` | a completion script for bash, zsh, fish, elvish or PowerShell |
 
 A `PATH` is a file, a directory or `-` (standard input). `check` and `fmt`
@@ -344,6 +345,39 @@ hash, whatever their comments, key order, spelling or whitespace.
 haus fmt --layout minimised - < order.haus | haus hash   # the same as `haus hash order.haus`
 ```
 
+### `haus schema report`
+
+```sh
+haus schema report order.schema.haus
+```
+
+What a schema costs to load, and its rules to check, one line for each
+number, sorted: for finding out how close a large schema is to the limit, and
+for comparing two implementations. A schema loads if its cost is at most
+16,777,216 (spec §14, "The load cost"); the format is that of
+[spec/rules.md](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md),
+Appendix B.
+
+```
+argument ./order#Code Code $[0] 2
+cost 530 16 18
+type ./order#Code 3 1
+type ./order#Order 8 0
+use ./order#Code 0 4 3 3 1
+```
+
+- `cost TOTAL ENTRIES PAIRS`: 32 for each entry of the compiled schema, and
+  what its patterns add.
+- `type ID ENTRIES OPERATIONS`: a type's own entries, and the operations its
+  rule takes.
+- `argument ID CASE PATH STEPS`: the steps for each character of a text that
+  a rule reads.
+- `use ID K NODES POSITIONS RUNS WIDTH`: a pattern of a rule.
+
+For a schema that doesn't load, the output is `error CODE`, the error is on
+standard error, and the exit code is 1. Packages are given as for `haus
+check` (`--package`, `--packages`).
+
 ### Streams and `tail -f`
 
 `haus check -`, `haus canonical`, `haus hash --each` and `haus fmt --layout
@@ -363,7 +397,7 @@ the end; `haus fmt` in the pretty layout reads all of standard input first.
 `--max-depth N` (at most 256, the deepest this binding supports),
 `--max-number-length N` (which also sets the most hex digits in a hex
 literal: 829 for the default 1000), `--max-exponent N` and
-`--max-string-length N`.
+`--max-text-length N` (the characters of a file, or of one value of a stream).
 
 ## Exit codes
 

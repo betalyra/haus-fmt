@@ -6,7 +6,7 @@
 //!   writing the result gives `json`, and reading `json` gives a value that
 //!   encodes to `output` (or `input`).
 //! - `Read { type, json, output }`: reading `json` gives `output`.
-//! - `Err { type, json, code, path? }`: reading `json` fails with the error
+//! - `Err { type, json, code, path?, hides? }`: reading `json` fails with the error
 //!   code `code` (spec §17), at `path` in the JSON if the case gives one
 //!   (spec §16.3 "Places").
 //!
@@ -57,6 +57,9 @@ struct Case {
     path: Option<String>,
     /// For an `Ok`, the places of its secrets (spec §15, "Encoding a secret").
     secrets: Vec<String>,
+    /// For an `Err`, texts that no part of the error may show: a secret, or
+    /// a raw control character.
+    hides: Vec<String>,
 }
 
 impl Case {
@@ -74,8 +77,8 @@ impl Case {
             Some(Value::String(s)) => Ok(s.to_string()),
             _ => Err(not_a_case()),
         };
-        let secrets = match fields.get("secrets") {
-            Some(Value::Array(places)) => places.iter().filter_map(|p| p.as_str()).map(str::to_owned).collect(),
+        let texts = |key: &str| match fields.get(key) {
+            Some(Value::Array(texts)) => texts.iter().filter_map(|t| t.as_str()).map(str::to_owned).collect(),
             _ => vec![],
         };
         Ok(Case {
@@ -86,7 +89,8 @@ impl Case {
             output: fields.get("output").cloned(),
             code: text("code").ok(),
             path: text("path").ok(),
-            secrets,
+            secrets: texts("secrets"),
+            hides: texts("hides"),
         })
     }
 
@@ -143,7 +147,10 @@ impl Case {
                     (Some(path), place) if place.as_deref() != Some(path.as_str()) => {
                         Some(format!("fails at {place:?} ({e}), expected {path}"))
                     }
-                    _ => None,
+                    _ => match &e {
+                        haus::Error::Decode(e) => shown(e, &self.hides),
+                        _ => None,
+                    },
                 },
                 Err(e) => Some(e),
             },
@@ -152,11 +159,18 @@ impl Case {
     }
 }
 
+/// What of `hides` a part of the error shows: its message, what it found, its hint or its place.
+fn shown(e: &haus::DecodeError, hides: &[String]) -> Option<String> {
+    let parts = [e.to_string(), e.found().unwrap_or_default().to_owned(), e.hint().to_owned(), e.place()];
+    let shown = hides.iter().find(|h| parts.iter().any(|part| part.contains(h.as_str())))?;
+    Some(format!("{e} shows {shown:?}"))
+}
+
 /// The place of an error in a value (spec §17 `path`); None for an error in text.
 fn place(e: &haus::Error) -> Option<String> {
     match e {
-        haus::Error::Decode(e) => Some(e.place()),
-        haus::Error::Encode(e) => Some(e.place()),
+        haus::Error::Decode(e) => Some(e.whole_place()),
+        haus::Error::Encode(e) => Some(e.whole_place()),
         _ => None,
     }
 }

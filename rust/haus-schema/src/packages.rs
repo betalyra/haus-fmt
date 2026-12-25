@@ -388,16 +388,16 @@ impl Crate {
     fn load(dir: &Path, krate: String) -> Result<Crate> {
         let dir = &dir.canonicalize().map_err(|e| Error::at(&files::given(dir), ErrorCode::ImportNotFound, e))?;
         let named = files::given(dir);
-        let mut files = FileCache::of_package(dir);
+        let mut files = FileCache::new();
+        files.set_package(dir);
         let (manifest, manifest_text) = files.manifest(dir)?;
         let path = dir.join(SCHEMA);
         let text = files.schema(&path, Kind::PackageSchema, || {
-            format!("{} has no {SCHEMA} next to its manifest ({})", manifest.name, shown(&named))
+            format!("{} has no {SCHEMA} next to its manifest ({})", quote(&manifest.name), shown(&named))
         })?;
         official_copy(&manifest.name, &manifest_text, &text, &krate)?;
         // Its own types are all that is read here: spreads of imported types are left in place.
-        let file =
-            syntax::parse_with_imported_spreads(&text).map_err(|e| Error::from(e).in_file(&named.join(SCHEMA)))?;
+        let file = syntax::parse(&text).map_err(|e| Error::from(e).in_file(&named.join(SCHEMA)))?;
         imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&named.join(SCHEMA)))?;
         let types = file.types.into_iter().map(|t| (t.name, t.params.len())).collect();
         Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None })
@@ -428,7 +428,7 @@ pub fn imports_no_files(manifest: &Manifest, file: &syntax::File, text: &str) ->
         Some(imp) => {
             let reason = format!(
                 "can't import {}: the schema of {} can't import files, only packages by name",
-                crate::quote(&imp.module),
+                crate::quote_module(&imp.module),
                 crate::quote(&manifest.name)
             );
             Err(syntax::error(text, imp.pos, ErrorCode::PackagePath, reason).into())
@@ -449,22 +449,6 @@ pub fn package_of(path: &Path) -> Option<(&Path, Result<Manifest>)> {
 /// whatever it is (a link or a directory is rejected when it is read).
 pub fn has_manifest(dir: &Path) -> bool {
     dir.join(MANIFEST).symlink_metadata().is_ok() && files::listed(dir, MANIFEST.as_ref())
-}
-
-/// Whether the packages in `a` and `b` are copies of one package: their
-/// manifests and schema files are the same, byte for byte (spec §13.3), and
-/// regular files.
-pub(crate) fn same_files(a: &Path, b: &Path) -> bool {
-    let read = |dir: &Path| -> Option<Vec<std::rc::Rc<[u8]>>> {
-        [(MANIFEST, Kind::Manifest), (SCHEMA, Kind::PackageSchema)]
-            .iter()
-            .map(|&(file, kind)| match files::open(&dir.join(file), kind) {
-                files::Opened::Read(bytes) => Some(bytes),
-                _ => None,
-            })
-            .collect()
-    };
-    read(a).is_some_and(|a| read(b) == Some(a))
 }
 
 #[cfg(test)]
