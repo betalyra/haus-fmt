@@ -24,6 +24,7 @@ import pf.OsStr
 import pf.Path
 import pf.Stdin
 import pf.Stdout
+import haus.Decode
 import haus.Rules
 import haus.Value
 import Whole
@@ -36,14 +37,14 @@ main! = |args| {
 	}
 	input = Str.from_utf8(Stdin.read_to_end!()?) ?? ""
 	# The compiled programs can be large: read them without the default limits.
-	compiled = Value.parse_all_with(input, unbounded) ?? []
+	compiled = Value.parse_all_with(input, Value.unlimited) ?? []
 	var $k = 0
 	while $k < n {
 		key = five($k)
 		path : Path
 		path = "${dir}/${key}.cases"
 		cases = path.read_bytes!()?
-		Stdout.write!(file(key, compiled.get($k) ?? Value.text(""), cases))?
+		Stdout.write!(file(key, compiled.get($k) ?? Value.bool(Bool.False), cases))?
 		$k = $k + 1
 	}
 	Ok({})
@@ -57,11 +58,8 @@ five = |k| {
 	if (width < 5) "0".repeat(5 - width).concat(digits) else digits
 }
 
-unbounded : Value.Limits
-unbounded = { ..Value.default_limits, max_string_length: 18_446_744_073_709_551_615, max_nodes: 18_446_744_073_709_551_615, max_depth: Value.max_supported_depth }
-
 ## A file's compiled rules, as the helper writes them.
-Loaded : { program : Rules.Program, types : List((Str, [None, Some(U64)])), schema : [NotNeeded, Unresolved(Str), Resolved(Whole.Schema)] }
+Loaded : { program : Rules.Program, types : Decode.Fields([None, Some(U64)]), schema : [NotNeeded, Unresolved(Str), Resolved(Whole.Schema)] }
 
 ## The output for file `key`: its load line, then a line per case.
 file : Str, Value, List(U8) -> Str
@@ -118,9 +116,9 @@ case = |loaded, line| {
 	}
 	verdict = |r| match r {
 		Ok({}) => "ok"
-		Err(message) => "no ${Whole.hex(message)}"
+		Err(failure) => "no ${Whole.hex(Rules.reason(failure))}"
 	}
-	rule_of = |name| loaded.types.find_first(|(t, _)| t == name).map_ok(|(_, r)| r)
+	rule_of = |name| Decode.find(loaded.types, name)
 	if ty.starts_with("@") {
 		match rule_of(ty.drop_prefix("@")) {
 			Ok(Some(i)) => verdict(Rules.check_tag(loaded.program, i, text))
@@ -138,7 +136,7 @@ case = |loaded, line| {
 	} else {
 		match rule_of(ty) {
 			Ok(Some(i)) =>
-				match Value.tag(ty, [Value.text(text)]) {
+				match value_of(ty, text) {
 					Ok(v) => verdict(Rules.check(loaded.program, i, v))
 					Err(e) => "no ${Whole.hex(e.reason)}"
 				}
@@ -147,6 +145,10 @@ case = |loaded, line| {
 		}
 	}
 }
+
+## `ty("text")`.
+value_of : Str, Str -> Try(Value, Value.ValueError)
+value_of = |ty, text| Value.tag_with(ty, [Value.text_with(text, Value.unlimited)?], Value.unlimited)
 
 ## Lowercase hex only: an odd length or another character is no hex.
 unhex : Str -> Try(List(U8), [BadHex])
@@ -176,7 +178,7 @@ loaded_of = |v| match v.view() {
 	Tag("Loaded", [r]) => {
 		fs = fields(r)
 		program = program_of(field(fs, "program"))
-		types = fields(field(fs, "types")).map(|(name, rule)| (name, rule_index(rule)))
+		types = Decode.fields_of(fields(field(fs, "types")).map(|(name, rule)| (name, rule_index(rule))))
 		schema = match field(fs, "schema").view() {
 			Tag("Unresolved", [code]) => Unresolved(text_of(code))
 			Tag("Resolved", [s]) => {
@@ -188,7 +190,7 @@ loaded_of = |v| match v.view() {
 						{ id: text_of(field(f, "id")), rule: rule_index(field(f, "rule")), body: field(f, "body") }
 					},
 				)
-				Resolved({ program: program_of(field(sf, "program")), named, instances })
+				Resolved(Whole.schema({ program: program_of(field(sf, "program")), named, instances }))
 			}
 			_ => NotNeeded
 		}
@@ -199,8 +201,13 @@ loaded_of = |v| match v.view() {
 
 program_of : Value -> Rules.Program
 program_of = |v| match v.view() {
-	Bytes(b) => Rules.load(b) ?? Rules.empty
-	_ => Rules.empty
+	# A file without rules.
+	Bytes([]) => Rules.empty
+	Bytes(b) => match Rules.load(b) {
+		Ok(program) => program
+		Err(BadProgram) => crash "the program does not load"
+	}
+	_ => crash "no program"
 }
 
 rule_index : Value -> [None, Some(U64)]
@@ -218,7 +225,7 @@ fields = |v| match v.view() {
 field : List((Str, Value)), Str -> Value
 field = |fs, key| match fs.find_first(|(k, _)| k == key) {
 	Ok((_, x)) => x
-	Err(_) => Value.arr([])
+	Err(_) => Value.bool(Bool.False)
 }
 
 items : Value -> List(Value)

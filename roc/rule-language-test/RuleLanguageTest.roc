@@ -6,11 +6,13 @@
 import haus.Decode
 import haus.Encode
 import haus.ErrorCode
+import haus.FromJson
 import haus.JsonValue
 import haus.Rules
 import haus.ToJson
 import haus.Value
 import Geo
+import Hostile
 import Ruled
 import StdTime
 
@@ -94,15 +96,15 @@ expect from_json("{\"_tag\": \"Login\", \"values\": [\"ada\", \"hunter2\"]}", Ru
 expect {
 	login = Decode.one("Login(\"ada\", \"hunter2\")", Ruled.decode_login)
 	place = |r| r.map_err(|e| "${e.code} at ${ErrorCode.place(e.path)}")
-	login.map_ok(|x| place(Encode.value(x, Ruled.encode_login).map_ok(|v| Encode.to_str(v) ?? ""))) == Ok(Err("cannot-encode at $[1]"))
-		and login.map_ok(|x| place(Encode.value(x, Encode.reveal_secrets(Ruled.encode_login)).map_ok(|v| Encode.to_str(v) ?? ""))) == Ok(Ok("Login(\"ada\", \"hunter2\")"))
+	login.map_ok(|x| place(Encode.value(x, Ruled.encode_login).map_ok(Encode.to_str))) == Ok(Err("cannot-encode at $[1]"))
+		and login.map_ok(|x| place(Encode.value(x, Encode.reveal_secrets(Ruled.encode_login)).map_ok(Encode.to_str))) == Ok(Ok("Login(\"ada\", \"hunter2\")"))
 		and login.map_ok(|x| place(ToJson.to_str(x, Ruled.to_json_login))) == Ok(Err("cannot-encode at $[1]"))
 		and login.map_ok(|x| place(ToJson.to_str(x, Encode.reveal_secrets(Ruled.to_json_login)))) == Ok(Ok("{\"_tag\":\"Login\",\"values\":[\"ada\",\"hunter2\"]}"))
 }
 
 # ── encoding ─────────────────────────────────────────────────
 
-expect Encode.value(Bare("EUR"), Ruled.encode_code).map_ok(|v| Encode.to_str(v) ?? "") == Ok("EUR")
+expect Encode.value(Bare("EUR"), Ruled.encode_code).map_ok(Encode.to_str) == Ok("EUR")
 expect
 	match Encode.value(Bare("Eur"), Ruled.encode_code) {
 		Err(e) => (e.code, e.reason, e.path) == ("cannot-encode", "not three capital letters (the rule of ./ruled#Code)", "")
@@ -161,8 +163,8 @@ expect
 
 # The rules a module carries are the program haus-gen compiled; anything else is no program.
 expect Rules.load_hex("02") == Err(BadProgram)
-expect Rules.load_hex("010000") == Ok(Rules.empty)
-expect Rules.load_hex("0100") == Err(BadProgram)
+expect Rules.load_hex("030000000000") == Ok(Rules.empty)
+expect Rules.load_hex("0300000000") == Err(BadProgram)
 
 # The rule of a `< >` is checked wherever its type stands: a field, an alias, an array, a generic type and a map.
 code_row : Str, Str, Str, Str, Str -> Str
@@ -193,3 +195,49 @@ expect decoded("Eur", Ruled.decode_same_code) == rejected_code("$")
 expect decoded("[EUR, Eur]", Ruled.decode_codes) == rejected_code("$[1]")
 expect decoded("{ item: Eur }", Ruled.decode_held_code) == rejected_code("$.item")
 expect decoded("{ a: Eur }", Ruled.decode_code_by_name) == rejected_code("$.a")
+
+# A rule reads as deep as its binders go, and the lengths of arrays and maps.
+expect decoded("Crate([Gift, Gift], { a: Pos(1), b: Pos(1) }, Part(\"AB-1\", Pos(2)))", Ruled.decode_crate) == "ok"
+expect decoded("Crate([Gift], {}, Part(\"AB-3\", Pos(1)))", Ruled.decode_crate) == "rule-rejected at $: an item without a name (./ruled#Crate)"
+expect decoded("Crate([], {}, Part(\"AB-1\", Pos(1)))", Ruled.decode_crate) == "rule-rejected at $: too few (./ruled#Crate)"
+expect from_json("{\"_tag\": \"Crate\", \"values\": [[], {}, {\"_tag\": \"Part\", \"values\": [\"AB-1\", {\"_tag\": \"Pos\", \"value\": 1}]}]}", Ruled.from_json_crate) == "rule-rejected at $: too few (./ruled#Crate)"
+
+# A type with a rule inside itself, as deep as the depth limit: each rule reads
+# its own value only, so a value takes the same steps at every depth.
+expect {
+	deep = "${"Tree(1, [".repeat(126)}Tree(0, [Tree(0, [])])${"])".repeat(126)}"
+	json = |text| match Decode.one(text, Ruled.decode_tree) {
+		Ok(tree) => ToJson.to_str(tree, Ruled.to_json_tree) ?? ""
+		Err(_) => ""
+	}
+	decoded(deep, Ruled.decode_tree) == "rule-rejected at $${"[1][0]".repeat(126)}: too many (./ruled#Tree)"
+		and from_json(json(deep.replace_first("Tree(0, [T", "Tree(1, [T")), Ruled.from_json_tree) == "ok"
+}
+
+# ── names and texts that mean something in Roc ───────────────
+
+# hostile.schema.haus: every key and text is itself, in the data and in messages.
+expect {
+	words = ["targets", "with", "in", "hosted", "provides", "exposes", "generates", "imports", "implements", "interface", "packages", "requires", "if", "match", "expect", "crash", "dbg", "return", "var", "as"]
+	keys = ["\"\\\"quoted\\\"\"", "\"\${crash \\\"no\\\"}\"", "\"back\\\\slash\\\\\"", "\"line\\nbreak\\r\\t\"", "\"\\u{0}\\u{1B}\\u{202E}\"", "\"naïve café 😀\"", "\"1st\""].concat(words)
+	record = |n| "{${Str.join_with(keys.map(|k| "${k}:${n}"), ",")}}"
+	written = Decode.one(record("7"), Hostile.decode_names).map_ok(|x| Encode.value(x, Hostile.encode_names).map_ok(|v| Encode.minimised(v)))
+	written == Ok(Ok(record("7"))) and decoded(record("7").replace_first("7", "\"\""), Hostile.decode_names).starts_with("type-mismatch at $[\"\\\"quoted\\\"\"]: ")
+}
+expect {
+	text = "Pick{\"a(fs, b\":1,\"{x}\":{\"{x}{e}\":2}}"
+	json = "{\"_tag\":\"Pick\",\"a(fs, b\":1,\"{x}\":{\"{x}{e}\":2}}"
+	picked = Decode.one(text, Hostile.decode_templates)
+	written = picked.map_ok(|x| Encode.value(x, Encode.reveal_secrets(Hostile.encode_templates)).map_ok(|v| Encode.minimised(v)))
+	in_json = picked.map_ok(|x| ToJson.to_str(x, Encode.reveal_secrets(Hostile.to_json_templates)))
+	read = FromJson.one(json, Hostile.from_json_templates).map_ok(|x| Encode.value(x, Encode.reveal_secrets(Hostile.encode_templates)).map_ok(|v| Encode.minimised(v)))
+	written == Ok(Ok(text)) and in_json == Ok(Ok(json)) and read == Ok(Ok(text))
+}
+expect decoded("Pick { \"a(fs, b\": 1, \"{x}\": {} }", Hostile.decode_templates) == "invalid-secret at $[\"{x}\"]: not a valid Secret { … } (the value is hidden)"
+expect decoded("{ value: Ok(\"a\"), encode: None }", Hostile.decode_decode) == "ok"
+expect decoded("Quoted(\"\${s}\\\"\\\\\")", Hostile.decode_quoted) == "rule-rejected at $: not \${s}, \"quoted\"\\ (./hostile#Quoted)"
+# A tag or a payload found around a secret isn't said.
+expect match Decode.one("{ value: Hunter2(1), encode: Tag }", Hostile.decode_decode) {
+	Err(Decode(e)) => Decode.message(e) == ".value: expected a variant (Str), found a variant with another tag (hidden, as it may be a secret)"
+	_ => Bool.False
+}

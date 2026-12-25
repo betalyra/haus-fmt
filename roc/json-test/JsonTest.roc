@@ -196,7 +196,7 @@ self_describing_case = |cases, i| {
 	match tag {
 		"Ok" => {
 			input = value(fields, "input")?
-			got = JsonValue.to_haus_json(input).map_err(Encode.message)?
+			got = JsonValue.to_haus_json(input)
 			if (same_json(got, json)?) reads_back(json, input) else Err("wrote ${got}")
 		}
 		_ => rejected(JsonValue.from_haus_json(json), fields)
@@ -248,7 +248,12 @@ lines_case : Value -> Try({}, Str)
 lines_case = |c| match case_of(c) {
 	Ok((tag, fields)) => {
 		json = text(fields, "json")?
-		read_lines = JsonValue.from_haus_json_lines(json)
+		# `maxTextLength`: the reader's text limit, for each line.
+		limits = match value(fields, "maxTextLength").map_ok(Value.view) {
+			Ok(Num(n)) => { ..Value.default_limits, max_text_length: U64.from_str(n).map_err(|_| "a limit that is no number")? }
+			_ => Value.default_limits
+		}
+		read_lines = JsonValue.from_haus_json_lines_with(json, limits)
 		match (tag, read_lines) {
 			("Ok", Ok(got)) => {
 				output = value(fields, "output")?
@@ -264,7 +269,7 @@ lines_case = |c| match case_of(c) {
 			}
 			("Ok", Err(Syntax(e))) => Err("failed with ${e.code} at ${e.line.to_str()}:${e.column.to_str()}")
 			("Ok", Err(Decode(e))) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}")
-			(_, result) => rejected(result.map_ok(Value.arr), fields)
+			(_, result) => rejected(result.map_ok(|values| Value.arr(values) ?? Value.bool(False)), fields)
 		}
 	}
 	Err(_) => Err("not a case")
@@ -274,7 +279,7 @@ valid_case : List(U8), List(U8) -> Try({}, Str)
 valid_case = |haus, jsonl| {
 	values = Value.parse_bytes(haus).map_err(|e| e.reason)?
 	want = Str.from_utf8(jsonl).map_err(|_| "the JSON Lines aren't UTF-8")?
-	got = JsonValue.to_haus_json_lines(values).map_err(Encode.message)?
+	got = JsonValue.to_haus_json_lines(values)
 	want_lines = JsonValue.lines(want).map_err(|e| "${want}: ${e.reason}")?
 	got_lines = JsonValue.lines(got).map_err(|e| "${got}: ${e.reason}")?
 	if want_lines.map(sorted) != got_lines.map(sorted) {
@@ -413,13 +418,12 @@ read = |ty, j| match ty {
 	_ => Decode.fail("no-type", "no type ${ty}")
 }
 
-## The canonical form of a value that has one: every parsed or read value.
 form : Value -> Str
-form = |v| Encode.canonical(v) ?? "(no canonical form)"
+form = Encode.canonical
 
 ## Whether two values are equal (spec §2).
 same : Value, Value -> Bool
-same = |a, b| Encode.equals(a, b) == Ok(True)
+same = Encode.equals
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
@@ -530,7 +534,7 @@ case_of = |c| match c.view() {
 
 ## The one value of a text.
 parsed : Str -> Value
-parsed = |source| Value.parse(source) ?? Value.text("(not one value: ${source})")
+parsed = |source| Value.parse(source) ?? Value.bool(False)
 
 text : List((Str, Value)), Str -> Try(Str, Str)
 text = |fields, key| {

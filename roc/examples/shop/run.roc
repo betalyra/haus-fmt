@@ -35,7 +35,7 @@ main! = |_args| {
 		Ok(events) =>
 			for event in events {
 				line = match event {
-					PaymentReceived({ id, amount, .. }) => "payment from user ${id.to_str()}: ${amount.amount} ${amount.currency}"
+					PaymentReceived({ id, amount, .. }) => "payment from user ${id.to_str()}: ${amount.amount.to_str()} ${amount.currency}"
 					Heartbeat => "heartbeat"
 					Unknown(tag) => "(ignoring unknown event ${tag})"
 					_ => Shop.describe_user(event)

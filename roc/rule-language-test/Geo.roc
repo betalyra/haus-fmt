@@ -18,22 +18,19 @@ Geo := [].{
 	decode_lat_lng = |v| Decode.within_depth(v, read_value_lat_lng)
 
 	read_value_lat_lng : Value -> Try(LatLng, Decode.Error)
-	read_value_lat_lng = |v| Decode.ruled(read_shape_lat_lng(v)?, "./geo#LatLng", rule_lat_lng, encode_shape_lat_lng)
+	read_value_lat_lng = |v| Decode.ruled(read_shape_lat_lng(v)?, "./geo#LatLng", rule_lat_lng, 1, encode_shape_lat_lng)
 
 	encode_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_lat_lng = |v, e| Encode.ruled(encode_shape_lat_lng(v, e), "./geo#LatLng", rule_lat_lng)
+	encode_lat_lng = |v, e| Encode.ruled(e, encode_shape_lat_lng(v, e), "./geo#LatLng", rule_lat_lng)
 
 	from_json_lat_lng : JsonValue -> Try(LatLng, Decode.Error)
 	from_json_lat_lng = |j| FromJson.within_depth(j, read_json_lat_lng, encode_lat_lng)
 
 	read_json_lat_lng : JsonValue -> Try(LatLng, Decode.Error)
-	read_json_lat_lng = |j| Decode.ruled(read_json_shape_lat_lng(j)?, "./geo#LatLng", rule_lat_lng, encode_shape_lat_lng)
+	read_json_lat_lng = |j| Decode.ruled(read_json_shape_lat_lng(j)?, "./geo#LatLng", rule_lat_lng, 1, encode_shape_lat_lng)
 
 	to_json_lat_lng : LatLng, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_lat_lng = |v, e| {
-		_ = encode_lat_lng(v, e)?
-		to_json_shape_lat_lng(v, e)
-	}
+	to_json_lat_lng = |v, e| ToJson.ruled(to_json_shape_lat_lng(v, e), v, "./geo#LatLng", rule_lat_lng, 1, encode_shape_lat_lng)
 
 	## The shape of `LatLng` alone, without its rule: what `read_value_lat_lng` decodes before it checks the rule.
 	read_shape_lat_lng : Value -> Try(LatLng, Decode.Error)
@@ -67,8 +64,8 @@ Geo := [].{
 		LatLng(a0, a1) => ToJson.tagged_args("LatLng", e, [|e1| ToJson.f64(a0, e1), |e2| ToJson.f64(a1, e2)])
 	}
 
-	## The rule of `./geo#LatLng` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_lat_lng : Value -> Try({}, Str)
+	## The rule of `./geo#LatLng` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_lat_lng : Value -> Try({}, Rules.Failure)
 	rule_lat_lng = |v| Rules.check(rules, 0, v)
 
 	## A box from its south-west to its north-east corner. Both corners are valid
@@ -82,22 +79,19 @@ Geo := [].{
 	decode_b_box = |v| Decode.within_depth(v, read_value_b_box)
 
 	read_value_b_box : Value -> Try(BBox, Decode.Error)
-	read_value_b_box = |v| Decode.ruled(read_shape_b_box(v)?, "./geo#BBox", rule_b_box, encode_shape_b_box)
+	read_value_b_box = |v| Decode.ruled(read_shape_b_box(v)?, "./geo#BBox", rule_b_box, 2, encode_shape_b_box)
 
 	encode_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_b_box = |v, e| Encode.ruled(encode_shape_b_box(v, e), "./geo#BBox", rule_b_box)
+	encode_b_box = |v, e| Encode.ruled(e, encode_shape_b_box(v, e), "./geo#BBox", rule_b_box)
 
 	from_json_b_box : JsonValue -> Try(BBox, Decode.Error)
 	from_json_b_box = |j| FromJson.within_depth(j, read_json_b_box, encode_b_box)
 
 	read_json_b_box : JsonValue -> Try(BBox, Decode.Error)
-	read_json_b_box = |j| Decode.ruled(read_json_shape_b_box(j)?, "./geo#BBox", rule_b_box, encode_shape_b_box)
+	read_json_b_box = |j| Decode.ruled(read_json_shape_b_box(j)?, "./geo#BBox", rule_b_box, 2, encode_shape_b_box)
 
 	to_json_b_box : BBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_b_box = |v, e| {
-		_ = encode_b_box(v, e)?
-		to_json_shape_b_box(v, e)
-	}
+	to_json_b_box = |v, e| ToJson.ruled(to_json_shape_b_box(v, e), v, "./geo#BBox", rule_b_box, 2, encode_shape_b_box)
 
 	## The shape of `BBox` alone, without its rule: what `read_value_b_box` decodes before it checks the rule.
 	read_shape_b_box : Value -> Try(BBox, Decode.Error)
@@ -131,13 +125,13 @@ Geo := [].{
 		BBox(a0, a1) => ToJson.tagged_args("BBox", e, [|e3| to_json_lat_lng(a0, e3), |e4| to_json_lat_lng(a1, e4)])
 	}
 
-	## The rule of `./geo#BBox` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_b_box : Value -> Try({}, Str)
+	## The rule of `./geo#BBox` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_b_box : Value -> Try({}, Rules.Failure)
 	rule_b_box = |v| Rules.check(rules, 1, v)
 
 	## The rules of `./geo`'s types in the rule language (spec/rules.md), compiled by haus-gen.
 	rules : Rules.Program
-	rules = match Rules.load_hex("01020001064c61744c6e6702010004010104020104030002032d3930020239300f0126746865206c61746974756465206973206e6f74206265747765656e202d393020616e6420393001000104030102042d31383002033138300f0129746865206c6f6e676974756465206973206e6f74206265747765656e202d31383020616e642031383001010000010442426f78020200000402010004010103030003010e03012974686520736f7574682065646765206973206e6f727468206f6620746865206e6f72746820656467650200010000") {
+	rules = match Rules.load_hex("030326746865206c61746974756465206973206e6f74206265747765656e202d393020616e6420393029746865206c6f6e676974756465206973206e6f74206265747765656e202d31383020616e64203138302974686520736f7574682065646765206973206e6f727468206f6620746865206e6f72746820656467650004032d3930023930042d3138300331383000020001064c61744c6e67000200000400010402010001060001000100010102060101010101020a0400030003010a040103020303000400010442426f780200000001020100040200040101000106000102020001010903040004010005") {
 		Ok(program) => program
 		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}

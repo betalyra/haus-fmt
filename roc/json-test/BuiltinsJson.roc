@@ -355,14 +355,17 @@ BuiltinsJson := [].{
 	decode_login = |v| Decode.within_depth(v, read_value_login)
 
 	read_value_login : Value -> Try(Login, Decode.Error)
-	read_value_login = |v| match v.view() {
-		Tag("Token", [a0]) => Ok(Token(Decode.arg("Token", 0, a0, |x9| Decode.secret(x9, "Secret String", Decode.str))?))
-		Tag("Guest", []) => Ok(Guest)
-		Tag("Token", _) => Decode.arity("Token", 1)
-		Tag("Guest", _) => Decode.arity("Guest", 0)
-		Tag(_, _) => Decode.hidden_tag(["Token", "Guest"])
-		_ => Decode.expected("a variant (Login)", v)
-	}
+	read_value_login = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Token", [a0]) => Ok(Token(Decode.arg("Token", 0, a0, |x9| Decode.secret(x9, "Secret String", Decode.str))?))
+			Tag("Guest", []) => Ok(Guest)
+			Tag("Token", _) => Decode.arity("Token", 1)
+			Tag("Guest", _) => Decode.arity("Guest", 0)
+			Tag(tag, _) => Decode.unknown_tag(tag, ["Token", "Guest"])
+			_ => Decode.expected("a variant (Login)", v)
+		},
+		"Login",
+	)
 
 	encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_login = |v, e| match v {
@@ -376,17 +379,20 @@ BuiltinsJson := [].{
 	read_json_login : JsonValue -> Try(Login, Decode.Error)
 	read_json_login = |j| {
 		(tag, ms) = FromJson.variant(j, "Login")?
-		match tag {
-			"Token" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Token(FromJson.arg(1, 0, a0, |y9| FromJson.secret(y9, "Secret String", FromJson.str))?))
-				_ => FromJson.arity("Token", 1)
-			}
-			"Guest" => match FromJson.args(ms, 0)? {
-				[] => Ok(Guest)
-				_ => FromJson.arity("Guest", 0)
-			}
-			_ => Decode.hidden_tag(["Token", "Guest"])
-		}
+		Decode.around_secret(
+			match tag {
+				"Token" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Token(FromJson.arg(1, 0, a0, |y9| FromJson.secret(y9, "Secret String", FromJson.str))?))
+					_ => FromJson.arity("Token", 1)
+				}
+				"Guest" => match FromJson.args(ms, 0)? {
+					[] => Ok(Guest)
+					_ => FromJson.arity("Guest", 0)
+				}
+				_ => Decode.unknown_tag(tag, ["Token", "Guest"])
+			},
+			"Login",
+		)
 	}
 
 	to_json_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)

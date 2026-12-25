@@ -1,0 +1,49 @@
+// Names and texts that mean something in Roc: haus-gen writes them into the
+// module as data only (RuleLanguageTest.roc).
+
+// A comment with "quotes", ${interpolation}, \(more), \u(41) and a backslash \
+type Names = closed {
+  "\"quoted\"": Int32,
+  "${crash \"no\"}": Int32,
+  "back\\slash\\": Int32,
+  "line\nbreak\r\t": Int32,
+  "\u{0}\u{1B}\u{202E}": Int32,
+  "naïve café 😀": Int32,
+  "1st": Int32,
+  @deprecated("use \"other\" ${x} \\")
+  targets: Int32,
+  with: Int32,
+  in: Int32,
+  hosted: Int32,
+  provides: Int32,
+  exposes: Int32,
+  generates: Int32,
+  imports: Int32,
+  implements: Int32,
+  interface: Int32,
+  packages: Int32,
+  requires: Int32,
+  if: Int32,
+  match: Int32,
+  expect: Int32,
+  crash: Int32,
+  dbg: Int32,
+  return: Int32,
+  var: Int32,
+  as?: Int32,
+}
+
+// Keys that read like the generator's own templates.
+type Templates = closed < Pick { "a(fs, b": Int32, "{x}": Secret { "{x}{e}": Int32 } } >
+
+// Types named like Roc's own and like the modules that generated code uses.
+type Str = closed < Ok String | Err (Secret String) >
+type Decode = { value: Str, encode: Encode }
+type Encode = closed < Tag | None >
+
+// A rule whose texts are no Roc code either.
+type Quoted = closed < Quoted String >
+  by "\"me\" ${x} \\"
+  where Quoted(s): s != "${s}\"\\" otherwise "not ${s}, \"quoted\"\\"
+  ok  Quoted("a")
+  bad Quoted("${s}\"\\")

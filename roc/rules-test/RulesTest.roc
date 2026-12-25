@@ -194,7 +194,7 @@ RulesTest := [].{
 
 ## `x` encoded with `encode` (at the top, for a reader with the default limits), as text.
 encoded_text : b, (b, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Str, Encode.Error)
-encoded_text = |x, encode| Encode.to_str(Encode.value(x, encode)?)
+encoded_text = |x, encode| Encode.value(x, encode).map_ok(Encode.to_str)
 
 # ── the examples ──
 
