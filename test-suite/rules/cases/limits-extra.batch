@@ -1,6 +1,7 @@
-Pre-release limits (rules.md §7.1, §7.5, §9.6): binder depth 128, chars expanded runs 4096, fn parameters 32, is conditions per clause 256, and extreme-exponent Decimal comparisons.
+Deep binders, large character sets, functions of many parameters and many
+`is` (rules.md §7), and a comparison of Decimals of extreme exponents (§9.6).
 
-=== rules binder nesting 128 loads
+=== rules 127 nested binders are too many operations
 type B0 = closed < B0 Int32 >
 type B1 = closed < B1 B0 >
 type B2 = closed < B2 B1 >
@@ -135,9 +136,9 @@ type B128 = closed < B128 B127 >
   ok  B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
   bad B128(B127(B126(B125(B124(B123(B122(B121(B120(B119(B118(B117(B116(B115(B114(B113(B112(B111(B110(B109(B108(B107(B106(B105(B104(B103(B102(B101(B100(B99(B98(B97(B96(B95(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(0)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 === expected
-00000 load ok
+00000 load err rule-too-large
 
-=== rules binder nesting 129 fails
+=== rules 128 nested binders are too many operations
 type B0 = closed < B0 Int32 >
 type B1 = closed < B1 B0 >
 type B2 = closed < B2 B1 >
@@ -275,7 +276,7 @@ type B129 = closed < B129 B128 >
 === expected
 00001 load err rule-too-large
 
-=== rules chars expanded runs 4096 loads
+=== rules 4096 runs of a character set
 chars c0 = "Ā" | "Ă" | "Ą" | "Ć" | "Ĉ" | "Ċ" | "Č" | "Ď" | "Đ" | "Ē" | "Ĕ" | "Ė" | "Ę" | "Ě" | "Ĝ" | "Ğ" | "Ġ" | "Ģ" | "Ĥ" | "Ħ" | "Ĩ" | "Ī" | "Ĭ" | "Į" | "İ" | "Ĳ" | "Ĵ" | "Ķ" | "ĸ" | "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" | "ń" | "ņ" | "ň" | "Ŋ" | "Ō" | "Ŏ" | "Ő" | "Œ" | "Ŕ" | "Ŗ" | "Ř" | "Ś" | "Ŝ" | "Ş" | "Š" | "Ţ" | "Ť" | "Ŧ" | "Ũ" | "Ū" | "Ŭ" | "Ů" | "Ű" | "Ų" | "Ŵ" | "Ŷ" | "Ÿ" | "ź" | "ż" | "ž"
 chars c1 = c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0
 type T = closed < T String >
@@ -286,7 +287,7 @@ type T = closed < T String >
 === expected
 00002 load ok
 
-=== rules chars expanded runs 4097 fails
+=== rules 4097 runs of a character set
 chars c0 = "Ā" | "Ă" | "Ą" | "Ć" | "Ĉ" | "Ċ" | "Č" | "Ď" | "Đ" | "Ē" | "Ĕ" | "Ė" | "Ę" | "Ě" | "Ĝ" | "Ğ" | "Ġ" | "Ģ" | "Ĥ" | "Ħ" | "Ĩ" | "Ī" | "Ĭ" | "Į" | "İ" | "Ĳ" | "Ĵ" | "Ķ" | "ĸ" | "ĺ" | "ļ" | "ľ" | "ŀ" | "ł" | "ń" | "ņ" | "ň" | "Ŋ" | "Ō" | "Ŏ" | "Ő" | "Œ" | "Ŕ" | "Ŗ" | "Ř" | "Ś" | "Ŝ" | "Ş" | "Š" | "Ţ" | "Ť" | "Ŧ" | "Ũ" | "Ū" | "Ŭ" | "Ů" | "Ű" | "Ų" | "Ŵ" | "Ŷ" | "Ÿ" | "ź" | "ż" | "ž"
 chars c1 = c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | c0 | "a"
 type T = closed < T String >
@@ -295,9 +296,9 @@ type T = closed < T String >
   ok  T("Ā")
   bad T("!")
 === expected
-00003 load err rule-too-large
+00003 load ok
 
-=== rules fn with 32 parameters loads
+=== rules a function of 32 parameters
 fn f(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31) = p0
 type T = closed < T String >
   by "test"
@@ -307,7 +308,7 @@ type T = closed < T String >
 === expected
 00004 load ok
 
-=== rules fn with 33 parameters fails
+=== rules a function of 33 parameters
 fn f(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23, p24, p25, p26, p27, p28, p29, p30, p31, p32) = p0
 type T = closed < T String >
   by "test"
@@ -315,9 +316,9 @@ type T = closed < T String >
   ok  T("a")
   bad T("")
 === expected
-00005 load err rule-too-large
+00005 load ok
 
-=== rules 256 is conditions in one clause loads
+=== rules 256 is on one string are too many
 type T = closed < T String >
   by "test"
   where T(s):
@@ -580,9 +581,9 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00006 load ok
+00006 load err rule-too-large
 
-=== rules 257 is conditions in one clause fails
+=== rules 257 is on one string are too many
 type T = closed < T String >
   by "test"
   where T(s):

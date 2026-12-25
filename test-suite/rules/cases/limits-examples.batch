@@ -1,4 +1,5 @@
-Examples of one kind (rules.md §4.4, §7.1): at most 64.
+Many examples of one kind (rules.md §4.4): any number loads. More in
+no-limit.batch.
 
 === rules 64 ok (rules.md §4.4)
 type T = closed < T String >
@@ -146,7 +147,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00001 load err rule-too-large
+00001 load ok
 
 === rules 64 bad
 type T = closed < T String >
@@ -294,7 +295,7 @@ type T = closed < T String >
   bad T("b")
   bad T("b")
 === expected
-00003 load err rule-too-large
+00003 load ok
 
 === rules 64 of each
 type T = closed < T String >
@@ -580,7 +581,7 @@ type C = < >
   bad Eur
   bad Eur
 === expected
-00006 load err rule-too-large
+00006 load ok
 
 === rules 64 ok values on one line (rules.md §4.4: each value is one example)
 type T = closed < T String >
@@ -602,7 +603,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00008 load err rule-too-large
+00008 load ok
 
 === rules 65 bad values on a tag clause: two lines of 32 and a third
 type C = < >
@@ -613,4 +614,4 @@ type C = < >
   bad Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur, Eur
   bad Eur
 === expected
-00009 load err rule-too-large
+00009 load ok

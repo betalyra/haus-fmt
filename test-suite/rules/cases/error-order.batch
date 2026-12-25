@@ -6,7 +6,7 @@ another error. The order within a step is not visible to the batch format.
 fn u() = 1
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 type T2 = closed < T2 String >
@@ -21,7 +21,7 @@ pattern broken "a"
 === rules a syntax error in a later example beats an earlier rule-too-large
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 type T2 = closed < T2 String >
@@ -43,7 +43,7 @@ fn q() = 1
 === expected
 00002 load err schema-syntax
 
-=== rules nesting over 128, then a word as a name: schema-syntax (cross-fuzz 1)
+=== rules nesting over 128, then a word as a name: rule-too-large, the first in source order (cross-fuzz 1)
 type T1 = closed < T1 String >
   by "test"
   where T1(s): len(s) == (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) otherwise "m"
@@ -55,12 +55,12 @@ type T2 = closed < T2 String >
   ok  T2("a")
   bad T2("b")
 === expected
-00003 load err schema-syntax
+00003 load err rule-too-large
 
 === rules definitions in source order: rule-too-large, then rule-invalid
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 type T2 = closed < T2 String >
@@ -79,7 +79,7 @@ type T2 = closed < T2 String >
   bad T2("b")
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 === expected
@@ -93,13 +93,13 @@ type T3 = closed < T3 String >
   bad T3("b")
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 === expected
 00006 load err rule-invalid
 
-=== rules rule-invalid, then nesting over 128 (cross-fuzz 1)
+=== rules rule-invalid, then nesting over 128, which is found while the file is read (cross-fuzz 1)
 type T2 = closed < T2 String >
   by "test"
   where T2(s): len(s) + "x" > 0 otherwise "m"
@@ -111,12 +111,12 @@ type T1 = closed < T1 String >
   ok  T1("a")
   bad T1("b")
 === expected
-00007 load err rule-invalid
+00007 load err rule-too-large
 
 === rules a type: step 1 (a clause for no case) after a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"*256
+  where T(s): s is {big: digit*19 in 0..9}
   where Nope(s): s is "a"
   ok  T("a")
   bad T("b")
@@ -126,7 +126,7 @@ type T = closed < T String >
 === rules a type: step 1 (no bad example) after a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"*256
+  where T(s): s is {big: digit*19 in 0..9}
   ok  T("a")
 === expected
 00009 load err rule-invalid
@@ -134,7 +134,7 @@ type T = closed < T String >
 === rules a type: step 2 (a kind) after a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"*256 otherwise "m", len(s) + "x" > 0 otherwise "m2"
+  where T(s): s is {big: digit*19 in 0..9} otherwise "m", len(s) + "x" > 0 otherwise "m2"
   ok  T("a")
   bad T("b")
 === expected
@@ -143,7 +143,7 @@ type T = closed < T String >
 === rules a type: step 2 (an unknown name) after a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"*256 otherwise "m", s is nope otherwise "m2"
+  where T(s): s is {big: digit*19 in 0..9} otherwise "m", s is nope otherwise "m2"
   ok  T("a")
   bad T("b")
 === expected
@@ -152,7 +152,7 @@ type T = closed < T String >
 === rules a type: step 4 (an interval) before a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): len(s) * 549755813888 > 0 otherwise "m", s is "a"*256 otherwise "m2"
+  where T(s): len(s) * 549755813888 > 0 otherwise "m", s is {big: digit*19 in 0..9} otherwise "m2"
   ok  T("a")
   bad T("b")
 === expected
@@ -161,7 +161,7 @@ type T = closed < T String >
 === rules a type: step 5 (ambiguity) before a step-3 error
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"* "a"* otherwise "m", s is "b"*256 otherwise "m2"
+  where T(s): s is "a"* "a"* otherwise "m", s is {big: digit*19 in 0..9} otherwise "m2"
   ok  T("a")
   bad T("b")
 === expected
@@ -171,154 +171,26 @@ type T = closed < T String >
 type C = < C String >
   by "test"
   where tag is lower
-  where C(s): s is "a"*256
+  where C(s): s is {big: digit*19 in 0..9}
   ok  C("a")
   bad C("b")
 === expected
 00014 load err rule-too-large
 
-=== rules a type: 65 examples (step 3) after a step-4 error
+=== rules a type: 132 operations (step 3) after a step-4 error
 type T = closed < T String >
   by "test"
-  where T(s): len(s) * 549755813888 > 0
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
+  where T(s): len(s) * 549755813888 > 0, len(s) + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 > 0
   ok  T("a")
   bad T("b")
 === expected
 00015 load err rule-too-large
 
-=== rules a type: 65 examples (step 3) and an example of another shape (step 6)
+=== rules a type: 132 operations (step 3) and an example of another shape (step 6)
 type T = closed < T String >
   by "test"
-  where T(s): s is "a"
+  where T(s): len(s) + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 > 0
   ok  T(1)
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
-  ok  T("a")
   bad T("b")
 === expected
 00016 load err rule-too-large
@@ -326,7 +198,7 @@ type T = closed < T String >
 === rules a type: a step-2 error in a case clause after a step-3 error in a tag clause
 type C = < C String >
   by "test"
-  where tag is upper*256
+  where tag is {big: digit*19 in 0..9}
   where C(s): len(s) + "x" > 0
   ok  C("a")
   bad C("b")
@@ -334,7 +206,7 @@ type C = < C String >
 00017 load err rule-invalid
 
 === rules a named pattern: step 2 (an unknown name) after a step-3 error
-pattern p = "a"*256 nope
+pattern p = {big: digit*19 in 0..9} nope
 type T = closed < T String >
   by "test"
   where T(s): s is "a" otherwise "m"
@@ -344,7 +216,7 @@ type T = closed < T String >
 00018 load err rule-invalid
 
 === rules a named pattern: step 4 (an empty range) before a step-3 error
-pattern p = {x: digit in 5..3} "a"*256
+pattern p = {x: digit in 5..3} {big: digit*19 in 0..9}
 type T = closed < T String >
   by "test"
   where T(s): s is "a" otherwise "m"
@@ -354,7 +226,7 @@ type T = closed < T String >
 00019 load err rule-too-large
 
 === rules a named pattern: step 5 (ambiguity) before a step-3 error
-pattern p = "a"* "a"* "b"*256
+pattern p = "a"* "a"* {big: digit*19 in 0..9}
 type T = closed < T String >
   by "test"
   where T(s): s is "a" otherwise "m"
@@ -364,7 +236,7 @@ type T = closed < T String >
 00020 load err rule-too-large
 
 === rules an unused named pattern's error comes at its place
-pattern p = "a"*256
+pattern p = {big: digit*19 in 0..9}
 type T2 = closed < T2 String >
   by "test"
   where T2(s): len(s) + "x" > 0 otherwise "m"
@@ -379,7 +251,7 @@ type T = closed < T String >
   where T(s): s is p otherwise "m"
   ok  T("a")
   bad T("b")
-pattern p = "a"*256
+pattern p = {big: digit*19 in 0..9}
 === expected
 00022 load err rule-invalid
 
@@ -387,7 +259,7 @@ pattern p = "a"*256
 fn f(x) = x * 549755813888
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 type T2 = closed < T2 String >
@@ -407,7 +279,7 @@ type T2 = closed < T2 String >
   bad T2("b")
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 === expected
@@ -417,7 +289,7 @@ type T1 = closed < T1 String >
 fn f(x) = has(x)
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 type T2 = closed < T2 String >
@@ -432,7 +304,7 @@ type T2 = closed < T2 String >
 fn u() = 1
 type T1 = closed < T1 String >
   by "test"
-  where T1(s): s is "a"*256 otherwise "m"
+  where T1(s): s is {big: digit*19 in 0..9} otherwise "m"
   ok  T1("a")
   bad T1("b")
 === expected
@@ -458,3 +330,127 @@ type T = closed < T String >
 pattern broken "a"
 === expected
 00028 load err schema-syntax
+
+=== rules a type: 132 operations of a clause (step 3) before an ambiguous pattern in another (step 5)
+type T = closed < T String | U String >
+  by "test"
+  where T(s): s is "a"* "a"*
+  where U(s): len(s) + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00029 load err rule-too-large
+
+=== rules a type: a text of 513 characters (step 3) after a step-4 error
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * 549755813888 > 0 otherwise "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ok  T("a")
+  bad T("b")
+=== expected
+00030 load err rule-too-large
+
+=== rules a type: an ambiguous pattern (step 5) before the steps of a clause (step 5): in the step, patterns first
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*40, s is "a"* "a"*
+  ok  T("a")
+  bad T("b")
+=== expected
+00031 load err rule-invalid
+
+=== rules a type: the steps of a clause (step 5) before an example of another shape (step 6)
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*31
+  ok  T(1)
+  bad T("b")
+=== expected
+00032 load err rule-too-large
+
+=== rules the steps of a clause (step 5) are found at its definition, before a later rule-invalid
+chars c = "a" | "b"
+type A = closed < A String >
+  by "test"
+  where A(s): s is c* "a" c*31
+  ok  A("a")
+  bad A("b")
+type D = closed < D String >
+  by "test"
+  where D(s): s + 1
+  ok  D("a")
+  bad D("b")
+=== expected
+00033 load err rule-too-large
+
+=== rules steps summed through a nested binder: the only error
+chars c = "a" | "b"
+type A = closed < A String >
+  by "test"
+  where A(s): s is c* "a" c*20
+  ok  A("a")
+  bad A("b")
+type B = closed < B A >
+  by "test"
+  where B(A(s)): s is c* "a" c*20
+  ok  B(A("a"))
+  bad B(A("b"))
+=== expected
+00034 load err rule-too-large
+
+=== rules steps summed through a nested binder come after the errors of all definitions
+chars c = "a" | "b"
+type A = closed < A String >
+  by "test"
+  where A(s): s is c* "a" c*20
+  ok  A("a")
+  bad A("b")
+type B = closed < B A >
+  by "test"
+  where B(A(s)): s is c* "a" c*20
+  ok  B(A("a"))
+  bad B(A("b"))
+type D = closed < D String >
+  by "test"
+  where D(s): s + 1
+  ok  D("a")
+  bad D("b")
+=== expected
+00035 load err rule-invalid
+
+=== rules the same with the inner type defined last
+chars c = "a" | "b"
+type B = closed < B A >
+  by "test"
+  where B(A(s)): s is c* "a" c*20
+  ok  B(A("a"))
+  bad B(A("b"))
+type D = closed < D String >
+  by "test"
+  where D(s): s + 1
+  ok  D("a")
+  bad D("b")
+type A = closed < A String >
+  by "test"
+  where A(s): s is c* "a" c*20
+  ok  A("a")
+  bad A("b")
+=== expected
+00036 load err rule-invalid
+
+=== rules steps summed through a nested binder, the inner type defined last: the only error
+chars c = "a" | "b"
+type B = closed < B A >
+  by "test"
+  where B(A(s)): s is c* "a" c*20
+  ok  B(A("a"))
+  bad B(A("b"))
+type A = closed < A String >
+  by "test"
+  where A(s): s is c* "a" c*20
+  ok  A("a")
+  bad A("b")
+=== expected
+00037 load err rule-too-large

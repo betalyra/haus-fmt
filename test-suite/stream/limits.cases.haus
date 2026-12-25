@@ -6,48 +6,50 @@
 // whitespace and comments count, the commas don't. Readers must give the
 // same result for every way of splitting `text` into chunks. `whole`, where
 // given, is the result of parsing the whole text instead (as `parseAll`, with
-// the default limits): the value limit applies to stream readers only, so a
-// value over it parses whole (`limits.value.stream-only`). An error case may
+// the default limits): `maxValueLength` is the text limit of the
+// stream reader, for each value, and isn't given to the other parser. An error case may
 // give the `line` and `column` of the error (1-based, counted as in the positions
-// suite): `value-too-long` is at the first character counted, the one after the
-// previous top-level comma, or the start after a byte order mark (§7).
+// suite): `text-too-long` is at the first character counted, the one after the
+// previous top-level comma, or the start after a byte order mark (§7.2). It may also
+// give, in `before`, the values the reader gives before the error. A `text` that isn't
+// UTF-8 is a byte string, and is split at every byte.
 
 // ── at the limit and one over ──
 { text: "12345", maxValueLength: 5, result: Ok([12345]) },
-{ text: "123456", maxValueLength: 5, result: Err("value-too-long"), whole: Ok([123456]) },
+{ text: "123456", maxValueLength: 5, result: Err("text-too-long"), whole: Ok([123456]) },
 { text: "1,12345", maxValueLength: 5, result: Ok([1, 12345]) },
-{ text: "1,123456", maxValueLength: 5, result: Err("value-too-long"), whole: Ok([1, 123456]) },
+{ text: "1,123456", maxValueLength: 5, result: Err("text-too-long"), whole: Ok([1, 123456]) },
 { text: "12345,", maxValueLength: 5, result: Ok([12345]) },
-{ text: "123456,", maxValueLength: 5, result: Err("value-too-long") },
-{ text: "123456,1", maxValueLength: 5, result: Err("value-too-long") },
+{ text: "123456,", maxValueLength: 5, result: Err("text-too-long") },
+{ text: "123456,1", maxValueLength: 5, result: Err("text-too-long") },
 // whitespace and comments count
 { text: " 1234", maxValueLength: 5, result: Ok([1234]) },
-{ text: " 12345", maxValueLength: 5, result: Err("value-too-long"), whole: Ok([12345]) },
+{ text: " 12345", maxValueLength: 5, result: Err("text-too-long"), whole: Ok([12345]) },
 { text: "1, /*c*/ 2", maxValueLength: 8, result: Ok([1, 2]) },
-{ text: "1, /*c*/ 2", maxValueLength: 7, result: Err("value-too-long") },
+{ text: "1, /*c*/ 2", maxValueLength: 7, result: Err("text-too-long") },
 // after the last comma, the text up to the end counts, also without a value (§7)
 { text: "1,     ", maxValueLength: 5, result: Ok([1]) },
-{ text: "1,      ", maxValueLength: 5, result: Err("value-too-long") },
-{ text: "1, /* c */", maxValueLength: 5, result: Err("value-too-long") },
+{ text: "1,      ", maxValueLength: 5, result: Err("text-too-long") },
+{ text: "1, /* c */", maxValueLength: 5, result: Err("text-too-long") },
 // a byte order mark doesn't count
 { text: "\u{FEFF}12345", maxValueLength: 5, result: Ok([12345]) },
 // characters are code points: an emoji is one, also where a language stores it as two UTF-16 units
 { text: "\"\u{1F600}\u{1F600}\"", maxValueLength: 4, result: Ok(["\u{1F600}\u{1F600}"]) },
-{ text: "\"\u{1F600}\u{1F600}\"", maxValueLength: 3, result: Err("value-too-long"), whole: Ok(["\u{1F600}\u{1F600}"]) },
+{ text: "\"\u{1F600}\u{1F600}\"", maxValueLength: 3, result: Err("text-too-long"), whole: Ok(["\u{1F600}\u{1F600}"]) },
 // one mistake each: a value over the limit before a valid one, a syntax error within the limit
-{ text: "1234567, [1,2]", maxValueLength: 5, result: Err("value-too-long") },
+{ text: "1234567, [1,2]", maxValueLength: 5, result: Err("text-too-long") },
 { text: "[1,,2], 1", maxValueLength: 9, result: Err("expected-value") },
 // a value over the limit is counted before it is parsed: its syntax error is never reached (§7)
-{ text: "[1,,2,3,4]", maxValueLength: 5, result: Err("value-too-long") },
-{ text: "1, [1,,2,3,4],", maxValueLength: 5, result: Err("value-too-long") },
+{ text: "[1,,2,3,4]", maxValueLength: 5, result: Err("text-too-long") },
+{ text: "1, [1,,2,3,4],", maxValueLength: 5, result: Err("text-too-long") },
 
-// ── where value-too-long is: the character after the previous top-level comma (§7) ──
-{ text: "123456", maxValueLength: 5, result: Err("value-too-long"), line: 1, column: 1 },
-{ text: "\u{FEFF}123456", maxValueLength: 5, result: Err("value-too-long"), line: 1, column: 2 },
-{ text: "1,\n 1234567", maxValueLength: 5, result: Err("value-too-long"), line: 1, column: 3 },
-{ text: "1,1234567,2", maxValueLength: 5, result: Err("value-too-long"), line: 1, column: 3 },
-{ text: "1,\n2,\n  [1, 2, 3],", maxValueLength: 8, result: Err("value-too-long"), line: 2, column: 3 },
-{ text: "1,      ", maxValueLength: 5, result: Err("value-too-long"), line: 1, column: 3 },
+// ── where text-too-long is: the character after the previous top-level comma (§7) ──
+{ text: "123456", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 1 },
+{ text: "\u{FEFF}123456", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 2 },
+{ text: "1,\n 1234567", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 3 },
+{ text: "1,1234567,2", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 3 },
+{ text: "1,\n2,\n  [1, 2, 3],", maxValueLength: 8, result: Err("text-too-long"), line: 2, column: 3 },
+{ text: "1,      ", maxValueLength: 5, result: Err("text-too-long"), line: 1, column: 3 },
 
 // ── strict mode: a value after the last comma means the stream was cut off ──
 { text: "1, 2,", maxValueLength: 64, strict: True, result: Ok([1, 2]) },
@@ -55,3 +57,40 @@
 { text: "", maxValueLength: 64, strict: True, result: Ok([]) },
 { text: "// only a comment", maxValueLength: 64, strict: True, result: Ok([]) },
 { text: "1, 2", maxValueLength: 64, result: Ok([1, 2]) },
+
+// ── item by item (§6): the values before an error, and one error, whatever follows it ──
+// A text that isn't UTF-8 is written as a byte string. `before`: the values given before the error.
+{ text: "1, [2 3], 4,", maxValueLength: 64, result: Err("missing-comma"), before: [1], line: 1, column: 7 },
+{ text: x"312c205b3220335d2c20ff", maxValueLength: 64, result: Err("missing-comma"), before: [1], line: 1, column: 7, whole: Err("invalid-utf8") }, // `1, [2 3], <FF>`: the invalid byte is in a later item
+{ text: x"5b3120325d2c20ff", maxValueLength: 64, result: Err("missing-comma"), before: [], line: 1, column: 4, whole: Err("invalid-utf8") }, // `[1 2], <FF>`
+{ text: x"5b31203220ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [], whole: Err("invalid-utf8") }, // `[1 2 <FF>`: in the same item: before its syntax error
+{ text: x"312c20322c20ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [1, 2] }, // `1, 2, <FF>`
+{ text: x"312c2032ff2c2033", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, 2<FF>, 3`
+{ text: x"312c202f2f20ff0a322c", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, // <FF><LF>2,`: in a comment
+{ text: x"312c2022e282", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, "<E2><82>`: the end inside a character
+{ text: x"22e282222c20312c", maxValueLength: 64, result: Err("invalid-utf8"), before: [] }, // `"<E2><82>", 1,`
+{ text: x"312c2022eda080222c20322c", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, "<ED><A0><80>", 2,`: a surrogate, which UTF-8 doesn't encode
+{ text: x"312c2022c0af222c20322c", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, "<C0><AF>", 2,`: an overlong form
+// where an item ends early, without a comma
+{ text: "1, \"\"\"a\", 2,", maxValueLength: 64, result: Err("block-string-opening"), before: [1], line: 1, column: 7 },
+{ text: "1, [2}, 3,", maxValueLength: 64, result: Err("unexpected-closer"), before: [1], line: 1, column: 6 },
+{ text: x"312c205b327dff", maxValueLength: 64, result: Err("unexpected-closer"), before: [1], line: 1, column: 6 }, // `1, [2}<FF>`: the item ended before the invalid byte
+{ text: x"222222ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [] }, // `"""<FF>`: an invalid byte is no character, and ends no item
+{ text: x"2222220dff", maxValueLength: 64, result: Err("block-string-opening"), before: [], line: 1, column: 4 }, // `"""<CR><FF>`: the carriage return, no line break here, ended the item
+{ text: "1, \"ab\n2,", maxValueLength: 64, result: Err("string-line-break"), before: [1], line: 1, column: 7 },
+{ text: "1, \"ab\\\n2,", maxValueLength: 64, result: Err("invalid-escape"), before: [1], line: 1, column: 7 }, // after a backslash too
+{ text: "1, x\"ab\n2,", maxValueLength: 64, result: Err("bytes-not-hex"), before: [1], line: 1, column: 8 },
+// a string broken by CR LF ends its item at the line feed: the carriage return counts for the limit
+{ text: "\"abc\r\nxxxxxx", maxValueLength: 5, result: Err("control-character"), before: [], line: 1, column: 5 },
+{ text: "\"abcd\r\nxxxxx", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 },
+{ text: "x\"ab\r\nxxxxxx", maxValueLength: 5, result: Err("bytes-not-hex"), before: [], line: 1, column: 5 },
+// characters before an invalid byte, or before the place where the item ends, are counted first (§7.2)
+{ text: x"3132333435ff", maxValueLength: 5, result: Err("invalid-utf8"), before: [] }, // `12345<FF>`
+{ text: x"313233343536ff", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 }, // `123456<FF>`
+{ text: x"31323334352cff", maxValueLength: 5, result: Err("invalid-utf8"), before: [12345] }, // `12345,<FF>`
+{ text: x"312c3132333435ff", maxValueLength: 5, result: Err("invalid-utf8"), before: [1] }, // `1,12345<FF>`
+{ text: x"312c313233343536ff", maxValueLength: 5, result: Err("text-too-long"), before: [1], line: 1, column: 3 }, // `1,123456<FF>`
+{ text: "[1}xxxx", maxValueLength: 5, result: Err("unexpected-closer"), before: [], line: 1, column: 3 },
+{ text: "[12345}", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 },
+{ text: x"22e282ace282ace282ac22ff", maxValueLength: 5, result: Err("invalid-utf8"), before: [] }, // `"€€€"<FF>`: 5 characters, 11 bytes
+{ text: x"22e282ace282ace282ace282ac22ff", maxValueLength: 5, result: Err("text-too-long"), before: [], line: 1, column: 1 }, // `"€€€€"<FF>`

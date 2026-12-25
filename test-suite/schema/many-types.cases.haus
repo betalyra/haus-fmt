@@ -1,4 +1,4 @@
-// 10,001 types without parameters load (spec §14, "Instances"), and each
+// 10,001 types without parameters load (spec §14, "The load cost"), and each
 // decodes as its definition says. many-types.schema.haus is generated: type T1
 // to type T10001, each an Int.
 Ok { type: "T1", input: 1 },

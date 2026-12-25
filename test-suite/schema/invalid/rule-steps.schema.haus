@@ -1,0 +1,7 @@
+// 66 steps for each character, two over the limit (rules.md §7.5).
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*31
+  ok  T("a")
+  bad T("")

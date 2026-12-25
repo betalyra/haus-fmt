@@ -1,0 +1,1232 @@
+The steps that rules take for each character of a string, a tag or a number
+(rules.md §7.1, §7.5): at most 64, all the clauses that read it together. An
+`is` takes twice its pattern's width, a comparison 1, a set 1 and the logarithm
+of its elements, `len` of the argument 1 for a clause.
+
+=== rules c* "a" c*30: width 32, 64 steps (rules.md §7.1, §7.5)
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*30 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6261626262626262626262626262626262626262626262626262626262626262 "babbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+T 6262626262626262626262626262626262626262626262626262626262626262 "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00000 load ok
+00000 0 ok
+00000 1 no 6d
+
+=== rules c* "a" c*31: 66
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*31
+  ok  T("a")
+  bad T("b")
+=== expected
+00001 load err rule-too-large
+
+=== rules 32 is of width 1: 64
+type T = closed < T String >
+  by "test"
+  where T(s): s is lower* otherwise "m0", s is lower* otherwise "m1", s is lower* otherwise "m2", s is lower* otherwise "m3", s is lower* otherwise "m4", s is lower* otherwise "m5", s is lower* otherwise "m6", s is lower* otherwise "m7", s is lower* otherwise "m8", s is lower* otherwise "m9", s is lower* otherwise "m10", s is lower* otherwise "m11", s is lower* otherwise "m12", s is lower* otherwise "m13", s is lower* otherwise "m14", s is lower* otherwise "m15", s is lower* otherwise "m16", s is lower* otherwise "m17", s is lower* otherwise "m18", s is lower* otherwise "m19", s is lower* otherwise "m20", s is lower* otherwise "m21", s is lower* otherwise "m22", s is lower* otherwise "m23", s is lower* otherwise "m24", s is lower* otherwise "m25", s is lower* otherwise "m26", s is lower* otherwise "m27", s is lower* otherwise "m28", s is lower* otherwise "m29", s is lower* otherwise "m30", s is lower* otherwise "m31"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 6162 "ab"
+T 6142 "aB"
+=== expected
+00002 load ok
+00002 0 ok
+00002 1 no 6d30
+
+=== rules 33 is of width 1: 66
+type T = closed < T String >
+  by "test"
+  where T(s): s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*, s is lower*
+  ok  T("a")
+  bad T("b")
+=== expected
+00003 load err rule-too-large
+
+=== rules with len(s) beside c* "a" c*29: 62 + 1, and a comparison of texts: 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*29, len(s) > 0, s != "b"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616262626262626262626262626262626262626262626262626262626262 "abbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00004 load ok
+00004 0 ok
+
+=== rules ... and a second comparison: 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*29, len(s) > 0, s != "b", s != "c"
+  ok  T("a")
+  bad T("b")
+=== expected
+00005 load err rule-too-large
+
+=== rules len(s) counts one step for each character: 64 + 1
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*30, len(s) > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00006 load err rule-too-large
+
+=== rules ... once for a clause, however often it is measured
+fn n(x) = len(x)
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*29, len(s) > 0, len(s) < 100, n(s) != 7, n(s) * 2 > 1, s != "b"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616262626262626262626262626262626262626262626262626262626262 "abbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00007 load ok
+00007 0 ok
+
+=== rules len(s) that no result needs counts nothing
+fn k(x) = 1 > 0
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*30, k(len(s))
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61626262626262626262626262626262626262626262626262626262626262 "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00008 load ok
+00008 0 ok
+
+=== rules len of a capture counts nothing, a comparison of it 1: 62 + 2
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {t: c* "a" c*29}, len(t) > 0, len(t) < 100, t != "b", t != s
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616262626262626262626262626262626262626262626262626262626262 "abbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00009 load ok
+00009 0 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {t: c* "a" c*29}, len(t) > 0, t != "b", t != s, s != "c"
+  ok  T("a")
+  bad T("b")
+=== expected
+00010 load err rule-too-large
+
+=== rules the length first of an is counts nothing: len(t) <= 40
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {t: c* "a" c*30}, len(t) <= 40
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61626262626262626262626262626262626262626262626262626262626262 "abbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+T 6161616161616161616161616161616161616161616161616161616161616161616161616161616161
+=== expected
+00011 load ok
+00011 0 ok
+00011 1 no 6c6f6e676572207468616e2034302063686172616374657273
+
+=== rules an integer capture counts nothing: width 29 and 6 comparisons of the text, 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9} c* "a" c*27, s != "1", s != "2", s != "3", s != "4", s != "5", s != "6", n != 9, n in {1, 2, 3, 4}
+  ok  T("0")
+  bad T("b")
+=== cases
+T 3161626262626262626262626262626262626262626262626262626262 "1abbbbbbbbbbbbbbbbbbbbbbbbbbb"
+T 3961626262626262626262626262626262626262626262626262626262 "9abbbbbbbbbbbbbbbbbbbbbbbbbbb"
+=== expected
+00012 load ok
+00012 0 ok
+00012 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9} c* "a" c*27, s != "1", s != "2", s != "3", s != "4", s != "5", s != "6", s != "7", n != 9, n in {1, 2, 3, 4}
+  ok  T("0")
+  bad T("b")
+=== expected
+00013 load err rule-too-large
+
+=== rules a set of 1 texts counts 1 steps: 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s != "qq", s != "qqq", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161616161 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+=== expected
+00014 load ok
+00014 0 ok
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s != "qq", s != "qqq", s != "qqqq", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== expected
+00015 load err rule-too-large
+
+=== rules a set of 2 texts counts 2 steps: 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s != "qq", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161616161 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+=== expected
+00016 load ok
+00016 0 ok
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s != "qq", s != "qqq", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== expected
+00017 load err rule-too-large
+
+=== rules a set of 4 texts counts 3 steps: 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161616161 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+=== expected
+00018 load ok
+00018 0 ok
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s != "qq", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== expected
+00019 load err rule-too-large
+
+=== rules a set of 5 texts counts 4 steps: 64
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161616161 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+=== expected
+00020 load ok
+00020 0 ok
+
+=== rules ... 65
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, s != "q", s in {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+  ok  T("a")
+  bad T("b")
+=== expected
+00021 load err rule-too-large
+
+=== rules a set of 180 texts: 9 steps and 9 operations, twice
+type T = closed < T String >
+  by "test"
+  where T(s): s in {"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "AO", "AP", "AQ", "AR", "AS", "AT", "AU", "AV", "AW", "AX", "AY", "AZ", "BA", "BB", "BC", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BK", "BL", "BM", "BN", "BO", "BP", "BQ", "BR", "BS", "BT", "BU", "BV", "BW", "BX", "BY", "BZ", "CA", "CB", "CC", "CD", "CE", "CF", "CG", "CH", "CI", "CJ", "CK", "CL", "CM", "CN", "CO", "CP", "CQ", "CR", "CS", "CT", "CU", "CV", "CW", "CX", "CY", "CZ", "DA", "DB", "DC", "DD", "DE", "DF", "DG", "DH", "DI", "DJ", "DK", "DL", "DM", "DN", "DO", "DP", "DQ", "DR", "DS", "DT", "DU", "DV", "DW", "DX", "DY", "DZ", "EA", "EB", "EC", "ED", "EE", "EF", "EG", "EH", "EI", "EJ", "EK", "EL", "EM", "EN", "EO", "EP", "EQ", "ER", "ES", "ET", "EU", "EV", "EW", "EX", "EY", "EZ", "FA", "FB", "FC", "FD", "FE", "FF", "FG", "FH", "FI", "FJ", "FK", "FL", "FM", "FN", "FO", "FP", "FQ", "FR", "FS", "FT", "FU", "FV", "FW", "FX", "FY", "FZ", "GA", "GB", "GC", "GD", "GE", "GF", "GG", "GH", "GI", "GJ", "GK", "GL", "GM", "GN", "GO", "GP", "GQ", "GR", "GS", "GT", "GU", "GV", "GW", "GX"}, not s in {"aA", "aB", "aC", "aD", "aE", "aF", "aG", "aH", "aI", "aJ", "aK", "aL", "aM", "aN", "aO", "aP", "aQ", "aR", "aS", "aT", "aU", "aV", "aW", "aX", "aY", "aZ", "bA", "bB", "bC", "bD", "bE", "bF", "bG", "bH", "bI", "bJ", "bK", "bL", "bM", "bN", "bO", "bP", "bQ", "bR", "bS", "bT", "bU", "bV", "bW", "bX", "bY", "bZ", "cA", "cB", "cC", "cD", "cE", "cF", "cG", "cH", "cI", "cJ", "cK", "cL", "cM", "cN", "cO", "cP", "cQ", "cR", "cS", "cT", "cU", "cV", "cW", "cX", "cY", "cZ", "dA", "dB", "dC", "dD", "dE", "dF", "dG", "dH", "dI", "dJ", "dK", "dL", "dM", "dN", "dO", "dP", "dQ", "dR", "dS", "dT", "dU", "dV", "dW", "dX", "dY", "dZ", "eA", "eB", "eC", "eD", "eE", "eF", "eG", "eH", "eI", "eJ", "eK", "eL", "eM", "eN", "eO", "eP", "eQ", "eR", "eS", "eT", "eU", "eV", "eW", "eX", "eY", "eZ", "fA", "fB", "fC", "fD", "fE", "fF", "fG", "fH", "fI", "fJ", "fK", "fL", "fM", "fN", "fO", "fP", "fQ", "fR", "fS", "fT", "fU", "fV", "fW", "fX", "fY", "fZ", "gA", "gB", "gC", "gD", "gE", "gF", "gG", "gH", "gI", "gJ", "gK", "gL", "gM", "gN", "gO", "gP", "gQ", "gR", "gS", "gT", "gU", "gV", "gW", "gX"}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 4141 "AA"
+T 6161 "aa"
+=== expected
+00022 load ok
+00022 0 ok
+00022 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules comparisons of an Int in two clauses: 32 + 32
+type A = closed < A Int >
+  by "test"
+  where A(x): x != 2, x != 3, x != 4, x != 5, x != 6, x != 7, x != 8, x != 9, x != 10, x != 11, x != 12, x != 13, x != 14, x != 15, x != 16, x != 17, x != 18, x != 19, x != 20, x != 21, x != 22, x != 23, x != 24, x != 25, x != 26, x != 27, x != 28, x != 29, x != 30, x != 31, x != 32, x != 33
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x != 100, x != 101, x != 102, x != 103, x != 104, x != 105, x != 106, x != 107, x != 108, x != 109, x != 110, x != 111, x != 112, x != 113, x != 114, x != 115, x != 116, x != 117, x != 118, x != 119, x != 120, x != 121, x != 122, x != 123, x != 124, x != 125, x != 126, x != 127, x != 128, x != 129, x != 130, x != 131
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128352929 B(A(5))
+=B 422841283130302929 B(A(100))
+=== expected
+00023 load ok
+00023 0 at $[0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+00023 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 32 + 33
+type A = closed < A Int >
+  by "test"
+  where A(x): x != 2, x != 3, x != 4, x != 5, x != 6, x != 7, x != 8, x != 9, x != 10, x != 11, x != 12, x != 13, x != 14, x != 15, x != 16, x != 17, x != 18, x != 19, x != 20, x != 21, x != 22, x != 23, x != 24, x != 25, x != 26, x != 27, x != 28, x != 29, x != 30, x != 31, x != 32, x != 33
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x != 100, x != 101, x != 102, x != 103, x != 104, x != 105, x != 106, x != 107, x != 108, x != 109, x != 110, x != 111, x != 112, x != 113, x != 114, x != 115, x != 116, x != 117, x != 118, x != 119, x != 120, x != 121, x != 122, x != 123, x != 124, x != 125, x != 126, x != 127, x != 128, x != 129, x != 130, x != 131, x != 132
+  ok  B(A(1))
+  bad B(A(0))
+=== expected
+00024 load err rule-too-large
+
+=== rules comparisons of a Decimal in two clauses: 32 + 32
+type A = closed < A Decimal >
+  by "test"
+  where A(x): x != 2, x != 3, x != 4, x != 5, x != 6, x != 7, x != 8, x != 9, x != 10, x != 11, x != 12, x != 13, x != 14, x != 15, x != 16, x != 17, x != 18, x != 19, x != 20, x != 21, x != 22, x != 23, x != 24, x != 25, x != 26, x != 27, x != 28, x != 29, x != 30, x != 31, x != 32, x != 33
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x != 100, x != 101, x != 102, x != 103, x != 104, x != 105, x != 106, x != 107, x != 108, x != 109, x != 110, x != 111, x != 112, x != 113, x != 114, x != 115, x != 116, x != 117, x != 118, x != 119, x != 120, x != 121, x != 122, x != 123, x != 124, x != 125, x != 126, x != 127, x != 128, x != 129, x != 130, x != 131
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128352929 B(A(5))
+=B 422841283130302929 B(A(100))
+=== expected
+00025 load ok
+00025 0 at $[0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+00025 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 32 + 33
+type A = closed < A Decimal >
+  by "test"
+  where A(x): x != 2, x != 3, x != 4, x != 5, x != 6, x != 7, x != 8, x != 9, x != 10, x != 11, x != 12, x != 13, x != 14, x != 15, x != 16, x != 17, x != 18, x != 19, x != 20, x != 21, x != 22, x != 23, x != 24, x != 25, x != 26, x != 27, x != 28, x != 29, x != 30, x != 31, x != 32, x != 33
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x != 100, x != 101, x != 102, x != 103, x != 104, x != 105, x != 106, x != 107, x != 108, x != 109, x != 110, x != 111, x != 112, x != 113, x != 114, x != 115, x != 116, x != 117, x != 118, x != 119, x != 120, x != 121, x != 122, x != 123, x != 124, x != 125, x != 126, x != 127, x != 128, x != 129, x != 130, x != 131, x != 132
+  ok  B(A(1))
+  bad B(A(0))
+=== expected
+00026 load err rule-too-large
+
+=== rules comparisons of a UInt64 count no steps: 60 + 60
+type A = closed < A UInt64 >
+  by "test"
+  where A(x): x != 2, x != 3, x != 4, x != 5, x != 6, x != 7, x != 8, x != 9, x != 10, x != 11, x != 12, x != 13, x != 14, x != 15, x != 16, x != 17, x != 18, x != 19, x != 20, x != 21, x != 22, x != 23, x != 24, x != 25, x != 26, x != 27, x != 28, x != 29, x != 30, x != 31, x != 32, x != 33, x != 34, x != 35, x != 36, x != 37, x != 38, x != 39, x != 40, x != 41, x != 42, x != 43, x != 44, x != 45, x != 46, x != 47, x != 48, x != 49, x != 50, x != 51, x != 52, x != 53, x != 54, x != 55, x != 56, x != 57, x != 58, x != 59, x != 60, x != 61
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x != 100, x != 101, x != 102, x != 103, x != 104, x != 105, x != 106, x != 107, x != 108, x != 109, x != 110, x != 111, x != 112, x != 113, x != 114, x != 115, x != 116, x != 117, x != 118, x != 119, x != 120, x != 121, x != 122, x != 123, x != 124, x != 125, x != 126, x != 127, x != 128, x != 129, x != 130, x != 131, x != 132, x != 133, x != 134, x != 135, x != 136, x != 137, x != 138, x != 139, x != 140, x != 141, x != 142, x != 143, x != 144, x != 145, x != 146, x != 147, x != 148, x != 149, x != 150, x != 151, x != 152, x != 153, x != 154, x != 155, x != 156, x != 157, x != 158, x != 159
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128312929 B(A(1))
+=== expected
+00027 load ok
+00027 0 ok
+
+=== rules a set of 4 looks an Int up in 3 steps: 30 + 33
+type A = closed < A Int >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128312929 B(A(1))
+=B 42284128392929 B(A(9))
+=== expected
+00028 load ok
+00028 0 ok
+00028 1 at $[0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 33 + 33
+type A = closed < A Int >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}, x in {0, 1, 2, 17}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== expected
+00029 load err rule-too-large
+
+=== rules a set of 4 looks a Decimal up in 3 steps: 30 + 33
+type A = closed < A Decimal >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128312929 B(A(1))
+=B 42284128392929 B(A(9))
+=== expected
+00030 load ok
+00030 0 ok
+00030 1 at $[0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 33 + 33
+type A = closed < A Decimal >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}, x in {0, 1, 2, 17}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== expected
+00031 load err rule-too-large
+
+=== rules a set of 4 looks a UInt64 up in 3 steps: 30 + 33
+type A = closed < A UInt64 >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== cases
+=B 42284128312929 B(A(1))
+=B 42284128392929 B(A(9))
+=== expected
+00032 load ok
+00032 0 ok
+00032 1 at $[0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 33 + 33
+type A = closed < A UInt64 >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}, x in {0, 1, 2, 17}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}
+  ok  B(A(1))
+  bad B(A(0))
+=== expected
+00033 load err rule-too-large
+
+=== rules sets on a Float64 or a smaller integer count no steps
+type A = closed < A Float64 >
+  by "test"
+  where A(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}, x in {0, 1, 2, 17}, x in {0, 1, 2, 18}
+  ok  A(1)
+  bad A(0)
+type B = closed < B A >
+  by "test"
+  where B(A(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}, x in {0, 1, 2, 116}
+  ok  B(A(1))
+  bad B(A(0))
+type C = closed < C Int32 >
+  by "test"
+  where C(x): x in {0, 1, 2, 7}, x in {0, 1, 2, 8}, x in {0, 1, 2, 9}, x in {0, 1, 2, 10}, x in {0, 1, 2, 11}, x in {0, 1, 2, 12}, x in {0, 1, 2, 13}, x in {0, 1, 2, 14}, x in {0, 1, 2, 15}, x in {0, 1, 2, 16}, x in {0, 1, 2, 17}, x in {0, 1, 2, 18}, x in {0, 1, 2, 19}, x in {0, 1, 2, 20}, x in {0, 1, 2, 21}, x in {0, 1, 2, 22}, x in {0, 1, 2, 23}, x in {0, 1, 2, 24}, x in {0, 1, 2, 25}, x in {0, 1, 2, 26}
+  ok  C(1)
+  bad C(0)
+type D = closed < D C >
+  by "test"
+  where D(C(x)): x in {0, 1, 2, 105}, x in {0, 1, 2, 106}, x in {0, 1, 2, 107}, x in {0, 1, 2, 108}, x in {0, 1, 2, 109}, x in {0, 1, 2, 110}, x in {0, 1, 2, 111}, x in {0, 1, 2, 112}, x in {0, 1, 2, 113}, x in {0, 1, 2, 114}, x in {0, 1, 2, 115}, x in {0, 1, 2, 116}, x in {0, 1, 2, 117}, x in {0, 1, 2, 118}, x in {0, 1, 2, 119}, x in {0, 1, 2, 120}, x in {0, 1, 2, 121}, x in {0, 1, 2, 122}, x in {0, 1, 2, 123}, x in {0, 1, 2, 124}
+  ok  D(C(1))
+  bad D(C(0))
+=== cases
+=B 42284128312929 B(A(1))
+=D 44284328312929 D(C(1))
+=== expected
+00034 load ok
+00034 0 ok
+00034 1 ok
+
+=== rules 32 nested rules that each measure one text and compare it: 64 steps (len counts once for each clause)
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): len(s) > 0, s != "z"
+  ok  T0("a")
+  bad T0("")
+type T1 = closed < T1 T0 >
+  by "test"
+  where T1(T0(s)): len(s) > 0, s != "z"
+  ok  T1(T0("a"))
+  bad T1(T0(""))
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): len(s) > 0, s != "z"
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("")))
+type T3 = closed < T3 T2 >
+  by "test"
+  where T3(T2(T1(T0(s)))): len(s) > 0, s != "z"
+  ok  T3(T2(T1(T0("a"))))
+  bad T3(T2(T1(T0(""))))
+type T4 = closed < T4 T3 >
+  by "test"
+  where T4(T3(T2(T1(T0(s))))): len(s) > 0, s != "z"
+  ok  T4(T3(T2(T1(T0("a")))))
+  bad T4(T3(T2(T1(T0("")))))
+type T5 = closed < T5 T4 >
+  by "test"
+  where T5(T4(T3(T2(T1(T0(s)))))): len(s) > 0, s != "z"
+  ok  T5(T4(T3(T2(T1(T0("a"))))))
+  bad T5(T4(T3(T2(T1(T0(""))))))
+type T6 = closed < T6 T5 >
+  by "test"
+  where T6(T5(T4(T3(T2(T1(T0(s))))))): len(s) > 0, s != "z"
+  ok  T6(T5(T4(T3(T2(T1(T0("a")))))))
+  bad T6(T5(T4(T3(T2(T1(T0("")))))))
+type T7 = closed < T7 T6 >
+  by "test"
+  where T7(T6(T5(T4(T3(T2(T1(T0(s)))))))): len(s) > 0, s != "z"
+  ok  T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))
+  bad T7(T6(T5(T4(T3(T2(T1(T0(""))))))))
+type T8 = closed < T8 T7 >
+  by "test"
+  where T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))): len(s) > 0, s != "z"
+  ok  T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))
+  bad T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))
+type T9 = closed < T9 T8 >
+  by "test"
+  where T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))): len(s) > 0, s != "z"
+  ok  T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))
+  bad T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))
+type T10 = closed < T10 T9 >
+  by "test"
+  where T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))): len(s) > 0, s != "z"
+  ok  T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))
+  bad T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))
+type T11 = closed < T11 T10 >
+  by "test"
+  where T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))): len(s) > 0, s != "z"
+  ok  T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))
+  bad T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))
+type T12 = closed < T12 T11 >
+  by "test"
+  where T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))): len(s) > 0, s != "z"
+  ok  T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))
+  bad T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))
+type T13 = closed < T13 T12 >
+  by "test"
+  where T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))): len(s) > 0, s != "z"
+  ok  T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))
+  bad T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))
+type T14 = closed < T14 T13 >
+  by "test"
+  where T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))): len(s) > 0, s != "z"
+  ok  T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))
+  bad T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))
+type T15 = closed < T15 T14 >
+  by "test"
+  where T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))): len(s) > 0, s != "z"
+  ok  T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))
+  bad T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))
+type T16 = closed < T16 T15 >
+  by "test"
+  where T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))): len(s) > 0, s != "z"
+  ok  T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))
+  bad T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))
+type T17 = closed < T17 T16 >
+  by "test"
+  where T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))): len(s) > 0, s != "z"
+  ok  T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))
+  bad T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))
+type T18 = closed < T18 T17 >
+  by "test"
+  where T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))
+  bad T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))
+type T19 = closed < T19 T18 >
+  by "test"
+  where T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))
+  bad T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))
+type T20 = closed < T20 T19 >
+  by "test"
+  where T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))
+  bad T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))
+type T21 = closed < T21 T20 >
+  by "test"
+  where T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))
+  bad T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))
+type T22 = closed < T22 T21 >
+  by "test"
+  where T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))
+  bad T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))
+type T23 = closed < T23 T22 >
+  by "test"
+  where T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))
+  bad T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))
+type T24 = closed < T24 T23 >
+  by "test"
+  where T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))
+  bad T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))
+type T25 = closed < T25 T24 >
+  by "test"
+  where T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))
+  bad T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))
+type T26 = closed < T26 T25 >
+  by "test"
+  where T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))
+  bad T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))
+type T27 = closed < T27 T26 >
+  by "test"
+  where T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))
+  bad T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))
+type T28 = closed < T28 T27 >
+  by "test"
+  where T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))
+  bad T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))
+type T29 = closed < T29 T28 >
+  by "test"
+  where T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))
+  bad T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))
+type T30 = closed < T30 T29 >
+  by "test"
+  where T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))
+  bad T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))
+type T31 = closed < T31 T30 >
+  by "test"
+  where T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))
+  bad T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))
+=== cases
+=T31 543331285433302854323928543238285432372854323628543235285432342854323328543232285432312854323028543139285431382854313728543136285431352854313428543133285431322854313128543130285439285438285437285436285435285434285433285432285431285430282261222929292929292929292929292929292929292929292929292929292929292929
+=T31 5433312854333028543239285432382854323728543236285432352854323428543233285432322854323128543230285431392854313828543137285431362854313528543134285431332854313228543131285431302854392854382854372854362854352854342854332854322854312854302822222929292929292929292929292929292929292929292929292929292929292929
+=== expected
+00035 load ok
+00035 0 ok
+00035 1 at $[0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 33 rules
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): len(s) > 0, s != "z"
+  ok  T0("a")
+  bad T0("")
+type T1 = closed < T1 T0 >
+  by "test"
+  where T1(T0(s)): len(s) > 0, s != "z"
+  ok  T1(T0("a"))
+  bad T1(T0(""))
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): len(s) > 0, s != "z"
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("")))
+type T3 = closed < T3 T2 >
+  by "test"
+  where T3(T2(T1(T0(s)))): len(s) > 0, s != "z"
+  ok  T3(T2(T1(T0("a"))))
+  bad T3(T2(T1(T0(""))))
+type T4 = closed < T4 T3 >
+  by "test"
+  where T4(T3(T2(T1(T0(s))))): len(s) > 0, s != "z"
+  ok  T4(T3(T2(T1(T0("a")))))
+  bad T4(T3(T2(T1(T0("")))))
+type T5 = closed < T5 T4 >
+  by "test"
+  where T5(T4(T3(T2(T1(T0(s)))))): len(s) > 0, s != "z"
+  ok  T5(T4(T3(T2(T1(T0("a"))))))
+  bad T5(T4(T3(T2(T1(T0(""))))))
+type T6 = closed < T6 T5 >
+  by "test"
+  where T6(T5(T4(T3(T2(T1(T0(s))))))): len(s) > 0, s != "z"
+  ok  T6(T5(T4(T3(T2(T1(T0("a")))))))
+  bad T6(T5(T4(T3(T2(T1(T0("")))))))
+type T7 = closed < T7 T6 >
+  by "test"
+  where T7(T6(T5(T4(T3(T2(T1(T0(s)))))))): len(s) > 0, s != "z"
+  ok  T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))
+  bad T7(T6(T5(T4(T3(T2(T1(T0(""))))))))
+type T8 = closed < T8 T7 >
+  by "test"
+  where T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))): len(s) > 0, s != "z"
+  ok  T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))
+  bad T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))
+type T9 = closed < T9 T8 >
+  by "test"
+  where T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))): len(s) > 0, s != "z"
+  ok  T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))
+  bad T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))
+type T10 = closed < T10 T9 >
+  by "test"
+  where T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))): len(s) > 0, s != "z"
+  ok  T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))
+  bad T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))
+type T11 = closed < T11 T10 >
+  by "test"
+  where T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))): len(s) > 0, s != "z"
+  ok  T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))
+  bad T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))
+type T12 = closed < T12 T11 >
+  by "test"
+  where T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))): len(s) > 0, s != "z"
+  ok  T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))
+  bad T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))
+type T13 = closed < T13 T12 >
+  by "test"
+  where T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))): len(s) > 0, s != "z"
+  ok  T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))
+  bad T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))
+type T14 = closed < T14 T13 >
+  by "test"
+  where T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))): len(s) > 0, s != "z"
+  ok  T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))
+  bad T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))
+type T15 = closed < T15 T14 >
+  by "test"
+  where T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))): len(s) > 0, s != "z"
+  ok  T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))
+  bad T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))
+type T16 = closed < T16 T15 >
+  by "test"
+  where T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))): len(s) > 0, s != "z"
+  ok  T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))
+  bad T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))
+type T17 = closed < T17 T16 >
+  by "test"
+  where T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))): len(s) > 0, s != "z"
+  ok  T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))
+  bad T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))
+type T18 = closed < T18 T17 >
+  by "test"
+  where T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))
+  bad T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))
+type T19 = closed < T19 T18 >
+  by "test"
+  where T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))
+  bad T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))
+type T20 = closed < T20 T19 >
+  by "test"
+  where T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))
+  bad T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))
+type T21 = closed < T21 T20 >
+  by "test"
+  where T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))
+  bad T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))
+type T22 = closed < T22 T21 >
+  by "test"
+  where T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))
+  bad T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))
+type T23 = closed < T23 T22 >
+  by "test"
+  where T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))
+  bad T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))
+type T24 = closed < T24 T23 >
+  by "test"
+  where T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))
+  bad T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))
+type T25 = closed < T25 T24 >
+  by "test"
+  where T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))
+  bad T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))
+type T26 = closed < T26 T25 >
+  by "test"
+  where T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))
+  bad T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))
+type T27 = closed < T27 T26 >
+  by "test"
+  where T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))
+  bad T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))
+type T28 = closed < T28 T27 >
+  by "test"
+  where T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))
+  bad T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))
+type T29 = closed < T29 T28 >
+  by "test"
+  where T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))
+  bad T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))
+type T30 = closed < T30 T29 >
+  by "test"
+  where T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))
+  bad T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))
+type T31 = closed < T31 T30 >
+  by "test"
+  where T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))
+  bad T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))
+type T32 = closed < T32 T31 >
+  by "test"
+  where T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))): len(s) > 0, s != "z"
+  ok  T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))
+  bad T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))
+=== expected
+00036 load err rule-too-large
+
+=== rules 63 nested rules that each measure one text: 63 steps, and 64 operations in the outermost
+type T0 = closed < T0 String >
+  by "test"
+  where T0(s): len(s) > 0
+  ok  T0("a")
+  bad T0("")
+type T1 = closed < T1 T0 >
+  by "test"
+  where T1(T0(s)): len(s) > 0
+  ok  T1(T0("a"))
+  bad T1(T0(""))
+type T2 = closed < T2 T1 >
+  by "test"
+  where T2(T1(T0(s))): len(s) > 0
+  ok  T2(T1(T0("a")))
+  bad T2(T1(T0("")))
+type T3 = closed < T3 T2 >
+  by "test"
+  where T3(T2(T1(T0(s)))): len(s) > 0
+  ok  T3(T2(T1(T0("a"))))
+  bad T3(T2(T1(T0(""))))
+type T4 = closed < T4 T3 >
+  by "test"
+  where T4(T3(T2(T1(T0(s))))): len(s) > 0
+  ok  T4(T3(T2(T1(T0("a")))))
+  bad T4(T3(T2(T1(T0("")))))
+type T5 = closed < T5 T4 >
+  by "test"
+  where T5(T4(T3(T2(T1(T0(s)))))): len(s) > 0
+  ok  T5(T4(T3(T2(T1(T0("a"))))))
+  bad T5(T4(T3(T2(T1(T0(""))))))
+type T6 = closed < T6 T5 >
+  by "test"
+  where T6(T5(T4(T3(T2(T1(T0(s))))))): len(s) > 0
+  ok  T6(T5(T4(T3(T2(T1(T0("a")))))))
+  bad T6(T5(T4(T3(T2(T1(T0("")))))))
+type T7 = closed < T7 T6 >
+  by "test"
+  where T7(T6(T5(T4(T3(T2(T1(T0(s)))))))): len(s) > 0
+  ok  T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))
+  bad T7(T6(T5(T4(T3(T2(T1(T0(""))))))))
+type T8 = closed < T8 T7 >
+  by "test"
+  where T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))): len(s) > 0
+  ok  T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))
+  bad T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))
+type T9 = closed < T9 T8 >
+  by "test"
+  where T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))): len(s) > 0
+  ok  T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))
+  bad T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))
+type T10 = closed < T10 T9 >
+  by "test"
+  where T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))): len(s) > 0
+  ok  T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))
+  bad T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))
+type T11 = closed < T11 T10 >
+  by "test"
+  where T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))): len(s) > 0
+  ok  T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))
+  bad T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))
+type T12 = closed < T12 T11 >
+  by "test"
+  where T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))): len(s) > 0
+  ok  T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))
+  bad T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))
+type T13 = closed < T13 T12 >
+  by "test"
+  where T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))): len(s) > 0
+  ok  T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))
+  bad T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))
+type T14 = closed < T14 T13 >
+  by "test"
+  where T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))): len(s) > 0
+  ok  T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))
+  bad T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))
+type T15 = closed < T15 T14 >
+  by "test"
+  where T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))): len(s) > 0
+  ok  T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))
+  bad T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))
+type T16 = closed < T16 T15 >
+  by "test"
+  where T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))): len(s) > 0
+  ok  T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))
+  bad T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))
+type T17 = closed < T17 T16 >
+  by "test"
+  where T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))): len(s) > 0
+  ok  T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))
+  bad T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))
+type T18 = closed < T18 T17 >
+  by "test"
+  where T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))): len(s) > 0
+  ok  T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))
+  bad T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))
+type T19 = closed < T19 T18 >
+  by "test"
+  where T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))): len(s) > 0
+  ok  T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))
+  bad T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))
+type T20 = closed < T20 T19 >
+  by "test"
+  where T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))): len(s) > 0
+  ok  T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))
+  bad T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))
+type T21 = closed < T21 T20 >
+  by "test"
+  where T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))): len(s) > 0
+  ok  T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))
+  bad T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))
+type T22 = closed < T22 T21 >
+  by "test"
+  where T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))): len(s) > 0
+  ok  T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))
+  bad T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))
+type T23 = closed < T23 T22 >
+  by "test"
+  where T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))): len(s) > 0
+  ok  T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))
+  bad T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))
+type T24 = closed < T24 T23 >
+  by "test"
+  where T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))): len(s) > 0
+  ok  T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))
+  bad T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))
+type T25 = closed < T25 T24 >
+  by "test"
+  where T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))): len(s) > 0
+  ok  T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))
+  bad T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))
+type T26 = closed < T26 T25 >
+  by "test"
+  where T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))): len(s) > 0
+  ok  T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))
+  bad T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))
+type T27 = closed < T27 T26 >
+  by "test"
+  where T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))): len(s) > 0
+  ok  T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))
+  bad T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))
+type T28 = closed < T28 T27 >
+  by "test"
+  where T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))): len(s) > 0
+  ok  T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))
+  bad T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))
+type T29 = closed < T29 T28 >
+  by "test"
+  where T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))): len(s) > 0
+  ok  T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))
+  bad T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))
+type T30 = closed < T30 T29 >
+  by "test"
+  where T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))
+  bad T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))
+type T31 = closed < T31 T30 >
+  by "test"
+  where T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))
+  bad T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))
+type T32 = closed < T32 T31 >
+  by "test"
+  where T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))
+  bad T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))
+type T33 = closed < T33 T32 >
+  by "test"
+  where T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))
+  bad T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))
+type T34 = closed < T34 T33 >
+  by "test"
+  where T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))
+  bad T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))
+type T35 = closed < T35 T34 >
+  by "test"
+  where T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))
+  bad T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))
+type T36 = closed < T36 T35 >
+  by "test"
+  where T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))
+  bad T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))
+type T37 = closed < T37 T36 >
+  by "test"
+  where T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))
+  bad T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))
+type T38 = closed < T38 T37 >
+  by "test"
+  where T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))
+  bad T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))
+type T39 = closed < T39 T38 >
+  by "test"
+  where T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))
+  bad T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))
+type T40 = closed < T40 T39 >
+  by "test"
+  where T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))
+  bad T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))
+type T41 = closed < T41 T40 >
+  by "test"
+  where T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))
+  bad T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))
+type T42 = closed < T42 T41 >
+  by "test"
+  where T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))
+  bad T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))
+type T43 = closed < T43 T42 >
+  by "test"
+  where T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))
+  bad T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))
+type T44 = closed < T44 T43 >
+  by "test"
+  where T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))
+  bad T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))
+type T45 = closed < T45 T44 >
+  by "test"
+  where T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))
+  bad T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))
+type T46 = closed < T46 T45 >
+  by "test"
+  where T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))
+  bad T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))
+type T47 = closed < T47 T46 >
+  by "test"
+  where T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))
+type T48 = closed < T48 T47 >
+  by "test"
+  where T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))
+type T49 = closed < T49 T48 >
+  by "test"
+  where T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))
+type T50 = closed < T50 T49 >
+  by "test"
+  where T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))
+type T51 = closed < T51 T50 >
+  by "test"
+  where T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T52 = closed < T52 T51 >
+  by "test"
+  where T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T53 = closed < T53 T52 >
+  by "test"
+  where T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T54 = closed < T54 T53 >
+  by "test"
+  where T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T55 = closed < T55 T54 >
+  by "test"
+  where T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T56 = closed < T56 T55 >
+  by "test"
+  where T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T57 = closed < T57 T56 >
+  by "test"
+  where T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T58 = closed < T58 T57 >
+  by "test"
+  where T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T59 = closed < T59 T58 >
+  by "test"
+  where T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T60 = closed < T60 T59 >
+  by "test"
+  where T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T61 = closed < T61 T60 >
+  by "test"
+  where T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+type T62 = closed < T62 T61 >
+  by "test"
+  where T62(T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T62(T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T62(T61(T60(T59(T58(T57(T56(T55(T54(T53(T52(T51(T50(T49(T48(T47(T46(T45(T44(T43(T42(T41(T40(T39(T38(T37(T36(T35(T34(T33(T32(T31(T30(T29(T28(T27(T26(T25(T24(T23(T22(T21(T20(T19(T18(T17(T16(T15(T14(T13(T12(T11(T10(T9(T8(T7(T6(T5(T4(T3(T2(T1(T0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+=== cases
+=T62 5436322854363128543630285435392854353828543537285435362854353528543534285435332854353228543531285435302854343928543438285434372854343628543435285434342854343328543432285434312854343028543339285433382854333728543336285433352854333428543333285433322854333128543330285432392854323828543237285432362854323528543234285432332854323228543231285432302854313928543138285431372854313628543135285431342854313328543132285431312854313028543928543828543728543628543528543428543328543228543128543028226122292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
+=T62 54363228543631285436302854353928543538285435372854353628543535285435342854353328543532285435312854353028543439285434382854343728543436285434352854343428543433285434322854343128543430285433392854333828543337285433362854333528543334285433332854333228543331285433302854323928543238285432372854323628543235285432342854323328543232285432312854323028543139285431382854313728543136285431352854313428543133285431322854313128543130285439285438285437285436285435285434285433285432285431285430282222292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
+=== expected
+00037 load ok
+00037 0 ok
+00037 1 at $[0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0][0] 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules the sum is per argument: a pair of texts, 40 steps each
+type P = closed < P String String >
+  by "test"
+  where P(a, b): a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, a is lower*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*, b is upper*
+  ok  P("", "")
+  bad P("a", "a")
+=== cases
+=P 50282261222c2022412229 P("a", "A")
+=== expected
+00038 load ok
+00038 0 ok
+
+=== rules the steps for a character of the tag: 64
+chars c = "A" | "B"
+type T = < A >
+  by "test"
+  where tag is "A" c* "A" c*30
+  ok  A
+  bad B
+=== cases
+@T 4141424242424242424242424242424242424242424242424242424242424242
+@T 4142414241424142414241424142414241424142414241424142414241424142
+=== expected
+00039 load ok
+00039 0 ok
+00039 1 no 646f6573206e6f74206d61746368
+
+=== rules ... 66
+chars c = "A" | "B"
+type T = < A >
+  by "test"
+  where tag is "A" c* "A" c*31
+  ok  A
+  bad B
+=== expected
+00040 load err rule-too-large
+
+=== rules comparisons of a tag's capture in a named pattern: 29, 32 operations and 31 steps
+pattern p = {t: "A" upper*} where t != "AQ", t != "AQQ", t != "AQQQ", t != "AQQQQ", t != "AQQQQQ", t != "AQQQQQQ", t != "AQQQQQQQ", t != "AQQQQQQQQ", t != "AQQQQQQQQQ", t != "AQQQQQQQQQQ", t != "AQQQQQQQQQQQ", t != "AQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQQQQQ", t != "AQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+type T = < A >
+  by "test"
+  where tag is p
+  ok  A
+  bad AQ
+=== cases
+@T 41
+@T 4151
+=== expected
+00041 load ok
+00041 0 ok
+00041 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules a set looked up in a function counts for the argument it is given
+fn g(x) = x in {"a", "b", "c", "d"}
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, g(s), s != "z"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 616161616161616161616161616161616161616161616161616161616161 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+=== expected
+00042 load ok
+00042 0 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 65
+fn g(x) = x in {"a", "b", "c", "d"}
+chars c = "a" | "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* "a" c*28, g(s), s != "z", s != "y"
+  ok  T("a")
+  bad T("b")
+=== expected
+00043 load err rule-too-large

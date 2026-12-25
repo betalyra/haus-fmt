@@ -7,3 +7,5 @@ type Empty = {}
 type Profile = { nickname: Maybe String }
 // Quoted field keys take the escapes of data strings (spec §14, §4).
 type Quoted = closed { "content-type": String, "tab\there": Int, "line\nbreak": Int, "smile\u{1F600}": Bool, "q\"\\": Int }
+// A name with a control character, which no message shows raw (spec §9, item 2).
+type OddName = closed { "a\u{1B}[2Jb": Int }

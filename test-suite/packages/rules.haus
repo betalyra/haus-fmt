@@ -252,7 +252,7 @@ Case {
 
 Case {
   name: "rules-load-cost-files-together",
-  about: "the entry file and a package each use a pattern of 1024 characters 5 times (its definition and 4 is): each file alone is under the budget of 2^24, the two together pass it: rule-too-large, at whichever use a binding reaches last (places are not compared)",
+  about: "the entry file and a package each use a pattern of 1024 characters 5 times (its definition and 4 is): each file alone is under the budget of 2^24, the two together pass it: schema-too-large, at whichever use a binding reaches last (places are not compared)",
   files: [
     File("app/app.schema.haus", "import @acme/codes@1 (Code)\npattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Tag = closed < Tag String >\n  by \"long\"\n  where Tag(s): s is big, s is big, s is big, s is big\n  ok  Tag(\"a\")\n  bad Tag(\"\")\ntype Root = { code: Code, tag: Tag }"),
     Package("vendor/codes", "@acme/codes", "1.0.0", "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\ntype Code = closed < Code String >\n  by \"long\"\n  where Code(s): s is big, s is big, s is big, s is big\n  ok  Code(\"a\")\n  bad Code(\"\")"),
@@ -260,7 +260,7 @@ Case {
   root: "app/app.schema.haus",
   ecosystem: "core",
   mode: Explicit { packages: ["vendor/codes"] },
-  expect: Err { code: "rule-too-large" },
+  expect: Err { code: "schema-too-large" },
 },
 
 Case {
@@ -287,4 +287,30 @@ Case {
   ecosystem: "core",
   mode: Explicit {},
   expect: Err { code: "import-not-found" },
+},
+
+Case {
+  name: "nested-binder-steps-across-packages",
+  about: "a rule reads a text that a package's rule reads too: 40 and 26 steps for each of its characters pass the limit of 64 together (rules.md §7.5): rule-too-large",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Code)\nchars c = \"a\" | \"b\"\ntype Root = closed < Root Code >\n  by \"test\"\n  where Root(Code(s)): s is c* \"a\" c*11\n  ok  Root(Code(\"a\"))\n  bad Root(Code(\"\"))"),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "chars c = \"a\" | \"b\"\ntype Code = closed < Code String >\n  by \"test\"\n  where Code(s): s is c* \"a\" c*18\n  ok  Code(\"a\")\n  bad Code(\"\")"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  expect: Err { code: "rule-too-large" },
+},
+
+Case {
+  name: "nested-binder-steps-at-the-limit",
+  about: "the same with 40 and 24 steps: 64, the most there may be",
+  files: [
+    File("app/app.schema.haus", "import @acme/codes@1 (Code)\nchars c = \"a\" | \"b\"\ntype Root = closed < Root Code >\n  by \"test\"\n  where Root(Code(s)): s is c* \"a\" c*10\n  ok  Root(Code(\"a\"))\n  bad Root(Code(\"\"))"),
+    Package("vendor/codes", "@acme/codes", "1.0.0", "chars c = \"a\" | \"b\"\ntype Code = closed < Code String >\n  by \"test\"\n  where Code(s): s is c* \"a\" c*18\n  ok  Code(\"a\")\n  bad Code(\"\")"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { packages: ["vendor/codes"] },
+  expect: Ok { packages: ["@acme/codes@1.0.0"] },
 },

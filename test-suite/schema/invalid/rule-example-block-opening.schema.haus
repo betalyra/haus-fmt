@@ -1,0 +1,7 @@
+// An example with a mistake (rules.md §8.1): text after the opening quotes of a block string.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("""a
+""")
+  bad T("")

@@ -6,6 +6,8 @@
 // - `Err { json, code, path? }`: reading fails with the error code `code`
 //   (§17). `path`, where given, is the error's place (§16.3 "Places"),
 //   which starts with the line's index: `$[1]._value._num`.
+// - `maxTextLength`, where given, is the reader's text limit (§16, "Streams"):
+//   for the characters of each line, its line end not counted.
 
 // ── what readers accept ──
 Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": {\"_num\": \"1\"}}\n", output: ["a", 1] },
@@ -29,3 +31,12 @@ Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": {\"_n
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"b\"}\n{\"_haus\": 1, \"_value\": {\"_tag\": \"Point\", \"_args\": [{\"_num\": \"1\"}, {\"_num\": \"1.5e\"}]}}\n", code: "haus-json-number", path: "$[2]._value._args[1]._num" },
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 2, \"_value\": \"b\"}\n", code: "haus-json-version", path: "$[1]._haus" },
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_value\": \"b\"}\n", code: "haus-json-form", path: "$[1]" },
+
+// ── the text limit of a line: its line end isn't counted, nor a lone carriage return at the end of the last line ──
+Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"}\n", maxTextLength: 27, output: ["a", "a"] },
+Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"}\r\n", maxTextLength: 27, output: ["a", "a"] },
+Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"}\r", maxTextLength: 27, output: ["a", "a"] },
+Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"}", maxTextLength: 27, output: ["a", "a"] },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"} \n", maxTextLength: 27, code: "text-too-long" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"} \r", maxTextLength: 27, code: "text-too-long" },
+Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n                            \n", maxTextLength: 27, code: "text-too-long" },

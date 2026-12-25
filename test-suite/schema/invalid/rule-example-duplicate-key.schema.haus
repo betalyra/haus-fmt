@@ -1,0 +1,6 @@
+// An example with a mistake (rules.md §8.1): a key written twice, so no haus value.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T({ a: 1, a: 2 })
+  bad T("")

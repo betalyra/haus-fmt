@@ -1,7 +1,7 @@
-Nodes of a pattern (rules.md §7.1, §7.2): 65,536, counted on the expansion.
-(""*255)*255 has 1 + 255 x 256 = 65,281 nodes and no position.
+Many nodes of a pattern (rules.md §7.3): they count in the load cost, which these
+stay below. The budget's edge is in limits-load-cost.batch.
 
-=== rules 65,536 nodes load (rules.md §7.1)
+=== rules 65,536 nodes load
 // (""*255)*255 ""*253: 1 + 65,281 + 254 = 65,536 nodes
 type T = closed < T String >
   by "test"
@@ -23,7 +23,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00001 load err rule-too-large
+00001 load ok
 
 === rules p*n..m counts its options: 65,536
 // (""*255)*0..254 = 1 + 254 x 256 + 254 = 65,279; ""*255 = 256; and the sequence
@@ -45,7 +45,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00003 load err rule-too-large
+00003 load ok
 
 === rules p*n.. counts n copies and a star: 65,536
 // (""*255)*254.. = 1 + 254 x 256 + 1 + 256 = 65,282; ""*252 = 253
@@ -69,7 +69,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00005 load err rule-too-large
+00005 load ok
 
 === rules a reference counts nothing itself: 65,536
 pattern z = (""*255)*255
@@ -92,7 +92,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00007 load err rule-too-large
+00007 load ok
 
 === rules a capture counts 1: 65,536
 // {x: (""*255)*254..} = 65,283; ""*251 = 252
@@ -114,7 +114,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00009 load err rule-too-large
+00009 load ok
 
 === rules a literal counts 1 plus its code points: 65,536
 // "abcdefghij"*23 = 1 + 23 x 11 = 254
@@ -141,7 +141,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00011 load err rule-too-large
+00011 load ok
 
 === rules a character set counts 1: 65,536
 type T = closed < T String >
@@ -162,7 +162,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00013 load err rule-too-large
+00013 load ok
 
 === rules an option counts 1: 65,536
 // ((""*255)*255)? = 65,282; ""*252 = 253
@@ -184,7 +184,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00015 load err rule-too-large
+00015 load ok
 
 === rules an alternative counts 1 plus its parts: 65,536
 // ("" | "")*84 = 1 + 84 x 3 = 253, then ""
@@ -206,7 +206,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00017 load err rule-too-large
+00017 load ok
 
 === rules parentheses count nothing
 type T = closed < T String >
@@ -228,4 +228,4 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00019 load err rule-too-large
+00019 load ok

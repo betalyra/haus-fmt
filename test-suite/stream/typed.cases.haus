@@ -25,6 +25,8 @@ Err { type: "Points", text: "{ x: 1, y: 2 }, { x: 1, y: 2.5 }, { x: 0, y: 0 }", 
 Err { type: "Points", text: "{ x: 1, y: 2 }, { x: 1, y: 2 }, { x: 0, y: 99999999999 }", code: "out-of-range", path: "$[2].y" },
 // Items are read one at a time: an item's error comes before a later item's syntax error.
 Err { type: "Names", text: "1,\n\"ok\",\n\"ok\" \"oops\"", code: "type-mismatch", path: "$[0]" },
+// A text that isn't UTF-8 is written as a byte string: `"a", 1, "` and the byte FF.
+Err { type: "Names", text: x"226122 2c 2031 2c 2022ff", code: "type-mismatch", path: "$[1]" },
 
 // ── a type that isn't a stream takes one value ──
 Ok { type: "Point", text: "{ x: 1, y: 2 },", output: { x: 1, y: 2 } },

@@ -1,0 +1,2 @@
+// The advice of `@deprecated` holds no bidirectional control (spec §14).
+type A = { @deprecated("use \u{202E} y") x: Int }

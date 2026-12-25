@@ -112,14 +112,14 @@ type T = closed < T String >
 === expected
 00008 load err schema-syntax
 
-=== rules a number with a fraction
+=== rules a number with a fraction is read; compared with an integer it is a wrong kind
 type T = closed < T String >
   by "test"
   where T(s): len(s) == 1.5 otherwise "m"
   ok  T("a")
   bad T("b")
 === expected
-00009 load err schema-syntax
+00009 load err rule-invalid
 
 === rules a hex number
 type T = closed < T String >
@@ -751,3 +751,30 @@ type T = closed < T String >
   bad T("b")
 === expected
 00070 load err schema-syntax
+
+=== rules an example that is no haus value: T(abc)
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  ok  T(abc)
+  bad T("b")
+=== expected
+00071 load err schema-syntax
+
+=== rules a count with a fraction
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"*1.5
+  ok  T("a")
+  bad T("b")
+=== expected
+00072 load err schema-syntax
+
+=== rules a number that ends in a point
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1.
+  ok  T("a")
+  bad T("b")
+=== expected
+00073 load err schema-syntax

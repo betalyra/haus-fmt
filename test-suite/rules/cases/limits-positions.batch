@@ -1,7 +1,7 @@
-Positions of a pattern (rules.md §7.1, §7.3): 1024, and 256 with a capture or a
-named pattern with conditions anywhere in it, following references.
+Many positions in a pattern (rules.md §7.1, §7.3): there is no limit on them
+but the load cost, with captures and conditions too. More in no-limit.batch.
 
-=== rules 1024 positions load (rules.md §7.1)
+=== rules 1024 positions load
 // "a"*255 "b"*255 "c"*255 "d"*255 "e"*4: 1024 positions
 type T = closed < T String >
   by "test"
@@ -26,7 +26,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00001 load err rule-too-large
+00001 load ok
 
 === rules a character set is one position: 1024
 chars h = digit | "a".."f"
@@ -52,7 +52,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00003 load err rule-too-large
+00003 load ok
 
 === rules p*n.. counts (n + 1) times p: 1024
 // ("ab"*255)*1..: (1 + 1) x 510 positions, and "c"*4
@@ -78,7 +78,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00005 load err rule-too-large
+00005 load ok
 
 === rules p*n..m counts m times p: 1024
 // ("ab"*255)*0..2: 2 x 510 positions, and "c"*4
@@ -104,7 +104,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00007 load err rule-too-large
+00007 load ok
 
 === rules a reference counts its body: 1024
 pattern q = "a"*255 "b"*255
@@ -127,7 +127,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00009 load err rule-too-large
+00009 load ok
 
 === rules a reference to a pattern without captures or conditions keeps 1024
 pattern f = "a"
@@ -165,7 +165,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00012 load err rule-too-large
+00012 load ok
 
 === rules 256 positions, the capture not around them
 type T = closed < T String >
@@ -186,7 +186,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00014 load err rule-too-large
+00014 load ok
 
 === rules 256 positions with a named pattern with conditions
 pattern e = "a" where 1 == 1
@@ -209,7 +209,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00016 load err rule-too-large
+00016 load ok
 
 === rules 257: conditions found through a reference
 pattern e = "a" where 1 == 1
@@ -220,7 +220,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00017 load err rule-too-large
+00017 load ok
 
 === rules 257: a capture found through a reference
 pattern cp = {x: "a"}
@@ -230,7 +230,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00018 load err rule-too-large
+00018 load ok
 
 === rules 257 in an unused named pattern with a capture
 pattern big = {x: "a"*255 "b"*2}
@@ -240,7 +240,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00019 load err rule-too-large
+00019 load ok
 
 === rules 1025 in an unused named pattern
 pattern big = "a"*255 "b"*255 "c"*255 "d"*255 "e"*5
@@ -250,7 +250,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00020 load err rule-too-large
+00020 load ok
 
 === rules the clause's other conditions and captures don't lower the limit
 type T = closed < T String >
