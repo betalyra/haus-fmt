@@ -191,17 +191,6 @@ struct OfficialPackageTests {
         #expect(try schema.with(codec: money).warnings.isEmpty)
     }
 
-    /// Secrets are not values: the writers refuse one unless asked to reveal it.
-    @Test func secretsRevealedOnlyWhenAsked() throws {
-        let value = try HausValue.record(["key": .secret(Secret("sk-1"))])
-        let refused = #expect(throws: HausError.self) { try stringify(value) }
-        #expect(refused?.code == .cannotEncode && refused?.message.contains("sk-1") == false)
-        var options = FormatOptions(layout: .compact)
-        options.revealSecrets = true
-        #expect(try stringify(value, options) == #"{ key: "sk-1" }"# + "\n")
-        #expect(!"\(value)".contains("sk-1"))
-    }
-
     /// HausError equality and hashing ignore the underlying error.
     @Test func errorEqualityIgnoresTheCause() throws {
         struct A: Error {}

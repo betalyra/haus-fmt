@@ -32,7 +32,7 @@ if case .number(let total)? = order["total"] {
 print(try stringify(order, FormatOptions(layout: .compact)))
 ```
 
-A `HausValue` is `.number`, `.string`, `.bytes`, `.array`, `.record` or `.variant`. `parseAll` reads a file of several values (a stream).
+A `HausValue` is `.number`, `.string`, `.bytes`, `.array`, `.record` or `.variant`. `parseAll` reads a file of several values (a stream). Containers are checked against every limit when they are built, so `canonical`, `hash` and `toHausJSON` never fail, and `stringify` fails only in the pretty layout, when its indented text is over the text limit ([`text-too-long`](/docs/errors#text-too-long)).
 
 Equality is haus equality: strings compare by their code points, so `"café"` in NFC and in NFD are two different values, though Swift's `==` on `String` calls them equal.
 
@@ -62,6 +62,8 @@ do {
 
 All the mappings: [host types](/docs/types#host-types-in-each-language).
 
+Without Swift types, `orderType.decode(value)` gives a `DecodedValue`. Its `value` is the `HausValue`, or `nil` when it holds what the schema calls a `Secret`; `reveal()` gives it with its secrets in full.
+
 ## What else you need to know
 
 - **Packages.** The official ones (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) are built in: `import @haus-fmt/money (Money)` just works. UUIDs are the standard module `std/uuid`: `import std/uuid (Uuid)`. Give others as values with the sources: `HausSources.read("order.schema.haus").with(package: try HausPackage.read("vendor/acme"))`, `HausPackage.read(folder:)` for a folder of packages, `HausPackage.read(_:in: Bundle.module)` for packages a Swift package ships as resources, or `HausPackage(manifest:schema:)` from texts you have. Nothing is ever searched for.
@@ -69,8 +71,11 @@ All the mappings: [host types](/docs/types#host-types-in-each-language).
 - **Codecs.** Set them on the compiled schema: `schema.with(codec: InstantAsDate())` or `schema.with(codec: DecimalAsDecimal())`, built-in opt-in lossy `SchemaCodec`s for Foundation's `Date` (`std/time#Instant`) and `Decimal` (`prelude#Decimal`), or a `SchemaCodec` of your own that maps a haus type by its id (e.g., integer cents for `@haus-fmt/money@1#Money`). Your own files' types have ids that start with `./` and their path from the build's root, the same in every language (`./order#Order`, `./billing/order#Order`; `./schema#Order` for a schema from text), so a codec for a standard module's or a package's type never runs on one of yours. Take such an id from the schema by name, `try schema.type("Order").id`, rather than writing it: `try plain.with(codec: OrderAsCents(typeID: plain.type("Order").id))`, with `let typeID: String` in your codec. A codec chooses a host type and carries no rules; it may reject more than the rules, never less; its rejection is [`codec-rejected`](/docs/errors#codec-rejected), with your error as `underlyingError`. Two codecs for one id, or one for a `Stream` or a generic type, throws a `HausConfigurationError`; one for an id no type has is the warning `unused-codec`.
 - **Streams.** `StreamReader` takes chunks and gives values as they complete; `HausValues(chunks)` is the same as an `AsyncSequence`. For a log that may hold one entry so far, `FormatOptions(stream: true)` makes `format` and `stringifyAll` keep the comma after it. [Logs and streams](/docs/tours/streams)
 - **JSON.** `orderType.toJSON(order)` writes schema-based JSON, `decode(_:fromJSON:)` reads it. `importJSON` reads any JSON as haus. [Coming from JSON](/docs/from-json)
+- **Limits.** `parse(text, limits: Limits(maxDepth: 64))` sets them. One limit bounds every length, `maxTextLength` (16 Mi characters): of a text, of each value of a stream, of a value built in code as it is written out, and of formatted text. The constructors take `limits:` too: `try .array(rows, limits: large)`. `.string` and `.bytes` are cases that can't throw: a text over the limit is refused by the first container it is put in, or by an encoder.
+- **Writing in pieces.** `format`, `stringify`, `canonical`, `toHausJSON` and `orderType.toJSON` take `to:`, a closure that gets the text a piece at a time: `try stringify(value) { try file.write(contentsOf: $0) }`.
+- **Warnings.** `schema.warnings` is what to point out in the schema file; `schema.files` gives the warnings of every file it imports too.
 - **Hashes.** `hash` uses CryptoKit, so it exists on Apple platforms; on Linux, hash `canonical(value)` with a SHA-256 of your choice.
-- **Secrets.** `Secret<T>` holds a value that is never printed, and that only the schema's encoder writes, and only when you pass `revealSecrets: true` (else `cannot-encode`, at the secret; `JSONEncoder` fails on it). Decoding into a `HausValue` hides a secret as `.secret(…)`, which `stringify` and `canonical` refuse unless you ask for it (`FormatOptions.revealSecrets`). [Config and secrets](/docs/tours/secrets)
+- **Secrets.** `Secret<T>` holds a value that is never printed, and that only the schema's encoder writes, and only when you pass `revealSecrets: true` (else `cannot-encode`, at the secret; `JSONEncoder` fails on it). A `DecodedValue` prints a secret as `<redacted>` and gives it only with `reveal()`. [Config and secrets](/docs/tours/secrets)
 - **Concurrency.** Values, schemas and their types are `Sendable`: tasks can share one schema.
 - **Errors.** A `HausError` with a `code`, a `position` for text and `json` for the JSON form. [Error codes](/docs/errors)
 

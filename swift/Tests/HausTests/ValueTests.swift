@@ -1,5 +1,6 @@
-import Haus
 import Testing
+
+@testable import Haus
 
 /// Haus equality (spec §2) and the value API.
 struct ValueTests {
@@ -18,7 +19,7 @@ struct ValueTests {
         #expect(try parse("\"cafe\\u{301}\"") == .string(nfd))
         #expect(Set<HausValue>([.string(nfc), .string(nfd)]).count == 2)
         // Different bytes, though Swift's `==` calls the two texts equal.
-        #expect(try !canonical(.string(nfc)).utf8.elementsEqual(canonical(.string(nfd)).utf8))
+        #expect(!canonical(.string(nfc)).utf8.elementsEqual(canonical(.string(nfd)).utf8))
     }
 
     @Test func keysCompareByCodePoint() throws {
@@ -63,7 +64,7 @@ struct ValueTests {
         let b = try parse("{ b: [2, 3], a: 1 }")
         #expect(a == b)
         #expect(a.hashValue == b.hashValue)
-        #expect(try canonical(a) == "{a:1,b:[2,3]}")
+        #expect(canonical(a) == "{a:1,b:[2,3]}")
     }
 
     @Test func numbersCompareByNormalizedLiteral() throws {
@@ -143,17 +144,17 @@ struct ValueTests {
     }
 
     /// `x = [x, x]` again and again is small in memory and doubles written
-    /// out: the first value over the node limit is refused where it is built
-    /// (spec §7, "Size"), in every container, so `==` on the largest one there
-    /// is ends.
+    /// out: the first value over the text limit is refused where it is built
+    /// (spec §7.2, "Length"), in every container, so `==` on the largest one
+    /// there is ends.
     @Test(.timeLimit(.minutes(5))) func sharedPartsCountAsOftenAsTheyAreWritten() throws {
-        let doublings: [(String, (HausValue) throws -> HausValue)] = [
-            ("array", { try .array([$0, $0]) }), ("arguments", { try .tag("T", $0, $0) }),
-            ("record", { try .record(["a": $0, "b": $0]) }),
-            ("record payload", { try .tag("T", .record(["a": $0, "b": $0])) }),
-            ("secret", { try .array([.secret(Secret($0)), $0]) }),
+        // The length after n levels: 2^n times the first one and the brackets.
+        let doublings: [(String, Int, (HausValue) throws -> HausValue)] = [
+            ("array", 22, { try .array([$0, $0]) }), ("arguments", 21, { try .tag("T", $0, $0) }),
+            ("record", 21, { try .record(["a": $0, "b": $0]) }),
+            ("record payload", 20, { try .tag("T", .record(["a": $0, "b": $0])) }),
         ]
-        for (name, double) in doublings {
+        for (name, most, double) in doublings {
             var v: HausValue = 1
             var levels = 0
             let error = #expect(throws: HausError.self, "\(name)") {
@@ -162,26 +163,59 @@ struct ValueTests {
                     levels += 1
                 }
             }
-            #expect(error?.code == .tooManyNodes, "\(name)")
-            // 2^(n+1) - 1 values after n levels, and a record payload counts its record: 3·2^n - 2.
-            #expect(levels == (name == "record payload" ? 24 : 25), "\(name)")
+            #expect(error?.code == .textTooLong, "\(name)")
+            #expect(levels == most, "\(name)")
         }
-        // Exactly the limit, 64 Mi, is a value; one more isn't.
-        var wide: HausValue = try .array([HausValue](repeating: 1, count: 1023))  // 1024 values
-        wide = try .array([HausValue](repeating: wide, count: 1023) + [HausValue](repeating: 1, count: 1023))  // 1 Mi
-        let most = [HausValue](repeating: wide, count: 63) + [HausValue](repeating: 1, count: (1 << 20) - 1)
-        #expect(throws: Never.self) { try HausArray(most) }
-        #expect(#expect(throws: HausError.self) { try HausArray(most + [1]) }?.code == .tooManyNodes)
     }
 
-    /// A key longer than the string limit is refused by the record.
-    @Test func keysWithinTheLimit() throws {
-        let longest = String(repeating: "k", count: 16 << 20)
-        #expect(throws: Never.self) { try HausRecord([(longest, 1)]) }
-        #expect(#expect(throws: HausError.self) { try HausRecord([(longest + "k", 1)]) }?.code == .keyTooLong)
-        let tag = "T" + String(repeating: "a", count: 16 << 20)
-        #expect(#expect(throws: HausError.self) { try HausTag(tag) }?.code == .tagTooLong)
-        #expect(throws: Never.self) { try HausTag(String(tag.dropLast())) }
+    /// The text limit, in every constructor: two characters less than 16 Mi
+    /// written out, for the comma and line break after a value (spec §7.2).
+    @Test func constructorsHaveTheTextLimit() throws {
+        func text(_ n: Int) -> String { String(repeating: "k", count: n) }
+        let limit = 16 << 20
+        let builds: [(String, Int, (Int) throws -> HausValue)] = [
+            ("key", limit - 6, { .record(try HausRecord([(text($0), 1)])) }),
+            ("tag", limit - 3, { .tag(try HausTag("T" + text($0))) }),
+            ("string", limit - 4, { try .string(text($0), limits: Limits()) }),
+            ("string in an array", limit - 6, { try .array([.string(text($0))]) }),
+            ("bytes", (limit - 5) / 2, { try .bytes([UInt8](repeating: 0, count: $0), limits: Limits()) }),
+            ("bytes in a payload", (limit - 8) / 2, { try .tag("T", .bytes([UInt8](repeating: 0, count: $0))) }),
+            ("tag of a payload", limit - 6, { try .variant(HausTag("T" + text($0)), [1]) }),
+        ]
+        for (name, most, build) in builds {
+            #expect(throws: Never.self, "\(name)") { try build(most) }
+            #expect(#expect(throws: HausError.self, "\(name)") { try build(most + 1) }?.code == .textTooLong, "\(name)")
+        }
+        // The cases that can't fail: refused by the first container, or encoder.
+        let long = HausValue.string(text(limit))
+        #expect(canonical(long).utf8.count == limit + 2)
+        #expect(#expect(throws: HausError.self) { try HausValue.array([long]) }?.code == .textTooLong)
+        #expect(#expect(throws: HausError.self) { try HausRecord([("a", long)]) }?.code == .textTooLong)
+        #expect(#expect(throws: HausError.self) { try checkValue(long) }?.code == .textTooLong)
+    }
+
+    /// A program can build values with other limits than the default ones
+    /// (spec §7.2, limits.built.other-limits); a part keeps those it was
+    /// built with.
+    @Test func otherLimits() throws {
+        let small = Limits(maxDepth: 1, maxNumberLength: 3, maxTextLength: 7)
+        #expect(throws: Never.self) { try HausValue.array([1, 1], limits: small) }
+        #expect(throws: Never.self) { try HausNumber("999", limits: small) }
+        for (build, code) in [
+            ({ try .array([1, 1, 1], limits: small) }, HausError.Code.textTooLong),
+            ({ try .array([.array([])], limits: small) }, .nestingTooDeep),
+            ({ try .record(["a b": 1], limits: small) }, .textTooLong),
+            ({ try .string("a\n1", limits: small) }, .textTooLong),
+            ({ try .variant("Abc", [1], limits: small) }, .textTooLong),
+            ({ .number(try HausNumber("1000", limits: small)) }, .numberTooLong),
+            ({ try .array([], limits: Limits(maxDepth: 257)) }, .unsupportedDepth),
+        ] as [(() throws -> HausValue, HausError.Code)] {
+            #expect(#expect(throws: HausError.self) { try build() }?.code == code)
+        }
+        let nines = String(repeating: "9", count: 2000)
+        let long = HausValue.number(try HausNumber(nines, limits: Limits(maxNumberLength: 2000)))
+        #expect(try HausValue.array([long]).extent.length == 2002)
+        #expect(throws: HausError.self) { try HausNumber(nines) }
     }
 
     /// The containers' own types: collections of values, equal as haus values are.
@@ -244,7 +278,7 @@ struct ValueTests {
         #expect(a < b && b < ba && !(ba < b))
         #expect(try HausValue.variant(tag, []) == .tag("Shipped"))
         let long = try HausTag("T" + String(repeating: "x", count: 100))
-        #expect(try canonical(.tag(long)).count == 101)
+        #expect(canonical(.tag(long)).count == 101)
     }
 
     @Test func description() throws {

@@ -8,7 +8,7 @@ struct SuiteCase: CustomTestStringConvertible, Sendable {
     let tag: String
     let fields: HausRecord
 
-    var testDescription: String { (try? canonical(.variant(HausTag(valid: tag), [.record(fields)]))) ?? tag }
+    var testDescription: String { canonical(.unchecked(HausTag(valid: tag), [.record(fields)])) }
 
     func string(_ key: String) -> String? {
         if case .string(let s)? = fields[key] { return s }
@@ -26,12 +26,38 @@ struct SuiteCase: CustomTestStringConvertible, Sendable {
         }
     }
 
-    /// Checks an `Err` case: the error's code, and its path when the case gives one.
+    /// Checks an `Err` case: the error's code, its path when the case gives
+    /// one, and that nothing it `hides` stands in any part of the error.
     func check(_ error: HausError?) {
         #expect(error?.code.rawValue == string("code"), "\(testDescription): \(String(describing: error))")
         if let path = string("path") {
             #expect(error?.path == path, "\(testDescription): \(String(describing: error))")
         }
+        for hidden in strings("hides") {
+            #expect(error?.description.contains(hidden) == false, "\(testDescription)")
+            #expect(error?.json.contains(hidden) == false, "\(testDescription)")
+        }
+    }
+
+    /// Checks the places of the secrets that an `Ok` case gives: a value
+    /// decoded has them there and doesn't show them, and `write`, without
+    /// `revealSecrets`, fails at one of them (spec §15, "Encoding a secret").
+    func checkSecrets(_ decoded: DecodedValue, _ write: () throws(HausError) -> Void) {
+        let places = strings("secrets")
+        #expect(decoded.secretPaths.sorted() == places.sorted(), "\(testDescription)")
+        #expect((decoded.value == nil) == !places.isEmpty, "\(testDescription)")
+        let shown = decoded.description
+        #expect(shown.components(separatedBy: "<redacted>").count == places.count + 1, "\(testDescription): \(shown)")
+        if places.isEmpty { #expect(shown == decoded.reveal().description, "\(testDescription)") }
+        let error = Result { () throws(HausError) in try write() }.failure
+        #expect(error?.code == (places.isEmpty ? nil : .cannotEncode), "\(testDescription)")
+        #expect(places.isEmpty || places.contains(error?.path ?? ""), "\(testDescription)")
+    }
+
+    /// The strings of the array `key`; none if the case doesn't have it.
+    func strings(_ key: String) -> [String] {
+        guard case .array(let items)? = fields[key] else { return [] }
+        return items.compactMap { if case .string(let s) = $0 { s } else { nil } }
     }
 }
 
@@ -68,7 +94,7 @@ struct JSONSuiteTests {
         case "Ok":
             let input = try #require(c.fields["input"])
             #expect(try fromHausJSON(text) == input)
-            let written = try toHausJSON(input)
+            let written = toHausJSON(input)
             #expect(sameJSON(written, text), "\(written)")
         case "Err":
             c.check(#expect(throws: HausError.self) { try fromHausJSON(text) })
@@ -88,9 +114,11 @@ struct JSONSuiteTests {
     @Test(arguments: linesCases)
     func jsonLines(_ c: SuiteCase) throws {
         let text = try #require(c.string("json"))
-        let whole = Result { () throws(HausError) in try fromHausJSONLines(text) }
+        var limits = Limits()
+        if case .number(let n)? = c.fields["maxTextLength"] { limits.maxTextLength = try #require(n.integer()) }
+        let whole = Result { () throws(HausError) in try fromHausJSONLines(text, limits: limits) }
         let chunked = Result { () throws(HausError) in
-            var reader = JSONLinesReader(.selfDescribing)
+            var reader = JSONLinesReader(.selfDescribing, limits: limits)
             var values: [HausValue] = []
             for byte in text.utf8 {
                 reader.push([byte])
@@ -123,7 +151,7 @@ struct JSONSuiteTests {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         for (value, line) in zip(values, lines) {
             // The suite's JSON reader: importJSON stops at 256 JSON levels.
-            let written = try toHausJSON(value)
+            let written = toHausJSON(value)
             #expect(try onStack(kibibytes: suiteStack) { sameData(JSON.parse(written), JSON.parse(String(line))) })
         }
         #expect(try fromHausJSONLines(toHausJSONLines(values)) == values)
@@ -159,76 +187,53 @@ struct JSONTests {
 
     @Test func writesEscapes() throws {
         #expect(
-            try toHausJSON("a\u{7F}\u{85}\u{202E}\u{2028}\n\"")
+            toHausJSON("a\u{7F}\u{85}\u{202E}\u{2028}\n\"")
                 == #"{"_haus":1,"_value":"a\u007f\u0085\u202e\u2028\n\""}"#)
         #expect(
             try toHausJSON(.tag("Circle", .record(["r": 1])))
                 == #"{"_haus":1,"_value":{"_tag":"Circle","_args":[{"_rec":{"r":{"_num":"1"}}}]}}"#)
     }
 
-    @Test func writingChecksTheValue() throws {
-        let error = #expect(throws: HausError.self) {
-            try toHausJSON(.record(["a": .array(["abcd"])]), limits: Limits(maxStringLength: 3))
-        }
-        #expect(error?.code == .stringTooLong)
-        #expect(error?.path == "$.a[0]")
-        // Arrays that share their storage: 3 * 2^20 - 1 nodes in 21 arrays.
-        var shared = try HausValue.array([1])
-        for _ in 0..<20 { shared = try .array([shared, shared]) }
-        let many = #expect(throws: HausError.self) { try toHausJSON(shared, limits: Limits(maxNodes: 1 << 20)) }
-        #expect(many?.code == .tooManyNodes)
-        #expect(many?.path == "$")
-        let lines = #expect(throws: HausError.self) {
-            try toHausJSONLines([1, shared], limits: Limits(maxNodes: 1 << 20))
-        }
-        #expect(lines?.code == .tooManyNodes)
-    }
-
-    @Test func importLimits() {
+    /// The text limit is that of the JSON text (spec §16, "Limits"), at its
+    /// first character counted, before its syntax and a later invalid byte.
+    @Test func textLimit() throws {
         let deep = String(repeating: "[", count: 5) + String(repeating: "]", count: 5)
         #expect(throws: HausError.self) { try importJSON(deep, limits: Limits(maxDepth: 4)) }
         #expect((try? importJSON(deep, limits: Limits(maxDepth: 5))) != nil)
-        let long = #expect(throws: HausError.self) {
-            try importJSON(#"{"abc": 1}"#, limits: Limits(maxStringLength: 2))
+        let type = try HausSchema(parsing: "type M = Map String").type("M")
+        let text = Array(#"{"é":"a"}"#.utf8)
+        let nine = Limits(maxTextLength: 9)
+        let readers: [(String, ([UInt8]) throws -> Void)] = [
+            ("import", { _ = try importJSON(bytes: $0, limits: nine) }),
+            ("schema-based", { _ = try type.fromJSON(bytes: $0, limits: nine) }),
+        ]
+        for (name, read) in readers {
+            #expect(throws: Never.self, "\(name)") { try read(text) }
+            #expect(throws: Never.self, "\(name)") { try read([0xEF, 0xBB, 0xBF] + text) }
+            for (bytes, code, column) in [
+                (text + [0x20], HausError.Code.textTooLong, 1), ([0xEF, 0xBB, 0xBF] + text + [0x2C], .textTooLong, 2),
+                (text + [0x20, 0xFF], .textTooLong, 1), (text + [0xFF], .invalidUtf8, 10),
+            ] {
+                let error = #expect(throws: HausError.self, "\(name)") { try read(bytes) }
+                #expect(error?.code == code, "\(name)")
+                #expect(error?.position == SourcePosition(line: 1, column: column), "\(name)")
+            }
         }
-        #expect(long?.code == .keyTooLong)
+        let own = #expect(throws: HausError.self) {
+            try fromHausJSON(toHausJSON("abc"), limits: Limits(maxTextLength: 20))
+        }
+        #expect(own?.code == .textTooLong)
     }
 
-    /// Schema-based lengths count on the value read (§16, "Limits"): a
-    /// `"_tag"` (listed or not) and an enum's string are tags, a map's and a
-    /// listed field's member names keys; an open record's unlisted members
-    /// aren't in the value and don't count.
-    @Test func schemaBasedLengthsCountOnTheValue() throws {
-        let schema = try HausSchema(
-            parsing: """
-                type M = Map String
-                type Open = < A >
-                type Known = < Abcdefg | Abcdef >
-                type Enum = closed < A | Abcdefg | Abcdef >
-                type Long = { abcdefg: String }
-                type R = { a: String }
-                """)
-        let six = Limits(maxStringLength: 6)
-        let over: [(String, String, HausError.Code)] = [
-            ("M", #"{"abcdefg": "x"}"#, .keyTooLong),
-            ("M", #"{"abcdef": "abcdefg"}"#, .stringTooLong),
-            ("Open", #"{"_tag": "Abcdefg"}"#, .tagTooLong),
-            ("Known", #"{"_tag": "Abcdefg"}"#, .tagTooLong),
-            ("Enum", #""Abcdefg""#, .tagTooLong),
-            ("Long", #"{"abcdefg": "x"}"#, .keyTooLong),
-        ]
-        for (name, json, code) in over {
-            let type = try schema.type(name)
-            let e = #expect(throws: HausError.self) { try type.fromJSON(json, limits: six) }
-            #expect(e?.code == code, "\(name) \(json)")
-        }
-        let within: [(String, String)] = [
-            ("M", #"{"abcdef": "x"}"#), ("Open", #"{"_tag": "Abcdef"}"#), ("Known", #"{"_tag": "Abcdef"}"#),
-            ("Enum", #""Abcdef""#), ("R", #"{"a": "x", "abcdefg": 1}"#), ("R", #"{"a": "x", "b": "abcdefg"}"#),
-        ]
-        for (name, json) in within {
-            let type = try schema.type(name)
-            #expect(throws: Never.self) { try type.fromJSON(json, limits: six) }
+    /// A surrogate alone is no character, whatever is after it.
+    @Test func surrogates() throws {
+        #expect(try importJSON(#""\ud83d\ude00\uffff\u0000""#) == "\u{1F600}\u{FFFF}\u{0}")
+        for (text, code) in [
+            (#""\ude00""#, HausError.Code.unpairedSurrogate), (#""\ud83d""#, .unpairedSurrogate),
+            (#""\ud83d\ud83d\ude00""#, .unpairedSurrogate), (#""\ud83dx""#, .unpairedSurrogate),
+            (#""\ud83d\u12""#, .invalidUnicodeEscape),
+        ] {
+            #expect((#expect(throws: HausError.self) { try importJSON(text) })?.code == code, "\(text)")
         }
     }
 
@@ -245,10 +250,8 @@ struct JSONTests {
             try fromHausJSONLines("{\"_haus\":1,\"_value\":\"a\"}\n{\"_haus\":1,\"_value\":{\"_num\":\"01\"}}\n")
         }
         #expect(path?.path == "$[1]._value._num")
-        let written = #expect(throws: HausError.self) {
-            try toHausJSONLines([1, "abcd"], limits: Limits(maxStringLength: 3))
-        }
-        #expect(written?.path == "$[1]")
+        #expect(
+            toHausJSONLines([1, "a"]) == "{\"_haus\":1,\"_value\":{\"_num\":\"1\"}}\n{\"_haus\":1,\"_value\":\"a\"}\n")
     }
 
     @Test func jsonLinesInChunks() throws {
@@ -266,12 +269,42 @@ struct JSONTests {
         }
     }
 
-    /// JSON Lines has no limit on a line's length: `maxValueLength` bounds
-    /// haus streams only.
-    @Test func jsonLinesHaveNoLineLimit() throws {
-        var reader = JSONLinesReader(.import, limits: Limits(maxValueLength: 3))
-        reader.push("[1]\n[1, 2]\n")
-        #expect(try reader.next() == .array([1]))
-        #expect(try reader.next() == .array([1, 2]))
+    /// Each line has the text limit, its end not counted, and is refused as
+    /// soon as it is over it, however the input is cut (spec §16, "Streams").
+    @Test func linesHaveTheTextLimit() throws {
+        for (line, code, column) in [
+            ("[1]", nil, 0), ("[1]\r", nil, 0), ("[1] ", HausError.Code.textTooLong, 1), ("[1]\r\r", .textTooLong, 1),
+            ("    ", .textTooLong, 1), ("[1\u{FFFF}", .jsonSyntax, 3),
+        ] {
+            for end in ["\n", ""] {
+                let text = Array("[0]\n\(line)\(end)".utf8)
+                for size in [1, 2, text.count] {
+                    var reader = JSONLinesReader(.import, limits: Limits(maxTextLength: 3))
+                    var values: [HausValue] = []
+                    let error = Result { () throws(HausError) in
+                        for start in stride(from: 0, to: text.count, by: size) {
+                            reader.push(text[start..<min(start + size, text.count)])
+                            while let v = try reader.next() { values.append(v) }
+                        }
+                        reader.finish()
+                        while let v = try reader.next() { values.append(v) }
+                    }.failure
+                    #expect(values.count == (code == nil ? 2 : 1), "\(line.debugDescription) \(size)")
+                    #expect(error?.code == code, "\(line.debugDescription) \(size)")
+                    #expect(error?.position == code.map { _ in SourcePosition(line: 2, column: column) })
+                }
+            }
+        }
+        // Without a line end: refused before the line is.
+        var reader = JSONLinesReader(.import, limits: Limits(maxTextLength: 3))
+        reader.push("[1, ")
+        #expect((#expect(throws: HausError.self) { try reader.next() })?.code == .textTooLong)
+        // An invalid byte is an error of its line, after the lines before it.
+        reader = JSONLinesReader(.import)
+        reader.push(Array("1\n\"é".utf8) + [0xFF, 0x0A, 0x32, 0x0A])
+        #expect(try reader.next() == 1)
+        let invalid = #expect(throws: HausError.self) { try reader.next() }
+        #expect(invalid?.code == .invalidUtf8)
+        #expect(invalid?.position == SourcePosition(line: 2, column: 3))
     }
 }

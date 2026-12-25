@@ -65,8 +65,8 @@ enum Form {
 /// One value in the syntax tree.
 final class Node {
     var value: HausValue
-    /// The spelling of a number, byte string or `"…"` string; nil to write it from the value.
-    var text: [UInt8]?
+    /// The spelling of a number, byte string or `"…"` string; empty for any other value.
+    let text: [UInt8]
     /// For variants.
     var form: Form
     /// The fields of a record (also a record payload), elements of an array, arguments of a payload.
@@ -82,11 +82,11 @@ final class Node {
     /// The width as an element of an inline array (scalar), once measured: nil unknown, .some(nil) not a scalar.
     var scalarWidth: Int??
 
-    init(_ value: HausValue, text: [UInt8]? = nil, form: Form = .bare, items: [Item] = []) {
+    init(_ value: HausValue, text: [UInt8] = []) {
         self.value = value
         self.text = text
-        self.form = form
-        self.items = items
+        form = .bare
+        items = []
     }
 
     /// Whether the node holds a comment, at any depth.

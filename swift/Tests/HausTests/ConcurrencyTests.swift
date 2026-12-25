@@ -77,13 +77,13 @@ struct ConcurrencyTests {
             reader.push(text)
             reader.finish()
             var read: [String] = []
-            while let v = try reader.next() { read.append(try canonical(v)) }
+            while let v = try reader.next() { read.append(canonical(v)) }
             return read
         }
         for (i, v) in values.enumerated() {
-            add("canonical") { try canonical(v) }
+            add("canonical") { canonical(v) }
             #if canImport(CryptoKit)
-                add("hash") { try hash(v) }
+                add("hash") { hash(v) }
             #endif
             add("equals") { v == values[0] }
             add("hash value") { v.hashValue == values[0].hashValue }
@@ -91,10 +91,10 @@ struct ConcurrencyTests {
             add("haus json") { try fromHausJSON(toHausJSON(v)) == v }
             add("import json") { try canonical(importJSON(toHausJSON(v))) }
             let order = try? schema.type("Order")
-            add("decode") { try canonical(order!.decode(v)) }
+            add("decode") { try order!.decode(v) }
             add("encode") { try canonical(order!.encode(order!.decode(v))) }
             add("to json") { try order!.toJSON(order!.decode(v)) }
-            add("from json") { try canonical(order!.fromJSON(order!.toJSON(order!.decode(v)))) }
+            add("from json") { try order!.fromJSON(order!.toJSON(order!.decode(v))) }
             add("typed decode") { try order!.decode(Order.self, from: v).items }
             add("typed encode") { try canonical(order!.encode(order!.decode(Order.self, from: v))) }
             add("typed json") {
@@ -114,12 +114,12 @@ struct ConcurrencyTests {
         add("decode all") { try schema.type("Orders").decodeAll(Order.self, from: values).count }
         add("json lines") {
             let orders = try schema.type("Orders")
-            return try orders.fromJSONLines(orders.toJSONLines(orders.decodeAll(values))).map { try canonical($0) }
+            return try orders.fromJSONLines(orders.toJSONLines(orders.decodeAll(values)))
         }
         for text in bad {
             add("parse bad") { try canonical(parse(text)) }
             add("format bad") { try format(text) }
-            add("decode bad") { try canonical(schema.type("Order").decode(parse(text))) }
+            add("decode bad") { try schema.type("Order").decode(parse(text)) }
             add("typed bad") { try schema.type("Order").decode(Order.self, fromText: text) }
         }
         return out

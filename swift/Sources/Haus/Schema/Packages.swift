@@ -318,7 +318,7 @@ struct PackageRegistry {
     /// of one found in a folder; an official package's name given with other
     /// texts is `duplicate-package`.
     init(given: [HausPackage], files: SchemaFiles) throws(HausError) {
-        for p in HausPackage.official { byName[p.name] = p.data! }
+        for p in HausPackage.official { byName[p.name] = p.data }
         var pending = given
         // Each package value once: a bundle given twice, or reached through two
         // bundles (a diamond), is walked once, not once per path to it.
@@ -329,16 +329,12 @@ struct PackageRegistry {
             i += 1
             guard seen.insert(ObjectIdentifier(p.identity)).inserted else { continue }
             pending += p.dependencies
-            if let skipped = p.skippedEntry {
-                unreadable.append(skipped)
-                continue
-            }
-            try merge(p, files: files)
+            if let skipped = p.skippedEntry { unreadable.append(skipped) }
+            if let data = p.data { try merge(p, data, files: files) }
         }
     }
 
-    private mutating func merge(_ p: HausPackage, files: SchemaFiles) throws(HausError) {
-        let data = p.data!
+    private mutating func merge(_ p: HausPackage, _ data: PackageData, files: SchemaFiles) throws(HausError) {
         guard let old = byName[p.name] else {
             byName[p.name] = data
             return

@@ -165,7 +165,7 @@ func roundtrip(_ type: SchemaType, _ bytes: [UInt8]) -> String {
     switch single(bytes) {
     case .failure(let line): return line.text
     case .success(let v):
-        let decoded: HausValue
+        let decoded: DecodedValue
         do throws(HausError) {
             decoded = try type.decode(v)
         } catch {
@@ -226,7 +226,7 @@ func jsonLine(_ mode: String) -> (String) -> String {
         return { line in
             switch single(unhex(line[...])) {
             case .failure(let line): line.text
-            case .success(let v): okOr { () throws(HausError) in try toHausJSON(v) }
+            case .success(let v): "ok " + toHausJSON(v)
             }
         }
     case "haus-json-read":
@@ -248,7 +248,7 @@ func writeJSON(_ type: SchemaType, _ bytes: [UInt8]) -> String {
 
 /// Reads the case's schema-based JSON with the type, and encodes what was read.
 func readJSON(_ type: SchemaType, _ bytes: [UInt8]) -> String {
-    let read: HausValue
+    let read: DecodedValue
     do throws(HausError) {
         read = try type.fromJSON(bytes: bytes)
     } catch {

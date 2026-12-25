@@ -1,28 +1,47 @@
-/// Checks that a value built in code can be written within the limits
-/// (spec §7, §11), as every writer of values does: numbers (length and
-/// exponent), strings, keys, tags and byte strings are within their limits;
-/// nesting is within the depth limit (a record payload, `Tag { … }`,
-/// counting one level, and an empty record, array or payload a level, as
-/// when parsing); and writing it takes at most ``Limits/maxNodes`` values
-/// (`too-many-nodes`). The error's ``HausError/path`` says where the problem
-/// is, such as `$.items[2]`. Values that ``parse(_:limits:)`` returns pass
-/// with the limits they were parsed with.
-///
-/// Swift's values can't contain themselves, but arrays share their storage:
-/// a value built by nesting one array twice in another, again and again, has
-/// few arrays and very many nodes, which the node limit bounds.
+/// Checks a value against limits (spec §7): that a reader with them reads it
+/// back when it is written. A value is within the limits it was built with,
+/// so this matters for one that was parsed or built with larger limits, and
+/// for a ``HausValue/string(_:)``, ``HausValue/bytes(_:)`` or variant on its
+/// own, which no container has measured. It checks the length
+/// (`text-too-long`, at `$`), each number (`number-too-long`,
+/// `exponent-too-large`) and the nesting (`nesting-too-deep`; a record
+/// payload, `Tag { … }`, counts one level, and an empty container a level).
+/// The error's ``HausError/path`` says where the problem is, such as
+/// `$.items[2]`.
 public func checkValue(_ value: HausValue, limits: Limits = Limits()) throws(HausError) {
-    var walk = Walk(NoSpelling(), checks: .writer(try limits.checked()))
-    var nothing: [UInt8] = []
-    try walk.write(value, to: &nothing)
+    let limits = try limits.checked()
+    // Before the walk, whose work the length bounds.
+    try value.extent.checkLength(limits, path: "$")
+    try checkParts(value, limits, depth: 0, path: [])
 }
 
-/// The number of characters (code points) of `s` if there are more than
-/// `limit`, nil otherwise. Counting is skipped when the UTF-8 is short enough.
-func longerThan(_ s: String, _ limit: Int) -> Int? {
-    guard s.utf8.count > limit else { return nil }
-    let n = s.unicodeScalars.count
-    return n > limit ? n : nil
+/// Checks the numbers and the nesting of a value inside containers `depth`
+/// levels deep, at `path`. It doesn't recurse.
+func checkParts(_ value: HausValue, _ limits: Limits, depth: Int, path: [PathStep]) throws(HausError) {
+    var stack: [WalkFrame] = []
+    func fail(_ code: HausError.Code, _ message: String) -> HausError {
+        // The item each container is at.
+        let steps = stack.map { frame -> PathStep in
+            frame.fields.isEmpty ? .index(frame.next - 1) : .key(frame.fields[frame.next - 1].key)
+        }
+        return HausError(code, message, path: pathString(path + steps))
+    }
+    var current = value
+    while true {
+        if let frame = WalkFrame(current) {
+            guard depth + stack.count < limits.maxDepth else {
+                throw fail(.nestingTooDeep, "nesting deeper than the limit of \(limits.maxDepth)")
+            }
+            stack.append(frame)
+        } else if case .number(let n) = current, let (code, message) = numberLimitError(n.literal, limits) {
+            throw fail(code, message)
+        }
+        while let frame = stack.last, frame.next == frame.count { stack.removeLast() }
+        guard let top = stack.indices.last else { return }
+        let i = stack[top].next
+        stack[top].next = i + 1
+        current = stack[top].fields.isEmpty ? stack[top].values[i] : stack[top].fields[i].value
+    }
 }
 
 /// The error of a normalized number literal over the number limits (spec
@@ -36,8 +55,20 @@ func numberLimitError(_ literal: String, _ limits: Limits) -> (HausError.Code, S
     }
     guard let e = text.firstIndex(of: ASCII.e) else { return nil }
     let exponent = text[text.index(after: e)...].drop { $0 == ASCII.minus }
-    guard exponent.count <= 9, exponent.reduce(0, { $0 * 10 + Int($1 - ASCII.zero) }) <= limits.maxExponent else {
+    guard isWithin(exponent, limits.maxExponent) else {
         return (.exponentTooLarge, "an exponent larger than the limit of \(limits.maxExponent)")
     }
     return nil
+}
+
+/// Whether the integer of these decimal digits is at most `limit`.
+func isWithin(_ digits: some Sequence<UInt8>, _ limit: Int) -> Bool {
+    var value = 0
+    for digit in digits {
+        let (tens, overflow) = value.multipliedReportingOverflow(by: 10)
+        let (sum, carry) = tens.addingReportingOverflow(Int(digit - ASCII.zero))
+        guard !overflow, !carry, sum <= limit else { return false }
+        value = sum
+    }
+    return true
 }

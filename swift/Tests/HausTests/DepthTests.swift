@@ -31,14 +31,28 @@ struct DepthTests {
             #expect(try parse(stringify(v)) == v)
             #expect(try parse(stringify(v, FormatOptions(layout: .minimised))) == v)
             #expect(try parse(format(text, FormatOptions(layout: .compact))) == v)
-            #expect(try canonical(v).utf8.count > Self.depth)
+            #expect(canonical(v).utf8.count > Self.depth)
             #expect(try fromHausJSON(toHausJSON(v)) == v)
             #expect(try fromHausJSONLines(toHausJSONLines([v, v])) == [v, v])
             let type = try HausSchema(parsing: Self.schema).type(typeName)
             let decoded = try type.decode(v)
             #expect(decoded == v)
+            #expect(decoded.description == v.description && decoded.secretPaths.isEmpty)
             #expect(try type.encode(decoded) == v)
-            #expect(try type.fromJSON(type.toJSON(decoded)) == decoded)
+            #expect(try type.fromJSON(type.toJSON(decoded)) == v)
+        }
+    }
+
+    /// A decoded value with a secret at the deepest level is shown, and its
+    /// secret found, on the small stack.
+    @Test func decodedSecretsOnASmallStack() throws {
+        let type = try HausSchema(parsing: "type P = closed < T { a: P } | Leaf (Secret String) >").type("P")
+        let v = try parse(Self.nested("T { a: ", " }", Self.depth - 1, #"Leaf("sk-1")"#))
+        try onStack(kibibytes: 512) { () throws in
+            let decoded = try type.decode(v)
+            #expect(decoded.description == Self.nested("T { a: ", " }", Self.depth - 1, "Leaf(<redacted>)"))
+            #expect(decoded.secretPaths == ["$" + String(repeating: ".a", count: Self.depth - 1) + "[0]"])
+            #expect(try type.fromJSON(type.toJSON(decoded, revealSecrets: true)) == v)
         }
     }
 
@@ -69,7 +83,7 @@ struct DepthTests {
     @Test func constructorsCheckTheDepth() throws {
         let deepest = try parse(Self.nested("[", "]", Self.depth, ""))
         let payload = try parse(Self.nested("T { a: ", " }", Self.depth, "Leaf"))
-        for v in [deepest, payload, .secret(Secret(deepest))] {
+        for v in [deepest, payload] {
             let builds: [(String, () throws -> HausValue)] = [
                 ("array", { try .array([1, v]) }), ("HausArray", { .array(try HausArray([v])) }),
                 ("arguments", { try .tag("T", v, 1) }), ("variant", { try .variant("T", [v]) }),
@@ -98,32 +112,29 @@ struct DepthTests {
             let parts: [HausValue]
             let extent: Extent
             switch v {
-            case .number, .string, .bytes: (parts, extent) = ([], .one)
-            case .array(let items): (parts, extent) = (items.elements, Extent(parts: items.elements).level)
+            case .number, .string, .bytes: (parts, extent) = ([], v.extent)
+            case .array(let items): (parts, extent) = (items.elements, Extent(parts: items.elements).closed)
             case .record(let r):
                 parts = r.fields.map(\.value)
-                extent = Extent(parts: parts).level
-            case .variant(_, let args):
+                extent = HausRecord(distinct: r.fields).extent
+            case .variant(let tag, let args):
                 parts = args.elements
-                let counted = Extent(parts: parts)
-                var isOneRecord = false
-                if parts.count == 1, case .record = parts[0] { isOneRecord = true }
-                extent = parts.isEmpty || isOneRecord ? counted : counted.level
-            case .secret(let s): (parts, extent) = ([s.reveal()], s.reveal().extent)
+                extent = HausValue.unchecked(tag, parts).extent
             }
-            guard v.extent == extent else { return false }
+            guard v.extent == extent, v.extent.length == canonical(v).unicodeScalars.count else { return false }
             pending += parts
         }
         return true
     }
 
     @Test func readersCountAsTheConstructorsDo() throws {
-        for (text, size, depth) in [
-            ("1", 1, 0), ("T", 1, 0), ("[]", 1, 1), ("{}", 1, 1), ("T {}", 2, 1), ("T({})", 2, 1), ("T([])", 2, 2),
-            ("T { a: 1 }", 3, 1), ("T(1, 2)", 3, 1), ("[[1]]", 3, 2), ("T({ a: 1 }, 2)", 4, 2), ("[T, x\"00\"]", 3, 1),
+        for (text, length, depth) in [
+            ("1", 1, 0), ("T", 1, 0), ("[]", 2, 1), ("{}", 2, 1), ("T {}", 3, 1), ("T({})", 3, 1), ("T([])", 5, 2),
+            ("T { a: 1 }", 6, 1), ("T(1, 2)", 6, 1), ("[[1]]", 5, 2), ("T({ a: 1 }, 2)", 10, 2), ("[T, x\"00\"]", 9, 1),
+            ("\"é\u{2028}\\n\"", 13, 0), ("{ \"a b\": 0xFF }", 11, 1),
         ] {
             let v = try parse(text)
-            #expect(v.extent.size == size && v.extent.depth == depth, "\(text)")
+            #expect(v.extent.length == length && v.extent.depth == depth, "\(text)")
             #expect(Self.sameExtents(v), "\(text)")
             #expect(try fromHausJSON(toHausJSON(v)).extent == v.extent, "\(text)")
         }
@@ -184,14 +195,13 @@ struct DepthTests {
         "arguments": { .unchecked("Some", [$0, 1]) },
         "record": { .record(HausRecord(distinct: [("next", $0)])) },
         "record payload": { .unchecked("Node", [.record(HausRecord(distinct: [("next", $0)]))]) },
-        "secret": { .secret(Secret($0)) },
     ]
 
     /// Each shape, 100,000 levels deep, is released by ``HausValue/release()``
     /// on a 512 KiB thread. Dropped as it is, it would overflow that stack:
     /// Swift frees one level per call, and about 1,000 levels of `Tag { … }`
     /// (2,000 of arrays) fill 512 KiB in a debug build.
-    @Test(arguments: ["array", "arguments", "record", "record payload", "secret"])
+    @Test(arguments: ["array", "arguments", "record", "record payload"])
     func releaseEveryShape(_ shape: String) throws {
         let wrap = try #require(Self.shapes[shape])
         try onStack(kibibytes: 512) { () throws in
@@ -204,16 +214,14 @@ struct DepthTests {
 
     /// The other hooks of the host don't recurse, on a value
     /// 100,000 levels deep on a 512 KiB thread: `description` (and so `print`,
-    /// interpolation and `String(reflecting:)`) is the compact writer's, which
-    /// stops at the depth limit and shows the error; hashing covers
-    /// ``HausValue/hashedLevels`` levels; `==` keeps its pairs in a list.
+    /// interpolation and `String(reflecting:)`) is the compact writer's; hashing
+    /// covers ``HausValue/hashedLevels`` levels; `==` keeps its pairs in a list.
     @Test func hostHooksAnyDepth() throws {
         try onStack(kibibytes: 512) { () throws in
             var a = Self.veryDeep(100_000, 1)
             var b = Self.veryDeep(100_000, 1)
             let description = a.description
-            #expect(description.hasPrefix("<$[0]"))
-            #expect(description.contains("nesting deeper than the limit of 256"))
+            #expect(description.hasPrefix("[Node { next: Some([Node { next: "))
             #expect("\(a)" == description)
             #expect(String(reflecting: a) == description)
             #expect("\([a])" == "[\(description)]")
@@ -233,9 +241,9 @@ struct DepthTests {
             var a = Self.veryDeep(100_000, 1)
             var b = Self.veryDeep(100_000, 1)
             var c = Self.veryDeep(100_000, 2)
-            let ca = try canonical(a)
-            let cb = try canonical(b)
-            let cc = try canonical(c)
+            let ca = canonical(a)
+            let cb = canonical(b)
+            let cc = canonical(c)
             #expect(ca.hasPrefix(#"[Node{"a b":"x",next:Some([Node{"a b":"x",next:"#))
             #expect(ca == cb)
             #expect(ca != cc)
@@ -244,12 +252,12 @@ struct DepthTests {
             #expect(same)
             #expect(!differs)
             #if canImport(CryptoKit)
-                let ha = try hash(a)
-                let hb = try hash(b)
-                let hc = try hash(c)
+                let ha = hash(a)
+                let hb = hash(b)
+                let hc = hash(c)
                 #expect(ha == hb)
                 #expect(ha != hc)
-                #expect(try hashAll([a, c]).count == 64)
+                #expect(hashAll([a, c]).count == 64)
             #endif
             a.release()
             b.release()

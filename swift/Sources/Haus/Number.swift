@@ -23,10 +23,10 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
     public init(_ value: some FixedWidthInteger) { self.literal = String(value) }
 
     /// The integer `value`, of a type of any size. It fails with
-    /// `number-too-long` over the default limit.
-    public init(_ value: some BinaryInteger) throws(HausError) {
+    /// `number-too-long` over the number limit.
+    public init(_ value: some BinaryInteger, limits: Limits = Limits()) throws(HausError) {
         self.literal = String(value)
-        try checkLimits()
+        try check(limits)
     }
 
     /// Strict validating constructor (`RawRepresentable`): accepts only an
@@ -55,10 +55,10 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
     /// Reads a number literal (spec §3), such as `19.90`, `-1e10`, `0xFF` or
     /// `1_000`, normalized as the parser does: `1E+05` is `1e5`, `0xFF` is
     /// `255`. It fails with `invalid-number` if `literal` is not one, and over
-    /// the default limits with `number-too-long` or `exponent-too-large`.
-    /// They are measured on the normalized literal (spec §11): digit
-    /// separators and leading zeros of a hex literal don't count.
-    public init(_ literal: String) throws(HausError) {
+    /// the limits with `number-too-long`, `exponent-too-large` or
+    /// `text-too-long`. They are measured on the normalized literal (spec
+    /// §11): digit separators and leading zeros of a hex literal don't count.
+    public init(_ literal: String, limits: Limits = Limits()) throws(HausError) {
         self = try withUTF8(literal) { (b) throws(HausError) -> HausNumber in
             let notANumber = HausError(.invalidNumber, "not a number literal: \(quoteForMessage(literal))")
             guard let first = b.first, isDigit(first) || [ASCII.minus, ASCII.plus, ASCII.dot].contains(first) else {
@@ -66,20 +66,21 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
             }
             let scanned: (end: Int, normalized: String)
             do throws(NumberError) {
-                scanned = try scanNumber(b, at: 0, limits: nil)
+                scanned = try scanNumber(b, at: 0, constructing: limits)
             } catch {
                 throw HausError(error.code, error.message)
             }
             guard scanned.end == b.count else { throw notANumber }
             let number = HausNumber(normalized: scanned.normalized)
-            try number.checkLimits()
+            try number.check(limits)
             return number
         }
     }
 
-    /// Fails if the literal is over the default limits.
-    private func checkLimits() throws(HausError) {
-        if let (code, message) = numberLimitError(literal, .standard) { throw HausError(code, message) }
+    /// Fails if the literal is over the limits.
+    private func check(_ limits: Limits) throws(HausError) {
+        if let (code, message) = numberLimitError(literal, limits) { throw HausError(code, message) }
+        try HausValue.number(self).extent.check(limits)
     }
 
     public var description: String { literal }
@@ -111,10 +112,23 @@ struct NumberError: Error {
 /// `+` or `.` to report). Returns the end of the literal and its normalized
 /// text (spec §2). With `limits` it fails for a literal over the number
 /// limits (spec §7). A constructor, whose limits are on the normalized text
-/// (spec §11), gives none: only a hex or binary literal certain to be over
-/// the default is refused here, before it is converted.
+/// (spec §11), gives `constructing` instead: with it, only a hex or binary
+/// literal certain to be over the limit is refused, before it is converted.
 /// Every error is at the literal's first character (spec §8).
-func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) -> (end: Int, normalized: String) {
+func scanNumber(_ b: Bytes, at pos: Int, limits: Limits) throws(NumberError) -> (end: Int, normalized: String) {
+    try scanNumber(b, at: pos, limits: limits, built: limits)
+}
+
+/// See ``scanNumber(_:at:limits:)``.
+func scanNumber(_ b: Bytes, at pos: Int, constructing limits: Limits) throws(NumberError) -> (
+    end: Int, normalized: String
+) {
+    try scanNumber(b, at: pos, limits: nil, built: limits)
+}
+
+private func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?, built: Limits) throws(NumberError) -> (
+    end: Int, normalized: String
+) {
     let start = pos
     func invalid(_ message: String) -> NumberError {
         NumberError(code: .invalidNumber, message: message, at: start)
@@ -177,7 +191,7 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
             }
             let end = try digits(from: from, isDigitOfBase)
             try checkEnd(end)
-            let values = withoutSeparators(from, end).map { hexValue($0)! }
+            let values = withoutSeparators(from, end).compactMap(hexValue)
             if let limits {
                 if base == 16 && values.count > limits.maxHexDigits {
                     throw NumberError(
@@ -190,7 +204,7 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
             }
             let significant = Array(values.drop { $0 == 0 })
             // The number is at least base^(digits − 1), and one of 10^limit has a digit too many.
-            let limit = Limits.standard.maxNumberLength
+            let limit = max(built.maxNumberLength, 0)
             if Double((significant.count - 1) * base.trailingZeroBitCount) >= Double(limit) * log2Of10 {
                 throw NumberError(
                     code: .numberTooLong, message: "a number of more characters than the limit of \(limit)", at: start)
@@ -230,9 +244,7 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
 
     // The exponent normalized: no `+`, no leading zeros, no `-` on zero.
     let significant = withoutSeparators(exponentDigits, i).drop { $0 == ASCII.zero }
-    if let limits,
-        significant.count > 9 || significant.reduce(0, { $0 * 10 + Int($1 - ASCII.zero) }) > limits.maxExponent
-    {
+    if let limits, !isWithin(significant, limits.maxExponent) {
         throw NumberError(
             code: .exponentTooLarge, message: "the exponent is larger than the limit of \(limits.maxExponent)",
             at: start)
@@ -277,7 +289,7 @@ func decimal(digits: [UInt8], base: Int) -> String {
         }
     }
     // The most significant limb as is, the others padded to nine digits.
-    var text = Array(String(limbs.last!).utf8)
+    var text = Array(String(limbs[limbs.count - 1]).utf8)  // at least one limb
     text.reserveCapacity(text.count + 9 * (limbs.count - 1))
     for limb in limbs.dropLast().reversed() {
         var rest = limb

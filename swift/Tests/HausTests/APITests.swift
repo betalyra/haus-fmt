@@ -1,6 +1,7 @@
 import Foundation
-import Haus
 import Testing
+
+@testable import Haus
 
 /// Parsing, errors, limits, writers and streams, beyond the shared suite.
 struct APITests {
@@ -58,17 +59,24 @@ struct APITests {
         }
         #expect(unsupported?.code == .unsupportedDepth)
         #expect(unsupported?.message.contains("\(Limits.maxSupportedDepth)") == true)
-        #expect(
-            (#expect(throws: HausError.self) { try parse("\"abcd\"", limits: Limits(maxStringLength: 3)) })?.code
-                == .stringTooLong)
-        #expect(
-            (#expect(throws: HausError.self) { try parse("{ abcd: 1 }", limits: Limits(maxStringLength: 3)) })?.code
-                == .keyTooLong)
-        #expect(
-            (#expect(throws: HausError.self) { try parse("Abcd", limits: Limits(maxStringLength: 3)) })?.code
-                == .tagTooLong)
-        // Characters, not bytes.
-        #expect(throws: Never.self) { try parse("\"ééé\"", limits: Limits(maxStringLength: 3)) }
+    }
+
+    /// The text limit of a text given whole (spec §7.2): every character but a
+    /// byte order mark counts, before its syntax is read and before a later
+    /// invalid byte.
+    @Test func textLimit() {
+        let five = Limits(maxTextLength: 5)
+        for text in ["\"ééé\"", "\u{FEFF}[1,2]", "1 // "] {
+            #expect(throws: Never.self) { try parse(text, limits: five) }
+        }
+        for (text, code, column) in [
+            (Array("[1,,2]".utf8), HausError.Code.textTooLong, 1), (Array("\u{FEFF}1,2,3,".utf8), .textTooLong, 2),
+            (Array("\"éé".utf8) + [0xFF], .invalidUtf8, 4), (Array("\"ééééé".utf8) + [0xFF], .textTooLong, 1),
+        ] {
+            let error = #expect(throws: HausError.self) { try parseAll(bytes: text, limits: five) }
+            #expect(error?.code == code)
+            #expect(error?.position == SourcePosition(line: 1, column: column))
+        }
     }
 
     /// The deepest nesting supported, on a stack of 512 KiB, the size of
@@ -103,7 +111,7 @@ struct APITests {
         #expect(Date().timeIntervalSince(start) < 10)
     }
 
-    @Test func stringify() throws {
+    @Test func stringifyLayouts() throws {
         let v = try HausValue.record([
             "id": 7, "tags": .array(["a", "b"]), "note": "two\nlines", "raw": .bytes([0x0B, 0xFF]),
         ])
@@ -118,22 +126,6 @@ struct APITests {
                 == "{\n  id: 7,\n  tags: [\"a\", \"b\"],\n  note: \"\"\"\n    two\n    lines\n    \"\"\",\n  raw: x\"0bff\",\n}\n"
         )
         #expect(try stringifyAll([1, 2], FormatOptions(layout: .compact)) == "1,\n2,\n")
-        let long = HausValue.number(try HausNumber("0x" + String(repeating: "f", count: 829)))
-        #expect(
-            (#expect(throws: HausError.self) {
-                try Haus.stringify(long, FormatOptions(limits: Limits(maxNumberLength: 10)))
-            })?.code == .numberTooLong)
-        // Every number, a decimal or an exponent too: what a parser with the same limits reads back.
-        for layout in [Layout.pretty, .compact, .minimised] {
-            let small = FormatOptions(layout: layout, limits: Limits(maxNumberLength: 10, maxExponent: 99))
-            for (literal, code) in [
-                ("1.0000000000", HausError.Code.numberTooLong), ("1e100", .exponentTooLarge),
-                ("-1.5e-100", .exponentTooLarge),
-            ] {
-                let n = HausValue.number(try HausNumber(literal))
-                #expect((#expect(throws: HausError.self) { try Haus.stringify(n, small) })?.code == code)
-            }
-        }
     }
 
     /// A value whose arrays share one array: `levels` levels of two
@@ -145,149 +137,192 @@ struct APITests {
         return v
     }
 
-    /// Every writer of values checks every limit a value built in code can
-    /// break (spec §11), with the limit's code and the value's path.
-    @Test func writersCheckEveryLimit() throws {
-        let small = Limits(maxDepth: 2, maxNumberLength: 4, maxExponent: 9, maxStringLength: 3, maxNodes: 6)
-        let tooLong: HausTag = "Long"
-        // Two places for one array: 9 values written, from 2 arrays, 2 levels.
-        let three = try HausValue.array([1, 2, 3])
-        let pair = try HausValue.array([three, three])
-        let cases: [(HausValue, HausError.Code, String)] = [
-            (try .record(["a": .array(["abcd"])]), .stringTooLong, "$.a[0]"),
-            (try .array([.bytes([1, 2])]), .stringTooLong, "$[0]"),  // 2 characters a byte
-            (try .record(["abcd": 1]), .keyTooLong, "$.abcd"),
-            (try .array([.tag(tooLong)]), .tagTooLong, "$[0]"),
-            (try .array([.variant(tooLong, [1])]), .tagTooLong, "$[0]"),
-            (try .array([.number(HausNumber("12345"))]), .numberTooLong, "$[0]"),
-            (try .array([.number(HausNumber("1e10"))]), .exponentTooLarge, "$[0]"),
-            (try .array([.array([.array([])])]), .nestingTooDeep, "$[0][0]"),  // an empty array is a level
-            // Tag { … } is one level.
-            (try .array([.tag("A", .record(["a": .array([1])]))]), .nestingTooDeep, "$[0].a"),
-            (pair, .tooManyNodes, "$"),
+    /// Encoding with a schema applies the text limit to the value it builds,
+    /// at `$`; decoding a value that exists doesn't (spec §7.2).
+    @Test func encodingHasTheTextLimit() throws {
+        let type = try HausSchema(parsing: "type Tree = Array Tree").type("Tree")
+        let shared = try Self.shared(3)
+        #expect(canonical(shared) == "[[[[],[]],[[],[]]],[[[],[]],[[],[]]]]")  // 37 characters
+        #expect(throws: Never.self) { try type.encode(shared, limits: Limits(maxTextLength: 39)) }
+        for write in [
+            { () throws in _ = try type.encode(shared, limits: Limits(maxTextLength: 38)) },
+            { () throws in _ = try type.toJSON(shared, limits: Limits(maxTextLength: 38)) },
+        ] {
+            let error = #expect(throws: HausError.self) { try write() }
+            #expect(error?.code == .textTooLong && error?.path == "$")
+        }
+        #expect(throws: Never.self) { try type.decode(shared, limits: Limits(maxTextLength: 1)) }
+        let text = try HausSchema(parsing: "type S = String").type("S")
+        let long = HausValue.string(String(repeating: "x", count: 16 << 20))
+        #expect((#expect(throws: HausError.self) { try text.encode(long) })?.code == .textTooLong)
+    }
+
+    /// Writing is total: a value that exists is written, whatever limits it was
+    /// built with (spec §11, format.values.writers-total). Pretty limits its
+    /// text.
+    @Test func writersApplyNoLimits() throws {
+        let large = Limits(maxNumberLength: 5000, maxExponent: 1 << 40, maxTextLength: 1 << 30)
+        let long = String(repeating: "x", count: 17 << 20)
+        let big = try HausValue.array(
+            [
+                .number(HausNumber(String(repeating: "9", count: 3000), limits: large)),
+                .number(HausNumber("1e1099511627776", limits: large)), .string(long),
+            ], limits: large)
+        let text = canonical(big)
+        #expect(text.utf8.count == 3000 + 15 + long.utf8.count + 6)
+        #expect(try parse(text, limits: large) == big)
+        #expect(throws: HausError.self) { try parse(text) }
+        #expect(try stringify(big, FormatOptions(layout: .minimised)) == text + "\n")
+        #expect((#expect(throws: HausError.self) { try stringify(big) })?.code == .textTooLong)
+        #expect(try stringify(big, FormatOptions(limits: large)).utf8.count > long.utf8.count)
+        #expect(toHausJSON(big).utf8.count > long.utf8.count)
+        // Put into a container with the default limits, its length counts and its numbers don't.
+        #expect(#expect(throws: HausError.self) { try HausValue.array([big]) }?.code == .textTooLong)
+        #expect(throws: Never.self) { try HausValue.array([big[0]!, big[1]!]) }
+    }
+
+    /// `checkValue`: that a reader with the limits reads a value back.
+    @Test func checkValueNamesThePlace() throws {
+        let small = Limits(maxDepth: 2, maxNumberLength: 4, maxExponent: 9, maxTextLength: 40)
+        for (text, code, path) in [
+            ("[12345]", HausError.Code.numberTooLong, "$[0]"), ("{ a: [1e10] }", .exponentTooLarge, "$.a[0]"),
+            ("[[[]]]", .nestingTooDeep, "$[0][0]"), ("[A { a: [1] }]", .nestingTooDeep, "$[0].a"),
+            ("[\"\(String(repeating: "x", count: 35))\"]", .textTooLong, "$"),
+        ] {
+            let error = #expect(throws: HausError.self, "\(text)") { try checkValue(parse(text), limits: small) }
+            #expect(error?.code == code, "\(text)")
+            #expect(error?.path == path, "\(text)")
+        }
+        #expect(throws: Never.self) {
+            try checkValue(parse("[A { a: \"\(String(repeating: "x", count: 27))\" }]"), limits: small)
+        }
+        #expect(
+            (#expect(throws: HausError.self) {
+                try checkValue(.string(String(repeating: "x", count: 37)), limits: small)
+            })?.code == .textTooLong)
+    }
+
+    /// Every writer gives a sink the text it gives as a whole, in pieces, and
+    /// stops at the sink's error (spec §7.1, "Memory of writers").
+    @Test func writersToASink() throws {
+        let long = String(repeating: "a\n\"é\u{2028} ", count: 20_000)
+        let many = try HausValue.array([Self.shared(12), .tag("T", .string(String(repeating: " ", count: 50_000)))])
+        let v = try HausValue.record(["text": .string(long), long: .bytes(Array(long.utf8)), "many": many])
+        let source = "// " + String(repeating: "é", count: 50_000) + "\n" + (try stringify(v))
+        typealias Sink = ([UInt8]) throws -> Void
+        let writers: [(String, () throws -> String, (Sink) throws -> Void)] = [
+            ("canonical", { canonical(v) }, { try canonical(v, to: $0) }),
+            ("json", { toHausJSON(v) }, { try toHausJSON(v, to: $0) }),
+            ("json lines", { toHausJSONLines([v, v]) }, { try toHausJSONLines([v, v], to: $0) }),
+            ("pretty value", { try stringify(v) }, { try stringify(v, to: $0) }),
+            (
+                "compact values", { try stringifyAll([v, v], FormatOptions(layout: .compact)) },
+                { try stringifyAll([v, v], FormatOptions(layout: .compact), to: $0) }
+            ),
+            ("pretty text", { try format(source) }, { try format(source, to: $0) }),
+            (
+                "minimised text", { try format(source, FormatOptions(layout: .minimised)) },
+                { try format(source, FormatOptions(layout: .minimised), to: $0) }
+            ),
         ]
-        for (value, code, path) in cases {
-            // A writer of a stream (here JSON Lines, and haus text of two values) starts the path with the index.
-            let inStream = "$[1]" + path.dropFirst()
-            let writers: [(String, String, () throws -> Void)] = [
-                ("pretty", path, { _ = try Haus.stringify(value, FormatOptions(limits: small)) }),
-                ("compact", path, { _ = try Haus.stringify(value, FormatOptions(layout: .compact, limits: small)) }),
-                (
-                    "minimised", path,
-                    { _ = try Haus.stringify(value, FormatOptions(layout: .minimised, limits: small)) }
-                ),
-                (
-                    "stream", inStream,
-                    { _ = try stringifyAll([1, value], FormatOptions(layout: .compact, limits: small)) }
-                ),
-                ("self-describing JSON", path, { _ = try toHausJSON(value, limits: small) }),
-                ("JSON Lines", inStream, { _ = try toHausJSONLines([1, value], limits: small) }),
-                ("checkValue", path, { try checkValue(value, limits: small) }),
-            ]
-            for (name, place, write) in writers {
-                let error = #expect(throws: HausError.self, "\(name): \(value)") { try write() }
-                #expect(error?.code == code, "\(name): \(value)")
-                #expect(error?.path == place, "\(name): \(value)")
+        struct Full: Error {}
+        for (name, whole, write) in writers {
+            var (all, longest, calls) = ([UInt8](), 0, 0)
+            try write { piece in
+                all += piece
+                longest = max(longest, piece.count)
             }
-        }
-        // Within the limits: 5 values (Tag { … } counts its record), 2 levels.
-        let fits = try HausValue.array([.tag("A", .record(["abc": .bytes([1])])), "abc"])
-        let compact = FormatOptions(layout: .compact, limits: small)
-        #expect(try Haus.stringify(fits, compact) == #"[A { abc: x"01" }, "abc"]"# + "\n")
-        #expect(throws: HausError.self) { try Haus.stringify(fits, FormatOptions(limits: Limits(maxNodes: 4))) }
-        // In a stream, the limit applies to each value on its own, at its index.
-        let stream = #expect(throws: HausError.self) { try stringifyAll([three, pair], compact) }
-        #expect(stream?.code == .tooManyNodes)
-        #expect(stream?.path == "$[1]")
-        // A writer of several values gives `$[0]` for a stream of one (spec §11).
-        for layout in [Layout.pretty, .compact, .minimised] {
-            let one = #expect(throws: HausError.self) {
-                try stringifyAll([pair], FormatOptions(layout: layout, limits: small))
+            #expect(try String(decoding: all, as: UTF8.self) == whole(), "\(name)")
+            #expect(longest < 1 << 17, "\(name): a piece of \(longest) bytes")
+            #expect(throws: Full.self, "\(name)") {
+                try write { _ in
+                    calls += 1
+                    throw Full()
+                }
             }
-            #expect(one?.path == "$[0]", "\(layout)")
-        }
-        // Encoding and decoding with a schema: at `$` wherever the walk is,
-        // `$[i]` for a stream's item (spec §7, §15).
-        let trees = try HausSchema(
-            parsing: "type Tree = Array Tree\ntype Root = { a: { b: Tree } }\ntype Trees = Stream Tree")
-        let shared = try Self.shared(10)
-        let nested = try HausValue.record(["a": .record(["b": shared])])
-        let few = Limits(maxNodes: 100)
-        let root = try trees.type("Root")
-        for (name, run) in [
-            ("decode", { () throws in _ = try root.decode(nested, limits: few) }),
-            ("encode", { () throws in _ = try root.encode(nested, limits: few) }),
-        ] as [(String, () throws -> Void)] {
-            let error = #expect(throws: HausError.self, "\(name)") { try run() }
-            #expect(error?.code == .tooManyNodes, "\(name)")
-            #expect(error?.path == "$", "\(name)")
-        }
-        let item = #expect(throws: HausError.self) {
-            try trees.type("Trees").decodeAll([.array([]), shared], limits: few)
-        }
-        #expect(item?.code == .tooManyNodes)
-        #expect(item?.path == "$[1]")
-        // Schema-based JSON checks the value it writes too.
-        let type = try HausSchema(parsing: "type S = { s: String, k: Map Int, t: < Long > }").type("S")
-        for (value, code, path) in [
-            (try .record(["s": "abcd", "k": .record([:]), "t": .tag("A")]), HausError.Code.stringTooLong, "$.s"),
-            (try .record(["s": "a", "k": .record(["abcd": 1]), "t": .tag("A")]), .keyTooLong, "$.k.abcd"),
-            (try .record(["s": "a", "k": .record([:]), "t": .tag(tooLong)]), .tagTooLong, "$.t"),
-        ] as [(HausValue, HausError.Code, String)] {
-            let error = #expect(throws: HausError.self, "\(value)") { try type.toJSON(value, limits: small) }
-            #expect(error?.code == code, "\(value)")
-            #expect(error?.path == path, "\(value)")
+            #expect(calls == 1, "\(name)")
         }
     }
 
-    /// The canonical form and hashing apply only the node limit (spec §12):
-    /// a value deeper or longer than a writer's limits has a canonical form.
-    @Test func canonicalAppliesOnlyTheNodeLimit() throws {
-        let deep = try (0..<250).reduce(HausValue.string(String(repeating: "x", count: 100))) { v, _ in try .array([v])
-        }
-        let tight = Limits(maxDepth: 1, maxNumberLength: 1, maxExponent: 0, maxStringLength: 1)
-        let big = try HausValue.array([
-            deep, .number(HausNumber("1e6000")), .tag(HausTag("T" + String(repeating: "x", count: 50))),
-            .record(["long key": 12345]),
-        ])
-        let text = try canonical(big, limits: tight)
-        #expect(text == (try canonical(big)))
-        #if canImport(CryptoKit)
-            #expect(try hash(big, limits: tight) == (try hash(big)))
-        #endif
-        #expect(throws: HausError.self) { try Haus.stringify(big, FormatOptions(layout: .minimised, limits: tight)) }
-        // The node limit: 2^21 - 1 values written from 21 arrays.
-        let dag = try Self.shared(20)
-        let nodes = Limits(maxNodes: 1 << 20)
-        // At the value given (`$`); hashAll at the value's index, even of one value.
-        let canonicalCall: [(String, String, () throws -> Void)] = [
-            ("canonical", "$", { () throws in _ = try canonical(dag, limits: nodes) })
+    /// Formatted text has the text limit, of the whole or of each item of a
+    /// stream (spec §11, "Sizes"); a sink has got the text up to there.
+    @Test func formattedTextLimit() throws {
+        let cases: [(text: String, layout: Layout, stream: Bool, limit: Int, path: String?, before: String)] = [
+            ("[1,2]", .pretty, false, 7, nil, "[1, 2]\n"), ("[1,2]", .pretty, false, 6, "$", ""),
+            ("[1,2]", .compact, false, 6, "$", ""), ("[1,2]", .minimised, false, 6, nil, "[1,2]\n"),
+            ("1,2,3", .minimised, false, 8, "$", ""),
+            // Each item from the comma before it: "\n[1, 2]".
+            ("[1,2],[3,4],", .compact, true, 7, nil, "[1, 2],\n[3, 4],\n"),
+            ("1,2,[3,4]", .compact, true, 6, "$[2]", "1,\n2,"), ("1,2,{a:1},4", .pretty, true, 9, "$[2]", "1,\n2,"),
         ]
-        #if canImport(CryptoKit)
-            let calls =
-                canonicalCall + [
-                    ("hash", "$", { () throws in _ = try hash(dag, limits: nodes) }),
-                    ("hashAll", "$[0]", { () throws in _ = try hashAll([dag], limits: nodes) }),
-                ]
-        #else
-            let calls = canonicalCall
-        #endif
-        for (name, place, run) in calls {
-            let error = #expect(throws: HausError.self, "\(name)") { try run() }
-            #expect(error?.code == .tooManyNodes, "\(name)")
-            #expect(error?.path == place, "\(name)")
-        }
-        #expect(try canonical(Self.shared(3), limits: Limits(maxNodes: 15)) == "[[[[],[]],[[],[]]],[[[],[]],[[],[]]]]")
-        #expect(throws: HausError.self) { try canonical(Self.shared(3), limits: Limits(maxNodes: 14)) }
-        #if canImport(CryptoKit)
-            let item = #expect(throws: HausError.self) {
-                try hashAll([.array([]), Self.shared(3)], limits: Limits(maxNodes: 14))
+        for c in cases {
+            let options = FormatOptions(layout: c.layout, stream: c.stream, limits: Limits(maxTextLength: c.limit))
+            var got: [UInt8] = []
+            let whole = Result { () throws(HausError) in try format(c.text, options) }
+            let toSink = Result { try format(c.text, options, to: { got += $0 }) }
+            #expect(String(decoding: got, as: UTF8.self) == c.before, "\(c.text)")
+            for error in [whole.failure, toSink.failure as? HausError] {
+                #expect(error?.path == c.path && error?.code == c.path.map { _ in .textTooLong }, "\(c.text)")
             }
-            #expect(item?.path == "$[1]")
-        #endif
-        // A record payload counts its record: Tag { a: 1 } is 3 values.
-        #expect(try canonical(.tag("T", .record(["a": 1])), limits: Limits(maxNodes: 3)) == "T{a:1}")
-        #expect(throws: HausError.self) { try canonical(.tag("T", .record(["a": 1])), limits: Limits(maxNodes: 2)) }
+            if c.path == nil { #expect(try whole.get() == c.before) }
+            // The writers of values: only pretty has the limit.
+            let error = Result { () throws(HausError) in try stringifyAll(parseAll(c.text), options) }.failure
+            #expect((error?.code == .textTooLong) == (c.path != nil && c.layout == .pretty), "\(c.text)")
+        }
+        // A stream longer than the limit, whose items are within it.
+        let long = String(repeating: "[1, 2],\n", count: 10)
+        let seven = Limits(maxTextLength: 7)
+        #expect(try format(long, FormatOptions(stream: true, limits: seven)) == long)
+        #expect(
+            (#expect(throws: HausError.self) { try format(long, FormatOptions(limits: seven)) })?.code == .textTooLong)
+        // Indentation stops at the limit, whatever it would come to.
+        let deep =
+            String(repeating: "[", count: 255) + String(repeating: "{ a: 1 }, ", count: 5_000)
+            + String(repeating: "]", count: 255)
+        #expect(
+            (#expect(throws: HausError.self) { try format(deep, FormatOptions(indent: 16)) })?.code == .textTooLong)
+        #expect(
+            (#expect(throws: HausError.self) { try stringify(parse(deep), FormatOptions(indent: 16)) })?.code
+                == .textTooLong)
+    }
+
+    /// What pretty writes of a value is what it writes of its text, at any
+    /// indent and width; and the length recorded in a value is that of its
+    /// canonical form (spec §7.2).
+    @Test func randomValues() throws {
+        var random = SeededGenerator(state: 3)
+        let characters = [
+            "a", "abcdefghij", "\"", "\\", "\n", "\r", "\t", "\u{1}", "\u{1B}", "\u{7F}", "\u{85}", "\u{A0}", "é", "€",
+            "\u{202A}", "\u{2069}", "\u{2028}", "\u{2027}", "\u{2070}", "😀", " ", "\u{301}",
+        ]
+        func string() -> String {
+            (0..<Int.random(in: 0...11, using: &random)).map { _ in characters.randomElement(using: &random)! }.joined()
+        }
+        func value(_ depth: Int) throws -> HausValue {
+            let n = Int.random(in: 0...3, using: &random)
+            switch depth == 0 ? 0 : Int.random(in: 0...6, using: &random) {
+            case 0: return .string(string())
+            case 1: return .number(HausNumber(Int64.random(in: .min ... .max, using: &random)))
+            case 2: return .bytes(Array(string().utf8))
+            case 3: return try .array((0..<n).map { _ in try value(depth - 1) })
+            case 4, 5:
+                let r = HausValue.record(try HausRecord((0..<n).map { ("\(string())\($0)", try value(depth - 1)) }))
+                return n == 1 ? try .tag("Record", r) : r
+            default: return try .variant("Tag", (0..<n).map { _ in try value(depth - 1) })
+            }
+        }
+        for _ in 0..<3000 {
+            let v = try value(4)
+            let text = canonical(v)
+            #expect(v.extent.length == text.unicodeScalars.count, "\(text)")
+            #expect(try parse(text).extent == v.extent, "\(text)")
+            #expect(try fromHausJSON(toHausJSON(v)).extent == v.extent, "\(text)")
+            let options = try FormatOptions(
+                indent: .random(in: 0...3, using: &random), width: .random(in: 0...40, using: &random))
+            #expect(
+                try stringify(v, options) == format(stringify(v, FormatOptions(layout: .minimised)), options), "\(text)"
+            )
+        }
     }
 
     /// Indent and width are taken literally (spec §11): 0 is 0, and options
@@ -303,6 +338,8 @@ struct APITests {
             let error = #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
             #expect(error?.message.contains("must be 0 or more") == true)
         }
+        #expect(throws: Never.self) { try FormatOptions(indent: 16, width: .max) }
+        #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: 17) }
         #expect(FormatOptions().indent == 2 && FormatOptions().width == 80)
     }
 
@@ -317,10 +354,10 @@ struct APITests {
     #if canImport(CryptoKit)
         @Test func hashes() throws {
             let v = try parse(#"Order { total: 19.90, id: 0xFF, "x-y": 1e+5, p: Point(1, 2) }"#)
-            #expect(try canonical(v) == #"Order{id:255,p:Point(1,2),total:19.90,"x-y":1e5}"#)
-            #expect(try hashAll([v]) == hash(v))
-            #expect(try hashAll([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-            #expect(try hashAll([1, "a"]) != hashAll(["a", 1]))
+            #expect(canonical(v) == #"Order{id:255,p:Point(1,2),total:19.90,"x-y":1e5}"#)
+            #expect(hashAll([v]) == hash(v))
+            #expect(hashAll([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+            #expect(hashAll([1, "a"]) != hashAll(["a", 1]))
         }
     #endif
 

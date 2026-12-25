@@ -74,8 +74,73 @@ struct StreamTests {
         let bytes = Array("\"éééééé".utf8) + [0x80]
         for cut in 0...bytes.count {
             let chunks = [Array(bytes[..<cut]), Array(bytes[cut...])]
-            #expect(Self.read(chunks, limits: Limits(maxValueLength: 5)).error?.code == .valueTooLong)
-            #expect(Self.read(chunks, limits: Limits(maxValueLength: 7)).error?.code == .invalidUtf8)
+            #expect(Self.read(chunks, limits: Limits(maxTextLength: 5)).error?.code == .textTooLong)
+            #expect(Self.read(chunks, limits: Limits(maxTextLength: 7)).error?.code == .invalidUtf8)
+        }
+    }
+
+    /// What random streams are made of: every token, and the starts and ends
+    /// of the ones that can go wrong.
+    static let pieces: [[UInt8]] =
+        [
+            "\"", "\"\"\"", "\\", "\n", "\r", "\r\n", ",", ", ", "1", "x", "x\"", "X", "[", "]", "{", "}", "(", ")",
+            "/",
+            "*", "//", "/*", "*/", " ", "\t", "a: ", "é", "ab", "T", "\"a\"", "[1]", "1,", "\"\"\"\n  a\n  \"\"\"",
+            "\u{FEFF}",
+        ].map { Array($0.utf8) } + [[0xFF], [0xC3]]
+
+    /// A reader gives the same values and the same error however its input is
+    /// cut (spec §6, streams.reader.any-pieces), and what parsing the text as
+    /// a whole gives where neither passes a limit.
+    @Test func anyPiecesOfRandomStreams() {
+        var random = SeededGenerator(state: 7)
+        for _ in 0..<30_000 {
+            let count = Int.random(in: 1...12, using: &random)
+            let text = (0..<count).flatMap { _ in Self.pieces.randomElement(using: &random)! }
+            let limits = Limits(maxTextLength: .random(in: 1...20, using: &random))
+            let whole = Self.read([text], limits: limits)
+            let cut = Int.random(in: 0...text.count, using: &random)
+            for chunks in [text.map { [$0] }, [Array(text[..<cut]), Array(text[cut...])]] {
+                let got = Self.read(chunks, limits: limits)
+                #expect(got.values == whole.values && got.error == whole.error, "\(text) \(limits.maxTextLength)")
+            }
+            let (values, error) = Self.read([text])
+            let parsed = Result { () throws(HausError) in try parseAll(bytes: text) }
+            if case .success(let all) = parsed {
+                #expect(error == nil && values == all, "\(text)")
+            } else {
+                #expect(error != nil, "\(text)")
+                if parsed.failure?.code != .invalidUtf8 { #expect(error == parsed.failure, "\(text)") }
+            }
+        }
+    }
+
+    /// An item that can't go on is an error at once, also when the source
+    /// waits for an answer (spec §6, streams.reader.item-ends-early).
+    @Test(arguments: [
+        ("[1}", HausError.Code.unexpectedCloser, 3), ("]", .expectedValue, 1), ("\"a\n", .stringLineBreak, 3),
+        ("\"\"\"a", .blockStringOpening, 4), ("x\"0a\n", .bytesNotHex, 5), ("\"\"\"\r ", .blockStringOpening, 4),
+    ])
+    func endsEarly(_ text: String, _ code: HausError.Code, _ column: Int) {
+        var reader = StreamReader()
+        reader.push(text)
+        let error = #expect(throws: HausError.self) { try reader.next() }
+        #expect(error?.code == code)
+        #expect(error?.position == SourcePosition(line: 1, column: column))
+    }
+
+    /// A reader called until it gives nil holds the text of one value and
+    /// the last chunk, however long the stream is and wherever it is cut.
+    @Test func boundedMemory() throws {
+        var reader = StreamReader(limits: Limits(maxTextLength: 100))
+        let item = Array(("\"" + String(repeating: "😀", count: 97) + "\",").utf8)
+        for i in 0..<20_000 {
+            for chunk in [item[..<(i % item.count)], item[(i % item.count)...]] {
+                reader.push(chunk)
+                while try reader.next() != nil {}
+                let held = Mirror(reflecting: reader).descendant("input", "bytes") as? [UInt8]
+                #expect((held?.count ?? .max) <= 4 * 100 + 2 * item.count)
+            }
         }
     }
 

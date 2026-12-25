@@ -25,13 +25,10 @@ struct SchemaSuiteTests {
             switch c.tag {
             case "Ok":
                 let decoded = try type.decode(input)
-                #expect(
-                    try canonical(revealed(decoded)) == canonical(c.fields["output"] ?? input), "\(c.testDescription)")
-                // Encoding the result gives it back, its secrets in full (revealSecrets), and that can be written.
-                #expect(
-                    try canonical(type.encode(decoded, revealSecrets: true)) == canonical(revealed(decoded)),
-                    "\(c.testDescription)")
-                #expect(throws: Never.self) { try stringify(type.encode(decoded, revealSecrets: true)) }
+                #expect(decoded.reveal() == c.fields["output"] ?? input, "\(c.testDescription)")
+                // Encoding the result gives it back, its secrets in full.
+                #expect(try type.encode(decoded, revealSecrets: true) == decoded.reveal(), "\(c.testDescription)")
+                c.checkSecrets(decoded) { () throws(HausError) in _ = try type.encode(decoded) }
             case "Err":
                 let error = #expect(throws: HausError.self, "\(c.testDescription)") { try type.decode(input) }
                 c.check(error)
@@ -79,8 +76,10 @@ struct SchemaJSONSuiteTests {
             switch c.tag {
             case "Ok":
                 let input = try #require(c.fields["input"])
-                let written = try type.toJSON(type.decode(input), revealSecrets: true)
+                let decoded = try type.decode(input)
+                let written = try type.toJSON(decoded, revealSecrets: true)
                 #expect(sameJSON(written, text), "\(c.testDescription): wrote \(written)")
+                c.checkSecrets(decoded) { () throws(HausError) in _ = try type.toJSON(decoded) }
                 try checkRead(c, type, read, c.fields["output"] ?? input)
             case "Read":
                 try checkRead(c, type, read, try #require(c.fields["output"]))
@@ -97,10 +96,13 @@ struct SchemaJSONSuiteTests {
     }
 
     /// The value read is a decoded value: encoding gives it back.
-    func checkRead(_ c: SuiteCase, _ type: SchemaType, _ read: Result<HausValue, HausError>, _ want: HausValue) throws {
+    func checkRead(
+        _ c: SuiteCase, _ type: SchemaType, _ read: Result<DecodedValue, HausError>, _ want: HausValue
+    ) throws {
         switch read {
         case .success(let v):
-            #expect(try canonical(type.encode(v, revealSecrets: true)) == canonical(want), "\(c.testDescription)")
+            #expect(try type.encode(v, revealSecrets: true) == want, "\(c.testDescription)")
+            #expect(v.secretPaths == c.strings("secrets"), "\(c.testDescription)")
         case .failure(let e): Issue.record("\(c.testDescription): \(e)")
         }
     }
@@ -125,7 +127,7 @@ struct TypedStreamSuiteTests {
     /// `Ok <canonical output>`, or `Err <code> <path>` (`-` without a path).
     static func want(_ c: SuiteCase) throws -> String {
         switch c.tag {
-        case "Ok": return "Ok \(try canonical(try #require(c.fields["output"])))"
+        case "Ok": return "Ok \(canonical(try #require(c.fields["output"])))"
         case "Err": return "Err \(try #require(c.string("code"))) \(try #require(c.string("path")))"
         default: fatalError("unknown case \(c.tag)")
         }
@@ -134,7 +136,7 @@ struct TypedStreamSuiteTests {
     @Test(arguments: cases)
     func typed(_ c: SuiteCase) throws {
         let type = try Self.schema.type(try #require(c.string("type")))
-        let text = try #require(c.string("text"))
+        let text = StreamSuiteTests.text(.record(c.fields))
         let got: String
         do throws(HausError) {
             if type.isStream {
@@ -147,9 +149,9 @@ struct TypedStreamSuiteTests {
                 while let v = try reader.next() {
                     items.append(try type.encode(type.decode(v, index: items.count)))
                 }
-                got = "Ok \(try canonical(.array(items)))"
+                got = "Ok \(canonical(try .array(items)))"
             } else {
-                got = "Ok \(try canonical(type.encode(type.decodeAll(parseAll(text))[0])))"
+                got = "Ok \(try canonical(type.encode(type.decodeAll(parseAll(bytes: text))[0])))"
             }
         } catch {
             got = "Err \(error.code.rawValue) \(error.path ?? "-")"
@@ -283,9 +285,9 @@ struct SchemaTests {
             #expect(throws: Never.self) { try app.decode(parse(ok)) }
         }
         #expect(throws: HausError.self) { try app.decode(parse("Other")) }
-        #expect(try canonical(schema.type("ServerEvent").decode(parse("Other(1)"))) == "Other(1)")
+        #expect(try schema.type("ServerEvent").decode(parse("Other(1)")).description == "Other(1)")
         #expect(throws: HausError.self) { try schema.type("Person").decode(parse(#"{ id: 1, name: "a", x: 1 }"#)) }
-        #expect(try canonical(schema.type("Again").decode(parse("{ id: 1, more: 2, x: 1 }"))) == "{id:1,more:2}")
+        #expect(try schema.type("Again").decode(parse("{ id: 1, more: 2, x: 1 }")).description == "{ id: 1, more: 2 }")
     }
 
     @Test func warnings() throws {
@@ -314,7 +316,7 @@ struct SchemaTests {
         #expect(#expect(throws: HausError.self) { try schema.type("P") }?.code == .wrongArity)
         let e = try schema.type("E")
         #expect(e.isStream)
-        #expect(try e.decodeAll([1, try parse("0x10")]) == [1, 16])
+        #expect(try e.decodeAll([1, try parse("0x10")]).map(\.value) == [1, 16])
         let error = #expect(throws: HausError.self) { try e.decodeAll([1, "x"]) }
         #expect(error?.path == "$[1]")
     }
@@ -363,12 +365,18 @@ struct SchemaTests {
         let vault = try HausSchema(parsing: "type Vault = { keys: Secret (Map Int), raw: Secret Any }").type("Vault")
         let leaky: [HausValue] = [
             try parse(#"{ keys: { "sk-live-123": "hunter2" }, raw: 1 }"#),
-            try .record(["keys": .record([:]), "raw": .array(["sk-live-123 hunter2"])]),
+            try .record(["keys": .record([:]), "raw": .record(["sk-live-123 hunter2": 12345])]),
         ]
         for v in leaky {
-            let error = #expect(throws: HausError.self) { try vault.decode(v, limits: Limits(maxStringLength: 5)) }
-            #expect(error?.code == .invalidSecret)
-            #expect(!(error?.json.contains("hunter2") ?? true) && !(error?.json.contains("sk-live") ?? true))
+            let few = Limits(maxNumberLength: 4)
+            for error in [
+                #expect(throws: HausError.self) { try vault.decode(v, limits: few) },
+                #expect(throws: HausError.self) { try vault.encode(v, limits: few, revealSecrets: true) },
+                #expect(throws: HausError.self) { try vault.toJSON(v, limits: few, revealSecrets: true) },
+            ] {
+                #expect(error?.code == .invalidSecret)
+                #expect(!(error?.json.contains("hunter2") ?? true) && !(error?.json.contains("sk-live") ?? true))
+            }
         }
         let secret = Secret("hunter2")
         var dumped = ""
@@ -390,7 +398,7 @@ struct SchemaTests {
             (g, "2097152.25", "2097152.2"), (g, "0.1", "0.1"), (g, "16777217", "16777216"), (g, "1e-50", "0"),
         ]
         for (type, input, spelled) in cases {
-            #expect(try canonical(type.decode(parse(input))) == spelled, "\(type.name) \(input)")
+            #expect(try type.decode(parse(input)).description == spelled, "\(type.name) \(input)")
         }
         #expect(#expect(throws: HausError.self) { try f.decode(parse("1e400")) }?.code == .outOfRange)
         #expect(#expect(throws: HausError.self) { try g.decode(parse("1e39")) }?.code == .outOfRange)
@@ -480,9 +488,7 @@ struct SchemaTests {
 
     @Test func base64() {
         for bytes: [UInt8] in [[], [0], [0, 1], [0, 1, 2], [0xFF, 0xEE, 0xDD, 0xCC]] {
-            var text: [UInt8] = []
-            appendBase64(bytes, to: &text)
-            #expect(fromBase64(String(decoding: text, as: UTF8.self)) == bytes)
+            #expect(fromBase64(Output.text { writeBase64(bytes, to: &$0) }) == bytes)
         }
         for bad in ["CzQ", "CzR=", "Cz==", "C===", "Cz Q=", "Cz-_", "===="] {
             #expect(fromBase64(bad) == nil, "\(bad)")
@@ -494,7 +500,7 @@ struct SchemaTests {
         let type = try HausSchema(parsing: "type E = Stream { id: Int }").type("E")
         let text = try type.toJSONLines([.record(["id": 1]), .record(["id": 2])])
         #expect(text == "{\"id\":\"1\"}\n{\"id\":\"2\"}\n")
-        #expect(try type.fromJSONLines(text) == [.record(["id": 1]), .record(["id": 2])])
+        #expect(try type.fromJSONLines(text).map(\.value) == [.record(["id": 1]), .record(["id": 2])])
         let error = #expect(throws: HausError.self) { try type.fromJSONLines("{\"id\":\"1\"}\n{\"id\":2}\n") }
         #expect(error?.path == "$[1].id")
     }

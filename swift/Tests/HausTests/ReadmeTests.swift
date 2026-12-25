@@ -32,13 +32,13 @@ struct ReadmeTests {
 
     @Test func canonicalForm() throws {
         let v = try parse(#"Order { total: 19.90, id: 0xFF, "x-y": 1e+5 }"#)
-        #expect(try canonical(v) == #"Order{id:255,total:19.90,"x-y":1e5}"#)
+        #expect(canonical(v) == #"Order{id:255,total:19.90,"x-y":1e5}"#)
     }
 
     @Test func json() throws {
         let v = try importJSON(#"{"total": 19.90, "paid": true}"#)
         #expect(try v == .record(["total": .number(HausNumber("19.90")), "paid": .tag("True")]))
-        let text = try toHausJSON(v)
+        let text = toHausJSON(v)
         #expect(text.hasPrefix(#"{"_haus":1,"_value":{"_rec":{"#))
         #expect(try fromHausJSON(text) == v)
     }

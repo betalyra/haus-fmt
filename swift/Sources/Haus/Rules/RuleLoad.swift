@@ -1,7 +1,6 @@
 // Where the rule language meets the schema loader: the name check after a
-// file is read (spec/rules.md §3.1), the shapes the rule checks need, the
-// rules of every file a schema loads, and the batch runner's files
-// (Appendix A).
+// file is read (spec/rules.md §3.1), the rules of every file a schema loads,
+// what they take to check, and the batch runner's files (Appendix A).
 
 /// The names a capture, parameter or binder can't have: those of the
 /// file's character sets, named patterns and functions, defined anywhere in
@@ -25,78 +24,154 @@ func checkRuleNames(_ f: SchemaFile) throws(SchemaFailure) {
     }
 }
 
+// ── what rules take to check ────────────────────────────────────
+
+/// A use of a pattern: N, P and R (§7.3), and its width (§7.5).
+struct PatternUse {
+    let nodes: Int
+    let positions: Int
+    let runs: Int
+    let width: Int
+}
+
+/// What a clause takes to check a value.
+struct ClauseCertificate {
+    /// A name of its binder: the argument `arg` of the nest `of` − 1, or of
+    /// the value itself for 0; and what its characters take, each.
+    struct Name {
+        let of: Int
+        let arg: Int
+        /// In the clause by itself.
+        let own: Int
+        /// With the clauses of the types inside.
+        var total: Int
+    }
+
+    /// The case; nil for a tag clause.
+    let tag: String?
+    let pos: Int
+    let operations: Int
+    var names: [Name]
+    let nests: [ClauseCheck.Nest]
+    let uses: [PatternUse]
+}
+
+/// What the rule of a type takes to check.
+struct RuleCertificate {
+    /// The type definition's place in its file.
+    let place: Int
+    var clauses: [ClauseCertificate]
+}
+
+/// What the rules of a file cost to check.
+struct FileRules {
+    var rules: [RuleCertificate] = []
+    /// The definitions of named patterns.
+    var patterns: [(name: String, use: PatternUse)] = []
+}
+
+/// A clause as the binders around its type lead into it.
+private final class ReachedClause {
+    struct Place: Hashable {
+        let of: Int
+        let arg: Int
+    }
+
+    /// By place: the nested binder there, plus 1.
+    let nests: [Place: Int]
+    /// By place: what the clause itself takes for each character of the name there.
+    let steps: [Place: Int]
+
+    init(_ c: ClauseCertificate) {
+        nests = Dictionary(
+            c.nests.enumerated().map { (Place(of: $1.of, arg: $1.arg), $0 + 1) }, uniquingKeysWith: { a, _ in a })
+        steps = Dictionary(c.names.map { (Place(of: $0.of, arg: $0.arg), $0.own) }, uniquingKeysWith: max)
+    }
+}
+
 extension SchemaLoader {
-    /// The shapes of the types of file `u`, for its rules.
-    func ruleShapes(unit u: Int) -> RuleShapes {
-        RuleShapes(
-            instance: { d in .success(self.template(DefRef(unit: u, def: d))) },
-            definition: { inst in self.definition(self.definitionOf[inst.index]) },
-            decode: { d, v in
-                let inst = self.template(DefRef(unit: u, def: d))
-                let t = SchemaType(node: SchemaNode(.ref(inst)), name: inst.name, isStream: inst.stream, codecs: [:])
-                do throws(HausError) {
-                    _ = try t.run(v, limits: Limits(), encoding: false, path: [], rules: false)
-                    return nil
-                } catch {
-                    return error
-                }
-            })
-    }
-
-    /// The instance of a definition without its parameters applied.
-    func template(_ ref: DefRef) -> Instance { instances[byKey[templateKey(ref)]!] }
-
-    /// Checks the rules of every file loaded (§8), keeps them compiled, and
-    /// gives each instance the rules its values are checked with. One load
-    /// cost (§7.8) counts the uses of every file, each once, and std/time's
-    /// once, at the first file that imports it; a use that passes the budget
-    /// in an imported file, std/uuid's included, is reported at the import.
-    func compileRules() throws(HausError) {
-        var timeCounted = false
-        for (u, unit) in units.enumerated() {
-            if !timeCounted, let imp = unit.file.imports.first(where: { $0.module == "std/time" }) {
-                timeCounted = true
-                loadCost = min(capAdd(loadCost, standardTimeCost), loadBudgetOfSchema + 1)
-                if loadCost > loadBudgetOfSchema {
-                    throw fail(
-                        u, imp.pos, .ruleTooLarge,
-                        "std/time brings the schema's patterns above a load cost of \(loadBudgetOfSchema) (spec/rules.md §7.8)"
-                    )
-                }
-            }
-            guard !unit.file.rules.isEmpty else { continue }
-            var c = RuleCompiler(file: unit.file, shapes: ruleShapes(unit: u), runner: false, loadCost: loadCost)
+    /// Checks and compiles the rules of every file loaded (§8), gives each
+    /// type its rule, and sums up last what several clauses take together.
+    func compileRules(leaving leave: SchemaGraph.Unresolved = .init()) throws(LoadFailure) {
+        rules = Array(repeating: FileRules(), count: units.count)
+        for (u, unit) in units.enumerated() where !unit.file.rules.isEmpty {
+            // A standard module doesn't count (spec §14, "The load cost").
+            let checker = RuleChecker(
+                unit.file, unit: u, self, unit.isStandard ? LoadCost() : cost, leaving: leave)
             do throws(SchemaFailure) {
-                unit.rules = try c.run()
+                try checker.run()
             } catch {
-                throw fail(u, error.pos, error.code, error.message)
+                throw LoadFailure(unit: u, pos: error.pos, code: error.code, message: error.message)
             }
-            loadCost = c.loadCost
+            if !unit.isStandard { cost = checker.cost }
+            for (d, rule) in checker.rules { template(DefRef(unit: u, def: d)).rule = rule }
+            rules[u] = checker.costs
         }
-        wireTypeRules()
+        try sumSteps()
     }
 
-    /// Gives each instance the rules of its type and of the types it is
-    /// defined as (`type A = Pos`), outermost first.
-    func wireTypeRules() {
-        var own: [Int: TypeRule] = [:]
-        for (u, unit) in units.enumerated() {
-            guard let rules = unit.rules else { continue }
-            for d in rules.types.keys {
-                let inst = template(DefRef(unit: u, def: d))
-                own[inst.index] = TypeRule(type: inst.id, rules: rules, def: d)
+    /// The one case of `t`, a named type defined directly as a closed variant
+    /// with exactly one (§4.2), and its definition; nil for any other type.
+    func onlyCase(_ t: SchemaNode?) -> (CaseType, Int32)? {
+        guard case .ref(let inst)? = t?.kind, inst.index < graph.defs.count else { return nil }
+        let source = graph.defs[inst.index].source
+        guard source.type.form == .variant, source.type.closed, !source.parenthesized,
+            case .variant(let shape) = inst.body.kind, shape.cases.count == 1
+        else { return nil }
+        return (shape.cases[0], Int32(inst.index))
+    }
+
+    /// Adds to the steps of each argument those of the clauses of the types
+    /// inside that read it too (§7.5, "Every reader counts").
+    private func sumSteps() throws(LoadFailure) {
+        /// The case clause of a type that a nested binder can lead into, made
+        /// when one does: such a type has one case.
+        var clauseOf: [Int32: ClauseCertificate] = [:]
+        for (u, file) in rules.enumerated() {
+            for rule in file.rules {
+                if let c = rule.clauses.first(where: { $0.tag != nil }) {
+                    clauseOf[Int32(graph.firstOf[u] + rule.place)] = c
+                }
             }
         }
-        guard !own.isEmpty else { return }
-        for inst in instances {
-            var chain: [TypeRule] = []
-            var next: Instance? = inst
-            var seen = Set<Int>()
-            while let i = next, seen.insert(i.index).inserted {
-                if let r = own[i.index] { chain.append(r) }
-                if case .ref(let body) = i.body.kind { next = body } else { next = nil }
+        var reached: [Int32: ReachedClause] = [:]
+        func clause(of def: Int32) -> ReachedClause? {
+            if let known = reached[def] { return known }
+            guard let c = clauseOf[def] else { return nil }
+            let made = ReachedClause(c)
+            reached[def] = made
+            return made
+        }
+        for u in rules.indices {
+            for r in rules[u].rules.indices {
+                for k in rules[u].rules[r].clauses.indices where !rules[u].rules[r].clauses[k].nests.isEmpty {
+                    let c = rules[u].rules[r].clauses[k]
+                    // By nest plus 1, the clauses inside that reach it, and
+                    // where: one more at each level, and binders nest at most
+                    // 128 levels.
+                    var inside: [[(clause: ReachedClause, nest: Int)]] = [[]]
+                    for n in c.nests {
+                        var here = inside[n.of].compactMap { at in
+                            at.clause.nests[.init(of: at.nest, arg: n.arg)].map { (clause: at.clause, nest: $0) }
+                        }
+                        if let own = clause(of: n.def) { here.append((own, 0)) }
+                        inside.append(here)
+                    }
+                    for i in c.names.indices {
+                        let n = c.names[i]
+                        let total = inside[n.of].reduce(n.own) { sum, at in
+                            satAdd(sum, at.clause.steps[.init(of: at.nest, arg: n.arg)] ?? 0)
+                        }
+                        rules[u].rules[r].clauses[k].names[i].total = total
+                        if total > maxRuleSteps {
+                            throw LoadFailure(
+                                unit: u, pos: c.pos, code: .ruleTooLarge,
+                                message: "with the rules of the types inside, \(total) steps for each character of an "
+                                    + "argument, more than \(maxRuleSteps)")
+                        }
+                    }
+                }
             }
-            inst.typeRules = chain
         }
     }
 }
@@ -108,127 +183,68 @@ extension SchemaLoader {
 /// only, and the rest of core §14 left out.
 @_spi(RuleRunner)
 public struct RuleBatchFile {
-    let file: SchemaFile
-    let rules: CompiledRules
-    /// The loader of the file's types, or the core error that keeps them from resolving.
-    let loader: Result<SchemaLoader, HausError>
+    private let loader: SchemaLoader
+    /// The first error of core §14, which keeps whole values from being decoded.
+    private let coreError: HausError.Code?
 
     /// Loads a rules file: the code of the first error (§8.1), or the file.
-    /// Errors of comments, whitespace and strings are `schema-syntax`
-    /// (Appendix A allows it, and the suite expects it).
     public static func load(_ bytes: [UInt8]) throws(HausError) -> RuleBatchFile {
         if let bad = bytes.withUnsafeBufferPointer(firstInvalidUTF8) {
             throw HausError(.invalidUtf8, "invalid UTF-8 at byte \(bad)")
         }
         var p = SchemaParser(bytes)
         if bytes.starts(with: byteOrderMark) { p.pos = byteOrderMark.count }
-        if p.hasPrefix("#haus", at: p.pos) {
-            throw HausError(
-                .versionDirective, "the file starts with a version directive: it needs a newer version of haus",
-                position: bytes.withUnsafeBufferPointer { sourcePosition(of: p.pos, in: $0) })
-        }
-        let file: SchemaFile
+        var file: SchemaFile
         do throws(SchemaFailure) {
             file = try p.file()
             try checkRuleNames(file)
         } catch {
-            // A number of the rule language over 1000 characters keeps its code (§3.2).
-            throw HausError(error.code == .numberTooLong ? .numberTooLong : .schemaSyntax, error.message)
+            // The errors of comments, whitespace and strings are `schema-syntax` here.
+            let kept: Set<HausError.Code> = [.numberTooLong, .ruleTooLarge]
+            throw HausError(kept.contains(error.code) ? error.code : .schemaSyntax, error.message)
         }
-        // The file's types, its imports left out (a runner resolves none).
-        var plain = file
-        plain.imports = []
-        // For the rules' steps, a type whose shape names a type the file
-        // doesn't define stands for any value: no error of core §14 at load.
-        var shapesFile = plain
-        let defined = Set(plain.types.map(\.name))
-        for (d, def) in plain.types.enumerated() where !undefinedNames(def, defined: { defined.contains($0) }).isEmpty {
-            shapesFile.types[d] = anyType(def)
-        }
-        func resolve(_ f: SchemaFile) -> Result<SchemaLoader, HausError> {
-            Result { () throws(HausError) in
-                let l = SchemaLoader(
-                    options: HausSchema.Options(), sources: HausSources(bytes: bytes),
-                    registry: try PackageRegistry(given: [], files: SchemaFiles(root: currentDirectory())))
-                try l.load(parsed: f, text: bytes, path: nil, id: "", isPackage: false, origin: nil)
-                try l.evaluateAll()
-                return l
-            }
-        }
-        // Types without a rule that don't resolve (`type R = R`) stand for any
-        // value too: first one at a time, then all of them.
-        var loader = resolve(shapesFile)
-        if case .failure = loader {
-            let unruled = shapesFile.types.indices.filter { shapesFile.types[$0].rule == nil }
-            let tries =
-                unruled.map { d -> SchemaFile in
-                    var f = shapesFile
-                    f.types[d] = anyType(f.types[d])
-                    return f
-                } + [unruled.reduce(into: shapesFile) { f, d in f.types[d] = anyType(f.types[d]) }]
-            for f in tries {
-                let attempt = resolve(f)
-                if case .success = attempt {
-                    loader = attempt
-                    break
-                }
-            }
-        }
-        let shapes: RuleShapes
-        switch loader {
-        case .success(let l): shapes = l.ruleShapes(unit: 0)
-        case .failure(let e):
-            shapes = RuleShapes(instance: { _ in .failure(e) }, definition: { _ in nil }, decode: { _, _ in e })
-        }
-        var c = RuleCompiler(file: file, shapes: shapes, runner: true)
-        let rules: CompiledRules
-        do throws(SchemaFailure) {
-            rules = try c.run()
+        file.imports = []  // a runner resolves none
+        var core: HausError.Code?
+        do throws(SchemaFailure) { _ = try checkSchemaFile(file) } catch { core = error.code }
+        let loader = SchemaLoader(
+            options: HausSchema.Options(), sources: HausSources(bytes: bytes),
+            registry: try PackageRegistry(given: [], files: SchemaFiles(root: currentDirectory())))
+        loader.add(SchemaLoader.Unit(text: bytes, file: file, path: nil, id: "", isPackage: false))
+        try loader.resolveImports()
+        var leave = SchemaGraph.Unresolved()
+        var seen = Set<String>()
+        for (d, def) in file.types.enumerated() where !seen.insert(def.name).inserted { leave.out.insert(d) }
+        do throws(LoadFailure) {
+            let found = try loader.makeTypes(whatResolves: &leave)
+            try loader.compileRules(leaving: leave)
+            return RuleBatchFile(loader: loader, coreError: core ?? found)
         } catch {
-            throw HausError(error.code, error.message)
+            throw loader.fail(error)
         }
-        // Decoding needs the file's types resolved, and core §14 kept (Appendix A).
-        let decoder: Result<SchemaLoader, HausError> = resolve(plain).flatMap { l in
-            do throws(SchemaFailure) {
-                _ = try checkSchemaFile(plain)
-            } catch {
-                return .failure(HausError(error.code, error.message))
-            }
-            l.units[0].rules = rules
-            l.wireTypeRules()
-            return .success(l)
-        }
-        return RuleBatchFile(file: file, rules: rules, loader: decoder)
     }
 
     /// The definition of the type `name`, if the file has one.
-    func definition(_ name: String) -> Int? { file.types.firstIndex { $0.name == name } }
+    private func definition(_ name: String) -> Int? { loader.units[0].own[name] }
+
+    private func template(_ d: Int) -> Instance { loader.template(.init(unit: 0, def: d)) }
 
     /// Whether the file defines the type `name`.
     public func hasType(_ name: String) -> Bool { definition(name) != nil }
 
+    private static let notAType = "not a type of these rules"
+
     /// Checks the value `TYPE(s)` (a `TYPE HEX` line): nil if the rule
     /// accepts it, else the message.
     public func check(type: String, string s: String) -> String? {
-        guard let d = definition(type) else { return "not a type of these rules" }
-        do throws(RuleRejection) {
-            try rules.checkString(d, tag: type, s)
-            return nil
-        } catch {
-            return error.message
-        }
+        guard let d = definition(type) else { return Self.notAType }
+        return template(d).rule?.rejection(of: s, tag: type)
     }
 
     /// Checks the value without payload whose tag is `s` with the tag clause
     /// of `type` (an `@TYPE HEX` line): nil if accepted, else the message.
     public func check(type: String, tag s: String) -> String? {
-        guard let d = definition(type) else { return "not a type of these rules" }
-        do throws(RuleRejection) {
-            try rules.checkTag(d, s)
-            return nil
-        } catch {
-            return error.message
-        }
+        guard let d = definition(type) else { return Self.notAType }
+        return template(d).rule?.rejection(ofTag: s)
     }
 
     /// What decoding a whole value gives (an `=TYPE HEX` line).
@@ -245,16 +261,12 @@ public struct RuleBatchFile {
     /// Decodes `text`, a document of one value, with `type`, as a schema
     /// binding does (an `=TYPE HEX` line).
     public func check(type: String, text: String) -> ValueVerdict {
-        guard let d = definition(type) else { return .rejected("not a type of these rules") }
-        let l: SchemaLoader
-        switch loader {
-        case .success(let ok): l = ok
-        case .failure(let e): return .error(e.code.rawValue)
-        }
-        let inst = l.template(SchemaLoader.DefRef(unit: 0, def: d))
-        let t = SchemaType(node: SchemaNode(.ref(inst)), name: inst.name, isStream: inst.stream, codecs: [:])
+        guard let d = definition(type) else { return .rejected(Self.notAType) }
+        if let coreError { return .error(coreError.rawValue) }
+        guard loader.units[0].file.types[d].params.isEmpty else { return .error(HausError.Code.unknownType.rawValue) }
+        let inst = template(d)
         do throws(HausError) {
-            _ = try t.decode(parse(text))
+            _ = try SchemaType(inst, of: loader.types).decode(parse(text))
             return .ok
         } catch {
             guard error.code == .ruleRejected, let path = error.path else { return .error(error.code.rawValue) }
@@ -307,6 +319,33 @@ public struct RuleBatchFile {
     }
 }
 
+extension SchemaLoader {
+    /// Makes the types of a file as the batch format sees them: a type that
+    /// reaches one the file doesn't define is left out, one with another
+    /// mistake is `Any`. It gives the code of the first error; one that no
+    /// type is to blame for ends it.
+    fileprivate func makeTypes(
+        whatResolves leave: inout SchemaGraph.Unresolved
+    ) throws(LoadFailure) -> HausError.Code? {
+        var first: HausError.Code?
+        while true {
+            do throws(LoadFailure) {
+                try makeTypes(leaving: leave)
+                return first
+            } catch {
+                guard let def = error.def, error.code != .schemaTooLarge else { throw error }
+                first = first ?? error.code
+                let d = Int(def)
+                if error.code == .unknownType || error.code == .unknownParameter || leave.any.contains(d) {
+                    leave.out.insert(d)
+                } else {
+                    leave.any.insert(d)
+                }
+            }
+        }
+    }
+}
+
 /// Lowercase hex of the UTF-8 of `s`.
 func hex(_ s: String) -> String {
     let digits = Array("0123456789abcdef".utf8)
@@ -338,13 +377,4 @@ func unhex(_ s: Substring) -> [UInt8]? {
         i += 2
     }
     return out
-}
-
-/// `def` standing for any value, its rule kept: for the steps of a runner's
-/// rules, a type whose shape doesn't resolve (Appendix A).
-func anyType(_ def: TypeDef) -> TypeDef {
-    var any = TypeDef(
-        name: def.name, params: def.params, type: TypeExpr(.name("Any"), pos: def.type.pos), pos: def.pos, attrs: [])
-    any.rule = def.rule
-    return any
 }

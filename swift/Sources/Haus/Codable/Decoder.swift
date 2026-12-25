@@ -20,21 +20,22 @@ func decodeValue<T: Decodable>(_ type: T.Type, _ decoder: SchemaDecoder) throws 
     }
 }
 
-/// A `T` at a `Maybe` or a `Secret`, a ``HausValue``, a ``HausNumber``,
-/// a `std/time` wrapper (`HausDate`, …), or a `std/uuid#Uuid` (`UUID`);
-/// nil for the others.
+/// A `T` at a `Maybe` or a `Secret`, a ``DecodedValue``, a ``HausValue``, a
+/// ``HausNumber``, a `std/time` wrapper (`HausDate`, …), or a
+/// `std/uuid#Uuid` (`UUID`); nil for the others.
 @inline(never)
 func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T? {
+    if T.self == DecodedValue.self { return d.decodedValue as? T }
     switch d.node?.resolved.kind {
     case .maybe(let element)?: return try decodeMaybe(type, d, element)
     case .secret(let item)?: return try decodeSecret(type, d, item)
     default:
         if !d.state.codecs.isEmpty, let node = d.node, let x = try decodeWithCodec(type, d, node) { return x }
-        if T.self == HausValue.self { return (d.value as! T) }
-        if T.self == HausNumber.self { return (try d.number() as! T) }
-        if let timeType = T.self as? any HausTimeCoding.Type { return (try decodeTimeValue(timeType, d) as! T) }
-        if T.self == UUID.self, isUuidNode(d.node) || isUntypedUuid(d.node, d.value) {
-            return (try d.uuid() as! T)
+        if T.self == HausValue.self { return try d.plainValue() as? T }
+        if T.self == HausNumber.self { return try d.number() as? T }
+        if let timeType = T.self as? any HausTimeCoding.Type { return try decodeTimeValue(timeType, d) as? T }
+        if T.self == UUID.self, d.node?.isStdUuid == true || isUntypedUuid(d.node, d.value) {
+            return try d.uuid() as? T
         }
         return nil
     }
@@ -42,12 +43,6 @@ func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T
 
 private func decodeTimeValue<T: HausTimeCoding>(_ type: T.Type, _ d: SchemaDecoder) throws -> T {
     try d.time(type)
-}
-
-/// Whether `node` is `std/uuid#Uuid` (or an alias of it).
-func isUuidNode(_ node: SchemaNode?) -> Bool {
-    guard let node else { return false }
-    return typeIDs(node).contains("std/uuid#Uuid")
 }
 
 private func isUntypedUuid(_ node: SchemaNode?, _ value: HausValue) -> Bool {
@@ -64,10 +59,10 @@ private func isUntypedUuid(_ node: SchemaNode?, _ value: HausValue) -> Bool {
 @inline(never)
 func decodeMaybe<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder, _ element: SchemaNode) throws -> T {
     guard case .variant("Some", let args) = d.value, args.count == 1 else {
-        guard let optional = T.self as? any OptionalCoding.Type else {
+        guard let none = (T.self as? any OptionalCoding.Type)?.noValue as? T else {
             throw d.fail(.typeMismatch, "None, but the Swift type \(T.self) isn't Optional")
         }
-        return optional.noValue as! T
+        return none
     }
     return try decodeValue(type, SchemaDecoder(args[0], element, d.state, at: d, .index(0), nil))
 }
@@ -76,10 +71,7 @@ func decodeMaybe<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder, _ element: Sc
 @inline(never)
 func decodeSecret<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder, _ item: SchemaNode) throws -> T {
     guard T.self is any SecretCoding.Type else { throw d.fail(.typeMismatch, secretNeeded) }
-    // The schema decoded it hidden (spec §15); the Swift `Secret` hides it from here on.
-    var value = d.value
-    if case .secret(let hidden) = value { value = hidden.reveal() }
-    let inside = SchemaDecoder(value, item, d.state, at: d, nil, nil)
+    let inside = SchemaDecoder(d.value, item, d.state, at: d, nil, nil)
     inside.secret = true
     do {
         return try T(from: inside)
@@ -154,6 +146,17 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
     func decode(_ type: UInt64.Type) throws -> UInt64 { try slot.integer() }
     func decode<T: Decodable>(_ type: T.Type) throws -> T { try decodeValue(type, self) }
 
+    /// The value with its type, for ``DecodedValue``: its secrets stay hidden.
+    var decodedValue: DecodedValue { DecodedValue(held: value, node: node, types: state.types) }
+
+    /// The value, for ``HausValue``, which can't hide a secret.
+    func plainValue() throws -> HausValue {
+        guard node?.holdsSecret != true || inSecret else {
+            throw fail(.typeMismatch, "the type holds a secret, which a HausValue would show: use DecodedValue")
+        }
+        return value
+    }
+
     /// The value as a number, for ``HausNumber``.
     func number() throws -> HausNumber { try slot.number() }
 
@@ -192,9 +195,10 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
 
     /// A codec's rejection of the value (spec §13.4): `codec-rejected`, with
     /// the codec's type id and its error as the cause, or `invalid-secret`
-    /// inside a secret, with neither.
+    /// inside a secret, with neither. For a type that holds a secret, which
+    /// the codec's error may quote, the message leaves that out.
     func rejection(_ id: String, _ error: any Error) -> HausError {
-        let failure = place.fail(.codecRejected, "type \(id): \(error)")
+        let failure = place.fail(.codecRejected, "type \(cutID(id)): \(state.shown(error, node))")
         return failure.code == .codecRejected ? failure.rejected(type: id, underlying: error) : failure
     }
 
@@ -202,6 +206,9 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
     @inline(never)
     override func converted(_ error: any Error) -> HausError {
         guard let tag = missingCase, !(error is HausError) else { return super.converted(error) }
+        guard node?.holdsSecret != true else {
+            return place.fail(.unknownTag, "the Swift type has no case for the tag found (not shown)")
+        }
         if case .variant(let shape)? = node?.resolved.kind, shape.caseOf(tag) != nil {
             return place.fail(.typeMismatch, "the Swift type has no case \(state.name(tag)) for the tag \(tag)")
         }
@@ -213,20 +220,28 @@ final class SchemaDecoder: Place, Decoder, SingleValueDecodingContainer {
 }
 
 /// Fails unless `node` is the type of the codec `id` (spec §13.4).
-func expectCodec(_ codec: Any.Type, _ id: String, _ node: SchemaNode?, _ place: Place) throws {
-    guard !(node.map(typeIDs) ?? []).contains(id) else { return }
+func expectCodec(
+    _ codec: Any.Type, _ id: String, _ node: SchemaNode?, _ state: CodingState, _ place: Place
+) throws {
+    guard node.map({ state.ids(of: $0).contains(id) }) != true else { return }
     throw place.fail(.typeMismatch, "\(codec) is the codec of \(id), but the type here is \(node?.described ?? "Any")")
 }
 
 /// The ids of a type (spec §13.3): a named type's, and those of the types it
 /// is defined as (`type A = Money`).
 func typeIDs(_ node: SchemaNode) -> [String] {
-    switch node.kind {
-    case .ref(let inst): [inst.id] + typeIDs(inst.body)
-    case .time(let name): ["std/time#" + name]
-    case .builtin(let b): ["prelude#" + b.rawValue]
-    default: []
+    var ids: [String] = []
+    var node = node
+    while case .ref(let inst) = node.kind {
+        ids.append(inst.id)
+        node = inst.body
     }
+    switch node.kind {
+    case .time(let name): ids.append("std/time#" + name)
+    case .builtin(let b): ids.append("prelude#" + b.rawValue)
+    default: break
+    }
+    return ids
 }
 
 // ── one value and its type ──────────────────────────────────────
@@ -243,8 +258,10 @@ struct Slot {
 
     @inline(never)
     func mismatch(_ swift: String) -> HausError {
-        let schema = node.map { ", the type \($0.described)" } ?? ""
-        return fail(.typeMismatch, "the Swift type \(swift) doesn't fit \(found(value))\(schema)")
+        guard let node else { return fail(.typeMismatch, "the Swift type \(swift) doesn't fit \(found(value))") }
+        return fail(
+            .typeMismatch,
+            "the Swift type \(swift) doesn't fit \(found(value, for: node)), the type \(node.described)")
     }
 
     var isNone: Bool {
@@ -259,10 +276,11 @@ struct Slot {
     /// `Optional` decodes.
     func present() throws -> HausValue {
         if case .secret? = node?.resolved.kind { throw fail(.typeMismatch, secretNeeded) }
-        guard case .maybe? = node?.resolved.kind else { return value }
+        guard case .maybe(let element)? = node?.resolved.kind else { return value }
         guard case .variant("Some", let args) = value, args.count == 1 else {
             throw fail(.typeMismatch, "None, but the Swift type isn't Optional")
         }
+        if case .secret = element.resolved.kind { throw fail(.typeMismatch, secretNeeded) }
         return args[0]
     }
 
@@ -292,7 +310,7 @@ struct Slot {
     func integer<T: FixedWidthInteger>() throws -> T {
         guard case .number(let n) = try present(), n.isInteger else { throw mismatch("\(T.self)") }
         guard let x = T(n.literal) else {
-            throw fail(.outOfRange, "\(n.literal) is out of the range of the Swift type \(T.self)")
+            throw fail(.outOfRange, "\(short(n.literal)) is out of the range of the Swift type \(T.self)")
         }
         return x
     }
@@ -301,7 +319,7 @@ struct Slot {
         switch try present() {
         case .number(let n):
             guard let x = T(n.literal), x.isFinite else {
-                throw fail(.outOfRange, "\(n.literal) is out of the range of the Swift type \(T.self)")
+                throw fail(.outOfRange, "\(short(n.literal)) is out of the range of the Swift type \(T.self)")
             }
             return x
         case .variant("NaN", let args) where args.isEmpty: return .nan
@@ -363,7 +381,7 @@ struct Entries {
             if let v = r[name] { return (v, type(name), .key(name)) }
         case .args(let args):
             if let i = argumentIndex(name, args.count) {
-                if case .each(let items) = types { return (args[i], items[i], .index(i)) }
+                if case .each(let items) = types, i < items.count { return (args[i], items[i], .index(i)) }
                 return (args[i], nil, .index(i))
             }
         }
@@ -485,7 +503,7 @@ func keyedEntries<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) throws 
         return (Entries(source: .record(r), types: .element(element)), nil)
     case (.variant(let shape)?, .variant(let tag, let args)):
         guard let c = shape.caseOf(tag.name) else { return unknown(decoder, Key.self) }
-        let payload = payloadEntries(c, args.elements)
+        let payload = payloadEntries(c, args.elements, decoder.state)
         let key = Key(stringValue: decoder.state.name(tag.name)) ?? Key(stringValue: tag.name)
         return (payload, key.map { ($0, payload) })
     case (nil, .record), (nil, .variant), (.builtin(.any)?, .record), (.builtin(.any)?, .variant):
@@ -498,17 +516,16 @@ func keyedEntries<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) throws 
 }
 
 /// The entries of a record case, a positional case or a tag without payload.
-func payloadEntries(_ c: CaseType, _ args: [HausValue]) -> Entries {
+func payloadEntries(_ c: CaseType, _ args: [HausValue], _ state: CodingState) -> Entries {
+    let node: SchemaNode
     switch c.payload {
     case .none: return .none
     case .positional(let items): return Entries(source: .args(args), types: .each(items))
-    case .record(let shape):
-        guard case .record(let r) = args[0] else { return .none }
-        return Entries(source: .record(r), types: .shape(shape), whole: (args[0], SchemaNode(.record(shape))))
-    case .named(let node):
-        guard case .record(let r) = args[0], let shape = c.record else { return .none }
-        return Entries(source: .record(r), types: .shape(shape), whole: (args[0], node))
+    case .record: node = state.types.nodes[Int(c.payloadID)]
+    case .named(let record): node = record
     }
+    guard let whole = args.first, case .record(let r) = whole, let shape = c.record else { return .none }
+    return Entries(source: .record(r), types: .shape(shape), whole: (whole, node))
 }
 
 /// A variant the type doesn't list (or has no type for): the case named for
@@ -556,12 +573,12 @@ struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
         }
     }
 
-    var isAtEnd: Bool { currentIndex >= count! }
+    var isAtEnd: Bool { currentIndex >= count ?? 0 }
 
     /// The next item, and moves past it.
     mutating func next() throws -> Slot {
         guard !isAtEnd else {
-            throw decoder.place.fail(.typeMismatch, "the Swift type reads more than the \(count!) items")
+            throw decoder.place.fail(.typeMismatch, "the Swift type reads more than the \(count ?? 0) items")
         }
         defer { currentIndex += 1 }
         let step = PathStep.index(currentIndex)
@@ -628,10 +645,11 @@ struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
 
 /// The coding key of an item of an unkeyed container.
 struct IndexKey: CodingKey {
-    let intValue: Int?
-    var stringValue: String { "Index \(intValue!)" }
-    init(_ index: Int) { intValue = index }
-    init?(intValue: Int) { self.intValue = intValue }
+    let index: Int
+    var intValue: Int? { index }
+    var stringValue: String { "Index \(index)" }
+    init(_ index: Int) { self.index = index }
+    init?(intValue: Int) { index = intValue }
     init?(stringValue: String) { nil }
 }
 

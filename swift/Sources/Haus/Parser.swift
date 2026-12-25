@@ -21,7 +21,10 @@ public func parse(bytes: some Collection<UInt8>, limits: Limits = Limits()) thro
 /// let values = try parseAll("Log { a: 1 },\nHeartbeat,\n") // a stream: every top-level value
 /// ```
 public func parseAll(_ text: String, limits: Limits = Limits()) throws(HausError) -> [HausValue] {
-    try parseFile(text, limits: limits, keep: false).values
+    try withUTF8(text) { (b) throws(HausError) in
+        var p = Parser(b, limits: try limits.checked(), keep: false)
+        return try p.file().values
+    }
 }
 
 /// Reads a file of UTF-8 bytes; invalid UTF-8 fails with the code
@@ -45,12 +48,26 @@ private func parseOne(_ b: Bytes, limits: Limits) throws(HausError) -> HausValue
     return values[0]
 }
 
-/// Parses a whole text, and with `keep` builds its syntax tree too.
-func parseFile(_ text: String, limits: Limits, keep: Bool) throws(HausError) -> (values: [HausValue], syntax: FileNode?)
-{
+/// Parses a whole text to its syntax tree, for the formatter.
+func parseTree(_ text: String, limits: Limits) throws(HausError) -> FileNode {
     try withUTF8(text) { (b) throws(HausError) in
-        var p = Parser(b, limits: try limits.checked(), keep: keep)
-        return try p.file()
+        var p = Parser(b, limits: try limits.checked(), keep: true)
+        return try p.file().syntax
+    }
+}
+
+/// Checks a text given whole before it is parsed: that it is UTF-8
+/// (`invalid-utf8`) and within the text limit (`text-too-long`, when more
+/// characters than the limit stand before an invalid byte; spec §7.2). The
+/// first `skipped` bytes, a byte order mark, don't count.
+func checkText(_ b: Bytes, limits: Limits, skipping skipped: Int) throws(HausError) {
+    let invalid = firstInvalidUTF8(b)
+    let end = max(invalid ?? b.count, skipped)
+    if end - skipped > limits.maxTextLength && codePoints(b, from: skipped, to: end) > limits.maxTextLength {
+        throw limits.textTooLong("a text", at: sourcePosition(of: skipped, in: b))
+    }
+    if let invalid {
+        throw HausError(.invalidUtf8, "invalid UTF-8", position: sourcePosition(of: invalid, in: b))
     }
 }
 
@@ -84,8 +101,8 @@ struct Parser {
     /// `b` starts the file: a byte order mark at its start is skipped, and
     /// `#haus` after it is a version directive.
     var fileStart = true
-    /// `b` was checked to be UTF-8 already.
-    var isUTF8 = false
+    /// `b` was checked to be UTF-8 within the text limit already.
+    var isChecked = false
     /// The position of `b[0]` in the whole input.
     var line = 1
     var column = 1
@@ -173,9 +190,9 @@ struct Parser {
     // ── the file ────────────────────────────────────────────────
 
     /// The whole text: a sequence of top-level values.
-    mutating func file() throws(HausError) -> (values: [HausValue], syntax: FileNode?) {
-        if !isUTF8, let bad = firstInvalidUTF8(b) { throw fail(bad, .invalidUtf8, "invalid UTF-8") }
+    mutating func file() throws(HausError) -> (values: [HausValue], syntax: FileNode) {
         if fileStart && hasPrefix(byteOrderMark, at: 0) { pos = byteOrderMark.count }
+        if !isChecked { try checkText(b, limits: limits, skipping: pos) }
         if fileStart && hasPrefix("#haus".utf8, at: pos) {
             throw fail(
                 pos, .versionDirective, "the file starts with a version directive: it needs a newer version of haus")
@@ -191,8 +208,9 @@ struct Parser {
             let (v, n) = try value()
             values.append(v)
             if let n {
-                last = Item(start, node: n)
-                syntax.items.append(last!)
+                let item = Item(start, node: n)
+                syntax.items.append(item)
+                last = item
             }
             try whitespace(&g)
             guard let c = byte(pos) else { break }
@@ -201,7 +219,6 @@ struct Parser {
             g.run = 0
             try whitespace(&g)
         }
-        guard keep else { return (values, nil) }
         syntax.close(after: last, &g)
         return (values, syntax)
     }
@@ -315,9 +332,6 @@ struct Parser {
         case let c? where isUpper(c):
             let start = pos
             let end = identEnd(b, from: start)
-            if end - start > limits.maxStringLength {
-                throw fail(start, .tagTooLong, "a tag longer than the limit of \(limits.maxStringLength) characters")
-            }
             let tag = HausTag(valid: String(decoding: Bytes(rebasing: b[start..<end]), as: UTF8.self))
             // A payload starts on the tag's line (spec §5).
             var j = end
@@ -403,7 +417,7 @@ struct Parser {
     /// at the top level) must be. `open` is the opening bracket.
     @inline(never)
     func afterValue(_ v: HausValue, open: Int, closer: UInt8?) -> HausError {
-        guard let c = byte(pos) else { return unclosed(open, closer!) }
+        guard let c = byte(pos) else { return closer.map { unclosed(open, $0) } ?? expectedValue(pos) }
         let expected = closer.map { "',' or '\(Character(Unicode.Scalar($0)))'" } ?? "','"
         let found = Character(Unicode.Scalar(c))
         switch c {
@@ -433,7 +447,7 @@ struct Parser {
         case ASCII.quote:
             if hasPrefix(#"""""#.utf8, at: pos) { return try blockString() }
             let start = pos
-            let v = HausValue.string(try basicString(tooLong: .stringTooLong))
+            let v = HausValue.string(try basicString())
             return (v, keep ? Node(v, text: Array(b[start..<pos])) : nil)
         case _ where isDigit(c) || c == ASCII.minus || c == ASCII.plus || c == ASCII.dot:
             let start = pos
@@ -481,16 +495,13 @@ struct Parser {
         if isLower(c) || c == ASCII.underscore {
             let start = pos
             pos = identEnd(b, from: pos)
-            if pos - start > limits.maxStringLength {
-                throw fail(start, .keyTooLong, "a key longer than the limit of \(limits.maxStringLength) characters")
-            }
             return String(decoding: Bytes(rebasing: b[start..<pos]), as: UTF8.self)
         }
         if c == ASCII.quote {
             if hasPrefix(#"""""#.utf8, at: pos) {
                 throw fail(pos, .blockStringKey, #"a block string (""") can't be a key"#)
             }
-            return try basicString(tooLong: .keyTooLong)
+            return try basicString()
         }
         if isUpper(c) {
             let word = String(decoding: Bytes(rebasing: b[pos..<identEnd(b, from: pos)]), as: UTF8.self)
@@ -504,13 +515,12 @@ struct Parser {
 
     // ── strings ─────────────────────────────────────────────────
 
-    /// A `"…"` string at `pos`, and its value. `tooLong` is the error for a
-    /// string over the length limit.
+    /// The value of the `"…"` string at `pos`.
     @inline(never)
-    mutating func basicString(tooLong: HausError.Code) throws(HausError) -> String {
+    mutating func basicString() throws(HausError) -> String {
         let start = pos
         var i = start + 1
-        var decoded: [UInt8]?  // the value, once an escape needs decoding
+        var decoded: [UInt8] = []  // the value up to the last escape
         var plain = i  // the start of the current run of plain characters
         while true {
             guard let (at, special) = nextSpecial(b, from: i, to: b.count) else {
@@ -519,14 +529,14 @@ struct Parser {
             switch special {
             case .quote:
                 pos = at + 1
-                let value =
-                    decoded.map { String(decoding: $0 + b[plain..<at], as: UTF8.self) }
-                    ?? String(decoding: Bytes(rebasing: b[plain..<at]), as: UTF8.self)
-                try checkLength(value, start, tooLong)
-                return value
+                guard !decoded.isEmpty else {
+                    return String(decoding: Bytes(rebasing: b[plain..<at]), as: UTF8.self)
+                }
+                decoded += b[plain..<at]
+                return String(decoding: decoded, as: UTF8.self)
             case .backslash:
-                decoded = (decoded ?? []) + b[plain..<at]
-                i = try escape(at: at, into: &decoded!)
+                decoded += b[plain..<at]
+                i = try escape(at: at, into: &decoded)
                 plain = i
             case .lineSeparator:
                 i = at + special.width
@@ -539,15 +549,6 @@ struct Parser {
             case .bidi:
                 throw rawCharacterError(at, .bidiControl, "in a string: write it as an escape")
             }
-        }
-    }
-
-    /// Fails with `code` if the string that starts at `start` is longer than the limit.
-    func checkLength(_ value: String, _ start: Int, _ code: HausError.Code) throws(HausError) {
-        guard value.utf8.count > limits.maxStringLength else { return }
-        let n = value.unicodeScalars.count
-        if n > limits.maxStringLength {
-            throw fail(start, code, "a string of \(n) characters, more than the limit of \(limits.maxStringLength)")
         }
     }
 
@@ -578,7 +579,7 @@ struct Parser {
                 let digits = String(decoding: Bytes(rebasing: b[from..<k]), as: UTF8.self)
                 throw fail(i, .invalidUnicodeEscape, #"\u{\#(digits)} is not a Unicode scalar value"#)
             }
-            out += UTF8.encode(s)!
+            appendUTF8(s, to: &out)
             return k + 1
         default:
             let next = String(decoding: Bytes(rebasing: b[i..<(i + 1 + characterLength(at: i + 1))]), as: UTF8.self)
@@ -641,9 +642,7 @@ struct Parser {
                 )
             }
         }
-        let value = String(decoding: out, as: UTF8.self)
-        try checkLength(value, start, .stringTooLong)
-        let v = HausValue.string(value)
+        let v = HausValue.string(String(decoding: out, as: UTF8.self))
         return (v, keep ? Node(v) : nil)
     }
 
@@ -710,11 +709,6 @@ struct Parser {
             i += 2
         }
         pos = i + 1
-        if i - start - 2 > limits.maxStringLength {
-            throw fail(
-                start, .stringTooLong,
-                "a byte string of \(i - start - 2) characters, more than the limit of \(limits.maxStringLength)")
-        }
         let v = HausValue.bytes(out)
         return (v, keep ? Node(v, text: Array(b[start..<pos])) : nil)
     }
@@ -776,8 +770,9 @@ struct Container {
             values.append(v)
         }
         guard let n, let node else { return }
-        last = isRecord ? Item(field: key, start, n, &gap) : Item(start, node: n)
-        node.items.append(last!)
+        let item = isRecord ? Item(field: key, start, n, &gap) : Item(start, node: n)
+        node.items.append(item)
+        last = item
     }
 
     /// Its value and node, once its closer is read.
@@ -809,6 +804,6 @@ struct Container {
 func describeCharacter(at i: Int, in b: Bytes) -> String {
     guard i < b.count else { return "end of input" }
     let c = scalar(at: i, in: b)
-    if needsEscape(c) || c == 0x20 || c == 0xFEFF { return codePointName(c) }
-    return "'\(Character(Unicode.Scalar(c)!))'"
+    guard !needsEscape(c), c != 0x20, c != 0xFEFF, let character = Unicode.Scalar(c) else { return codePointName(c) }
+    return "'\(Character(character))'"
 }

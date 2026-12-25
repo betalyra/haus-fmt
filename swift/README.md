@@ -25,7 +25,7 @@ Values are a `HausValue`, an enum of the six kinds of spec §1: `.number(HausNum
 
 Values are checked when they are built (spec §11), so every `HausValue` is a haus value: `try HausTag(name)` fails with `invalid-tag` unless `name` is `[A-Z][A-Za-z0-9_]*`, `try HausNumber("01")` with `invalid-number`, and `try HausRecord(fields)` with `duplicate-key`. A string literal is a tag too (`.tag("Shipped")`, `case .variant("Shipped", _)`), checked when it is made: a literal that isn't a tag stops the program, as a mistake in the code; use `HausTag(_:)` for tags from data.
 
-Values built in code are within the default limits (below) too: a container more than 256 levels deep is `nesting-too-deep`, and one written as more than 64 Mi values `too-many-nodes`, where it is built. Swift's arrays share their storage, so `x = [x, x]` repeated is small in memory and doubles written out: a part counts as often as it is written. A number, tag or record key over its limit is refused as well (`HausNumber("1e99999")` is `exponent-too-large`). The constructors throw, and one `try` covers a whole expression:
+Values built in code are within the default limits (below) too: a container more than 256 levels deep is `nesting-too-deep`, and one of more than 16 Mi characters written out `text-too-long`, where it is built. Swift's arrays share their storage, so `x = [x, x]` repeated is small in memory and doubles written out: a part counts as often as it is written. A number over its limits is refused as well (`HausNumber("1e99999")` is `exponent-too-large`). The constructors throw, and one `try` covers a whole expression:
 
 ```swift
 let items = try HausValue.array(rows)                                               // rows: [HausValue]
@@ -34,6 +34,8 @@ let point = try HausValue.tag("Point", 1, 2)                                    
 ```
 
 There are no array or dictionary literals of values: a literal can't throw, and `data` read from a request may be 256 levels deep already.
+
+Two cases of the enum can't throw either: `.string(text)` and `.bytes(data)` make a value of a text of any length. One over the text limit is refused by the first container it is put in, by an encoder with a schema and by `checkValue`; `try .string(text, limits: Limits())` checks it where it is built. Every constructor takes `limits:`, for a program whose readers accept more than the defaults, or less; a part keeps the limits it was built with, and a container counts its length and depth.
 
 ## Equality: code points, not canonical equivalence
 
@@ -71,11 +73,11 @@ do {
 
 ## Limits
 
-`parseAll(text, limits: Limits(maxDepth: 64))` sets limits (spec §7); the defaults are the spec's: depth 256, 1000 characters per number literal (and so 829 hex digits), exponents up to ±6144, 16 Mi characters per string, key, tag or byte string (counted on the value, after escapes; for a byte string, between the quotes), and 64 Mi characters per top-level value of a stream (`maxValueLength`, which only the stream reader applies: it bounds the reader's memory, while `parseAll` already holds the whole text).
+`parseAll(text, limits: Limits(maxDepth: 64))` sets limits (spec §7); the defaults are the spec's: depth 256, 1000 characters per number literal (and so 829 hex digits), exponents up to ±6144, and the text limit, `maxTextLength`, 16 Mi characters. That one limit bounds every length (`text-too-long`): of a text given whole, haus or JSON, of each value of a stream and each line of JSON Lines, of a value built in code as it is written out, and of formatted text. A string, key, tag or byte string has no limit of its own. A text is counted before it is parsed.
 
-`maxDepth` can be at most `Limits.maxSupportedDepth`, 256, the spec's minimum and the default; a larger limit is rejected with the code `unsupported-depth`. The parser, the JSON reader, the one-line writers (compact, minimised, canonical form, self-describing JSON), the value checker and equality don't recurse. The pretty writer, decoding with a schema, the Codable coders and releasing a value recurse once per level, and each handles the deepest value within 512 KiB of stack, the size of the threads of Swift's concurrency pool, in a debug build too (self-describing JSON takes up to 4·d + 2 JSON levels for d levels, spec §16). A value built in code is no deeper than 256 levels either, so releasing one, which Swift does recursively, one call per level, fits any stack. Only secrets nested in secrets, which are no levels, can go deeper: `value.release()` releases such a value a level at a time (its parts shared with other values are left to them). `description` (and so `print` and interpolation), hashing and `==` don't recurse.
+`maxDepth` can be at most `Limits.maxSupportedDepth`, 256, the spec's minimum and the default; a larger limit is rejected with the code `unsupported-depth`. The parser, the JSON reader, the one-line writers (compact, minimised, canonical form, self-describing JSON), the value checker and equality don't recurse. The pretty writer, decoding with a schema, the Codable coders and releasing a value recurse once per level, and each handles the deepest value within 512 KiB of stack, the size of the threads of Swift's concurrency pool, in a debug build too (self-describing JSON takes up to 4·d + 2 JSON levels for d levels, spec §16). A value built in code is no deeper than 256 levels either, so releasing one, which Swift does recursively, one call per level, fits any stack. `description` (and so `print` and interpolation), hashing and `==` don't recurse.
 
-The writers of values (`stringify` and `stringifyAll` in every layout, `toHausJSON`, `toHausJSONLines`, schema-based JSON) check every limit of theirs that a value can break: the depth (a record payload `Tag { … }` is one level, an empty container a level), the length of each string, key, tag and byte string (two characters a byte), the number and exponent limits, and `maxNodes`, the values written for one top-level value (default 64 Mi). With the default limits only the length of a string or byte string is left to check, as every other limit is met when a value is built. `checkValue(value, limits:)` checks a value as the writers do. `canonical`, `hash` and `hashAll` take `limits:` too, and apply only `maxNodes`, which no value built in code is over by default.
+A value that exists is written, whatever limits it was built with (spec §11): `canonical`, `hash`, `hashAll`, `toHausJSON`, `toHausJSONLines` and the compact and minimised layouts have no errors, and `stringify` fails only in the pretty layout, when its indented text is over the text limit of the options. `checkValue(value, limits:)` says whether a reader with other limits reads the value back.
 
 Duplicate keys are found in linear time whatever the keys: the keys of a small record are compared only when a cheap sketch of them (length, first and last byte) matches, those of a larger one are chained by a cheap hash of their length and first and last eight bytes, and a chain that grows long, as only keys made to collide do, switches the record to Swift's `Hasher`, which is seeded at random per process (unless `SWIFT_DETERMINISTIC_HASHING` is set).
 
@@ -93,13 +95,19 @@ reader.finish()
 while let value = try reader.next() { handle(value) } // stream-truncated if the last value has no comma
 ```
 
-`HausValues(chunks, strict: true)` is the same as an `AsyncSequence` over an `AsyncSequence` of byte chunks. Whatever the chunks, the reader gives what parsing the whole input gives, with the same error codes and positions. A value is given as soon as the comma after it is read, and an error after the values before it, an error of the source of the chunks too. UTF-8 is checked as each chunk arrives, so a reader never holds more than one value (at most `maxValueLength`) and one chunk. `push` after `finish` is a mistake in the program and stops it. `strict` requires a comma after the last value, so that a stream cut off after a complete-looking value is an error.
+`HausValues(chunks, strict: true)` is the same as an `AsyncSequence` over an `AsyncSequence` of byte chunks. Whatever the chunks, the reader gives the same values and the same first error, with positions in the whole input. A value is given as soon as the comma after it is read, and an error after the values before it, an error of the source of the chunks too. A line break in a `"…"` string, text after an opening `"""` and a bracket that doesn't match end a value where they are, without waiting for its comma. UTF-8 is checked as each chunk arrives, and `maxTextLength` bounds each value, so a reader called as above never holds more than the text of one value and one chunk. `push` after `finish` is a mistake in the program and stops it. `strict` requires a comma after the last value, so that a stream cut off after a complete-looking value is an error.
 
 ## Formatting
 
-`format(text, FormatOptions(layout: .pretty))` rewrites text in one of the three layouts of spec §11: `.pretty` keeps comments and blank lines, `.compact` writes one item per line, and `.minimised` drops the whitespace between tokens. Numbers, byte strings and `"…"` strings keep their spelling. `indent` (default 2) and `width` (default 80) are the options of the pretty layout. `stream` (default `false`) says the file is a stream, in every layout: a single item gets a comma after it too, so a log with one entry so far keeps the comma the next one is appended after; a file of several items, or of none, is written the same either way. `hasComments(text)` tells a tool that rewrites files in place in the compact or minimised layout whether it would drop comments.
+`format(text, FormatOptions(layout: .pretty))` rewrites text in one of the three layouts of spec §11: `.pretty` keeps comments and blank lines, `.compact` writes one item per line, and `.minimised` drops the whitespace between tokens. Numbers, byte strings and `"…"` strings keep their spelling. `indent` (default 2, at most 16) and `width` (default 80) are the options of the pretty layout. The result has the text limit of the options, with `stream` each item of it: a deeply nested text can be many times longer indented. `stream` (default `false`) says the file is a stream, in every layout: a single item gets a comma after it too, so a log with one entry so far keeps the comma the next one is appended after; a file of several items, or of none, is written the same either way. `hasComments(text)` tells a tool that rewrites files in place in the compact or minimised layout whether it would drop comments.
 
 `stringify(value, options)` and `stringifyAll(values, options)` write values built in code: numbers normalized, byte strings in lowercase hex, strings with the fewest escapes. `stringifyAll` writes a file: one value alone, more as a stream with a comma after every value, and with `FormatOptions(stream: true)` a comma after a single value too (`stringify` writes one value and ignores the option). A value's `description` is its compact layout.
+
+Every writer has a form that writes in pieces of UTF-8, without holding the whole text: `format`, `stringify`, `stringifyAll`, `canonical`, `toHausJSON`, `toHausJSONLines` and `SchemaType.toJSON` with `to:`, a closure that takes `[UInt8]`:
+
+```swift
+try stringifyAll(values, FormatOptions(layout: .compact)) { try file.write(contentsOf: $0) }  // file: a FileHandle
+```
 
 ## JSON
 
@@ -107,7 +115,7 @@ The three JSON forms of spec §16, with numbers kept exact:
 
 ```swift
 let v = try importJSON(#"{"total": 19.90, "paid": true}"#)  // { total: 19.90, paid: True }: any JSON (§16.1)
-let text = try toHausJSON(v)                                 // {"_haus":1,"_value":{"_rec":{…}}}: every haus value (§16.2)
+let text = toHausJSON(v)                                     // {"_haus":1,"_value":{"_rec":{…}}}: every haus value (§16.2)
 let back = try fromHausJSON(text)                            // the same value
 ```
 
@@ -115,7 +123,9 @@ Readers take I-JSON: duplicate member names are `duplicate-key`, unpaired surrog
 
 ## Schemas
 
-Reading files and compiling are two steps (spec/packages.md §2). `HausSources.read(path, root:)` reads a schema file (spec §14) and the files its relative imports reach; `HausSchema.compile(sources)` resolves its imports, the standard modules `std/time` and `std/uuid`, those files and schema packages (§13.3), and reads no file. Every rule of §13.3 and §14 is checked when it compiles, so a type decodes in time linear in the input. `HausSchema(parsing:)` compiles a schema given as text.
+Reading files and compiling are two steps (spec/packages.md §2). `HausSources.read(path, root:)` reads a schema file (spec §14) and the files its relative imports reach; `HausSchema.compile(sources)` resolves its imports, the standard modules `std/time` and `std/uuid`, those files and schema packages (§13.3), and reads no file. Every rule of §13.3 and §14 is checked when it compiles, so a type decodes in time linear in the input, whatever the schema (spec §15, "The cost of decoding"). `HausSchema(parsing:)` compiles a schema given as text.
+
+Loading is bounded too (spec §14, "The compiled schema and its cost"): each type is made once, and what a schema costs to load is counted before the work is done. Past 2²⁴ for all its files it is `schema-too-large`, and a rule that takes too much for one value, or for one character, is `rule-too-large`. `HausSchema.compileReport(sources)` gives the costs, a line each, for comparing implementations. `schema.warnings` are those of the entry file, at most 200 for all files together (`warningsLeftOut` counts the others); `schema.files` has every file the schema is made of, imported ones too, with its own warnings.
 
 Packages are values (`HausPackage`), given with the sources: `sources.with(package:)`. The official packages, `@haus-fmt/money`, `@haus-fmt/geo` and `@haus-fmt/net`, are built in (`HausPackage.money`, `.geo`, `.net`), their rules in their schemas, and part of every compile; a package given with an official name must be byte for byte the built-in one (`duplicate-package`). Others come from wherever the program has them: `HausPackage.read(dir)` reads a package's directory, `HausPackage.read(folder:)` a folder of packages (a subdirectory whose manifest can't be read is skipped, and named when an import isn't found), `read(_:in:)` and `read(folder:in:)` a read-only file tree, such as a SwiftPM resource bundle (`Bundle.module`, so a Swift package can publish schema packages as resources), and `HausPackage(manifest:schema:)` takes the two texts from anywhere. A tree follows no links. A package given by its directory is used instead of one with its name found in a folder; any other two packages with one name and other texts are `duplicate-package`. `with(dependencies:)` makes a bundle: a package with the packages its schema imports. Nothing is ever searched for: not `node_modules`, not a global place, not the network.
 
@@ -125,17 +135,24 @@ Relative imports stay inside the build's root (`import-outside-root`): by defaul
 let acme = try HausPackage.read("schemas/acme", in: Bundle.module)
 let schema = try HausSchema.compile(HausSources.read("order.schema.haus", root: ".").with(package: acme))
 let order = try schema.type("Order")
-let decoded = try order.decode(try parse(text))  // the value an encoder writes back (§15)
-let json = try order.toJSON(decoded)             // schema-based JSON (§16.3)
+let decoded = try order.decode(parse(text))  // a DecodedValue: what an encoder writes back (§15), secrets hidden
+let value = decoded.value                    // its HausValue, if it holds no secret
+let json = try order.toJSON(decoded)         // schema-based JSON (§16.3)
 ```
 
 ### Rules
 
-Types have rules, written in the rule language beside them in their schema files (spec/rules.md): an application's own files, a package's `schema.haus`, the official packages and the standard modules. One engine checks them all, always: on every value of the type that is decoded, checked (`SchemaType.check`) or encoded, in schema-based JSON too, on the value the schema decoded, before any codec, so no codec makes a value pass a rule or fail one. `Money(19.90, Bitcoin)` is `rule-rejected` at `$[1]`, with the error's `type` `@haus-fmt/money@1#Currency` and the rule's message, and a `BBox` whose `LatLng`s a codec reshapes is still checked on the decoded `LatLng`s. Encoding a value a rule rejects is `cannot-encode`; inside a `Secret` either is `invalid-secret`. A program can't turn a rule off or replace it: for another definition, write a type of your own with its own rule. Loading a schema's patterns is bounded (spec/rules.md §7.8, §9.6): a use costs `N + P × (P + R)`, the uses of every file a compile loads (std/time's, std/uuid's and the packages' included, each file once) cost at most 2²⁴ together, past that `rule-too-large`, and each use loads in row operations within its cost. A package whose manifest still has the `rules` field of draft 0.2 is `package-manifest` where an import reaches it.
+Types have rules, written in the rule language beside them in their schema files (spec/rules.md): an application's own files, a package's `schema.haus`, the official packages and the standard modules. One engine checks them all, always: on every value of the type that is decoded, checked (`SchemaType.check`) or encoded, in schema-based JSON too, on the value the schema decoded, before any codec, so no codec makes a value pass a rule or fail one. `Money(19.90, Bitcoin)` is `rule-rejected` at `$[1]`, with the error's `type` `@haus-fmt/money@1#Currency` and the rule's message, and a `BBox` whose `LatLng`s a codec reshapes is still checked on the decoded `LatLng`s. Encoding a value a rule rejects is `cannot-encode`; inside a `Secret` either is `invalid-secret`. A program can't turn a rule off or replace it: for another definition, write a type of your own with its own rule. A package whose manifest still has the `rules` field of draft 0.2 is `package-manifest` where an import reaches it.
 
 std/time's types are built in (spec §15): their strings are checked with the rules of `spec/std/time.schema.haus`, and one a rule rejects is `invalid-time` at the string (`$.on[0]`), not `rule-rejected`. `std/uuid` (`import std/uuid (Uuid)`) is a standard module like any schema: lowercase RFC 9562 text, `rule-rejected` with the type `std/uuid#Uuid`. The former package `@haus-fmt/uuid` is gone; importing it, with no package of that name given, is `import-not-found` with a message that says to import `std/uuid`.
 
-Errors have a code and the place of the failing value, `$.items[2].price`. `checkTime("Date", "2026-02-30")` checks a std/time text by its rule, and `Secret<T>` holds a value that is never printed. Decoding into a `HausValue` gives a `Secret` type's value as `.secret(Secret<HausValue>)`, hidden: `stringify`, `canonical` and hashing refuse it (`cannot-encode`), unless `FormatOptions.revealSecrets` asks the writers for it; `SchemaType.encode`, `toJSON`, `toJSONLines` and the typed `encode`, `stringify` and `toJSON` refuse a secret too (`cannot-encode`, at the secret, spec §15) unless you pass `revealSecrets: true` (`stringify`: `FormatOptions.revealSecrets`), when they write it in full. A `Secret` is written only by the schema's encoder: Foundation's `JSONEncoder` fails on it.
+Errors have a code and the place of the failing value, `$.items[2].price`. A message cuts a key longer than 40 characters; `error.path` has it whole. `checkTime("Date", "2026-02-30")` checks a std/time text by its rule.
+
+### Secrets
+
+A `Secret` is no haus value (spec §15), so what a schema decodes is a `DecodedValue`: it prints each secret as `<redacted>`, gives its `HausValue` only when it holds none (`value`) or when you ask for it with the secrets (`reveal()`), and names their places (`secretPaths`). `decoded["key"]` and `decoded[0]` are its parts, hidden the same way. In Swift types, `Secret<T>` holds a value that is never printed.
+
+`SchemaType.encode`, `toJSON`, `toJSONLines` and `stringify` refuse a secret (`cannot-encode`, at the secret) unless you pass `revealSecrets: true`, when they write it in full. Foundation's `JSONEncoder` fails on one. An error inside a `Secret` is `invalid-secret`, at the secret, and shows nothing of it; where a type that holds a secret is expected, the message for another value names only its kind, as the value may be the secret without its wrapper.
 
 ### Swift types
 
@@ -150,7 +167,7 @@ let order = try schema.decode(Order.self, from: text)     // the type named like
 let value = try schema.type("Order").encode(order)       // a HausValue the type accepts
 ```
 
-Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact; alias `HausDecimal`), `Bytes` `[UInt8]`, `std/uuid#Uuid` a Foundation `UUID` (lossless, written lowercase), `std/time` values their distinct `RawRepresentable` structs (`HausDate`, `HausTime`, `HausDateTime`, `HausInstant`, `HausZonedDateTime`, `HausDuration`, `HausYearMonth`, `HausTimeZone`), `Any` a `HausValue`. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`.
+Records are structs (or `[String: V]` for a `Map`), variants enums whose cases are the tags with a lowercase first letter (`Shipped` is `shipped`, `HTTPError` `httpError`), with the fields of a record case as labelled values and positional arguments as `_0`, `_1`. A payload-less closed variant can also be a `String` raw-value enum. `Maybe` is an `Optional`, integers any fixed-width integer (range checked, `out-of-range`), `Float64` a `Double`, `Decimal` a `HausNumber` (exact; alias `HausDecimal`), `Bytes` `[UInt8]`, `std/uuid#Uuid` a Foundation `UUID` (lossless, written lowercase), `std/time` values their distinct `RawRepresentable` structs (`HausDate`, `HausTime`, `HausDateTime`, `HausInstant`, `HausZonedDateTime`, `HausDuration`, `HausYearMonth`, `HausTimeZone`), `Any` a `HausValue`. A `DecodedValue` takes any type as it is, secrets hidden; a `HausValue` takes only one without a secret. An enum with a case `unknown(HausValue)` keeps the tags an open variant doesn't list; without it, they are `unknown-tag`.
 
 **Codecs** (§13.4, spec/packages.md §7) choose another Swift type for a named type, by its id, and are set on the compiled schema, which returns a new one. The library ships opt-in, documented-lossy codecs for Foundation's `Decimal` (`DecimalAsDecimal`) and `Date` (`InstantAsDate`):
 
@@ -183,17 +200,17 @@ A codec runs where a `Codable` type has a field of its `Host` type at a value of
 
 ```swift
 let v = try parse(#"Order { total: 19.90, id: 0xFF, "x-y": 1e+5 }"#)
-let text = try canonical(v) // Order{id:255,total:19.90,"x-y":1e5}
-let digest = try hash(v)    // SHA-256 of the canonical form, 64 hex digits
+let text = canonical(v) // Order{id:255,total:19.90,"x-y":1e5}
+let digest = hash(v)    // SHA-256 of the canonical form, 64 hex digits
 ```
 
-`hashAll(values)` hashes a whole file; the items of a stream are hashed one by one with `hash`. The hash is unkeyed: don't publish the hash of a document with private content (spec §9). Every value has a canonical form: the three fail only for a value written as more than `limits.maxNodes` values (`too-many-nodes`, spec §12), and take no other limit.
+`hashAll(values)` hashes a whole file; the items of a stream are hashed one by one with `hash`. The hash is unkeyed: don't publish the hash of a document with private content (spec §9). Every value has a canonical form, however long: the three never fail.
 
 `hash` and `hashAll` use CryptoKit, so they exist where CryptoKit does (Apple platforms). On Linux, `canonical` gives the bytes to hash with a SHA-256 of your choice.
 
 ## Concurrency
 
-The package builds in the Swift 6 language mode, and the types you share are `Sendable`: values, `Limits`, `FormatOptions`, `HausError`, `HausSchema` and `SchemaType`. A schema doesn't change once built, so tasks can share one; a `StreamReader` is a value, one per stream.
+The package builds in the Swift 6 language mode, and the types you share are `Sendable`: values, decoded ones too, `Limits`, `FormatOptions`, `HausError`, `HausSchema` and `SchemaType`. A schema doesn't change once built, so tasks can share one; a `StreamReader` is a value, one per stream.
 
 ## Development
 
@@ -206,4 +223,4 @@ swift format -i --configuration .swift-format -r Sources Tests ../fuzz/swift-run
 
 The rules suite (`../test-suite/rules`) runs the batch runner of the rule language, `haus-rule-runner` (spec/rules.md Appendix A), on every rule file and case. The differential fuzzers (`../fuzz`) run the Swift parser, stream reader, canonical form and formatters against the other bindings and the Lean reference parser, through [`../fuzz/swift-runner`](../fuzz/swift-runner).
 
-Byte scanning lives in [`Sources/Haus/Scan.swift`](Sources/Haus/Scan.swift), shared by the parser and the writers: the classes of bytes, the characters a string can't hold raw (named code-point ranges and the UTF-8 lead bytes they start with), plain ASCII skipped eight bytes at a time, and the sketch, cheap hash and comparison of record keys. The writers of one-line text (compact, minimised, canonical form, self-describing JSON) and the value checker share one walk without recursion, [`Sources/Haus/Walk.swift`](Sources/Haus/Walk.swift), each with its own spelling.
+Byte scanning lives in [`Sources/Haus/Scan.swift`](Sources/Haus/Scan.swift), shared by the parser and the writers: the classes of bytes, the characters a string can't hold raw (named code-point ranges and the UTF-8 lead bytes they start with), plain ASCII skipped eight bytes at a time, and the sketch, cheap hash and comparison of record keys. The writers of one-line text (compact, minimised, canonical form, self-describing JSON) share one walk without recursion, [`Sources/Haus/Walk.swift`](Sources/Haus/Walk.swift), each with its own spelling, and every writer puts its text into an `Output` ([`Sources/Haus/Output.swift`](Sources/Haus/Output.swift)), in memory or in pieces into a sink, which counts the text limit.

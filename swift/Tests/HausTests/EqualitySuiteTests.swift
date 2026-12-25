@@ -12,7 +12,7 @@ struct EqualitySuiteTests {
         let a: HausValue
         let b: HausValue
         let equal: Bool
-        var testDescription: String { "\((try? canonical(a)) ?? "?") \((try? canonical(b)) ?? "?")" }
+        var testDescription: String { "\(canonical(a)) \(canonical(b))" }
     }
 
     static let cases: [Case] = {

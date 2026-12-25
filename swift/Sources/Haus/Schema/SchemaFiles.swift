@@ -267,7 +267,7 @@ private func readChecked(_ seen: stat, limit: Int, _ openFile: () -> Int32) -> O
     out.reserveCapacity(Int(info.st_size) + 1)
     var chunk = [UInt8](repeating: 0, count: 64 << 10)
     while out.count <= limit {
-        let n = chunk.withUnsafeMutableBytes { readBytes(fd, $0.baseAddress!, $0.count) }
+        let n = chunk.withUnsafeMutableBytes { b in b.baseAddress.map { readBytes(fd, $0, b.count) } ?? 0 }
         guard n >= 0 else { return .failed(systemError()) }
         if n == 0 { break }
         out += chunk[..<n]

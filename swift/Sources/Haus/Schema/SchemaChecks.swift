@@ -13,9 +13,8 @@ let preludeTypes: [String: Int] = [
 /// The attributes this version defines (spec §14).
 let definedAttributes: Set<String> = ["deprecated"]
 
-/// Checks a parsed file, and returns its warnings: attributes this version
-/// doesn't define.
-func checkSchemaFile(_ f: SchemaFile) throws(SchemaFailure) -> [SchemaFailure] {
+/// Checks a parsed file, and returns the attributes this version doesn't define.
+func checkSchemaFile(_ f: SchemaFile) throws(SchemaFailure) -> [Attribute] {
     var names = Set<String>()
     for d in f.types {
         guard names.insert(d.name).inserted else {
@@ -40,9 +39,12 @@ func checkSchemaFile(_ f: SchemaFile) throws(SchemaFailure) -> [SchemaFailure] {
     }
     for d in f.types { try checkParameters(d) }
     for d in f.types { try checkTypeExpr(d.type) }
-    var warnings: [SchemaFailure] = []
-    for attrs in allAttributes(f) { warnings += try checkAttributes(attrs) }
-    return warnings
+    var unknown: [Attribute] = []
+    for d in f.types {
+        try checkAttributes(d.attrs, &unknown)
+        try checkMemberAttributes(d.type, &unknown)
+    }
+    return unknown
 }
 
 func checkParameters(_ d: TypeDef) throws(SchemaFailure) {
@@ -59,7 +61,7 @@ func checkParameters(_ d: TypeDef) throws(SchemaFailure) {
 }
 
 func checkTypeExpr(_ t: TypeExpr) throws(SchemaFailure) {
-    if let s = t.spreads.first(where: { !isUpper($0.name.utf8.first!) }) {
+    if let s = t.spreads.first(where: { $0.name.utf8.first.map(isUpper) != true }) {
         throw SchemaFailure(
             s.pos, .rowParameter,
             "row parameters (...\(s.name)) aren't supported; spread a named type instead: ...UserEvent")
@@ -93,85 +95,75 @@ func checkTypeExpr(_ t: TypeExpr) throws(SchemaFailure) {
     for child in t.children { try checkTypeExpr(child) }
 }
 
-/// Every list of attributes in the file: of its types, fields and tags.
-func allAttributes(_ file: SchemaFile) -> [[Attribute]] {
-    var out: [[Attribute]] = []
-    for d in file.types {
-        out.append(d.attrs)
-        d.type.walk { t in
-            out += t.fields.map(\.attrs)
-            out += t.cases.map(\.attrs)
-        }
+/// Checks the attributes of the fields and tags in a type expression, in
+/// source order. It recurses only as deep as types nest.
+func checkMemberAttributes(_ t: TypeExpr, _ unknown: inout [Attribute]) throws(SchemaFailure) {
+    for a in t.args { try checkMemberAttributes(a, &unknown) }
+    for f in t.fields {
+        try checkAttributes(f.attrs, &unknown)
+        try checkMemberAttributes(f.type, &unknown)
     }
-    return out
+    for c in t.cases {
+        try checkAttributes(c.attrs, &unknown)
+        for p in c.payload { try checkMemberAttributes(p, &unknown) }
+    }
 }
 
 /// Checks the attributes of one type, field or tag: defined ones take the
-/// right arguments and are written once. Unknown ones are accepted, with a
-/// warning (spec §14).
-func checkAttributes(_ attrs: [Attribute]) throws(SchemaFailure) -> [SchemaFailure] {
-    var warnings: [SchemaFailure] = []
-    for (i, a) in attrs.enumerated() {
+/// right arguments and are written once. Unknown ones are accepted, and
+/// added to `unknown` (spec §14).
+func checkAttributes(_ attrs: [Attribute], _ unknown: inout [Attribute]) throws(SchemaFailure) {
+    var seen = Set<String>()
+    for a in attrs {
         guard definedAttributes.contains(a.name) else {
-            warnings.append(
-                SchemaFailure(a.pos, .unknownAttribute, "unknown attribute @\(a.name): this version of haus ignores it")
-            )
+            unknown.append(a)
             continue
         }
-        if attrs[..<i].contains(where: { $0.name == a.name }) {
+        guard seen.insert(a.name).inserted else {
             throw SchemaFailure(a.pos, .attributeTwice, "@\(a.name) is written twice here")
         }
-        if a.name == "deprecated" && deprecation(attrs) == nil {
+        var why = ""
+        if let first = a.args.first {
+            guard a.args.count == 1, case .string(let text) = first else {
+                throw SchemaFailure(
+                    a.pos, .attributeArguments,
+                    #"@deprecated takes at most one argument, a string: @deprecated("use email")"#)
+            }
+            why = text
+        }
+        if let c = unshowable(why) {
             throw SchemaFailure(
-                a.pos, .attributeArguments,
-                #"@deprecated takes at most one argument, a string: @deprecated("use email")"#)
+                a.pos, .attributeArguments, "the text of @deprecated holds \(codePointName(c.value)): \(notShown)")
+        }
+        if isTooLongText(why) {
+            throw SchemaFailure(
+                a.pos, .attributeArguments, "the text of @deprecated has more than \(maxTextLength) characters")
         }
     }
-    return warnings
 }
 
-/// The message of the first `@deprecated` among `attrs` ("" without one),
-/// or nil if it has other arguments than one string or none.
-func deprecation(_ attrs: [Attribute]) -> String? {
-    guard let a = attrs.first(where: { $0.name == "deprecated" }) else { return "" }
-    switch a.args.count {
-    case 0: return ""
-    case 1:
-        if case .string(let why) = a.args[0] { return why }
-        return nil
-    default: return nil
-    }
+/// The first `@deprecated` among checked attributes.
+func deprecation(_ attrs: [Attribute]) -> Deprecation? {
+    guard let a = attrs.first(where: { $0.name == "deprecated" }) else { return nil }
+    if case .string(let why)? = a.args.first { return Deprecation(why: why) }
+    return Deprecation(why: "")
 }
 
-/// Whether `attrs` mark something deprecated.
-func isDeprecated(_ attrs: [Attribute]) -> Bool { attrs.contains { $0.name == "deprecated" } }
+/// The most characters of a text that messages show whole: a rule's `by` and
+/// `otherwise`, and that of `@deprecated` (spec/rules.md §4.1).
+let maxTextLength = 512
 
-/// `@deprecated`, with its message, if `attrs` have one.
-func deprecated(_ attrs: [Attribute]) -> Deprecation? {
-    isDeprecated(attrs) ? Deprecation(why: deprecation(attrs) ?? "") : nil
+func isTooLongText(_ text: String) -> Bool {
+    text.utf8.count > maxTextLength && codePoints(in: text.utf8) > maxTextLength
 }
 
-/// Warnings about uses of the file's deprecated types outside deprecated
-/// types, once where each is written (spec §14), spreads included.
-func deprecatedUses(_ f: SchemaFile) -> [SchemaFailure] {
-    let deprecatedTypes = Dictionary(
-        f.types.filter { isDeprecated($0.attrs) }.map { ($0.name, deprecation($0.attrs) ?? "") },
-        uniquingKeysWith: { a, _ in a })
-    guard !deprecatedTypes.isEmpty else { return [] }
-    var out: [SchemaFailure] = []
-    func use(_ name: String, _ pos: Int) {
-        guard let why = deprecatedTypes[name] else { return }
-        out.append(
-            SchemaFailure(pos, .deprecated, why.isEmpty ? "\(name) is deprecated" : "\(name) is deprecated: \(why)"))
-    }
-    for d in f.types where deprecatedTypes[d.name] == nil {
-        d.type.walk { t in
-            if let name = t.name { use(name, t.pos) }
-            for s in t.spreads { use(s.name, s.pos) }
-        }
-    }
-    return out
+/// The first character of such a text that it must not hold.
+func unshowable(_ text: String) -> Unicode.Scalar? {
+    text.unicodeScalars.first { needsEscape($0.value) }
 }
+
+/// Why a text must not hold such a character.
+let notShown = "messages show it as it is, so it has no control or bidirectional character, U+2028 or U+2029"
 
 /// Why the version of a package import (`@org/name@1.1`) isn't a major
 /// version, `@N` without leading zeros (spec §13.3), or nil.

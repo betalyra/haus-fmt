@@ -39,47 +39,26 @@ public func checkTime(_ type: String, _ text: String) throws(HausError) {
 /// Why `text` isn't a valid value of the std/time type `type` (its rule's
 /// message), or nil if it is.
 func timeError(_ type: String, _ text: String) -> String? {
-    let time = standardTime
-    guard let clause = time.clauses.first(where: { $0.name == type })?.clause else {
+    guard let rule = standardTime.first(where: { $0.name == type })?.rule else {
         return "\(type) is not a std/time type"
     }
-    do throws(RuleRejection) {
-        try time.rules.checkString(clause, text)
-        return nil
-    } catch {
-        return "\(quoteForMessage(text)) is not a valid \(type): \(error.message)"
-    }
+    return rule.rejection(of: text, tag: type).map { "\(quoteForMessage(text)) is not a valid \(type): \($0)" }
 }
 
-/// The load cost of std/time's patterns (spec/rules.md §7.8; 75,543): a
-/// schema that imports std/time counts it once.
-var standardTimeCost: Int { standardTime.cost }
-
-/// std/time's rules, compiled once, the clause of each type, and the load cost of its patterns.
-private struct StandardTime: Sendable {
-    let rules: CompiledRules
-    let clauses: [(name: String, clause: CompiledClause)]
-    let cost: Int
-}
-
-private let standardTime: StandardTime = {
+/// The rules of std/time's types, compiled once.
+private let standardTime: [(name: String, rule: CompiledRule)] = {
     let text = Array(timeSchema.utf8)
     do throws(HausError) {
         let loader = SchemaLoader(
             options: HausSchema.Options(), sources: HausSources(bytes: text),
             registry: try PackageRegistry(given: [], files: SchemaFiles(root: "/")))
-        try loader.load(text, path: nil, id: "std/time", isPackage: true, origin: nil)
-        try loader.evaluateAll()
-        try loader.compileRules()
-        let unit = loader.units[0]
-        guard let rules = unit.rules else { fatalError("std/time has no rules") }
-        let clauses = timeTypes.map { name in
-            guard let d = unit.own[name], let clause = rules.types[d]?.clauses[name] else {
+        try loader.run(text, path: nil)
+        return timeTypes.map { name in
+            guard let d = loader.units[0].own[name], let rule = loader.template(.init(unit: 0, def: d)).rule else {
                 fatalError("std/time has no rule for \(name)")
             }
-            return (name, clause)
+            return (name, rule)
         }
-        return StandardTime(rules: rules, clauses: clauses, cost: loader.loadCost)
     } catch {
         fatalError("std/time doesn't compile: \(error)")
     }
