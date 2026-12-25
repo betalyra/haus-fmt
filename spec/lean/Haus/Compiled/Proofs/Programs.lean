@@ -106,12 +106,13 @@ theorem keys_str {D : FileSt} {ls : List ELit} {key : List (Bool × DNum × Nat)
 
 /-- Looking a value up in a set is trying every literal of it (rules.md §7.4). -/
 theorem set_plain {D : FileSt} (hD : TabsOk D) {ls : Array ELit} {i : Nat} (hs : HasSet D ls i) {get : Nat → V} {a : Nat}
-    (ha : VOk D (get a)) : (Op.set a i).run D.psets get = .bool (ls.toList.any (get a).plain.isLit) := by
+    (ha : VOk D (get a)) : (Op.set a i ls.size).run D.psets get = .bool (ls.toList.any (get a).plain.isLit) := by
   obtain ⟨S, key, h1, h2, h3⟩ := hs
-  simp only [Op.run, h1]
+  have hk : lookupSteps ls.size = lookupSteps key.length := by rw [← h3.length, Array.length_toList]
+  simp only [Op.run, h1, hk]
   congr 1
   rw [Bool.eq_iff_iff, List.any_eq_true]
-  have ints : ∀ n, S.ints.contains n = true ↔ ∃ x, ELit.num x ∈ ls.toList ∧ x.dnum.int? = some n := by
+  have ints : ∀ n, S.ints.has (lookupSteps key.length) n = true ↔ ∃ x, ELit.num x ∈ ls.toList ∧ x.dnum.int? = some n := by
     intro n
     rw [h2.ints]
     constructor
@@ -120,7 +121,7 @@ theorem set_plain {D : FileSt} (hD : TabsOk D) {ls : Array ELit} {i : Nat} (hs :
     · rintro ⟨x, a, b⟩
       obtain ⟨i, h4⟩ := (keys_num h3 x.dnum).mpr ⟨x, a, rfl⟩; exact ⟨_, i, h4, b⟩
   have nums : ∀ {v : V}, (∀ s, v.isLit (.str s) = false) → ∀ n : Option Int, (∀ d, v.isLit (.num d) = true ↔ ∃ k, n = some k ∧ d.dnum.int? = some k) →
-      ((match n with | some n => S.ints.contains n | none => false) = true ↔ ∃ x ∈ ls.toList, v.isLit x = true) := by
+      ((match n with | some n => S.ints.has (lookupSteps key.length) n | none => false) = true ↔ ∃ x ∈ ls.toList, v.isLit x = true) := by
     intro v h4 n h5
     cases n with
     | none =>
@@ -155,7 +156,7 @@ theorem set_plain {D : FileSt} (hD : TabsOk D) {ls : Array ELit} {i : Nat} (hs :
         have : s = s' := by simpa [V.isLit] using h5
         subst this
         have : ∃ i, D.strIds[s]? = some i := by
-          clear h2 h1 h5 ints
+          clear h2 h1 h5 nums ints hk
           generalize ls.toList = l at h3 h4
           induction h3 with
           | nil => cases h4
@@ -241,12 +242,20 @@ def Prog.lit (P : Prog) (a : Nat) : Option Int :=
   | .num _, some (.lit n _) => n
   | _, _ => none
 
+/-- What an operation says of its operand: its set is one of the file, and `len` counts characters just when it is of an argument. -/
+def OpOk (D : FileSt) (P : Prog) : Op → Prop
+  | .set _ s _ => ∃ S, D.psets[s]? = some S
+  | .len a arg => arg = P.isArg a
+  | .cmp _ a b u => u = (P.isU64 a || P.isU64 b)
+  | .range a _ _ u => u = P.isU64 a
+  | _ => True
+
 /-- What is known of the value `i` is made from what it is and from its operands. -/
 def InfoOk (D : FileSt) (P : Prog) (i : Nat) (v : VInfo) : Prop :=
   match v.key with
   | .op o => (∀ a ∈ o.operands, a < i) ∧ v.iv = o.interval P.iv P.lit ∧
       v.const = (if o.operands.all fun a => (P.const a).isSome then some (o.run D.psets fun a => (P.const a).getD .absent) else none) ∧
-      v.origin = (o.origin fun a => P.vals[a]!.origin) ∧ ∀ a s, o = .set a s → ∃ S, D.psets[s]? = some S
+      v.origin = (o.origin fun a => P.vals[a]!.origin) ∧ OpOk D P o
   | .num d => v.iv = d.int?.map Iv.point ∧ v.const = some (.lit d.int? d) ∧ v.origin = none
   | .str id => v.iv = none ∧ v.origin = none ∧ ∃ s, D.strs[id]? = some (s, s.length) ∧ v.const = some (.tlit id s s.length)
   | .arg _ | .cap _ => v.const = none
@@ -401,7 +410,7 @@ theorem add_prog {D : FileSt} {P : Prog} {v : VInfo} (h : ProgOk D P) (hv : P.id
       · next o ho =>
         obtain ⟨h1, h2, h3, h4, h5⟩ := hw
         have e : ∀ a ∈ o.operands, (P.vals.push v)[a]! = P.vals[a]! := fun a ha => old (Nat.lt_of_lt_of_le (h1 a ha) hi)
-        refine ⟨h1, h2.trans ?_, h3.trans ?_, h4.trans ?_, h5⟩
+        refine ⟨h1, h2.trans ?_, h3.trans ?_, h4.trans ?_, ?_⟩
         · cases o <;> simp only [Op.operands, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at e <;>
             try (first | rfl | (simp only [Op.interval, Prog.iv, Prog.lit, e]; done))
           rename_i op _ _
@@ -414,6 +423,8 @@ theorem add_prog {D : FileSt} {P : Prog} {v : VInfo} (h : ProgOk D P) (hv : P.id
           rw [e1, e2]; rfl
         · cases o <;> simp only [Op.operands, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at e <;>
             simp only [Op.origin, e]
+        · cases o <;> simp only [Op.operands, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at e <;>
+            simp only [OpOk, Prog.isArg, Prog.isU64, e] at h5 ⊢ <;> exact h5
       all_goals exact hw
     refine ⟨⟨fun k i => ?_, fun i w hw => ?_, fun hu i w o hw ho => ?_⟩, hle, rfl, v, by simp, rfl, fun _ => rfl⟩
     · dsimp only
@@ -463,12 +474,12 @@ theorem Prog.op_new {sets : Array PSet} {P : Prog} {o : Op} (h : P.ids[Key.op o]
       | none => P).add (P.made sets o) := by
   unfold Prog.op
   rw [Std.HashMap.get?_eq_getElem?, h]
-  simp only [← Array.getElem!_eq_getD]
+  simp only
   rfl
 
 /-- An operation: checked once, when the program first has it; a shared one was checked then. -/
 theorem op_prog {D : FileSt} {P P' : Prog} {o : Op} {r : Nat} (h : ProgOk D P) (ho : ∀ a ∈ o.operands, a < P.vals.size)
-    (hs : ∀ a s, o = .set a s → ∃ S, D.psets[s]? = some S) (ha : P.op D.psets o = (r, P')) :
+    (hs : OpOk D P o) (ha : P.op D.psets o = (r, P')) :
     ProgOk D P' ∧ P.Le P' ∧ (∃ w, P'.vals[r]? = some w ∧ w.key = .op o) ∧ (P'.unfit = none ↔ P.unfit = none ∧ IvFits (P'.iv r)) := by
   cases hi : P.ids[Key.op o]? with
   | some i =>

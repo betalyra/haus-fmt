@@ -151,7 +151,10 @@ theorem kindClause_means {env : Env} {callN : String → List Inl → Inl} {c : 
     obtain ⟨⟨k, floats⟩, t1, h1, h2⟩ := bind_ok h
     obtain ⟨g1, g2, g3, g4, g5⟩ := bindArgs_ok (L := []) (k := {}) (fl := {}) ⟨rfl, .nil, by simp⟩ (by simp) (by simp) h1
     simp only [List.nil_append, List.length_nil, Nat.zero_add] at g2 g3 g4 g5
+    obtain ⟨_, t2, hk, h2⟩ := bind_ok h2
+    have hk := tick_ok hk
     rw [← g1] at hM ⊢
+    rw [← hk] at hM ⊢
     obtain ⟨a1, a2, a3, new, a4, a5, a6⟩ := kindConds_ok (nA := bs.toList.length) g4 hM g2 g3 (fun j hj hlt => by
       rw [g2.size, List.length_map] at hlt; omega) h2
     have a4 : items.toList = new := by simpa using a4
@@ -197,6 +200,7 @@ def ClauseMeans (D : FileSt) (callN : String → List Inl → Inl) (sc : SClause
     (names ++ ms.flatMap fun m => m.caps.map (·.2.2)).Nodup ∧ (∀ arg bd chs caps msg, MItem.is arg bd chs caps msg ∈ ms → ∃ a, a < names.length ∧ arg = names[a]!) ∧
     ∀ {Ms : Array Matcher} {takes : (Nat → Option Nat) → Takes} {cl : RClause} {t1 t2 : LoadSt FileSt}, finish sc.st sc.out Ms sc.named takes t1 = .ok cl t2 →
       ∃ place : Nat → Nat, cl.takes = takes (fun v => if (placesRead cl.items cl.init.size)[place v]! then some (place v) else none) ∧ cl.ops = sc.st.ops ∧
+        (cl.names = names.length ∧ (names.length = 0 → Quiet cl)) ∧
         (∀ j, j < names.length → place sc.named[j]! < cl.init.size ∧ cl.init[place sc.named[j]!]! = .absent) ∧
         (∀ j, j < names.length → place sc.named[j]! = j) ∧
         ∀ {sets : Array PSet}, (∀ (i : Nat) T, D.psets[i]? = some T → sets[i]? = some T) → ∀ (ρ : String → V) (vs : Array V),
@@ -270,14 +274,15 @@ theorem mean_names {κ : String → Kind} {may : String → Bool} {env : Env} : 
 theorem sizeClause_means {env : Env} {callN : String → List Inl → Inl} {tdOff : Nat} {kc : KClause} {sc : SClause} {t t' : LoadSt FileSt} (ht : t.data = D)
     (hp : PatsOk D call str env.pats) (hk : KcOk D call str callN kc)
     (hb : ∀ b ∈ kc.binds, b.kind = .int ∨ b.kind = .bool → b.reads = false) (h : sizeClause env tdOff kc t = .ok sc t') :
-    t'.data = D ∧ sc.clause = kc.clause ∧ sc.binds = kc.binds ∧ (sc.unfit = none → sc.st.P.unfit = none) ∧ ClauseMeans D callN sc := by
+    t'.data = D ∧ sc.clause = kc.clause ∧ sc.binds = kc.binds ∧ ((sc.unfit = none → sc.st.P.unfit = none) ∧ sc.st.ops ≤ maxOps (sc.clause matches .tag _ _ _)) ∧ ClauseMeans D callN sc := by
   obtain ⟨names, κ, may, g1, g2, k1, k2, g3⟩ := hk
-  have hsc : sc.clause = kc.clause ∧ sc.binds = kc.binds ∧ (sc.unfit = none → sc.st.P.unfit = none) := by
+  have hsc : sc.clause = kc.clause ∧ sc.binds = kc.binds ∧ (sc.unfit = none → sc.st.P.unfit = none) ∧ sc.st.ops ≤ maxOps (sc.clause matches .tag _ _ _) := by
     unfold sizeClause at h
     dsimp only at h
     obtain ⟨sz, t1, _, h2⟩ := bind_ok h
+    obtain ⟨hle, h2⟩ := tooLarge_guard h2
     obtain ⟨rfl, _⟩ := pure_ok h2
-    refine ⟨rfl, rfl, fun hu => ?_⟩
+    refine ⟨rfl, rfl, fun hu => ?_, Nat.le_of_not_gt hle⟩
     dsimp only at hu ⊢
     cases hz : sz.unfit with
     | none => rw [hz] at hu; simpa using hu
@@ -535,14 +540,44 @@ inductive Added (D : FileSt) (env : Env) (st : TRule × Array Nat) : List SClaus
 def tagOps (l : List SClause) : Nat := l.foldl (fun n sc => if sc.clause matches .tag _ _ _ then sc.st.ops else n) 0
 def caseOps (l : List SClause) : Nat := l.foldl (fun n sc => if sc.clause matches .tag _ _ _ then n else max n sc.st.ops) 0
 
+theorem tagOps_le {l : List SClause} {m : Nat} (h : ∀ sc ∈ l, (∃ p m o, sc.clause = .tag p m o) → sc.st.ops ≤ m) : tagOps l ≤ m := by
+  have key : ∀ (l : List SClause) (n : Nat), n ≤ m → (∀ sc ∈ l, (∃ p m o, sc.clause = .tag p m o) → sc.st.ops ≤ m) →
+      l.foldl (fun n sc => if sc.clause matches .tag _ _ _ then sc.st.ops else n) n ≤ m := by
+    intro l
+    induction l with
+    | nil => intro n hn _; exact hn
+    | cons x l ih =>
+      intro n hn h
+      rw [List.foldl_cons]
+      refine ih _ ?_ fun y hy => h y (List.mem_cons_of_mem _ hy)
+      cases hx : x.clause with
+      | tag p m o => exact h x List.mem_cons_self ⟨p, m, o, hx⟩
+      | case _ _ _ => exact hn
+  exact key l 0 (Nat.zero_le _) h
+
+theorem caseOps_le {l : List SClause} {m : Nat} (h : ∀ sc ∈ l, (∃ b cs o, sc.clause = .case b cs o) → sc.st.ops ≤ m) : caseOps l ≤ m := by
+  have key : ∀ (l : List SClause) (n : Nat), n ≤ m → (∀ sc ∈ l, (∃ b cs o, sc.clause = .case b cs o) → sc.st.ops ≤ m) →
+      l.foldl (fun n sc => if sc.clause matches .tag _ _ _ then n else max n sc.st.ops) n ≤ m := by
+    intro l
+    induction l with
+    | nil => intro n hn _; exact hn
+    | cons x l ih =>
+      intro n hn h
+      rw [List.foldl_cons]
+      refine ih _ ?_ fun y hy => h y (List.mem_cons_of_mem _ hy)
+      cases hx : x.clause with
+      | tag _ _ _ => exact hn
+      | case b cs o => exact Nat.max_le.mpr ⟨hn, h x List.mem_cons_self ⟨b, cs, o, hx⟩⟩
+  exact key l 0 (Nat.zero_le _) h
+
 /-- What the loading of a rule `R` of the definition `k` of the types `T` has made of its clauses. -/
 structure RuleParts (D : FileSt) (env : Env) (callN : String → List Inl → Inl) (T : Types) (k : Nat) (r : Rule) (R : TRule) : Prop where
   root : ∃ closed ms, T.nodes[T.defs[k]!.root]! = .variant closed ms
   apart : r.clauses.toList.Pairwise Apart
   made : ∃ (compiled : List SClause) (st : TRule × Array Nat), compiled.map (·.clause) = r.clauses.toList ∧
     (∀ sc ∈ compiled, ClauseBinds T k sc.clause sc.binds ∧ ClauseMeans D callN sc ∧ sc.st.P.unfit = none) ∧
-    tagOps compiled + caseOps compiled ≤ maxOps ∧ Added D env ({ d := k, ops := tagOps compiled + caseOps compiled }, #[]) compiled st ∧
-    R.tag = st.1.tag ∧ R.cases = st.1.cases ∧ R.args = st.1.args
+    (tagOps compiled ≤ maxTagOps ∧ caseOps compiled ≤ maxCaseOps) ∧ Added D env ({ d := k, ops := R.ops }, #[]) compiled st ∧
+    R.ops = max (tagOps compiled) (caseOps compiled) ∧ R.tag = st.1.tag ∧ R.cases = st.1.cases ∧ R.args = st.1.args
 
 theorem addClause_data {env : Env} {st st' : TRule × Array Nat} {sc : SClause} {t t' : LoadSt FileSt} (h : addClause env st sc t = .ok st' t') : t'.data = t.data := by
   unfold addClause at h
@@ -553,6 +588,16 @@ theorem addClause_data {env : Env} {st st' : TRule × Array Nat} {sc : SClause} 
 
 /-- A clause more leaves the rule the definition's. -/
 theorem Added.d {D : FileSt} {env : Env} {st st' : TRule × Array Nat} {l : List SClause} (h : Added D env st l st') : st'.1.d = st.1.d := by
+  induction h with
+  | nil => rfl
+  | @snoc _ _ _ sc _ _ _ _ k0 ih =>
+    unfold addClause at k0
+    obtain ⟨_, t1, h1, h⟩ := bind_ok k0
+    dsimp only at h
+    cases hc : sc.clause <;> rw [hc] at h <;> obtain ⟨_, t2, h2, h⟩ := bind_ok h <;> obtain ⟨rfl, _⟩ := pure_ok h <;> exact ih
+
+/-- A clause more leaves the rule its operations. -/
+theorem Added.ops {D : FileSt} {env : Env} {st st' : TRule × Array Nat} {l : List SClause} (h : Added D env st l st') : st'.1.ops = st.1.ops := by
   induction h with
   | nil => rfl
   | @snoc _ _ _ sc _ _ _ _ k0 ih =>
@@ -574,11 +619,6 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
   obtain ⟨_, t3, h3, h⟩ := bind_ok h
   obtain ⟨_, t4, h4, h⟩ := bind_ok h
   obtain ⟨compiled, t5, h5, h⟩ := bind_ok h
-  have hops : ¬ tagOps compiled.toList + caseOps compiled.toList > maxOps := by
-    intro hc
-    rw [ite_eq_left (by unfold tagOps caseOps at hc; rw [Array.foldl_toList, Array.foldl_toList] at hc; exact hc)] at h
-    obtain ⟨_, _, h1, _⟩ := bind_ok h; cases h1
-  replace h := tooLarge_ite h
   rw [← e1] at hM hp ⊢
   -- Scope and kinds, clause by clause; the tables grow.
   rw [← Array.forIn_toList] at h2
@@ -615,7 +655,7 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
   -- Sizes: each clause compiled, the tables as they are.
   rw [← Array.forIn_toList] at h5
   have k5 := forIn_mem (Inv := fun pre (cs : Array SClause) (s : LoadSt FileSt) => s.data = t2.data ∧ cs.toList.map (·.clause) = pre.map (·.clause) ∧
-      ∀ sc ∈ cs, ClauseBinds T k sc.clause sc.binds ∧ (sc.unfit = none → sc.st.P.unfit = none) ∧ ClauseMeans t2.data callN sc) (fun pre kc hkc cs s x s' ⟨i1, i2, i3⟩ hr => by
+      ∀ sc ∈ cs, ClauseBinds T k sc.clause sc.binds ∧ ((sc.unfit = none → sc.st.P.unfit = none) ∧ sc.st.ops ≤ maxOps (sc.clause matches .tag _ _ _)) ∧ ClauseMeans t2.data callN sc) (fun pre kc hkc cs s x s' ⟨i1, i2, i3⟩ hr => by
     obtain ⟨sc, s1, k1, hr⟩ := bind_ok hr
     obtain ⟨rfl, rfl⟩ := pure_ok hr
     have hb := hkb kc (Array.mem_toList_iff.mp hkc)
@@ -650,20 +690,26 @@ theorem loadRule_parts {env : Env} {callN : String → List Inl → Inl} {T : Ty
     obtain ⟨rfl, rfl⟩ := pure_ok h
     rw [← Array.forIn_toList] at h6
     have k6 := forIn_mem (Inv := fun pre (st : TRule × Array Nat) (s : LoadSt FileSt) => s.data = t2.data ∧
-        Added t2.data env ({ d := k, ops := tagOps compiled.toList + caseOps compiled.toList }, #[]) pre st) (fun pre sc hsc st s x s' ⟨i1, i2⟩ hr => by
+        Added t2.data env ({ d := k, ops := max (tagOps compiled.toList) (caseOps compiled.toList) }, #[]) pre st) (fun pre sc hsc st s x s' ⟨i1, i2⟩ hr => by
       obtain ⟨st1, s1, k1, hr⟩ := bind_ok hr
       obtain ⟨rfl, rfl⟩ := pure_ok hr
       exact ⟨_, rfl, (addClause_data k1).trans i1, .snoc i2 i1 k1⟩) ⟨n1, by unfold tagOps caseOps; rw [Array.foldl_toList, Array.foldl_toList]; exact .nil⟩ h6
     obtain ⟨o1, o2⟩ := k6
     rw [o1]
-    refine ⟨m1, m2, m3, o2.d, hroot, hap, compiled.toList, st, n2, fun sc hsc => ?_, by omega, o2, rfl, rfl, rfl⟩
+    refine ⟨m1, m2, m3, o2.d, hroot, hap, compiled.toList, st, n2, fun sc hsc => ?_, ⟨tagOps_le fun sc hsc hc => ?_, caseOps_le fun sc hsc hc => ?_⟩, by rw [o2.ops]; exact o2, o2.ops, rfl, rfl, rfl⟩
     obtain ⟨g1, g2, g3⟩ := n3 sc (Array.mem_toList_iff.mp hsc)
-    exact ⟨g1, g3, g2 (hunf sc (Array.mem_toList_iff.mp hsc))⟩
+    · exact ⟨g1, g3, g2.1 (hunf sc (Array.mem_toList_iff.mp hsc))⟩
+    · obtain ⟨p, m, o, hc⟩ := hc
+      have := (n3 sc (Array.mem_toList_iff.mp hsc)).2.1.2
+      rw [hc] at this; exact this
+    · obtain ⟨b, cs, o, hc⟩ := hc
+      have := (n3 sc (Array.mem_toList_iff.mp hsc)).2.1.2
+      rw [hc] at this; exact this
 
 /-- **The rule of a type means what is written**: each of its clauses does (`ClauseIn`). -/
 theorem RuleParts.means {D : FileSt} {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule}
     (h : RuleParts D env callN T k r R) : ∀ c ∈ r.clauses, ClauseIn D env callN R c := by
-  obtain ⟨compiled, st, n2, n3, _, ha, r1, r2, _⟩ := h.made
+  obtain ⟨compiled, st, n2, n3, _, ha, _, r1, r2, _⟩ := h.made
   have key : ∀ {pre : List SClause} {st0 st : TRule × Array Nat}, Added D env st0 pre st → (∀ sc ∈ pre, sc ∈ compiled) →
       (pre.map (·.clause)).Pairwise Apart → ∀ sc ∈ pre, ClauseIn D env callN st.1 sc.clause := by
     intro pre st0 st ha
@@ -819,9 +865,9 @@ theorem RuleMeans.more {T : Types} {D' D'' : FileSt} {ds : List Def} {R : TRule}
   obtain ⟨pre, t, r, env, D, h1, h2, h3, h4⟩ := h
   exact ⟨pre, t, r, env, D, h1.trans (List.prefix_append _ _), h2, h3.trans hl, h4⟩
 
-theorem loadTypeRule_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadTypeRule_means {T : Types} {own0 : Own} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {k : Nat} {d : TypeDef} {ds : List Def} {st st' : Defined} {t t' : LoadSt FileSt}
-    (h : DefsMean T own0 t.data ds st) (hr : loadTypeRule T std u file skip ids k d st t = .ok st' t') : DefsMean T own0 t'.data (ds ++ [.type d]) st' := by
+    (h : DefsMean T own0 t.data ds st) (hr : loadTypeRule T u file skip ids k d st t = .ok st' t') : DefsMean T own0 t'.data (ds ++ [.type d]) st' := by
   have hcalls : callsOf (ds ++ [.type d]) = callsOf ds := callsOf_other ds fun _ _ _ _ h => by cases h
   have key : ∀ {t t' : LoadSt FileSt}, DefsMean T own0 t.data ds st → (match d.rule with
       | none => return st
@@ -830,7 +876,6 @@ theorem loadTypeRule_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : 
         let { names, fns, defs, taken, rules, pats, own } := st
         let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
         let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
-        stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
         let closed := T.closed[id]!
         for e in r.examples do
           tick
@@ -852,12 +897,10 @@ theorem loadTypeRule_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : 
       | some id =>
         simp only [hd, hi] at hr
         obtain ⟨R, t1, hR, hr⟩ := bind_ok hr
-        obtain ⟨_, t2, h2, hr⟩ := bind_ok hr
         obtain ⟨_, t3, h3, hr⟩ := bind_ok hr
         obtain ⟨rfl, rfl⟩ := pure_ok hr
         obtain ⟨a1, a2, a3, a5, a4⟩ := loadRule_parts (env := { unit := u, names := st.names, fns := st.fns, pats := st.defs }) hM hp hR
         have e3 : t3.data = t1.data := by
-          refine Eq.trans ?_ (stepsOk_data h2)
           rw [← Array.forIn_toList] at h3
           refine forIn_data (fun x b s r s' hr => ?_) _ _ _ _ _ h3
           obtain ⟨_, s1, k1, hr⟩ := bind_ok hr
@@ -887,9 +930,9 @@ theorem loadTypeRule_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : 
     · exact key h hr
   · exact key h hr
 
-theorem loadDef_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadDef_means {T : Types} {own0 : Own} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {k : Nat} {d : Def} {ds : List Def} {st st' : Defined} {t t' : LoadSt FileSt}
-    (h : DefsMean T own0 t.data ds st) (hr : loadDef T std u file skip ids k d st t = .ok st' t') : DefsMean T own0 t'.data (ds ++ [d]) st' := by
+    (h : DefsMean T own0 t.data ds st) (hr : loadDef T u file skip ids k d st t = .ok st' t') : DefsMean T own0 t'.data (ds ++ [d]) st' := by
   obtain ⟨call, hM, hp⟩ := h.means
   cases d with
   | chars n off items =>
@@ -920,9 +963,9 @@ theorem loadDef_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat} 
       exact ⟨m, hm.move a2 a1.file a1.sem (fun _ _ => rfl) fun i hi => strOf_le a2 hi⟩
   | type d => exact loadTypeRule_means h hr
 
-theorem loadDefs_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadDefs_means {T : Types} {own0 : Own} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} : ∀ (ds pre : List Def) (k : Nat) (st st' : Defined) (t t' : LoadSt FileSt),
-    DefsMean T own0 t.data pre st → loadDefs T std u file skip ids ds k st t = .ok st' t' → DefsMean T own0 t'.data (pre ++ ds) st'
+    DefsMean T own0 t.data pre st → loadDefs T u file skip ids ds k st t = .ok st' t' → DefsMean T own0 t'.data (pre ++ ds) st'
   | [], pre, k, st, st', t, t', h, hr => by
     obtain ⟨rfl, rfl⟩ := pure_ok hr
     simpa using h
@@ -930,8 +973,8 @@ theorem loadDefs_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat}
     unfold loadDefs at hr
     obtain ⟨_, t1, h1, hr⟩ := bind_ok hr
     rw [← tick_ok h1] at h
-    have key : ∀ {taken : Std.HashSet String} {t : LoadSt FileSt}, t.data = t1.data → (loadDef T std u file skip ids k d { st with taken := taken } >>= fun st =>
-        loadDefs T std u file skip ids ds (k + 1) st) t = .ok st' t' → DefsMean T own0 t'.data (pre ++ d :: ds) st' := by
+    have key : ∀ {taken : Std.HashSet String} {t : LoadSt FileSt}, t.data = t1.data → (loadDef T u file skip ids k d { st with taken := taken } >>= fun st =>
+        loadDefs T u file skip ids ds (k + 1) st) t = .ok st' t' → DefsMean T own0 t'.data (pre ++ d :: ds) st' := by
       intro taken t ht hr
       obtain ⟨st1, t2, h2, hr⟩ := bind_ok hr
       rw [← ht] at h
@@ -948,9 +991,9 @@ theorem loadDefs_means {T : Types} {own0 : Own} {std : Thunk StdRules} {u : Nat}
       exact key rfl hr2
 
 /-- What the loading of the rules of a file makes, rule by rule; its tables start empty, as `loadUnits` starts each file. -/
-theorem loadRules_parts {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadRules_parts {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {own own' : Own} {t t' : LoadSt FileSt} {rules : Array TRule} {pats : Array (String × Use)} (ht : t.data = {})
-    (h : loadRules T std u file skip ids own t = .ok (rules, pats, own') t') :
+    (h : loadRules T u file skip ids own t = .ok (rules, pats, own') t') :
     OwnLe own own' ∧ (∀ R ∈ rules, Covered own' R) ∧ ∀ R ∈ rules, ∃ (pre : List Def) (d : TypeDef) (r : Rule) (env : Env) (D : FileSt), pre ++ [.type d] <+: file.defs.toList ∧ d.rule = some r ∧
       (∀ (i : Nat) S, D.psets[i]? = some S → R.sets[i]? = some S) ∧ RuleParts D env (callsOf pre) T R.d r R := by
   unfold loadRules at h
@@ -983,9 +1026,9 @@ what is made of literals, and leaving out what no condition needs change no
 result. Its 64-bit check accepts a clause exactly when it accepts these
 conditions. The tables start empty, as `loadUnits` starts each file.
 -/
-theorem loadRules_means {T : Types} {std : Thunk StdRules} {u : Nat} {file : File} {skip : Std.HashSet Nat}
+theorem loadRules_means {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Nat}
     {ids : Std.HashMap Nat Nat} {own own' : Own} {t t' : LoadSt FileSt} {rules : Array TRule} {pats : Array (String × Use)} (ht : t.data = {})
-    (h : loadRules T std u file skip ids own t = .ok (rules, pats, own') t') :
+    (h : loadRules T u file skip ids own t = .ok (rules, pats, own') t') :
     ∀ R ∈ rules, ∃ (pre : List Def) (d : TypeDef) (r : Rule) (env : Env) (D : FileSt), pre ++ [.type d] <+: file.defs.toList ∧ d.rule = some r ∧
       (∀ (i : Nat) S, D.psets[i]? = some S → R.sets[i]? = some S) ∧ ∀ c ∈ r.clauses, ClauseIn D env (callsOf pre) R c := by
   intro R hR

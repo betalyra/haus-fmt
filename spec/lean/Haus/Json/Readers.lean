@@ -201,7 +201,9 @@ theorem readHausJsonLines_uniqueKeys {L : Limits} {t : Text} {vs : List Value} (
     rcases List.mem_cons.mp hv with rfl | hv
     · split at hw
       · cases hw
-      · exact readHausJsonText_uniqueKeys hw
+      · split at hw
+        · cases hw
+        · exact readHausJsonText_uniqueKeys hw
     · exact ih hws v hv
 
 end JSON

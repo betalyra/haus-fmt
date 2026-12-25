@@ -419,55 +419,69 @@ structure Follow where
   secrets : Nat := 0
   deriving Repr, Inhabited
 
+/-- What `follow` knows so far: the answers, and per node 0: not looked at, 1: being followed, 2: done. -/
+structure FollowSt where
+  out : Array Follow
+  state : Array Nat
+
+/-- What a node needs first, or its answer. -/
+def FollowSt.look (R : Resolved) (thru : Bool) (s : FollowSt) (v : Nat) : Except Nat Follow :=
+  match R.nodes[v]! with
+  | .param i => .ok { node := v, param := some i }
+  | .named d args =>
+    let r := R.defs[d]!.root
+    if s.state[r]! != 2 then .error r
+    else
+      let f := s.out[r]!
+      match f.param with
+      | none => .ok f
+      | some i =>
+        let a := args[i]!
+        if s.state[a]! != 2 then .error a
+        else let g := s.out[a]!; .ok { g with secrets := sat (g.secrets + f.secrets) }
+  | .wrap .secret a =>
+    if !thru then .ok { node := v }
+    else if s.state[a]! != 2 then .error a
+    else let g := s.out[a]!; .ok { g with secrets := sat (g.secrets + 1) }
+  | _ => .ok { node := v }
+
+/-- The rounds of `follow`: each answers the node on top of the stack, or puts the one it needs first there. -/
+def followLoop {σ : Type} (R : Resolved) (thru : Bool) : Nat → List Nat → FollowSt → M σ FollowSt
+  | _, [], s => return s
+  | 0, _ :: _, _ => throw { code := .outOfFuel, reason := "names" }
+  | m + 1, v :: stack, s => do
+    tick
+    match s.look R thru v with
+    | .ok ans => followLoop R thru m stack { out := s.out.set! v ans, state := s.state.set! v 2 }
+    | .error need =>
+      if s.state[need]! == 1 then
+        errAt .unguardedRecursion s!"{msgText R.defs[R.owner[need]!]!.name} refers to itself without a record, array or variant in between"
+          R.defs[R.owner[need]!]!
+      else followLoop R thru m (need :: v :: stack) { out := s.out, state := s.state.set! need 1 }
+
+/-- `follow` from each of the nodes `vs` that isn't done. -/
+def followAll {σ : Type} (R : Resolved) (thru : Bool) : List Nat → FollowSt → M σ FollowSt
+  | [], s => return s
+  | v :: vs, s => do
+    tick
+    if s.state[v]! != 0 then followAll R thru vs s
+    else
+      let { out, state } := s
+      let s ← followLoop R thru (2 * R.nodes.size) [v] { out, state := state.set! v 1 }
+      followAll R thru vs s
+
 /--
 `Follow` for every node: a name's is that of its definition's type, or, when
 that is a parameter, that of the argument given for it. With `thru`, a
 `Secret` is followed too. A node that leads back to itself is recursion
 that consumes no input (`unguarded-recursion`, core §9.9): `type Q a = Q a`,
-used or not. Each node is taken once, whatever chain it stands in.
+used or not. Each node is answered once, whatever chain it stands in, and put
+on the stack once: `Proofs/Follow.lean`.
 -/
 def follow {σ : Type} (R : Resolved) (thru : Bool) : M σ (Array Follow) := do
   let n := R.nodes.size
-  let mut out : Array Follow := Array.replicate n default
-  -- 0: not looked at, 1: being followed, 2: done.
-  let mut state : Array UInt8 := Array.replicate n 0
-  for start in [0:n] do
-    if state[start]! != 0 then continue
-    let mut stack : Array Nat := #[start]
-    state := state.set! start 1
-    for _ in [0 : 3 * n + 1] do
-      let some v := stack.back? | break
-      tick
-      -- What `v` needs first, or its answer.
-      let (need, ans) : Option Nat × Follow := match R.nodes[v]! with
-        | .param i => (none, { node := v, param := some i })
-        | .named d args =>
-          let r := R.defs[d]!.root
-          if state[r]! != 2 then (some r, default)
-          else
-            let f := out[r]!
-            match f.param with
-            | none => (none, f)
-            | some i =>
-              let a := args[i]!
-              if state[a]! != 2 then (some a, default)
-              else let g := out[a]!; (none, { g with secrets := sat (g.secrets + f.secrets) })
-        | .wrap .secret a =>
-          if !thru then (none, { node := v })
-          else if state[a]! != 2 then (some a, default)
-          else let g := out[a]!; (none, { g with secrets := sat (g.secrets + 1) })
-        | _ => (none, { node := v })
-      let some need := need |
-        out := out.set! v ans
-        state := state.set! v 2
-        stack := stack.pop
-      if state[need]! == 1 then
-        errAt .unguardedRecursion s!"{msgText R.defs[R.owner[need]!]!.name} refers to itself without a record, array or variant in between"
-          R.defs[R.owner[need]!]!
-      else
-        state := state.set! need 1
-        stack := stack.push need
-  return out
+  let s ← followAll R thru (List.range n) { out := Array.replicate n default, state := Array.replicate n 0 }
+  return s.out
 
 /-- The first node of the expression that ends at each node: an expression is a contiguous range. -/
 def starts {σ : Type} (R : Resolved) : M σ (Array Nat) := do

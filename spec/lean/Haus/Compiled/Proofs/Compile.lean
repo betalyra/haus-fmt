@@ -151,7 +151,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     (h : nodeValue D.psets D.strs P slots vals free[i]! body[i]! = (r, P')) :
     NodeOk κ ι A D call str P P' slots vals body free ns i r := by
   -- An operation on values the program has.
-  have op : ∀ {o : Op}, (∀ a ∈ o.operands, a < P.vals.size) → (∀ a s, o = .set a s → ∃ S, D.psets[s]? = some S) →
+  have op : ∀ {o : Op}, (∀ a ∈ o.operands, a < P.vals.size) → OpOk D P o →
       P.op D.psets o = (r, P') →
       (∀ L : Key → Prop, (∀ j, j < ns → Within P L slots[j]!) → (∀ a ∈ body[i]!.kids, Within P L vals[a]!) → ∀ a ∈ o.operands, Within P L a) →
       (∀ (slot : Nat → Inl) (X : Array Inl), (∀ j, j < ns → Den D κ ι A P' slots[j]! (slot j)) →
@@ -210,7 +210,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     exact ⟨hP, .refl _, hv a ha, fun L _ hK => hK a ha, True, by simp, fun slot X _ hX hx => ⟨by rw [hx]; exact hX a ha, Iff.rfl⟩⟩
   | has j =>
     rw [hn] at op h hw
-    refine op (by simp only [Op.operands, List.mem_singleton]; rintro a rfl; exact hs j hw) (fun _ _ h => by cases h) h
+    refine op (by simp only [Op.operands, List.mem_singleton]; rintro a rfl; exact hs j hw) (by exact trivial) h
       (fun L hL _ a ha => by simp only [Op.operands, List.mem_singleton] at ha; subst ha; exact hL j hw) fun slot X hS _ _ => ?_
     refine ⟨rfl, rfl, fun lam ρ ha => ?_, iff_true_intro ivFits_none⟩
     simp only [Op.run, nodeInl, Inl.eval, ← (hS j hw).val lam ρ ha]
@@ -219,7 +219,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
   | len a =>
     rw [hn] at op h hv
     have ha : a ∈ (RNode.len a).kids := by simp [RNode.kids]
-    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (fun _ _ h => by cases h) h
+    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (by exact rfl) h
       (fun L _ hK b hb => by simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact hK a ha) fun slot X _ hX _ => ?_
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_len⟩
     simp only [Op.run, nodeInl, Inl.eval, ← (hX a ha).val lam ρ hl]
@@ -228,7 +228,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
   | neg a =>
     rw [hn] at op h hv
     have ha : a ∈ (RNode.neg a).kids := by simp [RNode.kids]
-    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (fun _ _ h => by cases h) h
+    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (by exact trivial) h
       (fun L _ hK b hb => by simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact hK a ha) fun slot X _ hX hx => ?_
     refine ⟨by simp only [Op.interval, nodeInl, Inl.iv, (hX a ha).iv], rfl, fun lam ρ hl => ?_, by rw [hx]⟩
     simp only [Op.run, nodeInl, Inl.eval, ← (hX a ha).val lam ρ hl, plain_int]
@@ -237,7 +237,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
   | not a =>
     rw [hn] at op h hv
     have ha : a ∈ (RNode.not a).kids := by simp [RNode.kids]
-    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (fun _ _ h => by cases h) h
+    refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha) (by exact trivial) h
       (fun L _ hK b hb => by simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact hK a ha) fun slot X _ hX _ => ?_
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
     simp only [Op.run, nodeInl, Inl.eval, ← (hX a ha).val lam ρ hl, plain_isTrue]; rfl
@@ -245,22 +245,22 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     rw [hn] at op h hv hw
     have ha : a ∈ (RNode.set a ls s).kids := by simp [RNode.kids]
     refine op (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha)
-      (fun _ _ h => by cases h; obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h
+      (by obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h
       (fun L _ hK b hb => by simp only [Op.operands, List.mem_singleton] at hb; subst hb; exact hK a ha) fun slot X _ hX _ => ?_
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
     rw [set_plain hD.tabs hw (get := ((P'.sem D.psets lam)[·]!)) (ok hl (op_prog hP (by simp only [Op.operands, List.mem_singleton]; rintro b rfl; exact hv a ha)
-      (fun _ _ h => by cases h; obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h).1 _ (hX a ha).lt)]
+      (by obtain ⟨S, _, h1, _⟩ := hw; exact ⟨S, h1⟩) h).1 _ (hX a ha).lt)]
     simp only [nodeInl, Inl.eval, (hX a ha).val lam ρ hl]; rfl
   | and a b | or a b =>
     rw [hn] at op h hv
-    refine op (by simpa [Op.operands, RNode.kids] using hv) (fun _ _ h => by cases h) h
+    refine op (by simpa [Op.operands, RNode.kids] using hv) (by exact trivial) h
       (fun L _ hK => by simpa [Op.operands, RNode.kids] using hK) fun slot X _ hX _ => ?_
     simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hX
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
     simp only [Op.run, nodeInl, Inl.eval, ← hX.1.val lam ρ hl, ← hX.2.val lam ρ hl, plain_isTrue]; rfl
   | bin o a b =>
     rw [hn] at op h hv
-    refine op (by simpa [Op.operands, RNode.kids] using hv) (fun _ _ h => by cases h) h
+    refine op (by simpa [Op.operands, RNode.kids] using hv) (by exact trivial) h
       (fun L _ hK => by simpa [Op.operands, RNode.kids] using hK) fun slot X _ hX hx => ?_
     simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hX
     refine ⟨?_, rfl, fun lam ρ hl => ?_, by rw [hx]⟩
@@ -271,26 +271,26 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
       cases n <;> cases m <;> rfl
   | cmp o a b =>
     rw [hn] at op h hv
-    have h1 : ∀ c ∈ (Op.cmp o vals[a]! vals[b]!).operands, c < P.vals.size := by simpa [Op.operands, RNode.kids] using hv
-    refine op h1 (fun _ _ h => by cases h) h
+    have h1 : ∀ c ∈ (Op.cmp o vals[a]! vals[b]! (P.isU64 vals[a]! || P.isU64 vals[b]!)).operands, c < P.vals.size := by simpa [Op.operands, RNode.kids] using hv
+    refine op h1 (by exact rfl) h
       (fun L _ hK => by simpa [Op.operands, RNode.kids] using hK) fun slot X _ hX _ => ?_
     simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hX
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
-    have hP' := (op_prog hP h1 (fun _ _ h => by cases h) h).1
+    have hP' := (op_prog hP h1 (by exact rfl) h).1
     simp only [Op.run, nodeInl, Inl.eval, ← hX.1.val lam ρ hl, ← hX.2.val lam ρ hl,
       ← textEq_plain hD.tabs (ok hl hP' _ hX.1.lt) (ok hl hP' _ hX.2.lt)]
     generalize textEq (P'.sem D.psets lam)[vals[a]!]! (P'.sem D.psets lam)[vals[b]!]! = e
     cases e <;> rfl
   | range a lo hi' =>
     rw [hn] at op h hv
-    refine op (by simpa [Op.operands, RNode.kids] using hv) (fun _ _ h => by cases h) h
+    refine op (by simpa [Op.operands, RNode.kids] using hv) (by exact rfl) h
       (fun L _ hK => by simpa [Op.operands, RNode.kids] using hK) fun slot X _ hX _ => ?_
     simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hX
     refine ⟨rfl, rfl, fun lam ρ hl => ?_, iff_true_intro ivFits_none⟩
     simp only [Op.run, nodeInl, Inl.eval, ← hX.1.val lam ρ hl, ← hX.2.1.val lam ρ hl, ← hX.2.2.val lam ρ hl, plain_compare]; rfl
   | ite x a b =>
     rw [hn] at op h hv
-    refine op (by simpa [Op.operands, RNode.kids] using hv) (fun _ _ h => by cases h) h
+    refine op (by simpa [Op.operands, RNode.kids] using hv) (by exact trivial) h
       (fun L _ hK => by simpa [Op.operands, RNode.kids] using hK) fun slot X _ hX hx => ?_
     simp only [RNode.kids, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq] at hX
     refine ⟨by simp only [Op.interval, nodeInl, Inl.iv, hX.2.1.iv, hX.2.2.iv]; rfl, rfl, fun lam ρ hl => ?_, by rw [hx]⟩
@@ -323,7 +323,7 @@ theorem nodeValue_ok {κ : String → Kind} {call : Nat → List Inl → Inl} {s
     obtain ⟨k1, k2, k3, k4⟩ := op_prog g1 (o := .dflt slots[j]! dv)
       (by simp only [Op.operands, List.mem_cons, List.not_mem_nil, or_false]; rintro a (rfl | rfl)
           · exact Nat.lt_of_lt_of_le hj g2.1
-          · exact g4.lt) (fun _ _ h => by cases h) h
+          · exact g4.lt) trivial h
     have hle := g2.trans k2
     unfold NodeOk NodeFits
     rw [hn]

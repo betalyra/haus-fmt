@@ -57,10 +57,12 @@ theorem readHausJson_writeHausJson {L : Limits} {v : Value} (hwf : v.wf = true) 
 /--
 **Self-describing JSON Lines round trip** (§16, "Streams"): one envelope per
 line, read back as the values written, each well formed, without duplicate
-keys and within the limits.
+keys and within the limits. `hlen`: each line is within the reader's text
+limit; whoever sets that limit guarantees it, as for any text.
 -/
 theorem readHausJsonLines_writeHausJsonLines {L : Limits} {vs : List Value} (hwf : ∀ v ∈ vs, v.wf = true)
-    (hu : ∀ v ∈ vs, UniqueKeys v) (hL : L.SelfDescribingOk) (hfit : ∀ v ∈ vs, v.fits L = true) :
+    (hu : ∀ v ∈ vs, UniqueKeys v) (hL : L.SelfDescribingOk) (hfit : ∀ v ∈ vs, v.fits L = true)
+    (hlen : ∀ v ∈ vs, (writeHausJson v).length ≤ L.maxTextLength) :
     readHausJsonLines L (writeHausJsonLines vs) = .ok vs := by
   have hw : ∀ j ∈ vs.map hausJson, WellFormed j := by
     intro j hj
@@ -86,8 +88,9 @@ theorem readHausJsonLines_writeHausJsonLines {L : Limits} {vs : List Value} (hwf
       | nil => exact absurd h (write_ne_nil (hausJson_wellFormed (hu v (by simp))))
       | cons _ _ => rfl
     have ih := ih (fun x hx => hwf x (List.mem_cons_of_mem _ hx)) (fun x hx => hu x (List.mem_cons_of_mem _ hx))
-      (fun x hx => hfit x (List.mem_cons_of_mem _ hx))
-    simp only [List.map_cons, List.mapM_cons, h1, Bool.false_eq_true, ↓reduceIte,
+      (fun x hx => hfit x (List.mem_cons_of_mem _ hx)) (fun x hx => hlen x (List.mem_cons_of_mem _ hx))
+    have h2 : ¬ (write (hausJson v)).length > L.maxTextLength := Nat.not_lt.mpr (hlen v (by simp))
+    simp only [List.map_cons, List.mapM_cons, h1, h2, Bool.false_eq_true, ↓reduceIte,
       readHausJsonText_write (hwf v (by simp)) (hu v (by simp)) hL (hfit v (by simp)), ih]
     rfl
 
@@ -131,14 +134,15 @@ theorem hausJson_text_parsed {L L' : Limits} {input : Text} {vs : List Value} (h
 
 /--
 A parsed file's values as self-describing JSON Lines (§16, "Streams"), one
-envelope per value, read back as the file's values, when they are within the
-limits they are read with. This is how the conformance suite's
+envelope per value, read back as the file's values, when they and the lines
+are within the limits they are read with. This is how the conformance suite's
 `valid/NAME.jsonl` holds `valid/NAME.haus`.
 -/
 theorem hausJsonLines_text_parsed {L L' : Limits} {input : Text} {vs : List Value}
-    (h : Parser.parse L input = .ok vs) (hL : L'.SelfDescribingOk) (hfit : ∀ v ∈ vs, v.fits L' = true) :
+    (h : Parser.parse L input = .ok vs) (hL : L'.SelfDescribingOk) (hfit : ∀ v ∈ vs, v.fits L' = true)
+    (hlen : ∀ v ∈ vs, (JSON.writeHausJson v).length ≤ L'.maxTextLength) :
     JSON.readHausJsonLines L' (JSON.writeHausJsonLines vs) = .ok vs :=
-  JSON.readHausJsonLines_writeHausJsonLines (parse_wf h) (parse_uniqueKeys h) hL hfit
+  JSON.readHausJsonLines_writeHausJsonLines (parse_wf h) (parse_uniqueKeys h) hL hfit hlen
 
 /-- The schema-based text round trip for every parsed value a type decodes, within the limits it is read with. -/
 theorem schemaBased_text_parsed {L L' : Limits} {input : Text} {vs : List Value} (h : Parser.parse L input = .ok vs)

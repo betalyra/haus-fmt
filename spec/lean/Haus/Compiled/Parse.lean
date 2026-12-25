@@ -626,6 +626,13 @@ def attrArgs (fuel start : Nat) : Nat → Array Value → P (Array Value)
       | _ => fail .missingComma "expected ',' or ')' in the attribute's arguments"
 
 /--
+The text of a `@deprecated` (core §9 item 2): like those of rules, at most 512
+characters, none of them a control or bidirectional character, U+2028 or
+U+2029, so that tools can show it whole.
+-/
+def adviceOk (s : String) : Bool := s.length ≤ 512 && s.toList.all fun c => !(isRawControl c || isBidi c || isLineSep c)
+
+/--
 The attributes before a type, field or tag: whether one is `@deprecated`,
 and where the first is. One this version defines takes the arguments it
 defines, once; any other is accepted as it is and kept for a warning.
@@ -650,7 +657,10 @@ def attributes (fuel : Nat) : Nat → Bool → Option Nat → P (Bool × Option 
     if w == "deprecated" then
       if dep then failAt .attributeTwice "@deprecated appears twice here" start
       match as.toList with
-      | [] | [.str _] => pure ()
+      | [] => pure ()
+      | [.str t] =>
+        if !adviceOk t then
+          failAt .attributeArguments "the text of @deprecated has at most 512 characters, no control or bidirectional character, U+2028 or U+2029" start
       | _ => failAt .attributeArguments "@deprecated takes no argument or one string: @deprecated or @deprecated(\"use email\")" start
       attributes fuel n true (first <|> some start)
     else

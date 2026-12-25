@@ -71,16 +71,17 @@ def refItems (sem : Array V) : List CItem' → List Matcher → Option String
 
 /-! ## What it may take -/
 
-def condOps (r : Root) : Nat := r.1.size
-def checkOps : UCheck → Nat
+/-- What the operations found for a condition count as. -/
+def condOps (vals : Array VInfo) (r : Root) : Nat := (r.1.toList.map fun v => (opAt vals v).weight).sum
+def checkOps (vals : Array VInfo) : UCheck → Nat
   | .range _ _ _ => 1
-  | .conds u => 1 + u.caps.size + (u.conds.toList.map fun c => condOps c.1).sum
-def itemOps : CItem' → Nat
-  | .expr r floats _ => condOps r + floats.size
-  | .is _ _ _ checks caps _ => 1 + (checks.toList.map checkOps).sum + caps.size
+  | .conds u => 1 + u.caps.size + (u.conds.toList.map fun c => condOps vals c.1).sum
+def itemOps (vals : Array VInfo) : CItem' → Nat
+  | .expr r floats _ => condOps vals r + floats.size
+  | .is _ _ _ checks caps _ => 1 + (checks.toList.map (checkOps vals)).sum + caps.size
 
-/-- The characters that the operations found for a condition read. -/
-def condChars (vals : Array VInfo) (sem : Array V) (r : Root) : Nat := (r.1.toList.map fun v => (opAt vals v).chars (sem[·]!)).sum
+/-- The steps that the operations found for a condition take for the characters they read. -/
+def condChars (vals : Array VInfo) (sem : Array V) (r : Root) : Nat := (r.1.toList.map fun v => (opAt vals v).perChar * (opAt vals v).chars (sem[·]!)).sum
 def checkChars (vals : Array VInfo) (sem : Array V) : UCheck → Nat
   | .range _ _ _ => 0
   | .conds u => (u.conds.toList.map fun c => condChars vals sem c.1).sum
@@ -204,8 +205,8 @@ theorem Setting.op (S : Setting D P q sets) (lam : Key → V) {v : Nat} {o : Op}
   have hi := S.prog.info v _ (getElem?_of_lt h.1)
   unfold InfoOk at hi; rw [h.2] at hi
   cases o with
-  | set a s =>
-    obtain ⟨T, hT⟩ := hi.2.2.2.2 a s rfl
+  | set a s k =>
+    obtain ⟨T, hT⟩ := hi.2.2.2.2
     simp only [Op.run, hT, S.same _ _ hT]
   | _ => rfl
 
@@ -219,7 +220,7 @@ theorem cond_run (S : Setting D P q sets) {s s' : Array Bool} {r : Root} (F : Co
     {p p' : Placed} {msg : Option String} {floats : Array Nat} {rc : RCond} (hp : PlacedOk P.vals p) (hc : p.cond P.vals r msg floats = (p', rc))
     (hq : p'.Le q) (hf : ∀ a ∈ floats, G a ∧ p.Has a) :
     ∃ vs' n, Gives (rc.run sets vs) (!(floats.any fun a => (P.sem D.psets lam)[a]! == .flt .nan) && (P.sem D.psets lam)[r.2]!.isTrue, vs') n ∧
-      n ≤ condOps r + floats.size + condChars P.vals (P.sem D.psets lam) r ∧
+      n ≤ condOps P.vals r + floats.size + condChars P.vals (P.sem D.psets lam) r ∧
       vs'.size = q.init.size ∧ InPlace q vs' (P.sem D.psets lam) (fun v => G v ∨ v ∈ live P.vals r.1.toList) := by
   obtain ⟨_, c2, c3, c4, _, c6, c7⟩ := cond_ok hp (fun v hv => by obtain ⟨o, h⟩ := F.ops v hv; exact ⟨o, h.2⟩) hc
   obtain ⟨d1, d2⟩ := c7 q hq
@@ -292,15 +293,16 @@ theorem cond_run (S : Setting D P q sets) {s s' : Array Bool} {r : Root} (F : Co
     exact Gives.pure _
   · rw [c6, Array.size_map]
     have : ((live P.vals r.1.toList).map (opSteps P.vals (P.sem D.psets lam))).sum ≤
-        r.1.toList.length + (r.1.toList.map fun v => (opAt P.vals v).chars ((P.sem D.psets lam)[·]!)).sum := by
+        (r.1.toList.map fun v => (opAt P.vals v).weight).sum +
+          (r.1.toList.map fun v => (opAt P.vals v).perChar * (opAt P.vals v).chars ((P.sem D.psets lam)[·]!)).sum := by
       generalize r.1.toList = l
       induction l with
       | nil => simp [live]
       | cons v l ih =>
         simp only [live] at ih ⊢
         rw [List.filter_cons]
-        split <;> simp only [List.map_cons, List.sum_cons, List.length_cons, opSteps] at ih ⊢ <;> omega
-    simp only [condOps, condChars, Array.length_toList] at this ⊢
+        split <;> simp only [List.map_cons, List.sum_cons, opSteps] at ih ⊢ <;> omega
+    simp only [condOps, condChars] at this ⊢
     omega
 
 /-- What is worked out when the schema is loaded rests on nothing. -/
@@ -425,7 +427,7 @@ theorem conds_run (S : Setting D P q sets) (dflt : String) {L Lf : Key → Prop}
     {s s' : Array Bool} {G : Nat → Prop} {vs : Array V}, CondsFacts P L s cs s' → Ready P L s G → vs.size = q.init.size →
     InPlace q vs (P.sem D.psets lam) G → PlacedOk P.vals p → PlacedConds P.vals p cs rcs p' → p'.Le q → Had P Lf s G →
     ∃ vs' n, Gives (runConds sets dflt rcs vs) (refConds (P.sem D.psets lam) dflt cs, vs') n ∧
-      n ≤ (cs.map fun c => condOps c.1).sum + (cs.map fun c => condChars P.vals (P.sem D.psets lam) c.1).sum ∧ vs'.size = q.init.size ∧
+      n ≤ (cs.map fun c => condOps P.vals c.1).sum + (cs.map fun c => condChars P.vals (P.sem D.psets lam) c.1).sum ∧ vs'.size = q.init.size ∧
       (refConds (P.sem D.psets lam) dflt cs = none → ∃ G' : Nat → Prop, (∀ v, G v → G' v) ∧ InPlace q vs' (P.sem D.psets lam) G' ∧ Had P Lf s' G') := by
   intro cs
   induction cs with
@@ -590,7 +592,7 @@ theorem checks_run (S : Setting D P q sets) (msg : Option String) (w : Array Cha
     vs.size = q.init.size → InPlace q vs (P.sem D.psets lam) G → PlacedOk P.vals p → PlacedChecks P.vals p chs rchs p' → p'.Le q → Had P Lf s G →
     (∀ u, UCheck.conds u ∈ chs → CapsAre (P.sem D.psets lam) w at_ u.caps) →
     ∃ vs' n, Gives (runChecks sets msg w at_ rchs vs) (refChecks (P.sem D.psets lam) msg w at_ chs, vs') n ∧
-      n ≤ (chs.map checkOps).sum + (chs.map (checkChars P.vals (P.sem D.psets lam))).sum ∧ vs'.size = q.init.size ∧
+      n ≤ (chs.map (checkOps P.vals)).sum + (chs.map (checkChars P.vals (P.sem D.psets lam))).sum ∧ vs'.size = q.init.size ∧
       (refChecks (P.sem D.psets lam) msg w at_ chs = none →
         ∃ G' : Nat → Prop, (∀ v, G v → G' v) ∧ InPlace q vs' (P.sem D.psets lam) G' ∧ Had P Lf s' G') := by
   intro chs
@@ -752,7 +754,7 @@ theorem items_run (S : Setting D P q sets) {Lf : Key → Prop} : ∀ {its : List
     InPlace q vs (P.sem D.psets lam) G → PlacedOk P.vals p → PlacedItems P.vals p its ms rits p' → p'.Le q → Had P Lf s G → Leaves P L G →
     (∀ a, ArgOf P L a → p.Has a) → MatchesAre (P.sem D.psets lam) its ms →
     ∃ n, Gives (runItems sets rits vs) (refItems (P.sem D.psets lam) its ms) n ∧
-      n ≤ (its.map itemOps).sum + itemsChars P.vals (P.sem D.psets lam) its ms := by
+      n ≤ (its.map (itemOps P.vals)).sum + itemsChars P.vals (P.sem D.psets lam) its ms := by
   intro its
   induction its with
   | nil =>
@@ -806,7 +808,7 @@ theorem items_run (S : Setting D P q sets) {Lf : Key → Prop} : ∀ {its : List
         -- What the match decides, alone.
         have key : ∃ vs1 n1, Gives (RIs.run { arg := p2.at arg, matcher := ms.headD default, bound, checks := cs, caps := rcaps, msg } sets vs)
             (refIs (P.sem D.psets lam) arg (ms.headD default) bound checks.toList msg, vs1) n1 ∧
-            n1 ≤ itemOps (.is arg B bound checks caps msg) + matchSteps (P.sem D.psets lam) arg (ms.headD default) +
+            n1 ≤ itemOps P.vals (.is arg B bound checks caps msg) + matchSteps (P.sem D.psets lam) arg (ms.headD default) +
               (checks.toList.map (checkChars P.vals (P.sem D.psets lam))).sum ∧ vs1.size = q.init.size ∧
             (refIs (P.sem D.psets lam) arg (ms.headD default) bound checks.toList msg = none →
               ∃ G' : Nat → Prop, (∀ v, G v → G' v) ∧ (∀ c ∈ caps, G' c.2.2) ∧ InPlace q vs1 (P.sem D.psets lam) G' ∧ Had P Lf s1 G') := by

@@ -260,9 +260,6 @@ theorem puts_ok {vals : Array VInfo} : ∀ (vs : List Nat) {p : Placed}, PlacedO
     · exact h3.le h5
     · exact h6 w hw
 
-/-- The operation of a value. -/
-def opAt (vals : Array VInfo) (v : Nat) : Op := match vals[v]!.key with | .op o => o | _ => .not 0
-
 /-- An operation renumbered. -/
 def ropAt (vals : Array VInfo) (q : Placed) (v : Nat) : ROp := { dst := q.at v, op := (opAt vals v).map q.at }
 
@@ -335,6 +332,14 @@ theorem run_map {sets : Array PSet} {get : Nat → V} {f : Nat → Nat} (o : Op)
   cases o <;> rfl
 
 theorem chars_map {get : Nat → V} {f : Nat → Nat} (o : Op) : (o.map f).chars get = o.chars fun a => get (f a) := by
+  cases o with
+  | len _ arg => cases arg <;> rfl
+  | _ => rfl
+
+theorem weight_map {f : Nat → Nat} (o : Op) : (o.map f).weight = o.weight := by
+  cases o <;> rfl
+
+theorem perChar_map {f : Nat → Nat} (o : Op) : (o.map f).perChar = o.perChar := by
   cases o <;> rfl
 
 theorem chars_congr {get get' : Nat → V} {o : Op} (h : ∀ a ∈ o.operands, get a = get' a) : o.chars get = o.chars get' := by
@@ -345,8 +350,8 @@ theorem chars_congr {get get' : Nat → V} {o : Op} (h : ∀ a ∈ o.operands, g
 def InPlace (q : Placed) (vs : Array V) (sem : Array V) (G : Nat → Prop) : Prop :=
   ∀ v i, G v → q.place[v]? = some i → vs[i]! = sem[v]!
 
-/-- The steps of an operation: one, and one for each character it reads (rules.md §7.4, §7.5). -/
-def opSteps (vals : Array VInfo) (sem : Array V) (v : Nat) : Nat := 1 + (opAt vals v).chars (sem[·]!)
+/-- The steps of an operation: what it counts as, and those for each character it reads (rules.md §7.4, §7.5). -/
+def opSteps (vals : Array VInfo) (sem : Array V) (v : Nat) : Nat := (opAt vals v).weight + (opAt vals v).perChar * (opAt vals v).chars (sem[·]!)
 
 /--
 Operations done in order, each after its operands: every one puts in its
@@ -370,9 +375,8 @@ theorem run_ops {vals : Array VInfo} {q : Placed} (hq : PlacedOk vals q) {sets :
       rw [Placed.at_eq hj]
       exact hG a j ((hord [] v l rfl a ha).resolve_right (by simp)) hj
     have hstep : ROp.run sets (vs, n) (ropAt vals q v) = (vs.set! i sem[v]!, n + opSteps vals sem v) := by
-      simp only [ROp.run, ropAt, run_map, chars_map, Placed.at_eq hi, opSteps, h3]
+      simp only [ROp.run, ropAt, run_map, chars_map, weight_map, perChar_map, Placed.at_eq hi, opSteps, h3]
       rw [run_congr hget, chars_congr hget]
-      simp [Nat.add_assoc]
     have hilt := (hq.get v i hi).1
     have hG' : InPlace q (vs.set! i sem[v]!) sem fun w => G w ∨ w = v := by
       intro w j hw hj

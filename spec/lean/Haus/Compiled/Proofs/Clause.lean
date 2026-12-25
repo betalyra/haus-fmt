@@ -46,7 +46,7 @@ theorem argVals_ok : ∀ (bs : List Bound) (i : Nat) {P P' : Prog} {vs vs' : Arr
   | cons b bs ih =>
     intro i P P' vs vs' h hk hc
     unfold argVals at hc
-    cases ha : P.add { key := .arg i, iv := b.iv, origin := if b.reads then some i else none } with
+    cases ha : P.add { key := .arg i, iv := b.iv, origin := if b.reads then some i else none, u64 := b.kind == .cmp .uint64 } with
     | mk v1 P1 =>
     rw [ha] at hc
     dsimp only at hc
@@ -57,7 +57,7 @@ theorem argVals_ok : ∀ (bs : List Bound) (i : Nat) {P P' : Prog} {vs vs' : Arr
         obtain ⟨w, h1, h2⟩ := (h.ids _ _).mp hi
         obtain ⟨j, h3, h4⟩ := hk u _ (lt_of_getElem? h1) rfl
         rw [getElem!_of_getElem? h1, h2] at h3; cases h3; omega
-    obtain ⟨g1, g2, g3, w, g4, g5, g6⟩ := add_prog h (v := { key := .arg i, iv := b.iv, origin := if b.reads then some i else none })
+    obtain ⟨g1, g2, g3, w, g4, g5, g6⟩ := add_prog h (v := { key := .arg i, iv := b.iv, origin := if b.reads then some i else none, u64 := b.kind == .cmp .uint64 })
       (fun _ => by unfold InfoOk; rfl) (fun _ o ho => by cases ho) ha
     have hw := g6 hnew
     subst hw
@@ -338,7 +338,7 @@ theorem chars_le {P : Prog} (hP : ProgOk D P) (ho : Orgs P) {lam : Key → V} {L
       simp only [Op.origin] at h4
       refine ⟨fun a ha => (by rw [h4] at ha; cases ha), ?_⟩
       simp only [Op.run]; split <;> exact Nat.zero_le _
-    | cmp _ a b =>
+    | cmp _ a b _ =>
       simp only [Op.origin] at h4
       refine ⟨fun a ha => (by rw [h4] at ha; cases ha), ?_⟩
       simp only [Op.run]; split <;> exact Nat.zero_le _
@@ -358,6 +358,89 @@ structure Tallied (D : FileSt) (c : CSt) (its : List CItem') (named : Array Nat)
   items : ItemsOrg c.P named args.length its
   args : ∀ (j : Nat) b, args[j]? = some b → named[j]! < c.P.vals.size ∧ c.P.vals[named[j]!]!.key = .arg j ∧
     c.P.vals[named[j]!]!.origin = if b.reads then some j else none
+
+/-- A clause whose conditions take nothing: what they say was worked out when the schema was loaded. -/
+def Quiet (cl : RClause) : Prop := ∀ it ∈ cl.items, ∃ rc, it = .expr rc ∧ rc.ops = #[] ∧ rc.floats = #[]
+
+/-- What rests on no name rests on literals. -/
+theorem within_none {D : FileSt} {P : Prog} (hP : ProgOk D P) {L : Key → Prop} (hL : ∀ k, ¬ L k) {v : Nat} (h : Within P L v) : (P.const v).isSome = true := by
+  induction h with
+  | arg _ _ h3 => exact absurd h3 (hL _)
+  | cap _ _ h3 => exact absurd h3 (hL _)
+  | num h1 h2 =>
+    have h3 := hP.info _ _ (getElem?_of_lt h1)
+    unfold InfoOk at h3; rw [h2] at h3
+    rw [Prog.const, h3.2.1]; rfl
+  | str h1 h2 =>
+    have h3 := hP.info _ _ (getElem?_of_lt h1)
+    unfold InfoOk at h3; rw [h2] at h3
+    obtain ⟨_, _, _, _, h3⟩ := h3
+    rw [Prog.const, h3]; rfl
+  | op h1 h2 _ ih =>
+    have h3 := hP.info _ _ (getElem?_of_lt h1)
+    unfold InfoOk at h3; rw [h2] at h3
+    rw [Prog.const, h3.2.2.1, ite_eq_left (List.all_eq_true.mpr ih)]; rfl
+
+/-- The conditions of a clause that binds no name take nothing. -/
+theorem items_quiet {D : FileSt} {P : Prog} (hP : ProgOk D P) {Lf : Key → Prop} : ∀ {its : List CItem'} {rits : List RItem} {ms : List Matcher} {p p' : Placed}
+    {s : Array Bool} {L : Key → Prop}, (∀ k, ¬ L k) → ItemsFacts P Lf L s its → PlacedOk P.vals p → PlacedItems P.vals p its ms rits p' →
+    ∀ it ∈ rits, ∃ rc, it = .expr rc ∧ rc.ops = #[] ∧ rc.floats = #[] := by
+  intro its
+  induction its with
+  | nil =>
+    intro rits ms p p' s L _ _ _ hc it hit
+    cases rits with
+    | nil => cases hit
+    | cons _ _ => exact hc.elim
+  | cons i its ih =>
+    intro rits ms p p' s L hL F hp hc it hit
+    cases rits with
+    | nil => cases hit
+    | cons ri rits =>
+      cases i with
+      | is arg B bound checks caps msg => obtain ⟨⟨_, i, _, h⟩, _⟩ := F; exact absurd h (hL _)
+      | expr r floats msg =>
+        obtain ⟨_, F2, F3, s1, F4, F5⟩ := F
+        obtain ⟨p1, rc, c1, rfl, c3⟩ := hc
+        obtain ⟨d1, _, _, _, _, d6, d7⟩ := cond_ok hp (fun v hv => by obtain ⟨o, h⟩ := F4.ops v hv; exact ⟨o, h.2⟩) c1
+        rcases List.mem_cons.mp hit with rfl | hit
+        · have hf : floats = #[] := by
+            rw [Array.eq_empty_iff_size_eq_zero]
+            apply Classical.byContradiction
+            intro h
+            obtain ⟨_, i, _, h⟩ := F3 floats[0] (Array.getElem_mem (by omega))
+            exact hL _ h
+          refine ⟨rc, rfl, ?_, by rw [d6, hf]; simp⟩
+          have hl : live P.vals r.1.toList = [] := by
+            refine List.filter_eq_nil_iff.mpr fun v hv => ?_
+            have := within_none hP hL (F4.within L F2 v (Array.mem_toList_iff.mp hv))
+            rw [Prog.const] at this
+            simp [Option.isSome_iff_ne_none.mp this]
+          have := (d7 p1 (.refl _)).1
+          rw [hl] at this
+          exact Array.toList_eq_nil_iff.mp (by simpa using this)
+        · exact ih hL F5 d1 c3 it hit
+
+theorem Quiet.run {cl : RClause} (h : Quiet cl) (sets : Array PSet) (vs : Array V) : ∃ r, Gives (cl.run sets vs) r 0 := by
+  have key : ∀ (its : List RItem) (vs : Array V), (∀ it ∈ its, ∃ rc, it = .expr rc ∧ rc.ops = #[] ∧ rc.floats = #[]) → ∃ r, Gives (runItems sets its vs) r 0 := by
+    intro its
+    induction its with
+    | nil => intro vs _; exact ⟨none, .pure _⟩
+    | cons it its ih =>
+      intro vs hi
+      obtain ⟨rc, rfl, h1, h2⟩ := hi it List.mem_cons_self
+      obtain ⟨r, hr⟩ := ih vs fun x hx => hi x (List.mem_cons_of_mem _ hx)
+      have hc : Gives (rc.run sets vs) (!(rc.floats.any fun a => vs[a]! == .flt .nan) && (vs[rc.root]!).isTrue, vs) 0 := by
+        unfold RCond.run
+        rw [h1, h2]
+        show Gives _ _ (0 + 0)
+        exact Gives.bind (Gives.spend 0) (.pure _)
+      unfold runItems
+      generalize (!(rc.floats.any fun a => vs[a]! == .flt .nan) && (vs[rc.root]!).isTrue) = b at hc
+      cases b with
+      | true => exact ⟨r, show Gives _ _ (0 + 0) from hc.bind hr⟩
+      | false => exact ⟨some (rc.msg.getD doesNotHold), show Gives _ _ (0 + 0) from hc.bind (.pure _)⟩
+  exact key cl.items.toList vs fun it hit => h it (Array.mem_toList_iff.mp hit)
 
 /-! ## The clause -/
 
@@ -509,6 +592,7 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
       (∀ m ∈ ms, ∀ c ∈ m.caps, ι c.2.2 = c.2.1 ∧ ∃ it ∈ kc.items.toList, ∃ c' ∈ it.caps, c'.name = c.2.2 ∧ c'.range.isSome = c.2.1.isSome) ∧
       ∀ {Ms : Array Matcher} {takes : (Nat → Option Nat) → Takes} {cl : RClause} {t1 t2 : LoadSt FileSt}, finish sc.st sc.out Ms sc.named takes t1 = .ok cl t2 →
         ∃ place : Nat → Nat, cl.takes = takes (fun v => if (placesRead cl.items cl.init.size)[place v]! then some (place v) else none) ∧ cl.ops = sc.st.ops ∧
+          (cl.names = names.length ∧ (names.length = 0 → Quiet cl)) ∧
           (∀ j, j < names.length → place sc.named[j]! < cl.init.size ∧ cl.init[place sc.named[j]!]! = .absent) ∧
           (∀ j, j < names.length → place sc.named[j]! = j) ∧
           ∀ {sets : Array PSet}, (∀ (i : Nat) T, D.psets[i]? = some T → sets[i]? = some T) → ∀ (ρ : String → V) (vs : Array V),
@@ -528,6 +612,7 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
   rw [hav] at h
   dsimp only at h
   obtain ⟨sz, t3, h1, h2⟩ := bind_ok h
+  replace h2 := tooLarge_ite h2
   obtain ⟨rfl, rfl⟩ := pure_ok h2
   dsimp only
   obtain ⟨a1, _, a3, a4, new0, a5, a6, a7⟩ := argVals_ok args 0 progOk_empty (fun v k hv => by simp at hv) hav
@@ -586,6 +671,7 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
       rw [← g4]; exact hκc it g1 c g2 (by rw [g3]; exact hk))
   have l1 : sz.out.toList = new := by simpa using l1
   dsimp only at l3 l5 l6 l8 l9
+  replace l5 := l5 _ (.refl _)
   have hP := l3.inv.prog
   have hle := l3.grown.le
   have hO : Orgs sz.st.P := l3.grown.orgs fun v o hv hk => (by obtain ⟨j, h, _⟩ := a4 v _ hv rfl; rw [hk] at h; cases h)
@@ -624,7 +710,9 @@ theorem clause_ok (hpm : PatsMean D call str env) {tdOff : Nat} {kc : KClause} {
   obtain ⟨r1, r2⟩ := placedItems_le p1 F q2
   have hhas : ∀ j, j < names.length → ∃ i, q.place[named[j]!]? = some i := fun j hj =>
     (p3 named[j]! (by simp [show j < named.size by omega])).le r2
-  refine ⟨q.at, rfl, rfl, fun j hj => ?_, fun j hj => ?_, ?_⟩
+  refine ⟨q.at, rfl, rfl, ⟨hnsz, fun h0 it hit => ?_⟩, fun j hj => ?_, fun j hj => ?_, ?_⟩
+  · refine items_quiet hP (L := L0) (fun k ⟨j, h, _⟩ => by omega) F p1 q2 it ?_
+    rw [← q1]; exact Array.mem_toList_iff.mpr hit
   · obtain ⟨i, hi⟩ := hhas j hj
     obtain ⟨g1, g2⟩ := r1.get _ _ hi
     rw [Placed.at_eq hi]

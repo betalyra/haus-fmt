@@ -59,11 +59,16 @@ def uuidSteps (std : Thunk StdRules) : Nat := match std.get.uuid with
   | some r => r.args.foldl (fun n a => max n a.steps) 0
   | none => 0
 
+/--
+Whether all the rules that read an argument of `r` together keep to the steps
+for each character, those of the types inside that its nested binders lead to
+added to its own. A clause that goes over is reported at its place.
+-/
 def stepsOk (T : Types) (own : Own) (uuid : Nat) (r : TRule) (off : Nat) : RM Unit := do
   for a in r.args do
     tick (a.through.length + 1)
     if totalSteps own uuid a > maxSteps then
-      tooLarge T.defs[r.d]!.unit off s!"more than {maxSteps} steps for each character of an argument, all the rules that read it together"
+      tooLarge T.defs[r.d]!.unit (r.offs.getD a.tag off) s!"more than {maxSteps} steps for each character of an argument, all the rules that read it together"
 
 /-- What the definitions of a file have given so far. Each part is held once, so that adding to it copies nothing. -/
 structure Defined where
@@ -81,7 +86,7 @@ def Def.named : Def → Option (String × Nat)
   | .type _ => none
 
 /-- A type of the file `u`, its `k`-th definition: its rule, if it has one, checked and loaded. -/
-def loadTypeRule (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+def loadTypeRule (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) (k : Nat) (d : TypeDef) (st : Defined) : RM Defined := do
   if skip.contains k then
     if d.rule.isSome || (file.defs[:k].any fun | .type e => e.name == d.name | _ => false) then
@@ -93,7 +98,6 @@ def loadTypeRule (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (ski
     let { names, fns, defs, taken, rules, pats, own } := st
     let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
     let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
-    stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
     -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
     let closed := T.closed[id]!
     for e in r.examples do
@@ -104,7 +108,7 @@ def loadTypeRule (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (ski
     return { names, fns, defs, taken, rules := rules.push { R with sets := #[] }, pats, own }
 
 /-- One definition of the file `u`, its `k`-th, in its steps (rules.md §8.2). -/
-def loadDef (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+def loadDef (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) (k : Nat) (d : Def) (st : Defined) : RM Defined := do
   match d with
   | .chars n off items =>
@@ -119,10 +123,10 @@ def loadDef (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : S
     let { names, fns, defs, taken, rules, pats, own } := st
     let (P, use) ← loadPat { unit := u, names, fns, pats := defs } off body conds
     return { names := names.insert n (.pat defs.size), fns, defs := defs.push P, taken, rules, pats := pats.push (n, use), own }
-  | .type d => loadTypeRule T std u file skip ids k d st
+  | .type d => loadTypeRule T u file skip ids k d st
 
 /-- The definitions of the file `u` from the `k`-th on, in source order. -/
-def loadDefs (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+def loadDefs (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) : List Def → Nat → Defined → RM Defined
   | [], _, st => return st
   | d :: ds, k, st => do
@@ -132,17 +136,17 @@ def loadDefs (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : 
       | some (n, _) => (taken.contains n, taken.insert n)
       | none => (false, taken)
     if let some (n, off) := d.named then need (!twice) u off s!"{n} is defined twice"
-    let st ← loadDef T std u file skip ids k d { names, fns, defs, taken, rules, pats, own }
-    loadDefs T std u file skip ids ds (k + 1) st
+    let st ← loadDef T u file skip ids k d { names, fns, defs, taken, rules, pats, own }
+    loadDefs T u file skip ids ds (k + 1) st
 
 /--
 The rules of the file `u`: its definitions in source order, each in its
 steps (rules.md §8.2), then the functions nothing calls (§8.1). `ids` gives
 the definition of each type of the file by its place.
 -/
-def loadRules (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+def loadRules (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) (own : Own) : RM (Array TRule × Array (String × Use) × Own) := do
-  let { rules, pats, own, .. } ← loadDefs T std u file skip ids file.defs.toList 0 { own }
+  let { rules, pats, own, .. } ← loadDefs T u file skip ids file.defs.toList 0 { own }
   let st := (← get).data
   for F in st.fns do
     if !F.called then badRule u F.off s!"the function {F.name} is never called"
@@ -157,16 +161,20 @@ def loadUnits (std : Thunk StdRules) (units : Array SUnit) (lenient : Bool) : M 
     tick
     ids := ids.modify T.defs[i].unit (·.insert T.defs[i].index i)
   let mut rules : Std.HashMap Nat TRule := {}
+  -- In the order of the files and their definitions.
+  let mut all : Array TRule := #[]
   let mut pats : Array (Array (String × Use)) := #[]
   let mut own : Own := {}
   for (unit, u) in units.zipIdx do
-    let (rs, ps, own') ← Prod.fst <$> building {} (loadRules T std u unit.file unit.skip ids[u]! own)
+    let (rs, ps, own') ← Prod.fst <$> building {} (loadRules T u unit.file unit.skip ids[u]! own)
     own := own'
     pats := pats.push ps
     for r in rs do rules := rules.insert r.d r
-  -- Every reader counts, also of a type defined after the one that binds it, or in another file.
+    all := all ++ rs
+  -- Every reader counts, also of a type defined after the one that binds it, or in another file: so this comes after
+  -- every error of a definition, the first clause that goes over by its place (rules.md §8.2, step 5).
   let _ ← building {} (do
-    for (_, r) in rules do
+    for r in all do
       stepsOk T own (if r.args.any (·.through.contains none) then uuidSteps std else 0) r T.defs[r.d]!.off
       : RM Unit)
   let summed := rules.map fun _ r => { r with args := r.args.map fun a =>

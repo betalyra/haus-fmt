@@ -88,6 +88,8 @@ structure RClause where
   items : Array RItem := #[]
   /-- The operations of its program (rules.md §7.4). -/
   ops : Nat := 0
+  /-- How many names its binder binds. -/
+  names : Nat := 0
   deriving Inhabited
 
 /-- An argument a case clause binds: its place, the types whose nested binders lead to it, and the steps the clause takes for each of its characters. -/
@@ -116,9 +118,11 @@ structure TRule where
   /-- The steps for each character of the tag, in its tag clause. -/
   tagSteps : Nat := 0
   cases : Std.HashMap String RClause := {}
-  /-- The operations of its tag clause and of its longest case clause (rules.md §7.4). -/
+  /-- The operations of its longest clause (rules.md §7.4): each is limited on its own. -/
   ops : Nat := 0
   args : Array ArgSteps := #[]
+  /-- The places of its case clauses, by their tags. -/
+  offs : Std.HashMap String Nat := {}
   uses : Array Use := #[]
   /-- The sets of its file, by the numbers its operations use. -/
   sets : Array PSet := #[]
@@ -126,7 +130,10 @@ structure TRule where
 
 /-! ## Limits (rules.md §7.1) -/
 
-def maxOps : Nat := 128
+/-- The operations of a tag clause and of a case clause, each on its own (rules.md §7.4). -/
+def maxTagOps : Nat := 32
+def maxCaseOps : Nat := 64
+def maxOps (isTag : Bool) : Nat := if isTag then maxTagOps else maxCaseOps
 def maxSteps : Nat := 64
 def maxDigits : Nat := 18
 def maxTextLength : Nat := 512
@@ -479,18 +486,21 @@ abbrev Root := Array Nat × Nat
 /-- The steps for each character of the arguments, with those of the value `v` (rules.md §7.5). -/
 def addReads (P : Prog) (steps : Std.HashMap Nat Nat) (v : Nat) : Std.HashMap Nat Nat :=
   match P.vals[v]!.key with
-  | .op o => (o.reads fun a => P.vals[a]!.origin).foldl (fun s a => s.insert a (s.getD a 0 + 1)) steps
+  | .op o => (o.reads fun a => P.vals[a]!.origin).foldl (fun s a => s.insert a (s.getD a 0 + o.perChar)) steps
   | _ => steps
 
 /-- `seen` for a program of `n` values: a value made since isn't needed yet. -/
 def growSeen (seen : Array Bool) (n : Nat) : Array Bool := (List.range (n - seen.size)).foldl (fun s _ => s.push false) seen
+
+/-- What the values `vs` count as operations (rules.md §7.4). -/
+def Prog.weight (P : Prog) (vs : List Nat) : Nat := (vs.map fun v => (opAt P.vals v).weight).sum
 
 /-- The values a condition's root needs that nothing before it did: counted, and what they read added up. -/
 def CSt.root (c : CSt) (r : Nat) : RM (Root × CSt) := do
   let { P, caps, seen, ops, steps } := c
   let (found, seen) ← segment P (growSeen seen P.vals.size) r
   let steps := found.foldl (addReads P) steps
-  return ((found, r), { P, caps, seen, ops := ops + found.size, steps })
+  return ((found, r), { P, caps, seen, ops := ops + P.weight found.toList, steps })
 
 /-- A named pattern's conditions, for one use of it: its captures are new values. -/
 structure UseConds where
@@ -626,22 +636,28 @@ def finish (c : CSt) (items : Array CItem') (matchers : Array Matcher) (names : 
   let p := names.foldl (Placed.put vals) {}
   let (p, _, out) := items.foldl (Placed.item vals) (p, matchers.toList, #[])
   let read := placesRead out p.init.size
-  return { init := p.init, items := out, ops := c.ops, takes := takes fun v => if read[p.at v]! then some (p.at v) else none }
+  return { init := p.init, items := out, ops := c.ops, names := names.size, takes := takes fun v => if read[p.at v]! then some (p.at v) else none }
 
 /-! ## Length first (rules.md §9.2) -/
 
-/-- `len(c) <= n`, written exactly so, for the capture `c`: `n`. -/
-def lenBound (x : String) (e : Exp) : Option Nat :=
-  match e.toList with
-  | [.var y, .len #[0], .num d, .cmp .le 1 2] => if x == y && !d.frac && !d.neg then some d.digits else none
-  | _ => none
+/-- `len(c) <= n`, written exactly so: `c` and `n`. -/
+def lenBound (e : Exp) : Option (String × Nat) :=
+  if e.size == 4 then match e[0]!, e[1]!, e[2]!, e[3]! with
+    | .var y, .len #[0], .num d, .cmp .le 1 2 => if !d.frac && !d.neg then some (y, d.digits) else none
+    | _, _, _, _ => none
+  else none
+
+/-- Per name, the least `n` of the conditions `len(c) <= n`: found once for all patterns of a clause. -/
+def lenBounds (conds : Array Cond) : Std.HashMap String Nat := conds.foldl (fun m c => match c.body with
+  | .expr e => match lenBound e with
+    | some (x, n) => m.insert x (min n (m.getD x n))
+    | none => m
+  | .is _ _ => m) {}
 
 /-- The least `len(c) <= n` of the conditions, when the pattern is exactly `{c: …}`. -/
-def wholeBound (p : Pat) (conds : Array Cond) : Len :=
+def wholeBound (p : Pat) (lens : Std.HashMap String Nat) : Len :=
   match p.back? with
-  | some (.cap x _ _) => conds.foldl (fun b c => match c.body with
-    | .expr e => Len.min b (lenBound x e)
-    | .is _ _ => b) none
+  | some (.cap x _ _) => lens.get? x
   | _ => none
 
 /-! ## Definitions -/
@@ -691,7 +707,7 @@ def bindParams (unit off : Nat) : List String → Std.HashMap String Nat → Nat
 def loadFn (env : Env) (name : String) (off : Nat) (params : Array String) (body : Exp) : RM Nat := do
   let slots ← bindParams env.unit off params.toList {} 0
   let (body, weight) ← resolveExp { slots, fns := env.fns, inFn := true } body env.unit off
-  modifyGet fun s => (s.data.fns.size, { s with data := { s.data with fns := s.data.fns.push { name, off, arity := params.size, body, weight } } })
+  modifyGet fun s => (s.data.fns.size, { s with data := { s.data with fnNodes := s.data.fnNodes + body.size + 1, fns := s.data.fns.push { name, off, arity := params.size, body, weight } } })
 
 def condTexts (cs : Array Cond) : Array String := cs.filterMap (·.msg)
 
@@ -761,7 +777,7 @@ def loadPat (env : Env) (off : Nat) (body : Pat) (conds : Array Cond) : RM (PDef
       B.checks.push (.conds 0 (B.caps.mapIdx fun i t => (t, capIv (ranges.getD i none))) (cs.map (·.1)))
     else B.checks
   let facts := { f with
-    bound := Len.min f.bound (wholeBound body conds)
+    bound := Len.min f.bound (wholeBound body (lenBounds conds))
     tagged := f.tagged || marked
     condEntries := sat (f.condEntries + own + condEntries)
     ops := sat (f.ops + (if marked then 1 else 0))
@@ -778,7 +794,7 @@ structure Bound where
   through : List (Option Nat)
   kind : Kind
   iv : Option Iv := none
-  /-- A `String`, an `Int` or a `Decimal`: rules read its characters. -/
+  /-- A `String`, an `Int`, a `UInt64` or a `Decimal`: rules read its characters. -/
   reads : Bool := false
   deriving Inhabited
 
@@ -789,7 +805,7 @@ def boundOf (n : Node) : Option (Kind × Option Iv × Bool) :=
   | .prim .bytes => some (.bytes, none, false)
   | .prim .decimal => some (.cmp .decimal, none, true)
   | .prim (.int .int) => some (.cmp .int, none, true)
-  | .prim (.int (.unsigned 64)) => some (.cmp .uint64, none, false)
+  | .prim (.int (.unsigned 64)) => some (.cmp .uint64, none, true)
   | .prim (.int k) => some (.int, Iv.ofType? k.name, false)
   | .prim (.float .f32) => some (.cmp .f32, none, false)
   | .prim (.float .f64) => some (.cmp .f64, none, false)
@@ -928,8 +944,8 @@ def bindArgs (unit off : Nat) : List Bound → Names → Std.HashMap String Nat 
     let k := k.bind b.name { name := b.name, kind := b.kind }
     bindArgs unit off bs { k with taken := k.taken.insert b.name } floats
 
-/-- The conditions of a case clause, in scope and with their kinds; `all` are all of them. -/
-def kindConds (env : Env) (all : Array Cond) (floats : Std.HashMap String Nat) : List Cond → Names → Array KItem → RM (Array KItem)
+/-- The conditions of a case clause, in scope and with their kinds; `lens` are the bounds of `lenBounds` over all of them. -/
+def kindConds (env : Env) (lens : Std.HashMap String Nat) (floats : Std.HashMap String Nat) : List Cond → Names → Array KItem → RM (Array KItem)
   | [], _, items => return items
   | cd :: conds, k, items => do
     tick
@@ -938,16 +954,17 @@ def kindConds (env : Env) (all : Array Cond) (floats : Std.HashMap String Nat) :
       let some a := k.names.get? x | badRule env.unit cd.off s!"{x} is not bound"
       let s := k.slots[a]!
       if s.capture || s.kind != .text then badRule env.unit cd.off "is stands only on a bound String argument"
-      let (facts, caps, taken) ← scopePat env p k.taken cd.off
+      let { slots, names, taken } := k
+      let (facts, caps, taken) ← scopePat env p taken cd.off
       let f := facts.back!
-      kindConds env all floats conds (k.caps caps taken)
-        (items.push (.is a p f caps (Len.min f.bound (wholeBound p all)) cd.msg cd.off))
+      kindConds env lens floats conds (Names.caps { slots, names } caps taken)
+        (items.push (.is a p f caps (Len.min f.bound (wholeBound p lens)) cd.msg cd.off))
     | .expr e =>
       let (b, weight) ← resolveExp { slots := k.names, fns := env.fns } e env.unit cd.off
       let (kd, free) ← kindOf b k.slots env.unit cd.off
       if kd != .bool then badRule env.unit cd.off "a condition that isn't true or false"
       let fs := if floats.isEmpty then #[] else (namesIn e).toArray.filterMap floats.get?
-      kindConds env all floats conds k (items.push (.expr b free weight fs cd.msg cd.off))
+      kindConds env lens floats conds k (items.push (.expr b free weight fs cd.msg cd.off))
 
 /-- Step 2 of a clause, scope and kinds (rules.md §8.2). -/
 def kindClause (env : Env) (c : Clause) (bs : Array Bound) : RM (Array KItem) := do
@@ -957,7 +974,8 @@ def kindClause (env : Env) (c : Clause) (bs : Array Bound) : RM (Array KItem) :=
     return #[.is 0 p facts.back! caps none msg off]
   | .case _ conds off =>
     let (k, floats) ← bindArgs env.unit off bs.toList {} {}
-    kindConds env conds floats conds.toList k #[]
+    tick conds.size
+    kindConds env (lenBounds conds) floats conds.toList k #[]
 
 /-- A clause compiled: its program, its conditions, the places of the names its binder binds, and the first integer that doesn't fit. -/
 structure SClause extends KClause where
@@ -982,7 +1000,7 @@ def sizeItem (env : Env) (isTag : Bool) (sz : SizeSt) : KItem → RM SizeSt
     -- `s is p` is a node; a tag clause has none of its own (rules.md §7.2).
     if !isTag then charge 1 unit off
     let (ranges, e, _) ← sizePat env facts caps off
-    if st.ops + facts.ops + 1 > maxOps then tooLarge unit off s!"more than {maxOps} operations for one value"
+    if st.ops + facts.ops + 1 > maxOps isTag then tooLarge unit off s!"more than {maxOps isTag} operations for one value"
     let B ← buildPat env p ranges
     -- The operations counted before are those that are there: `outOfFuel`, which never comes, would say that they aren't.
     if B.checks.foldl (fun n ch => n + ch.ops) caps.size > facts.ops then
@@ -1006,7 +1024,7 @@ def sizeItem (env : Env) (isTag : Bool) (sz : SizeSt) : KItem → RM SizeSt
 def argVals : List Bound → Nat → Prog → Array Nat → Array Nat × Prog
   | [], _, P, vs => (vs, P)
   | b :: bs, i, P, vs =>
-    let (v, P) := P.add { key := .arg i, iv := b.iv, origin := if b.reads then some i else none }
+    let (v, P) := P.add { key := .arg i, iv := b.iv, origin := if b.reads then some i else none, u64 := b.kind == .cmp .uint64 }
     argVals bs (i + 1) P (vs.push v)
 
 /-- What a clause starts from: the names of its binder, or the tag, as its one text. -/
@@ -1020,7 +1038,7 @@ def sizeItems (env : Env) (isTag : Bool) (tdOff : Nat) : List KItem → SizeSt �
   | it :: its, sz => do
     tick
     let sz ← sizeItem env isTag sz it
-    if sz.st.ops > maxOps then tooLarge env.unit tdOff s!"more than {maxOps} operations for one value"
+    if sz.st.ops > maxOps isTag then tooLarge env.unit tdOff s!"more than {maxOps isTag} operations for one value"
     sizeItems env isTag tdOff its sz
 
 /-- Step 3 of a clause, its size (rules.md §7.2, §8.2): every cost charged before its work, its program compiled. -/
@@ -1029,6 +1047,8 @@ def sizeClause (env : Env) (tdOff : Nat) (kc : KClause) : RM SClause := do
   let nested := match c with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0
   let (named, P) := argVals (c.args bs) 0 {} #[]
   let sz ← sizeItems env (c matches .tag _ _ _) tdOff items.toList { st := { P, ops := nested }, slots := named }
+  if sz.st.ops > maxOps (c matches .tag _ _ _) then
+    tooLarge env.unit tdOff s!"more than {maxOps (c matches .tag _ _ _)} operations for one value"
   return { clause := c, binds := bs, items, st := sz.st, out := sz.out, named, unfit := sz.unfit <|> sz.st.P.unfit }
 
 /-- Step 5 of a clause (rules.md §8.2): its automata, its matchers, the steps for each character of its arguments, and the widths of its uses. -/
@@ -1104,13 +1124,13 @@ def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TR
     compiled := compiled.push sc
   let tagOps := compiled.foldl (fun n sc => if sc.clause matches .tag _ _ _ then sc.st.ops else n) 0
   let caseOps := compiled.foldl (fun n sc => if sc.clause matches .tag _ _ _ then n else max n sc.st.ops) 0
-  if tagOps + caseOps > maxOps then tooLarge unit td.off s!"more than {maxOps} operations for one value"
   -- 4. Intervals.
   if let some e := compiled.foldl (fun (u : Option String) sc => u <|> sc.unfit) none then badAt td.off e
   -- 5. Patterns, then the steps for each character.
-  let mut st : TRule × Array Nat := ({ d := k, ops := tagOps + caseOps }, #[])
+  let mut st : TRule × Array Nat := ({ d := k, ops := max tagOps caseOps }, #[])
   for sc in compiled do st ← addClause env st sc
   let (rule, widths) := st
-  return { rule with uses := usesOf kinded widths }
+  let offs := r.clauses.foldl (fun (m : Std.HashMap String Nat) c => match c with | .case b _ off => m.insert b.tag off | .tag _ _ _ => m) {}
+  return { rule with uses := usesOf kinded widths, offs }
 
 end Haus.Compiled

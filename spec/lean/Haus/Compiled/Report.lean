@@ -42,4 +42,51 @@ def uuidReport : List String := (report (loadText (include_str "../../../std/uui
 
 #guard uuidReport == ["argument ./schema#Uuid Uuid $[0] 2", "cost 5408 52 3744", "type ./schema#Uuid 3 1", "use ./schema#Uuid 0 46 36 68 1"]
 
+
+/-! ## What counts (rules.md §7.4, §7.5) -/
+
+/-- The operations of the type `T` that binds `s` of the type `arg` with the condition `cond`, and the steps for each character of it. -/
+private def counts (arg cond ok bad : String) (before : String := "") : String :=
+  let text := before ++ "type T = closed < T " ++ arg ++ " >\n  by \"x\"\n  where T(s): " ++ cond ++ "\n  ok T(" ++ ok ++ ")\n  bad T(" ++ bad ++ ")\n"
+  match loadText text.toList with
+  | .error e => e.code.name
+  | .ok S => match S.rules.toList with
+    | [(_, r)] => s!"{r.ops} {r.args.foldl (fun n a => max n a.total) 0}"
+    | _ => "?"
+
+private def oneOf (k : Nat) : String := "s in {" ++ ", ".intercalate ((List.range k).map toString) ++ "}"
+private def texts (k : Nat) : String := "s in {" ++ ", ".intercalate ((List.range k).map fun i => s!"\"{i}\"") ++ "}"
+/-- `n` comparisons joined by `n - 1` times `and`. -/
+private def differs (n : Nat) : String := " and ".intercalate ((List.range n).map fun i => s!"s != \"{i}\"")
+
+-- A set counts as the rounds of its lookup, for each character that is read too.
+#guard [1, 4, 180].map (fun k => counts "Int32" (oneOf k) "0" "999") == ["1 0", "3 0", "9 0"]
+#guard [1, 4, 180].map (fun k => counts "String" (texts k) "\"0\"" "\"x\"") == ["1 1", "3 3", "9 9"]
+#guard ["Int", "UInt64", "Decimal", "Float64"].map (fun t => counts t (oneOf 4) "0" "9") == ["3 3", "3 3", "3 3", "4 0"]
+-- A comparison reads the characters of an `Int` or a `Decimal`, not those of a `UInt64`.
+#guard ["Int", "UInt64", "Decimal"].map (fun t => counts t "s < 5 and s in 0..9" "0" "9") == ["3 2", "3 0", "3 2"]
+-- `len` of a text argument reads it, once for a clause; that of a capture or of bytes doesn't.
+#guard counts "String" "len(s) < 5, f(s) > 0" "\"a\"" "\"\"" "fn f(x) = len(x) + len(x)\n" == "4 1"
+#guard counts "String" "s is {c: lower}, len(c) == 1" "\"a\"" "\"\"" == "4 2"
+#guard counts "Bytes" "len(s) < 5" "x\"00\"" "x\"000000000000\"" == "2 0"
+-- At most 64 operations for a case clause.
+#guard counts "String" ("not (" ++ differs 32 ++ ")") "\"0\"" "\"x\"" == "64 32"
+#guard counts "String" ("not not (" ++ differs 32 ++ ")") "\"x\"" "\"0\"" == "rule-too-large"
+
+/-- A type with a tag clause of `caps` captures, 1 + `caps` operations, and a case clause on the tag with `ops` conditions of one operation. -/
+private def both (caps ops : Nat) : String :=
+  let tag := "A" ++ "".pushn 'b' (caps - 1)
+  let pat := "{c0: upper}" ++ "".intercalate ((List.range (caps - 1)).map fun i => " {c" ++ toString (i + 1) ++ ": lower}")
+  let conds := if ops == 0 then "" else "\n  where " ++ tag ++ ": " ++ ", ".intercalate ((List.range ops).map fun i => s!"{i} < {i + 1}")
+  let text := s!"type T = closed < {tag} | B >\n  by \"x\"\n  where tag is {pat}{conds}\n  ok {tag}\n  bad B\n"
+  match loadText text.toList with
+  | .error e => e.code.name
+  | .ok S => match S.rules.toList with
+    | [(_, r)] => s!"{r.ops} {match r.check tag [] { values := 1, chars := caps } with | .ok none m => toString m.steps | _ => "?"}"
+    | _ => "?"
+
+-- At most 32 for a tag clause, on its own: the case clause that also runs on the bare tag takes no step, as it rests on literals.
+#guard both 31 0 == "32 94" && both 32 0 == "rule-too-large"
+#guard both 31 64 == "64 94" && both 31 65 == "rule-too-large"
+
 end Haus.Compiled

@@ -57,10 +57,10 @@ def KeyOf (D : FileSt) (l : ELit) (k : Bool × DNum × Nat) : Prop :=
 
 /-- A set made ready holds the literals of its key. -/
 structure SetOk (D : FileSt) (S : PSet) (key : List (Bool × DNum × Nat)) : Prop where
-  ints : ∀ n, S.ints.contains n = true ↔ ∃ d i, (true, d, i) ∈ key ∧ d.int? = some n
-  decs : ∀ d, S.decs.contains d = true ↔ ∃ i, (true, d, i) ∈ key
-  ids : ∀ i, S.ids.contains i = true ↔ ∃ d, (false, d, i) ∈ key
-  strs : ∀ s, S.strs.contains s = true ↔ ∃ i d, (false, d, i) ∈ key ∧ D.strIds[s]? = some i
+  ints : ∀ n, S.ints.has (lookupSteps key.length) n = true ↔ ∃ d i, (true, d, i) ∈ key ∧ d.int? = some n
+  decs : ∀ d, S.decs.has (lookupSteps key.length) d = true ↔ ∃ i, (true, d, i) ∈ key
+  ids : ∀ i, S.ids.has (lookupSteps key.length) i = true ↔ ∃ d, (false, d, i) ∈ key
+  strs : ∀ s, S.strs.has (lookupSteps key.length) s = true ↔ ∃ i d, (false, d, i) ∈ key ∧ D.strIds[s]? = some i
 
 /-- What the tables of a file always hold. -/
 structure TabsOk (D : FileSt) : Prop where
@@ -226,74 +226,74 @@ theorem litKeys_ok : ∀ {ls : List ELit} {key key' : Array (Bool × DNum × Nat
       obtain ⟨h1, h2, ⟨ks, h3, h5⟩, h4⟩ := ih a1 h
       exact ⟨h1, a2.trans h2, ⟨_ :: ks, by rw [h3]; simp, .cons ⟨i, rfl, h2.ids _ _ ((a1.ids s i).mpr a3)⟩ h5⟩, h4.trans a4⟩
 
-/-- What is known of a set while its literals are added. -/
-theorem add_ok {D : FileSt} (hi : ∀ (s : String) (s' : String) i, D.strIds[s]? = some i → D.strIds[s']? = some i → s = s') :
-    ∀ {ls : List ELit} {ks : List (Bool × DNum × Nat)}, Keys D ls ks → ∀ {S : PSet} {done : List (Bool × DNum × Nat)},
-    SetOk D S done → SetOk D ((ls.zip ks).foldl PSet.add S) (done ++ ks) := by
-  intro ls ks hk
-  induction hk with
-  | nil => intro S done h; simpa using h
+theorem Keys.length {D : FileSt} {ls : List ELit} {ks : List (Bool × DNum × Nat)} (h : Keys D ls ks) : ls.length = ks.length := by
+  induction h with
+  | nil => rfl
+  | cons _ _ ih => simp [ih]
+
+theorem keys_nums {D : FileSt} {ls : List ELit} {ks : List (Bool × DNum × Nat)} (h : Keys D ls ks) (d : DNum) :
+    d ∈ setNums ls ↔ ∃ i, (true, d, i) ∈ ks := by
+  induction h with
+  | nil => simp [setNums]
   | @cons l k ls ks h1 _ ih =>
-    intro S done h
-    rw [List.zip_cons_cons, List.foldl_cons, ← List.singleton_append, ← List.append_assoc]
-    refine ih ?_
     cases l with
-    | num d =>
+    | num x =>
       cases h1
-      refine ⟨fun n => ?_, fun x => ?_, fun i => ?_, fun s => ?_⟩
-      · simp only [PSet.add, List.mem_append, List.mem_singleton, Prod.mk.injEq, true_and]
-        have := h.ints n
-        cases hd : d.dnum.int? with
-        | none =>
-          rw [this]
-          constructor
-          · rintro ⟨d', i, a, b⟩; exact ⟨d', i, .inl a, b⟩
-          · rintro ⟨d', i, a | ⟨rfl, _⟩, b⟩
-            · exact ⟨d', i, a, b⟩
-            · rw [hd] at b; cases b
-        | some m =>
-          simp only [Std.HashSet.contains_insert, Bool.or_eq_true, beq_iff_eq, this]
-          constructor
-          · rintro (rfl | ⟨d', i, a, b⟩)
-            · exact ⟨_, _, .inr ⟨rfl, rfl⟩, hd⟩
-            · exact ⟨d', i, .inl a, b⟩
-          · rintro ⟨d', i, a | ⟨rfl, _⟩, b⟩
-            · exact .inr ⟨d', i, a, b⟩
-            · rw [hd] at b; cases b; exact .inl rfl
-      · simp only [PSet.add, List.mem_append, List.mem_singleton, Prod.mk.injEq, true_and, Std.HashSet.contains_insert,
-          Bool.or_eq_true, beq_iff_eq, h.decs]
-        constructor
-        · rintro (rfl | ⟨i, a⟩)
-          · exact ⟨0, .inr ⟨rfl, rfl⟩⟩
-          · exact ⟨i, .inl a⟩
-        · rintro ⟨i, a | ⟨rfl, _⟩⟩
-          · exact .inr ⟨i, a⟩
-          · exact .inl rfl
-      · simp [PSet.add, h.ids]
-      · simp [PSet.add, h.strs]
+      simp only [setNums, List.filterMap_cons, List.mem_cons, Prod.mk.injEq, true_and] at ih ⊢
+      rw [ih]
+      constructor
+      · rintro (rfl | ⟨i, h⟩)
+        · exact ⟨0, .inl ⟨rfl, rfl⟩⟩
+        · exact ⟨i, .inr h⟩
+      · rintro ⟨i, ⟨rfl, _⟩ | h⟩
+        · exact .inl rfl
+        · exact .inr ⟨i, h⟩
     | str s =>
+      obtain ⟨j, rfl, _⟩ := h1
+      simpa [setNums] using ih
+
+theorem keys_strs {D : FileSt} (hi : ∀ (s : String) (s' : String) i, D.strIds[s]? = some i → D.strIds[s']? = some i → s = s')
+    {ls : List ELit} {ks : List (Bool × DNum × Nat)} (h : Keys D ls ks) (s : String) :
+    s ∈ setStrs ls ↔ ∃ i d, (false, d, i) ∈ ks ∧ D.strIds[s]? = some i := by
+  induction h with
+  | nil => simp [setStrs]
+  | @cons l k ls ks h1 _ ih =>
+    cases l with
+    | num x =>
+      cases h1
+      simpa [setStrs] using ih
+    | str u =>
       obtain ⟨j, rfl, hj⟩ := h1
-      refine ⟨fun n => ?_, fun x => ?_, fun i => ?_, fun u => ?_⟩
-      · simp [PSet.add, h.ints]
-      · simp [PSet.add, h.decs]
-      · simp only [PSet.add, List.mem_append, List.mem_singleton, Prod.mk.injEq, true_and, Std.HashSet.contains_insert,
-          Bool.or_eq_true, beq_iff_eq, h.ids]
-        constructor
-        · rintro (rfl | ⟨i, a⟩)
-          · exact ⟨_, .inr ⟨rfl, rfl⟩⟩
-          · exact ⟨i, .inl a⟩
-        · rintro ⟨i, a | ⟨_, rfl⟩⟩
-          · exact .inr ⟨i, a⟩
-          · exact .inl rfl
-      · simp only [PSet.add, List.mem_append, List.mem_singleton, Prod.mk.injEq, true_and, Std.HashSet.contains_insert,
-          Bool.or_eq_true, beq_iff_eq, h.strs]
-        constructor
-        · rintro (rfl | ⟨i, d, a, b⟩)
-          · exact ⟨_, _, .inr ⟨rfl, rfl⟩, hj⟩
-          · exact ⟨i, d, .inl a, b⟩
-        · rintro ⟨i, d, a | ⟨_, rfl⟩, b⟩
-          · exact .inr ⟨i, d, a, b⟩
-          · exact .inl (hi _ _ _ hj b)
+      simp only [setStrs, List.filterMap_cons, List.mem_cons, Prod.mk.injEq, true_and] at ih ⊢
+      rw [ih]
+      constructor
+      · rintro (rfl | ⟨i, d, h, h2⟩)
+        · exact ⟨j, _, .inl ⟨rfl, rfl⟩, hj⟩
+        · exact ⟨i, d, .inr h, h2⟩
+      · rintro ⟨i, d, ⟨_, rfl⟩ | h, h2⟩
+        · exact .inl (hi _ _ _ h2 hj)
+        · exact .inr ⟨i, d, h, h2⟩
+
+/-- **The sorted sets hold the literals of their key**, and a lookup of as many rounds as it counts finds them. -/
+theorem PSet.of_ok {D : FileSt} (hi : ∀ (s : String) (s' : String) i, D.strIds[s]? = some i → D.strIds[s']? = some i → s = s')
+    {ls : List ELit} {ks : List (Bool × DNum × Nat)} (h : Keys D ls ks) : SetOk D (.of ls ks) ks := by
+  have hl := h.length
+  have ln : (setNums ls).length ≤ ks.length := hl ▸ List.length_filterMap_le _ _
+  refine ⟨fun n => ?_, fun d => ?_, fun i => ?_, fun s => ?_⟩
+  · dsimp only [PSet.of]
+    rw [Sorted.has_iff (Nat.le_trans (List.length_filterMap_le _ _) ln), List.mem_filterMap]
+    constructor
+    · rintro ⟨d, h1, h2⟩; obtain ⟨i, h3⟩ := (keys_nums h d).mp h1; exact ⟨d, i, h3, h2⟩
+    · rintro ⟨d, i, h1, h2⟩; exact ⟨d, (keys_nums h d).mpr ⟨i, h1⟩, h2⟩
+  · dsimp only [PSet.of]; rw [Sorted.has_iff ln]; exact keys_nums h d
+  · dsimp only [PSet.of]
+    rw [Sorted.has_iff (by rw [setStrIds]; exact List.length_filterMap_le _ _), setStrIds, List.mem_filterMap]
+    constructor
+    · rintro ⟨⟨b, d, j⟩, h1, h2⟩
+      cases b <;> simp at h2
+      subst h2; exact ⟨d, h1⟩
+    · rintro ⟨d, h1⟩; exact ⟨_, h1, rfl⟩
+  · dsimp only [PSet.of]; rw [Sorted.has_iff (hl ▸ List.length_filterMap_le _ _)]; exact keys_strs hi h s
 
 /-- What the set with the number `i` holds: the literals `ls`. -/
 def HasSet (D : FileSt) (ls : Array ELit) (i : Nat) : Prop :=
@@ -327,10 +327,7 @@ theorem setId_ok {ls : Array ELit} {t t' : LoadSt FileSt} {i : Nat} (hD : TabsOk
   | none =>
     rw [hs] at h5
     cases h5
-    have b1 : SetOk t3.data ((ls.zip key).foldl PSet.add {}) key.toList := by
-      have := add_ok a1.inj a4 (S := {}) (done := []) ⟨by simp, by simp, by simp, by simp⟩
-      rw [← Array.foldl_toList, Array.toList_zip, a3]
-      simpa using this
+    have b1 : SetOk t3.data (.of ls.toList key.toList) key.toList := PSet.of_ok a1.inj (by rw [a3]; exact a4)
     have b2 : ∀ d i, (false, d, i) ∈ key → ∃ s : String, t3.data.strIds[s]? = some i := by
       have key : ∀ {ls : List ELit} {ks : List (Bool × DNum × Nat)}, Keys t3.data ls ks → ∀ d i, (false, d, i) ∈ ks →
           ∃ s : String, t3.data.strIds[s]? = some i := by

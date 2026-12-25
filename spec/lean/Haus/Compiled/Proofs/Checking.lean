@@ -4,7 +4,7 @@ import Haus.Compiled.Proofs.Met
 # Every schema that loads checks every value within the budget (core §9 item 8, §15; rules.md §7.4, §7.5)
 
 `Schema.decode_within`: for each schema that `load` accepts, each of its
-types and each value, decoding with every rule checked takes at most 257
+types and each value, decoding with every rule checked takes at most 193
 steps for each value and 65 for each character of the input, and never ends
 with `step-budget`.
 -/
@@ -116,7 +116,7 @@ theorem stepsOk_ok {T : Types} {own : Own} {u : Nat} {r : TRule} {off : Nat} {t 
 /-- What is known of the rule `r` of the definition `d`: `RulesOk` for one rule. -/
 structure RuleOk (T : Types) (own : Nat → List Nat → Nat) (uuid d : Nat) (r : TRule) : Prop where
   root : ∃ closed ms, T.nodes[T.defs[d]!.root]! = .variant closed ms
-  cost : ∀ tag xs, ∃ res n, Gives (r.check tag xs) res n ∧ n ≤ maxOps + maxSteps * tag.length + r.reads tag xs
+  cost : ∀ tag xs, ∃ res n, Gives (r.check tag xs) res n ∧ n ≤ maxCaseOps + maxSteps * tag.length + r.reads tag xs
   args : ∀ a ∈ r.args, ∃ cc i p s, T.case? d a.tag = some cc ∧ a.path = i :: p ∧ i < cc.args.size ∧ Leads T own uuid cc.args[i]! p s ∧ a.steps + s ≤ maxSteps
   once : ∀ tag, ((r.args.toList.filter (·.tag == tag)).map (·.path)).Nodup
   own : ∀ a ∈ r.args, a.steps ≤ own d a.path
@@ -125,7 +125,10 @@ theorem RuleParts.ok {D : FileSt} {env : Env} {callN : String → List Inl → I
     (hsets : ∀ (i : Nat) S, D.psets[i]? = some S → R.sets[i]? = some S) {own : Own} {uuid : Nat} (hown : Covered own R)
     (htot : ∀ a ∈ R.args, totalSteps own uuid a ≤ maxSteps) : RuleOk T (fun e p => own.getD (e, p) 0) uuid R.d R := by
   obtain ⟨h1, h2⟩ := h.args
-  refine ⟨h.root, h.cost hsets, fun a ha => ?_, h2, hown⟩
+  refine ⟨h.root, fun tag xs => ?_, fun a ha => ?_, h2, hown⟩
+  · obtain ⟨res, n, g1, g2⟩ := h.cost hsets tag xs
+    have := h.ops_le
+    exact ⟨res, n, g1, by omega⟩
   obtain ⟨cc, i, p, x, g1, g2, g3, g4⟩ := h1 a ha
   obtain ⟨s, g5, g6⟩ := leads_total (own := own) (uuid := uuid) g4
   have g7 := htot a ha
@@ -205,9 +208,9 @@ theorem RuleOk.steps_le {T : Types} {own : Nat → List Nat → Nat} {uuid d : N
 
 /-- What is asked of the standard modules' rules: that they keep to their steps, as those of any schema do. -/
 structure StdOk (std : StdRules) : Prop where
-  time : ∀ (n : String) (r : TRule), std.time[n]? = some r → ∀ x : String, ∃ res k, Gives (r.check n [.str x]) res k ∧ k ≤ maxOps + maxSteps * n.length + maxSteps * x.length
+  time : ∀ (n : String) (r : TRule), std.time[n]? = some r → ∀ x : String, ∃ res k, Gives (r.check n [.str x]) res k ∧ k ≤ maxCaseOps + maxSteps * n.length + maxSteps * x.length
   uuid : ∀ r : TRule, std.uuid = some r → ∀ x : String, ∃ res k, Gives (r.check "Uuid" [.str x]) res k ∧
-    k ≤ maxOps + maxSteps * "Uuid".length + uuidSteps (Thunk.pure std) * x.length
+    k ≤ maxCaseOps + maxSteps * "Uuid".length + uuidSteps (Thunk.pure std) * x.length
   uuidLe : uuidSteps (Thunk.pure std) ≤ maxSteps
 
 theorem uuidSteps_eq (std : Thunk StdRules) : uuidSteps (Thunk.pure std.get) = uuidSteps std := rfl
@@ -293,17 +296,17 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
   have hsound := compileTypes_sound h1
   dsimp only at h
   obtain ⟨ids, _, _, h⟩ := bind_ok h
-  obtain ⟨⟨rules, pats, own⟩, t1, h2, h⟩ := bind_ok h
+  obtain ⟨⟨rules, all, pats, own⟩, t1, h2, h⟩ := bind_ok h
   dsimp only at h
   obtain ⟨_, t2, h3, h⟩ := bind_ok h
   obtain ⟨st, _, _, h⟩ := bind_ok h
   obtain ⟨rfl, _⟩ := pure_ok h
   refine ⟨hsound, rfl, fun e p => own.getD (e, p) 0, ?_⟩
   -- The rules of the files, one file after the other.
-  have hrules : ∀ (d : Nat) (r : TRule), rules[d]? = some r → r.d = d ∧ Loaded T own r := by
+  have hrules : ∀ (d : Nat) (r : TRule), rules[d]? = some r → (r.d = d ∧ Loaded T own r) ∧ r ∈ all := by
     rw [← Array.forIn_toList] at h2
-    exact forIn_mem (Inv := fun _ (st : Std.HashMap Nat TRule × Array (Array (String × Use)) × Own) (_ : LoadSt Unit) =>
-      ∀ (d : Nat) (r : TRule), st.1[d]? = some r → r.d = d ∧ Loaded T st.2.2 r) (fun pre u _ st s x s' hi hr => by
+    exact forIn_mem (Inv := fun _ (st : Std.HashMap Nat TRule × Array TRule × Array (Array (String × Use)) × Own) (_ : LoadSt Unit) =>
+      ∀ (d : Nat) (r : TRule), st.1[d]? = some r → (r.d = d ∧ Loaded T st.2.2.2 r) ∧ r ∈ st.2.1) (fun pre u _ st s x s' hi hr => by
         obtain ⟨⟨rs, ps, own'⟩, t, k1, hr⟩ := bind_ok hr
         obtain ⟨⟨a, b⟩, k2, k3⟩ := map_ok k1
         obtain ⟨u1, u2, k4, k5⟩ := building_ok k2
@@ -316,7 +319,7 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
         refine ⟨_, rfl, ?_⟩
         rw [← Array.forIn_toList] at k6
         exact forIn_mem (Inv := fun _ (rules : Std.HashMap Nat TRule) (_ : LoadSt Unit) =>
-          ∀ (d : Nat) (r : TRule), rules[d]? = some r → r.d = d ∧ Loaded T own' r) (fun pre r hr0 st s x s' hi hr => by
+          ∀ (d : Nat) (r : TRule), rules[d]? = some r → (r.d = d ∧ Loaded T own' r) ∧ r ∈ st.2.1 ++ rs) (fun pre r hr0 st s x s' hi hr => by
             obtain ⟨rfl, _⟩ := pure_ok hr
             refine ⟨_, rfl, fun d r' h => ?_⟩
             rw [Std.HashMap.getElem?_insert] at h
@@ -325,14 +328,14 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
               cases h
               have hm := Array.mem_toList_iff.mp hr0
               obtain ⟨pre, _, r0, env, D, _, _, q1, q2⟩ := g3 r hm
-              exact ⟨by simpa using he, g2 r hm, D, env, _, r0, q2, q1⟩
-            · exact hi d r' h) (fun d r h => ⟨(hi d r h).1, (hi d r h).2.grow g1⟩) k6) (fun d r h => by simp at h) h2
+              exact ⟨⟨by simpa using he, g2 r hm, D, env, _, r0, q2, q1⟩, Array.mem_append_right _ hm⟩
+            · exact hi d r' h) (fun d r h => ⟨⟨(hi d r h).1.1, (hi d r h).1.2.grow g1⟩, Array.mem_append_left _ (hi d r h).2⟩) k6) (fun d r h => by simp at h) h2
   -- All readers of one text, once all are known.
   obtain ⟨_, _, _, h3⟩ := building_ok h3
   have htot : ∀ (d : Nat) (r : TRule), rules[d]? = some r → ∀ a ∈ r.args, totalSteps own (uuidSteps std) a ≤ maxSteps := by
     obtain ⟨_, _, h3, _⟩ := bind_ok h3
-    rw [Std.HashMap.forIn_eq_forIn_toList] at h3
-    have key := forIn_mem (Inv := fun pre (_ : PUnit) (_ : LoadSt FileSt) => ∀ x ∈ pre, ∀ a ∈ (x.2 : TRule).args, totalSteps own (uuidSteps std) a ≤ maxSteps)
+    rw [← Array.forIn_toList] at h3
+    have key := forIn_mem (Inv := fun pre (_ : PUnit) (_ : LoadSt FileSt) => ∀ x ∈ pre, ∀ a ∈ (x : TRule).args, totalSteps own (uuidSteps std) a ≤ maxSteps)
       (fun pre x _ b s y s' hi hr => by
         obtain ⟨_, _, k1, hr⟩ := bind_ok hr
         obtain ⟨rfl, _⟩ := pure_ok hr
@@ -341,12 +344,12 @@ theorem loadUnits_ok {std : Thunk StdRules} {units : Array SUnit} {lenient : Boo
         · exact hi z hz
         · rw [List.mem_singleton.mp hz]; exact stepsOk_ok k1) (by simp) h3
     intro d r hr
-    exact key (d, r) (Std.HashMap.mem_toList_iff_getElem?_eq_some.mpr hr)
+    exact key r (Array.mem_toList_iff.mpr (hrules d r hr).2)
   intro d r hr
   dsimp only at hr
   rw [Std.HashMap.getElem?_map] at hr
   obtain ⟨r1, h4, rfl⟩ := Option.map_eq_some_iff.mp hr
-  obtain ⟨rfl, hown, D, env, callN, r0, h5, h6⟩ := hrules d r1 h4
+  obtain ⟨⟨rfl, hown, D, env, callN, r0, h5, h6⟩, _⟩ := hrules d r1 h4
   have := h5.ok h6 hown (htot _ r1 h4)
   exact this.total fun a => by split <;> exact ⟨rfl, rfl, rfl⟩
 
@@ -424,7 +427,7 @@ theorem Schema.typeOf_at {S : Compiled.Schema} {F : Array Follow} (h : S.types.s
 theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
     (h : loadUnits std units lenient s = .ok S s') {p : Pos} (hp : S.types.isAt p = true) (v : Value) :
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧
-    (S.decode p v).2.steps ≤ 257 * (S.decode p v).2.values + 65 * (S.decode p v).2.chars ∧
+    (S.decode p v).2.steps ≤ 193 * (S.decode p v).2.values + 65 * (S.decode p v).2.chars ∧
     (S.decode p v).2.values ≤ (measure v).1 ∧ (S.decode p v).2.chars ≤ (measure v).2 := by
   obtain ⟨⟨F, hF⟩, _⟩ := loadUnits_ok h
   obtain ⟨own, hR⟩ := Schema.rulesOk hstd h
@@ -444,18 +447,18 @@ theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units 
     exact ⟨fun e' he => (by cases he; exact h1), h3, by dsimp only; omega, by dsimp only; omega⟩
 
 /--
-**Checking takes at most 257 steps for each value and 65 for each character**
+**Checking takes at most 193 steps for each value and 65 for each character**
 (core §9 item 8, §15, "The cost of decoding"; rules.md §7.4, §7.5, §9.6).
 For every schema that `loadUnits` accepts, whatever its files are, each of
 its types and each value `v`: decoding `v`, every rule of the schema, of its
 packages and of the standard modules checked, never ends with `step-budget`,
-and takes at most `257 · values + 65 · characters` steps, the values and
+and takes at most `193 · values + 65 · characters` steps, the values and
 characters being those of `v` (`measure`), with no allowance. It is so
 whether `v` is accepted or not.
 -/
 theorem Schema.decode_within {units : Array SUnit} {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
     (h : loadUnits stdRules units lenient s = .ok S s') {name : String} {p : Pos} {stream : Bool} (hp : S.typeOf name = some (p, stream)) (v : Value) :
-    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 257 * (measure v).1 + 65 * (measure v).2 := by
+    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
   obtain ⟨⟨F, hF⟩, _⟩ := loadUnits_ok h
   obtain ⟨h1, h2, h3, h4⟩ := Schema.decode_safe (std := stdRules) stdOk h (Schema.typeOf_at hF hp) v
   exact ⟨h1, by omega⟩
@@ -463,7 +466,7 @@ theorem Schema.decode_within {units : Array SUnit} {lenient : Bool} {S : Compile
 /-- `Schema.decode_within` for a schema given as one text (`loadText`). -/
 theorem decode_text_within {text : Text} {S : Compiled.Schema} (h : loadText text = .ok S) {name : String} {p : Pos} {stream : Bool}
     (hp : S.typeOf name = some (p, stream)) (v : Value) :
-    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 257 * (measure v).1 + 65 * (measure v).2 := by
+    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
   unfold loadText loadTextWith at h
   obtain ⟨file, _, h⟩ := except_bind h
   obtain ⟨imports, _, h⟩ := except_bind h
