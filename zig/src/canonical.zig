@@ -20,14 +20,39 @@ const number = @import("number.zig");
 /// code": a binding whose values can be forged checks them again, with the
 /// codes a constructor uses): a number that isn't a normalized literal
 /// (`invalid-number`), a string or key that isn't UTF-8 (`cannot-encode`), a
-/// tag that isn't one (`invalid-tag`) and duplicate keys (`duplicate-key`)
-/// are errors everywhere. Writers also apply every limit of spec §7 in
-/// `limits`; the canonical form, hashing, equality and order apply only the
-/// node limit, `limits.max_nodes` (spec §12).
+/// tag that isn't one (`invalid-tag`), duplicate keys (`duplicate-key`) and
+/// a value whose parts share each other so often that it is written longer
+/// than the text limit (`text-too-long`) are errors everywhere. Writers also
+/// apply the number limits and the depth limit of spec §7 in `limits`; the
+/// canonical form, hashing, equality and order don't (spec §12).
+///
+/// The text limit here counts characters without what escapes add, so that
+/// a value that was parsed within a limit is always written with it.
 pub const WriteOptions = struct {
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
 };
+
+/// What a writer into a sink fails with: the value's mistake, or the sink's.
+pub const SinkError = Error || std.Io.Writer.Error;
+
+/// The error of a writer without a sink.
+pub fn unsunk(e: SinkError) Error {
+    return switch (e) {
+        error.Haus => error.Haus,
+        error.OutOfMemory => error.OutOfMemory,
+        error.WriteFailed => unreachable,
+    };
+}
+
+/// Passes the text written so far on to the sink, once there is a piece of
+/// some size.
+pub fn passOn(out: *std.ArrayList(u8), sink: ?*std.Io.Writer) std.Io.Writer.Error!void {
+    if (sink) |w| if (out.items.len >= 4096) {
+        try w.writeAll(out.items);
+        out.clearRetainingCapacity();
+    };
+}
 
 pub fn failValue(diag: ?*Diagnostic, code: Code, comptime fmt: []const u8, args: anytype) Error {
     if (diag) |d| {
@@ -39,26 +64,27 @@ pub fn failValue(diag: ?*Diagnostic, code: Code, comptime fmt: []const u8, args:
     return error.Haus;
 }
 
-/// Counts the values written for one top-level value, and checks what a
+/// Measures one top-level value while it is written, and checks what a
 /// value built in code can get wrong.
 pub const Checker = struct {
     options: WriteOptions,
-    /// Writers check every limit of spec §7 that a value can break; the
-    /// canonical form only the node limit.
+    /// Writers check the number limits and the depth of spec §7 too.
     writer: bool = false,
-    /// The value's index in a stream written or in `hashAll`: the node
+    /// The value's index in a stream written or in `hashAll`: the text
     /// limit's place is then `$[i]`, else `$` (errors.md).
     index: ?usize = null,
-    nodes: u64 = 0,
+    /// The characters written so far, escapes counted as what they stand
+    /// for, and numbers as the shorter hex literals they may come from.
+    length: u64 = 0,
 
-    /// Counts one value written (spec §7, "Values written"): the value
-    /// itself and every element, field value and argument inside it.
-    pub fn count(c: *Checker) Error!void {
-        c.nodes += 1;
-        if (c.nodes <= c.options.limits.max_nodes) return;
-        const max = c.options.limits.max_nodes;
+    pub fn add(c: *Checker, n: u64) Error!void {
+        c.length += n;
+        if (c.length > c.options.limits.max_text_length) return c.tooLong();
+    }
+
+    fn tooLong(c: *Checker) Error {
         if (c.options.diagnostic) |d| {
-            failValue(d, .@"too-many-nodes", "the value writes more than {d} values: its parts share each other", .{max}) catch {};
+            failValue(d, .@"text-too-long", "the value is written as more than {d} characters", .{c.options.limits.max_text_length}) catch {};
             var buf: [32]u8 = undefined;
             d.setPath(if (c.index) |i| std.fmt.bufPrint(&buf, "$[{d}]", .{i}) catch "$" else "$");
         }
@@ -68,14 +94,20 @@ pub const Checker = struct {
     /// Called for every value at nesting `depth` (the levels of spec §7 it
     /// sits in).
     pub fn visit(c: *Checker, val: Value, depth: u32) Error!void {
-        try c.count();
+        try c.add(switch (val) {
+            .number => |n| n.len - n.len / 6,
+            .string => |s| 2 + (v.utf8Characters(s) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a string that isn't UTF-8", .{})),
+            .bytes => |b| 3 + 2 * b.len,
+            .array => |xs| 2 + (xs.len -| 1),
+            .record => |fs| 2 + (fs.len -| 1),
+            .variant => |x| x.tag.len + if (x.args.len == 0) 0 else 1 + x.args.len,
+        });
         const diag = c.options.diagnostic;
         const limits = c.options.limits;
         switch (val) {
             .number => |n| if (!number.isNormalized(n)) {
                 return failValue(diag, .@"invalid-number", "{f} is not a normalized number literal", .{errors.quoted(n)});
             },
-            .string => |s| if (!v.validUtf8(s)) return failValue(diag, .@"cannot-encode", "a string that isn't UTF-8", .{}),
             .variant => |x| if (!v.isTag(x.tag)) {
                 return failValue(diag, .@"invalid-tag", "{f} is not a tag", .{errors.quoted(x.tag)});
             },
@@ -93,11 +125,7 @@ pub const Checker = struct {
                     },
                     .ok => {},
                 },
-                // No more characters than bytes: only a long string is counted.
-                .string => |s| if (s.len > limits.max_string_length and v.countCodePoints(s) > limits.max_string_length) return failValue(diag, .@"string-too-long", "string longer than {d} characters", .{limits.max_string_length}),
-                .bytes => |b| if (b.len > limits.max_string_length / 2) return failValue(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length}),
-                .variant => |x| if (x.tag.len > limits.max_string_length) return failValue(diag, .@"tag-too-long", "tag longer than {d} characters", .{limits.max_string_length}),
-                .array, .record => {},
+                else => {},
             }
         }
         switch (val) {
@@ -108,12 +136,11 @@ pub const Checker = struct {
     }
 
     /// A record's keys (also a record payload's, which has no `visit` of
-    /// its own): UTF-8, and within the string limit for a writer.
+    /// its own): UTF-8.
     fn checkKeys(c: *Checker, fields: []const Field) Error!void {
-        const limits = c.options.limits;
         for (fields) |f| {
-            if (!v.validUtf8(f.key)) return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
-            if (c.writer and f.key.len > limits.max_string_length and v.countCodePoints(f.key) > limits.max_string_length) return failValue(c.options.diagnostic, .@"key-too-long", "record key longer than {d} characters", .{limits.max_string_length});
+            const characters = v.utf8Characters(f.key) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
+            try c.add(1 + characters);
         }
     }
 
@@ -214,6 +241,33 @@ pub fn appendUnicodeEscape(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) All
     try out.appendSlice(gpa, std.fmt.bufPrint(&buf, "\\u{{{X}}}", .{cp}) catch unreachable);
 }
 
+/// The characters of `appendQuoted`'s result.
+pub fn quotedLength(s: []const u8) u64 {
+    var n: u64 = 2;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c >= 0x20 and c < 0x7F) {
+            n += if (c == '"' or c == '\\') 2 else 1;
+            i += 1;
+            continue;
+        }
+        const d = v.decode(s, i);
+        i += d.len;
+        n += switch (d.cp) {
+            '\n', '\r', '\t' => 2,
+            // `\u{1B}`: four characters around the digits.
+            else => if (mustEscape(d.cp)) 4 + std.math.log2_int(u21, @max(d.cp, 1)) / 4 + 1 else 1,
+        };
+    }
+    return n;
+}
+
+/// The characters of `appendKey`'s result.
+pub fn keyLength(key: []const u8) u64 {
+    return if (v.isBareKey(key)) key.len else quotedLength(key);
+}
+
 /// A key: bare if it is an identifier, else a string.
 pub fn appendKey(gpa: Allocator, out: *std.ArrayList(u8), key: []const u8) Allocator.Error!void {
     if (v.isBareKey(key)) return out.appendSlice(gpa, key);
@@ -242,7 +296,7 @@ const Frame = struct {
 /// stack: the canonical form has no depth limit (spec §12), so a value built
 /// in code can be nested deeper than a call stack holds. Each frame is one
 /// level of spec §7, so the stack's height is the depth a writer checks.
-fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker: *Checker) Error!void {
+fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker: *Checker, sink: ?*std.Io.Writer) SinkError!void {
     var stack: std.ArrayList(Frame) = .empty;
     defer {
         for (stack.items) |f| if (f.record) gpa.free(f.fields);
@@ -250,6 +304,7 @@ fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker:
     }
     try openValue(gpa, out, root, checker, &stack);
     while (stack.items.len > 0) {
+        try passOn(out, sink);
         const top = &stack.items[stack.items.len - 1];
         const len = if (top.record) top.fields.len else top.values.len;
         if (top.next == len) {
@@ -289,9 +344,7 @@ fn openValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value, checker: *Chec
         .variant => |x| {
             try out.appendSlice(gpa, x.tag);
             if (x.args.len == 1 and x.args[0] == .record) {
-                // `Tag{…}`: the record is an argument, one more value
-                // written, but the payload's level, not one more.
-                try checker.count();
+                // `Tag{…}`: the record is the payload's level, not one more.
                 try openRecord(gpa, out, x.args[0].record, checker, stack);
             } else if (x.args.len > 0) {
                 try out.append(gpa, '(');
@@ -308,20 +361,19 @@ fn openRecord(gpa: Allocator, out: *std.ArrayList(u8), fields: []const Field, ch
     try out.append(gpa, '{');
 }
 
-/// Appends the canonical form of a value (spec §12): only the node limit
-/// applies.
+/// Appends the canonical form of a value (spec §12).
 pub fn appendCanonical(gpa: Allocator, out: *std.ArrayList(u8), val: Value, options: WriteOptions) Error!void {
     var checker = Checker{ .options = options };
-    try writeCanonical(gpa, out, val, &checker);
+    writeCanonical(gpa, out, val, &checker, null) catch |e| return unsunk(e);
 }
 
 /// Appends the canonical text of a value, checked as a writer checks it
 /// (every limit of spec §7): for writers that write the value in another
 /// form and check it this way first (self-describing JSON). `index` is the
-/// value's place in a stream, for the node limit's `$[i]`.
+/// value's place in a stream, for the text limit's `$[i]`.
 pub fn appendChecked(gpa: Allocator, out: *std.ArrayList(u8), val: Value, options: WriteOptions, index: ?usize) Error!void {
     var checker = Checker{ .options = options, .writer = true, .index = index };
-    try writeCanonical(gpa, out, val, &checker);
+    writeCanonical(gpa, out, val, &checker, null) catch |e| return unsunk(e);
 }
 
 /// Checks a value as `appendChecked` does (every limit of spec §7, what a
@@ -329,6 +381,11 @@ pub fn appendChecked(gpa: Allocator, out: *std.ArrayList(u8), val: Value, option
 /// the same mistakes; when there is one, `appendChecked` runs to report it
 /// as it does (it checks a record's fields in key order).
 pub fn checkWritable(gpa: Allocator, val: Value, options: WriteOptions) Error!void {
+    return checkWritableAt(gpa, val, options, null);
+}
+
+/// `checkWritable` for the i-th value of a stream.
+pub fn checkWritableAt(gpa: Allocator, val: Value, options: WriteOptions, index: ?usize) Error!void {
     // The walk recurses once per level: only within the depth this binding supports.
     if (options.limits.max_depth <= Limits.supported_depth) {
         var checker = Checker{ .options = .{ .limits = options.limits }, .writer = true };
@@ -339,7 +396,7 @@ pub fn checkWritable(gpa: Allocator, val: Value, options: WriteOptions) Error!vo
     }
     var sink: std.ArrayList(u8) = .empty;
     defer sink.deinit(gpa);
-    try appendChecked(gpa, &sink, val, options, null);
+    try appendChecked(gpa, &sink, val, options, index);
 }
 
 fn checkTree(gpa: Allocator, checker: *Checker, val: Value, depth: u32) Error!void {
@@ -349,8 +406,6 @@ fn checkTree(gpa: Allocator, checker: *Checker, val: Value, depth: u32) Error!vo
         .array => |items| for (items) |x| try checkTree(gpa, checker, x, inner),
         .record => |fields| try checkFields(gpa, checker, fields, inner),
         .variant => |x| if (x.args.len == 1 and x.args[0] == .record) {
-            // One more value written, at the payload's level (as `openValue`).
-            try checker.count();
             try checkFields(gpa, checker, x.args[0].record, inner);
         } else for (x.args) |a| try checkTree(gpa, checker, a, inner),
         else => {},
@@ -370,6 +425,15 @@ pub fn canonical(gpa: Allocator, val: Value, options: WriteOptions) Error![]u8 {
     return out.toOwnedSlice(gpa);
 }
 
+/// Writes the canonical form of a value into `sink`, in pieces.
+pub fn canonicalTo(gpa: Allocator, sink: *std.Io.Writer, val: Value, options: WriteOptions) SinkError!void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var checker = Checker{ .options = options };
+    try writeCanonical(gpa, &out, val, &checker, sink);
+    try sink.writeAll(out.items);
+}
+
 /// `hash(value)`: the SHA-256 of the canonical form as 64 lowercase hex
 /// digits (spec §12).
 pub fn hash(gpa: Allocator, val: Value, options: WriteOptions) Error![64]u8 {
@@ -378,24 +442,43 @@ pub fn hash(gpa: Allocator, val: Value, options: WriteOptions) Error![64]u8 {
 
 /// `hashAll(values)`: the SHA-256 of the canonical forms joined by `,`
 /// (spec §12). `hashAll(&.{v})` is `hash(v)`; no values hash as the empty
-/// text. The node limit applies to each value on its own, at `$[i]`.
+/// text. The text limit applies to each value on its own, at `$[i]`.
 pub fn hashAll(gpa: Allocator, values: []const Value, options: WriteOptions) Error![64]u8 {
     return hashValues(gpa, values, options, true);
 }
 
+/// A sink that hashes what is written.
+const Hasher = struct {
+    sha: std.crypto.hash.sha2.Sha256 = .init(.{}),
+    writer: std.Io.Writer = .{ .buffer = &.{}, .vtable = &.{ .drain = drain } },
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const h: *Hasher = @alignCast(@fieldParentPtr("writer", w));
+        var n: usize = 0;
+        for (data, 0..) |piece, i| {
+            for (0..if (i + 1 == data.len) splat else 1) |_| {
+                h.sha.update(piece);
+                n += piece.len;
+            }
+        }
+        return n;
+    }
+};
+
 fn hashValues(gpa: Allocator, values: []const Value, options: WriteOptions, indexed: bool) Error![64]u8 {
-    var h = std.crypto.hash.sha2.Sha256.init(.{});
+    // Hashed in pieces, never held whole.
+    var h: Hasher = .{};
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
     for (values, 0..) |val, i| {
         out.clearRetainingCapacity();
         if (i > 0) try out.append(gpa, ',');
         var checker = Checker{ .options = options, .index = if (indexed) i else null };
-        try writeCanonical(gpa, &out, val, &checker);
-        h.update(out.items);
+        writeCanonical(gpa, &out, val, &checker, &h.writer) catch |e| return unsunk(e);
+        h.sha.update(out.items);
     }
     var digest: [32]u8 = undefined;
-    h.final(&digest);
+    h.sha.final(&digest);
     return std.fmt.bytesToHex(digest, .lower);
 }
 
@@ -446,9 +529,9 @@ test "values built in code are checked" {
     try std.testing.expectEqual(Code.@"duplicate-key", d.code);
 }
 
-test "the canonical form has only the node limit" {
+test "the canonical form has only the text limit" {
     const gpa = std.testing.allocator;
-    // A value whose arrays share their element: 2^k+1 − 1 values written.
+    // A value whose arrays share their element: 4 · 2^k − 3 characters.
     var levels: [20]Value = undefined;
     levels[0] = .{ .number = "1" };
     var pairs: [19][2]Value = undefined;
@@ -457,18 +540,18 @@ test "the canonical form has only the node limit" {
         levels[i] = .{ .array = &pairs[i - 1] };
     }
     var d: Diagnostic = .{};
-    const small: Limits = .{ .max_nodes = 1000 };
+    const small: Limits = .{ .max_text_length = 1000 };
     try std.testing.expectError(error.Haus, canonical(gpa, levels[19], .{ .limits = small, .diagnostic = &d }));
-    try std.testing.expectEqual(Code.@"too-many-nodes", d.code);
+    try std.testing.expectEqual(Code.@"text-too-long", d.code);
     try std.testing.expectEqualStrings("$", d.path());
     try std.testing.expectError(error.Haus, hashAll(gpa, &.{ levels[1], levels[19] }, .{ .limits = small, .diagnostic = &d }));
     try std.testing.expectEqualStrings("$[1]", d.path());
     try std.testing.expectError(error.Haus, compare(gpa, levels[1], levels[19], .{ .limits = small, .diagnostic = &d }));
-    try std.testing.expectEqual(Code.@"too-many-nodes", d.code);
-    // 2^10 − 1 values: within the limit, whatever its depth.
-    const c = try canonical(gpa, levels[9], .{ .limits = .{ .max_nodes = 1023, .max_depth = 1 } });
+    try std.testing.expectEqual(Code.@"text-too-long", d.code);
+    // 2045 characters: within the limit, whatever its depth.
+    const c = try canonical(gpa, levels[9], .{ .limits = .{ .max_text_length = 2045, .max_depth = 1 } });
     defer gpa.free(c);
-    // No length limit either.
+    // No number limit either.
     const long = try canonical(gpa, .{ .number = "1e99999" }, .{});
     defer gpa.free(long);
     try std.testing.expectEqualStrings("1e99999", long);

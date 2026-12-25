@@ -42,25 +42,17 @@ pub const Limits = struct {
     max_depth: u32 = 256,
     max_number_length: u32 = 1000,
     max_exponent: u32 = 6144,
-    /// Characters (code points) in a string's value, a record key, a tag, or
-    /// between the quotes of a byte string.
-    max_string_length: u32 = 16 * 1024 * 1024,
-    /// Characters in one top-level value of a stream (stream readers only).
-    max_value_length: u64 = 64 * 1024 * 1024,
-    /// Values written for one value built in code (spec §7, "Values
-    /// written"): writers, the canonical form and hashing count each value
-    /// as often as it is written, so a value whose parts share each other
-    /// can't expand without bound.
-    max_nodes: u64 = 64 * 1024 * 1024,
+    /// The characters of a text (spec §7.2): one given whole, one value of a
+    /// stream or a line of JSON Lines, a value built in code as it is
+    /// written out, and the text a formatter or the pretty layout writes
+    /// (for a stream, each item's).
+    max_text_length: u64 = 16 * 1024 * 1024,
 
     /// The deepest nesting this binding supports (spec §7): the parser,
     /// writers, formatter, decoder and JSON readers recurse, one call per
-    /// level. At 256, the paths without a schema run on a thread with a
-    /// 512 KiB stack in the release modes, whatever the shape of the value;
-    /// the decoder, the encoder and schema-based JSON do on most shapes,
-    /// and need up to 608 KiB on nested arrays and record payloads: give
-    /// them 1 MiB (tested in root.zig). A Debug build needs about 2 MiB
-    /// (its frames are larger).
+    /// level. At 256, all of them run on a thread with a 512 KiB stack in
+    /// the release modes, whatever the shape of the value (tested in
+    /// root.zig). A Debug build needs about 2 MiB (its frames are larger).
     pub const supported_depth: u32 = 256;
 
     /// The largest h with 16^h ≤ 10^(n−1): every integer of h hex digits has
@@ -139,16 +131,25 @@ pub fn decode(s: []const u8, i: usize) struct { cp: u21, len: u3 } {
 /// ASCII are skipped eight bytes at a time, also after the first character
 /// that isn't ASCII.
 pub fn validUtf8(s: []const u8) bool {
+    return utf8Characters(s) != null;
+}
+
+/// The characters of `s`, or null when it isn't valid UTF-8.
+pub fn utf8Characters(s: []const u8) ?usize {
     const V = @Vector(16, u8);
     var i: usize = 0;
+    // The bytes that only continue a character.
+    var more: usize = 0;
     while (i < s.len) {
         while (i + 16 <= s.len and @reduce(.Max, @as(V, s[i..][0..16].*)) < 0x80) i += 16;
         while (i + 8 <= s.len and std.mem.readInt(u64, s[i..][0..8], .little) & 0x8080_8080_8080_8080 == 0) i += 8;
         while (i < s.len and s[i] < 0x80) i += 1;
-        if (i == s.len) return true;
-        i += utf8Sequence(s, i) orelse return false;
+        if (i == s.len) break;
+        const n = utf8Sequence(s, i) orelse return null;
+        i += n;
+        more += n - 1;
     }
-    return true;
+    return s.len - more;
 }
 
 /// The length of the UTF-8 sequence of a non-ASCII character at `s[i]`, or

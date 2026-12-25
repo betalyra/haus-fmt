@@ -117,6 +117,20 @@ pub const Parser = struct {
         return .{ .line = line, .column = if (line_start == 0) p.base_column + cols else 1 + cols };
     }
 
+    /// A place reached by going forward over the text (`advance`).
+    pub const Place = struct { offset: usize = 0, line: u64 = 1, column: u64 = 1 };
+
+    /// Moves `at` forward to `offset`, reading what lies between once.
+    pub fn advance(p: *const Parser, at: *Place, offset: usize) void {
+        for (p.text[at.offset..offset]) |c| {
+            if (c == '\n') {
+                at.line += 1;
+                at.column = 1;
+            } else if (c & 0xC0 != 0x80) at.column += 1;
+        }
+        at.offset = offset;
+    }
+
     pub fn fail(p: *Parser, code: Code, offset: usize, comptime fmt: []const u8, args: anytype) Error {
         if (p.diag) |d| {
             d.set(code, fmt, args);
@@ -423,7 +437,7 @@ pub const Parser = struct {
             const key_start = p.pos;
             const key = try p.parseKey();
             // Only with a string limit raised above 2^30 characters.
-            if (key.len > std.math.maxInt(u32)) return p.fail(.@"key-too-long", key_start, "record key of more than 4 GiB, the longest this binding reads", .{});
+            if (key.len > std.math.maxInt(u32)) return p.fail(.@"text-too-long", key_start, "record key of more than 4 GiB, the longest this binding reads", .{});
             // A duplicate is reported as soon as its key is read, before its
             // colon and value (spec §8).
             if (!try p.insertKey(root, key)) {
@@ -505,12 +519,11 @@ pub const Parser = struct {
         const c = p.peek();
         if (c == '"') {
             if (p.startsWith(start, "\"\"\"")) return p.fail(.@"block-string-key", start, "a block string can't be a record key", .{});
-            return p.basicString(.key);
+            return p.basicString();
         }
         if (v.isKeyStart(c)) {
             var i = start + 1;
             while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-            if (i - start > p.limits.max_string_length) return p.fail(.@"key-too-long", start, "record key longer than {d} characters", .{p.limits.max_string_length});
             p.pos = i;
             return p.arena.dupe(u8, p.text[start..i]);
         }
@@ -527,7 +540,6 @@ pub const Parser = struct {
         const start = p.pos;
         var i = start + 1;
         while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-        if (i - start > p.limits.max_string_length) return p.fail(.@"tag-too-long", start, "tag longer than {d} characters", .{p.limits.max_string_length});
         const tag = try p.arena.dupe(u8, p.text[start..i]);
         p.pos = i;
         // Only spaces and tabs between a tag and its payload (spec §5).
@@ -589,25 +601,14 @@ pub const Parser = struct {
 
     fn string(p: *Parser) Error![]const u8 {
         if (p.startsWith(p.pos, "\"\"\"")) return p.blockString();
-        return p.basicString(.string);
-    }
-
-    pub const StringKind = enum { string, key };
-
-    fn tooLong(p: *Parser, kind: StringKind, at: usize) Error {
-        return switch (kind) {
-            .string => p.fail(.@"string-too-long", at, "string longer than {d} characters", .{p.limits.max_string_length}),
-            .key => p.fail(.@"key-too-long", at, "record key longer than {d} characters", .{p.limits.max_string_length}),
-        };
+        return p.basicString();
     }
 
     /// `"…"`. The characters are checked one by one; runs of them are
     /// copied as they are, and only a string with escapes is built in
     /// `chars`.
-    pub fn basicString(p: *Parser, kind: StringKind) Error![]const u8 {
+    pub fn basicString(p: *Parser) Error![]const u8 {
         const open = p.pos;
-        const max = p.limits.max_string_length;
-        var count: usize = 0;
         var i = open + 1;
         // `text[run..i]` is taken as it is; once an escape is met, `chars`
         // holds what comes before `run`.
@@ -615,11 +616,8 @@ pub const Parser = struct {
         var escaped = false;
         while (true) {
             // Sixteen printable ASCII characters at a time (no quote,
-            // backslash or control character), while within the limit.
-            while (i + plain_chunk <= p.end and count + plain_chunk <= max and plainAscii(p.text[i..][0..plain_chunk].*)) {
-                i += plain_chunk;
-                count += plain_chunk;
-            }
+            // backslash or control character).
+            while (i + plain_chunk <= p.end and plainAscii(p.text[i..][0..plain_chunk].*)) i += plain_chunk;
             if (i >= p.end) return p.fail(.@"unterminated-string", open, "unterminated string", .{});
             const c = p.text[i];
             if (c == '"') break;
@@ -641,8 +639,6 @@ pub const Parser = struct {
                 if (v.isBidi(d.cp)) return p.fail(.@"bidi-control", i, "raw bidirectional control U+{X:0>4} in a string: write it as an escape", .{d.cp});
                 i += d.len;
             }
-            count += 1;
-            if (count > max) return p.tooLong(kind, open);
         }
         p.pos = i + 1;
         if (!escaped) return p.arena.dupe(u8, p.text[run..i]);
@@ -780,7 +776,6 @@ pub const Parser = struct {
                 j += d.len;
             }
         }
-        if (v.countCodePoints(p.chars.items) > p.limits.max_string_length) return p.tooLong(.string, open);
         p.pos = i;
         return p.arena.dupe(u8, p.chars.items);
     }
@@ -809,7 +804,6 @@ pub const Parser = struct {
             try p.chars.append(p.gpa, hi * 16 + lo);
             i += 2;
         }
-        if (i - (open + 2) > p.limits.max_string_length) return p.fail(.@"string-too-long", open, "byte string longer than {d} characters", .{p.limits.max_string_length});
         p.pos = i + 1;
         return p.arena.dupe(u8, p.chars.items);
     }
@@ -854,7 +848,7 @@ test "positions past 2^32 lines and columns" {
     try std.testing.expectError(error.OutOfMemory, trieIndex(1 << 32));
 }
 
-test "strings: runs, escapes and the length limit" {
+test "strings: runs and escapes" {
     const root = @import("root.zig");
     const gpa = std.testing.allocator;
     const parsed = try root.parse(gpa, "[\"0123456789abcdef0123456789\\n\\u{e9}xyz\", \"caf\u{e9} 0123456789abcdef\", \"\\\"\"]", .{});
@@ -862,16 +856,6 @@ test "strings: runs, escapes and the length limit" {
     try std.testing.expectEqualStrings("0123456789abcdef0123456789\n\u{e9}xyz", parsed.value.array[0].string);
     try std.testing.expectEqualStrings("caf\u{e9} 0123456789abcdef", parsed.value.array[1].string);
     try std.testing.expectEqualStrings("\"", parsed.value.array[2].string);
-    // The limit counts characters exactly, also across runs of sixteen.
-    const text = "\"0123456789abcdef0123456789abcdef\"";
-    for ([_]u32{ 31, 32, 33 }) |max| {
-        var d: Diagnostic = .{};
-        const result = root.parse(gpa, text, .{ .limits = .{ .max_string_length = max }, .diagnostic = &d });
-        if (max < 32) {
-            try std.testing.expectError(error.Haus, result);
-            try std.testing.expectEqual(Code.@"string-too-long", d.code);
-        } else (try result).deinit();
-    }
     // A control character after a run is found where it is.
     var d: Diagnostic = .{};
     try std.testing.expectError(error.Haus, root.parse(gpa, "\"0123456789abcdef01\x01\"", .{ .diagnostic = &d }));

@@ -18,6 +18,8 @@ pub const stream = @import("stream.zig");
 pub const write = @import("write.zig");
 pub const format_source = @import("format.zig");
 pub const schema = @import("schema.zig");
+/// What a schema costs to load, for tests.
+pub const report = @import("report.zig");
 pub const decoding = @import("decode.zig");
 pub const json = @import("json.zig");
 pub const packages = @import("packages.zig");
@@ -70,6 +72,11 @@ pub const compare = canonical_form.compare;
 pub const stringify = write.stringify;
 pub const stringifyAll = write.stringifyAll;
 pub const format = format_source.format;
+/// The writers into a `std.Io.Writer`, in pieces.
+pub const canonicalTo = canonical_form.canonicalTo;
+pub const stringifyTo = write.stringifyTo;
+pub const stringifyAllTo = write.stringifyAllTo;
+pub const formatTo = format_source.formatTo;
 
 /// The version of the specification this binding implements.
 pub const spec_version = "0.1";
@@ -106,10 +113,45 @@ fn invalidUtf8(diag: ?*Diagnostic) Error {
     return canonical_form.failValue(diag, .@"invalid-utf8", "invalid UTF-8", .{});
 }
 
+/// A text given whole, before it is parsed (spec §4, §7.2): at most the
+/// text limit in characters, a byte order mark at the start not counted
+/// (`text-too-long`, at its first character), and valid UTF-8; a bad byte
+/// comes first unless more characters than the limit stand before it.
+pub fn checkText(text: []const u8, limits: Limits, diag: ?*Diagnostic) Error!void {
+    const max = limits.max_text_length;
+    const bom = std.mem.startsWith(u8, text, "\u{FEFF}");
+    const body = if (bom) text[3..] else text;
+    const valid = value.validUtf8(body);
+    // No more characters than bytes: only a long text is counted.
+    if (body.len > max) {
+        var count: u64 = 0;
+        if (valid) {
+            count = value.countCodePoints(body);
+        } else {
+            var i: usize = 0;
+            while (i < body.len and count <= max) : (count += 1) {
+                const n = std.unicode.utf8ByteSequenceLength(body[i]) catch break;
+                if (i + n > body.len or !std.unicode.utf8ValidateSlice(body[i .. i + n])) break;
+                i += n;
+            }
+        }
+        if (count > max) {
+            canonical_form.failValue(diag, .@"text-too-long", "a text longer than {d} characters", .{max}) catch {};
+            if (diag) |d| {
+                d.line = 1;
+                d.column = if (bom) 2 else 1;
+                d.offset = if (bom) 3 else 0;
+            }
+            return error.Haus;
+        }
+    }
+    if (!valid) return invalidUtf8(diag);
+}
+
 /// Parses a file: zero or more values separated by commas (spec §1, §6).
 pub fn parseAll(gpa: Allocator, text: []const u8, options: ParseOptions) Error!Parsed([]const Value) {
     try checkLimits(options.limits, options.diagnostic);
-    if (!value.validUtf8(text)) return invalidUtf8(options.diagnostic);
+    try checkText(text, options.limits, options.diagnostic);
     const arena = try gpa.create(std.heap.ArenaAllocator);
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
@@ -158,7 +200,7 @@ pub const Document = struct {
 /// Parses a file keeping the positions of its values, keys and comments.
 pub fn parseDocument(gpa: Allocator, text: []const u8, options: ParseOptions) Error!Document {
     try checkLimits(options.limits, options.diagnostic);
-    if (!value.validUtf8(text)) return invalidUtf8(options.diagnostic);
+    try checkText(text, options.limits, options.diagnostic);
     const arena = try gpa.create(std.heap.ArenaAllocator);
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
@@ -320,12 +362,9 @@ fn typedShapesAtSupportedDepth() !void {
     }
 }
 
-// Not on 512 KiB: nested arrays take up to 584 KiB (two steps of the
-// decoder for each level, the name and the array), and reading a record
-// payload in schema-based JSON up to 608 KiB.
-test "every shape at the supported depth with a schema, on a 1 MiB stack" {
+test "every shape at the supported depth with a schema, on a 512 KiB stack" {
     if (@import("builtin").mode == .debug) return error.SkipZigTest;
-    try onStack(1024, typedShapesAtSupportedDepth);
+    try onStack(512, typedShapesAtSupportedDepth);
 }
 
 /// Runs `f` on a thread with a stack of `kib` KiB.
@@ -378,9 +417,9 @@ fn withCodecsAtSupportedDepth() !void {
     try std.testing.expectEqual(0, (try decoding.checkReport(arena, arena, def, text.items, .{ .codecs = &cs })).issues.len);
 }
 
-test "the supported depth with codecs, on a thread with a 1 MiB stack" {
+test "the supported depth with rules and codecs, on a thread with a 512 KiB stack" {
     if (@import("builtin").mode == .debug) return error.SkipZigTest;
-    try onStack(1024, withCodecsAtSupportedDepth);
+    try onStack(512, withCodecsAtSupportedDepth);
 }
 
 test "a depth limit above the supported one is refused where it is set" {

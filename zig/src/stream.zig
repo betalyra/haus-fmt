@@ -1,13 +1,13 @@
 //! The stream reader (spec §6, §7): reads a stream from chunks of bytes,
-//! giving each value once the comma after it has arrived, with the value
-//! limit of §7 and the strict mode of §6. Whatever the chunks, it gives
-//! what parsing the whole text gives (with the value limit on top).
+//! giving each value once the comma after it has arrived, with the text
+//! limit of §7.2 for each value and the strict mode of §6. Whatever the
+//! chunks, it gives the same values and the same first error.
 //!
-//! A light scanner follows the text as it arrives, only to find the
-//! top-level commas: it knows strings, block strings, byte strings and
-//! comments, and the nesting of brackets. Each part between two commas is
-//! then parsed once by the parser, so the reader is linear in the input and
-//! reports the parser's errors at the same places as parsing the whole text.
+//! A light scanner follows the text as it arrives, only to find where the
+//! items end: at the top-level commas, and early where it can't go on. It
+//! knows strings, block strings, byte strings and comments, and the open
+//! brackets. Each item is then parsed once by the parser, so the reader is
+//! linear in the input and reports the parser's errors at their places.
 //! The reader belongs to one stream and one thread (spec §9 item 12).
 
 const std = @import("std");
@@ -26,14 +26,6 @@ pub const StreamOptions = struct {
     /// otherwise.
     strict: bool = false,
     diagnostic: ?*Diagnostic = null,
-    /// Item by item, as a typed stream decoder reads (spec §14, §15
-    /// "Streams"): `push` gives the values a chunk completed before an
-    /// error, and the error comes from the next call (`push` or `end`),
-    /// its diagnostic as it was. Invalid UTF-8 is found where the reader
-    /// gets to it, after the values before it. Without it, a chunk's error
-    /// comes at once, and the chunk is checked for UTF-8 before any of its
-    /// values is parsed.
-    item_by_item: bool = false,
 };
 
 const State = enum {
@@ -47,9 +39,20 @@ const State = enum {
     quote2, // two: an empty string or the start of a block string
     string,
     string_escape,
+    block_start, // after an opening `"""`, on its line
+    block_start_cr, // the same, after a carriage return
     block,
     block_escape,
     bytes,
+};
+
+/// What a character does to the item it stands in.
+const Event = enum {
+    none,
+    /// It is the comma after the item.
+    comma,
+    /// The scan can't go on: the item ends with it, and has an error.
+    ends,
 };
 
 pub const StreamReader = struct {
@@ -71,7 +74,8 @@ pub const StreamReader = struct {
     /// Characters seen since the start of the stream (for the byte order mark).
     seen: u64 = 0,
     state: State = .normal,
-    depth: usize = 0,
+    /// The closing brackets of the brackets open.
+    open: std.ArrayList(u8) = .empty,
     comment_depth: usize = 0,
     quotes: u2 = 0,
     /// The previous character outside strings and comments was an `x` that
@@ -79,9 +83,11 @@ pub const StreamReader = struct {
     x_word: bool = false,
     ident: bool = false,
     failed: bool = false,
-    /// `item_by_item`: an error held back until the values before it are
-    /// read, with its diagnostic (on the heap: a reader stays small, as
-    /// the frames of its callers do, spec §7).
+    /// It failed because memory ran out.
+    no_memory: bool = false,
+    /// An error held back until the values before it are read, with its
+    /// diagnostic (on the heap: a reader stays small, as the frames of its
+    /// callers do, spec §7.3).
     deferred: ?*Diagnostic = null,
 
     pub fn init(gpa: Allocator, options: StreamOptions) Error!StreamReader {
@@ -91,7 +97,11 @@ pub const StreamReader = struct {
 
     pub fn deinit(r: *StreamReader) void {
         r.buf.deinit(r.gpa);
-        if (r.deferred) |saved| r.gpa.destroy(saved);
+        r.open.deinit(r.gpa);
+        if (r.deferred) |saved| {
+            if (saved.long_path) |p| r.gpa.free(p);
+            r.gpa.destroy(saved);
+        }
     }
 
     fn fail(r: *StreamReader, code: errors.Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
@@ -121,18 +131,23 @@ pub const StreamReader = struct {
     }
 
     /// Reads the next chunk; returns the values it completed, allocated
-    /// with `arena`.
+    /// with `arena`. An error after some values comes from the next call
+    /// (`push` or `end`), its diagnostic as it was found.
     pub fn push(r: *StreamReader, arena: Allocator, chunk: []const u8) Error![]const Value {
         if (r.failed) return r.failedAgain();
+        return r.pushAll(arena, chunk) catch |e| {
+            // Part of the chunk may be read already: the reader can't go on.
+            if (e == error.OutOfMemory) r.stop();
+            return e;
+        };
+    }
+
+    fn pushAll(r: *StreamReader, arena: Allocator, chunk: []const u8) Error![]const Value {
         var out: std.ArrayList(Value) = .empty;
         r.pushInto(arena, chunk, &out) catch |e| {
-            if (e == error.Haus and r.options.item_by_item and out.items.len > 0) {
+            if (e == error.Haus and out.items.len > 0) {
                 // The values before the error first; the error next time.
-                if (r.options.diagnostic) |d| {
-                    const saved = try r.gpa.create(Diagnostic);
-                    saved.* = d.*;
-                    r.deferred = saved;
-                }
+                try r.failLater(true);
                 return out.toOwnedSlice(arena);
             }
             out.deinit(arena);
@@ -141,8 +156,28 @@ pub const StreamReader = struct {
         return out.toOwnedSlice(arena);
     }
 
+    /// Ends the reader with the error in the diagnostic, which the next
+    /// call gives again when `held` (values come first).
+    pub fn failLater(r: *StreamReader, held: bool) Allocator.Error!void {
+        r.failed = true;
+        const d = r.options.diagnostic orelse return;
+        if (!held) return;
+        const saved = r.deferred orelse try r.gpa.create(Diagnostic);
+        saved.* = d.*;
+        r.deferred = saved;
+        // It outlives the memory of this call: until the reader is freed.
+        if (d.long_path) |p| saved.long_path = try r.gpa.dupe(u8, p);
+    }
+
+    /// Ends the reader for lack of memory: every call from now on says so.
+    pub fn stop(r: *StreamReader) void {
+        r.failed = true;
+        r.no_memory = true;
+    }
+
     /// The error of a reader that failed: a held-back one with its diagnostic.
     fn failedAgain(r: *StreamReader) Error {
+        if (r.no_memory) return error.OutOfMemory;
         if (r.deferred) |saved| if (r.options.diagnostic) |d| {
             d.* = saved.*;
         };
@@ -159,24 +194,11 @@ pub const StreamReader = struct {
             r.seg_start = 0;
         }
         try r.buf.appendSlice(r.gpa, chunk);
-        // The text read so far is checked for UTF-8 before any of it is
-        // parsed (spec §4): invalid UTF-8 in this chunk comes before a
-        // syntax error in a value it completes. Item by item, the scan
-        // below finds it, after the values before it.
-        if (!r.options.item_by_item) {
-            var at = r.scanned;
-            while (at < r.buf.items.len) {
-                const len = std.unicode.utf8ByteSequenceLength(r.buf.items[at]) catch return r.fail(.@"invalid-utf8", at, "invalid UTF-8", .{});
-                if (at + len > r.buf.items.len) {
-                    if (!prefixValid(r.buf.items[at..])) return r.fail(.@"invalid-utf8", at, "invalid UTF-8", .{});
-                    break;
-                }
-                _ = std.unicode.utf8Decode(r.buf.items[at .. at + len]) catch return r.fail(.@"invalid-utf8", at, "invalid UTF-8", .{});
-                at += len;
-            }
-        }
         while (r.scanned < r.buf.items.len) {
             const at = r.scanned;
+            // Whatever follows such a carriage return, a line feed aside,
+            // the item ended there: also a byte that isn't UTF-8.
+            if (r.state == .block_start_cr and r.buf.items[at] != '\n') return r.itemEnds(arena, at);
             const len = std.unicode.utf8ByteSequenceLength(r.buf.items[at]) catch return r.fail(.@"invalid-utf8", at, "invalid UTF-8", .{});
             if (at + len > r.buf.items.len) {
                 // An incomplete sequence: wait for the rest, unless it is already wrong.
@@ -190,22 +212,33 @@ pub const StreamReader = struct {
                 continue;
             }
             r.seen += 1;
-            if (r.scan(cp)) {
-                // A top-level comma: the part before it holds one value.
-                if (try r.part(arena, at, true)) |val| try out.append(arena, val);
-                r.advance(at + 1);
-                continue;
+            switch (try r.scan(cp)) {
+                .none => {},
+                .comma => {
+                    // The part before it holds one value.
+                    if (try r.part(arena, at, true)) |val| try out.append(arena, val);
+                    r.advance(at + 1);
+                    continue;
+                },
+                .ends => return r.itemEnds(arena, at + len),
             }
             r.chars += 1;
-            if (r.chars > r.options.limits.max_value_length) {
+            if (r.chars > r.options.limits.max_text_length) {
                 // At the start of the value's text: after the previous
                 // top-level comma, or the start of the stream after a byte
                 // order mark (spec §8).
                 var start = r.seg_start;
                 if (r.first and std.mem.startsWith(u8, r.buf.items[start..], "\u{FEFF}")) start += 3;
-                return r.fail(.@"value-too-long", start, "a value longer than {d} characters", .{r.options.limits.max_value_length});
+                return r.fail(.@"text-too-long", start, "a value of the stream longer than {d} characters", .{r.options.limits.max_text_length});
             }
         }
+    }
+
+    /// The error of an item that ends early, before `end_at`.
+    fn itemEnds(r: *StreamReader, arena: Allocator, end_at: usize) Error {
+        _ = try r.part(arena, end_at, false);
+        // The parser finds an error in every such item.
+        return r.fail(.@"unexpected-closer", end_at - 1, "the item ends here", .{});
     }
 
     /// Ends the stream: returns the last value, if there is one after the
@@ -226,7 +259,7 @@ pub const StreamReader = struct {
         var p = r.parserFor(arena, end_at);
         defer p.deinit();
         return p.parseSegment(r.first, comma_after) catch |e| {
-            r.failed = true;
+            if (e == error.OutOfMemory) r.stop() else r.failed = true;
             return e;
         };
     }
@@ -246,8 +279,8 @@ pub const StreamReader = struct {
         r.chars = 0;
     }
 
-    /// Follows one character; true for a top-level comma.
-    fn scan(r: *StreamReader, cp: u21) bool {
+    /// Follows one character.
+    fn scan(r: *StreamReader, cp: u21) Allocator.Error!Event {
         switch (r.state) {
             .normal => return r.normal(cp),
             .slash => {
@@ -288,23 +321,42 @@ pub const StreamReader = struct {
                     r.state = .quote2;
                 } else {
                     r.state = .string;
-                    _ = r.scan(cp);
+                    return r.scan(cp);
                 }
             },
             .quote2 => {
                 if (cp == '"') {
-                    r.state = .block;
-                    r.quotes = 0;
+                    r.state = .block_start;
                 } else {
                     // The empty string "".
                     r.state = .normal;
                     return r.normal(cp);
                 }
             },
-            .string => {
-                if (cp == '\\') r.state = .string_escape else if (cp == '"') r.state = .normal;
+            .string => switch (cp) {
+                '\\' => r.state = .string_escape,
+                '"' => r.state = .normal,
+                '\n' => return .ends,
+                else => {},
             },
-            .string_escape => r.state = .string,
+            .string_escape => {
+                if (cp == '\n') return .ends;
+                r.state = .string;
+            },
+            .block_start => switch (cp) {
+                ' ', '\t' => {},
+                '\r' => r.state = .block_start_cr,
+                '\n' => {
+                    r.state = .block;
+                    r.quotes = 0;
+                },
+                else => return .ends,
+            },
+            // Another character ended the item before it (`pushInto`).
+            .block_start_cr => {
+                r.state = .block;
+                r.quotes = 0;
+            },
             .block => {
                 if (cp == '\\') {
                     r.state = .block_escape;
@@ -318,28 +370,32 @@ pub const StreamReader = struct {
                 } else r.quotes = 0;
             },
             .block_escape => r.state = .block,
-            .bytes => if (cp == '"') {
-                r.state = .normal;
+            .bytes => switch (cp) {
+                '"' => r.state = .normal,
+                '\n' => return .ends,
+                else => {},
             },
         }
-        return false;
+        return .none;
     }
 
-    fn normal(r: *StreamReader, cp: u21) bool {
+    fn normal(r: *StreamReader, cp: u21) Allocator.Error!Event {
         const was_x = r.x_word;
         const was_ident = r.ident;
         r.x_word = false;
         r.ident = cp < 0x80 and v.isIdentChar(@intCast(cp));
         if (cp == 'x' and !was_ident) r.x_word = true;
         switch (cp) {
-            ',' => return r.depth == 0,
-            '{', '[', '(' => r.depth += 1,
-            '}', ']', ')' => r.depth -|= 1,
+            ',' => return if (r.open.items.len == 0) .comma else .none,
+            '{' => try r.open.append(r.gpa, '}'),
+            '[' => try r.open.append(r.gpa, ']'),
+            '(' => try r.open.append(r.gpa, ')'),
+            '}', ']', ')' => if (r.open.pop() != @as(u8, @intCast(cp))) return .ends,
             '/' => r.state = .slash,
             '"' => r.state = if (was_x) .bytes else .quote1,
             else => {},
         }
-        return false;
+        return .none;
     }
 };
 
@@ -404,23 +460,14 @@ test "errors at the same place as parsing the whole text" {
     try std.testing.expectEqual(errors.Code.@"stream-truncated", d.code);
 }
 
-test "a chunk is checked for UTF-8 before it is parsed" {
-    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-    var d: Diagnostic = .{};
-    try std.testing.expectError(error.Haus, readAll(std.testing.allocator, arena, "[1 2], \xff", 64, .{ .diagnostic = &d }));
-    try std.testing.expectEqual(errors.Code.@"invalid-utf8", d.code);
-}
-
-test "item by item: the values before an error, then the error" {
+test "the values before an error, then the error" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const t = std.testing;
     var d: Diagnostic = .{};
-    for ([_][]const u8{ "1, 2, [3 4], 5,", "1, 2, \xff 3," }) |text| {
-        var r = try StreamReader.init(t.allocator, .{ .diagnostic = &d, .item_by_item = true });
+    for ([_][]const u8{ "1, 2, [3 4], 5, \xff", "1, 2, \xff 3," }) |text| {
+        var r = try StreamReader.init(t.allocator, .{ .diagnostic = &d });
         defer r.deinit();
         try t.expectEqual(2, (try r.push(arena, text)).len);
         d = .{};
@@ -435,11 +482,17 @@ test "item by item: the values before an error, then the error" {
         }
         try t.expectError(error.Haus, r.push(arena, "6,"));
     }
-    // Without it, the chunk's error at once, and UTF-8 first.
-    var r = try StreamReader.init(t.allocator, .{ .diagnostic = &d });
+}
+
+test "a reader that memory ran out for reads nothing twice" {
+    const t = std.testing;
+    var r = try StreamReader.init(t.allocator, .{});
     defer r.deinit();
-    try t.expectError(error.Haus, r.push(arena, "1, [2 3], \xff"));
-    try t.expectEqual(errors.Code.@"invalid-utf8", d.code);
+    try t.expectError(error.OutOfMemory, r.push(t.failing_allocator, "[1], [2],"));
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    try t.expectError(error.OutOfMemory, r.push(arena_state.allocator(), "[3],"));
+    try t.expectError(error.OutOfMemory, r.end(arena_state.allocator()));
 }
 
 test "a value is given as soon as its comma is read" {
@@ -451,18 +504,16 @@ test "a value is given as soon as its comma is read" {
     // comma: a line break, the start of a character or of a comment.
     for ([_][]const u8{ "1", "-0.5e1", "A", "A(1)", "[1]", "{ a: 1 }", "\"\"", "\"a\"", "\"\"\"\n\"\"\"", "x\"00\"", "x\"\"", "1 // c\n", "1 /* , */" }) |value| {
         for ([_][]const u8{ "", "\n", "\r", "\xE2\x82", "/", " \"" }) |after| {
-            for ([_]bool{ false, true }) |item_by_item| {
-                const text = try std.mem.concat(arena, u8, &.{ value, ",", after });
-                var whole = try StreamReader.init(t.allocator, .{ .item_by_item = item_by_item, .strict = true });
-                defer whole.deinit();
-                try t.expectEqual(1, (try whole.push(arena, text)).len);
-                // Byte by byte: with the comma, not a byte earlier or later.
-                var bytes = try StreamReader.init(t.allocator, .{ .item_by_item = item_by_item });
-                defer bytes.deinit();
-                for (text, 0..) |*c, i| {
-                    const got = try bytes.push(arena, c[0..1]);
-                    try t.expectEqual(@as(usize, if (i == value.len) 1 else 0), got.len);
-                }
+            const text = try std.mem.concat(arena, u8, &.{ value, ",", after });
+            var whole = try StreamReader.init(t.allocator, .{ .strict = true });
+            defer whole.deinit();
+            try t.expectEqual(1, (try whole.push(arena, text)).len);
+            // Byte by byte: with the comma, not a byte earlier or later.
+            var bytes = try StreamReader.init(t.allocator, .{});
+            defer bytes.deinit();
+            for (text, 0..) |*c, i| {
+                const got = try bytes.push(arena, c[0..1]);
+                try t.expectEqual(@as(usize, if (i == value.len) 1 else 0), got.len);
             }
         }
     }
@@ -493,12 +544,12 @@ test "places past 2^32 lines and columns" {
     try t.expectEqual(5, d.column);
 }
 
-test "value-too-long is at the start of the value's text" {
+test "text-too-long is at the start of the value's text" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var d: Diagnostic = .{};
-    const limits: Limits = .{ .max_value_length = 5 };
+    const limits: Limits = .{ .max_text_length = 5 };
     const Case = struct { text: []const u8, line: u32, column: u32 };
     for ([_]Case{
         // The character after the comma: here the line break.
@@ -507,7 +558,7 @@ test "value-too-long is at the start of the value's text" {
         .{ .text = "\u{FEFF}1234567", .line = 1, .column = 2 },
     }) |c| for ([_]usize{ 1, 3, 64 }) |size| {
         try std.testing.expectError(error.Haus, readAll(std.testing.allocator, arena, c.text, size, .{ .limits = limits, .diagnostic = &d }));
-        try std.testing.expectEqual(errors.Code.@"value-too-long", d.code);
+        try std.testing.expectEqual(errors.Code.@"text-too-long", d.code);
         try std.testing.expectEqual(c.line, d.line);
         try std.testing.expectEqual(c.column, d.column);
     };

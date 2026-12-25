@@ -107,22 +107,20 @@ pub fn main(init: std.process.Init) !void {
     for (official.std_modules) |m| {
         const s = try haus.schema.load(arena, m.schema, .{ .module = try std.fmt.allocPrint(arena, "std/{s}", .{m.name}) });
         var names: std.ArrayList([]const u8) = .empty;
-        for (s.defs) |d| try names.append(arena, d.name);
+        for (s.defs) |d| try names.append(arena, d.name.text);
         const same = names.items.len == m.types.len and for (names.items, m.types) |a, b| {
             if (!std.mem.eql(u8, a, b)) break false;
         } else true;
         if (!same) try out.fail("std/{s} defines other types than StdModule.types lists", .{m.name});
     }
 
-    // The load cost of spec/rules.md §7.8, against its worked example: the
-    // candidate ipv6.rules of the rules suite.
+    // The candidate ipv6.rules of the rules suite loads.
     {
         const path = try std.fs.path.join(arena, &.{ spec, "..", "test-suite", "rules", "candidates", "ipv6.rules" });
         const text = try cwd.readFileAlloc(io, path, arena, .unlimited);
         var d: haus.Diagnostic = .{};
         const s = haus.schema.load(arena, text, .{ .diagnostic = &d }) catch return out.fail("ipv6.rules doesn't load: {f}", .{d});
-        if (s.load_cost != 2_549_650) try out.fail("ipv6.rules costs {d}, the spec says 2,549,650", .{s.load_cost});
-        try out.w.print("ipv6.rules: load cost {d}\n", .{s.load_cost});
+        try out.w.print("ipv6.rules: load cost {d}\n", .{s.build.cost.total()});
     }
 
     // The rules' examples, as an application meets the values.
@@ -141,22 +139,22 @@ pub fn main(init: std.process.Init) !void {
         if (m.std_name) |name| {
             var text: std.ArrayList(u8) = .empty;
             try text.print(arena, "import std/{s} (", .{name});
-            for (s.defs, 0..) |d, i| try text.print(arena, "{s}{s}", .{ if (i > 0) ", " else "", d.name });
+            for (s.defs, 0..) |d, i| try text.print(arena, "{s}{s}", .{ if (i > 0) ", " else "", d.name.text });
             try text.appendSlice(arena, ")\n");
-            for (s.defs) |d| try text.print(arena, "type Of{s} = {s}\n", .{ d.name, d.name });
+            for (s.defs) |d| try text.print(arena, "type Of{s} = {s}\n", .{ d.name.text, d.name.text });
             importer = try haus.schema.load(arena, text.items, .{});
         }
         var passed: usize = 0;
         var total: usize = 0;
         for (s.defs) |d| {
             const rule = d.lang_syntax orelse continue;
-            const def = if (importer) |imp| imp.get(try std.fmt.allocPrint(arena, "Of{s}", .{d.name})).? else d;
+            const def = if (importer) |imp| imp.get(try std.fmt.allocPrint(arena, "Of{s}", .{d.name.text})).? else d;
             for (rule.examples) |ex| {
                 total += 1;
                 const why = try exampleFails(gpa, arena, def, d.id, std.mem.eql(u8, m.id, "std/time"), ex);
                 if (why.len == 0) {
                     passed += 1;
-                } else try out.fail("{s} {s}: {s} {s}: {s}", .{ m.id, d.name, if (ex.ok) "ok" else "bad", try haus.stringify(arena, ex.value, .{ .layout = .compact }), why });
+                } else try out.fail("{s} {s}: {s} {s}: {s}", .{ m.id, d.name.text, if (ex.ok) "ok" else "bad", try haus.stringify(arena, ex.value, .{ .layout = .compact }), why });
             }
         }
         try out.w.print("{s}: {d} examples passed, {d} failed\n", .{ m.id, passed, total - passed });

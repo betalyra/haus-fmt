@@ -7,6 +7,10 @@
 //! `k load ok` or `k load err CODE`, then a line per case: `k i ok`,
 //! `k i no HEX`, `k i at PATH HEX` or `k i err CODE`. Run by
 //! `node test-suite/rules/check.ts -- zig-out/bin/haus-rule-runner`.
+//!
+//!   haus-rule-runner --report FILE…
+//!
+//! prints `== FILE` and the compile report (Appendix B) of each schema.
 
 const std = @import("std");
 const haus = @import("haus");
@@ -51,7 +55,7 @@ fn digit(c: u8) ?u8 {
 /// A load error's code; the mistakes of comments, whitespace and strings
 /// are `schema-syntax` here (Appendix A allows it).
 fn loadCode(code: haus.Code) haus.Code {
-    if (code != .@"invalid-utf8" and rulelang.syntax.isLexicalCode(code)) return .@"schema-syntax";
+    if (code != .@"number-too-long" and rulelang.syntax.isLexicalCode(code)) return .@"schema-syntax";
     return code;
 }
 
@@ -100,11 +104,12 @@ fn runLine(gpa: Allocator, arena: Allocator, out: *std.Io.Writer, s: *const haus
             // then the clause of the case TYPE.
             const tag = try rulelang.eval.checkTag(rule, gpa, name, true);
             if (tag == .rejected) return verdict(out, tag);
-            const case = rule.caseFor(name) orelse return out.writeAll("ok");
+            const k = def.body.kind.variant.shape.find(name) orelse return out.writeAll("ok");
+            const case = rule.cases[k] orelse return out.writeAll("ok");
             const binders = try arena.alloc(rulelang.RVal, case.binders.len);
             for (case.binders, binders) |slot, *b| {
                 // Only a String argument of the case TYPE (Appendix A, "Scope").
-                if (slot.path.len != 1 or slot.path[0] != 0 or slot.kind != .text) return out.writeAll("ok");
+                if (slot.from != 0 or slot.arg != 0 or slot.kind != .text) return out.writeAll("ok");
                 b.* = .{ .text = bytes };
             }
             return verdict(out, try rulelang.eval.checkCase(case, rule.file, gpa, binders));
@@ -118,7 +123,7 @@ fn runLine(gpa: Allocator, arena: Allocator, out: *std.Io.Writer, s: *const haus
             if (s.deferred) |code| return out.print("err {s}", .{@tagName(code)});
             // A shape that reaches an imported type: the runner resolves
             // no import (these lines are not defined for it).
-            if (try rulelang.check.namesUnknown(gpa, def)) return out.writeAll("err unknown-type");
+            if (def.unknown) return out.writeAll("err unknown-type");
             var d: haus.Diagnostic = .{};
             _ = haus.decoding.decodeText(gpa, arena, def, bytes, .{ .diagnostic = &d }) catch |e| switch (e) {
                 error.Haus => {
@@ -145,10 +150,34 @@ fn verdict(out: *std.Io.Writer, v: rulelang.Verdict) !void {
     }
 }
 
+fn reports(io: std.Io, gpa: Allocator, list: []const [:0]const u8) !void {
+    var buf: [1 << 16]u8 = undefined;
+    var stdout: std.Io.File.Writer = .initStreaming(.stdout(), io, &buf);
+    const out = &stdout.interface;
+    for (list) |path| {
+        const text = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .unlimited);
+        defer gpa.free(text);
+        try out.print("== {s}\n", .{path});
+        var d: haus.Diagnostic = .{};
+        const s = haus.schema.load(gpa, text, .{ .diagnostic = &d }) catch |e| switch (e) {
+            error.Haus => {
+                try out.print("error {s}\n", .{d.code.name()});
+                std.debug.print("{s}: {f}\n", .{ path, d });
+                continue;
+            },
+            else => return e,
+        };
+        defer s.deinit();
+        try haus.report.write(gpa, out, &.{s});
+    }
+    try out.flush();
+}
+
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    if (args.len > 1 and std.mem.eql(u8, args[1], "--report")) return reports(io, gpa, args[2..]);
     if (args.len != 3) {
         std.debug.print("usage: haus-rule-runner DIR N\n", .{});
         std.process.exit(2);

@@ -6,10 +6,11 @@
 //! function (`haus_doc_free`, `haus_schema_free`, `haus_stream_free`,
 //! `haus_issues_free`), and every text buffer by `haus_free`. A
 //! `haus_value` is borrowed from the `haus_doc` that holds it, a
-//! `haus_type` from its `haus_schema`. There is no global state: handles
-//! are independent, and every function may be called from several
-//! threads at once, except that one doc being built into, or one stream,
-//! is used by one thread at a time.
+//! `haus_type` from its `haus_schema`. Nothing is kept between calls but
+//! the last long path of each thread (`haus_last_path`): handles are
+//! independent, and every function may be called from several threads at
+//! once, except that one doc being built into, or one stream, is used by
+//! one thread at a time.
 
 const std = @import("std");
 const haus = @import("haus");
@@ -29,6 +30,8 @@ pub const HAUS_OUT_OF_MEMORY: c_int = 2;
 pub const HAUS_INVALID_ARGUMENT: c_int = 3;
 /// A mistake in a schema file (spec §13.3, §14), with its code and position.
 pub const HAUS_SCHEMA_ERROR: c_int = 4;
+/// The program's function stopped a writer (`haus_write`).
+pub const HAUS_STOPPED: c_int = 5;
 
 pub const HAUS_NUMBER: c_int = 1;
 pub const HAUS_STRING: c_int = 2;
@@ -57,19 +60,43 @@ pub const haus_error = extern struct {
     /// The code of spec §17, NUL-terminated; empty for statuses other than
     /// HAUS_ERROR and HAUS_SCHEMA_ERROR.
     code: [32]u8,
-    /// 1-based (spec §8), 4294967295 for one past it; 0 where there is no
-    /// position.
-    line: u32,
-    column: u32,
-    message: [192]u8,
+    /// 1-based (spec §8); 0 where there is no position.
+    line: u64,
+    column: u64,
+    message: [2304]u8,
     /// The place in a value (spec §15, §16.3: `$.items[2].price`) for an
     /// error of a decoder, an encoder or a JSON reader; empty for an error
-    /// in text.
+    /// in text. One that doesn't fit is cut, and `haus_last_path` has it
+    /// whole.
     path: [256]u8,
     /// In `rule-rejected`: the id of the type whose rule rejected the
     /// value (its message is the rule's); empty otherwise.
     type_id: [256]u8,
+    /// Room for later versions: 0.
+    reserved: [8]u64,
 };
+
+/// The limits of spec §7, as a program sets them.
+pub const haus_limits = extern struct {
+    max_text_length: u64,
+    max_depth: u32,
+    max_number_length: u32,
+    max_exponent: u32,
+    /// Room for later versions: 0.
+    reserved: [11]u32 = @splat(0),
+
+    fn of(l: haus.Limits) haus_limits {
+        return .{ .max_text_length = l.max_text_length, .max_depth = l.max_depth, .max_number_length = l.max_number_length, .max_exponent = l.max_exponent };
+    }
+};
+
+/// The limits a program gives, NULL for the default ones; null when a
+/// reserved member isn't 0.
+fn limitsOf(limits: ?*const haus_limits) ?haus.Limits {
+    const l = limits orelse return .{};
+    for (l.reserved) |x| if (x != 0) return null;
+    return .{ .max_text_length = l.max_text_length, .max_depth = l.max_depth, .max_number_length = l.max_number_length, .max_exponent = l.max_exponent };
+}
 
 pub const haus_package_value = extern struct {
     manifest: ?[*]const u8,
@@ -109,6 +136,8 @@ pub const haus_build_options = extern struct {
     /// schema's text each, from anywhere. Copied.
     values: ?[*]const haus_package_value = null,
     values_len: usize = 0,
+    /// Room for later versions: NULL.
+    reserved: [8]?*const anyopaque = @splat(null),
 };
 
 pub const haus_issue = extern struct {
@@ -118,11 +147,13 @@ pub const haus_issue = extern struct {
     path_len: usize,
     message: [*]const u8,
     message_len: usize,
-    line: u32,
-    column: u32,
+    line: u64,
+    column: u64,
     /// In `rule-rejected`: the type id (`type_len` 0 otherwise).
     type_id: [*]const u8,
     type_len: usize,
+    /// Room for later versions: 0.
+    reserved: [8]u64 = @splat(0),
 };
 
 // Handles: opaque to C.
@@ -155,14 +186,18 @@ const Doc = struct {
         allocator.destroy(d);
     }
 
-    /// A container built: within the default depth and size limits (spec
-    /// §7, §11), else `nesting-too-deep` or `too-many-nodes`.
+    /// A container built: within the depth and text limits (spec §7.2,
+    /// §11), else `nesting-too-deep` or `text-too-long`.
     fn checkBuilt(d: *Doc, v: Value, err: ?*haus_error) c_int {
         const m = d.measurer.measure(v) catch return HAUS_OUT_OF_MEMORY;
-        const limits = haus.values.limits;
+        const limits = d.measurer.limits;
         if (m.depth > limits.max_depth) return failWith(err, .@"nesting-too-deep", "nesting deeper than {d} levels", .{limits.max_depth});
-        if (m.size > limits.max_nodes) return failWith(err, .@"too-many-nodes", "the value is written as more than {d} values: its parts share each other", .{limits.max_nodes});
+        if (m.length +| 2 > limits.max_text_length) return failWith(err, .@"text-too-long", "the value is written as more than {d} characters", .{limits.max_text_length});
         return HAUS_OK;
+    }
+
+    fn builder(d: *Doc, diag: *Diagnostic) haus.values.Builder {
+        return .{ .arena = d.a(), .limits = d.measurer.limits, .diagnostic = diag };
     }
 
     fn a(d: *Doc) std.mem.Allocator {
@@ -199,6 +234,7 @@ fn clear(err: ?*haus_error) void {
         e.message[0] = 0;
         e.path[0] = 0;
         e.type_id[0] = 0;
+        e.reserved = @splat(0);
     }
 }
 
@@ -210,17 +246,41 @@ fn copyZ(dst: []u8, src: []const u8) void {
     dst[n] = 0;
 }
 
+/// The last path of the thread that was longer than `haus_error.path`.
+threadlocal var last_path: ?[]u8 = null;
+
+fn keepPath(path: []const u8, room: usize) void {
+    if (last_path) |p| allocator.free(p);
+    last_path = if (path.len > room) allocator.dupe(u8, path) catch null else null;
+}
+
+/// The whole path of the last error this thread was given, when it doesn't
+/// fit `haus_error.path`: HAUS_OK, and `*out` to free with haus_free. Else
+/// HAUS_INVALID_ARGUMENT: the path in the error is whole. It can be taken
+/// once. With `out` and `out_len` NULL it is freed.
+pub export fn haus_last_path(out: ?*?[*]u8, out_len: ?*usize) c_int {
+    if (out == null and out_len == null) {
+        keepPath("", 0);
+        return HAUS_OK;
+    }
+    if (out == null or out_len == null) return HAUS_INVALID_ARGUMENT;
+    const p = last_path orelse return HAUS_INVALID_ARGUMENT;
+    last_path = null;
+    return give(p, out, out_len);
+}
+
 fn report(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
     switch (e) {
         error.OutOfMemory => return HAUS_OUT_OF_MEMORY,
         error.Haus => {
             if (err) |out| {
                 copyZ(&out.code, d.code.name());
-                out.line = place(d.line);
-                out.column = place(d.column);
+                out.line = d.line;
+                out.column = d.column;
                 const message = haus.errors.printCut(out.message[0 .. out.message.len - 1], "{s}", .{d.message()});
                 out.message[message.len] = 0;
                 copyZ(&out.path, d.path());
+                keepPath(d.path(), out.path.len - 1);
                 copyZ(&out.type_id, d.typeId());
             }
             return HAUS_ERROR;
@@ -228,9 +288,13 @@ fn report(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
     }
 }
 
-/// A line or column for C: the largest `uint32_t` for one past it.
-fn place(n: u64) u32 {
-    return std.math.lossyCast(u32, n);
+/// The error of a writer or the formatter: an indent above 16 is a mistake
+/// of the program.
+fn reportText(err: ?*haus_error, e: haus.write.TextError, d: *const Diagnostic) c_int {
+    return switch (e) {
+        error.Configuration => HAUS_INVALID_ARGUMENT,
+        else => |x| report(err, x, d),
+    };
 }
 
 /// A mistake in a schema file or a build: HAUS_SCHEMA_ERROR.
@@ -345,7 +409,7 @@ pub export fn haus_format(text: ?[*]const u8, len: usize, layout: c_int, indent:
     var options = layoutOf(layout, indent, width, true) orelse return HAUS_INVALID_ARGUMENT;
     var d: Diagnostic = .{};
     options.write = .{ .diagnostic = &d };
-    const formatted = haus.format(allocator, t, options) catch |e| return report(err, e, &d);
+    const formatted = haus.format(allocator, t, options) catch |e| return reportText(err, e, &d);
     return give(formatted, out, out_len);
 }
 
@@ -361,11 +425,10 @@ pub export fn haus_spec_version() [*:0]const u8 {
 
 // ── docs: parsing ────────────────────────────────────────────
 
-fn parseInto(doc: *Doc, text: []const u8, d: *Diagnostic) haus.Error![]Value {
-    if (!std.unicode.utf8ValidateSlice(text)) {
-        return haus.canonical_form.failValue(d, .@"invalid-utf8", "invalid UTF-8", .{});
-    }
-    var p = haus.parser.Parser.init(doc.a(), allocator, text, .{}, d);
+fn parseInto(doc: *Doc, text: []const u8, d: *Diagnostic, limits: haus.Limits) haus.Error![]Value {
+    try haus.checkLimits(limits, d);
+    try haus.checkText(text, limits, d);
+    var p = haus.parser.Parser.init(doc.a(), allocator, text, limits, d);
     defer p.deinit();
     return p.parseFile();
 }
@@ -373,6 +436,26 @@ fn parseInto(doc: *Doc, text: []const u8, d: *Diagnostic) haus.Error![]Value {
 /// A new, empty doc, to build values in. NULL when out of memory.
 pub export fn haus_doc_new() ?*haus_doc {
     return @ptrCast(Doc.create());
+}
+
+/// The default limits (spec §7), to change some of.
+pub export fn haus_limits_default(out: ?*haus_limits) void {
+    if (out) |o| o.* = .of(.{});
+}
+
+/// A new, empty doc whose builders apply `limits` (spec §7.2, "Values built
+/// in code"); NULL for the default ones. A depth above the 256 levels this
+/// binding supports is `unsupported-depth`.
+pub export fn haus_doc_new_limits(limits: ?*const haus_limits, out: ?*?*haus_doc, err: ?*haus_error) c_int {
+    clear(err);
+    const o = out orelse return HAUS_INVALID_ARGUMENT;
+    const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
+    var d: Diagnostic = .{};
+    haus.checkLimits(l, &d) catch |e| return report(err, e, &d);
+    const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
+    doc.measurer.limits = l;
+    o.* = @ptrCast(doc);
+    return HAUS_OK;
 }
 
 /// Frees a doc and every value in it.
@@ -401,8 +484,8 @@ pub export fn haus_parse(text: ?[*]const u8, len: usize, out_doc: ?*?*haus_doc, 
     if (out_doc == null or out == null) return HAUS_INVALID_ARGUMENT;
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
-    const values = parseInto(doc, t, &d) catch |e| {
-        doc.destroy();
+    const values = parseInto(doc, t, &d, .{}) catch |e| {
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     if (values.len != 1) {
@@ -423,13 +506,21 @@ pub export fn haus_parse(text: ?[*]const u8, len: usize, out_doc: ?*?*haus_doc, 
 /// Parses a file: zero or more values (spec §1, §6), read with
 /// haus_doc_count and haus_doc_value.
 pub export fn haus_parse_all(text: ?[*]const u8, len: usize, out_doc: ?*?*haus_doc, err: ?*haus_error) c_int {
+    return haus_parse_all_limits(text, len, null, out_doc, err);
+}
+
+/// haus_parse_all with the program's limits (NULL: the default ones). The
+/// doc's builders apply them too.
+pub export fn haus_parse_all_limits(text: ?[*]const u8, len: usize, limits: ?*const haus_limits, out_doc: ?*?*haus_doc, err: ?*haus_error) c_int {
     clear(err);
     const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
     if (out_doc == null) return HAUS_INVALID_ARGUMENT;
+    const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
+    doc.measurer.limits = l;
     var d: Diagnostic = .{};
-    doc.values = parseInto(doc, t, &d) catch |e| {
-        doc.destroy();
+    doc.values = parseInto(doc, t, &d, l) catch |e| {
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     out_doc.?.* = @ptrCast(doc);
@@ -581,7 +672,7 @@ pub export fn haus_new_number(doc: ?*haus_doc, literal: ?[*]const u8, len: usize
     const lit = input(literal, len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     var diag: Diagnostic = .{};
-    const n = haus.values.number(d.a(), lit, &diag) catch |e| return report(err, e, &diag);
+    const n = d.builder(&diag).number(lit) catch |e| return report(err, e, &diag);
     o.* = d.put(n.value) orelse return HAUS_OUT_OF_MEMORY;
     return HAUS_OK;
 }
@@ -593,29 +684,29 @@ fn checked(r: haus.Error!haus.values.Built, d: *Diagnostic, err: ?*haus_error) c
 }
 
 /// A string, copied; one that isn't UTF-8 is `cannot-encode` (spec §11),
-/// one longer than the string limit `string-too-long` (spec §7).
+/// one longer than the text limit `text-too-long` (spec §7.2).
 pub export fn haus_new_string(doc: ?*haus_doc, s: ?[*]const u8, len: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
     const text = input(s, len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     var diag: Diagnostic = .{};
-    const status = checked(haus.values.string(text, &diag), &diag, err);
+    const status = checked(d.builder(&diag).string(text), &diag, err);
     if (status != HAUS_OK) return status;
     const copy = d.a().dupe(u8, text) catch return HAUS_OUT_OF_MEMORY;
     o.* = d.put(.{ .string = copy }) orelse return HAUS_OUT_OF_MEMORY;
     return HAUS_OK;
 }
 
-/// A byte string, copied; `string-too-long` past the string limit (two
-/// hex digits a byte, spec §7).
+/// A byte string, copied; `text-too-long` past the text limit (two hex
+/// digits a byte, spec §7.2).
 pub export fn haus_new_bytes(doc: ?*haus_doc, bytes: ?[*]const u8, len: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
     const b = input(bytes, len) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     var diag: Diagnostic = .{};
-    const status = checked(haus.values.bytes(b, &diag), &diag, err);
+    const status = checked(d.builder(&diag).bytes(b), &diag, err);
     if (status != HAUS_OK) return status;
     const copy = d.a().dupe(u8, b) catch return HAUS_OUT_OF_MEMORY;
     o.* = d.put(.{ .bytes = copy }) orelse return HAUS_OUT_OF_MEMORY;
@@ -643,8 +734,8 @@ fn listValues(d: *Doc, list: ?[*]const ?*const haus_value, n: usize, status: *c_
 
 /// An array of `n` values. The values are shared, not copied: they must be
 /// of this doc, or of one that outlives it. Nested deeper than the depth
-/// limit (`nesting-too-deep`) or written as more values than the node limit
-/// (`too-many-nodes`), it is refused (spec §7, §11).
+/// limit (`nesting-too-deep`) or written as more characters than the text
+/// limit (`text-too-long`), it is refused (spec §7.2, §11).
 pub export fn haus_new_array(doc: ?*haus_doc, list: ?[*]const ?*const haus_value, n: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
@@ -659,9 +750,8 @@ pub export fn haus_new_array(doc: ?*haus_doc, list: ?[*]const ?*const haus_value
 }
 
 /// A record of `n` fields, in this order; keys are copied (UTF-8, or
-/// `cannot-encode`; within the string limit, or `key-too-long`), values
-/// shared; a key twice is `duplicate-key`. The depth and node limits as for
-/// an array.
+/// `cannot-encode`), values shared; a key twice is `duplicate-key`. The
+/// depth and text limits as for an array.
 pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
@@ -675,8 +765,6 @@ pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: 
         const key = input(f.key, f.key_len) orelse return HAUS_INVALID_ARGUMENT;
         const val = valueOf(f.value) orelse return HAUS_INVALID_ARGUMENT;
         if (!std.unicode.utf8ValidateSlice(key)) return failWith(err, .@"cannot-encode", "the key of field {d} is not UTF-8", .{i});
-        const max = haus.values.limits.max_string_length;
-        if (key.len > max and haus.value.countCodePoints(key) > max) return failWith(err, .@"key-too-long", "record key longer than {d} characters", .{max});
         keys[i] = key;
         out_fields[i] = .{ .key = d.a().dupe(u8, key) catch return HAUS_OUT_OF_MEMORY, .value = val.* };
     }
@@ -691,10 +779,9 @@ pub export fn haus_new_record(doc: ?*haus_doc, fields: ?[*]const haus_field, n: 
     return HAUS_OK;
 }
 
-/// A variant: `tag` (`[A-Z][A-Za-z0-9_]*`, or `invalid-tag`; within the
-/// string limit, or `tag-too-long`) and `n` arguments, shared. `Tag { … }`
-/// is a variant with one record argument, one level with its record. The
-/// depth and node limits as for an array.
+/// A variant: `tag` (`[A-Z][A-Za-z0-9_]*`, or `invalid-tag`) and `n`
+/// arguments, shared. `Tag { … }` is a variant with one record argument, one
+/// level with its record. The depth and text limits as for an array.
 pub export fn haus_new_variant(doc: ?*haus_doc, tag: ?[*]const u8, tag_len: usize, args: ?[*]const ?*const haus_value, n: usize, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const d = docOf(doc) orelse return HAUS_INVALID_ARGUMENT;
@@ -703,7 +790,6 @@ pub export fn haus_new_variant(doc: ?*haus_doc, tag: ?[*]const u8, tag_len: usiz
     if (!haus.value.isTag(t)) {
         return failWith(err, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{haus.errors.quoted(if (std.unicode.utf8ValidateSlice(t)) t else "…")});
     }
-    if (t.len > haus.values.limits.max_string_length) return failWith(err, .@"tag-too-long", "tag longer than {d} characters", .{haus.values.limits.max_string_length});
     var status: c_int = HAUS_OK;
     const xs = listValues(d, args, n, &status) orelse return status;
     const copy = d.a().dupe(u8, t) catch return HAUS_OUT_OF_MEMORY;
@@ -725,6 +811,8 @@ const Operands = enum {
     /// The two operands of `equals` or `compare`: `$…`, and the message
     /// says which.
     pair,
+    /// One value given to an encoder that isn't told to reveal secrets.
+    encoder,
 };
 
 /// Every writer, the canonical form, the hash, equality and order refuse a
@@ -768,7 +856,7 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
                 .root => |i| {
                     path.append(a, '$') catch return HAUS_OUT_OF_MEMORY;
                     switch (operands) {
-                        .one => {},
+                        .one, .encoder => {},
                         .items => path.print(a, "[{d}]", .{i}) catch return HAUS_OUT_OF_MEMORY,
                         .pair => which = if (i == 0) " (in the first value)" else " (in the second value)",
                     }
@@ -784,7 +872,9 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
                 },
             };
             var d: Diagnostic = .{};
-            d.set(.@"cannot-encode", "a Secret is not written or compared without its schema{s} (haus_encode writes it, haus_secret_reveal gives its value)", .{which});
+            if (operands == .encoder) {
+                d.set(.@"cannot-encode", "a Secret is not written unless the encoder is told to reveal secrets (HAUS_REVEAL_SECRETS); the value is not shown", .{});
+            } else d.set(.@"cannot-encode", "a Secret is not written or compared without its schema{s} (haus_encode writes it, haus_secret_reveal gives its value)", .{which});
             d.setPath(path.items);
             return report(err, error.Haus, &d);
         }
@@ -815,8 +905,21 @@ fn noSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) ?c_int {
     return if (status == HAUS_OK) null else status;
 }
 
-/// One value in a layout (spec §11), without a line break after it. The
-/// writer checks the limits of spec §7 (`nesting-too-deep`, …).
+/// How a value of a doc is written. It met the limits it was built or
+/// parsed with, so no writer refuses it but the pretty layout, for the
+/// length of its text (spec §7.2, "Reading back").
+fn writeOptions(d: *Diagnostic, pretty: bool) haus.canonical_form.WriteOptions {
+    const max = std.math.maxInt(u32);
+    const defaults: haus.Limits = .{};
+    return .{ .diagnostic = d, .limits = .{
+        .max_depth = haus.Limits.supported_depth,
+        .max_number_length = max,
+        .max_exponent = max,
+        .max_text_length = if (pretty) defaults.max_text_length else std.math.maxInt(u64),
+    } };
+}
+
+/// One value in a layout (spec §11), without a line break after it.
 pub export fn haus_stringify(value: ?*const haus_value, layout: c_int, indent: c_int, width: c_int, out: ?*?[*]u8, out_len: ?*usize, err: ?*haus_error) c_int {
     clear(err);
     const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
@@ -824,8 +927,8 @@ pub export fn haus_stringify(value: ?*const haus_value, layout: c_int, indent: c
     var options = layoutOf(layout, indent, width, false) orelse return HAUS_INVALID_ARGUMENT;
     if (noSecrets(v[0..1], .one, err)) |status| return status;
     var d: Diagnostic = .{};
-    options.write = .{ .diagnostic = &d };
-    const text = haus.stringify(allocator, v.*, options) catch |e| return report(err, e, &d);
+    options.write = writeOptions(&d, options.layout == .pretty);
+    const text = haus.stringify(allocator, v.*, options) catch |e| return reportText(err, e, &d);
     return give(text, out, out_len);
 }
 
@@ -839,8 +942,8 @@ pub export fn haus_stringify_doc(doc: ?*const haus_doc, layout: c_int, indent: c
     var options = layoutOf(layout, indent, width, true) orelse return HAUS_INVALID_ARGUMENT;
     if (noSecrets(dc.values, .items, err)) |status| return status;
     var d: Diagnostic = .{};
-    options.write = .{ .diagnostic = &d };
-    const text = haus.stringifyAll(allocator, dc.values, options) catch |e| return report(err, e, &d);
+    options.write = writeOptions(&d, options.layout == .pretty);
+    const text = haus.stringifyAll(allocator, dc.values, options) catch |e| return reportText(err, e, &d);
     return give(text, out, out_len);
 }
 
@@ -851,7 +954,7 @@ pub export fn haus_value_canonical(value: ?*const haus_value, out: ?*?[*]u8, out
     if (out == null or out_len == null) return HAUS_INVALID_ARGUMENT;
     if (noSecrets(v[0..1], .one, err)) |status| return status;
     var d: Diagnostic = .{};
-    const text = haus.canonical(allocator, v.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const text = haus.canonical(allocator, v.*, writeOptions(&d, false)) catch |e| return report(err, e, &d);
     return give(text, out, out_len);
 }
 
@@ -862,7 +965,7 @@ pub export fn haus_value_hash(value: ?*const haus_value, out: ?*[65]u8, err: ?*h
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (noSecrets(v[0..1], .one, err)) |status| return status;
     var d: Diagnostic = .{};
-    const h = haus.hash(allocator, v.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const h = haus.hash(allocator, v.*, writeOptions(&d, false)) catch |e| return report(err, e, &d);
     @memcpy(o[0..64], &h);
     o[64] = 0;
     return HAUS_OK;
@@ -876,7 +979,7 @@ pub export fn haus_value_equals(a: ?*const haus_value, b: ?*const haus_value, ou
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (noSecrets(&.{ x.*, y.* }, .pair, err)) |status| return status;
     var d: Diagnostic = .{};
-    o.* = @intFromBool(haus.equals(allocator, x.*, y.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d));
+    o.* = @intFromBool(haus.equals(allocator, x.*, y.*, writeOptions(&d, false)) catch |e| return report(err, e, &d));
     return HAUS_OK;
 }
 
@@ -889,12 +992,136 @@ pub export fn haus_value_compare(a: ?*const haus_value, b: ?*const haus_value, o
     const o = out orelse return HAUS_INVALID_ARGUMENT;
     if (noSecrets(&.{ x.*, y.* }, .pair, err)) |status| return status;
     var d: Diagnostic = .{};
-    o.* = switch (haus.compare(allocator, x.*, y.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d)) {
+    o.* = switch (haus.compare(allocator, x.*, y.*, writeOptions(&d, false)) catch |e| return report(err, e, &d)) {
         .lt => -1,
         .eq => 0,
         .gt => 1,
     };
     return HAUS_OK;
+}
+
+// ── writing in pieces (spec §7.1) ────────────────────────────
+
+/// Takes the next piece of a text; 0 to go on, another value to stop
+/// (HAUS_STOPPED).
+pub const haus_write = *const fn (context: ?*anyopaque, bytes: [*]const u8, len: usize) callconv(.c) c_int;
+
+/// A writer whose text goes to the program's function.
+const Sink = struct {
+    writer: std.Io.Writer,
+    buffer: [4096]u8 = undefined,
+    write: haus_write,
+    context: ?*anyopaque,
+
+    fn give(s: *const Sink, bytes: []const u8) std.Io.Writer.Error!void {
+        if (bytes.len > 0 and s.write(s.context, bytes.ptr, bytes.len) != 0) return error.WriteFailed;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const s: *Sink = @alignCast(@fieldParentPtr("writer", w));
+        const held = w.buffered();
+        w.end = 0;
+        try s.give(held);
+        var n: usize = 0;
+        for (data[0 .. data.len - 1]) |bytes| {
+            try s.give(bytes);
+            n += bytes.len;
+        }
+        const last = data[data.len - 1];
+        for (0..splat) |_| try s.give(last);
+        return n + splat * last.len;
+    }
+};
+
+/// Runs a writer of the library into the program's function. What was
+/// written before a mistake was found is given too.
+fn intoSink(write: ?haus_write, context: ?*anyopaque, err: ?*haus_error, comptime f: anytype, args: anytype) c_int {
+    var sink: Sink = .{ .writer = undefined, .write = write orelse return HAUS_INVALID_ARGUMENT, .context = context };
+    sink.writer = .{ .vtable = &.{ .drain = Sink.drain }, .buffer = &sink.buffer };
+    var d: Diagnostic = .{};
+    const r: haus.write.FormatError!void = @call(.auto, f, .{ &sink.writer, &d } ++ args);
+    r catch |e| switch (e) {
+        error.WriteFailed => return HAUS_STOPPED,
+        error.Configuration => return HAUS_INVALID_ARGUMENT,
+        error.Haus, error.OutOfMemory => |x| {
+            sink.writer.flush() catch {};
+            return report(err, x, &d);
+        },
+    };
+    sink.writer.flush() catch return HAUS_STOPPED;
+    return HAUS_OK;
+}
+
+/// haus_canonical in pieces.
+pub export fn haus_canonical_to(text: ?[*]const u8, len: usize, write: ?haus_write, context: ?*anyopaque, err: ?*haus_error) c_int {
+    clear(err);
+    const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
+    return intoSink(write, context, err, struct {
+        fn f(w: *std.Io.Writer, d: *Diagnostic, s: []const u8) haus.write.FormatError!void {
+            const parsed = try haus.parseAll(allocator, s, .{ .diagnostic = d });
+            defer parsed.deinit();
+            for (parsed.value) |v| {
+                try haus.canonical_form.canonicalTo(allocator, w, v, .{ .diagnostic = d });
+                try w.writeByte('\n');
+            }
+        }
+    }.f, .{t});
+}
+
+/// haus_format in pieces.
+pub export fn haus_format_to(text: ?[*]const u8, len: usize, layout: c_int, indent: c_int, width: c_int, write: ?haus_write, context: ?*anyopaque, err: ?*haus_error) c_int {
+    clear(err);
+    const t = input(text, len) orelse return HAUS_INVALID_ARGUMENT;
+    const options = layoutOf(layout, indent, width, true) orelse return HAUS_INVALID_ARGUMENT;
+    return intoSink(write, context, err, struct {
+        fn f(w: *std.Io.Writer, d: *Diagnostic, s: []const u8, o: haus.FormatOptions) haus.write.FormatError!void {
+            var with = o;
+            with.write.diagnostic = d;
+            try haus.formatTo(allocator, w, s, with);
+        }
+    }.f, .{ t, options });
+}
+
+/// haus_stringify in pieces.
+pub export fn haus_stringify_to(value: ?*const haus_value, layout: c_int, indent: c_int, width: c_int, write: ?haus_write, context: ?*anyopaque, err: ?*haus_error) c_int {
+    clear(err);
+    const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
+    const options = layoutOf(layout, indent, width, false) orelse return HAUS_INVALID_ARGUMENT;
+    if (noSecrets(v[0..1], .one, err)) |status| return status;
+    return intoSink(write, context, err, struct {
+        fn f(w: *std.Io.Writer, d: *Diagnostic, x: Value, o: haus.FormatOptions) haus.write.FormatError!void {
+            var with = o;
+            with.write = writeOptions(d, o.layout == .pretty);
+            try haus.stringifyTo(allocator, w, x, with);
+        }
+    }.f, .{ v.*, options });
+}
+
+/// haus_stringify_doc in pieces.
+pub export fn haus_stringify_doc_to(doc: ?*const haus_doc, layout: c_int, indent: c_int, width: c_int, write: ?haus_write, context: ?*anyopaque, err: ?*haus_error) c_int {
+    clear(err);
+    const dc: *const Doc = @ptrCast(@alignCast(doc orelse return HAUS_INVALID_ARGUMENT));
+    const options = layoutOf(layout, indent, width, true) orelse return HAUS_INVALID_ARGUMENT;
+    if (noSecrets(dc.values, .items, err)) |status| return status;
+    return intoSink(write, context, err, struct {
+        fn f(w: *std.Io.Writer, d: *Diagnostic, xs: []const Value, o: haus.FormatOptions) haus.write.FormatError!void {
+            var with = o;
+            with.write = writeOptions(d, o.layout == .pretty);
+            try haus.stringifyAllTo(allocator, w, xs, with);
+        }
+    }.f, .{ dc.values, options });
+}
+
+/// haus_value_canonical in pieces.
+pub export fn haus_value_canonical_to(value: ?*const haus_value, write: ?haus_write, context: ?*anyopaque, err: ?*haus_error) c_int {
+    clear(err);
+    const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
+    if (noSecrets(v[0..1], .one, err)) |status| return status;
+    return intoSink(write, context, err, struct {
+        fn f(w: *std.Io.Writer, d: *Diagnostic, x: Value) haus.write.FormatError!void {
+            try haus.canonical_form.canonicalTo(allocator, w, x, writeOptions(d, false));
+        }
+    }.f, .{v.*});
 }
 
 // ── JSON without a schema (spec §16.1, §16.2) ────────────────
@@ -904,7 +1131,7 @@ fn newDocWith(out_doc: ?*?*haus_doc, out: ?*?*const haus_value, comptime f: anyt
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
     const v = @call(.auto, f, .{ doc, &d } ++ args) catch |e| {
-        doc.destroy();
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     const p = doc.put(v) orelse {
@@ -945,7 +1172,7 @@ pub export fn haus_to_haus_json(value: ?*const haus_value, out: ?*?[*]u8, out_le
     if (out == null or out_len == null) return HAUS_INVALID_ARGUMENT;
     if (noSecrets(v[0..1], .one, err)) |status| return status;
     var d: Diagnostic = .{};
-    const text = haus.json.toHausJson(allocator, v.*, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const text = haus.json.toHausJson(allocator, v.*, writeOptions(&d, false)) catch |e| return report(err, e, &d);
     return give(text, out, out_len);
 }
 
@@ -990,12 +1217,57 @@ fn span(p: ?[*:0]const u8) ?[]const u8 {
     return if (p) |x| std.mem.span(x) else null;
 }
 
-fn paths(arena: std.mem.Allocator, list: ?[*]const ?[*:0]const u8, n: usize) ?[]const []const u8 {
+/// What is wrong with a program's options.
+const OptionError = error{ OutOfMemory, InvalidArgument };
+
+/// The `n` items at `list`, which is NULL only for none.
+fn itemsOf(comptime T: type, list: ?[*]const T, n: usize) OptionError![]const T {
     if (n == 0) return &.{};
-    const l = list orelse return null;
-    const out = arena.alloc([]const u8, n) catch return null;
-    for (l[0..n], out) |p, *slot| slot.* = arena.dupe(u8, span(p) orelse return null) catch return null;
+    return (list orelse return error.InvalidArgument)[0..n];
+}
+
+fn copyOf(arena: std.mem.Allocator, bytes: ?[*]const u8, len: usize) OptionError![]const u8 {
+    return arena.dupe(u8, input(bytes, len) orelse return error.InvalidArgument);
+}
+
+fn copyOfZ(arena: std.mem.Allocator, text: ?[*:0]const u8) OptionError![]const u8 {
+    return arena.dupe(u8, span(text) orelse return error.InvalidArgument);
+}
+
+fn paths(arena: std.mem.Allocator, list: ?[*]const ?[*:0]const u8, n: usize) OptionError![]const []const u8 {
+    const all = try itemsOf(?[*:0]const u8, list, n);
+    const out = try arena.alloc([]const u8, all.len);
+    for (all, out) |p, *slot| slot.* = try copyOfZ(arena, p);
     return out;
+}
+
+/// The options of a build, copied into `arena`: the build keeps the trees
+/// and the values.
+fn buildOptions(arena: std.mem.Allocator, o: haus_build_options) OptionError!haus.packages.Options {
+    for (o.reserved) |x| if (x != null) return error.InvalidArgument;
+    const trees = try itemsOf(haus_package_tree, o.trees, o.trees_len);
+    const tree_list = try arena.alloc(haus.packages.Tree, trees.len);
+    for (trees, tree_list) |t, *slot| {
+        const all = try itemsOf(haus_package_file, t.files, t.files_len);
+        const list = try arena.alloc(haus.packages.Tree.File, all.len);
+        for (all, list) |f, *x| x.* = .{ .name = try copyOfZ(arena, f.name), .bytes = try copyOf(arena, f.bytes, f.len) };
+        slot.* = .{ .shown = if (t.shown == null) "tree" else try copyOfZ(arena, t.shown), .source = .{ .files = list } };
+    }
+    const values = try itemsOf(haus_package_value, o.values, o.values_len);
+    const value_list = try arena.alloc(*const haus.Package, values.len);
+    for (values, value_list) |v, *slot| {
+        const p = try arena.create(haus.Package);
+        p.* = .make(try copyOf(arena, v.manifest, v.manifest_len), try copyOf(arena, v.schema, v.schema_len));
+        slot.* = p;
+    }
+    return .{
+        .packages = try paths(arena, o.packages, o.packages_len),
+        .folders = try paths(arena, o.folders, o.folders_len),
+        .trees = tree_list,
+        .values = value_list,
+        .root = if (o.root == null) null else try copyOfZ(arena, o.root),
+        .check_versions = o.skip_version_check == 0,
+    };
 }
 
 /// Builds the schema of the schema file at `entry` (a path) with what it
@@ -1007,62 +1279,26 @@ pub export fn haus_schema_build(entry: ?[*:0]const u8, options: ?*const haus_bui
     clear(err);
     const e = span(entry) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
-    const opts: haus_build_options = if (options) |p| p.* else .{};
     const h = allocator.create(SchemaHandle) catch return HAUS_OUT_OF_MEMORY;
     h.* = .{ .schema = undefined, .arena = .init(allocator) };
-    const a = h.arena.allocator();
-    const fail_arg = struct {
-        fn f(x: *SchemaHandle) c_int {
-            x.arena.deinit();
-            allocator.destroy(x);
-            return HAUS_INVALID_ARGUMENT;
-        }
-    }.f;
-    const packages = paths(a, opts.packages, opts.packages_len) orelse return fail_arg(h);
-    const folders = paths(a, opts.folders, opts.folders_len) orelse return fail_arg(h);
-    // Trees are copied: the build keeps them.
-    const trees = a.alloc(haus.packages.Tree, opts.trees_len) catch return fail_arg(h);
-    if (opts.trees_len > 0 and opts.trees == null) return fail_arg(h);
-    for (trees, 0..) |*t, i| {
-        const src = opts.trees.?[i];
-        if (src.files_len > 0 and src.files == null) return fail_arg(h);
-        const fs = a.alloc(haus.packages.Tree.File, src.files_len) catch return fail_arg(h);
-        for (fs, 0..) |*f, k| {
-            const file = src.files.?[k];
-            const bytes = input(file.bytes, file.len) orelse return fail_arg(h);
-            f.* = .{ .name = a.dupe(u8, span(file.name) orelse return fail_arg(h)) catch return fail_arg(h), .bytes = a.dupe(u8, bytes) catch return fail_arg(h) };
-        }
-        t.* = .{ .shown = a.dupe(u8, span(src.shown) orelse "tree") catch return fail_arg(h), .source = .{ .files = fs } };
-    }
-    const root = if (span(opts.root)) |r| (a.dupe(u8, r) catch return fail_arg(h)) else null;
-    // Values are copied too.
-    if (opts.values_len > 0 and opts.values == null) return fail_arg(h);
-    const values = a.alloc(*const haus.Package, opts.values_len) catch return fail_arg(h);
-    for (values, 0..) |*slot, i| {
-        const src = opts.values.?[i];
-        const m = input(src.manifest, src.manifest_len) orelse return fail_arg(h);
-        const s = input(src.schema, src.schema_len) orelse return fail_arg(h);
-        const p = a.create(haus.Package) catch return fail_arg(h);
-        p.* = .make(a.dupe(u8, m) catch return fail_arg(h), a.dupe(u8, s) catch return fail_arg(h));
-        slot.* = p;
-    }
+    var built = false;
+    defer if (!built) {
+        h.arena.deinit();
+        allocator.destroy(h);
+    };
+    var opts = buildOptions(h.arena.allocator(), if (options) |p| p.* else .{}) catch |x| return switch (x) {
+        error.OutOfMemory => HAUS_OUT_OF_MEMORY,
+        error.InvalidArgument => HAUS_INVALID_ARGUMENT,
+    };
     // A single-threaded Io of the call's own: files are read only here.
     var threaded: std.Io.Threaded = .init_single_threaded;
     defer threaded.deinit();
     var d: Diagnostic = .{};
-    const b = haus.packages.build(allocator, threaded.io(), e, .{
-        .packages = packages,
-        .folders = folders,
-        .trees = trees,
-        .values = values,
-        .root = root,
-        .check_versions = opts.skip_version_check == 0,
-        .diagnostic = &d,
-    }) catch |x| {
-        h.arena.deinit();
-        allocator.destroy(h);
-        return reportSchema(err, x, &d);
-    };
+    opts.diagnostic = &d;
+    const b = haus.packages.build(allocator, threaded.io(), e, opts) catch |x| return reportSchema(err, x, &d);
+    // The diagnostic is this call's.
+    b.options.diagnostic = null;
+    built = true;
     h.build = b;
     h.schema = b.root;
     o.* = @ptrCast(h);
@@ -1082,6 +1318,12 @@ pub export fn haus_schema_warning_count(schema: ?*const haus_schema) usize {
     return h.schema.warnings.len;
 }
 
+/// How many more warnings the file has than the 200 kept of a schema.
+pub export fn haus_schema_warnings_left_out(schema: ?*const haus_schema) u64 {
+    const h = schemaOf(schema) orelse return 0;
+    return h.schema.warnings_left_out;
+}
+
 /// The i-th warning: its code, line and column in `out` (no message, no path).
 pub export fn haus_schema_warning(schema: ?*const haus_schema, i: usize, out: ?*haus_error) c_int {
     clear(out);
@@ -1090,8 +1332,8 @@ pub export fn haus_schema_warning(schema: ?*const haus_schema, i: usize, out: ?*
     if (i >= h.schema.warnings.len) return HAUS_INVALID_ARGUMENT;
     const w = h.schema.warnings[i];
     copyZ(&o.code, w.code.name());
-    o.line = place(w.line);
-    o.column = place(w.column);
+    o.line = w.line;
+    o.column = w.column;
     return HAUS_OK;
 }
 
@@ -1155,7 +1397,7 @@ fn cValue(arena: std.mem.Allocator, d: Decoded) haus.Error!Value {
 fn decodedDoc(doc: *Doc, decoded: Decoded, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     var d: Diagnostic = .{};
     const v = cValue(doc.a(), decoded) catch |e| {
-        doc.destroy();
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     const p = doc.put(v) orelse {
@@ -1181,7 +1423,7 @@ pub export fn haus_decode(t: ?*const haus_type, value: ?*const haus_value, out_d
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
     const decoded = haus.decoding.decode(doc.a(), def, v.*, .{ .diagnostic = &d }) catch |e| {
-        doc.destroy();
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     return decodedDoc(doc, decoded, out_doc, out, err);
@@ -1198,7 +1440,7 @@ pub export fn haus_decode_text(t: ?*const haus_type, text: ?[*]const u8, len: us
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
     const decoded = haus.decoding.decodeText(allocator, doc.a(), def, s, .{ .diagnostic = &d }) catch |e| {
-        doc.destroy();
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     return decodedDoc(doc, decoded, out_doc, out, err);
@@ -1236,6 +1478,21 @@ fn unwrapSecrets(arena: std.mem.Allocator, v: *const Value) std.mem.Allocator.Er
     };
 }
 
+/// The error of decoding a value that is to be encoded: `cannot-encode` at
+/// its place, but for one of a `Secret` or of the depth. What a HAUS_SECRET
+/// value (`secret`) held isn't shown, wherever the program put it.
+fn reportEncode(err: ?*haus_error, e: haus.Error, d: *Diagnostic, secret: bool) c_int {
+    if (e == error.Haus and d.code != .@"invalid-secret" and d.code != .@"nesting-too-deep") {
+        var inner: Diagnostic = .{};
+        if (secret) {
+            inner.set(.@"cannot-encode", "the value can't be written with this type ({s}; it holds a Secret, so no more is shown)", .{d.code.name()});
+        } else inner.set(.@"cannot-encode", "the value can't be written with this type: {s}", .{d.message()});
+        inner.setPath(d.path());
+        return report(err, e, &inner);
+    }
+    return report(err, e, d);
+}
+
 /// Encodes a value built in code with a type (spec §15): the value the
 /// type accepts, checked against it and against the limits; one the type
 /// doesn't accept is `cannot-encode` at its place (`invalid-secret` inside
@@ -1243,32 +1500,34 @@ fn unwrapSecrets(arena: std.mem.Allocator, v: *const Value) std.mem.Allocator.Er
 /// a `Secret`'s place is refused (`cannot-encode` at the secret, spec §15
 /// "Encoding a secret") unless `flags` has HAUS_REVEAL_SECRETS.
 pub export fn haus_encode(t: ?*const haus_type, value: ?*const haus_value, flags: c_int, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
+    return haus_encode_limits(t, value, flags, null, out_doc, out, err);
+}
+
+/// haus_encode with the program's limits (NULL: the default ones). The
+/// doc's builders apply them too.
+pub export fn haus_encode_limits(t: ?*const haus_type, value: ?*const haus_value, flags: c_int, limits: ?*const haus_limits, out_doc: ?*?*haus_doc, out: ?*?*const haus_value, err: ?*haus_error) c_int {
     clear(err);
     const def = defOf(t) orelse return HAUS_INVALID_ARGUMENT;
     const v0 = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
     const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
+    const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
     if (out_doc == null or out == null or def.stream) return HAUS_INVALID_ARGUMENT;
-    const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
+    if (!reveal) if (noSecrets(v0[0..1], .encoder, err)) |status| return status;
     var d: Diagnostic = .{};
-    const unwrapped = unwrapSecrets(doc.a(), v0) catch {
+    haus.checkLimits(l, &d) catch |e| return report(err, e, &d);
+    const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
+    doc.measurer.limits = l;
+    const v = unwrapSecrets(doc.a(), v0) catch {
         doc.destroy();
         return HAUS_OUT_OF_MEMORY;
     };
-    const v = &unwrapped;
     // A value the type accepts decodes; what it decodes to is written.
-    const decoded = haus.decoding.decode(doc.a(), def, v.*, .{ .diagnostic = &d }) catch |e| {
-        doc.destroy();
-        if (e == error.Haus and d.code != .@"invalid-secret" and d.code != .@"nesting-too-deep" and d.code != .@"unsupported-depth") {
-            const path = d.path();
-            var inner: Diagnostic = .{};
-            inner.set(.@"cannot-encode", "the value can't be written with this type: {s}", .{d.message()});
-            inner.setPath(path);
-            return report(err, error.Haus, &inner);
-        }
-        return report(err, e, &d);
+    const decoded = haus.decoding.decode(doc.a(), def, v, .{ .diagnostic = &d, .limits = l }) catch |e| {
+        defer doc.destroy(); // a long path is in its memory
+        return reportEncode(err, e, &d, reveal and refuseSecrets(v0[0..1], .encoder, null) != HAUS_OK);
     };
-    const encoded = haus.decoding.encode(doc.a(), def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| {
-        doc.destroy();
+    const encoded = haus.decoding.encode(doc.a(), def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal, .limits = l }) catch |e| {
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     const p = doc.put(encoded) orelse {
@@ -1359,8 +1618,8 @@ pub export fn haus_issues_get(issues: ?*const haus_issues, i: usize, out: ?*haus
         .path_len = x.path.len,
         .message = x.message.ptr,
         .message_len = x.message.len,
-        .line = place(x.line),
-        .column = place(x.column),
+        .line = x.line,
+        .column = x.column,
         .type_id = x.type_id.ptr,
         .type_len = x.type_id.len,
     };
@@ -1382,11 +1641,15 @@ pub export fn haus_type_to_json(t: ?*const haus_type, value: ?*const haus_value,
     const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
     const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out == null or out_len == null or def.stream) return HAUS_INVALID_ARGUMENT;
+    if (!reveal) if (noSecrets(v[0..1], .encoder, err)) |status| return status;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     var d: Diagnostic = .{};
     const plain = unwrapSecrets(arena_state.allocator(), v) catch return HAUS_OUT_OF_MEMORY;
-    const decoded = haus.decoding.decode(arena_state.allocator(), def, plain, .{ .diagnostic = &d }) catch |e| return report(err, e, &d);
+    const decoded = haus.decoding.decode(arena_state.allocator(), def, plain, .{ .diagnostic = &d }) catch |e| {
+        if (reveal and refuseSecrets(v[0..1], .encoder, null) != HAUS_OK) return reportEncode(err, e, &d, true);
+        return report(err, e, &d);
+    };
     const json = haus.json.toJson(allocator, def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| return report(err, e, &d);
     return give(json, out, out_len);
 }
@@ -1401,7 +1664,7 @@ pub export fn haus_type_from_json(t: ?*const haus_type, json: ?[*]const u8, len:
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
     var d: Diagnostic = .{};
     const decoded = haus.json.fromJson(doc.a(), allocator, def, j, .{ .diagnostic = &d }) catch |e| {
-        doc.destroy();
+        defer doc.destroy(); // a long path is in its memory
         return report(err, e, &d);
     };
     return decodedDoc(doc, decoded, out_doc, out, err);
@@ -1427,14 +1690,16 @@ const Stream = struct {
 
 /// A stream reader (spec §6, §7): bytes in, values out once their comma
 /// arrives. `strict` (1) requires a comma after the last value
-/// (`stream-truncated` otherwise).
-pub export fn haus_stream_new(strict: c_int, out: ?*?*haus_stream) c_int {
+/// (`stream-truncated` otherwise). `limits` NULL: the default ones.
+pub export fn haus_stream_new(strict: c_int, limits: ?*const haus_limits, out: ?*?*haus_stream, err: ?*haus_error) c_int {
+    clear(err);
     const o = out orelse return HAUS_INVALID_ARGUMENT;
+    const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
     const s = allocator.create(Stream) catch return HAUS_OUT_OF_MEMORY;
     s.* = .{ .reader = .{ .plain = undefined } };
-    s.reader.plain = haus.StreamReader.init(allocator, .{ .strict = strict != 0, .diagnostic = &s.diag }) catch {
-        allocator.destroy(s);
-        return HAUS_OUT_OF_MEMORY;
+    s.reader.plain = haus.StreamReader.init(allocator, .{ .limits = l, .strict = strict != 0, .diagnostic = &s.diag }) catch |e| {
+        defer allocator.destroy(s);
+        return report(err, e, &s.diag);
     };
     o.* = @ptrCast(s);
     return HAUS_OK;
@@ -1442,16 +1707,19 @@ pub export fn haus_stream_new(strict: c_int, out: ?*?*haus_stream) c_int {
 
 /// A typed stream reader for a `Stream a` type (spec §15, "Streams"): each
 /// value is decoded as an `a` as it arrives (errors at `$[i]`). Another
-/// type is HAUS_INVALID_ARGUMENT.
-pub export fn haus_typed_stream_new(t: ?*const haus_type, out: ?*?*haus_stream) c_int {
+/// type is HAUS_INVALID_ARGUMENT. `strict` and `limits` as for
+/// haus_stream_new.
+pub export fn haus_typed_stream_new(t: ?*const haus_type, strict: c_int, limits: ?*const haus_limits, out: ?*?*haus_stream, err: ?*haus_error) c_int {
+    clear(err);
     const def = defOf(t) orelse return HAUS_INVALID_ARGUMENT;
     const o = out orelse return HAUS_INVALID_ARGUMENT;
+    const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
     if (!def.stream) return HAUS_INVALID_ARGUMENT;
     const s = allocator.create(Stream) catch return HAUS_OUT_OF_MEMORY;
     s.* = .{ .reader = .{ .typed = undefined } };
-    s.reader.typed = haus.decoding.TypedStreamReader.init(allocator, def, .{ .diagnostic = &s.diag }) catch {
-        allocator.destroy(s);
-        return HAUS_OUT_OF_MEMORY;
+    s.reader.typed = haus.decoding.TypedStreamReader.init(allocator, def, .{ .limits = l, .strict = strict != 0, .diagnostic = &s.diag }) catch |e| {
+        defer allocator.destroy(s);
+        return report(err, e, &s.diag);
     };
     o.* = @ptrCast(s);
     return HAUS_OK;
@@ -1483,9 +1751,10 @@ fn streamStep(s: *Stream, chunk: ?[]const u8, out_doc: ?*?*haus_doc, err: ?*haus
         },
     };
     doc.values = values catch |e| {
-        doc.destroy();
         s.done = true;
-        return report(err, e, &s.diag);
+        const status = report(err, e, &s.diag);
+        doc.destroy(); // a long path is in its memory
+        return status;
     };
     if (chunk == null) s.done = true;
     out_doc.?.* = @ptrCast(doc);
@@ -1674,14 +1943,23 @@ test "an error past what haus_error holds" {
     var d: Diagnostic = .{};
     var err: haus_error = undefined;
     clear(&err);
-    // 188 bytes are kept, never a part of a character or an escape.
-    const fill: [184]u8 = @splat('a');
+    // 2300 bytes are kept, never a part of a character or an escape.
+    const fill: [2295]u8 = @splat('a');
     d.set(.@"rule-rejected", "{s}\\u{{202E}} and more", .{&fill});
-    d.line = (1 << 32) - 1;
-    d.column = 1 << 32;
+    d.line = 1 << 32;
+    d.column = 1 << 40;
+    const long_key: [300]u8 = @splat('k');
+    d.setPath("$." ++ long_key);
     try std.testing.expectEqual(HAUS_ERROR, report(&err, error.Haus, &d));
-    try std.testing.expectEqual(std.math.maxInt(u32), err.line);
-    try std.testing.expectEqual(std.math.maxInt(u32), err.column);
+    try std.testing.expectEqual(1 << 32, err.line);
+    try std.testing.expectEqual(1 << 40, err.column);
+    // The path is cut, and there whole for this thread, once.
+    var out: ?[*]u8 = null;
+    var out_len: usize = 0;
+    try std.testing.expectEqual(HAUS_OK, haus_last_path(&out, &out_len));
+    try std.testing.expectEqualStrings("$." ++ long_key, out.?[0..out_len]);
+    haus_free(out, out_len);
+    try std.testing.expectEqual(HAUS_INVALID_ARGUMENT, haus_last_path(&out, &out_len));
     try std.testing.expectEqualStrings(fill ++ "…", std.mem.sliceTo(&err.message, 0));
     // One that fits is whole.
     d.set(.@"rule-rejected", "{s}\u{20AC}{s}", .{ &fill, "abcd" });
@@ -1836,7 +2114,7 @@ test "rules through the C ABI: load errors, rule-rejected in text, checks and JS
     const broken = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"* \"a\"*\n  ok T(\"a\")\n  bad T(\"b\")";
     try std.testing.expectEqual(HAUS_SCHEMA_ERROR, haus_check(broken, broken.len, "T", ok, ok.len, &err));
     try std.testing.expectEqualStrings("rule-invalid", std.mem.sliceTo(&err.code, 0));
-    const large = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"*256\n  ok T(\"a\")\n  bad T(\"b\")";
+    const large = "type T = closed < T String >\n  by \"t\"\n  where T(s): s is {d: digit*19 in 0..9}\n  ok T(\"a\")\n  bad T(\"b\")";
     try std.testing.expectEqual(HAUS_SCHEMA_ERROR, haus_check(large, large.len, "T", ok, ok.len, &err));
     try std.testing.expectEqualStrings("rule-too-large", std.mem.sliceTo(&err.code, 0));
 }

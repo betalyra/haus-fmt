@@ -270,10 +270,10 @@ fn importsCase(arena: Allocator, gpa: Allocator, io: std.Io, out: *std.Io.Writer
     };
     defer b.deinit();
     var own: std.ArrayList([]const u8) = .empty;
-    for (b.root.defs) |def| try own.append(arena, def.name);
+    for (b.root.defs) |def| try own.append(arena, def.name.text);
     var imported: std.ArrayList([]const u8) = .empty;
     var it = b.root.imported.keyIterator();
-    while (it.next()) |k| try imported.append(arena, k.*);
+    while (it.next()) |k| try imported.append(arena, k.*.text);
     try out.writeAll("ok ");
     try names(out, arena, own.items);
     try out.writeByte(' ');

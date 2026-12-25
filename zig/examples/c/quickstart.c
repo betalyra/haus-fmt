@@ -46,7 +46,8 @@ static size_t depth(const haus_value *v) {
 }
 
 static int fail(const char *what, const haus_error *err) {
-    fprintf(stderr, "%s: %s %s (%u:%u) %s\n", what, err->code, err->message, err->line, err->column, err->path);
+    fprintf(stderr, "%s: %s %s (%llu:%llu) %s\n", what, err->code, err->message,
+            (unsigned long long)err->line, (unsigned long long)err->column, err->path);
     return 1;
 }
 

@@ -1,50 +1,40 @@
 //! Loading the rules of a schema file (rules.md §8): the checks of each
-//! definition in source order, step by step (§8.2), with the kinds of §6,
-//! the limits of §7 and the 64-bit check of §6.5, and the compiled rules
-//! that checking a value runs (eval.zig).
+//! definition in source order, step by step (§8.2), the programs of its
+//! conditions (§7.2), what it costs (§7), and the compiled rules that
+//! checking a value runs (eval.zig).
 //!
 //! Every pass over a tree is a loop over its nodes (children before
-//! parents): bottom-up passes run forward, top-down passes backward. Calls
-//! are entered with an explicit stack of frames (`Interp`), so nothing
-//! recurses. A function's first call fixes its parameters' kinds, and its
-//! body is checked for kinds there, once (§6.4); intervals are worked out
-//! per call, memoized by the callee and its arguments' intervals.
+//! parents). A function's body is entered with a stack of frames of its own
+//! (`walk`), so nothing recurses from one definition to another. A body is
+//! checked for kinds once, at the function's first call (§6.4), and
+//! compiled once for each distinct call of a program, whose entries are
+//! counted in the load cost first.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const errors = @import("../errors.zig");
 const Error = errors.Error;
-const Code = errors.Code;
-const Parser = @import("../parser.zig").Parser;
 const schema = @import("../schema.zig");
+const Parser = @import("../parser.zig").Parser;
+const names_mod = @import("../names.zig");
+const Name = names_mod.Name;
+const Names = names_mod.Names;
 const decoding = @import("../decode.zig");
 const syntax = @import("syntax.zig");
 const glushkov = @import("glushkov.zig");
 const eval = @import("eval.zig");
 const Kind = eval.Kind;
 const Num = syntax.Num;
-const ENode = syntax.ENode;
 const Expr = syntax.Expr;
-const PNode = syntax.PNode;
 const Pattern = syntax.Pattern;
 const CharSet = glushkov.CharSet;
 
-/// The limits of rules.md §7.
+/// The limits of rules.md §7.1.
 pub const limits = struct {
-    pub const positions = 1024;
-    pub const tagged_positions = 256;
-    pub const count = 255;
-    pub const pattern_nodes = 65536;
-    pub const captures = 32;
+    pub const tag_operations = 32;
+    pub const case_operations = eval.max_operations;
+    pub const character_steps = 64;
     pub const integer_digits = 18;
-    pub const condition_nodes = 4096;
-    pub const is_per_clause = 256;
-    pub const fn_params = 32;
-    pub const chars_runs = 4096;
-    pub const depth = 128;
-    pub const examples = 64;
-    /// `len(x)`: the string limit of core §7.
-    pub const len_max = 16 * 1024 * 1024;
 };
 
 /// A definition of the file, in source order.
@@ -55,83 +45,151 @@ pub const Item = union(enum) {
     type: *schema.Def,
 };
 
-// ── step 1: names of the file (rules.md §3.1) ────────────────
+// ── names of the file (rules.md §3.1) ────────────────────────
 
 /// A capture, parameter or binder named like a character set, named
 /// pattern or function of the file (defined anywhere in it) is
 /// `schema-syntax`, checked once the whole file is read: the first in
 /// source order.
-pub fn checkNames(gpa: Allocator, p: *Parser, items: []const Item) Error!void {
-    var defined: std.StringHashMapUnmanaged(void) = .empty;
-    defer defined.deinit(gpa);
+pub fn checkNames(names: *Names, p: *Parser, items: []const Item) Error!void {
+    const mark = names.nextMark();
     for (items) |item| switch (item) {
-        .chars => |d| try defined.put(gpa, d.name, {}),
-        .pattern => |d| try defined.put(gpa, d.name, {}),
-        .func => |d| try defined.put(gpa, d.name, {}),
+        .chars => |d| _ = d.name.note(mark, 0),
+        .pattern => |d| _ = d.name.note(mark, 0),
+        .func => |d| _ = d.name.note(mark, 0),
         .type => {},
     };
-    if (defined.count() == 0) return;
-    var first: ?struct { at: u32, name: []const u8 } = null;
-    const note = struct {
-        fn f(best: anytype, defs: *const std.StringHashMapUnmanaged(void), name: []const u8, at: u32) void {
-            if (!defs.contains(name)) return;
-            if (best.* == null or at < best.*.?.at) best.* = .{ .at = at, .name = name };
+    const Finder = struct {
+        mark: u32,
+        first: ?struct { at: u32, name: *const Name } = null,
+
+        fn name(f: *@This(), n: *const Name, at: u32) void {
+            if (n.mark == f.mark and (f.first == null or at < f.first.?.at)) f.first = .{ .at = at, .name = n };
         }
-    }.f;
-    const patternNames = struct {
-        fn f(best: anytype, defs: *const std.StringHashMapUnmanaged(void), pat: Pattern) void {
-            for (pat.nodes) |n| if (n.data == .capture) note(best, defs, n.data.capture.name, n.at + 1);
+        fn pattern(f: *@This(), pat: Pattern) void {
+            for (pat.nodes) |n| if (n.data == .capture) f.name(n.data.capture.name, n.at + 1);
         }
-    }.f;
-    const condNames = struct {
-        fn f(best: anytype, defs: *const std.StringHashMapUnmanaged(void), conds: []const syntax.Cond) void {
-            for (conds) |c| if (c.form == .is) patternNames(best, defs, c.form.is.pattern);
+        fn conds(f: *@This(), list: []const syntax.Cond) void {
+            for (list) |c| if (c.form == .is) f.pattern(c.form.is.pattern);
         }
-    }.f;
+    };
+    var f: Finder = .{ .mark = mark };
     for (items) |item| switch (item) {
         .chars => {},
         .pattern => |d| {
-            patternNames(&first, &defined, d.body);
-            condNames(&first, &defined, d.conds);
+            f.pattern(d.body);
+            f.conds(d.conds);
         },
-        .func => |d| for (d.params) |prm| note(&first, &defined, prm.name, prm.at),
+        .func => |d| for (d.params) |x| f.name(x.name, x.at),
         .type => |def| if (def.lang_syntax) |rule| for (rule.clauses) |cl| switch (cl.form) {
-            .tag => |t| patternNames(&first, &defined, t.pattern),
+            .tag => |t| f.pattern(t.pattern),
             .case => |c| {
-                for (c.binder.nodes) |b| for (b.subs) |s| if (s == .name) note(&first, &defined, s.name.name, s.name.at);
-                condNames(&first, &defined, c.conds);
+                for (c.binder.nodes) |b| for (b.subs) |x| if (x == .name) f.name(x.name.name, x.name.at);
+                f.conds(c.conds);
             },
         },
     };
-    if (first) |f| {
-        var buf: [errors.quote_size]u8 = undefined;
-        return p.fail(.@"schema-syntax", f.at, "{s} names a character set, pattern or function of this file: give it another name", .{errors.quoteText(&buf, f.name)});
+    const found = f.first orelse return;
+    var buf: [errors.quote_size]u8 = undefined;
+    return p.fail(.@"schema-syntax", found.at, "{s} names a character set, pattern or function of this file: give it another name", .{errors.quoteText(&buf, found.name.text)});
+}
+
+// ── what a rule costs ────────────────────────────────────────
+
+/// A use of a pattern (§7.3).
+pub const UseCost = struct { nodes: u64, positions: u64, runs: u64, width: u32 };
+
+/// What a type's rule costs (§7.4, §7.5), kept for the sums through nested
+/// binders and for the compile report.
+pub const RuleCost = struct {
+    /// The most operations of one of its clauses.
+    operations: u64,
+    /// The steps for each character of the tag, with a tag clause.
+    tag_steps: ?u64,
+    clauses: []const ClauseCost,
+    uses: []const UseCost,
+};
+
+pub const ClauseCost = struct {
+    tag: *const Name,
+    at: u32,
+    /// The binder's nodes: children before parents, the root last.
+    nodes: []const NodeCost,
+};
+
+pub const NodeCost = struct {
+    subs: []const syntax.BNode.Sub,
+    /// The steps of each argument named: the clause's own, and with
+    /// those of the clauses inside (`nestedSteps`).
+    steps: []u64,
+    total: []u64,
+    /// The type a nested binder looks into.
+    def: ?*const schema.Def = null,
+};
+
+/// A binder's node in the clause of a type inside.
+const Inner = struct {
+    clause: *const ClauseCost,
+    index: usize,
+
+    fn node(x: Inner) *const NodeCost {
+        return &x.clause.nodes[x.index];
     }
+};
+
+/// The clause of a type's own rule for its one case.
+fn innerClause(def: *const schema.Def) ?*const ClauseCost {
+    const cost = def.rule_cost orelse return null;
+    return if (cost.clauses.len > 0) &cost.clauses[0] else null;
+}
+
+/// The last step of loading rules (§8.1, item 4), when the rules of every
+/// file are checked: the steps for each character of an argument that
+/// nested binders reach, summed over the clauses that read it.
+pub fn nestedSteps(gpa: Allocator, s: *schema.Schema) Error!void {
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    for (s.defs) |def| for ((def.rule_cost orelse continue).clauses) |*clause| {
+        _ = state.reset(.retain_capacity);
+        const a = state.allocator();
+        // For each node, those of the clauses inside that bind the same
+        // value; at most one for each level it is nested.
+        const inside = try a.alloc([]const Inner, clause.nodes.len);
+        inside[clause.nodes.len - 1] = &.{};
+        var i = clause.nodes.len;
+        while (i > 0) {
+            i -= 1;
+            const node = &clause.nodes[i];
+            for (node.subs, node.steps, node.total, 0..) |sub, own, *total, k| switch (sub) {
+                .skip => {},
+                .name => {
+                    total.* = own;
+                    for (inside[i]) |x| total.* +|= if (x.node().subs[k] == .name) x.node().steps[k] else 0;
+                    if (own > 0 and total.* > limits.character_steps) return s.fail(.@"rule-too-large", clause.at, "an argument takes {d} steps for each character, summed over the rules that read it: at most {d} (spec/rules.md §7.5)", .{ total.*, limits.character_steps });
+                },
+                .nested => |n| {
+                    var list: std.ArrayList(Inner) = .empty;
+                    for (inside[i]) |x| if (x.node().subs[k] == .nested) {
+                        try list.append(a, .{ .clause = x.clause, .index = x.node().subs[k].nested });
+                    };
+                    if (innerClause(clause.nodes[n].def.?)) |c| try list.append(a, .{ .clause = c, .index = @intCast(c.nodes.len - 1) });
+                    inside[n] = list.items;
+                },
+            };
+        }
+    };
 }
 
 // ── the loader ───────────────────────────────────────────────
 
-pub const Options = struct {
-    /// The batch runner of rules.md Appendix A: a type defined twice is
-    /// `rule-invalid` (a schema binding reports `duplicate-type` first).
-    runner: bool = false,
-    /// The schema's load cost budget (§7.8), shared by its files; null: one
-    /// of the file's own.
-    budget: ?*schema.LoadBudget = null,
-    /// Where the cost of the file's own uses is written.
-    cost: ?*u64 = null,
-};
-
-/// Checks and compiles the rules of a schema file whose types are resolved
+/// Checks and compiles the rules of a schema file whose types are compiled
 /// (core §14): each definition in source order (§8.1), then the functions
 /// no definition calls. Sets `lang_rule` of each type with a rule.
-pub fn load(arena: Allocator, gpa: Allocator, p: *Parser, items: []const Item, options: Options) Error!*const eval.FileRules {
-    var own_budget: schema.LoadBudget = .{};
-    var l: Loader = .{ .arena = arena, .gpa = gpa, .p = p, .items = items, .options = options, .budget = options.budget orelse &own_budget };
-    defer l.deinit();
-    defer if (options.cost) |c| {
-        c.* = l.own_cost;
-    };
+pub fn load(b: *schema.Build, s: *schema.Schema, items: []const Item) Error!*const eval.FileRules {
+    var temp = std.heap.ArenaAllocator.init(b.gpa);
+    defer temp.deinit();
+    const a = temp.allocator();
+    var l: Loader = .{ .b = b, .s = s, .gpa = b.gpa, .arena = b.arena(), .temp = a, .strings = try .init(a), .numbers = try .init(a), .file = try b.arena().create(eval.FileRules) };
     for (items, 0..) |item, order| {
         l.order = @intCast(order);
         switch (item) {
@@ -141,171 +199,146 @@ pub fn load(arena: Allocator, gpa: Allocator, p: *Parser, items: []const Item, o
             .type => |def| try l.typeDef(def),
         }
     }
-    // Step 3 of §8.1: the functions no definition calls.
     for (l.fns.items) |f| {
-        if (!f.used) return l.invalid(f.def.at, "the function {s} is never called", .{f.def.name});
+        if (!f.used) return l.invalid(f.def.at, "the function {f} is never called", .{errors.quoted(f.def.name.text)});
     }
-    const file = try arena.create(eval.FileRules);
-    const patterns = try arena.alloc(eval.NamedPattern, l.npats.items.len);
-    for (l.npats.items, patterns) |np, *o| o.* = np.compiled;
-    file.* = .{ .patterns = patterns };
-    for (l.pending.items) |pend| pend.rule.file = file;
-    return file;
+    const patterns = try l.arena.alloc(eval.NamedPattern, l.patterns.items.len);
+    for (l.patterns.items, patterns) |np, *o| o.* = .{ .conds = np.program };
+    l.file.* = .{ .patterns = patterns };
+    return l.file;
 }
 
-const DefKind = enum { chars, pattern, func };
-
 const DefRef = struct {
-    kind: DefKind,
+    kind: enum { chars, pattern, func },
     index: u32,
     order: u32,
+};
+
+/// An expression made ready: what its nodes refer to, found once, however
+/// often it is compiled.
+const Body = struct {
+    nodes: []const syntax.ENode,
+    /// By node: the function a call names, the parameter a name is, or the
+    /// number of a literal or set.
+    refs: []u32,
+    /// Number literals compared with a compared-only number: they need not
+    /// fit 64 bits (§6.6).
+    exempt: []bool,
+    /// Its nodes as §7.2 counts them.
+    entries: u64,
 };
 
 /// A function, checked where it is defined.
 const Fn = struct {
     def: *const syntax.FnDef,
-    order: u32,
+    body: Body,
     used: bool = false,
-    /// For the counts of §7.4 and §7.5: the body's nodes with each
-    /// parameter counting nothing, each parameter's occurrences (after
-    /// inlining the body's own calls), the body's depth with parameters as
-    /// names, and each parameter's deepest level (null: unused).
-    base_nodes: u64 = 0,
-    uses: []u64 = &.{},
-    depth: u64 = 0,
-    levels: []?u64 = &.{},
-    /// The callee of each call node of the body, by node.
-    callees: []u32 = &.{},
-    /// Its parameters' kinds and its body's kind, fixed at its first call
-    /// (§6.4); null before.
-    kinds: ?FnKinds = null,
+    /// Its parameters' kinds and its body's, fixed at its first call (§6.4).
+    kinds: ?struct { params: []const Kind, result: Kind } = null,
 };
 
-const FnKinds = struct {
-    params: []const Kind,
-    result: Kind,
-};
-
-/// A named pattern, checked where it is defined.
-const NP = struct {
-    def: *const syntax.PatternDef,
-    order: u32,
-    summary: Summary,
+/// A named pattern, checked where it is defined, and what a use of it adds.
+const NamedPattern = struct {
+    size: PatternSize,
     template: glushkov.Template,
-    compiled: eval.NamedPattern,
-};
-
-/// What a use of a named pattern counts (rules.md §7, §9.2).
-const Summary = struct {
-    positions: u64,
-    /// R of §7.8.
-    runs: u64,
-    nodes: u64,
-    /// Its body's depth (a reference adds 1).
-    depth: u64,
-    /// Captures and markers inside it, its own marker included.
-    captures: u64,
+    program: eval.Program,
+    /// Its captures that its conditions read.
+    reads: []const bool,
     has_conds: bool,
-    /// A capture or a named pattern with conditions anywhere in it, or
-    /// conditions of its own.
-    tagged: bool,
-    nullable: bool,
-    digits: bool,
-    longest: ?u64,
-    bound: ?u64,
-    /// The nodes of its own conditions and of those of the named patterns
-    /// it uses.
-    cond_nodes: u64,
+    reads_text: Loader.Reads,
 };
 
-/// A clause or named pattern's name in scope for its conditions.
+/// A name in scope for the conditions of a clause or a named pattern.
 const Binding = struct {
     kind: Kind,
-    lo: i128 = 0,
-    hi: i128 = 0,
     source: union(enum) {
         binder: u32,
         capture: struct { slot: u32, absent: bool },
     },
 };
 
-const Scope = std.StringHashMapUnmanaged(Binding);
+const Scope = std.AutoHashMapUnmanaged(*const Name, Binding);
 
-const PendingRule = struct { rule: *eval.TypeRule };
+/// The arguments and captures a program reads, by slot.
+const Slots = struct {
+    binders: std.ArrayList(struct { kind: Kind, range: Interval }) = .empty,
+    captures: std.ArrayList(struct { kind: Kind, range: Interval = .{}, binder: ?u32 }) = .empty,
+};
+
+const Interval = struct { lo: i128 = 0, hi: i128 = 0 };
 
 const Loader = struct {
-    arena: Allocator,
+    b: *schema.Build,
+    s: *schema.Schema,
     gpa: Allocator,
-    p: *Parser,
-    items: []const Item,
-    options: Options,
+    arena: Allocator,
+    /// Freed when the file's rules are loaded.
+    temp: Allocator,
     order: u32 = 0,
-    defs: std.StringHashMapUnmanaged(DefRef) = .empty,
+    defs: std.AutoHashMapUnmanaged(*const Name, DefRef) = .empty,
     charsets: std.ArrayList(CharSet) = .empty,
-    npats: std.ArrayList(NP) = .empty,
+    patterns: std.ArrayList(NamedPattern) = .empty,
     fns: std.ArrayList(Fn) = .empty,
-    types: std.StringHashMapUnmanaged(void) = .empty,
-    pending: std.ArrayList(PendingRule) = .empty,
-    budget: *schema.LoadBudget,
-    /// The cost of this file's uses so far.
-    own_cost: u64 = 0,
+    types: std.AutoHashMapUnmanaged(*const Name, void) = .empty,
+    file: *eval.FileRules,
+    /// The string and number literals of the file, each once: their number
+    /// is their place, from 1.
+    strings: Names,
+    numbers: Names,
+    literals: std.ArrayList(Literal) = .empty,
+    /// The sets of `in { … }`, each once: the literals' numbers.
+    sets: std.ArrayList([]const u32) = .empty,
+    set_index: std.HashMapUnmanaged([]const u32, u32, SetContext, 80) = .empty,
 
-    /// Counts a use of a pattern in the schema's load cost (§7.8), before
-    /// its automaton is built: `N + P × (P + R)`, saturating; the use that
-    /// brings the sum above 2²⁴ is `rule-too-large`.
-    fn chargeUse(l: *Loader, at: u32, s: PatSize) Error!void {
-        const cost = s.nodes +| (s.positions *| (s.positions +| s.runs));
-        l.own_cost +|= cost;
-        if (!l.budget.charge(cost)) return l.tooLarge(at, "this pattern brings the schema's load cost above 2^24: {d} for this use (nodes + positions × (positions + runs), spec/rules.md §7.8)", .{cost});
-    }
+    const Literal = union(enum) {
+        num: struct { neg: bool, n: Num },
+        str: eval.Text,
+    };
 
-    fn deinit(l: *Loader) void {
-        l.defs.deinit(l.gpa);
-        l.charsets.deinit(l.gpa);
-        l.npats.deinit(l.gpa);
-        l.fns.deinit(l.gpa);
-        l.types.deinit(l.gpa);
-        l.pending.deinit(l.gpa);
-    }
+    const SetContext = struct {
+        seed: u64,
+        pub fn hash(c: SetContext, k: []const u32) u64 {
+            return std.hash.Wyhash.hash(c.seed, std.mem.sliceAsBytes(k));
+        }
+        pub fn eql(_: SetContext, a: []const u32, c: []const u32) bool {
+            return std.mem.eql(u32, a, c);
+        }
+    };
 
     fn invalid(l: *Loader, at: u32, comptime fmt: []const u8, args: anytype) Error {
-        return l.p.fail(.@"rule-invalid", at, fmt, args);
+        return l.s.fail(.@"rule-invalid", at, fmt, args);
     }
 
     fn tooLarge(l: *Loader, at: u32, comptime fmt: []const u8, args: anytype) Error {
-        return l.p.fail(.@"rule-too-large", at, fmt, args);
+        return l.s.fail(.@"rule-too-large", at, fmt, args);
     }
 
-    /// A text (`by`, `otherwise`) holds, after its escapes, no control
-    /// character, no bidirectional control, and neither U+2028 nor U+2029
-    /// (rules.md §4.1): else `rule-invalid`, at what it belongs to.
-    fn textChars(l: *Loader, at: u32, text: ?[]const u8) Error!void {
-        const t = text orelse return;
-        var it = std.unicode.Utf8View.initUnchecked(t).iterator();
-        while (it.nextCodepoint()) |c| {
-            if (c < 0x20 or (c >= 0x7F and c <= 0x9F) or (c >= 0x202A and c <= 0x202E) or (c >= 0x2066 and c <= 0x2069) or c == 0x2028 or c == 0x2029) {
-                return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: tools show texts as they are", .{c});
-            }
-        }
+    /// Counts entries, and the pairs of positions of a pattern, in the load
+    /// cost, before the work they stand for.
+    fn charge(l: *Loader, at: u32, entries: u64, pairs: u64) Error!void {
+        if (!l.b.charge(entries, pairs)) return l.s.fail(.@"schema-too-large", at, "the schema's load cost is above 2^24, the budget (spec §14, \"The load cost\")", .{});
     }
 
-    /// A text has at most 512 characters, code points after escapes
-    /// (rules.md §4.1): else `rule-too-large`.
+    /// The characters of a `by` or `otherwise` (§4.1), in the step of kinds.
+    fn textCharacters(l: *Loader, at: u32, text: ?[]const u8) Error!void {
+        if (syntax.unshowable(text orelse return)) |c| return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: messages show texts as they are", .{c});
+    }
+
+    /// Its length, in the step of sizes.
     fn textLength(l: *Loader, at: u32, text: ?[]const u8) Error!void {
-        const t = text orelse return;
-        if (codePoints(t) > syntax.max_text_length) return l.tooLarge(at, "a by or otherwise text has more than {d} characters", .{syntax.max_text_length});
+        if (eval.codePoints(text orelse return) > syntax.max_text_length) return l.tooLarge(at, "a by or otherwise text has more than {d} characters", .{syntax.max_text_length});
     }
 
-    /// Step 1 of a character set, a named pattern or a function: its name
-    /// defined twice (one namespace, rules.md §3.1).
-    fn define(l: *Loader, name: []const u8, at: u32, kind: DefKind, index: usize) Error!void {
-        const gop = try l.defs.getOrPut(l.gpa, name);
-        if (gop.found_existing) return l.invalid(at, "{s} is defined twice", .{name});
+    /// A character set, named pattern or function defined twice is an error
+    /// of its first step (one namespace, §3.1).
+    fn define(l: *Loader, name: *const Name, at: u32, kind: @FieldType(DefRef, "kind"), index: usize) Error!void {
+        const gop = try l.defs.getOrPut(l.temp, name);
+        if (gop.found_existing) return l.invalid(at, "{f} is defined twice", .{errors.quoted(name.text)});
         gop.value_ptr.* = .{ .kind = kind, .index = @intCast(index), .order = l.order };
     }
 
-    /// A definition of the file defined before the current one.
-    fn before(l: *const Loader, name: []const u8) ?DefRef {
+    /// A definition of the file before the current one.
+    fn before(l: *const Loader, name: *const Name) ?DefRef {
         const d = l.defs.get(name) orelse return null;
         return if (d.order < l.order) d else null;
     }
@@ -314,34 +347,25 @@ const Loader = struct {
 
     fn charsDef(l: *Loader, d: *const syntax.CharsDef) Error!void {
         try l.define(d.name, d.at, .chars, l.charsets.items.len);
-        var ranges: std.ArrayList(glushkov.Range) = .empty;
-        defer ranges.deinit(l.gpa);
+        const sets = try l.temp.alloc([]const glushkov.Range, d.items.len);
         var runs: usize = 0;
-        for (d.items) |item| switch (item.data) {
-            .char => |t| {
-                const cp = oneCodePoint(t) orelse return l.invalid(item.at, "a character set's item is one character, a range or a character set", .{});
-                runs +|= 1;
-                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
-                try ranges.append(l.gpa, .{ .lo = cp, .hi = cp });
-            },
-            .range => |r| {
-                const rr = try l.charRange(item.at, r.lo, r.hi);
-                runs +|= 1;
-                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
-                try ranges.append(l.gpa, rr);
-            },
-            .name => |n| {
-                const set = glushkov.builtin.byName(n) orelse blk: {
-                    const ref = l.before(n) orelse return l.invalid(item.at, "{s} is not a character set defined before", .{n});
-                    if (ref.kind != .chars) return l.invalid(item.at, "{s} is not a character set", .{n});
-                    break :blk l.charsets.items[ref.index];
-                };
-                runs +|= set.ranges.len;
-                if (runs > limits.chars_runs) return l.tooLarge(d.at, "character set {s} expands to more than {d} runs", .{ d.name, limits.chars_runs });
-                try ranges.appendSlice(l.gpa, set.ranges);
-            },
-        };
-        try l.charsets.append(l.gpa, try glushkov.normalize(l.arena, try l.arena.dupe(glushkov.Range, ranges.items)));
+        for (d.items, sets) |item, *set| {
+            set.* = switch (item.data) {
+                .char => |t| blk: {
+                    const c = oneCodePoint(t) orelse return l.invalid(item.at, "a character set's item is one character, a range or a character set", .{});
+                    break :blk try l.temp.dupe(glushkov.Range, &.{.{ .lo = c, .hi = c }});
+                },
+                .range => |r| try l.temp.dupe(glushkov.Range, &.{try l.charRange(item.at, r.lo, r.hi)}),
+                .name => |n| if (glushkov.builtin.byName(n.text)) |x| x.ranges else blk: {
+                    const ref = l.before(n) orelse return l.invalid(item.at, "{f} is not a character set defined before", .{errors.quoted(n.text)});
+                    if (ref.kind != .chars) return l.invalid(item.at, "{f} is not a character set", .{errors.quoted(n.text)});
+                    break :blk l.charsets.items[ref.index].ranges;
+                },
+            };
+            runs += set.len;
+        }
+        try l.charge(d.at, runs, 0);
+        try l.charsets.append(l.temp, try glushkov.normalize(l.temp, try std.mem.concat(l.temp, glushkov.Range, sets)));
     }
 
     /// `"a".."f"` (rules.md §5.1).
@@ -350,11 +374,13 @@ const Loader = struct {
         const hi = oneCodePoint(hi_text) orelse return l.invalid(at, "each end of a range is one character", .{});
         const class = struct {
             fn of(c: u21) u8 {
-                if (c >= '0' and c <= '9') return 1;
-                if (c >= 'a' and c <= 'z') return 2;
-                if (c >= 'A' and c <= 'Z') return 3;
-                if (c >= 0x80) return 4;
-                return 0;
+                return switch (c) {
+                    '0'...'9' => 1,
+                    'a'...'z' => 2,
+                    'A'...'Z' => 3,
+                    0x80...0x10FFFF => 4,
+                    else => 0,
+                };
             }
         }.of;
         if (class(lo) == 0 or class(lo) != class(hi)) return l.invalid(at, "a range's ends are both digits, both lowercase or both uppercase ASCII letters, or both beyond ASCII", .{});
@@ -366,53 +392,112 @@ const Loader = struct {
 
     fn fnDef(l: *Loader, d: *const syntax.FnDef) Error!void {
         try l.define(d.name, d.at, .func, l.fns.items.len);
-        for (d.params, 0..) |prm, i| for (d.params[0..i]) |q| if (std.mem.eql(u8, prm.name, q.name)) {
-            return l.invalid(prm.at, "the parameter {s} is named twice", .{prm.name});
+        const mark = l.b.names.nextMark();
+        for (d.params, 0..) |x, i| if (!x.name.note(mark, @intCast(i))) {
+            return l.invalid(x.at, "the parameter {f} is named twice", .{errors.quoted(x.name.text)});
         };
-        const nodes = d.body.nodes;
-        const callees = try l.arena.alloc(u32, nodes.len);
-        @memset(callees, 0);
-        for (nodes, 0..) |n, i| switch (n.data) {
-            .name => |name| if (paramIndex(d, name) == null) return l.invalid(n.at, "{s} is not a parameter of {s}", .{ name, d.name }),
-            .coalesce => return l.invalid(n.at, "?? applies to captures only, not in a function's body", .{}),
-            .call => |c| switch (c.callee) {
-                .has => return l.invalid(n.at, "has applies to captures only, not in a function's body", .{}),
-                .len => if (c.args.len != 1) return l.invalid(n.at, "len takes one argument", .{}),
-                .user => callees[i] = try l.resolveCall(n.at, c.name, c.args.len),
-            },
-            .bin => |b| try l.literalOperands(nodes, n.at, b),
-            else => {},
-        };
-        var f: Fn = .{ .def = d, .order = l.order, .callees = callees };
-        if (d.params.len > limits.fn_params) return l.tooLarge(d.at, "function {s} has more than {d} parameters", .{ d.name, limits.fn_params });
-        try l.fnCounts(&f);
-        try l.fns.append(l.gpa, f);
+        const body = try l.ready(d.body, mark);
+        try l.fns.append(l.temp, .{ .def = d, .body = body });
     }
 
-    /// A user call: a function defined before, with as many arguments as
-    /// it has parameters. Marks it used.
-    fn resolveCall(l: *Loader, at: u32, name: []const u8, args: usize) Error!u32 {
-        const ref = l.before(name) orelse return l.invalid(at, "{s} is not a function defined before", .{name});
-        if (ref.kind != .func) return l.invalid(at, "{s} is not a function", .{name});
+    /// Finds what the nodes of an expression refer to: the functions it
+    /// calls (defined before, with their number of arguments), its literals,
+    /// and in a function's body (`params`, its names' mark) its parameters.
+    fn ready(l: *Loader, e: Expr, params: ?u32) Error!Body {
+        const refs = try l.temp.alloc(u32, e.nodes.len);
+        const exempt = try l.temp.alloc(bool, e.nodes.len);
+        @memset(exempt, false);
+        var entries: u64 = 0;
+        for (e.nodes, refs) |*n, *ref| {
+            ref.* = 0;
+            if (n.data != .paren) entries += 1;
+            switch (n.data) {
+                .num => |x| ref.* = try l.numberLiteral(false, x),
+                .neglit => |x| ref.* = try l.numberLiteral(true, x),
+                .str => |t| ref.* = try l.stringLiteral(t),
+                .name => |name| if (params) |mark| {
+                    ref.* = name.noted(mark) orelse return l.invalid(n.at, "{f} is not a parameter of the function", .{errors.quoted(name.text)});
+                },
+                .coalesce => |c| {
+                    if (params != null) return l.invalid(n.at, "?? applies to captures only, not in a function's body", .{});
+                    ref.* = try l.literal(c.lit);
+                },
+                .call => |c| switch (c.callee) {
+                    .has => {
+                        if (params != null) return l.invalid(n.at, "has applies to captures only, not in a function's body", .{});
+                        // Its argument, a name, is no node of its own (§7.2).
+                        entries -= 1;
+                    },
+                    .len => if (c.args.len != 1) return l.invalid(n.at, "len takes one argument", .{}),
+                    .user => ref.* = try l.resolveCall(n.at, c.name, c.args.len),
+                },
+                .bin => |x| try l.literalOperands(e.nodes, n.at, x),
+                .in_set => |x| {
+                    entries += x.items.len;
+                    const ids = try l.temp.alloc(u32, x.items.len);
+                    for (x.items, ids) |item, *id| id.* = try l.literal(item);
+                    const gop = try l.set_index.getOrPutContext(l.temp, ids, .{ .seed = @intFromPtr(l) });
+                    if (!gop.found_existing) {
+                        gop.value_ptr.* = @intCast(l.sets.items.len);
+                        try l.sets.append(l.temp, ids);
+                    }
+                    ref.* = gop.value_ptr.*;
+                },
+                else => {},
+            }
+        }
+        return .{ .nodes = e.nodes, .refs = refs, .exempt = exempt, .entries = entries };
+    }
+
+    fn literal(l: *Loader, x: syntax.Literal) Error!u32 {
+        return switch (x.data) {
+            .num => |n| l.numberLiteral(n.neg, n.n),
+            .str => |t| l.stringLiteral(t),
+        };
+    }
+
+    /// Two number literals are one when their values are equal (§7.2).
+    fn numberLiteral(l: *Loader, neg: bool, n: Num) Error!u32 {
+        const zero = std.mem.eql(u8, n.digits, "0");
+        const key = if (neg and !zero) try std.mem.concat(l.temp, u8, &.{ "-", n.digits }) else n.digits;
+        const name = try l.numbers.intern(key);
+        if (name.value == 0) {
+            name.value = @intCast(l.literals.items.len + 1);
+            try l.literals.append(l.temp, .{ .num = .{ .neg = neg and !zero, .n = n } });
+        }
+        return name.value;
+    }
+
+    fn stringLiteral(l: *Loader, t: []const u8) Error!u32 {
+        const name = try l.strings.intern(t);
+        if (name.value == 0) {
+            name.value = @intCast(l.literals.items.len + 1);
+            try l.literals.append(l.temp, .{ .str = .{ .bytes = t, .literal = name.value, .chars = eval.codePoints(t) } });
+        }
+        return name.value;
+    }
+
+    fn resolveCall(l: *Loader, at: u32, name: *const Name, args: usize) Error!u32 {
+        const ref = l.before(name) orelse return l.invalid(at, "{f} is not a function defined before", .{errors.quoted(name.text)});
+        if (ref.kind != .func) return l.invalid(at, "{f} is not a function", .{errors.quoted(name.text)});
         const f = &l.fns.items[ref.index];
-        if (f.def.params.len != args) return l.invalid(at, "{s} takes {d} argument{s}, not {d}", .{ name, f.def.params.len, if (f.def.params.len == 1) "" else "s", args });
+        const n = f.def.params.len;
+        if (n != args) return l.invalid(at, "{f} takes {d} argument{s}, not {d}", .{ errors.quoted(name.text), n, if (n == 1) "" else "s", args });
         f.used = true;
         return ref.index;
     }
 
     /// `*` by a number literal, `div` and `mod` by a positive one (§6.2).
-    fn literalOperands(l: *Loader, nodes: []const ENode, at: u32, b: anytype) Error!void {
-        switch (b.op) {
-            .mul => {
-                const lit = struct {
-                    fn f(n: ENode) bool {
-                        return n.data == .num or n.data == .neglit;
-                    }
-                }.f;
-                if (!lit(nodes[b.l]) and !lit(nodes[b.r])) return l.invalid(at, "* takes a number literal on one side (3 or -3, not (3))", .{});
-            },
+    fn literalOperands(l: *Loader, nodes: []const syntax.ENode, at: u32, x: anytype) Error!void {
+        const isLiteral = struct {
+            fn f(n: syntax.ENode) bool {
+                return n.data == .num or n.data == .neglit;
+            }
+        }.f;
+        switch (x.op) {
+            .mul => if (!isLiteral(nodes[x.l]) and !isLiteral(nodes[x.r])) return l.invalid(at, "* takes a number literal on one side (3 or -3, not (3))", .{}),
             .div, .mod => {
-                const k = nodes[b.r];
+                const k = nodes[x.r];
                 if (k.data != .num) return l.invalid(at, "div and mod take a positive number literal on the right (not negated, not in parentheses)", .{});
                 if (k.data.num.value == @as(?u64, 0)) return l.invalid(at, "div and mod by zero", .{});
             },
@@ -420,241 +505,78 @@ const Loader = struct {
         }
     }
 
-    /// The counts of a function's body (§7.4, §7.5): bottom-up for its
-    /// nodes and depth, top-down for each parameter's uses and level.
-    fn fnCounts(l: *Loader, f: *Fn) Error!void {
-        const d = f.def;
-        const nodes = d.body.nodes;
-        const sizes = try l.gpa.alloc(Size, nodes.len);
-        defer l.gpa.free(sizes);
-        for (nodes, 0..) |_, i| sizes[i] = l.nodeSize(nodes, sizes, @intCast(i), f.callees, true);
-        const root = d.body.root();
-        f.base_nodes = sizes[root].nodes;
-        f.depth = sizes[root].depth;
-        // Top-down: each node's multiplicity and level.
-        const mult = try l.gpa.alloc(u64, nodes.len);
-        defer l.gpa.free(mult);
-        const level = try l.gpa.alloc(u64, nodes.len);
-        defer l.gpa.free(level);
-        mult[root] = 1;
-        level[root] = 0;
-        f.uses = try l.arena.alloc(u64, d.params.len);
-        @memset(f.uses, 0);
-        f.levels = try l.arena.alloc(?u64, d.params.len);
-        @memset(f.levels, null);
-        var i = nodes.len;
-        while (i > 0) {
-            i -= 1;
-            const n = nodes[i];
-            const m = mult[i];
-            const lv = level[i];
-            switch (n.data) {
-                .name => |name| {
-                    const j = paramIndex(d, name).?;
-                    f.uses[j] +|= m;
-                    f.levels[j] = @max(f.levels[j] orelse 0, lv);
-                },
-                .paren, .not, .neg => |c| {
-                    mult[c] = m;
-                    level[c] = lv + 1;
-                },
-                .call => |c| switch (c.callee) {
-                    .len, .has => for (c.args) |a| {
-                        mult[a] = m;
-                        level[a] = lv + 1;
-                    },
-                    .user => {
-                        const g = &l.fns.items[f.callees[i]];
-                        for (c.args, 0..) |a, k| {
-                            mult[a] = m *| @max(g.uses[k], 1);
-                            level[a] = lv + 1 + (g.levels[k] orelse 0);
-                        }
-                    },
-                },
-                .@"if" => |x| for ([_]u32{ x.c, x.a, x.b }) |c| {
-                    mult[c] = m;
-                    level[c] = lv + 1;
-                },
-                else => {
-                    var buf: [3]u32 = undefined;
-                    for (syntax.exprChildren(n, &buf)) |c| {
-                        mult[c] = m;
-                        level[c] = lv;
-                    }
-                },
-            }
-        }
+    /// The step of kinds for an expression outside a function's body:
+    /// `scope` null for the end of a capture's range, which is constant.
+    fn kindOf(l: *Loader, e: Expr, scope: ?*const Scope) Error!struct { body: Body, kind: Kind } {
+        const body = try l.ready(e, null);
+        var kinds: Kinds = .{ .l = l, .scope = scope };
+        const v = try walk(Kinds, &kinds, l, &body);
+        return .{ .body = body, .kind = v.kind };
     }
 
-    const Size = struct { nodes: u64, depth: u64 };
-
-    /// The nodes (§7.4) and depth (§7.5) of an expression node, its
-    /// children's known; calls counted with their functions' counts.
-    /// `params_free`: a name counts nothing (a function's own parameter).
-    fn nodeSize(l: *const Loader, nodes: []const ENode, sizes: []const Size, i: u32, callees: []const u32, params_free: bool) Size {
-        const n = nodes[i];
-        return switch (n.data) {
-            .num, .neglit, .str, .coalesce => .{ .nodes = 1, .depth = 0 },
-            .name => .{ .nodes = if (params_free) 0 else 1, .depth = 0 },
-            .paren => |c| .{ .nodes = sizes[c].nodes, .depth = sizes[c].depth +| 1 },
-            .not, .neg => |c| .{ .nodes = sizes[c].nodes +| 1, .depth = sizes[c].depth +| 1 },
-            .bin => |b| .{ .nodes = 1 +| sizes[b.l].nodes +| sizes[b.r].nodes, .depth = @max(sizes[b.l].depth, sizes[b.r].depth) },
-            .cmp => |b| .{ .nodes = 1 +| sizes[b.l].nodes +| sizes[b.r].nodes, .depth = @max(sizes[b.l].depth, sizes[b.r].depth) },
-            .in_range => |r| .{ .nodes = 1 +| sizes[r.x].nodes +| sizes[r.lo].nodes +| sizes[r.hi].nodes, .depth = @max(sizes[r.x].depth, sizes[r.lo].depth, sizes[r.hi].depth) },
-            .in_set => |s| .{ .nodes = 1 +| sizes[s.x].nodes +| @as(u64, s.items.len), .depth = sizes[s.x].depth },
-            .@"if" => |x| .{ .nodes = 1 +| sizes[x.c].nodes +| sizes[x.a].nodes +| sizes[x.b].nodes, .depth = 1 +| @max(sizes[x.c].depth, sizes[x.a].depth, sizes[x.b].depth) },
-            .call => |c| switch (c.callee) {
-                // has(x) counts 1 (§7.4); len(e) 1 plus e.
-                .has => .{ .nodes = 1, .depth = 0 },
-                .len => blk: {
-                    var s: Size = .{ .nodes = 1, .depth = 1 };
-                    for (c.args) |a| {
-                        s.nodes +|= sizes[a].nodes;
-                        s.depth = @max(s.depth, 1 +| sizes[a].depth);
-                    }
-                    break :blk s;
-                },
-                .user => blk: {
-                    const g = &l.fns.items[callees[i]];
-                    var s: Size = .{ .nodes = g.base_nodes, .depth = g.depth };
-                    for (c.args, 0..) |a, k| {
-                        s.nodes +|= @max(g.uses[k], 1) *| sizes[a].nodes;
-                        s.depth = @max(s.depth, (g.levels[k] orelse 0) +| sizes[a].depth);
-                    }
-                    s.depth +|= 1;
-                    break :blk s;
-                },
-            },
-        };
-    }
-
-    /// The nodes and depth of an expression outside a function's body
-    /// (calls resolved by `typeExpr`).
-    fn exprSize(l: *Loader, e: Expr, callees: []const u32) Error!Size {
-        const sizes = try l.gpa.alloc(Size, e.nodes.len);
-        defer l.gpa.free(sizes);
-        for (e.nodes, 0..) |_, i| sizes[i] = l.nodeSize(e.nodes, sizes, @intCast(i), callees, false);
-        return sizes[e.root()];
-    }
-
-    // ── kinds and intervals of expressions ───────────────────
-
-    /// Step 2 for an expression outside a function's body: its calls
-    /// resolved (defined before, arity, marked used), its literal operands,
-    /// then its kinds (§6.1, §6.2) with `scope`. Returns the callees by
-    /// node and the root's kind.
-    fn typeExpr(l: *Loader, e: Expr, scope: *const Scope, constant: bool) Error!struct { callees: []u32, kind: Kind } {
-        const callees = try l.arena.alloc(u32, e.nodes.len);
-        @memset(callees, 0);
-        for (e.nodes, 0..) |n, i| switch (n.data) {
-            .call => |c| if (c.callee == .user) {
-                callees[i] = try l.resolveCall(n.at, c.name, c.args.len);
-            },
-            .bin => |b| try l.literalOperands(e.nodes, n.at, b),
-            else => {},
-        };
-        var typer: Typer = .{ .l = l, .scope = scope, .intervals = false, .constant = constant };
-        const v = try runInterp(Typer, &typer, l, e, callees);
-        return .{ .callees = callees, .kind = v.kind };
-    }
-
-    /// Step 4 for an expression: its 64-bit check (§6.5).
-    fn checkIntervals(l: *Loader, e: Expr, callees: []const u32, scope: *const Scope) Error!TVal {
-        var typer: Typer = .{ .l = l, .scope = scope, .intervals = true, .constant = false };
-        return runInterp(Typer, &typer, l, e, callees);
-    }
-
-    /// The value of a constant integer expression (a capture's range end),
-    /// after its 64-bit check.
-    fn constValue(l: *Loader, e: Expr, callees: []const u32) Error!i64 {
-        const empty: Scope = .empty;
-        _ = try l.checkIntervals(e, callees, &empty);
-        var c: Const = .{ .l = l };
-        const v = try runInterp(Const, &c, l, e, callees);
-        return v.int;
-    }
-
-    /// The program of conditions that follow each other (eval.zig).
-    fn compile(l: *Loader, sources: []const Source, scope: *const Scope) Error!eval.Program {
-        return compileConds(l, sources, scope);
+    /// A condition of a clause or a named pattern.
+    fn condition(l: *Loader, at: u32, e: Expr, scope: *const Scope) Error!Body {
+        const x = try l.kindOf(e, scope);
+        if (x.kind != .cond) return l.invalid(at, "a condition is a comparison, in, has, not, and or or", .{});
+        return x.body;
     }
 
     // ── named patterns (rules.md §5.3) ───────────────────────
 
     fn patternDef(l: *Loader, d: *const syntax.PatternDef) Error!void {
         // 1. Its name.
-        try l.define(d.name, d.at, .pattern, l.npats.items.len);
+        try l.define(d.name, d.at, .pattern, l.patterns.items.len);
         // 2. Scope and kinds.
-        var ps = try l.patternScope(d.body, null);
-        defer ps.deinit(l.gpa);
         var scope: Scope = .empty;
-        defer scope.deinit(l.gpa);
-        for (ps.captures.items, 0..) |cap, k| {
-            try scope.put(l.gpa, cap.name, .{ .kind = if (cap.integer) .int else .text, .source = .{ .capture = .{ .slot = @intCast(k), .absent = cap.absent } } });
-        }
-        const conds = try l.gpa.alloc(CondState, d.conds.len);
-        defer l.gpa.free(conds);
-        for (d.conds, conds) |c, *cs| {
-            const e = switch (c.form) {
-                .is => return l.invalid(c.at, "a named pattern's conditions are expressions: no is", .{}),
-                .expr => |e| e,
-            };
-            const t = try l.typeExpr(e, &scope, false);
-            if (t.kind != .cond) return l.invalid(c.at, "a condition is a comparison, in, has, not, and or or", .{});
-            cs.* = .{ .expr = e, .callees = t.callees };
-        }
-        // The characters of its texts (§4.1).
-        for (d.conds) |c| try l.textChars(c.at, c.otherwise);
-        // 3. Size, at the definition (§7.6).
-        var cond_nodes: u64 = 0;
-        for (d.conds, conds) |c, cs| {
-            const s = try l.exprSize(cs.expr, cs.callees);
-            if (s.depth > limits.depth) return l.tooLarge(c.at, "a condition nested deeper than {d} levels", .{limits.depth});
-            cond_nodes +|= s.nodes;
-        }
-        const own_bound = lenBound(d.body, d.conds);
-        const sum = try l.patternSize(&ps, .{ .own_conds = d.conds.len > 0 });
-        cond_nodes +|= sum.cond_nodes;
-        if (cond_nodes > limits.condition_nodes) return l.tooLarge(d.at, "the conditions of {s} have more than {d} nodes", .{ d.name, limits.condition_nodes });
-        for (d.conds) |c| try l.textLength(c.at, c.otherwise);
-        // Its cost, as a use of its own (§7.8).
-        try l.chargeUse(d.at, sum);
-        // 4. Intervals.
-        try l.patternIntervals(&ps);
-        for (ps.captures.items) |cap| if (cap.integer) {
-            const b = scope.getPtr(cap.name).?;
-            b.lo = cap.lo;
-            b.hi = cap.hi;
+        var slots: Slots = .{};
+        var ps = try l.patternScope(d.body, &scope, &slots, null);
+        const conds = try l.temp.alloc(Body, d.conds.len);
+        for (d.conds, conds) |c, *o| switch (c.form) {
+            .is => return l.invalid(c.at, "a named pattern's conditions are expressions: no is", .{}),
+            .expr => |e| o.* = try l.condition(c.at, e, &scope),
         };
-        for (conds) |cs| _ = try l.checkIntervals(cs.expr, cs.callees, &scope);
-        // 5. Ambiguity, and the template its uses copy.
-        var b = try glushkov.Builder.init(l.gpa);
+        for (d.conds) |c| try l.textCharacters(c.at, c.otherwise);
+        // 3. Size.
+        var size = try l.patternSize(&ps);
+        for (d.conds) |c| try l.textLength(c.at, c.otherwise);
+        const cost = l.b.cost;
+        var programs: Programs = .{ .l = l, .scope = &scope, .slots = &slots };
+        for (conds, d.conds) |*body, c| {
+            try l.charge(c.at, body.entries, 0);
+            _ = try programs.condition(body, c, &.{});
+        }
+        size.rule_entries +|= l.b.cost.entries - cost.entries;
+        size.bound = least(size.bound, lengthBound(d.body, conds));
+        // 4. Intervals.
+        try l.patternIntervals(&ps, &slots);
+        try programs.checkIntervals();
+        // 5. Ambiguity.
+        var b = glushkov.Builder.init(l.gpa);
         defer b.deinit();
-        const built = try l.buildPattern(&b, &ps);
-        const template = try b.template(l.arena, built.root, built.capture_tags);
+        const built = try l.expand(&b, &ps);
+        const template = try b.template(l.temp, built.root, built.capture_tags);
         var scratch = std.heap.ArenaAllocator.init(l.gpa);
         defer scratch.deinit();
-        if (try b.finish(scratch.allocator(), built.root) == null) return l.invalid(d.body.at, "the pattern is ambiguous: some text has two readings", .{});
-        // Compiled: its conditions, run by its markers.
-        const sources = try l.gpa.alloc(Source, d.conds.len);
-        defer l.gpa.free(sources);
-        for (d.conds, conds, sources) |c, cs, *o| o.* = .{ .expr = cs.expr, .callees = cs.callees, .otherwise = c.otherwise };
-        const progs = try l.compile(sources, &scope);
-        const summary: Summary = .{
-            .positions = sum.positions,
-            .runs = sum.runs,
-            .nodes = sum.nodes,
-            .depth = sum.depth,
-            .captures = sum.captures +| @intFromBool(d.conds.len > 0),
-            .has_conds = d.conds.len > 0,
-            .tagged = sum.tagged or d.conds.len > 0,
-            .nullable = sum.nullable,
-            .digits = sum.digits,
-            .longest = sum.longest,
-            .bound = minBound(sum.bound, own_bound),
-            .cond_nodes = cond_nodes,
-        };
-        try l.npats.append(l.gpa, .{ .def = d, .order = l.order, .summary = summary, .template = template, .compiled = .{ .name = d.name, .conds = progs } });
+        const found = try b.finish(scratch.allocator(), built.root, null) orelse return l.ambiguous(d.body.at);
+        size.use.width = found.width;
+        const reads = try l.temp.alloc(bool, slots.captures.items.len);
+        const used = try programs.finish(reads, &.{});
+        if (d.conds.len > 0) {
+            size.operations +|= 1 +| used.operations;
+            size.character_steps +|= used.capture_steps;
+        }
+        size.tagged = size.tagged or d.conds.len > 0;
+        try l.patterns.append(l.temp, .{ .size = size, .template = template, .program = used.program, .reads = reads, .has_conds = d.conds.len > 0, .reads_text = ps.reads });
+        try l.recordUse(d);
+    }
+
+    /// The uses of the file's named patterns, for the compile report.
+    fn recordUse(l: *Loader, d: *const syntax.PatternDef) Error!void {
+        try l.s.pattern_uses.append(l.arena, .{ .name = d.name, .cost = l.patterns.items[l.patterns.items.len - 1].size.use });
+    }
+
+    fn ambiguous(l: *Loader, at: u32) Error {
+        return l.invalid(at, "the pattern is ambiguous: some text has two readings", .{});
     }
 
     // ── patterns ─────────────────────────────────────────────
@@ -666,720 +588,703 @@ const Loader = struct {
     };
 
     const CaptureInfo = struct {
-        name: []const u8,
         at: u32,
         node: u32,
-        integer: bool,
-        absent: bool,
-        lo_callees: []u32 = &.{},
-        hi_callees: []u32 = &.{},
-        lo: i64 = 0,
-        hi: i64 = 0,
+        slot: u32,
+        ends: ?[2]Body = null,
+        programs: [2]Programs = undefined,
+        range: ?[2]i64 = null,
     };
 
-    const PatState = struct {
+    const PatternState = struct {
         pat: Pattern,
         resolved: []Resolved,
         captures: std.ArrayList(CaptureInfo) = .empty,
-
-        fn deinit(ps: *PatState, gpa: Allocator) void {
-            gpa.free(ps.resolved);
-            ps.captures.deinit(gpa);
-        }
+        /// Whether it reads the empty text, and digits only.
+        reads: Reads = undefined,
     };
 
-    /// Step 2 for a pattern (§8.2): its names, ranges, counts, captures and
-    /// integer captures. `taken`: the names a capture can't have (the
-    /// clause's binder names and earlier captures).
-    fn patternScope(l: *Loader, pat: Pattern, taken: ?*const Scope) Error!PatState {
+    const Reads = struct { empty: bool, digits: bool };
+
+    /// The step of scope and kinds for a pattern (§8.2): its names, ranges,
+    /// counts and captures, which are added to `scope` and `slots`.
+    /// `binder`: the argument it is matched with, in a clause.
+    fn patternScope(l: *Loader, pat: Pattern, scope: *Scope, slots: *Slots, binder: ?u32) Error!PatternState {
         const nodes = pat.nodes;
-        var ps: PatState = .{ .pat = pat, .resolved = try l.gpa.alloc(Resolved, nodes.len) };
-        errdefer ps.deinit(l.gpa);
-        @memset(ps.resolved, .none);
+        const resolved = try l.temp.alloc(Resolved, nodes.len);
+        @memset(resolved, .none);
         // Names, ranges and counts.
-        for (nodes, 0..) |n, i| switch (n.data) {
-            .ref => |name| {
-                ps.resolved[i] = if (glushkov.builtin.byName(name)) |set| .{ .set = set } else blk: {
-                    const ref = l.before(name) orelse return l.invalid(n.at, "{s} is not a character set or pattern defined before", .{name});
-                    break :blk switch (ref.kind) {
-                        .chars => .{ .set = l.charsets.items[ref.index] },
-                        .pattern => .{ .pattern = ref.index },
-                        .func => return l.invalid(n.at, "{s} is a function, not a character set or pattern", .{name}),
-                    };
+        for (nodes, resolved) |n, *r| switch (n.data) {
+            .ref => |name| r.* = if (glushkov.builtin.byName(name.text)) |set| .{ .set = set } else blk: {
+                const ref = l.before(name) orelse return l.invalid(n.at, "{f} is not a character set or pattern defined before", .{errors.quoted(name.text)});
+                break :blk switch (ref.kind) {
+                    .chars => .{ .set = l.charsets.items[ref.index] },
+                    .pattern => .{ .pattern = ref.index },
+                    .func => return l.invalid(n.at, "{f} is a function, not a character set or pattern", .{errors.quoted(name.text)}),
                 };
             },
-            .range => |r| ps.resolved[i] = .{ .set = try l.oneRange(n.at, r.lo, r.hi) },
-            .count => |c| if (c.form == .range and numLess(c.m, c.n)) return l.invalid(n.at, "a count's upper end is below its lower end", .{}),
+            .range => |x| r.* = .{ .set = .{ .ranges = try l.temp.dupe(glushkov.Range, &.{try l.charRange(n.at, x.lo, x.hi)}) } },
+            .count => |c| if (c.form == .range and less(c.m, c.n)) return l.invalid(n.at, "a count's upper end is below its lower end", .{}),
             else => {},
         };
         // Top-down: inside a repetition; inside an option or alternative.
-        const ctx = try l.gpa.alloc(packed struct { rep: bool, absent: bool }, nodes.len);
-        defer l.gpa.free(ctx);
-        ctx[nodes.len - 1] = .{ .rep = false, .absent = false };
+        const Around = packed struct { repeated: bool, absent: bool };
+        const around = try l.temp.alloc(Around, nodes.len);
+        around[nodes.len - 1] = .{ .repeated = false, .absent = false };
         var i = nodes.len;
         while (i > 0) {
             i -= 1;
-            const c = ctx[i];
+            const c = around[i];
             var buf: [1]u32 = undefined;
-            const kids = syntax.patternChildren(nodes[i], &buf);
-            for (kids) |k| ctx[k] = switch (nodes[i].data) {
-                .star, .count => .{ .rep = true, .absent = c.absent },
-                .opt, .alt => .{ .rep = c.rep, .absent = true },
+            for (syntax.patternChildren(nodes[i], &buf)) |k| around[k] = switch (nodes[i].data) {
+                .star, .count => .{ .repeated = true, .absent = c.absent },
+                .opt, .alt => .{ .repeated = c.repeated, .absent = true },
                 else => c,
             };
         }
         // Bottom-up: what integer captures need.
-        const info = try l.gpa.alloc(struct { nullable: bool, digits: bool }, nodes.len);
-        defer l.gpa.free(info);
-        for (nodes, 0..) |n, k| {
-            info[k] = switch (n.data) {
-                .lit => |t| .{ .nullable = t.len == 0, .digits = allDigits(t) },
-                .range, .ref => switch (ps.resolved[k]) {
-                    .set => |s| .{ .nullable = false, .digits = s.subsetOf(glushkov.builtin.digit) },
-                    .pattern => |pi| .{ .nullable = l.npats.items[pi].summary.nullable, .digits = l.npats.items[pi].summary.digits },
-                    .none => unreachable,
-                },
-                .seq => |parts| blk: {
-                    var x: @TypeOf(info[0]) = .{ .nullable = true, .digits = true };
-                    for (parts) |q| {
-                        x.nullable = x.nullable and info[q].nullable;
-                        x.digits = x.digits and info[q].digits;
-                    }
-                    break :blk x;
-                },
-                .alt => |parts| blk: {
-                    var x: @TypeOf(info[0]) = .{ .nullable = false, .digits = true };
-                    for (parts) |q| {
-                        x.nullable = x.nullable or info[q].nullable;
-                        x.digits = x.digits and info[q].digits;
-                    }
-                    break :blk x;
-                },
-                .opt, .star => |q| .{ .nullable = true, .digits = info[q].digits },
-                .group => |q| info[q],
-                .count => |c| .{ .nullable = info[c.child].nullable or c.n.value == @as(?u64, 0), .digits = info[c.child].digits },
-                .capture => |c| info[c.child],
-            };
-        }
-        // Captures and tagged named patterns.
+        const reads = try l.temp.alloc(Reads, nodes.len);
+        for (nodes, 0..) |n, k| reads[k] = switch (n.data) {
+            .lit => |t| .{ .empty = t.len == 0, .digits = std.mem.indexOfNone(u8, t, "0123456789") == null },
+            .range, .ref => switch (resolved[k]) {
+                .set => |s| .{ .empty = false, .digits = s.subsetOf(glushkov.builtin.digit) },
+                .pattern => |p| .{ .empty = l.patterns.items[p].reads_text.empty, .digits = l.patterns.items[p].reads_text.digits },
+                .none => unreachable,
+            },
+            .seq, .alt => |parts| blk: {
+                var x: Reads = .{ .empty = n.data == .seq, .digits = true };
+                for (parts) |q| {
+                    x.empty = if (n.data == .seq) x.empty and reads[q].empty else x.empty or reads[q].empty;
+                    x.digits = x.digits and reads[q].digits;
+                }
+                break :blk x;
+            },
+            .opt, .star => |q| .{ .empty = true, .digits = reads[q].digits },
+            .group => |q| reads[q],
+            .count => |c| .{ .empty = reads[c.child].empty or c.n.value == @as(?u64, 0), .digits = reads[c.child].digits },
+            .capture => |c| reads[c.child],
+        };
+        // Captures, and named patterns with captures or conditions.
+        var ps: PatternState = .{ .pat = pat, .resolved = resolved, .reads = reads[nodes.len - 1] };
         for (nodes, 0..) |n, k| switch (n.data) {
-            .ref => if (ps.resolved[k] == .pattern and ctx[k].rep and l.npats.items[ps.resolved[k].pattern].summary.tagged) {
+            .ref => if (resolved[k] == .pattern and around[k].repeated and l.patterns.items[resolved[k].pattern].size.tagged) {
                 return l.invalid(n.at, "a named pattern with captures or conditions can't stand in a repetition", .{});
             },
             .capture => |c| {
-                if (ctx[k].rep) return l.invalid(n.at, "a capture can't stand in a repetition (write p for p*1, p? for p*0..1)", .{});
-                for (ps.captures.items) |other| if (std.mem.eql(u8, other.name, c.name)) return l.invalid(n.at, "the capture {s} is bound twice", .{c.name});
-                if (taken) |t| if (t.contains(c.name)) return l.invalid(n.at, "{s} is already bound in this clause", .{c.name});
-                var cap: CaptureInfo = .{ .name = c.name, .at = n.at, .node = @intCast(k), .integer = c.range != null, .absent = ctx[k].absent };
+                if (around[k].repeated) return l.invalid(n.at, "a capture can't stand in a repetition (write p for p*1, p? for p*0..1)", .{});
+                const slot: u32 = @intCast(slots.captures.items.len);
+                const kind: Kind = if (c.range != null) .int else .text;
+                const gop = try scope.getOrPut(l.temp, c.name);
+                if (gop.found_existing) return l.invalid(n.at, "{f} is bound already", .{errors.quoted(c.name.text)});
+                gop.value_ptr.* = .{ .kind = kind, .source = .{ .capture = .{ .slot = slot, .absent = around[k].absent } } };
+                try slots.captures.append(l.temp, .{ .kind = kind, .binder = binder });
+                var cap: CaptureInfo = .{ .at = n.at, .node = @intCast(k), .slot = slot };
                 if (c.range) |r| {
-                    if (!info[c.child].digits) return l.invalid(n.at, "an integer capture reads digits only", .{});
-                    if (info[c.child].nullable) return l.invalid(n.at, "an integer capture doesn't accept the empty text", .{});
-                    const empty: Scope = .empty;
-                    const lo = try l.typeExpr(r.lo, &empty, true);
-                    const hi = try l.typeExpr(r.hi, &empty, true);
+                    if (!reads[c.child].digits) return l.invalid(n.at, "an integer capture reads digits only", .{});
+                    if (reads[c.child].empty) return l.invalid(n.at, "an integer capture doesn't accept the empty text", .{});
+                    const lo = try l.kindOf(r.lo, null);
+                    const hi = try l.kindOf(r.hi, null);
                     if (lo.kind != .int or hi.kind != .int) return l.invalid(n.at, "a capture's range ends are integers", .{});
-                    cap.lo_callees = lo.callees;
-                    cap.hi_callees = hi.callees;
+                    cap.ends = .{ lo.body, hi.body };
                 }
-                try ps.captures.append(l.gpa, cap);
+                try ps.captures.append(l.temp, cap);
             },
             else => {},
         };
         return ps;
     }
 
-    fn oneRange(l: *Loader, at: u32, lo: []const u8, hi: []const u8) Error!CharSet {
-        const r = try l.charRange(at, lo, hi);
-        const ranges = try l.arena.alloc(glushkov.Range, 1);
-        ranges[0] = r;
-        return .{ .ranges = ranges };
-    }
-
-    const SizeOptions = struct {
-        /// A named pattern with conditions of its own, at its definition
-        /// (its own marker counts, §7.6).
-        own_conds: bool = false,
-    };
-
-    const PatSize = struct {
-        positions: u64,
-        /// R of §7.8: the runs of each position's set, summed.
-        runs: u64,
-        nodes: u64,
-        depth: u64,
-        captures: u64,
-        tagged: bool,
-        nullable: bool,
-        digits: bool,
-        longest: ?u64,
-        bound: ?u64,
-        cond_nodes: u64,
-    };
-
-    /// Step 3 for a pattern (§7.1–§7.5): counts, positions, nodes,
-    /// captures, digits of integer captures, depth. Returns its counts.
-    fn patternSize(l: *Loader, ps: *const PatState, opts: SizeOptions) Error!PatSize {
+    /// The step of sizes for a pattern: what a use of it costs (§7.3),
+    /// computed without expanding it, and added to the load cost with what
+    /// its ranges and named patterns add.
+    fn patternSize(l: *Loader, ps: *PatternState) Error!PatternSize {
         const nodes = ps.pat.nodes;
-        for (nodes) |n| if (n.data == .count) {
-            const c = n.data.count;
-            if (c.n.capped(limits.count + 1) > limits.count or c.m.capped(limits.count + 1) > limits.count) {
-                return l.tooLarge(n.at, "a count is at most {d}", .{limits.count});
-            }
+        const Part = struct {
+            nodes: u64 = 1,
+            positions: u64 = 0,
+            runs: u64 = 0,
+            /// Its longest text and its bound (§9.2); null for none.
+            longest: ?u64 = 0,
+            bound: ?u64 = 0,
         };
-        const s = try l.gpa.alloc(PatSize, nodes.len);
-        defer l.gpa.free(s);
-        var cap_index: usize = 0;
-        for (nodes, 0..) |n, k| {
-            s[k] = switch (n.data) {
-                .lit => |t| blk: {
-                    const cps = codePoints(t);
-                    break :blk .{ .positions = cps, .runs = cps, .nodes = 1 + cps, .depth = 0, .captures = 0, .tagged = false, .nullable = cps == 0, .digits = allDigits(t), .longest = cps, .bound = cps, .cond_nodes = 0 };
+        const parts = try l.temp.alloc(Part, nodes.len);
+        var out: PatternSize = .{};
+        for (nodes, 0..) |n, k| parts[k] = switch (n.data) {
+            .lit => |t| blk: {
+                const c = eval.codePoints(t);
+                break :blk .{ .nodes = 1 + c, .positions = c, .runs = c, .longest = c, .bound = c };
+            },
+            .range, .ref => switch (ps.resolved[k]) {
+                .set => |s| .{ .positions = 1, .runs = s.ranges.len, .longest = 1, .bound = 1 },
+                .pattern => |p| blk: {
+                    const x = &l.patterns.items[p].size;
+                    out.rule_entries +|= x.rule_entries;
+                    out.operations +|= x.operations;
+                    out.character_steps +|= x.character_steps;
+                    out.tagged = out.tagged or x.tagged;
+                    break :blk .{ .nodes = x.use.nodes, .positions = x.use.positions, .runs = x.use.runs, .longest = x.longest, .bound = x.bound };
                 },
-                .range, .ref => switch (ps.resolved[k]) {
-                    // A set counts its maximal runs (§7.8): its ranges,
-                    // merged when its definition was read.
-                    .set => |set| .{ .positions = 1, .runs = set.ranges.len, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = false, .digits = set.subsetOf(glushkov.builtin.digit), .longest = 1, .bound = 1, .cond_nodes = 0 },
-                    .pattern => |pi| blk: {
-                        const sm = l.npats.items[pi].summary;
-                        break :blk .{ .positions = sm.positions, .runs = sm.runs, .nodes = sm.nodes, .depth = sm.depth +| 1, .captures = sm.captures, .tagged = sm.tagged, .nullable = sm.nullable, .digits = sm.digits, .longest = sm.longest, .bound = sm.bound, .cond_nodes = sm.cond_nodes };
-                    },
-                    .none => unreachable,
-                },
-                .seq, .alt => |parts| blk: {
-                    const is_seq = n.data == .seq;
-                    var x: PatSize = .{ .positions = 0, .runs = 0, .nodes = 1, .depth = 0, .captures = 0, .tagged = false, .nullable = is_seq, .digits = true, .longest = 0, .bound = 0, .cond_nodes = 0 };
-                    for (parts) |q| {
-                        const y = s[q];
-                        x.positions +|= y.positions;
-                        x.runs +|= y.runs;
-                        x.nodes +|= y.nodes;
-                        x.depth = @max(x.depth, y.depth);
-                        x.captures +|= y.captures;
-                        x.tagged = x.tagged or y.tagged;
-                        x.nullable = if (is_seq) x.nullable and y.nullable else x.nullable or y.nullable;
-                        x.digits = x.digits and y.digits;
-                        x.longest = if (is_seq) addOpt(x.longest, y.longest) else maxOpt(x.longest, y.longest);
-                        x.bound = if (is_seq) addOpt(x.bound, y.bound) else maxOpt(x.bound, y.bound);
-                        x.cond_nodes +|= y.cond_nodes;
-                    }
-                    break :blk x;
-                },
-                .opt => |q| blk: {
-                    var x = s[q];
-                    x.nodes +|= 1;
-                    x.nullable = true;
-                    break :blk x;
-                },
-                .star => |q| blk: {
-                    var x = s[q];
-                    x.nodes +|= 1;
-                    x.nullable = true;
-                    const empty = s[q].longest == @as(?u64, 0);
-                    x.longest = if (empty) 0 else null;
-                    x.bound = if (empty) 0 else null;
-                    break :blk x;
-                },
-                .group => |q| blk: {
-                    var x = s[q];
-                    x.depth +|= 1;
-                    break :blk x;
-                },
-                .count => |c| blk: {
-                    const y = s[c.child];
-                    const nn = c.n.capped(limits.count);
-                    const m = c.m.capped(limits.count);
-                    var x = y;
-                    x.nullable = y.nullable or nn == 0;
-                    switch (c.form) {
-                        .exact, .range => {
-                            x.positions = m *| y.positions;
-                            x.runs = m *| y.runs;
-                            x.nodes = 1 +| (m *| y.nodes) +| (m - nn);
-                            x.captures = m *| y.captures;
-                            x.cond_nodes = m *| y.cond_nodes;
-                            x.longest = if (m == 0) 0 else mulOpt(m, y.longest);
-                            x.bound = if (m == 0) 0 else mulOpt(m, y.bound);
-                        },
-                        .open => {
-                            x.positions = (nn +| 1) *| y.positions;
-                            x.runs = (nn +| 1) *| y.runs;
-                            x.nodes = 1 +| (nn *| y.nodes) +| 1 +| y.nodes;
-                            x.captures = (nn +| 1) *| y.captures;
-                            x.cond_nodes = (nn +| 1) *| y.cond_nodes;
-                            const empty = y.longest == @as(?u64, 0);
-                            x.longest = if (empty) 0 else null;
-                            x.bound = if (empty) 0 else null;
-                        },
-                    }
-                    break :blk x;
-                },
-                .capture => |c| blk: {
-                    var x = s[c.child];
-                    x.nodes +|= 1;
-                    x.captures +|= 1;
-                    x.tagged = true;
-                    var depth = x.depth;
-                    if (c.range) |r| {
-                        const cap = ps.captures.items[cap_index];
-                        if (s[c.child].longest == null or s[c.child].longest.? > limits.integer_digits) {
-                            return l.tooLarge(n.at, "an integer capture has at most {d} digits", .{limits.integer_digits});
-                        }
-                        // Its ends count as condition nodes (§7.4), before
-                        // anything is evaluated.
-                        const lo = try l.exprSize(r.lo, cap.lo_callees);
-                        const hi = try l.exprSize(r.hi, cap.hi_callees);
-                        depth = @max(depth, lo.depth, hi.depth);
-                        x.cond_nodes +|= lo.nodes +| hi.nodes;
-                    }
-                    cap_index += 1;
-                    x.depth = depth +| 1;
-                    break :blk x;
-                },
-            };
-        }
-        const root = s[nodes.len - 1];
-        const tagged = root.tagged or opts.own_conds;
-        const max_positions: u64 = if (tagged) limits.tagged_positions else limits.positions;
-        const at = ps.pat.at;
-        if (root.positions > max_positions) return l.tooLarge(at, "a pattern{s} has at most {d} positions", .{ if (tagged) " with captures or named patterns with conditions" else "", max_positions });
-        if (root.nodes > limits.pattern_nodes) return l.tooLarge(at, "a pattern has at most {d} nodes", .{limits.pattern_nodes});
-        if (root.captures +| @intFromBool(opts.own_conds) > limits.captures) return l.tooLarge(at, "a pattern has at most {d} captures", .{limits.captures});
-        if (root.depth > limits.depth) return l.tooLarge(at, "a pattern nested deeper than {d} levels", .{limits.depth});
-        return root;
+                .none => unreachable,
+            },
+            .seq, .alt => |list| blk: {
+                var x: Part = .{};
+                for (list) |q| {
+                    const y = parts[q];
+                    x.nodes +|= y.nodes;
+                    x.positions +|= y.positions;
+                    x.runs +|= y.runs;
+                    x.longest = if (n.data == .seq) sum(x.longest, y.longest) else most(x.longest, y.longest);
+                    x.bound = if (n.data == .seq) sum(x.bound, y.bound) else most(x.bound, y.bound);
+                }
+                break :blk x;
+            },
+            .opt, .star => |q| blk: {
+                var x = parts[q];
+                x.nodes +|= 1;
+                if (n.data == .star) {
+                    x.bound = if (x.longest == 0) 0 else null;
+                    x.longest = x.bound;
+                }
+                break :blk x;
+            },
+            .group => |q| parts[q],
+            .capture => |c| blk: {
+                var x = parts[c.child];
+                x.nodes +|= 1;
+                out.tagged = true;
+                out.operations +|= 1;
+                if (c.range != null) {
+                    out.operations +|= 1;
+                    if (x.longest == null or x.longest.? > limits.integer_digits) return l.tooLarge(n.at, "an integer capture reads at most {d} digits", .{limits.integer_digits});
+                }
+                break :blk x;
+            },
+            .count => |c| blk: {
+                const x = parts[c.child];
+                const least_count = c.n.capped(std.math.maxInt(u64));
+                if (c.form == .open) {
+                    const copies = least_count +| 1;
+                    const longest: ?u64 = if (x.longest == 0) 0 else null;
+                    break :blk .{ .nodes = 2 +| copies *| x.nodes, .positions = copies *| x.positions, .runs = copies *| x.runs, .longest = longest, .bound = longest };
+                }
+                const m = c.m.capped(std.math.maxInt(u64));
+                break :blk .{
+                    .nodes = 1 +| m *| x.nodes +| (m - least_count),
+                    .positions = m *| x.positions,
+                    .runs = m *| x.runs,
+                    .longest = times(m, x.longest),
+                    .bound = times(m, x.bound),
+                };
+            },
+        };
+        const x = parts[nodes.len - 1];
+        out.use = .{ .nodes = x.nodes, .positions = x.positions, .runs = x.runs, .width = 1 };
+        out.longest = x.longest;
+        out.bound = x.bound;
+        try l.charge(ps.pat.at, x.nodes +| out.rule_entries, x.positions *| (x.positions +| x.runs));
+        // The ends of its captures' ranges, each a program of its own.
+        const cost = l.b.cost;
+        for (ps.captures.items) |*cap| if (cap.ends) |*ends| for (ends, &cap.programs) |*body, *program| {
+            program.* = .{ .l = l, .scope = &.empty, .slots = &.{} };
+            try l.charge(cap.at, body.entries, 0);
+            _ = try program.compile(body);
+        };
+        out.rule_entries +|= l.b.cost.entries - cost.entries;
+        return out;
     }
 
-    /// Step 4 for a pattern: its integer captures' ranges, evaluated, fit
-    /// 64 bits and not empty.
-    fn patternIntervals(l: *Loader, ps: *PatState) Error!void {
+    /// The step of intervals for a pattern: its integer captures' ranges,
+    /// evaluated, fit 64 bits and are not empty.
+    fn patternIntervals(l: *Loader, ps: *PatternState, slots: *Slots) Error!void {
         for (ps.captures.items) |*cap| {
-            if (!cap.integer) continue;
-            const r = ps.pat.nodes[cap.node].data.capture.range.?;
-            cap.lo = try l.constValue(r.lo, cap.lo_callees);
-            cap.hi = try l.constValue(r.hi, cap.hi_callees);
-            if (cap.lo > cap.hi) return l.invalid(cap.at, "the capture's range is empty", .{});
+            if (cap.ends == null) continue;
+            const lo = try cap.programs[0].constant();
+            const hi = try cap.programs[1].constant();
+            if (lo > hi) return l.invalid(cap.at, "the capture's range is empty", .{});
+            cap.range = .{ lo, hi };
+            slots.captures.items[cap.slot].range = .{ .lo = lo, .hi = hi };
         }
     }
 
-    const Built = struct { root: u32, capture_tags: []const u32 };
+    const Expanded = struct { root: u32, capture_tags: []const u32 };
 
     /// The expansion of a pattern (§5.5), built bottom-up; the parts in a
     /// repetition of zero copies are not built.
-    fn buildPattern(l: *Loader, b: *glushkov.Builder, ps: *const PatState) Error!Built {
+    fn expand(l: *Loader, b: *glushkov.Builder, ps: *const PatternState) Error!Expanded {
         const nodes = ps.pat.nodes;
-        const live = try l.gpa.alloc(bool, nodes.len);
-        defer l.gpa.free(live);
+        const live = try l.temp.alloc(bool, nodes.len);
         live[nodes.len - 1] = true;
         var i = nodes.len;
         while (i > 0) {
             i -= 1;
             var buf: [1]u32 = undefined;
-            const zero = nodes[i].data == .count and nodes[i].data.count.m.value == @as(?u64, 0);
-            for (syntax.patternChildren(nodes[i], &buf)) |k| live[k] = live[i] and !zero;
+            const none = nodes[i].data == .count and nodes[i].data.count.form != .open and nodes[i].data.count.m.value == @as(?u64, 0);
+            for (syntax.patternChildren(nodes[i], &buf)) |k| live[k] = live[i] and !none;
         }
-        const frags = try l.gpa.alloc(u32, nodes.len);
-        defer l.gpa.free(frags);
-        var parts_buf: std.ArrayList(u32) = .empty;
-        defer parts_buf.deinit(l.gpa);
-        const capture_tags = try l.arena.alloc(u32, ps.captures.items.len);
-        var cap_index: u32 = 0;
+        const roots = try l.temp.alloc(u32, nodes.len);
+        var list: std.ArrayList(u32) = .empty;
+        const capture_tags = try l.temp.alloc(u32, ps.captures.items.len);
+        var capture: u32 = 0;
         for (nodes, 0..) |n, k| {
-            if (!live[k]) {
-                if (n.data == .capture) cap_index += 1;
-                continue;
-            }
-            frags[k] = switch (n.data) {
+            if (!live[k]) continue;
+            list.clearRetainingCapacity();
+            roots[k] = switch (n.data) {
                 .lit => |t| blk: {
-                    parts_buf.clearRetainingCapacity();
                     var it = std.unicode.Utf8View.initUnchecked(t).iterator();
-                    while (it.nextCodepoint()) |cp| {
-                        const one = try l.arena.alloc(glushkov.Range, 1);
-                        one[0] = .{ .lo = cp, .hi = cp };
-                        try parts_buf.append(l.gpa, try b.atom(.{ .ranges = one }));
-                    }
-                    break :blk try b.seqOf(parts_buf.items);
+                    while (it.nextCodepoint()) |c| try list.append(l.temp, try b.char(c));
+                    break :blk try b.seqOf(list.items);
                 },
                 .range, .ref => switch (ps.resolved[k]) {
                     .set => |set| try b.atom(set),
-                    .pattern => |pi| blk: {
-                        const np = &l.npats.items[pi];
-                        const inst = try b.instantiate(&np.template);
-                        if (!np.summary.has_conds) break :blk inst[0];
+                    .pattern => |p| blk: {
+                        const np = &l.patterns.items[p];
+                        const root, const first = try b.instantiate(&np.template);
+                        if (!np.has_conds) break :blk root;
                         const caps = try l.arena.alloc(u32, np.template.capture_tags.len);
-                        for (np.template.capture_tags, caps) |t, *o| o.* = t + inst[1];
-                        break :blk try b.tag(inst[0], .{ .marker = .{ .pattern = pi, .captures = caps } });
+                        for (np.template.capture_tags, caps) |t, *o| o.* = t + first;
+                        break :blk try b.tag(root, .{ .marker = .{ .pattern = p, .captures = caps } });
                     },
                     .none => unreachable,
                 },
                 .seq, .alt => |parts| blk: {
-                    parts_buf.clearRetainingCapacity();
-                    for (parts) |q| try parts_buf.append(l.gpa, frags[q]);
-                    break :blk if (n.data == .seq) try b.seqOf(parts_buf.items) else try b.altOf(parts_buf.items);
+                    for (parts) |q| try list.append(l.temp, roots[q]);
+                    break :blk if (n.data == .seq) try b.seqOf(list.items) else try b.altOf(list.items);
                 },
-                .opt => |q| try b.opt(frags[q]),
-                .star => |q| try b.star(frags[q]),
-                .group => |q| frags[q],
-                .count => |c| try countFrag(b, frags[c.child], c),
+                .opt => |q| try b.opt(roots[q]),
+                .star => |q| try b.star(roots[q]),
+                .group => |q| roots[q],
+                .count => |c| try countOf(l, b, roots[c.child], c),
                 .capture => |c| blk: {
-                    const cap = ps.captures.items[cap_index];
-                    capture_tags[cap_index] = b.tagCount();
-                    const f = try b.tag(frags[c.child], .{ .capture = .{ .range = if (cap.integer) .{ cap.lo, cap.hi } else null, .top = cap_index } });
-                    cap_index += 1;
-                    break :blk f;
+                    capture_tags[capture] = b.tagCount();
+                    const root = try b.tag(roots[c.child], .{ .capture = .{ .range = ps.captures.items[capture].range, .top = capture } });
+                    capture += 1;
+                    break :blk root;
                 },
             };
         }
-        return .{ .root = frags[nodes.len - 1], .capture_tags = capture_tags };
+        return .{ .root = roots[nodes.len - 1], .capture_tags = capture_tags };
     }
 
-    fn countFrag(b: *glushkov.Builder, child: u32, c: PNode.Count) Error!u32 {
-        const n: u32 = @intCast(c.n.value.?);
-        const m: u32 = @intCast(c.m.value.?);
-        if (m == 0 and c.form != .open) return b.empty();
-        // Copies: the child itself first, then fresh ones.
-        var used = false;
-        const S = struct {
-            fn next(bb: *glushkov.Builder, ch: u32, u: *bool) Error!u32 {
-                if (!u.*) {
-                    u.* = true;
-                    return ch;
-                }
-                return bb.clone(ch);
+    fn countOf(l: *Loader, b: *glushkov.Builder, child: u32, c: syntax.PNode.Count) Error!u32 {
+        const n: usize = @intCast(c.n.value.?);
+        const m: usize = if (c.form == .open) n + 1 else @intCast(c.m.value.?);
+        if (m == 0) return b.empty();
+        // Copies: the part itself first, then fresh ones.
+        const copies = try l.temp.alloc(u32, m);
+        copies[0] = child;
+        for (copies[1..]) |*x| x.* = try b.clone(child);
+        if (c.form == .open) {
+            copies[n] = try b.star(copies[n]);
+        } else if (m > n) {
+            // n copies, then m − n copies nested in options: p (p (p)?)?
+            var rest = try b.opt(copies[m - 1]);
+            var j = m - 1;
+            while (j > n) {
+                j -= 1;
+                rest = try b.opt(try b.seqOf(&.{ copies[j], rest }));
             }
-        };
-        var parts: std.ArrayList(u32) = .empty;
-        defer parts.deinit(b.gpa);
-        var k: u32 = 0;
-        while (k < n) : (k += 1) try parts.append(b.gpa, try S.next(b, child, &used));
-        switch (c.form) {
-            .exact => {},
-            .open => try parts.append(b.gpa, try b.star(try S.next(b, child, &used))),
-            .range => if (m > n) {
-                // n copies, then m − n copies nested in options: p (p (p)?)?
-                const copies = try b.gpa.alloc(u32, m - n);
-                defer b.gpa.free(copies);
-                for (copies) |*cp| cp.* = try S.next(b, child, &used);
-                var t = try b.opt(copies[copies.len - 1]);
-                var j = copies.len - 1;
-                while (j > 0) {
-                    j -= 1;
-                    t = try b.opt(try b.seq(copies[j], t));
-                }
-                try parts.append(b.gpa, t);
-            },
+            copies[n] = rest;
+            return b.seqOf(copies[0 .. n + 1]);
         }
-        return b.seqOf(parts.items);
+        return b.seqOf(copies);
+    }
+
+    /// A `len` bound (§9.2): the least `n` of the conditions written exactly
+    /// `len(c) <= n`, with `c` the capture that is the whole pattern.
+    fn lengthBound(pat: Pattern, conds: []const Body) ?u64 {
+        const root = pat.nodes[pat.root()];
+        if (root.data != .capture) return null;
+        var best: ?u64 = null;
+        for (conds) |*c| best = least(best, if (lengthCondition(c)) |x| (if (x.name == root.data.capture.name) x.bound else null) else null);
+        return best;
     }
 
     // ── types with rules (rules.md §4, §8.2) ─────────────────
 
     fn typeDef(l: *Loader, def: *schema.Def) Error!void {
-        const first = !(try l.types.fetchPut(l.gpa, def.name, {}) != null);
-        if (l.options.runner and !first) return l.invalid(def.at, "{s} is defined twice", .{def.name});
+        // Only in the batch runner; a schema binding has reported it.
+        if ((try l.types.fetchPut(l.temp, def.name, {})) != null) return l.invalid(def.at, "{f} is defined twice", .{errors.quoted(def.name.text)});
         const rule = def.lang_syntax orelse return;
-        var tc: TypeCheck = .{ .l = l, .def = def, .rule = rule };
-        defer tc.deinit();
-        try tc.run();
+        var t: TypeCheck = .{ .l = l, .def = def, .rule = rule };
+        try t.place();
+        try t.kinds();
+        try t.sizes();
+        try t.intervals();
+        try t.patterns();
+        try t.examples();
     }
 };
 
-const CondState = struct { expr: Expr, callees: []u32 };
+/// What a use of a pattern costs, and a use of a named one adds.
+const PatternSize = struct {
+    use: UseCost = undefined,
+    /// The entries of the conditions and ranges in it (§7.2).
+    rule_entries: u64 = 0,
+    /// The operations after a match: captures, ranges, and uses of named
+    /// patterns with their conditions (§7.4).
+    operations: u64 = 0,
+    /// The steps for each character that the conditions of its named
+    /// patterns take (§7.5).
+    character_steps: u64 = 0,
+    /// It has captures or conditions, itself or through named patterns.
+    tagged: bool = false,
+    longest: ?u64 = null,
+    bound: ?u64 = null,
+};
+
+/// `len(c) <= n`, exactly, as a whole condition (§9.2).
+fn lengthCondition(body: *const Body) ?struct { name: *const Name, bound: u64 } {
+    const top = body.nodes[body.nodes.len - 1];
+    if (top.data != .cmp or top.data.cmp.op != .le) return null;
+    const lhs = body.nodes[top.data.cmp.l];
+    const rhs = body.nodes[top.data.cmp.r];
+    if (lhs.data != .call or lhs.data.call.callee != .len) return null;
+    const arg = body.nodes[lhs.data.call.args[0]];
+    if (arg.data != .name or rhs.data != .num) return null;
+    return .{ .name = arg.data.name, .bound = rhs.data.num.capped(std.math.maxInt(u64)) };
+}
 
 /// The checks of one type's rule, step by step (§8.2).
 const TypeCheck = struct {
     l: *Loader,
     def: *schema.Def,
     rule: *const syntax.Rule,
-    variant: *const schema.VariantType = undefined,
-    clauses: std.ArrayList(ClauseState) = .empty,
+    clauses: std.ArrayList(Clause) = .empty,
+    uses: std.ArrayList(UseCost) = .empty,
+    operations: u64 = 0,
 
-    const ClauseState = struct {
-        clause: *const syntax.Clause,
-        case: ?*const schema.CaseDecl = null,
-        /// Binder slots and the names they bind.
-        slots: std.ArrayList(eval.BinderSlot) = .empty,
+    const Clause = struct {
+        syntax: *const syntax.Clause,
+        /// Its case's number; null for a tag clause.
+        case: ?u32 = null,
         scope: Scope = .empty,
-        conds: std.ArrayList(CState) = .empty,
+        slots: Slots = .{},
+        /// The binder's nodes, and where each slot stands.
+        nodes: []NodeCost = &.{},
+        places: std.ArrayList(Place) = .empty,
+        conds: []Cond = &.{},
+        programs: Programs = undefined,
+        operations: u64 = 0,
         /// For a tag clause.
-        tag: ?Loader.PatState = null,
-        captures: std.ArrayList(bool) = .empty,
+        tag: ?struct { ps: Loader.PatternState, size: PatternSize } = null,
     };
 
-    const CState = union(enum) {
-        is: struct { binder: u32, ps: Loader.PatState, first_capture: u32 },
-        expr: CondState,
-    };
+    const Place = struct { node: u32, arg: u32 };
 
-    fn deinit(t: *TypeCheck) void {
-        const gpa = t.l.gpa;
-        for (t.clauses.items) |*c| {
-            c.slots.deinit(gpa);
-            c.scope.deinit(gpa);
-            for (c.conds.items) |*cs| if (cs.* == .is) cs.is.ps.deinit(gpa);
-            c.conds.deinit(gpa);
-            if (c.tag) |*ps| ps.deinit(gpa);
-            c.captures.deinit(gpa);
+    const Cond = union(enum) {
+        is: struct { binder: u32, ps: Loader.PatternState, size: PatternSize = undefined, first_capture: u32 },
+        expr: Body,
+        /// An expression with the result of one before it.
+        again: Body,
+
+        fn body(c: *const Cond) ?*const Body {
+            return switch (c.*) {
+                .is => null,
+                .expr, .again => |*b| b,
+            };
         }
-        t.clauses.deinit(gpa);
-    }
-
-    fn run(t: *TypeCheck) Error!void {
-        try t.place();
-        try t.scopeAndKinds();
-        try t.size();
-        try t.intervals();
-        const compiled = try t.patterns();
-        try t.examples();
-        t.def.lang_rule = compiled;
-    }
+    };
 
     // 1. Place.
     fn place(t: *TypeCheck) Error!void {
         const l = t.l;
         const def = t.def;
         const rule = t.rule;
-        if (def.body.kind != .variant) return l.invalid(rule.at, "a rule stands only on a variant written directly as the type", .{});
+        if (def.expr.kind != .variant) return l.invalid(rule.at, "a rule stands only on a variant written directly as the type", .{});
         if (def.params.len > 0) return l.invalid(rule.at, "a rule stands only on a type without parameters", .{});
-        // Only in the batch runner, which loads a file with unknown types
-        // (Appendix A): a type with a rule needs its shape.
-        if (try namesUnknown(l.gpa, def)) return l.invalid(def.at, "{s} has a rule, and its shape names a type the file doesn't define", .{def.name});
+        if (def.unknown) return l.invalid(def.at, "{f} has a rule, and its shape names a type the file doesn't define", .{errors.quoted(def.name.text)});
         if (rule.clauses.len == 0) return l.invalid(rule.at, "a rule has at least one clause (where …)", .{});
         var ok = false;
         var bad = false;
-        for (rule.examples) |ex| {
-            if (ex.ok) ok = true else bad = true;
-        }
+        for (rule.examples) |x| if (x.ok) {
+            ok = true;
+        } else {
+            bad = true;
+        };
         if (!ok) return l.invalid(rule.at, "a rule has at least one ok example", .{});
         if (!bad) return l.invalid(rule.at, "a rule has at least one bad example", .{});
-        t.variant = def.body.kind.variant;
-        var tag_clauses: usize = 0;
+        const shape = &def.expr.kind.variant.shape;
+        const taken = try l.temp.alloc(bool, shape.cases.len);
+        @memset(taken, false);
+        var tagged = false;
         for (rule.clauses) |*cl| {
-            var cs: ClauseState = .{ .clause = cl };
+            var c: Clause = .{ .syntax = cl };
             switch (cl.form) {
                 .tag => {
-                    tag_clauses += 1;
-                    if (tag_clauses > 1) return l.invalid(cl.at, "a type has at most one tag clause", .{});
+                    if (tagged) return l.invalid(cl.at, "a type has at most one tag clause", .{});
+                    tagged = true;
                 },
-                .case => |c| {
-                    const root = c.binder.nodes[c.binder.root()];
-                    const case = for (t.variant.alts) |*a| {
-                        if (a.* == .case and std.mem.eql(u8, a.case.tag, root.tag)) break &a.case;
-                    } else return l.invalid(root.at, "{s} is not a case written in the variant", .{root.tag});
-                    for (t.clauses.items) |other| if (other.case == case) return l.invalid(root.at, "two clauses for the case {s}", .{root.tag});
-                    cs.case = case;
-                    try t.binder(&cs, c.binder);
+                .case => |x| {
+                    const root = x.binder.nodes[x.binder.root()];
+                    const k = shape.find(root.tag.text) orelse return l.invalid(root.at, "{f} is not a case of the type", .{errors.quoted(root.tag.text)});
+                    if (shape.cases[k].copied) return l.invalid(root.at, "the case {f} is copied by a spread: a clause is for one written in the variant itself", .{errors.quoted(root.tag.text)});
+                    if (taken[k]) return l.invalid(root.at, "two clauses for the case {f}", .{errors.quoted(root.tag.text)});
+                    taken[k] = true;
+                    c.case = k;
+                    try t.binder(&c, x.binder, shape.cases[k].args);
                 },
             }
-            try t.clauses.append(l.gpa, cs);
+            try t.clauses.append(l.temp, c);
         }
     }
 
-    /// A binder fits its case (§4.2): one sub per argument; a name for a
-    /// `String`, `Bytes` or number argument; `_` for any; a nested binder
-    /// for a type defined directly as a closed variant of one case.
-    fn binder(t: *TypeCheck, cs: *ClauseState, b: syntax.Binder) Error!void {
+    /// A binder fits its case (§4.2): one sub per argument; a name for one
+    /// that a rule can read; `_` for any; a nested binder for a type defined
+    /// directly as a closed variant of one case.
+    fn binder(t: *TypeCheck, c: *Clause, b: syntax.Binder, root_args: []const *const schema.Expr) Error!void {
         const l = t.l;
-        const nodes = b.nodes;
-        const Assigned = struct { args: []const *schema.Expr, path: []const u32 };
-        const assigned = try l.gpa.alloc(Assigned, nodes.len);
-        defer l.gpa.free(assigned);
-        assigned[nodes.len - 1] = .{ .args = cs.case.?.args, .path = &.{} };
-        var i = nodes.len;
+        const args = try l.temp.alloc([]const *const schema.Expr, b.nodes.len);
+        args[b.nodes.len - 1] = root_args;
+        // Kept for the sums of nested binders.
+        c.nodes = try l.arena.alloc(NodeCost, b.nodes.len);
+        c.nodes[b.nodes.len - 1].def = null;
+        var i = b.nodes.len;
         while (i > 0) {
             i -= 1;
-            const n = nodes[i];
-            const a = assigned[i];
-            if (n.subs.len != a.args.len) return l.invalid(n.at, "{s} has {d} argument{s}: the binder names {d}", .{ n.tag, a.args.len, if (a.args.len == 1) "" else "s", n.subs.len });
-            for (n.subs, a.args, 0..) |sub, arg, k| {
-                const path = try l.arena.alloc(u32, a.path.len + 1);
-                @memcpy(path[0..a.path.len], a.path);
-                path[a.path.len] = @intCast(k);
-                switch (sub) {
-                    .skip => {},
-                    .name => |nm| {
-                        const kind = bindable(arg) orelse return l.invalid(nm.at, "{s} names an argument of a type a rule can't read: skip it with _", .{nm.name});
-                        if (cs.scope.contains(nm.name)) return l.invalid(nm.at, "the binder binds {s} twice", .{nm.name});
-                        const range = intRange(arg);
-                        try cs.scope.put(l.gpa, nm.name, .{ .kind = kind, .lo = range[0], .hi = range[1], .source = .{ .binder = @intCast(cs.slots.items.len) } });
-                        try cs.slots.append(l.gpa, .{ .path = path, .kind = kind });
-                    },
-                    .nested => |ni| {
-                        const inner = nodes[ni];
-                        const case = singleCase(arg, inner.tag) orelse return l.invalid(inner.at, "{s} binds a type defined directly as a closed variant whose one case is {s}", .{ inner.tag, inner.tag });
-                        assigned[ni] = .{ .args = case.args, .path = path };
-                    },
-                }
-            }
+            const n = &b.nodes[i];
+            if (n.subs.len != args[i].len) return l.invalid(n.at, "{f} has {d} argument{s}: the binder names {d}", .{ errors.quoted(n.tag.text), args[i].len, if (args[i].len == 1) "" else "s", n.subs.len });
+            const steps = try l.arena.alloc(u64, 2 * n.subs.len);
+            @memset(steps, 0);
+            c.nodes[i] = .{ .subs = n.subs, .steps = steps[0..n.subs.len], .total = steps[n.subs.len..], .def = c.nodes[i].def };
+            for (n.subs, args[i], 0..) |sub, arg, k| switch (sub) {
+                .skip => {},
+                .name => |x| {
+                    const what = bindable(arg) orelse return l.invalid(x.at, "{f} names an argument of a type a rule can't read: skip it with _", .{errors.quoted(x.name.text)});
+                    const gop = try c.scope.getOrPut(l.temp, x.name);
+                    if (gop.found_existing) return l.invalid(x.at, "the binder binds {f} twice", .{errors.quoted(x.name.text)});
+                    gop.value_ptr.* = .{ .kind = what.kind, .source = .{ .binder = @intCast(c.places.items.len) } };
+                    try c.slots.binders.append(l.temp, .{ .kind = what.kind, .range = what.range });
+                    try c.places.append(l.temp, .{ .node = @intCast(i), .arg = @intCast(k) });
+                },
+                .nested => |x| {
+                    const inner = &b.nodes[x];
+                    const def = singleCase(arg, inner.tag) orelse return l.invalid(inner.at, "{f} binds a type defined directly as a closed variant with this one case", .{errors.quoted(inner.tag.text)});
+                    args[x] = def.expr.kind.variant.shape.cases[0].args;
+                    c.nodes[x].def = def;
+                },
+            };
         }
     }
 
     // 2. Scope and kinds.
-    fn scopeAndKinds(t: *TypeCheck) Error!void {
+    fn kinds(t: *TypeCheck) Error!void {
         const l = t.l;
-        for (t.clauses.items) |*cs| switch (cs.clause.form) {
-            .tag => |tc| cs.tag = try l.patternScope(tc.pattern, null),
-            .case => |c| for (c.conds) |cond| switch (cond.form) {
-                .is => |is| {
-                    const b = cs.scope.get(is.name) orelse return l.invalid(is.name_at, "{s} is not bound by the binder", .{is.name});
-                    if (b.source != .binder or b.kind != .text) return l.invalid(is.name_at, "is stands only on a binder name of a String", .{});
-                    const ps = try l.patternScope(is.pattern, &cs.scope);
-                    const first: u32 = @intCast(cs.captures.items.len);
-                    for (ps.captures.items) |cap| {
-                        const slot: u32 = @intCast(cs.captures.items.len);
-                        try cs.captures.append(l.gpa, cap.integer);
-                        try cs.scope.put(l.gpa, cap.name, .{ .kind = if (cap.integer) .int else .text, .source = .{ .capture = .{ .slot = slot, .absent = cap.absent } } });
-                    }
-                    try cs.conds.append(l.gpa, .{ .is = .{ .binder = b.source.binder, .ps = ps, .first_capture = first } });
-                },
-                .expr => |e| {
-                    const ty = try l.typeExpr(e, &cs.scope, false);
-                    if (ty.kind != .cond) return l.invalid(cond.at, "a condition is a comparison, in, has, not, and or or", .{});
-                    try cs.conds.append(l.gpa, .{ .expr = .{ .expr = e, .callees = ty.callees } });
-                },
+        for (t.clauses.items) |*c| switch (c.syntax.form) {
+            .tag => |x| c.tag = .{ .ps = try l.patternScope(x.pattern, &c.scope, &c.slots, null), .size = undefined },
+            .case => |x| {
+                c.conds = try l.temp.alloc(Cond, x.conds.len);
+                for (x.conds, c.conds) |cond, *o| switch (cond.form) {
+                    .is => |is| {
+                        const b = c.scope.get(is.name) orelse return l.invalid(is.name_at, "{f} is not bound by the binder", .{errors.quoted(is.name.text)});
+                        if (b.source != .binder or b.kind != .text) return l.invalid(is.name_at, "is stands only on a binder name of a String", .{});
+                        const first: u32 = @intCast(c.slots.captures.items.len);
+                        o.* = .{ .is = .{ .binder = b.source.binder, .first_capture = first, .ps = try l.patternScope(is.pattern, &c.scope, &c.slots, b.source.binder) } };
+                    },
+                    .expr => |e| o.* = .{ .expr = try l.condition(cond.at, e, &c.scope) },
+                };
             },
         };
-        // The characters of its texts, the `by` and each `otherwise` (§4.1).
-        try l.textChars(t.rule.at, t.rule.by);
+        try l.textCharacters(t.rule.at, t.rule.by);
         for (t.rule.clauses) |cl| switch (cl.form) {
-            .tag => |tc| try l.textChars(cl.at, tc.otherwise),
-            .case => |c| for (c.conds) |cond| try l.textChars(cond.at, cond.otherwise),
+            .tag => |x| try l.textCharacters(cl.at, x.otherwise),
+            .case => |x| for (x.conds) |cond| try l.textCharacters(cond.at, cond.otherwise),
         };
     }
 
     // 3. Size.
-    fn size(t: *TypeCheck) Error!void {
+    fn sizes(t: *TypeCheck) Error!void {
         const l = t.l;
-        // The uses (each `is` and tag clause) and their sizes, counted in
-        // the load cost last (§8.2 step 3, §7.8).
-        var uses: std.ArrayList(struct { at: u32, size: Loader.PatSize }) = .empty;
-        defer uses.deinit(l.gpa);
-        for (t.clauses.items) |*cs| switch (cs.clause.form) {
-            .tag => |tc| {
-                const s = try l.patternSize(&cs.tag.?, .{});
-                if (s.cond_nodes > limits.condition_nodes) return l.tooLarge(cs.clause.at, "the clause's conditions have more than {d} nodes", .{limits.condition_nodes});
-                try uses.append(l.gpa, .{ .at = tc.pattern.at, .size = s });
-            },
-            .case => |c| {
-                const bd = blk: {
-                    const depths = try l.gpa.alloc(u32, c.binder.nodes.len);
-                    defer l.gpa.free(depths);
-                    var best: u32 = 0;
-                    for (c.binder.nodes, 0..) |bn, idx| {
-                        var md: u32 = 0;
-                        for (bn.subs) |s| if (s == .nested) {
-                            md = @max(md, depths[s.nested] + 1);
-                        };
-                        depths[idx] = md;
-                        best = @max(best, md);
-                    }
-                    break :blk best;
-                };
-                if (bd > limits.depth) return l.tooLarge(cs.clause.at, "binder nested deeper than {d} levels", .{limits.depth});
-                var nodes: u64 = 0;
-                var is_count: usize = 0;
-                for (cs.conds.items, c.conds) |st, cond| switch (st) {
-                    .is => |is| {
-                        is_count += 1;
-                        if (is_count > limits.is_per_clause) return l.tooLarge(cond.at, "more than {d} 'is' conditions in one clause", .{limits.is_per_clause});
-                        const s = try l.patternSize(&is.ps, .{});
-                        nodes +|= s.cond_nodes;
-                        try uses.append(l.gpa, .{ .at = cond.form.is.pattern.at, .size = s });
-                    },
-                    .expr => |e| {
-                        const s = try l.exprSize(e.expr, e.callees);
-                        if (s.depth > limits.depth) return l.tooLarge(cond.at, "a condition nested deeper than {d} levels", .{limits.depth});
-                        nodes +|= s.nodes;
-                    },
-                };
-                if (nodes > limits.condition_nodes) return l.tooLarge(cs.clause.at, "the clause's conditions have more than {d} nodes", .{limits.condition_nodes});
-            },
-        };
-        var oks: usize = 0;
-        var bads: usize = 0;
-        for (t.rule.examples) |ex| {
-            if (ex.ok) oks += 1 else bads += 1;
-        }
-        if (oks > limits.examples or bads > limits.examples) return l.tooLarge(t.rule.at, "a rule has at most {d} examples of each kind", .{limits.examples});
-        // The length of its texts (§4.1).
         try l.textLength(t.rule.at, t.rule.by);
-        for (t.rule.clauses) |cl| switch (cl.form) {
-            .tag => |tc| try l.textLength(cl.at, tc.otherwise),
-            .case => |c| for (c.conds) |cond| try l.textLength(cond.at, cond.otherwise),
+        for (t.clauses.items) |*c| switch (c.syntax.form) {
+            .tag => |x| {
+                try l.textLength(c.syntax.at, x.otherwise);
+                c.tag.?.size = try l.patternSize(&c.tag.?.ps);
+                try t.limit(c, limits.tag_operations, 1 +| c.tag.?.size.operations);
+            },
+            .case => |x| {
+                c.programs = .{ .l = l, .scope = &c.scope, .slots = &c.slots };
+                var operations: u64 = 0;
+                for (c.nodes[0 .. c.nodes.len - 1]) |_| operations += 1;
+                for (x.conds, c.conds) |cond, *o| {
+                    try l.textLength(cond.at, cond.otherwise);
+                    switch (o.*) {
+                        .is => |*is| {
+                            try l.charge(cond.at, 1, 0);
+                            is.size = try l.patternSize(&is.ps);
+                            operations +|= 1 +| is.size.operations;
+                        },
+                        .again => unreachable,
+                        .expr => |*body| {
+                            try l.charge(cond.at, body.entries, 0);
+                            const floats = try t.floatsOf(c, body);
+                            operations +|= floats.len;
+                            const same = body.*;
+                            if (!try c.programs.condition(body, cond, floats)) o.* = .{ .again = same };
+                        },
+                    }
+                }
+                operations +|= try c.programs.operations();
+                try t.limit(c, limits.case_operations, operations);
+                c.operations = operations;
+            },
         };
-        // The cost of each use, in source order (§7.8).
-        for (uses.items) |u| try l.chargeUse(u.at, u.size);
+    }
+
+    fn limit(t: *TypeCheck, c: *const Clause, max: u64, operations: u64) Error!void {
+        t.operations = @max(t.operations, operations);
+        if (operations > max) return t.l.tooLarge(c.syntax.at, "the clause takes {d} operations for each value: at most {d} (spec/rules.md §7.4)", .{ operations, max });
+    }
+
+    /// The float arguments a condition names, each once (§6.6).
+    fn floatsOf(t: *TypeCheck, c: *const Clause, body: *const Body) Error![]const u32 {
+        var out: std.ArrayList(u32) = .empty;
+        const mark = t.l.b.names.nextMark();
+        for (body.nodes) |*n| if (n.data == .name) {
+            const b = c.scope.get(n.data.name).?;
+            if (b.kind.float() and n.data.name.note(mark, 0)) try out.append(t.l.temp, b.source.binder);
+        };
+        return out.items;
     }
 
     // 4. Intervals.
     fn intervals(t: *TypeCheck) Error!void {
         const l = t.l;
-        for (t.clauses.items) |*cs| {
-            if (cs.tag) |*ps| try l.patternIntervals(ps);
-            for (cs.conds.items) |*st| switch (st.*) {
-                .is => |*is| {
-                    try l.patternIntervals(&is.ps);
-                    for (is.ps.captures.items) |cap| if (cap.integer) {
-                        const b = cs.scope.getPtr(cap.name).?;
-                        b.lo = cap.lo;
-                        b.hi = cap.hi;
-                    };
-                },
-                .expr => |e| _ = try l.checkIntervals(e.expr, e.callees, &cs.scope),
-            };
+        for (t.clauses.items) |*c| {
+            if (c.tag) |*tag| try l.patternIntervals(&tag.ps, &c.slots);
+            for (c.conds) |*cond| if (cond.* == .is) try l.patternIntervals(&cond.is.ps, &c.slots);
+            if (c.case != null) try c.programs.checkIntervals();
         }
     }
 
-    // 5. Patterns: ambiguity, and a tag clause's tags. Compiles the rule.
-    fn patterns(t: *TypeCheck) Error!*eval.TypeRule {
+    // 5. Patterns: ambiguity, a tag clause's tags, and the steps for each
+    // character. Makes the compiled rule.
+    fn patterns(t: *TypeCheck) Error!void {
         const l = t.l;
-        const out = try l.arena.create(eval.TypeRule);
-        var cases: std.ArrayList(eval.CaseRule) = .empty;
-        var tag_rule: ?eval.TagRule = null;
-        for (t.clauses.items) |*cs| switch (cs.clause.form) {
-            .tag => |tc| {
-                const a = try t.automaton(&cs.tag.?);
-                if (!a.acceptsOnlyTags()) return l.invalid(tc.pattern.at, "a tag clause's pattern accepts only tags: [A-Z][A-Za-z0-9_]*, never the empty text", .{});
-                tag_rule = .{ .automaton = a, .otherwise = tc.otherwise };
+        const rule = try l.arena.create(eval.TypeRule);
+        const cases = try l.arena.alloc(?*const eval.CaseRule, t.def.expr.kind.variant.shape.cases.len);
+        @memset(cases, null);
+        rule.* = .{ .by = t.rule.by, .tag = null, .cases = cases, .file = l.file };
+        var costs: std.ArrayList(ClauseCost) = .empty;
+        var tag_steps: ?u64 = null;
+        for (t.clauses.items) |*c| switch (c.syntax.form) {
+            .tag => |x| {
+                const tag = &c.tag.?;
+                const used, const found = try t.use(&tag.ps, &tag.size, 0, &.{});
+                if (!found.only_tags) return l.invalid(x.pattern.at, "a tag clause's pattern accepts only tags: [A-Z][A-Za-z0-9_]*, never the empty text", .{});
+                const steps = 2 * @as(u64, found.width) +| tag.size.character_steps;
+                if (steps > limits.character_steps) return t.tooManySteps(c, steps);
+                tag_steps = steps;
+                rule.tag = .{ .use = used, .operations = 1 + tag.size.operations, .steps = steps, .otherwise = x.otherwise };
             },
-            .case => |c| {
-                var conds: std.ArrayList(eval.CondRule) = .empty;
-                // Expressions that follow each other are one program.
-                var group: std.ArrayList(Source) = .empty;
-                defer group.deinit(l.gpa);
-                for (cs.conds.items, c.conds) |*st, cond| switch (st.*) {
-                    .is => |*is| {
-                        if (group.items.len > 0) try conds.append(l.arena, .{ .expr = try l.compile(group.items, &cs.scope) });
-                        group.clearRetainingCapacity();
-                        const a = try t.automaton(&is.ps);
-                        const slots = try l.arena.alloc(u32, is.ps.captures.items.len);
-                        for (slots, 0..) |*s, k| s.* = is.first_capture + @as(u32, @intCast(k));
-                        const bound = minBound((try l.patternSize(&is.ps, .{})).bound, lenBound(is.ps.pat, c.conds));
-                        try conds.append(l.arena, .{ .is = .{ .binder = is.binder, .automaton = a, .bound = bound, .otherwise = cond.otherwise, .capture_slots = slots } });
-                    },
-                    .expr => |e| try group.append(l.gpa, .{ .expr = e.expr, .callees = e.callees, .otherwise = cond.otherwise }),
-                };
-                if (group.items.len > 0) try conds.append(l.arena, .{ .expr = try l.compile(group.items, &cs.scope) });
-                const root = c.binder.nodes[c.binder.root()];
-                try cases.append(l.arena, .{
-                    .tag = root.tag,
-                    .binders = try l.arena.dupe(eval.BinderSlot, cs.slots.items),
-                    .conds = conds.items,
-                    .captures = try l.arena.dupe(bool, cs.captures.items),
-                });
+            .case => |x| {
+                cases[c.case.?] = try t.caseRule(c, x.conds);
+                try costs.append(l.arena, .{ .tag = x.binder.nodes[x.binder.root()].tag, .at = c.syntax.at, .nodes = c.nodes });
             },
         };
-        out.* = .{ .by = t.rule.by, .tag = tag_rule, .cases = cases.items, .file = undefined };
-        try l.pending.append(l.gpa, .{ .rule = out });
-        return out;
+        t.def.lang_rule = rule;
+        const cost = try l.arena.create(RuleCost);
+        cost.* = .{ .operations = t.operations, .tag_steps = tag_steps, .clauses = costs.items, .uses = try l.arena.dupe(UseCost, t.uses.items) };
+        t.def.rule_cost = cost;
     }
 
-    fn automaton(t: *TypeCheck, ps: *const Loader.PatState) Error!glushkov.Automaton {
+    fn tooManySteps(t: *TypeCheck, c: *const Clause, steps: u64) Error {
+        return t.l.tooLarge(c.syntax.at, "the clause takes {d} steps for each character of a text: at most {d} (spec/rules.md §7.5)", .{ steps, limits.character_steps });
+    }
+
+    fn caseRule(t: *TypeCheck, c: *Clause, conds: []const syntax.Cond) Error!*const eval.CaseRule {
         const l = t.l;
-        var b = try glushkov.Builder.init(l.gpa);
+        const steps = try l.temp.alloc(u64, c.places.items.len);
+        const captures = try l.temp.alloc(bool, c.slots.captures.items.len);
+        const compiled = try c.programs.finish(captures, steps);
+        // The `len` bounds of the clause's conditions, by the capture.
+        var bounds: std.AutoHashMapUnmanaged(*const Name, u64) = .empty;
+        for (c.conds) |*cond| if (cond.body()) |body| if (lengthCondition(body)) |x| {
+            const gop = try bounds.getOrPut(l.temp, x.name);
+            gop.value_ptr.* = if (gop.found_existing) @min(gop.value_ptr.*, x.bound) else x.bound;
+        };
+        const read = try l.temp.alloc(bool, c.places.items.len);
+        for (compiled.binders, read) |x, *r| r.* = x;
+        var out: std.ArrayList(eval.Step) = .empty;
+        for (c.conds, conds) |*cond, written| switch (cond.*) {
+            .expr => try out.append(l.arena, .cond),
+            .again => {},
+            .is => |*is| {
+                const root = is.ps.pat.nodes[is.ps.pat.root()];
+                const bound = if (root.data == .capture) bounds.get(root.data.capture.name) else null;
+                const used, const found = try t.use(&is.ps, &is.size, is.first_capture, captures[is.first_capture..]);
+                steps[is.binder] +|= 2 * @as(u64, found.width) +| is.size.character_steps;
+                read[is.binder] = true;
+                try out.append(l.arena, .{ .is = .{ .binder = is.binder, .use = used, .bound = least(is.size.bound, bound), .otherwise = written.otherwise } });
+            },
+        };
+        for (c.places.items, steps) |x, n| {
+            if (n > limits.character_steps) return t.tooManySteps(c, n);
+            c.nodes[x.node].steps[x.arg] = n;
+        }
+        // Only what the clause reads is reached.
+        const parent = try l.temp.alloc(Place, c.nodes.len);
+        for (c.nodes, 0..) |*node, i| for (node.subs, 0..) |sub, k| if (sub == .nested) {
+            parent[sub.nested] = .{ .node = @intCast(i), .arg = @intCast(k) };
+        };
+        const root: u32 = @intCast(c.nodes.len - 1);
+        const reached = try l.temp.alloc(bool, c.nodes.len);
+        @memset(reached, false);
+        for (c.places.items, read) |x, r| if (r) {
+            var n = x.node;
+            while (n != root and !reached[n]) : (n = parent[n].node) reached[n] = true;
+        };
+        const number = try l.temp.alloc(u32, c.nodes.len);
+        number[root] = 0;
+        var nested: std.ArrayList(eval.Nested) = .empty;
+        var i = root;
+        while (i > 0) {
+            i -= 1;
+            if (!reached[i]) continue;
+            try nested.append(l.arena, .{ .from = number[parent[i].node], .arg = parent[i].arg });
+            number[i] = @intCast(nested.items.len);
+        }
+        // The slots of what it reads, numbered anew.
+        const slot = try l.temp.alloc(u32, c.places.items.len);
+        var binders: std.ArrayList(eval.BinderSlot) = .empty;
+        for (c.places.items, read, slot, c.slots.binders.items) |x, r, *s, what| if (r) {
+            s.* = @intCast(binders.items.len);
+            try binders.append(l.arena, .{ .from = number[x.node], .arg = x.arg, .kind = what.kind, .steps = c.nodes[x.node].steps[x.arg] });
+        };
+        renumber(compiled.program, slot);
+        for (out.items) |*o| if (o.* == .is) {
+            o.is.binder = slot[o.is.binder];
+        };
+        const rule = try l.arena.create(eval.CaseRule);
+        rule.* = .{ .nested = nested.items, .binders = binders.items, .steps = out.items, .program = compiled.program, .captures = @intCast(captures.len), .operations = c.operations };
+        if (c.nodes[root].subs.len == 0) rule.fixed = try eval.checkCase(rule, l.file, l.gpa, &.{});
+        return rule;
+    }
+
+    /// The automaton of a pattern that the clause uses. `reads`: which of
+    /// its captures the clause's conditions read.
+    fn use(t: *TypeCheck, ps: *const Loader.PatternState, size: *PatternSize, first_capture: u32, reads: []const bool) Error!struct { eval.Use, glushkov.Builder.Finished } {
+        const l = t.l;
+        var b = glushkov.Builder.init(l.gpa);
         defer b.deinit();
-        const built = try l.buildPattern(&b, ps);
-        var a = (try b.finish(l.arena, built.root)) orelse return l.invalid(ps.pat.at, "the pattern is ambiguous: some text has two readings", .{});
-        a.dfa = try a.determinize(l.arena, l.gpa);
-        return a;
+        const expanded = try l.expand(&b, ps);
+        // The tags whose text is needed: those with a range, those a
+        // condition reads, and named patterns with conditions.
+        const needed = try l.temp.alloc(bool, b.tags.items.len);
+        for (b.tags.items, needed) |*tag, *n| n.* = switch (tag.*) {
+            .capture => |c| c.range != null or (c.top != null and c.top.? < reads.len and reads[c.top.?]),
+            .marker => true,
+        };
+        for (b.tags.items) |*tag| if (tag.* == .marker) {
+            for (tag.marker.captures, l.patterns.items[tag.marker.pattern].reads) |i, r| needed[i] = needed[i] or r;
+        };
+        const found = try b.finish(l.arena, expanded.root, needed) orelse return l.ambiguous(ps.pat.at);
+        size.use.width = found.width;
+        try t.uses.append(l.temp, size.use);
+        const tags = try l.arena.dupe(glushkov.Tag, b.tags.items);
+        for (tags) |*tag| if (tag.* == .marker) {
+            tag.marker.captures = try l.arena.dupe(u32, tag.marker.captures);
+        };
+        return .{ .{ .automaton = found.automaton, .tags = tags, .first_capture = first_capture }, found };
     }
 
     // 6. Examples: each a value of the type's shape (§4.4), not run (§10).
@@ -1387,56 +1292,18 @@ const TypeCheck = struct {
         const l = t.l;
         var scratch = std.heap.ArenaAllocator.init(l.gpa);
         defer scratch.deinit();
-        for (t.rule.examples) |ex| {
-            _ = scratch.reset(.retain_capacity);
+        for (t.rule.examples) |x| {
+            _ = scratch.reset(.{ .retain_with_limit = 1 << 16 });
             var d: errors.Diagnostic = .{};
-            _ = decoding.decode(scratch.allocator(), t.def, ex.value, .{ .diagnostic = &d, .rules = false }) catch |e| switch (e) {
+            _ = decoding.decode(scratch.allocator(), t.def, x.value, .{ .diagnostic = &d, .rules = false }) catch |e| switch (e) {
                 error.OutOfMemory => return error.OutOfMemory,
-                error.Haus => return l.invalid(ex.at, "the example is not a value of {s}'s shape ({s}: {s})", .{ t.def.name, @tagName(d.code), d.message() }),
+                error.Haus => return l.invalid(x.at, "the example is not a value of {f}'s shape ({s}: {s})", .{ errors.quoted(t.def.name.text), @tagName(d.code), d.message() }),
             };
         }
     }
 };
 
 // ── helpers ──────────────────────────────────────────────────
-
-/// Whether the shape of `def`, through the types it names, names a type
-/// that isn't resolved (an unknown type, which only the batch runner
-/// loads).
-pub fn namesUnknown(gpa: Allocator, def: *const schema.Def) Allocator.Error!bool {
-    var work: std.ArrayList(*const schema.Expr) = .empty;
-    defer work.deinit(gpa);
-    var seen: std.AutoHashMapUnmanaged(*const schema.Def, void) = .empty;
-    defer seen.deinit(gpa);
-    try seen.put(gpa, def, {});
-    try work.append(gpa, def.body);
-    while (work.pop()) |e| switch (e.kind) {
-        .param => {},
-        .paren => |inner| try work.append(gpa, inner),
-        .name => |n| {
-            switch (n.ref) {
-                .unresolved => return true,
-                .def => |d| if (!(try seen.getOrPut(gpa, d)).found_existing) try work.append(gpa, d.body),
-                else => {},
-            }
-            try work.appendSlice(gpa, n.args);
-        },
-        .record => |rec| for (rec.members) |m| switch (m) {
-            .field => |f| try work.append(gpa, f.type),
-            .spread => |s| if (s.ref == .def and !(try seen.getOrPut(gpa, s.ref.def)).found_existing) try work.append(gpa, s.ref.def.body),
-        },
-        .variant => |vt| for (vt.alts) |a| switch (a) {
-            .case => |cd| try work.appendSlice(gpa, cd.args),
-            .spread => |s| if (s.ref == .def and !(try seen.getOrPut(gpa, s.ref.def)).found_existing) try work.append(gpa, s.ref.def.body),
-        },
-    };
-    return false;
-}
-
-fn paramIndex(d: *const syntax.FnDef, name: []const u8) ?usize {
-    for (d.params, 0..) |prm, i| if (std.mem.eql(u8, prm.name, name)) return i;
-    return null;
-}
 
 fn oneCodePoint(t: []const u8) ?u21 {
     if (t.len == 0) return null;
@@ -1445,1003 +1312,888 @@ fn oneCodePoint(t: []const u8) ?u21 {
     return std.unicode.utf8Decode(t) catch null;
 }
 
-fn codePoints(t: []const u8) u64 {
-    var n: u64 = 0;
-    for (t) |c| {
-        if ((c & 0xC0) != 0x80) n += 1;
-    }
-    return n;
+/// a < b, for whole numbers of any length.
+fn less(a: Num, b: Num) bool {
+    return names_mod.order(a.digits, b.digits) == .lt;
 }
 
-fn allDigits(t: []const u8) bool {
-    for (t) |c| if (c < '0' or c > '9') return false;
-    return true;
-}
-
-/// a < b, for numbers of any length.
-fn numLess(a: Num, b: Num) bool {
-    if (a.digits.len != b.digits.len) return a.digits.len < b.digits.len;
-    return std.mem.order(u8, a.digits, b.digits) == .lt;
-}
-
-fn addOpt(a: ?u64, b: ?u64) ?u64 {
+fn sum(a: ?u64, b: ?u64) ?u64 {
     return if (a != null and b != null) a.? +| b.? else null;
 }
 
-fn maxOpt(a: ?u64, b: ?u64) ?u64 {
+fn most(a: ?u64, b: ?u64) ?u64 {
     return if (a != null and b != null) @max(a.?, b.?) else null;
 }
 
-fn mulOpt(m: u64, a: ?u64) ?u64 {
+/// `m` times `a`; none of a part that may read nothing at all is 0.
+fn times(m: u64, a: ?u64) ?u64 {
+    if (m == 0) return 0;
     return if (a) |x| m *| x else null;
 }
 
-fn minBound(a: ?u64, b: ?u64) ?u64 {
+fn least(a: ?u64, b: ?u64) ?u64 {
     if (a == null) return b;
     if (b == null) return a;
     return @min(a.?, b.?);
 }
 
-/// A `len` bound (§9.2): a condition written exactly `len(c) <= n`, with
-/// `c` the capture that is the whole pattern (`{c: …}`). The smallest.
-fn lenBound(pat: Pattern, conds: []const syntax.Cond) ?u64 {
-    const root = pat.nodes[pat.root()];
-    if (root.data != .capture) return null;
-    const name = root.data.capture.name;
-    var best: ?u64 = null;
-    for (conds) |c| {
-        const e = switch (c.form) {
-            .expr => |e| e,
-            .is => continue,
-        };
-        const top = e.nodes[e.root()];
-        if (top.data != .cmp or top.data.cmp.op != .le) continue;
-        const lhs = e.nodes[top.data.cmp.l];
-        const rhs = e.nodes[top.data.cmp.r];
-        if (lhs.data != .call or lhs.data.call.callee != .len or lhs.data.call.args.len != 1) continue;
-        const arg = e.nodes[lhs.data.call.args[0]];
-        if (arg.data != .name or !std.mem.eql(u8, arg.data.name, name)) continue;
-        if (rhs.data != .num) continue;
-        best = minBound(best, rhs.data.num.value orelse std.math.maxInt(u64));
-    }
-    return best;
+/// 1 + ⌈log₂ k⌉: a lookup in a set of k elements (§7.4).
+fn lookupCost(k: usize) u64 {
+    return 1 + @as(u64, std.math.log2_int_ceil(usize, k));
 }
 
-/// The kind of a binder name of an argument written as `String`, `Bytes`
-/// or a number type of the prelude, in parentheses or not (§4.2, §6.1).
-fn bindable(arg: *const schema.Expr) ?Kind {
+/// What a binder's name stands for: an argument written as `String`,
+/// `Bytes`, a number type, an `Array` or a `Map` (§4.2, §6.1).
+fn bindable(arg: *const schema.Expr) ?struct { kind: Kind, range: Interval } {
     const e = arg.strip();
-    if (e.kind != .name or e.kind.name.args.len != 0) return null;
-    return switch (e.kind.name.ref) {
-        .builtin => |b| switch (b) {
-            .String => .text,
-            .Bytes => .bytes,
-            .Int8, .Int16, .Int32, .Int64, .UInt8, .UInt16, .UInt32 => .int,
-            .Int => .n_int,
-            .UInt64 => .n_uint64,
-            .Decimal => .n_decimal,
-            .Float32 => .n_f32,
-            .Float64 => .n_f64,
-            else => null,
-        },
+    if (e.kind != .name or e.kind.name.ref != .builtin) return null;
+    const S = struct {
+        fn int(signed: bool, bits: u7) @typeInfo(@TypeOf(bindable)).@"fn".return_type.? {
+            const one: i128 = 1;
+            return .{ .kind = .int, .range = if (signed) .{ .lo = -(one << (bits - 1)), .hi = (one << (bits - 1)) - 1 } else .{ .lo = 0, .hi = (one << bits) - 1 } };
+        }
+    };
+    return switch (e.kind.name.ref.builtin) {
+        .String => .{ .kind = .text, .range = .{} },
+        .Bytes => .{ .kind = .bytes, .range = .{} },
+        .Array, .Map => .{ .kind = .collection, .range = .{} },
+        .Int8 => S.int(true, 8),
+        .Int16 => S.int(true, 16),
+        .Int32 => S.int(true, 32),
+        .Int64 => S.int(true, 64),
+        .UInt8 => S.int(false, 8),
+        .UInt16 => S.int(false, 16),
+        .UInt32 => S.int(false, 32),
+        .Int => .{ .kind = .n_int, .range = .{} },
+        .UInt64 => .{ .kind = .n_uint64, .range = .{} },
+        .Decimal => .{ .kind = .n_decimal, .range = .{} },
+        .Float32 => .{ .kind = .n_f32, .range = .{} },
+        .Float64 => .{ .kind = .n_f64, .range = .{} },
         else => null,
     };
 }
 
-fn intRange(arg: *const schema.Expr) [2]i128 {
-    const e = arg.strip();
-    if (e.kind != .name or e.kind.name.ref != .builtin) return .{ 0, 0 };
-    return switch (e.kind.name.ref.builtin) {
-        .Int8 => .{ -(1 << 7), (1 << 7) - 1 },
-        .Int16 => .{ -(1 << 15), (1 << 15) - 1 },
-        .Int32 => .{ -(1 << 31), (1 << 31) - 1 },
-        .Int64 => .{ -(1 << 63), (1 << 63) - 1 },
-        .UInt8 => .{ 0, (1 << 8) - 1 },
-        .UInt16 => .{ 0, (1 << 16) - 1 },
-        .UInt32 => .{ 0, (1 << 32) - 1 },
-        else => .{ 0, 0 },
-    };
-}
-
-/// The one case of a type name defined directly as a closed variant with
-/// exactly one case (spreads resolved), whose tag is `tag` (§4.2).
-fn singleCase(arg: *const schema.Expr, tag: []const u8) ?*const schema.Case {
+/// A type name defined directly as a closed variant with exactly one case,
+/// spreads resolved, whose tag is `tag` (§4.2).
+fn singleCase(arg: *const schema.Expr, tag: *const Name) ?*const schema.Def {
     const e = arg.strip();
     if (e.kind != .name or e.kind.name.args.len != 0 or e.kind.name.ref != .def) return null;
     const d = e.kind.name.ref.def;
-    if (d.params.len != 0 or d.prelude != .none or d.body.kind != .variant) return null;
-    const vt = d.body.kind.variant;
-    if (!vt.closed or vt.cases.len != 1 or !std.mem.eql(u8, vt.cases[0].tag, tag)) return null;
-    return &vt.cases[0];
+    if (d.params.len != 0 or d.expr.kind != .variant) return null;
+    const shape = &d.expr.kind.variant.shape;
+    return if (shape.closed and shape.cases.len == 1 and shape.cases[0].name == tag) d else null;
 }
 
-// ── the interpreter ──────────────────────────────────────────
+// ── walking expressions ──────────────────────────────────────
 
-/// Runs the abstract interpretation `D` over an expression outside a
-/// function's body, entering calls with a stack of frames (no recursion)
-/// and memoizing each call by its callee and what `D` knows of its
-/// arguments (§6.4). A `D` with `known` and `entered` keeps what it learns
-/// of a function past this expression: `known` gives a call's value
-/// without entering the body, `entered` is told the body's value at its
-/// call.
-fn runInterp(comptime D: type, d: *D, l: *Loader, e: Expr, callees: []const u32) Error!D.Val {
-    const Frame = struct {
-        func: ?u32,
-        expr: Expr,
-        callees: []const u32,
-        env: []D.Val,
-        vals: []D.Val,
-        pc: u32,
-        key: []u8,
-    };
-    const gpa = l.gpa;
-    var memo: std.StringHashMapUnmanaged(D.Val) = .empty;
+/// Goes over an expression, its nodes children first, entering the body of
+/// a function at a call with a frame of its own. `D` gives each node its
+/// value (`node`), and a call of a function that it knows already
+/// (`known`); it is told the value of a body once it was entered
+/// (`entered`).
+fn walk(comptime D: type, d: *D, l: *Loader, body: *const Body) Error!D.Value {
+    const Frame = struct { callee: ?u32, body: *const Body, args: []D.Value, values: []D.Value, next: usize = 0 };
     var frames: std.ArrayList(Frame) = .empty;
-    defer {
-        var it = memo.keyIterator();
-        while (it.next()) |k| gpa.free(k.*);
-        memo.deinit(gpa);
-        for (frames.items) |f| {
-            gpa.free(f.env);
-            gpa.free(f.vals);
-            gpa.free(f.key);
-        }
-        frames.deinit(gpa);
-    }
-    try frames.append(gpa, .{ .func = null, .expr = e, .callees = callees, .env = try gpa.alloc(D.Val, 0), .vals = try gpa.alloc(D.Val, e.nodes.len), .pc = 0, .key = try gpa.alloc(u8, 0) });
-    var key_buf: std.ArrayList(u8) = .empty;
-    defer key_buf.deinit(gpa);
+    const a = l.temp;
+    try frames.append(a, .{ .callee = null, .body = body, .args = &.{}, .values = try a.alloc(D.Value, body.nodes.len) });
     outer: while (true) {
         const f = &frames.items[frames.items.len - 1];
-        while (f.pc < f.expr.nodes.len) {
-            const n = f.expr.nodes[f.pc];
+        while (f.next < f.body.nodes.len) : (f.next += 1) {
+            const n = &f.body.nodes[f.next];
             if (n.data == .call and n.data.call.callee == .user) {
-                const callee = f.callees[f.pc];
-                const call = n.data.call;
-                for (call.args) |a| try d.callArgs(n.at, f.vals[a .. a + 1]);
-                if (@hasDecl(D, "known")) {
-                    if (try d.known(n.at, callee, f.vals, call.args)) |res| {
-                        f.vals[f.pc] = try d.ret(f.expr, f.pc, call.args.len, res);
-                        f.pc += 1;
-                        continue;
-                    }
-                }
-                key_buf.clearRetainingCapacity();
-                try key_buf.appendSlice(gpa, std.mem.asBytes(&callee));
-                for (call.args) |a| try d.key(f.vals[a], &key_buf);
-                if (memo.get(key_buf.items)) |res| {
-                    f.vals[f.pc] = try d.ret(f.expr, f.pc, call.args.len, res);
-                    f.pc += 1;
-                    continue;
-                }
-                // A frame for the callee's body, its parameters bound.
-                const g = &l.fns.items[callee];
-                const caller_vals = f.vals; // `f` moves if `frames` grows
-                try frames.ensureUnusedCapacity(gpa, 1);
-                const args = try gpa.alloc(D.Val, call.args.len);
-                errdefer gpa.free(args);
-                for (call.args, args) |a, *o| o.* = caller_vals[a];
-                const vals = try gpa.alloc(D.Val, g.def.body.nodes.len);
-                errdefer gpa.free(vals);
-                const key = try gpa.dupe(u8, key_buf.items);
-                frames.appendAssumeCapacity(.{ .func = callee, .expr = g.def.body, .callees = g.callees, .env = args, .vals = vals, .pc = 0, .key = key });
-                continue :outer;
+                const callee = f.body.refs[f.next];
+                const args = try a.alloc(D.Value, n.data.call.args.len);
+                for (n.data.call.args, args) |i, *o| o.* = f.values[i];
+                f.values[f.next] = try d.known(n.at, callee, args) orelse {
+                    const inner = &l.fns.items[callee].body;
+                    try frames.append(a, .{ .callee = callee, .body = inner, .args = args, .values = try a.alloc(D.Value, inner.nodes.len) });
+                    continue :outer;
+                };
+                continue;
             }
-            f.vals[f.pc] = try d.node(f.func, f.expr, f.pc, f.vals, f.env);
-            f.pc += 1;
-        }
-        // The frame is done.
-        if (@hasDecl(D, "entered")) {
-            if (f.func) |callee| try d.entered(callee, f.env, f.vals[f.expr.root()]);
+            f.values[f.next] = try d.node(f.callee != null, f.body, f.next, f.values, f.args);
         }
         const done = frames.pop().?;
-        const result = done.vals[done.expr.root()];
-        gpa.free(done.env);
-        gpa.free(done.vals);
-        if (frames.items.len == 0) {
-            gpa.free(done.key);
-            return result;
-        }
-        const gop = try memo.getOrPut(gpa, done.key);
-        if (gop.found_existing) gpa.free(done.key);
-        gop.value_ptr.* = result;
-        const parent = &frames.items[frames.items.len - 1];
-        const call = parent.expr.nodes[parent.pc].data.call;
-        parent.vals[parent.pc] = try d.ret(parent.expr, parent.pc, call.args.len, result);
-        parent.pc += 1;
+        const value = done.values[done.values.len - 1];
+        if (frames.items.len == 0) return value;
+        const up = &frames.items[frames.items.len - 1];
+        up.values[up.next] = try d.entered(done.callee.?, done.args, value);
+        up.next += 1;
     }
 }
 
-// ── kinds and intervals (rules.md §6.1, §6.2, §6.5) ──────────
+// ── kinds (rules.md §6.1, §6.2) ──────────────────────────────
 
-const LitNum = struct { neg: bool, n: Num };
-
-const TVal = struct {
-    kind: Kind,
-    /// A number literal or a negative literal, as written.
-    lit: ?LitNum = null,
-    /// A capture that may be absent (§6.3).
-    absent: bool = false,
-    lo: i128 = 0,
-    hi: i128 = 0,
-};
-
-const i64_min: i128 = std.math.minInt(i64);
-const i64_max: i128 = std.math.maxInt(i64);
-
-const Typer = struct {
+const Kinds = struct {
     l: *Loader,
-    scope: *const Scope,
-    /// Step 4: intervals and the 64-bit check; step 2 otherwise.
-    intervals: bool,
-    /// A capture's range end: no names.
-    constant: bool,
+    /// Null for the end of a capture's range: no names.
+    scope: ?*const Scope,
 
-    const Val = TVal;
+    const Value = struct {
+        kind: Kind,
+        /// A number literal or a negative literal, as written.
+        literal: ?Num = null,
+        /// A capture that may be absent (§6.3).
+        absent: bool = false,
+    };
 
-    fn invalid(t: *Typer, at: u32, comptime fmt: []const u8, args: anytype) Error {
-        return t.l.invalid(at, fmt, args);
+    fn invalid(k: *Kinds, at: u32, comptime fmt: []const u8, args: anytype) Error {
+        return k.l.invalid(at, fmt, args);
     }
 
-    fn key(t: *Typer, v: TVal, out: *std.ArrayList(u8)) Error!void {
-        try out.append(t.l.gpa, @backingInt(v.kind));
-        if (t.intervals) {
-            try out.appendSlice(t.l.gpa, std.mem.asBytes(&v.lo));
-            try out.appendSlice(t.l.gpa, std.mem.asBytes(&v.hi));
+    /// The arguments are checked where they are written; at the function's
+    /// first call its body is entered, at a later one they are of the kinds
+    /// of the first (§6.4).
+    pub fn known(k: *Kinds, at: u32, callee: u32, args: []const Value) Error!?Value {
+        const f = &k.l.fns.items[callee];
+        for (args) |x| {
+            try k.present(at, x);
+            if (x.kind == .fraction) return k.fraction(at);
         }
-    }
-
-    /// An argument is checked where it is written (§6.4): a capture that
-    /// may be absent is no argument.
-    fn callArgs(t: *Typer, at: u32, args: []const TVal) Error!void {
-        for (args) |a| try t.operand(at, a);
-    }
-
-    /// Step 2 at a call of a function called before: its arguments are of
-    /// the kinds of its first call (§6.4), and the call is of its body's
-    /// kind. Intervals are worked out per call (null: enter the body).
-    pub fn known(t: *Typer, at: u32, callee: u32, vals: []const TVal, args: []const u32) Error!?TVal {
-        if (t.intervals) return null;
-        const g = t.l.fns.items[callee];
-        const fixed = g.kinds orelse return null;
-        for (args, fixed.params, 0..) |a, k, i| if (vals[a].kind != k) {
-            return t.invalid(at, "argument {d} of {s} is {s}, but {s} at its first call", .{ i + 1, g.def.name, @tagName(vals[a].kind), @tagName(k) });
+        const kinds = f.kinds orelse {
+            for (args) |*x| @constCast(x).* = .{ .kind = x.kind };
+            return null;
         };
-        return .{ .kind = fixed.result };
+        for (args, kinds.params, 0..) |x, want, i| if (x.kind != want) {
+            return k.invalid(at, "argument {d} of {f} is {s}, but {s} at its first call", .{ i + 1, errors.quoted(f.def.name.text), x.kind.shown(), want.shown() });
+        };
+        return .{ .kind = kinds.result };
     }
 
-    /// Step 2 at a function's first call: its parameters' kinds are fixed,
-    /// and its body's kind with them.
-    pub fn entered(t: *Typer, callee: u32, env: []const TVal, result: TVal) Error!void {
-        if (t.intervals) return;
-        const g = &t.l.fns.items[callee];
-        if (g.kinds != null) return;
-        const params = try t.l.arena.alloc(Kind, env.len);
-        for (env, params) |v, *k| k.* = v.kind;
-        g.kinds = .{ .params = params, .result = result.kind };
+    pub fn entered(k: *Kinds, callee: u32, args: []const Value, result: Value) Error!Value {
+        const params = try k.l.temp.alloc(Kind, args.len);
+        for (args, params) |x, *o| o.* = x.kind;
+        k.l.fns.items[callee].kinds = .{ .params = params, .result = result.kind };
+        return .{ .kind = result.kind };
     }
 
-    fn ret(_: *Typer, _: Expr, _: u32, _: usize, result: TVal) Error!TVal {
-        return .{ .kind = result.kind, .lo = result.lo, .hi = result.hi };
+    fn fraction(k: *Kinds, at: u32) Error {
+        return k.invalid(at, "a number with a fraction is only compared with a Decimal", .{});
     }
 
-    fn fits(t: *Typer, at: u32, lo: i128, hi: i128) Error!TVal {
-        if (!t.intervals) return .{ .kind = .int };
-        if (lo < i64_min or hi > i64_max) return t.invalid(at, "the expression may leave the 64-bit integers ({d}..{d})", .{ lo, hi });
-        return .{ .kind = .int, .lo = lo, .hi = hi };
+    fn present(k: *Kinds, at: u32, x: Value) Error!void {
+        if (x.absent) return k.invalid(at, "a capture that may be absent is used only in has(x) or x ?? d", .{});
     }
 
-    fn literal(t: *Typer, at: u32, n: Num, neg: bool) Error!TVal {
-        if (t.intervals and !n.fitsI64()) return t.invalid(at, "{s} is beyond the 64-bit integers", .{n.digits});
-        const x: i128 = if (n.value) |val| @intCast(val) else 0;
-        const v: i128 = if (neg) -x else x;
-        return .{ .kind = .int, .lit = .{ .neg = neg, .n = n }, .lo = v, .hi = v };
+    fn int(k: *Kinds, at: u32, x: Value) Error!void {
+        try k.present(at, x);
+        if (x.kind == .fraction) return k.fraction(at);
+        if (x.kind != .int) return k.invalid(at, "an integer is needed here, not {s}", .{x.kind.shown()});
     }
 
-    /// A literal compared with a float: exactly representable (§6.6).
-    fn floatBound(t: *Typer, at: u32, kind: Kind, n: Num) Error!void {
-        const max: u64 = if (kind == .n_f64) 1 << 53 else if (kind == .n_f32) 1 << 24 else return;
-        if (n.value == null or n.value.? > max) return t.invalid(at, "a literal compared with a {s} is at most 2^{d} in magnitude", .{ if (kind == .n_f64) "Float64" else "Float32", @as(u8, if (kind == .n_f64) 53 else 24) });
+    fn cond(k: *Kinds, at: u32, x: Value) Error!void {
+        try k.present(at, x);
+        if (x.kind != .cond) return k.invalid(at, "a condition is needed here, not {s}", .{x.kind.shown()});
     }
 
-    fn operand(t: *Typer, at: u32, v: TVal) Error!void {
-        if (v.absent) return t.invalid(at, "a capture that may be absent is used only in has(x) or x ?? d", .{});
+    /// A literal compared with a compared-only number: a fraction with a
+    /// `Decimal` only, and one that a float type holds exactly (§6.6).
+    fn compared(k: *Kinds, at: u32, kind: Kind, n: Num) Error!void {
+        if (n.fraction and kind != .n_decimal) return k.fraction(at);
+        const bits: u6 = switch (kind) {
+            .n_f64 => 53,
+            .n_f32 => 24,
+            else => return,
+        };
+        if (n.value == null or n.value.? > @as(u64, 1) << bits) return k.invalid(at, "a literal compared with {s} is at most 2^{d} in magnitude", .{ kind.shown(), bits });
     }
 
-    fn int(t: *Typer, at: u32, v: TVal) Error!void {
-        try t.operand(at, v);
-        if (v.kind != .int) return t.invalid(at, "an integer is needed here", .{});
+    fn lookup(k: *Kinds, at: u32, name: *const Name) Error!Binding {
+        const scope = k.scope orelse return k.invalid(at, "a capture's range end is a constant: {f} is a name", .{errors.quoted(name.text)});
+        return scope.get(name) orelse k.invalid(at, "{f} is not a name in scope here", .{errors.quoted(name.text)});
     }
 
-    fn cond(t: *Typer, at: u32, v: TVal) Error!void {
-        try t.operand(at, v);
-        if (v.kind != .cond) return t.invalid(at, "a condition is needed here", .{});
-    }
-
-    fn node(t: *Typer, func: ?u32, e: Expr, i: u32, vals: []const TVal, env: []const TVal) Error!TVal {
-        const n = e.nodes[i];
+    pub fn node(k: *Kinds, in_function: bool, body: *const Body, i: usize, values: []const Value, args: []const Value) Error!Value {
+        const n = &body.nodes[i];
         const at = n.at;
         switch (n.data) {
-            .num => |num| return t.literal(at, num, false),
-            .neglit => |num| return t.literal(at, num, true),
+            .num, .neglit => |x| return .{ .kind = if (x.fraction) .fraction else .int, .literal = x },
             .str => return .{ .kind = .text },
             .name => |name| {
-                if (func) |fi| {
-                    const j = paramIndex(t.l.fns.items[fi].def, name).?;
-                    return .{ .kind = env[j].kind, .lo = env[j].lo, .hi = env[j].hi };
-                }
-                if (t.constant) return t.invalid(at, "a capture's range end is a constant: {s} is a name", .{name});
-                const b = t.scope.get(name) orelse return t.invalid(at, "{s} is not a name in scope here", .{name});
-                return .{ .kind = b.kind, .absent = b.source == .capture and b.source.capture.absent, .lo = b.lo, .hi = b.hi };
+                if (in_function) return args[body.refs[i]];
+                const b = try k.lookup(at, name);
+                return .{ .kind = b.kind, .absent = b.source == .capture and b.source.capture.absent };
             },
             .coalesce => |c| {
-                if (t.constant) return t.invalid(at, "a capture's range end is a constant: {s} is a name", .{c.name});
-                const b = t.scope.get(c.name) orelse return t.invalid(at, "{s} is not a name in scope here", .{c.name});
-                if (b.source != .capture) return t.invalid(at, "?? applies to captures only", .{});
+                const b = try k.lookup(at, c.name);
+                if (b.source != .capture) return k.invalid(at, "?? applies to captures only", .{});
                 switch (c.lit.data) {
-                    .int => |li| {
-                        if (b.kind != .int) return t.invalid(at, "the default of ?? on a text capture is a string", .{});
-                        if (t.intervals and !li.n.fitsI64()) return t.invalid(c.lit.at, "{s} is beyond the 64-bit integers", .{li.n.digits});
-                        const x: i128 = if (li.n.value) |val| @intCast(val) else 0;
-                        const d: i128 = if (li.neg) -x else x;
-                        return t.fits(at, @min(b.lo, d), @max(b.hi, d));
+                    .num => |x| {
+                        if (b.kind != .int) return k.invalid(at, "the default of ?? on a text capture is a string", .{});
+                        if (x.n.fraction) return k.fraction(c.lit.at);
                     },
-                    .str => {
-                        if (b.kind != .text) return t.invalid(at, "the default of ?? on an integer capture is a number", .{});
-                        return .{ .kind = .text };
-                    },
+                    .str => if (b.kind != .text) return k.invalid(at, "the default of ?? on an integer capture is a number", .{}),
                 }
+                return .{ .kind = b.kind };
             },
             .call => |c| switch (c.callee) {
                 .len => {
-                    if (c.args.len != 1) return t.invalid(at, "len takes one argument", .{});
-                    const a = vals[c.args[0]];
-                    try t.operand(at, a);
-                    if (a.kind != .text and a.kind != .bytes) return t.invalid(at, "len takes a text or bytes", .{});
-                    return .{ .kind = .int, .lo = 0, .hi = limits.len_max };
+                    const x = values[c.args[0]];
+                    try k.present(at, x);
+                    if (x.kind != .text and x.kind != .bytes and x.kind != .collection) return k.invalid(at, "len takes a text, bytes, an array or a map, not {s}", .{x.kind.shown()});
+                    return .{ .kind = .int };
                 },
                 .has => {
-                    if (c.args.len != 1) return t.invalid(at, "has takes one capture", .{});
-                    const a = e.nodes[c.args[0]];
-                    if (t.constant) return t.invalid(at, "a capture's range end is a constant", .{});
-                    if (a.data != .name) return t.invalid(at, "has takes a capture", .{});
-                    const b = t.scope.get(a.data.name) orelse return t.invalid(at, "{s} is not a name in scope here", .{a.data.name});
-                    if (b.source != .capture) return t.invalid(at, "has applies to captures only", .{});
+                    if (c.args.len != 1 or body.nodes[c.args[0]].data != .name) return k.invalid(at, "has takes a capture", .{});
+                    const b = try k.lookup(at, body.nodes[c.args[0]].data.name);
+                    if (b.source != .capture) return k.invalid(at, "has applies to captures only", .{});
                     return .{ .kind = .cond };
-                },
-                .user => unreachable,
-            },
-            .neg => |c| {
-                const a = vals[c];
-                try t.int(at, a);
-                if (!t.intervals) return .{ .kind = .int };
-                return t.fits(at, -a.hi, -a.lo);
-            },
-            .not => |c| {
-                try t.cond(at, vals[c]);
-                return .{ .kind = .cond };
-            },
-            .paren => |c| {
-                var v = vals[c];
-                v.lit = null;
-                return v;
-            },
-            .bin => |b| {
-                const x = vals[b.l];
-                const y = vals[b.r];
-                switch (b.op) {
-                    .@"and", .@"or" => {
-                        try t.cond(at, x);
-                        try t.cond(at, y);
-                        return .{ .kind = .cond };
-                    },
-                    .add, .sub => {
-                        try t.int(at, x);
-                        try t.int(at, y);
-                        if (!t.intervals) return .{ .kind = .int };
-                        return if (b.op == .add) t.fits(at, x.lo + y.lo, x.hi + y.hi) else t.fits(at, x.lo - y.hi, x.hi - y.lo);
-                    },
-                    .mul => {
-                        try t.int(at, x);
-                        try t.int(at, y);
-                        if (!t.intervals) return .{ .kind = .int };
-                        const k = if (x.lit != null) x else y;
-                        const v = if (x.lit != null) y else x;
-                        const a = v.lo * k.lo;
-                        const c = v.hi * k.lo;
-                        return t.fits(at, @min(a, c), @max(a, c));
-                    },
-                    .div, .mod => {
-                        try t.int(at, x);
-                        try t.int(at, y);
-                        if (!t.intervals) return .{ .kind = .int };
-                        const k = y.lo;
-                        if (b.op == .mod) return t.fits(at, 0, @max(k - 1, 0));
-                        if (k <= 0) return t.fits(at, x.lo, x.hi);
-                        return t.fits(at, @divFloor(x.lo, k), @divFloor(x.hi, k));
-                    },
-                }
-            },
-            .cmp => |c| {
-                const x = vals[c.l];
-                const y = vals[c.r];
-                try t.operand(at, x);
-                try t.operand(at, y);
-                const ordered = c.op != .eq and c.op != .ne;
-                if (x.kind == .int and y.kind == .int) return .{ .kind = .cond };
-                if (x.kind == .text and y.kind == .text and !ordered) return .{ .kind = .cond };
-                if (x.kind.comparedOnly() and x.kind == y.kind) return .{ .kind = .cond };
-                if (x.kind.comparedOnly() and y.lit != null) {
-                    try t.floatBound(at, x.kind, y.lit.?.n);
-                    return .{ .kind = .cond };
-                }
-                if (y.kind.comparedOnly() and x.lit != null) {
-                    try t.floatBound(at, y.kind, x.lit.?.n);
-                    return .{ .kind = .cond };
-                }
-                return t.invalid(at, "these operands can't be compared", .{});
-            },
-            .in_range => |r| {
-                const x = vals[r.x];
-                const lo = vals[r.lo];
-                const hi = vals[r.hi];
-                try t.operand(at, x);
-                try t.operand(at, lo);
-                try t.operand(at, hi);
-                if (x.kind == .int and lo.kind == .int and hi.kind == .int) return .{ .kind = .cond };
-                if (x.kind.comparedOnly() and lo.lit != null and hi.lit != null) {
-                    try t.floatBound(at, x.kind, lo.lit.?.n);
-                    try t.floatBound(at, x.kind, hi.lit.?.n);
-                    return .{ .kind = .cond };
-                }
-                return t.invalid(at, "in a..b takes an integer and integer ends, or a compared-only number and number literals", .{});
-            },
-            .in_set => |s| {
-                const x = vals[s.x];
-                try t.operand(at, x);
-                for (s.items) |item| switch (x.kind) {
-                    .int => if (item.data != .int) return t.invalid(item.at, "a set compared with an integer holds number literals", .{}),
-                    .text => if (item.data != .str) return t.invalid(item.at, "a set compared with a text holds string literals", .{}),
-                    .n_int, .n_uint64, .n_decimal, .n_f32, .n_f64 => {
-                        if (item.data != .int) return t.invalid(item.at, "a set compared with a number holds number literals", .{});
-                        try t.floatBound(item.at, x.kind, item.data.int.n);
-                    },
-                    else => return t.invalid(at, "in {{…}} takes an integer, a text or a compared-only number", .{}),
-                };
-                return .{ .kind = .cond };
-            },
-            .@"if" => |f| {
-                try t.cond(at, vals[f.c]);
-                const a = vals[f.a];
-                const b = vals[f.b];
-                try t.operand(at, a);
-                try t.operand(at, b);
-                if (a.kind != b.kind or (a.kind != .int and a.kind != .cond)) return t.invalid(at, "if takes two integers or two conditions", .{});
-                if (a.kind == .cond) return .{ .kind = .cond };
-                if (!t.intervals) return .{ .kind = .int };
-                return t.fits(at, @min(a.lo, b.lo), @max(a.hi, b.hi));
-            },
-        }
-    }
-};
-
-// ── constants (capture ranges, §5.4) ─────────────────────────
-
-const CVal = union(enum) {
-    int: i64,
-    bool: bool,
-    text: []const u8,
-};
-
-const Const = struct {
-    l: *Loader,
-
-    const Val = CVal;
-
-    fn key(c: *Const, v: CVal, out: *std.ArrayList(u8)) Error!void {
-        const gpa = c.l.gpa;
-        switch (v) {
-            .int => |x| {
-                try out.append(gpa, 0);
-                try out.appendSlice(gpa, std.mem.asBytes(&x));
-            },
-            .bool => |x| try out.appendSlice(gpa, &.{ 1, @intFromBool(x) }),
-            .text => |x| {
-                try out.append(gpa, 2);
-                const len: u64 = x.len;
-                try out.appendSlice(gpa, std.mem.asBytes(&len));
-                try out.appendSlice(gpa, x);
-            },
-        }
-    }
-
-    fn callArgs(_: *Const, _: u32, _: []const CVal) Error!void {}
-
-    fn ret(_: *Const, _: Expr, _: u32, _: usize, result: CVal) Error!CVal {
-        return result;
-    }
-
-    fn node(c: *Const, func: ?u32, e: Expr, i: u32, vals: []const CVal, env: []const CVal) Error!CVal {
-        const n = e.nodes[i];
-        return switch (n.data) {
-            .num => |x| .{ .int = @intCast(x.value.?) },
-            .neglit => |x| .{ .int = -@as(i64, @intCast(x.value.?)) },
-            .str => |s| .{ .text = s },
-            .name => |name| env[paramIndex(c.l.fns.items[func.?].def, name).?],
-            .coalesce => unreachable,
-            .call => |call| switch (call.callee) {
-                .len => .{ .int = @intCast(codePoints(vals[call.args[0]].text)) },
-                else => unreachable,
-            },
-            .neg => |x| .{ .int = -vals[x].int },
-            .not => |x| .{ .bool = !vals[x].bool },
-            .paren => |x| vals[x],
-            .bin => |b| blk: {
-                const x = vals[b.l];
-                const y = vals[b.r];
-                break :blk switch (b.op) {
-                    .add => .{ .int = x.int + y.int },
-                    .sub => .{ .int = x.int - y.int },
-                    .mul => .{ .int = x.int * y.int },
-                    .div => .{ .int = @divFloor(x.int, y.int) },
-                    .mod => .{ .int = @mod(x.int, y.int) },
-                    .@"and" => .{ .bool = x.bool and y.bool },
-                    .@"or" => .{ .bool = x.bool or y.bool },
-                };
-            },
-            .cmp => |cm| blk: {
-                const x = vals[cm.l];
-                const y = vals[cm.r];
-                const ord = if (x == .int) std.math.order(x.int, y.int) else std.mem.order(u8, x.text, y.text);
-                break :blk .{ .bool = switch (cm.op) {
-                    .eq => ord == .eq,
-                    .ne => ord != .eq,
-                    .lt => ord == .lt,
-                    .le => ord != .gt,
-                    .gt => ord == .gt,
-                    .ge => ord != .lt,
-                } };
-            },
-            .in_range => |r| .{ .bool = vals[r.lo].int <= vals[r.x].int and vals[r.x].int <= vals[r.hi].int },
-            .in_set => |s| blk: {
-                const x = vals[s.x];
-                for (s.items) |item| switch (item.data) {
-                    .int => |li| if (x == .int and li.n.value != null) {
-                        const v: i128 = if (li.neg) -@as(i128, li.n.value.?) else li.n.value.?;
-                        if (v == x.int) break :blk .{ .bool = true };
-                    },
-                    .str => |str| if (x == .text and std.mem.eql(u8, str, x.text)) break :blk .{ .bool = true },
-                };
-                break :blk .{ .bool = false };
-            },
-            .@"if" => |f| if (vals[f.c].bool) vals[f.a] else vals[f.b],
-        };
-    }
-};
-
-// ── compiling conditions (eval.Program) ──────────────────────
-
-/// What a compiled expression is: its kind, the literal it was written as,
-/// and where its value is.
-const IVal = struct {
-    kind: Kind,
-    /// A number literal or a negative literal, as written.
-    lit: ?LitNum = null,
-    src: Src,
-
-    const Src = union(enum) {
-        /// An integer or a condition (0 or 1) known when the rule is
-        /// loaded: a literal or a folded expression.
-        konst: i64,
-        /// A register: an instruction's, or a constant's (`Inline.const_bit`).
-        reg: u32,
-        /// `has(x) or has(y) or …`: whether any capture of a mask of slots
-        /// took part.
-        present: u64,
-        /// A register or `present`: an `or` chain whose `has` terms are
-        /// gathered into one mask.
-        reg_or_present: struct { reg: u32, mask: u64 },
-        /// `x mod k`, compiled where it is used: compared with a constant,
-        /// one instruction.
-        mod: struct { x: u32, k: i64 },
-        text: eval.TextRef,
-        num: eval.NumRef,
-        bytes: u32,
-        /// A literal beyond 64 bits, compared only as written (§6.6).
-        none,
-    };
-
-    fn konst(kind: Kind, x: i64) IVal {
-        return .{ .kind = kind, .src = .{ .konst = x } };
-    }
-
-    fn known(v: IVal) ?i64 {
-        return if (v.src == .konst) v.src.konst else null;
-    }
-};
-
-const Inline = struct {
-    l: *Loader,
-    scope: *const Scope,
-    insts: std.ArrayList(eval.Inst) = .empty,
-    consts: std.ArrayList(i64) = .empty,
-    const_index: std.AutoHashMapUnmanaged(i64, u32) = .empty,
-    texts: std.ArrayList(eval.TextRef) = .empty,
-    nums: std.ArrayList(eval.NumRef) = .empty,
-    int_sets: std.ArrayList([]const i64) = .empty,
-    text_sets: std.ArrayList([]const []const u8) = .empty,
-    num_sets: std.ArrayList([]const eval.NumLit) = .empty,
-    loads: std.ArrayList(u32) = .empty,
-    load_index: std.AutoHashMapUnmanaged(u32, u32) = .empty,
-
-    const Val = IVal;
-    const Op = eval.Inst.Op;
-
-    /// Mark a constant's and a loaded capture's register while compiling;
-    /// once compiled, the constants come first, then the loaded captures,
-    /// then the instructions' registers (`relocate`).
-    const const_bit: u32 = 1 << 31;
-    const load_bit: u32 = 1 << 30;
-
-    fn deinit(c: *Inline) void {
-        c.const_index.deinit(c.l.gpa);
-        c.load_index.deinit(c.l.gpa);
-    }
-
-    /// The register of an integer capture's value, loaded before the
-    /// program runs (0 when it took no part: then only `has` reads it).
-    fn load(c: *Inline, slot: u32) Error!IVal {
-        const gop = try c.load_index.getOrPut(c.l.gpa, slot);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = @intCast(c.loads.items.len);
-            try c.loads.append(c.l.arena, slot);
-        }
-        return .{ .kind = .int, .src = .{ .reg = load_bit | gop.value_ptr.* } };
-    }
-
-    fn key(c: *Inline, v: IVal, out: *std.ArrayList(u8)) Error!void {
-        const gpa = c.l.gpa;
-        try out.append(gpa, @backingInt(v.src));
-        switch (v.src) {
-            .konst => |k| try out.appendSlice(gpa, std.mem.asBytes(&k)),
-            .reg, .bytes => |r| try out.appendSlice(gpa, std.mem.asBytes(&r)),
-            .present => |m| try out.appendSlice(gpa, std.mem.asBytes(&m)),
-            .reg_or_present => |rp| {
-                try out.appendSlice(gpa, std.mem.asBytes(&rp.reg));
-                try out.appendSlice(gpa, std.mem.asBytes(&rp.mask));
-            },
-            .mod => |m| {
-                try out.appendSlice(gpa, std.mem.asBytes(&m.x));
-                try out.appendSlice(gpa, std.mem.asBytes(&m.k));
-            },
-            .text => |t| {
-                try out.append(gpa, @backingInt(t));
-                switch (t) {
-                    .lit => |s| try appendText(gpa, out, s),
-                    .binder => |b| try out.appendSlice(gpa, std.mem.asBytes(&b)),
-                    .capture => |cap| {
-                        try out.appendSlice(gpa, std.mem.asBytes(&cap.slot));
-                        try out.append(gpa, @intFromBool(cap.default != null));
-                        if (cap.default) |d| try appendText(gpa, out, d);
-                    },
-                }
-            },
-            .num => |n| switch (n) {
-                .binder => |b| try out.appendSlice(gpa, std.mem.asBytes(&b)),
-                .lit => |lit| {
-                    try out.append(gpa, @intFromBool(lit.neg));
-                    try appendText(gpa, out, lit.digits);
-                },
-            },
-            .none => try appendText(gpa, out, v.lit.?.n.digits),
-        }
-    }
-
-    fn appendText(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Error!void {
-        const len: u64 = s.len;
-        try out.appendSlice(gpa, std.mem.asBytes(&len));
-        try out.appendSlice(gpa, s);
-    }
-
-    fn callArgs(_: *Inline, _: u32, _: []const IVal) Error!void {}
-
-    /// A call's value is never a literal (§6.2).
-    fn ret(_: *Inline, _: Expr, _: u32, _: usize, result: IVal) Error!IVal {
-        return .{ .kind = result.kind, .src = result.src };
-    }
-
-    fn emit(c: *Inline, inst: eval.Inst, kind: Kind) Error!IVal {
-        try c.insts.append(c.l.arena, inst);
-        return .{ .kind = kind, .src = .{ .reg = @intCast(c.insts.items.len - 1) } };
-    }
-
-    /// The register of an integer or a condition.
-    fn reg(c: *Inline, v: IVal) Error!u32 {
-        return switch (v.src) {
-            .reg => |r| r,
-            .konst => |k| blk: {
-                const gop = try c.const_index.getOrPut(c.l.gpa, k);
-                if (!gop.found_existing) {
-                    gop.value_ptr.* = @intCast(c.consts.items.len);
-                    try c.consts.append(c.l.arena, k);
-                }
-                break :blk const_bit | gop.value_ptr.*;
-            },
-            .present => |m| (try c.emit(.{ .op = .has_any, .a = @truncate(m), .b = @intCast(m >> 32) }, .cond)).src.reg,
-            .reg_or_present => |rp| (try c.emit(.{ .op = .@"or", .a = rp.reg, .b = try c.reg(.{ .kind = .cond, .src = .{ .present = rp.mask } }) }, .cond)).src.reg,
-            .mod => |m| (try c.emit(.{ .op = .mod, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)) }, .int)).src.reg,
-            else => unreachable,
-        };
-    }
-
-    fn add(c: *Inline, comptime T: type, list: *std.ArrayList(T), x: T) Error!u32 {
-        try list.append(c.l.arena, x);
-        return @intCast(list.items.len - 1);
-    }
-
-    fn text(c: *Inline, v: IVal) Error!u32 {
-        return c.add(eval.TextRef, &c.texts, v.src.text);
-    }
-
-    fn numLit(lit: LitNum) eval.NumLit {
-        const x: f64 = if (lit.n.value) |val| @floatFromInt(val) else std.math.inf(f64);
-        return .{ .neg = lit.neg, .digits = lit.n.digits, .float = if (lit.neg) -x else x };
-    }
-
-    /// A compared-only operand: a binder's argument or a literal as written.
-    fn num(c: *Inline, v: IVal) Error!u32 {
-        return c.add(eval.NumRef, &c.nums, if (v.src == .num) v.src.num else .{ .lit = numLit(v.lit.?) });
-    }
-
-    fn node(c: *Inline, func: ?u32, e: Expr, i: u32, vals: []const IVal, env: []const IVal) Error!IVal {
-        const n = e.nodes[i];
-        switch (n.data) {
-            .num, .neglit => |x| {
-                const neg = n.data == .neglit;
-                const lit: LitNum = .{ .neg = neg, .n = x };
-                if (!x.fitsI64()) return .{ .kind = .int, .lit = lit, .src = .none };
-                var r = IVal.konst(.int, litValue(lit));
-                r.lit = lit;
-                return r;
-            },
-            .str => |s| return .{ .kind = .text, .src = .{ .text = .{ .lit = s } } },
-            .name => |name| {
-                if (func) |fi| return env[paramIndex(c.l.fns.items[fi].def, name).?];
-                const b = c.scope.get(name).?;
-                switch (b.source) {
-                    .binder => |slot| return switch (b.kind) {
-                        .int => c.emit(.{ .op = .binder, .a = slot }, .int),
-                        .text => .{ .kind = .text, .src = .{ .text = .{ .binder = slot } } },
-                        .bytes => .{ .kind = .bytes, .src = .{ .bytes = slot } },
-                        else => .{ .kind = b.kind, .src = .{ .num = .{ .binder = slot } } },
-                    },
-                    .capture => |cap| return switch (b.kind) {
-                        .int => c.load(cap.slot),
-                        else => .{ .kind = .text, .src = .{ .text = .{ .capture = .{ .slot = cap.slot, .default = null } } } },
-                    },
-                }
-            },
-            .coalesce => |co| {
-                const b = c.scope.get(co.name).?;
-                const slot = b.source.capture.slot;
-                return switch (co.lit.data) {
-                    .int => |li| c.emit(.{ .op = .capture_or, .a = slot, .b = try c.reg(IVal.konst(.int, litValue(.{ .neg = li.neg, .n = li.n }))) }, .int),
-                    .str => |s| .{ .kind = .text, .src = .{ .text = .{ .capture = .{ .slot = slot, .default = s } } } },
-                };
-            },
-            .call => |call| switch (call.callee) {
-                .len => {
-                    const x = vals[call.args[0]];
-                    return switch (x.src) {
-                        .text => |t| if (t == .lit) IVal.konst(.int, @intCast(codePoints(t.lit))) else c.emit(.{ .op = .len, .a = try c.text(x) }, .int),
-                        .bytes => |b| c.emit(.{ .op = .len_bytes, .a = b }, .int),
-                        else => unreachable,
-                    };
-                },
-                .has => {
-                    const slot = c.scope.get(e.nodes[call.args[0]].data.name).?.source.capture.slot;
-                    if (slot < 64) return .{ .kind = .cond, .src = .{ .present = @as(u64, 1) << @intCast(slot) } };
-                    return c.emit(.{ .op = .has, .a = slot }, .cond);
                 },
                 .user => unreachable,
             },
             .neg => |x| {
-                if (vals[x].known()) |k| return IVal.konst(.int, -k);
-                return c.emit(.{ .op = .neg, .a = try c.reg(vals[x]) }, .int);
+                try k.int(at, values[x]);
+                return .{ .kind = .int };
             },
             .not => |x| {
-                if (vals[x].known()) |k| return IVal.konst(.cond, @intFromBool(k == 0));
-                return c.emit(.{ .op = .not, .a = try c.reg(vals[x]) }, .cond);
+                try k.cond(at, values[x]);
+                return .{ .kind = .cond };
             },
-            .paren => |x| return .{ .kind = vals[x].kind, .src = vals[x].src },
-            .bin => |b| return c.binary(b.op, vals[b.l], vals[b.r]),
-            .cmp => |cm| {
-                const x = vals[cm.l];
-                const y = vals[cm.r];
-                const kind = if (x.kind.comparedOnly()) x.kind else if (y.kind.comparedOnly()) y.kind else x.kind;
-                if (kind.comparedOnly()) return c.emit(.{ .op = .cmp_num, .cmp = cm.op, .kind = kind, .a = try c.num(x), .b = try c.num(y) }, .cond);
-                if (kind == .text) return c.emit(.{ .op = .cmp_text, .cmp = cm.op, .a = try c.text(x), .b = try c.text(y) }, .cond);
-                if (x.known() != null and y.known() != null) return IVal.konst(.cond, @intFromBool(eval.compare(cm.op, std.math.order(x.known().?, y.known().?))));
-                if (cm.op == .eq or cm.op == .ne) {
-                    if (try c.modCompared(cm.op, x, y)) |v| return v;
-                    if (try c.modCompared(cm.op, y, x)) |v| return v;
+            .paren => |x| return .{ .kind = values[x].kind, .absent = values[x].absent },
+            .bin => |x| {
+                if (x.op == .@"and" or x.op == .@"or") {
+                    try k.cond(at, values[x.l]);
+                    try k.cond(at, values[x.r]);
+                    return .{ .kind = .cond };
                 }
-                const op: Op = switch (cm.op) {
-                    .eq => .eq,
-                    .ne => .ne,
-                    .lt => .lt,
-                    .le => .le,
-                    .gt => .gt,
-                    .ge => .ge,
+                try k.int(at, values[x.l]);
+                try k.int(at, values[x.r]);
+                return .{ .kind = .int };
+            },
+            .cmp => |c| {
+                const x = values[c.l];
+                const y = values[c.r];
+                try k.present(at, x);
+                try k.present(at, y);
+                if (x.kind == y.kind and (x.kind == .int or x.kind.comparedOnly())) return .{ .kind = .cond };
+                if (x.kind == .text and y.kind == .text) {
+                    if (c.op == .eq or c.op == .ne) return .{ .kind = .cond };
+                    return k.invalid(at, "texts are only compared with == and !=", .{});
+                }
+                inline for (.{ .{ x, y, c.r }, .{ y, x, c.l } }) |p| if (p[0].kind.comparedOnly()) if (p[1].literal) |lit| {
+                    try k.compared(at, p[0].kind, lit);
+                    body.exempt[p[2]] = true;
+                    return .{ .kind = .cond };
                 };
-                return c.emit(.{ .op = op, .a = try c.reg(x), .b = try c.reg(y) }, .cond);
+                if (x.kind == .fraction or y.kind == .fraction) return k.fraction(at);
+                return k.invalid(at, "{s} and {s} can't be compared", .{ x.kind.shown(), y.kind.shown() });
             },
             .in_range => |r| {
-                const x = vals[r.x];
-                const lo = vals[r.lo];
-                const hi = vals[r.hi];
-                if (x.kind.comparedOnly()) return c.emit(.{ .op = .in_range_num, .kind = x.kind, .a = try c.num(x), .b = try c.num(lo), .c = try c.num(hi) }, .cond);
-                if (x.known() != null and lo.known() != null and hi.known() != null) {
-                    return IVal.konst(.cond, @intFromBool(lo.known().? <= x.known().? and x.known().? <= hi.known().?));
+                const x = values[r.x];
+                try k.present(at, x);
+                if (x.kind.comparedOnly()) {
+                    for ([_]u32{ r.lo, r.hi }) |end| {
+                        const lit = values[end].literal orelse return k.invalid(at, "the ends of a range for {s} are number literals", .{x.kind.shown()});
+                        try k.compared(at, x.kind, lit);
+                        body.exempt[end] = true;
+                    }
+                    return .{ .kind = .cond };
                 }
-                return c.emit(.{ .op = .in_range, .a = try c.reg(x), .b = try c.reg(lo), .c = try c.reg(hi) }, .cond);
+                try k.int(at, x);
+                try k.int(at, values[r.lo]);
+                try k.int(at, values[r.hi]);
+                return .{ .kind = .cond };
             },
             .in_set => |s| {
-                const x = vals[s.x];
-                const arena = c.l.arena;
-                switch (x.kind) {
-                    .int => {
-                        var ints: std.ArrayList(i64) = .empty;
-                        // A literal beyond 64 bits matches no integer (§6.5).
-                        for (s.items) |item| if (item.data.int.n.fitsI64()) try ints.append(arena, litValue(.{ .neg = item.data.int.neg, .n = item.data.int.n }));
-                        if (x.known()) |k| return IVal.konst(.cond, @intFromBool(std.mem.indexOfScalar(i64, ints.items, k) != null));
-                        return c.emit(.{ .op = .in_set, .a = try c.reg(x), .b = try c.add([]const i64, &c.int_sets, ints.items) }, .cond);
-                    },
-                    .text => {
-                        const texts = try arena.alloc([]const u8, s.items.len);
-                        for (s.items, texts) |item, *t| t.* = item.data.str;
-                        return c.emit(.{ .op = .in_set_text, .a = try c.text(x), .b = try c.add([]const []const u8, &c.text_sets, texts) }, .cond);
-                    },
-                    else => {
-                        const nums = try arena.alloc(eval.NumLit, s.items.len);
-                        for (s.items, nums) |item, *o| o.* = numLit(.{ .neg = item.data.int.neg, .n = item.data.int.n });
-                        return c.emit(.{ .op = .in_set_num, .kind = x.kind, .a = try c.num(x), .b = try c.add([]const eval.NumLit, &c.num_sets, nums) }, .cond);
-                    },
+                const x = values[s.x];
+                try k.present(at, x);
+                if (x.kind != .int and x.kind != .text and !x.kind.comparedOnly()) return k.invalid(at, "in {{…}} takes an integer, a text or a compared-only number, not {s}", .{x.kind.shown()});
+                for (s.items) |item| {
+                    if ((item.data == .str) != (x.kind == .text)) return k.invalid(item.at, "a set that {s} is looked up in holds {s} literals", .{ x.kind.shown(), if (x.kind == .text) "string" else "number" });
+                    if (x.kind == .text) continue;
+                    if (x.kind == .int and item.data.num.n.fraction) return k.fraction(item.at);
+                    if (x.kind != .int) try k.compared(item.at, x.kind, item.data.num.n);
                 }
+                return .{ .kind = .cond };
             },
-            .@"if" => |f| {
-                const a = vals[f.a];
-                const b = vals[f.b];
-                if (vals[f.c].known()) |k| {
-                    const pick = if (k != 0) a else b;
-                    return .{ .kind = a.kind, .src = pick.src };
-                }
-                return c.emit(.{ .op = .@"if", .a = try c.reg(vals[f.c]), .b = try c.reg(a), .c = try c.reg(b) }, a.kind);
+            .@"if" => |x| {
+                try k.cond(at, values[x.c]);
+                const p = values[x.a];
+                const q = values[x.b];
+                try k.present(at, p);
+                try k.present(at, q);
+                if (p.kind == .fraction or q.kind == .fraction) return k.fraction(at);
+                if (p.kind != q.kind or (p.kind != .int and p.kind != .cond)) return k.invalid(at, "if takes two integers or two conditions", .{});
+                return .{ .kind = p.kind };
             },
-        }
-    }
-
-    /// An arithmetic or logical operator, folded when its operands are
-    /// known (no operation is partial, §9.4, and every result fits, §6.5).
-    fn binary(c: *Inline, op: syntax.BinOp, x: IVal, y: IVal) Error!IVal {
-        switch (op) {
-            .add, .sub => {
-                if (x.known() != null and y.known() != null) {
-                    return IVal.konst(.int, if (op == .add) x.known().? + y.known().? else x.known().? - y.known().?);
-                }
-                return c.emit(.{ .op = if (op == .add) .add else .sub, .a = try c.reg(x), .b = try c.reg(y) }, .int);
-            },
-            .mul => {
-                // One operand is a literal (§6.2).
-                const k = if (x.lit != null) x else y;
-                const v = if (x.lit != null) y else x;
-                const factor = litValue(k.lit.?);
-                if (v.known()) |a| return IVal.konst(.int, a * factor);
-                return c.emit(.{ .op = .mul, .a = try c.reg(v), .b = try c.reg(IVal.konst(.int, factor)) }, .int);
-            },
-            .div, .mod => {
-                const k = litValue(y.lit.?);
-                if (x.known()) |a| return IVal.konst(.int, if (op == .div) @divFloor(a, k) else @mod(a, k));
-                if (op == .mod) return .{ .kind = .int, .src = .{ .mod = .{ .x = try c.reg(x), .k = k } } };
-                return c.emit(.{ .op = .div, .a = try c.reg(x), .b = try c.reg(IVal.konst(.int, k)) }, .int);
-            },
-            .@"and", .@"or" => {
-                // A known side decides, or leaves the other (§9.4: both
-                // sides may be evaluated or not).
-                if (op == .@"or") {
-                    if (try c.orPresent(x, y)) |v| return v;
-                    if (try c.orPresent(y, x)) |v| return v;
-                }
-                const decides: i64 = if (op == .@"and") 0 else 1;
-                if (x.known()) |a| return if (a == decides) IVal.konst(.cond, decides) else .{ .kind = .cond, .src = y.src };
-                if (y.known()) |b| return if (b == decides) IVal.konst(.cond, decides) else .{ .kind = .cond, .src = x.src };
-                return c.emit(.{ .op = if (op == .@"and") .@"and" else .@"or", .a = try c.reg(x), .b = try c.reg(y) }, .cond);
-            },
-        }
-    }
-
-    /// `x mod k == n` or `!=` with `n` known: one instruction.
-    fn modCompared(c: *Inline, op: syntax.CmpOp, x: IVal, y: IVal) Error!?IVal {
-        if (x.src != .mod) return null;
-        const n = y.known() orelse return null;
-        const m = x.src.mod;
-        return try c.emit(.{ .op = if (op == .eq) .mod_eq else .mod_ne, .a = m.x, .b = try c.reg(IVal.konst(.int, m.k)), .c = try c.reg(IVal.konst(.int, n)) }, .cond);
-    }
-
-    /// `x or y` with `y` a mask of `has` terms: the masks gathered.
-    fn orPresent(c: *Inline, x: IVal, y: IVal) Error!?IVal {
-        if (y.src != .present) return null;
-        const mask = y.src.present;
-        return .{ .kind = .cond, .src = switch (x.src) {
-            .present => |m| .{ .present = m | mask },
-            .reg_or_present => |rp| .{ .reg_or_present = .{ .reg = rp.reg, .mask = rp.mask | mask } },
-            .konst => return null,
-            else => .{ .reg_or_present = .{ .reg = try c.reg(x), .mask = mask } },
-        } };
-    }
-
-    fn litValue(lit: LitNum) i64 {
-        const v: i64 = @intCast(lit.n.value.?);
-        return if (lit.neg) -v else v;
-    }
-
-    /// Gives every register its place: the constants first, then the
-    /// instructions'.
-    fn relocate(c: *Inline, r: u32) u32 {
-        const consts: u32 = @intCast(c.consts.items.len);
-        if (r & const_bit != 0) return r & ~const_bit;
-        if (r & load_bit != 0) return consts + (r & ~load_bit);
-        return consts + @as(u32, @intCast(c.loads.items.len)) + r;
-    }
-
-    fn relocateAll(c: *Inline) void {
-        for (c.insts.items) |*inst| {
-            const regs = inst.op.registers();
-            if (regs[0]) inst.a = c.relocate(inst.a);
-            if (regs[1]) inst.b = c.relocate(inst.b);
-            if (regs[2]) inst.c = c.relocate(inst.c);
         }
     }
 };
 
-/// A condition to compile: its expression, its calls' callees and its
-/// message.
-const Source = struct {
-    expr: Expr,
-    callees: []const u32,
-    otherwise: ?[]const u8,
-};
+// ── programs (rules.md §7.2) ─────────────────────────────────
 
-/// The program of conditions that follow each other, their functions
-/// inlined (identical calls of one condition shared) and their constants
-/// folded.
-fn compileConds(l: *Loader, sources: []const Source, scope: *const Scope) Error!eval.Program {
-    var c: Inline = .{ .l = l, .scope = scope };
-    defer c.deinit();
-    const conds = try l.arena.alloc(eval.Cond, sources.len);
-    for (sources, conds) |src, *cond| {
-        const root = try runInterp(Inline, &c, l, src.expr, src.callees);
-        var nan: std.ArrayList(u32) = .empty;
-        for (src.expr.nodes) |n| if (n.data == .name) {
-            const b = scope.get(n.data.name) orelse continue;
-            if (b.source == .binder and b.kind.float()) {
-                if (std.mem.indexOfScalar(u32, nan.items, b.source.binder) == null) try nan.append(l.arena, b.source.binder);
-            }
-        };
-        cond.* = .{ .reg = try c.reg(root), .otherwise = src.otherwise, .nan_binders = nan.items };
-    }
-    c.relocateAll();
-    for (conds) |*cond| cond.reg = c.relocate(cond.reg);
-    try c.insts.append(l.arena, .{ .op = .end });
-    return .{
-        .consts = c.consts.items,
-        .loads = c.loads.items,
-        .insts = c.insts.items,
-        .texts = c.texts.items,
-        .nums = c.nums.items,
-        .int_sets = c.int_sets.items,
-        .text_sets = c.text_sets.items,
-        .num_sets = c.num_sets.items,
-        .conds = conds,
+/// The program of the conditions of a clause or a named pattern, or of one
+/// end of a capture's range, while it is built: equal operations are one,
+/// and each distinct call is compiled once, its entries counted first.
+const Programs = struct {
+    l: *Loader,
+    scope: *const Scope,
+    slots: *const Slots,
+    nodes: std.ArrayList(Node) = .empty,
+    index: std.AutoHashMapUnmanaged(Key, u32) = .empty,
+    calls: std.HashMapUnmanaged([]const u32, u32, Loader.SetContext, 80) = .empty,
+    conds: std.ArrayList(struct { root: u32, otherwise: ?[]const u8, floats: []const u32 }) = .empty,
+    roots: std.AutoHashMapUnmanaged(u32, void) = .empty,
+    /// A literal beyond 64 bits used as an integer, found while building,
+    /// reported in the step of intervals.
+    unfit: ?struct { at: u32, digits: []const u8 } = null,
+    /// By node, once the conditions are read (`need`): the condition that
+    /// needs it first, plus 1; 0 if none does.
+    needed: []u32 = &.{},
+
+    const Value = u32;
+
+    const Op = enum(u8) {
+        // Values of their own: `a` is the literal's number, or the slot.
+        num,
+        str,
+        binder,
+        capture,
+        // Operations.
+        neg,
+        not,
+        add,
+        sub,
+        mul,
+        div,
+        mod,
+        @"and",
+        @"or",
+        @"if",
+        eq,
+        ne,
+        lt,
+        le,
+        gt,
+        ge,
+        in_range,
+        in_set,
+        len,
+        has,
+        default,
+
+        fn isValue(op: Op) bool {
+            return @backingInt(op) <= @backingInt(Op.capture);
+        }
+
+        fn comparison(op: Op) ?syntax.CmpOp {
+            return switch (op) {
+                .eq => .eq,
+                .ne => .ne,
+                .lt => .lt,
+                .le => .le,
+                .gt => .gt,
+                .ge => .ge,
+                else => null,
+            };
+        }
     };
+
+    const Key = struct { op: Op, a: u32 = 0, b: u32 = 0, c: u32 = 0 };
+
+    const Node = struct {
+        key: Key,
+        /// The kind of its value.
+        kind: Kind,
+        at: u32,
+        range: Interval = .{},
+
+        /// Which of `a`, `b`, `c` are nodes.
+        fn operands(n: *const Node) []const u32 {
+            const all: *const [3]u32 = @ptrCast(&n.key.a);
+            return switch (n.key.op) {
+                .num, .str, .binder, .capture, .has, .default => all[0..0],
+                .neg, .not, .len, .in_set => all[0..1],
+                .@"if", .in_range => all[0..3],
+                else => all[0..2],
+            };
+        }
+    };
+
+    fn add(p: *Programs, key: Key, kind: Kind, at: u32) Error!u32 {
+        const gop = try p.index.getOrPut(p.l.temp, key);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = @intCast(p.nodes.items.len);
+            try p.nodes.append(p.l.temp, .{ .key = key, .kind = kind, .at = at });
+        }
+        return gop.value_ptr.*;
+    }
+
+    fn compile(p: *Programs, body: *const Body) Error!u32 {
+        return walk(Programs, p, p.l, body);
+    }
+
+    /// Adds a condition; false when one before it has the same result, so
+    /// that it takes no work of its own (its floats would, §7.4).
+    fn condition(p: *Programs, body: *const Body, c: syntax.Cond, floats: []const u32) Error!bool {
+        const root = try p.compile(body);
+        const gop = try p.roots.getOrPut(p.l.temp, root);
+        if (gop.found_existing and floats.len == 0) return false;
+        try p.conds.append(p.l.temp, .{ .root = root, .otherwise = c.otherwise, .floats = floats });
+        return true;
+    }
+
+    pub fn known(p: *Programs, at: u32, callee: u32, args: []const u32) Error!?u32 {
+        const key = try p.l.temp.alloc(u32, args.len + 1);
+        key[0] = callee;
+        @memcpy(key[1..], args);
+        if (p.calls.getContext(key, .{ .seed = @intFromPtr(p.l) })) |found| return found;
+        try p.l.charge(at, p.l.fns.items[callee].body.entries, 0);
+        return null;
+    }
+
+    pub fn entered(p: *Programs, callee: u32, args: []const u32, value: u32) Error!u32 {
+        const key = try p.l.temp.alloc(u32, args.len + 1);
+        key[0] = callee;
+        @memcpy(key[1..], args);
+        try p.calls.putContext(p.l.temp, key, value, .{ .seed = @intFromPtr(p.l) });
+        return value;
+    }
+
+    pub fn node(p: *Programs, in_function: bool, body: *const Body, i: usize, values: []const u32, args: []const u32) Error!u32 {
+        const n = &body.nodes[i];
+        const ref = body.refs[i];
+        switch (n.data) {
+            .num, .neglit => |x| {
+                if (!body.exempt[i]) p.fits(n.at, x);
+                return p.add(.{ .op = .num, .a = ref }, .int, n.at);
+            },
+            .str => return p.add(.{ .op = .str, .a = ref }, .text, n.at),
+            .name => |name| {
+                if (in_function) return args[ref];
+                const b = p.scope.get(name).?;
+                return switch (b.source) {
+                    .binder => |slot| p.add(.{ .op = .binder, .a = slot }, b.kind, n.at),
+                    .capture => |c| p.add(.{ .op = .capture, .a = c.slot }, b.kind, n.at),
+                };
+            },
+            .coalesce => |c| {
+                const b = p.scope.get(c.name).?;
+                if (c.lit.data == .num) p.fits(c.lit.at, c.lit.data.num.n);
+                return p.add(.{ .op = .default, .a = b.source.capture.slot, .b = ref }, b.kind, n.at);
+            },
+            .call => |c| switch (c.callee) {
+                .len => return p.add(.{ .op = .len, .a = values[c.args[0]] }, .int, n.at),
+                .has => return p.add(.{ .op = .has, .a = p.scope.get(body.nodes[c.args[0]].data.name).?.source.capture.slot }, .cond, n.at),
+                .user => unreachable,
+            },
+            .neg => |x| return p.add(.{ .op = .neg, .a = values[x] }, .int, n.at),
+            .not => |x| return p.add(.{ .op = .not, .a = values[x] }, .cond, n.at),
+            .paren => |x| return values[x],
+            .bin => |x| return p.add(.{ .op = switch (x.op) {
+                inline else => |op| @field(Op, @tagName(op)),
+            }, .a = values[x.l], .b = values[x.r] }, if (x.op == .@"and" or x.op == .@"or") .cond else .int, n.at),
+            .cmp => |x| return p.add(.{ .op = switch (x.op) {
+                inline else => |op| @field(Op, @tagName(op)),
+            }, .a = values[x.l], .b = values[x.r] }, .cond, n.at),
+            .in_range => |x| return p.add(.{ .op = .in_range, .a = values[x.x], .b = values[x.lo], .c = values[x.hi] }, .cond, n.at),
+            .in_set => |x| return p.add(.{ .op = .in_set, .a = values[x.x], .b = ref }, .cond, n.at),
+            .@"if" => |x| return p.add(.{ .op = .@"if", .a = values[x.c], .b = values[x.a], .c = values[x.b] }, p.nodes.items[values[x.a]].kind, n.at),
+        }
+    }
+
+    fn fits(p: *Programs, at: u32, n: Num) void {
+        if (p.unfit == null and !n.fitsI64()) p.unfit = .{ .at = at, .digits = n.digits };
+    }
+
+    // ── what the conditions need ─────────────────────────────
+
+    /// Marks the operations that the conditions' results need, and sums
+    /// their count (§7.4).
+    fn operations(p: *Programs) Error!u64 {
+        const a = p.l.temp;
+        p.needed = try a.alloc(u32, p.nodes.items.len);
+        @memset(p.needed, 0);
+        var count: u64 = 0;
+        var work: std.ArrayList(u32) = .empty;
+        for (p.conds.items, 1..) |c, which| {
+            try work.append(a, c.root);
+            while (work.pop()) |i| {
+                if (p.needed[i] != 0) continue;
+                p.needed[i] = @intCast(which);
+                const n = &p.nodes.items[i];
+                if (n.key.op.isValue()) continue;
+                count +|= if (n.key.op == .in_set) lookupCost(p.l.sets.items[n.key.b].len) else 1;
+                try work.appendSlice(a, n.operands());
+            }
+        }
+        return count;
+    }
+
+    // ── intervals (§6.5) ─────────────────────────────────────
+
+    /// The 64-bit check: every integer operation, needed or not, gets its
+    /// interval, which lies within 64 bits.
+    fn checkIntervals(p: *Programs) Error!void {
+        const l = p.l;
+        if (p.unfit) |x| return l.invalid(x.at, "{f} is beyond the 64-bit integers", .{errors.quoted(x.digits)});
+        const nodes = p.nodes.items;
+        for (nodes) |*n| {
+            if (n.kind != .int) continue;
+            const k = n.key;
+            const A = struct {
+                fn of(list: []const Node, i: u32) Interval {
+                    return list[i].range;
+                }
+            };
+            n.range = switch (k.op) {
+                .num => blk: {
+                    const x = l.literals.items[k.a - 1].num;
+                    // Another's literal of the same value, or one compared
+                    // with a compared-only number, may not fit: no operation
+                    // takes it as an integer.
+                    const v: i128 = x.n.value orelse 0;
+                    break :blk if (x.neg) .{ .lo = -v, .hi = -v } else .{ .lo = v, .hi = v };
+                },
+                .binder => p.slots.binders.items[k.a].range,
+                .capture => p.slots.captures.items[k.a].range,
+                .default => blk: {
+                    const x = l.literals.items[k.b - 1].num;
+                    const v: i128 = if (x.neg) -@as(i128, x.n.value.?) else x.n.value.?;
+                    const r = p.slots.captures.items[k.a].range;
+                    break :blk .{ .lo = @min(r.lo, v), .hi = @max(r.hi, v) };
+                },
+                .len => .{ .lo = 0, .hi = eval.len_max },
+                .neg => .{ .lo = -A.of(nodes, k.a).hi, .hi = -A.of(nodes, k.a).lo },
+                .add => .{ .lo = A.of(nodes, k.a).lo + A.of(nodes, k.b).lo, .hi = A.of(nodes, k.a).hi + A.of(nodes, k.b).hi },
+                .sub => .{ .lo = A.of(nodes, k.a).lo - A.of(nodes, k.b).hi, .hi = A.of(nodes, k.a).hi - A.of(nodes, k.b).lo },
+                .mul => blk: {
+                    // One of them is a literal, a point.
+                    const x = A.of(nodes, k.a);
+                    const y = A.of(nodes, k.b);
+                    const u = x.lo * y.lo;
+                    const v = x.hi * y.hi;
+                    break :blk .{ .lo = @min(u, v), .hi = @max(u, v) };
+                },
+                .div => .{ .lo = @divFloor(A.of(nodes, k.a).lo, A.of(nodes, k.b).lo), .hi = @divFloor(A.of(nodes, k.a).hi, A.of(nodes, k.b).lo) },
+                .mod => .{ .lo = 0, .hi = A.of(nodes, k.b).lo - 1 },
+                .@"if" => .{ .lo = @min(A.of(nodes, k.b).lo, A.of(nodes, k.c).lo), .hi = @max(A.of(nodes, k.b).hi, A.of(nodes, k.c).hi) },
+                else => unreachable,
+            };
+            if (k.op == .num) continue;
+            if (n.range.lo < std.math.minInt(i64) or n.range.hi > std.math.maxInt(i64)) return l.invalid(n.at, "the expression may leave the 64-bit integers ({d}..{d})", .{ n.range.lo, n.range.hi });
+        }
+    }
+
+    /// The value of a constant integer expression, after its 64-bit check.
+    fn constant(p: *Programs) Error!i64 {
+        try p.checkIntervals();
+        const values = try p.l.temp.alloc(i64, p.nodes.items.len);
+        for (p.nodes.items, values) |*n, *v| {
+            const k = n.key;
+            v.* = switch (k.op) {
+                .num => p.number(k.a),
+                .str => 0,
+                .binder, .capture, .has, .default => unreachable,
+                .neg => -values[k.a],
+                .not => 1 - values[k.a],
+                .add => values[k.a] + values[k.b],
+                .sub => values[k.a] - values[k.b],
+                .mul => values[k.a] * values[k.b],
+                .div => @divFloor(values[k.a], values[k.b]),
+                .mod => @mod(values[k.a], values[k.b]),
+                .@"and" => values[k.a] & values[k.b],
+                .@"or" => values[k.a] | values[k.b],
+                .@"if" => if (values[k.a] != 0) values[k.b] else values[k.c],
+                .in_range => @intFromBool(values[k.b] <= values[k.a] and values[k.a] <= values[k.c]),
+                .len => @intCast(p.l.literals.items[p.nodes.items[k.a].key.a - 1].str.chars.?),
+                .in_set => @intFromBool(p.literalInSet(k, values[k.a])),
+                .eq, .ne, .lt, .le, .gt, .ge => if (p.nodes.items[k.a].kind == .text)
+                    @intFromBool((p.nodes.items[k.a].key.a == p.nodes.items[k.b].key.a) == (k.op == .eq))
+                else
+                    @intFromBool(eval.compare(k.op.comparison().?, std.math.order(values[k.a], values[k.b]))),
+            };
+        }
+        return values[values.len - 1];
+    }
+
+    fn literalInSet(p: *Programs, k: Key, value: i64) bool {
+        const x = &p.nodes.items[k.a];
+        for (p.l.sets.items[k.b]) |id| {
+            if (if (x.kind == .text) id == x.key.a else p.integer(id) == value) return true;
+        }
+        return false;
+    }
+
+    /// A number literal's value as a 64-bit integer.
+    fn integer(p: *Programs, id: u32) ?i64 {
+        const x = p.l.literals.items[id - 1].num;
+        const v: i128 = x.n.value orelse return null;
+        return std.math.cast(i64, if (x.neg) -v else v);
+    }
+
+    fn number(p: *Programs, id: u32) i64 {
+        return p.integer(id) orelse 0;
+    }
+
+    // ── the finished program ─────────────────────────────────
+
+    const Finished = struct {
+        program: eval.Program,
+        operations: u64,
+        /// The steps for each character of the argument whose captures a
+        /// named pattern's conditions read (§7.5).
+        capture_steps: u64,
+        /// The arguments its operations take.
+        binders: []const bool,
+    };
+
+    /// The program the conditions run, in `arena`: only what they need, each
+    /// operation with the first condition that needs it. Writes which
+    /// captures it reads, and the steps it takes for each character of each
+    /// argument (§7.5).
+    fn finish(p: *Programs, captures: []bool, steps: []u64) Error!Finished {
+        const l = p.l;
+        const nodes = p.nodes.items;
+        const count = if (p.needed.len == nodes.len) 0 else try p.operations();
+        @memset(captures, false);
+        @memset(steps, 0);
+        const binders = try l.temp.alloc(bool, p.slots.binders.items.len);
+        @memset(binders, false);
+        var capture_steps: u64 = 0;
+        // The operations of each condition, in the order they were made.
+        const order = try l.temp.alloc(u32, nodes.len);
+        for (order, 0..) |*o, i| o.* = @intCast(i);
+        std.mem.sort(u32, order, p.needed, struct {
+            fn before(needed: []const u32, x: u32, y: u32) bool {
+                return if (needed[x] != needed[y]) needed[x] < needed[y] else x < y;
+            }
+        }.before);
+        var emit: Emit = .{ .p = p, .registers = try l.temp.alloc(u32, nodes.len) };
+        const conds = try l.arena.alloc(eval.Cond, p.conds.items.len);
+        var done: u32 = 1;
+        for (order) |i| {
+            const n = &nodes[i];
+            if (p.needed[i] == 0) continue;
+            while (done < p.needed[i]) : (done += 1) conds[done - 1].end = @intCast(emit.ops.items.len);
+            switch (n.key.op) {
+                .num, .str => {},
+                .binder => binders[n.key.a] = true,
+                .capture => captures[n.key.a] = true,
+                else => {
+                    if (n.key.op == .has or n.key.op == .default) captures[n.key.a] = true;
+                    emit.registers[i] = @intCast(emit.ops.items.len);
+                    try emit.ops.append(l.arena, try emit.operation(n));
+                    p.characterSteps(n, steps, &capture_steps);
+                },
+            }
+        }
+        while (done <= conds.len) : (done += 1) conds[done - 1].end = @intCast(emit.ops.items.len);
+        for (conds, p.conds.items) |*o, c| {
+            for (c.floats) |slot| binders[slot] = true;
+            o.* = .{ .end = o.end, .value = try emit.ref(c.root), .otherwise = c.otherwise, .floats = try l.arena.dupe(u32, c.floats) };
+        }
+        return .{ .program = .{ .ops = emit.ops.items, .constants = emit.constants.items, .conds = conds }, .operations = count, .capture_steps = capture_steps, .binders = binders };
+    }
+
+    /// The argument whose characters a text or a number is read from.
+    const Source = union(enum) { none, binder: u32, capture };
+
+    fn source(p: *const Programs, i: u32) Source {
+        const n = &p.nodes.items[i];
+        return switch (n.key.op) {
+            .binder => .{ .binder = n.key.a },
+            .capture, .default => if (n.kind != .text) .none else if (p.slots.captures.items[n.key.a].binder) |b| .{ .binder = b } else .capture,
+            else => .none,
+        };
+    }
+
+    fn characterSteps(p: *const Programs, n: *const Node, steps: []u64, capture_steps: *u64) void {
+        const nodes = p.nodes.items;
+        const cost: u64 = switch (n.key.op) {
+            .eq, .ne, .lt, .le, .gt, .ge, .in_range => 1,
+            .in_set => lookupCost(p.l.sets.items[n.key.b].len),
+            // Of the argument itself only: a capture's length is known.
+            .len => if (nodes[n.key.a].key.op == .binder and nodes[n.key.a].kind == .text) 1 else return,
+            else => return,
+        };
+        const first = p.source(n.key.a);
+        const second: Source = if (n.key.op.comparison() != null) p.source(n.key.b) else .none;
+        for ([_]Source{ first, if (std.meta.eql(first, second)) .none else second }) |s| switch (s) {
+            .none => {},
+            .capture => capture_steps.* +|= cost,
+            .binder => |slot| switch (p.slots.binders.items[slot].kind) {
+                .text, .n_int, .n_decimal => steps[slot] +|= cost,
+                // Two numbers of 64 bits are compared at once.
+                .n_uint64 => steps[slot] +|= if (n.key.op == .in_set) cost else 0,
+                else => {},
+            },
+        };
+    }
+
+    /// Writes operations as eval.zig runs them.
+    const Emit = struct {
+        p: *Programs,
+        registers: []u32,
+        ops: std.ArrayList(eval.Op) = .empty,
+        constants: std.ArrayList(i64) = .empty,
+
+        fn ref(e: *Emit, i: u32) Error!eval.Ref {
+            const n = &e.p.nodes.items[i];
+            return switch (n.key.op) {
+                .num => blk: {
+                    try e.constants.append(e.p.l.arena, e.p.number(n.key.a));
+                    break :blk .{ .kind = .constant, .index = @intCast(e.constants.items.len - 1) };
+                },
+                .binder => .{ .kind = .binder, .index = n.key.a },
+                .capture => .{ .kind = .capture, .index = n.key.a },
+                .str => unreachable,
+                else => .{ .kind = .reg, .index = e.registers[i] },
+            };
+        }
+
+        fn text(e: *Emit, i: u32) eval.TextRef {
+            const n = &e.p.nodes.items[i];
+            const literals = e.p.l.literals.items;
+            return switch (n.key.op) {
+                .str => .{ .literal = literals[n.key.a - 1].str },
+                .binder => .{ .binder = n.key.a },
+                .capture => .{ .capture = .{ .slot = n.key.a } },
+                .default => .{ .capture = .{ .slot = n.key.a, .default = literals[n.key.b - 1].str } },
+                else => unreachable,
+            };
+        }
+
+        fn num(e: *Emit, i: u32) eval.NumRef {
+            const n = &e.p.nodes.items[i];
+            if (n.key.op == .binder) return .{ .binder = n.key.a };
+            return .{ .literal = e.literal(n.key.a) };
+        }
+
+        fn literal(e: *Emit, id: u32) eval.Number {
+            const x = e.p.l.literals.items[id - 1].num;
+            return .of(x.neg, x.n);
+        }
+
+        /// The kind of what two operands are compared as.
+        fn compared(e: *Emit, a: u32, b: u32) Kind {
+            const x = e.p.nodes.items[a].kind;
+            return if (x == .int) e.p.nodes.items[b].kind else x;
+        }
+
+        fn operation(e: *Emit, n: *const Node) Error!eval.Op {
+            const k = n.key;
+            const nodes = e.p.nodes.items;
+            const isText = struct {
+                fn literal(list: []const Node, i: u32) bool {
+                    return list[i].key.op == .str;
+                }
+            };
+            switch (k.op) {
+                .num, .str, .binder, .capture => unreachable,
+                .neg => return .{ .neg = try e.ref(k.a) },
+                .not => return .{ .not = try e.ref(k.a) },
+                inline .add, .sub, .mul, .div, .mod, .@"and", .@"or" => |op| return @unionInit(eval.Op, @tagName(op), .{ try e.ref(k.a), try e.ref(k.b) }),
+                .@"if" => return .{ .@"if" = .{ try e.ref(k.a), try e.ref(k.b), try e.ref(k.c) } },
+                .eq, .ne, .lt, .le, .gt, .ge => {
+                    const op = k.op.comparison().?;
+                    const kind = e.compared(k.a, k.b);
+                    if (kind == .text) {
+                        if (isText.literal(nodes, k.a) and isText.literal(nodes, k.b)) return .{ .known = (nodes[k.a].key.a == nodes[k.b].key.a) == (op == .eq) };
+                        return .{ .cmp_text = .{ .ne = op == .ne, .a = e.text(k.a), .b = e.text(k.b) } };
+                    }
+                    if (kind.comparedOnly()) return .{ .cmp_num = .{ .op = op, .kind = kind, .a = e.num(k.a), .b = e.num(k.b) } };
+                    return .{ .cmp = .{ .op = op, .a = try e.ref(k.a), .b = try e.ref(k.b) } };
+                },
+                .in_range => {
+                    const kind = nodes[k.a].kind;
+                    if (kind.comparedOnly()) return .{ .in_range_num = .{ .kind = kind, .x = e.num(k.a), .lo = e.num(k.b), .hi = e.num(k.c) } };
+                    return .{ .in_range = .{ try e.ref(k.a), try e.ref(k.b), try e.ref(k.c) } };
+                },
+                .in_set => return e.set(k),
+                .len => {
+                    const x = &nodes[k.a];
+                    if (x.kind == .text) return .{ .len_text = e.text(k.a) };
+                    return .{ .len = x.key.a };
+                },
+                .has => return .{ .has = k.a },
+                .default => {
+                    // A text with a default is read where it is used.
+                    if (n.kind == .text) return .{ .known = false };
+                    return .{ .default = .{ .slot = k.a, .d = e.p.number(k.b) } };
+                },
+            }
+        }
+
+        fn set(e: *Emit, k: Key) Error!eval.Op {
+            const l = e.p.l;
+            const x = &e.p.nodes.items[k.a];
+            const ids = l.sets.items[k.b];
+            if (x.kind == .text) {
+                if (x.key.op == .str) return .{ .known = std.mem.indexOfScalar(u32, ids, x.key.a) != null };
+                const texts = try l.arena.alloc([]const u8, ids.len);
+                for (ids, texts) |id, *t| t.* = l.literals.items[id - 1].str.bytes;
+                std.mem.sort([]const u8, texts, {}, struct {
+                    fn before(_: void, a: []const u8, b: []const u8) bool {
+                        return names_mod.order(a, b) == .lt;
+                    }
+                }.before);
+                const literals = try l.arena.dupe(u32, ids);
+                std.mem.sort(u32, literals, {}, std.sort.asc(u32));
+                const s = try l.arena.create(eval.TextSet);
+                s.* = .{ .texts = texts, .literals = literals };
+                return .{ .in_texts = .{ .x = e.text(k.a), .set = s } };
+            }
+            if (x.kind == .int) {
+                var list: std.ArrayList(i64) = .empty;
+                for (ids) |id| if (e.p.integer(id)) |v| try list.append(l.arena, v);
+                std.mem.sort(i64, list.items, {}, std.sort.asc(i64));
+                return .{ .in_ints = .{ .x = try e.ref(k.a), .set = list.items } };
+            }
+            const list = try l.arena.alloc(eval.Number, ids.len);
+            for (ids, list) |id, *o| o.* = e.literal(id);
+            std.mem.sort(eval.Number, list, x.kind.float(), struct {
+                fn before(float: bool, a: eval.Number, b: eval.Number) bool {
+                    return (if (float) eval.orderFloats(a, b) else eval.orderDecimals(a, b)) == .lt;
+                }
+            }.before);
+            return .{ .in_nums = .{ .kind = x.kind, .x = e.num(k.a), .set = list } };
+        }
+    };
+};
+
+/// Gives the arguments a program reads their numbers in the compiled rule.
+fn renumber(p: eval.Program, slot: []const u32) void {
+    const S = struct {
+        slot: []const u32,
+
+        fn ref(s: @This(), x: *eval.Ref) void {
+            if (x.kind == .binder) x.index = s.slot[x.index];
+        }
+        fn text(s: @This(), x: *eval.TextRef) void {
+            if (x.* == .binder) x.binder = s.slot[x.binder];
+        }
+        fn num(s: @This(), x: *eval.NumRef) void {
+            if (x.* == .binder) x.binder = s.slot[x.binder];
+        }
+    };
+    const s: S = .{ .slot = slot };
+    for (@constCast(p.ops)) |*op| switch (op.*) {
+        .neg, .not => |*x| s.ref(x),
+        .add, .sub, .mul, .div, .mod, .@"and", .@"or" => |*x| for (x) |*r| s.ref(r),
+        .@"if", .in_range => |*x| for (x) |*r| s.ref(r),
+        .cmp => |*x| {
+            s.ref(&x.a);
+            s.ref(&x.b);
+        },
+        .cmp_text => |*x| {
+            s.text(&x.a);
+            s.text(&x.b);
+        },
+        .cmp_num => |*x| {
+            s.num(&x.a);
+            s.num(&x.b);
+        },
+        .in_range_num => |*x| s.num(&x.x),
+        .in_ints => |*x| s.ref(&x.x),
+        .in_texts => |*x| s.text(&x.x),
+        .in_nums => |*x| s.num(&x.x),
+        .len_text => |*x| s.text(x),
+        .len => |*x| x.* = slot[x.*],
+        .has, .default, .known => {},
+    };
+    for (@constCast(p.conds)) |*c| {
+        s.ref(&c.value);
+        for (@constCast(c.floats)) |*x| x.* = slot[x.*];
+    }
 }
