@@ -39,7 +39,7 @@ func (t Type) Parse(src []byte, opts ...ValueOption) (Decoded, error) {
 	if err != nil {
 		return Decoded{}, err
 	}
-	return Decoded{v: out, secrets: secrets}, nil
+	return newDecoded(out, secrets), nil
 }
 
 // Format encodes v with the type and writes the result as a file holding

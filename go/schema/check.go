@@ -309,12 +309,16 @@ type checker struct {
 	capped  bool // an issue past MaxIssues was found: nothing more is checked
 	hints   int  // the hints among issues
 	leftOut int  // the hints found past MaxHints: counted, not reported
+	secret  bool // inside a Secret: hints are neither reported nor counted
 }
 
-// hintLeftOut counts a hint past MaxHints, and reports whether it is one:
-// then it is not built or reported.
+// hintLeftOut reports whether a hint is not to be built or reported: one
+// past MaxHints, which it counts, or one inside a Secret.
 func (c *checker) hintLeftOut() bool {
-	if c.hints < MaxHints {
+	switch {
+	case c.secret:
+		return true
+	case c.hints < MaxHints:
 		return false
 	}
 	c.leftOut++
@@ -450,7 +454,7 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) {
 				fmt.Sprintf("expected None or Some(…) (%s), found %s", describe(t), found(v)), fix, spanOf(l))
 		}
 	case kSecret:
-		c.secret(v, rt.elem, l)
+		c.hidden(v, rt.elem, l)
 	case kRecord:
 		r, ok := v.(haus.Record)
 		if !ok {
@@ -528,23 +532,19 @@ func (c *checker) mismatch(v haus.Value, t *typ, l *loc) {
 	c.errorAt(haus.CodeTypeMismatch, fmt.Sprintf("expected %s, found %s", describe(t), found(v)), l)
 }
 
-// secret checks what's inside, then replaces whatever was found there
-// (messages quote values, keys and tags of the data, and paths may name
-// keys) by one error at the secret, with its type only.
-func (c *checker) secret(v haus.Value, item *typ, l *loc) {
-	before := len(c.issues)
-	c.value(v, item, l)
-	inside := false
-	for _, is := range c.issues[before:] {
-		if is.Severity == SeverityError {
-			inside = true
-			c.errors--
-		}
-	}
-	c.issues = c.issues[:before]
-	if inside {
+// hidden checks the value of a Secret up to its first error, with a checker
+// of its own, so that nothing of what it finds shows in the result: messages
+// quote values, keys and tags of the data, paths may name keys, and the
+// counts of hints and errors would tell how many there are. An error inside
+// is one error at the secret, with its type only.
+func (c *checker) hidden(v haus.Value, item *typ, l *loc) {
+	in := checker{w: c.w, first: true, secret: true}
+	in.value(v, item, l)
+	c.w.steps, c.w.budget = in.w.steps, in.w.budget
+	if in.errors > 0 {
 		c.errorAt(haus.CodeInvalidSecret, fmt.Sprintf("expected %s (a Secret: the value is not shown)", describe(item)), l)
 	}
+	c.fatal = in.fatal
 }
 
 func (c *checker) record(r haus.Record, rt *recordType, l *loc) {
@@ -581,7 +581,7 @@ func (c *checker) record(r haus.Record, rt *recordType, l *loc) {
 			c.child(step{key: k, index: -1}, x, f.typ, at)
 			continue
 		}
-		// A hint past the cap is only counted: no suggestion is looked for.
+		// No suggestion is looked for when the hint is left out.
 		if !rt.closed && c.hintLeftOut() {
 			continue
 		}
@@ -724,12 +724,20 @@ func payloadFix(tag string, c *caseType) string {
 }
 
 // suggest is " Did you mean quantity?" for the closest candidate within two
-// edits, or "".
+// edits, or "". Its work on word is linear, whatever the candidates.
 func suggest(word string, candidates []string) string {
-	w := strings.ToLower(word)
+	// The lengths first: a key of the data can have millions of characters.
+	n := utf8.RuneCountInString(word)
+	if n > maxSuggest {
+		return ""
+	}
+	w := []rune(strings.ToLower(word))
 	best, bestD := "", 3
 	for _, cand := range candidates {
-		if d := distance(w, strings.ToLower(cand)); d < bestD {
+		if m := utf8.RuneCountInString(cand); m > maxSuggest || m-n > 2 || n-m > 2 {
+			continue
+		}
+		if d := distance(w, []rune(strings.ToLower(cand))); d < bestD {
 			best, bestD = cand, d
 		}
 	}
@@ -739,12 +747,11 @@ func suggest(word string, candidates []string) string {
 	return " Did you mean " + best + "?"
 }
 
-// distance is the edit distance, or 3 for strings far apart in length.
-func distance(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra)-len(rb) > 2 || len(rb)-len(ra) > 2 || len(ra) > 64 || len(rb) > 64 {
-		return 3
-	}
+// maxSuggest is the longest name a suggestion is looked for, in characters.
+const maxSuggest = 64
+
+// distance is the edit distance.
+func distance(ra, rb []rune) int {
 	prev := make([]int, len(rb)+1)
 	for j := range prev {
 		prev[j] = j

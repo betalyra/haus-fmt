@@ -352,8 +352,8 @@ func TestPackageSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 104 {
-		t.Errorf("%d cases, expected 104", len(cases))
+	if len(cases) < 104 || ran == 0 {
+		t.Errorf("%d cases, %d run, expected at least 104", len(cases), ran)
 	}
 	t.Logf("package suite: %d cases run (%d of them the SHOULD version check), skipped: %v", ran, should, skips)
 }
@@ -375,8 +375,8 @@ func TestPackageRulesSuite(t *testing.T) {
 			}
 		})
 	}
-	if len(cases) != 20 {
-		t.Errorf("%d cases, expected 20", len(cases))
+	if len(cases) < 20 {
+		t.Errorf("%d cases, expected at least 20", len(cases))
 	}
 }
 

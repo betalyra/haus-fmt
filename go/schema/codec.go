@@ -268,15 +268,21 @@ var InstantTime = NewCodec("std/time#Instant",
 // API key: printed, formatted, logged or converted to JSON it shows
 // <redacted>, and [Secret.Reveal] gives it out. It is the host type of
 // Secret a for typed decoding (a codec's host type, a struct's field); the
-// data is the same as for a.
+// data is the same as for a. In an unexported field of another struct, which
+// fmt prints without calling its methods, it shows as an address. Two secrets
+// are equal (==, [reflect.DeepEqual]) only if one is a copy of the other.
 type Secret[T any] struct {
-	// A pointer, which fmt shows as an address where it can't call Format
-	// (a secret inside a struct's unexported fields).
-	hidden *T
+	// Where fmt can't call Format (in a struct's unexported fields), it shows
+	// a function as its address for every verb. A pointer to the value alone
+	// it follows for a verb pointers don't have, such as %s.
+	hidden *func() T
 }
 
 // NewSecret wraps a value.
-func NewSecret[T any](v T) Secret[T] { return Secret[T]{&v} }
+func NewSecret[T any](v T) Secret[T] {
+	hidden := func() T { return v }
+	return Secret[T]{&hidden}
+}
 
 // Reveal returns the value; the zero value of T for the zero Secret.
 func (s Secret[T]) Reveal() T {
@@ -284,7 +290,7 @@ func (s Secret[T]) Reveal() T {
 		var zero T
 		return zero
 	}
-	return *s.hidden
+	return (*s.hidden)()
 }
 
 const redacted = "<redacted>"
