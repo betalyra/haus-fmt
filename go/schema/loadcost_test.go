@@ -3,6 +3,9 @@ package schema_test
 import (
 	"errors"
 	"fmt"
+	"os"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,39 +14,16 @@ import (
 	"github.com/betalyra/haus-fmt/go/schema"
 )
 
-// The load cost of a schema (spec/rules.md §7.8): each use costs
-// N + P × (P + R), and one budget of 2^24 is shared by every file a compile
-// loads, the standard modules included.
+// The load cost of a schema (spec §14, "The load cost"; spec/rules.md §7):
+// 32 for each entry and P × (P + R) for each use of a pattern, one budget of
+// 2^24 for every file but the standard modules.
 
-const budget = 1 << 24
+const budgetEntries = 1 << 19
 
-// fillers are patterns without positions whose costs add up to total: each
-// `(""*255)*255 ""*253` costs its 65,536 nodes, `(""*255)*a ""*b` costs
-// 3 + 256a + b (§7.2).
-func fillers(total int) []string {
-	var out []string
-	for ; total >= 65536; total -= 65536 {
-		out = append(out, `(""*255)*255 ""*253`)
-	}
-	switch {
-	case total >= 3:
-		out = append(out, fmt.Sprintf(`(""*255)*%d ""*%d`, (total-3)/256, (total-3)%256))
-	case total > 0:
-		for range total {
-			out = append(out, `""`)
-		}
-	}
-	return out
-}
-
-// costing is a type T with a rule whose uses cost total.
-func costing(name string, total int) string {
-	var conds []string
-	for _, p := range fillers(total) {
-		conds = append(conds, "s is "+p)
-	}
-	return fmt.Sprintf("type %s = closed < %s String >\n  by \"fill\"\n  where %s(s): %s\n  ok %s(\"\")\n  bad %s(\"b\")\n",
-		name, name, name, strings.Join(conds, ", "), name, name)
+// costing is a named pattern without positions that costs entries entries: a
+// character and an option have one node each, `""*n` 1 + n.
+func costing(name string, entries int) string {
+	return fmt.Sprintf("pattern %s = \"\"*%d\n", name, entries-1)
 }
 
 func codeOf(err error) haus.ErrorCode {
@@ -54,63 +34,154 @@ func codeOf(err error) haus.ErrorCode {
 	return ""
 }
 
+func compileFiles(t *testing.T, files map[string]string) error {
+	t.Helper()
+	texts := map[string][]byte{}
+	for name, text := range files {
+		texts[name] = []byte(text)
+	}
+	sources, err := schema.NewSources("a.schema.haus", texts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = schema.Compile(sources)
+	return err
+}
+
 func TestLoadCostIsPerSchema(t *testing.T) {
 	compile := func(a, b int) error {
-		sources, err := schema.NewSources("a.schema.haus", map[string][]byte{
-			"a.schema.haus": []byte("import ./b (B)\n\n" + costing("A", a)),
-			"b.schema.haus": []byte(costing("B", b)),
+		return compileFiles(t, map[string]string{
+			"a.schema.haus": "import ./b (B)\ntype A = B\n" + costing("p", a-1),
+			"b.schema.haus": "type B = Int\n" + costing("p", b-1),
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = schema.Compile(sources)
-		return err
 	}
 	// Each file alone is far below the budget; together they fill it.
-	if err := compile(budget/2, budget/2); err != nil {
+	if err := compile(budgetEntries/2, budgetEntries/2); err != nil {
 		t.Fatalf("at the budget: %v", err)
 	}
-	if err := compile(budget/2, budget/2+1); codeOf(err) != haus.CodeRuleTooLarge {
+	if err := compile(budgetEntries/2, budgetEntries/2+1); codeOf(err) != haus.CodeSchemaTooLarge {
 		t.Fatalf("one over the budget, two files: %v", err)
 	}
 }
 
-// TestLoadCostStdModuleAtItsImport: a standard module whose patterns pass
-// the budget is reported at its import (spec/rules.md §7.8). Files load in
-// import order: with ./b first, std/uuid's patterns (3790) come over by one,
-// reported at a's import of std/uuid, at r's import of ./a; with ./a first,
-// b's do, in b.
-func TestLoadCostStdModuleAtItsImport(t *testing.T) {
-	compile := func(order string, b int) error {
-		sources, err := schema.NewSources("r.schema.haus", map[string][]byte{
-			"r.schema.haus": []byte(order + "type R = { a: A, b: B }"),
-			"a.schema.haus": []byte("import std/uuid (Uuid)\ntype A = { id: Uuid }"),
-			"b.schema.haus": []byte(costing("B", b)),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = schema.Compile(sources)
-		return err
-	}
-	for order, at := range map[string]string{"import ./a (A)\nimport ./b (B)\n": "./b (", "import ./b (B)\nimport ./a (A)\n": "./a (1:1): std/uuid ("} {
-		if err := compile(order, budget-3790); err != nil {
-			t.Fatalf("at the budget: %v", err)
-		}
-		err := compile(order, budget-3789)
-		var he *haus.Error
-		if !errors.As(err, &he) || he.Code != haus.CodeRuleTooLarge || !strings.HasPrefix(he.Message, at) {
-			t.Errorf("%q: %v, expected rule-too-large at %s", order, err, at)
+func TestStandardModulesCostNothing(t *testing.T) {
+	const imports = "import std/time (Date)\nimport std/uuid (Uuid)\n"
+	const types = "type A = { d: Date, u: Uuid }\n" // 5 entries
+	for _, over := range []int{0, 1} {
+		_, err := schema.Parse([]byte(imports + types + costing("p", budgetEntries-5+over)))
+		if want := map[int]haus.ErrorCode{0: "", 1: haus.CodeSchemaTooLarge}[over]; codeOf(err) != want {
+			t.Errorf("%d over the budget: got %v, want %q", over, err, want)
 		}
 	}
 }
 
-// The families of the D2 revision's analysis (plans/security-round-2.md),
-// each near the budget: loading takes O(N + P² + P × R) row operations
-// (§9.6), so each loads in well under a second. The old pair search took
-// seconds on grid(200) and tries(7, 128) (P⁴), the old edges on nested
-// stars (P² per level) and on a sequence of many "" after many last
-// positions (N × P).
+func TestCompileReport(t *testing.T) {
+	src, err := os.ReadFile("../../spec/std/uuid.schema.haus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"argument ./schema#Uuid Uuid $[0] 2",
+		"cost 5408 52 3744",
+		"type ./schema#Uuid 3 1",
+		"use ./schema#Uuid 0 46 36 68 1",
+	}
+	if got := mustSchema(t, string(src)).CompileReport(); !slices.Equal(got, want) {
+		t.Errorf("got %q", got)
+	}
+}
+
+// numbered is text for each i below n, one after the other.
+func numbered(n int, text func(i int) string) string {
+	var b strings.Builder
+	for i := range n {
+		b.WriteString(text(i))
+	}
+	return b.String()
+}
+
+func listed(n int, text func(i int) string) string {
+	return strings.TrimSuffix(numbered(n, func(i int) string { return text(i) + ", " }), ", ")
+}
+
+// TestHostileSchemas loads schemas whose text stands for much more, or whose
+// parts refer to one another in long chains, on goroutines whose stacks may
+// not grow past 2 MiB: each takes time in proportion to its text and its load
+// cost, and none follows references on the call stack (spec §14, "The work
+// of loading").
+func TestHostileSchemas(t *testing.T) {
+	old := debug.SetMaxStack(2 << 20)
+	defer debug.SetMaxStack(old)
+	const n = 20_000
+	on := func(conds string) string {
+		return "type T = closed < T String >\n by \"x\"\n where T(s): " + conds + "\n ok T(\"\")\n bad T(\"\")\n"
+	}
+	cases := []struct {
+		name, text string
+		code       haus.ErrorCode
+	}{
+		{"aliases", "type A0 = Int\n" + numbered(n, func(i int) string { return fmt.Sprintf("type A%d = A%d\n", i+1, i) }), ""},
+		{"aliases, the first used first", numbered(n, func(i int) string { return fmt.Sprintf("type A%d = A%d\n", i, i+1) }) +
+			fmt.Sprintf("type A%d = Int\n", n), ""},
+		{"records in records", "type N0 = Int\n" + numbered(n, func(i int) string { return fmt.Sprintf("type N%d = { x: N%d }\n", i+1, i) }), ""},
+		{"a ring of records", numbered(n, func(i int) string { return fmt.Sprintf("type N%d = { x: N%d }\n", i, (i+1)%n) }), ""},
+		{"Maybe in Maybe", "type M0 = Maybe Int\n" + numbered(n, func(i int) string { return fmt.Sprintf("type M%d = Maybe M%d\n", i+1, i) }), ""},
+		{"two spreads at each level", "type R0 = { x: Int }\n" + numbered(n, func(i int) string {
+			return fmt.Sprintf("type R%d = { a: { ...R%d }, b: { ...R%d } }\n", i+1, i, i)
+		}), ""},
+		{"instances that double as written out", "type P a b = { x: a, y: b }\ntype F0 a = { z: a }\n" + numbered(n, func(i int) string {
+			return fmt.Sprintf("type F%d a = F%d (P a a)\n", i+1, i)
+		}) + fmt.Sprintf("type Root = F%d Int\n", n), ""},
+		{"growing spreads at the budget", "type R0 = { f0: Int }\n" + numbered(1020, func(i int) string {
+			return fmt.Sprintf("type R%d = { ...R%d, f%d: Int }\n", i+1, i, i+1)
+		}), ""},
+		{"growing spreads over it", "type R0 = { f0: Int }\n" + numbered(1021, func(i int) string {
+			return fmt.Sprintf("type R%d = { ...R%d, f%d: Int }\n", i+1, i, i+1)
+		}), haus.CodeSchemaTooLarge},
+		{"many fields and spreads of one record", numbered(n, func(i int) string { return fmt.Sprintf("type S%d = { s%d: Int }\n", i, i) }) +
+			"type R = { " + listed(n, func(i int) string { return fmt.Sprintf("...S%d, f%d: Int", i, i) }) + " }", ""},
+		{"a long name copied", "type R0 = { \"" + strings.Repeat("k", 500_000) + "\": Int }\n" +
+			numbered(n, func(i int) string { return fmt.Sprintf("type S%d = { ...R0 }\n", i) }), ""},
+		{"functions", "fn f0(x) = x\n" + numbered(n, func(i int) string { return fmt.Sprintf("fn f%d(x) = f%d(x)\n", i+1, i) }) +
+			on(fmt.Sprintf("f%d(len(s)) > 0", n)), ""},
+		{"functions that call twice", "fn f0(x) = x mod 2\n" + numbered(n, func(i int) string {
+			return fmt.Sprintf("fn f%d(x) = (f%d(x) + f%d(x)) mod 2\n", i+1, i, i)
+		}) + on(fmt.Sprintf("f%d(len(s)) > 0", n)), haus.CodeRuleTooLarge},
+		{"functions and conditions", numbered(n, func(i int) string { return fmt.Sprintf("fn f%d(x) = x + %d\n", i, i) }) +
+			on(listed(n, func(i int) string { return fmt.Sprintf("f%d(1) > 0", i) })), haus.CodeRuleTooLarge},
+		{"named patterns", "pattern p0 = \"a\"\n" + numbered(n, func(i int) string { return fmt.Sprintf("pattern p%d = p%d\n", i+1, i) }) +
+			on(fmt.Sprintf("s is p%d", n)), ""},
+		{"captures and conditions", "pattern p = " + numbered(n, func(i int) string { return fmt.Sprintf("{c%d: \"\"} ", i) }) + "where " +
+			listed(n, func(i int) string { return fmt.Sprintf("len(c%d) == 0", i) }), ""},
+		{"is conditions with a length", on(listed(n, func(i int) string { return fmt.Sprintf("s is {c%d: lower}, len(s) <= %d", i, i) })),
+			haus.CodeRuleTooLarge},
+		{"one condition many times", on(listed(n, func(int) string { return "len(s) > 0" })), ""},
+		{"names of a binder", "type T = closed < T" + strings.Repeat(" Int8", n) + " >\n by \"x\"\n where T(" +
+			listed(n, func(i int) string { return fmt.Sprintf("n%d", i) }) + "): n0 > 0\n ok T(" + listed(n, func(int) string { return "1" }) +
+			")\n bad T(" + listed(n, func(int) string { return "0" }) + ")", ""},
+		{"clauses", "type T = < " + numbered(n, func(i int) string { return fmt.Sprintf("| C%d Int8 ", i) }) + ">\n by \"x\"\n" +
+			numbered(n, func(i int) string { return fmt.Sprintf(" where C%d(n): n > %d\n", i, i%100) }) + " ok C0(1)\n bad C1(1)\n", ""},
+	}
+	for _, c := range cases {
+		start := time.Now()
+		done := make(chan error)
+		go func() {
+			_, err := schema.Parse([]byte(c.text))
+			done <- err
+		}()
+		if err := <-done; codeOf(err) != c.code {
+			t.Errorf("%s: got %.300v, want %q", c.name, err, c.code)
+		}
+		// Timed in the plain run only: -short is CI's -race run, several times slower.
+		if took := time.Since(start); !testing.Short() && took > 2*time.Second {
+			t.Errorf("%s: took %v", c.name, took)
+		}
+	}
+}
+
+// Patterns near the budget whose automata are the most work: loading takes
+// O(N + P² + P × R) row operations (spec/rules.md §9.6), so each loads in
+// about a second.
 
 const base = 0x20000 // CJK Extension B: one code point per position
 
@@ -119,15 +190,6 @@ func lit(c int) string { return `"` + string(rune(c)) + `"` }
 func ruled(name, pat string) string {
 	return fmt.Sprintf("type %s = closed < %s String >\n  by \"p\"\n  where %s(s): s is %s\n  ok %s(\"!\")\n  bad %s(\"x\")\n",
 		name, name, name, pat, name, name)
-}
-
-// uses is n types, each with pat written inline: n uses.
-func uses(n int, pat string) string {
-	var b strings.Builder
-	for i := range n {
-		b.WriteString(ruled(fmt.Sprintf("T%d", i), pat))
-	}
-	return b.String()
 }
 
 // grid is (A1 | … | Ak)* "!" tail | (B1 | … | Bk)* "?": A_i row i of a k × k
@@ -149,13 +211,13 @@ func grid(k int, tail string) string {
 		bs = append(bs, fmt.Sprintf("b%d", j))
 	}
 	pat := "(" + strings.Join(as, " | ") + `)* "!"` + tail + " | (" + strings.Join(bs, " | ") + `)* "?"`
-	return strings.Join(defs, "\n") + "\n\n" + ruled("T", pat)
+	return strings.Join(defs, "\n") + "\n\npattern p = " + pat + "\n"
 }
 
 // tries is sig* TX ("e" F_m)_m | sig* TY ("e" G_m)_m over a b c d: TX a
 // binary trie of depth l over the first bit, TY over the second, so every
 // leaf of TX meets every leaf of TY; each leaf leads to k positions.
-func tries(l, k, n int) string {
+func tries(l, k int) string {
 	var trie func(d int, z, o string) string
 	trie = func(d int, z, o string) string {
 		if d == 1 {
@@ -173,7 +235,7 @@ func tries(l, k, n int) string {
 	}
 	pat := "sig* " + trie(l, "z1", "o1") + " " + tail(base) + " | sig* " + trie(l, "z2", "o2") + " " + tail(base+k)
 	return `chars sig = "a".."d"` + "\n" + `chars z1 = "a".."b"` + "\n" + `chars o1 = "c".."d"` + "\n" +
-		`chars z2 = "a" | "c"` + "\n" + `chars o2 = "b" | "d"` + "\n\n" + uses(n, pat)
+		`chars z2 = "a" | "c"` + "\n" + `chars o2 = "b" | "d"` + "\n\npattern p = " + pat + "\n"
 }
 
 func alternatives(n int) string {
@@ -190,6 +252,7 @@ func TestAnalysisFamiliesLoadFast(t *testing.T) {
 		nested = "(" + nested + ")*"
 	}
 	empties := strings.TrimSpace(strings.Repeat(`"" `, 62000))
+	definition := func(pattern string) string { return "pattern p = " + pattern + "\n" }
 	var lean []string
 	for i := 1; i <= 31; i++ {
 		lean = append(lean, fmt.Sprintf(`({c%d: ""} | "")`, i))
@@ -198,13 +261,14 @@ func TestAnalysisFamiliesLoadFast(t *testing.T) {
 		name, text string
 		code       haus.ErrorCode
 	}{
-		{"grid(200)", grid(200, ""), ""},
-		{"grid(200), ambiguous two levels down", grid(200, ` "!" ("z" | "z")`), haus.CodeRuleInvalid},
-		{"tries(7, 128) x 7", tries(7, 128, 7), ""},
-		{"nested stars x 7", uses(7, nested), ""},
-		{"many \"\" after 1024 last positions x 7", uses(7, alternatives(1024)+" "+empties), ""},
-		{"many \"\" before 1024 first positions x 7", uses(7, empties+" "+alternatives(1024)), ""},
-		{"256 uses without positions", "pattern e = (\"\"*255)*255 \"\"*253\n\n" + uses(255, "e"), ""},
+		{"grid(120)", grid(120, ""), ""},
+		{"grid(120), ambiguous two levels down", grid(120, ` "!" ("z" | "z")`), haus.CodeRuleInvalid},
+		{"tries(7, 128)", tries(7, 128), ""},
+		{"nested stars", definition(nested), ""},
+		{"many \"\" after 1024 last positions", definition(alternatives(1024) + " " + empties), ""},
+		{"many \"\" before 1024 first positions", definition(empties + " " + alternatives(1024)), ""},
+		{"2880 positions", definition(alternatives(2880) + "*"), ""},
+		{"every pair of positions", "chars c = \"a\" | \"b\"\npattern p = c* \"a\" c*1800\n", ""},
 		{"empty readings", ruled("T", strings.Join(lean, " ")+` "a"`), haus.CodeRuleInvalid},
 	}
 	for _, c := range cases {
@@ -219,23 +283,5 @@ func TestAnalysisFamiliesLoadFast(t *testing.T) {
 			t.Errorf("%s: took %v", c.name, took)
 		}
 		t.Logf("%s: %v", c.name, took)
-	}
-}
-
-func TestStdTimeCost(t *testing.T) {
-	// std/time's patterns cost 75,543 (§7.8), paid once by a schema that imports it.
-	const stdTime = 75_543
-	parse := func(rest int) error {
-		_, err := schema.Parse([]byte("import std/time (Date)\n\n" + costing("T", rest)))
-		return err
-	}
-	if err := parse(budget - stdTime); err != nil {
-		t.Fatalf("at the budget with std/time: %v", err)
-	}
-	if err := parse(budget - stdTime + 1); codeOf(err) != haus.CodeRuleTooLarge {
-		t.Fatalf("std/time pushes the file over: %v", err)
-	}
-	if _, err := schema.Parse([]byte(costing("T", budget-stdTime+1))); err != nil {
-		t.Fatalf("the same file without std/time: %v", err)
 	}
 }

@@ -1,6 +1,7 @@
 package schema
 
 import (
+	"io"
 	"slices"
 
 	haus "github.com/betalyra/haus-fmt/go"
@@ -34,7 +35,7 @@ func (t Type) Parse(src []byte, opts ...ValueOption) (Decoded, error) {
 	w.plain = len(w.codecs) == 0
 	w.parsed = true
 	out, _, err := w.value(v, t.t)
-	secrets := w.secrets
+	secrets := w.inside
 	w.release()
 	if err != nil {
 		return Decoded{}, err
@@ -58,7 +59,17 @@ func (t Type) Format(v haus.Value, fo haus.FormatOptions, opts ...ValueOption) (
 	if err != nil {
 		return nil, err
 	}
-	return haus.FormatValue(out, fo), nil
+	return haus.FormatValue(out, fo)
+}
+
+// FormatTo is [Type.Format], writing to w in pieces: the text is never held
+// whole.
+func (t Type) FormatTo(w io.Writer, v haus.Value, fo haus.FormatOptions, opts ...ValueOption) error {
+	out, err := t.Encode(v, opts...)
+	if err != nil {
+		return err
+	}
+	return haus.FormatValueTo(w, out, fo)
 }
 
 // formatOnePass writes v as Format does, in one pass, for the compact and
@@ -69,15 +80,15 @@ func (t Type) formatOnePass(v haus.Value, fo haus.FormatOptions, o valueOptions)
 		return nil, false
 	}
 	lim, err := resolveLimits(o.limits)
-	if err != nil || sizeOf(v) > lim.MaxNodes {
+	if err != nil {
 		return nil, false
 	}
 	w := newWalker(lim, v, nil)
 	defer w.release()
 	w.encoding, w.writing, w.minimised, w.reveal = true, true, fo.Layout() == haus.Minimised, o.reveal
 	w.codecs = t.codecs()
-	if _, _, err := w.value(v, t.t); err != nil || w.tooLong {
-		return nil, false
+	if _, _, err := w.value(v, t.t); err != nil || len(w.b) > lim.MaxTextLength-2 {
+		return nil, false // also where the text limit has to be counted
 	}
 	w.b = append(w.b, '\n')
 	if cap(w.b) > maxPooledBuffer {

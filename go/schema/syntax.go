@@ -91,9 +91,9 @@ type importDecl struct {
 }
 
 type file struct {
-	imports  []importDecl
-	types    []*typeDef
-	warnings []*synErr
+	imports []importDecl
+	types   []*typeDef
+	unknown []nameAt // the attributes this version doesn't define
 	// The rule language's definitions (spec/rules.md §3), and every
 	// definition, types included, in source order.
 	fns      []*fnDef
@@ -119,9 +119,6 @@ func failAt(pos int, code haus.ErrorCode, format string, args ...any) *synErr {
 // (type-too-deep).
 const maxTypeNesting = 128
 
-// definedAttributes are the attributes this version defines (spec §14).
-var definedAttributes = map[string]bool{"deprecated": true}
-
 type parser struct {
 	src   string
 	pos   int
@@ -142,18 +139,17 @@ func parseFile(src string) (*file, *synErr) {
 	if err != nil {
 		return nil, err
 	}
-	warnings, err := check(f)
-	if err != nil {
+	if err := check(f); err != nil {
 		return nil, err
 	}
-	warnings = append(warnings, deprecatedUses(f)...)
-	f.warnings = warnings
+	before := 0
 	for _, d := range f.types {
 		at := d.pos
 		if len(d.attrs) > 0 {
 			at = d.attrs[0].pos
 		}
-		d.doc = docComment(src, at)
+		d.doc = docComment(src[before:at])
+		before = d.pos
 	}
 	return f, nil
 }
@@ -1034,9 +1030,10 @@ func (p *parser) variant(closed bool) (*ty, *synErr) {
 	}
 }
 
-// docComment returns the // lines directly above the line of pos.
-func docComment(src string, pos int) string {
-	before := src[:pos]
+// docComment returns the // lines directly above the last line of before, the
+// text between a definition and the one before it: of several definitions on
+// one line, only the first has them.
+func docComment(before string) string {
 	if i := strings.LastIndexByte(before, '\n'); i >= 0 {
 		before = before[:i]
 	} else {
@@ -1074,33 +1071,33 @@ var prelude = map[string]int{
 }
 
 // check reports what the grammar allows but the spec doesn't (§14), and
-// returns the warnings: attributes this version doesn't define.
-func check(f *file) (warnings []*synErr, err *synErr) {
+// notes the attributes this version doesn't define.
+func check(f *file) (err *synErr) {
 	names := map[string]bool{}
 	for _, d := range f.types {
 		if names[d.name] {
-			return nil, failAt(d.pos, haus.CodeDuplicateType, "%s is defined twice", d.name)
+			return failAt(d.pos, haus.CodeDuplicateType, "%s is defined twice", d.name)
 		}
 		names[d.name] = true
 	}
 	for _, d := range f.types {
 		if _, ok := prelude[d.name]; ok {
-			return nil, failAt(d.pos, haus.CodeRedefinePrelude, "%s is a prelude type and can't be redefined", d.name)
+			return failAt(d.pos, haus.CodeRedefinePrelude, "%s is a prelude type and can't be redefined", d.name)
 		}
 	}
 	for _, imp := range f.imports {
 		if len(imp.names) == 0 {
-			return nil, failAt(imp.pos, haus.CodeUnknownImport, "import %s names no type: import %s (Name, …)", quote(imp.module), quote(imp.module))
+			return failAt(imp.pos, haus.CodeUnknownImport, "import %s names no type: import %s (Name, …)", quote(imp.module), quote(imp.module))
 		}
 	}
 	for _, imp := range f.imports {
 		if why := importVersion(imp.module); why != "" {
-			return nil, failAt(imp.pos, haus.CodeImportVersion, "%s", why)
+			return failAt(imp.pos, haus.CodeImportVersion, "%s", why)
 		}
 	}
 	for _, imp := range f.imports {
 		if strings.HasPrefix(imp.module, "@") && !isPackageName(packageOf(imp.module)) {
-			return nil, failAt(imp.pos, haus.CodeUnknownModule,
+			return failAt(imp.pos, haus.CodeUnknownModule,
 				"unknown module %s: a package is @org/name, in lowercase letters, digits, -, . and _ (not node_modules)", quote(imp.module))
 		}
 	}
@@ -1108,28 +1105,26 @@ func check(f *file) (warnings []*synErr, err *synErr) {
 		seen := map[string]bool{}
 		for _, prm := range d.params {
 			if strings.HasPrefix(prm, "_") {
-				return nil, failAt(d.pos, haus.CodeInvalidParameter, "%s can't be a parameter name: a parameter starts with a lowercase letter", prm)
+				return failAt(d.pos, haus.CodeInvalidParameter, "%s can't be a parameter name: a parameter starts with a lowercase letter", prm)
 			}
 			if seen[prm] {
-				return nil, failAt(d.pos, haus.CodeInvalidParameter, "parameter %s appears twice", prm)
+				return failAt(d.pos, haus.CodeInvalidParameter, "parameter %s appears twice", prm)
 			}
 			seen[prm] = true
 		}
 	}
 	for _, d := range f.types {
 		if err := checkTy(d.ty); err != nil {
-			return nil, err
+			return err
 		}
 	}
 	eachAttributes(f, func(attrs []attribute) {
 		if err != nil {
 			return
 		}
-		var w []*synErr
-		w, err = checkAttributes(attrs)
-		warnings = append(warnings, w...)
+		err = checkAttributes(f, attrs)
 	})
-	return warnings, err
+	return err
 }
 
 func checkTy(t *ty) *synErr {
@@ -1219,27 +1214,49 @@ func eachAttributes(file *file, f func([]attribute)) {
 
 // checkAttributes checks the attributes of one type, field or tag: defined
 // ones take the right arguments and are written once. Unknown ones are
-// accepted, with a warning (spec §14).
-func checkAttributes(attrs []attribute) (warnings []*synErr, err *synErr) {
-	for i, a := range attrs {
-		if !definedAttributes[a.name] {
-			warnings = append(warnings, failAt(a.pos, haus.CodeUnknownAttribute,
-				"unknown attribute @%s: this version of haus ignores it", a.name))
+// accepted, and noted (spec §14).
+func checkAttributes(f *file, attrs []attribute) *synErr {
+	twice := false
+	for _, a := range attrs {
+		if a.name != "deprecated" { // the one there is
+			f.unknown = append(f.unknown, nameAt{a.name, a.pos})
 			continue
 		}
-		for _, b := range attrs[:i] {
-			if b.name == a.name {
-				return nil, failAt(a.pos, haus.CodeAttributeTwice, "@%s is written twice here", a.name)
-			}
+		if twice {
+			return failAt(a.pos, haus.CodeAttributeTwice, "@%s is written twice here", a.name)
 		}
-		if a.name == "deprecated" {
-			if _, ok := deprecation(attrs); len(a.args) > 1 || len(a.args) == 1 && !ok {
-				return nil, failAt(a.pos, haus.CodeAttributeArguments,
-					`@deprecated takes at most one argument, a string: @deprecated("use email")`)
-			}
+		twice = true
+		why, ok := deprecation([]attribute{a})
+		if !ok {
+			return failAt(a.pos, haus.CodeAttributeArguments,
+				`@deprecated takes at most one argument, a string: @deprecated("use email")`)
+		}
+		if utf8.RuneCountInString(why) > maxText {
+			return failAt(a.pos, haus.CodeAttributeArguments, "the text of @deprecated has more than %d characters", maxText)
+		}
+		if r, ok := unshowable(why); ok {
+			return failAt(a.pos, haus.CodeAttributeArguments, "the text of @deprecated holds U+%04X: %s", r, notShown)
 		}
 	}
-	return warnings, nil
+	return nil
+}
+
+// maxText is the most characters of a text that messages show whole: a
+// rule's by and otherwise (spec/rules.md §4.1), and the advice of
+// @deprecated.
+const maxText = 512
+
+const notShown = "no control or bidirectional control character, nor U+2028 or U+2029"
+
+// unshowable is the first character of text that such a text may not hold.
+func unshowable(text string) (rune, bool) {
+	for _, r := range text {
+		if r < 0x20 || r >= 0x7F && r <= 0x9F || r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 ||
+			r == 0x2028 || r == 0x2029 {
+			return r, true
+		}
+	}
+	return 0, false
 }
 
 // deprecation returns the message of a @deprecated among attrs ("" without
@@ -1272,58 +1289,6 @@ func isDeprecated(attrs []attribute) bool {
 	return false
 }
 
-// deprecatedUses warns about uses of the file's deprecated types outside
-// deprecated types, once where each is written (spec §14), spreads included.
-func deprecatedUses(f *file) []*synErr {
-	deprecated := map[string]string{}
-	for _, d := range f.types {
-		if isDeprecated(d.attrs) {
-			why, _ := deprecation(d.attrs)
-			deprecated[d.name] = why
-		}
-	}
-	if len(deprecated) == 0 {
-		return nil
-	}
-	var out []*synErr
-	use := func(name string, pos int) {
-		why, ok := deprecated[name]
-		switch {
-		case !ok:
-		case why != "":
-			out = append(out, failAt(pos, haus.CodeDeprecated, "%s is deprecated: %s", name, why))
-		default:
-			out = append(out, failAt(pos, haus.CodeDeprecated, "%s is deprecated", name))
-		}
-	}
-	var walk func(t *ty)
-	walk = func(t *ty) {
-		if t.kind == tyName {
-			use(t.name, t.pos)
-		}
-		for _, s := range t.spreads {
-			use(s.name, s.pos)
-		}
-		for _, a := range t.args {
-			walk(a)
-		}
-		for _, fd := range t.fields {
-			walk(fd.ty)
-		}
-		for _, c := range t.cases {
-			for _, a := range c.payload {
-				walk(a)
-			}
-		}
-	}
-	for _, d := range f.types {
-		if _, ok := deprecated[d.name]; !ok {
-			walk(d.ty)
-		}
-	}
-	return out
-}
-
 // withoutAttributes drops every attribute of the file, as if none were
 // written: decoding is the same (spec §15).
 func withoutAttributes(f *file) {
@@ -1347,7 +1312,7 @@ func withoutAttributes(f *file) {
 		d.attrs = nil
 		walk(d.ty)
 	}
-	f.warnings = nil
+	f.unknown = nil
 }
 
 // importVersion says why the version of a package import (@org/name@1.1)

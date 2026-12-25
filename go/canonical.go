@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"slices"
 	"strings"
 )
@@ -14,8 +15,8 @@ import (
 // and there is no whitespace outside strings.
 //
 // It is total: every value has a canonical form, and no limit applies (spec
-// §12). A value that exists is within the node limit it was built with
-// (spec §7), and any depth works: the value is walked with a stack of its
+// §12). A value that exists is within the text limit it was built with (spec
+// §7.2), and any depth works: the value is walked with a stack of its
 // own, not the call stack, so the depth is bounded only by memory.
 func Canonical(v Value) string {
 	return string(AppendCanonical(nil, v))
@@ -23,9 +24,19 @@ func Canonical(v Value) string {
 
 // AppendCanonical appends the canonical form of a value to b. See [Canonical].
 func AppendCanonical(b []byte, v Value) []byte {
-	w := canonicalWriter{b: b}
+	w := canonicalWriter{output: output{b: b}}
 	w.value(v)
 	return w.b
+}
+
+// CanonicalTo writes the canonical form of a value to w, in pieces: besides
+// the value, it holds memory only for the open brackets and the order of the
+// keys of the open records. It fails only with w's error.
+func CanonicalTo(w io.Writer, v Value) error {
+	c := canonicalWriter{output: output{sink: w}}
+	c.value(v)
+	_, err := c.end()
+	return err
 }
 
 // Equals reports whether two values are equal (spec §2): numbers by their
@@ -58,7 +69,7 @@ func Equals(a, b Value) bool {
 			}
 		case Array:
 			y, ok := b.(Array)
-			if !ok || len(x.items) != len(y.items) || sizeOf(x) != sizeOf(y) {
+			if !ok || len(x.items) != len(y.items) || lengthOf(x) != lengthOf(y) {
 				return false
 			}
 			if !sameItems(x.items, y.items) {
@@ -66,13 +77,13 @@ func Equals(a, b Value) bool {
 			}
 		case Record:
 			y, ok := b.(Record)
-			if !ok || x.Len() != y.Len() || sizeOf(x) != sizeOf(y) {
+			if !ok || x.Len() != y.Len() || lengthOf(x) != lengthOf(y) {
 				return false
 			}
 			f = equalsFrame{ra: x, rb: y, record: true}
 		case Variant:
 			y, ok := b.(Variant)
-			if !ok || x.tag != y.tag || len(x.args) != len(y.args) || sizeOf(x) != sizeOf(y) {
+			if !ok || x.tag != y.tag || len(x.args) != len(y.args) || lengthOf(x) != lengthOf(y) {
 				return false
 			}
 			if !sameItems(x.args, y.args) {
@@ -144,8 +155,7 @@ func Compare(a, b Value) int {
 // Hash returns the SHA-256 digest of the canonical form of a value, as 64
 // lowercase hex digits (spec §12).
 func Hash(v Value) string {
-	sum := sha256.Sum256(AppendCanonical(nil, v))
-	return hex.EncodeToString(sum[:])
+	return HashAll([]Value{v})
 }
 
 // HashAll returns the hash of a list of values, such as a whole file (spec
@@ -153,20 +163,21 @@ func Hash(v Value) string {
 // one value hashes like the value, and the empty list to the digest of the
 // empty text. The items of a stream are hashed one by one with [Hash].
 func HashAll(vs []Value) string {
-	w := canonicalWriter{}
+	sum := sha256.New()
+	w := canonicalWriter{output: output{sink: sum}}
 	for i, v := range vs {
 		if i > 0 {
 			w.b = append(w.b, ',')
 		}
 		w.value(v)
 	}
-	sum := sha256.Sum256(w.b)
-	return hex.EncodeToString(sum[:])
+	_, _ = w.end() // a hash takes all it is given
+	return hex.EncodeToString(sum.Sum(nil))
 }
 
 // canonicalWriter writes the canonical form.
 type canonicalWriter struct {
-	b     []byte
+	output
 	stack []canonicalFrame // the containers being written, kept for the next value
 }
 
@@ -188,21 +199,24 @@ func (w *canonicalWriter) value(v Value) {
 	stack := w.stack[:0]
 	defer func() { w.stack = stack[:0] }()
 	for {
+		if !w.sync() {
+			return
+		}
 		var f canonicalFrame
 		switch x := v.(type) {
 		case Number:
 			w.b = append(w.b, x.String()...)
 		case String:
-			w.b = appendQuoted(w.b, x.s)
+			w.quoted(x.s)
 		case Bytes:
-			w.b = appendBytesLiteral(w.b, x.s)
+			w.bytesLiteral(x.s)
 		case Array:
 			w.b = append(w.b, '[')
 			f = canonicalFrame{items: x.items, close: ']'}
 		case Record:
 			f = w.openRecord(x)
 		case Variant:
-			w.b = append(w.b, x.tag.name...)
+			w.text(x.tag.name)
 			switch {
 			case len(x.args) == 0:
 			case len(x.args) == 1 && x.args[0].Kind() == KindRecord:
@@ -233,6 +247,7 @@ func (w *canonicalWriter) value(v Value) {
 				if top.fields != nil {
 					field := top.fields[top.i]
 					w.key(field.Key)
+					w.b = append(w.b, ':')
 					v = field.Value
 				} else {
 					v = top.items[top.i]
@@ -244,13 +259,6 @@ func (w *canonicalWriter) value(v Value) {
 			stack = stack[:len(stack)-1]
 		}
 	}
-}
-
-// appendBytesLiteral appends a byte string literal, x"…" in lowercase hex.
-func appendBytesLiteral(b []byte, s string) []byte {
-	b = append(b, `x"`...)
-	b = appendHex(b, s)
-	return append(b, '"')
 }
 
 // appendHex appends the bytes of s as lowercase hex digits.
@@ -275,16 +283,6 @@ func (w *canonicalWriter) openRecord(r Record) canonicalFrame {
 		fields = []Field{}
 	}
 	return canonicalFrame{fields: fields, close: '}'}
-}
-
-// key writes a record key and its colon.
-func (w *canonicalWriter) key(k string) {
-	if isIdent(k) {
-		w.b = append(w.b, k...)
-	} else {
-		w.b = appendQuoted(w.b, k)
-	}
-	w.b = append(w.b, ':')
 }
 
 // compareKeys orders keys by their UTF-8 bytes, which is code point order.

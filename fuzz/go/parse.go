@@ -289,7 +289,15 @@ func writeLine(src []byte, opts haus.FormatOptions) string {
 	}
 	values := make([]string, len(vs))
 	for i, v := range vs {
-		values[i] = string(bytes.TrimSuffix(haus.FormatValue(v, opts), []byte("\n")))
+		text, err := haus.FormatValue(v, opts)
+		if err != nil {
+			return syntaxLine(err)
+		}
+		values[i] = string(bytes.TrimSuffix(text, []byte("\n")))
 	}
-	return "ok " + toJSON(map[string]any{"values": values, "file": string(haus.FormatValues(vs, opts))})
+	file, err := haus.FormatValues(vs, opts)
+	if err != nil {
+		return syntaxLine(err)
+	}
+	return "ok " + toJSON(map[string]any{"values": values, "file": string(file)})
 }

@@ -320,7 +320,7 @@ func TestFormatZeroOptions(t *testing.T) {
 			// minimised text, which has no comments nor blank lines.
 			o := c.opts
 			o.layout = l
-			got := FormatValues(values, o)
+			got := Must(FormatValues(values, o))
 			if want := run(t, run(t, input, c.opts, Minimised), c.opts, l); !bytes.Equal(got, want) {
 				t.Errorf("%s FormatValues %s:\n--- got\n%s\n--- want\n%s", c.name, l, got, want)
 			}
@@ -341,7 +341,7 @@ func TestFormatZeroOptions(t *testing.T) {
 // plain error wrapping ErrInvalidOptions, without a code. The writers can't
 // be given such options.
 func TestFormatNegativeOptions(t *testing.T) {
-	bad := [][2]int{{-1, 80}, {2, -1}, {-4, -80}}
+	bad := [][2]int{{-1, 80}, {2, -1}, {-4, -80}, {MaxIndent + 1, 80}}
 	for _, o := range bad {
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
 			_, err := NewFormatOptions(l, o[0], o[1])
@@ -385,7 +385,8 @@ func TestFormatOptionsSuite(t *testing.T) {
 			t.Fatalf("not a case: %v", v)
 		}
 		indent, width := 2, 80
-		for k, field := range map[string]*int{"indent": &indent, "width": &width} {
+		var lim Limits
+		for k, field := range map[string]*int{"indent": &indent, "width": &width, "maxTextLength": &lim.MaxTextLength} {
 			if n, ok := r.Get(k); ok {
 				i, ok := n.(Number).BigInt()
 				if !ok || !i.IsInt64() {
@@ -395,6 +396,7 @@ func TestFormatOptionsSuite(t *testing.T) {
 			}
 		}
 		o, err := NewFormatOptions(Pretty, indent, width)
+		o = o.WithLimits(lim)
 		if s, ok := r.Get("stream"); ok {
 			o = o.WithStream(isTrue(t, s))
 		}
@@ -416,8 +418,13 @@ func TestFormatOptionsSuite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if written := FormatValues(values, o); string(written) != want {
-				t.Errorf("%s: FormatValues gives %q", name, written)
+			if written, err := FormatValues(values, o); err != nil || string(written) != want {
+				t.Errorf("%s: FormatValues gives %q, %v", name, written, err)
+			}
+		case "TooLong":
+			_, valuesErr := FormatValues(Must(ParseAll([]byte(src.String()))), o)
+			if errorCode(err) != CodeTextTooLong || errorCode(valuesErr) != CodeTextTooLong {
+				t.Errorf("%s: %v, FormatValues %v, want text-too-long", name, err, valuesErr)
 			}
 		case "Rejected":
 			if !errors.Is(err, ErrInvalidOptions) {
@@ -466,7 +473,7 @@ func TestQuoteForMessage(t *testing.T) {
 		{strings.Repeat("\x1b", 10), `"` + strings.Repeat(`\u{1B}`, 6) + `…"`},
 		{strings.Repeat("a", 36) + "\u202e", `"` + strings.Repeat("a", 36) + `…"`},
 		{strings.Repeat("a", 32) + "\u202e", `"` + strings.Repeat("a", 32) + `\u{202E}"`},
-		{"a\xffb", `"a\u{FFFD}b"`},
+		{"a\xffb", "\"a\uFFFDb\""},
 	}
 	for _, c := range cases {
 		if got := quoteForMessage(c.in); got != c.want {
@@ -494,7 +501,9 @@ func withoutComments(t *testing.T, src []byte, o FormatOptions) []byte {
 		strip(it)
 	}
 	f.dangling = nil
-	return printFile(f, o)
+	pr := &printer{indent: o.indent, width: o.width, layout: o.layout}
+	pr.file(f, o.stream)
+	return pr.b
 }
 
 func withoutBlankLines(b []byte) []byte {

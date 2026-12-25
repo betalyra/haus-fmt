@@ -1,7 +1,6 @@
 package haus
 
 import (
-	"fmt"
 	"iter"
 	"math"
 	"math/big"
@@ -49,9 +48,10 @@ func (k Kind) String() string {
 // readers build valid values as they read; the constructors ([NewString],
 // [NewBytes], [ParseNumber], [NewTag], [NewArray], [NewRecord],
 // [NewVariant]) check what they are given, with the default limits of spec
-// §7, and fail with the code of the mistake. Once a value exists, writing
-// it ([FormatValue], [ToHausJSON]), its canonical form, hash, equality and
-// order ([Canonical], [Hash], [Equals], [Compare]) can't fail.
+// §7, or those of a [Builder], and fail with the code of the mistake. Once a
+// value exists, writing it ([FormatValue], [ToHausJSON]), its canonical form,
+// hash, equality and order ([Canonical], [Hash], [Equals], [Compare]) can't
+// fail; only the pretty layout can be too long ([FormatValue]).
 //
 // Values are immutable: their fields are unexported, constructors copy the
 // slices they are given, and accessors give copies or iterators. So a
@@ -148,15 +148,14 @@ type Tag struct {
 	name string
 }
 
-// shape is what a container records when it is built (spec §7): its size,
-// the number of values it is written as (itself and every value inside it,
-// each as often as it is written), and its depth, counted as for values built
-// in code (a record payload Tag { … } is one level; an empty container is a
-// level). Both saturate at the largest uint32. A zero shape is that of an
-// empty container: size 1, depth 1 (0 for a variant without arguments).
+// shape is what a container records when it is built (spec §7.2): its length,
+// the characters of its canonical form, each part as often as it is written,
+// and its depth, counted as for values built in code (a record payload
+// Tag { … } is one level; an empty container is a level). The length stops at
+// the largest uint32. A zero shape is that of an empty container.
 type shape struct {
-	size  uint32
-	depth uint32
+	length uint32
+	depth  uint32
 }
 
 // Must returns v, and panics if err isn't nil. It is for values known when
@@ -174,17 +173,9 @@ func Must[V any](v V, err error) V {
 
 // NewString returns s as a string value. It fails with cannot-encode if s
 // isn't valid UTF-8 (spec §11: a string with an unpaired surrogate or other
-// bytes that aren't UTF-8), and with string-too-long if it has more code
-// points than the default string limit (spec §7, 16 Mi).
-func NewString(s string) (String, error) {
-	if !utf8.ValidString(s) {
-		return String{}, newError(CodeCannotEncode, "a string that isn't valid UTF-8")
-	}
-	if len(s) > DefaultMaxStringLength && utf8.RuneCountInString(s) > DefaultMaxStringLength {
-		return String{}, newError(CodeStringTooLong, fmt.Sprintf("a string of more than %d characters, the string limit", DefaultMaxStringLength))
-	}
-	return String{s}, nil
-}
+// bytes that aren't UTF-8), and with text-too-long if it is longer than the
+// text limit written out (see [Limits.MaxTextLength]).
+func NewString(s string) (String, error) { return Builder{}.NewString(s) }
 
 // String returns the string's text.
 func (s String) String() string { return s.s }
@@ -193,14 +184,9 @@ func (s String) String() string { return s.s }
 func (s String) Len() int { return len(s.s) }
 
 // NewBytes returns a byte string holding a copy of b. It fails with
-// string-too-long if b is written with more characters between its quotes
-// (two per byte) than the default string limit (spec §7).
-func NewBytes(b []byte) (Bytes, error) {
-	if 2*len(b) > DefaultMaxStringLength {
-		return Bytes{}, newError(CodeStringTooLong, fmt.Sprintf("a byte string of %d bytes, more than the string limit of %d characters", len(b), DefaultMaxStringLength))
-	}
-	return Bytes{string(b)}, nil
-}
+// text-too-long if it is longer than the text limit written out: two
+// characters for each byte.
+func NewBytes(b []byte) (Bytes, error) { return Builder{}.NewBytes(b) }
 
 // Bytes returns a copy of the bytes.
 func (b Bytes) Bytes() []byte { return []byte(b.s) }
@@ -213,17 +199,9 @@ func (b Bytes) At(i int) byte { return b.s[i] }
 
 // NewTag returns the tag name. It fails with the code invalid-tag if name
 // doesn't match [A-Z][A-Za-z0-9_]* (also for bytes that aren't UTF-8: the
-// tag rule is checked first), and with tag-too-long if it is longer than
-// the default string limit (spec §7).
-func NewTag(name string) (Tag, error) {
-	if !isTag(name) {
-		return Tag{}, newError(CodeInvalidTag, "the tag "+quoteForMessage(name)+" isn't [A-Z][A-Za-z0-9_]*")
-	}
-	if len(name) > DefaultMaxStringLength {
-		return Tag{}, newError(CodeTagTooLong, fmt.Sprintf("a tag of %d characters, more than the string limit of %d", len(name), DefaultMaxStringLength))
-	}
-	return Tag{name: name}, nil
-}
+// tag rule is checked first), and with text-too-long if it is longer than
+// the text limit written out.
+func NewTag(name string) (Tag, error) { return Builder{}.NewTag(name) }
 
 // MustTag is like [NewTag] but panics if name isn't a tag. It is for tags
 // known when the program is written, such as MustTag("Some").
@@ -247,25 +225,7 @@ func (t Tag) IsZero() bool { return t.name == "" }
 // number-too-long or exponent-too-large for a number beyond the default
 // number limits (spec §7), measured on its normalized literal: "0x" with 840
 // "f"s has more than 1000 decimal digits.
-func ParseNumber(literal string) (Number, error) {
-	end, norm, e := scanNumber(literal, 0, nil)
-	if e != nil {
-		return Number{}, newError(e.code, e.msg)
-	}
-	if end != len(literal) {
-		return Number{}, newError(CodeInvalidNumber, "not a number literal: "+quoteForMessage(literal))
-	}
-	return checkedNumber(norm)
-}
-
-// checkedNumber is the normalized literal norm as a Number, within the
-// default number limits.
-func checkedNumber(norm string) (Number, error) {
-	if code, msg := numberLimits(norm, DefaultLimits()); code != "" {
-		return Number{}, newError(code, msg)
-	}
-	return Number{lit: norm}, nil
-}
+func ParseNumber(literal string) (Number, error) { return Builder{}.ParseNumber(literal) }
 
 // NumberFromInt returns the integer n as a Number.
 func NumberFromInt(n int64) Number {
@@ -274,12 +234,7 @@ func NumberFromInt(n int64) Number {
 
 // NumberFromBigInt returns the integer n as a Number; a nil n is 0. It fails
 // with number-too-long for an integer of more than 1000 characters (spec §7).
-func NumberFromBigInt(n *big.Int) (Number, error) {
-	if n == nil {
-		return Number{}, nil
-	}
-	return checkedNumber(n.String())
-}
+func NumberFromBigInt(n *big.Int) (Number, error) { return Builder{}.NumberFromBigInt(n) }
 
 // String returns the normalized literal, as in the canonical form: "255",
 // "19.90", "-0", "1e5".
@@ -315,17 +270,10 @@ func (n Number) BigInt() (*big.Int, bool) {
 // NewArray returns an array of copies of the items, in order. It fails with
 // cannot-encode for a nil item or the zero [Variant], nesting-too-deep for
 // an array deeper than the default depth limit (spec §7, 256, counted as
-// for values built in code), and too-many-nodes for one whose size (the
-// values it is written as, each part as often as it occurs) is over the
-// node limit (64 Mi): items that share parts can't make an array that would
-// be exponentially larger written out.
-func NewArray(items ...Value) (Array, error) {
-	if err := checkParts(items); err != nil {
-		return Array{}, err
-	}
-	a := mkArray(slices.Clone(items))
-	return a, checkShape(a.shape, "an array")
-}
+// for values built in code), and text-too-long for one that is longer than
+// the text limit written out: items that share parts can't make an array
+// that would be exponentially larger than it is in memory.
+func NewArray(items ...Value) (Array, error) { return Builder{}.NewArray(items...) }
 
 // Len returns the number of items.
 func (a Array) Len() int { return len(a.items) }
@@ -344,34 +292,9 @@ func (a Array) Items() []Value { return slices.Clone(a.items) }
 
 // NewRecord builds a record from fields, in order. It fails with the code
 // duplicate-key if two fields have the same key, cannot-encode for a key that
-// isn't valid UTF-8 or a nil value (or the zero [Variant]), key-too-long for
-// a key longer than the default string limit, and, as [NewArray],
-// nesting-too-deep and too-many-nodes.
-func NewRecord(fields ...Field) (Record, error) {
-	r := Record{fields: slices.Clone(fields)}
-	if len(fields) >= indexFrom {
-		r.index = make(map[string]int, len(fields))
-	}
-	for i, f := range r.fields {
-		if !utf8.ValidString(f.Key) {
-			return Record{}, newError(CodeCannotEncode, "a key that isn't valid UTF-8")
-		}
-		if len(f.Key) > DefaultMaxStringLength && utf8.RuneCountInString(f.Key) > DefaultMaxStringLength {
-			return Record{}, newError(CodeKeyTooLong, fmt.Sprintf("a key of more than %d characters, the string limit", DefaultMaxStringLength))
-		}
-		if err := checkPart(f.Value); err != nil {
-			return Record{}, err
-		}
-		if r.has(f.Key, i) {
-			return Record{}, newError(CodeDuplicateKey, "duplicate key "+quoteForMessage(f.Key))
-		}
-		if r.index != nil {
-			r.index[f.Key] = i
-		}
-	}
-	r.shape = recordShape(r.fields)
-	return r, checkShape(r.shape, "a record")
-}
+// isn't valid UTF-8 or a nil value (or the zero [Variant]), and, as
+// [NewArray], nesting-too-deep and text-too-long.
+func NewRecord(fields ...Field) (Record, error) { return Builder{}.NewRecord(fields...) }
 
 // has reports whether one of the first n fields has the key.
 func (r Record) has(key string, n int) bool {
@@ -427,17 +350,8 @@ func (r Record) All() iter.Seq2[string, Value] {
 // NewVariant returns the variant tag(args…): a tag alone without
 // arguments, and a record payload, Tag { … }, with one [Record] argument.
 // It fails with cannot-encode for the zero [Tag], a nil argument or the
-// zero Variant, and, as [NewArray], nesting-too-deep and too-many-nodes.
-func NewVariant(tag Tag, args ...Value) (Variant, error) {
-	if tag.IsZero() {
-		return Variant{}, newError(CodeCannotEncode, "a variant needs a tag: the zero Tag holds none")
-	}
-	if err := checkParts(args); err != nil {
-		return Variant{}, err
-	}
-	v := mkVariant(tag.name, slices.Clone(args))
-	return v, checkShape(v.shape, "a variant")
-}
+// zero Variant, and, as [NewArray], nesting-too-deep and text-too-long.
+func NewVariant(tag Tag, args ...Value) (Variant, error) { return Builder{}.NewVariant(tag, args...) }
 
 // Tag returns the variant's tag.
 func (v Variant) Tag() Tag { return v.tag }
@@ -490,44 +404,9 @@ func (Number) isValue()  {}
 func (Record) isValue()  {}
 func (Variant) isValue() {}
 
-// ── size and depth (spec §7) ─────────────────────────────────
+// ── length and depth (spec §7) ───────────────────────────────
 
-// checkParts checks the parts given to a constructor: no nil value and no
-// zero Variant.
-func checkParts(vs []Value) error {
-	for _, v := range vs {
-		if err := checkPart(v); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkPart(v Value) error {
-	switch v := v.(type) {
-	case nil:
-		return newError(CodeCannotEncode, "a nil value, which is no haus value")
-	case Variant:
-		if v.tag.IsZero() {
-			return newError(CodeCannotEncode, "the zero Variant, which has no tag and is no haus value")
-		}
-	}
-	return nil
-}
-
-// checkShape checks a container built in code against the default depth
-// and node limits (spec §7).
-func checkShape(s shape, what string) error {
-	switch {
-	case s.depth > DefaultMaxDepth:
-		return newError(CodeNestingTooDeep, fmt.Sprintf("%s nested deeper than the limit of %d levels", what, DefaultMaxDepth))
-	case s.size > DefaultMaxNodes:
-		return newError(CodeTooManyNodes, fmt.Sprintf("%s written as more than %d values, the node limit: its parts share one another", what, DefaultMaxNodes))
-	}
-	return nil
-}
-
-// add is a + b, saturating at the largest uint32.
+// add is a + b, stopping at the largest uint32.
 func add(a, b uint32) uint32 {
 	if s := a + b; s >= a {
 		return s
@@ -535,17 +414,68 @@ func add(a, b uint32) uint32 {
 	return math.MaxUint32
 }
 
-// sizeOf returns the size of a value (spec §7): 1 for a scalar.
-func sizeOf(v Value) uint32 {
+// lengthOfInt is n as the length of a value.
+func lengthOfInt(n int) uint32 { return uint32(min(uint64(n), math.MaxUint32)) }
+
+// lengthOf returns the length of a value: the characters of its canonical
+// form (spec §7.2, §12).
+func lengthOf(v Value) uint32 {
 	switch v := v.(type) {
+	case Number:
+		return lengthOfInt(max(len(v.lit), 1))
+	case String:
+		return lengthOfInt(quotedLength(v.s))
+	case Bytes:
+		return lengthOfInt(bytesLength(v.s))
 	case Array:
-		return max(v.size, 1)
+		return max(v.length, 2)
 	case Record:
-		return max(v.size, 1)
+		return max(v.length, 2)
 	case Variant:
-		return max(v.size, 1)
+		return v.length
 	}
-	return 1
+	return 0
+}
+
+// bytesLength is the characters of a byte string literal, x"…".
+func bytesLength(s string) int { return len(`x""`) + 2*len(s) }
+
+// quotedLength is the characters of s as a "…" string with the fewest
+// escapes.
+func quotedLength(s string) int {
+	n := 2
+	for i := 0; ; {
+		run := skipPlainASCII(s, i)
+		n += run - i
+		if i = run; i == len(s) {
+			return n
+		}
+		for end := min(i+8, len(s)); i < end; i++ {
+			switch c := s[i]; {
+			case c&0xC0 == 0x80: // within a character
+			case !quoteStop[c]:
+				n++
+			case c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t':
+				n += 2
+			case c < 0x10:
+				n += len(`\u{1}`)
+			case c < 0x20 || c == del:
+				n += len(`\u{1B}`)
+			case c == c1Lead || c == bidiLead:
+				r, _ := utf8.DecodeRuneInString(s[i:])
+				switch {
+				case !needsEscape(r):
+					n++
+				case c == c1Lead:
+					n += len(`\u{9B}`)
+				default:
+					n += len(`\u{2028}`)
+				}
+			default:
+				n++
+			}
+		}
+	}
 }
 
 // depthOf returns the depth of a value, counted as for values built in code
@@ -566,26 +496,28 @@ func depthOf(v Value) uint32 {
 // itemsShape is the shape of a container of the items: an array, or the
 // arguments of a payload.
 func itemsShape(items []Value) shape {
-	s := shape{size: 1}
-	var deepest uint32
+	s := shape{length: brackets(len(items))}
 	for _, x := range items {
-		s.size = add(s.size, sizeOf(x))
-		deepest = max(deepest, depthOf(x))
+		s.length = add(s.length, lengthOf(x))
+		s.depth = max(s.depth, depthOf(x))
 	}
-	s.depth = add(deepest, 1)
+	s.depth = add(s.depth, 1)
 	return s
 }
 
 func recordShape(fields []Field) shape {
-	s := shape{size: 1}
-	var deepest uint32
+	s := shape{length: brackets(len(fields))}
 	for _, f := range fields {
-		s.size = add(s.size, sizeOf(f.Value))
-		deepest = max(deepest, depthOf(f.Value))
+		s.length = add(s.length, add(lengthOfInt(keyWidth(f.Key)+1), lengthOf(f.Value)))
+		s.depth = max(s.depth, depthOf(f.Value))
 	}
-	s.depth = add(deepest, 1)
+	s.depth = add(s.depth, 1)
 	return s
 }
+
+// brackets is the length of a container's brackets and the commas between
+// its n entries.
+func brackets(n int) uint32 { return lengthOfInt(2 + max(n-1, 0)) }
 
 // mkArray is an array of the items, which it keeps: they must be values.
 func mkArray(items []Value) Array {
@@ -610,14 +542,13 @@ func mkVariant(tag string, args []Value) Variant {
 	v := Variant{tag: Tag{name: tag}, args: args}
 	switch {
 	case len(args) == 0:
-		v.shape = shape{size: 1}
 	case len(args) == 1 && args[0].Kind() == KindRecord:
 		// Tag { … }: the record is the payload's one level.
-		r := args[0].(Record)
-		v.shape = shape{size: add(1, sizeOf(r)), depth: depthOf(r)}
+		v.shape = shape{length: lengthOf(args[0]), depth: depthOf(args[0])}
 	default:
 		v.shape = itemsShape(args)
 	}
+	v.length = add(v.length, lengthOfInt(len(tag)))
 	return v
 }
 

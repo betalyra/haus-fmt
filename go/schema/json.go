@@ -25,8 +25,9 @@ var (
 	selfDescribing       = hooks.SelfDescribing.(func(haus.Value, haus.Limits, int, string) (haus.Value, error))
 	selfDescribingArgs   = hooks.SelfDescribingArgs.(func(string, haus.Value, haus.Limits, int, string) (haus.Value, error))
 	appendSelfDescribing = hooks.AppendSelfDescribing.(func([]byte, haus.Value) []byte)
+	selfDescribingTo     = hooks.SelfDescribingTo.(func(io.Writer, haus.Value) error)
 	appendJSONString     = hooks.AppendJSONString.(func([]byte, string) []byte)
-	jsonLines            = hooks.JSONLines.(func(io.Reader, func(string, int) (haus.Value, error)) iter.Seq2[haus.Value, error])
+	jsonLines            = hooks.JSONLines.(func(io.Reader, haus.Limits, func(string, int) (haus.Value, error)) iter.Seq2[haus.Value, error])
 )
 
 var (
@@ -60,14 +61,31 @@ func (t Type) AppendJSON(dst []byte, v haus.Value, opts ...ValueOption) ([]byte,
 	return jw.b, nil
 }
 
+// JSONTo writes the schema-based JSON of v to w in pieces (see
+// [Type.ToJSON]): besides the value, it holds memory only for the open
+// brackets. A value without such a form (no-json-form) is found on the way,
+// so w has then got what is before it.
+func (t Type) JSONTo(w io.Writer, v haus.Value, opts ...ValueOption) error {
+	out, err := t.run(v, valueOptionsOf(opts), true, nil)
+	if err != nil {
+		return err
+	}
+	jw := jsonWriter{sink: w}
+	if err := jw.value(out, t.t); err != nil {
+		return err
+	}
+	return jw.empty()
+}
+
 // FromJSON reads the type's schema-based JSON (spec §16.3), and returns the
 // decoded value: what [Type.Decode] gives for the haus value the JSON stands
 // for. The rules of decoding apply (§15): open records ignore members they
 // don't list, a tag an open variant doesn't list reads as an unknown value.
 // Errors in the JSON text have its position; errors in the value have the
-// path of the JSON member, such as $.items[2].price. The limits
-// ([WithLimits]) apply to the value read (spec §16, "Limits"); the JSON
-// nesting is limited to 4·d+1 for the depth limit d.
+// path of the JSON member, such as $.items[2].price. The text limit
+// ([WithLimits]) is that of the JSON text, and the other limits apply to the
+// value read (spec §16, "Limits"); the JSON nesting is limited to 4·d+1 for
+// the depth limit d.
 func (t Type) FromJSON(data []byte, opts ...ValueOption) (Decoded, error) {
 	lim, err := resolveLimits(valueOptionsOf(opts).limits)
 	if err != nil {
@@ -84,14 +102,15 @@ func (t Type) fromJSON(text string, lim haus.Limits, skipBOM bool, prefix []step
 	if err != nil {
 		return Decoded{}, err
 	}
-	w := walker{lim: lim, reading: true, budget: budgetStart, root: j, codecs: t.codecs(),
-		path: make([]step, len(prefix), 16), prefix: len(prefix)}
-	copy(w.path, prefix)
+	w := newWalker(lim, j, prefix)
+	w.reading, w.codecs = true, t.codecs()
 	out, _, err := w.value(j, t.t)
+	secrets := w.inside
+	w.release()
 	if err != nil {
 		return Decoded{}, err
 	}
-	return newDecoded(out, w.secrets), nil
+	return newDecoded(out, secrets), nil
 }
 
 // ToJSONLines writes values as JSON Lines (spec §16, "Streams"): the
@@ -110,6 +129,20 @@ func (t Type) ToJSONLines(values []haus.Value, opts ...ValueOption) ([]byte, err
 	return out, nil
 }
 
+// JSONLinesTo writes what [Type.ToJSONLines] gives to w, in pieces: the
+// values before one that can't be written are written.
+func (t Type) JSONLinesTo(w io.Writer, values []haus.Value, opts ...ValueOption) error {
+	for i, v := range values {
+		if err := t.JSONTo(w, v, opts...); err != nil {
+			return atIndex(err, i)
+		}
+		if _, err := w.Write([]byte{'\n'}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // FromJSONLines reads a whole text of JSON Lines with the type (see
 // [Type.ReadJSONLines]): every value, or the first error.
 func (t Type) FromJSONLines(data []byte, opts ...ValueOption) ([]Decoded, error) {
@@ -125,8 +158,8 @@ func (t Type) FromJSONLines(data []byte, opts ...ValueOption) ([]Decoded, error)
 
 // ReadJSONLines reads JSON Lines from r (spec §16, "Streams"), each line
 // the schema-based JSON of a value of the type (of a stream's value, for a
-// Stream definition). It holds one line at a time; JSON Lines has no value
-// limit (spec §7), the limits of a JSON value apply. Errors in a line's
+// Stream definition). It holds one line at a time, of at most the characters
+// of the text limit. Errors in a line's
 // text have the line's number; errors in a value have a path that starts
 // with its index, $[3].total. The iteration stops after the first error.
 func (t Type) ReadJSONLines(r io.Reader, opts ...ValueOption) iter.Seq2[Decoded, error] {
@@ -138,7 +171,7 @@ func (t Type) ReadJSONLines(r io.Reader, opts ...ValueOption) iter.Seq2[Decoded,
 		// The lines are read as values that hold the decoded ones; secrets
 		// are carried beside them.
 		var last Decoded
-		for _, err := range jsonLines(r, func(line string, i int) (haus.Value, error) {
+		for _, err := range jsonLines(r, lim, func(line string, i int) (haus.Value, error) {
 			d, err := t.fromJSON(line, lim, i == 0, nil)
 			last = d
 			return d.Reveal(), err
@@ -164,15 +197,11 @@ func atIndex(err error, i int) error {
 
 // ── reading ──────────────────────────────────────────────────
 
-// isStdUUID reports whether t is std/uuid#Uuid (directly or through aliases).
-func isStdUUID(t *typ) bool {
-	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.id == "std/uuid#Uuid" {
-			return true
-		}
-	}
-	return false
-}
+// uuidID is the id of std/uuid's type, whose schema-based JSON is its string.
+const uuidID = "std/uuid#Uuid"
+
+// isStdUUID reports whether t is std/uuid's Uuid, also behind other names.
+func isStdUUID(t *typ) bool { return t.kind == kRef && t.inst.last.id == uuidID }
 
 // readJSON reads the JSON j (as the import reads it) with the type t, whose
 // resolved form is rt.
@@ -182,15 +211,12 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
-		if err := w.length(s.String(), haus.CodeStringTooLong, "string"); err != nil {
-			return nil, err
-		}
 		return variantOwned("Uuid", []haus.Value{s}), nil
 	}
 	switch rt.kind {
 	case kString:
 		if s, ok := j.(haus.String); ok {
-			return s, w.length(s.String(), haus.CodeStringTooLong, "string")
+			return s, nil
 		}
 		return w.jsonMismatch(j, t, "a string")
 	case kTime:
@@ -198,6 +224,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "a string")
 		}
+		w.countTime(s.String())
 		if err := timeProblem(timeRule(rt.name), rt.name, s.String()); err != nil {
 			return nil, w.fail(haus.CodeInvalidTime, "%v", err)
 		}
@@ -210,9 +237,6 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		b, ok := fromBase64(s.String())
 		if !ok {
 			return nil, w.fail(haus.CodeInvalidBase64, "expected base64 with padding (RFC 4648 §4), found %s", describeJSON(j))
-		}
-		if 2*len(b) > w.lim.MaxStringLength {
-			return nil, w.fail(haus.CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", len(b), w.lim.MaxStringLength)
 		}
 		return bytesOf(b), nil
 	case kBool:
@@ -259,33 +283,34 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if !ok {
 			return w.jsonMismatch(j, t, "an array")
 		}
-		out := make([]haus.Value, a.Len())
+		out := items{values: make([]haus.Value, a.Len())}
 		for i, x := range a.All() {
 			y, _, err := w.child(step{index: i}, x, rt.elem)
 			if err != nil {
 				return nil, err
 			}
-			out[i] = y
+			out.set(i, y)
+			out.note(i, w)
 		}
-		return arrayOwned(out), nil
+		w.inside = out.secrets
+		return arrayOwned(out.values), nil
 	case kMap:
 		r, ok := j.(haus.Record)
 		if !ok {
 			return w.jsonMismatch(j, t, "an object")
 		}
-		out := make([]haus.Field, 0, r.Len())
+		out := entries{fields: make([]haus.Field, 0, r.Len())}
 		for k, x := range r.All() {
-			w.path = append(w.path, step{key: k, index: -1})
-			if err := w.length(k, haus.CodeKeyTooLong, "key"); err != nil {
-				return nil, err
-			}
-			y, _, err := w.nest(x, rt.elem, 1)
+			w.steps += int64(len(k))
+			y, _, err := w.child(step{key: k, index: -1}, x, rt.elem)
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, haus.Field{Key: k, Value: y})
+			out.add(k, y)
+			out.note(len(out.fields)-1, w)
 		}
-		return recordOwned(out), nil
+		w.inside = out.secrets
+		return recordOwned(out.fields), nil
 	case kMaybe:
 		return w.readMaybe(j, rt, t)
 	case kSecret:
@@ -298,7 +323,7 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 		}
 		return w.readRecord(r, rt.rec, false)
 	case kVariant:
-		return w.readVariant(j, rt.vrt, t)
+		return w.readVariant(j, rt, t)
 	}
 	// A type parameter: only in the template of a generic type, which
 	// values aren't read with.
@@ -306,37 +331,21 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 }
 
 func (w *walker) jsonMismatch(j haus.Value, t *typ, form string) (haus.Value, error) {
-	return nil, w.fail(haus.CodeTypeMismatch, "expected %s (%s), found %s", describe(t), form, describeJSON(j))
+	return nil, w.fail(haus.CodeTypeMismatch, "expected %s (%s), found %s", describe(t), form, jsonFor(j, t))
 }
 
-// length checks a string or key of the value read against the string
-// limit, counted in characters after escapes (§16, "Limits").
-func (w *walker) length(s string, code haus.ErrorCode, what string) error {
-	if len(s) > w.lim.MaxStringLength && utf8.RuneCountInString(s) > w.lim.MaxStringLength {
-		return w.fail(code, "a %s longer than the limit of %d characters", what, w.lim.MaxStringLength)
+// jsonFor is describeJSON for JSON that isn't a value of t: only its kind if
+// it may be a secret (see foundFor).
+func jsonFor(j haus.Value, t *typ) string {
+	if resolve(t).private {
+		switch j.(type) {
+		case haus.String:
+			return "a string"
+		case haus.Number:
+			return "a number"
+		}
 	}
-	return nil
-}
-
-// keyLength checks the name of a member that is a key of the value read
-// (a listed field's) against the string limit, at that member.
-func (w *walker) keyLength(k string) error {
-	if len(k) <= w.lim.MaxStringLength {
-		return nil
-	}
-	w.path = append(w.path, step{key: k, index: -1})
-	err := w.length(k, haus.CodeKeyTooLong, "key")
-	w.path = w.path[:len(w.path)-1]
-	return err
-}
-
-// tagLength checks a tag of the value read, a "_tag" or an enum's string,
-// against the string limit (§16, "Limits"). Tags are ASCII.
-func (w *walker) tagLength(tag string) error {
-	if len(tag) > w.lim.MaxStringLength {
-		return w.fail(haus.CodeTagTooLong, "a tag longer than the limit of %d characters", w.lim.MaxStringLength)
-	}
-	return nil
+	return describeJSON(j)
 }
 
 // intString reads Int, Int64 and UInt64, written as a string of a decimal
@@ -382,13 +391,14 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
+		w.inside = w.inside.below(0)
 		return variantOwned("Some", []haus.Value{y}), nil
 	}
 	r, ok := j.(haus.Record)
 	if !ok {
 		return w.jsonMismatch(j, t, `{"_tag": "None"} or {"_tag": "Some", "value": …}`)
 	}
-	tag, err := w.tagMember(r)
+	tag, err := w.tagMember(r, rt)
 	if err != nil {
 		return nil, err
 	}
@@ -407,24 +417,26 @@ func (w *walker) readMaybe(j haus.Value, rt, t *typ) (haus.Value, error) {
 		if err != nil {
 			return nil, err
 		}
+		w.inside = w.inside.below(0)
 		return variantOwned("Some", []haus.Value{y}), nil
 	}
-	return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected None or Some", quote(tag))
+	return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected None or Some", tagFor(tag, rt))
 }
 
 // tagMember returns the "_tag" of an object: missing-member without one,
-// invalid-tag if it isn't a string or isn't a tag (§16.3), at the object.
-func (w *walker) tagMember(r haus.Record) (string, error) {
+// invalid-tag if it isn't a string or isn't a tag (§16.3), at the object,
+// where a value of rt should be.
+func (w *walker) tagMember(r haus.Record, rt *typ) (string, error) {
 	j, ok := r.Get("_tag")
 	if !ok {
 		return "", w.fail(haus.CodeMissingMember, `expected the member "_tag", found %s`, describeJSON(r))
 	}
 	s, ok := j.(haus.String)
 	if !ok {
-		return "", w.fail(haus.CodeInvalidTag, "expected a tag in '_tag', found %s", describeJSON(j))
+		return "", w.fail(haus.CodeInvalidTag, "expected a tag in '_tag', found %s", jsonFor(j, rt))
 	}
 	if !isTagName(s.String()) {
-		return "", w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", quote(shortText(s.String())))
+		return "", w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", jsonFor(j, rt))
 	}
 	return s.String(), nil
 }
@@ -453,31 +465,15 @@ func (w *walker) onlyMembers(r haus.Record, name string) error {
 // readRecord reads an object with a record type; with payload, its "_tag"
 // is the case's, not a field.
 func (w *walker) readRecord(r haus.Record, rt *recordType, payload bool) (haus.Value, error) {
-	var missing []string
-	for i := range rt.fields {
-		f := &rt.fields[i]
-		if f.optional {
-			continue
-		}
-		if _, ok := r.Get(f.key); !ok {
-			missing = append(missing, quoteKey(f.key))
-		}
+	if err := w.missing(r, rt); err != nil {
+		return nil, err
 	}
-	if len(missing) > 0 {
-		s := ""
-		if len(missing) > 1 {
-			s = "s"
-		}
-		if len(missing) > 5 {
-			missing = append(missing[:5], "…")
-		}
-		return nil, w.fail(haus.CodeMissingField, "missing field%s %s", s, strings.Join(missing, ", "))
-	}
-	out := make([]haus.Field, 0, min(r.Len(), len(rt.fields)))
+	out := entries{fields: make([]haus.Field, 0, min(r.Len(), len(rt.fields)))}
 	for k, x := range r.All() {
 		if payload && k == "_tag" {
 			continue
 		}
+		w.steps += int64(len(k))
 		f := rt.field(k)
 		if f == nil {
 			if rt.closed {
@@ -486,19 +482,19 @@ func (w *walker) readRecord(r haus.Record, rt *recordType, payload bool) (haus.V
 			}
 			continue
 		}
-		if err := w.keyLength(k); err != nil {
-			return nil, err
-		}
 		y, _, err := w.child(step{key: k, index: -1}, x, f.typ)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, haus.Field{Key: f.key, Value: y})
+		out.add(f.key, y)
+		out.note(len(out.fields)-1, w)
 	}
-	return recordOwned(out), nil
+	w.inside = out.secrets
+	return recordOwned(out.fields), nil
 }
 
-func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value, error) {
+func (w *walker) readVariant(j haus.Value, rt, t *typ) (haus.Value, error) {
+	vt := rt.vrt
 	if vt.enum {
 		s, ok := j.(haus.String)
 		if !ok {
@@ -511,28 +507,22 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if c == nil {
 			return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", quote(s.String()), tags(vt))
 		}
-		if err := w.tagLength(c.tag); err != nil {
-			return nil, err
-		}
 		return variantOwned(c.tag, nil), nil
 	}
 	r, ok := j.(haus.Record)
 	if !ok {
 		return w.jsonMismatch(j, t, `an object with "_tag"`)
 	}
-	tag, err := w.tagMember(r)
+	tag, err := w.tagMember(r, rt)
 	if err != nil {
 		return nil, err
 	}
 	c := vt.caseOf(tag)
 	if c == nil {
 		if !vt.open {
-			return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", quote(tag), tags(vt))
+			return nil, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", tagFor(tag, rt), tags(vt))
 		}
 		return w.unknownJSON(tag, r)
-	}
-	if err := w.tagLength(c.tag); err != nil {
-		return nil, err
 	}
 	switch c.payload {
 	case payloadNone:
@@ -560,6 +550,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if err != nil {
 			return nil, err
 		}
+		w.inside = w.inside.below(0)
 		return variantOwned(c.tag, []haus.Value{y}), nil
 	}
 	if len(c.items) == 1 {
@@ -571,6 +562,7 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 		if err != nil {
 			return nil, err
 		}
+		w.inside = w.inside.below(0)
 		return variantOwned(c.tag, []haus.Value{y}), nil
 	}
 	x, err := w.member(r, "values", tag)
@@ -580,22 +572,24 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 	// A wrong payload is at the variant (§15), as in haus text.
 	a, ok := x.(haus.Array)
 	if !ok {
-		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, as an array in \"values\"; found %s", tag, len(c.items), describeJSON(x))
+		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, as an array in \"values\"; found %s", tagFor(tag, rt), len(c.items), jsonFor(x, rt))
 	}
 	if a.Len() != len(c.items) {
-		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, found %d", tag, len(c.items), a.Len())
+		return nil, w.fail(haus.CodeWrongPayload, "%s takes %d arguments, found %d", tagFor(tag, rt), len(c.items), a.Len())
 	}
 	w.path = append(w.path, step{key: "values", index: -1})
-	args := make([]haus.Value, a.Len())
+	args := items{values: make([]haus.Value, a.Len())}
 	for i, x := range a.All() {
 		y, _, err := w.child(step{index: i}, x, c.items[i])
 		if err != nil {
 			return nil, err
 		}
-		args[i] = y
+		args.set(i, y)
+		args.note(i, w)
 	}
+	w.inside = args.secrets
 	w.path = w.path[:len(w.path)-1]
-	return variantOwned(c.tag, args), nil
+	return variantOwned(c.tag, args.values), nil
 }
 
 // unknownJSON reads a tag an open variant doesn't list (§16.3): the bare
@@ -604,9 +598,6 @@ func (w *walker) readVariant(j haus.Value, vt *variantType, t *typ) (haus.Value,
 func (w *walker) unknownJSON(tag string, r haus.Record) (haus.Value, error) {
 	if !isTagName(tag) {
 		return nil, w.fail(haus.CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", quote(shortText(tag)))
-	}
-	if err := w.tagLength(tag); err != nil {
-		return nil, err
 	}
 	if r.Len() == 1 {
 		return variantOwned(tag, nil), nil
@@ -627,40 +618,40 @@ func (w *walker) unknownJSON(tag string, r haus.Record) (haus.Value, error) {
 	return variantOwned(tag, []haus.Value{payload}), nil
 }
 
-// imported checks a value the import gave (§16.1) against the limits: its
-// strings and keys, and its nesting, for a value at depth (a record payload
-// counts as the variant's level).
+// imported checks the nesting of a value the import gave (§16.1) against the
+// depth limit, for a value at depth (a record payload counts as the variant's
+// level).
 func (w *walker) imported(v haus.Value, depth int) error {
-	switch v := v.(type) {
-	case haus.String:
-		return w.length(v.String(), haus.CodeStringTooLong, "string")
-	case haus.Array:
-		if v.Len() > 0 && depth >= w.lim.MaxDepth {
-			return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
+	if depth+depthOf(v) <= w.lim.MaxDepth {
+		return nil
+	}
+	if depth >= w.lim.MaxDepth {
+		return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
+	}
+	// In the first part that is too deep.
+	tooDeep := func(s step, x haus.Value) bool {
+		if depth+1+depthOf(x) <= w.lim.MaxDepth {
+			return false
 		}
+		w.path = append(w.path, s)
+		v = x
+		return true
+	}
+	switch v := v.(type) {
+	case haus.Array:
 		for i, x := range v.All() {
-			w.path = append(w.path, step{index: i})
-			if err := w.imported(x, depth+1); err != nil {
-				return err
+			if tooDeep(step{index: i}, x) {
+				break
 			}
-			w.path = w.path[:len(w.path)-1]
 		}
 	case haus.Record:
-		if v.Len() > 0 && depth >= w.lim.MaxDepth {
-			return w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
-		}
 		for k, x := range v.All() {
-			w.path = append(w.path, step{key: k, index: -1})
-			if err := w.length(k, haus.CodeKeyTooLong, "key"); err != nil {
-				return err
+			if tooDeep(step{key: k, index: -1}, x) {
+				break
 			}
-			if err := w.imported(x, depth+1); err != nil {
-				return err
-			}
-			w.path = w.path[:len(w.path)-1]
 		}
 	}
-	return nil
+	return w.imported(v, depth+1)
 }
 
 // reserved fails for a record case with a field named _tag or _args, which
@@ -852,7 +843,76 @@ func describeJSON(j haus.Value) string {
 // jsonWriter writes an encoded value with its type.
 type jsonWriter struct {
 	b    []byte
+	sink io.Writer // what b goes to in pieces; nil to keep it
 	path []step
+}
+
+// pieceSize is how many bytes a writer to a sink collects.
+const pieceSize = 16 << 10
+
+// sync passes the text on to the sink once there is a piece of it.
+func (jw *jsonWriter) sync() error {
+	if jw.sink == nil || len(jw.b) < pieceSize {
+		return nil
+	}
+	return jw.empty()
+}
+
+func (jw *jsonWriter) empty() error {
+	_, err := jw.sink.Write(jw.b)
+	jw.b = jw.b[:0]
+	return err
+}
+
+// str writes a JSON string.
+func (jw *jsonWriter) str(s string) error {
+	if jw.sink == nil || len(s) <= pieceSize {
+		jw.b = appendJSONString(jw.b, s)
+		return jw.sync()
+	}
+	jw.b = append(jw.b, '"')
+	for s != "" {
+		n := min(len(s), pieceSize)
+		for n < len(s) && n > pieceSize-utf8.UTFMax && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		piece := appendJSONString(nil, s[:n])
+		jw.b = append(jw.b, piece[1:len(piece)-1]...)
+		if err := jw.sync(); err != nil {
+			return err
+		}
+		s = s[n:]
+	}
+	jw.b = append(jw.b, '"')
+	return nil
+}
+
+// base64 writes bytes as a string in base64.
+func (jw *jsonWriter) base64(b haus.Bytes) error {
+	jw.b = append(jw.b, '"')
+	data := b.Bytes()
+	for jw.sink != nil && len(data) > 3*pieceSize {
+		jw.b = base64.StdEncoding.AppendEncode(jw.b, data[:3*pieceSize])
+		if err := jw.sync(); err != nil {
+			return err
+		}
+		data = data[3*pieceSize:]
+	}
+	jw.b = base64.StdEncoding.AppendEncode(jw.b, data)
+	jw.b = append(jw.b, '"')
+	return jw.sync()
+}
+
+// raw writes the self-describing JSON of v.
+func (jw *jsonWriter) raw(v haus.Value) error {
+	if jw.sink == nil {
+		jw.b = appendSelfDescribing(jw.b, v)
+		return nil
+	}
+	if err := jw.empty(); err != nil {
+		return err
+	}
+	return selfDescribingTo(jw.sink, v)
 }
 
 func (jw *jsonWriter) fail(code haus.ErrorCode, format string, args ...any) error {
@@ -870,32 +930,29 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 	if isStdUUID(t) {
 		if x, ok := v.(haus.Variant); ok && x.Len() == 1 {
 			if s, ok := x.Arg(0).(haus.String); ok {
-				jw.b = appendJSONString(jw.b, s.String())
-				return nil
+				return jw.str(s.String())
 			}
 		}
 		return jw.fail(haus.CodeCannotEncode, "expected %s, found %s", describe(t), found(v))
+	}
+	if err := jw.sync(); err != nil {
+		return err
 	}
 	rt := resolve(t)
 	switch rt.kind {
 	case kString:
 		if s, ok := v.(haus.String); ok {
-			jw.b = appendJSONString(jw.b, s.String())
-			return nil
+			return jw.str(s.String())
 		}
 	case kTime:
 		if x, ok := v.(haus.Variant); ok && x.Len() == 1 {
 			if s, ok := x.Arg(0).(haus.String); ok {
-				jw.b = appendJSONString(jw.b, s.String())
-				return nil
+				return jw.str(s.String())
 			}
 		}
 	case kBytes:
 		if b, ok := v.(haus.Bytes); ok {
-			jw.b = append(jw.b, '"')
-			jw.b = base64.StdEncoding.AppendEncode(jw.b, b.Bytes())
-			jw.b = append(jw.b, '"')
-			return nil
+			return jw.base64(b)
 		}
 	case kBool:
 		if x, ok := v.(haus.Variant); ok {
@@ -933,8 +990,7 @@ func (jw *jsonWriter) value(v haus.Value, t *typ) error {
 			return nil
 		}
 	case kAny:
-		jw.b = appendSelfDescribing(jw.b, v)
-		return nil
+		return jw.raw(v)
 	case kArray:
 		if a, ok := v.(haus.Array); ok {
 			jw.b = append(jw.b, '[')
@@ -992,7 +1048,9 @@ func (jw *jsonWriter) member(first *bool, k string, x haus.Value, t *typ) error 
 		jw.b = append(jw.b, ',')
 	}
 	*first = false
-	jw.b = appendJSONString(jw.b, k)
+	if err := jw.str(k); err != nil {
+		return err
+	}
 	jw.b = append(jw.b, ':')
 	jw.path = append(jw.path, step{key: k, index: -1})
 	if err := jw.value(x, t); err != nil {
@@ -1047,11 +1105,12 @@ func (jw *jsonWriter) maybe(v haus.Value, rt *typ) error {
 func (jw *jsonWriter) variant(x haus.Variant, vt *variantType) error {
 	tag := x.Tag().String()
 	if vt.enum {
-		jw.b = appendJSONString(jw.b, tag)
-		return nil
+		return jw.str(tag)
 	}
 	jw.b = append(jw.b, `{"_tag":`...)
-	jw.b = appendJSONString(jw.b, tag)
+	if err := jw.str(tag); err != nil {
+		return err
+	}
 	c := vt.caseOf(tag)
 	switch {
 	case c == nil && x.Len() > 0: // an unknown value
@@ -1060,7 +1119,9 @@ func (jw *jsonWriter) variant(x haus.Variant, vt *variantType) error {
 			if i > 0 {
 				jw.b = append(jw.b, ',')
 			}
-			jw.b = appendSelfDescribing(jw.b, a)
+			if err := jw.raw(a); err != nil {
+				return err
+			}
 		}
 		jw.b = append(jw.b, ']')
 	case c == nil, c.payload == payloadNone:

@@ -58,7 +58,7 @@ type Issue struct {
 	// Message is for people, without the place.
 	Message string
 	// Path is the place in the value (spec §15): $.items[2].price, or
-	// $[3].price for the fourth value of a stream.
+	// $[3].price for the fourth value of a stream. Long keys in it are cut.
 	Path string
 	// Line and Column are where the issue starts in the data text (spec
 	// §8), when checked from text; 0 otherwise.
@@ -66,6 +66,10 @@ type Issue struct {
 	// Offset and End are the byte offsets of what the issue is about in
 	// the text, End exclusive, when checked from text.
 	Offset, End int
+	// Private is set when what the issue is about may be a value of a Secret
+	// type, or hold one (a secret without the Maybe around it): a tool that
+	// shows the data text doesn't show that place (spec §15, "Secrets").
+	Private bool
 	// Fix is a concrete fix for this case, better than the catalogue's for
 	// the code, or "".
 	Fix string
@@ -263,11 +267,11 @@ func (s *Schema) check(name string, values []haus.Value, locs []*loc, opts Check
 			}
 		}
 	case len(values) != 1:
-		c.w.path = c.w.path[:0]
-		c.report(SeverityError, haus.CodeNotOneValue,
-			fmt.Sprintf("expected one value (%s is not a Stream), found %d", name, len(values)), "", spanOf(at(1)))
+		c.error(haus.CodeNotOneValue, spot{span: spanOf(at(1))}, func() (string, string) {
+			return fmt.Sprintf("expected one value (%s is not a Stream), found %d", quote(name), len(values)), ""
+		})
 	default:
-		c.w.root = values[0]
+		c.w.meter = newMeter(values[0])
 		c.value(values[0], t.t, at(0))
 	}
 	return c.result()
@@ -281,7 +285,7 @@ func (s *Schema) start(name string, located bool, opts CheckOptions) (*checker, 
 		var lim haus.Limits
 		if lim, err = resolveLimits(opts.Limits); err == nil {
 			c := &checker{located: located, first: opts.First}
-			c.w = walker{lim: lim, budget: budgetStart, path: make([]step, 0, 16)}
+			c.w = walker{lim: withoutText(lim), issues: true, path: make([]step, 0, 16)}
 			return c, t, nil
 		}
 	}
@@ -299,39 +303,32 @@ func spanOf(l *loc) span {
 	return span{l.start, l.end}
 }
 
+// spot is what an issue is about: its span, and whether that may be a
+// secret, or hold one.
+type spot struct {
+	span
+	private bool
+}
+
+// checker checks data as the walker decodes it, but goes on after an error.
 type checker struct {
 	w       walker // its path is the checker's; it checks scalars as decoding does
 	issues  []Issue
-	errors  int // the errors among issues
+	errors  int // the errors found: among issues, or, in a Secret, not told
 	fatal   bool
 	located bool
 	first   bool // stop at the first error
-	capped  bool // an issue past MaxIssues was found: nothing more is checked
+	capped  bool // an error past MaxIssues was found: nothing more is checked
 	hints   int  // the hints among issues
 	leftOut int  // the hints found past MaxHints: counted, not reported
-	secret  bool // inside a Secret: hints are neither reported nor counted
-}
-
-// hintLeftOut reports whether a hint is not to be built or reported: one
-// past MaxHints, which it counts, or one inside a Secret.
-func (c *checker) hintLeftOut() bool {
-	switch {
-	case c.secret:
-		return true
-	case c.hints < MaxHints:
-		return false
-	}
-	c.leftOut++
-	return true
 }
 
 func (c *checker) stopped() bool { return c.fatal || c.capped || (c.first && c.errors > 0) }
 
 // item checks the value of a stream at index i with the Stream type t.
 func (c *checker) item(i int, v haus.Value, t Type, l *loc) {
-	c.w.root = v
+	c.w.meter = newMeter(v)
 	c.w.path = append(c.w.path[:0], step{index: i})
-	c.w.prefix = 1
 	c.value(v, t.t, l)
 }
 
@@ -339,197 +336,234 @@ func (c *checker) result() CheckResult {
 	return CheckResult{Issues: c.issues, Stopped: c.capped, HintsLeftOut: c.leftOut}
 }
 
-// add adds an issue, unless it is an error past the first MaxIssues: then
-// the check stops, and says so (spec §14, "Every error"); or a hint past the
-// first MaxHints: then it is counted, and the check goes on. The two caps
-// are counted apart.
-func (c *checker) add(is Issue) {
+// error reports an error at the path of the walk; say gives its message and
+// a fix, or "". An error past the first MaxIssues stops the check, which says
+// so (spec §14, "Every error"): nothing is made for it, nor for one inside a
+// Secret.
+func (c *checker) error(code haus.ErrorCode, at spot, say func() (msg, fix string)) {
 	switch {
-	case is.Severity == SeverityError && c.errors >= MaxIssues:
-		c.capped = true
-		return
-	case is.Severity == SeverityError:
+	case c.w.hiding > 0:
 		c.errors++
-	case c.hintLeftOut():
-		return
+	case c.errors >= MaxIssues:
+		c.capped = true
+	default:
+		c.errors++
+		c.add(SeverityError, code, at, say)
+	}
+}
+
+// hint reports a hint, unless it is inside a Secret. One past the first
+// MaxHints is counted, and the check goes on.
+func (c *checker) hint(code haus.ErrorCode, at spot, say func() (msg, fix string)) {
+	switch {
+	case c.w.hiding > 0:
+	case c.hints >= MaxHints:
+		c.leftOut++
 	default:
 		c.hints++
+		c.add(SeverityHint, code, at, say)
 	}
-	c.issues = append(c.issues, is)
 }
 
-func (c *checker) report(sev Severity, code haus.ErrorCode, msg, fix string, sp span) {
-	if sev == SeverityHint && c.hintLeftOut() {
-		return
-	}
-	c.add(c.issue(sev, code, msg, fix, sp))
-}
-
-func (c *checker) issue(sev Severity, code haus.ErrorCode, msg, fix string, sp span) Issue {
+func (c *checker) add(sev Severity, code haus.ErrorCode, at spot, say func() (msg, fix string)) {
 	if !c.located {
-		sp = span{}
+		at.span = span{}
 	}
-	if sp.end <= sp.start && sp != (span{}) {
-		sp.end = sp.start + 1
+	if at.end <= at.start && at.span != (span{}) {
+		at.end = at.start + 1
 	}
-	return Issue{Severity: sev, Code: code, Message: msg, Path: pathString(c.w.path),
-		Offset: sp.start, End: sp.end, Fix: fix}
+	msg, fix := say()
+	c.issues = append(c.issues, Issue{Severity: sev, Code: code, Message: msg, Path: c.w.place(),
+		Offset: at.start, End: at.end, Private: at.private, Fix: fix})
 }
 
-func (c *checker) errorAt(code haus.ErrorCode, msg string, l *loc) {
-	c.report(SeverityError, code, msg, "", spanOf(l))
-}
-
-func (c *checker) fatalError(code haus.ErrorCode, msg string) {
-	c.report(SeverityError, code, msg, "", span{})
+// fatalError is an error that ends the check.
+func (c *checker) fatalError(code haus.ErrorCode, format string, args ...any) {
+	c.error(code, spot{}, func() (string, string) { return fmt.Sprintf(format, args...), "" })
 	c.fatal = true
 }
 
-// child checks v with t one level deeper, at the step s.
-func (c *checker) child(s step, v haus.Value, t *typ, l *loc) {
+// child checks v with t one level deeper, at the step s, as value does.
+func (c *checker) child(s step, v haus.Value, t *typ, l *loc) (out haus.Value, changed bool) {
 	c.w.path = append(c.w.path, s)
 	if c.w.depth >= c.w.lim.MaxDepth {
-		c.fatalError(haus.CodeNestingTooDeep, fmt.Sprintf("nesting deeper than %d levels", c.w.lim.MaxDepth))
+		c.fatalError(haus.CodeNestingTooDeep, "nesting deeper than %d levels", c.w.lim.MaxDepth)
 	} else {
-		c.w.budget += stepsPerValue
 		c.w.depth++
-		c.value(v, t, l)
+		out, changed = c.value(v, t, l)
 		c.w.depth--
 	}
 	c.w.path = c.w.path[:len(c.w.path)-1]
+	return out, changed
 }
 
-func (c *checker) value(v haus.Value, t *typ, l *loc) {
+// value checks v with t, and returns it as decoding gives it (without
+// codecs), which the rule of a type around it may look at: nil if there is
+// an error in it. changed is false when it is v itself.
+func (c *checker) value(v haus.Value, t *typ, l *loc) (out haus.Value, changed bool) {
 	if c.stopped() {
-		return
+		return nil, false
 	}
-	c.w.steps++
-	if c.w.steps > c.w.budget {
-		c.fatalError(haus.CodeStepBudget, fmt.Sprintf(
-			"decode budget of %d steps exceeded (a schema doing more work than the input justifies)", c.w.budget))
-		return
+	if !c.w.count(1 + characters(v)) {
+		c.fatalError(haus.CodeStepBudget, "%s", c.w.exceeded())
+		return nil, false
 	}
-	rt := resolve(t)
-	before := c.errors
-	defer c.rules(v, t, l, before)
+	out, changed = c.shape(v, resolve(t), t, l)
+	if out != nil && c.w.depth >= c.w.lim.MaxDepth && emptyLevel(out) {
+		c.fatalError(haus.CodeNestingTooDeep, "nesting deeper than %d levels", c.w.lim.MaxDepth)
+		return nil, false
+	}
+	inst := ruled(t)
+	if out == nil || inst == nil {
+		return out, changed
+	}
+	msg, bad, steps := inst.lang.check(out)
+	c.w.steps += steps
+	if bad {
+		before := len(c.issues)
+		c.error(haus.CodeRuleRejected, spot{span: spanOf(l)}, func() (string, string) { return msg, "" })
+		if len(c.issues) > before {
+			c.issues[before].Type = inst.id
+		}
+		return nil, false
+	}
+	return out, changed
+}
+
+// shape is value for the type itself, rt, that t stands for.
+func (c *checker) shape(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 	switch rt.kind {
 	case kArray:
 		a, ok := v.(haus.Array)
 		if !ok {
-			c.mismatch(v, t, l)
-			return
+			return c.mismatch(v, t, l)
 		}
-		for i, x := range a.All() {
-			c.child(step{index: i}, x, rt.elem, l.item(i))
-		}
+		return c.items(v, a.Len(), a.At, func(int) *typ { return rt.elem }, l,
+			func(values []haus.Value) haus.Value { return arrayOwned(values) })
 	case kMap:
 		r, ok := v.(haus.Record)
 		if !ok {
-			c.mismatch(v, t, l)
-			return
+			return c.mismatch(v, t, l)
 		}
-		i := 0
-		for k, x := range r.All() {
+		var out entries
+		failed := false
+		fields := recordFields(r)
+		for i, f := range fields {
+			c.w.steps += int64(len(f.Key))
 			var at *loc
-			if f := l.field(i); f != nil {
-				at = f.val
+			if fl := l.field(i); fl != nil {
+				at = fl.val
 			}
-			c.child(step{key: k, index: -1}, x, rt.elem, at)
-			i++
+			y, changed := c.child(step{key: f.Key, index: -1}, f.Value, rt.elem, at)
+			failed = failed || y == nil
+			if changed {
+				out.start(fields, i)
+			}
+			out.add(f.Key, y)
 		}
+		return out.decoded(v, failed)
 	case kMaybe:
 		x, ok := v.(haus.Variant)
 		switch {
 		case ok && x.Tag().String() == "None" && x.Len() == 0:
+			return v, false
 		case ok && x.Tag().String() == "Some" && x.Len() == 1:
-			c.child(step{index: 0}, x.Arg(0), rt.elem, l.item(0))
-		default:
+			y, changed := c.child(step{index: 0}, x.Arg(0), rt.elem, l.item(0))
+			if y != nil && changed {
+				return variantOwned("Some", []haus.Value{y}), true
+			}
+			if y == nil {
+				return nil, false
+			}
+			return v, false
+		}
+		c.error(notCase(v, "None", "Some"), about(l, rt), func() (string, string) {
 			fix := ""
 			if ok && x.Tag().String() == "None" {
-				fix = payloadFix("None", &caseType{tag: "None"})
+				fix = payloadFix(&caseType{tag: "None"})
 			} else if ok && x.Tag().String() == "Some" {
-				fix = payloadFix("Some", &caseType{tag: "Some", payload: payloadPositional, items: []*typ{rt.elem}})
+				fix = payloadFix(&caseType{tag: "Some", payload: payloadPositional, items: []*typ{rt.elem}})
 			}
-			c.report(SeverityError, notCase(v, "None", "Some"),
-				fmt.Sprintf("expected None or Some(…) (%s), found %s", describe(t), found(v)), fix, spanOf(l))
-		}
+			return fmt.Sprintf("expected None or Some(…) (%s), found %s", describe(t), foundFor(v, rt)), fix
+		})
+		return nil, false
 	case kSecret:
-		c.hidden(v, rt.elem, l)
+		return c.hidden(v, rt.elem, l)
 	case kRecord:
 		r, ok := v.(haus.Record)
 		if !ok {
-			c.mismatch(v, t, l)
-			return
+			return c.mismatch(v, t, l)
 		}
-		c.record(r, rt.rec, l)
+		return c.record(r, rt.rec, l)
 	case kVariant:
-		c.variant(v, rt.vrt, t, l)
-	default:
-		c.scalar(v, rt, t, l)
+		return c.variant(v, rt, t, l)
 	}
+	return c.scalar(v, rt, t, l)
 }
 
-// rules checks the rules of t and the names it stands for, as decoding
-// does (spec/rules.md §9.1), when nothing inside v was an error (before is
-// the count of errors before v was checked). A rule sees the value decoding
-// gives it: v decoded with t, without codecs, so a check accepts and
-// rejects what decoding does.
-func (c *checker) rules(v haus.Value, t *typ, l *loc, before int) {
-	if c.errors != before || c.stopped() || t.kind != kRef || !hasRule(t) {
-		return
-	}
-	decoded := c.decoded(v, t)
-	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.lang != nil {
-			if msg, bad := x.inst.lang.check(decoded); bad {
-				is := c.issue(SeverityError, haus.CodeRuleRejected, msg, "", spanOf(l))
-				is.Type = x.inst.id
-				c.add(is)
-				return
-			}
+// items checks the n values of v that at gives, an array's items or a
+// variant's arguments, and gives v with what they decode to (again makes it).
+func (c *checker) items(v haus.Value, n int, at func(int) haus.Value, t func(int) *typ, l *loc,
+	again func([]haus.Value) haus.Value) (haus.Value, bool) {
+	var out items
+	failed := false
+	for i := range n {
+		y, changed := c.child(step{index: i}, at(i), t(i), l.item(i))
+		failed = failed || y == nil
+		if changed {
+			out.start(n, i, at)
 		}
+		out.set(i, y)
 	}
+	switch {
+	case failed:
+		return nil, false
+	case out.values == nil:
+		return v, false
+	}
+	return again(out.values), true
 }
 
-// decoded returns v decoded with t (spec §15), as decoding gives it to a
-// type's rule: normalised, with no codec run. v was checked with t
-// without an error, so the decode doesn't fail; it runs on a walker of its
-// own, which leaves the check's place and counts as they are.
-func (c *checker) decoded(v haus.Value, t *typ) haus.Value {
-	w := walker{lim: c.w.lim, parsed: c.w.parsed, budget: budgetStart, path: make([]step, 0, 8)}
-	out, _, err := w.resolved(v, resolve(t), t)
-	if err != nil {
-		return v
+// decoded is the record v as decoded, nil if a field failed.
+func (x *entries) decoded(v haus.Value, failed bool) (haus.Value, bool) {
+	switch {
+	case failed:
+		return nil, false
+	case x.fields == nil:
+		return v, false
 	}
-	return out
+	return recordOwned(x.fields), true
 }
 
 // scalar checks a value of a type without parts, as decoding does.
-func (c *checker) scalar(v haus.Value, rt, t *typ, l *loc) {
+func (c *checker) scalar(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
 	n := len(c.w.path)
-	_, _, err := c.w.resolved(v, rt, t)
+	out, changed, err := c.w.resolved(v, rt, t)
 	c.w.path = c.w.path[:n]
 	if err == nil {
-		return
+		return out, changed
 	}
-	e, ok := err.(*haus.Error)
-	if !ok {
-		c.errorAt(haus.CodeTypeMismatch, err.Error(), l)
-		return
-	}
-	at := l
-	if e.Code == haus.CodeInvalidTime && l.item(0) != nil {
+	code, at := codeOf(err), l
+	if code == haus.CodeInvalidTime && l.item(0) != nil {
 		at = l.item(0) // the string of Date("…")
 	}
-	sp := spanOf(at)
-	if !c.located {
-		sp = span{}
+	before := len(c.issues)
+	c.error(code, about(at, rt), func() (string, string) { return messageOf(err), "" })
+	if e, ok := err.(*haus.Error); ok && len(c.issues) > before {
+		c.issues[before].Path = e.Path // it may be inside v
 	}
-	c.add(Issue{Code: e.Code, Message: e.Message, Path: e.Path, Offset: sp.start, End: sp.end})
+	return nil, false
 }
 
-func (c *checker) mismatch(v haus.Value, t *typ, l *loc) {
-	c.errorAt(haus.CodeTypeMismatch, fmt.Sprintf("expected %s, found %s", describe(t), found(v)), l)
+// about is the place of a value that isn't one of t: it may be the secret
+// that t has below it, given without what is around it.
+func about(l *loc, t *typ) spot { return spot{spanOf(l), resolve(t).private} }
+
+func (c *checker) mismatch(v haus.Value, t *typ, l *loc) (haus.Value, bool) {
+	c.error(haus.CodeTypeMismatch, about(l, t), func() (string, string) {
+		return fmt.Sprintf("expected %s, found %s", describe(t), foundFor(v, t)), ""
+	})
+	return nil, false
 }
 
 // hidden checks the value of a Secret up to its first error, with a checker
@@ -537,140 +571,148 @@ func (c *checker) mismatch(v haus.Value, t *typ, l *loc) {
 // quote values, keys and tags of the data, paths may name keys, and the
 // counts of hints and errors would tell how many there are. An error inside
 // is one error at the secret, with its type only.
-func (c *checker) hidden(v haus.Value, item *typ, l *loc) {
-	in := checker{w: c.w, first: true, secret: true}
-	in.value(v, item, l)
-	c.w.steps, c.w.budget = in.w.steps, in.w.budget
-	if in.errors > 0 {
-		c.errorAt(haus.CodeInvalidSecret, fmt.Sprintf("expected %s (a Secret: the value is not shown)", describe(item)), l)
+func (c *checker) hidden(v haus.Value, item *typ, l *loc) (haus.Value, bool) {
+	in := checker{w: c.w, first: true}
+	in.w.hiding++
+	in.w.steps -= characters(v) // read once, however many Secrets are around it
+	out, changed := in.value(v, item, l)
+	c.w.meter = in.w.meter
+	if out == nil {
+		c.error(haus.CodeInvalidSecret, spot{spanOf(l), true}, func() (string, string) {
+			return fmt.Sprintf("expected %s (a Secret: the value is not shown)", describe(item)), ""
+		})
 	}
-	c.fatal = in.fatal
+	c.fatal = c.fatal || in.fatal
+	return out, changed
 }
 
-func (c *checker) record(r haus.Record, rt *recordType, l *loc) {
+func (c *checker) record(r haus.Record, rt *recordType, l *loc) (haus.Value, bool) {
+	failed := false
 	// Each missing field is an error of its own, at the record (spec §14).
-	for i := range rt.fields {
-		f := &rt.fields[i]
-		if _, ok := r.Get(f.key); !ok && !f.optional {
-			sp := spanOf(l)
-			sp.end = sp.start + 1
-			c.report(SeverityError, haus.CodeMissingField, "missing field "+quoteKey(f.key), "", sp)
-			if c.stopped() {
-				return
-			}
-		}
-	}
-	i := -1
-	for k, x := range r.All() {
-		i++
+	rt.absent(r, func(f *fieldType) bool {
+		failed = true
+		at := spot{span: spanOf(l)}
+		at.end = at.start + 1
+		c.error(haus.CodeMissingField, at, func() (string, string) { return "missing field " + quoteKey(f.key), "" })
+		return !c.stopped()
+	})
+	var out entries
+	next := 0
+	fields := recordFields(r)
+	for i, x := range fields {
 		if c.stopped() {
-			return
+			return nil, false
 		}
+		k := x.Key
+		c.w.steps += int64(len(k))
 		var at *loc
-		keySpan := spanOf(l)
+		key := spot{span: spanOf(l)}
 		if f := l.field(i); f != nil {
-			at, keySpan = f.val, span{f.keyStart, f.keyEnd}
+			at, key.span = f.val, span{f.keyStart, f.keyEnd}
 		}
-		f := rt.field(k)
+		s := step{key: k, index: -1}
+		f := rt.fieldAt(k, &next)
 		if f != nil {
 			if f.deprecated != nil {
-				c.w.path = append(c.w.path, step{key: k, index: -1})
-				c.report(SeverityHint, haus.CodeDeprecated, f.deprecated.note(quoteKey(k)), "", keySpan)
+				c.w.path = append(c.w.path, s)
+				c.hint(haus.CodeDeprecated, key, func() (string, string) { return f.deprecated.note(quoteKey(k)), "" })
 				c.w.path = c.w.path[:len(c.w.path)-1]
 			}
-			c.child(step{key: k, index: -1}, x, f.typ, at)
-			continue
-		}
-		// No suggestion is looked for when the hint is left out.
-		if !rt.closed && c.hintLeftOut() {
-			continue
-		}
-		var unused []string
-		for _, g := range rt.fields {
-			if _, ok := r.Get(g.key); !ok {
-				unused = append(unused, g.key)
+			y, changed := c.child(s, x.Value, f.typ, at)
+			failed = failed || y == nil
+			if changed {
+				out.start(fields, i)
 			}
+			out.add(k, y)
+			continue
 		}
-		hint := suggest(k, unused)
-		c.w.path = append(c.w.path, step{key: k, index: -1})
+		out.start(fields, i)
+		c.w.path = append(c.w.path, s)
 		if rt.closed {
-			c.report(SeverityError, haus.CodeUnknownField, fmt.Sprintf("%s is not a field of this closed record.%s", quoteKey(k), hint), "", keySpan)
+			failed = true
+			c.error(haus.CodeUnknownField, key, func() (string, string) {
+				return fmt.Sprintf("%s is not a field of this closed record.%s", quoteKey(k), rt.suggest(k, r)), ""
+			})
 		} else {
-			c.report(SeverityHint, haus.CodeUnlistedField, fmt.Sprintf("%s is not in the schema; a reader ignores it.%s", quoteKey(k), hint), "", keySpan)
+			c.hint(haus.CodeUnlistedField, key, func() (string, string) {
+				return fmt.Sprintf("%s is not in the schema; a reader ignores it.%s", quoteKey(k), rt.suggest(k, r)), ""
+			})
 		}
 		c.w.path = c.w.path[:len(c.w.path)-1]
 	}
+	return out.decoded(r, failed)
 }
 
-func (c *checker) variant(v haus.Value, vt *variantType, t *typ, l *loc) {
+func (c *checker) variant(v haus.Value, rt, t *typ, l *loc) (haus.Value, bool) {
+	vt := rt.vrt
 	x, ok := v.(haus.Variant)
 	if !ok {
-		c.mismatch(v, t, l)
-		return
+		return c.mismatch(v, t, l)
 	}
-	tagSpan := span{}
+	atTag := spot{private: rt.private}
 	if l != nil {
-		tagSpan = span{l.start, l.tagEnd}
+		atTag.span = span{l.start, l.tagEnd}
 	}
 	tag := x.Tag().String()
 	cs := vt.caseOf(tag)
 	if cs == nil {
-		names := make([]string, len(vt.cases))
-		for i, k := range vt.cases {
-			names[i] = k.tag
+		if !vt.open {
+			c.error(haus.CodeUnknownTag, atTag, func() (string, string) {
+				return fmt.Sprintf("%s is not allowed here: expected %s.%s", tagFor(tag, rt), tags(vt), rt.suggestTag(tag)), ""
+			})
+			return nil, false
 		}
-		hint := suggest(tag, names)
-		if vt.open {
-			// < > lists no tags: any tag is meant, so there is nothing to hint.
-			if len(vt.cases) > 0 {
-				c.report(SeverityHint, haus.CodeUnlistedTag,
-					fmt.Sprintf("%s is not in the schema; a reader keeps it as an unknown value.%s", tag, hint), "", tagSpan)
-			}
-			c.scalar(v, &typ{kind: kAny}, t, l)
-			return
+		// < > lists no tags: any tag is meant, so there is nothing to hint.
+		if len(vt.cases) > 0 {
+			c.hint(haus.CodeUnlistedTag, atTag, func() (string, string) {
+				return fmt.Sprintf("%s is not in the schema; a reader keeps it as an unknown value.%s", tagFor(tag, rt), rt.suggestTag(tag)), ""
+			})
 		}
-		c.report(SeverityError, haus.CodeUnknownTag, fmt.Sprintf("%s is not allowed here: expected %s.%s", quote(tag), tags(vt), hint), "", tagSpan)
-		return
+		return c.scalar(v, anyType, t, l)
 	}
 	if cs.deprecated != nil {
-		c.report(SeverityHint, haus.CodeDeprecated, cs.deprecated.note(tag), "", tagSpan)
+		c.hint(haus.CodeDeprecated, atTag, func() (string, string) { return cs.deprecated.note(quote(tag)), "" })
+	}
+	wrongPayload := func(say func() string) (haus.Value, bool) {
+		c.error(haus.CodeWrongPayload, about(l, rt), func() (string, string) { return say(), payloadFix(cs) })
+		return nil, false
 	}
 	switch cs.payload {
 	case payloadNone:
 		if x.Len() > 0 {
-			c.report(SeverityError, haus.CodeWrongPayload, tag+" takes no payload", payloadFix(tag, cs), spanOf(l))
+			return wrongPayload(func() string { return tagFor(tag, rt) + " takes no payload" })
 		}
+		return v, false
 	case payloadRecord, payloadNamed:
 		r, ok := x.Payload()
 		if !ok {
-			c.report(SeverityError, haus.CodeWrongPayload,
-				fmt.Sprintf("%s takes one argument, a record; found %s", tag, foundArgs(x)), payloadFix(tag, cs), spanOf(l))
-			return
+			return wrongPayload(func() string {
+				return fmt.Sprintf("%s takes one argument, a record; found %s", tagFor(tag, rt), foundArgs(x, rt))
+			})
 		}
 		// Tag { … }: the record is at the variant's level and place.
+		var (
+			y       haus.Value
+			changed bool
+		)
 		if cs.payload == payloadRecord {
-			c.record(r, cs.rec, l.item(0))
+			y, changed = c.record(r, cs.rec, l.item(0))
 		} else {
-			c.value(r, cs.named, l.item(0))
+			y, changed = c.value(r, cs.named, l.item(0))
 		}
-	default:
-		if len(cs.items) != x.Len() {
-			described := make([]string, len(cs.items))
-			for i, it := range cs.items {
-				described[i] = describe(it)
-			}
-			s := "s"
-			if len(cs.items) == 1 {
-				s = ""
-			}
-			c.report(SeverityError, haus.CodeWrongPayload, fmt.Sprintf("%s takes %d argument%s (%s), found %d",
-				tag, len(cs.items), s, strings.Join(described, ", "), x.Len()), payloadFix(tag, cs), spanOf(l))
-			return
+		if y != nil && changed {
+			return variantOwned(tag, []haus.Value{y}), true
 		}
-		for i, a := range x.All() {
-			c.child(step{index: i}, a, cs.items[i], l.item(i))
+		if y == nil {
+			return nil, false
 		}
+		return v, false
 	}
+	if len(cs.items) != x.Len() {
+		return wrongPayload(func() string { return fmt.Sprintf("%s, found %d", cs.takes(tagFor(tag, rt)), x.Len()) })
+	}
+	return c.items(v, x.Len(), x.Arg, func(i int) *typ { return cs.items[i] }, l,
+		func(values []haus.Value) haus.Value { return variantOwned(tag, values) })
 }
 
 // note is what tools say about a use of name: mail is deprecated: use email.
@@ -683,11 +725,13 @@ func (d *deprecated) note(name string) string {
 
 // payloadFix says what a tag takes, as a fix: Point takes 2 arguments
 // (Float64, Float64): write `Point(…, …)`.
-func payloadFix(tag string, c *caseType) string {
+func payloadFix(c *caseType) string {
+	const shown = 6
+	tag := quote(c.tag)
 	if r := caseRecord(c); r != nil {
-		fields := make([]string, 0, min(len(r.fields), 7))
+		fields := make([]string, 0, min(len(r.fields), shown+1))
 		for i, f := range r.fields {
-			if i == 6 {
+			if i == shown {
 				fields = append(fields, "…")
 				break
 			}
@@ -703,38 +747,65 @@ func payloadFix(tag string, c *caseType) string {
 		}
 		return fmt.Sprintf("%s takes one argument, a record %s: write `%s { … }`.", tag, record, tag)
 	}
-	items := c.items
-	if c.payload == payloadNamed {
-		items = []*typ{c.named}
-	}
-	if len(items) == 0 {
+	if len(c.items) == 0 {
 		return fmt.Sprintf("%s takes no payload: write %#q.", tag, tag)
 	}
-	described := make([]string, len(items))
-	holes := make([]string, len(items))
-	for i, it := range items {
-		described[i], holes[i] = describe(it), "…"
+	holes := strings.Repeat(", …", min(len(c.items), shown))[len(", "):]
+	return fmt.Sprintf("%s: write `%s(%s)`.", c.takes(tag), tag, holes)
+}
+
+// The names that a suggestion is looked for among (spec §9, item 2): at most
+// maxCandidates that the type lists, each of at most maxSuggest characters,
+// for a name of no more.
+const (
+	maxCandidates = 100
+	maxSuggest    = 64
+)
+
+// suggest is " Did you mean price?" for the key k of r, which rt doesn't
+// list, if a field that r lacks is alike, or "".
+func (rt *recordType) suggest(k string, r haus.Record) string {
+	if len(rt.fields) > maxCandidates {
+		return ""
 	}
-	s := "s"
-	if len(items) == 1 {
-		s = ""
+	var unused []string
+	for i := range rt.fields {
+		if _, ok := r.Get(rt.fields[i].key); !ok {
+			unused = append(unused, rt.fields[i].key)
+		}
 	}
-	return fmt.Sprintf("%s takes %d argument%s (%s): write `%s(%s)`.", tag, len(items), s,
-		strings.Join(described, ", "), tag, strings.Join(holes, ", "))
+	return suggest(k, unused)
+}
+
+// suggestTag is suggest for a tag that the variant t doesn't list: "" if t
+// has a Secret below it, whose value the tag may be.
+func (t *typ) suggestTag(tag string) string {
+	if t.private || len(t.vrt.cases) > maxCandidates {
+		return ""
+	}
+	names := make([]string, len(t.vrt.cases))
+	for i, c := range t.vrt.cases {
+		names[i] = c.tag
+	}
+	return suggest(tag, names)
 }
 
 // suggest is " Did you mean quantity?" for the closest candidate within two
-// edits, or "". Its work on word is linear, whatever the candidates.
+// edits, or "".
 func suggest(word string, candidates []string) string {
-	// The lengths first: a key of the data can have millions of characters.
-	n := utf8.RuneCountInString(word)
-	if n > maxSuggest {
+	short := func(s string) bool { // counted no further than it matters
+		return len(s) <= utf8.UTFMax*maxSuggest && utf8.RuneCountInString(s) <= maxSuggest
+	}
+	if !short(word) {
 		return ""
 	}
-	w := []rune(strings.ToLower(word))
+	n, w := utf8.RuneCountInString(word), []rune(strings.ToLower(word))
 	best, bestD := "", 3
 	for _, cand := range candidates {
-		if m := utf8.RuneCountInString(cand); m > maxSuggest || m-n > 2 || n-m > 2 {
+		if !short(cand) {
+			continue
+		}
+		if m := utf8.RuneCountInString(cand); m-n > 2 || n-m > 2 {
 			continue
 		}
 		if d := distance(w, []rune(strings.ToLower(cand))); d < bestD {
@@ -744,11 +815,8 @@ func suggest(word string, candidates []string) string {
 	if best == "" {
 		return ""
 	}
-	return " Did you mean " + best + "?"
+	return " Did you mean " + quote(best) + "?"
 }
-
-// maxSuggest is the longest name a suggestion is looked for, in characters.
-const maxSuggest = 64
 
 // distance is the edit distance.
 func distance(ra, rb []rune) int {

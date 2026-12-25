@@ -260,17 +260,7 @@ func (c *fileCache) hasManifest(dir string) bool {
 // shown is a path for a message, as the platform writes it (app\x on
 // Windows), with its control and bidirectional characters escaped (spec
 // §9.2).
-func shown(path string) string {
-	var b strings.Builder
-	for _, r := range path {
-		if isControlOrBidi(r) {
-			fmt.Fprintf(&b, `\u{%X}`, r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func shown(path string) string { return quoteAt(path, maxShownPath) }
 
 // show is a path for a message: relative to the root (../vendor/x for one
 // outside it), never absolute; a file tree's paths as their keys

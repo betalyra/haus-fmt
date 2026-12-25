@@ -38,41 +38,30 @@ func TestJSONErrorsHavePositions(t *testing.T) {
 	}
 }
 
-func TestJSONLimitsCountTheValue(t *testing.T) {
-	lim := Limits{MaxStringLength: 3, MaxDepth: 2}
-	ok := []string{`"ééé"`, `"ééé"`, `{"abc": [1]}`, `[[]]`}
-	for _, j := range ok {
-		if _, err := ImportJSONWith([]byte(j), lim); err != nil {
-			t.Errorf("import %s: %v", j, err)
-		}
-	}
-	bad := map[string]ErrorCode{
-		`"abcd"`:      CodeStringTooLong,
-		`{"abcd": 1}`: CodeKeyTooLong,
-		`[[[]]]`:      CodeNestingTooDeep,
-		`"ééab"`:      CodeStringTooLong,
-	}
-	for j, code := range bad {
+// The text limit is that of the JSON text, and the depth limit that of the
+// haus value (spec §16, "Limits").
+func TestJSONLimits(t *testing.T) {
+	lim := Limits{MaxTextLength: 10, MaxDepth: 2}
+	for j, code := range map[string]ErrorCode{
+		`"éééééééé"`:           "",
+		`"ééééééééé"`:          CodeTextTooLong,
+		"\uFEFF" + `[[1,2,3]]`: "",
+		`  [[1]]    `:          CodeTextTooLong,
+		`[[[]]]`:               CodeNestingTooDeep,
+	} {
 		if _, err := ImportJSONWith([]byte(j), lim); errorCode(err) != code {
-			t.Errorf("import %s: got %v, want %s", j, err, code)
+			t.Errorf("import %s: got %v, want %q", j, err, code)
 		}
 	}
-	// Self-describing JSON counts the haus value: bytes as two characters a
-	// byte, a record payload as one level.
+	// A record payload is one level of self-describing JSON.
 	sd := map[string]ErrorCode{
-		`{"_haus":1,"_value":{"_bytes":"0b34"}}`:                                      "",
-		`{"_haus":1,"_value":{"_bytes":"0b3456"}}`:                                    CodeStringTooLong,
-		`{"_haus":1,"_value":"abc"}`:                                                  "",
-		`{"_haus":1,"_value":"abcde"}`:                                                CodeStringTooLong,
-		`{"_haus":1,"_value":{"_tag":"Abcde"}}`:                                       CodeTagTooLong,
 		`{"_haus":1,"_value":{"_tag":"A","_args":[{"_rec":{"a":[{"_num":"1"}]}}]}}`:   "",
 		`{"_haus":1,"_value":{"_tag":"A","_args":[{"_rec":{"a":[[{"_num":"1"}]]}}]}}`: CodeNestingTooDeep,
 		`{"_haus":1,"_value":{"_tag":"A","_args":[[{"_num":"1"}]]}}`:                  "",
 		`{"_haus":1,"_value":{"_tag":"A","_args":[[[{"_num":"1"}]]]}}`:                CodeNestingTooDeep,
 	}
 	for j, code := range sd {
-		_, err := FromHausJSONWith([]byte(j), Limits{MaxStringLength: 4, MaxDepth: 2})
-		if code == "" && err != nil || errorCode(err) != code {
+		if _, err := FromHausJSONWith([]byte(j), Limits{MaxTextLength: 80, MaxDepth: 2}); errorCode(err) != code {
 			t.Errorf("read %s: got %v, want %q", j, err, code)
 		}
 	}
@@ -130,15 +119,6 @@ func TestJSONLines(t *testing.T) {
 		var e *Error
 		if !errors.As(err, &e) || e.Code != tt.code || e.Line != tt.line || e.Path != tt.path {
 			t.Errorf("%q: got %v (line %d, path %q)", tt.text, err, e.Line, e.Path)
-		}
-	}
-	// JSON Lines has no value limit (spec §7): a line longer than
-	// MaxValueLength is read, and the value's own limits apply.
-	lim := JSONLinesOptions{Limits: Limits{MaxValueLength: 30}}
-	long := "{\"_haus\":1,\"_value\":\"abcdefghijklmnop\"}\n"
-	for v, err := range ReadHausJSONLines(strings.NewReader(long), lim) {
-		if err != nil || v != (String{"abcdefghijklmnop"}) {
-			t.Errorf("long line: %v %v", v, err)
 		}
 	}
 	for _, text := range []string{"1\n\n2\n", "1\n\uFEFF2\n", "1\r\n\r\n"} {

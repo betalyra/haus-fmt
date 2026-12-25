@@ -7,226 +7,250 @@ import (
 )
 
 // The rules of a schema's files, checked and compiled when the schema is
-// compiled (spec/rules.md §8), after its types are resolved: each type's
-// compiled rule goes on its instance, where decoding finds it.
+// compiled (spec/rules.md §8), after its types are made: each type's
+// compiled rule goes on its instance, where decoding finds it. The steps
+// that several clauses take together for one argument are summed last, when
+// all files are read (§8.1).
 
-// stdTimeCost is the load cost of std/time's patterns (spec/rules.md §7.8):
-// its types are built in, their rules compiled apart, and a schema that
-// imports std/time pays for them once, at its first import
-// (TestStdTimeCost checks the number).
-const stdTimeCost = 75_543
+// certificate is what a type's rule takes to check, by its clauses.
+type certificate struct {
+	def     int32 // the type's definition; its place in the file until all are read
+	clauses []clauseCertificate
+}
 
-// compileRules checks the rules of every file the schema loaded. One load
-// budget (§7.8) is shared by all of them, each file counted once: the
-// entry, the files it imports, the standard modules and the packages.
-func (l *loader) compileRules() *fail {
-	budget := int64(0)
-	timeCharged := false
-	for u, unit := range l.units {
-		for _, imp := range unit.file.imports {
-			if imp.module != "std/time" || timeCharged {
-				continue
-			}
-			timeCharged = true
-			if budget = sadd(budget, stdTimeCost); budget > maxLoadCost {
-				return failIn(u, imp.pos, haus.CodeRuleTooLarge, "std/time brings the schema's patterns above a load "+
-					"cost of %d (§7.8)", maxLoadCost)
+type clauseCertificate struct {
+	src        *clause
+	operations int64
+	names      []nameSteps
+	nests      []binderNest
+	uses       []patternUse
+	// at finds a name or nest by where it is, for the sums: kept for a
+	// clause that a nested binder can lead into, and made when one does.
+	at map[[2]int32]binderPart
+}
+
+// nameSteps is a name of a binder, and what its clause takes for each
+// character of its argument (§7.5): by itself, and with the clauses of the
+// types inside.
+type nameSteps struct {
+	in, arg    int32
+	own, total int64
+}
+
+// binderPart is what stands at a place of a binder: a nested binder (its
+// number), or a name and its steps.
+type binderPart struct {
+	nest  int32
+	steps int64
+}
+
+// patternUse is a use of a pattern: N, P, R and its width (§7.3, §7.5).
+type patternUse struct {
+	of                            string // a named pattern: its name
+	nodes, positions, runs, width int64
+}
+
+func certify(d int, clauses []*clauseCheck) *certificate {
+	out := &certificate{def: int32(d)}
+	for _, cl := range clauses {
+		cc := clauseCertificate{src: cl.src, operations: cl.ops, nests: cl.nests}
+		for i, n := range cl.names {
+			if cl.steps[i] > 0 {
+				cc.names = append(cc.names, nameSteps{n.in, n.arg, cl.steps[i], cl.steps[i]})
 			}
 		}
+		for i := range cl.conds {
+			if x := &cl.conds[i]; x.pat != nil {
+				cc.uses = append(cc.uses, patternUse{nodes: x.sum.nodes, positions: x.sum.positions, runs: x.sum.runs,
+					width: cl.widths[len(cc.uses)]})
+			}
+		}
+		out.clauses = append(out.clauses, cc)
+	}
+	return out
+}
+
+// fileRules is what the rules of a file cost to check.
+type fileRules struct {
+	certs    []*certificate
+	patterns []patternUse
+}
+
+// compileRules checks the rules of every file the schema loaded, and gives
+// what each file's cost to check.
+func (l *loader) compileRules() ([]fileRules, *fail) {
+	out := make([]fileRules, len(l.units))
+	for u, unit := range l.units {
 		if !hasRules(unit.file) {
 			continue
 		}
-		env := unitRules{l, u}
-		c := newRuleChecker(u, unit.file, env, &budget)
+		cost := &l.cost
+		if unit.isStd {
+			cost = &loadCost{} // it doesn't count (spec §14)
+		}
+		c := newRuleChecker(u, unit.file, unitRules{l, u, nil}, cost)
 		if f := c.run(); f != nil {
-			return f
+			return nil, f
 		}
 		for d, r := range c.rules {
-			if inst := env.template(d); inst != nil {
-				inst.lang = r
+			l.template(u, d).lang = r
+		}
+		for _, x := range c.certs {
+			x.def += int32(l.graph.firstOf[u])
+		}
+		out[u] = fileRules{c.certs, c.uses}
+	}
+	return out, l.sumSteps(out)
+}
+
+// follower is a clause of a type inside the one looked at, and the nest of
+// its binder that is at the same place.
+type follower struct {
+	clause *clauseCertificate
+	nest   int32
+}
+
+// sumSteps adds to the steps of each argument those of the clauses of the
+// types inside that read it too (§7.5, "Every reader counts").
+func (l *loader) sumSteps(files []fileRules) *fail {
+	certs := map[int32]*certificate{}
+	for _, f := range files {
+		for _, x := range f.certs {
+			certs[x.def] = x
+		}
+	}
+	for u, f := range files {
+		for _, x := range f.certs {
+			for i := range x.clauses {
+				cc := &x.clauses[i]
+				if len(cc.nests) == 0 {
+					continue
+				}
+				// By nest, the clauses inside that reach it: one more at each
+				// level, and binders nest at most 128 levels.
+				followers := make([][]follower, len(cc.nests)+1)
+				for n, nest := range cc.nests {
+					var at []follower
+					for _, y := range followers[nest.in] {
+						if p, ok := y.clause.part(y.nest, nest.arg); ok && p.nest > 0 {
+							at = append(at, follower{y.clause, p.nest})
+						}
+					}
+					if inner := certs[nest.def]; inner != nil {
+						for j := range inner.clauses {
+							if !inner.clauses[j].src.tag { // of its one case
+								at = append(at, follower{&inner.clauses[j], 0})
+							}
+						}
+					}
+					followers[n+1] = at
+				}
+				for j := range cc.names {
+					n := &cc.names[j]
+					for _, y := range followers[n.in] {
+						p, _ := y.clause.part(y.nest, n.arg)
+						n.total = sadd(n.total, p.steps)
+					}
+					if n.total > maxSteps {
+						return failIn(u, cc.src.pos, haus.CodeRuleTooLarge, "with the rules of the types inside, %d steps for each "+
+							"character of an argument, more than %d", n.total, maxSteps)
+					}
+				}
 			}
 		}
 	}
 	return nil
 }
 
-// unitRules is the loader as the ruleEnv of one of its files.
-type unitRules struct {
-	l *loader
-	u int
+// part is what the clause's binder has at the argument arg of the nest in.
+func (cc *clauseCertificate) part(in, arg int32) (binderPart, bool) {
+	if cc.at == nil {
+		cc.at = make(map[[2]int32]binderPart, len(cc.nests)+len(cc.names))
+		for i, n := range cc.nests {
+			cc.at[[2]int32{n.in, n.arg}] = binderPart{nest: int32(i + 1)}
+		}
+		for _, n := range cc.names {
+			cc.at[[2]int32{n.in, n.arg}] = binderPart{steps: n.own}
+		}
+	}
+	p, ok := cc.at[[2]int32{in, arg}]
+	return p, ok
 }
 
-// template is the instance of definition d of the file, if it was made.
-func (e unitRules) template(d int) *instance {
-	def := e.l.units[e.u].file.types[d]
-	id, ok := e.l.byKey[templateKey(e.u, d, def.params)]
-	if !ok {
-		return nil
-	}
-	return e.l.instances[id]
+// unitRules is the loader as the ruleEnv of one of its files. leave is set
+// for the batch format of spec/rules.md Appendix A, which reads files whose
+// types don't resolve.
+type unitRules struct {
+	l     *loader
+	u     int
+	leave *unresolved
 }
 
 func (e unitRules) ruleVariant(d int) *variantType {
-	inst := e.template(d)
-	if inst == nil || inst.body.kind != kVariant {
-		return nil
+	if b := e.l.template(e.u, d).body; b.kind == kVariant {
+		return b.vrt
 	}
-	return inst.body.vrt
+	return nil
 }
 
-func (e unitRules) oneCase(t *typ) *caseType {
-	if t.kind != kRef || len(t.inst.args) > 0 {
-		return nil
+func (e unitRules) oneCase(t *typ) (ct *caseType, def int32) {
+	if t.kind != kRef || t.inst.idx >= len(e.l.graph.defs) {
+		return nil, 0
 	}
-	at := e.l.defOf[t.inst.idx]
-	def := e.l.units[at.u].file.types[at.d]
-	b := t.inst.body
-	if def.ty.kind != tyVariant || !def.ty.closed || def.ty.paren || b.kind != kVariant || len(b.vrt.cases) != 1 {
-		return nil
+	src, b := e.l.graph.defs[t.inst.idx].src, t.inst.body
+	if src.ty.kind != tyVariant || !src.ty.closed || src.ty.paren || b.kind != kVariant || len(b.vrt.cases) != 1 {
+		return nil, 0
 	}
-	return &b.vrt.cases[0]
+	return &b.vrt.cases[0], int32(t.inst.idx)
 }
 
-// undefinedIn also finds a parameter a type the shape reaches doesn't have
-// (`closed < T tring >`), which a batch runner counts as a type the file
-// doesn't define (spec/rules.md Appendix A). A schema binding never gets
-// that far: resolving the file reports unknown-parameter first.
-func (e unitRules) undefinedIn(d int) (name string, pos int, found bool) {
-	unit := e.l.units[e.u]
-	// A part of a shape, with the parameters of the definition it is in.
-	type part struct {
-		t      *ty
-		params []string
+func (e unitRules) undefined(d int) (name string, pos int, found bool) {
+	if e.leave == nil || !e.leave.out[d] {
+		return "", 0, false // resolving the file's types reports it first
 	}
-	seen := map[int]bool{d: true}
-	stack := []part{{unit.file.types[d].ty, unit.file.types[d].params}}
-	defined := func(name string) bool {
-		_, own := unit.scope[name]
-		_, std := unit.std[name]
-		_, pre := prelude[name]
-		return own || std || pre
-	}
-	follow := func(name string) {
-		if at, ok := unit.scope[name]; ok && at.u == e.u && !seen[at.d] {
-			seen[at.d] = true
-			def := unit.file.types[at.d]
-			stack = append(stack, part{def.ty, def.params})
-		}
-	}
-	for len(stack) > 0 {
-		p := stack[len(stack)-1]
-		t := p.t
-		stack = stack[:len(stack)-1]
-		push := func(ts ...*ty) {
-			for _, x := range ts {
-				stack = append(stack, part{x, p.params})
-			}
-		}
-		for _, s := range t.spreads {
-			if !defined(s.name) {
-				return s.name, s.pos, true
-			}
-			follow(s.name)
-		}
-		switch t.kind {
-		case tyName:
-			if !defined(t.name) {
-				return t.name, t.pos, true
-			}
-			follow(t.name)
-			push(t.args...)
-		case tyParam:
-			if !slices.Contains(p.params, t.name) {
-				return t.name, t.pos, true
-			}
-		case tyRecord:
-			for _, f := range t.fields {
-				push(f.ty)
-			}
-		case tyVariant:
-			for _, c := range t.cases {
-				push(c.payload...)
-			}
-		}
-	}
-	return "", 0, false
+	def := e.l.units[e.u].file.types[d]
+	return "a type", def.pos, true
 }
 
 func (e unitRules) fitsShape(d int, v haus.Value) error {
-	inst := e.template(d)
-	if inst == nil {
-		return newError(haus.CodeUnknownType, "the type doesn't resolve")
-	}
 	w := newWalker(haus.DefaultLimits(), v, nil)
 	defer w.release()
 	w.noRules = true
-	_, _, err := w.value(v, &typ{kind: kRef, inst: inst})
+	_, _, err := w.value(v, &typ{kind: kRef, inst: e.l.template(e.u, d)})
 	return err
 }
 
-// evaluateLenient is evaluateAll for a batch runner (spec/rules.md,
-// Appendix A): it goes on past errors, so that the types that resolve can
-// be used, and returns the first error.
-func (l *loader) evaluateLenient() *fail {
-	var first *fail
-	note := func(f *fail) {
-		if first == nil {
-			first = f
+// makeLeaving makes the types of a file as the batch format of spec/rules.md
+// Appendix A sees them: a type that reaches one the file doesn't define is
+// left out, one with another mistake is Any. It gives the first error; one
+// that no type is to blame for ends it.
+func (l *loader) makeLeaving(leave unresolved) (core, end *fail) {
+	for {
+		g, order, f := newGraph(l.units, leave)
+		if f == nil {
+			l.graph, l.cost = g, loadCost{}
+			l.insts, l.defOf, f = makeTypes(g, order, &l.cost)
+		}
+		if f == nil {
+			return core, nil
+		}
+		if core == nil {
+			core = f
+		}
+		switch {
+		case f.def == nil || f.code == haus.CodeSchemaTooLarge:
+			return core, f
+		case f.code == haus.CodeUnknownType || f.code == haus.CodeUnknownParameter:
+			leave.out[f.def.place] = true
+		case leave.any[f.def.place]: // it can't be helped
+			leave.out[f.def.place] = true
+		default:
+			leave.any[f.def.place] = true
 		}
 	}
-	for u, unit := range l.units {
-		for d, def := range unit.file.types {
-			args := make([]*typ, len(def.params))
-			for i, p := range def.params {
-				args[i] = &typ{kind: kParam, name: p}
-			}
-			if _, f := l.instance(u, d, args, u, def.pos); f != nil {
-				note(f)
-				continue
-			}
-			for len(l.queue) > 0 {
-				id := l.queue[0]
-				l.queue = l.queue[1:]
-				if f := l.evaluateInstance(id); f != nil {
-					note(f)
-				}
-			}
-		}
-	}
-	for _, r := range l.refs {
-		if r.inst.stream {
-			note(failIn(r.unit, r.pos, haus.CodeMisplacedStream, "%s is a Stream; a stream can only be the whole file", r.inst.name))
-		}
-	}
-	for start, inst := range l.instances {
-		seen := map[*instance]bool{}
-		t := inst.body
-		for t.kind == kRef || t.kind == kSecret {
-			if t.kind == kSecret {
-				t = t.elem
-				continue
-			}
-			if seen[t.inst] {
-				at := l.defOf[start]
-				note(failIn(at.u, l.units[at.u].file.types[at.d].pos, haus.CodeUnguardedRecursion,
-					"type %s refers to itself without a record, array or variant in between", inst.name))
-				break
-			}
-			seen[t.inst] = true
-			t = t.inst.body
-		}
-	}
-	for _, inst := range l.instances {
-		seen := map[*instance]bool{}
-		t := inst.body
-		for t.kind == kRef && !seen[t.inst] {
-			seen[t.inst] = true
-			t = t.inst.body
-		}
-		if t.kind == kRef {
-			t = &typ{kind: kAny}
-		}
-		inst.resolved = t
-	}
-	return first
+}
+
+// typeNamed is the first type called name in a file, or -1.
+func (f *file) typeNamed(name string) int {
+	return slices.IndexFunc(f.types, func(d *typeDef) bool { return d.name == name })
 }
