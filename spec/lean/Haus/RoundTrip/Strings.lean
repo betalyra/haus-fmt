@@ -73,12 +73,12 @@ theorem chars_escape : ∀ cs : Text, Chars BasicChar (cs.flatMap escape) cs
     · rw [he]; exact .char c _ cs hb (chars_escape cs)
     · exact .escape _ c _ cs he (chars_escape cs)
 
-theorem basicString_canonical (s : String) (h : s.length ≤ L.maxStringLength) :
+theorem basicString_canonical (s : String) (h : s.length ≤ L.maxTextLength) :
     BasicString L (Canonical.string s) s := by
   have := BasicString.mk (L := L) _ s.toList (chars_escape s.toList) (by rw [String.length_toList]; exact h)
   simpa [Canonical.string] using this
 
-theorem string_canonical (s : String) (h : s.length ≤ L.maxStringLength) (n : Nat) :
+theorem string_canonical (s : String) (h : s.length ≤ L.maxTextLength) (n : Nat) :
     Val L n (Canonical.string s) (.str s) :=
   .string n _ s (basicString_canonical s h)
 
@@ -92,7 +92,7 @@ theorem key_canonical {k : Text} {s : String} (h : Key L k s) : Key L (Canonical
         simp only [Bool.and_eq_true, List.all_eq_true] at hi
         exact ⟨c, cs, heq, hi.1, hi.2⟩
       · simp at hi
-    have hl : s.toList.length ≤ L.maxStringLength := by
+    have hl : s.toList.length ≤ L.maxTextLength := by
       cases h with
       | ident _ hl => simpa using hl
       | quoted _ hs =>
@@ -105,7 +105,7 @@ theorem key_canonical {k : Text} {s : String} (h : Key L k s) : Key L (Canonical
       obtain ⟨c, cs, rfl, hc, hcs⟩ := ht
       simp [isIdent, hc, List.all_eq_true.mpr hcs]
     | quoted _ hs =>
-      have hl : s.length ≤ L.maxStringLength := by
+      have hl : s.length ≤ L.maxTextLength := by
         cases hs with
         | mk raw s' _ hl => simpa using hl
       simpa [Canonical.key, hi] using Key.quoted (L := L) _ s (basicString_canonical s hl)
@@ -135,7 +135,7 @@ theorem hexPairs_length : ∀ bs : List UInt8,
   | [] => rfl
   | b :: bs => by rw [List.flatMap_cons, List.length_append, hexPairs_length bs]; simp; omega
 
-theorem bytes_canonical {raw : Text} {bs : List UInt8} (h : ByteChars raw bs) (hl : raw.length ≤ L.maxStringLength)
+theorem bytes_canonical {raw : Text} {bs : List UInt8} (h : ByteChars raw bs) (hl : raw.length ≤ L.maxTextLength)
     (n : Nat) : Val L n (Canonical.bytes bs) (.bytes bs) := by
   have hlen := byteChars_length h
   have := Val.bytes (L := L) n _ bs (byteChars_canonical bs) (by rw [hexPairs_length]; omega)

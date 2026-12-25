@@ -480,6 +480,36 @@ in `Haus/Version.lean`: `Limits.Le.maxHexDigits`, `Grammar.Val.monoLimits`,
 `Grammar.File.monoLimits`, `Parser.parse_mono_limits`, `Limits.Le.keeps_parse`;
 the JSON readers' limit monotonicity remains).
 
+## C. The compiled schema
+
+Done: the definitions (`Haus/Compiled`, `Stream/Bytes.lean`), the report, the
+theorems of `README.md`, "The compiled schema". To prove, in this order, each
+about the function that runs:
+
+1. **C1, load work.** There is a number `c` with: for all units `us`, whether
+   `loadUnits std us` succeeds or fails, its final state has
+   `work ≤ c · (Σ text length + cost)`. Per phase: `follow` takes each node at
+   most 3 times; `scc` `2 (n + e)` rounds; `expand` one round for each node of
+   a charged instance; `valueOf` one for each charged node; no loop ends by
+   its fuel (`outOfFuel` is unreachable).
+2. **C2, counts.** `scopePat`'s `nodes`, `positions`, `runs` are those of the
+   expansion of §5.5 (`buildPat`'s core: `positions = sets.length`,
+   `runs = Σ` of the sets' lengths).
+3. **C3, matching.** For an unambiguous core, `Matcher.run` finds the captures
+   `Auto.run` finds, and its steps are at most `2 · width · |text|`: the states
+   live after a text are pairwise co-live (`MReach`), so a clique, and a
+   clique is at most `degeneracy1`.
+4. **C4, programs.** The value of a clause's program at a condition's root is
+   `evalExpr` of the condition with calls inlined, and `Prog.unfit = none`
+   exactly when `ivOf` accepts it; so `load_intsFit` moves over.
+5. **C5, check.** `decode` on a schema that loaded never gives `step-budget`,
+   and `steps ≤ 257 · values + 65 · characters`.
+6. **C6, order.** `load`'s cost is the same for any order of the units and of
+   the definitions of a file that keeps every name defined before its use.
+7. **C7, streams.** `read` gives, for bytes that are UTF-8 and whose items are
+   within the limit, the values and the code of `parse` on the whole text; and
+   the bytes held are at most `4 · (limit + 1) + 3`.
+
 ## Error codes without a counterpart
 
 Every code `Code` has is in the catalogue (`spec/errors.haus`), and
@@ -489,13 +519,12 @@ codes have none, each for a reason:
 | Code | Why the model has none |
 |---|---|
 | `cannot-encode` | Only for a secret encoded without `revealSecrets` (`Schema/Secrets.lean`). A host value the type can't write (a JavaScript `number` for an `Int`) has none: the model's encoder takes typed values (`Typed`), which always encode |
-| `cyclic-value` | Host values that contain themselves: the model's values are trees. (`too-many-nodes` is the constructors' node limit in `Built.lean` and the encoder's in `Json/SchemaBased.lean`; on trees a value's size is its size in memory) |
+| `cyclic-value` | Host values that contain themselves: the model's values are trees. (`text-too-long` is the constructors' length in `Built.lean` and the encoder's in `Json/SchemaBased.lean`; on trees a value's size is its size in memory) |
 | `value-changed` | A value changed after it was built: the model's values are immutable |
-| `step-budget` | The work budget of a binding (§9.8); the model proves decoding linear instead (`Linear/Decode.lean`) |
 | `unsupported-depth` | A binding's call stack (§7); the model has no stack limit |
 | `codec-unreachable`, `unused-codec` | Codecs inside values are not modelled yet (`Codec.decode` applies one at the root; X3) |
 | `rule-example` | A rule's examples are run by a check (rules.md §10), not by a compile; the model has no such check, and runs the examples of the live schemas as tests (`RuleLang/Tests.lean`) |
-| `deprecated`, `unknown-attribute`, `unlisted-field`, `unlisted-tag` | Hints and warnings of checkers (§14): `SchemaFile.Parse` drops attributes, and the model has no checker of data against a schema that reports hints |
+| `unlisted-field`, `unlisted-tag` | Hints of checkers (§14); the warnings about a schema (`deprecated`, `unknown-attribute`, `spread-drops-rule`, `uninhabited-type`) are `Compiled.Schema.warnings`, but `no-json-form` has none. The model has no checker of data against a schema that reports hints |
 | `package-crate`, `package-files`, `package-install-script`, `package-name`, `package-wrapper` | Checks of a package's publishing files (Cargo, npm), outside resolution (§13.3) |
 
 ## Also

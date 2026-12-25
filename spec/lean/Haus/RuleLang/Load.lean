@@ -2174,7 +2174,7 @@ that the proofs read the limit off `load`, which the kinds and the 64-bit
 intervals of `len` rest on, instead of off the parser.
 -/
 def checkTexts (ds : List Def) : Load Unit :=
-  let limit := ({} : Limits).maxStringLength
+  let limit := ({} : Limits).maxTextLength
   check ((ds.flatMap Def.texts).all (·.length ≤ limit)) .syntax s!"string longer than {limit} characters"
 
 /-- Every function of the file is called somewhere in it: the first one that isn't is `rule-invalid`. -/

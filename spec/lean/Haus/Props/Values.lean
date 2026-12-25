@@ -28,20 +28,20 @@ inductive UniqueKeys : Value → Prop
 The value is within the limits `L`, nested at most `n` levels. Records, arrays
 and payloads are one level each; `Tag { … }` is one level, like in the grammar.
 Numbers were written within the number limits; strings, record keys and tags
-have at most `maxStringLength` characters.
+have at most `maxTextLength` characters.
 -/
 inductive Bounded (L : Limits) : Nat → Value → Prop
   | num (n : Nat) (lit : Text) : NumberLit L lit → Bounded L n (.num (normalizeNumber lit))
-  | str (n : Nat) (s : String) : s.length ≤ L.maxStringLength → Bounded L n (.str s)
-  | bytes (n : Nat) (bs : List UInt8) : bs.length ≤ L.maxStringLength → Bounded L n (.bytes bs)
-  | tag (n : Nat) (t : String) : t.length ≤ L.maxStringLength → Bounded L n (.variant t [])
+  | str (n : Nat) (s : String) : s.length ≤ L.maxTextLength → Bounded L n (.str s)
+  | bytes (n : Nat) (bs : List UInt8) : bs.length ≤ L.maxTextLength → Bounded L n (.bytes bs)
+  | tag (n : Nat) (t : String) : t.length ≤ L.maxTextLength → Bounded L n (.variant t [])
   | arr (n : Nat) (xs : List Value) : (∀ x ∈ xs, Bounded L n x) → Bounded L (n + 1) (.arr xs)
   | record (n : Nat) (fs : List (String × Value)) :
-      (∀ kv ∈ fs, kv.1.length ≤ L.maxStringLength) → (∀ kv ∈ fs, Bounded L n kv.2) → Bounded L (n + 1) (.record fs)
-  | variant (n : Nat) (t : String) (xs : List Value) : t.length ≤ L.maxStringLength →
+      (∀ kv ∈ fs, kv.1.length ≤ L.maxTextLength) → (∀ kv ∈ fs, Bounded L n kv.2) → Bounded L (n + 1) (.record fs)
+  | variant (n : Nat) (t : String) (xs : List Value) : t.length ≤ L.maxTextLength →
       (∀ x ∈ xs, Bounded L n x) → Bounded L (n + 1) (.variant t xs)
-  | tagRecord (n : Nat) (t : String) (fs : List (String × Value)) : t.length ≤ L.maxStringLength →
-      (∀ kv ∈ fs, kv.1.length ≤ L.maxStringLength) → (∀ kv ∈ fs, Bounded L n kv.2) →
+  | tagRecord (n : Nat) (t : String) (fs : List (String × Value)) : t.length ≤ L.maxTextLength →
+      (∀ kv ∈ fs, kv.1.length ≤ L.maxTextLength) → (∀ kv ∈ fs, Bounded L n kv.2) →
       Bounded L (n + 1) (.variant t [.record fs])
 
 namespace Grammar
@@ -142,16 +142,16 @@ theorem ByteChars.length_le {raw : Text} {bs : List UInt8} (h : ByteChars raw bs
   | byte _ _ _ _ _ _ _ ih => simp; omega
 
 theorem BasicString.length_le {L : Limits} {t : Text} {s : String} (h : BasicString L t s) :
-    s.length ≤ L.maxStringLength := by
+    s.length ≤ L.maxTextLength := by
   cases h with
   | mk raw s hc hl => simpa [String.length_ofList] using hl
 
 theorem BlockString.length_le {L : Limits} {t : Text} {s : String} (h : BlockString L t s) :
-    s.length ≤ L.maxStringLength := by
+    s.length ≤ L.maxTextLength := by
   cases h with
   | mk _ _ _ _ _ _ _ _ _ _ hl => exact hl
 
-theorem Key.length_le {L : Limits} {t : Text} {k : String} (h : Key L t k) : k.length ≤ L.maxStringLength := by
+theorem Key.length_le {L : Limits} {t : Text} {k : String} (h : Key L t k) : k.length ≤ L.maxTextLength := by
   cases h with
   | ident _ hl => simpa using hl
   | quoted _ hs => exact hs.length_le
@@ -181,22 +181,22 @@ theorem ItemsFrom.bounded {L : Limits} {n : Nat} {t : Text} {xs : List Value} :
   | .cons _ _ _ _ _ _ _ hv _ _ hi => all_cons hv.bounded hi.bounded
 
 theorem Record.bounded {L : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
-    Record L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxStringLength ∧ Bounded L n kv.2
+    Record L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxTextLength ∧ Bounded L n kv.2
   | .mk _ _ _ hf _ => hf.bounded
 
 theorem Fields.bounded {L : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
-    Fields L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxStringLength ∧ Bounded L n kv.2
+    Fields L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxTextLength ∧ Bounded L n kv.2
   | .empty .. => all_nil
   | .some _ _ _ _ _ hf => hf.bounded
 
 theorem FieldsFrom.bounded {L : Limits} {n : Nat} {t : Text} {fs : List (String × Value)} :
-    FieldsFrom L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxStringLength ∧ Bounded L n kv.2
+    FieldsFrom L n t fs → ∀ kv ∈ fs, kv.1.length ≤ L.maxTextLength ∧ Bounded L n kv.2
   | .last _ _ _ _ hf _ => all_singleton hf.bounded
   | .lastComma _ _ _ _ _ hf _ _ => all_singleton hf.bounded
   | .cons _ _ _ _ _ _ _ hf _ _ hi => all_cons hf.bounded hi.bounded
 
 theorem Field.bounded {L : Limits} {n : Nat} {t : Text} {f : String × Value} :
-    Field L n t f → f.1.length ≤ L.maxStringLength ∧ Bounded L n f.2
+    Field L n t f → f.1.length ≤ L.maxTextLength ∧ Bounded L n f.2
   | .mk _ _ _ _ _ _ _ hk _ _ hv => ⟨hk.length_le, hv.bounded⟩
 end
 

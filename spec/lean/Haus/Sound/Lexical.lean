@@ -239,7 +239,7 @@ theorem basicString_sound (L : Limits) (t0 r : Text) (str : String)
       | nil => simp [hv2] at h3
       | cons c r2 => simp [hv2] at h3; exact ⟨r2, by rw [h3]⟩
     simp only [hr2, List.drop_succ_cons, List.drop_zero] at h
-    by_cases hl : v.1.length > L.maxStringLength <;> simp [hl] at h
+    by_cases hl : v.1.length > L.maxTextLength <;> simp [hl] at h
     obtain ⟨rfl, rfl⟩ := h
     refine ⟨'"' :: raw ++ ['"'], by simp [h1, hr2], ?_⟩
     simp only [List.reverse_nil, List.nil_append] at h2

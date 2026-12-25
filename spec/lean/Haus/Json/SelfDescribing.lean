@@ -108,11 +108,11 @@ mutual
 /-- Every number, string, byte string, record key and tag within the limits. -/
 def leaves (L : Limits) : Value → Bool
   | .num s => JSON.numberFits L s.toList
-  | .str s => s.length ≤ L.maxStringLength
-  | .bytes bs => 2 * bs.length ≤ L.maxStringLength
+  | .str s => s.length ≤ L.maxTextLength
+  | .bytes bs => 2 * bs.length ≤ L.maxTextLength
   | .arr xs => leavesList L xs
   | .record fs => leavesFields L fs
-  | .variant t xs => t.length ≤ L.maxStringLength && leavesList L xs
+  | .variant t xs => t.length ≤ L.maxTextLength && leavesList L xs
 
 def leavesList (L : Limits) : List Value → Bool
   | [] => true
@@ -120,7 +120,7 @@ def leavesList (L : Limits) : List Value → Bool
 
 def leavesFields (L : Limits) : List (String × Value) → Bool
   | [] => true
-  | (k, x) :: fs => k.length ≤ L.maxStringLength && leaves L x && leavesFields L fs
+  | (k, x) :: fs => k.length ≤ L.maxTextLength && leaves L x && leavesFields L fs
 end
 
 /--
@@ -138,11 +138,11 @@ tag outside the limits, in the order of the text; none if they all fit.
 def leafCode (L : Limits) : Value → Option Code
   -- As the haus parser checks: the literal's length, then its exponent.
   | .num s => if JSON.numberFits L s.toList then none else some (JSON.tokenCode L s.toList)
-  | .str s => if s.length ≤ L.maxStringLength then none else some .stringTooLong
-  | .bytes bs => if 2 * bs.length ≤ L.maxStringLength then none else some .stringTooLong
+  | .str s => if s.length ≤ L.maxTextLength then none else some .textTooLong
+  | .bytes bs => if 2 * bs.length ≤ L.maxTextLength then none else some .textTooLong
   | .arr xs => leafCodeList L xs
   | .record fs => leafCodeFields L fs
-  | .variant t xs => if t.length ≤ L.maxStringLength then leafCodeList L xs else some .tagTooLong
+  | .variant t xs => if t.length ≤ L.maxTextLength then leafCodeList L xs else some .textTooLong
 
 def leafCodeList (L : Limits) : List Value → Option Code
   | [] => none
@@ -154,7 +154,7 @@ def leafCodeList (L : Limits) : List Value → Option Code
 def leafCodeFields (L : Limits) : List (String × Value) → Option Code
   | [] => none
   | (k, x) :: fs =>
-    if k.length > L.maxStringLength then some .keyTooLong else
+    if k.length > L.maxTextLength then some .textTooLong else
     match leafCode L x with
     | some c => some c
     | none => leafCodeFields L fs
@@ -1033,16 +1033,16 @@ private def codeIn (read : Text → Except Error Value) (s : String) : Option Co
   match read s.toList with
   | .error e => some e.code
   | .ok _ => none
-#guard codeIn (readImport { maxStringLength := 3 }) "{\"abcd\": 1}" == some .keyTooLong
-#guard codeIn (readImport { maxStringLength := 3 }) "[\"abcd\"]" == some .stringTooLong
-#guard codeIn (readImport { maxStringLength := 4 }) "{\"_tag\": \"Abcde\"}" == some .stringTooLong
-#guard codeIn (readImport { maxStringLength := 3 }) "{\"abc\": \"abc\"}" == none
-#guard codeIn (readHausJson { maxStringLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdefg\"}}" == some .tagTooLong
-#guard codeIn (readHausJson { maxStringLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_rec\": {\"abcdefg\": \"x\"}}}" == some .keyTooLong
-#guard codeIn (readHausJson { maxStringLength := 6 }) "{\"_haus\": 1, \"_value\": [\"abcdefg\"]}" == some .stringTooLong
-#guard codeIn (readHausJson { maxStringLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdef\"}}" == none
+#guard codeIn (readImport { maxTextLength := 3 }) "{\"abcd\": 1}" == some .textTooLong
+#guard codeIn (readImport { maxTextLength := 3 }) "[\"abcd\"]" == some .textTooLong
+#guard codeIn (readImport { maxTextLength := 4 }) "{\"_tag\": \"Abcde\"}" == some .textTooLong
+#guard codeIn (readImport { maxTextLength := 3 }) "{\"abc\": \"abc\"}" == none
+#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdefg\"}}" == some .textTooLong
+#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_rec\": {\"abcdefg\": \"x\"}}}" == some .textTooLong
+#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": [\"abcdefg\"]}" == some .textTooLong
+#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_tag\": \"Abcdef\"}}" == none
 -- Bytes count two characters per byte, as in the hex of a haus byte string.
-#guard codeIn (readHausJson { maxStringLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_bytes\": \"00112233\"}}" == some .stringTooLong
+#guard codeIn (readHausJson { maxTextLength := 6 }) "{\"_haus\": 1, \"_value\": {\"_bytes\": \"00112233\"}}" == some .textTooLong
 
 end JSON
 end Haus

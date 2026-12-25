@@ -326,7 +326,7 @@ theorem chars_complete {ok : Char → Prop} {okb : Char → Bool} {stop : Text �
     simp only [List.cons_append, List.append_assoc] at hs hesc ⊢
     simp [chars, hs, hesc, ih']
 
-theorem checkLength_ok {L : Limits} {s : Text} (h : s.length ≤ L.maxStringLength) (start r : Text) :
+theorem checkLength_ok {L : Limits} {s : Text} (h : s.length ≤ L.maxTextLength) (start r : Text) :
     (checkLength L s start).run r = .ok (String.ofList s, r) := by
   simp [checkLength, Nat.not_lt.mpr h]
 

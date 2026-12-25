@@ -135,4 +135,12 @@ private def canonicalAllOf (src : String) : Option String :=
 #guard canonicalAllOf "{ b: 1, a: 2 }," == canonicalOf "{ b: 1, a: 2 }"
 #guard canonicalAllOf "  // nothing\n" == some ""
 
+/--
+The **length** of a value built in code (§7.2): the characters of its
+canonical form, plus 2, for the comma and the line break that may follow it.
+-/
+def writtenLength (v : Value) : Nat := (canonical v).length + 2
+
+#guard writtenLength (.arr [.num "1", .num "2"]) == 7 && writtenLength (.variant "None" []) == 6
+
 end Haus.Canonical

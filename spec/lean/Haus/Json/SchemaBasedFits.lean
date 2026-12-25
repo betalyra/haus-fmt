@@ -113,8 +113,8 @@ theorem selfDescribing_fits_need (hL : L.SelfDescribingOk) (v : Value) {d : Nat}
 
 /-! ## Tagged objects -/
 
-theorem fits_tagged {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.length ≤ L.maxStringLength)
-    {ms : List (String × JSON)} (hms : ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2) :
+theorem fits_tagged {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.length ≤ L.maxTextLength)
+    {ms : List (String × JSON)} (hms : ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2) :
     Fits L (d + 1) (.obj (("_tag", .str tag) :: ms)) := by
   refine .obj _ _ ?_ ?_
   · intro m hm
@@ -126,11 +126,11 @@ theorem fits_tagged {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.le
     · exact .str _ _ ht
     · exact (hms m hm).2
 
-theorem fits_tag_one {d : Nat} (hL : L.SchemaBasedOk) {tag k : String} (ht : tag.length ≤ L.maxStringLength)
+theorem fits_tag_one {d : Nat} (hL : L.SchemaBasedOk) {tag k : String} (ht : tag.length ≤ L.maxTextLength)
     (hk : k.length ≤ 6) {j : JSON} (hj : Fits L d j) : Fits L (d + 1) (.obj [("_tag", .str tag), (k, j)]) :=
   fits_tagged (ms := [(k, j)]) hL ht (by simp; exact ⟨by have := hL.1; omega, hj⟩)
 
-theorem fits_tag {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.length ≤ L.maxStringLength) :
+theorem fits_tag {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.length ≤ L.maxTextLength) :
     Fits L (d + 1) (.obj [("_tag", .str tag)]) :=
   fits_tagged (ms := []) hL ht (by simp)
 
@@ -138,7 +138,7 @@ theorem fits_tag {d : Nat} (hL : L.SchemaBasedOk) {tag : String} (ht : tag.lengt
 def PayloadFits (L : Limits) (env : Env) (F : Nat) (o : String) (fields : List Field) (y : Typed) : Prop :=
   ∃ ys, y = .record ys ∧ ∀ d ms, Value.leavesFields L (encodeFields ys) = true →
     4 * Value.depthFields (encodeFields ys) + 1 ≤ d → toJsonFields env F o fields ys = .ok ms →
-    ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2
+    ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2
 
 theorem recordCase_fits {env : Env} {F : Nat} {o : String} {closed : Bool} {cases : List Case} {tag tag' : String}
     {cl : Bool} {fields : List Field} {y : Typed} {b : Bool} {j : JSON} {d : Nat} (hL : L.SchemaBasedOk)
@@ -382,7 +382,7 @@ theorem Entries.fits (hL : L.SchemaBasedOk) {t : Ty} {fs : List (String × Value
     {ms : List (String × JSON)} {d : Nat} :
     Entries env t fs ys → Value.leavesFields L (encodeFields ys) = true →
       4 * Value.depthFields (encodeFields ys) + 1 ≤ d → toJsonEntries env F o t ys = .ok ms →
-      ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2
+      ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2
   | .nil, _, _, h => by simp only [toJsonEntries, Except.ok.injEq] at h; subst h; simp
   | .cons hx hs, hl, hd, h => by
     simp only [encodeFields, Value.leavesFields, Bool.and_eq_true, decide_eq_true_eq] at hl
@@ -400,7 +400,7 @@ theorem Fields.fits (hL : L.SchemaBasedOk) {closed : Bool} {fields : List Field}
     {ys : List (String × Typed)} {ms : List (String × JSON)} {d : Nat} :
     Fields env closed fields fs ys → Value.leavesFields L (encodeFields ys) = true →
       4 * Value.depthFields (encodeFields ys) + 1 ≤ d → toJsonFields env F o fields ys = .ok ms →
-      ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2
+      ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2
   | .nil, _, _, h => by simp only [toJsonFields, Except.ok.injEq] at h; subst h; simp
   | .keep hf hx hs, hl, hd, h => by
     simp only [encodeFields, Value.leavesFields, Bool.and_eq_true, decide_eq_true_eq] at hl
@@ -456,7 +456,7 @@ theorem Core.payloadFits (hL : L.SchemaBasedOk) {cl : Bool} {fields : List Field
     injection e2 with ec ef
     have IH : ∀ d ms, Value.leavesFields L (encodeFields ys) = true →
         4 * Value.depthFields (encodeFields ys) + 1 ≤ d → toJsonFields env F o fields' ys = .ok ms →
-        ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2 :=
+        ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2 :=
       fun d ms hl hd h => hf.fits hL hl hd h
     subst ec ef
     rw [← e.1]

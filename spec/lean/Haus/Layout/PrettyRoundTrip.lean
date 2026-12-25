@@ -119,7 +119,7 @@ theorem _root_.Haus.Grammar.Val.pretty (o : Options) {n : Nat} {t : Text} {v : V
   | .string _ t s hs => fun ind hind _ => by
     cases hs with
     | mk raw s' _ hl =>
-      have hl' : (String.ofList s').length ≤ L.maxStringLength := by simpa using hl
+      have hl' : (String.ofList s').length ≤ L.maxTextLength := by simpa using hl
       simp only [Layout.pretty]
       split
       · exact Pretty.blockString_val (deeper_blank o hind) hl' n

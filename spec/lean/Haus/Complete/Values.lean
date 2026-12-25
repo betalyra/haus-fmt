@@ -275,7 +275,7 @@ theorem tag_takeWhile_complete {t : Text} (h : Tag t) {x : Text} (hx : ∀ c, x.
   · simp [isIdentChar, hc]
   · exact hcs y hy
 
-theorem variant_tag {L : Limits} {t : Text} (h : Tag t) (hl : t.length ≤ L.maxStringLength) {r : Text}
+theorem variant_tag {L : Limits} {t : Text} (h : Tag t) (hl : t.length ≤ L.maxTextLength) {r : Text}
     (hr : ValFollow r) (f n : Nat) :
     (variant L (f + 1) n).run (t ++ r) = .ok (.variant (String.ofList t) [], r) := by
   obtain ⟨htw, hdw⟩ := tag_takeWhile_complete h fun c hc => (valFollow_noIdent hr c hc).1
@@ -287,7 +287,7 @@ theorem variant_tag {L : Limits} {t : Text} (h : Tag t) (hl : t.length ≤ L.max
   · simp
 
 theorem variant_payload {L : Limits} {t sp inner r : Text} {xs : List Value} {f n : Nat} (h : Tag t)
-    (hl : t.length ≤ L.maxStringLength) (hsp : ∀ c ∈ sp, isBlank c = true) (hxs : xs ≠ [])
+    (hl : t.length ≤ L.maxTextLength) (hsp : ∀ c ∈ sp, isBlank c = true) (hxs : xs ≠ [])
     (hi : (items L f (n + 1) ')').run ('(' :: inner ++ ')' :: r) = .ok (xs, r)) :
     (variant L (f + 1) (n + 1)).run (t ++ sp ++ '(' :: inner ++ ')' :: r) = .ok (.variant (String.ofList t) xs, r) := by
   have hnb : ∀ c, (sp ++ '(' :: inner ++ ')' :: r).head? = some c → isIdentChar c = false := by
@@ -305,7 +305,7 @@ theorem variant_payload {L : Limits} {t sp inner r : Text} {xs : List Value} {f 
   simp [variant, htw, hdw, hsd, hi, hxs, checkName_ok hl]
 
 theorem variant_record {L : Limits} {t sp rt r : Text} {fs : List (String × Value)} {f n : Nat} (h : Tag t)
-    (hl : t.length ≤ L.maxStringLength) (hsp : ∀ c ∈ sp, isBlank c = true) (hrt : ∃ rt', rt = '{' :: rt')
+    (hl : t.length ≤ L.maxTextLength) (hsp : ∀ c ∈ sp, isBlank c = true) (hrt : ∃ rt', rt = '{' :: rt')
     (hr : (record L f (n + 1)).run (rt ++ r) = .ok (fs, r)) :
     (variant L (f + 1) (n + 1)).run (t ++ sp ++ rt ++ r) = .ok (.variant (String.ofList t) [.record fs], r) := by
   obtain ⟨rt', rfl⟩ := hrt

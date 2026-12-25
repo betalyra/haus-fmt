@@ -1,6 +1,6 @@
 import Haus.Packages.Resolve
 import Haus.Packages.Official
-import Haus.Time.Check
+import Haus.Compiled.Report
 
 /-!
 # Compiling with packages (packages.md §3, §4, §6)
@@ -21,33 +21,19 @@ proofs hold as they are):
    were made:
    * its manifest has no field `rules` (§4: that was packages.md 0.2's way
      of naming rules), else `package-manifest`;
-   * the rules in its `schema.haus` load (§6, `rules.md` §10): the rule
-     engine loads the file, else the compile fails with the engine's code
-     (`rule-invalid`, `rule-too-large`, `schema-syntax`), naming the package.
-     The engine sees the file's own types and those of the packages and
-     standard modules it imports, through their imports (`importedTypes`).
-     Loading checks a rule's examples against the type's shape and doesn't
-     run them (`rules.md` §10).
-   * one load budget for the whole schema (`rules.md` §7.8, D2 revised):
-     the standard modules reached, the application's schema files read, then
-     each package, each file once, are loaded on top of the cost so far (`checkPackages`,
-     `loadWithFrom`); the use that passes 2²⁴ is `rule-too-large`.
+   * its texts, the other packages' and the application's files are one
+     schema, which loads (`loadAll`, `Haus.Compiled.load`): types, rules and
+     imports together, one load budget for all of them (core §14).
 
    A package the schema doesn't reach isn't looked at: an error in it is
    reported at the import that reaches it, and there is none.
 
 The checks of 3 run after resolution has succeeded: with one mistake in a
 case, the order doesn't matter, and the resolver and its proofs stay as they
-are. A binding reports them during its compile. The application's own schema
-files are read by the resolver only for their imports: whether their rules
-load is the schema-file checker's matter, outside this model.
+are. A binding reports them during its compile.
 -/
 
 namespace Haus.Packages
-
-/-- The standard modules' schemas (core §13.2), with their rules. -/
-def stdSchemas : List (String × String) :=
-  [("time", Time.schemaText), ("uuid", include_str "../../../std/uuid.schema.haus")]
 
 /-- How a reached package is shown in messages: its name, and its directory unless it is built in. -/
 def Class.owner (c : Class) : String :=
@@ -61,167 +47,80 @@ def hasRulesField (manifest : List UInt8) : Bool :=
     | _ => false
   | none => false
 
-/-! ## The types a schema file imports -/
+/-! ## The files of a schema, for `Haus.Compiled.load` -/
 
-/-- A module whose text a compile has: a package by its name (one per name), or a standard module. -/
-def Module.key : Module → Option String
-  | .std m => some s!"std/{m}"
-  | .pkg n _ => some n
-  | .file _ => none
+/-- The part of a type's id before `#` for a file outside a package (core §13.3, "Identity"). -/
+def fileId (base p : Path) : String :=
+  let name := showPath (p.drop base.length)
+  "./" ++ (if name.endsWith ".schema.haus" then (name.dropEnd ".schema.haus".length).toString else name)
 
-/-- The text of the module with the key `k`: a reached package's `schema.haus`, or a standard module's schema. -/
-def moduleText (classes : List Class) (k : String) : Option Text :=
-  if k.startsWith "std/" then (stdSchemas.lookup (k.drop 4).toString).map (·.toList)
-  else (classes.find? (·.name == k)).bind (utf8 ·.schema)
+/-- The same for a package: `@org/name@1`. -/
+def Class.typeId (c : Class) : String := s!"{c.name}@{majorOf c.version}"
 
-/-- The keys of the modules a schema file imports, in order. -/
-def importKeys (t : Text) : List String :=
-  match scan t with
-  | .ok s => s.imports.filterMap (·.module.key)
+/--
+The files a run read as one schema: the application's (the entry first, then
+the others it imports by path), each once, then every package reached. Their
+imports are looked up again as the resolver found them: a path from the
+importing file, a package by its name.
+-/
+def schemaUnits (tree : Tree) (base : Path) (o : Outcome) : Except Err (Array Compiled.SUnit) := do
+  let classes := o.classes.list
+  let apps := o.reads.eraseDups.filter fun p =>
+    p.getLast?.any (·.endsWith ".schema.haus") && !classes.any fun c => c.dir.isPrefixOf p
+  -- An entry file whose name doesn't end in `.schema.haus` is read before every other.
+  let apps := match o.reads.find? fun p => !(p.getLast?.any fun n => n == "package.haus" || n == "package.json") with
+    | some p => if classes.any (fun c => c.dir.isPrefixOf p) then apps else p :: apps.filter (· != p)
+    | none => apps
+  let number (m : Module) (importer : Option Path) : Compiled.Target :=
+    match m with
+    | .std n => if n == "uuid" then .uuid else .time
+    | .pkg n _ => .unit (apps.length + (classes.findIdx? (·.name == n)).getD 0)
+    | .file path => match importer.map fun p => fileTarget tree base p path with
+      | some (.ok p) => .unit ((apps.idxOf? p).getD 0)
+      | _ => .unit 0
+  let unit (id : String) (bytes : List UInt8) (importer : Option Path) : Except Err Compiled.SUnit := do
+    let some t := utf8 bytes | throw ⟨.invalidUtf8, s!"{id} is not valid UTF-8"⟩
+    match Compiled.parse t with
+    | .error e => throw ⟨e.code, s!"in {id}: {e.reason}"⟩
+    | .ok file =>
+      let imports ← file.imports.mapM fun i => return number (← (Scan.module i.module)) importer
+      return { id, file, imports }
+  let ofApps ← apps.mapM fun p => match tree.at? p with
+    | some (.file bs) => unit (fileId base p) bs (some p)
+    | _ => throw ⟨.importNotFound, s!"{showPath p} isn't a file"⟩
+  let ofPackages ← classes.mapM fun c => unit c.typeId c.schema none
+  -- A package's `schema.haus` given as the entry file comes first.
+  let all := ofApps ++ ofPackages
+  return all.toArray
+
+/-- The root of a build whose resolution has succeeded, so that it has one. -/
+def rootOf (tree : Tree) (config : Config) (root : Path) : Path :=
+  match tree.realPath root with
+  | .ok real => ((baseRes tree config.root root real).toOption).getD []
   | .error _ => []
 
-/-- The type definitions of a schema file, as the rule engine reads them. -/
-def typesOf (t : Text) : RuleLang.Types :=
-  match RuleLang.parseFile t with
-  | .ok ds => ds.filterMap fun
-    | .type n ps body _ => some (n, ps, body)
-    | _ => none
-  | .error _ => []
+/-- All the texts of one build together have at most this many bytes (core §13.3). -/
+def maxBuildBytes : Nat := 16 * 1024 * 1024
 
 /--
-The types of the modules the schema file `t` imports, and of those they
-import, and so on, in the order they are first reached. Each round reads at
-least one module not read before, or ends, and there are no more modules
-than the reached packages and the standard modules.
+Step 3: every package reached has no field `rules` in its manifest, the
+build's texts are within 16 MiB together (those built in don't count), and
+the whole schema loads: its types, its rules and its imports, with one
+budget (`Haus.Compiled.load`).
 -/
-def importedTypes (classes : List Class) (t : Text) : RuleLang.Types := Id.run do
-  let mut seen : List String := []
-  let mut todo := importKeys t
-  let mut types : RuleLang.Types := []
-  for _ in [0:classes.length + stdSchemas.length + 1] do
-    let fresh := todo.eraseDups.filter (· ∉ seen)
-    if fresh.isEmpty then break
-    seen := seen ++ fresh
-    todo := []
-    for k in fresh do
-      if let some u := moduleText classes k then
-        types := types ++ typesOf u
-        todo := todo ++ importKeys u
-  return types
-
-/--
-The rule engine's `load` (`Haus.RuleLang.load`), with the types `extra`
-known after the file's own: a type of the file shadows one of `extra`. With
-no `extra` it is `load`.
--/
-def loadWith (extra : RuleLang.Types) (input : Text) : RuleLang.Load RuleLang.Rules := do
-  let ds ← RuleLang.parseFile input
-  RuleLang.checkTexts ds
-  let own : RuleLang.Types := ds.filterMap fun
-    | .type n ps body _ => some (n, ps, body)
-    | _ => none
-  let fuel := 4 * input.length + 64
-  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] 0 ds
-  RuleLang.checkCalled ds
-  return ⟨env.fns, ts, fuel⟩
-
-/--
-`loadWith` with the schema's load cost so far (rules.md §7.8: one budget
-per schema, shared by every file it loads, each file once): the file's uses
-are checked against the budget on top of `spent`, and the cost after the
-file is returned.
--/
-def loadWithFrom (spent : Nat) (extra : RuleLang.Types) (input : Text) :
-    RuleLang.Load (RuleLang.Rules × Nat) := do
-  let ds ← RuleLang.parseFile input
-  RuleLang.checkTexts ds
-  let own : RuleLang.Types := ds.filterMap fun
-    | .type n ps body _ => some (n, ps, body)
-    | _ => none
-  let fuel := 4 * input.length + 64
-  let (env, ts) ← RuleLang.loadDefs (own ++ extra) fuel [] [] [] [] spent ds
-  RuleLang.checkCalled ds
-  return (⟨env.fns, ts, fuel⟩, spent + RuleLang.defsCost env ds)
-
-/-- The code of a load error (spec §17). -/
-def loadCode : RuleLang.ErrCode → Code
-  | .syntax => .schemaSyntax
-  | .invalid => .ruleInvalid
-  | .tooLarge => .ruleTooLarge
-  | .numberTooLong => .numberTooLong
-
-/-- Step 3 for one reached package: the error, if any. -/
-def checkPackage (classes : List Class) (c : Class) : Option Err :=
-  if hasRulesField c.manifest then
-    some ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
-      a package's rules are written in its schema.haus"⟩
-  else match utf8 c.schema with
-    | none => none  -- the resolver has read it as UTF-8
-    | some t => match loadWith (importedTypes classes t) t with
-      | .ok _ => none
-      | .error e => some ⟨loadCode e.code, s!"the rules in the schema.haus of {c.owner} don't load: {e.reason}"⟩
-
-/-- `checkPackage` with the schema's load cost so far: the error, or the cost after the package's `schema.haus`. -/
-def checkPackageFrom (classes : List Class) (spent : Nat) (c : Class) : Except Err Nat :=
-  if hasRulesField c.manifest then
-    .error ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
-      a package's rules are written in its schema.haus"⟩
-  else match utf8 c.schema with
-    | none => .ok spent
-    | some t => match loadWithFrom spent (importedTypes classes t) t with
-      | .ok (_, spent') => .ok spent'
-      | .error e => .error ⟨loadCode e.code, s!"the rules in the schema.haus of {c.owner} don't load: {e.reason}"⟩
-
-/-- The load cost of a standard module's schema, loaded alone. -/
-def stdCost (k : String) : Nat :=
-  match stdSchemas.lookup (k.drop 4).toString with
-  | some s => match loadWithFrom 0 [] s.toList with
-    | .ok (_, c) => c
-    | .error _ => 0
-  | none => 0
-
-/--
-The application's own schema files the run read (the entry and the files it
-imports by path), each once: the `.schema.haus` files read outside every
-reached package's directory.
--/
-def appFiles (tree : Tree) (classes : List Class) (reads : List Path) : List Text :=
-  (reads.eraseDups.filter fun p =>
-      (p.getLast?.any (·.endsWith ".schema.haus")) && !classes.any (fun c => c.dir.isPrefixOf p)).filterMap
-    fun p => match tree.at? p with
-      | some (.file bs) => utf8 bs
-      | _ => none
-
-/-- The standard modules the files `ts` import, each once (rules.md §7.8: they count like any file). -/
-def stdReached (ts : List Text) : List String :=
-  (ts.flatMap fun t => (importKeys t).filter (·.startsWith "std/")).eraseDups
-
-/--
-An application file's load cost on top of `spent` (rules.md §7.8): its
-rules are the schema-file checker's matter, outside this model, so only
-`rule-too-large` from the budget is reported here; a file whose rules don't
-load for another reason adds nothing (the checker rejects it anyway).
--/
-def appCostFrom (classes : List Class) (spent : Nat) (t : Text) : Except Err Nat :=
-  match loadWithFrom spent (importedTypes classes t) t with
-  | .ok (_, spent') => .ok spent'
-  | .error e => if e.code == .tooLarge && (loadWithFrom 0 (importedTypes classes t) t).toOption.isSome then
-      .error ⟨.ruleTooLarge, s!"the patterns of this schema cost more than the load budget of {RuleLang.loadBudget}"⟩
-    else .ok spent
-
-/--
-Step 3 with one budget for the schema (rules.md §7.8): the standard modules
-reached first, then the application's schema files, then every reached
-package in order, each file once, each loaded on top of the cost so far.
--/
-def checkPackages (tree : Tree) (classes : List Class) (reads : List Path) : Option Err :=
-  let apps := appFiles tree classes reads
-  let start := ((stdReached (apps ++ classes.filterMap (utf8 ·.schema))).map stdCost).sum
-  if start > RuleLang.loadBudget then
-    some ⟨.ruleTooLarge, s!"the standard modules this schema loads cost more than the load budget of {RuleLang.loadBudget}"⟩
-  else match apps.foldlM (appCostFrom classes) start >>= classes.foldlM (checkPackageFrom classes) with
-    | .ok _ => none
-    | .error e => some e
+def loadAll (tree : Tree) (base : Path) (o : Outcome) : Except Err Compiled.Schema := do
+  for c in o.classes.list do
+    if hasRulesField c.manifest then
+      throw ⟨.packageManifest, s!"the package.haus of {c.owner} has the field rules, which packages 0.3 doesn't have: \
+        a package's rules are written in its schema.haus"⟩
+  let bytes := (o.reads.eraseDups.filter fun p => !(official.any fun b => b.path.isPrefixOf p)).foldl (fun n p =>
+    n + match tree.at? p with | some (.file bs) => bs.length | _ => 0) 0
+  if bytes > maxBuildBytes then
+    throw ⟨.tooManyFiles, s!"the files of this build have {bytes} bytes together, more than {maxBuildBytes}"⟩
+  let units ← schemaUnits tree base o
+  match Compiled.load Compiled.stdRules units with
+  | .ok S => return S
+  | .error e => throw ⟨e.code, s!"in {(units[e.unit]?.map (·.id)).getD "the schema"}: {e.reason}"⟩
 
 /-! ## The official packages -/
 
@@ -244,13 +143,6 @@ def officialCopies (tree : Tree) (config : Config) : Option Err :=
 /-- The configuration of a compile: the built-in packages first, given by their directory. -/
 def Config.withOfficial (config : Config) : Config :=
   { config with mode := { config.mode with packages := official.map (·.path) ++ config.mode.packages } }
-
--- The official packages and the standard modules load with their rules.
-#guard official.all fun b => (loadWith [] b.schema.toList).toOption.isSome
-#guard stdSchemas.all fun (_, s) => (loadWith [] s.toList).toOption.isSome
--- With no extra types, `loadWith` is `load`.
-#guard (official.map (·.schema) ++ stdSchemas.map (·.2)).all fun s =>
-  (loadWith [] s.toList).toOption.map (·.types.map (·.name)) == (RuleLang.load s.toList).toOption.map (·.types.map (·.name))
 
 /-! ## A compile -/
 
@@ -296,43 +188,38 @@ def compile (tree : Tree) (config : Config) (root : Path) (w : Walk := .file) : 
       match givenDuplicates tree config with
       | some e => { o with result := .error e }
       | none =>
-        match checkPackages (withOfficial tree) o.classes.list o.reads with
-        | some e => { o with result := .error e }
-        | none => o
+        let t := withOfficial tree
+        match loadAll t (rootOf t config root) o with
+        | .error e => { o with result := .error e }
+        | .ok _ => o
+
+/-- The compile report (rules.md Appendix B) of the schema `root` with everything it imports, or its error. -/
+def compileReport (tree : Tree) (config : Config) (root : Path) : List String :=
+  let o := compile tree config root
+  match o.result with
+  | .error e => [s!"error {e.code.name}"]
+  | .ok _ =>
+    let t := withOfficial tree
+    match loadAll t (rootOf t config root) o with
+    | .error e => [s!"error {e.code.name}"]
+    | .ok S => (Compiled.reportLines S).toList
 
 section Examples
 
-private def pkgClass (name schema : String) : Class :=
-  { name, version := "1.0.0", manifest := "{ name: \"x\", version: \"1.0.0\" }".toUTF8.toList,
-    schema := schema.toUTF8.toList, imports := [], types := [], dir := ["vendor", name] }
+private def report (files : List (String × String)) : List String :=
+  compileReport ⟨files.map fun (n, s) => ([n], .file s.toUTF8.toList)⟩ { mode := {} } ["main.schema.haus"]
 
-private def codes : Class := pkgClass "@acme/codes" "type Code = closed < Code String >"
-private def orders : Class := pkgClass "@acme/orders"
-  "import @acme/codes@1 (Code)\ntype Order = closed < Order Code >\n  by \"t\"\n  where Order(Code(s)): s is upper*3\n  ok Order(Code(\"ABC\"))\n  bad Order(Code(\"Abc\"))"
+private def cost (files : List (String × String)) : Option String := (report files).find? fun l => l.startsWith "cost" || l.startsWith "error"
 
-private def ordersText : Text := (utf8 orders.schema).getD []
-
--- A rule may take apart a type its file imports: the engine knows the imported package's types.
-#guard (importedTypes [codes, orders] ordersText).map (·.1) == ["Code"]
-#guard (checkPackage [codes, orders] orders).isNone
--- Without them it would reach a type the file doesn't define.
-#guard (loadWith [] ordersText).toOption.isNone
--- Through a standard module too.
-#guard (importedTypes [] "import std/uuid (Uuid)\ntype A = Uuid".toList).map (·.1) == ["Uuid"]
--- Load costs (rules.md §7.8): the standard modules and an official package, as the spec states them.
-#guard stdCost "std/time" == 75543
-#guard stdCost "std/uuid" == 3790
-#guard (official.find? (·.name == "@haus-fmt/money")).map (fun b => (loadWithFrom 0 [] b.schema.toList).toOption.map (·.2)) ==
-  some (some 22)
-#guard (official.find? (·.name == "@haus-fmt/net")).map (fun b => (loadWithFrom 0 [] b.schema.toList).toOption.map (·.2)) ==
-  some (some 1743425)
-#guard stdReached [ordersText] == []
--- The cost so far carries over: a package loaded on top of a cost near the budget is over it.
-#guard (checkPackageFrom [codes, orders] 0 orders).toOption.isSome
-#guard (checkPackageFrom [codes, orders] RuleLang.loadBudget orders).toOption.isNone
--- A manifest with the field rules, of any value.
-#guard (checkPackage [] { codes with manifest := "{ name: \"x\", version: \"1.0.0\", rules: {} }".toUTF8.toList }).map (·.code) ==
-  some .packageManifest
+-- One budget over the files of a schema; a standard module adds nothing (core §14).
+#guard cost [("main.schema.haus", "import std/time (Date)\ntype A = { at: Date }")] == some "cost 96 3 0"
+#guard cost [("main.schema.haus", "import ./b (B)\ntype A = { b: B }"), ("b.schema.haus", "type B = { x: Int }")] == some "cost 192 6 0"
+#guard cost [("main.schema.haus", "import @haus-fmt/money (Money)\ntype A = Money")] == some "cost 338 10 18"
+#guard cost [("main.schema.haus", "import @haus-fmt/net (Ip)\ntype A = Ip")] == some "cost 1865849 3945 1739609"
+-- A rule may take apart a type its file imports, and its steps are summed through the files.
+#guard report [("main.schema.haus", "import ./b (B)\ntype A = closed < A B >\n  by \"t\"\n  where A(B(s)): s != \"x\"\n  ok A(B(\"a\"))\n  bad A(B(\"x\"))"),
+    ("b.schema.haus", "type B = closed < B String >\n  by \"t\"\n  where B(s): s is lower*\n  ok B(\"a\")\n  bad B(\"A\")")] ==
+  ["argument ./b#B B $[0] 2", "argument ./main#A A $[0][0] 3", "cost 386 12 2", "type ./b#B 3 1", "type ./main#A 3 2", "use ./b#B 0 2 1 1 1"]
 
 end Examples
 

@@ -837,7 +837,7 @@ theorem keyC_spec (L : Limits) (t : Text) :
         have hc : isIdentChar c = true := by simp [isIdentChar, hl]
         have hw := takeWhile_dropWhile_length isIdentChar (c :: r)
         have hw1 : 1 ≤ ((c :: r).takeWhile isIdentChar).length := by simp [hc]
-        by_cases hlen : ((c :: r).takeWhile isIdentChar).length ≤ L.maxStringLength
+        by_cases hlen : ((c :: r).takeWhile isIdentChar).length ≤ L.maxTextLength
         · rw [checkName_ok hlen] at h
           simp only [Except.ok.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
