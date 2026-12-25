@@ -252,6 +252,80 @@ class ManifestTest {
     fails("import-not-found", () -> Sources.read(temp.resolve("missing.schema.haus")));
   }
 
+  /**
+   * Spec §13.3, packages.files.read-once, within a call that reads: files changed between the uses
+   * of what it read change nothing, and a directory reached by several names is read once.
+   */
+  @Test
+  void aCallReadsEachFileOnce() throws IOException {
+    // The entry file and the files imports reach, each imported again after it changed.
+    Path a = temp.resolve("app/a.schema.haus");
+    write(a, "type A = Int");
+    write(temp.resolve("app/b.schema.haus"), "type B = Int");
+    SchemaFiles files = new SchemaFiles();
+    String entry = files.rootSource(a.toString())[0];
+    assertEquals("type B = Int", files.openRelative("./b", entry).text);
+    write(a, "type A = String");
+    write(temp.resolve("app/b.schema.haus"), "type B = String");
+    assertEquals("type A = Int", files.openRelative("./a", entry).text);
+    assertEquals("type B = Int", files.openRelative("./b", entry).text);
+
+    // A folder with a package, a link to it, and a link to one elsewhere: two directories, two reads.
+    pkg(temp.resolve("schemas/a"), "@acme/a", "1.0.0", "type A = Int");
+    pkg(temp.resolve("vendor/v"), "@acme/v", "1.0.0", "type V = Int");
+    write(temp.resolve("vendor/bad/package.haus"), "{ name: \"bad\" }");
+    for (String[] link : new String[][] {{"b", "../schemas/a"}, {"c", "../vendor/v"}, {"d", "../vendor/v"},
+        {"e", "../vendor/bad"}, {"f", "../vendor/bad"}}) {
+      Files.createSymbolicLink(temp.resolve("schemas").resolve(link[0]), Path.of(link[1]));
+    }
+    List<HausPackage> folder = HausPackage.readFolder(temp.resolve("schemas"));
+    assertEquals(List.of("@acme/a", "@acme/a", "@acme/v", "@acme/v", "", ""), folder.stream().map(HausPackage::name).toList());
+    // Each read makes an object of its own, so the same one is one read.
+    assertSame(folder.get(0).schema, folder.get(1).schema);
+    assertSame(folder.get(0).found, folder.get(1).found);
+    assertSame(folder.get(2).schema, folder.get(3).schema);
+    assertSame(folder.get(4).skipped, folder.get(5).skipped);
+    assertEquals("schemas/f", folder.get(5).label.replace('\\', '/'), "named as the folder has it");
+    Schema.compile(Sources.of("import @acme/a (A)\nimport @acme/v (V)\ntype R = { a: A, v: V }").withPackages(folder));
+  }
+
+  /**
+   * Reading is a step of its own, so a program that reads a package twice has two values. When its
+   * files changed in between, a compile given both uses one of them whole or fails: it never takes
+   * the manifest of one and the schema of the other, and it reads neither again.
+   */
+  @Test
+  void aCompileNeverMixesTwoReadsOfAPackage() throws IOException {
+    Path dir = temp.resolve("schemas/common");
+    String before = "type Address = { city: String }";
+    String after = "type Address = { city: Int }";
+    String app = "import @acme/common (Address)\ntype A = Address";
+    Value old = Haus.parse("{ city: \"Lisbon\" }");
+
+    pkg(dir, "@acme/common", "1.0.0", before);
+    HausPackage first = HausPackage.read(dir);
+    List<HausPackage> firstFolder = HausPackage.readFolder(temp.resolve("schemas"));
+    Files.createDirectories(temp.resolve("links"));
+    Files.createSymbolicLink(temp.resolve("links/x"), Path.of("../schemas/common"));
+    Sources entry = Sources.read(dir.resolve("schema.haus"));
+    // Unchanged, all of them are one package.
+    Schema.compile(entry.withPackage(first).withPackages(firstFolder).withPackages(HausPackage.readFolder(temp.resolve("links"))));
+
+    pkg(dir, "@acme/common", "1.1.0", after);
+    HausPackage second = HausPackage.read(dir);
+    // The directory's comes before a folder's, whichever was read first.
+    for (List<HausPackage> folder : List.of(HausPackage.readFolder(temp.resolve("schemas")), HausPackage.readFolder(temp.resolve("links")))) {
+      Schema s = Schema.compile(Sources.of(app).withPackages(folder).withPackage(first));
+      assertEquals(List.of("@acme/common@1.0.0"), names(s));
+      assertEquals(old, s.decode("A", old));
+      assertEquals(old, Schema.compile(entry.withPackages(folder)).decode("Address", old));
+    }
+    assertEquals(List.of("@acme/common@1.1.0"), names(Schema.compile(Sources.of(app).withPackages(firstFolder).withPackage(second))));
+    // Two reads that count alike are two packages.
+    fails("duplicate-package", () -> Schema.compile(Sources.of(app).withPackage(first, second)));
+    fails("duplicate-package", () -> Schema.compile(entry.withPackage(second)));
+  }
+
   @Test
   void sourcesOfPlainData() {
     Map<String, String> files = Map.of(

@@ -28,6 +28,8 @@ final class Parser {
    * it is a version directive. A stream reader's later values don't start the file.
    */
   private final boolean fileStart;
+  /** The text is known to be valid UTF-8, so its strings and comments aren't checked again. */
+  private final boolean checked;
 
   private int depth;
   /** The syntax tree of the file, when the parser keeps it. */
@@ -36,14 +38,15 @@ final class Parser {
   // Scratch stacks, the innermost container's entries last: the fields of the records and the
   // items of the arrays and payloads being read. A container's entries are copied out at its
   // closer, into arrays of their exact length. Entries above the top aren't cleared: the parser
-  // lives for one text.
-  private String[] keyStack = new String[16];
-  private Value[] fieldStack = new Value[16];
+  // lives for one text. Made when they are first needed, as a stream has a parser for each value,
+  // and many are small.
+  private String[] keyStack = NO_KEYS;
+  private Value[] fieldStack = NO_ARGS;
   private int fieldTop;
-  private Value[] itemStack = new Value[16];
+  private Value[] itemStack = NO_ARGS;
   private int itemTop;
   /** Decoded string bytes, when a string has escapes. */
-  private byte[] buffer = new byte[64];
+  private byte[] buffer = NO_BYTES;
   /** The depth ({@link Value#depth}) of the value read last. */
   private int height;
   /** The integers 0 to 99, shared: values never change. */
@@ -58,13 +61,29 @@ final class Parser {
   /** The arguments of a tag without payload, shared: an empty array never changes. */
   private static final Value[] NO_ARGS = new Value[0];
 
+  private static final String[] NO_KEYS = new String[0];
+  private static final byte[] NO_BYTES = new byte[0];
+
   Parser(Source src, Limits lim, boolean keep, boolean fileStart) {
+    this(src, lim, keep, fileStart, false);
+  }
+
+  /**
+   * The parser of one value's text of a stream, for {@link StreamReader} alone: it has checked each
+   * chunk for UTF-8 as it arrived (spec §4). Every other text is checked as it is read.
+   */
+  static Parser ofCheckedChunks(Source src, Limits lim, boolean fileStart) {
+    return new Parser(src, lim, false, fileStart, true);
+  }
+
+  private Parser(Source src, Limits lim, boolean keep, boolean fileStart, boolean checked) {
     this.s = src.bytes;
     this.pos = src.from;
     this.end = src.to;
     this.lim = lim;
     this.keep = keep;
     this.fileStart = fileStart;
+    this.checked = checked;
   }
 
   /**
@@ -174,6 +193,9 @@ final class Parser {
 
   /** Checks that {@code s[from..to)}, a comment or the content of a block string, is valid UTF-8. */
   private void checkUtf8(int from, int to) {
+    if (checked) {
+      return;
+    }
     int bad = Scan.invalidUtf8(s, from, to);
     if (bad < to) {
       throw invalidUtf8(bad);
@@ -511,8 +533,9 @@ final class Parser {
 
   private void pushField(String key, Value v) {
     if (fieldTop == keyStack.length) {
-      keyStack = Arrays.copyOf(keyStack, 2 * fieldTop);
-      fieldStack = Arrays.copyOf(fieldStack, 2 * fieldTop);
+      int capacity = Math.max(16, 2 * fieldTop);
+      keyStack = Arrays.copyOf(keyStack, capacity);
+      fieldStack = Arrays.copyOf(fieldStack, capacity);
     }
     keyStack[fieldTop] = key;
     fieldStack[fieldTop++] = v;
@@ -600,7 +623,7 @@ final class Parser {
       Value v = value(it);
       deepest = Math.max(deepest, height);
       if (itemTop == itemStack.length) {
-        itemStack = Arrays.copyOf(itemStack, 2 * itemTop);
+        itemStack = Arrays.copyOf(itemStack, Math.max(16, 2 * itemTop));
       }
       itemStack[itemTop++] = v;
       if (it != null) {
@@ -696,7 +719,7 @@ final class Parser {
         if (c >= 0) {
           i++;
         } else {
-          int n = Scan.validSequence(s, i, end);
+          int n = checked ? Scan.sequenceLength(s[i]) : Scan.validSequence(s, i, end);
           if (n == 0) {
             throw invalidUtf8(i);
           }
@@ -727,7 +750,7 @@ final class Parser {
 
   private void ensure(int capacity) {
     if (capacity > buffer.length) {
-      buffer = Arrays.copyOf(buffer, Math.max(capacity, 2 * buffer.length));
+      buffer = Arrays.copyOf(buffer, Math.max(Math.max(capacity, 64), 2 * buffer.length));
     }
   }
 

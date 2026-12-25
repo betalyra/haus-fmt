@@ -43,8 +43,12 @@ public final class Secret<T> {
     return o instanceof Secret && ((Secret<?>) o).value.equals(value);
   }
 
+  /**
+   * The same for every secret, as equal ones need: a hash of the value would let anyone who sees it
+   * confirm a guess. So don't key a large hash table by secrets.
+   */
   @Override
   public int hashCode() {
-    return value.hashCode();
+    return REDACTED.hashCode();
   }
 }

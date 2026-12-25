@@ -6,6 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
@@ -39,7 +43,15 @@ class SmallStackTest {
     return open.repeat(n) + "1" + closer.repeat(n);
   }
 
-  /** Parsing, the writers in every layout, the formatter, the canonical form, hashing and JSON at 256 levels. */
+  private static List<Value> readStream(String text, Limits limits) {
+    InputStream in = new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
+    return new StreamReader(in, StreamOptions.DEFAULT.withLimits(limits)).stream().toList();
+  }
+
+  /**
+   * Parsing, whole and as a stream, the writers in every layout, the formatter, the search for
+   * comments, the canonical form, hashing and JSON, its import included, at 256 levels.
+   */
   @Test
   void supportedDepth() throws InterruptedException {
     inSmallStack(() -> {
@@ -56,10 +68,17 @@ class SmallStackTest {
         Haus.check(v, deepest);
         assertEquals(v, Haus.parse(Haus.canonical(v), deepest));
         Haus.hash(v);
+        assertFalse(Haus.hasComments(text));
+        assertTrue(Haus.hasComments(text.replace("1", "1 // one\n")));
+        assertEquals(List.of(v, v), readStream(text + "," + text, deepest));
         // Self-describing JSON: up to 4·256+2 levels.
         assertEquals(v, HausJson.fromHausJson(HausJson.toHausJson(v), deepest));
         assertEquals(ErrorCode.NESTING_TOO_DEEP, assertThrows(HausException.class,
             () -> Haus.parse(deep(Limits.MAX_SUPPORTED_DEPTH + 1, brackets[0], brackets[1]), deepest)).code());
+      }
+      for (String[] brackets : new String[][] {{"[", "]"}, {"{\"a\":", "}"}}) {
+        assertEquals(Limits.MAX_SUPPORTED_DEPTH,
+            HausJson.importJson(deep(Limits.MAX_SUPPORTED_DEPTH, brackets[0], brackets[1]), deepest).depth());
       }
     });
   }

@@ -31,6 +31,9 @@ final class Decoder {
 
   private static final int BUDGET_START = 1024;
 
+  /** Why encoding refuses a secret (spec §15): nothing of what was given, which may be the secret itself. */
+  static final String SECRET_REFUSED = "a Secret is written only with revealSecrets (spec §15)";
+
   static final Value NONE = Value.Variant.NONE;
   private static final Value NAN = new Value.Variant("NaN", new Value[0]);
   private static final Value INFINITY = new Value.Variant("Infinity", new Value[0]);
@@ -301,8 +304,7 @@ final class Decoder {
    */
   private Value secret(Value v, Typ item) {
     if (encoding && !reveal) {
-      // Nothing of what was given: it may be the secret itself.
-      throw fail(ErrorCode.CANNOT_ENCODE, "a Secret is written only with revealSecrets (spec §15)");
+      throw fail(ErrorCode.CANNOT_ENCODE, SECRET_REFUSED);
     }
     Value input = v instanceof Value.Secret s ? s.reveal() : v;
     int at = path.size();
@@ -313,8 +315,13 @@ final class Decoder {
     } catch (HausException e) {
       path.truncate(at);
       depth = d;
-      throw fail(ErrorCode.INVALID_SECRET, "expected " + SchemaTypes.describe(item) + " (a Secret: the value is not shown)");
+      throw fail(ErrorCode.INVALID_SECRET, invalidSecret(item));
     }
+  }
+
+  /** The reason of {@code invalid-secret} for a {@code Secret} of {@code item}: its type, and nothing of the value (spec §15). */
+  static String invalidSecret(Typ item) {
+    return "expected " + SchemaTypes.describe(item) + " (a Secret: the value is not shown)";
   }
 
   private void text(String s) {

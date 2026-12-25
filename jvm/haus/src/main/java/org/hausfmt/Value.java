@@ -104,6 +104,7 @@ public sealed interface Value
    * @throws HausException {@code number-too-long} for more than the default number limit
    */
   static Number number(BigInteger n) {
+    checkLength(n);
     return withinNumberLimits(new Number(n.toString()));
   }
 
@@ -114,7 +115,16 @@ public sealed interface Value
    *     number limits
    */
   static Number number(BigDecimal n) {
+    checkLength(n.unscaledValue());
     return withinNumberLimits(Number.parse(n.toString()));
+  }
+
+  /** Refuses an integer far over the default number limit before it is converted to decimal. */
+  private static void checkLength(BigInteger n) {
+    HausException e = Numbers.overLimits(n, Limits.DEFAULT);
+    if (e != null) {
+      throw e;
+    }
   }
 
   /** {@code n}, within the default number limits on its normalized literal (spec §11). */

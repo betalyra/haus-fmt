@@ -1,15 +1,18 @@
 package org.hausfmt;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -133,6 +136,46 @@ class ApiTest {
     // The size: a value whose parts share one another, written as more than 64 Mi values.
     assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> shared(26)));
     shared(25);
+  }
+
+  /**
+   * A number far over the limit is refused before it is converted to decimal (spec §7, "Work"): 8 Mi
+   * hex digits would take many minutes. Near the limit the decimal form decides, not the digits written.
+   */
+  @Test
+  void longIntegersAreRefusedBeforeTheyAreConverted() {
+    int n = 8 << 20;
+    BigInteger huge = BigInteger.ONE.shiftLeft(4 * n);
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      for (String literal : new String[] {"0x" + repeat("f", n), "-0b" + repeat("1", n), "0x1" + repeat("_0", n)}) {
+        assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(literal)));
+      }
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(huge)));
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(huge.negate())));
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(new BigDecimal(huge, 5))));
+      assertEquals("-1", Value.number("-0x" + repeat("0", n) + "1").canonical());
+      assertEquals("0", Value.number("0b" + repeat("0", n)).canonical());
+    });
+    for (int digits = 820; digits <= 1010; digits++) {
+      for (String first : new String[] {"1", "7", "f"}) {
+        String hex = first + repeat("0", digits - 1);
+        BigInteger i = new BigInteger(hex, 16);
+        for (String sign : new String[] {"", "-"}) {
+          BigInteger signed = sign.isEmpty() ? i : i.negate();
+          String want = signed.toString();
+          for (Executable build : new Executable[] {
+              () -> assertEquals(want, Value.number(sign + "0x" + hex).canonical()),
+              () -> assertEquals(want, Value.number(sign + "0b" + i.toString(2)).canonical()),
+              () -> assertEquals(want, Value.number(signed).canonical())}) {
+            if (want.length() <= 1000) {
+              assertDoesNotThrow(build, hex);
+            } else {
+              assertEquals(ErrorCode.NUMBER_TOO_LONG, code(build));
+            }
+          }
+        }
+      }
+    }
   }
 
   /** {@code n} levels of arrays and record payloads, around 1. */
@@ -620,6 +663,13 @@ class ApiTest {
     cases.put("[1 /* c */]", true);
     cases.put("1 // c", true);
     cases.put("\"// no\"", false);
+    cases.put("[1, T { a: [2, { b: 3 }] }, U(4)]", false);
+    cases.put("[1, T { a: [2, { // c\n b: 3 }] }]", true);
+    cases.put("[1, T { a: [2, { b: 3 /* c */ }] }]", true);
+    cases.put("[1, T { a: [2, { b: 3, /* c */ }] }]", true);
+    cases.put("U([] /* c */)", true);
+    cases.put("[[/* c */]]", true);
+    cases.put("1,\n// c", true);
     cases.forEach((text, want) -> assertEquals(want, Haus.hasComments(text), text));
   }
 
