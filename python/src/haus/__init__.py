@@ -29,6 +29,7 @@ from . import _accel
 from ._canonical import canonical, compare, equals, hash, hash_all
 from ._error_codes import ERROR_CODES, ErrorCategory, ErrorCode, ErrorInfo
 from ._errors import (
+    NO_ROOM_TO_PARSE,
     HausEncodeError,
     HausError,
     HausJsonError,
@@ -36,6 +37,7 @@ from ._errors import (
     HausSyntaxError,
     error_docs,
     is_error_code,
+    needs_room,
 )
 from ._format import Style, format, has_comments, stringify, stringify_all
 from ._json_api import (
@@ -120,6 +122,7 @@ def parse_all(text: str, *, limits: Limits = DEFAULT_LIMITS) -> list[Value]:
     return Parser(text, limits).parse_sequence()
 
 
+@needs_room(NO_ROOM_TO_PARSE)
 def parse(text: str, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     """Parse a text that must hold exactly one value (spec §6).
 
@@ -139,6 +142,7 @@ def parse(text: str, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     return values[0]
 
 
+@needs_room(NO_ROOM_TO_PARSE)
 def parse_bytes(data: bytes, *, limits: Limits = DEFAULT_LIMITS) -> list[Value]:
     """Parse raw bytes, which must be UTF-8. A leading byte order mark is skipped."""
     try:

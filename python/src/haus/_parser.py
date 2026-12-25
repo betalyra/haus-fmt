@@ -30,7 +30,14 @@ from typing import Any, Final, Literal, Never, cast
 
 from . import _accel
 from ._error_codes import ErrorCode
-from ._errors import NO_ROOM, UNPAIRED_SURROGATE, HausLimitsError, HausSyntaxError, unpaired_surrogate
+from ._errors import (
+    NO_ROOM_TO_PARSE,
+    UNPAIRED_SURROGATE,
+    HausLimitsError,
+    HausSyntaxError,
+    needs_room,
+    unpaired_surrogate,
+)
 from ._scan import (
     BIN_LITERAL,
     BLANKS,
@@ -93,7 +100,7 @@ MAX_SUPPORTED_DEPTH: Final = 512
 
 No path over a value needs Python's call stack for its nesting, and none changes Python's
 recursion limit, which is the application's: this many levels work from any caller that
-leaves about 150 frames. A `max_depth` above it is rejected when the `Limits` are made.
+leaves 175 frames. A `max_depth` above it is rejected when the `Limits` are made.
 """
 
 
@@ -284,6 +291,7 @@ class Parser:
         self.last: Value | None = None
         """The value just parsed in a list, record or file: what decides the error when no comma follows."""
 
+    @needs_room(NO_ROOM_TO_PARSE)
     def parse_sequence(self) -> list[Value]:
         """A whole file: zero or more comma-separated values (spec §6).
 
@@ -296,13 +304,6 @@ class Parser:
         With the native core (_accel.py), it reads the text first: the values if it is valid, and
         nothing else. Any text it doesn't return values for is read here, which reports the error.
         """
-        try:
-            return self._parse_sequence()
-        except RecursionError:
-            pass
-        self._fail("nesting-too-deep", NO_ROOM)
-
-    def _parse_sequence(self) -> list[Value]:
         if (core := _accel.native) is not None and (args := native_limits(self.limits)) is not None:
             values = core.parse(self.src, *args)
             if values is not None:

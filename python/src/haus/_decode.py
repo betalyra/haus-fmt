@@ -8,9 +8,9 @@ on its tag, the nesting depth is limited (256 by default), and every call has
 a work budget, 16 steps per value of the input when decoding. A secret's
 errors never show its value. The host types are described in `haus.schema`.
 
-A value may be nested deeper than Python's call stack has room for: from `_SHALLOW` levels on, every
-`_SEGMENT` levels, a container leaves its work to `run` (_steps.py), so what a node returns is the
-result or a `Later` of it. The entry points at the end run it.
+A value may be nested deeper than Python's call stack has room for: every `_SEGMENT` levels, a
+container leaves its work to `run` (_steps.py), so what a node returns is the result or a `Later`
+of it. The entry points at the end run it.
 
 With the native core (_accel.py), `decode` and `native_parse` (`SchemaType.parse`) run in Rust
 (python/native/src/schema.rs), from a plan of a type's nodes made once (`_plan_nodes`): the same
@@ -34,7 +34,16 @@ from uuid import UUID
 
 from . import _accel
 from ._error_codes import ErrorCode
-from ._errors import NO_ROOM, HausDecodeError, HausEncodeError, HausError, HausJsonError, PathKey
+from ._errors import (
+    NO_ROOM_TO_DECODE,
+    NO_ROOM_TO_WRITE,
+    HausDecodeError,
+    HausEncodeError,
+    HausError,
+    HausJsonError,
+    PathKey,
+    needs_room,
+)
 from ._float import FloatKind, float_text, to_float32, to_float64
 from ._host import Nothing, Secret, Some, Tagged, Unknown
 from ._json import (
@@ -161,10 +170,9 @@ MISS: Final = _MISS
 """What `native_parse` gives where the pure code parses and decodes."""
 
 
-_SHALLOW: Final = 32
-"""The levels decoded or encoded as plain calls, most of them two or three frames each: as deep as most data goes."""
 _SEGMENT: Final = 16
-"""Below them, the levels until `run` takes over again."""
+"""The levels decoded or encoded as plain calls before `run` takes over: most take two or three frames each, one
+through a secret, a rule and a codec ten."""
 
 
 class _At:
@@ -1005,7 +1013,7 @@ class _Array(_Node):
         self.item = item
 
     def decode(self, v: Value, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.decode, v)
         at.step()
         if not isinstance(v, Array):
@@ -1026,14 +1034,14 @@ class _Array(_Node):
         return tuple(out)
 
     def encode(self, x: object, at: _At) -> _Encoded:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         at.step()
         items = _each_item(x, at, self, self.item.encode)
         return _array_of(items) if type(items) is list else then(items, _array_of)
 
     def read_json(self, j: Json, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.read_json, j)
         at.step()
         if not isinstance(j, list):
@@ -1049,7 +1057,7 @@ class _Array(_Node):
         return tuple(out)
 
     def write_json(self, x: object, at: _At) -> _Written:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.write_json, x)
         at.step()
         return _each_item(x, at, self, self.item.write_json)
@@ -1086,7 +1094,7 @@ class _Map(_Node):
         self.value = value
 
     def decode(self, v: Value, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.decode, v)
         at.step()
         if not isinstance(v, Record):
@@ -1107,13 +1115,13 @@ class _Map(_Node):
         return out
 
     def encode(self, x: object, at: _At) -> _Encoded:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         at.step()
         return then(_each_entry(x, at, self, self.value.encode), record_unchecked)
 
     def read_json(self, j: Json, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.read_json, j)
         at.step()
         if not isinstance(j, dict):
@@ -1130,7 +1138,7 @@ class _Map(_Node):
         return out
 
     def write_json(self, x: object, at: _At) -> _Written:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.write_json, x)
         at.step()
         return _each_entry(x, at, self, self.value.write_json)
@@ -1160,7 +1168,7 @@ class _Maybe(_Node):
         return self._uses_null
 
     def decode(self, v: Value, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.decode, v)
         at.step()
         match v:
@@ -1185,7 +1193,7 @@ class _Maybe(_Node):
                 _invalid("a Maybe (Some(value) or Nothing())", x, at, hide=_wraps_secret(self))
 
     def encode(self, x: object, at: _At) -> _Encoded:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         at.step()
         if (value := self._some(x, at)) is _NOTHING:
@@ -1194,7 +1202,7 @@ class _Maybe(_Node):
         return _some_of(y) if type(y) is not Later else then(y, _some_of)
 
     def read_json(self, j: Json, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.read_json, j)
         at.step()
         if self.uses_null():
@@ -1213,7 +1221,7 @@ class _Maybe(_Node):
                 at.fail('expected "_tag": "None" or "Some"', code="unknown-tag")
 
     def write_json(self, x: object, at: _At) -> _Written:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.write_json, x)
         at.step()
         null = self.uses_null()
@@ -1380,7 +1388,7 @@ class _Record(_Node):
         self.json_writers = entries("write_json")
 
     def decode(self, v: Value, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.decode, v)
         at.step()
         if not isinstance(v, Record):
@@ -1413,7 +1421,7 @@ class _Record(_Node):
         return out
 
     def encode(self, x: object, at: _At) -> _Encoded:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         at.step()
         fields = self.write_fields(x, at, self.encoders)
@@ -1446,7 +1454,7 @@ class _Record(_Node):
         return out
 
     def read_json(self, j: Json, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.read_json, j)
         at.step()
         if not isinstance(j, dict):
@@ -1454,7 +1462,7 @@ class _Record(_Node):
         return self.read_fields(j, at, iter(self.json_readers), {})
 
     def write_json(self, x: object, at: _At) -> _Written:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.write_json, x)
         at.step()
         return self.write_fields(x, at, self.json_writers)
@@ -1545,7 +1553,7 @@ class _Variant(_Node):
         self.as_string = not open and all(p is None for p in cases.values())
 
     def decode(self, v: Value, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.decode, v)
         at.step()
         if not isinstance(v, Variant):
@@ -1608,7 +1616,7 @@ class _Variant(_Node):
         return args
 
     def encode(self, x: object, at: _At) -> _Encoded:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         at.step()
         if isinstance(x, Unknown):
@@ -1631,7 +1639,7 @@ class _Variant(_Node):
         return then(_each_argument(arguments, [], at), written)
 
     def read_json(self, j: Json, at: _At) -> object:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.read_json, j)
         at.step()
         expected = f"one of {self.tags}"
@@ -1694,7 +1702,7 @@ class _Variant(_Node):
         return variant_unchecked(tag, (payload,))
 
     def write_json(self, x: object, at: _At) -> _Written:
-        if at.depth >= _SHALLOW and at.splits():
+        if at.depth >= _SEGMENT and at.splits():
             return at.later(self.write_json, x)
         at.step()
         if isinstance(x, Unknown):
@@ -2408,31 +2416,23 @@ def _count_values(root: Value, limits: Limits, at: _At) -> int:
     return count
 
 
-def _no_room(limits: Limits, key: PathKey | None, *, decoding: bool) -> Never:
-    """Python's recursion limit reached: the program's own calls left no room (nesting takes none of it)."""
-    ctx = _Context(decoding=decoding, limits=limits, max_steps=0)
-    _At(ctx, None, key, 0).fail(NO_ROOM, code="nesting-too-deep")
-
-
+@needs_room(NO_ROOM_TO_DECODE)
 def decode(node: _Node, value: Value, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> object:
-    try:
-        if (
-            (core := _accel.native) is not None
-            and native_limits(limits) is not None
-            and (budget := _native_budget(limits, max_steps)) is not None
-            and (plan := _native_plan(node, core)) is not None
-            and (result := core.schema_decode(plan, value, limits.max_depth, *budget)) is not None
-        ):
-            return result
-        probe = _At(_Context(decoding=True, limits=limits, max_steps=limits.max_nodes), None, key, 0)
-        steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_values(value, limits, probe) + 1024
-        at = _At(_Context(decoding=True, limits=limits, max_steps=steps), None, key, 0)
-        return run(node.decode(value, at))
-    except RecursionError:
-        pass
-    _no_room(limits, key, decoding=True)
+    if (
+        (core := _accel.native) is not None
+        and native_limits(limits) is not None
+        and (budget := _native_budget(limits, max_steps)) is not None
+        and (plan := _native_plan(node, core)) is not None
+        and (result := core.schema_decode(plan, value, limits.max_depth, *budget)) is not None
+    ):
+        return result
+    probe = _At(_Context(decoding=True, limits=limits, max_steps=limits.max_nodes), None, key, 0)
+    steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_values(value, limits, probe) + 1024
+    at = _At(_Context(decoding=True, limits=limits, max_steps=steps), None, key, 0)
+    return run(node.decode(value, at))
 
 
+@needs_room(NO_ROOM_TO_WRITE)
 def encode(
     node: _Node,
     x: object,
@@ -2445,12 +2445,8 @@ def encode(
 ) -> Value:
     steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
     ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=json, reveal_secrets=reveal_secrets)
-    try:
-        value: Value = run(node.encode(x, _At(ctx, None, key, 0)))
-        return value
-    except RecursionError:
-        pass
-    _no_room(limits, key, decoding=False)
+    value: Value = run(node.encode(x, _At(ctx, None, key, 0)))
+    return value
 
 
 def _count_json(root: Json) -> int:
@@ -2467,17 +2463,15 @@ def _count_json(root: Json) -> int:
     return count
 
 
+@needs_room(NO_ROOM_TO_DECODE)
 def from_schema_json(node: _Node, j: Json, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> object:
     """A type's schema-based JSON (spec §16.3) as its Python value; the budget is 16 steps per JSON value by default."""
-    try:
-        steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_json(j) + 1024
-        ctx = _Context(decoding=True, limits=limits, max_steps=steps, json=True)
-        return run(node.read_json(j, _At(ctx, None, key, 0)))
-    except RecursionError:
-        pass
-    _no_room(limits, key, decoding=True)
+    steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_json(j) + 1024
+    ctx = _Context(decoding=True, limits=limits, max_steps=steps, json=True)
+    return run(node.read_json(j, _At(ctx, None, key, 0)))
 
 
+@needs_room(NO_ROOM_TO_WRITE)
 def to_schema_json(
     node: _Node,
     x: object,
@@ -2490,12 +2484,8 @@ def to_schema_json(
     """A Python value of a type as its schema-based JSON (spec §16.3)."""
     steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
     ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=True, reveal_secrets=reveal_secrets)
-    try:
-        j: Json = run(node.write_json(x, _At(ctx, None, key, 0)))
-        return j
-    except RecursionError:
-        pass
-    _no_room(limits, key, decoding=False)
+    j: Json = run(node.write_json(x, _At(ctx, None, key, 0)))
+    return j
 
 
 def checked(value: object, limits: Limits, key: PathKey | None = None, *, json: bool = False) -> Value:

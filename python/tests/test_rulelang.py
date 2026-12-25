@@ -271,9 +271,10 @@ def test_nested_ruled_types_are_decoded_for_their_rules_once() -> None:
     x = node_chain(200, [2] * 500)
     text, json = canonical(plain.encode(x, limits=DEEP)), plain.to_json(x, limits=DEEP)
     budget = 16 * 3 * (200 + 501) + 1024  # each Node: itself, its Int64 and its array
-    y = coded.parse(text, limits=DEEP)
-    assert y == coded.from_json(json, limits=DEEP) == node_chain(200, [2] * 500, negative)
-    for s, v in ((plain, x), (coded, y)):
+    # What each decodes is compared as it is encoded, which takes the codec's numbers back: `==` of nested
+    # dataclasses recurses in Python itself, here past 3.11's limit of 1000.
+    values = [coded.parse(text, limits=DEEP), coded.from_json(json, limits=DEEP), node_chain(200, [2] * 500, negative)]
+    for s, v in ((plain, x), *((coded, y) for y in values)):
         assert canonical(s.encode(v, limits=DEEP, max_steps=budget)) == text
         assert s.to_json(v, limits=DEEP, max_steps=budget) == json
 

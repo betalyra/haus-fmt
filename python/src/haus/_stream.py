@@ -20,10 +20,10 @@ import io
 import re
 from collections.abc import Iterable, Iterator
 from enum import Enum, auto
-from typing import NamedTuple, Never, Protocol, runtime_checkable
+from typing import NamedTuple, Never, Protocol, cast, runtime_checkable
 
 from ._error_codes import ErrorCode
-from ._errors import HausSyntaxError
+from ._errors import NO_ROOM_TO_PARSE, HausSyntaxError, needs_room
 from ._parser import DEFAULT_LIMITS, Limits, Parser
 from ._value import Value
 
@@ -175,7 +175,7 @@ class StreamReader:
         """Add a chunk; returns the values it completed."""
         out: list[Value] = []
         try:
-            out.extend(self._read(chunk))
+            out.extend(_values(self._read(chunk)))
         except HausSyntaxError as e:
             return self._until(e, out)
         return out
@@ -184,7 +184,7 @@ class StreamReader:
         """The input is complete: returns the last value, if it had no comma after it."""
         if self._finished:
             raise RuntimeError("StreamReader: finish() called twice")
-        return list(self._read_end())
+        return list(_values(self._read_end()))
 
     def _until(self, error: HausSyntaxError, out: list[Value]) -> list[Value]:
         """The values before `error`, which is kept for the next call; raised at once if there are none."""
@@ -429,19 +429,36 @@ def parse_stream(
     An error comes after all the values before it. A binary source is read as its data arrives; a pipe or
     terminal opened in text mode a line at a time.
     """
-    reader = StreamReader(limits=limits, max_value_length=max_value_length, require_terminator=require_terminator)
+    reader = _reader(limits, max_value_length, require_terminator)
     for chunk in chunks_of(source):
-        yield from reader._read(chunk)  # pyright: ignore[reportPrivateUsage]
-    yield from reader._read_end()  # pyright: ignore[reportPrivateUsage]
+        yield from _values(reader._read(chunk))  # pyright: ignore[reportPrivateUsage]
+    yield from _values(reader._read_end())  # pyright: ignore[reportPrivateUsage]
+
+
+@needs_room(NO_ROOM_TO_PARSE)
+def _reader(limits: Limits, max_value_length: int, require_terminator: bool) -> StreamReader:
+    return StreamReader(limits=limits, max_value_length=max_value_length, require_terminator=require_terminator)
+
+
+def _values(values: Iterator[Value]) -> Iterator[Value]:
+    """`values`, for a caller that may have no stack left."""
+    while (value := _next(values)) is not None:
+        yield value
+
+
+@needs_room(NO_ROOM_TO_PARSE)
+def _next(values: Iterator[Value]) -> Value | None:
+    return next(values, None)
 
 
 def chunks_of(source: Readable | Iterable[str | bytes]) -> Iterator[str | bytes]:
     """The chunks of a source, each as soon as it is there: a buffered file's `read(n)` waits for all `n`, while
     what has arrived may hold a finished value."""
-    if not isinstance(source, Readable):
-        yield from source
+    # Not `isinstance(source, Readable)`: Python looks a protocol up with a dozen frames of its own.
+    read = getattr(source, "read", None)
+    if read is None:
+        yield from cast("Iterable[str | bytes]", source)
         return
-    read = source.read
     if isinstance(source, io.BufferedIOBase):
         read = source.read1
     elif isinstance(source, io.TextIOBase) and not source.seekable():

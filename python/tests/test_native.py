@@ -19,7 +19,7 @@ from __future__ import annotations
 import os
 import struct
 import threading
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
@@ -351,35 +351,50 @@ SPECIAL_FLOATS = tuple(_decode._SPECIAL_FLOATS.values())  # pyright: ignore[repo
 """The pure code's NaN and infinities: a decoded NaN is this very object."""
 
 
-def host(x: object) -> object:
+def host(x: object) -> tuple[object, ...]:
     """Everything about a decoded value: each part's class exactly, a dict's key order, a secret's value, a
-    float's bits and whether it is the pure code's own NaN or infinity object."""
-    t = type(x)
-    if t is Secret:
-        return ("Secret", host(cast("Secret[object]", x).expose()))
-    if t is Some:
-        return ("Some", host(cast("Some[object]", x).value))
-    if t is Nothing:
-        return ("Nothing",)
-    if t is Tagged:
-        tagged = cast("Tagged", x)
-        return ("Tagged", type(tagged.tag), tagged.tag, host(tagged.payload))
-    if t is Unknown:
-        return ("Unknown", shape(cast("Unknown", x).value))
-    if t is dict:
-        return ("dict", tuple((type(k), k, host(v)) for k, v in cast("dict[object, object]", x).items()))
-    if t is tuple or t is list:  # a list: the values of a stream
-        return (t.__name__, tuple(host(v) for v in cast("tuple[object, ...]", x)))
-    if t is float:
-        f = cast("float", x)
-        return ("float", struct.pack(">d", f), tuple(f is s for s in SPECIAL_FLOATS))
-    if t in (Number, String, Bytes, Array, Record, Variant):
-        return shape(cast("Value", x))
-    if t in (str, int, bool, bytes):
-        return (t.__name__, x)
-    if t is UUID:
-        return ("UUID", x)
-    return ("codec", t.__name__, repr(x))  # a codec's host value (`datetime.date`, `decimal.Decimal`)
+    float's bits and whether it is the pure code's own NaN or infinity object. In pre-order, each container with
+    its number of parts, so that comparing two takes no recursion however deep the value is."""
+    out: list[object] = []
+    todo = [x]
+    while todo:
+        x = todo.pop()
+        t = type(x)
+        parts: Sequence[object] = ()
+        if t is Secret:
+            out.append("Secret")
+            parts = (cast("Secret[object]", x).expose(),)
+        elif t is Some:
+            out.append("Some")
+            parts = (cast("Some[object]", x).value,)
+        elif t is Nothing:
+            out.append("Nothing")
+        elif t is Tagged:
+            tagged = cast("Tagged", x)
+            out += ("Tagged", type(tagged.tag), tagged.tag)
+            parts = (tagged.payload,)
+        elif t is Unknown:
+            out += ("Unknown", shape(cast("Unknown", x).value))
+        elif t is dict:
+            fields = cast("dict[object, object]", x)
+            out += ("dict", tuple((type(k), k) for k in fields))
+            parts = tuple(fields.values())
+        elif t is tuple or t is list:  # a list: the values of a stream
+            parts = cast("Sequence[object]", x)
+            out += (t.__name__, len(parts))
+        elif t is float:
+            f = cast("float", x)
+            out += ("float", struct.pack(">d", f), tuple(f is s for s in SPECIAL_FLOATS))
+        elif t in (Number, String, Bytes, Array, Record, Variant):
+            out.append(shape(cast("Value", x)))
+        elif t in (str, int, bool, bytes):
+            out += (t.__name__, x)
+        elif t is UUID:
+            out += ("UUID", x)
+        else:
+            out += ("codec", t.__name__, repr(x))  # a codec's host value (`datetime.date`, `decimal.Decimal`)
+        todo += reversed(parts)
+    return tuple(out)
 
 
 def decoded(f: Callable[..., object], args: tuple[object, ...], kwargs: dict[str, object]) -> object:

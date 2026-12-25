@@ -30,19 +30,25 @@ _P = ParamSpec("_P")
 _R = TypeVar("_R")
 
 
-def needs_room(error: Callable[[], HausError]) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
-    """A function that takes a few dozen frames of Python's stack at most, whatever its input: where the program's
-    own calls leave fewer, it raises `error()` and not a `RecursionError` (but for a caller right at the limit,
-    where no call works)."""
+def needs_room(error: HausError) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """A function that takes a bounded part of Python's stack, whatever its input: where the program's own calls leave
+    less, it raises a copy of `error`, not a `RecursionError`. (But for a caller right at the limit, where the function
+    can't even be called.)
+
+    The copy is made here without calling a Python function, such as the errors' own constructors: there may be no
+    frame left for one."""
+    kind, args, members = type(error), error.args, vars(error)
 
     def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
         @wraps(f)
-        def call(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        def call(*a: _P.args, **kw: _P.kwargs) -> _R:
             try:
-                return f(*args, **kwargs)
+                return f(*a, **kw)
             except RecursionError:
                 pass
-            raise error()
+            e = kind.__new__(kind, *args)
+            e.__dict__.update(members)
+            raise e
 
         return call
 
@@ -274,16 +280,6 @@ class HausLimitsError(HausError):
         super().__init__(reason, code="unsupported-depth", reason=reason)
 
 
-def no_room_for_json() -> HausJsonError:
-    """The error of a JSON reader (`needs_room`)."""
-    return HausJsonError(NO_ROOM, code="nesting-too-deep", line=1, column=1)
-
-
-def no_room_to_write() -> HausEncodeError:
-    """The error of a writer (`needs_room`)."""
-    return HausEncodeError(NO_ROOM, (), "nesting-too-deep")
-
-
 class ErrorAtPath(HausError):
     """An error at a place in a value: its `path`."""
 
@@ -319,3 +315,10 @@ class HausEncodeError(ErrorAtPath):
     Raised by the value constructors for what isn't a haus value (`Number("01")`, at `$`), by the
     writers for a value outside their limits, and by the encoders for a Python value that doesn't fit its type.
     """
+
+
+NO_ROOM_TO_PARSE = HausSyntaxError(NO_ROOM, 0, 1, 1, "nesting-too-deep")
+NO_ROOM_FOR_JSON = HausJsonError(NO_ROOM, code="nesting-too-deep", line=1, column=1)
+NO_ROOM_TO_DECODE = HausDecodeError(NO_ROOM, (), "nesting-too-deep")
+NO_ROOM_TO_WRITE = HausEncodeError(NO_ROOM, (), "nesting-too-deep")
+"""What each kind of function raises (`needs_room`)."""
