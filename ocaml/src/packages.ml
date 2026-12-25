@@ -139,10 +139,10 @@ type read = Read of string | Missing | Link | Not_regular | Too_large
    must be the one whose real path was checked, [expect]; elsewhere (macOS)
    no such check exists, and a directory on the path swapped for a link
    between the walk and the open can still be followed (ocaml/README.md). *)
-let proc_fd = lazy (try Sys.is_directory "/proc/self/fd" with Sys_error _ -> false)
+let proc_fd = try Sys.is_directory "/proc/self/fd" with Sys_error _ -> false
 
 let opened_path (fd : Unix.file_descr) : string option =
-  if not (Lazy.force proc_fd) then None
+  if not proc_fd then None
   else
     (* a file descriptor is an int on Unix *)
     let n : int = Obj.magic fd in
@@ -156,8 +156,10 @@ let read_regular ?expect ~limit (path : string) : read =
   | st -> (
       match Unix.openfile path [ Unix.O_RDONLY; Unix.O_NONBLOCK; Unix.O_NOCTTY; Unix.O_CLOEXEC ] 0 with
       | exception Unix.Unix_error _ -> Missing
-      | fd ->
-          Fun.protect ~finally:(fun () -> Unix.close fd) (fun () ->
+      | fd -> (
+          let close () = try Unix.close fd with Unix.Unix_error _ -> () in
+          try
+            Fun.protect ~finally:close (fun () ->
               let fst = Unix.fstat fd in
               let moved =
                 match (expect, opened_path fd) with Some e, Some got -> got <> e | _ -> false
@@ -176,7 +178,8 @@ let read_regular ?expect ~limit (path : string) : read =
                   end
                 in
                 match go 0 with () -> Read (Buffer.contents b) | exception Exit -> Too_large
-              end))
+              end)
+          with Unix.Unix_error _ -> Missing))
 
 (* The names a directory lists, or [None] when it can't be listed. *)
 let list_dir path = match Sys.readdir path with a -> Some (Array.to_list a) | exception Sys_error _ -> None
@@ -359,10 +362,11 @@ let read_folder ?(limits = default_limits) (folder : string) : pkg list * skippe
     match Unix.opendir rp with
     | exception Unix.Unix_error _ -> fail_nowhere "import-not-found" (Error.quote last ^ " can't be listed")
     | d ->
-        Fun.protect ~finally:(fun () -> Unix.closedir d) @@ fun () ->
+        Fun.protect ~finally:(fun () -> try Unix.closedir d with Unix.Unix_error _ -> ()) @@ fun () ->
         let rec go acc n =
           match Unix.readdir d with
           | exception End_of_file -> acc
+          | exception Unix.Unix_error _ -> fail_nowhere "import-not-found" (Error.quote last ^ " can't be listed")
           | "." | ".." -> go acc n
           | e ->
               if n + 1 > limits.folder_entries then
@@ -399,11 +403,11 @@ type source =
   | Entry of { file : string; root : string option }  (** an entry file, and the build's root option *)
 
 type compiled = {
-  app : Schema.checked list;  (** the application's schema files, the entry first *)
+  app : Schema.file list;  (** the application's schema files, the entry first, each with its warnings *)
   entry : Schema.checked;
   reached : pkg list;  (** the packages the schema reaches, by name *)
   config : Decode.config;
-  warnings : Schema.warning list;
+  warnings : Schema.warning list;  (** those of the entry file *)
 }
 
 let same_package a b = a.manifest = b.manifest && a.schema = b.schema
@@ -429,12 +433,47 @@ let registry (g : given) : (string, pkg) Hashtbl.t =
   List.iter add g.direct;
   (* a package given by its directory is used instead of one found in a
      folder; a package value replaces none (packages.md §2) *)
-  let by_dir = List.filter_map (fun p -> if p.by_dir then Some p.name else None) g.direct in
-  List.iter (fun p -> if not (List.mem p.name by_dir) then add p) g.found;
+  let by_dir = Hashtbl.create 8 in
+  List.iter (fun p -> if p.by_dir then Hashtbl.replace by_dir p.name ()) g.direct;
+  List.iter (fun p -> if not (Hashtbl.mem by_dir p.name) then add p) g.found;
   List.iter (fun p -> if not (Hashtbl.mem t p.name) then Hashtbl.replace t p.name p) officials;
   t
 
-type state = Loading | Done of Schema.exports
+(* A file of the schema while its imports are found: they are followed with a
+   list of the files that wait, never on the call stack. *)
+type loading = {
+  number : int;
+  parsed : A.file;
+  prefix : string;
+  package : (string * string) option;
+  standard : bool;
+  at : (loading * A.import * string) option;
+      (** the file and the import that lead to it, and its name in messages *)
+  find : loading -> A.import -> found;  (** the module that an import of the file names *)
+  mutable imports : (A.import * Schema.module_) list;  (** the last first *)
+  mutable complete : bool;
+}
+
+and found = Time | Known of loading | New of loading
+
+(* An error inside a file that an import reaches is reported at the import,
+   its message starting with the import and the place in that file (§13.3,
+   "errors-at-import"); a long chain of imports is cut in the middle. *)
+let outward at (e : Error.t) =
+  match e.place with
+  | Error.At (l, c) ->
+      let rec go at (l, c) shown =
+        match at with
+        | None -> ((l, c), shown)
+        | Some (x, (i : A.import), name) -> go x.at i.ipos (Printf.sprintf "%s (%d:%d): " name l c :: shown)
+      in
+      let (l, c), shown = go at (l, c) [] in
+      let n = List.length shown in
+      let shown = if n <= 8 then shown else List.filteri (fun i _ -> i < 4) shown @ ("…: " :: List.filteri (fun i _ -> i >= n - 4) shown) in
+      { e with place = Error.At (l, c); message = String.concat "" shown ^ e.message }
+  | Path _ | Nowhere -> e
+
+let within at f = try f () with Error.Haus_error e -> raise (Error.Haus_error (outward at e))
 
 (* The former official package @haus-fmt/uuid is the standard module std/uuid
    now (core §13.2). *)
@@ -495,13 +534,36 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
      its name is the same one or a second (duplicate-package) *)
   let given = match start with Start_package p -> { given with direct = p :: given.direct } | _ -> given in
   let reg = registry given in
-  (* one load budget for the whole schema: every file, each once (rules.md §7.8) *)
-  let load = Schema.new_load () in
-  let pkg_state : (string, state) Hashtbl.t = Hashtbl.create 16 in
+  let opened = ref [] and count = ref 0 in
+  let open_file ?at ?package ?(standard = false) ~prefix ~find text =
+    let parsed = within at (fun () -> Schema_parser.parse text) in
+    let x = { number = !count; parsed; prefix; package; standard; at; find; imports = []; complete = false } in
+    incr count;
+    opened := x :: !opened;
+    x
+  in
+  (* the file opened for a key, a package's name or a path; one still open is
+     a cycle, which [cycle] reports *)
+  let once table key ~cycle open_new =
+    match Hashtbl.find_opt table key with
+    | Some x when x.complete -> Known x
+    | Some _ -> cycle ()
+    | None ->
+        let x = open_new () in
+        Hashtbl.replace table key x;
+        New x
+  in
+  let packages : (string, loading) Hashtbl.t = Hashtbl.create 16 in
+  let modules : (string, loading) Hashtbl.t = Hashtbl.create 1 in
   let reached = ref [] in
-  let warnings = ref [] in
-  (* a package's types, compiled once *)
-  let rec package_exports (i : A.import) name major : Schema.exports =
+  let standard x (i : A.import) name =
+    match Schema.std_module i name with
+    | `Time -> Time
+    | `Uuid ->
+        once modules name ~cycle:(fun () -> assert false) (fun () ->
+            open_file ~at:(x, i, "std/uuid") ~standard:true ~prefix:"std/uuid" ~find:(fun _ _ -> assert false) (List.assoc "uuid" Official.std))
+  in
+  let rec package_named x (i : A.import) name major =
     match Hashtbl.find_opt reg name with
     | None ->
         let skipped = List.filter (fun s -> s.sname = None || s.sname = Some name) given.skipped in
@@ -517,57 +579,44 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
         | Some m when m <> p.major ->
             fail_at i.ipos "import-version" (Printf.sprintf "the import asks for %s@%s, and the package given is %s %s" (Error.quote name) (Error.quote m) (Error.quote name) (Error.quote p.version))
         | _ -> ());
-        match Hashtbl.find_opt pkg_state name with
-        | Some (Done ex) -> ex
-        | Some Loading -> fail_at i.ipos "import-cycle" ("the packages import each other in a cycle, through " ^ Error.quote name)
-        | None ->
+        let cycle () = fail_at i.ipos "import-cycle" ("the packages import each other in a cycle, through " ^ Error.quote name) in
+        once packages name ~cycle (fun () ->
             if p.rules_field then
               fail_at i.ipos "package-manifest"
                 (Printf.sprintf "%s (%s) has the field rules of packages.md 0.2 in its package.haus: a package's rules are written in its schema.haus, in the rule language; remove the field" (Error.quote p.name) p.where);
-            Hashtbl.replace pkg_state name Loading;
-            let resolve = package_resolve p in
             if String.length p.schema > limits.schema_file then
               fail_at i.ipos "file-too-large" (Printf.sprintf "the schema of %s is larger than %d bytes" (Error.quote p.name) limits.schema_file);
-            (* a mistake in the package's schema is reported at the import, with its place there *)
-            let c =
-              try Schema.check ~load ~package:(p.name, p.major) ~id_prefix:(p.name ^ "@" ^ p.major) ~resolve (Schema_parser.parse p.schema)
-              with Error.Haus_error ({ place = Error.At (l, col); _ } as e) ->
-                fail_at i.ipos e.code (Printf.sprintf "%s's schema.haus (%d:%d): %s" (Error.quote p.name) l col e.message)
-            in
-            let ex = Schema.exports_of c in
-            Hashtbl.replace pkg_state name (Done ex);
-            reached := p :: !reached;
-            ex)
+            open_package ~at:(x, i, Error.quote p.name ^ "'s schema.haus") p))
+  and open_package ?at p =
+    let x = open_file ?at ~package:(p.name, p.major) ~prefix:(p.name ^ "@" ^ p.major) ~find:(in_package p) p.schema in
+    reached := p :: !reached;
+    x
   (* the imports of a package's schema: standard modules and packages; a
      relative import has no path from the root, so its message shows the
      package's name and the import as written (§13.3, "The root") *)
-  and package_resolve p (j : A.import) =
+  and in_package p x (j : A.import) =
     match j.module_ with
-    | A.Std n -> Schema.std_module j.ipos n
-    | A.Package (n, m) -> package_exports j n m
+    | A.Std n -> standard x j n
+    | A.Package (n, m) -> package_named x j n m
     | A.Path q ->
         fail_at j.ipos "package-path"
           (Printf.sprintf "%s's schema.haus has the relative import %s: a package imports other packages by name, never files"
              (Error.quote p.name) (Error.quote q))
   in
-  let app = ref [] in
-  let check_file ~id_prefix ~resolve_path text =
-    let resolve (j : A.import) =
+  let open_app ?at ~prefix ~path text =
+    let find x (j : A.import) =
       match j.module_ with
-      | A.Std n -> Schema.std_module j.ipos n
-      | A.Package (n, m) -> package_exports j n m
-      | A.Path p -> resolve_path j p
+      | A.Std n -> standard x j n
+      | A.Package (n, m) -> package_named x j n m
+      | A.Path p -> path x j p
     in
-    let c = Schema.check ~load ~id_prefix ~resolve (Schema_parser.parse text) in
-    app := c :: !app;
-    warnings := !warnings @ c.warnings;
-    c
+    open_file ?at ~prefix ~find text
   in
   let entry =
     match start with
     | Start_text text ->
         (* a schema text with no file name has the id ./schema (§13.3) *)
-        check_file ~id_prefix:"./schema" text ~resolve_path:(fun j _ ->
+        open_app ~prefix:"./schema" text ~path:(fun _ j _ ->
             fail_at j.ipos "import-unavailable" "this schema is a text without files: only standard modules and packages can be imported")
     | Start_package p ->
         (* the package's schema, as when it is imported: the package's ids,
@@ -575,15 +624,24 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
         if p.rules_field then
           fail_nowhere "package-manifest"
             (Printf.sprintf "%s (%s) has the field rules of packages.md 0.2 in its package.haus: a package's rules are written in its schema.haus, in the rule language; remove the field" (Error.quote p.name) p.where);
-        Hashtbl.replace pkg_state p.name Loading;
-        let c = Schema.check ~load ~package:(p.name, p.major) ~id_prefix:(p.name ^ "@" ^ p.major) ~resolve:(package_resolve p) (Schema_parser.parse p.schema) in
-        Hashtbl.replace pkg_state p.name (Done (Schema.exports_of c));
-        reached := p :: !reached;
-        app := c :: !app;
-        warnings := !warnings @ c.warnings;
-        c
+        let x = open_package p in
+        Hashtbl.replace packages p.name x;
+        x
     | Start_file { entry_real; root_real } ->
-        let files : (string, state) Hashtbl.t = Hashtbl.create 16 in
+        let files : (string, loading) Hashtbl.t = Hashtbl.create 16 in
+        let listings = Hashtbl.create 16 in
+        (* whether a directory lists a name; each is listed once *)
+        let listed dir =
+          let names =
+            match Hashtbl.find_opt listings dir with
+            | Some l -> l
+            | None ->
+                let set = Option.map (fun l -> let t = Hashtbl.create 16 in List.iter (fun n -> Hashtbl.replace t n ()) l; t) (list_dir dir) in
+                Hashtbl.replace listings dir set;
+                set
+          in
+          Option.map (fun t name -> Hashtbl.mem t name) names
+        in
         let count = ref 0 in
         let read_schema ~display ~(at : A.import option) path =
           incr count;
@@ -600,24 +658,10 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
         in
         (* a path's names from the root, [] for the root itself *)
         let from_root path = match relative ~base:root_real path with "." -> [] | r -> String.split_on_char '/' r in
-        (* [check] a file's text read at [path]; an error inside a file a
-           relative import reaches is reported at the import, its message
-           starting with the import as written and the place in that file
-           (§13.3, "errors-at-import") *)
-        let rec load ~id_prefix ~(at : (A.import * string) option) ~display path : Schema.checked =
-          let text = read_schema ~display ~at:(Option.map fst at) path in
-          Hashtbl.replace files path Loading;
-          let dir = Filename.dirname path in
-          let c =
-            match check_file ~id_prefix text ~resolve_path:(fun j p -> relative_import dir j p) with
-            | c -> c
-            | exception Error.Haus_error ({ place = Error.At (l, col); _ } as e) when at <> None ->
-                let j, p = Option.get at in
-                fail_at j.ipos e.code (Printf.sprintf "%s (%d:%d): %s" (Error.quote p) l col e.message)
-          in
-          Hashtbl.replace files path (Done (Schema.exports_of c));
-          c
-        and relative_import dir (j : A.import) (p : string) : Schema.exports =
+        let rec open_path ~prefix ?at ~display path =
+          let text = read_schema ~display ~at:(Option.map (fun (_, j, _) -> j) at) path in
+          open_app ?at ~prefix text ~path:(relative_import (Filename.dirname path))
+        and relative_import dir x (j : A.import) (p : string) =
           let names = String.split_on_char '/' p in
           let ups = List.length (List.filter (( = ) "..") names) in
           let down = List.filter (fun n -> n <> "." && n <> "..") names in
@@ -641,16 +685,16 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
             | [] -> d
             | [ last ] ->
                 let fname = last ^ ".schema.haus" in
-                (match list_dir d with
+                (match listed d with
                 | None -> not_found "a directory on its path can't be listed"
-                | Some l -> if not (List.mem fname l) then not_found "its directory lists no such file");
+                | Some has -> if not (has fname) then not_found "its directory lists no such file");
                 let f = Filename.concat d fname in
                 if is_link f then not_found "the file is a symbolic link, which a relative import never follows";
                 f
             | n :: rest ->
-                (match list_dir d with
+                (match listed d with
                 | None -> not_found "a directory on its path can't be listed"
-                | Some l -> if not (List.mem n l) then not_found ("no directory " ^ Error.quote n));
+                | Some has -> if not (has n) then not_found ("no directory " ^ Error.quote n));
                 let sub = Filename.concat d n in
                 if is_link sub then not_found (Error.quote n ^ " is a symbolic link, which a relative import never follows");
                 if not (is_dir sub) then not_found (Error.quote n ^ " is no directory");
@@ -659,10 +703,10 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           let target = walk base down in
           (* 3. a target in a package's directory: from its directory up to the root *)
           let rec up d =
-            (match list_dir d with
+            (match listed d with
             | None -> not_found "whether it is in a package's directory can't be checked"
-            | Some l ->
-                if List.mem "package.haus" l then
+            | Some has ->
+                if has "package.haus" then
                   fail_at j.ipos "package-path"
                     (Printf.sprintf "%s is in a package's directory (%s): import the package by name" shown
                        (Error.escape (match from_root d with [] -> "the root" | ns -> String.concat "/" ns))));
@@ -670,24 +714,46 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           in
           up (Filename.dirname target);
           (* 4. the file *)
-          match Hashtbl.find_opt files target with
-          | Some (Done ex) -> ex
-          | Some Loading -> fail_at j.ipos "import-cycle" ("the schema files import each other in a cycle, through " ^ shown)
-          | None ->
-              let id = file_id (relative ~base:root_real target) in
-              Schema.exports_of (load ~id_prefix:id ~at:(Some (j, p)) ~display:shown target)
+          once files target
+            ~cycle:(fun () -> fail_at j.ipos "import-cycle" ("the schema files import each other in a cycle, through " ^ shown))
+            (fun () -> open_path ~prefix:(file_id (relative ~base:root_real target)) ~at:(x, j, Error.quote p) ~display:shown target)
         in
         let rel = relative ~base:root_real entry_real in
-        load ~id_prefix:(file_id rel) ~at:None ~display:(Error.escape rel) entry_real
+        let x = open_path ~prefix:(file_id rel) ~display:(Error.escape rel) entry_real in
+        Hashtbl.replace files entry_real x;
+        x
   in
-  let app = List.rev !app in
-  let config = { Decode.codec_of = (fun id -> List.assoc_opt id codecs) } in
+  let rec find_imports = function
+    | [] -> ()
+    | (x, []) :: waiting ->
+        x.complete <- true;
+        find_imports waiting
+    | (x, i :: rest) :: waiting -> (
+        let add m = x.imports <- (i, m) :: x.imports in
+        match within x.at (fun () -> x.find x i) with
+        | Time -> add Schema.Std_time; find_imports ((x, rest) :: waiting)
+        | Known y -> add (File y.number); find_imports ((x, rest) :: waiting)
+        | New y -> add (File y.number); find_imports ((y, y.parsed.imports) :: (x, rest) :: waiting))
+  in
+  find_imports [ (entry, entry.parsed.imports) ];
+  let source x : Schema.source =
+    { parsed = x.parsed; prefix = x.prefix; package = x.package; standard = x.standard; imports = List.rev x.imports; in_file = within x.at }
+  in
+  let entry = Schema.compile (Array.of_list (List.rev_map source !opened)) in
+  let config =
+    if codecs = [] then Decode.no_config
+    else begin
+      let by_id = Hashtbl.create 8 in
+      List.iter (fun (id, c) -> if not (Hashtbl.mem by_id id) then Hashtbl.replace by_id id c) codecs;
+      Decode.config (Hashtbl.find_opt by_id)
+    end
+  in
   {
-    app;
+    app = List.filteri (fun i (f : Schema.file) -> i = 0 || f.file_package = None) entry.files;
     entry;
-    reached = List.sort (fun a b -> compare a.name b.name) !reached;
+    reached = List.sort (fun (a : pkg) (b : pkg) -> compare a.name b.name) !reached;
     config;
-    warnings = !warnings;
+    warnings = entry.warnings;
   }
 
 let find (c : compiled) name = Schema.find c.entry name

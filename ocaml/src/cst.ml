@@ -14,6 +14,7 @@ type node =
   | Tag of string
   | Args of string * items  (** Tag( … ) *)
   | Payload of string * fields  (** Tag { … } *)
+  | Built of Value.t  (** a value without source text; [expand] looks into it *)
 
 and spelling =
   | Source of string  (** a number, `"…"` string or byte string as written *)
@@ -41,21 +42,21 @@ let rec value (n : node) : Value.t =
   | Tag t -> Value.Unsafe.variant t []
   | Args (t, { items; _ }) -> Value.Unsafe.variant t (List.map (fun (n, _) -> value n) items)
   | Payload (t, f) -> Value.Unsafe.variant t [ value (Rec f) ]
+  | Built v -> v
 
-(* A tree for a value built in code: no comments, every scalar written from
-   its value. *)
-let rec of_value (v : Value.t) : node =
-  match v with
-  | Value.Number _ | Value.String _ | Value.Bytes _ -> Scalar (v, Generated)
-  | Value.Array (xs, _) -> Arr { lead = []; items = List.map (fun x -> (of_value x, [])) xs }
-  | Value.Record (fs, _) -> Rec (fields_of fs)
-  | Value.Variant (t, [], _) -> Tag t
-  | Value.Variant (t, [ Value.Record (fs, _) ], _) -> Payload (t, fields_of fs)
-  | Value.Variant (t, args, _) -> Args (t, { lead = []; items = List.map (fun x -> (of_value x, [])) args })
-
-and fields_of fs =
-  {
-    flead = [];
-    fields =
-      List.map (fun (k, x) -> ({ key = k; before_colon = []; after_colon = []; value = of_value x }, [])) fs;
-  }
+(* One level of a value built in code: no comments, every scalar written from
+   its value. The parts stay as they are, so that a value that shares parts
+   isn't copied for each place. *)
+let expand (n : node) : node =
+  let items xs = { lead = []; items = List.map (fun x -> (Built x, [])) xs } in
+  let fields fs =
+    { flead = []; fields = List.map (fun (key, x) -> ({ key; before_colon = []; after_colon = []; value = Built x }, [])) fs }
+  in
+  match n with
+  | Built (Number _ as v) | Built (String _ as v) | Built (Bytes _ as v) -> Scalar (v, Generated)
+  | Built (Array (xs, _)) -> Arr (items xs)
+  | Built (Record (fs, _)) -> Rec (fields fs)
+  | Built (Variant (t, [], _)) -> Tag t
+  | Built (Variant (t, [ Record (fs, _) ], _)) -> Payload (t, fields fs)
+  | Built (Variant (t, args, _)) -> Args (t, items args)
+  | n -> n
