@@ -1,7 +1,8 @@
 /// The resource limits of spec §7, enforced while parsing and by the writers
 /// of values (spec §11). The defaults are the spec's; with them, every input
-/// within them is accepted. The canonical form and hashing apply only
-/// ``maxNodes`` (spec §12).
+/// within them is accepted, and values built in code are within them (see
+/// ``HausValue``). The canonical form and hashing apply only ``maxNodes``
+/// (spec §12).
 ///
 /// ```swift
 /// let values = try parseAll(text, limits: Limits(maxDepth: 64))
@@ -42,7 +43,8 @@ public struct Limits: Sendable, Hashable {
     /// written (`Tag { … }` counts its record too). Default 64 Mi. Swift's
     /// arrays share their storage, so a value small in memory can hold one
     /// array in many places and be very large written out; above the limit
-    /// they fail with `too-many-nodes`.
+    /// they fail with `too-many-nodes`. A value built in code is within the
+    /// default when it is built, whatever is set here.
     public var maxNodes: Int
 
     public init(
@@ -67,6 +69,9 @@ public struct Limits: Sendable, Hashable {
         let log16 = 1.2041199826559248
         return Int(Double(maxNumberLength - 1) / log16)
     }
+
+    /// The default limits, which the constructors of values apply.
+    static let standard = Limits()
 
     /// The limits, if this binding supports them.
     func checked() throws(HausError) -> Limits {

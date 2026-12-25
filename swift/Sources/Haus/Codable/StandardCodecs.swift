@@ -100,7 +100,7 @@ public struct InstantAsDate: SchemaCodec {
         guard let text = formatUnixSecondsToInstant(interval) else {
             throw StandardCodecError("Foundation.Date is outside std/time#Instant's year range (0000–9999)")
         }
-        return .tag(HausTag(valid: "Instant"), .string(text))
+        return .unchecked(HausTag(valid: "Instant"), [.string(text)])
     }
 }
 

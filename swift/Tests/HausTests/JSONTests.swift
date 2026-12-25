@@ -103,7 +103,7 @@ struct JSONSuiteTests {
         for read in [whole, chunked] {
             switch (c.tag, read) {
             case ("Ok", .success(let values)):
-                #expect(.array(values) == c.fields["output"])
+                #expect(try .array(values) == c.fields["output"])
             case ("Err", .failure(let error)):
                 c.check(error)
             default:
@@ -134,11 +134,13 @@ struct JSONTests {
     @Test func importKeepsNumbersExact() throws {
         let v = try importJSON(#"{"total": 19.90, "big": 123456789012345678901234567890, "e": 1E+05, "n": null}"#)
         #expect(
-            v == [
-                "total": .number(try HausNumber("19.90")),
-                "big": .number(try HausNumber("123456789012345678901234567890")), "e": .number(try HausNumber("1e5")),
-                "n": .tag("None"),
-            ])
+            try v
+                == .record([
+                    "total": .number(try HausNumber("19.90")),
+                    "big": .number(try HausNumber("123456789012345678901234567890")),
+                    "e": .number(try HausNumber("1e5")),
+                    "n": .tag("None"),
+                ]))
     }
 
     @Test func errorsHavePositions() {
@@ -160,19 +162,19 @@ struct JSONTests {
             try toHausJSON("a\u{7F}\u{85}\u{202E}\u{2028}\n\"")
                 == #"{"_haus":1,"_value":"a\u007f\u0085\u202e\u2028\n\""}"#)
         #expect(
-            try toHausJSON(.tag("Circle", ["r": 1]))
+            try toHausJSON(.tag("Circle", .record(["r": 1])))
                 == #"{"_haus":1,"_value":{"_tag":"Circle","_args":[{"_rec":{"r":{"_num":"1"}}}]}}"#)
     }
 
-    @Test func writingChecksTheValue() {
+    @Test func writingChecksTheValue() throws {
         let error = #expect(throws: HausError.self) {
-            try toHausJSON(["a": [.string("abcd")]], limits: Limits(maxStringLength: 3))
+            try toHausJSON(.record(["a": .array(["abcd"])]), limits: Limits(maxStringLength: 3))
         }
         #expect(error?.code == .stringTooLong)
         #expect(error?.path == "$.a[0]")
         // Arrays that share their storage: 3 * 2^20 - 1 nodes in 21 arrays.
-        var shared: HausValue = [1]
-        for _ in 0..<20 { shared = [shared, shared] }
+        var shared = try HausValue.array([1])
+        for _ in 0..<20 { shared = try .array([shared, shared]) }
         let many = #expect(throws: HausError.self) { try toHausJSON(shared, limits: Limits(maxNodes: 1 << 20)) }
         #expect(many?.code == .tooManyNodes)
         #expect(many?.path == "$")
@@ -233,7 +235,7 @@ struct JSONTests {
     @Test func jsonLines() throws {
         let text = "\u{FEFF}{\"_haus\":1,\"_value\":{\"_num\":\"1\"}}\r\n{\"_haus\":1,\"_value\":\"x\"}"
         #expect(try fromHausJSONLines(text) == [1, "x"])
-        #expect(try importJSONLines("1\n[2]\n") == [1, [2]])
+        #expect(try importJSONLines("1\n[2]\n") == [1, .array([2])])
         let empty = #expect(throws: HausError.self) { try importJSONLines("1\n\n2\n") }
         #expect(empty?.code == .jsonSyntax)
         #expect(empty?.position == SourcePosition(line: 2, column: 1))
@@ -260,7 +262,7 @@ struct JSONTests {
             }
             reader.finish()
             while let v = try reader.next() { values.append(v) }
-            #expect(values == [1, ["a": [2, 3]], "\u{E9}", 4])
+            #expect(try values == [1, .record(["a": .array([2, 3])]), "\u{E9}", 4])
         }
     }
 
@@ -269,7 +271,7 @@ struct JSONTests {
     @Test func jsonLinesHaveNoLineLimit() throws {
         var reader = JSONLinesReader(.import, limits: Limits(maxValueLength: 3))
         reader.push("[1]\n[1, 2]\n")
-        #expect(try reader.next() == [1])
-        #expect(try reader.next() == [1, 2])
+        #expect(try reader.next() == .array([1]))
+        #expect(try reader.next() == .array([1, 2]))
     }
 }

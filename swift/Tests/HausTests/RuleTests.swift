@@ -78,7 +78,7 @@ struct OfficialPackageTests {
         #expect(error?.path == "$[1]")
         let box = try schema.type("BBox").decode(BBoxHost.self, fromText: "BBox(LatLng(1, 2), LatLng(3, 4))")
         guard case .bBox(let sw, _) = box else { return }
-        #expect(sw.value == HausValue.tag("LatLng", 1, 2))
+        #expect(try sw.value == HausValue.tag("LatLng", 1, 2))
         // Encoding: a value the rule rejects is cannot-encode.
         let bad = #expect(throws: HausError.self) {
             try schema.type("BBox").encode(parse("BBox(LatLng(10, 0), LatLng(0, 0))"))
@@ -193,7 +193,7 @@ struct OfficialPackageTests {
 
     /// Secrets are not values: the writers refuse one unless asked to reveal it.
     @Test func secretsRevealedOnlyWhenAsked() throws {
-        let value: HausValue = ["key": .secret(Secret(.string("sk-1")))]
+        let value = try HausValue.record(["key": .secret(Secret("sk-1"))])
         let refused = #expect(throws: HausError.self) { try stringify(value) }
         #expect(refused?.code == .cannotEncode && refused?.message.contains("sk-1") == false)
         var options = FormatOptions(layout: .compact)

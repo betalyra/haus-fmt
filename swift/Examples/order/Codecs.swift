@@ -35,9 +35,7 @@ struct Cents: SchemaCodec {
     }
 
     func encode(_ amount: Amount) throws -> HausValue {
-        .variant(
-            "Money",
-            [.number(try HausNumber(decimal(amount.cents, scale: 2))), .variant(try HausTag(amount.currency), [])])
+        try .tag("Money", .number(HausNumber(decimal(amount.cents, scale: 2))), .tag(HausTag(amount.currency)))
     }
 }
 
@@ -85,7 +83,7 @@ struct GeoJSON: SchemaCodec {
     }
 
     func encode(_ point: LngLat) throws -> HausValue {
-        .variant("LatLng", [.number(try HausNumber("\(point.lat)")), .number(try HausNumber("\(point.lng)"))])
+        try .tag("LatLng", .number(HausNumber("\(point.lat)")), .number(HausNumber("\(point.lng)")))
     }
 }
 
@@ -112,7 +110,7 @@ struct DayAsDate: SchemaCodec {
     }
 
     func encode(_ date: Date) throws -> HausValue {
-        .variant("Date", [.string(Self.text(date))])
+        try .tag("Date", .string(Self.text(date)))
     }
 
     /// `2026-11-09`.

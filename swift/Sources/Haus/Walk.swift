@@ -97,7 +97,7 @@ struct Walk<S: Spelling> {
         if level != .none { try count() }
         switch v {
         case .array(let items):
-            try push(.array, values: items, &out)
+            try push(.array, values: items.elements, &out)
         case .record(let r):
             try push(.record(empty: r.isEmpty), fields: fields(r), &out)
         case .variant(let tag, let args) where !args.isEmpty:
@@ -107,7 +107,7 @@ struct Walk<S: Spelling> {
                 if level != .none { try count() }
                 try push(.recordPayload(tag: tag, empty: r.isEmpty), fields: fields(r), &out)
             } else {
-                try push(.payload(tag: tag), values: args, &out)
+                try push(.payload(tag: tag), values: args.elements, &out)
             }
         case .secret:
             throw fail(.cannotEncode, secretRefused)
