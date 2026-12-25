@@ -37,6 +37,10 @@ alone is a usage error, so that a forgotten argument never checks or rewrites
 more than meant. A directory is searched for `*.haus` files, in path order,
 skipping what `.gitignore`, `.ignore` and hidden names exclude (in a Git
 repository or not). A file named explicitly is always used, whatever its name.
+A data file named explicitly is read whatever it is, as standard input is:
+`haus check <(cmd)` works, and a FIFO waits for its writer. A file found in a
+directory, a schema file, and one that `haus fmt` rewrites are read only if
+they are regular files (or, if named, links to one).
 
 ### `haus check`
 
@@ -111,7 +115,9 @@ package's `package.haus` and `schema.haus` are regular files, not links
 (`package-path`), spelled exactly so; a relative import spells each name as
 its directory lists it (a directory that can't be listed lists nothing) and
 reaches a regular `.schema.haus` file (`import-not-found`), opened without
-following a link and without blocking. A schema file and a `package.json`
+following a link and without blocking. `haus package check` reads the
+wrappers (`package.json`, `Cargo.toml`, `pyproject.toml`) by the same rules:
+one that is a link is `package-path`. A schema file and a `package.json`
 are at most 1 MiB (`file-too-large`), and a schema reaches at most 256 schema
 files (`too-many-files`).
 
@@ -155,6 +161,12 @@ Checked 1 file: 1 error, 1 hint.
 
 Lines and columns are 1-based, columns in Unicode code points (spec §8).
 Everything goes to standard output, the summary line last.
+
+When the type a file is checked with has a `Secret` in it, the excerpt of an
+error is only its own text, `…` standing for the rest of the line, and there
+is none if a secret may be in that text: at the secret, at a syntax error, at
+a value of the wrong kind. The messages of these errors, in `--json` too, say
+what kind of value was found, not the value.
 
 Standard input (`-`) is checked as a stream, value by value: each
 diagnostic is printed as soon as its value is complete, with its line and

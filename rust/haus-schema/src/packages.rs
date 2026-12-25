@@ -69,13 +69,13 @@ impl Manifest {
     /// regular file `package-path` (not read), and one that isn't a valid
     /// manifest `package-manifest`.
     pub fn read(dir: &Path) -> Result<Manifest> {
-        Manifest::read_as(dir, &shown(dir))
+        Manifest::read_as(dir, &files::shown_given(dir))
     }
 
     /// [`Manifest::read`], with the directory shown as `shown` in messages.
     pub(crate) fn read_as(dir: &Path, shown: &str) -> Result<Manifest> {
         let opened = files::open(&dir.join(MANIFEST), Kind::Manifest);
-        files::manifest(dir, shown, opened).map(|(manifest, _)| manifest)
+        files::manifest(shown, opened).map(|(manifest, _)| manifest)
     }
 
     /// The manifest written as `text`: one record, with a lowercase `name`
@@ -149,7 +149,8 @@ impl Manifest {
                 Err(Error::new(ErrorCode::PackagePath, reason))
             }
             _ => {
-                let reason = format!("{} has no {SCHEMA} next to its manifest ({})", quote(&self.name), shown(dir));
+                let reason =
+                    format!("{} has no {SCHEMA} next to its manifest ({})", quote(&self.name), files::shown_given(dir));
                 Err(Error::new(ErrorCode::ImportNotFound, reason))
             }
         }
@@ -385,17 +386,19 @@ fn same_dir(a: &Path, b: &Path) -> bool {
 
 impl Crate {
     fn load(dir: &Path, krate: String) -> Result<Crate> {
-        let dir = &dir.canonicalize().map_err(|e| Error::at(dir, ErrorCode::ImportNotFound, e))?;
-        let mut files = FileCache::new();
+        let dir = &dir.canonicalize().map_err(|e| Error::at(&files::given(dir), ErrorCode::ImportNotFound, e))?;
+        let named = files::given(dir);
+        let mut files = FileCache::of_package(dir);
         let (manifest, manifest_text) = files.manifest(dir)?;
         let path = dir.join(SCHEMA);
         let text = files.schema(&path, Kind::PackageSchema, || {
-            format!("{} has no {SCHEMA} next to its manifest ({})", manifest.name, shown(dir))
+            format!("{} has no {SCHEMA} next to its manifest ({})", manifest.name, shown(&named))
         })?;
         official_copy(&manifest.name, &manifest_text, &text, &krate)?;
         // Its own types are all that is read here: spreads of imported types are left in place.
-        let file = syntax::parse_with_imported_spreads(&text).map_err(|e| Error::from(e).in_file(&path))?;
-        imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&path))?;
+        let file =
+            syntax::parse_with_imported_spreads(&text).map_err(|e| Error::from(e).in_file(&named.join(SCHEMA)))?;
+        imports_no_files(&manifest, &file, &text).map_err(|e| e.in_file(&named.join(SCHEMA)))?;
         let types = file.types.into_iter().map(|t| (t.name, t.params.len())).collect();
         Ok(Crate { manifest, dir: dir.to_owned(), krate, version: None, types, through: None })
     }

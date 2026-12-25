@@ -12,6 +12,7 @@
 use crate::files::{self, FileCache, Found};
 use crate::locator::{Locator, NoImports, duplicate};
 use crate::rulelang::{self, Arg, Compiled, Shapes, SingleCase, TypeItem};
+use crate::secrets::Secrets;
 use crate::sources::Sources;
 use crate::syntax::{self, Attribute, STD_TIME, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
@@ -21,7 +22,7 @@ use haus::{Limits, Value};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const MAX_INSTANCES: usize = 10_000;
 /// The id of a schema given as text with no file name, as a file
@@ -115,6 +116,8 @@ pub struct Schema {
     /// Per instance, its type's rule in the rule language, if it has one
     /// (spec/rules.md); empty for a schema without rules.
     type_rules: Vec<Option<TypeRule>>,
+    /// Which types have a `Secret` below them, found at the first issue that asks.
+    secrets: OnceLock<Secrets>,
 }
 
 /// A type's rule in the rule language: its file's compiled rules, and its index there.
@@ -239,6 +242,15 @@ impl Schema {
     #[inline]
     pub(crate) fn has_rule(&self, id: InstanceId) -> bool {
         !self.type_rules.is_empty() && self.type_rule(id).is_some()
+    }
+
+    /// Which types have a `Secret` below them.
+    pub(crate) fn secrets(&self) -> &Secrets {
+        self.secrets.get_or_init(|| Secrets::of(self))
+    }
+
+    pub(crate) fn instances(&self) -> &[Instance] {
+        &self.instances
     }
 
     /// Every file the schema loaded: the root first, then the files and
@@ -373,8 +385,8 @@ fn fail<T>(unit: usize, pos: usize, code: Code, reason: impl Into<String>) -> Re
 struct Reached {
     /// Its `schema.haus`.
     path: PathBuf,
-    found: Found,
-    text: String,
+    found: Rc<Found>,
+    text: Rc<str>,
 }
 
 struct Loader<'a> {
@@ -445,7 +457,13 @@ impl<'a> Loader<'a> {
 
     /// The file a relative import `module` of the file at `from` (of `unit`)
     /// names, among `sources`: compiled without reading files.
-    fn memory_file(&self, sources: &Sources, module: &str, from: Option<&Path>, unit: usize) -> Result<files::Source> {
+    fn memory_file(
+        &mut self,
+        sources: &Sources,
+        module: &str,
+        from: Option<&Path>,
+        unit: usize,
+    ) -> Result<files::Source> {
         if let Some(name) = &self.units[unit].package {
             let reason = format!("the schema of {name} can't import files, only packages by name");
             return Err(Error::new(Code::PackagePath, reason));
@@ -453,8 +471,10 @@ impl<'a> Loader<'a> {
         let from = from.ok_or_else(|| {
             Error::new(Code::ImportUnavailable, "a schema read from text imports no files (give its files as sources)")
         })?;
-        let (path, text) = sources.file(module, from)?;
-        Ok(files::Source { path, text, package: None })
+        self.files.once(Some(from), module, |_| {
+            let (path, text) = sources.file(module, from)?;
+            Ok(files::Source { path, text: text.into(), package: None })
+        })
     }
 
     /// An error in a file, as an error of the root file: errors inside an
@@ -515,7 +535,7 @@ impl<'a> Loader<'a> {
         let name = package.as_ref().map(|found| found.manifest.name.clone());
         if let (Some(found), Some(path)) = (package, &path) {
             self.given_copy(&found, path, text)?;
-            let reached = Reached { path: path.clone(), found, text: text.to_owned() };
+            let reached = Reached { path: path.clone(), found: Rc::new(found), text: text.into() };
             self.packages.insert(reached.found.manifest.name.clone(), reached);
         }
         let root = self.load(text.to_owned(), path, name, id, None)?;
@@ -542,7 +562,9 @@ impl<'a> Loader<'a> {
             by_name.entry(d.name.clone()).or_insert(i);
         }
         let instances = std::mem::take(&mut self.instances);
-        let mut schema = Schema { instances, own, definitions, by_name, warnings, packages, files, type_rules: vec![] };
+        let (type_rules, secrets) = (vec![], OnceLock::new());
+        let mut schema =
+            Schema { instances, own, definitions, by_name, warnings, packages, files, type_rules, secrets };
         // The rules of every file, once the types are resolved (spec/rules.md §8),
         // the files it imports first; their examples decode with no rule yet.
         let mut type_rules: Vec<Option<TypeRule>> = vec![];
@@ -754,7 +776,9 @@ impl<'a> Loader<'a> {
             return Ok(());
         };
         match &given.package {
-            Some(other) if given.path != path && (other.manifest_text != entry.manifest_text || given.text != text) => {
+            Some(other)
+                if given.path != path && (other.manifest_text != entry.manifest_text || *given.text != *text) =>
+            {
                 let (a, b) = (self.files.shown(&entry.dir), self.files.shown(&other.dir));
                 Err(duplicate((&entry.manifest, &a), (&other.manifest, &b)))
             }
@@ -1020,11 +1044,11 @@ impl<'a> Loader<'a> {
                 let (name, id) = (package.manifest.name.clone(), package.manifest.id());
                 let reached = Reached { path: path.clone(), found: package, text: found.text.clone() };
                 self.packages.insert(name.clone(), reached);
-                self.load(found.text, Some(path), Some(name), Some(id), origin)
+                self.load(found.text.to_string(), Some(path), Some(name), Some(id), origin)
             }
             None => {
                 let id = self.app_id(&path);
-                self.load(found.text, Some(path), None, Some(id), origin)
+                self.load(found.text.to_string(), Some(path), None, Some(id), origin)
             }
         }
     }

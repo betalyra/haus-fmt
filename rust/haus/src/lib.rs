@@ -87,7 +87,7 @@ pub use error::{
 };
 pub use formatter::{FormatOptions, Style, format, has_comments};
 pub use json::{FromJson, Json, ToJson};
-pub use parser::{DEBUG_DEPTH, Limits, MAX_SUPPORTED_DEPTH, parse_with};
+pub use parser::{DEBUG_DEPTH, Limits, MAX_SUPPORTED_DEPTH, parse_each, parse_with};
 pub use rule::Ruled;
 pub use secret::Secret;
 pub use ser::{Encode, Encoder};
@@ -239,7 +239,7 @@ pub fn to_string<T: Encode + ?Sized>(value: &T) -> Result<String, EncodeError> {
 pub fn to_string_with<T: Encode + ?Sized>(value: &T, e: Encoder) -> Result<String, EncodeError> {
     match value.as_value() {
         Some(v) => Ok(ser::write(v)),
-        None => Ok(ser::write(&value.encode_with(e.restarted())?)),
+        None => Ok(ser::write(&ser::apart(|| value.encode_with(e.restarted()))?)),
     }
 }
 
@@ -259,7 +259,7 @@ pub fn to_string_minimised<T: Encode + ?Sized>(value: &T) -> Result<String, Enco
 pub fn to_string_minimised_with<T: Encode + ?Sized>(value: &T, e: Encoder) -> Result<String, EncodeError> {
     match value.as_value() {
         Some(v) => Ok(ser::write_minimised(v)),
-        None => Ok(ser::write_minimised(&value.encode_with(e.restarted())?)),
+        None => Ok(ser::write_minimised(&ser::apart(|| value.encode_with(e.restarted()))?)),
     }
 }
 
