@@ -19,21 +19,22 @@
  * Types that contain themselves are declared with `h.Recursive`.
  */
 import { cutType, quoteKey, quoteNames, quoteText, TAG, unpairedSurrogate } from "./chars.js"
-import { argsOf, checkWellFormed, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
+import { argsOf, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
 import { format, stringify as stringifyValue, stringifyAt, type FormatOptions } from "./format.js"
 import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
-import { checkLimits, longerThan, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
+import { checkLimits, checkText, DEFAULT_LIMITS, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
 import { readStream, type ChunkSource, type ItemReader } from "./stream.js"
 import { checkStdTime, type StdTimeType } from "./std-time.js"
 import type { Date as HausDate, Decimal as DecimalHost, Instant as InstantHost, StdTimeHost } from "./host.js"
 import { floatValue, specialFloat, toFloat, type FloatType } from "./float.js"
-import { isValue, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HNumber, type HRecord, type HVariant, type Value } from "./value.js"
+import { isValue, longerWritten, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HNumber, type HRecord, type HVariant, type Value } from "./value.js"
 import { issuesOf, type StandardSchemaV1 } from "./standard.js"
 import { decodeCompiled, decodeItem, encodeCompiled, unknownOf } from "./codec.js"
 import { defineOwn } from "./own.js"
 import { codecOf, optimize as markOptimized, readerFor, writerFor } from "./codegen.js"
 import { atJsonPlace, jsonTextLimits, parseJson, Place, readJson, readLines, stringifyJson, type Json, type JsonLinesOptions, type JsonPlaces } from "./json.js"
 import { fromSchemaBasedJson, toSchemaBasedJson, type JsonCase, type JsonRecordType, type JsonType } from "./json-schema-based.js"
+import { reaching } from "./reach.js"
 import { Secret as SecretValue } from "./secret.js"
 
 export type { Json, JsonType, Value }
@@ -54,27 +55,22 @@ export interface Limits extends Partial<ValueLimits> {
    */
   readonly maxDepth?: number
   /**
-   * Most schema steps (one per schema applied to a value). Decoding defaults
-   * to 16 per value in the input plus 1024, so decoding is linear in the
-   * input. Encoding defaults to 16 Mi steps, which also bounds values that
-   * share sub-objects (a DAG of depth 64 would otherwise expand to 2^64 nodes).
-   */
-  readonly maxSteps?: number
-  /**
    * Encoding: write every `Secret` in full (spec §15, "Encoding a secret").
    * Off by default: a secret is then refused, `cannot-encode` at the secret,
    * so a secret leaves the program only by its choice.
    */
   readonly revealSecrets?: boolean
-  // The parser's limits (maxNumberLength, maxExponent, maxStringLength,
-  // maxNodes, default DEFAULT_LIMITS) apply when `parse` reads the text, and
-  // to the value an encoder builds (spec §7): every string, key and number,
-  // its depth and its size.
+  // The parser's limits (maxNumberLength, maxExponent, maxTextLength, default
+  // DEFAULT_LIMITS) apply when `parse` reads the text, and to the value an
+  // encoder builds (spec §7): its numbers, its depth and its length.
 }
 
 const DEFAULT_MAX_DEPTH = 256
-const STEPS_PER_VALUE = 16
-const DEFAULT_ENCODE_STEPS = 16 * 1024 * 1024
+/**
+ * The most steps that a schema which loads takes to decode a value (spec §15, "The cost of decoding"): 193 for each
+ * value in it (1 to visit it, 128 `Secret`s, 64 operations of a rule), 65 for each character, and a fixed allowance.
+ */
+const [STEPS_PER_VALUE, STEPS_PER_CHARACTER, SPARE_STEPS] = [193, 65, 1024]
 
 /** @internal The state of one decode or encode call, shared by every place in it. */
 export interface Context {
@@ -82,8 +78,13 @@ export interface Context {
   /** The parser's limits, for raw values. */
   readonly values: ValueLimits
   readonly maxDepth: number
-  readonly maxSteps: number
+  /** The steps that the input allows (decoding), or that a value within the text limit takes (compiled writers). */
+  maxSteps: number
   steps: number
+  /** Those of `steps` that rules took. */
+  ruleSteps: number
+  /** Decoding a value: what its characters allow besides, counted when the steps of its values are used up. */
+  moreSteps: (() => number) | undefined
   /** Per `h.Recursive`: how deeply it is nested, and the value it was last entered with. */
   readonly recursion: Map<object, { depth: number; current: unknown }>
   /** Encoding: the objects being encoded on the current path, to detect cycles. */
@@ -93,8 +94,8 @@ export interface Context {
   /**
    * Encoding: the value each object was encoded to, per schema. An object the
    * program shares between places is encoded once, and the value shares its
-   * part as the objects do, its size counted as written (spec §7): a DAG over
-   * the node limit fails at once with `too-many-nodes`, instead of expanding.
+   * part as the objects do, its length counted as written (spec §7): a DAG over
+   * the text limit fails with `text-too-long`, instead of expanding.
    */
   readonly encoded: WeakMap<object, Map<object, Value>>
   /**
@@ -167,11 +168,21 @@ export class At {
     return this.ctx.values
   }
 
-  /** Count one schema step. Fails when the budget is used up. */
+  /** Count one step of decoding (spec §15, "The cost of decoding"). */
   step(): void {
-    if (++this.ctx.steps > this.ctx.maxSteps) {
-      this.reject("step-budget", `${this.ctx.mode} budget of ${this.ctx.maxSteps} steps exceeded (a schema doing more work than the input justifies)`)
-    }
+    if (++this.ctx.steps > this.ctx.maxSteps) this.meter()
+  }
+
+  /**
+   * @internal Fails with `step-budget` when more steps were taken than the input allows. No schema that loads needs
+   * more: it is a mistake in this package, or in a codec that decodes a value twice (spec §9, item 8).
+   */
+  meter(): void {
+    const { ctx } = this
+    if (ctx.steps <= ctx.maxSteps) return
+    ctx.maxSteps += ctx.moreSteps?.() ?? 0
+    ctx.moreSteps = undefined
+    if (ctx.steps > ctx.maxSteps) this.reject("step-budget", `more than ${ctx.maxSteps} steps, the most that decoding this input may take`)
   }
 
   /** @internal The place of the value given to the call: `$`, or `$[i]` for item i of a stream. */
@@ -260,8 +271,10 @@ export const context = (mode: "decode" | "encode", maxSteps: number, limits: Lim
   mode,
   values: withDefaults(limits),
   maxDepth: limits.maxDepth ?? DEFAULT_MAX_DEPTH,
-  maxSteps: limits.maxSteps ?? maxSteps,
+  maxSteps,
   steps: 0,
+  ruleSteps: 0,
+  moreSteps: undefined,
   recursion: new Map(),
   ancestors: new Set(),
   revealSecrets: limits.revealSecrets === true,
@@ -269,143 +282,56 @@ export const context = (mode: "decode" | "encode", maxSteps: number, limits: Lim
 })
 
 /**
+ * @internal What the checks of the rules of one value share (`CompiledSchemaFile.ruleOf`): a part decoded for its own
+ * rule is not decoded again for each rule around it (spec §15, "The cost of decoding"). The value's depth is the
+ * caller's to check. Keep one for a value, not for all of a stream: it holds what was decoded.
+ */
+export type RuleSession = Context
+/** @internal */
+export const ruleSession = (): RuleSession => ({ ...context("decode", Infinity, {}), maxDepth: Infinity })
+
+/**
  * Encoding `a` with `schema` at `at` (spec §7, §15): an object encoded before
- * with the same schema gives the same value again (`Context.encoded`), and a
- * container built is checked against the node limit, `too-many-nodes` at the
- * value given (`$`, or `$[i]`).
+ * with the same schema gives the same value again (`Context.encoded`).
  */
 export const encodeShared = (schema: object, a: unknown, at: At, ctx: Context, encode: () => Value): Value => {
-  if (typeof a !== "object" || a === null) return checkedSize(encode(), at, ctx)
+  if (typeof a !== "object" || a === null) return encode()
   let bySchema = ctx.encoded.get(a)
   const known = bySchema?.get(schema)
   if (known !== undefined) {
     if (at.depth + known.depth > ctx.maxDepth) at.reject("nesting-too-deep", `nesting deeper than ${ctx.maxDepth} levels`)
     return known
   }
-  const v = checkedSize(encode(), at, ctx)
+  const v = encode()
   if (bySchema === undefined) ctx.encoded.set(a, (bySchema = new Map()))
   bySchema.set(schema, v)
   return v
 }
 
-const checkedSize = (v: Value, at: At, ctx: Context): Value =>
-  v.size > ctx.values.maxNodes
-    ? at.top().reject("too-many-nodes", `value of more than ${ctx.values.maxNodes} nodes (the objects share each other: written out, it would be larger than the node limit)`)
-    : v
-
 /** A container, as the parser counts levels: an array, a record, or a variant with arguments (empty or not). */
 const isContainer = (v: Value): boolean => v.kind === "array" || v.kind === "record" || (v.kind === "variant" && v.args.length > 0)
 
-/** A container being counted by `countValues`. */
-interface Counting {
-  readonly value: Value
-  readonly depth: number
-  /** Its children: an array's items or a variant's arguments by index, a record's fields by iterator. */
-  readonly items: ReadonlyArray<Value> | undefined
-  readonly fields: Iterator<Value> | undefined
-  next: number
-  /** `Tag { … }`: its record is at its own level, as in the parser; `Tag(a, b)` nests its arguments. */
-  readonly payload: boolean
-  /** Values in it, counting a shared one each time it is reached. */
-  size: number
-  /** Levels it needs, its own included. */
-  need: number
-  /** Whether it holds containers: only then can it be in a cycle, and is it remembered. */
-  holds: boolean
-}
-
-/** How `countValues` marks a container while counting it: reaching it again is a cycle. */
-const OPEN = { size: 0, need: 0 }
-
 /**
- * Count the values in a tree, failing beyond `maxDepth` or `cap` values. A
- * parsed value is a tree within the parser's limits; a `Value` built in code
- * might be deeper or share nodes (a DAG), and one forged past the
- * constructors might even contain itself. A shared
- * value counts each time it is reached, as decoding visits it, but is walked
- * once: its count and the levels it needs are remembered, so a DAG that
- * expands beyond `cap` fails at once instead of after `cap` steps.
- */
-const countValues = (root: Value, maxDepth: number, cap: number, at: At, depth = 0): number => {
-  // At the value given, wherever the raw value is in it (spec §15, `decode.path.too-many-nodes`).
-  const tooMany = () => at.top().reject("too-many-nodes", `value has more than ${cap} nodes`)
-  const tooDeep = () => at.reject("nesting-too-deep", `value nested deeper than ${maxDepth} levels`)
-  if (!isContainer(root)) return 1
-  /** Containers holding containers, counted (or `OPEN`, being counted). */
-  const known = new Map<Value, { readonly size: number; readonly need: number }>()
-  const stack: Counting[] = []
-  const enter = (v: Value, depth: number) => {
-    // A container here is one level more, as the parser counts it.
-    if (depth >= maxDepth) tooDeep()
-    const items = v.kind === "array" ? v.items : v.kind === "variant" ? v.args : undefined
-    const fields = v.kind === "record" ? v.fields.values() : undefined
-    const payload = v.kind === "variant" && v.args.length === 1 && v.args[0]!.kind === "record"
-    stack.push({ value: v, depth, items, fields, next: 0, payload, size: 1, need: 1, holds: false })
-  }
-  enter(root, depth)
-  for (;;) {
-    const top = stack[stack.length - 1]!
-    let child: Value
-    if (top.items !== undefined && top.next < top.items.length) child = top.items[top.next++]!
-    else {
-      const field = top.fields?.next()
-      if (field !== undefined && field.done !== true) child = field.value
-      else {
-        stack.pop()
-        if (top.holds) known.set(top.value, { size: top.size, need: top.need })
-        const parent = stack[stack.length - 1]
-        if (parent === undefined) return top.size
-        parent.size += top.size
-        parent.need = Math.max(parent.need, top.depth - parent.depth + top.need)
-        if (parent.size > cap) tooMany()
-        continue
-      }
-    }
-    if (!isContainer(child)) {
-      if (++top.size > cap) tooMany()
-      continue
-    }
-    if (!top.holds) {
-      top.holds = true
-      known.set(top.value, OPEN)
-    }
-    const seen = known.get(child)
-    // A value that contains itself nests without end.
-    if (seen === OPEN) tooDeep()
-    const depth = top.payload ? top.depth : top.depth + 1
-    if (seen === undefined) enter(child, depth)
-    else {
-      if (depth + seen.need > maxDepth) tooDeep()
-      top.size += seen.size
-      top.need = Math.max(top.need, depth - top.depth + seen.need)
-      if (top.size > cap) tooMany()
-    }
-  }
-}
-
-/**
- * Decoding a value that exists: its size was recorded when it was built
- * (spec §7), within the node limit, so decoding never raises `too-many-nodes`;
- * the step budget is proportional to it.
+ * Decoding a value that exists: its size was recorded when it was built (spec §7), and the budget is proportional to
+ * it and its length.
  */
 const decodeAt = (value: Value, limits: Limits, key?: string | number): At => {
-  const at = decodeWithin(limits, value.size, key)
+  const ctx = decodeContext(limits, value.size, 0)
+  ctx.moreSteps = () => STEPS_PER_CHARACTER * value.textLength
+  const at = At.root(ctx, key)
   // A value deeper than the call's limit (one parsed with a larger one): its recorded depth says so at once (spec §7, §9.8).
   if (value.depth > at.maxDepth) at.reject("nesting-too-deep", `value nested deeper than ${at.maxDepth} levels`)
   return at
 }
 
-/** Decoding a value of `size` values (counted by `countValues`, or by the parser that read it: a tree within the limits). */
-const decodeWithin = (limits: Limits, size: number, key?: string | number): At => At.root(decodeContext(limits, size), key)
+/** @internal The most steps that decoding `size` values, of `length` characters together, may take. */
+export const decodeSteps = (size: number, length: number): number => STEPS_PER_VALUE * size + STEPS_PER_CHARACTER * length + SPARE_STEPS
 
-/** @internal The step budget of decoding `size` values: the call's, or 16 per value plus 1024. */
-export const decodeSteps = (limits: Limits, size: number): number => limits.maxSteps ?? STEPS_PER_VALUE * size + 1024
+/** @internal The state of a decode call over `size` values read from `length` characters. */
+export const decodeContext = (limits: Limits, size: number, length: number): Context => context("decode", decodeSteps(size, length), limits)
 
-/** @internal The state of a decode call over `size` values. */
-export const decodeContext = (limits: Limits, size: number): Context => context("decode", decodeSteps(limits, size), limits)
-
-/** @internal The state of an encode call. */
-export const encodeContext = (limits: Limits): Context => context("encode", DEFAULT_ENCODE_STEPS, limits)
+/** @internal The state of an encode call. The text limit bounds its work, as an object shared between places is encoded once. */
+export const encodeContext = (limits: Limits): Context => context("encode", Infinity, limits)
 
 const encodeAt = (limits: Limits, key?: string | number): At => At.root(encodeContext(limits), key)
 
@@ -416,8 +342,12 @@ const encodeAt = (limits: Limits, key?: string | number): At => At.root(encodeCo
  */
 const decodeFrom = <A>(schema: Schema<A>, value: Value, at: At): A => guardStack(() => schema.decode(value, at), decodeTooDeep(at.path()), () => isContainer(value))
 
-/** `schema.encode(value, at)` from an entry point, as `decodeFrom`. */
-const encodeFrom = <A>(schema: Schema<A>, value: A, at: At): Value => guardStack(() => schema.encode(value, at), encodeTooDeep(at.path()), () => typeof value === "object" && value !== null)
+/** `schema.encode(value, at)` from an entry point, as `decodeFrom`: a value longer than the text limit is `text-too-long` at `at` (spec §7.2). */
+const encodeFrom = <A>(schema: Schema<A>, value: A, at: At): Value => {
+  const v = guardStack(() => schema.encode(value, at), encodeTooDeep(at.path()), () => typeof value === "object" && value !== null)
+  const max = at.limits.maxTextLength
+  return longerWritten(v, max) ? at.reject("text-too-long", `the value is longer than ${max} characters written out`) : v
+}
 
 /**
  * Every schema is also a Standard Schema (standard.ts), so it plugs into
@@ -480,6 +410,40 @@ const describeJs = (value: unknown): string => {
 const mismatch = (expected: string, v: Value, at: At, code: ErrorCode = "type-mismatch", hint?: string): never =>
   at.reject(code, `expected ${expected}, found ${describe(v)}`, { expected, found: describe(v), ...(hint === undefined ? {} : { hint }) })
 
+/** The schemas that `s` applies to a value or its parts. */
+const partsOf = (s: AnySchema): readonly AnySchema[] => {
+  const shape = shapeOf(s)
+  switch (shape?.kind) {
+    case "array": return [shape.item]
+    case "map": return [shape.value]
+    case "maybe": case "secret": case "refine": case "transform": return [shape.inner]
+    case "record": return shape.entries.map(([, field]) => field)
+    case "variant": return [...shape.cases().values()].flatMap((c) => (c.kind === "unit" ? [] : c.kind === "tuple" ? c.items : [c.schema]))
+    case "recursive": return [shape.body()]
+    default: return []
+  }
+}
+/** Whether a `Secret` stands in what `s` describes, at any depth. */
+const holdsSecret = reaching<AnySchema>((s) => shapeOf(s)?.kind === "secret", partsOf)
+
+/** A value's kind alone. */
+export const kindOf = (v: Value): string => (v.kind === "array" ? "an array" : v.kind === "bytes" ? "bytes" : `a ${v.kind}`)
+
+/**
+ * Where `s` is expected and `v` isn't one of its values. One that isn't written as the type says may be a secret
+ * whose wrapper was forgotten: where `s` holds a secret, the error names only the value's kind (spec §15), and
+ * `detailed` isn't asked.
+ */
+const mismatchOf = (s: AnySchema, expected: string, v: Value, at: At, code: ErrorCode = "type-mismatch", detailed: () => never = () => mismatch(expected, v, at, code)): never =>
+  holdsSecret(s) ? at.reject(code, `expected ${expected}, found ${kindOf(v)} (the type holds a Secret: the value is not shown)`, { expected, found: kindOf(v) }) : detailed()
+
+/** As `mismatchOf`, encoding: `value` isn't a host value of `s`. */
+const invalidOf = (s: AnySchema, expected: string, value: unknown, at: At): never => {
+  if (!holdsSecret(s)) return invalid(expected, value, at)
+  const found = ["string", "number", "bigint", "boolean"].includes(typeof value) ? `a ${typeof value}` : describeJs(value)
+  return at.reject("cannot-encode", `expected ${expected}, got ${found} (the type holds a Secret: the value is not shown)`, { expected, found })
+}
+
 /**
  * For a closed variant with these tags (`Bool`, `Maybe`, an enum): an unknown
  * tag is `unknown-tag`, a known one with the wrong payload `wrong-payload`
@@ -490,6 +454,9 @@ const notCase = (expected: string, v: Value, at: At, tags: ReadonlySet<string>, 
   v.kind !== "variant" ? mismatch(expected, v, at)
   : tags.has(v.tag) ? mismatch(expected, v, at, "wrong-payload", payloadHint(v.tag, takes(v.tag)))
   : mismatch(expected, v, at, "unknown-tag")
+
+/** The code of `notCase`. */
+const caseCode = (v: Value, tags: ReadonlySet<string>): ErrorCode => (v.kind !== "variant" ? "type-mismatch" : tags.has(v.tag) ? "wrong-payload" : "unknown-tag")
 
 const BOOL_TAGS: ReadonlySet<string> = new Set(["True", "False"])
 const MAYBE_TAGS: ReadonlySet<string> = new Set(["None", "Some"])
@@ -528,21 +495,28 @@ export interface CodecOptions {
   readonly type?: string
 }
 
+/** Where a type's rule counts the steps it takes (spec §15, "The cost of decoding"). */
+export interface Meter { steps: number }
+
 /** `schema` with `check` beyond it: what `check` rejects is `reject`ed, decoding and encoding. */
-const refined = <A>(schema: Schema<A>, check: (value: A) => string | undefined, reject: (at: At, why: string) => never): Schema<A> =>
+const refined = <A>(schema: Schema<A>, check: (value: A, meter: Meter) => string | undefined, reject: (at: At, why: string) => never): Schema<A> =>
   shaped(withStandard<A, Omit<Schema<A>, "~standard">>({
     expected: schema.expected,
     json: schema.json,
     decode: (v, at) => {
       const a = schema.decode(v, at)
-      const why = check(a)
+      const { context } = at
+      const { steps } = context
+      const why = check(a, context)
+      context.ruleSteps += context.steps - steps
+      at.meter()
       return why === undefined ? a : reject(at, why)
     },
     encode: (a, at) => {
-      const why = check(a)
+      const why = check(a, at.context)
       return why === undefined ? schema.encode(a, at) : reject(at, why)
     },
-  }), { kind: "refine", inner: schema, check: check as (a: never) => string | undefined })
+  }), { kind: "refine", inner: schema, check: check as (a: never, meter: Meter) => string | undefined })
 
 /**
  * `schema` with a check beyond it, as a codec adds one (spec §13.4): a value
@@ -555,14 +529,14 @@ const refined = <A>(schema: Schema<A>, check: (value: A) => string | undefined, 
  *   const Currency = h.refine(h.AnyTag, (c) => (typeof c === "string" && /^[A-Z]{3}$/.test(c) ? undefined : "three letters A–Z"))
  */
 export const refine = <A>(schema: Schema<A>, check: (value: A) => string | undefined, options: CodecOptions = {}): Schema<A> =>
-  refined(schema, check, (at, why) => at.codecRejected(options.type ?? schema.expected, why))
+  refined(schema, (a) => check(a), (at, why) => at.codecRejected(options.type ?? schema.expected, why))
 
 /**
  * @internal `schema` with its type's rule (spec/rules.md §9): a value `check`
  * rejects is `rule-rejected` with the type's id, and `cannot-encode` when
  * encoding.
  */
-export const ruleChecked = <A>(schema: Schema<A>, type: string, check: (value: A) => string | undefined): Schema<A> =>
+export const ruleChecked = <A>(schema: Schema<A>, type: string, check: (value: A, meter: Meter) => string | undefined): Schema<A> =>
   refined(schema, check, (at, why) => at.ruleRejected(type, why))
 
 /** @internal Returns `schema` with a different schema-based JSON form (e.g. `std/uuid#Uuid` as a bare string, §16.3), preserving its shape. */
@@ -650,7 +624,7 @@ export type Shape =
   | { readonly kind: "variant"; readonly open: boolean; readonly cases: () => ReadonlyMap<string, CaseShape> }
   | { readonly kind: "enum"; readonly tags: ReadonlySet<string> }
   | { readonly kind: "secret"; readonly inner: AnySchema }
-  | { readonly kind: "refine"; readonly inner: AnySchema; readonly check: (a: never) => string | undefined }
+  | { readonly kind: "refine"; readonly inner: AnySchema; readonly check: (a: never, meter: Meter) => string | undefined }
   | { readonly kind: "transform"; readonly inner: AnySchema; readonly decode: (a: never) => unknown; readonly encode: (b: never) => unknown }
   | {
     readonly kind: "recursive"
@@ -739,9 +713,6 @@ const string_ = make(
  */
 const writable = (s: string, what: "string" | "key", at: At): string => {
   if (unpairedSurrogate(s) >= 0) return at.reject("cannot-encode", `a ${what} with an unpaired surrogate, which has no UTF-8 form`)
-  // Within the string limit (spec §7): an encoder checks what the constructors check.
-  const max = at.limits.maxStringLength
-  if (longerThan(s, max)) at.reject(what === "key" ? "key-too-long" : "string-too-long", `${what} longer than ${max} characters`)
   return s
 }
 
@@ -861,10 +832,7 @@ const bytes_ = make(
   "Bytes",
   (v, p) => (v.kind === "bytes" ? v.bytes : mismatch("Bytes", v, p)),
   (b, p) =>
-    !(b instanceof Uint8Array) ? invalid("a Uint8Array", b, p)
-    // Two hex digits a byte, within the string limit (spec §7), as the constructor `bytes` checks.
-    : b.length * 2 > p.limits.maxStringLength ? p.reject("string-too-long", `byte string longer than ${p.limits.maxStringLength} hex digits`)
-    : uncheckedBytes(b),
+    b instanceof Uint8Array ? uncheckedBytes(b) : invalid("a Uint8Array", b, p),
   { kind: "bytes" },
   { kind: "bytes" },
 )
@@ -940,17 +908,18 @@ export {
 
 const array_ = <A>(item: Schema<A>): Schema<readonly A[]> => {
   const expected = cutType(`Array ${item.expected}`)
-  return make<readonly A[]>(
+  const self: Schema<readonly A[]> = make<readonly A[]>(
     expected,
-    (v, p) => (v.kind === "array" ? v.items.map((x, i) => item.decode(x, p.child(i))) : mismatch(expected, v, p)),
+    (v, p) => (v.kind === "array" ? v.items.map((x, i) => item.decode(x, p.child(i))) : mismatchOf(self, expected, v, p)),
     (xs, p) => {
-      if (!Array.isArray(xs)) return invalid("an array", xs, p)
+      if (!Array.isArray(xs)) return invalidOf(self, "an array", xs, p)
       p.open()
       return p.enter(xs, () => uncheckedArr((xs as readonly A[]).map((x, i) => item.encode(x, p.child(i)))))
     },
     { kind: "array", item: jsonType(item) },
     { kind: "array", item },
   )
+  return self
 }
 
 export { array_ as Array }
@@ -961,26 +930,28 @@ export { array_ as Array }
  * `Map { "en" => "Hello", "pt-BR" => "Olá" }`. A JS Map, so keys like
  * `__proto__` are plain data.
  */
-const map_ = <A>(value: Schema<A>): Schema<ReadonlyMap<string, A>> =>
-  make<ReadonlyMap<string, A>>(
+const map_ = <A>(value: Schema<A>): Schema<ReadonlyMap<string, A>> => {
+  const self: Schema<ReadonlyMap<string, A>> = make<ReadonlyMap<string, A>>(
     cutType(`Map ${value.expected}`),
     (v, p) => {
-      if (v.kind !== "record") return mismatch(`Map ${value.expected} (a record)`, v, p)
+      if (v.kind !== "record") return mismatchOf(self, `Map ${value.expected} (a record)`, v, p)
       const out = new Map<string, A>()
       for (const [k, x] of v.fields) out.set(k, value.decode(x, p.child(k)))
       return out
     },
     (m, p) => {
-      if (!(m instanceof Map)) return invalid("a Map", m, p)
+      if (!(m instanceof Map)) return invalidOf(self, "a Map", m, p)
       p.open()
       return p.enter(m, () => uncheckedRec(new Map([...m].map(([k, x]) => {
-        if (typeof k !== "string") return invalid("string keys", k, p)
+        if (typeof k !== "string") return invalidOf(self, "string keys", k, p)
         return [writable(k, "key", p), value.encode(x, p.child(k))] as const
       }))))
     },
     { kind: "map", value: jsonType(value) },
     { kind: "map", value },
   )
+  return self
+}
 
 export { map_ as Map }
 
@@ -1004,22 +975,25 @@ const isMaybe = (u: unknown): u is Maybe<unknown> =>
   typeof u === "object" && u !== null &&
   ((u as { _tag?: unknown })._tag === "None" || ((u as { _tag?: unknown })._tag === "Some" && Object.hasOwn(u, "value")))
 
-const maybe_ = <A>(inner: Schema<A>): Schema<Maybe<A>> =>
-  make(
+const maybe_ = <A>(inner: Schema<A>): Schema<Maybe<A>> => {
+  const self: Schema<Maybe<A>> = make<Maybe<A>>(
     cutType(`Maybe ${inner.expected}`),
     (v, p) => {
       if (v.kind === "variant" && v.tag === "None" && v.args.length === 0) return none
       if (v.kind === "variant" && v.tag === "Some" && v.args.length === 1) return { _tag: "Some", value: inner.decode(v.args[0]!, p.child(0)) }
-      return notCase(`None | Some(${inner.expected})`, v, p, MAYBE_TAGS, (tag) => (tag === "Some" ? argsOf([inner], (s) => s.expected) : { kind: "none" }))
+      const expected = `None | Some(${inner.expected})`
+      return mismatchOf(self, expected, v, p, caseCode(v, MAYBE_TAGS), () => notCase(expected, v, p, MAYBE_TAGS, (tag) => (tag === "Some" ? argsOf([inner], (s) => s.expected) : { kind: "none" })))
     },
     (a, p) => {
-      if (!isMaybe(a)) return invalid(`a Maybe ({ _tag: "None" } or { _tag: "Some", value })`, a, p)
+      if (!isMaybe(a)) return invalidOf(self, `a Maybe ({ _tag: "None" } or { _tag: "Some", value })`, a, p)
       if (a._tag === "None") return uncheckedVariant("None")
       return p.enter(a, () => uncheckedVariant("Some", [inner.encode((a as { readonly value: A }).value, p.child(0))]))
     },
     { kind: "maybe", item: jsonType(inner) },
     { kind: "maybe", inner, none },
   )
+  return self
+}
 
 export const Maybe = Object.assign(maybe_, {
   /** `None`. */
@@ -1078,6 +1052,9 @@ export interface RecordSchema<A> extends Schema<A> {
   readonly encodeRecord: (value: A, at: At) => HRecord
 }
 
+/** A type with no more fields than this is gone through whole for each record. */
+const FEW_FIELDS = 32
+
 /**
  * A record with these fields. Open by default: extra fields are ignored, so
  * a newer sender can add fields without breaking this reader.
@@ -1087,9 +1064,31 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
   const entries = Object.entries(fields)
   // Field types shortened: records nested in records (P a a inside P a a …) would otherwise double the text at every level.
   const expected = recordExpected(entries, options.closed === true)
+  // The fields by name, and how many are required: made when first needed.
+  let index: ReadonlyMap<string, number> | undefined
+  let required = -1
+  /**
+   * The fields to go through for a record that has the names `names`: all of them; or for one with few of many,
+   * those it has, when none that is required is missing, so that a type of a thousand optional fields costs a small
+   * record nothing (spec §15, "The cost of decoding").
+   */
+  const fieldsFor = (count: number, names: Iterable<string>): typeof entries => {
+    if (entries.length <= 2 * count) return entries
+    index ??= new globalThis.Map(entries.map(([key], i) => [key, i]))
+    if (required < 0) required = entries.filter(([, schema]) => !schema.optional).length
+    const found: number[] = []
+    let missing = required
+    for (const name of names) {
+      const i = index.get(name)
+      if (i === undefined) continue
+      found.push(i)
+      if (!entries[i]![1].optional) missing--
+    }
+    return missing > 0 ? entries : found.sort((a, b) => a - b).map((i) => entries[i]!)
+  }
   const decodeRecord = (v: HRecord, at: At) => {
     const out: Record<string, unknown> = {}
-    for (const [key, schema] of entries) {
+    for (const [key, schema] of entries.length <= FEW_FIELDS ? entries : fieldsFor(v.fields.size, v.fields.keys())) {
       const field = v.fields.get(key)
       if (field !== undefined) setOwn(out, key, schema.decode(field, at.child(key)))
       else if (!schema.optional) at.reject("missing-field", `missing field '${quoteText(key)}'`, { expected: `the field '${quoteText(key)}'` })
@@ -1102,11 +1101,12 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
     return out as RecordOf<F>
   }
   const encodeRecord = (a: RecordOf<F>, at: At): HRecord => {
-    if (typeof a !== "object" || a === null) return invalid("an object", a, at)
+    if (typeof a !== "object" || a === null) return invalidOf(self, "an object", a, at)
     at.open()
     return at.enter(a, () => {
       const out = new Map<string, Value>()
-      for (const [key, schema] of entries) {
+      const names = entries.length <= FEW_FIELDS ? undefined : Object.getOwnPropertyNames(a)
+      for (const [key, schema] of names === undefined ? entries : fieldsFor(names.length, names)) {
         const value = Object.hasOwn(a, key) ? (a as Record<string, unknown>)[key] : undefined
         // An optional field without a value is left out; nothing is written in its place.
         if (schema.optional && value === undefined) continue
@@ -1126,7 +1126,7 @@ const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}
     encodeRecord,
     decode: (v, at) => {
       at.step()
-      return v.kind === "record" ? decodeRecord(v, at) : mismatch("record", v, at)
+      return v.kind === "record" ? decodeRecord(v, at) : mismatchOf(self, "record", v, at)
     },
     encode: (a, at) => {
       at.step()
@@ -1235,15 +1235,16 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
   let lazyJson: JsonType | undefined
   // With a Recursive among the cases, the form is known once it is built: a lazy link (the same object every time).
   const json: JsonType = written.some(([, c]) => recordBodies.has(c)) ? { kind: "lazy", get: () => (lazyJson ??= jsonOf()) } : jsonOf()
-  return make(expected, (v, at) => {
-    if (v.kind !== "variant") return mismatch(expected, v, at)
+  const self: Schema<A> = make<A>(expected, (v, at) => {
+    if (v.kind !== "variant") return mismatchOf(self, expected, v, at)
     const c = byTag().get(v.tag)
     if (c === undefined) {
       if (open) return unknownOf(v) as A
-      return at.reject("unknown-tag", `unknown tag '${quoteText(v.tag)}', expected one of ${tagList(tags)}`, { expected: `one of ${tagList(tags)}`, found: quoteText(v.tag) })
+      const listed = `one of ${tagList(tags)}`
+      return mismatchOf(self, listed, v, at, "unknown-tag", () => at.reject("unknown-tag", `unknown tag '${quoteText(v.tag)}', expected ${listed}`, { expected: listed, found: quoteText(v.tag) }))
     }
     const wrong = (shape: string, takes: CasePayload): never =>
-      at.reject("wrong-payload", `'${quoteText(v.tag)}' expects ${shape}, found ${payloadFound(v)}`, { expected: shape, found: payloadFound(v), hint: payloadHint(v.tag, takes) })
+      mismatchOf(self, `${shape} for the tag`, v, at, "wrong-payload", () => at.reject("wrong-payload", `'${quoteText(v.tag)}' expects ${shape}, found ${payloadFound(v)}`, { expected: shape, found: payloadFound(v), hint: payloadHint(v.tag, takes) }))
     const arity = (n: number, shape: string, takes: () => CasePayload) => {
       if (v.args.length !== n) wrong(shape, takes())
     }
@@ -1267,7 +1268,7 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
     return { _tag: v.tag, value: (c as AnySchema).decode(v.args[0]!, at.child(0)) } as A
   }, (a, at) => {
     const obj = a as { _tag?: unknown; tag?: unknown; value?: unknown; values?: unknown }
-    if (typeof obj !== "object" || obj === null || typeof obj._tag !== "string") return invalid("an object with a _tag", a, at)
+    if (typeof obj !== "object" || obj === null || typeof obj._tag !== "string") return invalidOf(self, "an object with a _tag", a, at)
     // Unknown variants are written back as they were received, after checking
     // that what's there really is a haus value within the limits.
     if (open && isUnknown(obj)) {
@@ -1278,7 +1279,7 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       return raw
     }
     const c = byTag().get(obj._tag)
-    if (c === undefined) return invalid(`one of ${tagList(tags)}`, obj._tag, at)
+    if (c === undefined) return invalidOf(self, `one of ${tagList(tags)}`, obj._tag, at)
     if (c === Unit) return uncheckedVariant(obj._tag)
     return at.enter(obj, () => {
       const tag = obj._tag as string
@@ -1295,6 +1296,7 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       return uncheckedVariant(tag, [(c as AnySchema).encode(obj.value, at.child(0))])
     })
   }, json, { kind: "variant", open, cases: () => new Map(written.map(([tag, c]) => [tag, caseShape(c)])) })
+  return self
 }
 
 /**
@@ -1328,58 +1330,39 @@ const jsonCase = (c: Case): JsonCase => {
 /**
  * A raw `Value` handed to the encoder (an `Any`, an Unknown's payload): a
  * haus value (one the constructors built or a reader read, spec §11), within
- * the call's limits (spec §9.5, §9.8, §11), checked node by node: depth,
- * work, the length and exponent of numbers, the length of strings, keys and
- * tags; and first the node limit (`maxNodes`, spec §7): a value whose parts
- * share each other would expand when written. It is written back as it is:
- * a value is already normalized.
+ * the call's limits (spec §9, items 5 and 8): its depth here, and its
+ * numbers; its length counts in the whole value's. It is written back as it
+ * is.
  */
 export const checkedValue = (raw: unknown, at: At): Value => {
-  // Counted with shared parts remembered: a DAG over the limit, or a forged value that contains itself, fails at once.
-  if (isValue(raw)) countValues(raw, at.maxDepth, at.limits.maxNodes, at, at.depth)
-  return checkedTree(raw, at)
-}
-
-/** `checkedValue` below its node count. */
-const checkedTree = (raw: unknown, at: At): Value => {
   at.step()
   if (!isValue(raw)) return invalid("a haus value", raw, at)
-  const { maxStringLength } = at.limits
-  /** A string, key or tag within the string limit (spec §7). */
-  const within = (s: string, kind: "string" | "key" | "tag"): void => {
-    if (longerThan(s, maxStringLength)) at.reject(kind === "key" ? "key-too-long" : kind === "tag" ? "tag-too-long" : "string-too-long", `${kind} longer than ${maxStringLength} characters`)
-  }
-  switch (raw.kind) {
-    case "number": {
-      const issue = numberLimitIssue(raw.text, at.limits)
-      if (issue !== undefined) at.reject(issue.code, issue.reason)
-      break
-    }
-    case "string":
-      within(raw.value, "string")
-      break
-    case "bytes":
-      break
-    case "array":
-      at.open()
-      raw.items.forEach((x, i) => checkedTree(x, at.child(i)))
-      break
-    case "record":
-      at.open()
-      for (const [k, x] of raw.fields) {
-        within(k, "key")
-        checkedTree(x, at.child(k))
-      }
-      break
-    case "variant": {
-      within(raw.tag, "tag")
-      if (raw.args.length > 0) at.open()
-      // `Tag { … }` is one level, as in the parser; `Tag(a, b)` nests its arguments.
-      const single = raw.args.length === 1 && raw.args[0]!.kind === "record"
-      raw.args.forEach((x, i) => checkedTree(x, single ? at.payload(i) : at.child(i)))
-    }
-  }
+  if (at.depth + raw.depth > at.maxDepth) at.reject("nesting-too-deep", `value nested deeper than ${at.maxDepth} levels`)
+  checkParts(raw, at, new Map())
   return raw
+}
+
+/**
+ * Every number in `v` is within the call's limits. A container that several share is looked at once; one changed by a
+ * cast, to hold something that is no value or to hold itself, is found here too.
+ */
+const checkParts = (v: Value, at: At, seen: Map<Value, "open" | "done">): void => {
+  if (!isValue(v)) return invalid("a haus value", v, at)
+  if (v.kind === "number") {
+    const issue = numberLimitIssue(v.text, at.limits)
+    if (issue !== undefined) at.reject(issue.code, issue.reason)
+    return
+  }
+  if (!isContainer(v)) return
+  const state = seen.get(v)
+  if (state === "open") at.reject("cyclic-value", "cyclic value: a value contains itself")
+  if (state !== undefined) return
+  seen.set(v, "open")
+  if (v.kind === "record") for (const [k, x] of v.fields) checkParts(x, at.child(k), seen)
+  else if (v.kind === "array") v.items.forEach((x, i) => checkParts(x, at.child(i), seen))
+  // `Tag { … }` is one level, as in the parser; `Tag(a, b)` nests its arguments.
+  else if (v.kind === "variant") v.args.forEach((x, i) => checkParts(x, v.args.length === 1 && x.kind === "record" ? at.payload(i) : at.child(i), seen))
+  seen.set(v, "done")
 }
 
 /** A closed variant: any other tag is an error. */
@@ -1389,7 +1372,10 @@ export const Variant = <const C extends Cases>(cases: C): Schema<VariantOf<C>> =
 export const OpenVariant = <const C extends Cases>(cases: C): Schema<VariantOf<C> | Unknown> => variantSchema(cases, true)
 
 /** Shorthand for a closed variant of payload-less tags, decoded to string literals. */
-export const Enum = <const T extends readonly string[]>(...tags: T): Schema<T[number]> => {
+export const Enum = <const T extends readonly string[]>(...tags: T): Schema<T[number]> => enumOf(tags)
+
+/** @internal `Enum` of a list of tags of any length: a call takes only so many arguments. */
+export const enumOf = <const T extends readonly string[]>(tags: T): Schema<T[number]> => {
   const known = new Set<string>(tags)
   return make(
     `< ${tagList(tags)} >`,
@@ -1670,7 +1656,7 @@ export const optimize = <S extends AnySchema>(schema: S): S => {
  * compiled reader when it has one (see `Options`).
  */
 export const parse = <A>(schema: Schema<A>, text: string, options: Options = {}): A => {
-  checkWellFormed(text)
+  checkText(text, { maxTextLength: options.maxTextLength ?? DEFAULT_LIMITS.maxTextLength })
   const read = readerFor(schema, codecOf(options))
   const decoded = read === undefined ? undefined : decodeCompiled(read, text, options)
   // Undefined: not compiled, or anything at all is wrong; the generic path reports it.
@@ -1684,7 +1670,7 @@ const parseGeneric = <A>(schema: Schema<A>, text: string, limits: Limits): A => 
   const values = parser.parseSequence()
   if (values.length !== 1) throw new HausDecodeError(`expected exactly one value, found ${values.length}`, [], "not-one-value", { expected: "one value", found: `${values.length} values` })
   // Hot: the parser counted the values as it read them (a tree, within the same depth limit), so they needn't be counted again.
-  return decodeFrom(schema, values[0]!, decodeWithin(limits, parser.valueCount))
+  return decodeFrom(schema, values[0]!, At.root(decodeContext(limits, parser.valueCount, text.length)))
 }
 
 /**

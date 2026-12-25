@@ -206,7 +206,7 @@ describe("Any", () => {
     expect(h.stringify(h.Any, big)).toBe((16n ** 829n - 1n).toString())
     expect(h.encode(h.Any, parse("-0x" + "f".repeat(829)))).toEqual(parse("-0x" + "F".repeat(829)))
     // Raised limits: parsed with them, encoded with them.
-    const limits = { maxNumberLength: 3000, maxExponent: 9000, maxStringLength: 10 }
+    const limits = { maxNumberLength: 3000, maxExponent: 9000 }
     for (const text of ["1".repeat(2500), "0x" + "f".repeat(2000), "1e9000", '"0123456789"']) {
       const value = parse(text, limits)
       expect(h.encode(h.Any, value, limits)).toBe(value)
@@ -214,7 +214,7 @@ describe("Any", () => {
     }
     expect(() => h.encode(h.Any, parse("1e9000", limits))).toThrow(/exponent larger than 6144/)
     expect(() => h.encode(h.Any, parse("1".repeat(2500), limits))).toThrow(/number literal longer than 1000/)
-    expect(() => h.encode(h.Any, parse('"0123456789"'), { maxStringLength: 9 })).toThrow(/string longer than 9/)
+    expect(() => h.encode(h.Any, parse('"0123456789"'), { maxTextLength: 13 })).toThrow(/longer than 13 characters/)
     expect(() => h.parse(h.Any, "1e9000")).toThrow(/exponent larger/)
     // Lowered limits: a hex literal has at most as many hex digits as fit in decimal.
     const small = { maxNumberLength: 20 }
@@ -232,25 +232,12 @@ describe("Any", () => {
     expect(() => h.encode(h.Decimal, "1".repeat(2500) as h.Infer<typeof h.Decimal>)).toThrow(/longer than 1000/)
   })
 
-  // A DAG of depth 64 would expand to 2^64 nodes: the node limit (spec §7)
-  // ends it before any work, its shared parts counted once each.
-  const shared = (depth: number): Value => {
+  it("a value whose parts share each other is measured as it is written out, its parts looked at once", () => {
     let v: Value = num("1")
-    for (let i = 0; i < depth; i++) v = arr([v, v])
-    return v
-  }
-
-  it("bounds the work for values that share parts: the node limit", () => {
-    expect(() => h.encode(h.Any, shared(64))).toThrow(expect.objectContaining({ code: "too-many-nodes", path: [] }))
-    // 2^11 - 1 nodes: within a limit of that many, and not one fewer.
-    expect(h.encode(h.Any, shared(10), { maxNodes: 2047 }).kind).toBe("array")
-    expect(() => h.encode(h.Any, shared(10), { maxNodes: 2046 })).toThrow(expect.objectContaining({ code: "too-many-nodes" }))
-    expect(() => h.stringify(h.Any, shared(10), { maxNodes: 2046 })).toThrow(expect.objectContaining({ code: "too-many-nodes" }))
-  })
-
-  it("bounds the work for values that share parts: the step budget", () => {
-    expect(() => h.encode(h.Any, shared(10), { maxSteps: 1000 })).toThrow(/encode budget of 1000 steps exceeded/)
-    expect(h.encode(h.Any, shared(10), { maxSteps: 4096 }).kind).toBe("array")
+    for (let i = 0; i < 20; i++) v = arr([v, v])
+    expect(h.encode(h.Any, v)).toBe(v)
+    expect(() => h.encode(h.Any, v, { maxTextLength: v.textLength - 1 })).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
+    expect(h.encode(h.Any, v, { maxTextLength: v.textLength })).toBe(v)
   })
 })
 
@@ -303,9 +290,10 @@ describe("attributes", () => {
     // Counting lines from the start for each warning took 12 s.
     const many = Array.from({ length: 20_000 }, (_, i) => `@since("1") type T${i} = Int`).join("\n")
     const start = performance.now()
-    const { warnings } = parseSchemaFile(many)
+    const { warnings, warningCount } = parseSchemaFile(many)
     expect(performance.now() - start).toBeLessThan(3000)
-    expect([warnings.length, warnings.at(-1)!.line, warnings.at(-1)!.column]).toEqual([20_000, 20_000, 1])
+    // The first 200 are kept, the others counted (spec §14).
+    expect([warnings.length, warnings.at(-1)!.line, warnings.at(-1)!.column, warningCount]).toEqual([200, 200, 1, 20_000])
   })
 
   it("texts of a schema file in its errors and warnings are escaped and cut at 40 characters (spec §9.2)", () => {
@@ -319,8 +307,10 @@ describe("attributes", () => {
     const long = "x".repeat(100)
     const hostile = "a\\u{1B}[2J\\u{202E}\\u{2028}\\u{9B}"
     expect(messageOf(`type A = { "${hostile}": Int, "${hostile}": Int }`)).toBe(`field "${hostile}" appears twice`)
-    expect(messageOf(`@deprecated("${hostile}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${hostile}`)
-    expect(messageOf(`@deprecated("${long}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${"x".repeat(39)}…`)
+    // The advice of @deprecated is a text of its own kind: at most 512 characters, none to escape, shown whole (spec §14).
+    expect(messageOf(`@deprecated("${hostile}") type Old = Int\ntype A = Old`)).toBe("the text of @deprecated holds U+001B, a control character")
+    expect(messageOf(`@deprecated("${"x".repeat(512)}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${"x".repeat(512)}`)
+    expect(messageOf(`@deprecated("${"x".repeat(513)}") type Old = Int`)).toBe("the text of @deprecated has more than 512 characters")
     for (const text of [
       `type A = { ${long}: Int, ${long}: Int }`, `type A = < T${long} | T${long} >`, `type A = B${long}`, `type A = { a: ${long} }`, `type A${long} = Int\ntype A${long} = Int`, `type A${long} a = Array a\ntype B = A${long}`,
       `type A ${long} ${long} = Int`, `type A = { ...B${long} }`, `type B${long} = Int\ntype A = { ...B${long} }`, `type A${long} = { ...A${long} }`, `type A${long} = A${long}`, `@${long} type A = Int`, `@deprecated type D${long} = Int\ntype A = D${long}`,

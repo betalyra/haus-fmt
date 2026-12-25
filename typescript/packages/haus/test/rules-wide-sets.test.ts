@@ -2,9 +2,9 @@
  * The rule language: wide character sets load and match in time near linear (rules.md §5.2, §9.6). A `chars`
  * definition is merged into runs where it is defined, so a set of 10,000 items and 300 definitions each naming the
  * one before (`c_i = c_(i−1) | "x"`, or `c_(i−1) | c_(i−1)`, which doubled the items at each step) load at once;
- * and a match tries only the live states' edges until an atom has earned its column, so a text of thousands of
- * different atoms through `(c0 | … | c1023)*` (1024 sets of 14 runs, about a million edges) doesn't build a column
- * of all the edges for each (the fuzz family `wide-sets`).
+ * and a match finds the targets that read a character by an and of two rows of bits, whatever the text: thousands of
+ * different atoms through `(c0 | … | c1023)*` (1024 sets of 14 runs, about a million edges; the fuzz family
+ * `wide-sets`).
  */
 import { describe, expect, it } from "vitest"
 import { checkOwn, loadRules } from "../src/rules/batch.js"
@@ -24,21 +24,22 @@ const load = (text: string) => {
 const check = (rules: ReturnType<typeof load>, s: string) => checkOwn(rules, "T", { _tag: "T", values: [s] })
 
 describe("rules: wide character sets", () => {
-  it("a set of 4,096 runs and a chain of 300 unions load and match quickly, and 4,097 runs are rejected", () => {
+  it("a set of 1,500 runs and a chain of 300 unions load and match quickly; past the budget it is refused", () => {
     const chain = Array.from({ length: 300 }, (_, i) => `chars c${i} = ${i === 0 ? "b" : `c${i - 1}`} | "${String.fromCodePoint(0x4e00 + i)}"`)
-    const text = file([`chars b = ${items(3_796, ev)}`, ...chain], "c299*")
+    const text = file([`chars b = ${items(1_500, ev)}`, ...chain], "c299*")
     const start = performance.now()
     const rules = load(text)
-    const long = Array.from({ length: 15_000 }, (_, i) => ev((i * 7919) % 3_796)).join("")
+    const long = Array.from({ length: 15_000 }, (_, i) => ev((i * 7919) % 1_500)).join("")
     expect(check(rules, long)).toBeUndefined()
     expect(check(rules, `${long}${String.fromCodePoint(0x4e00 + 299)}`)).toBeUndefined()
     expect(check(rules, `${long}${extB(1)}`)).toBe("m")
     expect(check(rules, String.fromCodePoint(0x4e00 + 300))).toBe("m")
     expect(performance.now() - start).toBeLessThan(2000)
 
-    const over = loadRules(file([`chars b = ${items(4_097, ev)}`], "b*"))
+    // 64 positions of 4,097 runs each: 64 × (64 + 64 × 4,097) pairs.
+    const over = loadRules(file([`chars b = ${items(4_097, ev)}`], "b*64"))
     expect(over.ok).toBe(false)
-    if (!over.ok) expect(over.error.code).toBe("rule-too-large")
+    if (!over.ok) expect(over.error.code).toBe("schema-too-large")
   })
 
   it("a chain of 60 definitions each the union of the one before with itself loads at once", () => {

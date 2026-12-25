@@ -10,7 +10,7 @@
  */
 import { describe, expect, it } from "@effect/vitest"
 import { BigDecimal, Effect, Option, Schema, SchemaIssue, SchemaTransformation, Stream } from "effect"
-import { arr, formatPath, str } from "@haus-fmt/haus/internal"
+import { arr, formatPath, num } from "@haus-fmt/haus/internal"
 import * as Haus from "../src/index.js"
 import { money } from "../src/money.js"
 import { compileText } from "./support.js"
@@ -53,7 +53,7 @@ const good: Order = {
   open: { _tag: "A" },
   raw: null,
 }
-const encodeRoot = (value: unknown) => Haus.encode(Root)(value as typeof Root.Type, { limits: { maxStringLength: 10 } })
+const encodeRoot = (value: unknown) => Haus.encode(Root)(value as typeof Root.Type, { limits: { maxNumberLength: 10 } })
 const withOrder = (order: Partial<Record<keyof Order, unknown>>) => ({ order: { ...good, ...order } })
 
 describe("encoding errors name their place in the host object", () => {
@@ -77,12 +77,12 @@ describe("encoding errors name their place in the host object", () => {
     ["a variant's field", { shape: { _tag: "Square", s: 1e39 } }, "$.order.shape.s", "$.order.shape.s"],
     ["a positional argument", { pos: { _tag: "Point", x: 1, y: 1e39 } }, "$.order.pos.y", "$.order.pos[1]"],
     // Inside a haus Value (Haus.Any, an Unknown's value), the place in that value.
-    ["a haus Value in an Option", { any: Option.some(arr([str("x".repeat(20))])) }, "$.order.any.value[0]", "$.order.any[0][0]"],
-    ["an Unknown's value", { open: { _tag: "@unknown", tag: "B", value: arr([str("x".repeat(20))]) } }, "$.order.open.value[0]", "$.order.open[0]"],
+    ["a haus Value in an Option", { any: Option.some(arr([num("1".repeat(20))])) }, "$.order.any.value[0]", "$.order.any[0][0]"],
+    ["an Unknown's value", { open: { _tag: "@unknown", tag: "B", value: arr([num("1".repeat(20))]) } }, "$.order.open.value[0]", "$.order.open[0]"],
     // Below Schema.Unknown, where the schema says nothing: plain data.
-    ["plain data", { raw: { deep: [{ s: "ok" }, { s: "x".repeat(20) }] } }, "$.order.raw.deep[1].s", "$.order.raw.deep[1].s"],
-    ["plain data", { raw: [Option.some("x".repeat(20))] }, "$.order.raw[0].value", "$.order.raw[0][0]"],
-    ["plain data", { raw: { _tag: "Wrap", inner: "x".repeat(20) } }, "$.order.raw.inner", "$.order.raw.inner"],
+    ["plain data", { raw: { deep: [{ s: "ok" }, { s: "\ud800" }] } }, "$.order.raw.deep[1].s", "$.order.raw.deep[1].s"],
+    ["plain data", { raw: [Option.some("\ud800")] }, "$.order.raw[0].value", "$.order.raw[0][0]"],
+    ["plain data", { raw: { _tag: "Wrap", inner: "\ud800" } }, "$.order.raw.inner", "$.order.raw.inner"],
   ])("%s: %j", (_, order, host, place) => {
     const e = failure(encodeRoot, withOrder(order))
     expect(e._tag).toBe("HausSchemaError")

@@ -24,11 +24,12 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
+import { decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, type ErrorCode, type HausError } from "./errors.js"
 import type { FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
 import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage } from "./package.js"
-import { Parser, withDefaults } from "./parser.js"
+import { withDefaults } from "./parser.js"
+import { wholeItems } from "./stream.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
@@ -223,7 +224,7 @@ export interface Schema<H = {}, E = never> {
   readonly streams: Readonly<Record<string, StreamType>>
   /** The packages the schema reaches, by name, with the version used: built-in ones too. */
   readonly packages: ReadonlyMap<string, Package>
-  /** Warnings: the schema file's own (`deprecated`, `unknown-attribute`, `no-json-form`) and `unused-codec`. */
+  /** Warnings: the entry file's own (`deprecated`, `unknown-attribute`, `no-json-form`, …) and `unused-codec`. Those of every file: `file.files`. */
   readonly warnings: readonly (SchemaWarning | CodecWarning)[]
   /** Type-level only: the codecs' host types. */
   readonly "~hosts"?: H
@@ -405,7 +406,7 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
         break
       case "variant":
         for (const c of t.cases) {
-          if (c.payload.kind === "positional") stack.push(...c.payload.items)
+          if (c.payload.kind === "positional") for (const item of c.payload.items) stack.push(item)
           else if (c.payload.kind === "record") stack.push(c.payload.named ?? c.payload.record)
         }
         break
@@ -542,8 +543,7 @@ const run = <A>(f: () => A): Result<A, HausError> => attempt(f, isDecodeError)
 /** The decoded value of a whole text: one value, or for a stream type every item. */
 const decodeText = (s: h.AnySchema, stream: boolean, text: string, options: DecodeOptions): unknown => {
   if (!stream) return h.parse(s, text, options)
-  checkWellFormed(text)
-  return Object.freeze(new Parser(text, START, withDefaults(options)).parseSequence().map((v, i) => decodeItem(s, v, options, i)))
+  return Object.freeze(wholeItems(text, withDefaults(options), (v, i) => decodeItem(s, v, options, i)))
 }
 
 /** Item `i` of a stream, its errors at `$[i]`. */
@@ -716,11 +716,12 @@ export const engineSchemaOf = (schema: Schema<unknown, unknown>, type: Type | St
 /**
  * A type's rule as a check-only run checks it (packages.md §6): the type's
  * id, and why its rule rejects the value at the type's place (decoded
- * without codecs, as decoding hands it), or undefined.
+ * without codecs, as decoding hands it), or undefined. The checks of a value
+ * and its parts share a `session` (`ruleSession`), so that each is decoded once.
  */
 export interface CheckRule {
   readonly type: string
-  readonly check: (value: Value) => string | undefined
+  readonly check: (value: Value, session?: h.RuleSession) => string | undefined
 }
 
 /** The rules to check by instance: each named type's, or undefined. */
@@ -730,7 +731,7 @@ export type CheckRules = (inst: Instance) => CheckRule | undefined
 const checkRulesOf = (engine: () => CompiledSchemaFile): CheckRules => (inst) => {
   if (inst.args.length > 0 || inst.definition.rule === undefined) return undefined
   const check = engine().ruleOf(inst)
-  return check === undefined ? undefined : { type: inst.definition.id, check: (value) => check(value) }
+  return check === undefined ? undefined : { type: inst.definition.id, check }
 }
 
 /**

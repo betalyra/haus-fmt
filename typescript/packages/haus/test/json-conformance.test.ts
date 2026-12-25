@@ -7,7 +7,7 @@ import {
   stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type Value,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
-import { checkSecrets } from "./secrets.js"
+import { checkHides, checkSecrets } from "./secrets.js"
 
 const SUITE = join(import.meta.dirname, "../../../../test-suite")
 const read = (path: string) => readFileSync(join(SUITE, path), "utf8")
@@ -25,6 +25,10 @@ interface Case {
   readonly path?: string
   /** For `Ok`: the places of the secrets in the decoded value (spec §15, "Encoding a secret"). */
   readonly secrets: readonly string[]
+  /** For `Err`: what no part of the error may show. */
+  readonly hides: readonly string[]
+  /** For JSON Lines: the reader's text limit. */
+  readonly maxTextLength?: number
   readonly name: string
 }
 
@@ -42,8 +46,12 @@ const cases = (text: string): Case[] =>
     const path = field("path")
     if (v.tag === "Err" && code?.kind !== "string") throw new Error(`an Err case without a code: ${canonical(v)}`)
     const secrets = field("secrets")
+    const hides = field("hides")
+    const max = field("maxTextLength")
     return {
       secrets: secrets?.kind === "array" ? secrets.items.map((s) => (s.kind === "string" ? s.value : "")) : [],
+      hides: hides?.kind === "array" ? hides.items.map((s) => (s.kind === "string" ? s.value : "")) : [],
+      ...(max?.kind === "number" ? { maxTextLength: Number(max.text) } : {}),
       kind: v.tag as Case["kind"],
       ...(type?.kind === "string" ? { type: type.value } : {}),
       ...(input ? { input } : {}),
@@ -67,6 +75,7 @@ const rejects = (f: () => unknown, c: Case) => {
   } catch (e) {
     expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError || e instanceof HausSyntaxError, String(e)).toBe(true)
     expect(errorCode(e), String(e)).toBe(c.code)
+    checkHides(e, c.hides)
     if (c.path !== undefined) expect(e instanceof HausDecodeError || e instanceof HausRuleRejectedError ? formatPath(e.path) : undefined, String(e)).toBe(c.path)
     return
   }
@@ -125,7 +134,7 @@ describe("JSON Lines (spec §16, \"Streams\")", () => {
   it.each(cases(read("json/lines.cases.haus")))("$name", async (c) => {
     let values: Value[]
     try {
-      values = await collect(fromHausJsonLines([c.json]))
+      values = await collect(fromHausJsonLines([c.json], c.maxTextLength === undefined ? {} : { limits: { maxTextLength: c.maxTextLength } }))
     } catch (e) {
       if (c.kind !== "Err") throw e
       return rejects(() => { throw e }, c)

@@ -5,10 +5,11 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { describe, expect, it } from "vitest"
-import { Schema, Sources, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
+import { quote, Schema, Sources, type Schema as SchemaValue } from "@haus-fmt/haus/internal"
 import { nodeFiles } from "@haus-fmt/haus/node"
 import { backend, moduleFor, optimizeOf, packagesOf, typesFor } from "../src/generate.js"
 import haus from "../src/vite.js"
+import { HOSTILE } from "../../haus/test/hostile-names.js"
 
 const examples = join(import.meta.dirname, "../../../../examples")
 const at = (name: string) => join(examples, name)
@@ -194,6 +195,25 @@ h.parse(engine.User, '{ login: "x" }')
 h.parse(engine.Other, "{ unrelatedField: 1 }")
 console.log(JSON.stringify({ before, after: [origin(engine.Issue), origin(engine.User), origin(engine.Other)], same: same({ ok: true, value }, { ok: true, value: optimized }) }))
 `)).toEqual({ before: ["built ahead", "closures", "none"], after: ["built ahead", "built ahead", "new Function"], same: true })
+  })
+
+  it("names of the schema never become code in the module", async () => {
+    const record = `{ ${HOSTILE.map((k) => `${quote(k)}?: Int`).join(", ")} }`
+    const { root, path } = schemaFile(`// */ ${"`${globalThis.hausInjected=1}`"}\ntype Issue = ${record}\ntype Case = < A ${record} | B >\n`)
+    const b = await backend("plain", none(root), optimizeOf({ optimize: { "src/github.schema.haus": ["Issue", "Case"] } }, root))
+    const { code } = moduleFor(readFileSync(path, "utf8"), path, b, builtRuntime)
+    // A name can end no line and no string: the module has the lines of its generator only, and is ASCII but for the schema's text.
+    expect(code.slice(code.indexOf("prebuilt(schema, "))).toMatch(/^[\x20-\x7e\n]*$/)
+    const data = `{ ${HOSTILE.map((k, i) => `${quote(k)}: ${i}`).join(", ")} }`
+    expect(run(code, `
+const read = (type, text) => {
+  const value = h.parse(engine[type], text)
+  const texts = [value, h.parse(engine[type], text, withCodec({}, "generic"))].map((v) => h.stringify(engine[type], v, { style: "minimised" }))
+  return [origin(engine[type]), texts[0] === texts[1], same({ ok: true, value }, { ok: true, value: h.parse(engine[type], text, withCodec({}, "generic")) })]
+}
+const data = ${JSON.stringify(data)}
+console.log(JSON.stringify({ issue: read("Issue", data), case: read("Case", "A " + data), injected: globalThis.hausInjected ?? "nothing ran" }))
+`)).toEqual({ issue: ["built ahead", true, true], case: ["built ahead", true, true], injected: "nothing ran" })
   })
 
   it("without the option, a module has no generated code", async () => {

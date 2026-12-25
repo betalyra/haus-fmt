@@ -21,16 +21,11 @@
  * Options are checked when they are made (`WriteOptions.make`); an option
  * forged past that is a RangeError.
  */
-import { BACKSLASH, BARE_KEY, codePoints, CR, highSurrogates, isBidiControl, isControl, isLineSeparator, LF, QUOTE, TAB, unpairedSurrogate } from "./chars.js"
+import { BACKSLASH, BARE_KEY, codePoints, CR, highSurrogates, isBidiControl, isControl, isLineSeparator, LF, NEEDS_ESCAPE, QUOTE, TAB, unpairedSurrogate } from "./chars.js"
 import { encodeTooDeep, guardStack, HausEncodeError, type Path } from "./errors.js"
-import { numberLimitIssue } from "./number.js"
-import { longerThan, type Limits } from "./reader.js"
+import { DEFAULT_LIMITS } from "./reader.js"
 import { isContainer, type HRecord, type HVariant, type Value } from "./value.js"
 import { changed, checkUnchanged } from "./written.js"
-
-/** The limits the formatter's walk knows of: none (spec §11). Kept as a structure so the walk stays as it was written. */
-type WriteLimits = Pick<Limits, "maxDepth" | "maxNumberLength" | "maxExponent" | "maxStringLength" | "maxNodes">
-const UNLIMITED: WriteLimits = { maxDepth: Infinity, maxNumberLength: Infinity, maxExponent: Infinity, maxStringLength: Infinity, maxNodes: Infinity }
 
 /**
  * The layouts of spec §11:
@@ -68,6 +63,12 @@ export interface FormatOptions {
   readonly source?: string
   /** Comment spans from `parseDocument`; they are kept in the output. Needs `source`. */
   readonly comments?: readonly (readonly [number, number])[]
+  /**
+   * The most characters written (default 16 Mi, the text limit of readers), in the pretty layout, and in every layout
+   * with a `source`: more is `text-too-long`, as no reader with that limit could read them back (spec §11, "Sizes").
+   * With `stream`, those of each value, from the comma before it to the next. The other layouts write any value whole.
+   */
+  readonly maxTextLength?: number
 }
 
 /**
@@ -78,13 +79,28 @@ export function format(values: readonly Value[], options: FormatOptions = {}): s
   // A value's errors are at `$[i]`, value i of the stream (of one value too).
   if (oneLine(options)) {
     const f = lineFormatter(options, values, (i) => [i])
-    if (values.length === 0) return ""
-    if (values.length === 1 && options.stream !== true) return f.line(values[0]!, [0]) + "\n"
-    return values.map((v, i) => f.line(v, [i]) + ",\n").join("")
+    const lines = values.map((v, i) => f.line(v, [i]))
+    if (options.source !== undefined) checkLines(lines, options)
+    if (lines.length === 1 && options.stream !== true) return `${lines[0]}\n`
+    return lines.map((l) => `${l},\n`).join("")
   }
   const text = formatter(options, values, (i) => [i]).file(values, options.stream === true)
   return text === "" ? "" : text + "\n"
 }
+
+/** Text formatted in a one-line layout has the limit too (`maxTextLength`): of the whole result, or of each item of a stream with the line's end before it. */
+const checkLines = (lines: readonly string[], options: FormatOptions): void => {
+  const max = options.maxTextLength ?? DEFAULT_LIMITS.maxTextLength
+  const commas = lines.length > 1 ? 1 : 0
+  let whole = 0
+  lines.forEach((line, i) => {
+    const length = codePoints(line)
+    if (options.stream === true && length + (i > 0 ? 1 : 0) > max) throw outputTooLong(max, [i])
+    whole += length + commas + 1
+  })
+  if (options.stream !== true && whole > max) throw outputTooLong(max, [])
+}
+const outputTooLong = (max: number, at: Path): HausEncodeError => new HausEncodeError(`the text written is longer than ${max} characters`, at, "text-too-long")
 
 /** Serialize one value (no trailing newline). */
 export function stringify(value: Value, options: FormatOptions = {}): string {
@@ -102,7 +118,7 @@ export const stringifyAt = (value: Value, options: FormatOptions, at: Path): str
  */
 const formatter = (options: FormatOptions, values: readonly Value[], at: (i: number) => Path): Formatter => {
   values.forEach((v, i) => checkUnchanged(v, at(i)))
-  return new Formatter(options, UNLIMITED)
+  return new Formatter(options)
 }
 
 /** The shared formatters of the one-line layouts, without a source (they keep no state between lines). */
@@ -118,8 +134,8 @@ let minimisedFormatter: Formatter | undefined
  */
 const lineFormatter = (options: FormatOptions, values: readonly Value[], at: (i: number) => Path): Formatter => {
   if (wholeOptionIssue("indent", options.indent ?? 2) !== undefined || wholeOptionIssue("width", options.width ?? 80) !== undefined) return formatter(options, values, at)
-  if (options.source !== undefined) return new Formatter(options, UNLIMITED)
-  return options.style === "minimised" ? (minimisedFormatter ??= new Formatter({ style: "minimised" }, UNLIMITED)) : (compactFormatter ??= new Formatter({ style: "compact" }, UNLIMITED))
+  if (options.source !== undefined) return new Formatter(options)
+  return options.style === "minimised" ? (minimisedFormatter ??= new Formatter({ style: "minimised" })) : (compactFormatter ??= new Formatter({ style: "compact" }))
 }
 
 /** Why an indent or width is not one (spec §11): a whole number of at least 0, taken literally (0 means 0). */
@@ -181,8 +197,8 @@ interface EntryList {
   readonly dangling: readonly Span[]
   /** The depth of the entries (spec §7, as written.ts counts it). */
   readonly depth: number
-  /** The top-level values of a file: each is checked on its own, at its index. */
-  readonly top: boolean
+  /** The items of a stream (`stream`), each with a length of its own (`maxTextLength`). */
+  readonly items: boolean
   /** The next entry to write. */
   next: number
   /** Source offset after what was written last, to keep a blank line before the next entry. */
@@ -209,21 +225,21 @@ class Formatter {
   private readonly comments: readonly Span[]
   /** The spacing of a top-level item on one line: compact's, or none (minimised). */
   private readonly spacing: Spacing
-  private readonly limits: WriteLimits
+  /** The most characters written, of the whole text or of each item of a stream; Infinity where any value is written whole. */
+  private readonly maxText: number
 
-  // Where the top-level value being written is (`$`, or `$[i]`), and the values written for it (counted, never limited, spec §11).
+  // Where the top-level value being written is (`$`, or `$[i]`).
   private at: Path = []
-  private nodes = 0
-  /** Nodes written beyond which they are counted all (`overNodes`); Infinity once they have been. */
-  private nodeLimit = 0
+  /** Where in `out` what counts for `maxText` starts: at the last comma of a stream. */
+  private item = 0
 
-  constructor(options: FormatOptions, limits: WriteLimits) {
+  constructor(options: FormatOptions) {
     this.spacing = options.style === "minimised" ? TIGHT : SPACED
     this.step = " ".repeat(wholeOption("indent", options.indent ?? 2))
     this.width = wholeOption("width", options.width ?? 80)
     this.source = options.source
     this.comments = options.source === undefined ? [] : [...(options.comments ?? [])].sort((a, b) => a[0] - b[0])
-    this.limits = limits
+    this.maxText = oneLine(options) && options.source === undefined ? Infinity : options.maxTextLength ?? DEFAULT_LIMITS.maxTextLength
   }
 
   // ── entry points ───────────────────────────────────────────
@@ -233,13 +249,13 @@ class Formatter {
     const stream = asStream || values.length > 1
     const entries = values.map(entryOf)
     const end = this.source?.length ?? 0
-    const list = this.entryList(0, end, entries, "", stream ? "," : "", stream, 0, true)
+    const list = this.entryList(0, end, entries, "", stream ? "," : "", stream, 0, asStream)
     return guardStack(() => this.run({ kind: "entries", list }), encodeTooDeep(), () => values.some(isContainer)).replace(/\n$/, "")
   }
 
   /** Pretty: `v` at indentation 0, its errors under `at`. */
   value(v: Value, at: Path): string {
-    this.begin(v, at)
+    this.at = at
     return guardStack(() => this.run({ kind: "value", value: v, ind: "", used: 0, depth: 0 }), encodeTooDeep(at), () => isContainer(v))
   }
 
@@ -252,61 +268,11 @@ class Formatter {
    * else HausEncodeError `value-changed` at `at`.
    */
   line(v: Value, at: Path): string {
-    this.begin(v, at)
     // The engine's stack overflow is `nesting-too-deep` at the value (spec §7).
     return guardStack(() => this.inline(v, false, Infinity, 0, this.spacing, at)!, encodeTooDeep(at), () => isContainer(v))
   }
 
   // ── checks ─────────────────────────────────────────────────
-
-  /** Start writing a top-level value, its place `at`. */
-  private begin(_root: Value, at: Path): void {
-    this.at = at
-    this.nodes = 0
-    this.nodeLimit = Infinity
-  }
-
-  /** Unreachable without limits: the walk checks none (spec §11). */
-  private fail(): never {
-    throw new HausEncodeError("haus: the writer found a limit broken, but writers have none", this.at, "value-changed")
-  }
-
-  /**
-   * More values written than fit: in a value checked as it is written
-   * (`changedAt`, see `inline`), more than it was built with, so it was
-   * changed (`value-changed`); else unreachable without limits.
-   */
-  private overNodes(changedAt?: Path): number {
-    if (changedAt !== undefined) changed(changedAt)
-    return (this.nodeLimit = Infinity)
-  }
-
-  /** A container as deep as the depth limit: in a value checked as it is written, as deep as it was built (`value-changed`); else unreachable without limits. */
-  private tooDeep(changedAt: Path | undefined): never {
-    return changedAt !== undefined ? changed(changedAt) : this.fail()
-  }
-
-  /** One more value written that is not on one line (`inline` counts its own). */
-  private written(): void {
-    if (++this.nodes > this.nodeLimit) this.overNodes()
-  }
-
-  /** A number, string, byte string or tag over its limit (as written.ts's `checkLeaf`)? Hot: most need one comparison. */
-  private leafOver(v: Value): boolean {
-    const max = this.limits.maxStringLength
-    switch (v.kind) {
-      case "number":
-        return (v.text.length > this.limits.maxNumberLength || v.text.includes("e")) && numberLimitIssue(v.text, this.limits) !== undefined
-      case "string":
-        return longerThan(v.value, max)
-      case "bytes":
-        return v.bytes.length * 2 > max
-      case "variant":
-        return v.tag.length > max
-      default:
-        return false
-    }
-  }
 
   // ── single line ────────────────────────────────────────────
 
@@ -314,8 +280,7 @@ class Formatter {
    * `v` (at `depth`) on one line, or undefined if it is longer than
    * `budget`. Pretty: also undefined if it can't be written on one line
    * there (a block string, a non-empty record or array). Iterative, like
-   * `run`. Checks every value it writes; their count is added to `nodes`
-   * only if the line is written.
+   * `run`.
    *
    * `unchanged`: `v` is a value to check as it is written, its errors at this
    * path. A container must still be the value that was built: the walk stops
@@ -328,10 +293,9 @@ class Formatter {
     // Pretty: a non-empty record is always broken over lines.
     if (pretty && v.kind === "record" && v.fields.size > 0) return undefined
     const { comma, colon } = spacing
-    const { maxStringLength, maxNumberLength } = this.limits
     // Checked as written (a scalar is always the value that was built): bounded by its size and depth.
     const changedAt = unchanged !== undefined && isContainer(v) ? unchanged : undefined
-    const maxDepth = changedAt !== undefined ? v.depth : this.limits.maxDepth
+    const maxDepth = changedAt !== undefined ? v.depth : Infinity
     let out = ""
     // The width is in code points: `out.length` less the high surrogates in
     // `out`. Those are counted only once the length is over the budget, each
@@ -340,17 +304,16 @@ class Formatter {
     let counted = 0
     // Pretty: inside an inline array, only scalars (no records or arrays) may appear.
     let inArray = 0
-    // Values written on this line, and how many more fit before `nodeLimit` (checked: `v`'s size).
+    // Values written on this line; checked: at most `v`'s size.
     let nodes = 0
-    let room = changedAt !== undefined ? v.size : this.nodeLimit - this.nodes
+    const room = changedAt !== undefined ? v.size : Infinity
     const work: Pending[] = [v]
     while (work.length > 0) {
       const x = work.pop()!
       if (typeof x === "string") out += x
       else switch (x.kind) {
         case "string":
-          if (++nodes > room) room = this.overNodes(changedAt)
-          if (longerThan(x.value, maxStringLength)) this.fail()
+          if (++nodes > room) changed(changedAt!)
           if (pretty && x.value.includes("\n")) return undefined
           out += this.basicString(x)
           break
@@ -358,7 +321,6 @@ class Formatter {
           const next = x.fields.next()
           if (!next.done) {
             const [k, value] = next.value
-            if (k.length > maxStringLength && longerThan(k, maxStringLength)) this.fail()
             out += x.first ? writtenKey(k) + colon : comma + writtenKey(k) + colon
             x.first = false
             work.push(x, value)
@@ -366,9 +328,7 @@ class Formatter {
           break
         }
         case "number":
-          if (++nodes > room) room = this.overNodes(changedAt)
-          // Most numbers are short and have no exponent: nothing to check (as written.ts's `checkLeaf`).
-          if ((x.text.length > maxNumberLength || x.text.includes("e")) && numberLimitIssue(x.text, this.limits) !== undefined) this.fail()
+          if (++nodes > room) changed(changedAt!)
           out += this.number(x)
           break
         case "close":
@@ -377,13 +337,12 @@ class Formatter {
           if (x.array) inArray--
           break
         case "bytes":
-          if (++nodes > room) room = this.overNodes(changedAt)
-          if (x.bytes.length * 2 > maxStringLength) this.fail()
+          if (++nodes > room) changed(changedAt!)
           out += this.bytes(x)
           break
         case "array":
-          if (++nodes > room) room = this.overNodes(changedAt)
-          if (depth >= maxDepth) this.tooDeep(changedAt)
+          if (++nodes > room) changed(changedAt!)
+          if (depth >= maxDepth) changed(changedAt!)
           if (pretty && inArray > 0) return undefined // pretty: nested arrays (even empty) are not scalars
           if (x.items.length === 0) out += "[]"
           else {
@@ -394,8 +353,8 @@ class Formatter {
           }
           break
         case "record":
-          if (++nodes > room) room = this.overNodes(changedAt)
-          if (depth >= maxDepth) this.tooDeep(changedAt)
+          if (++nodes > room) changed(changedAt!)
+          if (depth >= maxDepth) changed(changedAt!)
           if (pretty && (inArray > 0 || x.fields.size > 0)) return undefined // pretty: no records inside arrays; non-empty records break
           if (x.fields.size === 0) out += "{}"
           else {
@@ -405,13 +364,12 @@ class Formatter {
           }
           break
         case "variant": {
-          if (++nodes > room) room = this.overNodes(changedAt)
+          if (++nodes > room) changed(changedAt!)
           const args = x.args
           const first = args[0]
-          if (x.tag.length > maxStringLength) this.fail()
           out += x.tag
           if (args.length === 0) break
-          if (depth >= maxDepth) this.tooDeep(changedAt)
+          if (depth >= maxDepth) changed(changedAt!)
           // `Tag { … }` is one level, the record's (spec §7): the record is next, at this depth.
           if (args.length === 1 && first!.kind === "record") {
             out += spacing.tag
@@ -433,7 +391,6 @@ class Formatter {
     }
     // Fewer values than it was built with: a part was removed.
     if (changedAt !== undefined && nodes !== v.size) changed(changedAt)
-    this.nodes += nodes
     return out
   }
 
@@ -443,7 +400,19 @@ class Formatter {
   private run(task: Task): string {
     const out: string[] = []
     const tasks: Task[] = [task]
+    // The UTF-16 units of `out[item..counted]`.
+    let [units, counted] = [0, 0]
+    this.item = 0
+    const checkLength = (): void => {
+      if (counted < this.item) [units, counted] = [0, this.item]
+      for (; counted < out.length; counted++) units += out[counted]!.length
+      if (units <= this.maxText) return
+      let length = 0
+      for (let i = this.item; i < out.length; i++) length += codePoints(out[i]!)
+      if (length > this.maxText) throw outputTooLong(this.maxText, this.at)
+    }
     while (tasks.length > 0) {
+      checkLength()
       const t = tasks.pop()!
       switch (t.kind) {
         case "text":
@@ -460,12 +429,19 @@ class Formatter {
           const e = list.entries[index]!
           const trailing = list.trailing[index]!
           const multiline = list.blankAfterMultiline && out.slice(mark).some((s) => s.includes("\n"))
-          out.push(`${list.sep}${trailing.length ? " " + trailing.map((c) => this.text(c)).join(" ") : ""}\n`)
+          const after = `${trailing.length ? " " + trailing.map((c) => this.text(c)).join(" ") : ""}\n`
+          if (list.items) {
+            checkLength()
+            out.push(list.sep)
+            this.item = out.length
+            out.push(after)
+          } else out.push(list.sep + after)
           list.cursor = trailing.at(-1)?.[1] ?? e.end
           list.prevMultiline = multiline
         }
       }
     }
+    checkLength()
     return out.join("")
   }
 
@@ -481,9 +457,6 @@ class Formatter {
       const flat = this.inline(v, true, this.width - used, depth)
       if (flat !== undefined) return void out.push(flat)
     }
-    // Not on one line: the value is checked here, its entries as they are written.
-    this.written()
-    if (leaf || v.kind === "variant" ? this.leafOver(v) : depth >= this.limits.maxDepth) this.fail()
     switch (v.kind) {
       case "number":
         return void out.push(this.number(v))
@@ -499,10 +472,8 @@ class Formatter {
         const [first] = v.args
         out.push(v.tag)
         if (v.args.length === 0) return
-        if (depth >= this.limits.maxDepth) this.fail()
         if (v.args.length === 1 && first?.kind === "record") {
-          // `Tag { … }` is one level, the record's (spec §7); the record is a value written.
-          this.written()
+          // `Tag { … }` is one level, the record's (spec §7).
           out.push(" ")
           // In `Tag({ … })`, comments between the parentheses and the braces move inside the braces.
           return this.record(first, ind, depth + 1, out, tasks, this.argsSpan(v) ?? inside(first))
@@ -514,10 +485,8 @@ class Formatter {
 
   /** `r` broken over lines, its entries at `depth`; `span` is where its comments are (default: between its braces). */
   private record(r: HRecord, ind: string, depth: number, out: string[], tasks: Task[], span: Span | undefined = inside(r)): void {
-    const max = this.limits.maxStringLength
     const entries: Entry[] = []
     for (const [k, v] of r.fields) {
-      if (k.length > max && longerThan(k, max)) this.fail()
       // A bare key is ASCII: its width is its length.
       const bare = BARE_KEY.test(k)
       const prefix = `${bare ? k : escaped(k)}: `
@@ -538,7 +507,7 @@ class Formatter {
   /**
    * Entries at indentation `ind` (and `depth`), each to be written on its
    * own line(s) ending in "\n", with the comments in [from, to) placed next
-   * to them. `top`: the top-level values of a file.
+   * to them. `items`: the items of a stream.
    */
   private entryList(
     from: number | undefined,
@@ -548,13 +517,13 @@ class Formatter {
     sep: string,
     blankAfterMultiline: boolean,
     depth: number,
-    top: boolean,
+    items: boolean,
   ): EntryList {
     const src = this.source
     if (src === undefined || from === undefined || to === undefined || this.comments.length === 0) {
       // No comments to place: every entry shares one empty list.
       const none = new Array<readonly Span[]>(entries.length).fill(NO_SPANS)
-      return { entries, ind, sep, blankAfterMultiline, depth, top, leading: none, trailing: none, dangling: NO_SPANS, next: 0, cursor: from, first: true, prevMultiline: false }
+      return { entries, ind, sep, blankAfterMultiline, depth, items, leading: none, trailing: none, dangling: NO_SPANS, next: 0, cursor: from, first: true, prevMultiline: false }
     }
     const leading: Span[][] = entries.map(() => [])
     const trailing: Span[][] = entries.map(() => [])
@@ -584,7 +553,7 @@ class Formatter {
       else if (next >= 0) leading[next]!.push(c)
       else dangling.push(c)
     }
-    return { entries, ind, sep, blankAfterMultiline, depth, top, leading, trailing, dangling, next: 0, cursor: from, first: true, prevMultiline: false }
+    return { entries, ind, sep, blankAfterMultiline, depth, items, leading, trailing, dangling, next: 0, cursor: from, first: true, prevMultiline: false }
   }
 
   /** Write the next entry of `list` (its leading comments, then the entry), or the comments after the last one. */
@@ -598,8 +567,7 @@ class Formatter {
         list.cursor = c[1]
       }
       const e = entries[i]!
-      // A top-level value of a file: checked on its own, its errors at its index.
-      if (list.top) this.begin(e.value, [i])
+      if (list.items) this.at = [i]
       this.startLine(list, e.start, out)
       out.push(ind + e.prefix)
       tasks.push(
@@ -792,9 +760,6 @@ export function escaped(s: string): string {
   }
   return chunk === 0 ? `"${s}"` : `${out}${s.slice(chunk)}"`
 }
-
-/** A character `quote` escapes: `"`, `\`, control characters (C0, DEL, C1), separators, bidirectional controls. */
-const NEEDS_ESCAPE = /["\\\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
 
 /** The escape of a character that `quote` doesn't write raw. */
 const escapeOf = (c: number): string =>

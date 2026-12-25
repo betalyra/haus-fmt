@@ -6,7 +6,8 @@
  * entry points the rest of the package uses (whole files, stream items,
  * values inside schema files, number literals). Also the limits (spec §7).
  */
-import { limitsError, START, type Origin } from "./errors.js"
+import { codePoints, unpairedSurrogate } from "./chars.js"
+import { checkWellFormed, HausSyntaxError, limitsError, locate, START, type Origin } from "./errors.js"
 import { ARGS, ARRAY, BYTES, CLOSE_ARGS, CLOSE_ARRAY, DEFAULT_LIMITS, NUMBER, PAYLOAD_RECORD, Reader, RECORD, STRING, type Limits } from "./reader.js"
 import { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HRecord, type Value } from "./value.js"
 
@@ -69,10 +70,28 @@ export const withDefaults = (limits: Partial<Limits>): Limits => {
     maxDepth: limits.maxDepth ?? DEFAULT_LIMITS.maxDepth,
     maxNumberLength: limits.maxNumberLength ?? DEFAULT_LIMITS.maxNumberLength,
     maxExponent: limits.maxExponent ?? DEFAULT_LIMITS.maxExponent,
-    maxStringLength: limits.maxStringLength ?? DEFAULT_LIMITS.maxStringLength,
-    maxNodes: limits.maxNodes ?? DEFAULT_LIMITS.maxNodes,
+    maxTextLength: limits.maxTextLength ?? DEFAULT_LIMITS.maxTextLength,
   }
 }
+
+/**
+ * A text given as a string, before it is parsed (spec §7.2): at most
+ * `maxTextLength` characters, a byte order mark at its start not counted, else
+ * `text-too-long` at its first one; and no unpaired surrogate, which has no
+ * UTF-8 form: `invalid-utf8` at the first, unless more characters than the
+ * limit stand before it.
+ */
+export const checkText = (text: string, { maxTextLength }: Pick<Limits, "maxTextLength">, origin: Origin = START): void => {
+  const start = origin.offset === 0 && text.charCodeAt(0) === 0xfeff ? 1 : 0
+  if (text.length - start > maxTextLength) {
+    const unpaired = unpairedSurrogate(text)
+    if (codePoints(unpaired < 0 ? text : text.slice(0, unpaired)) - start > maxTextLength) throw textTooLong(maxTextLength, locate(text, start, origin))
+  }
+  checkWellFormed(text, origin)
+}
+
+export const textTooLong = (max: number, at: Origin): HausSyntaxError =>
+  new HausSyntaxError(`text longer than ${max} characters`, at.offset, at.line, at.column, "text-too-long")
 
 // ── the Value tree ───────────────────────────────────────────
 

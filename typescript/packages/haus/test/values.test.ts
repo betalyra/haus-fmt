@@ -7,13 +7,20 @@
 import { describe, expect, it } from "vitest"
 import * as haus from "../src/haus.js"
 import { Result, Value, type HausError } from "../src/haus.js"
-import { arr, format, num, parse, rec, str, stringify, variant, type HRecord } from "../src/index.js"
+import { arr, canonical, format, num, parse, rec, str, stringify, variant, type HRecord } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { withCodec } from "../src/codegen.js"
+import { cpuSeconds } from "./cpu.js"
 
 /** The code of a failed Result (or "ok"). */
 const codeOf = (r: Result<unknown, HausError>): string | undefined => (r._tag === "Failure" ? r.failure.code ?? "config" : "ok")
 
+/** The characters of the canonical form of `doubling(n)`, `[…]` around two of the one before. */
+const canonicalLength = (n: number): number => (n === 0 ? canonical(okValue(doubling(0))).length : 2 * canonicalLength(n - 1) + 3)
+const okValue = (r: Result<haus.Value, unknown>): haus.Value => {
+  if (r._tag !== "Success") throw new Error("expected a value")
+  return r.success
+}
 /** x0 = [], x(n+1) = [xn, xn]: size 2^(n+1) - 1, n + 1 levels. */
 const doubling = (n: number): Result<haus.HArray, haus.HausEncodeError> => {
   let x: Result<haus.HArray, haus.HausEncodeError> = Value.array([])
@@ -37,11 +44,16 @@ describe("constructors check what they are given, with the code of the mistake (
 
   it("the default limits of spec §7, each one past them", () => {
     const max = 16 * 1024 * 1024
-    expect(codeOf(Value.string("x".repeat(max + 1)))).toBe("string-too-long")
-    expect(codeOf(Value.string("x".repeat(max)))).toBe("ok")
-    expect(codeOf(Value.bytes(new Uint8Array(max / 2 + 1)))).toBe("string-too-long")
-    expect(codeOf(Value.record({ ["k".repeat(max + 1)]: num(1) }))).toBe("key-too-long")
-    expect(codeOf(Value.variant("T".repeat(max + 1)))).toBe("tag-too-long")
+    // The length is that of the canonical form, and 2 (spec §7.2): two quotes here, `x""` for bytes, `{:1}` for a record.
+    expect(codeOf(Value.string("x".repeat(max - 4)))).toBe("ok")
+    expect(codeOf(Value.string("x".repeat(max - 3)))).toBe("text-too-long")
+    expect(codeOf(Value.string("\n".repeat(max / 2 - 1)))).toBe("text-too-long")
+    expect(codeOf(Value.bytes(new Uint8Array(max / 2 - 3)))).toBe("ok")
+    expect(codeOf(Value.bytes(new Uint8Array(max / 2 - 2)))).toBe("text-too-long")
+    expect(codeOf(Value.record({ ["k".repeat(max - 6)]: num(1) }))).toBe("ok")
+    expect(codeOf(Value.record({ ["k".repeat(max - 5)]: num(1) }))).toBe("text-too-long")
+    expect(codeOf(Value.variant("T".repeat(max - 2)))).toBe("ok")
+    expect(codeOf(Value.variant("T".repeat(max - 1)))).toBe("text-too-long")
     expect(codeOf(Value.number(`1${"0".repeat(1000)}`))).toBe("number-too-long")
     expect(codeOf(Value.number(`1${"0".repeat(999)}`))).toBe("ok")
     expect(codeOf(Value.number(`0x${"f".repeat(840)}`))).toBe("number-too-long")
@@ -75,25 +87,24 @@ describe("constructors check what they are given, with the code of the mistake (
       }
     }
     const n = 4 * 1024 * 1024
-    const start = performance.now()
-    for (const text of [`0x${"f".repeat(n)}`, `-0x${"f_".repeat(n / 2)}f`, `0b${"1".repeat(n)}`]) expect(codeOf(Value.number(text))).toBe("number-too-long")
-    // Converting the first alone took over 1.5 s.
-    expect(performance.now() - start).toBeLessThan(1000)
+    const long = [`0x${"f".repeat(n)}`, `-0x${"f_".repeat(n / 2)}f`, `0b${"1".repeat(n)}`]
+    // Converting the first alone takes over 1.5 s.
+    expect(cpuSeconds(() => expect(long.map((text) => codeOf(Value.number(text)))).toEqual(long.map(() => "number-too-long")))).toBeLessThan(1)
     // Not a number at all, however long.
     for (const text of [`0x${"f".repeat(n)}g`, `0x${"f".repeat(n)}_`, `0x_${"f".repeat(n)}`, `0b${"1".repeat(n)}2`]) expect(codeOf(Value.number(text))).toBe("invalid-number")
   })
 
-  it("too-many-nodes where a value whose parts share each other is built", () => {
-    // Size 2^26 - 1 is within 64 Mi; the next array, 2^27 - 1, is refused where it is built.
-    const x25 = doubling(25)
-    expect(x25._tag === "Success" && x25.success.size).toBe(2 ** 26 - 1)
-    expect(codeOf(doubling(26))).toBe("too-many-nodes")
+  it("text-too-long where a value whose parts share each other is built", () => {
+    // `[x,x]` has twice the characters of x, and 3.
+    const x21 = doubling(21)
+    expect(x21._tag === "Success" && x21.success.textLength).toBe(canonicalLength(21) + 2)
+    expect(codeOf(doubling(22))).toBe("text-too-long")
   })
 
   it("a part's failure is the container's", () => {
     expect(codeOf(Value.record({ a: Value.array([Value.variant("x")]) }))).toBe("invalid-tag")
     const ok = Value.record({ id: Value.number(1), status: Value.variant("Paid") })
-    expect(ok._tag === "Success" && haus.stringify(ok.success, { style: "compact" })).toBe("{ id: 1, status: Paid }")
+    expect(Result.flatMap(ok, (v) => haus.stringify(v, { style: "compact" }))).toEqual(Result.succeed("{ id: 1, status: Paid }"))
   })
 })
 
@@ -124,8 +135,7 @@ describe("what takes a value is total (spec §11, §12)", () => {
     expect(deep._tag).toBe("Success")
     const v = (deep as haus.Success<haus.Value>).success
     for (const style of ["pretty", "compact", "minimised"] as const) {
-      const text = haus.stringify(v, { style })
-      const back = haus.parse(text)
+      const back = Result.flatMap(haus.stringify(v, { style }), (text) => haus.parse(text))
       expect(back._tag === "Success" && haus.equals(back.success, v)).toBe(true)
     }
     expect(haus.canonical(v)).toHaveLength(1000 + 2 * 255)
@@ -139,7 +149,16 @@ describe("what takes a value is total (spec §11, §12)", () => {
     expect(codeOf(haus.WriteOptions.make({ indent: -1 }))).toBe("config")
     expect(codeOf(haus.WriteOptions.make({ width: 1.5 }))).toBe("config")
     const o = haus.WriteOptions.make({ indent: 4 })
-    expect(o._tag === "Success" && haus.stringify(rec({ a: arr([num(1), num(2)]) }), o.success)).toBe("{\n    a: [1, 2],\n}")
+    expect(Result.flatMap(o, (options) => haus.stringify(rec({ a: arr([num(1), num(2)]) }), options))).toEqual(Result.succeed("{\n    a: [1, 2],\n}"))
+  })
+
+  it("pretty text over the text limit is a failure, and formatted text in every layout (spec §11, Sizes)", () => {
+    const v = arr([arr([arr([num(1)])])])
+    expect(codeOf(haus.stringify(v, { maxTextLength: 3 }))).toBe("text-too-long")
+    expect(codeOf(haus.format([v, v], { maxTextLength: 3 }))).toBe("text-too-long")
+    expect(haus.stringify(v, { style: "compact", maxTextLength: 3 })).toEqual(Result.succeed("[[[1]]]"))
+    for (const style of ["pretty", "compact", "minimised"] as const) expect(codeOf(haus.formatText("[[[1]]]", { style, maxTextLength: 3 }))).toBe("text-too-long")
+    expect(codeOf(haus.formatText("[[[1", { maxTextLength: 3 }))).toBe("unclosed-bracket")
   })
 })
 
@@ -228,14 +247,14 @@ describe("encoding the program's objects (spec §7, §15)", () => {
   type Nest = readonly Nest[]
   const Nest: h.Schema<Nest> = h.Recursive<Nest>("Nest", (self) => h.Array(self))
 
-  it("objects that share each other: the value shares them too, and too-many-nodes at $", () => {
+  it("objects that share each other: the value shares them too, and text-too-long at $", () => {
     let x: Nest = []
     for (let i = 0; i < 20; i++) x = [x, x]
     const v = h.encode(Nest, x)
     expect(v.size).toBe(2 ** 21 - 1)
     let y: Nest = []
     for (let i = 0; i < 26; i++) y = [y, y]
-    expect(() => h.encode(Nest, y)).toThrow(expect.objectContaining({ code: "too-many-nodes", path: [] }))
+    expect(() => h.encode(Nest, y)).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
   })
 
   it("an object that contains itself: cyclic-value", () => {
@@ -244,24 +263,25 @@ describe("encoding the program's objects (spec §7, §15)", () => {
     expect(() => h.encode(Nest, loop)).toThrow(expect.objectContaining({ code: "cyclic-value" }))
   })
 
-  it("strings within the string limit: string-too-long", () => {
-    expect(() => h.encode(h.String, "abcde", { maxStringLength: 4 })).toThrow(expect.objectContaining({ code: "string-too-long" }))
-    expect(() => h.encode(h.Map(h.Int32), new Map([["abcde", 1]]), { maxStringLength: 4 })).toThrow(expect.objectContaining({ code: "key-too-long" }))
-    expect(() => h.encode(h.Bytes, new Uint8Array(3), { maxStringLength: 4 })).toThrow(expect.objectContaining({ code: "string-too-long" }))
-    expect(h.encode(h.Bytes, new Uint8Array(2), { maxStringLength: 4 }).kind).toBe("bytes")
+  it("within the text limit, on the canonical form and 2 characters: text-too-long", () => {
+    expect(h.encode(h.String, "abcd", { maxTextLength: 8 }).kind).toBe("string")
+    expect(() => h.encode(h.String, "abcde", { maxTextLength: 8 })).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
+    expect(() => h.encode(h.Map(h.Int32), new Map([["abcde", 1]]), { maxTextLength: 10 })).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
+    expect(h.encode(h.Bytes, new Uint8Array(2), { maxTextLength: 9 }).kind).toBe("bytes")
+    expect(() => h.encode(h.Bytes, new Uint8Array(2), { maxTextLength: 8 })).toThrow(expect.objectContaining({ code: "text-too-long" }))
   })
 
-  it("every writer path checks them too: a map's keys, strings and bytes (spec §7)", () => {
+  it("every writer path checks it too", () => {
     const Doc = h.Record({ m: h.Map(h.Int32), s: h.String, b: h.Bytes })
     const ok = { m: new Map([["abcd", 1]]), s: "abcd", b: new Uint8Array(2) }
+    const canonical = '{b:x"0000",m:{abcd:1},s:"abcd"}'
     // The compact and minimised writers: the generic path, the compiled closures and the generated code.
     for (const choice of ["generic", "closures", "generated"] as const) {
       for (const style of ["compact", "minimised"] as const) {
-        const four = withCodec({ maxStringLength: 4, style }, choice)
-        expect(h.stringify(Doc, ok, four), `${choice} ${style}`).toBe(style === "compact" ? `{ m: { abcd: 1 }, s: "abcd", b: x"0000" }` : `{m:{abcd:1},s:"abcd",b:x"0000"}`)
-        expect(() => h.stringify(Doc, { ...ok, m: new Map([["abcde", 1]]) }, four), `${choice} ${style}`).toThrow(expect.objectContaining({ code: "key-too-long", path: ["m"] }))
-        expect(() => h.stringify(Doc, { ...ok, s: "abcde" }, four), `${choice} ${style}`).toThrow(expect.objectContaining({ code: "string-too-long" }))
-        expect(() => h.stringify(Doc, { ...ok, b: new Uint8Array(3) }, four), `${choice} ${style}`).toThrow(expect.objectContaining({ code: "string-too-long" }))
+        const within = withCodec({ maxTextLength: canonical.length + 2, style }, choice)
+        expect(h.stringify(Doc, ok, within), `${choice} ${style}`).toBe(style === "compact" ? `{ m: { abcd: 1 }, s: "abcd", b: x"0000" }` : `{m:{abcd:1},s:"abcd",b:x"0000"}`)
+        const below = withCodec({ maxTextLength: canonical.length + 1, style }, choice)
+        expect(() => h.stringify(Doc, ok, below), `${choice} ${style}`).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
       }
     }
   })

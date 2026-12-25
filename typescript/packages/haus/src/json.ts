@@ -9,12 +9,12 @@
  * Schema-based JSON with a schema type (§16.3) is in json-schema-based.ts,
  * and in `h.toJson` / `h.fromJson` for schemas.
  */
-import { hex4, isBidiControl, quoteText, TAG } from "./chars.js"
-import { checkWellFormed, decodeErrorAt, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
+import { codePoints, hex4, isBidiControl, quoteText, TAG } from "./chars.js"
+import { decodeErrorAt, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
 import { toHex } from "./format.js"
 import { isNormalizedNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
-import { checkLimits, longerThan, MAX_DEPTH, MAX_SUPPORTED_DEPTH, withDefaults, type Limits } from "./parser.js"
+import { checkLimits, checkText, DEFAULT_LIMITS, MAX_DEPTH, MAX_SUPPORTED_DEPTH, withDefaults, type Limits } from "./parser.js"
 import { texts, type ChunkSource } from "./stream.js"
 import { isContainer, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type Value } from "./value.js"
 import { checkUnchanged } from "./written.js"
@@ -274,7 +274,6 @@ class Reader {
         this.pos++
       }
     }
-    if (longerThan(out, this.limits.maxStringLength)) this.fail("string-too-long", `string longer than ${this.limits.maxStringLength} characters`, open)
     return out
   }
 
@@ -325,7 +324,7 @@ class Reader {
  * controls in strings are errors, as in self-describing JSON (§16).
  */
 export const readJson = (text: string, limits: Limits, origin: Origin = START, rejectControls = false): Json => {
-  checkWellFormed(text, origin)
+  checkText(text, limits, origin)
   // A leading byte order mark is ignored, as in haus (spec §4).
   if (origin.offset === 0 && text.charCodeAt(0) === 0xfeff) return new Reader(text.slice(1), limits, { offset: 1, line: 1, column: 2 }, rejectControls).document()
   return new Reader(text, limits, origin, rejectControls).document()
@@ -358,25 +357,14 @@ export const jsonDepth = (maxDepth: number): number => 4 * maxDepth + 1
 /** How deeply self-describing JSON may nest for `maxDepth` haus levels: `jsonDepth`, and one more for the envelope. */
 export const hausJsonDepth = (maxDepth: number): number => jsonDepth(maxDepth) + 1
 
-/**
- * The JSON reader's limits for JSON text that is read as a haus value within
- * `limits`, its nesting limited to `maxDepth` JSON levels. Lengths count on
- * the resulting value, not on the JSON text (spec §16, Limits): a JSON string
- * may become a string, a key, a tag, a number (`"19.90"`, `{"_num": …}`) or
- * bytes (base64, `_bytes`), each with its own count, so the reader doesn't
- * count strings and the conversion to the value does. Number tokens are
- * limited as written, by the reader.
- */
-const textLimits = (limits: Limits, maxDepth: number): Limits => ({ ...limits, maxDepth, maxStringLength: Infinity })
+/** `limits` for reading the schema-based JSON text of values within them (see `jsonDepth`). */
+export const jsonTextLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: jsonDepth(limits.maxDepth) })
 
-/** `limits` for reading the schema-based JSON text of values within them (see `jsonDepth`, `textLimits`). */
-export const jsonTextLimits = (limits: Limits): Limits => textLimits(limits, jsonDepth(limits.maxDepth))
+/** `limits` for reading the self-describing JSON text of values within them (see `hausJsonDepth`). */
+const hausJsonTextLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: hausJsonDepth(limits.maxDepth) })
 
-/** `limits` for reading the self-describing JSON text of values within them (see `hausJsonDepth`, `textLimits`). */
-const hausJsonTextLimits = (limits: Limits): Limits => textLimits(limits, hausJsonDepth(limits.maxDepth))
 
-/** `limits` for reading JSON text to import as values within them (see `textLimits`). */
-const importTextLimits = (limits: Limits): Limits => textLimits(limits, limits.maxDepth)
+
 
 // ── writing ──────────────────────────────────────────────────
 
@@ -543,19 +531,8 @@ export const numberOfJson = (n: JsonNumber, limits: Limits, place: Place) => {
   return uncheckedNum(normalizeJsonNumber(n.text))
 }
 
-/** A member name as a record key, checked against the string limit (spec §7: it counts keys too). */
-export const keyOfJson = (k: string, limits: Limits, place: Place): string => {
-  if (longerThan(k, limits.maxStringLength)) throw new HausDecodeError(`key longer than ${limits.maxStringLength} characters`, place.path(), "key-too-long")
-  return k
-}
-
-/** A tag name within the string limit (spec §7: it counts tags too): undefined, or why not. */
-export const tagLengthIssue = (tag: string, limits: Limits): Problem | undefined =>
-  tag.length > limits.maxStringLength ? { code: "tag-too-long", reason: `tag longer than ${limits.maxStringLength} characters` } : undefined
-
-/** A JSON string as a haus string, checked against the limits (a parsed one is within them already). */
-export const stringOfJson = (s: string, limits: Limits, place: Place) => {
-  if (longerThan(s, limits.maxStringLength)) throw new HausDecodeError(`string longer than ${limits.maxStringLength} characters`, place.path(), "string-too-long")
+/** A JSON string as a haus string. */
+export const stringOfJson = (s: string, place: Place) => {
   if (LONE_SURROGATE.test(s)) throw new HausDecodeError("a string with an unpaired surrogate", place.path(), "unpaired-surrogate")
   return uncheckedStr(s)
 }
@@ -574,12 +551,12 @@ export const isNested = (j: Json): boolean => Array.isArray(j) || isJsonObject(j
 const importedHere = (j: Json, limits: Limits, depth: number, place: Place, places: JsonPlaces | undefined): Value => {
   if (j === null) return uncheckedVariant("None")
   if (j === true || j === false) return uncheckedVariant(j ? "True" : "False")
-  if (typeof j === "string") return stringOfJson(j, limits, place)
+  if (typeof j === "string") return stringOfJson(j, place)
   if (j instanceof JsonNumber) return numberOfJson(j, limits, place)
   if (depth >= limits.maxDepth) throw new HausDecodeError(`nesting deeper than ${limits.maxDepth} levels`, place.path(), "nesting-too-deep")
   if (Array.isArray(j)) return uncheckedArr(j.map((x, i) => imported(x, limits, depth + 1, place.child(i), places)))
   if (typeof j !== "object") throw new HausDecodeError(`not a JSON value: ${typeof j}`, place.path(), "type-mismatch")
-  return uncheckedRec(new Map(Object.keys(j).map((k) => [keyOfJson(k, limits, place.child(k)), imported((j as JsonObject)[k]!, limits, depth + 1, place.child(k), places)])))
+  return uncheckedRec(new Map(Object.keys(j).map((k) => [k, imported((j as JsonObject)[k]!, limits, depth + 1, place.child(k), places)])))
 }
 
 /**
@@ -598,7 +575,7 @@ export const importedValue = (j: Json, limits: Limits, place: Place, places?: Js
  */
 export const importJson = (text: string, limits: Partial<Limits> = {}): Value => {
   const l = withDefaults(limits)
-  return importedValue(readJson(text, importTextLimits(l)), l, Place.root())
+  return importedValue(readJson(text, l), l, Place.root())
 }
 
 /** `importJson` for a JSON value that is already parsed. */
@@ -658,7 +635,7 @@ export const valueOfHausJson = (json: Json, limits: Limits, place: Place, places
       if (!payload && depth >= limits.maxDepth) fail(`nesting deeper than ${limits.maxDepth} levels`, at, "nesting-too-deep")
     }
     const inner = payload ? depth : depth + 1
-    if (typeof j === "string") return stringOfJson(j, limits, at)
+    if (typeof j === "string") return stringOfJson(j, at)
     if (Array.isArray(j)) {
       open()
       return uncheckedArr(j.map((x, i) => read(x, inner, at.child(i), false)))
@@ -675,7 +652,6 @@ export const valueOfHausJson = (json: Json, limits: Limits, place: Place, places
     if (only("_bytes")) {
       const hex = j["_bytes"]
       if (typeof hex !== "string" || !LOWER_HEX.test(hex)) return fail(`"_bytes" must be two lowercase hex digits per byte`, at.child("_bytes"), "haus-json-bytes")
-      if (hex.length > limits.maxStringLength) fail(`byte string longer than ${limits.maxStringLength} characters`, at.child("_bytes"), "string-too-long")
       const out = new Uint8Array(hex.length / 2)
       for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16)
       return uncheckedBytes(out)
@@ -685,7 +661,7 @@ export const valueOfHausJson = (json: Json, limits: Limits, place: Place, places
       const members = at.child("_rec")
       if (!isJsonObject(fields)) return fail(`"_rec" must be an object`, members)
       open()
-      return uncheckedRec(new Map(Object.keys(fields).map((k) => [keyOfJson(k, limits, members.child(k)), read(fields[k]!, inner, members.child(k), false)] as const)))
+      return uncheckedRec(new Map(Object.keys(fields).map((k) => [k, read(fields[k]!, inner, members.child(k), false)] as const)))
     }
     if (only("_tag") || only("_tag", "_args")) {
       const tag = j["_tag"]
@@ -693,8 +669,6 @@ export const valueOfHausJson = (json: Json, limits: Limits, place: Place, places
       if (typeof tag !== "string" || !TAG.test(tag)) {
         return fail(typeof tag === "string" ? `"_tag" must be a tag name ([A-Z][A-Za-z0-9_]*)` : `"_tag" must be a string, found ${describeJson(tag!)}`, at, "invalid-tag")
       }
-      const tagIssue = tagLengthIssue(tag, limits)
-      if (tagIssue !== undefined) fail(tagIssue.reason, at, tagIssue.code)
       if (!Object.hasOwn(j, "_args")) return uncheckedVariant(tag)
       const args = j["_args"]!
       const items = at.child("_args")
@@ -763,10 +737,7 @@ export const fromHausJson = (text: string, limits: Partial<Limits> = {}): Value 
 // ── JSON Lines (spec §16: a stream is one JSON text per value) ─
 
 export interface JsonLinesOptions {
-  /**
-   * Limits per value (spec §7); unspecified ones use the defaults. A line
-   * has no length limit of its own (§16): its value has these.
-   */
+  /** Limits per line (spec §7, §16); unspecified ones use the defaults. `maxTextLength` counts a line without its end. */
   readonly limits?: Partial<Limits>
   /**
    * Require a line feed after the last value. A stream that ends without one
@@ -787,19 +758,25 @@ export async function* readLines<T>(
   read: (text: string, origin: Origin, index: number) => T,
 ): AsyncGenerator<T, void, undefined> {
   let pending: string[] = []
+  /** The characters in `pending`. */
+  let held = 0
   let origin: Origin = START
   let index = 0
-  const line = (text: string): T => {
+  const limits = { maxTextLength: options.limits?.maxTextLength ?? DEFAULT_LIMITS.maxTextLength }
+  const line = (whole: string): T => {
+    const bom = origin.offset === 0 && whole.charCodeAt(0) === 0xfeff
+    const at = bom ? { offset: 1, line: 1, column: 2 } : origin
+    // A carriage return before the line feed belongs to the line's end.
+    const text = whole.slice(bom ? 1 : 0, whole.endsWith("\r") ? -1 : undefined)
+    checkText(text, limits, at)
     // A byte order mark at the very start is ignored; at the start of a later line, as an
     // empty line, it is no JSON text (spec §16, "Streams"): errors that name the line.
-    if (text === "" || text === "\r") throw new HausSyntaxError(`JSON Lines: line ${origin.line} is empty (every line holds one JSON text)`, origin.offset, origin.line, origin.column, "json-syntax")
-    if (origin.offset !== 0 && text.charCodeAt(0) === 0xfeff) {
+    if (text === "") throw new HausSyntaxError(`JSON Lines: line ${origin.line} is empty (every line holds one JSON text)`, at.offset, at.line, at.column, "json-syntax")
+    if (text.charCodeAt(0) === 0xfeff) {
       throw new HausSyntaxError(`JSON Lines: a byte order mark at the start of line ${origin.line} (only the stream may start with one)`, origin.offset, origin.line, origin.column, "json-syntax")
     }
-    const bom = origin.offset === 0 && text.charCodeAt(0) === 0xfeff
-    const at = bom ? { offset: 1, line: 1, column: 2 } : origin
-    const value = read(bom ? text.slice(1) : text, at, index++)
-    origin = { offset: origin.offset + text.length + 1, line: origin.line + 1, column: 1 }
+    const value = read(text, at, index++)
+    origin = { offset: origin.offset + whole.length + 1, line: origin.line + 1, column: 1 }
     return value
   }
   const push = function* (chunk: string): Generator<T> {
@@ -807,10 +784,15 @@ export async function* readLines<T>(
     for (let nl = chunk.indexOf("\n"); nl >= 0; nl = chunk.indexOf("\n", start)) {
       const text = pending.length === 0 ? chunk.slice(start, nl) : pending.join("") + chunk.slice(start, nl)
       pending = []
+      held = 0
       start = nl + 1
       yield line(text)
     }
-    if (start < chunk.length) pending.push(chunk.slice(start))
+    if (start === chunk.length) return
+    pending.push(chunk.slice(start))
+    // An open line is held only up to the limit, a byte order mark and a carriage return that may be its end aside.
+    held += codePoints(chunk) - (start === 0 ? 0 : codePoints(chunk.slice(0, start)))
+    if (held > limits.maxTextLength + 2) line(pending.join(""))
   }
   for await (const text of texts(source)) yield* push(text)
   if (pending.length > 0) {
@@ -834,7 +816,7 @@ export const parseJsonLines = (source: ChunkSource, options: JsonLinesOptions = 
 /** Import a JSON Lines stream as haus values, without a schema (§16.1). Errors name the line's index. */
 export const importJsonLines = (source: ChunkSource, options: JsonLinesOptions = {}): AsyncGenerator<Value, void, undefined> => {
   const limits = withDefaults(options.limits ?? {})
-  return readLines(source, options, (text, origin, i) => importedValue(readJson(text, importTextLimits(limits), origin), limits, Place.root(i)))
+  return readLines(source, options, (text, origin, i) => importedValue(readJson(text, limits, origin), limits, Place.root(i)))
 }
 
 /** Read a JSON Lines stream of self-describing JSON (§16.2), an envelope per line, as haus values. Errors name the line's index. */

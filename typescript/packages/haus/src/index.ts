@@ -5,8 +5,8 @@
  * package's errors. Not a stable API: applications use `@haus-fmt/haus`,
  * whose fallible functions give Results.
  */
-import { checkWellFormed, HausSyntaxError, locate, START } from "./errors.js"
-import { Parser, withDefaults, type Limits } from "./parser.js"
+import { HausSyntaxError, locate, START } from "./errors.js"
+import { checkText, Parser, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
 export {
@@ -22,7 +22,7 @@ export {
 } from "./json-schema-based.js"
 export { DEFAULT_LIMITS, limitsIssue, MAX_DEPTH, MAX_SUPPORTED_DEPTH, STACK_NEEDED_MB, type Limits } from "./parser.js"
 export { parseStream, StreamReader, type ChunkSource, type StreamOptions } from "./stream.js"
-export { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant } from "./value.js"
+export { longerWritten, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant } from "./value.js"
 export { arr, bytes, isContainer, isValue, num, rec, str, Value, variant, type HArray, type HBytes, type HNumber, type HRecord, type HString, type HVariant, type Located, type Part } from "./value.js"
 export { format, quote, stringify, wholeOptionIssue, type FormatOptions, type FormatStyle } from "./format.js"
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
@@ -40,8 +40,9 @@ export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
  * MAX_SUPPORTED_DEPTH (512).
  */
 export function parseAll(text: string, limits: Partial<Limits> = {}): Value[] {
-  checkWellFormed(text)
-  return new Parser(text, undefined, withDefaults(limits)).parseSequence()
+  const within = withDefaults(limits)
+  checkText(text, within)
+  return new Parser(text, undefined, within).parseSequence()
 }
 
 /**
@@ -49,14 +50,16 @@ export function parseAll(text: string, limits: Partial<Limits> = {}): Value[] {
  * carry `keySpans`. Slower; meant for editors and language servers.
  */
 export function parseWithLocations(text: string, limits: Partial<Limits> = {}): Value[] {
-  checkWellFormed(text)
-  return new Parser(text, undefined, withDefaults(limits), true).parseSequence()
+  const within = withDefaults(limits)
+  checkText(text, within)
+  return new Parser(text, undefined, within, true).parseSequence()
 }
 
 /** Values with locations plus the [start, end) span of every comment (for editors). */
 export function parseDocument(text: string, limits: Partial<Limits> = {}): { values: Value[]; comments: [number, number][] } {
-  checkWellFormed(text)
-  const parser = new Parser(text, undefined, withDefaults(limits), true)
+  const within = withDefaults(limits)
+  checkText(text, within)
+  const parser = new Parser(text, undefined, within, true)
   const values = parser.parseSequence()
   return { values, comments: parser.comments }
 }
@@ -75,8 +78,8 @@ export function parse(text: string, limits: Partial<Limits> = {}): Value {
   return values[0]!
 }
 export {
-  ATTRIBUTES, BUILTINS, deprecation, HausSchemaFileError, Instance, instanceOf, ModuleError, parseSchemaFile, STD_MODULES, withoutAttributes,
-  type Attribute, type Builtin, type Case, type Definition, type Field, type ModuleResolver, type ParseSchemaOptions, type Payload, type RecordType,
+  ATTRIBUTES, BUILTINS, compileReport, deprecation, HausSchemaFileError, Instance, instanceOf, ModuleError, parseSchemaFile, partsOf, STD_MODULES, withoutAttributes,
+  type Attribute, type Builtin, type Case, type Definition, type Field, type FileWarnings, type ModuleResolver, type ParseSchemaOptions, type Payload, type RecordType,
   type ResolvedModule, type SchemaFile, type SchemaWarning, type SchemaWarningKind, type StdType, type Type, type VariantType,
 } from "./schema-file.js"
 export { importHint, moduleOfType, OFFICIAL_EXTENSIONS, quoteText, schemaOutline, type MissingImport, type SchemaOutline } from "./schema-file.js"
@@ -93,16 +96,18 @@ export {
   type PlainDate, type PlainYearMonth, type TemporalPlainDate, type TemporalPlainYearMonth,
 } from "./temporal.js"
 export { Uuid, UUID_ID, type Uuid$ } from "./uuid.js"
-export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, shownPath, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
+export { checkData, checkText, describeType, MAX_ERRORS, MAX_HINTS, type CheckIssue, type CheckOptions, type CheckReport, type CheckSchema } from "./check.js"
 export { codeBlock, codeSpan, contextOf, describeValue, hoverAt, hoverContext, hoverMarkdown, hoverText, TAG_NOTES, type HoverContext, type HoverInfo } from "./hover.js"
 export { completeAt, type Completion } from "./complete.js"
 export { HausValidationError, parseWith, parseWithAsync, type StandardSchemaV1 } from "./standard.js"
 export { parsePlain, plainDeclarations, toPlain } from "./plain.js"
 export {
-  compileSchemaFile, fromSchemaFile, schemaDeclarations, definitionDoc, deprecatedDoc, type Codec as EngineCodec, type CompiledSchemaFile, type CompileOptions, type DeclarationOptions, type FromSchemaFileOptions,
+  compileSchemaFile, fromSchemaFile, nameCounter, schemaDeclarations, definitionDoc, deprecatedDoc, type Codec as EngineCodec, type CompiledSchemaFile, type CompileOptions, type DeclarationOptions, type FromSchemaFileOptions,
 } from "./schema-compile.js"
 export { Files, type FileKind, type FilesSync } from "./files.js"
 export { slashes } from "./paths.js"
+export { reaching } from "./reach.js"
+export { writtenTypes, type WrittenTypes } from "./shared-types.js"
 export {
   folderWalk, isSchemaFile, MANIFEST, MAX_FOLDER_ENTRIES, MAX_PACKAGE_JSON_BYTES, MAX_READ, PACKAGE_SCHEMA, packageWalk, readPackage, readPackages, runAsync, runSync, sourcesWalk, UNANSWERED,
   type FileRequest, type ReadSourcesOptions, type Walk,

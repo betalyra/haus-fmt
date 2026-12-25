@@ -69,9 +69,9 @@ export type { Json, Value }
 /**
  * Limits for one call (spec §7), as in the core's `h.decode`: the parser's
  * `maxDepth` (256 by default, at most `MAX_SUPPORTED_DEPTH`, 512),
- * `maxNumberLength`, `maxExponent` and `maxStringLength`, and `maxSteps` for
- * the conversion (and for the walk over a value to encode, `encodeValue`).
- * Unset ones keep their defaults. Every decoder takes them with its input,
+ * `maxNumberLength`, `maxExponent`, and `maxTextLength`, the characters of a
+ * text, of one value of a stream and of an encoded value written out (16 Mi by
+ * default, `text-too-long` beyond it). Unset ones keep their defaults. Every decoder takes them with its input,
  * every encoder with its value (`Haus.encode` and
  * `Haus.encodeStream` as `limits` in their options):
  * `Haus.decode(Root)(text, { maxDepth: 512 })`. Encode with the limits you
@@ -603,10 +603,11 @@ export const decodeStream = <S extends Schema.Top, const C extends ReadonlyArray
 /**
  * Encode a typed value into a haus `Value` (Effect's encoder runs first:
  * transformations, filters…), within the limits: the value nests at most
- * `maxDepth` levels, so that the parser reads it again. Before Effect's
- * encoder sees it, the value is walked once along the schema, within
- * `maxSteps` (counting an object shared in it each time it is reached) and
- * without cycles, since Effect's encoder has no budget of its own (spec §9.8).
+ * `maxDepth` levels and is at most `maxTextLength` characters long written
+ * out, so that the parser reads it again. Before Effect's encoder sees it, the
+ * value is walked once along the schema, for cycles and for objects shared so
+ * often that it is over the text limit, since Effect's encoder visits them each
+ * time and has no budget of its own (spec §9.8).
  */
 export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(schema: S, ...codecs: C & Checked<S, C>) => {
   const s = target(schema, codecs)
@@ -736,12 +737,10 @@ const jsonForm = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>): JsonType
 /**
  * The limits for reading the schema-based JSON of values within `limits`: JSON may nest
  * `jsonDepth(maxDepth)` levels, enough for every haus value within `maxDepth`
- * (spec §16); the value is then held to `maxDepth` itself. Lengths count on
- * the value, not on the JSON text (spec §16, Limits): a JSON string may be a
- * number (`"19.90"`) or bytes in base64, so the reader doesn't count strings;
- * `fromSchemaBasedJson` counts strings, keys, tags and bytes as haus values.
+ * (spec §16); the value is then held to `maxDepth` itself. The text limit is
+ * that of the JSON text, or of each line.
  */
-const jsonLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: jsonDepth(limits.maxDepth ?? MAX_DEPTH), maxStringLength: Infinity })
+const jsonLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: jsonDepth(limits.maxDepth ?? MAX_DEPTH) })
 
 /**
  * Encode a typed value as schema-based JSON (spec §16.3), a JSON value

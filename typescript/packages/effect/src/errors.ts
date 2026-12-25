@@ -12,7 +12,7 @@ import {
   type HausError as CoreHausError, type Path, type Value,
 } from "@haus-fmt/haus/internal"
 import { Data, Option, Schema, SchemaAST } from "effect"
-import { ConversionError, isRedacted, secretMessage } from "./convert.js"
+import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, secretMessage } from "./convert.js"
 
 /** The error codes of spec §17. */
 const Code = Schema.Literals(Object.keys(ERROR_CODES) as ReadonlyArray<ErrorCode>)
@@ -587,6 +587,19 @@ const secretIssue = (issue: unknown): Option.Option<{ readonly path: ReadonlyArr
 }
 
 /**
+ * Whether the first issue is of a schema that holds a secret (spec §15): the value may be that secret, its wrapper
+ * forgotten, and Effect's message shows it.
+ */
+const aroundSecret = (issue: unknown): boolean => {
+  let of: SchemaAST.AST | undefined
+  for (const node of firstIssues(issue)) of = node.ast ?? of
+  return of !== undefined && holdsSecret(of)
+}
+
+/** Effect's message up to the value: `Expected { … }, got `. */
+const EXPECTED = /^Expected [^\n]*?(?=, got )/
+
+/**
  * An Effect schema error as a HausSchemaError, with the code the core gives
  * the same value (spec §17): decoding `input`, or encoding (`cannot-encode`).
  * Anything inside a Secret is `invalid-secret`, at the secret's place.
@@ -602,7 +615,7 @@ export const issueError = (e: { readonly message: string; readonly issue: unknow
         return new HausCodecRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "codec-rejected")), cause, code: "codec-rejected", hint: errorHint("codec-rejected") })
       }
       const { code, path } = classify(e.issue)
-      const message = e.message
+      const message = code !== "missing-field" && aroundSecret(e.issue) ? `${EXPECTED.exec(e.message)?.[0] ?? "Unexpected value"} ${NOT_SHOWN}` : e.message
       // As Effect wrote it, the keys whole.
       const at = path.length === 0 ? "" : `\n  at ${path.map((k) => `[${JSON.stringify(k)}]`).join("")}`
       const reason = at !== "" && message.endsWith(at) ? message.slice(0, -at.length) : message

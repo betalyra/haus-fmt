@@ -54,10 +54,7 @@ const SEMANTIC_DATA_CODES = new Set([
   'nesting-too-deep',
   'number-too-long',
   'exponent-too-large',
-  'string-too-long',
-  'key-too-long',
-  'tag-too-long',
-  'value-too-long',
+  'text-too-long',
   'unsupported-depth',
 ]);
 

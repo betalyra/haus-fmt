@@ -49,16 +49,11 @@ export interface Limits {
   readonly maxNumberLength: number
   /** Largest absolute exponent, e.g. 6144 allows `1e6144` but not `1e6145`. */
   readonly maxExponent: number
-  /** Characters in one decoded string, record key or tag (or between the quotes of a byte string). */
-  readonly maxStringLength: number
   /**
-   * Values written for one value built in code (spec §7, "Values written"):
-   * the value and every element, field value and argument, each as often as
-   * it is written. Writers, the canonical form and hashing fail beyond it
-   * with `too-many-nodes`; parsing doesn't use it (a parsed value has fewer
-   * values than its text has characters).
+   * The text limit (spec §7.2): characters of a text given whole, of one value of a stream, and of a value built in
+   * code as its canonical form writes it.
    */
-  readonly maxNodes: number
+  readonly maxTextLength: number
 }
 
 /** The default nesting depth (spec §7). */
@@ -68,8 +63,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxDepth: MAX_DEPTH,
   maxNumberLength: 1000,
   maxExponent: 6144,
-  maxStringLength: 16 * 1024 * 1024,
-  maxNodes: 64 * 1024 * 1024,
+  maxTextLength: 16 * 1024 * 1024,
 }
 
 // What `next` finds: the kind of the value that starts here.
@@ -355,7 +349,7 @@ export class Reader {
 
   /** At a tag: its name. Then `payload`. */
   tag(): string {
-    return this.checkWordLength(this.readIdent(), "tag")
+    return this.readIdent()
   }
 
   /**
@@ -437,7 +431,7 @@ export class Reader {
     const src = this.src
     const start = this.pos
     const end = start + name.length
-    if (!src.startsWith(name, start) || isIdentChar(src.charCodeAt(end)) || name.length > this.limits.maxStringLength) return false
+    if (!src.startsWith(name, start) || isIdentChar(src.charCodeAt(end))) return false
     this.keyStart = start
     this.keyEnd = end
     this.pos = end
@@ -514,7 +508,7 @@ export class Reader {
       if (this.src.startsWith('"""', this.pos)) this.fail("block-string-key", "block strings can't be record keys")
       return this.basicString()
     }
-    if (isLowerStart(c)) return this.checkWordLength(this.readIdent(), "key")
+    if (isLowerStart(c)) return this.readIdent()
     if (isUpper(c)) {
       const word = this.readIdent()
       this.fail("uppercase-key", `record keys must start with a lowercase letter or '_'; quote it: "${quoteText(word)}"`, this.pos - word.length, { hint: `Quote the key: "${quoteText(word)}".` })
@@ -704,7 +698,6 @@ export class Reader {
       if (lo < 0) this.fail("bytes-odd-digits", "a byte needs two hex digits (an odd number of digits, or a space inside a byte)", this.pos)
       out.push(hi * 16 + lo)
       this.pos += 2
-      if (this.pos - open - 2 > this.limits.maxStringLength) this.fail("string-too-long", `byte string longer than ${this.limits.maxStringLength} characters`, open)
     }
     this.pos++ // "
     return Uint8Array.from(out)
@@ -752,7 +745,7 @@ export class Reader {
     }
     out += this.src.slice(chunk, this.pos)
     this.pos++ // "
-    return this.checkStringLength(out, open)
+    return out
   }
 
   /** At a backslash. Consumes the escape and returns its text. */
@@ -827,24 +820,7 @@ export class Reader {
       else this.fail("block-string-indent", 'line is indented less than the closing """', line.at)
     }
     this.pos = close + 3
-    return this.checkStringLength(out.join("\n"), open)
-  }
-
-  /** The limit counts characters (code points), not UTF-16 units: an emoji is one character, but two units. */
-  private checkStringLength(s: string, open: number): string {
-    if (longerThan(s, this.limits.maxStringLength)) {
-      this.fail("string-too-long", `string longer than ${this.limits.maxStringLength} characters`, open)
-    }
-    return s
-  }
-
-  /**
-   * A record key or tag (spec §7: the string limit counts them too), just read:
-   * the error is at its start. Identifiers are ASCII, so characters are units.
-   */
-  private checkWordLength(word: string, what: "key" | "tag"): string {
-    if (word.length > this.limits.maxStringLength) this.fail(what === "key" ? "key-too-long" : "tag-too-long", `${what} longer than ${this.limits.maxStringLength} characters`, this.pos - word.length)
-    return word
+    return out.join("\n")
   }
 
   /** Process escapes in one block-string line, starting at `at` in the source. */

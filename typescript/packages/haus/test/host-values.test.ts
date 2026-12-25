@@ -183,7 +183,8 @@ describe("what takes a value can't fail for it (spec §12)", () => {
   })
 
   it("a typed value: Any checks the limits with the place, String and Map keys with the place", () => {
-    expect(() => h.stringify(h.Any, arr([str("x".repeat(20))]), { maxStringLength: 10 })).toThrow(expect.objectContaining({ code: "string-too-long", path: [0] }))
+    expect(() => h.stringify(h.Any, arr([str("x".repeat(20))]), { maxTextLength: 10 })).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
+    expect(() => h.stringify(h.Any, arr([num("1".repeat(20))]), { maxNumberLength: 10 })).toThrow(expect.objectContaining({ code: "number-too-long", path: [0] }))
     // Forged: a parsed array (not frozen) changed with a cast.
     const forged = parse("[1]") as unknown as { items: unknown[] }
     forged.items[0] = { kind: "string", value: "x" }

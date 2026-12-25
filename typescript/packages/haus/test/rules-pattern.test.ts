@@ -1,7 +1,7 @@
 /** The rule language's pattern engine (spec/rules.md §5) on hand-built patterns. */
 import { describe, expect, it } from "vitest"
 import {
-  alt, ambiguity, automaton, cap, CLASSES, chars, match, opt, positions, rep, seq, star, text, type Pat,
+  alt, automaton, cap, CLASSES, chars, match, opt, positions, rep, seq, star, text, type Pat,
 } from "../src/rules/pattern.js"
 
 const cls = (name: string) => chars(...CLASSES[name]!)
@@ -41,7 +41,7 @@ describe("rules: pattern engine", () => {
   it("compiles Duration and finds it unambiguous, quickly", () => {
     const t0 = performance.now()
     const a = automaton(duration, 10)
-    const w = ambiguity(a)
+    const w = a.witness
     const ms = performance.now() - t0
     expect(w).toBeUndefined()
     console.log(`Duration: ${positions(duration)} positions, automaton + ambiguity check ${ms.toFixed(2)} ms`)
@@ -63,7 +63,7 @@ describe("rules: pattern engine", () => {
 
   it("compiles zone, unambiguous, and matches it with captures", () => {
     const a = automaton(zone, 4)
-    expect(ambiguity(a)).toBeUndefined()
+    expect(a.witness).toBeUndefined()
     const s = "Europe/Lisbon"
     expect(capText(s, match(a, s)!, 0)).toBe(s)
     const o = "+01:30"
@@ -74,7 +74,7 @@ describe("rules: pattern engine", () => {
   })
 
   it("reports ambiguity with a witness", () => {
-    const amb = (p: Pat, slots = 1) => ambiguity(automaton(p, slots))
+    const amb = (p: Pat, slots = 1) => automaton(p, slots).witness
     expect(amb(seq(cap(0, star(digit)), star(digit)))).toBe("0")
     expect(amb(seq(opt(cap(0, star(digit))), text("a")))).toBe("a")
     expect(amb(alt(cap(0, text("a")), text("a")))).toBe("a")
@@ -90,7 +90,7 @@ describe("rules: pattern engine", () => {
     const p = star(alt(...xs.map((x) => seq(wide, chars([x, x])))))
     const t0 = performance.now()
     const a = automaton(p, 0)
-    expect(ambiguity(a)).toBeUndefined()
+    expect(a.witness).toBeUndefined()
     const s = xs.map((x, i) => String.fromCodePoint(0x2000 + i, x)).join("")
     expect(match(a, s)).toBeDefined()
     expect(match(a, s + " ")).toBeUndefined()
@@ -142,7 +142,7 @@ describe("rules: pattern engine", () => {
         expect([capText(s, caps, S.fraction), capText(s, caps, S.digits)]).toEqual([s.slice(2, -1), s.slice(4, -1)])
       }
       const many = automaton(seq(cap(0, rep(ab, 0, 12)), text("a"), cap(1, rep(ab, 12, 12))), 2)
-      expect(ambiguity(many)).toBeUndefined()
+      expect(many.witness).toBeUndefined()
       const re = /^([ab]{0,12})a([ab]{12})$/
       for (const s of texts(500, 30)) {
         const m = re.exec(s)

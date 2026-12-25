@@ -33,8 +33,8 @@
  * `Haus.instantAsDateTime` and `Haus.zonedDateTimeAsDateTime`.
  */
 import {
-  definitionDoc, deprecatedDoc, describeType, parseSchemaFile, quoteText, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
-  type SchemaFile, type StdType, type Type,
+  definitionDoc, deprecatedDoc, describeType, nameCounter, parseSchemaFile, partsOf as typesIn, quoteText, reaching, writtenTypes, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
+  type Payload, type SchemaFile, type StdType, type Type,
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
 import { applyCodec, entries, idOf, setId, type AnyCodec, type CodecEntry, type Named } from "./codec.js"
@@ -190,6 +190,9 @@ export const withCodecs = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>):
   return compiled.schemas[source.name]!
 }
 
+/** Types inside each other built in one go; deeper ones are suspended schemas, as those of recursive types are. Effect goes through a schema recursively. */
+const MAX_BUILT_DEPTH = 64
+
 /** Build Effect schemas for an already checked schema file. */
 export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions = {}): CompiledSchemaFile => {
   const byId = options.codecs ? entries(options.codecs) : new Map<string, CodecEntry>()
@@ -222,18 +225,22 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     // A back edge of a recursive type.
     if (building.has(inst)) return Schema.suspend(() => built.get(inst)!)
     building.add(inst)
-    let schema = build(inst.body).annotate({ identifier: inst.key })
-    // Codecs and rules target named types without arguments, by id: the rule first, on what the type's schema decoded (packages.md §6).
-    if (inst.args.length === 0) {
-      schema = checked(inst.definition.id, schema)
-      if (inst.definition.id === UUID_ID) schema = unwrapUuid(schema.annotate({ [UUID]: true }))
-      schema = named(inst.definition.id, setId(schema, inst.definition.id))
-    }
+    const schema = measured(() => {
+      const base = build(inst.body).annotate({ identifier: inst.key })
+      // Codecs and rules target named types without arguments, by id: the rule first, on what the type's schema decoded (packages.md §6).
+      if (inst.args.length > 0) return base
+      const ruled = checked(inst.definition.id, base)
+      const host = inst.definition.id === UUID_ID ? unwrapUuid(ruled.annotate({ [UUID]: true })) : ruled
+      return named(inst.definition.id, setId(host, inst.definition.id))
+    })
     building.delete(inst)
     built.set(inst, schema)
     return schema
   }
 
+  const hasCodec = (inst: Instance): boolean => inst.args.length === 0 && byId.has(inst.definition.id)
+  /** Whether a type, or one that its names lead through, has a codec. */
+  const nameHasCodec = reaching<Instance>(hasCodec, ({ body }) => (body.kind === "ref" ? [body.instance] : []))
   /**
    * A record case by name (`Box BoxRec`, spec §15) puts the record's fields
    * beside `_tag`, where a codec's host type for the record can't go: a codec
@@ -241,12 +248,10 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
    * a HausSchemaError with the code `codec-unreachable`, thrown when the codecs are given.
    */
   const codecFreeRecord = (tag: string, t: Type): void => {
-    for (; t.kind === "ref"; t = t.instance.body) {
-      const { id } = t.instance.definition
-      if (t.instance.args.length === 0 && byId.has(id)) {
-        throw schemaErrorOf(`the codec for ${id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, "codec-unreachable")
-      }
-    }
+    if (byId.size === 0 || t.kind !== "ref" || !nameHasCodec(t.instance)) return
+    let inst = t.instance
+    while (!hasCodec(inst) && inst.body.kind === "ref") inst = inst.body.instance
+    throw schemaErrorOf(`the codec for ${inst.definition.id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, "codec-unreachable")
   }
 
   const fields = (fs: readonly Field[], field: (f: Field) => Schema.Top = (f) => build(f.type)): Schema.Struct.Fields =>
@@ -257,7 +262,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
    * that reaches its own case by name (`type C = { s: < S B > }`, `type B =
    * C`) gets the fields of the case inside it as suspended schemas.
    */
-  const caseFields = new Map<Type, ReadonlyMap<string, Schema.Top>>()
+  const caseFields = new Map<Extract<Type, { kind: "record" }>, ReadonlyMap<string, Schema.Top>>()
   const buildingCase = new Set<Type>()
   const namedCaseFields = (record: Extract<Type, { kind: "record" }>): Schema.Struct.Fields => {
     if (buildingCase.has(record)) return fields(record.fields, (f) => Schema.suspend(() => caseFields.get(record)!.get(f.key)!))
@@ -267,10 +272,46 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
       buildingCase.delete(record)
     }
     const done = caseFields.get(record)!
-    return fields(record.fields, (f) => done.get(f.key)!)
+    return fields(record.fields, (f) => part(done.get(f.key)!))
   }
 
+  /** Each type once: spreads bring one to many places. */
+  const builtTypes = new Map<Type, Schema.Top>()
+  /** Types to build when those around them are: names, and types that spreads put inside each other, nest as deep as the schema is long. */
+  const later: Type[] = []
+  let depth = 0
+  /** How many schemas nest in each one built, and in the parts found so far of the one being built. */
+  const heights = new Map<Schema.Top, number>()
+  let tallest = 0
+  const measured = (make: () => Schema.Top): Schema.Top => {
+    const around = tallest
+    tallest = 0
+    const schema = make()
+    heights.set(schema, tallest + 1)
+    tallest = around
+    return schema
+  }
+  /** `schema` as a part of another one: suspended where too many nest in it. */
+  const part = (schema: Schema.Top): Schema.Top => {
+    const height = heights.get(schema) ?? 0
+    if (height >= MAX_BUILT_DEPTH) return Schema.suspend(() => schema)
+    tallest = Math.max(tallest, height)
+    return schema
+  }
   const build = (t: Type): Schema.Top => {
+    const known = t.kind === "ref" ? built.get(t.instance) : builtTypes.get(t)
+    if (known !== undefined) return part(known)
+    if (depth >= MAX_BUILT_DEPTH && t.kind !== "builtin" && t.kind !== "std") {
+      later.push(t)
+      return Schema.suspend(() => build(t))
+    }
+    depth++
+    const schema = t.kind === "ref" ? ref(t.instance) : measured(() => buildNew(t))
+    depth--
+    if (t.kind !== "ref") builtTypes.set(t, schema)
+    return part(schema)
+  }
+  const buildNew = (t: Exclude<Type, { kind: "ref" }>): Schema.Top => {
     switch (t.kind) {
       case "builtin":
         // Every type of the prelude is a named type that codecs can replace (Haus.decimalAsBigDecimal, spec §13.4).
@@ -296,29 +337,35 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
           return t.open ? Haus.OpenUnion([literals]) : literals
         }
         const members = t.cases.map((c): Schema.Top => {
-          switch (c.payload.kind) {
-            case "none":
-              return Schema.TaggedStruct(c.tag, {})
-            case "record": {
-              const { record, named: as } = c.payload
-              if (as) codecFreeRecord(c.tag, as)
-              const closed = (s: Schema.Top) => (record.closed ? s.annotate({ [CLOSED]: true }) : s)
-              const fs = as ? namedCaseFields(record) : fields(record.fields)
-              // A payload with a field `_tag` can't put its fields beside the tag: they go in `value`.
-              if (nestsPayload(record.fields)) return Schema.TaggedStruct(c.tag, { value: closed(Schema.Struct(fs)) }).annotate({ [NESTED]: true })
-              return closed(Schema.TaggedStruct(c.tag, fs))
-            }
-            case "positional":
-              return Schema.TaggedStruct(c.tag, { values: Schema.Tuple(c.payload.items.map(build)) }).annotate({ [VALUES]: true })
-          }
+          let member = builtCases.get(c)
+          if (member === undefined) builtCases.set(c, (member = measured(() => buildCase(c))))
+          tallest = Math.max(tallest, heights.get(member)!)
+          return member
         })
         if (t.open) return Haus.OpenUnion(members.length === 0 ? [AnyTag] : members)
         return members.length === 1 ? members[0]! : Schema.Union(members)
       }
-      case "ref":
-        return ref(t.instance)
       case "param":
         throw new Error(`type parameter ${t.name} in a concrete type`)
+    }
+  }
+  /** Each case once: a spread copies it to other variants. */
+  const builtCases = new Map<Case, Schema.Top>()
+  const buildCase = (c: Case): Schema.Top => {
+    switch (c.payload.kind) {
+      case "none":
+        return Schema.TaggedStruct(c.tag, {})
+      case "record": {
+        const { record, named: as } = c.payload
+        if (as) codecFreeRecord(c.tag, as)
+        const closed = (s: Schema.Top) => (record.closed ? s.annotate({ [CLOSED]: true }) : s)
+        const fs = as ? namedCaseFields(record) : fields(record.fields)
+        // A payload with a field `_tag` can't put its fields beside the tag: they go in `value`.
+        if (nestsPayload(record.fields)) return Schema.TaggedStruct(c.tag, { value: closed(Schema.Struct(fs)) }).annotate({ [NESTED]: true })
+        return closed(Schema.TaggedStruct(c.tag, fs))
+      }
+      case "positional":
+        return Schema.TaggedStruct(c.tag, { values: Schema.Tuple(c.payload.items.map((t) => build(t))) }).annotate({ [VALUES]: true })
     }
   }
 
@@ -331,6 +378,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     Object.defineProperty(schemas, d.name, { value: schema as Schema.Codec<unknown>, enumerable: true })
     if (d.template.stream) streams.add(d.name)
   }
+  for (let t = later.pop(); t !== undefined; t = later.pop()) build(t)
   return { file, schemas, streams }
 }
 
@@ -374,33 +422,22 @@ const builtinType = (name: Builtin): string => {
 /** The codec map parameter of every declared type. `$` can't appear in haus names, so it never clashes. */
 const C = "C$"
 
-/** Named types inside `t`; `onRef` says whether to look inside a reference's body too. `onId` gets the ids of built-in named types. */
-const visitTypes = (t: Type, onRef: (inst: Instance) => boolean, onId: (id: string) => void): void => {
-  switch (t.kind) {
-    case "builtin":
-      return onId(preludeId(t.name))
-    case "std":
-      return onId(stdId(t.name))
-    case "array":
-    case "maybe":
-    case "secret":
-      return visitTypes(t.item, onRef, onId)
-    case "map":
-      return visitTypes(t.value, onRef, onId)
-    case "record":
-      return t.fields.forEach((f) => visitTypes(f.type, onRef, onId))
-    case "variant":
-      return t.cases.forEach((c) =>
-        c.payload.kind === "record" ? visitTypes(c.payload.record, onRef, onId)
-        : c.payload.kind === "positional" ? c.payload.items.forEach((x) => visitTypes(x, onRef, onId))
-        : undefined)
-    case "ref":
-      t.instance.args.forEach((a) => visitTypes(a, onRef, onId))
-      if (onRef(t.instance)) visitTypes(t.instance.body, onRef, onId)
-      return
-    default:
-      return
+/** Ids of the named types a type contains, at any depth (codecs may replace them), its own first. */
+const idsIn = (d: Definition, counted: (id: string, extra?: number) => string): readonly string[] => {
+  const ids = new Set([d.id])
+  const found = (id: string) => void (ids.has(id) || ids.add(counted(id)))
+  const seen = new Set<Type>([d.template.body])
+  for (const t of seen) {
+    if (t.kind === "builtin") found(preludeId(t.name))
+    else if (t.kind === "std") found(stdId(t.name))
+    else if (t.kind === "ref") {
+      if (t.instance.args.length === 0) found(t.instance.definition.id)
+      for (const a of t.instance.args) seen.add(a)
+    }
+    for (const part of typesIn(t)) seen.add(part)
+    counted("", 2) // each definition goes through all that it reaches
   }
+  return [...ids]
 }
 
 /**
@@ -416,16 +453,10 @@ const visitTypes = (t: Type, onRef: (inst: Instance) => boolean, onId: (id: stri
 export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions = {}): string => {
   const used = new Set<string>()
 
-  // Every definition the file's types refer to, its own first.
-  const defs: Definition[] = []
-  const seen = new Set<Definition>()
-  const visitDef = (d: Definition) => {
-    if (seen.has(d)) return
-    seen.add(d)
-    defs.push(d)
-    visitTypes(d.template.body, (inst) => (visitDef(inst.definition), false), () => undefined)
-  }
-  file.definitions.forEach(visitDef)
+  // Every definition the file's types refer to, and the large types that spreads bring to several places (as the core's).
+  const { definitions: defs, shared } = writtenTypes(file.definitions)
+  const counted = nameCounter()
+  const sharedNames = new Map([...shared].map((t, i) => [t, `Shared$${i + 1}`] as const))
 
   // Names: the file's own and imported types keep theirs; other files' types get a suffix if needed.
   const names = new Map<Definition, string>()
@@ -447,7 +478,15 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
 
   const unknownType = "Haus$.Unknown"
 
-  const print = (t: Type): string => {
+  const nameOf = (inst: Instance): string => `${names.get(inst.definition) ?? inst.definition.name}<${[...inst.args.map(print), C].join(", ")}>`
+  /** A record case's payload: its fields beside the tag, or, where the record has a name, that (it may be the type itself). */
+  const recordCase = (tag: string, { named, record: r }: Extract<Payload, { kind: "record" }>): string => {
+    const name = named?.kind === "ref" ? nameOf(named.instance) : sharedNames.has(r) ? `${sharedNames.get(r)!}<${C}>` : undefined
+    if (nestsPayload(r.fields)) return `{ ${tag}; readonly value: ${name ?? record(r.fields)} }`
+    return name === undefined ? `{ ${[tag, ...fieldList(r.fields)].join("; ")} }` : `{ ${tag} } & ${name}`
+  }
+  const print = (t: Type): string => (sharedNames.has(t) ? `${sharedNames.get(t)!}<${C}>` : written(t))
+  const written = (t: Type): string => {
     switch (t.kind) {
       case "builtin":
         // Every type of the prelude can have a codec (spec §13.4).
@@ -467,45 +506,28 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       case "variant": {
         if (t.cases.length === 0 && t.open) return `string | ${unknownType}`
         const cases = isEnum(t.cases)
-          ? t.cases.map((c) => deprecatedDoc(c.attributes) + JSON.stringify(c.tag))
+          ? t.cases.map((c) => deprecatedDoc(c.attributes) + JSON.stringify(counted(c.tag)))
           : t.cases.map((c) => {
-            const tag = `${deprecatedDoc(c.attributes)}readonly _tag: ${JSON.stringify(c.tag)}`
+            const tag = `${deprecatedDoc(c.attributes)}readonly _tag: ${JSON.stringify(counted(c.tag))}`
             switch (c.payload.kind) {
               case "none":
                 return `{ ${tag} }`
               case "record":
-                return nestsPayload(c.payload.record.fields) ? `{ ${tag}; readonly value: ${record(c.payload.record.fields)} }`
-                  : `{ ${[tag, ...fieldList(c.payload.record.fields)].join("; ")} }`
+                return recordCase(tag, c.payload)
               case "positional":
                 return `{ ${tag}; readonly values: readonly [${c.payload.items.map(print).join(", ")}] }`
             }
           })
         return [...cases, ...(t.open ? [unknownType] : [])].join(" | ") || "never"
       }
-      case "ref": {
-        const d = t.instance.definition
-        const name = names.get(d) ?? d.name
-        return `${name}<${[...t.instance.args.map(print), C].join(", ")}>`
-      }
+      case "ref":
+        return nameOf(t.instance)
       case "param":
         return paramName(t.name)
     }
   }
-  const fieldList = (fs: readonly Field[]) => fs.map((f) => `${deprecatedDoc(f.attributes)}readonly ${prop(f.key)}${f.optional ? "?" : ""}: ${print(f.type)}`)
+  const fieldList = (fs: readonly Field[]) => fs.map((f) => `${deprecatedDoc(f.attributes)}readonly ${prop(counted(f.key))}${f.optional ? "?" : ""}: ${print(f.type)}`)
   const record = (fs: readonly Field[]) => (fs.length === 0 ? "{}" : `{ ${fieldList(fs).join("; ")} }`)
-
-  /** Ids of the named types a type contains (codecs may replace them), its own included. */
-  const idsOf = (d: Definition): string[] => {
-    const ids = new Set<string>([d.id])
-    const visited = new Set<Instance>()
-    visitTypes(d.template.body, (inst) => {
-      if (visited.has(inst)) return false
-      visited.add(inst)
-      if (inst.args.length === 0) ids.add(inst.definition.id)
-      return true
-    }, (id) => ids.add(id))
-    return [...ids]
-  }
 
   const own = new Set(file.definitions)
   const out: string[] = []
@@ -521,11 +543,12 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
     out.push(`${definitionDoc(d, from + stream)}${exported}type ${name}<${params}> = ${type};\n`)
     if (own.has(d) && d.params.length === 0) {
       used.add("Schema")
-      const ids = idsOf(d).map((id) => JSON.stringify(id)).join(" | ")
+      const ids = idsIn(d, counted).map((id) => JSON.stringify(id)).join(" | ")
       out.push(`interface ${name}$F extends Haus$.TypeLambda { readonly type: ${name}<this["C"]> }\n`)
       out.push(`${definitionDoc(d, `The Effect schema of ${d.name}.\n\n`)}export declare const ${name}: Haus$.Named<Schema$.Codec<${name}>, ${JSON.stringify(d.id)}, ${name}$F, ${ids}>;\n`)
     }
   }
+  for (const [t, name] of sharedNames) out.push(`type ${name}<${C} = {}> = ${written(t)};\n`)
   const imports = [...used].sort().map((n) => `${n} as ${n}$`)
   const head = (imports.length ? `import type { ${imports.join(", ")} } from ${JSON.stringify(options.effect ?? "effect")};\n` : "") +
     `import type * as Haus$ from ${JSON.stringify(options.haus ?? "@haus-fmt/effect")};\n`

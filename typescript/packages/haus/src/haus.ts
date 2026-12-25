@@ -10,18 +10,19 @@
  *
  * Every step that can fail gives a `Result` (`Result.match`, `pipe`); none
  * throws. A `Value` is valid and within its limits once it exists, so what
- * takes one (the writers, `canonical`, `hash`, `equals`, `compare`) is total.
+ * takes one (`canonical`, `hash`, `equals`, `compare`) is total; the writers
+ * fail only where a pretty text would be over the text limit.
  * Values are read-only: one changed after it was built throws `value-changed`
  * from the writers, a programming error (spec §11).
  *
  * The recommended way for most applications is `@haus-fmt/effect`; this
  * package is the barebones foundation it builds on.
  */
-import { HausConfigError, isHausError, type HausError, type HausSyntaxError } from "./errors.js"
+import { HausConfigError, isHausError, type HausEncodeError, type HausError, type HausSyntaxError } from "./errors.js"
 import { format as formatValues, stringify as stringifyValue, wholeOptionIssue, type FormatOptions, type FormatStyle } from "./format.js"
 import * as internal from "./index.js"
 import * as json from "./json.js"
-import type { Limits } from "./parser.js"
+import { DEFAULT_LIMITS, type Limits } from "./parser.js"
 import { attempt, Result } from "./result.js"
 import * as plain from "./plain.js"
 import type { StandardSchemaV1 } from "./standard.js"
@@ -35,7 +36,7 @@ export {
   ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausPackageError, HausRuleRejectedError, HausSyntaxError, isErrorCode, isHausError,
   type ErrorCategory, type ErrorCode, type ErrorJson, type HausError, type Path,
 } from "./errors.js"
-export { HausSchemaFileError, type SchemaFile, type SchemaWarning } from "./schema-file.js"
+export { compileReport, HausSchemaFileError, type FileWarnings, type SchemaFile, type SchemaWarning } from "./schema-file.js"
 export { DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, STACK_NEEDED_MB, type Limits } from "./parser.js"
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
 export { JsonNumber, stringifyJson, toHausJson, toHausJsonLines, toHausJsonValue, type Json, type JsonObject } from "./json.js"
@@ -116,12 +117,15 @@ export interface WriteOptions {
   readonly width: number
   /** Write a comma after every top-level value, a single one too (spec §11, streams). */
   readonly stream: boolean
+  /** The most characters written, pretty and when text is formatted (default 16 Mi, the text limit of readers; spec §11, "Sizes"). */
+  readonly maxTextLength: number
 }
 
 /** A layout without indent or width, which can't be wrong: `{ style: "compact" }`. */
 export interface Layout {
   readonly style?: FormatStyle
   readonly stream?: boolean
+  readonly maxTextLength?: number
 }
 
 /**
@@ -130,37 +134,42 @@ export interface Layout {
  * can't fail on it.
  */
 export const WriteOptions = Object.freeze({
-  make: (options: { readonly style?: FormatStyle; readonly indent?: number; readonly width?: number; readonly stream?: boolean } = {}): Result<WriteOptions, HausConfigError> => {
+  make: (options: { readonly style?: FormatStyle; readonly indent?: number; readonly width?: number; readonly stream?: boolean; readonly maxTextLength?: number } = {}): Result<WriteOptions, HausConfigError> => {
     const issue = (options.indent === undefined ? undefined : wholeOptionIssue("indent", options.indent)) ?? (options.width === undefined ? undefined : wholeOptionIssue("width", options.width))
     if (issue !== undefined) return Result.fail(new HausConfigError(issue))
     const style = options.style ?? "pretty"
     if (style !== "pretty" && style !== "compact" && style !== "minimised") return Result.fail(new HausConfigError(`style must be "pretty", "compact" or "minimised", not ${String(style)}`))
-    return Result.succeed(Object.freeze({ _tag: "WriteOptions", style, indent: options.indent ?? 2, width: options.width ?? 80, stream: options.stream === true }))
+    return Result.succeed(Object.freeze({ _tag: "WriteOptions", style, indent: options.indent ?? 2, width: options.width ?? 80, stream: options.stream === true, maxTextLength: options.maxTextLength ?? DEFAULT_LIMITS.maxTextLength }))
   },
 })
 
 /** The formatter's options from made options or a layout. */
-const formatOptions = (o: WriteOptions | Layout | undefined): FormatOptions =>
-  o === undefined ? {}
-  : "_tag" in o ? { style: o.style, indent: o.indent, width: o.width, stream: o.stream }
-  : { ...(o.style === undefined ? {} : { style: o.style }), ...(o.stream === undefined ? {} : { stream: o.stream }) }
+const formatOptions = ({ style, stream, maxTextLength, ...o }: WriteOptions | Layout = {}): FormatOptions => ({
+  ...(style === undefined ? {} : { style }), ...(stream === undefined ? {} : { stream }), ...(maxTextLength === undefined ? {} : { maxTextLength }),
+  ...("_tag" in o ? { indent: o.indent, width: o.width } : {}),
+})
+const isTooLong = (e: unknown): e is HausEncodeError => e instanceof internal.HausEncodeError && e.code === "text-too-long"
 
-/** Write one value (no trailing newline). Total (spec §11). */
-export const stringify = (value: Value, options?: WriteOptions | Layout): string => stringifyValue(value, formatOptions(options))
+/**
+ * Write one value (no trailing newline). It is always writable: only pretty, whose indentation can make a deep value
+ * hundreds of times longer, fails with `text-too-long`, beyond `maxTextLength` (spec §11, "Sizes").
+ */
+export const stringify = (value: Value, options?: WriteOptions | Layout): Result<string, HausEncodeError> => attempt(() => stringifyValue(value, formatOptions(options)), isTooLong)
 
-/** Write a file of values: one value, or each followed by a comma (several, or with `stream`). Total. */
-export const format = (values: readonly Value[], options?: WriteOptions | Layout): string => formatValues(values, formatOptions(options))
+/** Write a file of values: one value, or each followed by a comma (several, or with `stream`). It fails as `stringify` does. */
+export const format = (values: readonly Value[], options?: WriteOptions | Layout): Result<string, HausEncodeError> => attempt(() => formatValues(values, formatOptions(options)), isTooLong)
 
 /**
  * Reformat haus text in a layout (spec §11), keeping comments and blank
  * lines (pretty), numbers' spellings and the comma after each value of a
- * stream. It parses, so it can fail.
+ * stream. It fails for text that doesn't parse, and in every layout for a
+ * result longer than `maxTextLength`.
  */
-export const formatText = (text: string, options?: WriteOptions | Layout): Result<string, HausSyntaxError> =>
+export const formatText = (text: string, options?: WriteOptions | Layout): Result<string, HausSyntaxError | HausEncodeError> =>
   attempt(() => {
     const { values, comments } = internal.parseDocument(text)
     return formatValues(values, { ...formatOptions(options), source: text, comments })
-  }, isSyntaxError)
+  }, (e): e is HausSyntaxError | HausEncodeError => isSyntaxError(e) || isTooLong(e))
 
 // ── JSON ─────────────────────────────────────────────────────
 
