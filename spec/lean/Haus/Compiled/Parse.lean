@@ -1130,22 +1130,14 @@ def items (n : Nat) : Nat → File → P File
 
 end Parse
 
-/--
-**A schema file's imports and definitions**, or its first syntax error
-(core §14, rules.md §8.1). A capture, parameter or binder named like a
-character set, pattern or function of the file, also one defined after it,
-is a syntax error, found once the whole file is read (rules.md §3.1).
--/
-def parse (input : Text) : Except Err File :=
-  let (t, o) := match input with
-    | '\uFEFF' :: r => (r, 1)
-    | r => (r, 0)
+/-- `parse` for the text `t` after a byte order mark or none, `o` characters. -/
+def parseFrom (t : Text) (o : Nat) : Except Err File :=
   if Parse.startsWith "#haus".toList t then
     .error { code := .versionDirective, off := o,
              reason := "this file starts with a #haus version directive: it needs a newer version of haus" }
   else
     let fuel := 16 * (t.length + 2)
-    match (Parse.items fuel fuel {}).run { rest := t, off := o } with
+    match Parse.items fuel fuel {} { rest := t, off := o } with
     | .error e _ => .error e
     | .ok f s =>
       let global := f.defs.foldl (fun (m : Std.HashSet String) d => match d with
@@ -1154,6 +1146,17 @@ def parse (input : Text) : Except Err File :=
       match s.locals.find? fun x => global.contains x.1 with
       | some (x, o) => .error { code := .schemaSyntax, off := o, reason := s!"{x} names a definition and can't name a capture, parameter or binder" }
       | none => .ok { f with unknownAttrs := s.unknownAttrs }
+
+/--
+**A schema file's imports and definitions**, or its first syntax error
+(core §14, rules.md §8.1). A capture, parameter or binder named like a
+character set, pattern or function of the file, also one defined after it,
+is a syntax error, found once the whole file is read (rules.md §3.1).
+-/
+def parse (input : Text) : Except Err File :=
+  match input with
+  | '\uFEFF' :: r => parseFrom r 1
+  | r => parseFrom r 0
 
 /-- The line and column of the offsets `offs`, given in rising order: one pass over the text (core §8). -/
 def locate (t : Text) (offs : List Nat) : List (Nat × Nat) := go t 0 1 1 offs

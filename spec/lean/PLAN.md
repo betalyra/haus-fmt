@@ -491,21 +491,44 @@ about the function that runs:
    `work ≤ c · (Σ text length + cost)`. Per phase: `follow` takes each node at
    most 3 times; `scc` `2 (n + e)` rounds; `expand` one round for each node of
    a charged instance; `valueOf` one for each charged node; no loop ends by
-   its fuel (`outOfFuel` is unreachable). The phases, in order: reading
-   (`parse`); `declare`; `resolve`; `follow` twice ✅ (`follow_ok`, at most 3
-   steps a node, no fuel end); `starts`; `checkGrowth`; `spreadOrder`; `sizes`;
-   the charge of every definition; `facts`; `instances` (`expand` for each);
-   `instHeads`; `members`; `Types.sound`; `uninhabited`; then for each file
-   `loadDefs`: `loadChars`, `loadFn`, `loadPat`, `loadRule` (place, kinds,
-   sizes, patterns), examples; `stepsOk` over all rules. `Pays`
-   (`Proofs/Work.lean`) adds up what the parts take, a charge paying for the
-   work after it. Work that `work` doesn't count yet must be ticked before
-   the claim means anything: member lists in `starts`, inline arguments in
-   `expand`, sorting in `segment`. Found by going through them (2026-12-25)
-   and fixed: the length bounds of a clause were looked up in all its
-   conditions for each `is`, and the fuel of `kindOf` summed over all
-   functions for each condition; both took quadratic time in a schema that
-   costs little.
+   its fuel (`outOfFuel` is unreachable).
+
+   **Done for the types** ✅ (`buildTypes_runs`, `Proofs/Building.lean`): all
+   of `compileTypes` but its warnings takes at most
+   `6400 · allWeight + 270 · entries + 1` steps, whether it ends or fails, and
+   doesn't end by its fuel. `allWeight` counts the definitions, parameters,
+   nodes, members, arguments and imported names as written. The phases, each
+   a theorem about the function that runs: `declare_takes`, `resolve_takes`,
+   `follow_takes`, `starts_takes`, `checkGrowth_takes`, `spreadOrder_takes`,
+   `scc_takes`, `sizes_takes`, `chargeAll_runs`, `facts_takes`,
+   `instances_runs`, `instHeads_runs`, `members_runs`. The rules they are
+   proven with are in `Proofs/Loop.lean`: `Exec` (one rule for each step),
+   `StepsLe` (a part that builds nothing), `Spends` (one whose answer pays
+   for work to come). Every loop of `Types.lean` and `scc` ticks in each of
+   its rounds; the member lists, inline arguments and components that `work`
+   didn't count are counted.
+
+   **To do**, in this order:
+   - `uninhabited` and `tellUnits` (written as loops that tick, not yet
+     proven). It needs that the members of an instance's nodes are at most the
+     size it was charged for, so `Bank` with sizes in place of node counts,
+     and in `Fewer` the sum over a definition; `settle` ends as each place is
+     ready at most twice.
+   - `allWeight` is at most a constant times the text: for the body of a type
+     it is proven while it is read (`Parse.type_all`: two for each character);
+     missing are the parameters, imports and attributes, and that the other
+     parts of the parser only read forward (`Reads`, as for `attributes_reads`).
+   - for each file `loadDefs`: `loadChars` (sorting in `segment` isn't
+     counted yet), `loadFn`, `loadPat`, `loadRule` (place, kinds, sizes,
+     patterns), examples; then `stepsOk` over all rules.
+
+   Found by going through the loops, and fixed: the length bounds of a clause
+   were looked up in all its conditions for each `is`; the fuel of `kindOf`
+   summed over all functions for each condition; `uninhabited` went through
+   the arguments of every copy of a case, so a variant with one case of `k`
+   arguments, spread or instantiated `m` times, took `k · m` steps, at a cost
+   of `k + m`. The copies share one place now. All took quadratic time in a
+   schema that costs little.
 2. **C2, counts** ✅ (`Compiled/Proofs/Counts.lean`, `Runs.lean`,
    `FileCounts.lean`, `Expansion.lean`). `loadRules_counts`: every use of a
    file whose rules load has `N`, `P` and `R` of its expansion; `use_counts`
@@ -533,19 +556,22 @@ about the function that runs:
    `patClause_weigh` and `rootsChars_le` (the steps for each character),
    `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths
    are the types that `decode` meets), `decode_safe` (the induction). What it
-   takes from the types, `Types.sound`, `compileTypes` checks at its end, in
-   linear time, and gives `out-of-fuel` if it didn't hold. **To prove: it
-   always holds** (so no schema is refused for it): `follow` gives each node
-   the `Secret`s that its parts need, `expand` runs for every instance and
-   fills its `refs`, `instHeads` ends every chain, `members` keeps nodes in
-   the definitions of their instances. Done: `follow` (`follow_ok`: `Followed`,
-   for nodes in bounds, `Resolved.Bounded`). The plan for the rest: `resolve`
-   gives `Bounded`, the arities and the ranges (it needs that the parser puts
-   the parts of a type before it); a term's `Secret`s are those of its key, so
-   a term found again has the right number; a chain of names ends, by the
-   number of the instance and, in it, by `Followed`: an instance's arguments
-   are terms made before it. None of 10,000 random type schemas
-   that load, nor any suite, has met it.
+   takes from the types, `Types.sound`, was a check at the end of
+   `compileTypes`; it is proven to hold for every schema now, and the check is
+   gone (`Laid.sound`, `buildTypes_runs`, `compileTypes_sound`). The steps:
+   the parser puts the parts of a type before it, in one tree (`parse_parsed`,
+   `Proofs/Reading.lean`); so `resolve` gives ranges, arities and nodes that
+   are there (`Resolved.Good`, `Resolving.lean`); a term's `Secret`s are those
+   of its key, so a term found again has the right number (`TSt.Ok`,
+   `Terms.lean`, `sec_named`, `Making.lean`); every instance is made before
+   the fuel ends (`instances_runs`, `Instances.lean`); every chain of names
+   ends, by the number of the instance and, in it, by `Followed`, as an
+   instance's arguments are terms made before it (`chain_ends`, `Heads.lean`);
+   every member stands in its definition or in the instance it was copied
+   from (`ShapeOk`, `Members.lean`). `decode_within` asks for it that the files
+   are what `parse` gives (`File.Parsed`); `decode_text_within` (one text) and
+   `loadAll_within` (a tree of files with packages,
+   `Packages/Checking.lean`) ask for nothing.
 6. **C6, order.** `load`'s cost is the same for any order of the units and of
    the definitions of a file that keeps every name defined before its use.
 7. **C7, streams.** `read` gives, for bytes that are UTF-8 and whose items are

@@ -71,6 +71,17 @@ inductive Member where
   | spread (d : Nat) (off : Nat)
   deriving Repr, Inhabited
 
+/-- The nodes of the types written in a member. -/
+def Member.parts : Member → List Nat
+  | .field _ _ _ ty _ => [ty]
+  | .case _ _ args _ => args.toList
+  | .spread _ _ => []
+
+/-- What a member takes to go through: itself and its arguments. -/
+def Member.width : Member → Nat
+  | .case _ _ args _ => 1 + args.size
+  | _ => 1
+
 /-- A type node; its parts, and what a name stands for, are numbers. -/
 inductive Node where
   | param (i : Nat)
@@ -81,6 +92,20 @@ inductive Node where
   | record (closed : Bool) (ms : Array Member)
   | variant (closed : Bool) (ms : Array Member)
   deriving Repr, Inhabited
+
+/-- The nodes of the types written in a node: its arguments, its fields' types, the arguments of its cases. -/
+def Node.parts : Node → List Nat
+  | .param _ | .prim _ => []
+  | .wrap _ a => [a]
+  | .result e a => [e, a]
+  | .named _ args => args.toList
+  | .record _ ms | .variant _ ms => ms.toList.flatMap Member.parts
+
+/-- What a node takes to go through, beside itself: its arguments, or its members and theirs. -/
+def Node.width : Node → Nat
+  | .named _ args => args.size
+  | .record _ ms | .variant _ ms => (ms.toList.map Member.width).sum
+  | _ => 2
 
 /-- A type definition of the schema: its nodes are `base … base + count - 1`, a contiguous range. -/
 structure TDef where
@@ -247,60 +272,257 @@ def errAt {σ α : Type} (code : Code) (reason : String) (d : TDef) : M σ α :=
 
 /-! ## Names (step 1) -/
 
+/-- What `declare` has of one file so far: the definitions, the names of the file, and the number of parameters. -/
+structure DeclSt where
+  defs : Array TDef
+  names : Std.HashMap String Named
+  paramBase : Nat
+
+/-- That no parameter appears twice. -/
+def checkParams {σ : Type} (u k off : Nat) : List String → Std.HashSet String → M σ Unit
+  | [], _ => return ()
+  | p :: ps, seen => do
+    tick
+    if seen.contains p then throw { code := .invalidParameter, reason := s!"parameter {msgText p} appears twice", unit := u, off, defn := some k }
+    else checkParams u k off ps (seen.insert p)
+
+/-- One type definition more, the `k`-th definition of the file `u`. -/
+def declareType {σ : Type} (u k : Nat) (id : String) (d : TypeDef) (st : DeclSt) : M σ DeclSt := do
+  if st.names.contains d.name then
+    throw { code := .duplicateType, reason := s!"type {msgText d.name} is defined twice", unit := u, off := d.off, defn := some k }
+  else if preludeScope.contains d.name then
+    throw { code := .redefinePrelude, reason := s!"{msgText d.name} is a prelude type and can't be redefined", unit := u, off := d.off, defn := some k }
+  else
+    checkParams u k d.off d.params.toList {}
+    let { defs, names, paramBase } := st
+    let names := names.insert d.name (.defn defs.size)
+    return { names
+             defs := defs.push { unit := u, index := k, name := d.name, id := s!"{id}#{d.name}", off := d.off,
+                                 arity := d.params.size, paramBase, deprecated := d.deprecated, hasRule := d.rule.isSome,
+                                 direct := d.direct }
+             paramBase := paramBase + d.params.size }
+
+/-- The type definitions of the file `u` from its `k`-th definition on. -/
+def declareDefs {σ : Type} (u : Nat) (unit : SUnit) : List Def → Nat → DeclSt → M σ DeclSt
+  | [], _, st => return st
+  | d :: ds, k, st => do
+    tick
+    if unit.skip.contains k then declareDefs u unit ds (k + 1) st
+    else match d with
+      | .type d => do
+        let st ← declareType u k unit.id d st
+        declareDefs u unit ds (k + 1) st
+      | _ => declareDefs u unit ds (k + 1) st
+
+/-- The names that an import brings into the file `u`; `own` has the types of each file, `seen` the names imported so far. -/
+def importNames {σ : Type} (u : Nat) (own : Array (Std.HashMap String Named)) (module : String) (t : Target) :
+    List (String × Nat) → Std.HashMap String Named → Std.HashSet String → M σ (Std.HashMap String Named × Std.HashSet String)
+  | [], scope, seen => return (scope, seen)
+  | (n, off) :: ns, scope, seen => do
+    tick
+    if seen.contains n then throw { code := .duplicateImport, reason := s!"{msgText n} is imported twice", unit := u, off }
+    else if scope.contains n then throw { code := .duplicateType, reason := s!"type {msgText n} is already imported", unit := u, off }
+    else match (match t with
+        | .unit k => own[k]!.get? n
+        | t => stdNamed t n) with
+      | some x => importNames u own module t ns (scope.insert n x) (seen.insert n)
+      | none => throw { code := .unknownImport, reason := s!"{msgText module} has no type {msgText n}", unit := u, off }
+
+/-- The names in scope in the file `u`: its own, and those it imports. -/
+def scopeOf {σ : Type} (u : Nat) (own : Array (Std.HashMap String Named)) :
+    List (Import × Target) → Std.HashMap String Named → Std.HashSet String → M σ (Std.HashMap String Named)
+  | [], scope, _ => return scope
+  | (i, t) :: is, scope, seen => do
+    tick
+    let (scope, seen) ← importNames u own i.module t i.names.toList scope seen
+    scopeOf u own is scope seen
+
+/-- The definitions of the files, in order, and each file's own types by name. -/
+def declareUnits {σ : Type} : List SUnit → Nat → Array TDef → Nat → Array (Std.HashMap String Named) → M σ (Array TDef × Array (Std.HashMap String Named))
+  | [], _, defs, _, own => return (defs, own)
+  | unit :: us, u, defs, paramBase, own => do
+    tick
+    let { defs, names, paramBase } ← declareDefs u unit unit.file.defs.toList 0 { defs, names := {}, paramBase }
+    declareUnits us (u + 1) defs paramBase (own.push names)
+
+/-- Each file's scope. -/
+def scopesOf {σ : Type} (own : Array (Std.HashMap String Named)) : List SUnit → Nat → Array (Std.HashMap String Named) → M σ (Array (Std.HashMap String Named))
+  | [], _, out => return out
+  | unit :: us, u, out => do
+    tick
+    let scope ← scopeOf u own (unit.file.imports.zip unit.imports).toList own[u]! {}
+    scopesOf own us (u + 1) (out.push scope)
+
 /-- The definitions of the files, in order, and each file's scope. -/
 def declare {σ : Type} (units : Array SUnit) : M σ (Array TDef × Array (Std.HashMap String Named)) := do
-  let mut defs : Array TDef := #[]
-  -- Per file: its own types by name.
-  let mut own : Array (Std.HashMap String Named) := #[]
-  let mut paramBase := 0
-  for h : u in [0:units.size] do
-    let unit := units[u]
-    let mut names : Std.HashMap String Named := {}
-    for h : k in [0:unit.file.defs.size] do
-      tick
-      if unit.skip.contains k then continue
-      if let .type d := unit.file.defs[k] then
-        let bad {α : Type} (code : Code) (reason : String) : M σ α :=
-          throw { code, reason, unit := u, off := d.off, defn := some k }
-        if names.contains d.name then bad .duplicateType s!"type {msgText d.name} is defined twice"
-        if preludeScope.contains d.name then bad .redefinePrelude s!"{msgText d.name} is a prelude type and can't be redefined"
-        let mut ps : Std.HashSet String := {}
-        for p in d.params do
-          tick
-          if ps.contains p then bad .invalidParameter s!"parameter {msgText p} appears twice"
-          ps := ps.insert p
-        names := names.insert d.name (.defn defs.size)
-        defs := defs.push { unit := u, index := k, name := d.name, id := s!"{unit.id}#{d.name}", off := d.off,
-                            arity := d.params.size, paramBase, deprecated := d.deprecated, hasRule := d.rule.isSome,
-                            direct := d.direct }
-        paramBase := paramBase + d.params.size
-    own := own.push names
-  let mut scopes : Array (Std.HashMap String Named) := #[]
-  for h : u in [0:units.size] do
-    let unit := units[u]
-    let mut scope := own[u]!
-    let mut imported : Std.HashSet String := {}
-    for (i, t) in unit.file.imports.zip unit.imports do
-      for (n, off) in i.names do
-        tick
-        let bad {α : Type} (code : Code) (reason : String) : M σ α := throw { code, reason, unit := u, off }
-        if imported.contains n then bad .duplicateImport s!"{msgText n} is imported twice"
-        if scope.contains n then bad .duplicateType s!"type {msgText n} is already imported"
-        let x := match t with
-          | .unit k => own[k]!.get? n
-          | t => stdNamed t n
-        match x with
-        | some x => scope := scope.insert n x; imported := imported.insert n
-        | none => bad .unknownImport s!"{msgText i.module} has no type {msgText n}"
-    scopes := scopes.push scope
+  let (defs, own) ← declareUnits units.toList 0 #[] 0 #[]
+  let scopes ← scopesOf own units.toList 0 #[]
   return (defs, scopes)
+
+abbrev Syms := Std.HashMap String Nat
 
 /-- What `resolve` gives: the definitions with their ranges, the nodes, their definitions, and the numbers of keys and tags. -/
 structure Resolved where
   defs : Array TDef
   nodes : Array Node := #[]
   owner : Array Nat := #[]
-  syms : Std.HashMap String Nat := {}
+  syms : Syms := {}
+
+/-- The type definition that `d` was made of. -/
+def sourceOf (units : Array SUnit) (d : TDef) : Option TypeDef :=
+  match units[d.unit]!.file.defs[d.index]! with
+  | .type td => some td
+  | _ => none
+
+/-- Whether the type of a definition is a `Stream`. -/
+def isStream (units : Array SUnit) (d : TDef) : Bool :=
+  match sourceOf units d with
+  | some td => match td.body.back? with
+    | some (.app "Stream" _ _) => true
+    | _ => false
+  | none => false
+
+/-- What the nodes of the definition `d` are read with: its nodes start at `base`, and are `count`. -/
+structure Ctx where
+  units : Array SUnit
+  defs : Array TDef
+  scope : Std.HashMap String Named
+  params : Std.HashMap String Nat
+  d : TDef
+  base : Nat
+  count : Nat
+  lenient : Bool
+
+def Ctx.bad {σ α : Type} (C : Ctx) (code : Code) (reason : String) (off : Nat) : M σ α :=
+  throw { code, reason, unit := C.d.unit, off, defn := some C.d.index }
+
+/-- What a name written in the definition stands for. -/
+def Ctx.named (C : Ctx) (n : String) : Option Named := C.scope.get? n <|> preludeScope.get? n
+
+def Ctx.arity {σ : Type} (C : Ctx) (n : String) (off : Nat) (args : Array Nat) (k : Nat) : M σ Unit :=
+  if args.size != k then C.bad .wrongArity s!"{msgText n} needs {k} argument{if k == 1 then "" else "s"}, got {args.size}" off
+  else pure ()
+
+/-- The node of a name with its arguments (their nodes); for a `Stream`, also the node of its items. -/
+def Ctx.app {σ : Type} (C : Ctx) (last : Bool) (n : String) (off : Nat) (args : Array Nat) : M σ (Node × Option Nat) :=
+  match C.named n with
+  | none => C.bad .unknownType s!"unknown type {msgText n}" off
+  | some (.prim p) => do C.arity n off args 0; return (.prim p, none)
+  | some (.wrap w) => do C.arity n off args 1; return (.wrap w args[0]!, none)
+  | some .result => do C.arity n off args 2; return (.result args[0]! args[1]!, none)
+  | some .stream => do
+    C.arity n off args 1
+    if !last then C.bad .misplacedStream "Stream can only be the whole type of a definition: type Events = Stream Event" off
+    -- Its own node stays, for its entry; nothing refers to it.
+    else return (.wrap .array args[0]!, some args[0]!)
+  | some (.defn e) => do
+    C.arity n off args C.defs[e]!.arity
+    if isStream C.units C.defs[e]! then
+      C.bad .misplacedStream s!"{msgText n} is a Stream; a stream can only be the whole file, not part of a type" off
+    else
+      if C.defs[e]!.deprecated then warn { code := .deprecated, unit := C.d.unit, off, message := s!"{msgText n} is deprecated" }
+      return (.named e args, none)
+
+def Ctx.spread {σ : Type} (C : Ctx) (n : String) (off : Nat) : M σ Member :=
+  match C.named n with
+  | none => C.bad .unknownType s!"unknown type {msgText n}" off
+  | some (.defn e) => do
+    if C.defs[e]!.arity != 0 then C.bad .invalidSpread s!"{msgText n} has parameters; only a type without parameters can be spread" off
+    else if isStream C.units C.defs[e]! then C.bad .invalidSpread s!"{msgText n} is a Stream and can't be spread" off
+    else
+      if C.defs[e]!.deprecated then warn { code := .deprecated, unit := C.d.unit, off, message := s!"{msgText n} is deprecated" }
+      return .spread e off
+  | some _ => C.bad .invalidSpread s!"{msgText n} is a type of the prelude or a standard module, so it can't be spread" off
+
+/-- The members of a record. A key's or a tag's number: it is read and hashed here, once. -/
+def Ctx.fields {σ : Type} (C : Ctx) : List Mem → Array Member → Syms → M σ (Array Member × Syms)
+  | [], out, syms => return (out, syms)
+  | .field key optional ty dep :: ms, out, syms => do
+    tick
+    let sym := syms.getD key syms.size
+    C.fields ms (out.push (.field sym key optional (C.base + ty) dep)) (syms.insertIfNew key sym)
+  | .spread n off :: ms, out, syms => do
+    tick
+    let m ← C.spread n off
+    C.fields ms (out.push m) syms
+
+/-- The cases of a variant. -/
+def Ctx.cases {σ : Type} (C : Ctx) : List Alt → Array Member → Syms → M σ (Array Member × Syms)
+  | [], out, syms => return (out, syms)
+  | .case tag args dep :: as, out, syms => do
+    tick (1 + args.size)
+    let sym := syms.getD tag syms.size
+    C.cases as (out.push (.case sym tag (args.map (C.base + ·)) dep)) (syms.insertIfNew tag sym)
+  | .spread n off :: as, out, syms => do
+    tick
+    let m ← C.spread n off
+    C.cases as (out.push m) syms
+
+/-- The node of one written type expression; for a `Stream`, also that of its items. -/
+def Ctx.node {σ : Type} (C : Ctx) (last : Bool) (t : TNode) (syms : Syms) : M σ (Node × Option Nat × Syms) :=
+  match t with
+  | .param p off => match C.params.get? p with
+    | some i => return (.param i, none, syms)
+    | none => C.bad .unknownParameter s!"unknown type parameter {msgText p}" off
+  | .app n off args => do
+    tick args.size
+    let (node, item) ← C.app last n off (args.map (C.base + ·))
+    return (node, item, syms)
+  | .record closed ms => do
+    let (ms, syms) ← C.fields ms.toList #[] syms
+    return (.record closed ms, none, syms)
+  | .variant closed as off => do
+    if closed && as.isEmpty then
+      if C.lenient then
+        modify fun s => { s with noted := s.noted <|> some { code := .closedEmptyVariant, reason := "a closed variant needs at least one tag", unit := C.d.unit, off } }
+        return (.variant closed #[], none, syms)
+      else C.bad .closedEmptyVariant "a closed variant needs at least one tag" off
+    else
+      let (ms, syms) ← C.cases as.toList #[] syms
+      return (.variant closed ms, none, syms)
+
+/-- The nodes of all definitions so far. `item`: the node of the items, if the definition being read is a `Stream`. -/
+structure NodesSt where
+  nodes : Array Node
+  owner : Array Nat
+  syms : Syms
+  item : Option Nat
+
+/-- The nodes of the definition `k`, from the one with `j` before it on. -/
+def Ctx.nodes {σ : Type} (C : Ctx) (k : Nat) : List TNode → Nat → NodesSt → M σ NodesSt
+  | [], _, st => return st
+  | t :: ts, j, { nodes, owner, syms, item } => do
+    tick
+    let (node, item', syms) ← C.node (j + 1 == C.count) t syms
+    C.nodes k ts (j + 1) { nodes := nodes.push node, owner := owner.push k, syms, item := item' <|> item }
+
+/-- The numbers of a definition's parameters. -/
+def numbered {σ : Type} : List String → Nat → Std.HashMap String Nat → M σ (Std.HashMap String Nat)
+  | [], _, out => return out
+  | p :: ps, i, out => do
+    tick
+    numbered ps (i + 1) (out.insert p i)
+
+/-- What is read as the type of `d`: `Any` for one that the runner of rules.md Appendix A takes so. -/
+def bodyOf (units : Array SUnit) (d : TDef) (td : TypeDef) : Array TNode :=
+  if units[d.unit]!.stub.contains d.index then #[.app "Any" td.off #[]] else td.body
+
+/-- The definitions from the `k`-th on. -/
+def resolveFrom {σ : Type} (units : Array SUnit) (defs : Array TDef) (scopes : Array (Std.HashMap String Named)) (lenient : Bool) :
+    List TDef → Nat → Resolved → M σ Resolved
+  | [], _, R => return R
+  | d :: ds, k, { defs := out, nodes, owner, syms } => do
+    tick
+    match sourceOf units d with
+    | none => resolveFrom units defs scopes lenient ds (k + 1) { defs := out.push d, nodes, owner, syms }
+    | some td => do
+      let body := bodyOf units d td
+      let params ← numbered td.params.toList 0 {}
+      let base := nodes.size
+      let C : Ctx := { units, defs, scope := scopes[d.unit]!, params, d, base, count := body.size, lenient }
+      let { nodes, owner, syms, item } ← C.nodes k body.toList 0 { nodes, owner, syms, item := none }
+      let d := { d with base, count := body.size, root := item.getD (base + body.size - 1), stream := item.isSome }
+      resolveFrom units defs scopes lenient ds (k + 1) { defs := out.push d, nodes, owner, syms }
 
 /--
 Every written type expression as a node: names defined, with as many
@@ -308,103 +530,8 @@ arguments as they take, parameters known, streams and spreads where they may
 stand (core §14, "Implementations MUST reject").
 -/
 def resolve {σ : Type} (units : Array SUnit) (defs : Array TDef) (scopes : Array (Std.HashMap String Named))
-    (lenient : Bool) : M σ Resolved := do
-  let mut R : Resolved := { defs }
-  for h : k in [0:defs.size] do
-    let d := defs[k]
-    let .type td := units[d.unit]!.file.defs[d.index]! | continue
-    let td := if units[d.unit]!.stub.contains d.index then { td with body := #[.app "Any" td.off #[]] } else td
-    let scope := scopes[d.unit]!
-    let bad {α : Type} (code : Code) (reason : String) (off : Nat) : M σ α :=
-      throw { code, reason, unit := d.unit, off, defn := some d.index }
-    let base := R.nodes.size
-    let mut params : Std.HashMap String Nat := {}
-    for h : i in [0:td.params.size] do params := params.insert td.params[i] i
-    let mut root := base + td.body.size - 1
-    let mut stream := false
-    -- A key's or a tag's number: it is read and hashed here, once.
-    let mut syms := R.syms
-    R := { R with syms := {} }
-    for h : j in [0:td.body.size] do
-      tick
-      let node ← match td.body[j] with
-        | .param p off => match params.get? p with
-          | some i => pure (Node.param i)
-          | none => bad .unknownParameter s!"unknown type parameter {msgText p}" off
-        | .app n off args => do
-          let args := args.map (base + ·)
-          tick args.size
-          let arity (k : Nat) : M σ Unit :=
-            if args.size != k then bad .wrongArity s!"{msgText n} needs {k} argument{if k == 1 then "" else "s"}, got {args.size}" off
-            else pure ()
-          match scope.get? n <|> preludeScope.get? n with
-          | none => bad .unknownType s!"unknown type {msgText n}" off
-          | some (.prim p) => arity 0; pure (.prim p)
-          | some (.wrap w) => arity 1; pure (.wrap w args[0]!)
-          | some .result => arity 2; pure (.result args[0]! args[1]!)
-          | some .stream =>
-            arity 1
-            if j + 1 != td.body.size then
-              bad .misplacedStream "Stream can only be the whole type of a definition: type Events = Stream Event" off
-            stream := true
-            root := args[0]!
-            -- Its own node stays, for its entry; nothing refers to it.
-            pure (.wrap .array args[0]!)
-          | some (.defn e) =>
-            let e' := defs[e]!
-            arity e'.arity
-            if isStream units e' then
-              bad .misplacedStream s!"{msgText n} is a Stream; a stream can only be the whole file, not part of a type" off
-            if e'.deprecated then warn { code := .deprecated, unit := d.unit, off, message := s!"{msgText n} is deprecated" }
-            pure (.named e args)
-        | .record closed ms => do
-          let mut out : Array Member := #[]
-          for m in ms do
-            tick
-            match m with
-            | .field key optional ty dep =>
-              let sym := syms.getD key syms.size
-              syms := syms.insertIfNew key sym
-              out := out.push (.field sym key optional (base + ty) dep)
-            | .spread n off => out := out.push (← spread scope d n off)
-          pure (.record closed out)
-        | .variant closed as off => do
-          if closed && as.isEmpty then
-            if lenient then
-              modify fun s => { s with noted := s.noted <|> some { code := .closedEmptyVariant, reason := "a closed variant needs at least one tag", unit := d.unit, off } }
-            else bad .closedEmptyVariant "a closed variant needs at least one tag" off
-          let mut out : Array Member := #[]
-          for a in as do
-            tick
-            match a with
-            | .case tag args dep =>
-              let sym := syms.getD tag syms.size
-              syms := syms.insertIfNew tag sym
-              out := out.push (.case sym tag (args.map (base + ·)) dep)
-            | .spread n off => out := out.push (← spread scope d n off)
-          pure (.variant closed out)
-      R := { R with nodes := R.nodes.push node, owner := R.owner.push k }
-    R := { R with syms, defs := R.defs.set! k { d with base, count := td.body.size, root, stream } }
-  return R
-where
-  isStream (units : Array SUnit) (d : TDef) : Bool :=
-    match units[d.unit]!.file.defs[d.index]! with
-    | .type td => match td.body.back? with
-      | some (.app "Stream" _ _) => true
-      | _ => false
-    | _ => false
-  spread (scope : Std.HashMap String Named) (d : TDef) (n : String) (off : Nat) : M σ Member := do
-    let unit := d.unit
-    let bad {α : Type} (code : Code) (reason : String) : M σ α := throw { code, reason, unit, off, defn := some d.index }
-    match scope.get? n <|> preludeScope.get? n with
-    | none => bad .unknownType s!"unknown type {msgText n}"
-    | some (.defn e) =>
-      let e' := defs[e]!
-      if e'.arity != 0 then bad .invalidSpread s!"{msgText n} has parameters; only a type without parameters can be spread"
-      if isStream units e' then bad .invalidSpread s!"{msgText n} is a Stream and can't be spread"
-      if e'.deprecated then warn { code := .deprecated, unit, off, message := s!"{msgText n} is deprecated" }
-      return .spread e off
-    | some _ => bad .invalidSpread s!"{msgText n} is a type of the prelude or a standard module, so it can't be spread"
+    (lenient : Bool) : M σ Resolved :=
+  resolveFrom units defs scopes lenient defs.toList 0 { defs := #[] }
 
 /-! ## Following names (steps 2 to 4) -/
 
@@ -483,23 +610,90 @@ def follow {σ : Type} (R : Resolved) (thru : Bool) : M σ (Array Follow) := do
   let s ← followAll R thru (List.range n) { out := Array.replicate n default, state := Array.replicate n 0 }
   return s.out
 
+/-- The least first node of the expressions `as`, or `s`. -/
+def leastOf (first : Array Nat) (as : List Nat) (s : Nat) : Nat := as.foldl (fun s a => min s first[a]!) s
+
+/-- `starts`, for the nodes that are left. -/
+def startsFrom {σ : Type} : List Node → Array Nat → M σ (Array Nat)
+  | [], out => return out
+  | node :: nodes, out => do
+    tick (1 + node.width)
+    startsFrom nodes (out.push (leastOf out node.parts out.size))
+
 /-- The first node of the expression that ends at each node: an expression is a contiguous range. -/
-def starts {σ : Type} (R : Resolved) : M σ (Array Nat) := do
-  let mut out : Array Nat := Array.mkEmpty R.nodes.size
-  for h : v in [0:R.nodes.size] do
+def starts {σ : Type} (R : Resolved) : M σ (Array Nat) := startsFrom R.nodes.toList (Array.mkEmpty R.nodes.size)
+
+/-- The edges of core §9.10 found so far: from a parameter to those it is passed to, and of the expanding ones the ends and the node. -/
+structure Growth where
+  adj : Array (Array Nat)
+  growing : Array (Nat × Nat × Nat) := #[]
+
+/-- The parameters among `count` nodes from `v` on, and how many stand before each of the nodes. -/
+def paramsAt {σ : Type} (R : Resolved) : Nat → Nat → Array Nat → Array Nat → M σ (Array Nat × Array Nat)
+  | 0, _, at_, before => let n := at_.size; return (at_, before.push n)
+  | m + 1, v, at_, before => do
     tick
-    let least (as : Array Nat) (s : Nat) : Nat := as.foldl (fun s a => min s (out[a]!)) s
-    let s := match R.nodes[v] with
-      | .param _ | .prim _ => v
-      | .wrap _ a => out[a]!
-      | .result e a => min (out[e]!) (out[a]!)
-      | .named _ args => least args v
-      | .record _ ms | .variant _ ms => ms.foldl (fun s m => match m with
-        | .field _ _ _ t _ => min s (out[t]!)
-        | .case _ _ as _ => least as s
-        | .spread _ _ => s) v
-    out := out.push s
-  return out
+    let n := at_.size
+    paramsAt R m (v + 1) (if (match R.nodes[v]! with | .param _ => true | _ => false) then at_.push v else at_) (before.push n)
+
+/-- The edges to the parameter `to` from those written in the argument `a` of the node `v`: the `m` in `at_` from `p` on. -/
+def argEdges {σ : Type} (R : Resolved) (at_ : Array Nat) (paramBase to a v : Nat) : Nat → Nat → Growth → M σ Growth
+  | 0, _, G => return G
+  | m + 1, p, G => do
+    tick
+    let u := at_[p]!
+    let G := match R.nodes[u]! with
+      | .param q =>
+        let { adj, growing } := G
+        { adj := adj.modify (paramBase + q) (·.push to), growing := if u == a then growing else growing.push (paramBase + q, to, v) }
+      | _ => G
+    argEdges R at_ paramBase to a v m (p + 1) G
+
+/-- The edges of the arguments `as` of the node `v` of `d`, the first of them for the parameter `to`. -/
+def nodeEdges {σ : Type} (R : Resolved) (first : Array Nat) (d : TDef) (at_ before : Array Nat) (v : Nat) : List Nat → Nat → Growth → M σ Growth
+  | [], _, G => return G
+  | a :: as, to, G => do
+    tick
+    let lo := before[first[a]! - d.base]!
+    let G ← argEdges R at_ d.paramBase to a v (before[a - d.base + 1]! - lo) lo G
+    nodeEdges R first d at_ before v as (to + 1) G
+
+/-- The edges of the `m` nodes of `d` from `v` on. -/
+def defEdges {σ : Type} (R : Resolved) (first : Array Nat) (d : TDef) (at_ before : Array Nat) : Nat → Nat → Growth → M σ Growth
+  | 0, _, G => return G
+  | m + 1, v, G => do
+    tick
+    match R.nodes[v]! with
+    | .named e args => do
+      let G ← nodeEdges R first d at_ before v args.toList R.defs[e]!.paramBase G
+      defEdges R first d at_ before m (v + 1) G
+    | _ => defEdges R first d at_ before m (v + 1) G
+
+/-- The edges of all definitions. -/
+def growthEdges {σ : Type} (R : Resolved) (first : Array Nat) : List TDef → Growth → M σ Growth
+  | [], G => return G
+  | d :: ds, G => do
+    tick
+    if d.arity == 0 then growthEdges R first ds G
+    else
+      let (at_, before) ← paramsAt R d.count d.base #[] (Array.mkEmpty (d.count + 1))
+      let G ← defEdges R first d at_ before d.count d.base G
+      growthEdges R first ds G
+
+/-- How many parameters all definitions have. -/
+def Resolved.params (R : Resolved) : Nat := match R.defs.back? with
+  | some d => d.paramBase + d.arity
+  | none => 0
+
+/-- That no expanding edge lies in a component. -/
+def noGrowth {σ : Type} (R : Resolved) (comp : Array Nat) : List (Nat × Nat × Nat) → M σ Unit
+  | [] => return ()
+  | (a, b, v) :: es => do
+    tick
+    if comp[a]! == comp[b]! then
+      let d := R.defs[R.owner[v]!]!
+      errAt .growingRecursion s!"{msgText d.name} passes a parameter inside a bigger type along a cycle of references: instances could grow without bound" d
+    else noGrowth R comp es
 
 /--
 Core §9.10: for each application `B t₁ … tₙ` in the body of `A`, an edge
@@ -509,42 +703,65 @@ when `tᵢ` is more than the parameter. An expanding edge on a cycle is
 stands in, at most 128, as types nest.
 -/
 def checkGrowth {σ : Type} (R : Resolved) (first : Array Nat) : M σ Unit := do
-  let total := match R.defs.back? with
-    | some d => d.paramBase + d.arity
-    | none => 0
+  let total := R.params
   if total == 0 then return
-  let mut adj : Array (Array Nat) := Array.replicate total #[]
-  let mut growing : Array (Nat × Nat × Nat) := #[]
-  for d in R.defs do
-    if d.arity == 0 then continue
-    -- The parameters written in it, in order.
-    let mut at_ : Array Nat := #[]
-    -- How many stand before each node.
-    let mut before : Array Nat := Array.mkEmpty (d.count + 1)
-    for j in [0:d.count] do
-      tick
-      before := before.push at_.size
-      if let .param _ := R.nodes[d.base + j]! then at_ := at_.push (d.base + j)
-    before := before.push at_.size
-    for j in [0:d.count] do
-      if let .named e args := R.nodes[d.base + j]! then
-        let e := R.defs[e]!
-        for h : i in [0:args.size] do
-          let a := args[i]
-          let lo := before[first[a]! - d.base]!
-          let hi := before[a - d.base + 1]!
-          for p in [lo:hi] do
-            tick
-            let v := at_[p]!
-            if let .param q := R.nodes[v]! then
-              adj := adj.modify (d.paramBase + q) (·.push (e.paramBase + i))
-              if v != a then growing := growing.push (d.paramBase + q, e.paramBase + i, d.base + j)
-  let comp := scc adj
-  tick (total + adj.foldl (· + ·.size) 0)
-  for (a, b, v) in growing do
-    if comp[a]! == comp[b]! then
-      let d := R.defs[R.owner[v]!]!
-      errAt .growingRecursion s!"{msgText d.name} passes a parameter inside a bigger type along a cycle of references: instances could grow without bound" d
+  else
+    tick total
+    let { adj, growing } ← growthEdges R first R.defs.toList { adj := Array.replicate total #[] }
+    let comp ← scc adj
+    noGrowth R comp growing.toList
+
+/-- The definitions that the members `ms` spread. -/
+def spreadsOf : List Member → List Nat
+  | [] => []
+  | .spread e _ :: ms => e :: spreadsOf ms
+  | _ :: ms => spreadsOf ms
+
+/-- The members of a record or variant, as written. -/
+def Node.members : Node → List Member
+  | .record _ ms | .variant _ ms => ms.toList
+  | _ => []
+
+/-- The definitions that the `m` nodes from `v` on spread. -/
+def spreadEdges {σ : Type} (R : Resolved) : Nat → Nat → Array Nat → M σ (Array Nat)
+  | 0, _, out => return out
+  | m + 1, v, out => do
+    tick (1 + R.nodes[v]!.width)
+    spreadEdges R m (v + 1) (out ++ spreadsOf R.nodes[v]!.members)
+
+/-- The names that the node `v` stands for: its own, then, through a parameter, those of the argument given for it. -/
+def nameEdges {σ : Type} (R : Resolved) (heads : Array Follow) : Nat → Nat → Array Nat → M σ (Array Nat)
+  | 0, _, out => return out
+  | m + 1, v, out => do
+    tick
+    match R.nodes[v]! with
+    | .named e args => match heads[R.defs[e]!.root]!.param with
+      | some i => nameEdges R heads m args[i]! (out.push e)
+      | none => return out.push e
+    | _ => return out
+
+/-- For each definition, those it needs built first. -/
+def needsOf {σ : Type} (R : Resolved) (heads : Array Follow) : List TDef → Array (Array Nat) → M σ (Array (Array Nat))
+  | [], adj => return adj
+  | d :: ds, adj => do
+    tick
+    let out ← spreadEdges R d.count d.base #[]
+    let out ← nameEdges R heads d.count d.root out
+    needsOf R heads ds (adj.push out)
+
+/-- The place of each definition in the order: its component, which is of it alone. `at_` has 1 + the definition at each place. -/
+def placed {σ : Type} (R : Resolved) (adj : Array (Array Nat)) (comp members : Array Nat) : List TDef → Nat → Array Nat → M σ (Array Nat)
+  | [], _, order => return order
+  | d :: ds, k, order => do
+    tick (1 + adj[k]!.size)
+    if members[comp[k]!]! > 1 || adj[k]!.contains k then
+      errAt .spreadCycle s!"type {msgText d.name} spreads itself (directly or through another type)" d
+    else placed R adj comp members ds (k + 1) (order.set! comp[k]! k)
+
+/-- How many of `n` vertices each component has. -/
+def sizesOf {σ : Type} (n : Nat) (comp : Array Nat) : M σ (Array Nat) := do
+  tick comp.size
+  return comp.foldl (fun out c => out.modify c (· + 1)) (Array.replicate n 0)
 
 /--
 The definitions in an order in which each comes after those it spreads and
@@ -553,40 +770,68 @@ spreads, at any depth and through any names, is `spread-cycle`.
 -/
 def spreadOrder {σ : Type} (R : Resolved) (heads : Array Follow) : M σ (Array Nat) := do
   let n := R.defs.size
-  let mut adj : Array (Array Nat) := Array.replicate n #[]
-  for h : k in [0:R.defs.size] do
-    let d := R.defs[k]
-    let mut out : Array Nat := #[]
-    for j in [d.base : d.base + d.count] do
-      tick
-      match R.nodes[j]! with
-      | .record _ ms | .variant _ ms => for m in ms do
-          tick
-          if let .spread e _ := m then out := out.push e
-      | _ => pure ()
-    -- The names it stands for: its type's, then, through a parameter, those of the argument given for it.
-    let mut v := d.root
-    for _ in [0:d.count] do
-      tick
-      let .named e args := R.nodes[v]! | break
-      out := out.push e
-      match heads[R.defs[e]!.root]!.param with
-      | some i => v := args[i]!
-      | none => break
-    adj := adj.set! k out
-  let comp := scc adj
-  tick (n + adj.foldl (· + ·.size) 0)
-  let mut members : Array Nat := Array.replicate n 0
-  for c in comp do members := members.modify c (· + 1)
-  for h : k in [0:R.defs.size] do
-    if members[comp[k]!]! > 1 || (adj[k]!).contains k then
-      errAt .spreadCycle s!"type {msgText R.defs[k].name} spreads itself (directly or through another type)" R.defs[k]
-  -- Every component is one definition, so its number is its place in the order.
-  let mut order : Array Nat := Array.replicate n 0
-  for h : k in [0:n] do order := order.set! comp[k]! k
-  return order
+  let adj ← needsOf R heads R.defs.toList (Array.mkEmpty n)
+  let comp ← scc adj
+  let members ← sizesOf n comp
+  -- Every component is one definition, so its number is its place in the order; `n`, which is none, until it is known.
+  placed R adj comp members R.defs.toList 0 (Array.replicate n n)
 
 /-! ## Sizes (step 5) -/
+
+/-- The members of a node after its spreads; `count` has them for the nodes done before. -/
+def membersOf (R : Resolved) (heads : Array Follow) (count : Array Nat) (ms : List Member) : Nat :=
+  ms.foldl (fun n m => match m with
+    | .spread e _ => sat (n + count[heads[R.defs[e]!.root]!.node]!)
+    | _ => n + 1) 0
+
+/-- That the spreads among `ms` name records, or variants. -/
+def spreadKinds {σ : Type} (R : Resolved) (heads : Array Follow) (d : TDef) (record : Bool) : List Member → M σ Unit
+  | [] => return ()
+  | .spread e off :: ms => do
+    tick
+    let ok := match R.nodes[heads[R.defs[e]!.root]!.node]! with
+      | .record _ _ => record
+      | .variant _ _ => !record
+      | _ => false
+    if !ok then
+      throw { code := .invalidSpread, unit := d.unit, off, defn := some d.index,
+              reason := s!"{msgText R.defs[e]!.name} is not a {if record then "record" else "variant"}, so it can't be spread here" }
+    else spreadKinds R heads d record ms
+  | _ :: ms => do
+    tick
+    spreadKinds R heads d record ms
+
+/-- The sizes of the `m` nodes of `d` from `v` on: the members of each after its spreads, and `size` with all of them. -/
+def nodeSizes {σ : Type} (R : Resolved) (heads : Array Follow) (d : TDef) : Nat → Nat → Array Nat → Nat → M σ (Array Nat × Nat)
+  | 0, _, count, size => return (count, size)
+  | m + 1, v, count, size => do
+    tick
+    match R.nodes[v]! with
+    | .record _ ms => do
+      spreadKinds R heads d true ms.toList
+      let n := membersOf R heads count ms.toList
+      nodeSizes R heads d m (v + 1) (count.set! v n) (sat (size + n))
+    | .variant _ ms => do
+      spreadKinds R heads d false ms.toList
+      let n := membersOf R heads count ms.toList
+      nodeSizes R heads d m (v + 1) (count.set! v n) (sat (size + n))
+    | _ => nodeSizes R heads d m (v + 1) count size
+
+/-- The sizes of the definitions `order`, those they spread done. -/
+def sizesFrom {σ : Type} (R : Resolved) (heads : Array Follow) : List Nat → Array Nat → Array Nat → M σ (Array Nat)
+  | [], _, out => return out
+  | k :: ks, count, out => do
+    tick
+    let d := R.defs[k]!
+    let (count, size) ← nodeSizes R heads d d.count d.base count d.count
+    sizesFrom R heads ks count (out.set! k size)
+
+/-- The definitions `ds` with these sizes. -/
+def sized {σ : Type} (sizes : Array Nat) : List TDef → Array TDef → M σ (Array TDef)
+  | [], out => return out
+  | d :: ds, out => do
+    tick
+    sized sizes ds (out.push { d with size := sizes[out.size]! })
 
 /--
 The entries of each definition: its nodes, and for each record and variant
@@ -595,46 +840,25 @@ is copied; the names of a spread must stand for a record (in a record) or a
 variant (in a variant), `invalid-spread` otherwise.
 -/
 def sizes {σ : Type} (R : Resolved) (heads : Array Follow) (order : Array Nat) : M σ (Array TDef) := do
-  let mut defs := R.defs
-  -- Per record and variant node: its members after spreads.
-  let mut count : Array Nat := Array.replicate R.nodes.size 0
-  for k in order do
-    let d := defs[k]!
-    let mut size := d.count
-    for j in [d.base : d.base + d.count] do
-      tick
-      let (ms, want) ← match R.nodes[j]! with
-        | .record _ ms => pure (ms, true)
-        | .variant _ ms => pure (ms, false)
-        | _ => continue
-      let mut n := 0
-      for m in ms do
-        tick
-        match m with
-        | .spread e off =>
-          let t := heads[defs[e]!.root]!.node
-          let ok := match R.nodes[t]! with
-            | .record _ _ => want
-            | .variant _ _ => !want
-            | _ => false
-          if !ok then
-            throw { code := .invalidSpread, unit := d.unit, off, defn := some d.index,
-                    reason := s!"{msgText defs[e]!.name} is not a {if want then "record" else "variant"}, so it can't be spread here" }
-          n := sat (n + count[t]!)
-        | _ => n := n + 1
-      count := count.set! j n
-      size := sat (size + n)
-    defs := defs.set! k { d with size }
-  return defs
+  let sizes ← sizesFrom R heads order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0)
+  sized sizes R.defs.toList (Array.mkEmpty R.defs.size)
+
+/-- Every definition costs its size once, used or not, before anything is copied. -/
+def chargeAll {σ : Type} : List TDef → M σ Unit
+  | [] => return ()
+  | d :: ds => do
+    tick
+    charge d.size d.unit d.off
+    chargeAll ds
 
 /-! ## Instances (step 6) -/
 
-/-- The instance of `d` with these arguments: the one there is, or a new one, whose entries are charged first. -/
+/-- The instance of `d` with these arguments, at least one: the one there is, or a new one, whose entries are charged first. -/
 def instOf (defs : Array TDef) (d : Nat) (args : Array Nat) (unit off : Nat) : TM Nat := do
   match (← get).data.instMap.get? (d, args) with
   | some i => return i
   | none =>
-    if !args.isEmpty then charge defs[d]!.size unit off
+    charge defs[d]!.size unit off
     modifyGet fun s =>
       let i := s.data.insts.size
       (i, { s with data := { s.data with insts := s.data.insts.push { d, args }, instMap := s.data.instMap.insert (d, args) i } })
@@ -656,35 +880,102 @@ structure Facts where
   /-- The `Secret`s from the node, and where they lead. -/
   secrets : Array Follow
 
-def facts {σ : Type} (R : Resolved) (first : Array Nat) (secrets : Array Follow) : M σ Facts := do
-  let n := R.nodes.size
-  let mut inArg : Array Bool := Array.replicate n false
-  for k in [0:n] do
-    let v := n - 1 - k
+/-- The parts of a node that stand in an argument, if the node does or not. -/
+def Node.argParts (inArg : Bool) : Node → List Nat
+  | .named _ args => args.toList
+  | .wrap _ a => if inArg then [a] else []
+  | .result e a => if inArg then [e, a] else []
+  | _ => []
+
+/-- `Facts.inArg`, for the nodes before `v`, from the last on: those after them say whether they stand in an argument. -/
+def inArgs {σ : Type} (R : Resolved) : Nat → Array Bool → M σ (Array Bool)
+  | 0, out => return out
+  | v + 1, out => do
+    let ps := R.nodes[v]!.argParts out[v]!
+    tick (1 + ps.length)
+    inArgs R v (ps.foldl (fun out a => out.set! a true) out)
+
+/-- The parameters written in the `m` nodes from `v` on, each once. -/
+def paramsIn {σ : Type} (R : Resolved) : Nat → Nat → Std.HashSet Nat → Array Nat → M σ (Array Nat)
+  | 0, _, _, out => return out
+  | m + 1, v, seen, out => do
     tick
     match R.nodes[v]! with
-    | .named _ args => for a in args do inArg := inArg.set! a true
-    | .wrap _ a => if inArg[v]! then inArg := inArg.set! a true
-    | .result e a => if inArg[v]! then inArg := (inArg.set! e true).set! a true
-    | _ => pure ()
-  let mut occurs : Array (Array Nat) := Array.replicate n #[]
-  for v in [0:n] do
-    if !inArg[v]! then continue
-    match R.nodes[v]! with
-    | .record _ _ | .variant _ _ =>
-      if R.defs[R.owner[v]!]!.arity == 0 then continue
-      let mut ps : Std.HashSet Nat := {}
-      let mut out : Array Nat := #[]
-      for w in [first[v]! : v] do
-        tick
-        if let .param i := R.nodes[w]! then
-          if !ps.contains i then ps := ps.insert i; out := out.push i
-      occurs := occurs.set! v out
-    | _ => pure ()
+    | .param i => if seen.contains i then paramsIn R m (v + 1) seen out else paramsIn R m (v + 1) (seen.insert i) (out.push i)
+    | _ => paramsIn R m (v + 1) seen out
+
+/-- `Facts.occurs`, for the `m` nodes from `v` on. -/
+def occursFrom {σ : Type} (R : Resolved) (first : Array Nat) (inArg : Array Bool) : Nat → Nat → Array (Array Nat) → M σ (Array (Array Nat))
+  | 0, _, out => return out
+  | m + 1, v, out => do
+    tick
+    if inArg[v]! && (match R.nodes[v]! with | .record _ _ | .variant _ _ => true | _ => false) && R.defs[R.owner[v]!]!.arity != 0 then
+      let ps ← paramsIn R (v - first[v]!) first[v]! {} #[]
+      occursFrom R first inArg m (v + 1) (out.push ps)
+    else occursFrom R first inArg m (v + 1) (out.push #[])
+
+def facts {σ : Type} (R : Resolved) (first : Array Nat) (secrets : Array Follow) : M σ Facts := do
+  let n := R.nodes.size
+  let inArg ← inArgs R n (Array.replicate n false)
+  let occurs ← occursFrom R first inArg n 0 (Array.mkEmpty n)
   return { inArg, occurs, secrets }
 
 /-- More `Secret`s than this directly around one another is `type-too-deep` (core §14). -/
 def maxSecrets : Nat := 128
+
+/-- What an instance is made with: its number, its definition and its arguments; and per definition without parameters 1 + its instance. -/
+structure Making where
+  R : Resolved
+  defs : Array TDef
+  F : Facts
+  closed : Array Nat
+  i : Nat
+  d : TDef
+  args : Array Nat
+
+/-- The term of the node `a` of the definition, among those of its nodes so far. -/
+def Making.part (K : Making) (terms : Array Nat) (a : Nat) : Nat := terms[a - K.d.base]!
+
+/-- The `Secret`s directly around the node `v`, through names and arguments (core §14): at most `maxSecrets`. -/
+def Making.secrets (K : Making) (v : Nat) : TM Nat := do
+  let f := K.F.secrets[v]!
+  let s ← get
+  let more := match f.param with
+    | some p => s.data.terms[K.args[p]!]!.secrets
+    | none => 0
+  if f.secrets + more > maxSecrets then
+    errAt .typeTooDeep s!"more than {maxSecrets} Secrets directly around one another" K.d
+  else return f.secrets + more
+
+/-- The term of the node `v`, if it stands in an argument; `key` is made only then. -/
+def Making.term (K : Making) (v secrets : Nat) (key : Unit → TermKey) : TM Nat :=
+  if K.F.inArg[v]! then termOf (key ()) ⟨v, K.i⟩ secrets else return 0
+
+/-- The term of the node `v`, if it stands in an argument, and 1 + the instance it stands for, if it is a name; both 0 otherwise. -/
+def Making.node (K : Making) (terms : Array Nat) (v : Nat) : TM (Nat × Nat) := do
+  let secrets ← K.secrets v
+  match K.R.nodes[v]! with
+  | .named e args => do
+    let k ← if args.isEmpty then pure (K.closed[e]! - 1) else do
+      tick args.size
+      instOf K.defs e (args.map (K.part terms)) K.d.unit K.d.off
+    let t ← K.term v secrets fun _ => .inst k
+    return (t, k + 1)
+  | .param p => return (K.args[p]!, 0)
+  | .prim p => return (← K.term v secrets fun _ => .prim p, 0)
+  | .wrap w a => return (← K.term v secrets fun _ => .wrap w (K.part terms a), 0)
+  | .result e a => return (← K.term v secrets fun _ => .result (K.part terms e) (K.part terms a), 0)
+  | .record _ _ | .variant _ _ => do
+    tick K.F.occurs[v]!.size
+    return (← K.term v secrets fun _ => .inline v (K.F.occurs[v]!.map fun p => K.args[p]!), 0)
+
+/-- The terms and names of the `m` nodes from `v` on. -/
+def Making.nodes (K : Making) : Nat → Nat → Array Nat → Array Nat → TM (Array Nat)
+  | 0, _, _, refs => return refs
+  | m + 1, v, terms, refs => do
+    tick
+    let (term, ref) ← K.node terms v
+    K.nodes m (v + 1) (terms.push term) (refs.push ref)
 
 /--
 An instance's names: for each node of its definition, in order, the instance
@@ -696,44 +987,29 @@ of the instance's own entries.
 def expand (R : Resolved) (defs : Array TDef) (F : Facts) (closed : Array Nat) (i : Nat) : TM Unit := do
   let inst := (← get).data.insts[i]!
   let d := defs[inst.d]!
-  let mut terms : Array Nat := Array.mkEmpty d.count
-  let mut refs : Array Nat := Array.mkEmpty d.count
-  for j in [0:d.count] do
-    tick
-    let v := d.base + j
-    let pos : Pos := ⟨v, i⟩
-    let part (a : Nat) : Nat := terms[a - d.base]!
-    -- `Secret`s directly around one another, through names and arguments (core §14).
-    let f := F.secrets[v]!
-    if f.secrets > 0 then
-      let more ← match f.param with
-        | some p => do pure (← get).data.terms[inst.args[p]!]!.secrets
-        | none => pure 0
-      if f.secrets + more > maxSecrets then
-        errAt .typeTooDeep s!"more than {maxSecrets} Secrets directly around one another" d
-    let secrets : TM Nat := do match f.param with
-      | some p => return sat (f.secrets + (← get).data.terms[inst.args[p]!]!.secrets)
-      | none => return f.secrets
-    let (term, ref) ← match R.nodes[v]! with
-      | .named e args =>
-        let k ← if args.isEmpty then pure (closed[e]! - 1) else do
-          tick args.size
-          instOf defs e (args.map part) d.unit d.off
-        let t ← if F.inArg[v]! then termOf (.inst k) pos (← secrets) else pure 0
-        pure (t, k + 1)
-      | .param p => pure (inst.args[p]!, 0)
-      | node =>
-        if !F.inArg[v]! then pure (0, 0)
-        else do
-          let key : TermKey := match node with
-            | .prim p => .prim p
-            | .wrap w a => .wrap w (part a)
-            | .result e a => .result (part e) (part a)
-            | _ => .inline v (F.occurs[v]!.map fun p => inst.args[p]!)
-          pure (← termOf key pos (← secrets), 0)
-    terms := terms.push term
-    refs := refs.push ref
+  let K : Making := { R, defs, F, closed, i, d, args := inst.args }
+  let refs ← K.nodes d.count d.base (Array.mkEmpty d.count) (Array.mkEmpty d.count)
   modify fun s => { s with data := { s.data with insts := s.data.insts.modify i fun x => { x with refs } } }
+
+/-- An instance for each definition without parameters: 1 + its number, 0 for a generic one. -/
+def closedInsts : List TDef → Nat → Array Nat → TM (Array Nat)
+  | [], _, closed => return closed
+  | d :: ds, k, closed => do
+    tick
+    if d.arity == 0 then
+      let i ← modifyGet fun s => (s.data.insts.size, { s with data := { s.data with insts := s.data.insts.push { d := k } } })
+      closedInsts ds (k + 1) (closed.push (i + 1))
+    else closedInsts ds (k + 1) (closed.push 0)
+
+/-- The instances from the `i`-th on are made. -/
+def expandFrom (R : Resolved) (defs : Array TDef) (F : Facts) (closed : Array Nat) : Nat → Nat → TM Unit
+  | 0, _ => throw { code := .outOfFuel, reason := "instances" }
+  | m + 1, i => do
+    tick
+    if i ≥ (← get).data.insts.size then return ()
+    else
+      expand R defs F closed i
+      expandFrom R defs F closed m (i + 1)
 
 /--
 All the instances of the schema: those of the definitions without
@@ -742,45 +1018,165 @@ round makes one instance's names, and every instance was charged at least
 one entry, so the budget ends it.
 -/
 def instances (R : Resolved) (defs : Array TDef) (F : Facts) : TM (Array Nat) := do
-  let mut closed : Array Nat := Array.replicate defs.size 0
-  for h : k in [0:defs.size] do
-    tick
-    if defs[k].arity == 0 then
-      let i ← instOf defs k #[] 0 0
-      closed := closed.set! k (i + 1)
-  for i in [0 : defs.size + loadBudget] do
-    if i ≥ (← get).data.insts.size then break
-    expand R defs F closed i
+  let closed ← closedInsts defs.toList 0 (Array.mkEmpty defs.size)
+  expandFrom R defs F closed (defs.size + loadBudget + 1) 0
   return closed
+
+/-- The place a name or a parameter stands for, one step on: a name's is the type of its instance's definition. -/
+def nextPos (R : Resolved) (defs : Array TDef) (s : TSt) (p : Pos) : Option (Pos × Option Nat) :=
+  match R.nodes[p.node]! with
+  | .param q => some (s.terms[s.insts[p.inst]!.args[q]!]!.pos, none)
+  | .named _ _ =>
+    let inst := s.insts[p.inst]!
+    let k := inst.refs[p.node - defs[inst.d]!.base]! - 1
+    some (⟨defs[s.insts[k]!.d]!.root, k⟩, some k)
+  | _ => none
+
+/-- Follows the chain of names from `cur`: the instances it goes through, and the place where it ends, that of an instance done before if it reaches one. -/
+def chain {σ : Type} (R : Resolved) (defs : Array TDef) (s : TSt) (heads : Array (Option Pos)) : Nat → Array Nat → Pos → M σ (Array Nat × Pos)
+  | 0, _, _ => throw { code := .outOfFuel, reason := "a chain of names" }
+  | m + 1, path, cur => do
+    tick
+    match nextPos R defs s cur with
+    | none => return (path, cur)
+    | some (next, none) => chain R defs s heads m path next
+    | some (next, some k) => match heads[k]! with
+      | some p => return (path, p)
+      | none => chain R defs s heads m (path.push k) next
+
+/-- The ends of the chains of the instances from the `i`-th on, `m` of them. -/
+def headsFrom {σ : Type} (R : Resolved) (defs : Array TDef) (s : TSt) : Nat → Nat → Array (Option Pos) → M σ (Array (Option Pos))
+  | 0, _, heads => return heads
+  | m + 1, i, heads => do
+    tick
+    if heads[i]!.isSome then headsFrom R defs s m (i + 1) heads
+    else
+      -- At most a hop to each instance, and one step to an argument after each.
+      let (path, head) ← chain R defs s heads (2 * s.insts.size + 2) #[i] ⟨defs[s.insts[i]!.d]!.root, i⟩
+      tick path.size
+      headsFrom R defs s m (i + 1) (path.foldl (fun heads k => heads.set! k (some head)) heads)
 
 /-- Where the chain of names of every instance ends, each hop taken once (core §15: decoding goes through none). -/
 def instHeads (R : Resolved) (defs : Array TDef) : TM Unit := do
-  let n := (← get).data.insts.size
-  let mut done : Array Bool := Array.replicate n false
-  for start in [0:n] do
-    if done[start]! then continue
-    let mut path : Array Nat := #[start]
-    let mut cur : Pos := ⟨defs[(← get).data.insts[start]!.d]!.root, start⟩
-    -- At most a hop to each instance, and one step to an argument after each.
-    for _ in [0 : 2 * n + 2] do
-      tick
-      let s := (← get).data
-      match R.nodes[cur.node]! with
-      | .param p => cur := s.terms[s.insts[cur.inst]!.args[p]!]!.pos
-      | .named _ _ =>
-        let inst := s.insts[cur.inst]!
-        let k := inst.refs[cur.node - defs[inst.d]!.base]! - 1
-        if done[k]! then cur := s.insts[k]!.head; break
-        path := path.push k
-        cur := ⟨defs[s.insts[k]!.d]!.root, k⟩
-      | _ => break
-    let head := cur
-    for k in path do
-      tick
-      done := done.set! k true
-      modify fun s => { s with data := { s.data with insts := s.data.insts.modify k fun x => { x with head } } }
+  let s := (← get).data
+  let n := s.insts.size
+  let heads ← headsFrom R defs s n 0 (Array.replicate n none)
+  tick n
+  modify fun s => { s with data := { s.data with insts := s.data.insts.mapIdx fun i x => { x with head := (heads[i]!).getD default } } }
 
 /-! ## Members (step 7) -/
+
+/-- What the members are copied with. -/
+structure Copying where
+  R : Resolved
+  defs : Array TDef
+  heads : Array Follow
+  insts : Array Inst
+  closed : Array Nat
+
+/-- Where the names of the definition `e`, which has no parameters, end. -/
+def Copying.head (K : Copying) (e : Nat) : Pos := K.insts[K.closed[e]! - 1]!.head
+
+/-- The fields that a member of a record of `d` stands for, and where it is written: itself, or those of the record it spreads. -/
+def Copying.fields (K : Copying) (d : TDef) (shapes : Array Shape) : Member → Array CField × Nat
+  | .field sym key optional ty deprecated => (#[{ sym, key, optional, ty, env := none, deprecated }], d.off)
+  | .spread e off => match shapes[(K.head e).node]! with
+    | .record _ fs _ _ => (fs.map fun f => { f with env := some (f.env.getD (K.head e).inst) }, off)
+    | _ => (#[], off)
+  | .case _ _ _ _ => (#[], d.off)
+
+/-- The cases that a member of a variant of `d` stands for, and where it is written. -/
+def Copying.cases (K : Copying) (d : TDef) (shapes : Array Shape) : Member → Array CCase × Nat
+  | .case sym tag args deprecated =>
+    let recordCase := args.size == 1 &&
+      (let h := K.heads[args[0]!]!
+       h.param.isNone && (K.R.nodes[h.node]! matches .record _ _))
+    (#[{ sym, tag, args, env := none, recordCase, deprecated }], d.off)
+  | .spread e off => match shapes[(K.head e).node]! with
+    | .variant _ cs _ => (cs.map fun c => { c with env := some (c.env.getD (K.head e).inst) }, off)
+    | _ => (#[], off)
+  | .field _ _ _ _ _ => (#[], d.off)
+
+/-- A spread of a type with a rule, also through an alias, drops the rule: a warning (core §14, "Spreads"). -/
+def Copying.dropped {σ : Type} (K : Copying) (d : TDef) : Member → M σ Unit
+  | .spread e off =>
+    let t := K.defs[K.insts[(K.head e).inst]!.d]!
+    if t.hasRule && t.root == (K.head e).node then
+      warn { code := .spreadDropsRule, unit := d.unit, off,
+             message := s!"{msgText K.defs[e]!.name} has a rule, which a spread doesn't copy: values the rule rejects are accepted here" }
+    else return ()
+  | _ => return ()
+
+/-- What a record holds so far: its fields, their places by key, and how many aren't optional. -/
+structure Fields where
+  fields : Array CField := #[]
+  index : Std.HashMap Nat Nat := {}
+  required : Nat := 0
+
+def addFields {σ : Type} (d : TDef) (off : Nat) : List CField → Fields → M σ Fields
+  | [], st => return st
+  | f :: fs, { fields, index, required } => do
+    tick
+    if index.contains f.sym then
+      throw { code := .duplicateField, unit := d.unit, off, defn := some d.index, reason := s!"field {msgText f.key} appears twice" }
+    else
+      let index := index.insert f.sym fields.size
+      addFields d off fs { index, required := if f.optional then required else required + 1, fields := fields.push f }
+
+def Copying.record {σ : Type} (K : Copying) (d : TDef) (shapes : Array Shape) : List Member → Fields → M σ Fields
+  | [], st => return st
+  | m :: ms, st => do
+    tick
+    let (new, off) := K.fields d shapes m
+    let st ← addFields d off new.toList st
+    K.dropped d m
+    K.record d shapes ms st
+
+/-- What a variant holds so far: its cases, and their places by tag. -/
+structure Cases where
+  cases : Array CCase := #[]
+  index : Std.HashMap Nat Nat := {}
+
+def addCases {σ : Type} (d : TDef) (off : Nat) : List CCase → Cases → M σ Cases
+  | [], st => return st
+  | c :: cs, { cases, index } => do
+    tick
+    if index.contains c.sym then
+      throw { code := .duplicateTag, unit := d.unit, off, defn := some d.index, reason := s!"tag {msgText c.tag} appears twice" }
+    else
+      let index := index.insert c.sym cases.size
+      addCases d off cs { index, cases := cases.push c }
+
+def Copying.variant {σ : Type} (K : Copying) (d : TDef) (shapes : Array Shape) : List Member → Cases → M σ Cases
+  | [], st => return st
+  | m :: ms, st => do
+    tick
+    let (new, off) := K.cases d shapes m
+    let st ← addCases d off new.toList st
+    K.dropped d m
+    K.variant d shapes ms st
+
+/-- What the `m` nodes of `d` from `v` on hold. -/
+def Copying.nodes {σ : Type} (K : Copying) (d : TDef) : Nat → Nat → Array Shape → M σ (Array Shape)
+  | 0, _, shapes => return shapes
+  | m + 1, v, shapes => do
+    tick
+    match K.R.nodes[v]! with
+    | .record cl ms => do
+      let st ← K.record d shapes ms.toList {}
+      K.nodes d m (v + 1) (shapes.set! v (.record cl st.fields st.index st.required))
+    | .variant cl ms => do
+      let st ← K.variant d shapes ms.toList {}
+      K.nodes d m (v + 1) (shapes.set! v (.variant cl st.cases st.index))
+    | _ => K.nodes d m (v + 1) shapes
+
+/-- What the nodes of the definitions `ks` hold, those they spread done. -/
+def Copying.defsOf {σ : Type} (K : Copying) : List Nat → Array Shape → M σ (Array Shape)
+  | [], shapes => return shapes
+  | k :: ks, shapes => do
+    tick
+    let shapes ← K.nodes K.defs[k]! K.defs[k]!.count K.defs[k]!.base shapes
+    K.defsOf ks shapes
 
 /--
 The members of every record and variant after its spreads, one entry each,
@@ -789,72 +1185,191 @@ charged before (`sizes`); a key or tag twice, one copied in included, is
 type and the instance it was written in.
 -/
 def members (R : Resolved) (defs : Array TDef) (heads : Array Follow) (closed order : Array Nat) : TM (Array Shape) := do
-  let mut shapes : Array Shape := Array.replicate R.nodes.size .none
   let insts := (← get).data.insts
-  for k in order do
-    let d := defs[k]!
-    for j in [d.base : d.base + d.count] do
-      tick
-      match R.nodes[j]! with
-      | .record cl ms =>
-        let mut fields : Array CField := #[]
-        let mut index : Std.HashMap Nat Nat := {}
-        let mut required := 0
-        for m in ms do
-          let (new, off) : Array CField × Nat := match m with
-            | .field sym key optional ty deprecated => (#[{ sym, key, optional, ty, env := none, deprecated }], d.off)
-            | .spread e off =>
-              let h := insts[closed[e]! - 1]!.head
-              match shapes[h.node]! with
-              | .record _ fs _ _ => (fs.map fun f => { f with env := some (f.env.getD h.inst) }, off)
-              | _ => (#[], off)
-            | .case _ _ _ _ => (#[], d.off)
-          for f in new do
-            tick
-            if index.contains f.sym then
-              throw { code := .duplicateField, unit := d.unit, off, defn := some d.index, reason := s!"field {msgText f.key} appears twice" }
-            index := index.insert f.sym fields.size
-            if !f.optional then required := required + 1
-            fields := fields.push f
-          dropped defs insts closed d m
-        shapes := shapes.set! j (.record cl fields index required)
-      | .variant cl ms =>
-        let mut cases : Array CCase := #[]
-        let mut index : Std.HashMap Nat Nat := {}
-        for m in ms do
-          let (new, off) : Array CCase × Nat := match m with
-            | .case sym tag args deprecated =>
-              let recordCase := args.size == 1 &&
-                (let h := heads[args[0]!]!
-                 h.param.isNone && (R.nodes[h.node]! matches .record _ _))
-              (#[{ sym, tag, args, env := none, recordCase, deprecated }], d.off)
-            | .spread e off =>
-              let h := insts[closed[e]! - 1]!.head
-              match shapes[h.node]! with
-              | .variant _ cs _ => (cs.map fun c => { c with env := some (c.env.getD h.inst) }, off)
-              | _ => (#[], off)
-            | .field _ _ _ _ _ => (#[], d.off)
-          for c in new do
-            tick
-            if index.contains c.sym then
-              throw { code := .duplicateTag, unit := d.unit, off, defn := some d.index, reason := s!"tag {msgText c.tag} appears twice" }
-            index := index.insert c.sym cases.size
-            cases := cases.push c
-          dropped defs insts closed d m
-        shapes := shapes.set! j (.variant cl cases index)
-      | _ => pure ()
-  return shapes
-where
-  /-- A spread of a type with a rule, also through an alias, drops the rule: a warning (core §14, "Spreads"). -/
-  dropped (defs : Array TDef) (insts : Array Inst) (closed : Array Nat) (d : TDef) (m : Member) : TM Unit := do
-    if let .spread e off := m then
-      let h := insts[closed[e]! - 1]!.head
-      let t := defs[insts[h.inst]!.d]!
-      if t.hasRule && t.root == h.node then
-        warn { code := .spreadDropsRule, unit := d.unit, off,
-               message := s!"{msgText defs[e]!.name} has a rule, which a spread doesn't copy: values the rule rejects are accepted here" }
+  Copying.defsOf { R, defs, heads, insts, closed } order.toList (Array.replicate R.nodes.size .none)
 
 /-! ## Types without a value (core §14) -/
+
+/-- The first place of each instance: a place is the number `base[inst] + (node - the definition's first)`. -/
+def basesOf {σ : Type} (defs : Array TDef) : List Inst → Nat → Array Nat → M σ (Array Nat × Nat)
+  | [], total, base => return (base, total)
+  | i :: is, total, base => do
+    tick
+    basesOf defs is (total + defs[i.d]!.count) (base.push total)
+
+/--
+The places of a schema and what each waits for a value of. After the places
+of the instances, each case with arguments that is written in a variant is
+one, which needs a value of every argument; the copies of a case share it,
+as they share its arguments (core §14, "Members").
+-/
+structure Waits where
+  /-- The places that wait for a value of each. -/
+  users : Array (Array Nat)
+  /-- The places each leads to. -/
+  next : Array (Array Nat)
+  /-- How many more values each waits for. -/
+  need : Array Nat
+  ready : List Nat := []
+  /-- The places of the cases, by the node of their first argument and the instance they are written in. -/
+  cases : Std.HashMap (Nat × Nat) Nat := {}
+
+/-- `p` waits for a value of `t`, too. -/
+def Waits.waitFor (W : Waits) (p t : Nat) : Waits :=
+  let { users, next, need, ready, cases } := W
+  { users := users.modify t (·.push p), next := next.modify p (·.push t), need := need.modify p (· + 1), ready, cases }
+
+/-- `p` leads to `t`, but needs no value of it. -/
+def Waits.leadTo (W : Waits) (p t : Nat) : Waits :=
+  let { users, next, need, ready, cases } := W
+  { users, next := next.modify p (·.push t), need, ready, cases }
+
+/-- `p` has a value. -/
+def Waits.isReady (W : Waits) (p : Nat) : Waits := { W with ready := p :: W.ready }
+
+/-- The number of a place. -/
+def Types.placeOf (T : Types) (base : Array Nat) (p : Pos) : Nat := base[p.inst]! + (p.node - T.defs[T.insts[p.inst]!.d]!.base)
+
+def waitArgs {σ : Type} (T : Types) (base : Array Nat) (i q : Nat) : List Nat → Waits → M σ Waits
+  | [], W => return W
+  | a :: as, W => do
+    tick
+    waitArgs T base i q as (W.waitFor q (T.placeOf base ⟨a, i⟩))
+
+/-- A place for each case with arguments among `cs` that is written in the instance `i`. -/
+def ownCases {σ : Type} (T : Types) (base : Array Nat) (i : Nat) : List CCase → Waits → M σ Waits
+  | [], W => return W
+  | c :: cs, W => do
+    tick
+    if c.env.isSome || c.args.isEmpty then ownCases T base i cs W
+    else
+      let { users, next, need, ready, cases } := W
+      let q := users.size
+      let cases := cases.insert (c.args[0]!, i) q
+      let W ← waitArgs T base i q c.args.toList
+        { users := users.push #[], next := next.push #[], need := need.push 0, ready, cases }
+      ownCases T base i cs W
+
+/-- The places of the cases written in the `m` nodes from `v` on of the instance `i`. -/
+def casesAt {σ : Type} (T : Types) (base : Array Nat) (i : Nat) : Nat → Nat → Waits → M σ Waits
+  | 0, _, W => return W
+  | m + 1, v, W => do
+    tick
+    match T.shapes[v]! with
+    | .variant _ cs _ => do
+      let W ← ownCases T base i cs.toList W
+      casesAt T base i m (v + 1) W
+    | _ => casesAt T base i m (v + 1) W
+
+def allCases {σ : Type} (T : Types) (base : Array Nat) : List Inst → Nat → Waits → M σ Waits
+  | [], _, W => return W
+  | inst :: is, i, W => do
+    tick
+    let d := T.defs[inst.d]!
+    let W ← casesAt T base i d.count d.base W
+    allCases T base is (i + 1) W
+
+/-- A record waits for a value of each field that isn't optional. -/
+def fieldWaits {σ : Type} (T : Types) (base : Array Nat) (i p : Nat) : List CField → Waits → M σ Waits
+  | [], W => return W
+  | f :: fs, W => do
+    tick
+    let t := T.placeOf base ⟨f.ty, f.env.getD i⟩
+    fieldWaits T base i p fs (if f.optional then W.leadTo p t else W.waitFor p t)
+
+/-- A variant has a value when one of its cases does. -/
+def caseWaits {σ : Type} (i p : Nat) (closed : Bool) : List CCase → Waits → M σ Waits
+  | [], W => return W
+  | c :: cs, W => do
+    tick
+    if c.args.isEmpty then caseWaits i p closed cs (W.isReady p)
+    else
+      let q := W.cases.getD (c.args[0]!, c.env.getD i) 0
+      let { users, next, need, ready, cases } := W
+      caseWaits i p closed cs { users := users.modify q (·.push p), next := next.modify p (·.push q), need, ready, cases }
+
+/-- What the place `p` waits for: the node `v` in the instance `i`. -/
+def placeWaits {σ : Type} (T : Types) (base : Array Nat) (inst : Inst) (i p v : Nat) (W : Waits) : M σ Waits :=
+  match T.nodes[v]! with
+  | .prim _ => return W.isReady p
+  | .param q => return W.waitFor p (T.placeOf base T.terms[inst.args[q]!]!.pos)
+  | .named _ _ =>
+    let k := inst.refs[v - T.defs[inst.d]!.base]! - 1
+    return W.waitFor p (T.placeOf base ⟨T.defs[T.insts[k]!.d]!.root, k⟩)
+  | .wrap .secret a => return W.waitFor p (T.placeOf base ⟨a, i⟩)
+  | .wrap _ a => return (W.leadTo p (T.placeOf base ⟨a, i⟩)).isReady p
+  | .result e a => do
+    -- One of the two is enough.
+    let W := W.waitFor p (T.placeOf base ⟨e, i⟩)
+    let W := W.waitFor p (T.placeOf base ⟨a, i⟩)
+    return { W with need := W.need.set! p 1 }
+  | .record _ _ => match T.shapes[v]! with
+    | .record _ fs _ required => do
+      let W ← fieldWaits T base i p fs.toList W
+      return if required == 0 then W.isReady p else W
+    | _ => return W
+  | .variant _ _ => match T.shapes[v]! with
+    | .variant cl cs _ => do
+      let W ← caseWaits i p cl cs.toList W
+      let W := { W with need := W.need.set! p 1 }
+      return if cl then W else W.isReady p
+    | _ => return W
+
+/-- The `m` places from the node `v` of the instance `i` on, the first of them `p`. -/
+def instWaits {σ : Type} (T : Types) (base : Array Nat) (inst : Inst) (i : Nat) : Nat → Nat → Nat → Waits → M σ Waits
+  | 0, _, _, W => return W
+  | m + 1, p, v, W => do
+    tick
+    let W ← placeWaits T base inst i p v W
+    instWaits T base inst i m (p + 1) (v + 1) W
+
+def allWaits {σ : Type} (T : Types) (base : Array Nat) : List Inst → Nat → Waits → M σ Waits
+  | [], _, W => return W
+  | inst :: is, i, W => do
+    tick
+    let d := T.defs[inst.d]!
+    let W ← instWaits T base inst i d.count base[i]! d.base W
+    allWaits T base is (i + 1) W
+
+/-- The places `qs` wait for one value less: those that wait for none now are ready. -/
+def serve {σ : Type} : List Nat → Array Nat → List Nat → M σ (Array Nat × List Nat)
+  | [], need, ready => return (need, ready)
+  | q :: qs, need, ready => do
+    tick
+    match need[q]! with
+    | 0 => serve qs need ready
+    | n + 1 => serve qs (need.set! q n) (if n == 0 then q :: ready else ready)
+
+/-- The least fixpoint: which places have a value. Each is taken once when it has one, and is ready at most twice. -/
+def settle {σ : Type} (users : Array (Array Nat)) : Nat → List Nat → Array Nat → Array Bool → M σ (Array Bool)
+  | _, [], _, has => return has
+  | 0, _ :: _, _, _ => throw { code := .outOfFuel, reason := "types without a value" }
+  | m + 1, p :: ready, need, has => do
+    tick
+    if has[p]! then settle users m ready need has
+    else
+      let (need, ready) ← serve users[p]!.toList need ready
+      settle users m ready need (has.set! p true)
+
+/-- The instances from the `i`-th on whose type has no value: their definitions and the places of their types. -/
+def emptyInsts {σ : Type} (T : Types) (base : Array Nat) (has : Array Bool) : List Inst → Nat → Array (Nat × Nat) → M σ (Array (Nat × Nat))
+  | [], _, out => return out
+  | inst :: is, i, out => do
+    tick
+    let r := T.placeOf base ⟨T.defs[inst.d]!.root, i⟩
+    emptyInsts T base has is (i + 1) (if has[r]! then out else out.push (inst.d, r))
+
+/-- A warning for each definition among `es` whose place leads back to itself, once. -/
+def tellEmpty {σ : Type} (T : Types) (next : Array (Array Nat)) (comp sizes : Array Nat) : List (Nat × Nat) → Std.HashSet Nat → M σ Unit
+  | [], _ => return ()
+  | (d, r) :: es, told => do
+    tick (1 + next[r]!.size)
+    if !told.contains d && (sizes[comp[r]!]! > 1 || next[r]!.contains r) then
+      let D := T.defs[d]!
+      warn { code := .uninhabitedType, unit := D.unit, off := D.off,
+             message := s!"no value has the type {msgText D.name}: each would hold another one, without end" }
+      tellEmpty T next comp sizes es (told.insert d)
+    else tellEmpty T next comp sizes es told
 
 /--
 The definitions that no finite value has and that lead back to themselves,
@@ -863,107 +1378,22 @@ once each (`uninhabited-type`). A least fixpoint over the nodes of all
 instances: each node counts what it still needs a value of, and is taken
 once when it has one.
 -/
-def uninhabited (T : Types) : TM Unit := do
-  -- A place is the number `base[inst] + (node - the definition's first)`.
-  let mut base : Array Nat := Array.mkEmpty T.insts.size
-  let mut total := 0
-  for i in T.insts do
-    tick
-    base := base.push total
-    total := total + T.defs[i.d]!.count
-  let place (p : Pos) : Nat := base[p.inst]! + (p.node - T.defs[T.insts[p.inst]!.d]!.base)
-  -- `users[p]`: the places that wait for a value of `p`; `need[p]`: how many more it waits for.
-  let mut users : Array (Array Nat) := Array.replicate total #[]
-  let mut next : Array (Array Nat) := Array.replicate total #[]
-  let mut need : Array Nat := Array.replicate total 0
-  let mut ready : Array Nat := #[]
-  -- Cases with more than one argument, or a variant with several cases, need places of their own.
-  let mut extra : Array (Nat × Nat) := #[]
-  for h : i in [0:T.insts.size] do
-    let inst := T.insts[i]
-    let d := T.defs[inst.d]!
-    for j in [0:d.count] do
-      tick
-      let v := d.base + j
-      let p := base[i]! + j
-      let inOwn (ty : Nat) (env : Option Nat) : Nat := place ⟨ty, env.getD i⟩
-      match T.nodes[v]! with
-      | .prim _ => ready := ready.push p
-      | .param q =>
-        let t := place T.terms[inst.args[q]!]!.pos
-        need := need.set! p 1; users := users.modify t (·.push p); next := next.modify p (·.push t)
-      | .named _ _ =>
-        let k := inst.refs[j]! - 1
-        let t := place ⟨T.defs[T.insts[k]!.d]!.root, k⟩
-        need := need.set! p 1; users := users.modify t (·.push p); next := next.modify p (·.push t)
-      | .wrap .secret a =>
-        let t := p + a - v
-        need := need.set! p 1; users := users.modify t (·.push p); next := next.modify p (·.push t)
-      | .wrap _ a => ready := ready.push p; next := next.modify p (·.push (p + a - v))
-      | .result e a =>
-        need := need.set! p 1
-        for x in [e, a] do users := users.modify (p + x - v) (·.push p); next := next.modify p (·.push (p + x - v))
-      | .record _ _ =>
-        let .record _ fs _ _ := T.shapes[v]! | continue
-        let mut n := 0
-        for f in fs do
-          tick
-          let t := inOwn f.ty f.env
-          next := next.modify p (·.push t)
-          if !f.optional then n := n + 1; users := users.modify t (·.push p)
-        need := need.set! p n
-        if n == 0 then ready := ready.push p
-      | .variant _ _ =>
-        let .variant cl cs _ := T.shapes[v]! | continue
-        if !cl then ready := ready.push p
-        need := need.set! p 1
-        for c in cs do
-          tick
-          if c.args.isEmpty then if cl then ready := ready.push p
-          -- A place for the case, which needs a value of each argument.
-          let q := users.size
-          users := users.push #[p]
-          next := next.push #[]
-          need := need.push c.args.size
-          extra := extra.push (p, q)
-          for a in c.args do
-            tick
-            let t := inOwn a c.env
-            users := users.modify t (·.push q)
-            next := next.modify p (·.push t)
+def uninhabited {σ : Type} (T : Types) : M σ Unit := do
+  let (base, total) ← basesOf T.defs T.insts.toList 0 (Array.mkEmpty T.insts.size)
+  tick total
+  let W ← allCases T base T.insts.toList 0
+    { users := Array.replicate total #[], next := Array.replicate total #[], need := Array.replicate total 0 }
+  let { users, next, need, ready, .. } ← allWaits T base T.insts.toList 0 W
   let n := users.size
-  let mut has : Array Bool := Array.replicate n false
-  for _ in [0 : 2 * n + users.foldl (· + ·.size) 0 + 1] do
-    let some p := ready.back? | break
-    ready := ready.pop
-    tick
-    if has[p]! then continue
-    has := has.set! p true
-    for q in users[p]! do
-      tick
-      if has[q]! then continue
-      let m := need[q]! - 1
-      need := need.set! q m
-      if m == 0 then ready := ready.push q
+  tick (n + ready.length)
+  let has ← settle users (n + ready.length) ready need (Array.replicate n false)
   -- Those without a value whose definition leads back to itself.
-  let mut empty : Array (Nat × Nat) := #[]
-  for h : i in [0:T.insts.size] do
-    let d := T.defs[T.insts[i].d]!
-    let r := place ⟨d.root, i⟩
-    if !has[r]! then empty := empty.push (T.insts[i].d, r)
-  if empty.isEmpty then return
-  let comp := scc next
-  tick (n + next.foldl (· + ·.size) 0)
-  let mut sizes : Array Nat := Array.replicate n 0
-  for c in comp do sizes := sizes.modify c (· + 1)
-  let mut told : Std.HashSet Nat := {}
-  for (d, r) in empty do
-    if told.contains d then continue
-    if sizes[comp[r]!]! > 1 || next[r]!.contains r then
-      told := told.insert d
-      let d := T.defs[d]!
-      warn { code := .uninhabitedType, unit := d.unit, off := d.off,
-             message := s!"no value has the type {msgText d.name}: each would hold another one, without end" }
+  let empty ← emptyInsts T base has T.insts.toList 0 #[]
+  if empty.isEmpty then return ()
+  else
+    let comp ← scc next
+    let sizes ← sizesOf n comp
+    tellEmpty T next comp sizes empty.toList {}
 
 /-! ## What decoding relies on -/
 
@@ -1022,15 +1452,23 @@ def Types.sound (T : Types) (F : Array Follow) : Bool :=
 
 /-! ## All of them -/
 
-/--
-**The compiled types of a schema** (core §14), and the entries they add to
-its load cost, or the first error. `lenient` is for the runner of rules.md
-Appendix A, which loads a file with `closed < >`. That every place leads to
-places that are there, which the theorems about decoding ask for, is checked
-here, in time linear in the entries; `outOfFuel` would say that one doesn't.
-No schema is known that gives it; that none does isn't proven (`PLAN.md`, C5).
--/
-def compileTypes (units : Array SUnit) (lenient : Bool := false) : TM Types := do
+/-- A warning for each attribute of a file that this version doesn't define. -/
+def tellAttrs {σ : Type} (u : Nat) : List Attr → M σ Unit
+  | [] => return ()
+  | a :: as => do
+    tick
+    warn { code := .unknownAttribute, unit := u, off := a.off, message := s!"@{msgText a.name} is not an attribute of this version" }
+    tellAttrs u as
+
+def tellUnits {σ : Type} : List SUnit → Nat → M σ Unit
+  | [], _ => return ()
+  | unit :: us, u => do
+    tick
+    tellAttrs u unit.file.unknownAttrs.toList
+    tellUnits us (u + 1)
+
+/-- The types of a schema, without their warnings; and the `Secret`s from each node, for `Types.sound`. -/
+def buildTypes (units : Array SUnit) (lenient : Bool := false) : TM (Types × Array Follow) := do
   let (defs, scopes) ← declare units
   let R ← resolve units defs scopes lenient
   let secrets ← follow R true
@@ -1039,20 +1477,25 @@ def compileTypes (units : Array SUnit) (lenient : Bool := false) : TM Types := d
   checkGrowth R first
   let order ← spreadOrder R heads
   let defs ← sizes R heads order
-  -- Every definition costs its size once, used or not, before anything is copied.
-  for d in defs do charge d.size d.unit d.off
+  chargeAll defs.toList
   let F ← facts R first secrets
   let closed ← instances R defs F
   instHeads R defs
   let shapes ← members R defs heads closed order
   let s := (← get).data
-  let T : Types := { defs, nodes := R.nodes, owner := R.owner, shapes, insts := s.insts, terms := s.terms, closed, syms := R.syms }
-  tick (T.insts.foldl (fun n i => n + T.defs[i.d]!.size) 0)
-  if !T.sound secrets then throw { code := .outOfFuel, reason := "a place that leads nowhere" }
+  return ({ defs, nodes := R.nodes, owner := R.owner, shapes, insts := s.insts, terms := s.terms, closed, syms := R.syms }, secrets)
+
+/--
+**The compiled types of a schema** (core §14), and the entries they add to
+its load cost, or the first error. `lenient` is for the runner of rules.md
+Appendix A, which loads a file with `closed < >`. Every place leads to
+places that are there, which decoding relies on: `buildTypes_runs`
+(`Proofs/Building.lean`).
+-/
+def compileTypes (units : Array SUnit) (lenient : Bool := false) : TM Types := do
+  let (T, _) ← buildTypes units lenient
   uninhabited T
-  for h : u in [0:units.size] do
-    for a in units[u].file.unknownAttrs do
-      warn { code := .unknownAttribute, unit := u, off := a.off, message := s!"@{msgText a.name} is not an attribute of this version" }
+  tellUnits units.toList 0
   return T
 
 end Haus.Compiled
