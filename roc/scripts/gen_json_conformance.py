@@ -57,8 +57,10 @@ def haus_gen(*args: str) -> str:
 
 
 def cases(path: Path) -> list[str]:
-    """The cases of a file, one per line in the suite; the test checks the
-    count, so a case spread over several lines fails instead of being skipped."""
+    """The cases of a file, one per line in the suite, each with an `expect`
+    that shows it. The cases after them, added since the module was generated
+    or spread over several lines, run too, in one `expect` (`cases_after`),
+    which fails if there are fewer cases than there were."""
     return [l.strip() for l in path.read_text(encoding="utf-8").splitlines() if re.match(r"\s*(Ok|Err|Read)\s*\{", l)]
 
 
@@ -74,7 +76,7 @@ for schema in sorted(s for s in (SUITE / "schema").glob("*.schema.haus") if s.na
     (OUT / f"{module}.roc").write_text(haus_gen("roc", str(schema), "--module", module, "--json"), encoding="utf-8")
 
 types = [t for t in re.findall(r"^type\s+([A-Z][A-Za-z0-9_]*)\s*=", schema_based.read_text(encoding="utf-8"), re.M)]
-write_arms = "".join(f"\t{roc_str(t)} => written(SchemaBased.decode_{snake(t)}(v), SchemaBased.to_json_{snake(t)})\n" for t in types)
+write_arms = "".join(f"\t{roc_str(t)} => writings(SchemaBased.decode_{snake(t)}(v), SchemaBased.to_json_{snake(t)})\n" for t in types)
 read_arms = "".join(
     f"\t{roc_str(t)} => encoded(SchemaBased.from_json_{snake(t)}(j), SchemaBased.encode_{snake(t)})\n" for t in types
 )
@@ -85,7 +87,7 @@ for name, kind in [("schema-based", "schema_based"), ("self-describing", "self_d
     src = f"{name.replace('-', '_')}_cases"
     imports.append(f'import "../../test-suite/json/{path.name}" as {src} : Str')
     lines = cases(path)
-    tests.append(f"# json/{path.name}\nexpect JsonTest.count({src}) == {len(lines)}")
+    tests.append(f"# json/{path.name}: at least {len(lines)} cases\nexpect JsonTest.cases_after({src}, {len(lines)}, JsonTest.{kind})")
     tests.extend(f"# {line}\nexpect JsonTest.{kind}({src}, {i})" for i, line in enumerate(lines))
 # The depth of the value read from schema-based JSON (spec §16, "Limits"): `Loop`
 # is a level per `Some`; `OptLoop` (`Maybe Loop`) one more, as its own `Some`
@@ -157,17 +159,25 @@ for path in sorted((SUITE / "valid").glob("*.haus")):
     + """
 
 JsonTest := [].{
-	## How many cases a cases file has.
-	count : Str -> U64
-	count = |cases| match Value.parse_all(cases) {
-		Ok(values) => values.len()
-		Err(_) => 0
+	## A cases file has at least `known` cases, and those after them pass `check`.
+	cases_after : Str, U64, (Str, U64 -> Bool) -> Bool
+	cases_after = |cases, known, check| {
+		n = Value.parse_all(cases).map_ok(|values| values.len()) ?? 0
+		var $ok = known > 0 and n >= known
+		var $i = known
+		while $i < n {
+			$ok = check(cases, $i) and $ok
+			$i = $i + 1
+		}
+		$ok
 	}
 
 	## Case `i` of schema-based.cases.haus (spec §16.3): `Ok { type, input,
-	## json, output? }` writes the decoded `input` as `json`, and reading
-	## `json` gives a value that encodes to `output` (or `input`); `Read {
-	## type, json, output }` reads `json` as `output`; `Err { type, json, code }`
+	## json, output?, secrets? }` writes the decoded `input` as `json`, its
+	## secrets revealed, and reading `json` gives a value that encodes to
+	## `output` (or `input`); writing without revealing them fails at one of
+	## `secrets`, or gives `json` if there are none; `Read { type, json,
+	## output }` reads `json` as `output`; `Err { type, json, code }`
 	## doesn't read, and fails with the error code `code` (spec §17), at the
 	## place `path` in the JSON when the case gives one (§16.3 "Places").
 	schema_based : Str, U64 -> Bool
@@ -237,10 +247,11 @@ schema_based_case = |cases, i| {
 		"Ok" => {
 			input = value(fields, "input")?
 			got = write(ty, input)?
-			if same_json(got, json)? {
+			if same_json(got.revealed, json)? {
+				secrets_refused(got, fields)?
 				read_as(ty, json, value(fields, "output") ?? input)
 			} else {
-				Err("wrote ${got}")
+				Err("wrote ${got.revealed}")
 			}
 		}
 		"Read" => read_as(ty, json, value(fields, "output")?)
@@ -363,7 +374,7 @@ reads_back = |json, want| match JsonValue.from_haus_json(json) {
 }
 
 ## Decode `v` with the type `ty` of schema-based.schema.haus, and write the result as schema-based JSON.
-write : Str, Value -> Try(Str, Str)
+write : Str, Value -> Try(Writings, Str)
 write = |ty, v| match ty {
 """
     + write_arms
@@ -388,7 +399,32 @@ same = |a, b| Encode.equals(a, b) == Ok(True)
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+
+## A value written as JSON text, revealing its secrets (spec §15, "Encoding a secret"), and not.
+Writings : { revealed : Str, refusing : Try(Str, Encode.Error) }
+
+writings : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Writings, Str)
+writings = |decoded, to_json| {
+	revealed = written(decoded, Encode.reveal_secrets(to_json))?
+	x = decoded.map_err(Decode.message)?
+	Ok({ revealed, refusing: ToJson.to_str(x, to_json) })
+}
+
+## Writing without revealing secrets: `cannot-encode` at one of the case's
+## `secrets`, or, if the value holds none, the same JSON.
+secrets_refused : Writings, List((Str, Value)) -> Try({}, Str)
+secrets_refused = |got, fields| {
+	secrets = value(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
+	match (secrets, got.refusing) {
+		(Ok([]), Ok(json)) if json == got.revealed => Ok({})
+		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
+		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
+		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
+		(Ok(_), Ok(json)) => Err("wrote ${json} without revealing its secrets")
+		(Err(_), _) => Err("a case whose secrets aren't a list of places")
+	}
+}
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)

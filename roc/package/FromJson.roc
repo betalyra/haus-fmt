@@ -95,21 +95,21 @@ FromJson := [].{
 	str : JsonValue -> Try(Str, Decode.Error)
 	str = |j| match j {
 		String(s) => Ok(s)
-		_ => expected("a string", j)
+		_ => mismatch("a string", j)
 	}
 
 	## `Bytes`: base64 with padding (RFC 4648 §4), canonical only.
 	bytes : JsonValue -> Try(List(U8), Decode.Error)
 	bytes = |j| match j {
 		String(s) => JsonValue.from_base64(s).map_err(|_| { code: ErrorCode.invalid_base64, reason: "not base64 with padding (Bytes)", path: "", detail: None })
-		_ => expected("a base64 string (Bytes)", j)
+		_ => mismatch("a base64 string (Bytes)", j)
 	}
 
 	## The prelude's `Bool`: `true` or `false`.
 	bool : JsonValue -> Try(Bool, Decode.Error)
 	bool = |j| match j {
 		Boolean(b) => Ok(b)
-		_ => expected("true or false", j)
+		_ => mismatch("true or false", j)
 	}
 
 	i8 : JsonValue -> Try(I8, Decode.Error)
@@ -132,19 +132,15 @@ FromJson := [].{
 
 	## `Int64`: a string holding the decimal integer.
 	i64 : JsonValue -> Try(I64, Decode.Error)
-	i64 = |j| Decode.i64(built(Value.num(integer(j, "Int64")?))?)
+	i64 = |j| Decode.i64(checked_number(integer(j, "Int64")?)?)
 
 	## `UInt64`: a string holding the decimal integer.
 	u64 : JsonValue -> Try(U64, Decode.Error)
-	u64 = |j| Decode.u64(built(Value.num(integer(j, "UInt64")?))?)
+	u64 = |j| Decode.u64(checked_number(integer(j, "UInt64")?)?)
 
 	## `Int`: a string holding the decimal integer, of any size a haus literal can hold.
 	int : JsonValue -> Try(Int, Decode.Error)
-	int = |j| {
-		v = built(Value.num(integer(j, "Int")?))?
-		_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
-		Decode.int(v)
-	}
+	int = |j| Decode.int(built(Value.num(integer(j, "Int")?))?)
 
 	## `Float64`: a number rounded to the nearest binary64 value (spec §15), or
 	## the strings `"NaN"`, `"Infinity"` and `"-Infinity"`.
@@ -159,19 +155,15 @@ FromJson := [].{
 	## as its normalized literal (`"1e5"`).
 	decimal : JsonValue -> Try(Decimal, Decode.Error)
 	decimal = |j| match j {
-		String(s) if JsonValue.is_number(s) => {
-			v = built(Value.num(s))?
-			_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
-			Decode.decimal(v)
-		}
+		String(s) if JsonValue.is_number(s) => Decode.decimal(built(Value.num(s))?)
 		String(_) => Decode.fail(ErrorCode.invalid_number, "expected a number in a string (Decimal)")
-		_ => expected("a string holding a number (Decimal)", j)
+		_ => mismatch("a string holding a number (Decimal)", j)
 	}
 
 	time_value : Str, (Str -> Try(a, Str)) -> (JsonValue -> Try(a, Decode.Error))
 	time_value = |name, make| |j| match j {
 		String(s) => make(s).map_err(|why| { code: ErrorCode.invalid_time, reason: Decode.invalid_time(name, s, why), path: "", detail: None })
-		_ => expected("a string (${name})", j)
+		_ => mismatch("a string (${name})", j)
 	}
 
 	date : JsonValue -> Try(StdTime.Date, Decode.Error)
@@ -442,7 +434,7 @@ FromJson := [].{
 		Object(members) => match members.find_first(|(k, _)| k == "_tag") {
 			Ok((_, String(tag))) if JsonValue.is_tag_name(tag) => Ok((tag, members))
 			Ok((_, String(_))) => Decode.fail(ErrorCode.invalid_tag, "\"_tag\" is not a tag name (A to Z, then letters, digits and _)")
-			Ok((_, other)) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name in \"_tag\", found ${JsonValue.describe(other)}")
+			Ok((_, other)) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name in \"_tag\", found ${kind(other)}")
 			Err(_) => Decode.fail(ErrorCode.missing_member, "expected an object with \"_tag\" (${what})")
 		}
 		_ => expected("an object with \"_tag\" (${what})", j)
@@ -467,7 +459,7 @@ FromJson := [].{
 			Ok((_, v)) if n == 1 => Ok([v])
 			Ok((_, Array(items))) if items.len() == n => Ok(items)
 			Ok((_, Array(items))) => Decode.fail(ErrorCode.wrong_payload, "expected ${n.to_str()} values in \"values\", found ${items.len().to_str()}")
-			Ok((_, other)) => Decode.fail(ErrorCode.wrong_payload, "expected an array of ${n.to_str()} values in \"values\", found ${JsonValue.describe(other)}")
+			Ok((_, other)) => Decode.fail(ErrorCode.wrong_payload, "expected an array of ${n.to_str()} values in \"values\", found ${kind(other)}")
 		}
 	}
 
@@ -521,7 +513,7 @@ FromJson := [].{
 	tag_name = |j, what| match j {
 		String(tag) if JsonValue.is_tag_name(tag) => Ok(tag)
 		String(_) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name (A to Z, then letters, digits and _) for ${what}, found ${JsonValue.describe(j)}")
-		_ => expected("a string (${what})", j)
+		_ => mismatch("a string (${what})", j)
 	}
 
 	## A case whose record payload has a field named `_tag` or `_args`
@@ -536,7 +528,8 @@ read_within = |json, reader, encode, limits, max_nodes| {
 	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
 	nests_within(json, 4 * limits.max_depth + 1, max_nodes)?
 	x = reader(json)?
-	match encode(x, Encode.top_with(limits)) {
+	# Encoded only to check it: its secrets too, whose errors say nothing of the value.
+	match Encode.value_with(x, Encode.reveal_secrets(encode), limits) {
 		Ok(_) => Ok(x)
 		Err(e) => Err(Decode.error(e.code, e.reason))
 	}
@@ -611,16 +604,41 @@ built = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "", 
 at : Try(a, Decode.Error), Str -> Try(a, Decode.Error)
 at = |result, segment| result.map_err(|e| { ..e, path: "${segment}${e.path}" })
 
-## A JSON value of another kind than the type reads: a `type-mismatch`.
+## A JSON value of another kind than the container the type reads: a
+## `type-mismatch` that names the kind found, not its content, as in
+## `Decode.expected`: it may be a secret without what goes around it.
 expected : Str, JsonValue -> Try(a, Decode.Error)
-expected = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${JsonValue.describe(j)}")
+expected = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${kind(j)}")
+
+## `expected` where a scalar is expected, which holds no secret: a number found is shown.
+mismatch : Str, JsonValue -> Try(a, Decode.Error)
+mismatch = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${JsonValue.describe(j)}")
+
+## What a JSON value is, without its content.
+kind : JsonValue -> Str
+kind = |j| match j {
+	Number(_) => "a number"
+	Boolean(_) => "a boolean"
+	_ => JsonValue.describe(j)
+}
 
 ## A small integer: a JSON number, whole by its spelling, in range.
 number : JsonValue, Str, (Value -> Try(n, Decode.Error)) -> Try(n, Decode.Error)
 number = |j, name, decode| match j {
-	Number(text) => decode(built(Value.num(text))?)
-	_ => expected("a number (${name})", j)
+	Number(text) => decode(checked_number(text)?)
+	_ => mismatch("a number (${name})", j)
 }
+
+## The number of a JSON literal, whose length the JSON reader has checked, or
+## the type's range bounds (`Int64`, spec §16.3): without limits of its own.
+## JSON built in code may hold any text, also a hex literal, which isn't JSON.
+checked_number : Str -> Try(Value, Decode.Error)
+checked_number = |text|
+	if JsonValue.is_number(text) {
+		built(Value.num_with(text, Value.unlimited))
+	} else {
+		Decode.fail(ErrorCode.invalid_number, "'${ErrorCode.shown(text)}' is not a JSON number")
+	}
 
 ## The decimal integer in a JSON string: `-?(0|[1-9][0-9]*)`.
 integer : JsonValue, Str -> Try(Str, Decode.Error)
@@ -633,17 +651,17 @@ integer = |j, name| match j {
 		code = if (JsonValue.is_number(text)) ErrorCode.not_an_integer else ErrorCode.invalid_number
 		if (canonical) Ok(if (text == "-0") "0" else text) else Decode.fail(code, "expected a decimal integer in a string (${name})")
 	}
-	_ => expected("a string holding a decimal integer (${name})", j)
+	_ => mismatch("a string holding a decimal integer (${name})", j)
 }
 
 ## A float as the haus value `Decode.f64` and `Decode.f32` read.
 float : JsonValue, Str -> Try(Value, Decode.Error)
 float = |j, name| match j {
-	Number(text) => built(Value.num(text))
+	Number(text) => checked_number(text)
 	String("NaN") => built(Value.tag("NaN", []))
 	String("Infinity") => built(Value.tag("Infinity", []))
 	String("-Infinity") => built(Value.tag("NegInfinity", []))
-	_ => expected("a number, \"NaN\", \"Infinity\" or \"-Infinity\" (${name})", j)
+	_ => mismatch("a number, \"NaN\", \"Infinity\" or \"-Infinity\" (${name})", j)
 }
 
 expect FromJson.one("[1, -0]", |j| FromJson.list(j, FromJson.u8)) == Ok([1, 0])
@@ -671,6 +689,29 @@ expect FromJson.one("{\"_tag\": \"Hexagon\", \"sides\": 6}", FromJson.any_tag).m
 		Bare(tag) => tag
 	},
 ) == Ok("Hexagon{sides:6}")
+# Where a container is expected, a number found isn't shown: it may be a secret
+# without what goes around it.
+expect {
+	pin = |j| FromJson.secret(j, "Secret UInt16", FromJson.u16).map_ok(|_| {})
+	around = [
+		|j| FromJson.maybe(j, True, pin).map_ok(|_| {}),
+		|j| FromJson.result(j, pin, pin).map_ok(|_| {}),
+		|j| FromJson.list(j, pin).map_ok(|_| {}),
+		|j| FromJson.map(j, pin).map_ok(|_| {}),
+		|j| FromJson.object(j, "Pin").map_ok(|_| {}),
+		|j| FromJson.args(FromJson.object(j, "Pin") ?? [("values", j)], 2).map_ok(|_| {}),
+		|j| FromJson.variant(j, "Pin").map_ok(|_| {}),
+	]
+	around.all(
+		|reader| ["4711", "\"4711\"", "{\"_tag\": 4711}"].all(
+			|text| match FromJson.one(text, reader) {
+				Err(Decode(e)) => !Decode.message(e).contains("4711")
+				Err(Syntax(_)) => False
+				Ok(_) => text.starts_with("{") # an object
+			},
+		),
+	)
+}
 # `_args` alone: the arguments; beside other members, or `args`: a record payload.
 expect FromJson.one("{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, \"a\"]}", FromJson.any_tag).map_ok(
 	|t| match t {
@@ -969,7 +1010,7 @@ canonical_text = |v| Encode.canonical(v) ?? "(no canonical form)"
 # Values built in code, for the tests: the constructors' value, or a string
 # that says which one failed.
 num : Str -> Value
-num = |literal| Value.num(literal) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.text("(not a number: ${literal})")
 
 rec : List((Str, Value)) -> Value
 rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")

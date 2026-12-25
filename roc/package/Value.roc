@@ -49,13 +49,32 @@ Value :: [
 	## the parser reads it: `num("1E+05")` is the number `1e5`, `num("0xFF")`
 	## `255`, `num("1_000")` `1000`; the scale stays (`19.90`). A text that
 	## isn't one number literal (`01`, `NaN`, `1.`, ` 1`, the empty text) is
-	## `invalid-number`. There is no limit on its length or exponent: limits
-	## are a writer's (spec §7).
+	## `invalid-number`. The number limits apply to the normalized literal
+	## (spec §7, "Values built in code"): one of more than 1000 characters is
+	## `number-too-long`, an exponent beyond ±6144 `exponent-too-large`.
 	num : Str -> Try(Value, ValueError)
-	num = |literal| {
+	num = |literal| num_with(literal, default_limits)
+
+	## `num` with your own number limits (`max_number_length`, `max_exponent`).
+	num_with : Str, Limits -> Try(Value, ValueError)
+	num_with = |literal, limits| {
 		src = literal.to_utf8()
 		match number_end(src, 0) {
-			Ok((end, radix)) if end == src.len() => Ok(Num(number_text(src, 0, end, radix)))
+			Ok((end, radix)) if end == src.len() => {
+				too_long = Err({ code: ErrorCode.number_too_long, reason: too_long_reason(limits) })
+				# Before the conversion, whose work grows with the square of the digits.
+				if radix != 10 and radix_too_long(src, radix, limits.max_number_length) {
+					return too_long
+				}
+				normalized = number_text(src, 0, end, radix)
+				if normalized.count_utf8_bytes() > limits.max_number_length {
+					too_long
+				} else if radix == 10 and exponent_larger(src, limits.max_exponent) {
+					Err({ code: ErrorCode.exponent_too_large, reason: exponent_reason(limits) })
+				} else {
+					Ok(Num(normalized))
+				}
+			}
 			_ => Err({ code: ErrorCode.invalid_number, reason: "invalid number '${ErrorCode.shown(literal)}': not a number literal" })
 		}
 	}
@@ -290,6 +309,11 @@ Value :: [
 	default_limits : Limits
 	default_limits = { max_depth: 256, max_number_length: 1000, max_exponent: 6144, max_string_length: 16 * 1024 * 1024, max_nodes: 64 * 1024 * 1024, max_steps: 16 * 1024 * 1024 }
 
+	## The largest limits this binding supports, for data that has been checked
+	## already: only the depth is bounded, by `max_supported_depth`.
+	unlimited : Limits
+	unlimited = { max_depth: max_supported_depth, max_number_length: U64.highest, max_exponent: U64.highest, max_string_length: U64.highest, max_nodes: U64.highest, max_steps: U64.highest }
+
 	## The default node limit (spec §7, "Values written"), `max_nodes` of
 	## `default_limits`: 64 Mi (67,108,864) values written for one value. A
 	## `Value` built in code may share its parts (`Value.arr([w, w])` holds `w`
@@ -445,7 +469,8 @@ Value :: [
 	ParseError : { code : Str, reason : Str, line : U64, column : U64 }
 
 	## Why a constructor didn't build a value: its code (spec §17, `ErrorCode`:
-	## `invalid-number`, `invalid-tag` or `duplicate-key`) and what is wrong.
+	## `invalid-number`, `number-too-long`, `exponent-too-large`,
+	## `invalid-tag` or `duplicate-key`) and what is wrong.
 	ValueError : { code : Str, reason : Str }
 }
 
@@ -741,20 +766,49 @@ parse_number = |src, start, limits| {
 	# literals stay cheap.
 	(end, radix) = number_end(src, start)?
 	if end - start > limits.max_number_length {
-		return Err({ code: ErrorCode.number_too_long, reason: "number literal longer than ${limits.max_number_length.to_str()} characters", pos: start })
+		return Err({ code: ErrorCode.number_too_long, reason: too_long_reason(limits), pos: start })
 	}
 	# More hex digits would make an integer longer than the limit in decimal (spec §7).
 	if radix == 16 {
-		most = max_hex_digits(limits.max_number_length)
 		digits_start = (if (at(src, start) == '-') start + 1 else start) + 2
-		if src.sublist({ start: digits_start, len: end - digits_start }).count_if(|b| b != '_') > most {
-			return Err({ code: ErrorCode.number_too_long, reason: "hex literal with more than ${most.to_str()} hex digits", pos: start })
+		digits = src.sublist({ start: digits_start, len: end - digits_start }).count_if(|b| b != '_')
+		# Every limit n allows (n − 1) · 4/5 digits: only above that is the exact limit
+		# worked out, which takes long for a very large n. n isn't 0 here.
+		if digits > (limits.max_number_length - 1) // 5 * 4 {
+			most = max_hex_digits(limits.max_number_length)
+			if digits > most {
+				return Err({ code: ErrorCode.number_too_long, reason: "hex literal with more than ${most.to_str()} hex digits", pos: start })
+			}
 		}
 	}
 	if radix == 10 and exponent_larger(src.sublist({ start, len: end - start }), limits.max_exponent) {
-		return Err({ code: ErrorCode.exponent_too_large, reason: "exponent larger than ${limits.max_exponent.to_str()}", pos: start })
+		return Err({ code: ErrorCode.exponent_too_large, reason: exponent_reason(limits), pos: start })
 	}
 	Ok((Num(number_text(src, start, end, radix)), end))
+}
+
+too_long_reason : Value.Limits -> Str
+too_long_reason = |limits| "number literal longer than ${limits.max_number_length.to_str()} characters"
+
+exponent_reason : Value.Limits -> Str
+exponent_reason = |limits| "exponent larger than ${limits.max_exponent.to_str()}"
+
+## Whether the hex or binary literal `src` is certain to have more than `max`
+## characters in decimal, sign included, by its number of digits alone. With
+## its first digit that isn't 0 it is at least radix^(digits − 1), which has
+## more than (digits − 1) · log₁₀ radix digits; log₁₀ 2 = 0.30102999…, rounded
+## down. False near the limit, where the decimal form decides.
+radix_too_long : List(U8), U64, U64 -> Bool
+radix_too_long = |src, radix, max| {
+	neg = src.first() == Ok('-')
+	digits = src.drop_first(if (neg) 3 else 2).drop_if(|b| b == '_')
+	match digits.find_first_index(|b| b != '0') {
+		Ok(first) => {
+			bits = (digits.len() - first - 1).to_u128() * (if (radix == 16) 4 else 1)
+			bits * 30102 // 100000 + (if (neg) 2 else 1) > max.to_u128()
+		}
+		Err(_) => False
+	}
 }
 
 ## Where the number literal at `start` ends, and its radix (10, 16 or 2):
@@ -893,10 +947,12 @@ exponent_larger = |literal, max| match literal.find_first_index(|b| b == 'e' or 
 		var $exp = 0
 		for b in literal.drop_first(i + 1) {
 			if is_digit(b) {
-				$exp = $exp * 10 + (b - '0').to_u64()
-				if $exp > max {
+				digit = (b - '0').to_u64()
+				# Compared before the step, which could overflow for a large `max`.
+				if digit > max or $exp > (max - digit) // 10 {
 					return True
 				}
+				$exp = $exp * 10 + digit
 			}
 		}
 		False
@@ -1699,15 +1755,45 @@ expect Value.within_bounds(Tag("A", [Rec([("b", Num("1"))])]), 1, 3) == Ok({}) a
 expect Value.within_bounds(Arr([Rec([("pt-BR", Arr([]))])]), 2, 9) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 2 levels", path: "[0][\"pt-BR\"]" })
 
 # Values built in code (spec §11): the constructors build only haus values, a
-# number normalized as the parser reads it, without limits.
+# number normalized as the parser reads it, within the number limits.
 expect ["1E+05", "0xFF", "1_000", "-0x0", "1e-0", "19.90", "0b101", "1e+0005", "-1.5E-07"].map(|n| Value.num(n).map_ok(Value.view)) == ["1e5", "255", "1000", "-0", "1e0", "19.90", "5", "1e5", "-1.5e-7"].map(|n| Ok(Num(n)))
 expect ["01", "NaN", "", "1.", " 1", "1 ", "1 // c", "+1", ".5", "-", "0x", "1e", "1e5.5", "abc", "--1", "1,", "1e5x"].all(|n| Value.num(n).map_ok(|_| {}).map_err(|e| e.code) == Err("invalid-number"))
 expect Value.num("01").map_ok(|_| {}) == Err({ code: "invalid-number", reason: "invalid number '01': not a number literal" })
-expect {
-	long = "9".repeat(2000)
-	huge_exponent = "1e99999999999999999999999"
-	Value.num(long).map_ok(Value.view) == Ok(Num(long)) and Value.num(huge_exponent).map_ok(Value.view) == Ok(Num(huge_exponent)) and Value.num("0x${"F".repeat(1200)}").is_ok()
+# The limits are on the normalized literal (spec §7), whatever its spelling.
+num_code : Str -> Str
+num_code = |literal| match Value.num(literal) {
+	Ok(_) => "ok"
+	Err(e) => e.code
 }
+expect ["9".repeat(1000), "-${"9".repeat(999)}", "1${"_0".repeat(999)}", "0x${"0".repeat(5000)}1", "0x${"f".repeat(829)}", "-0b${"1".repeat(3318)}", "1e6144", "1e-6144", "1e${"0".repeat(2000)}5"].all(|n| num_code(n) == "ok")
+expect ["9".repeat(1001), "-${"9".repeat(1000)}", "0x${"f".repeat(831)}", "-0x${"f".repeat(830)}", "0b${"1".repeat(3322)}"].all(|n| num_code(n) == "number-too-long")
+expect ["1e6145", "1e-6145", "1e99999999999999999999999"].all(|n| num_code(n) == "exponent-too-large")
+expect Value.num("9".repeat(1001)).map_ok(|_| {}) == Err({ code: "number-too-long", reason: "number literal longer than 1000 characters" }) and Value.num("1e7000").map_ok(|_| {}) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144" })
+expect Value.num_with("9".repeat(2000), { ..Value.default_limits, max_number_length: 2000 }).is_ok() and Value.num_with("1e99", { ..Value.default_limits, max_exponent: 98 }).map_ok(|_| {}).map_err(|e| e.code) == Err("exponent-too-large")
+# A hex or binary literal far over the limit is refused by its length, before the
+# conversion: that took 16 seconds for 800,000 hex digits, and grows with their square.
+expect [("0x", "f", 1_000_000), ("-0x", "1_f", 300_000), ("0b", "10", 500_000)].all(|(prefix, digits, n)| num_code("${prefix}${digits.repeat(n)}") == "number-too-long")
+# Refused early only if the decimal form is too long: at every length around the limit
+# both ways agree, for the smallest and the largest literal of that length.
+expect {
+	lengths = |radix| if (radix == 16) [1, 2, 7, 8, 9, 10, 11, 12] else [1, 28, 29, 30, 31, 32, 33, 34, 40]
+	limits = { ..Value.default_limits, max_number_length: 10 }
+	[(16, "0x", "f"), (2, "0b", "1")].all(
+		|(radix, prefix, highest)| lengths(radix).all(
+			|n| ["", "-"].all(
+				|sign| ["${sign}${prefix}1${"0".repeat(n - 1)}", "${sign}${prefix}${highest.repeat(n)}"].all(
+					|literal| {
+						b = literal.to_utf8()
+						decimal = number_text(b, 0, b.len(), radix).count_utf8_bytes()
+						Value.num_with(literal, limits).is_ok() == (decimal <= 10) and (decimal > 10 or !radix_too_long(b, radix, 10))
+					},
+				),
+			),
+		),
+	)
+}
+# The largest limits: nothing overflows, and a short hex literal costs nothing.
+expect Value.parse_all_with("0xFF, 1e99999999999999999999999", { ..Value.default_limits, max_number_length: U64.highest, max_exponent: U64.highest }).map_ok(|_| {}).map_err(|e| (e.code, e.column)) == Err(("exponent-too-large", 7))
 expect ["A", "Z9", "Some_thing", "NaN"].all(|t| Value.tag(t, []).map_ok(Value.view) == Ok(Tag(t, [])))
 expect ["lower", "", "_A", "9A", "A-B", "Ä", "A b"].all(|t| Value.tag(t, []).map_ok(|_| {}).map_err(|e| e.code) == Err("invalid-tag"))
 expect Value.tag("lower", []).map_ok(|_| {}) == Err({ code: "invalid-tag", reason: "invalid tag 'lower': a tag is A to Z, then letters, digits and _" })

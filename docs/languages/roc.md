@@ -77,7 +77,7 @@ haus-gen roc app.schema.haus --module App --out App.roc \
 - **Field names.** A key becomes a field in snake case (`deliverTo` → `deliver_to`, `+1` → `f1`, `if` → `if_`). Two keys of one record that become the same field are an error of `haus-gen` ([`duplicate-field`](/docs/errors#duplicate-field)): `{ "+1": Int64, "-1": Int64 }` would both be `f1`. Type such a record as a map (`Map Int64`).
 - **Layouts.** `Encode.to_str` writes the compact layout, `Encode.minimised` the minimised one. There is no pretty writer.
 - **Equality.** `==` on `Value`s is structural, so field order matters; `Encode.equals` is haus equality.
-- **Secrets.** `Secret a` is `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`, `.expose()` gives the value. [Config and secrets](/docs/tours/secrets)
+- **Secrets.** `Secret a` is `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`, `.expose()` gives the value. Encoders refuse a secret (`cannot-encode`) unless you wrap them: `Encode.reveal_secrets(App.encode_config)`. [Config and secrets](/docs/tours/secrets)
 - **Errors.** Each error record has a `code`; `ErrorCode.hint(code)` gives the fix. [Error codes](/docs/errors)
 
 ## More

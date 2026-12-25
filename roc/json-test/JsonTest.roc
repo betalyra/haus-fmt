@@ -81,17 +81,25 @@ import "../../test-suite/valid/variants.jsonl" as valid_variants_jsonl : List(U8
 
 JsonTest := [].{
 
-	## How many cases a cases file has.
-	count : Str -> U64
-	count = |cases| match Value.parse_all(cases) {
-		Ok(values) => values.len()
-		Err(_) => 0
+	## A cases file has at least `known` cases, and those after them pass `check`.
+	cases_after : Str, U64, (Str, U64 -> Bool) -> Bool
+	cases_after = |cases, known, check| {
+		n = Value.parse_all(cases).map_ok(|values| values.len()) ?? 0
+		var $ok = known > 0 and n >= known
+		var $i = known
+		while $i < n {
+			$ok = check(cases, $i) and $ok
+			$i = $i + 1
+		}
+		$ok
 	}
 
 	## Case `i` of schema-based.cases.haus (spec §16.3): `Ok { type, input,
-	## json, output? }` writes the decoded `input` as `json`, and reading
-	## `json` gives a value that encodes to `output` (or `input`); `Read {
-	## type, json, output }` reads `json` as `output`; `Err { type, json, code }`
+	## json, output?, secrets? }` writes the decoded `input` as `json`, its
+	## secrets revealed, and reading `json` gives a value that encodes to
+	## `output` (or `input`); writing without revealing them fails at one of
+	## `secrets`, or gives `json` if there are none; `Read { type, json,
+	## output }` reads `json` as `output`; `Err { type, json, code }`
 	## doesn't read, and fails with the error code `code` (spec §17), at the
 	## place `path` in the JSON when the case gives one (§16.3 "Places").
 	schema_based : Str, U64 -> Bool
@@ -161,10 +169,11 @@ schema_based_case = |cases, i| {
 		"Ok" => {
 			input = value(fields, "input")?
 			got = write(ty, input)?
-			if same_json(got, json)? {
+			if same_json(got.revealed, json)? {
+				secrets_refused(got, fields)?
 				read_as(ty, json, value(fields, "output") ?? input)
 			} else {
-				Err("wrote ${got}")
+				Err("wrote ${got.revealed}")
 			}
 		}
 		"Read" => read_as(ty, json, value(fields, "output")?)
@@ -287,59 +296,59 @@ reads_back = |json, want| match JsonValue.from_haus_json(json) {
 }
 
 ## Decode `v` with the type `ty` of schema-based.schema.haus, and write the result as schema-based JSON.
-write : Str, Value -> Try(Str, Str)
+write : Str, Value -> Try(Writings, Str)
 write = |ty, v| match ty {
-	"S" => written(SchemaBased.decode_s(v), SchemaBased.to_json_s)
-	"B" => written(SchemaBased.decode_b(v), SchemaBased.to_json_b)
-	"Flag" => written(SchemaBased.decode_flag(v), SchemaBased.to_json_flag)
-	"Small" => written(SchemaBased.decode_small(v), SchemaBased.to_json_small)
-	"Byte" => written(SchemaBased.decode_byte(v), SchemaBased.to_json_byte)
-	"Big" => written(SchemaBased.decode_big(v), SchemaBased.to_json_big)
-	"I64" => written(SchemaBased.decode_i64(v), SchemaBased.to_json_i64)
-	"F64" => written(SchemaBased.decode_f64(v), SchemaBased.to_json_f64)
-	"F32" => written(SchemaBased.decode_f32(v), SchemaBased.to_json_f32)
-	"Dec" => written(SchemaBased.decode_dec(v), SchemaBased.to_json_dec)
-	"Day" => written(SchemaBased.decode_day(v), SchemaBased.to_json_day)
-	"At" => written(SchemaBased.decode_at(v), SchemaBased.to_json_at)
-	"Raw" => written(SchemaBased.decode_raw(v), SchemaBased.to_json_raw)
-	"Key" => written(SchemaBased.decode_key(v), SchemaBased.to_json_key)
-	"Ints" => written(SchemaBased.decode_ints(v), SchemaBased.to_json_ints)
-	"Counts" => written(SchemaBased.decode_counts(v), SchemaBased.to_json_counts)
-	"Opt" => written(SchemaBased.decode_opt(v), SchemaBased.to_json_opt)
-	"Nested" => written(SchemaBased.decode_nested(v), SchemaBased.to_json_nested)
-	"OptBig" => written(SchemaBased.decode_opt_big(v), SchemaBased.to_json_opt_big)
-	"Outcome" => written(SchemaBased.decode_outcome(v), SchemaBased.to_json_outcome)
-	"Level" => written(SchemaBased.decode_level(v), SchemaBased.to_json_level)
-	"Shape" => written(SchemaBased.decode_shape(v), SchemaBased.to_json_shape)
-	"User" => written(SchemaBased.decode_user(v), SchemaBased.to_json_user)
-	"Strict" => written(SchemaBased.decode_strict(v), SchemaBased.to_json_strict)
-	"Bits" => written(SchemaBased.decode_bits(v), SchemaBased.to_json_bits)
-	"Loop" => written(SchemaBased.decode_loop(v), SchemaBased.to_json_loop)
-	"BoxRec" => written(SchemaBased.decode_box_rec(v), SchemaBased.to_json_box_rec)
-	"Boxed" => written(SchemaBased.decode_boxed(v), SchemaBased.to_json_boxed)
-	"BoxAlias" => written(SchemaBased.decode_box_alias(v), SchemaBased.to_json_box_alias)
-	"ParenBox" => written(SchemaBased.decode_paren_box(v), SchemaBased.to_json_paren_box)
-	"AliasBox" => written(SchemaBased.decode_alias_box(v), SchemaBased.to_json_alias_box)
-	"Found" => written(SchemaBased.decode_found(v), SchemaBased.to_json_found)
-	"GenRec" => written(SchemaBased.decode_gen_rec(v), SchemaBased.to_json_gen_rec)
-	"StrictBox" => written(SchemaBased.decode_strict_box(v), SchemaBased.to_json_strict_box)
-	"SecretRec" => written(SchemaBased.decode_secret_rec(v), SchemaBased.to_json_secret_rec)
-	"SecretBox" => written(SchemaBased.decode_secret_box(v), SchemaBased.to_json_secret_box)
-	"InlineSecretBox" => written(SchemaBased.decode_inline_secret_box(v), SchemaBased.to_json_inline_secret_box)
-	"InnerRec" => written(SchemaBased.decode_inner_rec(v), SchemaBased.to_json_inner_rec)
-	"Mine" => written(SchemaBased.decode_mine(v), SchemaBased.to_json_mine)
-	"OptLoop" => written(SchemaBased.decode_opt_loop(v), SchemaBased.to_json_opt_loop)
-	"InPlace" => written(SchemaBased.decode_in_place(v), SchemaBased.to_json_in_place)
-	"U64" => written(SchemaBased.decode_u64(v), SchemaBased.to_json_u64)
-	"OptInt" => written(SchemaBased.decode_opt_int(v), SchemaBased.to_json_opt_int)
-	"OptOpt" => written(SchemaBased.decode_opt_opt(v), SchemaBased.to_json_opt_opt)
-	"Doc" => written(SchemaBased.decode_doc(v), SchemaBased.to_json_doc)
-	"NoForm" => written(SchemaBased.decode_no_form(v), SchemaBased.to_json_no_form)
-	"Id" => written(SchemaBased.decode_id(v), SchemaBased.to_json_id)
-	"OptId" => written(SchemaBased.decode_opt_id(v), SchemaBased.to_json_opt_id)
-	"NestedId" => written(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
-	"SecretId" => written(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
-	"UserUuid" => written(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
+	"S" => writings(SchemaBased.decode_s(v), SchemaBased.to_json_s)
+	"B" => writings(SchemaBased.decode_b(v), SchemaBased.to_json_b)
+	"Flag" => writings(SchemaBased.decode_flag(v), SchemaBased.to_json_flag)
+	"Small" => writings(SchemaBased.decode_small(v), SchemaBased.to_json_small)
+	"Byte" => writings(SchemaBased.decode_byte(v), SchemaBased.to_json_byte)
+	"Big" => writings(SchemaBased.decode_big(v), SchemaBased.to_json_big)
+	"I64" => writings(SchemaBased.decode_i64(v), SchemaBased.to_json_i64)
+	"F64" => writings(SchemaBased.decode_f64(v), SchemaBased.to_json_f64)
+	"F32" => writings(SchemaBased.decode_f32(v), SchemaBased.to_json_f32)
+	"Dec" => writings(SchemaBased.decode_dec(v), SchemaBased.to_json_dec)
+	"Day" => writings(SchemaBased.decode_day(v), SchemaBased.to_json_day)
+	"At" => writings(SchemaBased.decode_at(v), SchemaBased.to_json_at)
+	"Raw" => writings(SchemaBased.decode_raw(v), SchemaBased.to_json_raw)
+	"Key" => writings(SchemaBased.decode_key(v), SchemaBased.to_json_key)
+	"Ints" => writings(SchemaBased.decode_ints(v), SchemaBased.to_json_ints)
+	"Counts" => writings(SchemaBased.decode_counts(v), SchemaBased.to_json_counts)
+	"Opt" => writings(SchemaBased.decode_opt(v), SchemaBased.to_json_opt)
+	"Nested" => writings(SchemaBased.decode_nested(v), SchemaBased.to_json_nested)
+	"OptBig" => writings(SchemaBased.decode_opt_big(v), SchemaBased.to_json_opt_big)
+	"Outcome" => writings(SchemaBased.decode_outcome(v), SchemaBased.to_json_outcome)
+	"Level" => writings(SchemaBased.decode_level(v), SchemaBased.to_json_level)
+	"Shape" => writings(SchemaBased.decode_shape(v), SchemaBased.to_json_shape)
+	"User" => writings(SchemaBased.decode_user(v), SchemaBased.to_json_user)
+	"Strict" => writings(SchemaBased.decode_strict(v), SchemaBased.to_json_strict)
+	"Bits" => writings(SchemaBased.decode_bits(v), SchemaBased.to_json_bits)
+	"Loop" => writings(SchemaBased.decode_loop(v), SchemaBased.to_json_loop)
+	"BoxRec" => writings(SchemaBased.decode_box_rec(v), SchemaBased.to_json_box_rec)
+	"Boxed" => writings(SchemaBased.decode_boxed(v), SchemaBased.to_json_boxed)
+	"BoxAlias" => writings(SchemaBased.decode_box_alias(v), SchemaBased.to_json_box_alias)
+	"ParenBox" => writings(SchemaBased.decode_paren_box(v), SchemaBased.to_json_paren_box)
+	"AliasBox" => writings(SchemaBased.decode_alias_box(v), SchemaBased.to_json_alias_box)
+	"Found" => writings(SchemaBased.decode_found(v), SchemaBased.to_json_found)
+	"GenRec" => writings(SchemaBased.decode_gen_rec(v), SchemaBased.to_json_gen_rec)
+	"StrictBox" => writings(SchemaBased.decode_strict_box(v), SchemaBased.to_json_strict_box)
+	"SecretRec" => writings(SchemaBased.decode_secret_rec(v), SchemaBased.to_json_secret_rec)
+	"SecretBox" => writings(SchemaBased.decode_secret_box(v), SchemaBased.to_json_secret_box)
+	"InlineSecretBox" => writings(SchemaBased.decode_inline_secret_box(v), SchemaBased.to_json_inline_secret_box)
+	"InnerRec" => writings(SchemaBased.decode_inner_rec(v), SchemaBased.to_json_inner_rec)
+	"Mine" => writings(SchemaBased.decode_mine(v), SchemaBased.to_json_mine)
+	"OptLoop" => writings(SchemaBased.decode_opt_loop(v), SchemaBased.to_json_opt_loop)
+	"InPlace" => writings(SchemaBased.decode_in_place(v), SchemaBased.to_json_in_place)
+	"U64" => writings(SchemaBased.decode_u64(v), SchemaBased.to_json_u64)
+	"OptInt" => writings(SchemaBased.decode_opt_int(v), SchemaBased.to_json_opt_int)
+	"OptOpt" => writings(SchemaBased.decode_opt_opt(v), SchemaBased.to_json_opt_opt)
+	"Doc" => writings(SchemaBased.decode_doc(v), SchemaBased.to_json_doc)
+	"NoForm" => writings(SchemaBased.decode_no_form(v), SchemaBased.to_json_no_form)
+	"Id" => writings(SchemaBased.decode_id(v), SchemaBased.to_json_id)
+	"OptId" => writings(SchemaBased.decode_opt_id(v), SchemaBased.to_json_opt_id)
+	"NestedId" => writings(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
+	"SecretId" => writings(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
+	"UserUuid" => writings(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
 	_ => Err("no type ${ty}")
 }
 
@@ -410,7 +419,32 @@ same = |a, b| Encode.equals(a, b) == Ok(True)
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+
+## A value written as JSON text, revealing its secrets (spec §15, "Encoding a secret"), and not.
+Writings : { revealed : Str, refusing : Try(Str, Encode.Error) }
+
+writings : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Writings, Str)
+writings = |decoded, to_json| {
+	revealed = written(decoded, Encode.reveal_secrets(to_json))?
+	x = decoded.map_err(Decode.message)?
+	Ok({ revealed, refusing: ToJson.to_str(x, to_json) })
+}
+
+## Writing without revealing secrets: `cannot-encode` at one of the case's
+## `secrets`, or, if the value holds none, the same JSON.
+secrets_refused : Writings, List((Str, Value)) -> Try({}, Str)
+secrets_refused = |got, fields| {
+	secrets = value(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
+	match (secrets, got.refusing) {
+		(Ok([]), Ok(json)) if json == got.revealed => Ok({})
+		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
+		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
+		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
+		(Ok(_), Ok(json)) => Err("wrote ${json} without revealing its secrets")
+		(Err(_), _) => Err("a case whose secrets aren't a list of places")
+	}
+}
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)
@@ -512,8 +546,8 @@ report = |result| match result {
 	}
 }
 
-# json/schema-based.cases.haus
-expect JsonTest.count(schema_based_cases) == 234
+# json/schema-based.cases.haus: at least 234 cases
+expect JsonTest.cases_after(schema_based_cases, 234, JsonTest.schema_based)
 
 # Ok { type: "S", input: "café \u{1F600}", json: "\"café \u{1F600}\"" },
 expect JsonTest.schema_based(schema_based_cases, 0)
@@ -1217,8 +1251,8 @@ expect JsonTest.schema_based(schema_based_cases, 232)
 # Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
 expect JsonTest.schema_based(schema_based_cases, 233)
 
-# json/self-describing.cases.haus
-expect JsonTest.count(self_describing_cases) == 60
+# json/self-describing.cases.haus: at least 60 cases
+expect JsonTest.cases_after(self_describing_cases, 60, JsonTest.self_describing)
 
 # Ok { input: 19.90, json: "{\"_haus\": 1, \"_value\": {\"_num\": \"19.90\"}}" },
 expect JsonTest.self_describing(self_describing_cases, 0)
@@ -1400,8 +1434,8 @@ expect JsonTest.self_describing(self_describing_cases, 58)
 # Err { json: "{\"_haus\": 1, \"_value\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", code: "nesting-too-deep" },
 expect JsonTest.self_describing(self_describing_cases, 59)
 
-# json/import.cases.haus
-expect JsonTest.count(import_cases) == 32
+# json/import.cases.haus: at least 32 cases
+expect JsonTest.cases_after(import_cases, 32, JsonTest.imported)
 
 # Read { json: "{\"a\": 1, \"b\": [true, false, null], \"c\": \"x\"}", output: { a: 1, b: [True, False, None], c: "x" } },
 expect JsonTest.imported(import_cases, 0)

@@ -16,6 +16,9 @@
 ##
 ## Its errors have the codes of spec §17 (`ErrorCode`), like `Encode`'s, and
 ## `no-json-form` for a record payload with a field named `_tag` or `_args`.
+## Their places are those of the haus value, as when encoding haus (spec
+## §15): `(Some)[0]`, not `.value`. A `Secret` is refused, `cannot-encode`,
+## unless `Encode.reveal_secrets` wraps the writer.
 import Decimal
 import ErrorCode
 import Int
@@ -44,14 +47,16 @@ ToJson := [].{
 	## base64 spells them in fewer or more. The strings that hold numbers
 	## (`Int64`, `Decimal`, `"NaN"`) count as numbers. Like the reader's
 	## (`FromJson.within_limits`), these errors say what, not where. Fails if
-	## d is more than `Value.max_supported_depth`.
+	## d is more than `Value.max_supported_depth`. To write secrets, wrap the
+	## writer alone: `Encode.reveal_secrets(Order.to_json_order)`.
 	##
 	##     ToJson.to_str_with(order, Order.to_json_order, Order.encode_order, limits)
 	to_str_with : a, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits -> Try(Str, Encode.Error)
 	to_str_with = |x, writer, encode, limits| {
 		Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "" })?
+		json = value_with(x, writer, limits)?
 		within_limits(x, encode, limits)?
-		JsonValue.to_str_with(value_with(x, writer, limits)?, limits)
+		JsonValue.to_str_with(json, limits)
 	}
 
 	## The JSON `writer` (a generated `to_json_<name>`) gives for `x`, for a
@@ -84,8 +89,8 @@ ToJson := [].{
 		var $out = []
 		var $i = 0.U64
 		for v in values {
-			within(within_limits(v, encode, limits), "[${$i.to_str()}]")?
 			$out = $out.append(within(value_with(v, writer, limits), "[${$i.to_str()}]")?)
+			within(within_limits(v, encode, limits), "[${$i.to_str()}]")?
 			$i = $i + 1
 		}
 		JsonValue.write_lines_with($out, limits)
@@ -195,13 +200,11 @@ ToJson := [].{
 		Other(name, args) => unknown(name, args, e)
 	}
 
-	## `Secret a`: the value in full (the receiver needs it); an error says
+	## `Secret a`: refused, unless the writer reveals secrets
+	## (`Encode.reveal_secrets`); then the value in full, and an error says
 	## only that it isn't a valid `what`, never where in it.
 	secret : Secret(a), Str, Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	secret = |s, what, e, writer| match writer(s.expose(), e) {
-		Ok(j) => Ok(j)
-		Err(_) => Err({ code: ErrorCode.invalid_secret, reason: "not a valid ${what} (the value is hidden)", path: "" })
-	}
+	secret = |s, what, e, writer| Encode.secret(s, what, e, writer)
 
 	# ── containers ──────────────────────────────────────────
 
@@ -242,7 +245,7 @@ ToJson := [].{
 				tagged("Some", e, |inner| writer(x, inner))
 			} else {
 				# The `Some` is a value of the haus value, if not of the JSON.
-				writer(x, { ..Encode.payload(e)?, steps: Encode.step(e)? })
+				within(writer(x, { ..Encode.payload(e)?, steps: Encode.step(e)? }), "(Some)[0]")
 			}
 	}
 
@@ -282,7 +285,7 @@ ToJson := [].{
 		inner = Encode.payload(e)?
 		# The tag and its record: two values of the haus value.
 		steps = Encode.step({ ..e, steps: Encode.step(e)? })?
-		written = members(fields, { ..inner, payload: False, steps })?
+		written = within(members(fields, { ..inner, payload: False, steps }), "(${name})")?
 		Ok({ value: Object([("_tag", String(name))].concat(written.value)), steps: written.steps })
 	}
 
@@ -292,7 +295,7 @@ ToJson := [].{
 	## `record` writes the record, inside the tag.
 	record_case : Str, Encode.Encoder, (Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	record_case = |name, e, record| {
-		written = record({ ..Encode.payload(e)?, steps: Encode.step(e)? })?
+		written = within(record({ ..Encode.payload(e)?, steps: Encode.step(e)? }), "(${name})")?
 		match written.value {
 			Object(ms) => Ok({ value: Object([("_tag", String(name))].concat(ms)), steps: written.steps })
 			other => Err({ code: ErrorCode.cannot_encode, reason: "${name} takes a record, whose JSON is an object; found ${JsonValue.describe(other)}", path: "" })
@@ -306,7 +309,7 @@ ToJson := [].{
 	## A case with one positional value: `{"_tag": "Wrap", "value": 3}`.
 	tagged : Str, Encode.Encoder, (Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	tagged = |name, e, writer| {
-		written = within(writer({ ..Encode.payload(e)?, steps: Encode.step(e)? }), ".value")?
+		written = within(writer({ ..Encode.payload(e)?, steps: Encode.step(e)? }), "(${name})[0]")?
 		Ok({ value: Object([("_tag", String(name)), ("value", written.value)]), steps: written.steps })
 	}
 
@@ -318,7 +321,7 @@ ToJson := [].{
 		var $steps = Encode.step(e)?
 		var $out = []
 		for writer in writers {
-			arg = at_index(writer({ ..inner, steps: $steps }), $out.len(), ".values")?
+			arg = at_index(writer({ ..inner, steps: $steps }), $out.len(), "(${name})")?
 			$out = $out.append(arg.value)
 			$steps = arg.steps
 		}
@@ -338,14 +341,12 @@ ToJson := [].{
 		if args.is_empty() {
 			return Encode.made(Object([("_tag", String(name))]), e)
 		}
-		var $out = []
-		var $i = 0.U64
-		for a in args {
-			$out = $out.append(within(JsonValue.haus_json_value_with(a, e.limits), "._args[${$i.to_str()}]")?)
-			$i = $i + 1
-		}
-		# Counted, and its depth checked at its place, as the writer counts the variant.
+		# Counted, and checked at its place, as the writer counts and checks the variant.
 		checked = Encode.any(variant, e)?
+		var $out = []
+		for a in args {
+			$out = $out.append(JsonValue.haus_json_value_with(a, e.limits)?)
+		}
 		Ok({ value: Object([("_tag", String(name)), ("_args", Array($out))]), steps: checked.steps })
 	}
 
@@ -378,9 +379,11 @@ members = |fields, e| {
 }
 
 ## Whether `x` is within `limits` as a haus value, as `encode` and the haus
-## writer check it (lengths, depth, numbers), saying what is wrong but not where.
+## writer check it (lengths, depth, numbers), saying what is wrong but not
+## where. What it encodes goes nowhere, so its secrets are checked too; an
+## error inside one says nothing of the value.
 within_limits : a, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits -> Try({}, Encode.Error)
-within_limits = |x, encode, limits| match encode(x, Encode.top_with(limits)) {
+within_limits = |x, encode, limits| match Encode.value_with(x, Encode.reveal_secrets(encode), limits) {
 	Ok(_) => Ok({})
 	Err(e) => Err({ ..e, path: "" })
 }
@@ -418,7 +421,7 @@ expect ToJson.to_str({ id: 1, nick: Missing }, |u, e| ToJson.object(e, [("id", T
 expect ToJson.to_str((1, 2), |(a, b), e| ToJson.tagged_args("Point", e, [|inner| ToJson.i32(a, inner), |inner| ToJson.i32(b, inner)])) == Ok("{\"_tag\":\"Point\",\"values\":[1,2]}")
 expect ToJson.to_str({}, |_, e| ToJson.tag("Empty", e)) == Ok("{\"_tag\":\"Empty\"}")
 expect ToJson.unknown("Hexagon", [Value.num("1") ?? Value.text("")], Encode.top).map_ok(|o| JsonValue.to_str(o.value)) == Ok(Ok("{\"_tag\":\"Hexagon\",\"_args\":[{\"_num\":\"1\"}]}"))
-expect ToJson.unknown("Hexagon", [Value.num("1e7000") ?? Value.text("")], Encode.top) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "._args[0]" })
+expect ToJson.unknown("Hexagon", [Value.num_with("1e7000", Value.unlimited) ?? Value.text("")], Encode.top) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "(Hexagon)[0]" })
 expect ToJson.unknown("hexagon", [], Encode.top).map_ok(|_| {}) == Err({ code: "invalid-tag", reason: "invalid tag 'hexagon': a tag is A to Z, then letters, digits and _", path: "" })
 expect ToJson.to_str(Value.tag("A", []) ?? Value.text(""), ToJson.any) == Ok("{\"_tag\":\"A\"}")
 # DEL, C1 and bidi controls are escaped.
@@ -467,10 +470,46 @@ expect limited(-123456, ToJson.i64, |n, e| Encode.number(n.to_str(), e), 2) == "
 expect ToJson.record_case("Box", Encode.top, |e| ToJson.object(e, [("w", ToJson.required(1, ToJson.i32))])).map_ok(|o| o.value) == Ok(Object([("_tag", String("Box")), ("w", Number("1"))]))
 expect ToJson.record_case("Box", Encode.top, |e| ToJson.i32(1, e)).map_err(|e| e.code) == Err("cannot-encode")
 expect ToJson.unknown("hexagon", [], Encode.top).map_err(|e| e.code) == Err("invalid-tag") and ToJson.no_json_form("Odd", "_tag").map_err(|e| e.code) == Err("no-json-form")
-expect Decimal.from_str("1e7000").map_ok(|d| ToJson.to_str(Secret.new(d), |s, e| ToJson.secret(s, "Secret Decimal", e, ToJson.decimal)).map_err(|e| (e.code, e.reason))) == Ok(Err(("invalid-secret", "not a valid Secret Decimal (the value is hidden)")))
+expect Decimal.from_str("1e7000").map_ok(|d| ToJson.to_str(Secret.new(d), Encode.reveal_secrets(|s, e| ToJson.secret(s, "Secret Decimal", e, ToJson.decimal))).map_err(|e| (e.code, e.reason))) == Ok(Err(("invalid-secret", "not a valid Secret Decimal (the value is hidden)")))
 expect Decimal.from_str("1e7000").map_ok(|d| ToJson.to_str([("pt-BR", d)], |m, e| ToJson.map(m, e, ToJson.decimal)).map_err(|e| (e.code, ErrorCode.place(e.path)))) == Ok(Err(("exponent-too-large", "$[\"pt-BR\"]")))
 # An error inside a Secret says nothing of the value: not a key of its Map, not where in its Any.
-expect ToJson.to_str(Secret.new([("alice-pw", Value.num("1e7000") ?? Value.text(""))]), |s, e| ToJson.secret(s, "Secret (Map Any)", e, |m, e1| ToJson.map(m, e1, ToJson.any))) == Err({ code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: "" })
+expect ToJson.to_str(Secret.new([("alice-pw", Value.num_with("1e7000", Value.unlimited) ?? Value.text(""))]), Encode.reveal_secrets(|s, e| ToJson.secret(s, "Secret (Map Any)", e, |m, e1| ToJson.map(m, e1, ToJson.any)))) == Err({ code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: "" })
+
+# Without `Encode.reveal_secrets` a secret is refused, at its place in the haus value
+# (spec §15), by every function that writes; with it, written as `a` is.
+Vault : { keys : List([None, Some(Secret(Str))]) }
+
+to_json_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+to_json_vault = |v, e| ToJson.object(e, [("keys", Present(|e1| ToJson.list(v.keys, e1, |k, e2| ToJson.maybe(k, e2, False, |s, e3| ToJson.secret(s, "Secret String", e3, ToJson.str)))))])
+
+encode_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+encode_vault = |v, e| Encode.record(e, [("keys", Present(|e1| Encode.list(v.keys, e1, |k, e2| Encode.maybe(k, e2, |s, e3| Encode.secret(s, "Secret String", e3, Encode.str)))))])
+
+expect {
+	vault = { keys: [None, Some(Secret.new("sk-1"))] }
+	reveal = Encode.reveal_secrets(to_json_vault)
+	refused = |path| Err({ code: "cannot-encode", reason: "a Secret String is written only by an encoder that reveals secrets (Encode.reveal_secrets)", path })
+	json = "{\"keys\":[null,\"sk-1\"]}"
+	limits = Value.default_limits
+	ToJson.to_str(vault, to_json_vault) == refused(".keys[1](Some)[0]")
+		and ToJson.to_str_with(vault, to_json_vault, encode_vault, limits) == refused(".keys[1](Some)[0]")
+		and ToJson.lines([vault], to_json_vault) == refused("[0].keys[1](Some)[0]")
+		and ToJson.lines_with([vault], to_json_vault, encode_vault, limits) == refused("[0].keys[1](Some)[0]")
+		and Encode.value(vault, encode_vault).map_ok(|_| "") == refused(".keys[1](Some)[0]")
+		and ToJson.to_str(vault, reveal) == Ok(json)
+		and ToJson.to_str_with(vault, reveal, encode_vault, limits) == Ok(json)
+		and ToJson.lines([vault], reveal) == Ok("${json}\n")
+		and ToJson.lines_with([vault], reveal, encode_vault, limits) == Ok("${json}\n")
+}
+# The places of a payload's values are those of the haus value, as when encoding haus.
+expect {
+	fails = |e| ToJson.secret(Secret.new(1.I32), "Secret Int32", e, ToJson.i32)
+	place = |writer| ToJson.to_str({}, |_, e| writer(e)).map_ok(|_| "").map_err(|e| ErrorCode.place(e.path))
+	place(|e| ToJson.tagged("Box", e, fails)) == Err("$[0]")
+		and place(|e| ToJson.tagged_args("Pair", e, [|e1| ToJson.i32(1, e1), fails])) == Err("$[1]")
+		and place(|e| ToJson.tagged_object("Box", e, [("w", Present(fails))])) == Err("$.w")
+		and place(|e| ToJson.record_case("Box", e, |e1| ToJson.object(e1, [("w", Present(fails))]))) == Err("$.w")
+}
 
 # A native value nested far deeper than the limit: the writer stops at the
 # limit of the haus value's depth, without recursing on (see Encode's tests).
@@ -500,7 +539,7 @@ chain = |n| {
 }
 
 expect ToJson.to_str(chain(200_000), to_json_chain).map_err(|e| e.code) == Err("nesting-too-deep")
-expect ToJson.to_str_with(chain(200_000), to_json_chain, encode_chain, Value.default_limits) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 256 levels", path: "" })
+expect ToJson.to_str_with(chain(200_000), to_json_chain, encode_chain, Value.default_limits).map_err(|e| (e.code, e.reason)) == Err(("nesting-too-deep", "nesting deeper than 256 levels"))
 # At the limit, and one past it: as the haus value's depth counts.
 expect ToJson.to_str(chain(256), to_json_chain).is_ok() and ToJson.to_str(chain(257), to_json_chain).is_err()
 expect [0, 3].all(|d| ToJson.to_str_with(chain(d), to_json_chain, encode_chain, { ..Value.default_limits, max_depth: d }).is_ok() and ToJson.to_str_with(chain(d + 1), to_json_chain, encode_chain, { ..Value.default_limits, max_depth: d }).is_err())

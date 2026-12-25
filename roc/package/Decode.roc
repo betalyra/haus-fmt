@@ -106,21 +106,21 @@ Decode := [].{
 	str : Value -> Try(Str, Error)
 	str = |v| match v.view() {
 		Text(s) => Ok(s)
-		_ => expected("String", v)
+		_ => mismatch("String", v)
 	}
 
 	## A byte string: `x"9f86d081"`.
 	bytes : Value -> Try(List(U8), Error)
 	bytes = |v| match v.view() {
 		Bytes(b) => Ok(b)
-		_ => expected("Bytes", v)
+		_ => mismatch("Bytes", v)
 	}
 
 	## `Int`: an integer of any size, kept as its digits (see `Int`).
 	int : Value -> Try(Int, Error)
 	int = |v| match v.view() {
 		Num(text) => Int.from_str(text).map_err(|_| { code: ErrorCode.not_an_integer, reason: "expected a whole number (Int), found ${ErrorCode.shown(text)}", path: "", detail: None })
-		_ => expected("a number (Int)", v)
+		_ => mismatch("a number (Int)", v)
 	}
 
 	i8 : Value -> Try(I8, Error)
@@ -156,7 +156,7 @@ Decode := [].{
 		Tag("NaN", []) => Ok(0.0 / 0.0)
 		Tag("Infinity", []) => Ok(1.0 / 0.0)
 		Tag("NegInfinity", []) => Ok(-1.0 / 0.0)
-		_ => expected("a number (Float64)", v)
+		_ => mismatch("a number (Float64)", v)
 	}
 
 	## `Float32`: any number, rounded directly from its exact decimal value to
@@ -168,7 +168,7 @@ Decode := [].{
 		Tag("NaN", []) => Ok(0.0 / 0.0)
 		Tag("Infinity", []) => Ok(1.0 / 0.0)
 		Tag("NegInfinity", []) => Ok(-1.0 / 0.0)
-		_ => expected("a number (Float32)", v)
+		_ => mismatch("a number (Float32)", v)
 	}
 
 	## An exact decimal: any number, kept as its normalized literal, scale and
@@ -176,7 +176,7 @@ Decode := [].{
 	decimal : Value -> Try(Decimal, Error)
 	decimal = |v| match v.view() {
 		Num(text) => Decimal.from_str(text).map_err(|_| { code: ErrorCode.invalid_number, reason: "invalid number ${ErrorCode.shown(text)}", path: "", detail: None })
-		_ => expected("a number", v)
+		_ => mismatch("a number", v)
 	}
 
 	## `True` / `False`.
@@ -184,14 +184,14 @@ Decode := [].{
 	bool = |v| match v.view() {
 		Tag("True", []) => Ok(True)
 		Tag("False", []) => Ok(False)
-		_ => not_case("True | False", v, ["True", "False"])
+		_ => not_case("True | False", v, ["True", "False"], describe(v))
 	}
 
 	## A payload-less tag, returned as its name: `EUR` → "EUR".
 	tag_name : Value -> Try(Str, Error)
 	tag_name = |v| match v.view() {
 		Tag(name, []) => Ok(name)
-		_ => expected("a tag without payload", v)
+		_ => mismatch("a tag without payload", v)
 	}
 
 	## The message of `invalid-time` for the string `text` of the std/time
@@ -242,7 +242,7 @@ Decode := [].{
 	any_tag = |v| match v.view() {
 		Tag(name, []) => Ok(Bare(name))
 		Tag(name, args) => Ok(Other(name, args))
-		_ => expected("a tag", v)
+		_ => mismatch("a tag", v)
 	}
 
 	## `Any`: any value, kept as parsed.
@@ -303,7 +303,7 @@ Decode := [].{
 	maybe = |v, decoder| match v.view() {
 		Tag("None", []) => Ok(None)
 		Tag("Some", [inner]) => Ok(Some(at(decoder(inner), "[0]")?))
-		_ => not_case("None | Some(…)", v, ["None", "Some"])
+		_ => not_case("None | Some(…)", v, ["None", "Some"], kind(v))
 	}
 
 	## A closed record has only the fields listed: another is `unknown-field`, at its place.
@@ -331,7 +331,7 @@ Decode := [].{
 	result = |v, ok, err| match v.view() {
 		Tag("Ok", [x]) => Ok(Ok(at(ok(x), "(Ok)[0]")?))
 		Tag("Err", [x]) => Ok(Err(at(err(x), "(Err)[0]")?))
-		_ => not_case("Ok(…) | Err(…)", v, ["Ok", "Err"])
+		_ => not_case("Ok(…) | Err(…)", v, ["Ok", "Err"], kind(v))
 	}
 
 	## Payload value `i` of `tag`.
@@ -344,7 +344,7 @@ Decode := [].{
 	payload : Str, Value, (List((Str, Value)) -> Try(a, Error)) -> Try(a, Error)
 	payload = |tag, v, decoder| match v.view() {
 		Rec(fields) => at(decoder(fields), "(${tag})")
-		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${describe(v)}: write `${tag} { … }`")
+		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${kind(v)}: write `${tag} { … }`")
 	}
 
 	## The record of a record case whose record is a named type (`Wrap Box`
@@ -354,7 +354,7 @@ Decode := [].{
 	record_arg : Str, Value, (Value -> Try(a, Error)) -> Try(a, Error)
 	record_arg = |tag, v, decoder| match v.view() {
 		Rec(_) => at(decoder(v), "(${tag})")
-		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${describe(v)}: write `${tag} { … }`")
+		_ => fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record, found ${kind(v)}: write `${tag} { … }`")
 	}
 
 	## A type with a codec, set for the type id `type`
@@ -388,10 +388,11 @@ Decode := [].{
 	## rule rejects is `rule-rejected`, at the place of the type, with
 	## `Rule({ type })`, the type's id, and the rule's message (§9.5).
 	## Generated decoders call it after the shape, before any codec (§9.1).
+	## The rule checks the value with its secrets, which go nowhere else.
 	ruled : a, Str, (Value -> Try({}, Str)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Error)
 	ruled = |x, type, check, encode| {
-		written = encode(x, Encode.top_with(unbounded)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
-		match check(written.value) {
+		written = Encode.value_with(x, Encode.reveal_secrets(encode), Value.unlimited).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
+		match check(written) {
 			Ok({}) => Ok(x)
 			Err(reason) => Err({ code: ErrorCode.rule_rejected, reason, path: "", detail: Rule({ type: type }) })
 		}
@@ -528,9 +529,12 @@ Decode := [].{
 	error : Str, Str -> Error
 	error = |code, reason| { code, reason, path: "", detail: None }
 
-	## Fail with "expected …, found …": a `type-mismatch`.
+	## Fail with "expected …, found …": a `type-mismatch`. It names the kind of
+	## value found (`a number`), not its content: where a container is
+	## expected, the value may be a secret that was written without its
+	## `Some(…)`, `[…]` or tag (spec §15).
 	expected : Str, Value -> Try(a, Error)
-	expected = |what, v| fail(ErrorCode.type_mismatch, "expected ${what}, found ${describe(v)}")
+	expected = |what, v| fail(ErrorCode.type_mismatch, "expected ${what}, found ${kind(v)}")
 
 	## What's wrong: its code (spec §17, `ErrorCode`) and reason, and where in
 	## the value (`.total(Money)[1]`, empty at the root; a key that isn't an
@@ -548,13 +552,6 @@ Decode := [].{
 	Detail : [None, Rule({ type : Str }), Codec({ type : Str })]
 }
 
-## The limits a decoded value is written back with for its rule
-## (`Decode.ruled`): it was decoded within the decoder's limits, which may be
-## above the defaults, so only the depth is bounded, by what the binding
-## supports.
-unbounded : Value.Limits
-unbounded = { max_depth: Value.max_supported_depth, max_number_length: 18_446_744_073_709_551_615, max_exponent: 18_446_744_073_709_551_615, max_string_length: 18_446_744_073_709_551_615, max_nodes: 18_446_744_073_709_551_615, max_steps: 18_446_744_073_709_551_615 }
-
 ## A whole number in range for `name`, converted with `from_str`.
 whole : Value, Str, Str, Str, (Str -> Try(n, [BadNumStr])) -> Try(n, Error)
 whole = |v, name, min, max, from_str| match v.view() {
@@ -566,7 +563,7 @@ whole = |v, name, min, max, from_str| match v.view() {
 		# `-0` is 0, also for the unsigned types.
 		from_str(if (text == "-0") "0" else text).map_err(|_| { code: ErrorCode.out_of_range, reason: "${ErrorCode.shown(text)} is out of range for ${name} (${min} to ${max})", path: "", detail: None })
 	}
-	_ => Decode.expected("a number (${name})", v)
+	_ => mismatch("a number (${name})", v)
 }
 
 ## `within_limits` with at most `max_nodes` values: what `decoder` gives for
@@ -606,9 +603,10 @@ after_commas = |bytes| {
 ## Not `what`, for a closed variant with the tags `known` (`Bool`, `Maybe`,
 ## `Result`): an unknown tag is `unknown-tag`, a known one with the wrong
 ## payload `wrong-payload`, any other value a `type-mismatch`.
-not_case : Str, Value, List(Str) -> Try(a, Error)
-not_case = |what, v, known| {
-	reason = "expected ${what}, found ${describe(v)}"
+## `found` says what `v` is.
+not_case : Str, Value, List(Str), Str -> Try(a, Error)
+not_case = |what, v, known, found| {
+	reason = "expected ${what}, found ${found}"
 	match v.view() {
 		Tag(tag, _) if known.contains(tag) => Decode.fail(ErrorCode.wrong_payload, reason)
 		Tag(_, _) => Decode.fail(ErrorCode.unknown_tag, reason)
@@ -621,11 +619,28 @@ tagged_string = |name, v| match v.view() {
 	Tag(tag, [payload_value]) if tag == name =>
 		match payload_value.view() {
 			Text(s) => Ok(s)
-			_ => Decode.expected("${name}(\"…\")", v)
+			_ => mismatch("${name}(\"…\")", v)
 		}
-	_ => Decode.expected("${name}(\"…\")", v)
+	_ => mismatch("${name}(\"…\")", v)
 }
 
+## `Decode.expected` where a scalar is expected, which holds no secret: a
+## number or a tag found is shown.
+mismatch : Str, Value -> Try(a, Error)
+mismatch = |what, v| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${describe(v)}")
+
+## What a value is, without its content (see `Decode.expected`).
+kind : Value -> Str
+kind = |v| match v.view() {
+	Num(_) => "a number"
+	Text(_) => "a string"
+	Bytes(_) => "bytes"
+	Arr(_) => "an array"
+	Rec(_) => "a record"
+	Tag(_, _) => "a variant"
+}
+
+## What a value is, with a number's literal and a variant's tag.
 describe : Value -> Str
 describe = |v| match v.view() {
 	Num(t) => "number ${ErrorCode.shown(t)}"
@@ -733,10 +748,35 @@ expect Decode.one("-0x0", Decode.f64).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0) and 
 expect Decode.one("-0b0", Decode.f32).map_ok(|x| 1.0 / x) == Ok(-1.0 / 0.0)
 expect Decode.one("-1", Decode.u8) == Err(Decode({ code: "out-of-range", reason: "-1 is out of range for UInt8 (0 to 255)", path: "", detail: None }))
 # A variant with a record payload is not a record.
-expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found variant User", path: "", detail: None }))
+expect Decode.one("User { id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Err(Decode({ code: "type-mismatch", reason: "expected a record, found a variant", path: "", detail: None }))
 expect Decode.one("{ id: 1 }", |v| Decode.strict_record(v).map_ok(|fs| fs.len())) == Ok(1)
 
 # Any keeps the value; Secret hides it, from inspection and from errors.
+# So does what a secret is in, when the `Some(…)`, `[…]` or tag around it was
+# forgotten and the value found there is the secret itself.
+expect {
+	pin = |v| Decode.secret(v, "Secret Int", Decode.int).map_ok(|_| {})
+	around = [
+		|v| Decode.maybe(v, pin).map_ok(|_| {}),
+		|v| Decode.result(v, pin, pin).map_ok(|_| {}),
+		|v| Decode.list(v, pin).map_ok(|_| {}),
+		|v| Decode.map(v, pin).map_ok(|_| {}),
+		|v| Decode.strict_record(v).map_ok(|_| {}),
+		|v| Decode.payload("Pin", v, |_| Ok({})),
+		|v| Decode.record_arg("Pin", v, |_| Ok({})),
+		|v| Decode.expected("a variant (Pin)", v),
+	]
+	secrets = ["4711", "\"4711\"", "Hunter4711", "Hunter4711(4711)", "x\"4711\""]
+	around.all(
+		|decoder| secrets.all(
+			|text| match Decode.one(text, decoder) {
+				Err(Decode(e)) => !Decode.message(e).contains("4711")
+				_ => False
+			},
+		),
+	)
+}
+expect Decode.one("4711", |v| Decode.maybe(v, Decode.i32)) == Err(Decode({ code: "type-mismatch", reason: "expected None | Some(…), found a number", path: "", detail: None }))
 expect Decode.one("[1, Some({ a: 19.90 })]", Decode.any).map_ok(Value.to_test_json) == Ok("[{\"num\":\"1\"},{\"tag\":\"Some\",\"args\":[{\"rec\":{\"a\":{\"num\":\"19.90\"}}}]}]")
 expect Decode.one("\"sk-1\"", |v| Decode.secret(v, "Secret String", Decode.str)).map_ok(|s| s.expose()) == Ok("sk-1")
 expect Decode.one("\"sk-1\"", |v| Decode.secret(v, "Secret String", Decode.str)).map_ok(Str.inspect) == Ok("<redacted>")
@@ -842,7 +882,7 @@ expect {
 		Tag("Circle", [p]) => Decode.payload("Circle", p, |fs| Decode.field(fs, "r", Decode.f64))
 		_ => Decode.expected("Circle { … }", v)
 	}
-	Decode.one("Circle(1.5)", shape) == Err(Decode({ code: "wrong-payload", reason: "Circle takes one argument, a record, found number 1.5: write `Circle { … }`", path: "", detail: None }))
+	Decode.one("Circle(1.5)", shape) == Err(Decode({ code: "wrong-payload", reason: "Circle takes one argument, a record, found a number: write `Circle { … }`", path: "", detail: None }))
 }
 expect Decode.error_json({ code: "missing-field", reason: "missing field 'id'", path: "[2](Item)", detail: None }) == "{\"code\":\"missing-field\",\"message\":\"missing field 'id'\",\"path\":\"$[2]\",\"hint\":\"Add the field, or mark it optional in the schema with `?` after its name.\",\"docs\":\"https://haus-fmt.org/docs/errors#missing-field\"}"
 # A record case by name: one record, as `Tag { … }`; anything else is the wrong payload.

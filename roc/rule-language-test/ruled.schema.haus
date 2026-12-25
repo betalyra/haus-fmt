@@ -37,6 +37,13 @@ type Item = closed < Item String Pos | Gift >
   ok  Item("AB-7", Pos(1))
   bad Item("AB-8", Pos(1))
 
+// A rule on a value that holds a secret.
+type Login = closed < Login String (Secret String) >
+  by "test"
+  where Login(user, _): len(user) <= 8 otherwise "a long user name"
+  ok  Login("ada", "hunter2")
+  bad Login("ada.lovelace", "hunter2")
+
 type Count = Pos
 
 type Order = {

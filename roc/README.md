@@ -10,6 +10,7 @@ Built against Roc 0.1.0 and basic-cli 0.28.1.
 | [`json-test/`](json-test) | Generated: the JSON suite ([`../test-suite/json`](../test-suite/json)) as Roc tests |
 | [`rule-language-test/`](rule-language-test) | Generated modules of schemas with rules in the rule language, and their tests |
 | [`rules-test/`](rules-test) | The official packages' rules and std/uuid's, checked by the generated modules: the schemas' examples, and inside another package's types |
+| [`stack-test/`](stack-test) | Every path that recurses per level of nesting, run on a small stack by [`scripts/small_stack.py`](scripts/small_stack.py) |
 | [`rules-runner/`](rules-runner) | The batch runner of the rule language (spec/rules.md, Appendix A), run by [`scripts/rule-runner.sh`](scripts/rule-runner.sh) |
 
 ## Examples
@@ -62,7 +63,7 @@ examples/gen.sh
 | `< >` | `[Bare(Str), Other(Str, List(Value))]`: any variant, kept as it was |
 | `type Pair a = …` | `Pair(a)`, decoded with `decode_pair(v, decode_a)` |
 | `Any` | `Value`: any value, as parsed |
-| `Secret a` | `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`; `.expose()` gives the value |
+| `Secret a` | `Secret(a)`: `Str.inspect` and `dbg` show `<redacted>`; `.expose()` gives the value; encoders refuse it unless told to reveal it (below) |
 | `@deprecated("why")` | a `## Deprecated…: why` line in the type's doc comment (Roc has no deprecation marker) |
 
 Named variants are nominal (`:=`), and so are records that refer to
@@ -84,9 +85,24 @@ order: `type Swap a b = < S a (Swap b a) | E >` is `Swap(a, b) := [S(a,
 Swap_1(a, b)), E, …]` and `Swap_1(a, b) := [S(b, Swap(a, b)), E, …]`, with
 `decode_swap_1` and `encode_swap_1`.
 
-A `Secret` is written in full when encoded, but an error inside it, decoding
-or encoding, names only its place and type (`.pin: not a valid Secret Int
-(the value is hidden)`), with the code `invalid-secret`.
+An encoder refuses a `Secret` (spec §15, "Encoding a secret"), to haus and to
+JSON: `cannot-encode`, at the secret. `Encode.reveal_secrets` wraps an
+`encode_<name>` or a `to_json_<name>` into one that writes secrets in full, so
+a secret leaves the program only where the program says so:
+
+```roc
+Encode.value(config, App.encode_config)                          # Err: cannot-encode at .key
+Encode.value(config, Encode.reveal_secrets(App.encode_config))   # { key: "sk-123" }
+ToJson.to_str(config, Encode.reveal_secrets(App.to_json_config))
+```
+
+An error inside a secret, decoding or revealing it, names only its place and
+type (`.pin: not a valid Secret Int (the value is hidden)`), with the code
+`invalid-secret`. Where a container is expected (`Some(…)`, an array, a
+record, a variant), an error names the kind of value found, not its content
+(`expected None | Some(…), found a number`): it may be a secret whose
+`Some(…)` was forgotten. A `Secret` has no hash and no encoding of its own, so
+using one as a `Dict` key or with Roc's builtin `Json` doesn't compile.
 
 A generated encoder takes where it is, an `Encode.Encoder`, and gives the
 value with the steps it took (`Encode.Encoded(Value)`). `Encode.value` runs
@@ -254,13 +270,14 @@ mistake, in a `Value.ValueError` (`code`, `reason`):
 
 | Constructor | Builds | Fails with |
 |---|---|---|
-| `Value.num(literal)` | a number, normalized as the parser reads it: `"1E+05"` is `1e5`, `"0xFF"` `255`, `"1_000"` `1000` | `invalid-number` for a text that isn't a number literal (`01`, `NaN`, the empty text) |
+| `Value.num(literal)` | a number, normalized as the parser reads it: `"1E+05"` is `1e5`, `"0xFF"` `255`, `"1_000"` `1000` | `invalid-number` for a text that isn't a number literal (`01`, `NaN`, the empty text); `number-too-long`, `exponent-too-large` for a normalized literal beyond the number limits (spec §7) |
 | `Value.text(s)`, `Value.bytes(b)`, `Value.arr(items)`, `Value.bool(b)` | a string, a byte string, an array, `True` / `False` | never |
 | `Value.rec(fields)` | a record, its fields in order | `duplicate-key` for a key used twice |
 | `Value.tag(name, args)` | a variant: `Value.tag("None", [])`, `Value.tag("Some", [x])`, `Circle { … }` when its one argument is a record | `invalid-tag` for a name that isn't `[A-Z][A-Za-z0-9_]*` |
 
-A number has no limit on its length or exponent when it is built: limits
-are a writer's (spec §7). `v.view()` shows one level of a value to match on,
+`Value.num_with(literal, limits)` takes other number limits. The other
+constructors apply no limits: the writers do. `v.view()` shows one level of
+a value to match on,
 `[Num(Str), Text(Str), Bytes(List(U8)), Arr(List(Value)), Rec(List((Str, Value))), Tag(Str, List(Value))]`,
 its parts values again:
 
@@ -372,6 +389,13 @@ module is out of date; the conformance suites check each rejection's code.
 bytes split anywhere and get every value whose comma has arrived; memory
 holds the current value, not the stream. See [`logs`](examples/logs).
 
+Values and errors come in the order of the stream, however it is cut into
+chunks. An error after a value doesn't hide the value: `push` gives the
+values, and the next `push` or `finish` fails with the error. A program that
+waits for its peer can ask for it with an empty chunk, `Streaming.push(reader,
+[])`. UTF-8 is checked chunk by chunk: a byte that can't be part of a
+character fails at once, not when the value it is in ends.
+
 ```roc
 var $reader = Streaming.reader(Streaming.defaults)
 (next, values) = Streaming.push($reader, chunk)?
@@ -427,6 +451,7 @@ Value.parse_all_with(text, limits)
 
 | Reading | With limits |
 |---|---|
+| a number built in code | `Value.num_with` |
 | haus text | `Value.parse_all_with`, `Value.parse_with`, `Value.parse_bytes_with`, `Decode.all_with`, `Decode.one_with` |
 | a stream | `Streaming.reader({ ..Streaming.defaults, limits })` |
 | JSON | `JsonValue.parse_with`, `JsonValue.lines_with`, `JsonValue.import_json_with`, `JsonValue.from_haus_json_with`, `JsonValue.from_haus_json_lines_with`, `FromJson.one_with`, `FromJson.lines_with` |
@@ -440,10 +465,23 @@ JSON mappings recurse once per level of nesting, so the binding supports no
 deeper limit. Every function above fails, before reading or writing anything,
 if `max_depth` is larger, with an error that names the maximum (`max_depth
 2000 is more than the supported maximum, 1024`); `Value.check_limits(limits)`
-says so too. With basic-cli 0.26 a program overflows its stack only past about
-24,000 levels on the deepest path (the self-describing JSON of nested variants,
-measured on aarch64 macOS, optimized and dev builds alike), so 1024 leaves a
-wide margin. The canonical form, the hash and `Encode.equals` don't
+says so too. The stack this takes, for a value of nested `Tag { … }`
+(optimized build, aarch64 macOS; a dev build takes at most 6.1 MiB at depth 1024):
+
+| Path | Per level | Depth 256 | Depth 1024 |
+|---|---|---|---|
+| parsing, the stream reader | 2.0–2.5 KiB | 656 KiB | 2.5 MiB |
+| decoding, encoding, schema-based JSON | 2.9 KiB | 752 KiB | 2.9 MiB |
+| writing haus | 3.0 KiB | 800 KiB | 3.1 MiB |
+| writing self-describing JSON | 4.6 KiB | 1.2 MiB | 4.6 MiB |
+| reading self-describing JSON | 5.5 KiB | 1.4 MiB | 5.5 MiB |
+
+So give a thread 2 MiB for the default depth and 8 MiB for the deepest;
+`scripts/small_stack.py` tests every path with these. The main thread has
+them (64 MiB in a macOS program that Roc builds, usually 8 MiB on Linux), but
+512 KiB, a secondary thread's default on macOS, holds only about 80 levels on
+the deepest path: on a platform that runs Roc on such threads, lower
+`max_depth`. The canonical form, the hash and `Encode.equals` don't
 recurse, and take a value of any depth. Encoders stop at the depth limit
 however deep a native value is, and decoders and JSON readers at the depth
 limit however deep a `Value` or `JsonValue` built in code is; Roc itself
@@ -471,8 +509,10 @@ encode_<name>, limits)`, which also checks the haus value that
 `encode_<name>` gives: its depth, numbers and lengths. Lengths count on that
 value, not on the JSON (spec §16, "Limits"), as the readers count them: a
 string's characters, not its escapes, and bytes as two characters per byte,
-although base64 spells one byte in four. The canonical form and the hash
-don't depend on limits.
+although base64 spells one byte in four. An error writing JSON is at its
+place in the haus value, as when encoding haus (`(Some)[0]`, not `.value`);
+an error reading JSON at its place in the JSON. The canonical form and the
+hash don't depend on limits.
 
 ## JSON
 
@@ -548,6 +588,7 @@ cd package && roc test Rules.roc
 cd rules-test && roc test main.roc
 cd rule-language-test && roc test main.roc
 node ../test-suite/rules/check.ts -- sh scripts/rule-runner.sh
+python3 scripts/small_stack.py
 ```
 
 `ConformanceTest.roc` is generated from `../test-suite` by
@@ -566,8 +607,10 @@ bindings, through `StdTime`, std/time's rules.
 (`../test-suite/schema`, spec §15): `scripts/gen_schema_conformance.py`
 generates a module per schema with `haus-gen` (so it needs Rust) and
 `SchemaTest.roc` with one `expect` per case (an `Err` case must fail with
-its `code`). A schema with attributes also
-gets a module generated without them (`AttributesBare.roc`), which must give
+its `code`), and one for the cases added after it was generated, which also
+fails if there are fewer cases than there were. A case with `secrets` must be
+refused at one of them without `Encode.reveal_secrets`. A schema with
+attributes also gets a module generated without them (`AttributesBare.roc`), which must give
 the same results (attributes don't matter, spec §15). Re-run it after changing
 the suite or the generator:
 

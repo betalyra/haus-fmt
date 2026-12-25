@@ -10,20 +10,30 @@
 ##     $reader = next
 ##     …
 ##     last = Streaming.finish($reader)?
+##
+## Values and errors come in the order of the stream, however it is cut into
+## chunks: each value as soon as its comma is there, and an error after the
+## values before it. Bytes that aren't UTF-8 are an error when the reader
+## meets them, not when the value they are in ends.
 import ErrorCode
 import Value
 
 Streaming := [].{
 
-	## A reader's state.
+	## A reader's state. `buf` is the current value's text so far, valid
+	## UTF-8; `partial` the start of a character whose last bytes are still
+	## to come (at most 3); `failed` the error found after the values that
+	## the last `push` gave.
 	Reader : {
 		buf : List(U8),
+		partial : List(U8),
 		scanned : U64,
 		chars : U64,
 		mode : Mode,
 		depth : U64,
 		origin : Pos,
 		started : Bool,
+		failed : Try({}, Value.ParseError),
 		options : Options,
 	}
 
@@ -41,44 +51,52 @@ Streaming := [].{
 	reader : Options -> Reader
 	reader = |options| {
 		buf: [],
+		partial: [],
 		scanned: 0,
 		chars: 0,
 		mode: Normal,
 		depth: 0,
 		origin: { line: 1, column: 1 },
 		started: False,
+		failed: Ok({}),
 		options,
 	}
 
-	## Add a chunk; returns the reader and the values the chunk completed.
+	## Add a chunk; returns the reader and the values the chunk completed: each
+	## one whose comma has arrived, without waiting for what follows it. An
+	## error after a value doesn't hide the value: `push` gives the values, and
+	## the next `push` or `finish` fails with the error (`push(reader, [])`
+	## asks for it without waiting for more input).
 	## Fails at once if `options.limits` has a deeper `max_depth` than
 	## `Value.max_supported_depth`.
 	push : Reader, List(U8) -> Try((Reader, List(Value)), Value.ParseError)
 	push = |state, chunk| {
 		supported(state.options.limits)?
-		buf = state.buf.concat(chunk)
-		if !state.started and buf.len() < 3 and [0xEF, 0xBB, 0xBF].starts_with(buf) {
-			return Ok(({ ..state, buf }, [])) # maybe a byte order mark: wait for more
+		state.failed?
+		(text, rest) = split_utf8(state.partial.concat(chunk))
+		partial = match rest {
+			Partial(bytes) => bytes
+			_ => []
 		}
-		started =
-			if !state.started and buf.starts_with([0xEF, 0xBB, 0xBF]) {
-				# The byte order mark is column 1, as in the whole-text parser.
-				{ ..state, buf: buf.drop_first(3), origin: { ..state.origin, column: 2 }, started: True }
-			} else {
-				{ ..state, buf, started: True }
-			}
-		scan(started, False)
+		(read, values) = read_values(start({ ..state, buf: state.buf.concat(text), partial }), False)
+		next = if (rest == Invalid) or_failed(read, invalid_utf8(read)) else read
+		match next.failed {
+			Err(e) if values.is_empty() => Err(e)
+			_ => Ok((next, values))
+		}
 	}
 
 	## The input is complete: returns the last value, if it had no comma after it.
 	finish : Reader -> Try(List(Value), Value.ParseError)
 	finish = |state| {
 		supported(state.options.limits)?
-		(rest, values) = scan(state, True)?
-		# The scan checks a value's length before each character, so the last value,
-		# with no comma after it, is checked here, after its last character (§7).
-		check_length(rest)?
-		text = utf8(rest.buf, rest.origin)?
+		state.failed?
+		(rest, values) = read_values(state, True)
+		rest.failed?
+		if !rest.partial.is_empty() {
+			return Err(invalid_utf8(rest))
+		}
+		text = str(rest.buf)
 		directive(text, rest.origin)?
 		last = Value.parse_rest_with(text, rest.options.limits).map_err(|e| shift(e, rest.origin))?
 		if !last.is_empty() and rest.options.require_terminator {
@@ -121,15 +139,48 @@ check_length = |s|
 		Ok({})
 	}
 
-## Finds the commas between values and parses what is before them.
-scan : Streaming.Reader, Bool -> Try((Streaming.Reader, List(Value)), Value.ParseError)
-scan = |start, last| {
-	var $s = start
+## Past a byte order mark at the start of the stream. It is column 1, as in
+## the whole-text parser.
+start : Streaming.Reader -> Streaming.Reader
+start = |s|
+	if s.started or s.buf.is_empty() {
+		s
+	} else if s.buf.starts_with([0xEF, 0xBB, 0xBF]) {
+		{ ..s, buf: s.buf.drop_first(3), origin: { ..s.origin, column: 2 }, started: True }
+	} else {
+		{ ..s, started: True }
+	}
+
+## Every value in the buffer whose comma is there, up to the first error, which
+## the reader keeps in `failed`. `last`: the input is complete.
+read_values : Streaming.Reader, Bool -> (Streaming.Reader, List(Value))
+read_values = |state, last| {
+	var $s = state
 	var $out = []
+	while True {
+		match next_value($s, last) {
+			Ok((s, Complete(value))) => {
+				$s = s
+				$out = $out.append(value)
+			}
+			Ok((s, Incomplete)) => return (s, $out)
+			Err(e) => return (or_failed($s, e), $out)
+		}
+	}
+}
+
+## `s` failed with `e`, unless it has failed before. A failed reader reads no
+## further, so it needs no text.
+or_failed : Streaming.Reader, Value.ParseError -> Streaming.Reader
+or_failed = |s, e| if (s.failed.is_ok()) { ..s, buf: [], partial: [], failed: Err(e) } else s
+
+## Finds the comma after the current value and parses what is before it.
+next_value : Streaming.Reader, Bool -> Try((Streaming.Reader, [Complete(Value), Incomplete]), Value.ParseError)
+next_value = |state, last| {
+	var $s = state
 	var $i = $s.scanned
 	var $go = True
 	while $go and $i < $s.buf.len() {
-		check_length($s)?
 		b = $s.buf
 		c = at(b, $i)
 		# `(last or $i + n < b.len())`: is the byte `n` places ahead there (or will it never come)?
@@ -222,19 +273,18 @@ scan = |start, last| {
 			}
 			Cut => {
 				(next, value) = cut($s, $i)?
-				$s = next
-				$out = $out.append(value)
-				$i = 0
+				return Ok((next, Complete(value)))
 			}
 			Take(n) => {
 				end = if ($i + n > b.len()) b.len() else $i + n
 				starts = b.sublist({ start: $i, len: end - $i }).keep_if(|x| x < 0x80 or x >= 0xC0).len()
 				$s = { ..$s, chars: $s.chars + starts }
+				check_length($s)?
 				$i = end
 			}
 		}
 	}
-	Ok(({ ..$s, scanned: $i }, $out))
+	Ok(({ ..$s, scanned: $i }, Incomplete))
 }
 
 ## Parse the value before the comma at `comma`, and drop it from the buffer.
@@ -243,7 +293,7 @@ scan = |start, last| {
 cut : Streaming.Reader, U64 -> Try((Streaming.Reader, Value), Value.ParseError)
 cut = |s, comma| {
 	piece = s.buf.sublist({ start: 0, len: comma + 1 })
-	text = utf8(piece, s.origin)?
+	text = str(piece)
 	directive(text, s.origin)?
 	value = match Value.parse_rest_with(text, s.options.limits) {
 		Ok([v]) => v
@@ -261,21 +311,17 @@ cut = |s, comma| {
 ## A closing bracket without an opening one: let the parser say what's wrong.
 unbalanced : Streaming.Reader, U64 -> Value.ParseError
 unbalanced = |s, i| {
-	piece = s.buf.sublist({ start: 0, len: i + 1 })
-	match utf8(piece, s.origin) {
+	text = str(s.buf.sublist({ start: 0, len: i + 1 }))
+	# A version directive comes first, as in `cut` and `finish`: `#haus}`.
+	match directive(text, s.origin) {
 		Err(e) => e
-		Ok(text) =>
-		# A version directive comes first, as in `cut` and `finish`: `#haus}`.
-			match directive(text, s.origin) {
-				Err(e) => e
-				Ok(_) =>
-					match Value.parse_rest_with(text, s.options.limits) {
-						Err(e) => shift(e, s.origin)
-						Ok(_) => {
-							end = after(s.origin, s.buf.sublist({ start: 0, len: i }))
-							{ code: ErrorCode.unexpected_closer, reason: "unexpected closing bracket", line: end.line, column: end.column }
-						}
-					}
+		Ok(_) =>
+			match Value.parse_rest_with(text, s.options.limits) {
+				Err(e) => shift(e, s.origin)
+				Ok(_) => {
+					end = after(s.origin, s.buf.sublist({ start: 0, len: i }))
+					{ code: ErrorCode.unexpected_closer, reason: "unexpected closing bracket", line: end.line, column: end.column }
+				}
 			}
 	}
 }
@@ -291,15 +337,38 @@ directive = |text, origin|
 		Ok({})
 	}
 
-## The text of `bytes`, or where they aren't UTF-8.
-utf8 : List(U8), Pos -> Try(Str, Value.ParseError)
-utf8 = |bytes, origin| match Str.from_utf8(bytes) {
-	Ok(text) => Ok(text)
+## `bytes` up to the first character that isn't whole and valid UTF-8, and why
+## it stops there: it is all of them, the rest is the start of a character
+## (at most 3 bytes) that more input can complete, or no input can.
+split_utf8 : List(U8) -> (List(U8), [Whole, Partial(List(U8)), Invalid])
+split_utf8 = |bytes| match Str.from_utf8(bytes) {
+	Ok(_) => (bytes, Whole)
 	Err(BadUtf8({ index, .. })) => {
-		end = after(origin, bytes.take_first(index))
-		Err({ code: ErrorCode.invalid_utf8, reason: "invalid UTF-8", line: end.line, column: end.column })
+		rest = bytes.drop_first(index)
+		(bytes.take_first(index), if (starts_character(rest)) Partial(rest) else Invalid)
 	}
 }
+
+## Whether `bytes`, which aren't UTF-8, are the start of a character. Its last
+## bytes can be any continuation bytes, except the second one after E0 and F0
+## (not below A0 and 90) and after ED and F4 (not above 9F and 8F).
+starts_character : List(U8) -> Bool
+starts_character = |bytes| {
+	first = at(bytes, 0)
+	length = if (first < 0xE0) 2 else if (first < 0xF0) 3 else 4
+	bytes.len() < length and [0x80, 0xBF].any(|last| Str.from_utf8(bytes.concat(List.repeat(last, length - bytes.len()))).is_ok())
+}
+
+## The bytes after the reader's text aren't UTF-8.
+invalid_utf8 : Streaming.Reader -> Value.ParseError
+invalid_utf8 = |s| {
+	end = after(s.origin, s.buf)
+	{ code: ErrorCode.invalid_utf8, reason: "invalid UTF-8", line: end.line, column: end.column }
+}
+
+## The text of `bytes`, a part of a reader's buffer that ends at a character.
+str : List(U8) -> Str
+str = |bytes| Str.from_utf8(bytes) ?? ""
 
 ## An error in a piece that starts at `origin` of the whole input.
 shift : Value.ParseError, Pos -> Value.ParseError
@@ -376,7 +445,7 @@ expect {
 # Positions in the whole stream.
 expect {
 	match Streaming.push(Streaming.reader(Streaming.defaults), "A,\nB,\n{ ok: true },".to_utf8()) {
-		Err({ line: 3, column: 7, .. }) => True
+		Ok((s, [_, _])) => Streaming.finish(s).map_ok(|_| {}).map_err(|e| (e.line, e.column)) == Err((3, 7))
 		_ => False
 	}
 }
@@ -493,3 +562,88 @@ expect {
 	finished("1,\n2") == Err("stream-truncated") and finished("1234,") == Err("value-too-long")
 }
 expect Streaming.all([[0x31, 0x2C, 0x0A, 0x22], [0xFF, 0x22, 0x2C]]).map_ok(|_| {}).map_err(|e| (e.code, e.line, e.column)) == Err(("invalid-utf8", 2, 2))
+
+## What a consumer sees of a stream read in these chunks: the canonical text
+## of every value given, and the error that ends the stream, if one does.
+seen : List(List(U8)), Streaming.Options -> (List(Str), Try({}, Str))
+seen = |chunks, options| {
+	failure = |e| Err("${e.code} at ${e.line.to_str()}:${e.column.to_str()}")
+	var $reader = Streaming.reader(options)
+	var $values = []
+	for chunk in chunks {
+		match Streaming.push($reader, chunk) {
+			Ok((next, values)) => {
+				$reader = next
+				$values = $values.concat(values.map(Value.to_test_json))
+			}
+			Err(e) => return ($values, failure(e))
+		}
+	}
+	match Streaming.finish($reader) {
+		Ok(values) => ($values.concat(values.map(Value.to_test_json)), Ok({}))
+		Err(e) => ($values, failure(e))
+	}
+}
+
+## `bytes` whole, byte by byte, and cut in two at every byte.
+cuts : List(U8) -> List(List(List(U8)))
+cuts = |bytes| {
+	var $out = [[bytes], bytes.map(|b| [b])]
+	var $i = 1
+	while $i < bytes.len() {
+		$out = $out.append([bytes.take_first($i), bytes.drop_first($i)])
+		$i = $i + 1
+	}
+	$out
+}
+
+# Values come before the error that follows them, and errors in the order of the
+# stream, item by item, however it is cut (spec §6).
+expect {
+	small = { ..Streaming.defaults, max_value_length: 8 }
+	one = "{\"num\":\"1\"}"
+	cases = [
+		("1, [2 3], ".to_utf8().append(0xFF), [one], Err("missing-comma at 1:7")),
+		("1, 2 3 ".to_utf8().append(0xFF), [one], Err("invalid-utf8 at 1:8")),
+		("1, 2 ] ".to_utf8().append(0xFF), [one], Err("unexpected-closer at 1:6")),
+		("1,1,,".to_utf8(), [one, one], Err("expected-value at 1:5")),
+		("1,\n\"é".to_utf8().append(0xE9).append('"'), [one], Err("invalid-utf8 at 2:3")),
+		("1, 23456789, ".to_utf8().append(0xFF), [one], Err("value-too-long at 1:3")),
+		("1,23456789".to_utf8().append(0xFF), [one], Err("invalid-utf8 at 1:11")),
+		("1,234567890".to_utf8().append(0xFF), [one], Err("value-too-long at 1:3")),
+		("1,\"é😀\",".to_utf8(), [one, "\"é😀\""], Ok({})),
+	]
+	cases.all(|(bytes, values, end)| cuts(bytes).all(|chunks| seen(chunks, small) == (values, end)))
+}
+
+# A value is given as soon as its comma has arrived, whatever follows it or doesn't.
+expect ["1,", "1,\n", "1,\"", "1,/", "\"\",", "[1],", "A,", "1/**/,", "\"\"\"\n\"\"\","].all(
+	|text| match Streaming.push(Streaming.reader(Streaming.defaults), text.to_utf8()) {
+		Ok((_, [_])) => True
+		_ => False
+	},
+)
+
+# An error after a value is there for the asking: an empty chunk gives it.
+expect {
+	match Streaming.push(Streaming.reader(Streaming.defaults), "1, [2 3], 4,".to_utf8()) {
+		Ok((s, [_])) => Streaming.push(s, []).map_ok(|_| {}).map_err(|e| e.code) == Err("missing-comma")
+		_ => False
+	}
+}
+
+# UTF-8 is checked chunk by chunk (spec §4, §7): a byte that can't be in a
+# character is an error at once, in a string and outside, so a run of
+# continuation bytes, which are no characters to count, never fills memory.
+expect {
+	opened = Streaming.push(Streaming.reader(Streaming.defaults), ['"'])
+	push = |bytes| match opened {
+		Ok((s, _)) => Streaming.push(s, bytes).map_ok(|(next, _)| next.partial).map_err(|e| (e.code, e.column))
+		Err(_) => Ok([])
+	}
+	never = [[0x80], [0xC0], [0xC1], [0xF5], [0xE2, 0x61], [0xE0, 0x80], [0xED, 0xA0], [0xF0, 0x8F], [0xF4, 0x90], [0xF0, 0x9F, 0x98, 0x61], [0xE2, 0x82, 0xE2]]
+	started = [[0xC3], [0xE0], [0xE0, 0xA0], [0xED, 0x9F], [0xE2, 0x82], [0xF0, 0x90], [0xF4, 0x8F, 0xBF], [0xF0, 0x9F, 0x98]]
+	never.all(|bytes| push(bytes) == Err(("invalid-utf8", 2))) and started.all(|bytes| push(bytes) == Ok(bytes))
+}
+# The start of a character at the end of the stream, also of a byte order mark.
+expect [[0x31, 0xC3], [0xEF, 0xBB]].all(|bytes| Streaming.all([bytes]).map_ok(|_| {}).map_err(|e| e.code) == Err("invalid-utf8"))
