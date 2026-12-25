@@ -238,14 +238,106 @@ fn atSupportedDepth() !void {
 test "the supported depth on a thread with a 512 KiB stack" {
     // A Debug build's frames are larger: it needs about 2 MiB there.
     if (@import("builtin").mode == .debug) return error.SkipZigTest;
+    try onStack(512, atSupportedDepth);
+}
+
+/// A value of the supported depth in each way a level can be written: text
+/// repeated around `core`, which is one level itself. `json` is how many
+/// levels one takes in self-describing JSON (§16.2), `type` its type in
+/// `typedShapesAtSupportedDepth`.
+const Shape = struct { open: []const u8, core: []const u8, close: []const u8, json: usize, type: []const u8 };
+const shapes = [_]Shape{
+    .{ .open = "[", .core = "[]", .close = "]", .json = 1, .type = "Arrays" },
+    .{ .open = "{ a: ", .core = "{}", .close = " }", .json = 2, .type = "Records" },
+    .{ .open = "P(", .core = "P(1)", .close = ")", .json = 2, .type = "Tree" },
+    // The deepest JSON there is: `json.supported_depth` levels.
+    .{ .open = "R { a: ", .core = "R { a: 1 }", .close = " }", .json = 4, .type = "Tree" },
+};
+
+fn shapeText(arena: Allocator, shape: Shape) Allocator.Error![]const u8 {
+    var text: std.ArrayList(u8) = .empty;
+    for (0..Limits.supported_depth - 1) |_| try text.appendSlice(arena, shape.open);
+    try text.appendSlice(arena, shape.core);
+    for (0..Limits.supported_depth - 1) |_| try text.appendSlice(arena, shape.close);
+    return text.items;
+}
+
+/// The paths without a schema, on every shape (spec §7).
+fn shapesAtSupportedDepth() !void {
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for (shapes) |shape| {
+        const text = try shapeText(arena, shape);
+        const val = (try parse(arena, text, .{})).value;
+        for ([_]Layout{ .pretty, .compact, .minimised }) |layout| {
+            _ = try format(arena, text, .{ .layout = layout });
+            _ = try stringify(arena, val, .{ .layout = layout });
+        }
+        const hj = try json.toHausJson(arena, val, .{});
+        var level: usize = 0;
+        var deepest: usize = 0;
+        for (hj) |c| switch (c) {
+            '{', '[' => {
+                level += 1;
+                deepest = @max(deepest, level);
+            },
+            '}', ']' => level -= 1,
+            else => {},
+        };
+        // The envelope is a level, and so is the `_num` of a `1`.
+        const inner: usize = if (std.mem.indexOfScalar(u8, shape.core, '1') != null) 1 else 0;
+        try std.testing.expectEqual(1 + shape.json * Limits.supported_depth + inner, deepest);
+        const back = try json.fromHausJson(arena, arena, hj, .{});
+        try std.testing.expect(try equals(arena, val, back, .{}));
+    }
+}
+
+test "every shape at the supported depth, JSON of 4·d + 2 levels, on a 512 KiB stack" {
+    if (@import("builtin").mode == .debug) return error.SkipZigTest;
+    try onStack(512, shapesAtSupportedDepth);
+}
+
+/// Decoding, checking, encoding and schema-based JSON on every shape.
+fn typedShapesAtSupportedDepth() !void {
+    var arena_state = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const s = try schema.load(arena,
+        \\type Arrays = Array Arrays
+        \\type Records = { a?: Records }
+        \\type Tree = < R { a: Tree } | P Tree | One >
+    , .{});
+    for (shapes) |shape| {
+        const text = try std.mem.replaceOwned(u8, arena, try shapeText(arena, shape), "1", "One");
+        const def = s.get(shape.type).?;
+        const decoded = try decoding.decodeText(arena, arena, def, text, .{});
+        const val = try decoding.encode(arena, def, decoded, .{});
+        try std.testing.expectEqual(0, (try decoding.checkReport(arena, arena, def, text, .{})).issues.len);
+        const j = try json.toJson(arena, def, decoded, .{});
+        const back = try json.fromJson(arena, arena, def, j, .{});
+        try std.testing.expect(try equals(arena, val, try decoding.encode(arena, def, back, .{}), .{}));
+    }
+}
+
+// Not on 512 KiB: nested arrays take up to 584 KiB (two steps of the
+// decoder for each level, the name and the array), and reading a record
+// payload in schema-based JSON up to 608 KiB.
+test "every shape at the supported depth with a schema, on a 1 MiB stack" {
+    if (@import("builtin").mode == .debug) return error.SkipZigTest;
+    try onStack(1024, typedShapesAtSupportedDepth);
+}
+
+/// Runs `f` on a thread with a stack of `kib` KiB.
+fn onStack(kib: usize, comptime f: fn () anyerror!void) !void {
     const Run = struct {
         result: anyerror!void = {},
         fn run(r: *@This()) void {
-            r.result = atSupportedDepth();
+            r.result = f();
         }
     };
     var r: Run = .{};
-    const t = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Run.run, .{&r});
+    const t = try std.Thread.spawn(.{ .stack_size = kib * 1024 }, Run.run, .{&r});
     t.join();
     try r.result;
 }
@@ -288,16 +380,48 @@ fn withCodecsAtSupportedDepth() !void {
 
 test "the supported depth with codecs, on a thread with a 1 MiB stack" {
     if (@import("builtin").mode == .debug) return error.SkipZigTest;
-    const Run = struct {
-        result: anyerror!void = {},
-        fn run(r: *@This()) void {
-            r.result = withCodecsAtSupportedDepth();
+    try onStack(1024, withCodecsAtSupportedDepth);
+}
+
+test "a depth limit above the supported one is refused where it is set" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema.load(a, "type T = Any\ntype S = Stream Any", .{});
+    const t = s.get("T").?;
+    const one: Value = .{ .number = "1" };
+    const any: Decoded = .{ .any = one };
+    for ([_]u32{ Limits.supported_depth + 1, 1 << 30, std.math.maxInt(u32) }) |depth| {
+        var d: Diagnostic = .{};
+        const l: Limits = .{ .max_depth = depth };
+        const w: FormatOptions = .{ .write = .{ .limits = l, .diagnostic = &d } };
+        inline for (.{
+            .{ parseAll, .{ a, "1", ParseOptions{ .limits = l, .diagnostic = &d } } },
+            .{ parseDocument, .{ a, "1", ParseOptions{ .limits = l, .diagnostic = &d } } },
+            .{ StreamReader.init, .{ a, stream.StreamOptions{ .limits = l, .diagnostic = &d } } },
+            .{ format, .{ a, "1", w } },
+            .{ stringify, .{ a, one, w } },
+            .{ stringifyAll, .{ a, @as([]const Value, &.{one}), w } },
+            .{ json.importJson, .{ a, a, "1", json.ReadOptions{ .limits = l, .diagnostic = &d } } },
+            .{ json.fromHausJson, .{ a, a, "{\"_haus\":1,\"_value\":\"\"}", json.ReadOptions{ .limits = l, .diagnostic = &d } } },
+            .{ json.fromHausJsonLines, .{ a, a, "", json.ReadOptions{ .limits = l, .diagnostic = &d } } },
+            .{ json.fromJson, .{ a, a, t, "\"\"", json.ReadOptions{ .limits = l, .diagnostic = &d } } },
+            .{ json.toHausJson, .{ a, one, w.write } },
+            .{ json.parse, .{ a, a, "1", @max(depth, json.supported_depth + 1), json.ReadOptions{ .diagnostic = &d } } },
+            .{ decoding.decode, .{ a, t, one, decoding.DecodeOptions{ .limits = l, .diagnostic = &d } } },
+            .{ decoding.decodeText, .{ a, a, t, "1", decoding.TextOptions{ .limits = l, .diagnostic = &d } } },
+            .{ decoding.encode, .{ a, t, any, decoding.EncodeOptions{ .limits = l, .diagnostic = &d } } },
+            .{ decoding.encodeText, .{ a, s.get("S").?, Decoded{ .array = &.{any} }, decoding.EncodeOptions{ .limits = l, .diagnostic = &d } } },
+        }) |call| {
+            d = .{};
+            try std.testing.expectError(error.Haus, @call(.auto, call[0], call[1]));
+            try std.testing.expectEqual(Code.@"unsupported-depth", d.code);
+            try std.testing.expect(std.mem.indexOf(u8, d.message(), "levels this binding supports") != null);
         }
-    };
-    var r: Run = .{};
-    const t = try std.Thread.spawn(.{ .stack_size = 1024 * 1024 }, Run.run, .{&r});
-    t.join();
-    try r.result;
+        // These recurse over nothing: any depth.
+        _ = try canonical(a, one, w.write);
+        _ = try hash(a, one, w.write);
+    }
 }
 
 test "a value built in code deeper than the limit is not decoded" {

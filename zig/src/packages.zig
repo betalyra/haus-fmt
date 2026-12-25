@@ -20,14 +20,16 @@
 //! in `node_modules` (spec §13.3, "Installed packages"), and so never reads
 //! a project's `package.json` either. Packages are the ones given.
 //!
-//! Every file is read at most once, by its real path, and is a regular
-//! file opened without following a link at its last name and without
-//! blocking (`files.zig`). Every name the build looks up (the names of a
-//! relative import, `package.haus`, `schema.haus`, `package.json`) is
-//! matched against its directory's listing, spelled exactly. Only the
-//! entry file and the `root` option are resolved to real paths (they may
-//! be reached through links); a relative import follows no link anywhere
-//! on its path. Messages show paths relative to the build's root, never
+//! Every file is read at most once, by its real path, and none once the
+//! schema has as many files as it may; it is a regular file opened without
+//! following a link at its last name and without blocking (`files.zig`).
+//! Every directory is listed at most once. Every name the build looks up
+//! (the names of a relative import, `package.haus`, `schema.haus`,
+//! `package.json`) is matched against its directory's listing, spelled
+//! exactly; a relative import of a file reached before looks at nothing.
+//! Only the entry file and the `root` option are resolved to real paths
+//! (they may be reached through links); a relative import follows no link
+//! anywhere on its path. Messages show paths relative to the build's root, never
 //! absolute ones.
 
 const std = @import("std");
@@ -149,6 +151,9 @@ const Pkg = struct {
 const FileState = struct {
     schema: ?*Schema = null,
     loading: bool = true,
+    /// A relative import has reached the file, so its path has passed the
+    /// checks of one: another import of it needs none.
+    reached: bool,
 };
 
 /// The importing file, for the resolver.
@@ -180,12 +185,15 @@ pub const Build = struct {
     /// Folder subdirectories whose manifest can't be read: named when an
     /// import isn't found.
     skipped: std.ArrayList([]const u8) = .empty,
-    /// What each directory lists (null: it can't be listed), read once.
+    /// What each directory lists (null: it can't be listed), by its path.
     listings: std.StringHashMapUnmanaged(?Names) = .empty,
-    /// What each directory a relative import walks through lists, read
-    /// through a handle on it, once per directory (keyed by its device
-    /// and inode).
+    /// The same by the directory itself (its device and inode): each is
+    /// read once, through a handle on it, whatever paths and handles name
+    /// it.
     open_listings: std.StringHashMapUnmanaged(?Names) = .empty,
+    /// The real path of the file a relative import names, while it is
+    /// looked up: one buffer for all of them.
+    target: std.ArrayList(u8) = .empty,
     schemas: std.ArrayList(*Schema) = .empty,
     /// Whether an error's message already names the package whose
     /// `schema.haus` has it (an error passes through every file on the
@@ -260,7 +268,7 @@ pub const Build = struct {
     /// Text quoted from the input (a name, a version, an import as
     /// written): escaped, and at most 40 characters (spec §9 item 2).
     fn quote(b: *Build, text: []const u8) []const u8 {
-        const buf = b.arena().alloc(u8, 256) catch return "…";
+        const buf = b.arena().create([errors.quote_size]u8) catch return "…";
         return errors.quoteText(buf, text);
     }
 
@@ -318,12 +326,27 @@ pub const Build = struct {
     /// What the directory `dir` lists, read once; null if it can't be
     /// listed.
     fn listing(b: *Build, dir: []const u8) Error!?Names {
-        const gop = try b.listings.getOrPut(b.arena(), dir);
-        if (!gop.found_existing) {
-            gop.key_ptr.* = try b.arena().dupe(u8, dir);
-            gop.value_ptr.* = try files.list(b.io, b.arena(), Io.Dir.cwd(), dir);
-        }
+        if (b.listings.get(dir)) |names| return names;
+        const names = if (Io.Dir.cwd().openDir(b.io, dir, .{ .iterate = true })) |opened| blk: {
+            var handle = opened;
+            defer handle.close(b.io);
+            break :blk try b.listingOf(handle, dir);
+        } else |_| null;
+        try b.listings.put(b.arena(), try b.arena().dupe(u8, dir), names);
+        return names;
+    }
+
+    /// What the open directory `handle` lists, read once per directory,
+    /// through a handle on it; null if it can't be listed. `path` names it
+    /// where a handle can't be told from another one's (Windows).
+    fn listingOf(b: *Build, handle: Io.Dir, path: []const u8) Error!?Names {
+        const gop = try b.open_listings.getOrPut(b.arena(), try b.dirKey(handle, path));
+        if (!gop.found_existing) gop.value_ptr.* = try files.listOpen(b.io, b.arena(), handle);
         return gop.value_ptr.*;
+    }
+
+    fn dirKey(b: *Build, handle: Io.Dir, path: []const u8) Error![]const u8 {
+        return try files.dirKey(b.arena(), handle) orelse try std.fmt.allocPrint(b.arena(), "path:{s}", .{path});
     }
 
     /// Whether the directory `dir` lists an entry spelled exactly `name`.
@@ -338,10 +361,7 @@ pub const Build = struct {
     /// lists an entry spelled exactly `name`, listed through the handle, so
     /// that the directory listed is the one the walk is in.
     fn listedIn(b: *Build, handle: Io.Dir, path: []const u8, name: []const u8) Error!bool {
-        const key = try files.dirKey(b.arena(), handle) orelse try std.fmt.allocPrint(b.arena(), "path:{s}", .{path});
-        const gop = try b.open_listings.getOrPut(b.arena(), key);
-        if (!gop.found_existing) gop.value_ptr.* = try files.listOpen(b.io, b.arena(), handle);
-        const names = gop.value_ptr.* orelse return false;
+        const names = try b.listingOf(handle, path) orelse return false;
         return names.contains(name);
     }
 
@@ -359,10 +379,11 @@ pub const Build = struct {
         // A value or a built-in package has no files but its texts.
         if (p.origin != .files) return .missing;
         const tree = p.tree orelse return b.readIn(p.dir, name, limit);
-        return b.readTreeFile(tree, name, limit);
+        return b.readTreeFile(tree, p.dir, name, limit);
     }
 
-    fn readTreeFile(b: *Build, tree: *const Tree, name: []const u8, limit: usize) Error!Read {
+    /// `id`: the tree's name in this build (`<tree 0>`).
+    fn readTreeFile(b: *Build, tree: *const Tree, id: []const u8, name: []const u8, limit: usize) Error!Read {
         switch (tree.source) {
             .files => |list| {
                 for (list) |f| if (std.mem.eql(u8, f.name, name)) {
@@ -372,8 +393,7 @@ pub const Build = struct {
                 return .missing;
             },
             .dir => |dir| {
-                const names = try files.list(b.io, b.arena(), dir, ".") orelse return .missing;
-                if (!names.contains(name)) return .missing;
+                if (!try b.listedIn(dir, id, name)) return .missing;
                 return files.readRegular(b.io, b.arena(), dir, name, limit);
             },
         }
@@ -381,15 +401,26 @@ pub const Build = struct {
 
     // ── schema files ─────────────────────────────────────────
 
-    fn loadFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8) Error!*Schema {
-        if (b.files.get(real)) |st| {
-            if (st.loading) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quotePath(b.shownFile(real))});
-            return st.schema.?;
-        }
+    /// The schema of a file reached before; one still being read imports
+    /// itself (`import-cycle`).
+    fn loaded(b: *Build, st: *const FileState, real: []const u8) Error!*Schema {
+        if (st.loading) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quotePath(b.shownFile(real))});
+        return st.schema.?;
+    }
+
+    /// Whether the schema may have one more file (spec §13.3, "Files and
+    /// limits"), else `too-many-files`: asked before the file is opened.
+    fn checkRoom(b: *Build) Error!void {
+        if (b.schema_files >= b.options.max_schema_files) return b.fail(.@"too-many-files", "the schema imports more than {d} schema files", .{b.options.max_schema_files});
+    }
+
+    /// `reached`: by a relative import (`FileState.reached`).
+    fn loadFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8, reached: bool) Error!*Schema {
+        if (b.files.get(real)) |st| return b.loaded(st, real);
+        try b.checkRoom();
         b.schema_files += 1;
-        if (b.schema_files > b.options.max_schema_files) return b.fail(.@"too-many-files", "the schema imports more than {d} schema files", .{b.options.max_schema_files});
         const st = try b.arena().create(FileState);
-        st.* = .{};
+        st.* = .{ .reached = reached };
         try b.files.put(b.arena(), real, st);
         const importer = try b.arena().create(Importer);
         importer.* = .{ .build = b, .real = real, .package = package };
@@ -452,13 +483,14 @@ pub const Build = struct {
     /// it): `..` names only at its start, then names. The checks come in
     /// the order of `packages.relative.check-order`: `..` names above the
     /// root, the walk down the names, a target in a package's directory,
-    /// then opening the file.
+    /// then opening the file. They are made once for each file: its path is
+    /// the text's alone (it has no links), so another import that names a
+    /// file reached before is found by it, and looks at nothing.
     fn resolveFile(b: *Build, imp: *Importer, rel: []const u8) Error!*const Schema {
         // Only a package's own `schema.haus` imports no files.
         if (imp.package) |p| {
             return b.fail(.@"package-path", "the package {s} imports a file ({s}): a package imports other packages by name", .{ b.quote(p.name), b.quote(rel) });
         }
-        const from = b.quotePath(b.displayReal(imp.real));
         // The `..` names first, on the importing file's real directory
         // alone (it has no links): one that goes above the root looks at
         // nothing.
@@ -470,14 +502,26 @@ pub const Build = struct {
             rest = rest[3..];
             dir = std.fs.path.dirname(dir) orelse dir;
         }
+        // The path it resolves to, made from the text alone: nothing is
+        // looked at for it.
+        b.target.clearRetainingCapacity();
+        try b.target.appendSlice(b.arena(), dir);
+        if (dir.len > 0 and !std.fs.path.isSep(dir[dir.len - 1])) try b.target.append(b.arena(), std.fs.path.sep);
+        const names_at = b.target.items.len;
+        try b.target.appendSlice(b.arena(), rest);
+        std.mem.replaceScalar(u8, b.target.items[names_at..], '/', std.fs.path.sep);
+        try b.target.appendSlice(b.arena(), ".schema.haus");
+        const inside = within(b.root_dir, dir);
+        if (inside) if (b.files.get(b.target.items)) |st| {
+            if (st.reached) return b.loaded(st, b.target.items);
+        };
         // A message about the import shows it as written, as quoted text
         // (cut at 40), then the path it resolves to from the root, as a
         // path, never cut (spec §13.3, `packages.root.import-in-messages`):
-        // `'./billing/order' (billing/order.schema.haus)`. The path is
-        // made from the text alone: nothing is looked at for it.
-        const target = try std.fmt.allocPrint(b.arena(), "{s}.schema.haus", .{try std.fs.path.join(b.arena(), &.{ dir, rest })});
-        const what = try std.fmt.allocPrint(b.arena(), "{s} ({s})", .{ b.quote(rel), b.quotePath(b.displayReal(target)) });
-        if (!within(b.root_dir, dir)) {
+        // `'./billing/order' (billing/order.schema.haus)`.
+        const from = b.quotePath(b.displayReal(imp.real));
+        const what = try std.fmt.allocPrint(b.arena(), "{s} ({s})", .{ b.quote(rel), b.quotePath(b.displayReal(b.target.items)) });
+        if (!inside) {
             return b.fail(.@"import-outside-root", "{s} imports {s}, which goes above the build's root", .{ from, what });
         }
         // The walk down the names, on handles (spec §13.3,
@@ -519,6 +563,13 @@ pub const Build = struct {
         }
         const real = dir;
         try b.checkOutsidePackages(real, from, what);
+        // The entry file, reached by its path for the first time: it is
+        // read already.
+        if (b.files.get(real)) |st| {
+            st.reached = true;
+            return b.loaded(st, real);
+        }
+        try b.checkRoom();
         // Its last name is opened in the last directory's handle, not
         // followed.
         const text = switch (try files.readRegular(b.io, b.arena(), handle, file_name, b.options.max_file)) {
@@ -526,7 +577,7 @@ pub const Build = struct {
             .too_large => return b.fail(.@"file-too-large", "{s} imports {s}, which is larger than {d} bytes; it is not read", .{ from, what, b.options.max_file }),
             else => return b.fail(.@"import-not-found", "{s} imports {s}: it is not a regular file; it is not read", .{ from, what }),
         };
-        return b.loadFile(real, null, text);
+        return b.loadFile(real, null, text, true);
     }
 
     /// A relative import doesn't reach into a package's directory (spec
@@ -557,10 +608,13 @@ pub const Build = struct {
         }
         try b.register(p);
         if (p.schema) |s| return s;
-        const text = p.schema_text orelse try b.readSchemaText(p);
+        const text = p.schema_text orelse blk: {
+            try b.checkRoom();
+            break :blk try b.readSchemaText(p);
+        };
         p.schema_text = text;
         try b.checkIdentical(p);
-        const s = try b.loadFile(try std.fs.path.join(b.arena(), &.{ p.dir, "schema.haus" }), p, text);
+        const s = try b.loadFile(try std.fs.path.join(b.arena(), &.{ p.dir, "schema.haus" }), p, text, false);
         p.schema = s;
         return s;
     }
@@ -768,6 +822,7 @@ pub const Build = struct {
                 return std.mem.order(u8, x, y) == .lt;
             }
         }.less);
+        try b.open_listings.put(b.arena(), try b.dirKey(d, real_folder), .{ .sorted = names.items });
         // Named by the folder's last name and the subdirectory's
         // (`schemas/broken`), however the folder was given (`.`,
         // `schemas/`, a link): the last name of its real path.
@@ -840,6 +895,14 @@ pub const Build = struct {
             if (schema_mod.isPathName(name)) continue;
             return b.fail(.@"import-not-found", "the schema file {s} has the name {s} on its path from the root, which is not a path name as an import spells it (a letter, digit, _ or - and then letters, digits, _, - or .): its types would have no id; it is not read", .{ b.quotePath(path), b.quote(name) });
         }
+    }
+
+    /// The entry file's text, if it is the `schema.haus` of a package given
+    /// that was read already.
+    fn readBefore(b: *Build, real: []const u8) ?[]const u8 {
+        if (!std.mem.eql(u8, std.fs.path.basename(real), "schema.haus")) return null;
+        const p = b.by_dir.get(std.fs.path.dirname(real) orelse return null) orelse return null;
+        return p.schema_text;
     }
 
     /// The package whose `schema.haus` the entry file is, if it is one: a
@@ -991,7 +1054,7 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!
     // is never opened.
     b.root_dir = try b.checkRoot(real, real_root);
     try b.checkEntryNames(real);
-    const text = switch (try files.readRegular(io, b.arena(), Io.Dir.cwd(), real, options.max_file)) {
+    const text = b.readBefore(real) orelse switch (try files.readRegular(io, b.arena(), Io.Dir.cwd(), real, options.max_file)) {
         .bytes => |t| t,
         .too_large => return b.fail(.@"file-too-large", "the schema file {s} is larger than {d} bytes", .{ b.quotePath(b.displayReal(real)), options.max_file }),
         else => return b.fail(.@"import-not-found", "the schema file {s} is not a regular file", .{b.quotePath(b.displayReal(real))}),
@@ -999,11 +1062,11 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!
     // A package's `schema.haus` given as the entry file is that package's
     // schema.
     if (try b.entryPackage(real, text)) |p| {
-        b.root = try b.loadFile(real, p, text);
+        b.root = try b.loadFile(real, p, text, false);
         p.schema = b.root;
         return b;
     }
-    b.root = try b.loadFile(real, null, text);
+    b.root = try b.loadFile(real, null, text, false);
     return b;
 }
 
@@ -1484,4 +1547,98 @@ test "a relative import follows no link" {
     try testing.expectEqual(Code.@"import-not-found", d.code);
     try testing.expect(std.mem.indexOf(u8, d.message(), "'via' is a symbolic link") != null);
     try testing.expect(std.mem.indexOf(u8, d.message(), "real") == null);
+}
+
+test "a file imported many times is looked up and read once" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    const imports = 200;
+    const padding = 64 * 1024;
+    var a: std.ArrayList(u8) = .empty;
+    defer a.deinit(testing.allocator);
+    var x: std.ArrayList(u8) = .empty;
+    defer x.deinit(testing.allocator);
+    for (0..imports) |i| {
+        // By two spellings: from `sub`, `./x` and `../sub/x`.
+        try a.print(testing.allocator, "import {s} (T{d})\n", .{ if (i % 2 == 0) "./x" else "../sub/x", i });
+        try x.print(testing.allocator, "type T{d} = Int\n", .{i});
+    }
+    try a.appendSlice(testing.allocator, "type Root = T0\n");
+    try x.appendSlice(testing.allocator, "//");
+    try x.appendNTimes(testing.allocator, 'p', padding);
+    try tmp.dir.createDirPath(io, "sub");
+    try tmp.dir.writeFile(io, .{ .sub_path = "sub/a.schema.haus", .data = a.items });
+    try tmp.dir.writeFile(io, .{ .sub_path = "sub/x.schema.haus", .data = x.items });
+    const entry = try tmp.dir.realPathFileAlloc(io, "sub/a.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    const b = try build(counting.allocator(), io, entry, .{ .root = ".." });
+    defer b.deinit();
+    try testing.expectEqual(2, b.schema_files);
+    // Read for each import, x alone would take 200 times its size.
+    try testing.expect(counting.allocated_bytes < 60 * padding);
+    // One listing for each directory, whether a walk is in it or it is
+    // looked at as a package's.
+    const sub = std.fs.path.dirname(entry).?;
+    try testing.expectEqual(2, b.open_listings.count());
+    var it = b.open_listings.valueIterator();
+    const listed_sub = b.listings.get(sub).?.?.sorted.ptr;
+    try testing.expect(it.next().?.*.?.sorted.ptr == listed_sub or it.next().?.*.?.sorted.ptr == listed_sub);
+}
+
+test "the limit of schema files is checked before the next one is opened" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "x.schema.haus", .data = "type X = Int" });
+    // Neither can be read: too large, and a directory.
+    const spaces: [200]u8 = @splat(' ');
+    try tmp.dir.writeFile(io, .{ .sub_path = "large.schema.haus", .data = "type L = Int" ++ spaces });
+    try tmp.dir.createDirPath(io, "ids");
+    try tmp.dir.writeFile(io, .{ .sub_path = "ids/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.0.0\" }" });
+    try tmp.dir.createDirPath(io, "ids/schema.haus");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.schema.haus", .data = "import ./x (X)\nimport ./large (L)\ntype Root = X" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.schema.haus", .data = "import ./x (X)\nimport @acme/ids (Id)\ntype Root = X" });
+    const ids = try tmp.dir.realPathFileAlloc(io, "ids", testing.allocator);
+    defer testing.allocator.free(ids);
+    for ([_][]const u8{ "a.schema.haus", "b.schema.haus" }, [_]Code{ .@"file-too-large", .@"package-path" }) |name, unlimited| {
+        const entry = try tmp.dir.realPathFileAlloc(io, name, testing.allocator);
+        defer testing.allocator.free(entry);
+        var d: Diagnostic = .{};
+        try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .packages = &.{ids}, .max_file = 128, .diagnostic = &d }));
+        try testing.expectEqual(unlimited, d.code);
+        try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .packages = &.{ids}, .max_file = 128, .max_schema_files = 2, .diagnostic = &d }));
+        try testing.expectEqual(Code.@"too-many-files", d.code);
+    }
+}
+
+test "the entry file imported: read once, its path checked as another file's" {
+    const testing = std.testing;
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "proj/pkg");
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/b.schema.haus", .data = "import ./pkg/a (A)\ntype B = A" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/pkg/a.schema.haus", .data = "import ../b (B)\ntype A = Int" });
+    const entry = try tmp.dir.realPathFileAlloc(io, "proj/pkg/a.schema.haus", testing.allocator);
+    defer testing.allocator.free(entry);
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
+    try testing.expectEqual(Code.@"import-cycle", d.code);
+    // A target in a package's directory comes before the file.
+    try tmp.dir.writeFile(io, .{ .sub_path = "proj/pkg/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.0.0\" }" });
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
+    try testing.expectEqual(Code.@"package-path", d.code);
 }

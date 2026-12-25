@@ -61,8 +61,8 @@ pub const StreamReader = struct {
     /// How far the bytes are checked as UTF-8 and scanned.
     scanned: usize = 0,
     /// The line and column of `buf[seg_start]`.
-    line: u32 = 1,
-    column: u32 = 1,
+    line: u64 = 1,
+    column: u64 = 1,
     /// No top-level comma yet: the part is at the start of the stream.
     first: bool = true,
     /// Characters (code points) of the current part, a byte order mark at
@@ -440,6 +440,57 @@ test "item by item: the values before an error, then the error" {
     defer r.deinit();
     try t.expectError(error.Haus, r.push(arena, "1, [2 3], \xff"));
     try t.expectEqual(errors.Code.@"invalid-utf8", d.code);
+}
+
+test "a value is given as soon as its comma is read" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const t = std.testing;
+    // Whatever the value ends with, and whatever has arrived after its
+    // comma: a line break, the start of a character or of a comment.
+    for ([_][]const u8{ "1", "-0.5e1", "A", "A(1)", "[1]", "{ a: 1 }", "\"\"", "\"a\"", "\"\"\"\n\"\"\"", "x\"00\"", "x\"\"", "1 // c\n", "1 /* , */" }) |value| {
+        for ([_][]const u8{ "", "\n", "\r", "\xE2\x82", "/", " \"" }) |after| {
+            for ([_]bool{ false, true }) |item_by_item| {
+                const text = try std.mem.concat(arena, u8, &.{ value, ",", after });
+                var whole = try StreamReader.init(t.allocator, .{ .item_by_item = item_by_item, .strict = true });
+                defer whole.deinit();
+                try t.expectEqual(1, (try whole.push(arena, text)).len);
+                // Byte by byte: with the comma, not a byte earlier or later.
+                var bytes = try StreamReader.init(t.allocator, .{ .item_by_item = item_by_item });
+                defer bytes.deinit();
+                for (text, 0..) |*c, i| {
+                    const got = try bytes.push(arena, c[0..1]);
+                    try t.expectEqual(@as(usize, if (i == value.len) 1 else 0), got.len);
+                }
+            }
+        }
+    }
+    // The source fails after `1, 2, 3`: what came before is given already.
+    var r = try StreamReader.init(t.allocator, .{ .strict = true });
+    defer r.deinit();
+    const got = try r.push(arena, "1, 2, 3");
+    try t.expectEqual(2, got.len);
+    try t.expectEqualStrings("2", got[1].number);
+}
+
+test "places past 2^32 lines and columns" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const t = std.testing;
+    var d: Diagnostic = .{};
+    // As after 4 GiB of the stream.
+    var r = try StreamReader.init(t.allocator, .{ .diagnostic = &d });
+    defer r.deinit();
+    r.line = std.math.maxInt(u32);
+    r.column = std.math.maxInt(u32);
+    try t.expectEqual(1, (try r.push(arena, "1,")).len);
+    try t.expectEqual((1 << 32) + 1, r.column);
+    try t.expectEqual(1, (try r.push(arena, " 2\n\n,")).len);
+    try t.expectError(error.Haus, r.push(arena, "[1 2],"));
+    try t.expectEqual((1 << 32) + 1, d.line);
+    try t.expectEqual(5, d.column);
 }
 
 test "value-too-long is at the start of the value's text" {
