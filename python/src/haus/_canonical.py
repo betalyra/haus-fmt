@@ -18,21 +18,21 @@ none and never raise for a value used as it was built. There is no maximum depth
 `hash`, `hash_all`, `equals` and `compare` walk a value with a stack of their own, not Python's
 call stack, so any depth works (spec §7, §12). Their one error is the safety net of spec §11:
 a value changed after it was built (with `object.__setattr__`, a programming error), which
-contains itself or has another size than when it was built, stops them with `HausEncodeError`
+contains itself or has another length than when it was built, stops them with `HausEncodeError`
 `value-changed` rather than hang.
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from itertools import chain, repeat
-from typing import Final
+from typing import Final, Protocol
 
 from . import _accel
-from ._errors import NO_ROOM_TO_WRITE, HausEncodeError, PathKey, needs_room
+from ._errors import NO_ROOM_TO_WRITE, PathKey, needs_room
 from ._scan import ESCAPED, key_text, quote
-from ._value import Array, Number, Record, String, Value, Variant, size_of
+from ._value import Array, Number, Record, String, Value, Variant, changed, recorded
 
 _Children = Iterator[tuple[str, Value]]
 """What is left to write of a container: each child with the text before it (`,`, `key:`, `,key:`)."""
@@ -78,52 +78,33 @@ def _numbers(values: tuple[Value, ...]) -> list[str] | None:
     return texts if len(texts) == len(values) else None
 
 
-def changed(path: tuple[PathKey, ...], operand: str = "") -> HausEncodeError:
-    """`value-changed` (spec §11): the value has more parts than it had when it was built, or contains itself."""
-    return HausEncodeError(
-        f"{operand}the value was changed after it was built: it has more parts than then, or contains itself",
-        path,
-        "value-changed",
-    )
+class Writable(Protocol):
+    """What the writers write to: a file opened for writing text, or anything with such a `write`."""
+
+    def write(self, text: str, /) -> object: ...
 
 
-def unchanged(value: Value, path: tuple[PathKey, ...]) -> Value:
-    """`value`, after counting its values up to the size it had when it was built, for writers that don't count
-    them: `value-changed` at `path` for one changed since (spec §11), which they could follow without end."""
-    budget = size_of(value) - 1
-    todo: list[Value] = [value]
-    while todo:
-        v = todo.pop()
-        if type(v) is Array:
-            parts: Iterable[Value] = v.items
-        elif type(v) is Record:
-            parts = v.fields.values()
-        elif type(v) is Variant:
-            parts = v.args
-        else:
-            continue
-        before = len(todo)
-        todo.extend(parts)
-        budget -= len(todo) - before
-        if budget < 0:
-            raise changed(path)
-    return value
+PIECE: Final = 1024
+"""A writer hands its text on after about this many tokens."""
 
 
 def canonical(value: Value) -> str:
     """The canonical form of a value (spec §12): integers are written in decimal, however long.
 
-    Iterative, with a stack of the open containers, so any depth works. Scalars are written where
-    they are met; a container is opened, and its children are written before the rest of its parent's.
     Total: never raises for a value used as it was built (see the module's documentation).
     """
     return canonical_at(value, ())
 
 
 @needs_room(NO_ROOM_TO_WRITE)
+def write_canonical(value: Value, file: Writable) -> None:
+    """`canonical`, written to a file (or anything with a `write` of text) in pieces: it is never held whole."""
+    _write(value, (), "", file.write)
+
+
+@needs_room(NO_ROOM_TO_WRITE)
 def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> str:
-    """`canonical`, failing at `path` for a changed value: the values are counted a container's children at a
-    time, up to the size recorded when it was built (spec §11, `value-changed`).
+    """`canonical`, failing at `path` for a changed value.
 
     `operand` starts the error's message: which value of `equals` or `compare` it is.
 
@@ -131,16 +112,41 @@ def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> 
     gives none, and the code here runs."""
     if (core := _accel.native) is not None and (text := core.canonical(value)) is not None:
         return text
-    max_nodes = size_of(value)
-    nodes = 1  # the value itself
+    pieces: list[str] = []
+    _write(value, path, operand, pieces.append)
+    return "".join(pieces)
+
+
+def _write(value: Value, path: tuple[PathKey, ...], operand: str, sink: Callable[[str], object]) -> None:
+    """Iterative, with a stack of the open containers, so any depth works. Scalars are written where
+    they are met; a container is opened, and its children are written before the rest of its parent's.
+
+    The text may be as long as the value was when it was built, and no longer: `value-changed`, before the piece that
+    is too long is handed on (spec §11)."""
+    depth, left = recorded(value)
+    room = left
+    """How many more fields can be written, each a character at least: a record sorts its fields before it writes them,
+    so one that contains itself would hold them again at each level."""
     out: list[str] = []
     write = out.append
     escaped = ESCAPED.search
     stack: list[tuple[_Children, str]] = []
     children: _Children = iter((("", value),))
     closer = ""
+
+    def hand_on() -> None:
+        nonlocal left
+        text = "".join(out)
+        out.clear()
+        left -= len(text)
+        if left < 0:
+            raise changed(path, operand)
+        sink(text)
+
     while True:
         for prefix, v in children:
+            if len(out) >= PIECE:
+                hand_on()
             write(prefix)
             # The most common first.
             if type(v) is String:
@@ -151,14 +157,13 @@ def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> 
                 write(v.text)
                 continue
             if type(v) is Record:
-                fields = v.fields
-                nodes += len(fields)
                 write("{")
-                inner, inner_closer = _fields(fields), "}"
+                if (room := room - len(v.fields)) < 0:
+                    raise changed(path, operand)
+                inner, inner_closer = _fields(v.fields), "}"
             elif type(v) is Array:
                 items = v.items
-                nodes += len(items)
-                if (texts := _numbers(items)) is not None and nodes <= max_nodes:
+                if (texts := _numbers(items)) is not None:
                     write("[" + ",".join(texts) + "]")
                     continue
                 write("[")
@@ -169,25 +174,26 @@ def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> 
                         write(v.tag)
                         continue
                     case (Record(fields),):
-                        nodes += 1 + len(fields)  # the record, and its field values
                         write(v.tag + "{")
+                        if (room := room - len(fields)) < 0:
+                            raise changed(path, operand)
                         inner, inner_closer = _fields(fields), "}"
                     case args:
-                        nodes += len(args)
                         write(v.tag + "(")
                         inner, inner_closer = _items(args), ")"
             else:
                 write(f'x"{v.data.hex()}"')
                 continue
-            if nodes > max_nodes:
-                raise changed(path, operand)
             stack.append((children, closer))
             children, closer = inner, inner_closer
             break
         else:
             write(closer)
             if not stack:
-                return "".join(out)
+                hand_on()
+                if left > 0 and depth >= 0:  # shorter than it was
+                    raise changed(path, operand)
+                return
             children, closer = stack.pop()
 
 
@@ -223,5 +229,8 @@ def hash_all(values: Iterable[Value]) -> str:
     stream are hashed one by one with `hash`. Total, as `canonical` (a changed
     value is `value-changed` at its index).
     """
-    text = ",".join(canonical_at(v, (i,)) for i, v in enumerate(values))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    digest = hashlib.sha256()
+    for i, v in enumerate(values):
+        text = canonical_at(v, (i,))
+        digest.update((f",{text}" if i else text).encode("utf-8"))
+    return digest.hexdigest()

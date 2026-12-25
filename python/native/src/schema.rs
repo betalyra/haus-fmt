@@ -15,16 +15,17 @@
 //! in the same order. Rules are checked by the rule engine, in Python, on the
 //! same values, as the pure code checks them.
 //!
-//! It never decides an error. It counts the steps of the pure code, the same
-//! for every node, and the nesting it checks (at least as strictly), and gives
-//! up (`Stop::Back`, None for the caller) on anything the pure code would
+//! It never decides an error. It counts its steps as the pure code does (spec
+//! §15, "The cost of decoding"), checks the nesting, and gives up
+//! (`Stop::Back`, None for the caller) on anything the pure code would
 //! reject, and on anything it isn't sure of: the pure code then decodes, and
 //! raises its error. So a result is always the pure code's result, and an
 //! error always the pure code's error. Only an exception that isn't an
 //! `Exception` (`KeyboardInterrupt`), raised by a rule, goes through.
 
-use crate::build::{Builder, Owned};
-use crate::model::{Class, Model, Obj, View, class, tuple_item, tuple_len};
+use crate::build::{Builder, Owned, empty_tuple, filled};
+use crate::model::{Class, Model, Obj, View, class, dict_len, tuple_item, tuple_len};
+use crate::write::chars;
 use haus::Value;
 use pyo3::exceptions::{PyException, PyTypeError};
 use pyo3::ffi;
@@ -59,7 +60,8 @@ unsafe impl Sync for Host {}
 static HOST: PyOnceLock<Host> = PyOnceLock::new();
 
 pub(crate) fn host(py: Python<'_>) -> PyResult<&'static Host> {
-    HOST.get(py).ok_or_else(|| PyTypeError::new_err("haus._native: setup_schema() has not run"))
+    HOST.get(py)
+        .ok_or_else(|| PyTypeError::new_err("haus._native: setup_schema() has not run"))
 }
 
 /// Looks up what the decoder needs of `Some`, `Nothing`, `Tagged`, `Unknown` and `Secret`, once.
@@ -73,7 +75,9 @@ pub(crate) fn setup(m: &Model, classes: [&Bound<'_, PyType>; 5]) -> PyResult<()>
     let mut descr = |cls: &Bound<'_, PyType>, name: &str| -> PyResult<Obj> {
         let d = cls.getattr("__dict__")?.get_item(name)?;
         if unsafe { ffi::Py_TYPE(d.as_ptr()) } != m.member {
-            return Err(PyTypeError::new_err("haus._native: a host class's slot isn't a member descriptor"));
+            return Err(PyTypeError::new_err(
+                "haus._native: a host class's slot isn't a member descriptor",
+            ));
         }
         let p = d.as_ptr();
         keep.push(d.unbind());
@@ -113,7 +117,12 @@ struct Names {
 
 impl Names {
     fn new(keys: Vec<Box<str>>) -> Names {
-        let map = (keys.len() > 8).then(|| keys.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect());
+        let map = (keys.len() > 8).then(|| {
+            keys.iter()
+                .enumerate()
+                .map(|(i, k)| (k.clone(), i))
+                .collect()
+        });
         Names { keys, map }
     }
 
@@ -135,6 +144,8 @@ struct Field {
 struct Rec {
     closed: bool,
     fields: Vec<Field>,
+    /// How many of them aren't optional.
+    required: usize,
     names: Names,
 }
 
@@ -165,7 +176,7 @@ enum Node {
         inf: Py<PyAny>,
         neg_inf: Py<PyAny>,
     },
-    /// A std/time type: its tag, and its rule's `check`.
+    /// A std/time type: its tag, and its rule's `run`.
     Time {
         name: Box<str>,
         tag: Py<PyString>,
@@ -181,7 +192,7 @@ enum Node {
         cases: Vec<Case>,
         tags: Names,
     },
-    /// A type's rule (`check`) on its node.
+    /// A type's rule (its `run`) on its node.
     Checked {
         inner: usize,
         check: Py<PyAny>,
@@ -199,7 +210,9 @@ pub(crate) struct Plan {
 fn index(x: &Bound<'_, PyAny>, n: usize) -> PyResult<usize> {
     let i: usize = x.extract()?;
     if i >= n {
-        return Err(PyTypeError::new_err("haus._native: a plan's index out of range"));
+        return Err(PyTypeError::new_err(
+            "haus._native: a plan's index out of range",
+        ));
     }
     Ok(i)
 }
@@ -236,17 +249,24 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
             },
             "time" => {
                 let tag = t.get_item(1)?.cast_into::<PyString>()?;
-                Node::Time { name: tag.to_str()?.into(), tag: tag.unbind(), check: t.get_item(2)?.unbind() }
+                Node::Time {
+                    name: tag.to_str()?.into(),
+                    tag: tag.unbind(),
+                    check: t.get_item(2)?.unbind(),
+                }
             }
             "array" => Node::Array(index(&t.get_item(1)?, n)?),
             "map" => Node::Map(index(&t.get_item(1)?, n)?),
             "maybe" => Node::Maybe(index(&t.get_item(1)?, n)?),
             "secret" => Node::Secret(index(&t.get_item(1)?, n)?),
-            "checked" => Node::Checked { inner: index(&t.get_item(1)?, n)?, check: t.get_item(2)?.unbind() },
+            "checked" => Node::Checked {
+                inner: index(&t.get_item(1)?, n)?,
+                check: t.get_item(2)?.unbind(),
+            },
             "uuid" => Node::Uuid(index(&t.get_item(1)?, n)?),
             "record" => {
                 let closed: bool = t.get_item(1)?.extract()?;
-                let mut fields = Vec::new();
+                let mut fields: Vec<Field> = Vec::new();
                 let mut keys = Vec::new();
                 for f in t.get_item(2)?.cast::<PyTuple>()?.iter() {
                     let f = f.cast::<PyTuple>()?;
@@ -258,7 +278,13 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                         optional: f.get_item(2)?.extract()?,
                     });
                 }
-                Node::Record(Rec { closed, fields, names: Names::new(keys) })
+                let required = fields.iter().filter(|f| !f.optional).count();
+                Node::Record(Rec {
+                    closed,
+                    fields,
+                    required,
+                    names: Names::new(keys),
+                })
             }
             "variant" => {
                 let open: bool = t.get_item(1)?.extract()?;
@@ -273,12 +299,23 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                         0 => Payload::Unit,
                         1 => Payload::Record(index(&c.get_item(2)?, n)?),
                         _ => Payload::Args(
-                            c.get_item(2)?.cast::<PyTuple>()?.iter().map(|i| index(&i, n)).collect::<PyResult<_>>()?,
+                            c.get_item(2)?
+                                .cast::<PyTuple>()?
+                                .iter()
+                                .map(|i| index(&i, n))
+                                .collect::<PyResult<_>>()?,
                         ),
                     };
-                    cases.push(Case { tag: tag.unbind(), payload });
+                    cases.push(Case {
+                        tag: tag.unbind(),
+                        payload,
+                    });
                 }
-                Node::Variant { open, cases, tags: Names::new(tags) }
+                Node::Variant {
+                    open,
+                    cases,
+                    tags: Names::new(tags),
+                }
             }
             _ => return Ok(None),
         };
@@ -364,7 +401,23 @@ enum Key<'v> {
 }
 
 impl<'v> Fields<'v> {
-    /// `f` on each field in order: its key's text, the key, and the value.
+    fn len(self) -> usize {
+        match self {
+            Fields::R(s) => s.len(),
+            Fields::P(d) => unsafe { dict_len(d) },
+        }
+    }
+
+    /// Room for a reference to each value object ([`Val::keep`]).
+    fn room(self) -> Vec<Owned> {
+        match self {
+            Fields::R(_) => Vec::new(),
+            Fields::P(_) => Vec::with_capacity(self.len()),
+        }
+    }
+
+    /// `f` on each field in order: its key's text, the key, and the value, borrowed from the dict: an `f` that runs
+    /// Python code, which could change the dict, keeps them itself.
     fn each(self, mut f: impl FnMut(&'v str, Key<'v>, Val<'v>) -> Res<()>) -> Res<()> {
         match self {
             Fields::R(s) => {
@@ -378,7 +431,9 @@ impl<'v> Fields<'v> {
                 let mut k: Obj = ptr::null_mut();
                 let mut v: Obj = ptr::null_mut();
                 while ffi::PyDict_Next(d, &mut pos, &mut k, &mut v) != 0 {
-                    let Some(text) = crate::model::utf8(k) else { return Err(Stop::Back) };
+                    let Some(text) = crate::model::utf8(k) else {
+                        return Err(Stop::Back);
+                    };
                     f(text, Key::P(k), Val::P(v))?;
                 }
                 Ok(())
@@ -398,6 +453,15 @@ enum Shape<'v> {
 }
 
 impl<'v> Val<'v> {
+    /// A strong reference to a value object, for a field of a record that is decoded once all are found: a rule
+    /// runs Python code, which could meanwhile take it out of the dict.
+    fn keep(self) -> Option<Owned> {
+        match self {
+            Val::R(_) => None,
+            Val::P(o) => Some(borrowed(o)),
+        }
+    }
+
     /// None for an object that isn't a value as the constructors build them (the pure code then decides).
     #[inline]
     fn shape(self, m: &Model) -> Option<Shape<'v>> {
@@ -408,7 +472,9 @@ impl<'v> Val<'v> {
                 Value::Bytes(b) => Shape::Bytes(b.as_slice()),
                 Value::Array(items) => Shape::Array(Items::R(items.as_slice())),
                 Value::Record(r) => Shape::Record(Fields::R(r.as_slice())),
-                Value::Variant { tag, args } => Shape::Variant(tag.as_str(), Items::R(args.as_slice())),
+                Value::Variant { tag, args } => {
+                    Shape::Variant(tag.as_str(), Items::R(args.as_slice()))
+                }
             }),
             Val::P(o) => unsafe {
                 m.view(o).map(|v| match v {
@@ -425,13 +491,40 @@ impl<'v> Val<'v> {
 }
 
 impl Shape<'_> {
+    /// The characters of a value's own, without those of its parts: of its text, its tag or its keys, and the hex
+    /// digits of bytes.
+    fn characters(&self) -> Res<u64> {
+        Ok(match *self {
+            Shape::Number(s) | Shape::String(s) | Shape::Variant(s, _) => chars(s) as u64,
+            Shape::Bytes(b) => 2 * b.len() as u64,
+            Shape::Array(_) => 0,
+            Shape::Record(fields) => {
+                let mut n = 0;
+                fields.each(|k, _, _| {
+                    n += chars(k) as u64;
+                    Ok(())
+                })?;
+                n
+            }
+        })
+    }
+
+    /// How many parts it has.
+    fn parts(&self) -> usize {
+        match *self {
+            Shape::Array(items) | Shape::Variant(_, items) => items.len(),
+            Shape::Record(fields) => fields.len(),
+            _ => 0,
+        }
+    }
+
     /// A strong reference to a value object's tuple or dict while its parts are decoded: a rule runs
     /// Python code, and another thread could meanwhile set the value's slot to another object.
     fn keep(&self) -> Option<Owned> {
         match *self {
-            Shape::Array(Items::P(o)) | Shape::Variant(_, Items::P(o)) | Shape::Record(Fields::P(o)) => {
-                Some(borrowed(o))
-            }
+            Shape::Array(Items::P(o))
+            | Shape::Variant(_, Items::P(o))
+            | Shape::Record(Fields::P(o)) => Some(borrowed(o)),
             _ => None,
         }
     }
@@ -457,7 +550,11 @@ fn fetched(py: Python<'_>) -> Stop {
 
 #[inline]
 fn owned(py: Python<'_>, p: Obj) -> Res<Owned> {
-    if p.is_null() { Err(fetched(py)) } else { Ok(Owned(p)) }
+    if p.is_null() {
+        Err(fetched(py))
+    } else {
+        Ok(Owned(p))
+    }
 }
 
 #[inline]
@@ -469,7 +566,11 @@ fn borrowed(p: Obj) -> Owned {
 /// A part of a value object (borrowed, which `view` found set), as a new reference.
 #[inline]
 fn part(p: Obj) -> Res<Owned> {
-    if p.is_null() { Err(Stop::Back) } else { Ok(borrowed(p)) }
+    if p.is_null() {
+        Err(Stop::Back)
+    } else {
+        Ok(borrowed(p))
+    }
 }
 
 /// Frames of `Cx::decode` at most: four per level of the deepest nesting the native core reads
@@ -481,26 +582,63 @@ struct Cx<'py, 'p, 'v> {
     m: &'static Model,
     h: &'static Host,
     nodes: &'p [Node],
+    /// The value decoded, and its count, made when the steps allowed once are used up.
+    root: Val<'v>,
+    input: Option<Input<'v>>,
     steps: u64,
     max_steps: u64,
     max_depth: u64,
+    /// The length of the text the value was read from.
+    text_length: usize,
     frames: u32,
     /// Builds the values of an `Any` and of unknown cases, from parsed values.
     builder: Option<Builder<'py, 'v>>,
 }
 
 impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
-    /// One step of the budget, as `_At.step`.
+    /// `n` more steps. More of the input is counted when those allowed so far are used up, as `_At.over_budget` does.
     #[inline]
-    fn step(&mut self) -> Res<()> {
-        self.steps += 1;
-        if self.steps > self.max_steps { Err(Stop::Back) } else { Ok(()) }
+    fn took(&mut self, n: u64) -> Res<()> {
+        self.steps += n;
+        if self.steps <= self.max_steps {
+            Ok(())
+        } else {
+            self.over_budget()
+        }
+    }
+
+    #[cold]
+    fn over_budget(&mut self) -> Res<()> {
+        let input = match self.input.take() {
+            Some(input) => input,
+            None => Input::new(self.m, self.root)?,
+        };
+        let input = self.input.insert(input);
+        while self.steps > self.max_steps {
+            self.max_steps = self.max_steps.saturating_add(input.next(self.m)?);
+        }
+        Ok(())
     }
 
     /// The depth of a child, as `_At.child`.
     #[inline]
     fn child(&self, depth: u64) -> Res<u64> {
-        if depth >= self.max_depth { Err(Stop::Back) } else { Ok(depth + 1) }
+        if depth >= self.max_depth {
+            Err(Stop::Back)
+        } else {
+            Ok(depth + 1)
+        }
+    }
+
+    /// The depth of a payload's only argument, as `_At.argument`: a record there is the payload's own level.
+    #[inline]
+    fn argument(&self, v: Val<'v>, depth: u64) -> Res<u64> {
+        let inside = self.child(depth)?;
+        Ok(if matches!(v.shape(self.m), Some(Shape::Record(_))) {
+            depth
+        } else {
+            inside
+        })
     }
 
     fn decode(&mut self, n: usize, v: Val<'v>, depth: u64) -> Res<Owned> {
@@ -532,19 +670,32 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                     return Err(Stop::Back);
                 }
                 let s = unsafe { Bound::from_borrowed_ptr(self.py, tuple_item(payload, 0)) };
-                let u = self.h.uuid_cls.bind(self.py).call1((s,)).map_err(|e| stop(self.py, e))?;
+                let u = self
+                    .h
+                    .uuid_cls
+                    .bind(self.py)
+                    .call1((s,))
+                    .map_err(|e| stop(self.py, e))?;
                 return Ok(Owned(u.into_ptr()));
             }
             Node::Secret(item) => {
-                self.step()?;
+                self.took(1)?;
                 let x = self.decode(*item, v, depth)?;
                 let h = self.h;
                 return self.make(&h.secret, &[(h.secret_value, x.0)]);
             }
             _ => {}
         }
-        self.step()?;
-        let Some(shape) = v.shape(self.m) else { return Err(Stop::Back) };
+        let Some(shape) = v.shape(self.m) else {
+            return Err(Stop::Back);
+        };
+        self.took(match node {
+            // What is inside an `Any` takes no work.
+            Node::Any => 1,
+            // Keys are counted as they are read.
+            Node::Record(_) | Node::Map(_) => 1,
+            _ => 1 + shape.characters()?,
+        })?;
         let _kept = shape.keep();
         let py = self.py;
         unsafe {
@@ -552,9 +703,13 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 (Node::String, Shape::String(s)) => self.text(v, s, self.m.string_value),
                 (Node::Decimal, Shape::Number(t)) => self.text(v, t, self.m.number_text),
                 (Node::Bytes, Shape::Bytes(b)) => match v {
-                    Val::R(_) => {
-                        owned(py, ffi::PyBytes_FromStringAndSize(b.as_ptr().cast(), b.len() as ffi::Py_ssize_t))
-                    }
+                    Val::R(_) => owned(
+                        py,
+                        ffi::PyBytes_FromStringAndSize(
+                            b.as_ptr().cast(),
+                            b.len() as ffi::Py_ssize_t,
+                        ),
+                    ),
                     Val::P(o) => part(self.m.slot(o, self.m.bytes_data)),
                 },
                 (Node::Bool, Shape::Variant(tag, items)) if items.len() == 0 => match tag {
@@ -565,44 +720,59 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 (Node::Any, _) => self.raw(v),
                 (Node::Int(range), Shape::Number(t)) => int(py, t, *range),
                 (Node::Float { single, .. }, Shape::Number(t)) => float(py, t, *single),
-                (Node::Float { nan, inf, neg_inf, .. }, Shape::Variant(tag, items)) if items.len() == 0 => match tag {
+                (
+                    Node::Float {
+                        nan, inf, neg_inf, ..
+                    },
+                    Shape::Variant(tag, items),
+                ) if items.len() == 0 => match tag {
                     "NaN" => Ok(borrowed(nan.as_ptr())),
                     "Infinity" => Ok(borrowed(inf.as_ptr())),
                     "NegInfinity" => Ok(borrowed(neg_inf.as_ptr())),
                     _ => Err(Stop::Back),
                 },
-                (Node::Time { name, tag, check }, Shape::Variant(t, items)) if t == &**name && items.len() == 1 => {
+                (Node::Time { name, tag, check }, Shape::Variant(t, items))
+                    if t == &**name && items.len() == 1 =>
+                {
                     let arg = items.get(0);
-                    let Some(Shape::String(s)) = arg.shape(self.m) else { return Err(Stop::Back) };
+                    let Some(Shape::String(s)) = arg.shape(self.m) else {
+                        return Err(Stop::Back);
+                    };
+                    self.took(1 + chars(s) as u64)?;
                     let text = self.text(arg, s, self.m.string_value)?;
                     // The rule sees `Tagged(name, (text,))`, as `_StdTime` hands it.
                     let args = owned(py, ffi::PyTuple_New(1))?;
                     ffi::PyTuple_SetItem(args.0, 0, borrowed(text.0).take());
                     let h = self.h;
-                    let tagged = self.make(&h.tagged, &[(h.tagged_tag, tag.as_ptr()), (h.tagged_payload, args.0)])?;
+                    let tagged = self.make(
+                        &h.tagged,
+                        &[(h.tagged_tag, tag.as_ptr()), (h.tagged_payload, args.0)],
+                    )?;
                     self.check(check, tagged.0)?;
                     Ok(text)
                 }
                 (Node::Array(item), Shape::Array(items)) => {
                     let len = items.len();
                     let d = if len > 0 { self.child(depth)? } else { depth };
-                    let t = owned(py, ffi::PyTuple_New(len as ffi::Py_ssize_t))?;
+                    let t = empty_tuple(py, len).map_err(|e| stop(py, e))?;
                     for i in 0..len {
                         let y = self.decode(*item, items.get(i), d)?;
                         ffi::PyTuple_SetItem(t.0, i as ffi::Py_ssize_t, y.take());
                     }
-                    Ok(t)
+                    Ok(filled(t))
                 }
                 (Node::Map(value), Shape::Record(fields)) => {
                     let dict = owned(py, ffi::PyDict_New())?;
                     let mut d = None;
-                    fields.each(|_, key, x| {
+                    fields.each(|text, key, x| {
+                        self.took(chars(text) as u64)?;
                         let dd = match d {
                             Some(dd) => dd,
                             None => *d.insert(self.child(depth)?),
                         };
-                        let y = self.decode(*value, x, dd)?;
                         let k = self.key(key)?;
+                        let _kept = x.keep();
+                        let y = self.decode(*value, x, dd)?;
                         if ffi::PyDict_SetItem(dict.0, k.0, y.0) != 0 {
                             return Err(fetched(py));
                         }
@@ -613,7 +783,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 (Node::Maybe(item), Shape::Variant(tag, items)) => match (tag, items.len()) {
                     ("None", 0) => self.make(&self.h.nothing, &[]),
                     ("Some", 1) => {
-                        let d = self.child(depth)?;
+                        let d = self.argument(items.get(0), depth)?;
                         let x = self.decode(*item, items.get(0), d)?;
                         let h = self.h;
                         self.make(&h.some, &[(h.some_value, x.0)])
@@ -634,34 +804,52 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                     let payload = match &case.payload {
                         Payload::Unit if items.len() == 0 => owned(py, ffi::PyTuple_New(0))?,
                         Payload::Record(r) if items.len() == 1 => {
-                            let Node::Record(rec) = &nodes[*r] else { return Err(Stop::Back) };
-                            let Some(record @ Shape::Record(fields)) = items.get(0).shape(self.m) else {
+                            let Node::Record(rec) = &nodes[*r] else {
                                 return Err(Stop::Back);
                             };
+                            let Some(record @ Shape::Record(fields)) = items.get(0).shape(self.m)
+                            else {
+                                return Err(Stop::Back);
+                            };
+                            self.took(1)?;
                             let _kept = record.keep();
                             self.fields(rec, fields, depth)?
                         }
                         Payload::Args(args) if items.len() == args.len() => {
-                            let d = if args.is_empty() { depth } else { self.child(depth)? };
-                            let t = owned(py, ffi::PyTuple_New(args.len() as ffi::Py_ssize_t))?;
+                            let d = match args.len() {
+                                0 => depth,
+                                1 => self.argument(items.get(0), depth)?,
+                                _ => self.child(depth)?,
+                            };
+                            let t = empty_tuple(py, args.len()).map_err(|e| stop(py, e))?;
                             for (i, a) in args.iter().enumerate() {
                                 let y = self.decode(*a, items.get(i), d)?;
                                 ffi::PyTuple_SetItem(t.0, i as ffi::Py_ssize_t, y.take());
                             }
-                            t
+                            filled(t)
                         }
                         _ => return Err(Stop::Back),
                     };
-                    self.make(&h.tagged, &[(h.tagged_tag, case.tag.as_ptr()), (h.tagged_payload, payload.0)])
+                    self.make(
+                        &h.tagged,
+                        &[
+                            (h.tagged_tag, case.tag.as_ptr()),
+                            (h.tagged_payload, payload.0),
+                        ],
+                    )
                 }
                 _ => Err(Stop::Back),
             }
         }
     }
 
-    /// The listed fields of a record as a dict, in the schema's order (`_Record.read_fields`).
+    /// The listed fields of a record as a dict, in the schema's order (`_Record.read_fields`). Where the type lists
+    /// many more than there are, only those there are looked at, as `_Record.looked_at` does.
     fn fields(&mut self, rec: &'p Rec, fields: Fields<'v>, depth: u64) -> Res<Owned> {
         let n = rec.fields.len();
+        if n > 2 * fields.len() + 16 {
+            return self.few_fields(rec, fields, depth);
+        }
         let mut small: [Option<Val<'v>>; 16] = [None; 16];
         let mut large: Vec<Option<Val<'v>>> = Vec::new();
         let slots: &mut [Option<Val<'v>>] = if n <= small.len() {
@@ -670,10 +858,14 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
             large.resize(n, None);
             &mut large
         };
+        let mut held = fields.room();
         let mut any = false;
+        let mut characters = 0;
         fields.each(|k, _, x| {
+            characters += chars(k) as u64;
             match rec.names.find(k) {
                 Some(i) => {
+                    held.extend(x.keep());
                     slots[i] = Some(x);
                     any = true;
                 }
@@ -682,16 +874,12 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
             }
             Ok(())
         })?;
+        self.took(characters)?;
         let d = if any { self.child(depth)? } else { depth };
         let dict = owned(self.py, unsafe { ffi::PyDict_New() })?;
         for (f, x) in rec.fields.iter().zip(slots.iter()) {
             match x {
-                Some(x) => {
-                    let y = self.decode(f.node, *x, d)?;
-                    if unsafe { ffi::PyDict_SetItem(dict.0, f.key.as_ptr(), y.0) } != 0 {
-                        return Err(fetched(self.py));
-                    }
-                }
+                Some(x) => self.field(&dict, f, *x, d)?,
                 None if !f.optional => return Err(Stop::Back),
                 None => {}
             }
@@ -699,13 +887,61 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
         Ok(dict)
     }
 
+    /// [`Cx::fields`], for a record with few of the fields its type lists.
+    fn few_fields(&mut self, rec: &'p Rec, fields: Fields<'v>, depth: u64) -> Res<Owned> {
+        let mut held = fields.room();
+        let mut found: Vec<(usize, Val<'v>)> = Vec::with_capacity(fields.len());
+        let mut characters = 0;
+        fields.each(|k, _, x| {
+            characters += chars(k) as u64;
+            match rec.names.find(k) {
+                Some(i) => {
+                    held.extend(x.keep());
+                    found.push((i, x));
+                    Ok(())
+                }
+                None if rec.closed => Err(Stop::Back),
+                None => Ok(()),
+            }
+        })?;
+        self.took(characters)?;
+        if found
+            .iter()
+            .filter(|(i, _)| !rec.fields[*i].optional)
+            .count()
+            != rec.required
+        {
+            return Err(Stop::Back);
+        }
+        found.sort_unstable_by_key(|(i, _)| *i);
+        let d = if found.is_empty() {
+            depth
+        } else {
+            self.child(depth)?
+        };
+        let dict = owned(self.py, unsafe { ffi::PyDict_New() })?;
+        for (i, x) in found {
+            self.field(&dict, &rec.fields[i], x, d)?;
+        }
+        Ok(dict)
+    }
+
+    fn field(&mut self, dict: &Owned, f: &'p Field, x: Val<'v>, depth: u64) -> Res<()> {
+        let y = self.decode(f.node, x, depth)?;
+        match unsafe { ffi::PyDict_SetItem(dict.0, f.key.as_ptr(), y.0) } {
+            0 => Ok(()),
+            _ => Err(fetched(self.py)),
+        }
+    }
+
     /// The text of a string or number: a new `str`, or the value object's own.
     fn text(&self, v: Val<'v>, s: &str, slot: Obj) -> Res<Owned> {
         unsafe {
             match v {
-                Val::R(_) => {
-                    owned(self.py, ffi::PyUnicode_FromStringAndSize(s.as_ptr().cast(), s.len() as ffi::Py_ssize_t))
-                }
+                Val::R(_) => owned(
+                    self.py,
+                    ffi::PyUnicode_FromStringAndSize(s.as_ptr().cast(), s.len() as ffi::Py_ssize_t),
+                ),
                 Val::P(o) => part(self.m.slot(o, slot)),
             }
         }
@@ -714,21 +950,25 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
     /// The value itself, as a value object (`Any`, `Unknown`).
     fn raw(&mut self, v: Val<'v>) -> Res<Owned> {
         match v {
-            Val::R(v) => self.builder().one(v).map_err(|e| stop(self.py, e)),
+            Val::R(v) => self.builder()?.one(v).map_err(|e| stop(self.py, e)),
             Val::P(o) => Ok(borrowed(o)),
         }
     }
 
     fn key(&mut self, k: Key<'v>) -> Res<Owned> {
         match k {
-            Key::R(s) => self.builder().key(s).map_err(|e| stop(self.py, e)),
+            Key::R(s) => self.builder()?.key(s).map_err(|e| stop(self.py, e)),
             Key::P(o) => Ok(borrowed(o)),
         }
     }
 
-    fn builder(&mut self) -> &mut Builder<'py, 'v> {
-        let (py, m) = (self.py, self.m);
-        self.builder.get_or_insert_with(|| Builder::new(py, m))
+    fn builder(&mut self) -> Res<&mut Builder<'py, 'v>> {
+        let builder = match self.builder.take() {
+            Some(builder) => builder,
+            None => Builder::new(self.py, self.m, self.max_depth as usize, self.text_length)
+                .map_err(|e| stop(self.py, e))?,
+        };
+        Ok(self.builder.insert(builder))
     }
 
     /// An instance of a host class with its slots set (borrowed values): as its constructor makes it.
@@ -744,19 +984,25 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
         }
     }
 
-    /// A rule's `check(x)`: None accepts.
-    fn check(&self, check: &Py<PyAny>, x: Obj) -> Res<()> {
+    /// A rule's `run(x)`: the steps it took if it accepts, an `int`, else its message.
+    fn check(&mut self, run: &Py<PyAny>, x: Obj) -> Res<()> {
         let x = unsafe { Bound::from_borrowed_ptr(self.py, x) };
-        match check.bind(self.py).call1((x,)) {
-            Ok(r) if r.is_none() => Ok(()),
-            Ok(_) => Err(Stop::Back),
+        match run.bind(self.py).call1((x,)) {
+            Ok(r) => match r.extract::<u64>() {
+                Ok(steps) => self.took(steps),
+                Err(_) => Err(Stop::Back),
+            },
             Err(e) => Err(stop(self.py, e)),
         }
     }
 }
 
 fn stop(py: Python<'_>, e: PyErr) -> Stop {
-    if e.is_instance_of::<PyException>(py) { Stop::Back } else { Stop::Raise(e) }
+    if e.is_instance_of::<PyException>(py) {
+        Stop::Back
+    } else {
+        Stop::Raise(e)
+    }
 }
 
 /// An integer (`_Int`): a normalized literal without fraction or exponent, in the range of a sized one.
@@ -785,13 +1031,19 @@ fn int(py: Python<'_>, t: &str, range: Option<(i128, i128)>) -> Res<Owned> {
                     Err(Stop::Back)
                 }
             }
-            None if t.len() <= 18 => owned(py, ffi::PyLong_FromLongLong(t.parse().map_err(|_| Stop::Back)?)),
+            None if t.len() <= 18 => owned(
+                py,
+                ffi::PyLong_FromLongLong(t.parse().map_err(|_| Stop::Back)?),
+            ),
             // `int(text)`, as `to_int` below 4000 digits (with CPython's limit on digits, if lowered).
             None if t.len() < 4000 => {
                 let mut c = Vec::with_capacity(t.len() + 1);
                 c.extend_from_slice(b);
                 c.push(0);
-                owned(py, ffi::PyLong_FromString(c.as_ptr().cast(), ptr::null_mut(), 10))
+                owned(
+                    py,
+                    ffi::PyLong_FromString(c.as_ptr().cast(), ptr::null_mut(), 10),
+                )
             }
             None => Err(Stop::Back),
         }
@@ -837,96 +1089,88 @@ fn float(py: Python<'_>, t: &str, single: bool) -> Res<Owned> {
     if !literal(t) {
         return Err(Stop::Back);
     }
-    let x = if single { t.parse::<f32>().map(f64::from) } else { t.parse::<f64>() };
+    let x = if single {
+        t.parse::<f32>().map(f64::from)
+    } else {
+        t.parse::<f64>()
+    };
     match x {
         Ok(x) if x.is_finite() => owned(py, unsafe { ffi::PyFloat_FromDouble(x) }),
         _ => Err(Stop::Back),
     }
 }
 
-/// The values in a tree, level by level, as `_count_values` counts them: None where it fails
-/// (more than `max_nodes`, a container at `max_depth` or below), or for an object that isn't a value.
-fn count(m: &Model, root: Val<'_>, max_depth: u64, max_nodes: u64) -> Option<u64> {
-    let mut count: u64 = 0;
-    let mut level = vec![root];
-    let mut below = Vec::new();
-    let mut depth: u64 = 0;
-    while !level.is_empty() {
-        count += level.len() as u64;
-        if count > max_nodes {
-            return None;
-        }
-        let deepest = depth >= max_depth;
-        for &v in &level {
-            match v.shape(m)? {
-                Shape::Number(_) | Shape::String(_) | Shape::Bytes(_) => {}
-                Shape::Array(items) => {
-                    if deepest {
-                        return None;
-                    }
-                    below.extend((0..items.len()).map(|i| items.get(i)));
-                }
-                Shape::Record(fields) => {
-                    if deepest {
-                        return None;
-                    }
-                    fields
-                        .each(|_, _, x| {
-                            below.push(x);
-                            Ok(())
-                        })
-                        .ok()?;
-                }
-                Shape::Variant(_, args) => {
-                    if args.len() == 0 {
-                        continue;
-                    }
-                    if deepest {
-                        return None;
-                    }
-                    match (args.len(), args.get(0).shape(m)) {
-                        (1, Some(Shape::Record(fields))) => {
-                            // `Tag { … }` is one level, as in the parser.
-                            count += 1;
-                            fields
-                                .each(|_, _, x| {
-                                    below.push(x);
-                                    Ok(())
-                                })
-                                .ok()?;
-                        }
-                        _ => below.extend((0..args.len()).map(|i| args.get(i))),
-                    }
-                }
-            }
-        }
-        std::mem::swap(&mut level, &mut below);
-        below.clear();
-        depth += 1;
-    }
-    Some(count)
+/// Counts the input for the steps it allows, as far as they are needed: most decoding takes far fewer than its input
+/// allows, and then only a small part of it is counted.
+struct Input<'v> {
+    /// The values not counted yet, kept while rules run Python code.
+    uncounted: Vec<(Val<'v>, Option<Owned>)>,
+    /// How many more parts there can be, as each takes a character at least when it is written: the count of a value
+    /// that contains itself ends there.
+    room: u64,
 }
 
-/// Decodes `root` with `plan`, within the limits and the step budget (16 per value without
-/// `max_steps`): the result, or None for the pure code to decode.
+impl<'v> Input<'v> {
+    fn new(m: &Model, root: Val<'v>) -> Res<Input<'v>> {
+        let room = match root {
+            Val::R(_) => u64::MAX,
+            Val::P(o) => unsafe { m.shape(o) }.ok_or(Stop::Back)?.1,
+        };
+        let uncounted = vec![(root, root.keep())];
+        Ok(Input { uncounted, room })
+    }
+
+    /// The steps that one more value allows, without its parts (`STEPS_PER_VALUE` and `STEPS_PER_CHARACTER` in
+    /// _decode.py); none when all are counted.
+    fn next(&mut self, m: &Model) -> Res<u64> {
+        let Some((v, _kept)) = self.uncounted.pop() else {
+            return Err(Stop::Back);
+        };
+        let shape = v.shape(m).ok_or(Stop::Back)?;
+        let parts = shape.parts();
+        self.room = self.room.checked_sub(parts as u64).ok_or(Stop::Back)?;
+        self.uncounted.reserve(parts);
+        match shape {
+            Shape::Array(items) | Shape::Variant(_, items) => {
+                for i in 0..items.len() {
+                    let x = items.get(i);
+                    self.uncounted.push((x, x.keep()));
+                }
+            }
+            Shape::Record(fields) => fields.each(|_, _, x| {
+                self.uncounted.push((x, x.keep()));
+                Ok(())
+            })?,
+            Shape::Number(_) | Shape::String(_) | Shape::Bytes(_) => {}
+        }
+        Ok(shape.characters()?.saturating_mul(65).saturating_add(193))
+    }
+}
+
+/// Decodes `root`, read from a text of `text_length` bytes if it is a parsed value, with `plan`, within
+/// the depth limit and the budget of steps: the result, or None for the pure code to decode.
 pub(crate) fn run<'py>(
     py: Python<'py>,
     m: &'static Model,
     plan: &Plan,
     root: Val<'_>,
-    max_depth: u64,
-    max_nodes: u64,
-    max_steps: Option<u64>,
+    max_depth: usize,
+    text_length: usize,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let h = host(py)?;
-    let max_steps = match max_steps {
-        Some(s) => s,
-        None => match count(m, root, max_depth, max_nodes) {
-            Some(n) => n.saturating_mul(16).saturating_add(1024),
-            None => return Ok(None),
-        },
+    let mut cx = Cx {
+        py,
+        m,
+        h: host(py)?,
+        nodes: &plan.nodes,
+        root,
+        input: None,
+        steps: 0,
+        max_steps: 1024,
+        max_depth: max_depth as u64,
+        text_length,
+        frames: 0,
+        builder: None,
     };
-    let mut cx = Cx { py, m, h, nodes: &plan.nodes, steps: 0, max_steps, max_depth, frames: 0, builder: None };
     match cx.decode(0, root, 0) {
         Ok(x) => Ok(Some(unsafe { Bound::from_owned_ptr(py, x.take()) })),
         Err(Stop::Back) => Ok(None),

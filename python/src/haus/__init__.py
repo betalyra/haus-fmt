@@ -26,7 +26,7 @@ from __future__ import annotations
 from typing import Final
 
 from . import _accel
-from ._canonical import canonical, compare, equals, hash, hash_all
+from ._canonical import Writable, canonical, compare, equals, hash, hash_all, write_canonical
 from ._error_codes import ERROR_CODES, ErrorCategory, ErrorCode, ErrorInfo
 from ._errors import (
     NO_ROOM_TO_PARSE,
@@ -39,7 +39,7 @@ from ._errors import (
     is_error_code,
     needs_room,
 )
-from ._format import Style, format, has_comments, stringify, stringify_all
+from ._format import format, has_comments, write_formatted
 from ._json_api import (
     from_haus_json,
     from_haus_json_lines,
@@ -47,10 +47,13 @@ from ._json_api import (
     import_json_lines,
     to_haus_json,
     to_haus_json_lines,
+    write_haus_json,
 )
-from ._parser import DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, Limits, Parser
-from ._stream import DEFAULT_MAX_VALUE_LENGTH, Readable, StreamReader, parse_stream
+from ._limits import DEFAULT_LIMITS, MAX_SUPPORTED_DEPTH, Limits
+from ._parser import Parser, decode_utf8
+from ._stream import Readable, StreamReader, parse_stream
 from ._value import Array, Bytes, Number, Record, String, Value, Variant
+from ._writers import Style, stringify, stringify_all, write, write_all
 from .schema import Codec, Package, Schema, SchemaType, Sources, compile, read_package, read_sources
 
 __version__ = "0.0.1"
@@ -61,7 +64,6 @@ imported (README.md, "The native core"). The results are the same either way."""
 
 __all__ = [
     "DEFAULT_LIMITS",
-    "DEFAULT_MAX_VALUE_LENGTH",
     "ERROR_CODES",
     "MAX_SUPPORTED_DEPTH",
     "NATIVE",
@@ -89,6 +91,7 @@ __all__ = [
     "Style",
     "Value",
     "Variant",
+    "Writable",
     "__version__",
     "canonical",
     "compare",
@@ -114,11 +117,17 @@ __all__ = [
     "stringify_all",
     "to_haus_json",
     "to_haus_json_lines",
+    "write",
+    "write_all",
+    "write_canonical",
+    "write_formatted",
+    "write_haus_json",
 ]
 
 
 def parse_all(text: str, *, limits: Limits = DEFAULT_LIMITS) -> list[Value]:
-    """Parse a file: zero or more top-level values, separated by commas."""
+    """Parse a file: zero or more top-level values, separated by commas. A text longer than `limits.max_text_length`
+    is `text-too-long`: `parse_stream` reads a file of any length, with that limit for each value."""
     return Parser(text, limits).parse_sequence()
 
 
@@ -145,9 +154,4 @@ def parse(text: str, *, limits: Limits = DEFAULT_LIMITS) -> Value:
 @needs_room(NO_ROOM_TO_PARSE)
 def parse_bytes(data: bytes, *, limits: Limits = DEFAULT_LIMITS) -> list[Value]:
     """Parse raw bytes, which must be UTF-8. A leading byte order mark is skipped."""
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as e:
-        valid = data[: e.start].decode("utf-8")
-        raise HausSyntaxError.at(valid, len(valid), "invalid-utf8", "invalid UTF-8") from None
-    return parse_all(text, limits=limits)
+    return parse_all(decode_utf8(data, limits), limits=limits)

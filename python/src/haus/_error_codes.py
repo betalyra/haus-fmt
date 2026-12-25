@@ -52,10 +52,7 @@ ErrorCode: TypeAlias = Literal[
     "nesting-too-deep",
     "number-too-long",
     "exponent-too-large",
-    "string-too-long",
-    "key-too-long",
-    "tag-too-long",
-    "value-too-long",
+    "text-too-long",
     "unsupported-depth",
     "not-one-value",
     "stream-truncated",
@@ -77,6 +74,7 @@ ErrorCode: TypeAlias = Literal[
     "unguarded-recursion",
     "growing-recursion",
     "type-too-deep",
+    "schema-too-large",
     "attribute-arguments",
     "attribute-twice",
     "attribute-space",
@@ -120,7 +118,6 @@ ErrorCode: TypeAlias = Literal[
     "cyclic-value",
     "value-changed",
     "step-budget",
-    "too-many-nodes",
     "json-syntax",
     "unpaired-surrogate",
     "haus-json-form",
@@ -134,6 +131,8 @@ ErrorCode: TypeAlias = Literal[
     "no-json-form",
     "unknown-attribute",
     "deprecated",
+    "spread-drops-rule",
+    "uninhabited-type",
     "unlisted-field",
     "unlisted-tag",
     "unused-codec",
@@ -209,10 +208,10 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "exponent-too-large": ErrorInfo(
             "limits", "Write a number with a smaller exponent, or raise the exponent limit."
         ),
-        "string-too-long": ErrorInfo("limits", "Split the string, or raise the string length limit."),
-        "key-too-long": ErrorInfo("limits", "Use a shorter key, or raise the string length limit."),
-        "tag-too-long": ErrorInfo("limits", "Use a shorter tag, or raise the string length limit."),
-        "value-too-long": ErrorInfo("limits", "Send smaller values, or raise the value length limit."),
+        "text-too-long": ErrorInfo(
+            "limits",
+            "Read a long file of many values with a stream reader, send smaller values, or raise the text limit where the reader accepts it. For formatted text, use a smaller indent, or the compact or minimised layout.",
+        ),
         "unsupported-depth": ErrorInfo("limits", "Configure a depth limit within the binding's documented maximum."),
         "not-one-value": ErrorInfo("streams", "Give exactly one value, or read the input as a stream."),
         "stream-truncated": ErrorInfo(
@@ -257,8 +256,13 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
             "schema-files", "Refer to the type inside itself with exactly its own parameters."
         ),
         "type-too-deep": ErrorInfo("schema-files", "Name the inner types with definitions of their own."),
+        "schema-too-large": ErrorInfo(
+            "schema-files",
+            "Copy fewer fields by spreads (put the shared record in a field instead), use fewer instances of big generic types, or shorten the patterns.",
+        ),
         "attribute-arguments": ErrorInfo(
-            "schema-files", "Give the attribute only the arguments it takes: `@deprecated` takes none, or one string."
+            "schema-files",
+            "Give the attribute only the arguments it takes: `@deprecated` takes none, or one short string.",
         ),
         "attribute-twice": ErrorInfo("schema-files", "Keep one of them."),
         "attribute-space": ErrorInfo(
@@ -271,7 +275,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         ),
         "rule-too-large": ErrorInfo(
             "schema-files",
-            "Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.",
+            "Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit.",
         ),
         "rule-example": ErrorInfo(
             "schema-files", "Fix the rule, or the example: an `ok` value the rule accepts, a `bad` value it rejects."
@@ -333,7 +337,7 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "file-too-large": ErrorInfo(
             "imports", "Split the schema into several files, or raise the limit if you trust the file."
         ),
-        "too-many-files": ErrorInfo("imports", "Import fewer files."),
+        "too-many-files": ErrorInfo("imports", "Import fewer or smaller files, or raise the limit if you trust them."),
         "type-mismatch": ErrorInfo("decoding", "Write a value of the expected type; the message says which."),
         "not-an-integer": ErrorInfo("decoding", "Write the integer without a fraction or exponent."),
         "out-of-range": ErrorInfo(
@@ -372,10 +376,9 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "value-changed": ErrorInfo(
             "decoding", "Don't change a value after it is built: build a new one from its parts."
         ),
-        "step-budget": ErrorInfo("decoding", "Simplify the schema, or raise the step limit if the work is expected."),
-        "too-many-nodes": ErrorInfo(
+        "step-budget": ErrorInfo(
             "decoding",
-            "Build a value whose parts share each other less, or raise the limit where the binding lets you.",
+            "Change the composed decoder so that it decodes each value once; if there is none, report the bug to the binding.",
         ),
         "json-syntax": ErrorInfo("json", "Write valid JSON; the message says what was expected."),
         "unpaired-surrogate": ErrorInfo("json", "Write both halves of the surrogate pair, or the character itself."),
@@ -393,6 +396,13 @@ ERROR_CODES: Final[Mapping[ErrorCode, ErrorInfo]] = MappingProxyType(
         "no-json-form": ErrorInfo("json", "Rename the field, or use self-describing JSON."),
         "unknown-attribute": ErrorInfo("hints", "Check the spelling; attributes of a later version are fine."),
         "deprecated": ErrorInfo("hints", "Use what the deprecation note says instead."),
+        "spread-drops-rule": ErrorInfo(
+            "hints",
+            "Use the type in a payload (`closed < Tcp Port | Socket String >`), or write a rule for the new type.",
+        ),
+        "uninhabited-type": ErrorInfo(
+            "hints", "Make the field or payload that leads back to the type optional (`next?: Node`), or a `Maybe`."
+        ),
         "unlisted-field": ErrorInfo(
             "hints", "Fix the spelling, add the field to the schema, or leave it if it is meant for newer readers."
         ),

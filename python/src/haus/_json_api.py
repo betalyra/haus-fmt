@@ -8,22 +8,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
-from ._canonical import unchanged
+from ._canonical import Writable
 from ._errors import NO_ROOM_FOR_JSON, NO_ROOM_TO_WRITE, PathKey, needs_room
-from ._json import (
-    Json,
-    envelope,
-    from_envelope,
-    haus_json_depth,
-    imported,
-    read_json,
-    read_lines,
-    self_describing,
-    write_json,
-)
-from ._parser import DEFAULT_LIMITS, Limits
+from ._json import Json, from_envelope, haus_json_depth, imported, read_json, read_lines, write_haus_json_to
+from ._limits import DEFAULT_LIMITS, Limits
 from ._stream import Readable
-from ._value import Value
+from ._value import Value, check_unchanged
 
 # ── the JSON import (§16.1) ──────────────────────────────────
 
@@ -39,8 +29,8 @@ def import_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
         >>> import_json('{"price": 19.90, "ok": true}')
         Record(fields={'price': Number(text='19.90'), 'ok': Variant(tag='True', args=())})
 
-    Raises `HausJsonError`: with a line and column for text that isn't I-JSON, with a path for a
-    string or key beyond the string limit (counted on the haus value: after escapes are read).
+    Raises `HausJsonError`, with a line and column, for text that isn't I-JSON or longer than
+    `limits.max_text_length` characters.
     """
     return imported(read_json(text, limits), limits)
 
@@ -50,7 +40,8 @@ def import_json_lines(
     *,
     limits: Limits = DEFAULT_LIMITS,
 ) -> Iterator[Value]:
-    """Each line of JSON Lines as a haus value (spec §16.1), from a text, a file or chunks split anywhere."""
+    """Each line of JSON Lines as a haus value (spec §16.1), from a text, a file or chunks split anywhere. The text
+    limit is that of each line."""
 
     def convert(j: Json, i: int) -> Value:
         return imported(j, limits, path=(i,))
@@ -75,8 +66,18 @@ def to_haus_json(value: Value) -> str:
 
 
 @needs_room(NO_ROOM_TO_WRITE)
+def write_haus_json(value: Value, file: Writable) -> None:
+    """`to_haus_json`, written to a file (or anything with a `write` of text) in pieces: it is never held whole."""
+    check_unchanged(value, ())
+    write_haus_json_to(value, file.write)
+
+
+@needs_room(NO_ROOM_TO_WRITE)
 def _written(value: Value, path: tuple[PathKey, ...]) -> str:
-    return write_json(envelope(self_describing(unchanged(value, path))))
+    check_unchanged(value, path)
+    pieces: list[str] = []
+    write_haus_json_to(value, pieces.append)
+    return "".join(pieces)
 
 
 @needs_room(NO_ROOM_FOR_JSON)
@@ -102,7 +103,8 @@ def from_haus_json_lines(
     *,
     limits: Limits = DEFAULT_LIMITS,
 ) -> Iterator[Value]:
-    """Each line of self-describing JSON Lines (an envelope each) as a haus value.
+    """Each line of self-describing JSON Lines (an envelope each) as a haus value. The text limit is that of
+    each line.
 
     Errors in a line's form carry its index first in their path.
     """

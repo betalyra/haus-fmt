@@ -18,7 +18,7 @@ import haus
 from haus import Limits, Record, String, Value, Variant
 from haus._scan import quote_for_message
 from haus._value import array_unchecked, variant_unchecked
-from haus.schema import compile_schema, parse_schema_file
+from haus.schema import Nothing, compile_schema, parse_schema_file
 
 RUNS = 5
 TRIES = 4
@@ -121,8 +121,12 @@ STREAM_CASES: dict[str, tuple[str, str]] = {
     "deep": ("", "[1, "),
     "deeper than a run skips": ("[", "[[[[[1]]]]],"),
     "brackets before a comment": ("[", "[ [ [ x /* /* */ */ ] ] ],"),
-    "unclosed strings": ("", '["a\n'),
     "empty strings": ("[", '"",'),
+    "escapes": ("[", '"\\"\\\\",'),
+    "one long string of escapes": ('"', "\\\\"),
+    "byte strings": ("[", 'x"00",'),
+    "block strings": ("[", '"""\n a "" \\"\n""",'),
+    "words with an x": ("[", 'Tax"a",'),
 }
 
 
@@ -164,6 +168,118 @@ def test_schema_warnings_are_linear() -> None:
     assert_linear(250, compiling)
 
 
+def _type(name: str, conditions: str, binder: str = "s", argument: str = "String", value: str = '""') -> str:
+    rule = f'  by "x"\n  where {name}({binder}): {conditions}\n  ok {name}({value})\n  bad {name}({value})\n'
+    return f"type {name} = closed < {name} {argument} >\n{rule}"
+
+
+def _each(n: int, line: Callable[[int], str], between: str = "") -> str:
+    return between.join(map(line, range(n)))
+
+
+SCHEMAS: dict[str, tuple[int, Callable[[int], str]]] = {
+    "names, the last first": (2000, lambda n: _each(n, lambda i: f"type A{i} = A{i + 1}\n") + f"type A{n} = Int"),
+    "names used": (
+        1000,
+        lambda n: (
+            _each(n, lambda i: f"type A{i + 1} = A{i}\ntype U{i} = {{ x: A{n}, y: Array A{n} }}\n")
+            + "type A0 = { z: Int }"
+        ),
+    ),
+    "records in records": (1000, lambda n: "type R0 = Int\n" + _each(n, lambda i: f"type R{i + 1} = {{ x: R{i} }}\n")),
+    "spreads that double": (
+        500,
+        lambda n: (
+            "type R0 = { x: Int }\n" + _each(n, lambda i: f"type R{i + 1} = {{ a: {{ ...R{i} }}, b: {{ ...R{i} }} }}\n")
+        ),
+    ),
+    "generics around generics": (
+        500,
+        lambda n: (
+            "type P a b = { x: a, y: b }\ntype F0 a = { z: a }\n"
+            + _each(n, lambda i: f"type F{i + 1} a = F{i} (P a a)\n")
+            + f"type Root = F{n} Int"
+        ),
+    ),
+    "a long name spread often": (
+        250,
+        lambda n: f'type R = {{ "{"k" * 200 * n}": Int }}\n' + _each(n, lambda i: f"type S{i} = {{ ...R }}\n"),
+    ),
+    "types without a value": (
+        1000,
+        lambda n: _each(n, lambda i: f"type E{i} = {{ next: E{(i + 1) % n}, n: Int }}\n"),
+    ),
+    "functions, the next calling the one before": (
+        1000,
+        lambda n: (
+            "fn f0(x) = x\n" + _each(n, lambda i: f"fn f{i + 1}(x) = f{i}(x)\n") + _type("T", f"f{n}(len(s)) > 0")
+        ),
+    ),
+    "a function for each condition": (
+        500,
+        lambda n: (
+            _each(n, lambda i: f"fn f{i}(x) = x + {i}\n") + _each(n, lambda i: _type(f"T{i}", f"f{i}(len(s)) > 0"))
+        ),
+    ),
+    "functions and the conditions of one pattern": (
+        1000,
+        lambda n: (
+            _each(n, lambda i: f"fn f{i}(x) = x + {i}\n")
+            + 'pattern p = {a: ""} where '
+            + _each(n, lambda i: f"f{i}(len(a)) >= 0", ", ")
+        ),
+    ),
+    "captures and the conditions of one pattern": (
+        1000,
+        lambda n: (
+            "pattern p = "
+            + _each(n, lambda i: f'{{c{i}: ""}} ')
+            + '"a" where '
+            + _each(n, lambda i: f"len(c{i}) <= 0", ", ")
+        ),
+    ),
+    "an `is` with a capture for each condition": (
+        1000,
+        lambda n: _type("T", _each(n, lambda i: f"s is {{c{i}: lower}}", ", ")),
+    ),
+    "patterns, the next naming the one before": (
+        1000,
+        lambda n: 'pattern p0 = "a"\n' + _each(n, lambda i: f"pattern p{i + 1} = p{i}\n") + _type("T", f"s is p{n}"),
+    ),
+    "names nothing reads": (
+        1000,
+        lambda n: _type(
+            "T",
+            "len(s0) > 0",
+            _each(n, lambda i: f"s{i}", ", "),
+            _each(n, lambda i: "String", " "),
+            _each(n, lambda i: '""', ", "),
+        ),
+    ),
+    "examples": (1000, lambda n: _type("T", "len(s) > 0") + _each(n, lambda i: f'  ok T("{i}")\n')),
+}
+
+
+@pytest.mark.parametrize("name", SCHEMAS)
+def test_loading_a_schema_is_linear(name: str) -> None:
+    """Loading takes time in proportion to the text and the load cost (spec §14), also in schemas of many small parts
+    of two kinds, where looking through one kind for each of the other would be quadratic."""
+    n, text = SCHEMAS[name]
+
+    def loading(n: int) -> Callable[[], object]:
+        schema = text(n)
+
+        def load() -> None:
+            try:
+                compile_schema(schema)
+            except haus.HausError as e:
+                assert e.code in ("schema-too-large", "rule-too-large")
+
+        return load
+
+    assert_linear(n // 4, loading)
+
+
 def test_a_long_doc_comment_is_linear() -> None:
     def compiling(n: int) -> Callable[[], object]:
         return lambda: parse_schema_file("// x\n" * n + "type T = Int")
@@ -186,6 +302,48 @@ def test_decode_is_linear() -> None:
         return joined(n, "[", "]", lambda i: f'{{ a: {i}, b: "x{i}", c: Some([1.5, {i}]) }}')
 
     assert_linear(1_000, lambda n: (lambda t: lambda: s["T"].parse(t))(text(n)))
+
+
+@pytest.mark.parametrize("form", ["haus", "json"])
+def test_many_small_records_of_a_wide_type_are_linear(form: str) -> None:
+    """Spec §15: a record costs what is in it, not what its type lists: n records of a type with n fields."""
+
+    def work(n: int) -> Callable[[], object]:
+        fields = _each(n, lambda i: f"f{i}?: Int32", ", ")
+        t = compile_schema(f"type T = Array < R {{ {fields} }} | S {{ {fields} }} >")["T"]
+        value = t.parse(joined(n, "[", "]", lambda i: f"R {{ f{i}: {i} }}, S {{}}"))
+        if form == "haus":
+            encoded = t.encode(value)
+            return lambda: (t.decode(encoded), t.encode(value))
+        text = t.to_json(value)
+        return lambda: (t.from_json(text), t.to_json(value))
+
+    assert_linear(500, work)
+
+
+def test_types_around_a_secret_are_found_in_linear_time() -> None:
+    def work(n: int) -> Callable[[], object]:
+        types = _each(n, lambda i: f"type T{i} = {{ a?: T{i + 1}, b?: Maybe T{i + 1} }}\n")
+        text = types + f"type T{n} = {{ k: Secret String, back?: T0 }}"
+        return lambda: compile_schema(text)
+
+    assert_linear(500, work)
+
+
+def test_a_chain_of_maybes_is_linear_and_takes_no_stack() -> None:
+    """Which form of JSON each uses depends on the one inside it (spec §16.3)."""
+
+    def work(n: int) -> Callable[[], object]:
+        text = "type M0 = Int32\n" + _each(n, lambda i: f"type M{i + 1} = Maybe M{i}\n")
+
+        def run() -> None:
+            schema = compile_schema(text)
+            for i in range(n, 0, -1):
+                schema[f"M{i}"].to_json(Nothing())
+
+        return run
+
+    assert_linear(500, work)
 
 
 FORMAT_CASES: dict[str, tuple[int, Callable[[int], str]]] = {

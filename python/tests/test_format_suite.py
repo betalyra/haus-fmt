@@ -4,8 +4,9 @@ spec §11."""
 
 from __future__ import annotations
 
+import io
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -13,8 +14,9 @@ from typing import TypedDict
 import pytest
 
 import haus
-from haus import Number, Record, Style
+from haus import HausEncodeError, Limits, Number, Record, Style
 from haus._format import _Item, _Printer, _scan  # pyright: ignore[reportPrivateUsage]
+from haus._writers import Output
 
 SUITE = Path(__file__).resolve().parents[2] / "test-suite"
 FORMAT = SUITE / "format"
@@ -25,11 +27,14 @@ class Options(TypedDict, total=False):
     indent: int
     width: int
     stream: bool
+    limits: Limits
 
 
 def read_options(fields: Mapping[str, haus.Value]) -> Options:
-    """`indent` and `width` (numbers) and `stream` (`True` or `False`) where given."""
+    """`indent`, `width` and `maxTextLength` (numbers) and `stream` (`True` or `False`) where given."""
     found = Options()
+    if isinstance(limit := fields.get("maxTextLength"), Number):
+        found["limits"] = Limits(max_text_length=int(limit.text))
     if isinstance(indent := fields.get("indent"), Number):
         found["indent"] = int(indent.text)
     if isinstance(width := fields.get("width"), Number):
@@ -105,8 +110,10 @@ def without_comments(text: str, options: Options) -> str:
 
     for item in items:
         strip(item)
-    printer = _Printer("pretty", options.get("indent", 2), options.get("width", 80), options.get("stream", False))
-    return printer.pretty(items, [])
+    out: list[str] = []
+    output = Output(out.append, None, options.get("stream", False))
+    _Printer(output, "pretty", options.get("indent", 2), options.get("width", 80)).file(items, [])
+    return "".join(out)
 
 
 def trailing_blanks(text: str) -> list[int]:
@@ -127,6 +134,20 @@ def test_layout(case: Case, style: Style) -> None:
     out = haus.format(text, style=style, **options)
     assert out == case.output(style)
     assert haus.format(case.input.read_bytes(), style=style, **options) == out
+    file = io.StringIO()
+    haus.write_formatted(text, file, style=style, **options)
+    assert file.getvalue() == out
+    # A writer of values gives what the formatter gives for a text without comments, spellings and blank lines.
+    values = haus.parse_all(text)
+    written = haus.stringify_all(values, style=style, **options)
+    assert haus.format(written, style=style, **options) == written
+    file = io.StringIO()
+    haus.write_all(values, file, style=style, **options)
+    assert file.getvalue() == written
+    for v in values:
+        file = io.StringIO()
+        haus.write(v, file, style=style)
+        assert file.getvalue() == haus.stringify(v, style=style) == haus.stringify_all([v], style=style)[:-1]
     assert "\r" not in out
     assert haus.format(out, style=style, **options) == out
     assert same_values(out, text)
@@ -163,8 +184,8 @@ def test_pretty_survives_trimming_trailing_whitespace(case: Case) -> None:
 class OptionsCase:
     input: str
     options: Options
-    result: str | None
-    """The pretty text, or None: the formatter must refuse the options."""
+    result: str | type[Exception]
+    """The pretty text, or how it fails: the options are refused (`ValueError`), or the text is too long."""
 
 
 def _options_case(v: haus.Value) -> OptionsCase:
@@ -175,7 +196,9 @@ def _options_case(v: haus.Value) -> OptionsCase:
         case haus.String(text), haus.Variant("Ok", (haus.String(out),)):
             return OptionsCase(text, options, out)
         case haus.String(text), haus.Variant("Rejected", ()):
-            return OptionsCase(text, options, None)
+            return OptionsCase(text, options, ValueError)
+        case haus.String(text), haus.Variant("TooLong", ()):
+            return OptionsCase(text, options, HausEncodeError)
         case _:
             raise AssertionError(f"not a case: {haus.canonical(v)}")
 
@@ -189,16 +212,23 @@ def test_the_options_suite_has_cases() -> None:
 
 @pytest.mark.parametrize("case", OPTIONS, ids=[f"{c.input} {dict(c.options)}" for c in OPTIONS])
 def test_options(case: OptionsCase) -> None:
-    """The formatter, and the writer of values that takes a list (the inputs have no comments)."""
+    """The formatter, and the writer of values that takes a list (the inputs have no comments), and both to a file."""
     values = haus.parse_all(case.input)
-    if case.result is None:
-        with pytest.raises(ValueError):
-            haus.format(case.input, **case.options)
-        with pytest.raises(ValueError):
-            haus.stringify_all(values, **case.options)
-    else:
-        assert haus.format(case.input, **case.options) == case.result
-        assert haus.stringify_all(values, **case.options) == case.result
+    writers: list[Callable[[io.StringIO], object]] = [
+        lambda out: out.write(haus.format(case.input, **case.options)),
+        lambda out: out.write(haus.stringify_all(values, **case.options)),
+        lambda out: haus.write_formatted(case.input, out, **case.options),
+        lambda out: haus.write_all(iter(values), out, **case.options),
+    ]
+    for write in writers:
+        out = io.StringIO()
+        if isinstance(case.result, str):
+            write(out)
+            assert out.getvalue() == case.result
+        else:
+            with pytest.raises(case.result) as e:
+                write(out)
+            assert not isinstance(e.value, HausEncodeError) or e.value.code == "text-too-long"
 
 
 @pytest.mark.parametrize("stream", ["yes", 1])

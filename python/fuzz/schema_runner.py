@@ -9,8 +9,8 @@ place of the error in the value (`$.items[2].price`) and its code (spec §17;
 
 `schema_runner.py --compare FILE` also decodes each line with the native core
 switched off (README.md, "The native core"): from the text (`SchemaType.parse`)
-and from the parsed value (`decode`), with the default limits, with small ones
-and with a small step budget. The results (host values, their classes, a
+and from the parsed value (`decode`), with the default limits and with small
+ones. The results (host values, their classes, a
 secret's value, a float's bits) or errors (code, message, place) must be the
 same both ways; a difference is printed as `crash native …`."""
 
@@ -40,7 +40,7 @@ from haus.schema import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_DIRS = (ROOT / "test-suite" / "schema", ROOT / "fuzz" / "schema")
-SMALL = Limits(max_depth=3, max_number_length=12, max_exponent=40, max_string_length=8, max_nodes=24)
+SMALL = Limits(max_depth=3, max_number_length=12, max_exponent=40, max_text_length=60)
 
 
 def schemas() -> dict[str, Schema]:
@@ -107,13 +107,11 @@ def result(f: Callable[[], object]) -> object:
 
 def differences(t: SchemaType, text: str, value: Value) -> str | None:
     """Where the native core and the pure code decode `text` and `value` differently, if anywhere."""
-    steps = len(text) % 40
     runs: list[tuple[str, Callable[[], object]]] = [
         ("parse", lambda: t.parse(text)),
         ("decode", lambda: t.decode(value)),
         ("parse small", lambda: t.parse(text, limits=SMALL)),
         ("decode small", lambda: t.decode(value, limits=SMALL)),
-        (f"parse {steps} steps", lambda: t.parse(text, max_steps=steps)),
     ]
     native = _accel.native
     for name, run in runs:

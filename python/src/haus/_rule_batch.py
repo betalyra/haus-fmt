@@ -25,9 +25,11 @@ def _hex(text: str) -> str:
 
 
 def load_code(e: HausSchemaFileError) -> str:
-    """The code a runner prints for a rules file that doesn't load: the errors of comments, whitespace and strings
-    as `schema-syntax`, which Appendix A allows (and the suite expects)."""
-    if e.code != "invalid-utf8" and ERROR_CODES[e.code].category == "syntax":
+    """The code a runner prints for a rules file that doesn't load (Appendix A): the errors of comments, whitespace
+    and strings, and an example beyond the depth or the exponent limit, are `schema-syntax`."""
+    if e.code in ("nesting-too-deep", "exponent-too-large") or (
+        e.code != "invalid-utf8" and ERROR_CODES[e.code].category == "syntax"
+    ):
         return "schema-syntax"
     return e.code
 

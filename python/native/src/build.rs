@@ -1,6 +1,6 @@
 //! Parsed values as the package's Value objects: built directly, each
-//! container with the depth and size the pure code records (haus/_value.py,
-//! `_items_shape` and `_payload_shape`).
+//! container with the bounds of its depth and length that the pure code
+//! records for all of a text (haus/_value.py, `parsed_shape`).
 //!
 //! The garbage collector is told what can't be in a reference cycle, as
 //! CPython does for its own containers (a dict of strings, a tuple of
@@ -24,7 +24,11 @@ impl Owned {
     /// `p`, a new reference, or the Python error if it is null.
     #[inline]
     pub(crate) fn new(py: Python<'_>, p: Obj) -> PyResult<Owned> {
-        if p.is_null() { Err(PyErr::fetch(py)) } else { Ok(Owned(p)) }
+        if p.is_null() {
+            Err(PyErr::fetch(py))
+        } else {
+            Ok(Owned(p))
+        }
     }
 
     #[inline]
@@ -61,27 +65,51 @@ static NAMES: LazyLock<Mutex<Names>> = LazyLock::new(|| Mutex::new(Names(HashMap
 pub(crate) struct Builder<'py, 'v> {
     py: Python<'py>,
     m: &'static Model,
+    /// The shape that every container records: `(~max_depth, 8 * (text_length + 1))`.
+    shape: Owned,
     /// The keys and tags of this parse that aren't kept for the next.
     names: HashMap<&'v str, Owned>,
     /// Those that are, unless another parse has them right now.
     kept: Option<MutexGuard<'static, Names>>,
 }
 
-/// A value with the depth and size it records (spec §7): 0 and 1 for a
-/// scalar; and whether the garbage collector tracks it.
+/// A value, and whether the garbage collector tracks it.
 struct Built {
     obj: Owned,
-    depth: u64,
-    size: u64,
     tracked: bool,
 }
 
 impl<'py, 'v> Builder<'py, 'v> {
-    pub(crate) fn new(py: Python<'py>, m: &'static Model) -> Self {
+    /// For the values of a text of at most `text_length` characters, read with `max_depth`.
+    pub(crate) fn new(
+        py: Python<'py>,
+        m: &'static Model,
+        max_depth: usize,
+        text_length: usize,
+    ) -> PyResult<Self> {
+        let shape = unsafe {
+            let depth = Owned::new(
+                py,
+                ffi::PyLong_FromLongLong(!i64::try_from(max_depth).unwrap_or(i64::MAX)),
+            )?;
+            let length = 8 * (text_length as u64 + 1);
+            let length = Owned::new(py, ffi::PyLong_FromUnsignedLongLong(length))?;
+            let shape = Owned::new(py, ffi::PyTuple_New(2))?;
+            ffi::PyTuple_SetItem(shape.0, 0, depth.take());
+            ffi::PyTuple_SetItem(shape.0, 1, length.take());
+            untrack(&shape, false);
+            shape
+        };
         // Never wait: another thread's parse may hold them while it runs Python code (a finalizer
         // during an allocation), and this one would wait with the GIL held.
         let kept = NAMES.try_lock().ok();
-        Builder { py, m, names: HashMap::new(), kept }
+        Ok(Builder {
+            py,
+            m,
+            shape,
+            names: HashMap::new(),
+            kept,
+        })
     }
 
     /// The values of a file, as a list.
@@ -115,36 +143,35 @@ impl<'py, 'v> Builder<'py, 'v> {
                 Value::String(s) => self.scalar(&m.string, m.string_value, text(s.as_str())),
                 Value::Bytes(b) => {
                     let b = b.as_slice();
-                    let data = ffi::PyBytes_FromStringAndSize(b.as_ptr().cast(), b.len() as ffi::Py_ssize_t);
+                    let data = ffi::PyBytes_FromStringAndSize(
+                        b.as_ptr().cast(),
+                        b.len() as ffi::Py_ssize_t,
+                    );
                     self.scalar(&m.bytes, m.bytes_data, data)
                 }
                 Value::Array(items) => {
                     let parts = self.tuple(items.as_slice())?;
-                    self.container(&m.array, &[(m.array_items, parts.obj)], parts.depth, parts.size, parts.tracked)
+                    let slots = [(m.array_items, parts.obj.0), (m.array_shape, self.shape.0)];
+                    self.container(&m.array, &slots, parts.tracked)
                 }
                 Value::Record(r) => {
                     let parts = self.record(r.as_slice())?;
-                    self.container(&m.record, &[(m.record_fields, parts.obj)], parts.depth, parts.size, parts.tracked)
+                    let slots = [
+                        (m.record_fields, parts.obj.0),
+                        (m.record_shape, self.shape.0),
+                    ];
+                    self.container(&m.record, &slots, parts.tracked)
                 }
                 Value::Variant { tag, args } => {
                     let tag = self.name(tag.as_str())?;
-                    let parts = match args.as_slice() {
-                        [] => {
-                            Built { obj: Owned::new(self.py, ffi::PyTuple_New(0))?, depth: 0, size: 1, tracked: false }
-                        }
-                        [record @ Value::Record(_)] => {
-                            // `Tag { … }`: the record's level, and one more value.
-                            let record = self.value(record)?;
-                            let t = Owned::new(self.py, ffi::PyTuple_New(1))?;
-                            let tracked = record.tracked;
-                            ffi::PyTuple_SetItem(t.0, 0, record.obj.take());
-                            untrack(&t, tracked);
-                            Built { obj: t, depth: record.depth, size: 1 + record.size, tracked }
-                        }
-                        items => self.tuple(items)?,
-                    };
-                    let slots = [(m.variant_tag, tag), (m.variant_args, parts.obj)];
-                    self.container(&m.variant, &slots, parts.depth, parts.size, parts.tracked)
+                    let parts = self.tuple(args.as_slice())?;
+                    let shape = self.shape.0;
+                    let slots = [
+                        (m.variant_tag, tag.0),
+                        (m.variant_args, parts.obj.0),
+                        (m.variant_shape, shape),
+                    ];
+                    self.container(&m.variant, &slots, parts.tracked)
                 }
             }
         }
@@ -159,68 +186,51 @@ impl<'py, 'v> Builder<'py, 'v> {
                 return Err(PyErr::fetch(self.py));
             }
             untrack(&obj, false);
-            Ok(Built { obj, depth: 0, size: 1, tracked: false })
+            Ok(Built {
+                obj,
+                tracked: false,
+            })
         }
     }
 
-    /// A container of class `c` with its slots set to `slots`, and its depth and size.
+    /// A container of class `c` with its slots set to `slots` (borrowed).
     /// `tracked`: whether any of its parts is tracked.
-    unsafe fn container(
-        &self,
-        c: &Class,
-        slots: &[(Obj, Owned)],
-        depth: u64,
-        size: u64,
-        tracked: bool,
-    ) -> PyResult<Built> {
+    unsafe fn container(&self, c: &Class, slots: &[(Obj, Obj)], tracked: bool) -> PyResult<Built> {
         unsafe {
-            let m = self.m;
-            let (depth_slot, size_slot) = match c.ty {
-                t if t == m.array.ty => (m.array_depth, m.array_size),
-                t if t == m.record.ty => (m.record_depth, m.record_size),
-                _ => (m.variant_depth, m.variant_size),
-            };
-            let obj = Owned::new(self.py, m.alloc(c))?;
-            let d = Owned::new(self.py, ffi::PyLong_FromUnsignedLongLong(depth))?;
-            let s = Owned::new(self.py, ffi::PyLong_FromUnsignedLongLong(size))?;
-            for (slot, v) in slots.iter().map(|(slot, v)| (*slot, v.0)).chain([(depth_slot, d.0), (size_slot, s.0)]) {
-                if m.set(obj.0, slot, v) != 0 {
+            let obj = Owned::new(self.py, self.m.alloc(c))?;
+            for &(slot, v) in slots {
+                if self.m.set(obj.0, slot, v) != 0 {
                     return Err(PyErr::fetch(self.py));
                 }
             }
             untrack(&obj, tracked);
-            Ok(Built { obj, depth, size, tracked })
+            Ok(Built { obj, tracked })
         }
     }
 
-    /// The items of an array or the arguments of a payload, as a tuple, with the depth and size of
-    /// their container: one level more than the deepest, one value more than all of them.
+    /// The items of an array or the arguments of a payload, as a tuple.
     unsafe fn tuple(&mut self, items: &'v [Value]) -> PyResult<Built> {
         unsafe {
-            let t = Owned::new(self.py, ffi::PyTuple_New(items.len() as ffi::Py_ssize_t))?;
-            let (mut deepest, mut size, mut tracked) = (0, 1, false);
+            let t = empty_tuple(self.py, items.len())?;
+            let mut tracked = false;
             for (i, x) in items.iter().enumerate() {
                 let b = self.value(x)?;
-                deepest = deepest.max(b.depth);
-                size += b.size;
                 tracked |= b.tracked;
                 ffi::PyTuple_SetItem(t.0, i as ffi::Py_ssize_t, b.obj.take());
             }
-            untrack(&t, tracked);
-            Ok(Built { obj: t, depth: deepest + 1, size, tracked })
+            let obj = if tracked { filled(t) } else { t };
+            Ok(Built { obj, tracked })
         }
     }
 
-    /// The fields of a record as a `MappingProxyType` over a dict, with the record's depth and size.
+    /// The fields of a record as a `MappingProxyType` over a dict.
     unsafe fn record(&mut self, fields: &'v [(String, Value)]) -> PyResult<Built> {
         unsafe {
             let d = Owned::new(self.py, ffi::PyDict_New())?;
-            let (mut deepest, mut size, mut tracked) = (0, 1, false);
+            let mut tracked = false;
             for (k, x) in fields {
                 let key = self.name(k)?;
                 let b = self.value(x)?;
-                deepest = deepest.max(b.depth);
-                size += b.size;
                 tracked |= b.tracked;
                 if ffi::PyDict_SetItem(d.0, key.0, b.obj.0) != 0 {
                     return Err(PyErr::fetch(self.py));
@@ -230,7 +240,10 @@ impl<'py, 'v> Builder<'py, 'v> {
             // tracked: its deallocator expects it to be. What holds it needn't be.
             untrack(&d, tracked);
             let proxy = Owned::new(self.py, ffi::PyDictProxy_New(d.0))?;
-            Ok(Built { obj: proxy, depth: deepest + 1, size, tracked })
+            Ok(Built {
+                obj: proxy,
+                tracked,
+            })
         }
     }
 
@@ -274,6 +287,30 @@ unsafe fn untrack(o: &Owned, tracked: bool) {
             ffi::PyObject_GC_UnTrack(o.0.cast());
         }
     }
+}
+
+/// A new tuple of `n` items to set. The garbage collector doesn't track it until it is [`filled`]: Python code that
+/// runs meanwhile (a rule, a finalizer) can't find it half made.
+pub(crate) fn empty_tuple(py: Python<'_>, n: usize) -> PyResult<Owned> {
+    let t = Owned::new(py, unsafe { ffi::PyTuple_New(n as ffi::Py_ssize_t) })?;
+    unsafe { untrack(&t, false) };
+    Ok(t)
+}
+
+/// `t`, an [`empty_tuple`] whose items are all set, tracked like any other.
+pub(crate) unsafe fn filled(t: Owned) -> Owned {
+    unsafe {
+        // The empty tuple is one object, which is never tracked.
+        if ffi::PyTuple_Size(t.0) > 0 && ffi::PyObject_GC_IsTracked(t.0) == 0 {
+            ffi::PyObject_GC_Track(t.0.cast());
+        }
+    }
+    t
+}
+
+/// A result's text as a `str`, or the `MemoryError` (PyO3's own conversion of a `String` panics on it).
+pub(crate) fn string<'py>(py: Python<'py>, s: &str) -> PyResult<Bound<'py, PyAny>> {
+    unsafe { Bound::from_owned_ptr_or_err(py, text(s)) }
 }
 
 /// A new `str` (null on error).

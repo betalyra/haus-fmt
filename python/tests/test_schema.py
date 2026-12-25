@@ -1,3 +1,4 @@
+# pyright: reportPrivateUsage=false
 """Decoding and encoding with a schema (spec §15): host types, secrets, errors and limits."""
 
 from __future__ import annotations
@@ -12,12 +13,15 @@ import pprint
 import traceback
 from collections.abc import Callable
 from decimal import Decimal
+from functools import partial
 from typing import Any
 
 import pytest
 
 import haus
-from haus import Array, Bytes, Limits, Number, Record, String, Variant
+from haus import Array, Bytes, Limits, Number, Record, String, Value, Variant, _accel, _decode
+from haus._json import Json, read_json
+from haus._steps import run
 from haus.schema import (
     HausDecodeError,
     HausEncodeError,
@@ -162,8 +166,8 @@ def test_unknown_values_are_not_listed_cases() -> None:
 
 def test_unknown_values_are_checked_before_writing() -> None:
     t = SCHEMA["Shape"]
-    with pytest.raises(HausEncodeError, match="tag longer than 3"):
-        t.encode(Unknown(Variant("Hexagon")), limits=Limits(max_string_length=3))
+    with pytest.raises(HausEncodeError, match="longer than 8 characters when it is written"):
+        t.encode(Unknown(Variant("Hexagon")), limits=Limits(max_text_length=8))
     with pytest.raises(HausEncodeError, match="exponent"):
         t.encode(Unknown(Variant("X", (Number("1e9999"),))))
     assert t.canonical(Unknown(Variant("X", (Number("1E+5"),)))) == "X(1e5)"
@@ -183,11 +187,9 @@ def test_any_is_checked_before_writing() -> None:
     with pytest.raises(HausEncodeError, match="haus value"):
         t.encode(42)
     with pytest.raises(HausEncodeError, match="exponent"):
-        t.encode(Number("1e9999"), limits=Limits(max_exponent=9000))
-    with pytest.raises(HausEncodeError, match="longer than 3"):
-        t.encode(String("abcd"), limits=Limits(max_string_length=3))
-    with pytest.raises(HausEncodeError, match="key longer than 3"):
-        t.encode(Record({"abcd": Number("1")}), limits=Limits(max_string_length=3))
+        t.encode(Number("1e9999", limits=Limits(max_exponent=9999)), limits=Limits(max_exponent=9000))
+    with pytest.raises(HausEncodeError, match="longer than 7"):
+        t.encode(String("abcd"), limits=Limits(max_text_length=7))
     deep = haus.parse("[" * 300 + "1" + "]" * 300, limits=Limits(max_depth=300))
     with pytest.raises(HausEncodeError, match="nesting deeper than 256"):
         t.encode(deep)
@@ -280,11 +282,11 @@ def test_secret_encode_errors_never_show_the_value() -> None:
     assert "sk-plain-value" not in str(e.value)
     with pytest.raises(HausEncodeError) as e:
         t.encode(
-            {"name": "a", "key": Secret("k"), "raw": Secret(String("sk-raw-value"))},
-            limits=Limits(max_string_length=5),
+            {"name": "a", "key": Secret("k"), "raw": Secret(Number("123456"))},
+            limits=Limits(max_number_length=5),
             reveal_secrets=True,
         )
-    assert e.value.path == ("raw",) and "sk-raw" not in str(e.value)
+    assert e.value.path == ("raw",) and "123456" not in str(e.value)
 
 
 def test_a_secret_is_written_only_with_reveal_secrets() -> None:
@@ -358,7 +360,8 @@ def test_a_secret_without_its_wrapper_is_not_quoted() -> None:
     s = compile_schema("""
         type Config = { key?: Maybe Key, keys?: Array Key, map?: Map Key, plan?: Maybe (Secret < Gold | Free >),
                         nested?: Maybe (Maybe Key), auth?: < Token Key | Basic { password: Key } >,
-                        name?: Maybe String }
+                        name?: Maybe String, far?: { a: Array { b: Maybe Far } } }
+        type Far = < Far { c: Map Key } >
         type Key = Secret String
     """)
     t = s["Config"]
@@ -371,7 +374,9 @@ def test_a_secret_without_its_wrapper_is_not_quoted() -> None:
         ("{ plan: Gold }", "plan", "unknown-tag", "a variant"),
         ('{ nested: "sk-1" }', "nested", "type-mismatch", "a string"),
         ('{ auth: "sk-1" }', "auth", "type-mismatch", "a string"),
-        ('{ auth: Basic("sk-1") }', "auth", "wrong-payload", "a string"),
+        ('{ auth: Basic("sk-1") }', "auth", "wrong-payload", "a variant"),
+        ('{ auth: Token("sk-1", 987) }', "auth", "wrong-payload", "a variant"),
+        ('{ far: "sk-1" }', "far", "type-mismatch", "a string"),
     ]
     for text, key, code, found in cases:
         with pytest.raises(HausDecodeError) as d:
@@ -388,6 +393,14 @@ def test_a_secret_without_its_wrapper_is_not_quoted() -> None:
         with pytest.raises(HausDecodeError) as d:
             t.from_json(j)
         assert d.value.found == "a string" and "sk-1" not in str(d.value)
+    # In place of a tag, also of the tagged form of a `Maybe` around one that uses `null`.
+    for j in ('{"nested":{"_tag":"sk-1"}}', '{"auth":{"_tag":"sk-1"}}'):
+        with pytest.raises(HausDecodeError) as d:
+            t.from_json(j)
+        assert d.value.code == "invalid-tag" and "sk-1" not in json.dumps(d.value.to_json()) + str(d.value)
+    with pytest.raises(HausEncodeError) as e:
+        t.encode({"auth": Unknown("sk-1")})  # type: ignore[arg-type]
+    assert "sk-1" not in str(e.value)
     # A type without a secret says what it found.
     with pytest.raises(HausDecodeError, match='found string "Ada"'):
         t.parse('{ name: "Ada" }')
@@ -469,15 +482,104 @@ def test_values_that_contain_themselves_are_detected() -> None:
         SCHEMA["Tree"].encode(tree)
 
 
-def test_work_budget() -> None:
-    value = haus.parse("[" + ", ".join(["{ children: [] }"] * 50) + "]")
-    s = compile_schema("type Forest = Array { children: Array Int }")
-    s["Forest"].decode(value)
-    with pytest.raises(HausDecodeError, match="budget of 10 steps"):
-        s["Forest"].decode(value, max_steps=10)
-    with pytest.raises(HausEncodeError, match="budget"):
-        forest: list[dict[str, list[int]]] = [{"children": []}] * 20
-        s["Forest"].encode(forest, max_steps=10)
+class _Twice(_decode._Around):
+    """A mistake in a binding: it decodes what it holds twice, so its work doubles at every level."""
+
+    __slots__ = ()
+    word = "Twice"
+
+    def decode(self, v: Value, at: _decode._At) -> object:
+        run(self.item.decode(v, at))
+        return self.item.decode(v, at)
+
+    def read_json(self, j: Json, at: _decode._At) -> object:
+        run(self.item.read_json(j, at))
+        return self.item.read_json(j, at)
+
+
+def test_the_meter_stops_a_decoder_that_repeats_its_work(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec §9.8: `step-budget` above 193 steps a value and 65 a character, and 1024 once."""
+    monkeypatch.setattr(_accel, "native", None)
+    limits = haus.DEFAULT_LIMITS
+    array, twice = _decode._Array(), _Twice()
+    array.item, twice.item = twice, array
+    for levels, fails in ((8, False), (14, True), (100, True)):
+        text = "[" * levels + "]" * levels
+        calls: list[Callable[[], object]] = [
+            partial(_decode.decode, array, haus.parse(text), limits),
+            partial(_decode.from_schema_json, array, read_json(text, limits), limits),
+        ]
+        for call in calls:
+            if not fails:
+                call()
+                continue
+            with pytest.raises(HausDecodeError) as e:
+                call()
+            assert e.value.code == "step-budget"
+            assert f"more than {1024 + 193 * levels} steps" in e.value.reason
+
+
+def test_decoding_a_value_that_contains_itself_ends() -> None:
+    """One changed after it was built: its input is counted up to the length that it had."""
+    t = compile_schema("type T = Array T")["T"]
+    v = Array([Array(()) for _ in range(3)])
+    object.__setattr__(v, "items", (v, v, v))
+    with pytest.raises(HausDecodeError) as e:
+        t.decode(v)
+    assert e.value.code in ("step-budget", "nesting-too-deep")
+
+
+def test_the_costliest_schema_stays_within_the_meter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec §15: 128 secrets around each value, and a rule that takes about what one may: 64 operations for a value,
+    and steps for each character."""
+    contexts: list[_decode._Context] = []
+    over_budget = _decode._At.over_budget
+
+    def counting(at: _decode._At) -> None:
+        contexts.append(at.ctx)
+        over_budget(at)
+
+    monkeypatch.setattr(_accel, "native", None)
+    monkeypatch.setattr(_decode._At, "over_budget", counting)
+    secrets = "Secret (" * 64 + "{}" + ")" * 64
+    conditions = ", ".join(f"n mod {i + 2} >= 0" for i in range(31))
+    schema = compile_schema(f"""
+        type T = Array ({secrets.format("S")})
+        type S = {secrets.format("V")}
+        type V = closed < V Int64 String >
+          by "test"
+          where V(n, s): {conditions}, s is lower*
+          ok  V(1, "a")
+          bad V(1, "A")
+    """)
+    text = "[" + ", ".join(f'V({n}, "{"a" * n}")' for n in range(100)) + "]"
+    schema["T"].parse(text)
+    values, characters = map(sum, zip(*_decode._count_values(haus.parse(text)), strict=True))
+    assert (values, characters) == (1 + 300, sum(1 + len(str(n)) + n for n in range(100)))
+    assert 100 * (128 + 63 + 3) < contexts[0].steps <= 193 * values + 65 * characters
+
+
+def test_a_wide_type_costs_what_is_in_the_data() -> None:
+    """Spec §15: a record with thousands of optional fields costs no more to decode than its value, in the order of
+    the type; a required field that is missing, or one too many, is still found."""
+    fields = ", ".join(f"f{i}?: Int" for i in range(3000))
+    s = compile_schema(f"type W = closed {{ a: Int, {fields}, z: Int }}\ntype A = Array W")
+    one = s["W"].parse("{ z: 1, f2000: 2, f7: 3, a: 4 }")
+    assert list(one) == ["a", "f7", "f2000", "z"]
+    assert s["W"].canonical(one) == "{a:4,f2000:2,f7:3,z:1}"
+    assert s["W"].from_json(s["W"].to_json(one)) == one
+    for text, code, path in (
+        ("{ a: 1, f1: 2 }", "missing-field", ()),
+        ("{ a: 1, z: 2, y: 3 }", "unknown-field", ("y",)),
+        ('{ z: 1, a: 1, f9: "x" }', "type-mismatch", ("f9",)),
+    ):
+        with pytest.raises(HausDecodeError) as e:
+            s["W"].parse(text)
+        assert (e.value.code, e.value.path) == (code, path)
+    with pytest.raises(HausEncodeError, match="missing field 'z'"):
+        s["W"].encode({"a": 1, "f1": 2})
+    with pytest.raises(HausEncodeError, match="unexpected field"):
+        s["W"].encode({"a": 1, "z": 2, "y": 3})
 
 
 # ── streams and codecs ───────────────────────────────────────

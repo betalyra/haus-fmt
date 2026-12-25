@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 import string
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Final, cast
 
 # ── character classes (inside `[…]`) ─────────────────────────
@@ -108,7 +108,11 @@ DECIMAL_ARRAY: Final = re.compile(rf"\[[ \t\n]*+({_DECIMAL}(?:[ \t\n]*+,[ \t\n]*
 ESCAPED: Final = re.compile(f'["\\\\{CONTROLS}{LINE_SEPARATORS}{BIDI}]')
 """What a written string can't hold raw (spec §11, §12): quote, backslash, controls, bidi controls
 and the line and paragraph separators."""
-SHORT_ESCAPES: Final = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+_ESCAPES: Final = {
+    chr(c): f"\\u{{{c:X}}}" for c in (*range(0x20), *range(0x7F, 0xA0), *range(0x2028, 0x202F), *range(0x2066, 0x206A))
+} | {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t"}
+"""How each of them is written: with the shortest escape, `\\u{…}` in uppercase hex if it has no other (spec §12)."""
+_EXTRA: Final = {c: len(escape) - 1 for c, escape in _ESCAPES.items()}
 
 
 Matcher = Callable[[str, int], "re.Match[str]"]
@@ -132,8 +136,7 @@ def is_bidi(c: str) -> bool:
 
 
 def _escape(m: re.Match[str]) -> str:
-    c = m[0]
-    return SHORT_ESCAPES.get(c) or f"\\u{{{ord(c):X}}}"
+    return _ESCAPES[m[0]]
 
 
 def quote(s: str) -> str:
@@ -141,6 +144,18 @@ def quote(s: str) -> str:
     if ESCAPED.search(s) is None:
         return f'"{s}"'
     return '"' + ESCAPED.sub(_escape, s) + '"'
+
+
+def quoted_length(s: str) -> int:
+    """`len(quote(s))`."""
+    if ESCAPED.search(s) is None:
+        return len(s) + 2
+    return len(s) + 2 + sum(map(_EXTRA.__getitem__, ESCAPED.findall(s)))
+
+
+def key_length(k: str) -> int:
+    """`len(key_text(k))`."""
+    return len(k) if BARE_KEY.fullmatch(k) else quoted_length(k)
 
 
 _UNSAFE: Final = re.compile(f"[{CONTROLS}\\u061c\\u200e\\u200f{LINE_SEPARATORS}{BIDI}\\ud800-\\udfff]")
@@ -174,14 +189,23 @@ def quote_for_message(text: str, most: int = MAX_QUOTED) -> str:
     # Every character shows as at least one: a longer text is cut, whatever is in it, and only its start is escaped.
     if len(text) <= most and len(escaped := escape_for_message(text)) <= most:
         return escaped
+    return _cut(map(escape_for_message, text[:most]), most)
+
+
+def _cut(pieces: Iterable[str], most: int) -> str:
     out: list[str] = []
     size = 0
-    for piece in map(escape_for_message, text[:most]):
+    for piece in pieces:
         if size + len(piece) > most - 1:
             break
         out.append(piece)
         size += len(piece)
     return "".join(out) + "…"
+
+
+def cut(key: str) -> str:
+    """The start of a key that is too long to show, escaped as in a canonical string, and a `…`."""
+    return _cut((quote(c)[1:-1] for c in key[:MAX_QUOTED]), MAX_QUOTED)
 
 
 def key_text(k: str) -> str:

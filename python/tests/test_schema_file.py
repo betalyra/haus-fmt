@@ -18,6 +18,7 @@ from haus.schema import (
     PositionalPayload,
     RecordType,
     ResolvedModule,
+    SchemaFile,
     Sources,
     Tagged,
     Unknown,
@@ -374,7 +375,31 @@ type Wrapped = < Some2 (Maybe Disc) | Res (Result Int32 Disc) >
     assert e.value.code == "no-json-form"
     # The cases of imported files are warned about in those files.
     resolver = MemoryResolver({"shapes": (text, None)})
-    assert parse_schema_file("import ./shapes (Shape)\ntype Root = Shape", resolver=resolver).warnings == ()
+    root = parse_schema_file("import ./shapes (Shape)\ntype Root = Shape", resolver=resolver)
+    assert (root.warnings, root.imported_warnings) == ((), {"app/shapes": f.warnings})
+
+
+def test_warnings_are_given_file_by_file_and_at_most_200_in_all() -> None:
+    """Spec §14: the first of the file a build starts from, then those of the files it imports, each at its place in
+    its own file; and how many more there are."""
+    a = "\n".join(f"@x type A{i} = Int" for i in range(150))
+    b = "import ./a (A0)\n" + "\n".join(f"@y type B{i} = A0" for i in range(30)) + "\n@deprecated type Old = Int"
+    quiet = "import ./b (Old)\ntype Quiet = Int"
+    resolver = MemoryResolver({"a": (a, None), "b": (b, None), "quiet": (quiet, None)})
+
+    def loaded(own: int) -> SchemaFile:
+        lines = "\n".join(f"@z type C{i} = Old" for i in range(own))
+        return parse_schema_file(f"import ./quiet (Quiet)\nimport ./b (Old)\n{lines}", resolver=resolver)
+
+    f = loaded(5)
+    assert [w.code for w in f.warnings] == ["unknown-attribute", "deprecated"] * 5
+    assert {id: len(ws) for id, ws in f.imported_warnings.items()} == {"app/a": 150, "app/b": 30}
+    assert [(w.line, w.column) for w in f.imported_warnings["app/b"][:2]] == [(2, 1), (3, 1)]
+    assert f.warnings_left_out == 0
+    f = loaded(20)
+    assert (len(f.warnings), sum(map(len, f.imported_warnings.values())), f.warnings_left_out) == (40, 160, 20)
+    f = loaded(110)
+    assert (len(f.warnings), f.imported_warnings, f.warnings_left_out) == (200, {}, 200)
 
 
 def test_unknown_attributes_are_accepted_as_they_are() -> None:

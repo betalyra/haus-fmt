@@ -40,11 +40,11 @@ def test_quoted_text_is_escaped_then_cut(text: str, shown: str) -> None:
     assert len(shown) <= MAX_QUOTED
 
 
-def checked(e: haus.HausError, name: str) -> None:
+def checked(e: haus.HausError, name: str, most: int = MAX_QUOTED) -> None:
     members = [e.reason, e.hint, e.expected or "", e.found or ""]
     for text in members:
         assert not RAW.search(text), (name, text)
-        assert LONG[: MAX_QUOTED + 1] not in text, (name, text)
+        assert "x" * (most + 1) not in text, (name, text)
     assert any("x" * 20 in text or "\\u{" in text for text in members), (name, "quotes nothing", members)
 
 
@@ -67,9 +67,9 @@ SCHEMAS = {
     "growing": f"type T{LONG} p{LONG} = < X (T{LONG} (Array p{LONG})) >",
     "growing together": f"type A{LONG} p = < X (B{LONG} (Array p)) >\ntype B{LONG} p = < Y (A{LONG} p) >",
     "a stream inside": f"type S{LONG} = Stream Int\ntype T = Array S{LONG}",
-    "module": f"import std/x{LONG} (A)\ntype T = Int",
-    "path": f"import ./x{LONG}/../x (A)\ntype T = Int",
-    "import": f"import ./x{LONG} (A)\ntype T = Int",
+    "module": f"import std/x{LONG * 2} (A)\ntype T = Int",
+    "path": f"import ./x{LONG * 2}/../x (A)\ntype T = Int",
+    "import": f"import ./x{LONG * 2} (A)\ntype T = Int",
     "std name": f"import std/time (X{LONG})\ntype T = Int",
     "std uuid name": f"import std/uuid (X{LONG})\ntype T = Int",
     "row": f"type T = {{ ...x{LONG} }}",
@@ -88,12 +88,12 @@ SCHEMAS = {
 def test_schema_errors(name: str) -> None:
     with pytest.raises(haus.HausSyntaxError) as e:
         compile_schema(SCHEMAS[name])
-    checked(e.value, name)
+    checked(e.value, name, 256 if name in ("module", "path", "import") else MAX_QUOTED)
 
 
 def test_schema_warnings() -> None:
     schema = compile_schema(f"""
-        @deprecated("{WRITTEN}{LONG}") type Old{LONG} = Int
+        @deprecated("use New") type Old{LONG} = Int
         @since{LONG} type T = < A{LONG} {{ _tag: Old{LONG} }} >
     """)
     kinds = {w.kind for w in schema.warnings}

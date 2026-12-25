@@ -11,12 +11,14 @@ from __future__ import annotations
 import os
 import sys
 import zipfile
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 import haus
-from haus import Sources, read_sources
+from haus import Sources, _packages, _resolve, read_sources
 from haus._resolve import FileResolver
 from haus.schema import (
     MAX_FOLDER_ENTRIES,
@@ -705,16 +707,39 @@ def test_each_directory_is_listed_once(tmp_path: Path, monkeypatch: pytest.Monke
         imports = "".join(f"import ./f{j} (U{j})\n" for j in range(i + 1, n))
         write(tmp_path / "lib" / f"f{i}.schema.haus", f"{imports}type U{i} = Int")
     listed: list[object] = []
-    real_listdir = os.listdir
+    real_scandir = os.scandir
 
-    def counting_listdir(path: int | str | os.PathLike[str] = ".") -> list[str]:
+    def counting_scandir(path: Any = ".") -> Any:
         listed.append(path)
-        return real_listdir(path)
+        return real_scandir(path)
 
-    monkeypatch.setattr(os, "listdir", counting_listdir)
+    monkeypatch.setattr(os, "scandir", counting_scandir)
     sources = read_sources(tmp_path / "app" / "f0.schema.haus", root="..")
     assert len(sources.files) > 800
     assert len(listed) == 3, listed  # app, lib and the root above them
+
+
+def test_the_limits_of_a_whole_build(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """spec §13.3: all the texts of a build together, and the entries of all the directories it lists."""
+    write(tmp_path / "a.schema.haus", "import ./b (B)\ntype A = { b: B }")
+    write(tmp_path / "b.schema.haus", "type B = Int")
+    size = sum((tmp_path / f).stat().st_size for f in ("a.schema.haus", "b.schema.haus"))
+    build = partial(load_schema, tmp_path / "a.schema.haus")
+    for total, entries in ((size, 2), (size - 1, 2), (size, 1)):
+        monkeypatch.setattr(_resolve, "MAX_TOTAL_SIZE", total)
+        monkeypatch.setattr(_resolve, "MAX_LISTED_ENTRIES", entries)
+        if (total, entries) == (size, 2):
+            assert "A" in build()
+            continue
+        with pytest.raises(HausSchemaFileError) as e:
+            build()
+        assert (e.value.code, e.value.line) == ("too-many-files", 1)
+    # Texts given as values count too.
+    monkeypatch.setattr(_packages, "MAX_TOTAL_SIZE", 40)
+    with pytest.raises(HausSchemaFileError) as e:
+        haus.compile("type A = Int //" + "é" * 13)
+    assert e.value.code == "too-many-files"
+    assert "A" in haus.compile("type A = Int //" + "é" * 12)
 
 
 def test_each_file_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

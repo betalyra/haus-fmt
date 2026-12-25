@@ -3,19 +3,20 @@
 Every text of test-suite/ (each `.haus` file, and each string in the suites' case files, most of them
 inputs) is read, formatted and written both ways in one process: with the native core, and with it
 switched off (`_accel.native` set to None). The results must be the same: the values (with their key
-order, the spelling of their numbers and the depth and size each container records), the errors
+order, the spelling of their numbers and the depth and length of each container), the errors
 (class, code, message, hint, expected, found, offset, line and column), and the text written, byte for
 byte. The whole test suite also runs both ways (`HAUS_PURE=1`, README.md).
 
 Decoding with a schema (`SchemaType.parse` and `decode`) is compared the same way on the schema suite
-(every input with every type of its schema, with several limits and step budgets) and the examples:
-the host values (their classes, dict key order, a secret's value, a float's bits) or the errors.
+(every input with every type of its schema, with several limits) and the examples: the host values
+(their classes, dict key order, a secret's value, a float's bits) or the errors.
 
 Skipped without the native core. `HAUS_EXPECT_NATIVE=1` (CI's native run) makes its absence a failure.
 """
 
 from __future__ import annotations
 
+import gc
 import os
 import struct
 import threading
@@ -41,7 +42,8 @@ from haus import (
     _decode,  # pyright: ignore[reportPrivateUsage]
 )
 from haus._parser import native_limits
-from haus._value import array_unchecked, depth_of, size_of, variant_unchecked
+from haus._rulelang import CompiledRule
+from haus._value import array_unchecked, measured, variant_unchecked
 from haus.schema import (
     Nothing,
     Schema,
@@ -85,7 +87,7 @@ def pure() -> Generator[None]:
 
 
 def shape(v: Value) -> object:
-    """Everything about a value: its class, parts in order, and the depth and size it records."""
+    """Everything about a value: its class, its parts in order, its depth and its length."""
     match v:
         case Number(text):
             return ("Number", text)
@@ -94,11 +96,11 @@ def shape(v: Value) -> object:
         case Bytes(data):
             return ("Bytes", data)
         case Array(items):
-            return ("Array", depth_of(v), size_of(v), tuple(shape(x) for x in items))
+            return ("Array", measured(v), tuple(shape(x) for x in items))
         case Record(fields):
-            return ("Record", depth_of(v), size_of(v), tuple((k, shape(x)) for k, x in fields.items()))
+            return ("Record", measured(v), tuple((k, shape(x)) for k, x in fields.items()))
         case Variant(tag, args):
-            return ("Variant", tag, depth_of(v), size_of(v), tuple(shape(x) for x in args))
+            return ("Variant", tag, measured(v), tuple(shape(x) for x in args))
 
 
 def outcome(f: Callable[..., object], args: tuple[object, ...], kwargs: dict[str, object]) -> object:
@@ -124,17 +126,21 @@ def same(f: Callable[..., object], /, *args: object, **kwargs: object) -> object
     return fast
 
 
-def stream_values(chunks: list[str] | list[bytes], max_value_length: int = haus.DEFAULT_MAX_VALUE_LENGTH) -> object:
-    return list(haus.parse_stream(chunks, max_value_length=max_value_length))
+def stream_values(chunks: list[str] | list[bytes], limits: Limits = haus.DEFAULT_LIMITS) -> object:
+    return list(haus.parse_stream(chunks, limits=limits))
 
 
 # ── the texts ──
 
 LIMITS = (
     haus.DEFAULT_LIMITS,
-    Limits(max_depth=3, max_number_length=8, max_exponent=20, max_string_length=6),
+    Limits(max_depth=3, max_number_length=8, max_exponent=20),
     Limits(max_depth=0),
-    Limits(max_depth=256, max_number_length=0, max_exponent=0, max_string_length=0),
+    Limits(max_depth=256, max_number_length=0, max_exponent=0),
+    Limits(max_text_length=40),
+    Limits(max_text_length=0),
+    # Beyond the numbers of the native core.
+    Limits(max_depth=256, max_number_length=1 << 70, max_exponent=1 << 70, max_text_length=1 << 70),
 )
 
 
@@ -251,7 +257,8 @@ def test_format(name: str) -> None:
             for stream in (False, True):
                 same(haus.format, text, style=style, stream=stream)
             same(haus.format, text.encode("utf-8", "surrogatepass"), style=style)
-            same(haus.format, text, style=style, limits=LIMITS[1])
+            for limits in LIMITS[1:]:
+                same(haus.format, text, style=style, limits=limits)
         for indent, width in ((0, 0), (4, 20), (1, 1000)):
             same(haus.format, text, indent=indent, width=width)
 
@@ -272,6 +279,7 @@ def test_write(name: str) -> None:
         for style in ("pretty", "compact", "minimised"):
             for stream in (False, True):
                 same(haus.stringify_all, values, style=style, stream=stream)
+                same(haus.stringify_all, values, style=style, stream=stream, limits=Limits(max_text_length=40))
             for indent, width in ((0, 0), (4, 20), (1, 1000)):
                 same(haus.stringify_all, values, style=style, indent=indent, width=width)
 
@@ -282,7 +290,7 @@ def test_stream(name: str) -> None:
     """Streams parse their values with the parser: whole, and split into pieces of 7 characters."""
     for text in texts_of(name):
         same(stream_values, [text])
-        same(stream_values, [text[i : i + 7] for i in range(0, len(text), 7)], max_value_length=50)
+        same(stream_values, [text[i : i + 7] for i in range(0, len(text), 7)], Limits(max_text_length=50))
 
 
 @needs_native
@@ -300,7 +308,7 @@ def test_the_native_core_does_the_work() -> None:
         assert values is not None, path
         for style in ("pretty", "compact", "minimised"):
             assert core.format(text, style, 2, 80, False, *args) is not None, path
-            assert core.stringify(tuple(values), style, 2, 80, False) is not None, path
+            assert core.stringify(tuple(values), style, 2, 80, False, 1 << 24, True) is not None, path
         assert core.has_comments(text, *args) is not None, path
         assert all(core.canonical(v) is not None for v in values), path
 
@@ -343,6 +351,31 @@ def test_changed_values_fall_back() -> None:
     r = Record({"a": Number("1")})
     object.__setattr__(r, "fields", {"a": Number("1")})  # a dict, not the read-only view
     same(haus.canonical, r)
+
+
+@needs_native
+def test_shapes_that_do_not_fit_the_value() -> None:
+    """The depth and length a value records, changed: anything but two whole numbers, too small and too large ones."""
+    for recorded in (
+        None,
+        (),
+        (1,),
+        (1, 2, 3),
+        ("1", 4),
+        (1, 4.0),
+        (1 << 70, 5),
+        (1, 1 << 70),
+        (1, -1),
+        (1, 4),
+        (~1, 4),
+    ):
+        a = Array([Number("1"), Number("2")])
+        object.__setattr__(a, "_shape", recorded)
+        for write in (haus.canonical, haus.stringify):
+            native = decoded(write, (a,), {})
+            with pure():
+                slow = decoded(write, (a,), {})
+            assert native == slow, recorded
 
 
 # ── decoding with a schema ──
@@ -423,14 +456,12 @@ SCHEMA_SUITE = SUITE / "schema"
 SCHEMAS = sorted(p.name.removesuffix(".schema.haus") for p in SCHEMA_SUITE.glob("*.schema.haus"))
 
 DECODE_LIMITS = (
-    Limits(max_depth=2, max_number_length=8, max_exponent=20, max_string_length=6),
+    Limits(max_depth=2, max_number_length=8, max_exponent=20),
     Limits(max_depth=0),
     Limits(max_depth=1),
-    Limits(max_nodes=0),
-    Limits(max_nodes=3),
+    Limits(max_text_length=12),
     Limits(max_depth=300),
 )
-STEPS = (0, 1, 2, 3, 5, 8, 13, 40)
 
 
 def schema_inputs(name: str) -> list[tuple[str, bool, Value]]:
@@ -450,8 +481,7 @@ def schema_inputs(name: str) -> list[tuple[str, bool, Value]]:
 
 
 def compare_type(t: SchemaType, value: Value, *, thorough: bool) -> None:
-    """`t.decode` and `t.parse` of a value, both ways, with the default limits; `thorough`: with other limits and
-    step budgets too."""
+    """`t.decode` and `t.parse` of a value, both ways, with the default limits; `thorough`: with other limits too."""
     with pure():
         texts = [haus.stringify(value), haus.stringify(value, style="pretty")]
     same_decoded(t.decode, value)
@@ -462,16 +492,13 @@ def compare_type(t: SchemaType, value: Value, *, thorough: bool) -> None:
     for limits in DECODE_LIMITS:
         same_decoded(t.decode, value, limits=limits)
         same_decoded(t.parse, texts[0], limits=limits)
-    for steps in STEPS:
-        same_decoded(t.decode, value, max_steps=steps)
-        same_decoded(t.parse, texts[0], max_steps=steps)
 
 
 @needs_native
 @pytest.mark.parametrize("name", SCHEMAS)
 def test_schema_decoding(name: str) -> None:
-    """Each input of the schema suite with its case's type, with several limits and step budgets, and with every
-    other type of its schema (but in many-types, which has 10,001)."""
+    """Each input of the schema suite with its case's type, with several limits, and with every other type
+    of its schema (but in many-types, which has 10,001)."""
     s = compile_schema((SCHEMA_SUITE / f"{name}.schema.haus").read_text("utf-8"))
     for type_name, _, value in schema_inputs(name):
         compare_type(s[type_name], value, thorough=True)
@@ -488,10 +515,10 @@ def native_decodes(t: SchemaType, value: Value) -> bool:
     if plan is None:
         return False
     limits = haus.DEFAULT_LIMITS
-    from_value = core.schema_decode(plan, value, limits.max_depth, limits.max_nodes, None)
+    from_value = core.schema_decode(plan, value, limits.max_depth)
     args = native_limits(limits)
     assert args is not None
-    from_text = core.schema_parse(plan, haus.stringify(value), *args, limits.max_nodes, None)
+    from_text = core.schema_parse(plan, haus.stringify(value), *args)
     return from_value is not None and from_text is not None
 
 
@@ -682,8 +709,8 @@ def test_numbers() -> None:
 
 
 @needs_native
-def test_step_budget_and_limits_at_their_edges() -> None:
-    """The step budget and the node and depth limits, one below, at and one above what a value needs."""
+def test_the_depth_limit_at_its_edges() -> None:
+    """One below, at and one above what a value needs."""
     s = compile_schema("type T = { a: Array (Maybe (Secret Int)), m: Map T, v?: < A T | B { x: T } | C > }")
     t = s["T"]
     text = (
@@ -691,49 +718,111 @@ def test_step_budget_and_limits_at_their_edges() -> None:
         " v: B { x: { a: [], m: {} } } }"
     )
     value = haus.parse(text)
-    for n in range(0, 60):
-        same_decoded(t.parse, text, max_steps=n)
-        same_decoded(t.decode, value, max_steps=n)
-    for n in range(0, 30):
-        same_decoded(t.parse, text, limits=Limits(max_nodes=n))
-        same_decoded(t.decode, value, limits=Limits(max_nodes=n))
     for d in range(0, 8):
         same_decoded(t.parse, text, limits=Limits(max_depth=d))
         same_decoded(t.decode, value, limits=Limits(max_depth=d))
-    # `T {}` at the deepest level is counted after the last check of the node limit (as the pure code counts).
-    e = compile_schema("type E = < T { } >")["E"]
-    for n in range(0, 3):
-        same_decoded(e.parse, "T {}", limits=Limits(max_nodes=n))
-        same_decoded(e.decode, haus.parse("T {}"), limits=Limits(max_nodes=n))
 
 
 @needs_native
-def test_string_limit_at_its_edges() -> None:
-    """The limit of each string, key, tag and byte string (native/src/string_limit.rs), one below, at and one above
-    their length, in a text longer than it: the Rust parser has a limit for a whole text only."""
+def test_the_text_limit_at_its_edges() -> None:
+    """The limit of a text and of formatted text, one below, at and one above their length in characters."""
     texts = (
         '["abcd", "ab"]',
-        r'["a\u{1F600}cd", "ab"]',
-        '{ héé1: 1, b: "é😀é😀" }',
-        "[Abcd, B { Abcd: 1 }, Efgh(1)]",
-        '[x"0a 0b", x"0a0b", x"0a \t"]',
-        '["x\\"0a0b0c0d", x""]',
+        '{ "h\u00e9\u00e91": 1, b: "\u00e9\U0001f600\u00e9\U0001f600" }',
+        '{ a: "\u2028", b: ["\u00e9\u202e"] }'.replace("\u202e", "\\u{202E}"),
+        '"\u00e9\\n\\n  \U0001f600\\u{85}", T { a: { b: [] } }, x"0a0b"',
         "[1234567, 1.5e3] // abcdefgh",
-        '{ s: "abcd" }, "abcdef"',
+        "[" + "T(1234567, [1, 2], ABC), " * 6 + "]",
+        "\ufeff[1]",
+        "",
     )
+    decoder = compile_schema("type T = Any")["T"]
     for text in texts:
-        for n in range(0, 9):
-            limits = Limits(max_string_length=n)
+        for n in range(len(text) - 2, len(text) + 3):
+            if n < 0:
+                continue
+            limits = Limits(max_text_length=n)
             same(haus.parse_all, text, limits=limits)
             same(haus.has_comments, text, limits=limits)
-            for style in ("pretty", "compact", "minimised"):
-                same(haus.format, text, style=style, limits=limits)
-            same_decoded(compile_schema("type T = Any")["T"].parse, text, limits=limits)
-    # A text longer than the Rust parser's own default, whose strings are within the limit, is read natively.
-    long = "[" + f'"{"a" * 1023}",' * (17 * 1024) + "]"
-    assert _accel.native is not None
-    native = _accel.native.parse(long, 256, 1000, 6144, haus.DEFAULT_LIMITS.max_string_length)
-    assert native is not None and len(native) == 1
+            same_decoded(decoder.parse, text, limits=limits)
+        values = haus.parse_all(text)
+        for stream in (False, True):
+            most = len(haus.stringify_all(values, stream=stream))
+            for n in range(most + 3):
+                limits = Limits(max_text_length=n)
+                same(haus.format, text, stream=stream, limits=limits)
+                same(haus.stringify_all, values, stream=stream, limits=limits)
+                for v in values:
+                    same(haus.stringify, v, limits=limits)
+
+
+@needs_native
+def test_the_steps_of_a_long_input() -> None:
+    """More steps than are allowed whatever the input: the input is counted, characters that take several bytes too."""
+    t = compile_schema(
+        'type Word = closed < Word String > by "test" where Word(s): len(s) < 90 ok Word("a") bad Word("{0}")\n'
+        "type T = { a: Array Word, m: Map Any, o: < Known > }".replace("{0}", "b" * 90)
+    )["T"]
+    word = "\u00e9\U0001f600x"
+    text = "{ a: [" + f'Word("{word * 9}"), ' * 200 + "], m: { " + f'"{word}": 1' + f' }}, o: Other("{word * 900}") }}'
+    same_decoded(t.parse, text)
+    value = haus.parse(text)
+    same_decoded(t.decode, value)
+    assert native_decodes(t, value)
+
+
+@needs_native
+def test_a_record_with_few_of_the_fields_its_type_lists() -> None:
+    """Optional fields that aren't there are not looked at; the order is the type's, and a missing field an error."""
+    listed = ", ".join(f"f{i}?: Int" for i in range(500))
+    s = compile_schema(f"type O = {{ {listed}, last: Int }}\ntype C = closed {{ first?: Int, {listed} }}")
+    for text in ("{ last: 1, f7: 2, f3: 1, x: 5 }", "{}", "{ f3: 1 }", "{ last: 1, f3: A }", "{ f9: 1, first: 2 }"):
+        for t in s.types.values():
+            same_decoded(t.parse, text)
+            same_decoded(t.decode, haus.parse(text))
+
+
+@needs_native
+def test_a_dict_changed_while_it_is_decoded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A rule's check is Python code, during which other code may run: here it empties the dict of the record (or map)
+    that is being decoded, reached past its read-only view. What was read before is used, and nothing that is gone."""
+    s = compile_schema(
+        'type A = closed < A String > by "test" where A(s): len(s) > 0 ok A("a") bad A("")\n'
+        "type R = { a: A, b: Array String, c: String, d: Any }\n"
+        "type M = Map A"
+    )
+    check = CompiledRule.run
+    emptied: list[dict[str, Value]] = []
+
+    def run(self: CompiledRule, value: object) -> int | str:
+        for fields in emptied:
+            fields.clear()
+        gc.collect()
+        return check(self, value)
+
+    monkeypatch.setattr(CompiledRule, "run", run)
+    for name, text in (
+        ("R", '{ a: A("x"), b: ["long text", "y"], c: "z", d: [1, 2] }'),
+        ("M", '{ k: A("x"), l: A("y") }'),
+    ):
+        for _ in range(20):
+            value = Record({k: Array(v.items) if type(v) is Array else v for k, v in haus.parse(text).fields.items()})  # type: ignore[union-attr]
+            emptied[:] = cast("list[dict[str, Value]]", gc.get_referents(value.fields))
+            core = _accel.native
+            assert core is not None
+            plan = _decode._native_plan(s[name]._node, core)  # pyright: ignore[reportPrivateUsage]
+            assert plan is not None
+            result = core.schema_decode(plan, value, 256)
+            assert not value.fields
+            if name == "R":
+                assert result == {
+                    "a": Tagged("A", ("x",)),
+                    "b": ("long text", "y"),
+                    "c": "z",
+                    "d": haus.parse("[1, 2]"),
+                }
+            else:
+                assert result == {"k": Tagged("A", ("x",))}
 
 
 @needs_native

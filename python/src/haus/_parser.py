@@ -24,20 +24,13 @@ import functools
 import re
 import sys
 from collections.abc import Iterator
-from dataclasses import dataclass
 from decimal import Context, Decimal
-from typing import Any, Final, Literal, Never, cast
+from typing import Any, Final, Never, cast
 
 from . import _accel
 from ._error_codes import ErrorCode
-from ._errors import (
-    NO_ROOM_TO_PARSE,
-    UNPAIRED_SURROGATE,
-    HausLimitsError,
-    HausSyntaxError,
-    needs_room,
-    unpaired_surrogate,
-)
+from ._errors import NO_ROOM_TO_PARSE, UNPAIRED_SURROGATE, HausSyntaxError, needs_room, unpaired_surrogate
+from ._limits import DEFAULT_LIMITS, UNLIMITED, Limits
 from ._scan import (
     BIN_LITERAL,
     BLANKS,
@@ -76,11 +69,6 @@ from ._scan import (
 )
 from ._steps import Later, Step, run
 from ._value import (
-    DEFAULT_MAX_DEPTH,
-    DEFAULT_MAX_EXPONENT,
-    DEFAULT_MAX_NODES,
-    DEFAULT_MAX_NUMBER_LENGTH,
-    DEFAULT_MAX_STRING_LENGTH,
     Bytes,
     Number,
     Record,
@@ -90,63 +78,15 @@ from ._value import (
     array_unchecked,
     bytes_unchecked,
     number_unchecked,
+    parsed_shape,
     record_unchecked,
     string_unchecked,
+    tag_unchecked,
     variant_unchecked,
 )
 
-MAX_SUPPORTED_DEPTH: Final = 512
-"""The deepest nesting this binding supports (spec §7): 512 levels.
-
-No path over a value needs Python's call stack for its nesting, and none changes Python's
-recursion limit, which is the application's: this many levels work from any caller that
-leaves 175 frames. A `max_depth` above it is rejected when the `Limits` are made.
-"""
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
-class Limits:
-    """Resource limits, enforced while parsing and reading JSON, and by the encoders with a schema (spec §7).
-
-    The constructors of values apply the defaults; the writers, the canonical form and hashing apply none,
-    as a value is within its limits once it exists (spec §11).
-
-    Raises `HausLimitsError` (a `ValueError`, code `unsupported-depth`) for a `max_depth` above
-    `MAX_SUPPORTED_DEPTH` (512), or not a whole number.
-    """
-
-    max_depth: int = DEFAULT_MAX_DEPTH
-    """Nesting depth of records, arrays and payloads: at most `MAX_SUPPORTED_DEPTH` (512)."""
-    max_number_length: int = DEFAULT_MAX_NUMBER_LENGTH
-    """Characters in one number literal, including sign, separators and exponent."""
-    max_exponent: int = DEFAULT_MAX_EXPONENT
-    """Largest absolute exponent: 6144 allows `1e6144` but not `1e6145`."""
-    max_string_length: int = DEFAULT_MAX_STRING_LENGTH
-    """Characters in one decoded string, record key or tag, or between the quotes of a byte string."""
-    max_nodes: int = DEFAULT_MAX_NODES
-    """The size of one top-level value (spec §7, "Size"): the value and every element, field value and
-    argument inside it, each as often as it is written. Applied by the encoders with a schema
-    (`too-many-nodes`), never by the parser; the constructors apply the default: a value built in code whose
-    parts share each other would otherwise expand without bound when written."""
-
-    def __post_init__(self) -> None:
-        depth = cast("object", self.max_depth)  # whatever the caller passed
-        if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
-            raise HausLimitsError(f"max_depth must be a whole number from 0 to {MAX_SUPPORTED_DEPTH}, not {depth!r}")
-        if depth > MAX_SUPPORTED_DEPTH:
-            raise HausLimitsError(
-                f"max_depth {depth} is above {MAX_SUPPORTED_DEPTH}, the deepest nesting this binding supports (spec §7)"
-            )
-
-
-DEFAULT_LIMITS = Limits()
-
-UNLIMITED = Limits(max_number_length=1 << 62, max_exponent=1 << 62)
-"""Limits that let `normalize_number` read any literal: for `Number`, which has none (spec §11).
-A parser with these very limits reads an exponent of any size, also beyond `max_exponent`."""
-
 NativeLimits = tuple[int, int, int, int]
-"""Limits as the native core takes them: depth, number length, exponent, string length."""
+"""Limits as the native core takes them: depth, number length, exponent, text length."""
 
 _WORD: Final = 2 * sys.maxsize + 1
 """The largest machine word: the largest length the native core takes. No text is that long."""
@@ -165,17 +105,22 @@ def native_limits(limits: Limits) -> NativeLimits | None:
         return _DEFAULT_NATIVE
     if limits.max_depth > NATIVE_MAX_DEPTH:
         return None
-    n, e, s = limits.max_number_length, limits.max_exponent, limits.max_string_length
-    if type(n) is not int or type(e) is not int or type(s) is not int or n < 0 or e < 0 or s < 0:
+    n, e, t = limits.max_number_length, limits.max_exponent, limits.max_text_length
+    if type(n) is not int or type(e) is not int or type(t) is not int or n < 0 or e < 0 or t < 0:
         return None
-    return limits.max_depth, min(n, _WORD), min(e, _U64), min(s, _WORD)
+    return limits.max_depth, min(n, _WORD), min(e, _U64), min(t, _WORD)
+
+
+def native_length(limit: int) -> int | None:
+    """A length limit alone, as `native_limits` gives them."""
+    return min(limit, _WORD) if type(limit) is int and limit >= 0 else None
 
 
 _DEFAULT_NATIVE: Final[NativeLimits] = (
     DEFAULT_LIMITS.max_depth,
     DEFAULT_LIMITS.max_number_length,
     DEFAULT_LIMITS.max_exponent,
-    DEFAULT_LIMITS.max_string_length,
+    DEFAULT_LIMITS.max_text_length,
 )
 
 
@@ -276,18 +221,44 @@ def _exceeds(digits: str, limit: int) -> bool:
     return len(significant) > len(str(limit)) or (significant != "" and int(significant) > limit)
 
 
+def decode_utf8(data: bytes, limits: Limits) -> str:
+    """The text of a file given as bytes. Bytes that aren't UTF-8 are `invalid-utf8`, unless more characters than the
+    text limit stand before them (spec §7.2)."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError as e:
+        at = e.start
+    text = data[:at].decode("utf-8")
+    check_text_length(text, len(text), limits)
+    raise HausSyntaxError.at(text, len(text), "invalid-utf8", "invalid UTF-8")
+
+
+def check_text_length(text: str, end: int, limits: Limits) -> None:
+    """`text-too-long`, at the first character counted, if there are more characters than the text limit before `end`;
+    a byte order mark at the start isn't one (spec §7.2)."""
+    limit = limits.max_text_length
+    if end > limit and end - (start := 1 if text.startswith("\ufeff") else 0) > limit:
+        raise HausSyntaxError.at(text, start, "text-too-long", f"text longer than {limit} characters")
+
+
 class Parser:
     """Recursive-descent parser over one complete text."""
 
-    __slots__ = ("depth", "directive", "last", "limits", "pos", "src")
+    __slots__ = ("counted", "depth", "directive", "last", "limits", "pos", "shape", "src")
 
-    def __init__(self, src: str, limits: Limits = DEFAULT_LIMITS, *, directive: bool = True) -> None:
-        """`directive`: the text starts the input, so `#haus` there is a version directive (spec §10)."""
+    def __init__(
+        self, src: str, limits: Limits = DEFAULT_LIMITS, *, directive: bool = True, counted: bool = False
+    ) -> None:
+        """`directive`: the text starts the input, so `#haus` there is a version directive (spec §10).
+        `counted`: the caller has checked the text's length (a stream reader, which counts it as it arrives)."""
         self.src = src
         self.limits = limits
         self.directive = directive
+        self.counted = counted
         self.pos = 0
         self.depth = 0
+        self.shape = parsed_shape(limits.max_depth, len(src))
+        """The depth and length that every container here records: the most they can be."""
         self.last: Value | None = None
         """The value just parsed in a list, record or file: what decides the error when no comma follows."""
 
@@ -295,11 +266,12 @@ class Parser:
     def parse_sequence(self) -> list[Value]:
         """A whole file: zero or more comma-separated values (spec §6).
 
-        Valid text is read by `_read_valid`, without recursion. Anything else is read again from the
-        start by recursive descent, which reports the error: it has every check and message.
+        The text is counted before it is parsed (spec §7.2). Valid text is read by `_read_valid`, without recursion.
+        Anything else is read again from the start by recursive descent, which reports the error: it has every check
+        and message.
 
         A `str` can hold a lone surrogate, which UTF-8 can't: text with one is `invalid-utf8` at the
-        first, before anything else, as bytes that aren't UTF-8 are (spec §4).
+        first, before the errors of parsing it, as bytes that aren't UTF-8 are (spec §4).
 
         With the native core (_accel.py), it reads the text first: the values if it is valid, and
         nothing else. Any text it doesn't return values for is read here, which reports the error.
@@ -308,8 +280,11 @@ class Parser:
             values = core.parse(self.src, *args)
             if values is not None:
                 return values
-        if (at := unpaired_surrogate(self.src)) is not None:
-            self._fail("invalid-utf8", UNPAIRED_SURROGATE, at)
+        surrogate = unpaired_surrogate(self.src)
+        if not self.counted:
+            check_text_length(self.src, len(self.src) if surrogate is None else surrogate, self.limits)
+        if surrogate is not None:
+            self._fail("invalid-utf8", UNPAIRED_SURROGATE, surrogate)
         try:
             return self._read_valid()
         except (_Reread, HausSyntaxError, IndexError):
@@ -360,10 +335,8 @@ class Parser:
         end = len(src)
         limits = self.limits
         max_depth = limits.max_depth
-        max_string = limits.max_string_length
         max_number = limits.max_number_length
-        # No word or string of a text that short can be over the string limit: runs needn't check.
-        runs = end <= max_string
+        shape = self.shape
         whitespace = match_whitespace
         separator = match_separator
         key_colon = KEY_COLON.match
@@ -391,11 +364,11 @@ class Parser:
             v: Value | None = None
             if key_next:
                 key_next = False
-                if runs:
-                    v, pos = self._scalar_fields(pos, stack[-1])
+                v, pos = self._scalar_fields(pos, stack[-1])
                 if v is None:
                     # ── a record key and its colon ──
-                    if (m := key_colon(src, pos)) is not None and len(key := m[1] or m[2]) <= max_string:
+                    if (m := key_colon(src, pos)) is not None:
+                        key = m[1] or m[2]
                         pos = m.end()
                     else:
                         key, pos = self._key_and_colon(pos)
@@ -404,16 +377,15 @@ class Parser:
                     stack[-1][3] = key
             elif item_next:
                 item_next = False
-                if runs:
-                    v, pos = self._scalar_items(pos, stack[-1][1])
+                v, pos = self._scalar_items(pos, stack[-1][1])
             if v is None:
                 # ── a value at pos ──
                 c = src[pos]
                 closer = ""
                 tag: str | None = None
                 if c == '"':
-                    if (m := plain_string(src, pos)) is not None and len(s := m[1]) <= max_string:
-                        v = string_unchecked(s)
+                    if (m := plain_string(src, pos)) is not None:
+                        v = string_unchecked(m[1])
                         pos = m.end()
                     else:
                         self.pos = pos
@@ -429,14 +401,13 @@ class Parser:
                         pos = self.pos
                 elif c in tag_start:
                     m = tag_word(src, pos)
-                    if len(tag := m[0]) > max_string:
-                        raise _Reread
+                    tag = m[0]
                     pos = m.end()
                     payload = blanks(src, pos).end()
                     if closer := _PAYLOAD_CLOSERS.get(src[payload : payload + 1], ""):
                         pos = payload
                     else:
-                        v = variant_unchecked(tag)
+                        v = tag_unchecked(tag)
                 elif c == "{":
                     closer = "}"
                 elif c == "[":
@@ -444,7 +415,7 @@ class Parser:
                         numbers = m[1].split(",")
                         if len(stack) >= max_depth or (len(m[1]) > max_number and max(map(len, numbers)) > max_number):
                             raise _Reread
-                        v = array_unchecked(tuple(map(number_unchecked, map(str.strip, numbers))))
+                        v = array_unchecked(tuple(map(number_unchecked, map(str.strip, numbers))), shape)
                         pos = m.end()
                     else:
                         closer = "]"
@@ -470,11 +441,11 @@ class Parser:
                         raise _Reread  # an empty payload
                     pos += 1
                     v = (
-                        array_unchecked(())
+                        array_unchecked((), shape)
                         if closer == "]"
-                        else record_unchecked({})
+                        else record_unchecked({}, shape)
                         if tag is None
-                        else variant_unchecked(tag, (record_unchecked({}),))
+                        else variant_unchecked(tag, (record_unchecked({}, shape),), shape)
                     )
             # ── a value v ends at pos: an item of the innermost container, or a top-level value ──
             while stack:
@@ -502,13 +473,13 @@ class Parser:
                 pos += 1
                 stack.pop()
                 if closer == "]":
-                    v = array_unchecked(tuple(items))
+                    v = array_unchecked(tuple(items), shape)
                 elif closer == ")":
-                    v = variant_unchecked(frame[2], tuple(items))
+                    v = variant_unchecked(frame[2], tuple(items), shape)
                 elif (tag := frame[2]) is None:
-                    v = record_unchecked(items)
+                    v = record_unchecked(items, shape)
                 else:
-                    v = variant_unchecked(tag, (record_unchecked(items),))
+                    v = variant_unchecked(tag, (record_unchecked(items, shape),), shape)
             else:
                 assert v is not None  # every way to here reads a value
                 values.append(v)
@@ -547,7 +518,7 @@ class Parser:
                 v = number_unchecked(n)
                 value_end = m.end(4)
             else:
-                v = variant_unchecked(m[5])
+                v = tag_unchecked(m[5])
                 value_end = m.end(5)
             pos = m.end()
             if not m[6] or src[pos] in RUN_STOP:
@@ -573,7 +544,7 @@ class Parser:
                 v = number_unchecked(n)
                 value_end = m.end(2)
             else:
-                v = variant_unchecked(m[3])
+                v = tag_unchecked(m[3])
                 value_end = m.end(3)
             pos = m.end()
             if not m[4] or src[pos] in RUN_STOP:
@@ -718,10 +689,10 @@ class Parser:
             if type(value) is Later:
                 value = yield value
             fields[key] = self.last = cast("Value", value)
-        return record_unchecked(fields)
+        return record_unchecked(fields, self.shape)
 
     def _array(self) -> Step[Value]:
-        return array_unchecked((yield Later(self._list("[", "]"))))
+        return array_unchecked((yield Later(self._list("[", "]"))), self.shape)
 
     def _list(self, open_: str, close: str) -> Step[tuple[Value, ...]]:
         items: list[Value] = []
@@ -740,7 +711,7 @@ class Parser:
             case '"':
                 return self._string()
             case c if c in KEY_START:
-                return self._checked_word(self._ident(), "key")
+                return self._ident()
             case c if c in TAG_START:
                 word = self._ident()
                 shown = quote_for_message(word)
@@ -757,7 +728,7 @@ class Parser:
                 )
 
     def _variant(self) -> Variant | Later:
-        tag = self._checked_word(self._ident(), "tag")
+        tag = self._ident()
         after_tag = self.pos
         # The payload must follow on the same line: only spaces and tabs in between.
         # Otherwise `Heartbeat⏎{ a: 1 }` with a forgotten comma would silently
@@ -770,7 +741,7 @@ class Parser:
                 return Later(self._record_payload(tag))
             case _:
                 self.pos = after_tag
-                return variant_unchecked(tag)
+                return tag_unchecked(tag)
 
     def _payload(self, tag: str) -> Step[Variant]:
         paren = self.pos
@@ -782,10 +753,10 @@ class Parser:
                 paren,
                 hint=f"Write {quote_for_message(tag)} without parentheses.",
             )
-        return variant_unchecked(tag, args)
+        return variant_unchecked(tag, args, self.shape)
 
     def _record_payload(self, tag: str) -> Step[Variant]:
-        return variant_unchecked(tag, ((yield Later(self._record())),))
+        return variant_unchecked(tag, ((yield Later(self._record())),), self.shape)
 
     # ── numbers ────────────────────────────────────────────────
 
@@ -825,10 +796,6 @@ class Parser:
         start = self.pos
         body = start + 2  # after x"
         end = _run(BYTES_RUN, self.src, body).end()
-        # The limit counts up to the last whole byte read, as in the reference.
-        limit = self.limits.max_string_length
-        if end - body > limit and len(self.src[body:end].rstrip(" \t")) > limit:
-            self._fail("string-too-long", f"byte string longer than {limit} characters", start)
         match self.src[end : end + 1]:
             case '"':
                 pass
@@ -879,7 +846,7 @@ class Parser:
                 case c:
                     self._fail(*_raw_character(c, "in string"), pos)
         self.pos = pos + 1
-        return self._checked("".join(out), start)
+        return "".join(out)
 
     def _escape(self, at: int) -> tuple[str, int]:
         """At a backslash: the escaped text and the position after the escape."""
@@ -933,7 +900,7 @@ class Parser:
             else:
                 self._fail("block-string-indent", 'line is indented less than the closing """', line_start)
         self.pos = close + 3
-        return string_unchecked(self._checked("\n".join(out), start))
+        return string_unchecked("\n".join(out))
 
     def _block_line(self, start: int, end: int) -> str:
         """One block string line without its indentation, escapes decoded."""
@@ -950,21 +917,6 @@ class Parser:
                 self._fail(*_raw_character(src[pos], "in block string"), pos)
             text, pos = self._escape(pos)
             out.append(text)
-
-    def _checked_word(self, word: str, what: Literal["key", "tag"]) -> str:
-        """A record key or tag just read (spec §7: the string limit counts them too); the error is at its start."""
-        if len(word) > self.limits.max_string_length:
-            self._fail(
-                "key-too-long" if what == "key" else "tag-too-long",
-                f"{what} longer than {self.limits.max_string_length} characters",
-                self.pos - len(word),
-            )
-        return word
-
-    def _checked(self, s: str, start: int) -> str:
-        if len(s) > self.limits.max_string_length:
-            self._fail("string-too-long", f"string longer than {self.limits.max_string_length} characters", start)
-        return s
 
     # ── trivia ─────────────────────────────────────────────────
 
