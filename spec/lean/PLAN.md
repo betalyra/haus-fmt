@@ -492,16 +492,26 @@ about the function that runs:
    most 3 times; `scc` `2 (n + e)` rounds; `expand` one round for each node of
    a charged instance; `valueOf` one for each charged node; no loop ends by
    its fuel (`outOfFuel` is unreachable).
-2. **C2, counts.** `scopePat`'s `nodes`, `positions`, `runs` are those of the
-   expansion of §5.5 (`buildPat`'s core: `positions = sets.length`,
-   `runs = Σ` of the sets' lengths).
-3. **C3, matching.** For an unambiguous core, `Matcher.run` finds the captures
-   `Auto.run` finds, and its steps are at most `2 · width · |text|`: the states
-   live after a text are pairwise co-live (`MReach`), so a clique, and a
-   clique is at most `degeneracy1`.
+2. **C2, counts** ✅ (`Compiled/Proofs/Counts.lean`, `Runs.lean`,
+   `FileCounts.lean`, `Expansion.lean`). `loadRules_counts`: every use of a
+   file whose rules load has `N`, `P` and `R` of its expansion; `use_counts`
+   for one use, `buildPat_same` for the readings of the core that is built.
+3. **C3, matching** ✅ (`Compiled/Proofs/Width.lean`, `CoLive.lean`,
+   `Matching.lean`). `run_eq_auto`, `run_live_le`, `run_steps_le`,
+   `patAuto_width`, for every pattern that `patAuto` accepts.
 4. **C4, programs.** The value of a clause's program at a condition's root is
    `evalExpr` of the condition with calls inlined, and `Prog.unfit = none`
    exactly when `ivOf` accepts it; so `load_intsFit` moves over.
+   **Both are false today.** Number literals are one value when their values
+   are equal (`rules.md` §7.2), so `1.0` and `1` are, but `Prog.num` gives
+   the shared value the integer 0 and no interval when `1.0` is written
+   first. In `type T = < P Decimal String >` with
+   `P(d, s): d > 1.0 and len(s) > 1`, the value `P(2, "a")` is accepted,
+   and with `P(d, n): d > 1.0 and n + 1 > n` on an `Int64` the schema loads,
+   though `n + 1` may not fit 64 bits; with `d > 1` it is `rule-invalid`.
+   The repair: an integral literal gets its integer and its interval however
+   it is written (`DNum.top ≥` the number of its digits), so that both
+   spellings make the same `VInfo`.
 5. **C5, check.** `decode` on a schema that loaded never gives `step-budget`,
    and `steps ≤ 257 · values + 65 · characters`.
 6. **C6, order.** `load`'s cost is the same for any order of the units and of

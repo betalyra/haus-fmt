@@ -120,3 +120,6 @@ import Haus.Packages.Compile
 import Haus.RuleLang.Proofs
 import Haus.Compiled.Runner
 import Haus.Compiled.Proofs
+import Haus.Compiled.Proofs.Matching
+import Haus.Compiled.Proofs.FileCounts
+import Haus.Compiled.Proofs.Expansion

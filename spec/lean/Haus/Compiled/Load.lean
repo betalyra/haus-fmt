@@ -65,6 +65,76 @@ def stepsOk (T : Types) (own : Own) (uuid : Nat) (r : TRule) (off : Nat) : RM Un
     if totalSteps own uuid a > maxSteps then
       tooLarge T.defs[r.d]!.unit off s!"more than {maxSteps} steps for each character of an argument, all the rules that read it together"
 
+/-- What the definitions of a file have given so far. Each part is held once, so that adding to it copies nothing. -/
+structure Defined where
+  names : Std.HashMap String Entry := {}
+  fns : Std.HashMap String Nat := {}
+  defs : Array PDef := #[]
+  taken : Std.HashSet String := {}
+  rules : Array TRule := #[]
+  pats : Array (String × Use) := #[]
+  own : Own := {}
+
+/-- The name of a definition that isn't a type, and its place. -/
+def Def.named : Def → Option (String × Nat)
+  | .chars n off _ | .fn n off _ _ | .pat n off _ _ => some (n, off)
+  | .type _ => none
+
+/-- A type of the file `u`, its `k`-th definition: its rule, if it has one, checked and loaded. -/
+def loadTypeRule (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+    (ids : Std.HashMap Nat Nat) (k : Nat) (d : TypeDef) (st : Defined) : RM Defined := do
+  if skip.contains k then
+    if d.rule.isSome || (file.defs[:k].any fun | .type e => e.name == d.name | _ => false) then
+      badRule u d.off s!"the type {msgText d.name} is defined twice, or reaches a type the file doesn't define"
+  match d.rule with
+  | none => return st
+  | some r =>
+    let some id := ids.get? k | badRule u d.off "the type isn't resolved"
+    let { names, fns, defs, taken, rules, pats, own } := st
+    let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
+    let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) a.steps else own) own
+    stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
+    -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
+    let closed := T.closed[id]!
+    for e in r.examples do
+      tick
+      match decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {} with
+      | .ok _ _ => pure ()
+      | .error x _ => badRule u e.off s!"an example that is no value of the type: {x.reason} at {x.place}"
+    return { names, fns, defs, taken, rules := rules.push { R with sets := #[] }, pats, own }
+
+/-- One definition of the file `u`, its `k`-th, in its steps (rules.md §8.2). -/
+def loadDef (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+    (ids : Std.HashMap Nat Nat) (k : Nat) (d : Def) (st : Defined) : RM Defined := do
+  match d with
+  | .chars n off items =>
+    let { names, fns, defs, taken, rules, pats, own } := st
+    let s ← loadChars { unit := u, names, fns, pats := defs } items off
+    return { names := names.insert n (charsEntry s), fns, defs, taken, rules, pats, own }
+  | .fn n off params body =>
+    let { names, fns, defs, taken, rules, pats, own } := st
+    let i ← loadFn { unit := u, names, fns, pats := defs } n off params body
+    return { names, fns := fns.insert n i, defs, taken, rules, pats, own }
+  | .pat n off body conds =>
+    let { names, fns, defs, taken, rules, pats, own } := st
+    let (P, use) ← loadPat { unit := u, names, fns, pats := defs } off body conds
+    return { names := names.insert n (.pat defs.size), fns, defs := defs.push P, taken, rules, pats := pats.push (n, use), own }
+  | .type d => loadTypeRule T std u file skip ids k d st
+
+/-- The definitions of the file `u` from the `k`-th on, in source order. -/
+def loadDefs (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
+    (ids : Std.HashMap Nat Nat) : List Def → Nat → Defined → RM Defined
+  | [], _, st => return st
+  | d :: ds, k, st => do
+    tick
+    let { names, fns, defs, taken, rules, pats, own } := st
+    let (twice, taken) := match d.named with
+      | some (n, _) => (taken.contains n, taken.insert n)
+      | none => (false, taken)
+    if let some (n, off) := d.named then need (!twice) u off s!"{n} is defined twice"
+    let st ← loadDef T std u file skip ids k d { names, fns, defs, taken, rules, pats, own }
+    loadDefs T std u file skip ids ds (k + 1) st
+
 /--
 The rules of the file `u`: its definitions in source order, each in its
 steps (rules.md §8.2), then the functions nothing calls (§8.1). `ids` gives
@@ -72,52 +142,7 @@ the definition of each type of the file by its place.
 -/
 def loadRules (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) (own : Own) : RM (Array TRule × Array (String × Use) × Own) := do
-  -- What is defined so far; each is held once, so that adding to it copies nothing.
-  let mut names : Std.HashMap String Entry := {}
-  let mut fns : Std.HashMap String Nat := {}
-  let mut defs : Array PDef := #[]
-  let mut taken : Std.HashSet String := {}
-  let mut rules : Array TRule := #[]
-  let mut pats : Array (String × Use) := #[]
-  let mut own := own
-  for h : k in [0:file.defs.size] do
-    tick
-    let name := match file.defs[k] with
-      | .chars n off _ | .fn n off _ _ | .pat n off _ _ => some (n, off)
-      | .type _ => none
-    if let some (n, off) := name then
-      let twice := taken.contains n
-      taken := taken.insert n
-      need (!twice) u off s!"{n} is defined twice"
-    match file.defs[k] with
-    | .chars n off items =>
-      let s ← loadChars { unit := u, names, fns, pats := defs } items off
-      names := names.insert n (charsEntry s)
-    | .fn n off params body =>
-      let i ← loadFn { unit := u, names, fns, pats := defs } n off params body
-      fns := fns.insert n i
-    | .pat n off body conds =>
-      let (P, use) ← loadPat { unit := u, names, fns, pats := defs } off body conds
-      pats := pats.push (n, use)
-      names := names.insert n (.pat defs.size)
-      defs := defs.push P
-    | .type d =>
-      if skip.contains k then
-        if d.rule.isSome || (file.defs[:k].any fun | .type e => e.name == d.name | _ => false) then
-          badRule u d.off s!"the type {msgText d.name} is defined twice, or reaches a type the file doesn't define"
-      let some r := d.rule | continue
-      let some id := ids.get? k | badRule u d.off "the type isn't resolved"
-      let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
-      for a in R.args do if a.steps > 0 then own := own.insert (id, a.path) a.steps
-      stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
-      -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
-      let closed := T.closed[id]!
-      for e in r.examples do
-        tick
-        match decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {} with
-        | .ok _ _ => pure ()
-        | .error x _ => badRule u e.off s!"an example that is no value of the type: {x.reason} at {x.place}"
-      rules := rules.push { R with sets := #[] }
+  let { rules, pats, own, .. } ← loadDefs T std u file skip ids file.defs.toList 0 { own }
   let st := (← get).data
   for F in st.fns do
     if !F.called then badRule u F.off s!"the function {F.name} is never called"

@@ -132,7 +132,7 @@ def seqC : Core → Core → Core
   | a, .eps => a
   | a, b => .seq a b
 
-/-- The parts `cs[lo], …, cs[hi-1]` one after the other, as a balanced tree. -/
+/-- The parts `cs[lo], …, cs[hi-1]` one after the other, as a balanced tree; `hi - lo` rounds are enough. -/
 def seqTree (cs : Array Core) : Nat → Nat → Nat → Core
   | 0, _, _ => .eps
   | f + 1, lo, hi =>
@@ -140,7 +140,7 @@ def seqTree (cs : Array Core) : Nat → Nat → Nat → Core
     else if hi == lo + 1 then cs[lo]!
     else let mid := (lo + hi) / 2; seqC (seqTree cs f lo mid) (seqTree cs f mid hi)
 
-def seqsC (cs : Array Core) : Core := seqTree cs 64 0 cs.size
+def seqsC (cs : Array Core) : Core := seqTree cs cs.size 0 cs.size
 
 def altTree (cs : Array Core) : Nat → Nat → Nat → Core
   | 0, _, _ => .eps
@@ -152,7 +152,7 @@ def altTree (cs : Array Core) : Nat → Nat → Nat → Core
       | .eps, .eps => .eps
       | a, b => .alt a b
 
-def altsC (cs : Array Core) : Core := altTree cs 64 0 cs.size
+def altsC (cs : Array Core) : Core := altTree cs cs.size 0 cs.size
 
 def optC : Core → Core
   | .eps => .eps
@@ -161,7 +161,7 @@ def starC : Core → Core
   | .eps => .eps
   | a => .star a
 
-/-- `n` copies of `p`, halved: `p*n` has the depth of `p` and `log n` levels more. -/
+/-- `n` copies of `p`, halved: `p*n` has the depth of `p` and `log n` levels more; `n` rounds are enough. -/
 def copiesC (p : Core) : Nat → Nat → Core
   | 0, _ => .eps
   | f + 1, n =>
@@ -178,8 +178,8 @@ def countC (p : Core) (lo : Nat) (hi : Option Nat) : Core :=
   match p with
   | .eps => .eps
   | p => match hi with
-    | some hi => seqC (copiesC p 64 lo) (upToC p (hi - lo))
-    | none => seqC (copiesC p 64 lo) (starC p)
+    | some hi => seqC (copiesC p lo lo) (upToC p (hi - lo))
+    | none => seqC (copiesC p lo lo) (starC p)
 
 def litC (s : String) : Core := seqsC (s.toList.toArray.map fun c => .sym 0 [(c.toNat, c.toNat)])
 
@@ -218,6 +218,40 @@ theorem pairSearch_fst (A : Auto) : (pairSearch A).1 = A.masked := by
   rw [Auto.masked_eq_fast]
   exact pairsGo_fst A _ _ _
 
+/-- Whether `x` and `y` are different and joined, in the table `adj` of a graph on `n` vertices. -/
+def joined (n : Nat) (adj : Array Bool) (x y : Nat) : Bool := x != y && adj.getD (x * n + y) false
+
+/-- `x` is taken away: if `y` is left and its neighbour, `y` has one neighbour fewer, and goes to the bucket for that. -/
+def lowerOne (n : Nat) (adj : Array Bool) (gone : Array Bool) (x : Nat) :
+    Array Nat × Array (List Nat) → Nat → Array Nat × Array (List Nat)
+  | (deg, buckets), y =>
+    if joined n adj x y && !gone.getD y true then
+      let k := deg.getD y 0 - 1
+      (deg.set! y k, buckets.modify k (y :: ·))
+    else (deg, buckets)
+
+/--
+The rounds of `degeneracy1`: `deg` the neighbours left of each vertex,
+`buckets` the vertices waiting by that number, `gone` those taken away,
+`left` how many aren't, `most` the largest number met, `b` the bucket looked
+at. A round empties a place of a bucket or goes to the next one; taking a
+vertex away can move `b` back by one.
+-/
+def peelGo (n : Nat) (adj : Array Bool) (vs : List Nat) :
+    Nat → Array Nat → Array (List Nat) → Array Bool → Nat → Nat → Nat → Nat
+  | 0, _, _, _, _, most, _ => most
+  | fuel + 1, deg, buckets, gone, left, most, b =>
+    if left == 0 then most
+    else match buckets.getD b [] with
+      | [] => peelGo n adj vs fuel deg buckets gone left most (b + 1)
+      | x :: rest =>
+        let buckets := buckets.set! b rest
+        if gone.getD x true || deg.getD x 0 != b then peelGo n adj vs fuel deg buckets gone left most b
+        else
+          let gone := gone.set! x true
+          let (deg, buckets) := vs.foldl (lowerOne n adj gone x) (deg, buckets)
+          peelGo n adj vs fuel deg buckets gone (left - 1) (max most b) (b - 1)
+
 /--
 The degeneracy plus one of a graph on `n` vertices, `adj` its symmetric
 table: the vertex with the fewest neighbours left is taken away again and
@@ -225,37 +259,11 @@ again; the largest number met, plus one (rules.md §7.5). Vertices wait in
 buckets by their number of neighbours; one whose number has fallen since is
 skipped in its old bucket.
 -/
-def degeneracy1 (n : Nat) (adj : Array Bool) : Nat := Id.run do
-  let mut deg : Array Nat := Array.mkEmpty n
-  for x in [0:n] do
-    let mut k := 0
-    for y in [0:n] do
-      if x != y && adj[x * n + y]! then k := k + 1
-    deg := deg.push k
-  let mut buckets : Array (List Nat) := Array.replicate (n + 1) []
-  for x in [0:n] do buckets := buckets.modify deg[x]! (x :: ·)
-  let mut gone : Array Bool := Array.replicate n false
-  let mut left := n
-  let mut most := 0
-  let mut b := 0
-  -- Each round empties a place of a bucket or goes to the next one; a vertex removed can move `b` back by one.
-  for _ in [0 : 3 * n + n * n + 2] do
-    if left == 0 then break
-    match buckets[b]! with
-    | [] => b := b + 1
-    | x :: rest =>
-      buckets := buckets.set! b rest
-      if gone[x]! || deg[x]! != b then continue
-      gone := gone.set! x true
-      left := left - 1
-      most := max most b
-      for y in [0:n] do
-        if x != y && adj[x * n + y]! && !gone[y]! then
-          let k := deg[y]! - 1
-          deg := deg.set! y k
-          buckets := buckets.modify k (y :: ·)
-      b := b - 1
-  return most + 1
+def degeneracy1 (n : Nat) (adj : Array Bool) : Nat :=
+  let vs := List.range n
+  let deg := (Array.range n).map fun x => vs.countP (joined n adj x)
+  let buckets := vs.foldl (fun (bs : Array (List Nat)) x => bs.modify (deg.getD x 0) (x :: ·)) (Array.replicate (n + 1) [])
+  peelGo n adj vs (3 * n + n * n + 2) deg buckets (Array.replicate n false) n 0 0 + 1
 
 #guard degeneracy1 0 #[] == 1
 #guard degeneracy1 3 #[true, true, false, true, true, true, false, true, true] == 2
@@ -279,7 +287,7 @@ def toList : Runs → List (Nat × Nat × Nat × List Nat)
   | leaf => []
   | node l lo hi q g _ r => l.toList ++ (lo, hi, q, g) :: r.toList
 
-/-- The tree of `rs[lo..hi)`. -/
+/-- The tree of `rs[lo..hi)`; `hi - lo` rounds are enough. -/
 def build (rs : Array (Nat × Nat × Nat × List Nat)) : Nat → Nat → Nat → Runs
   | 0, _, _ => leaf
   | f + 1, lo, hi =>
@@ -340,7 +348,7 @@ end Runs
 def runsOf (A : Auto) (out : List (Nat × List Nat)) : Runs :=
   let rs := (out.flatMap fun (q, g) => (A.sets.getD q []).map fun (lo, hi) => (lo, hi, q, g))
   let rs := (rs.mergeSort fun a b => a.1 ≤ b.1).toArray
-  Runs.build rs 64 0 rs.size
+  Runs.build rs rs.size 0 rs.size
 
 /-- The automaton as matching uses it. State 0 is the start, `p + 1` position `p`. -/
 structure Matcher where
@@ -351,18 +359,21 @@ structure Matcher where
   tags : Nat
   deriving Inhabited
 
-def Matcher.make (A : Auto) (tags : Nat) : Matcher := Id.run do
-  let mut shared : Std.HashMap (List (Nat × List Nat)) (Thunk Runs) := {}
-  let mut next : Array (Thunk Runs) := Array.mkEmpty (A.size + 1)
-  for s in [0 : A.size + 1] do
-    let out := A.out (Auto.unNum s)
-    match shared.get? out with
-    | some r => next := next.push r
-    | none =>
-      let r := Thunk.mk fun _ => runsOf A out
-      shared := shared.insert out r
-      next := next.push r
-  return { next, tags, final := (Array.range (A.size + 1)).map fun s => (A.finals (Auto.unNum s)).head? }
+/-- The next state's runs: those made for a state with the same targets, or new ones. -/
+def Matcher.share (A : Auto) (st : Std.HashMap (List (Nat × List Nat)) (Thunk Runs) × Array (Thunk Runs)) (s : Nat) :
+    Std.HashMap (List (Nat × List Nat)) (Thunk Runs) × Array (Thunk Runs) :=
+  let (shared, next) := st
+  let out := A.out (Auto.unNum s)
+  match shared.get? out with
+  | some r => (shared, next.push r)
+  | none =>
+    let r := Thunk.mk fun _ => runsOf A out
+    (shared.insert out r, next.push r)
+
+def Matcher.make (A : Auto) (tags : Nat) : Matcher :=
+  { next := ((List.range (A.size + 1)).foldl (Matcher.share A) ({}, Array.mkEmpty (A.size + 1))).2
+    final := (Array.range (A.size + 1)).map fun s => (A.finals (Auto.unNum s)).head?
+    tags }
 
 namespace Matcher
 

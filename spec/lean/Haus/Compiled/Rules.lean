@@ -207,14 +207,84 @@ def Env.find? (env : Env) (n : String) : Option Entry :=
   | none => env.names.get? n
 
 /--
-Scope and kinds of a pattern (rules.md §8.2): its names, ranges, counts and
-captures, `bound` the names bound before. Its facts, its captures in source
-order, and the set of names bound after it.
+The facts of a node, from those of the nodes before it (rules.md §7.3). A
+name that isn't defined and a part that isn't there count nothing:
+`scopeNode` rejects the one, and the reader never writes the other.
 -/
-def scopePat (env : Env) (p : Pat) (bound : Std.HashSet String) (off : Nat) : RM (Array PFacts × Array Cap × Std.HashSet String) := do
+def nodeFacts (env : Env) (facts : Array PFacts) : PNode → PFacts
+  | .lit s =>
+    let n := s.length
+    { PFacts.unit with nodes := sat (1 + n), positions := sat n, runs := sat n, nullable := n == 0,
+                       digits := s.toList.all isDigit, longest := some n, bound := some n }
+  | .range a b => PFacts.one 1 ((runOf a b).any fun (x, y) => 48 ≤ x && y ≤ 57)
+  | .name n => match env.find? n with
+    | some (.chars _ runs digits) => PFacts.one (sat runs) digits
+    | some (.pat q) => env.pats[q]!.facts
+    | none => default
+  | .group a => facts[a]!
+  | .opt a => facts[a]!.opt
+  | .star a => facts[a]!.star
+  | .count a lo hi => facts[a]!.count lo hi
+  | .seq as =>
+    let f := as.foldl (fun (f : PFacts) a => f.seq facts[a]!) PFacts.unit
+    { f with nodes := sat (f.nodes + 1) }
+  | .alt as =>
+    let f : PFacts := match as.toList with
+      | [] => default
+      | a :: as => as.foldl (fun (f : PFacts) a => f.alt facts[a]!) facts[a]!
+    { f with nodes := sat (f.nodes + 1) }
+  | .cap _ a r =>
+    let f := facts[a]!
+    { f with nodes := sat (f.nodes + 1), tagged := true, tags := sat (f.tags + 1),
+             ops := sat (f.ops + 1 + (if r.isSome then 1 else 0)) }
+
+/--
+Scope and kinds of the node `i`: `rep` and `opt` say whether it stands in a
+repetition, and in an option or alternative; `facts` are those of the nodes
+before it. The captures and the names bound, those of the node added.
+-/
+def scopeNode (env : Env) (rep opt : Array Bool) (off : Nat) (facts : Array PFacts) (caps : Array Cap)
+    (bound : Std.HashSet String) (i : Nat) (n : PNode) : RM (Array Cap × Std.HashSet String) := do
   let bad {α : Type} (reason : String) : RM α := badRule env.unit off reason
   let need (b : Bool) (reason : String) : RM Unit := if b then pure () else bad reason
-  -- From the whole to its parts: what stands in a repetition, and in an option or alternative.
+  match n with
+  | .lit s => tick s.length; return (caps, bound)
+  | .range a b =>
+    need (runOf a b).isSome s!"\"{msgText a}\"..\"{msgText b}\" is not a range of one kind, in order"
+    return (caps, bound)
+  | .name n => match env.find? n with
+    | some (.chars _ _ _) => return (caps, bound)
+    | some (.pat q) =>
+      need (!(rep[i]! && env.pats[q]!.facts.tagged)) s!"{n} has captures or conditions and stands in a repetition"
+      return (caps, bound)
+    | none => bad s!"{n} is no character set or pattern defined before"
+  | .group _ | .opt _ | .star _ | .seq _ | .alt _ => return (caps, bound)
+  | .count _ lo hi =>
+    need (hi.all (lo ≤ ·)) "a count whose end is below its start"
+    return (caps, bound)
+  | .cap x a r =>
+    need (!rep[i]!) s!"the capture {x} stands in a repetition"
+    need (!bound.contains x) s!"{x} is bound twice"
+    let bound := bound.insert x
+    let f := facts[a]!
+    let range ← match r with
+      | none => pure none
+      | some (lo, hi) => do
+        need f.digits s!"the integer capture {x} reads more than digits"
+        need (!f.nullable) s!"the integer capture {x} can be empty"
+        let one (e : Exp) : RM End := do
+          let (body, weight) ← resolveExp { slots := {}, fns := env.fns } e env.unit off
+          let (k, free) ← kindOf body #[] env.unit off
+          need (k == .int) s!"the range of {x} isn't two integers"
+          return { body, free, weight }
+        let lo ← one lo
+        let hi ← one hi
+        pure (some (lo, hi))
+    let long := r.isSome && !(f.longest.any (· ≤ maxDigits))
+    return (caps.push { name := x, node := i, present := !opt[i]!, range, long }, bound)
+
+/-- From the whole to its parts: the nodes that stand in a repetition, and those in an option or alternative. -/
+def scopeMarks (p : Pat) : RM (Array Bool × Array Bool) := do
   let mut rep : Array Bool := Array.replicate p.size false
   let mut opt : Array Bool := Array.replicate p.size false
   for k in [0:p.size] do
@@ -230,63 +300,26 @@ def scopePat (env : Env) (p : Pat) (bound : Std.HashSet String) (off : Nat) : RM
       | .star a | .count a _ _ => mark (rep, opt) a true true
       | .seq as => as.foldl (fun st a => mark st a r o) (rep, opt)
       | .alt as => as.foldl (fun st a => mark st a r true) (rep, opt)
-  let mut bound := bound
-  let mut facts : Array PFacts := Array.mkEmpty p.size
-  let mut caps : Array Cap := #[]
-  for h : i in [0:p.size] do
-    tick
-    let f ← match p[i] with
-      | .lit s => do
-        let n := s.length
-        tick n
-        pure { PFacts.unit with nodes := 1 + n, positions := n, runs := n, nullable := n == 0, digits := s.toList.all isDigit,
-                                longest := some n, bound := some n }
-      | .range a b => match runOf a b with
-        | some (x, y) => pure (PFacts.one 1 (48 ≤ x && y ≤ 57))
-        | none => bad s!"\"{msgText a}\"..\"{msgText b}\" is not a range of one kind, in order"
-      | .name n => match env.find? n with
-        | some (.chars _ runs digits) => pure (PFacts.one runs digits)
-        | some (.pat q) => do
-          let f := env.pats[q]!.facts
-          need (!(rep[i]! && f.tagged)) s!"{n} has captures or conditions and stands in a repetition"
-          pure f
-        | none => bad s!"{n} is no character set or pattern defined before"
-      | .group a => pure facts[a]!
-      | .opt a => pure facts[a]!.opt
-      | .star a => pure facts[a]!.star
-      | .count a lo hi => do
-        need (hi.all (lo ≤ ·)) "a count whose end is below its start"
-        pure (facts[a]!.count lo hi)
-      | .seq as =>
-        let f := as.foldl (fun f a => f.seq facts[a]!) PFacts.unit
-        pure { f with nodes := sat (f.nodes + 1) }
-      | .alt as =>
-        let f := as[1:].foldl (fun f a => f.alt facts[a]!) facts[as[0]!]!
-        pure { f with nodes := sat (f.nodes + 1) }
-      | .cap x a r => do
-        need (!rep[i]!) s!"the capture {x} stands in a repetition"
-        need (!bound.contains x) s!"{x} is bound twice"
-        bound := bound.insert x
-        let f := facts[a]!
-        let range ← match r with
-          | none => pure none
-          | some (lo, hi) => do
-            need f.digits s!"the integer capture {x} reads more than digits"
-            need (!f.nullable) s!"the integer capture {x} can be empty"
-            let one (e : Exp) : RM End := do
-              let (body, weight) ← resolveExp { slots := {}, fns := env.fns } e env.unit off
-              let (k, free) ← kindOf body #[] env.unit off
-              need (k == .int) s!"the range of {x} isn't two integers"
-              return { body, free, weight }
-            let lo ← one lo
-            let hi ← one hi
-            pure (some (lo, hi))
-        let long := r.isSome && !(f.longest.any (· ≤ maxDigits))
-        caps := caps.push { name := x, node := i, present := !opt[i]!, range, long }
-        pure { f with nodes := sat (f.nodes + 1), tagged := true, tags := sat (f.tags + 1),
-                      ops := sat (f.ops + 1 + (if r.isSome then 1 else 0)) }
-    facts := facts.push f
-  return (facts, caps, bound)
+  return (rep, opt)
+
+/--
+Scope and kinds of a pattern (rules.md §8.2): its names, ranges, counts and
+captures, `bound` the names bound before. The facts of each of its nodes,
+its captures in source order, and the set of names bound after it.
+-/
+def scopePat (env : Env) (p : Pat) (bound : Std.HashSet String) (off : Nat) : RM (Array PFacts × Array Cap × Std.HashSet String) := do
+  let (rep, opt) ← scopeMarks p
+  go rep opt p.toList 0 (Array.mkEmpty p.size) #[] bound
+where
+  /-- The nodes from `i` on, in order. -/
+  go (rep opt : Array Bool) : List PNode → Nat → Array PFacts → Array Cap → Std.HashSet String →
+      RM (Array PFacts × Array Cap × Std.HashSet String)
+    | [], _, facts, caps, bound => return (facts, caps, bound)
+    | n :: ns, i, facts, caps, bound => do
+      tick
+      let (caps, bound) ← scopeNode env rep opt off facts caps bound i n
+      let f := nodeFacts env facts n
+      go rep opt ns (i + 1) (facts.push f) caps bound
 
 /-! ## Patterns: sizes and expansion -/
 
@@ -336,41 +369,51 @@ structure Built where
   tags : Nat
   deriving Inhabited
 
+/-- The core of a node, from those of the nodes before it (rules.md §5.5); `t` is the first tag it may use. -/
+def nodeCore (env : Env) (cores : Array Core) (t : Nat) : PNode → Core
+  | .lit s => litC s
+  | .range a b => .sym 0 [(runOf a b).getD (0, 0)]
+  | .name n => match env.find? n with
+    | some (.chars s _ _) => .sym 0 s
+    | some (.pat q) => let P := env.pats[q]!; if t == 0 then P.core else shiftTags t P.core
+    | none => .eps
+  | .group a => cores[a]!
+  | .opt a => optC cores[a]!
+  | .star a => starC cores[a]!
+  | .count a lo hi => countC cores[a]! lo hi
+  | .seq as => seqsC (as.map fun a => cores[a]!)
+  | .alt as => altsC (as.map fun a => cores[a]!)
+  | .cap _ a _ => .tag t cores[a]!
+
+/-- The next free tag, the checks after a match and the tags of the captures, those of a node added. -/
+def buildNode (env : Env) (ranges : Array (Option (Int × Int))) (next : Nat) (checks : Array PCheck) (caps : Array Nat) :
+    PNode → RM (Nat × Array PCheck × Array Nat)
+  | .lit s => do tick s.length; return (next, checks, caps)
+  | .name n => match env.find? n with
+    | some (.pat q) => do
+      let P := env.pats[q]!
+      tick P.facts.nodes
+      return (next + P.facts.tags, checks ++ P.checks.map (·.shift next), caps)
+    | _ => return (next, checks, caps)
+  | .cap _ _ _ => do
+    let checks := match ranges.getD caps.size none with
+      | some (lo, hi) => checks.push (.range next lo hi)
+      | none => checks
+    return (next + 1, checks, caps.push next)
+  | _ => return (next, checks, caps)
+
 /-- Expands a pattern (rules.md §5.5), its cost charged before, its tags numbered from `first`. -/
-def buildPat (env : Env) (p : Pat) (ranges : Array (Option (Int × Int))) (first : Nat := 0) : RM Built := do
-  let mut cores : Array Core := Array.mkEmpty p.size
-  let mut checks : Array PCheck := #[]
-  let mut caps : Array Nat := #[]
-  let mut next := first
-  for h : i in [0:p.size] do
-    tick
-    let c ← match p[i] with
-      | .lit s => tick s.length; pure (litC s)
-      | .range a b => pure (.sym 0 [(runOf a b).getD (0, 0)])
-      | .name n => match env.find? n with
-        | some (.chars s _ _) => pure (.sym 0 s)
-        | some (.pat q) => do
-          let P := env.pats[q]!
-          tick P.facts.nodes
-          let t := next
-          next := next + P.facts.tags
-          checks := checks ++ P.checks.map (·.shift t)
-          pure (if t == 0 then P.core else shiftTags t P.core)
-        | none => pure .eps
-      | .group a => pure cores[a]!
-      | .opt a => pure (optC cores[a]!)
-      | .star a => pure (starC cores[a]!)
-      | .count a lo hi => pure (countC cores[a]! lo hi)
-      | .seq as => pure (seqsC (as.map fun a => cores[a]!))
-      | .alt as => pure (altsC (as.map fun a => cores[a]!))
-      | .cap _ a _ => do
-        let t := next
-        next := next + 1
-        if let some (lo, hi) := (ranges.getD caps.size none) then checks := checks.push (.range t lo hi)
-        caps := caps.push t
-        pure (.tag t cores[a]!)
-    cores := cores.push c
-  return { core := cores.back!, checks, caps, tags := next }
+def buildPat (env : Env) (p : Pat) (ranges : Array (Option (Int × Int))) (first : Nat := 0) : RM Built :=
+  go p.toList (Array.mkEmpty p.size) first #[] #[]
+where
+  /-- The nodes in order; `next` is the next free tag. -/
+  go : List PNode → Array Core → Nat → Array PCheck → Array Nat → RM Built
+    | [], cores, next, checks, caps => return { core := cores.back!, checks, caps, tags := next }
+    | n :: ns, cores, next, checks, caps => do
+      tick
+      let c := nodeCore env cores next n
+      let (next, checks, caps) ← buildNode env ranges next checks caps n
+      go ns (cores.push c) next checks caps
 
 /-- The tags of a pattern, in order, before `acc`. -/
 def tagList : Core → List Nat → List Nat
@@ -388,15 +431,15 @@ def tagsOkB (e : Core) (n : Nat) : Bool :=
 The automaton of an expanded pattern, and its width; `.error true` for an
 ambiguous one (rules.md §5.5, §9.6). The pattern's well-formedness, which
 the theorems about the automaton ask for (no tag in a repetition, every set
-a list of proper runs with a character in it, every tag once and below the
-number of tags), is checked here, in linear time; `.error false`, which
+a list of proper runs with a character in it, sorted and apart, every tag
+once and below the number of tags), is checked here, in linear time; `.error false`, which
 never comes, would say that it isn't.
 -/
 def patAuto (B : Built) : Except Bool (Auto × Nat) :=
   if B.core.emp.isNone then .error true
   else
     let A := B.core.auto
-    if !(B.core.starsUntaggedB && B.core.setsOkB && tagsOkB B.core B.tags) then .error false
+    if !(B.core.starsUntaggedB && (B.core.setsOkB && B.core.sets.all Auto.sortedB) && tagsOkB B.core B.tags) then .error false
     else
       let r := pairSearch A
       if r.1 then .error true else .ok (A, degeneracy1 r.2.2 r.2.1.seenF)
@@ -759,14 +802,14 @@ where
 inductive KItem where
   | is (arg : Nat) (p : Pat) (facts : PFacts) (caps : Array Cap) (bound : Len) (msg : Option String) (off : Nat)
   | expr (body : Array RNode) (free : Array Bool) (weight : Nat) (floats : Array Nat) (msg : Option String) (off : Nat)
+  deriving Inhabited
 
 /-- The names written in a condition (rules.md §6.6), those of its calls' arguments included. -/
 def namesIn (e : Exp) : Std.HashSet String :=
   e.foldl (fun s n => match n with | .var x | .dflt x _ => s.insert x | _ => s) {}
 
-/-- A type's rule (rules.md §8.2), all but its examples. -/
-def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TRule := do
-  let unit := env.unit
+/-- Step 1 of a rule, its place (rules.md §8.2): what each of its clauses binds. -/
+def placeRule (T : Types) (unit k : Nat) (td : TypeDef) (r : Rule) : RM (Array (Array Bound)) := do
   let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
   let d := T.defs[k]!
   -- 1. Place.
@@ -796,142 +839,201 @@ def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TR
       if tagSeen then badAt off "two tag clauses"
       tagSeen := true
       binds := binds.push #[]
+  return binds
+
+/-- A clause whose scope and kinds are checked, and what its binder binds. -/
+structure KClause where
+  clause : Clause
+  binds : Array Bound
+  items : Array KItem
+  deriving Inhabited
+
+/-- Step 2 of a clause, scope and kinds (rules.md §8.2). -/
+def kindClause (env : Env) (c : Clause) (bs : Array Bound) : RM (Array KItem) := do
+  let unit := env.unit
+  let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
+  match c with
+  | .tag p msg off =>
+    let (facts, caps, _) ← scopePat env p {} off
+    return #[.is 0 p facts.back! caps none msg off]
+  | .case _ conds off =>
+    let mut slots : Array Slot := #[]
+    let mut names : Std.HashMap String Nat := {}
+    let mut bound : Std.HashSet String := {}
+    let mut floats : Std.HashMap String Nat := {}
+    for b in bs do
+      if names.contains b.name then badAt off s!"{b.name} is bound twice"
+      if b.kind == .cmp .f32 || b.kind == .cmp .f64 then floats := floats.insert b.name slots.size
+      names := names.insert b.name slots.size
+      bound := bound.insert b.name
+      slots := slots.push { name := b.name, kind := b.kind }
+    let mut items : Array KItem := #[]
+    for cd in conds do
+      tick
+      match cd.body with
+      | .is x p =>
+        let some a := names.get? x | badAt cd.off s!"{x} is not bound"
+        let s := slots[a]!
+        if s.capture || s.kind != .text then badAt cd.off "is stands only on a bound String argument"
+        let (facts, caps, bound') ← scopePat env p bound cd.off
+        bound := bound'
+        for (c, s) in caps.zip (capSlots caps) do
+          names := names.insert c.name slots.size
+          slots := slots.push s
+        let f := facts.back!
+        items := items.push (.is a p f caps (Len.min f.bound (wholeBound p conds)) cd.msg cd.off)
+      | .expr e =>
+        let (b, weight) ← resolveExp { slots := names, fns := env.fns } e unit cd.off
+        let (kd, free) ← kindOf b slots unit cd.off
+        if kd != .bool then badAt cd.off "a condition that isn't true or false"
+        let mut fs : Array Nat := #[]
+        if !floats.isEmpty then
+          for x in namesIn e do if let some a := floats.get? x then fs := fs.push a
+        items := items.push (.expr b free weight fs cd.msg cd.off)
+    return items
+
+/-- A clause compiled: its program, its conditions, the places of the names its binder binds, and the first integer that doesn't fit. -/
+structure SClause extends KClause where
+  st : CSt
+  out : Array CItem'
+  named : Array Nat
+  unfit : Option String
+
+/-- A clause while its conditions are compiled: `slots` are the places of its names so far. -/
+structure SizeSt where
+  unfit : Option String := none
+  st : CSt
+  slots : Array Nat
+  calls : Calls := {}
+  out : Array CItem' := #[]
+
+/-- One condition of a clause, its cost charged before its work, compiled into the clause's program (rules.md §7.2, §8.2). -/
+def sizeItem (env : Env) (isTag : Bool) (sz : SizeSt) : KItem → RM SizeSt
+  | .is a p facts caps bound msg off => do
+    let unit := env.unit
+    let { unfit, st, slots, calls, out } := sz
+    -- `s is p` is a node; a tag clause has none of its own (rules.md §7.2).
+    if !isTag then charge 1 unit off
+    let (ranges, e, _) ← sizePat env facts caps off
+    if st.ops + facts.ops + 1 > maxOps then tooLarge unit off s!"more than {maxOps} operations for one value"
+    let B ← buildPat env p ranges
+    let mut st := { st with ops := st.ops + facts.ops + 1 }
+    let mut slots := slots
+    let mut own : Array (Nat × Bool × Nat) := #[]
+    for h : i in [0:caps.size] do
+      let (v, st') := st.cap (capIv (ranges.getD i none)) (some a)
+      st := st'
+      slots := slots.push v
+      own := own.push (B.caps[i]!, caps[i].range.isSome, v)
+    let (checks, st') ← useChecks st B.checks (some a) unit off
+    let out := out.push (.is slots[a]! B bound checks own msg)
+    return { unfit := unfit <|> e, st := st', slots, calls, out }
+  | .expr b free weight fs msg off => do
+    let unit := env.unit
+    let { unfit, st, slots, calls, out } := sz
+    charge weight unit off
+    let (v, P, calls) ← valueOf st.P calls b free slots unit off
+    let (root, st) ← { st with P }.root v
+    let out := out.push (.expr root (fs.map fun a => slots[a]!) msg)
+    return { unfit, st := { st with ops := st.ops + fs.size }, slots, calls, out }
+
+/-- Step 3 of a clause, its size (rules.md §7.2, §8.2): every cost charged before its work, its program compiled. -/
+def sizeClause (env : Env) (tdOff : Nat) (kc : KClause) : RM SClause := do
+  let { clause := c, binds := bs, items } := kc
+  let nested := match c with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0
+  let mut st : CSt := { ops := nested }
+  let mut slots : Array Nat := #[]
+  for h : i in [0:bs.size] do
+    let (v, P) := st.P.add { key := .arg i, iv := bs[i].iv, origin := if bs[i].reads then some i else none }
+    st := { st with P }
+    slots := slots.push v
+  let isTag := c matches .tag _ _ _
+  if isTag then
+    let (v, P) := st.P.add { key := .arg 0, origin := some 0 }
+    st := { st with P }
+    slots := slots.push v
+  let named := slots
+  let mut sz : SizeSt := { st, slots }
+  for it in items do
+    tick
+    sz ← sizeItem env isTag sz it
+    if sz.st.ops > maxOps then tooLarge env.unit tdOff s!"more than {maxOps} operations for one value"
+  return { clause := c, binds := bs, items, st := sz.st, out := sz.out, named, unfit := sz.unfit <|> sz.st.P.unfit }
+
+/-- Step 5 of a clause (rules.md §8.2): its automata, its matchers, the steps for each character of its arguments, and the widths of its uses. -/
+def patClause (env : Env) (sc : SClause) : RM (Array Matcher × Std.HashMap Nat Nat × Array Nat) := do
+  let unit := env.unit
+  let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
+  let { clause := c, st, out := items, .. } := sc
+  let mut widths : Array Nat := #[]
+  let off := match c with | .case _ _ o | .tag _ _ o => o
+  let mut matchers : Array Matcher := #[]
+  let mut steps := st.steps
+  for it in items do
+    tick
+    if let .is a B _ _ _ _ := it then
+      let (A, width) ← autoOf B unit off
+      if c matches .tag _ _ _ then
+        if !A.onlyTags then badAt off "a tag pattern accepts a text that isn't a tag"
+      let origin := (st.P.vals[a]!.origin).getD 0
+      steps := steps.insert origin (steps.getD origin 0 + 2 * width)
+      matchers := matchers.push (Matcher.make A B.tags)
+      widths := widths.push width
+  for (_, n) in steps do
+    if n > maxSteps then tooLarge unit off s!"more than {maxSteps} steps for each character of an argument"
+  return (matchers, steps, widths)
+
+/-- The pattern of an `is` or a tag clause, and its facts. -/
+def KItem.use? : KItem → Option (Pat × PFacts)
+  | .is _ p f _ _ _ _ => some (p, f)
+  | .expr _ _ _ _ _ _ => none
+
+/-- The counts of the uses of a rule's patterns, as rules.md §7.3 has them, and their widths, in source order. -/
+def usesOf (kinded : Array KClause) (widths : Array Nat) : Array Use :=
+  ((kinded.toList.flatMap fun kc => kc.items.toList.filterMap KItem.use?).mapIdx fun i (_, f) =>
+    { nodes := f.nodes, positions := f.positions, runs := f.runs, width := widths[i]! }).toArray
+
+/-- A type's rule (rules.md §8.2), all but its examples. -/
+def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TRule := do
+  let unit := env.unit
+  let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
+  -- 1. Place.
+  let binds ← placeRule T unit k td r
   -- 2. Scope and kinds.
-  let mut kinded : Array (Array KItem) := #[]
+  let mut kinded : Array KClause := #[]
   for (c, bs) in r.clauses.zip binds do
-    match c with
-    | .tag p msg off =>
-      let (facts, caps, _) ← scopePat env p {} off
-      kinded := kinded.push #[.is 0 p facts.back! caps none msg off]
-    | .case _ conds off =>
-      let mut slots : Array Slot := #[]
-      let mut names : Std.HashMap String Nat := {}
-      let mut bound : Std.HashSet String := {}
-      let mut floats : Std.HashMap String Nat := {}
-      for b in bs do
-        if names.contains b.name then badAt off s!"{b.name} is bound twice"
-        if b.kind == .cmp .f32 || b.kind == .cmp .f64 then floats := floats.insert b.name slots.size
-        names := names.insert b.name slots.size
-        bound := bound.insert b.name
-        slots := slots.push { name := b.name, kind := b.kind }
-      let mut items : Array KItem := #[]
-      for cd in conds do
-        tick
-        match cd.body with
-        | .is x p =>
-          let some a := names.get? x | badAt cd.off s!"{x} is not bound"
-          let s := slots[a]!
-          if s.capture || s.kind != .text then badAt cd.off "is stands only on a bound String argument"
-          let (facts, caps, bound') ← scopePat env p bound cd.off
-          bound := bound'
-          for (c, s) in caps.zip (capSlots caps) do
-            names := names.insert c.name slots.size
-            slots := slots.push s
-          let f := facts.back!
-          items := items.push (.is a p f caps (Len.min f.bound (wholeBound p conds)) cd.msg cd.off)
-        | .expr e =>
-          let (b, weight) ← resolveExp { slots := names, fns := env.fns } e unit cd.off
-          let (kd, free) ← kindOf b slots unit cd.off
-          if kd != .bool then badAt cd.off "a condition that isn't true or false"
-          let mut fs : Array Nat := #[]
-          if !floats.isEmpty then
-            for x in namesIn e do if let some a := floats.get? x then fs := fs.push a
-          items := items.push (.expr b free weight fs cd.msg cd.off)
-      kinded := kinded.push items
+    let items ← kindClause env c bs
+    kinded := kinded.push { clause := c, binds := bs, items }
   let texts := r.clauses.foldl (fun ts c => match c with
     | .tag _ m _ => ts ++ m.toArray
     | .case _ cs _ => ts ++ condTexts cs) #[r.source]
   textsOk texts unit r.off
-  -- 3. Size: every cost charged before its work, the clauses' programs compiled.
+  -- 3. Size.
   textsShort texts unit r.off
-  let mut unfit : Option String := none
-  let mut compiled : Array (CSt × Array CItem' × Array Nat) := #[]
-  let mut tagOps := 0
-  let mut caseOps := 0
-  for ((items, bs), c) in (kinded.zip binds).zip r.clauses do
-    let nested := match c with | .case b _ _ => nestedCount 130 b | .tag _ _ _ => 0
-    let mut st : CSt := { ops := nested }
-    let mut slots : Array Nat := #[]
-    for h : i in [0:bs.size] do
-      let (v, P) := st.P.add { key := .arg i, iv := bs[i].iv, origin := if bs[i].reads then some i else none }
-      st := { st with P }
-      slots := slots.push v
-    let isTag := c matches .tag _ _ _
-    if isTag then
-      let (v, P) := st.P.add { key := .arg 0, origin := some 0 }
-      st := { st with P }
-      slots := slots.push v
-    let named := slots
-    let mut calls : Calls := {}
-    let mut out : Array CItem' := #[]
-    for it in items do
-      tick
-      match it with
-      | .is a p facts caps bound msg off =>
-        -- `s is p` is a node; a tag clause has none of its own (rules.md §7.2).
-        if !isTag then charge 1 unit off
-        let (ranges, e, _) ← sizePat env facts caps off
-        unfit := unfit <|> e
-        if st.ops + facts.ops + 1 > maxOps then tooLarge unit off s!"more than {maxOps} operations for one value"
-        let B ← buildPat env p ranges
-        st := { st with ops := st.ops + facts.ops + 1 }
-        let mut own : Array (Nat × Bool × Nat) := #[]
-        for h : i in [0:caps.size] do
-          let (v, st') := st.cap (capIv (ranges.getD i none)) (some a)
-          st := st'
-          slots := slots.push v
-          own := own.push (B.caps[i]!, caps[i].range.isSome, v)
-        let (checks, st') ← useChecks st B.checks (some a) unit off
-        st := st'
-        out := out.push (.is slots[a]! B bound checks own msg)
-      | .expr b free weight fs msg off =>
-        charge weight unit off
-        let (v, P, calls') ← valueOf st.P calls b free slots unit off
-        calls := calls'
-        let (root, st') ← { st with P }.root v
-        st := { st' with ops := st'.ops + fs.size }
-        out := out.push (.expr root (fs.map fun a => slots[a]!) msg)
-      if st.ops > maxOps then tooLarge unit td.off s!"more than {maxOps} operations for one value"
-    unfit := unfit <|> st.P.unfit
-    if isTag then tagOps := st.ops else caseOps := max caseOps st.ops
-    compiled := compiled.push (st, out, named)
+  let mut compiled : Array SClause := #[]
+  for kc in kinded do
+    let sc ← sizeClause env td.off kc
+    compiled := compiled.push sc
+  let tagOps := compiled.foldl (fun n sc => if sc.clause matches .tag _ _ _ then sc.st.ops else n) 0
+  let caseOps := compiled.foldl (fun n sc => if sc.clause matches .tag _ _ _ then n else max n sc.st.ops) 0
   if tagOps + caseOps > maxOps then tooLarge unit td.off s!"more than {maxOps} operations for one value"
   -- 4. Intervals.
-  if let some e := unfit then badAt td.off e
+  if let some e := compiled.foldl (fun (u : Option String) sc => u <|> sc.unfit) none then badAt td.off e
   -- 5. Patterns, then the steps for each character.
   let mut rule : TRule := { d := k, ops := tagOps + caseOps }
-  for (((st, items, named), bs), c) in (compiled.zip binds).zip r.clauses do
-    let off := match c with | .case _ _ o | .tag _ _ o => o
-    let mut matchers : Array Matcher := #[]
-    let mut steps := st.steps
-    for it in items do
-      tick
-      if let .is a B _ _ _ _ := it then
-        let (A, width) ← autoOf B unit off
-        if c matches .tag _ _ _ then
-          if !A.onlyTags then badAt off "a tag pattern accepts a text that isn't a tag"
-        let origin := (st.P.vals[a]!.origin).getD 0
-        steps := steps.insert origin (steps.getD origin 0 + 2 * width)
-        matchers := matchers.push (Matcher.make A B.tags)
-        -- The facts were counted without expanding; the automaton has as many positions.
-        rule := { rule with uses := rule.uses.push { nodes := 0, positions := A.size, runs := 0, width } }
-    for (_, n) in steps do
-      if n > maxSteps then tooLarge unit off s!"more than {maxSteps} steps for each character of an argument"
-    match c with
+  let mut widths : Array Nat := #[]
+  for sc in compiled do
+    let (matchers, steps, ws) ← patClause env sc
+    widths := widths ++ ws
+    match sc.clause with
     | .tag _ _ _ =>
-      let cl ← finish st items matchers named fun _ => .nil
+      let cl ← finish sc.st sc.out matchers sc.named fun _ => .nil
       rule := { rule with tag := some cl, tagSteps := steps.getD 0 0 }
     | .case b _ _ =>
-      let cl ← finish st items matchers named fun place => (takesOf (fun i => place named[i]!) (2 ^ 21) b.subs 0 0).1
+      let cl ← finish sc.st sc.out matchers sc.named fun place => (takesOf (fun i => place sc.named[i]!) (2 ^ 21) b.subs 0 0).1
       rule := { rule with
         cases := rule.cases.insert b.tag cl
-        args := rule.args ++ bs.mapIdx fun i x => { tag := b.tag, path := x.path, through := x.through, steps := steps.getD i 0 } }
-  -- The counts of its uses, as rules.md §7.3 has them.
-  let mut uses : Array Use := #[]
-  for items in kinded do
-    for it in items do
-      if let .is _ _ f _ _ _ _ := it then
-        uses := uses.push { nodes := f.nodes, positions := f.positions, runs := f.runs, width := rule.uses[uses.size]!.width }
-  return { rule with uses }
+        args := rule.args ++ sc.binds.mapIdx fun i x => { tag := b.tag, path := x.path, through := x.through, steps := steps.getD i 0 } }
+  return { rule with uses := usesOf kinded widths }
 
 end Haus.Compiled
