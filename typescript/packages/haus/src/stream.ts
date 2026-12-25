@@ -57,6 +57,8 @@ export class ItemStreamReader<T> {
   private origin: Origin = START
   private started = false
   private ended = false
+  /** The error that ended the stream, once there is one: thrown by every call after it. */
+  private failure: { readonly error: unknown } | undefined
   private readonly limits: Limits
   private readonly maxValueLength: number
   private readonly requireTerminator: boolean
@@ -73,6 +75,7 @@ export class ItemStreamReader<T> {
 
   push(chunk: string): T[] {
     if (this.ended) throw new Error("StreamReader: push() after end()")
+    this.throwFailure()
     this.buf += chunk
     if (!this.started && this.buf.length > 0) {
       this.started = true
@@ -85,8 +88,17 @@ export class ItemStreamReader<T> {
     return this.scan(false)
   }
 
+  /**
+   * Throws the error found after the values of the last `push`, if there is
+   * one (the next `push` or `end` throws it too).
+   */
+  throwFailure(): void {
+    if (this.failure !== undefined) throw this.failure.error
+  }
+
   end(): T[] {
     this.ended = true
+    this.throwFailure()
     const out = this.scan(true)
     // The scan checks a value's length before each character it reads, so the
     // last value is checked here, after its last character (§7).
@@ -111,10 +123,18 @@ export class ItemStreamReader<T> {
   /**
    * Finds top-level commas. Tracks only what is needed for that: bracket
    * depth, strings and comments. Everything else is checked by the Parser
-   * when it parses the piece.
+   * when it parses the piece. An error after values completed in the same
+   * text is kept for the next call, so that they come before it.
    */
   private scan(final: boolean): T[] {
-    const out = this.scanBuffer(final)
+    const out: T[] = []
+    try {
+      this.scanBuffer(final, out)
+    } catch (error) {
+      this.failure = { error }
+      if (out.length === 0) throw error
+      return out
+    }
     // Move the scanned prefix out of `buf`, so the next chunk is appended to a short string.
     if (this.i > 0) {
       this.done.push(this.buf.slice(0, this.i))
@@ -127,8 +147,8 @@ export class ItemStreamReader<T> {
     return out
   }
 
-  private scanBuffer(final: boolean): T[] {
-    const out: T[] = []
+  /** Adds the values completed in the buffer to `out`. */
+  private scanBuffer(final: boolean, out: T[]): void {
     // Is the character `n` positions ahead available (or will it never come)?
     const has = (n: number) => final || this.i + n < this.buf.length
 
@@ -140,7 +160,7 @@ export class ItemStreamReader<T> {
       switch (this.mode) {
         case "normal":
           if (c === "/") {
-            if (!has(1)) return out
+            if (!has(1)) return
             const d = this.buf[this.i + 1]
             if (d === "/") this.mode = "line"
             else if (d === "*") {
@@ -151,7 +171,7 @@ export class ItemStreamReader<T> {
             continue
           }
           if (c === '"') {
-            if (!has(2)) return out
+            if (!has(2)) return
             const block = this.buf.startsWith('"""', this.i)
             this.mode = block ? "block" : "string"
             this.i += block ? 3 : 1
@@ -174,7 +194,7 @@ export class ItemStreamReader<T> {
 
         case "comment":
           if (c === "/" || c === "*") {
-            if (!has(1)) return out
+            if (!has(1)) return
             if (this.buf.startsWith("/*", this.i)) {
               this.commentDepth++
               this.i += 2
@@ -191,7 +211,7 @@ export class ItemStreamReader<T> {
 
         case "string":
           if (c === "\\") {
-            if (!has(1)) return out
+            if (!has(1)) return
             this.i += 2
             continue
           }
@@ -203,12 +223,12 @@ export class ItemStreamReader<T> {
 
         case "block":
           if (c === "\\") {
-            if (!has(1)) return out
+            if (!has(1)) return
             this.i += 2
             continue
           }
           if (c === '"') {
-            if (!has(2)) return out
+            if (!has(2)) return
             if (this.buf.startsWith('"""', this.i)) {
               this.mode = "normal"
               this.i += 3
@@ -219,7 +239,6 @@ export class ItemStreamReader<T> {
           continue
       }
     }
-    return out
   }
 
   /** Parse the piece before the comma at `i` and drop it from the buffer. */
@@ -271,7 +290,11 @@ export class ItemStreamReader<T> {
  *
  * Chunks can be split anywhere: inside strings, escapes, comments or `"""`.
  * Memory use is bounded by the largest single value, not the whole stream.
- * After a HausSyntaxError the reader is unusable.
+ *
+ * Values come before the error of a later one, however the text is cut: when
+ * a chunk completes values and then has an error, `push` returns the values,
+ * and the next call throws the error (`throwFailure` throws it at once). After
+ * an error the reader only throws it again.
  */
 export class StreamReader extends ItemStreamReader<Value> {
   constructor(options: StreamOptions = {}) {
@@ -297,13 +320,79 @@ export async function* parseStream(source: ChunkSource, options: StreamOptions =
 /** `parseStream`, each item made by `items` (see `ItemReader`). */
 export async function* readStream<T>(source: ChunkSource, options: StreamOptions, items: ItemReader<T>): AsyncGenerator<T, void, undefined> {
   const reader = new ItemStreamReader(options, items)
+  for await (const text of texts(source)) {
+    yield* reader.push(text)
+    // Before waiting for more input, which may never come.
+    reader.throwFailure()
+  }
+  yield* reader.end()
+}
+
+const NO_BYTES = new Uint8Array(0)
+
+/**
+ * The chunks of a source as text, UTF-8 decoded as they arrive. For bytes
+ * that aren't UTF-8 the text before them is given first, then the decoder's
+ * error: what that text completes comes before the error, however the bytes
+ * are cut into chunks.
+ */
+export async function* texts(source: ChunkSource): AsyncGenerator<string, void, undefined> {
   // ignoreBOM: the reader skips a byte order mark at the start; the decoder must not remove one too.
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  /** The first bytes of a character whose last ones are in the next chunk: the decoder has them. */
+  let held: Uint8Array = NO_BYTES
   for await (const chunk of chunks(source)) {
-    yield* reader.push(typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true }))
+    if (typeof chunk === "string") {
+      yield chunk
+      continue
+    }
+    let text: string
+    try {
+      text = decoder.decode(chunk, { stream: true })
+    } catch (error) {
+      yield textBeforeError(concat(held, chunk))
+      throw error
+    }
+    held = unfinished(concat(held, chunk.subarray(-3)))
+    yield text
   }
-  yield* reader.push(decoder.decode())
-  yield* reader.end()
+  yield decoder.decode()
+}
+
+const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
+  if (a.length === 0) return b
+  const out = new Uint8Array(a.length + b.length)
+  out.set(a)
+  out.set(b, a.length)
+  return out
+}
+
+/** The start of a character at the end of `bytes`, its last bytes missing: at most three bytes, copied. */
+const unfinished = (bytes: Uint8Array): Uint8Array => {
+  for (let n = 1; n <= 3 && n <= bytes.length; n++) {
+    const b = bytes[bytes.length - n]!
+    if (b < 0x80) return NO_BYTES
+    if (b >= 0xc0) return (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2) > n ? bytes.slice(-n) : NO_BYTES
+  }
+  return NO_BYTES
+}
+
+/** The text of `bytes`, which aren't UTF-8, before the first ones that aren't: the longest part the decoder takes. */
+const textBeforeError = (bytes: Uint8Array): string => {
+  const decoded = (length: number): string | undefined => {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length), { stream: true })
+    } catch {
+      return undefined
+    }
+  }
+  let [fits, tooLong] = [0, bytes.length]
+  while (tooLong - fits > 1) {
+    const middle = (fits + tooLong) >> 1
+    if (decoded(middle) === undefined) tooLong = middle
+    else fits = middle
+  }
+  return decoded(fits)!
 }
 
 /** The chunks of a source, whatever its kind. */

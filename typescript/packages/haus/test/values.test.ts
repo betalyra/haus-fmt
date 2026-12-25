@@ -55,6 +55,34 @@ describe("constructors check what they are given, with the code of the mistake (
     expect(codeOf(Value.array([deep]))).toBe("nesting-too-deep")
   })
 
+  it("a hex or binary number over the number limit is refused before it is converted; at the limit its decimal form decides (spec §7)", () => {
+    // 16^830 has 1000 digits, 16^831 1002; a sign is a character, leading zeros and `_` aren't.
+    expect(codeOf(Value.number(`0x1${"0".repeat(830)}`))).toBe("ok")
+    expect(codeOf(Value.number(`-0x1${"0".repeat(830)}`))).toBe("number-too-long")
+    expect(codeOf(Value.number(`-0x1${"0".repeat(829)}`))).toBe("ok")
+    expect(codeOf(Value.number(`0x1${"0".repeat(831)}`))).toBe("number-too-long")
+    expect(codeOf(Value.number(`0x${"0".repeat(5000)}1${"_0".repeat(830)}`))).toBe("ok")
+    // The largest number of 1000 digits, and the next one, in both forms; and around the bound checked without converting.
+    const max = 10n ** 1000n
+    for (const radix of [16, 2]) {
+      const literal = (n: bigint) => `${n < 0n ? "-" : ""}0${radix === 16 ? "x" : "b"}${(n < 0n ? -n : n).toString(radix)}`
+      expect(codeOf(Value.number(literal(max - 1n)))).toBe("ok")
+      expect(codeOf(Value.number(literal(max)))).toBe("number-too-long")
+      expect(codeOf(Value.number(literal(1n - max / 10n)))).toBe("ok")
+      expect(codeOf(Value.number(literal(-max / 10n)))).toBe("number-too-long")
+      for (let bits = 3300n; bits < 3340n; bits++) {
+        for (const n of [(1n << bits) - 1n, 1n << bits]) expect(codeOf(Value.number(literal(n))), `${radix} ${bits}`).toBe(n < max ? "ok" : "number-too-long")
+      }
+    }
+    const n = 4 * 1024 * 1024
+    const start = performance.now()
+    for (const text of [`0x${"f".repeat(n)}`, `-0x${"f_".repeat(n / 2)}f`, `0b${"1".repeat(n)}`]) expect(codeOf(Value.number(text))).toBe("number-too-long")
+    // Converting the first alone took over 1.5 s.
+    expect(performance.now() - start).toBeLessThan(1000)
+    // Not a number at all, however long.
+    for (const text of [`0x${"f".repeat(n)}g`, `0x${"f".repeat(n)}_`, `0x_${"f".repeat(n)}`, `0b${"1".repeat(n)}2`]) expect(codeOf(Value.number(text))).toBe("invalid-number")
+  })
+
   it("too-many-nodes where a value whose parts share each other is built", () => {
     // Size 2^26 - 1 is within 64 Mi; the next array, 2^27 - 1, is refused where it is built.
     const x25 = doubling(25)

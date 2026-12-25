@@ -76,7 +76,7 @@ const show = (o: Outcome): string => (o.ok ? `Ok [${o.values.map((v) => canonica
 const cases = parseAll(readFileSync(CASES, "utf8")).map(toCase)
 
 describe("stream suite", () => {
-  it("has all its cases", () => expect(cases.length).toBe(32))
+  it("has its cases", () => expect(cases.length).toBeGreaterThanOrEqual(32))
   it("has cases with a place", () => expect(cases.filter((c) => !c.result.ok && c.result.at !== undefined).length).toBeGreaterThan(0))
   for (const c of cases) {
     it(`${JSON.stringify(c.text)} max ${c.maxValueLength}${c.strict ? " strict" : ""}`, () => {

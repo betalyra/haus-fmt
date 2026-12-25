@@ -24,7 +24,7 @@
  */
 import { quoteText, TAG, unpairedSurrogate } from "./chars.js"
 import { HausEncodeError, type ErrorCode } from "./errors.js"
-import { canonicalNumber, numberLimitIssue } from "./number.js"
+import { canonicalNumber, literalLimitIssue, numberLimitIssue } from "./number.js"
 import { DEFAULT_LIMITS, longerThan } from "./reader.js"
 import { attempt, Result } from "./result.js"
 
@@ -284,6 +284,8 @@ const within = <V extends HArray | HRecord | HVariant>(v: V): V => {
 export const num = (literal: string | number | bigint): HNumber => {
   const source = typeof literal === "number" || typeof literal === "bigint" ? String(literal) : literal
   if (typeof source !== "string") return rejected(`the text of a number must be a string, not ${typeof literal}`, "cannot-encode")
+  const certain = literalLimitIssue(source, DEFAULT_LIMITS)
+  if (certain !== undefined) rejected(certain.reason, certain.code)
   const normalized = canonicalNumber(source) ?? rejected(`'${quoteText(source)}' is not a number literal`, "invalid-number")
   const issue = numberLimitIssue(normalized, DEFAULT_LIMITS)
   if (issue !== undefined) rejected(issue.reason, issue.code)

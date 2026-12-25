@@ -42,8 +42,8 @@
  *
  * Errors are HausSchemaFileError, with the position in the schema file.
  */
-import { quoteText, unpairedSurrogate } from "./chars.js"
-import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
+import { quoteKey, quoteNames, quoteText, unpairedSurrogate } from "./chars.js"
+import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, locator, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
 import { STD_UUID_SCHEMA } from "./official-texts.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
 import { compileRules, LIMIT_LOAD_COST, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
@@ -145,10 +145,10 @@ export const deprecation = (attributes: readonly Attribute[] | undefined): strin
   return message?.kind === "string" ? message.value : ""
 }
 
-/** What tools say about `name` when `attributes` mark it `@deprecated`: "name is deprecated: why"; undefined when they don't. */
+/** What tools say about `name` (as they show it) when `attributes` mark it `@deprecated`: "name is deprecated: why", the text quoted (§9.2); undefined when they don't. */
 export const deprecationNote = (name: string, attributes: readonly Attribute[] | undefined): string | undefined => {
   const why = deprecation(attributes)
-  return why === undefined ? undefined : `${name} is deprecated${why ? `: ${why}` : ""}`
+  return why === undefined ? undefined : `${name} is deprecated${why ? `: ${quoteText(why)}` : ""}`
 }
 
 /**
@@ -321,19 +321,21 @@ const PATH = /^(?:\.\/|(?:\.\.\/)+)[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-
 
 /** `@haus-fmt/money@1.1`, `@01`, `@x`: an import names only a major version (code `import-version`). */
 const importVersionError = (fail: Fail, name: string, version: string, pos: number): never => {
+  const written = quoteText(`${name}@${version}`)
+  const suggested = (major: string | undefined) => quoteText(`${name}@${major}`)
   const digits = /^([0-9]+)(\.|$)/.exec(version)
   const major = digits?.[1]!.replace(/^0+(?=[0-9])/, "")
   if (digits?.[2] === ".") {
-    return fail("import-version", `${name}@${version}: an import names only the major version (${name}@${major})`, pos, {
+    return fail("import-version", `${written}: an import names only the major version (${suggested(major)})`, pos, {
       hint: "An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
     })
   }
   if (digits) {
-    return fail("import-version", `${name}@${version}: a major version has no leading zeros (${name}@${major})`, pos, {
+    return fail("import-version", `${written}: a major version has no leading zeros (${suggested(major)})`, pos, {
       hint: "Write the major version without leading zeros (`@1`).",
     })
   }
-  return fail("import-version", `${name}@${version}: expected a major version after '@', like ${name}@1`, pos, {
+  return fail("import-version", `${written}: expected a major version after '@', like ${suggested("1")}`, pos, {
     hint: "An import names only the major version (`@1`), or none.",
   })
 }
@@ -616,7 +618,7 @@ class SchemaParser {
     const nameEnd = t.pos + 1 + t.value.length
     let args: readonly Value[] = []
     if (this.is("(")) {
-      if (this.tok.pos !== nameEnd) this.fail("attribute-space", `no space is allowed between @${t.value} and '('`, nameEnd)
+      if (this.tok.pos !== nameEnd) this.fail("attribute-space", `no space is allowed between @${quoteText(t.value)} and '('`, nameEnd)
       args = this.parseAttributeArgs(this.tok.pos)
     }
     return { name: t.value, args, pos: t.pos, end: this.lastEnd }
@@ -631,10 +633,10 @@ class SchemaParser {
   private checkAttribute(a: AttributeNode, before: readonly AttributeNode[]): void {
     if (!isDefinedAttribute(a.name)) {
       const known = ATTRIBUTES.map((name) => `@${name}`).join(", ")
-      this.warnings.push({ kind: "unknown-attribute", message: `unknown attribute @${a.name}: this version of haus gives it no meaning (it knows ${known})`, pos: a.pos, end: a.end })
+      this.warnings.push({ kind: "unknown-attribute", message: `unknown attribute @${quoteText(a.name)}: this version of haus gives it no meaning (it knows ${known})`, pos: a.pos, end: a.end })
       return
     }
-    if (before.some((b) => b.name === a.name)) this.fail("attribute-twice", `@${a.name} appears twice here`, a.pos)
+    if (before.some((b) => b.name === a.name)) this.fail("attribute-twice", `@${quoteText(a.name)} appears twice here`, a.pos)
     const [first, ...more] = a.args
     if (more.length > 0 || (first !== undefined && first.kind !== "string")) {
       this.fail("attribute-arguments", '@deprecated takes no argument or one string: @deprecated or @deprecated("use email")', a.pos)
@@ -816,7 +818,7 @@ class SchemaParser {
     this.advance()
     const t = this.tok
     if (t.t === "lower" && !this.keyword()) {
-      return this.fail("row-parameter", `row parameters (...${t.value}) aren't supported; spread a named type instead: ...UserEvent`, t.pos)
+      return this.fail("row-parameter", `row parameters (...${quoteText(t.value)}) aren't supported; spread a named type instead: ...UserEvent`, t.pos)
     }
     if (t.t !== "upper") this.unexpected("a type name after '...': ...UserEvent")
     this.advance()
@@ -1092,7 +1094,7 @@ const deprecatedUses = (unit: Unit): RawWarning[] =>
     .filter((def) => deprecation(def.decl.attributes) === undefined)
     .flatMap((def) => namesIn(def.decl.body))
     .flatMap(({ name, pos }): RawWarning[] => {
-      const message = deprecationNote(name, unit.scope.get(name)?.decl.attributes)
+      const message = deprecationNote(quoteText(name), unit.scope.get(name)?.decl.attributes)
       return message === undefined ? [] : [{ kind: "deprecated", message, pos, end: pos + name.length }]
     })
 
@@ -1210,13 +1212,13 @@ function checkExpansiveCycles(defs: readonly Def[]): void {
   const name = from.def.decl.name
   const param = from.def.params[from.index]!
   if (from === to) {
-    from.def.unit.fail("growing-recursion", `${name} passes its parameter ${param} to itself inside a bigger type: instances could grow without bound`, ref.pos)
+    from.def.unit.fail("growing-recursion", `${quoteText(name)} passes its parameter ${quoteText(param)} to itself inside a bigger type: instances could grow without bound`, ref.pos)
   }
-  const target = to.def === from.def ? "itself" : to.def.decl.name
+  const target = to.def === from.def ? "itself" : quoteText(to.def.decl.name)
   const cycle = [from, ...shortestPath(to, from, (n) => (out.get(n) ?? []).filter((m) => component.get(m) === component.get(from)))]
   from.def.unit.fail(
     "growing-recursion",
-    `${name} passes its parameter ${param} to ${target} inside a bigger type, and it comes back (${cycle.map((n) => n.def.decl.name).join(" → ")}): instances could grow without bound`,
+    `${quoteText(name)} passes its parameter ${quoteText(param)} to ${target} inside a bigger type, and it comes back (${quoteNames(cycle.map((n) => n.def.decl.name), " → ")}): instances could grow without bound`,
     ref.pos,
   )
 }
@@ -1275,8 +1277,8 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const importNames = (imp: ImportDecl, dep: Unit): void => {
       for (const n of imp.names) {
         const def = dep.own.get(n.name)
-        if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
-        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
+        if (!def) fail("unknown-import", `${quoteText(imp.module)} has no type ${quoteText(n.name)}${dep.own.size ? ` (it has ${quoteNames([...dep.own.keys()])})` : ""}`, n.pos)
+        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${quoteText(n.name)} is imported twice`, n.pos)
         unit.scope.set(n.name, def!)
       }
     }
@@ -1292,17 +1294,17 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
           if (!names) {
             const moved = MOVED_MODULES[imp.module]
             fail("unknown-module", moved
-              ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`
-              : `unknown standard module ${imp.module} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
+              ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${quoteNames(imp.names.map((n) => n.name))})`
+              : `unknown standard module ${quoteText(imp.module)} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
           }
           for (const n of imp.names) {
-            if (!names!.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${n.name} (it has ${names!.join(", ")})`, n.pos)
-            if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
+            if (!names!.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${quoteText(n.name)} (it has ${names!.join(", ")})`, n.pos)
+            if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${quoteText(n.name)} is imported twice`, n.pos)
             unit.std.set(n.name, n.name as StdType)
           }
           continue
         }
-        if (!/^(@[^/]+\/|\.\.?\/)/.test(imp.module)) fail("unknown-module", `unknown module ${imp.module}: import std/…, a package @org/name or a file ./name`, imp.pos)
+        if (!/^(@[^/]+\/|\.\.?\/)/.test(imp.module)) fail("unknown-module", `unknown module ${quoteText(imp.module)}: import std/…, a package @org/name or a file ./name`, imp.pos)
         const name = imp.module.replace(/@[0-9]+$/, "")
         if (name.startsWith("@") && !isPackageName(name)) {
           fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
@@ -1310,15 +1312,15 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
         importNames(imp, loadImport(imp, key, fail))
       }
       for (const decl of types) {
-        if (unit.own.has(decl.name)) fail("duplicate-type", `type ${decl.name} is defined twice`, decl.pos)
-        if (unit.scope.has(decl.name) || unit.std.has(decl.name)) fail("duplicate-type", `type ${decl.name} is already imported`, decl.pos)
+        if (unit.own.has(decl.name)) fail("duplicate-type", `type ${quoteText(decl.name)} is defined twice`, decl.pos)
+        if (unit.scope.has(decl.name) || unit.std.has(decl.name)) fail("duplicate-type", `type ${quoteText(decl.name)} is already imported`, decl.pos)
         if ((BUILTINS as readonly string[]).includes(decl.name) || decl.name in PRELUDE_GENERIC) {
           fail("redefine-prelude", `${decl.name} is a prelude type and can't be redefined`, decl.pos)
         }
         const seen = new Set<string>()
         for (const p of decl.params) {
           if (p.name === "_") fail("invalid-parameter", "_ can't be a parameter name", p.pos)
-          if (seen.has(p.name)) fail("invalid-parameter", `parameter ${p.name} appears twice`, p.pos)
+          if (seen.has(p.name)) fail("invalid-parameter", `parameter ${quoteText(p.name)} appears twice`, p.pos)
           seen.add(p.name)
         }
         const def: Def = { decl, params: decl.params.map((p) => p.name), unit }
@@ -1351,9 +1353,9 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const moved = MOVED_PACKAGES[name]
     // The former package @haus-fmt/uuid is std/uuid now (spec §13.2): an import of it that isn't found says so.
     const notFound = (why: string): never =>
-      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`, imp.pos,
+      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${quoteNames(imp.names.map((n) => n.name))})`, imp.pos,
         moved === undefined ? {} : { hint: `Import ${moved} instead: the former package ${name} is the standard module ${moved} now (§13.2).` })
-    if (!resolver) return fail("import-unavailable", `can't import ${imp.module}: no module resolver (only std modules can be imported here)`, imp.pos)
+    if (!resolver) return fail("import-unavailable", `can't import ${quoteText(imp.module)}: no module resolver (only std modules can be imported here)`, imp.pos)
     let r: ResolvedModule
     try {
       r = resolver.resolve(name, from)
@@ -1365,12 +1367,12 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     }
     const wanted = /^@.+@([0-9]+)$/.exec(imp.module)?.[1]
     if (wanted !== undefined && r.version !== undefined && majorOf(r.version) !== wanted) {
-      fail("import-version", `${imp.module} wants major version ${wanted}, but version ${quoteText(r.version)} was found`, imp.pos)
+      fail("import-version", `${quoteText(imp.module)} wants major version ${quoteText(wanted)}, but version ${quoteText(r.version)} was found`, imp.pos)
     }
     // Errors inside an imported file are reported at the import, with their place in that file.
     const nested: Fail = (code, reason, pos, details) => {
       const at = locate(r.text, pos, START)
-      return fail(code, `${imp.module} (${at.line}:${at.column}): ${reason}`, imp.pos, details?.hint === undefined ? {} : { hint: details.hint })
+      return fail(code, `${quoteText(imp.module)} (${at.line}:${at.column}): ${reason}`, imp.pos, details?.hint === undefined ? {} : { hint: details.hint })
     }
     // One package per name; byte-identical copies are one package (spec §13.3).
     let key = r.key
@@ -1385,7 +1387,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
           : `two versions of ${r.package}: ${where(first)} and ${where(r)}; one schema reaches one version of each package`, imp.pos)
       }
     }
-    if (loading.includes(key)) fail("import-cycle", `import cycle: ${imp.module} imports this file again`, imp.pos)
+    if (loading.includes(key)) fail("import-cycle", `import cycle: ${quoteText(imp.module)} imports this file again`, imp.pos)
     if (copy && !copies.has(r.key)) {
       // Copies are one package only if their imports reach the same packages too: resolve this
       // copy's imports from where it is, as if it were loaded (whichever copy came first).
@@ -1404,8 +1406,8 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     if (r.package !== undefined) packages.set(r.package, r)
     if (ids.has(r.id) && ids.get(r.id) !== r.key) {
       fail("duplicate-package", r.package === undefined && r.version === undefined
-        ? `${imp.module} has the id ${r.id}, as another file does (${r.path ?? r.key}): the module resolver must give different files different ids`
-        : `${imp.module} is ${r.id}, but another file already is (${r.path ?? r.key})`, imp.pos)
+        ? `${quoteText(imp.module)} has the id ${quoteText(r.id, Infinity)}, as another file does (${quoteText(r.path ?? r.key, Infinity)}): the module resolver must give different files different ids`
+        : `${quoteText(imp.module)} is ${quoteText(r.id, Infinity)}, but another file already is (${quoteText(r.path ?? r.key, Infinity)})`, imp.pos)
     }
     return load(r.text, r.key, r.id, nested, false)
   }
@@ -1415,7 +1417,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const { fail } = def.unit
     const params = new Set(def.params)
     // Every lowercase name in a type must be one of the definition's parameters.
-    for (const n of nodesOf(def.decl.body)) if (n.t === "var" && !params.has(n.name)) fail("unknown-parameter", `unknown type parameter ${n.name}`, n.pos)
+    for (const n of nodesOf(def.decl.body)) if (n.t === "var" && !params.has(n.name)) fail("unknown-parameter", `unknown type parameter ${quoteText(n.name)}`, n.pos)
   }
   checkExpansiveCycles(allDefs)
 
@@ -1502,7 +1504,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   const evaluateInstance = (inst: Instance, def: Def): void =>
     within(def.unit, () => {
       if (inst.state === "done") return
-      if (inst.state === "evaluating") fail("spread-cycle", `type ${def.decl.name} spreads itself (directly or through another type)`, def.decl.pos)
+      if (inst.state === "evaluating") fail("spread-cycle", `type ${quoteText(def.decl.name)} spreads itself (directly or through another type)`, def.decl.pos)
       inst.state = "evaluating"
       const env: Env = new Map(def.params.map((p, i) => [p, inst.args[i]!]))
       const body = def.decl.body
@@ -1529,7 +1531,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
         t = t.item
         continue
       }
-      if (seen.has(t.instance)) fail("unguarded-recursion", `type ${t.instance.name} refers to itself without a record, array or variant in between`, pos)
+      if (seen.has(t.instance)) fail("unguarded-recursion", `type ${quoteText(t.instance.name)} refers to itself without a record, array or variant in between`, pos)
       seen.add(t.instance)
       t = bodyOf(t.instance)
     }
@@ -1539,7 +1541,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   const lookupName = (name: string, pos: number): Type => {
     const def = current.scope.get(name)
     if (def) {
-      if (def.params.length > 0) fail("wrong-arity", `${name} needs ${def.params.length} argument${def.params.length > 1 ? "s" : ""} (${[name, ...def.params].join(" ")})`, pos)
+      if (def.params.length > 0) fail("wrong-arity", `${quoteText(name)} needs ${def.params.length} argument${def.params.length > 1 ? "s" : ""} (${quoteNames([name, ...def.params], " ")})`, pos)
       return refTo(instance(def, [], pos), pos)
     }
     const std = current.std.get(name)
@@ -1547,12 +1549,12 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     if ((BUILTINS as readonly string[]).includes(name)) return { kind: "builtin", name: name as Builtin }
     if (name in PRELUDE_GENERIC) fail("wrong-arity", `${name} needs ${PRELUDE_GENERIC[name]} argument${PRELUDE_GENERIC[name]! > 1 ? "s" : ""}`, pos)
     const module = moduleOfType(name)
-    if (!module) return fail("unknown-type", `unknown type ${name}`, pos)
+    if (!module) return fail("unknown-type", `unknown type ${quoteText(name)}`, pos)
     return fail("unknown-type", `unknown type ${name}; ${importHint({ module, name })}`, pos, { missingImport: { module, name }, hint: `I${importHint({ module, name }).slice(1)}.` })
   }
 
   const refTo = (inst: Instance, pos: number): Type => {
-    if (inst.state === "done" && inst.stream) fail("misplaced-stream", `${inst.name} is a Stream; a stream can only be the whole file, not part of a type`, pos)
+    if (inst.state === "done" && inst.stream) fail("misplaced-stream", `${quoteText(inst.name)} is a Stream; a stream can only be the whole file, not part of a type`, pos)
     pendingStreamChecks.push([inst, pos, current])
     return { kind: "ref", instance: inst }
   }
@@ -1611,7 +1613,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       return lookupName(n.head, n.pos)
     }
     if (n.args.length !== def.params.length) {
-      fail("wrong-arity", `${n.head} needs ${def.params.length} argument${def.params.length === 1 ? "" : "s"} (${[n.head, ...def.params].join(" ")}), got ${n.args.length}`, n.pos)
+      fail("wrong-arity", `${quoteText(n.head)} needs ${def.params.length} argument${def.params.length === 1 ? "" : "s"} (${quoteNames([n.head, ...def.params], " ")}), got ${n.args.length}`, n.pos)
     }
     return refTo(instance(def, n.args.map((a) => evaluate(a, env)), n.pos), n.pos)
   }
@@ -1625,18 +1627,18 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       // that isn't one. An unknown type is reported as such, with an import hint.
       const known = current.std.has(sp.name) || (BUILTINS as readonly string[]).includes(sp.name) || sp.name in PRELUDE_GENERIC
       if (!known) lookupName(sp.name, sp.pos)
-      return fail("invalid-spread", `${sp.name} is not a ${want}, so it can't be spread here`, sp.pos)
+      return fail("invalid-spread", `${quoteText(sp.name)} is not a ${want}, so it can't be spread here`, sp.pos)
     }
     if (def.unit.id !== undefined && stdUnits.get(def.unit.id) === def.unit) {
-      fail("invalid-spread", `${sp.name} is a standard type, so it can't be spread here`, sp.pos)
+      fail("invalid-spread", `${quoteText(sp.name)} is a standard type, so it can't be spread here`, sp.pos)
     }
     if (def.params.length > 0) {
-      fail("invalid-spread", `${sp.name} has parameters (${[sp.name, ...def.params].join(" ")}); only a type without parameters can be spread`, sp.pos)
+      fail("invalid-spread", `${quoteText(sp.name)} has parameters (${quoteNames([sp.name, ...def.params], " ")}); only a type without parameters can be spread`, sp.pos)
     }
     const inst = instance(def, [], sp.pos)
     const t = resolveRef({ kind: "ref", instance: inst }, sp.pos)
-    if (inst.stream) fail("invalid-spread", `${sp.name} is a Stream and can't be spread`, sp.pos)
-    if (t.kind !== want) fail("invalid-spread", `${sp.name} is not a ${want}, so it can't be spread here`, sp.pos)
+    if (inst.stream) fail("invalid-spread", `${quoteText(sp.name)} is a Stream and can't be spread`, sp.pos)
+    if (t.kind !== want) fail("invalid-spread", `${quoteText(sp.name)} is not a ${want}, so it can't be spread here`, sp.pos)
     return t as RecordType | VariantType
   }
 
@@ -1651,14 +1653,14 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     return out
   }
 
-  /** Reports a field or tag that appears twice, saying where each one came from. */
+  /** Reports a field or tag that appears twice, saying which spread each one came from (`from`: its type's name, "" for one written here). */
   const once = (what: "field" | "tag") => {
     const seen = new Map<string, string>()
     return (name: string, from: string, pos: number) => {
       const before = seen.get(name)
       if (before !== undefined) {
-        const where = [before, from].filter(Boolean).join(" and ")
-        fail(what === "field" ? "duplicate-field" : "duplicate-tag", `${what} ${name} appears twice${where ? ` (${where})` : ""}`, pos)
+        const where = [before, from].filter(Boolean).map((spread) => `from ...${quoteText(spread)}`).join(" and ")
+        fail(what === "field" ? "duplicate-field" : "duplicate-tag", `${what} ${what === "field" ? quoteKey(name) : quoteText(name)} appears twice${where ? ` (${where})` : ""}`, pos)
       }
       seen.set(name, from)
     }
@@ -1703,7 +1705,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     const check = once("field")
     const own = n.fields.map((f) => ({ field: { key: f.key, optional: f.optional, type: evaluate(f.type, env), attributes: f.attributes } as Field, from: "", pos: f.pos }))
     const fields = inOrder(own, n.spreads, (sp) =>
-      (spreadOf(sp, "record") as RecordType).fields.map((field) => ({ field, from: `from ...${sp.name}`, pos: sp.pos })),
+      (spreadOf(sp, "record") as RecordType).fields.map((field) => ({ field, from: sp.name, pos: sp.pos })),
     ).map(({ field, from, pos }) => (check(field.key, from, pos), field))
     // Open or closed is decided here alone, never by what is spread in.
     const out: RecordType = { kind: "record", fields, closed: n.closed }
@@ -1728,7 +1730,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
       return { c: out, from: "", pos: c.pos }
     })
     const cases = inOrder(own, n.spreads, (sp) =>
-      (spreadOf(sp, "variant") as VariantType).cases.map((c) => ({ c, from: `from ...${sp.name}`, pos: sp.pos })),
+      (spreadOf(sp, "variant") as VariantType).cases.map((c) => ({ c, from: sp.name, pos: sp.pos })),
     ).map(({ c, from, pos }) => (check(c.tag, from, pos), c))
     // Open or closed is decided here alone, never by what is spread in.
     const out: VariantType = { kind: "variant", cases, open: !n.closed }
@@ -1765,7 +1767,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     }
   }
   for (const [inst, pos, unit] of pendingStreamChecks) {
-    if (inst.stream) unit.fail("misplaced-stream", `${inst.name} is a Stream; a stream can only be the whole file, not part of a type`, pos)
+    if (inst.stream) unit.fail("misplaced-stream", `${quoteText(inst.name)} is a Stream; a stream can only be the whole file, not part of a type`, pos)
   }
   // §9.9: every cycle passes through a record, array or variant.
   for (const inst of instances.values()) within(defOf.get(inst)!.unit, () => resolveRef({ kind: "ref", instance: inst }, inst.definition.offset, true))
@@ -1785,7 +1787,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     if (field === undefined) continue
     noJsonForm.set(pos, {
       kind: "no-json-form",
-      message: `${c.tag} has no schema-based JSON form: its record has a field named ${field.key}, which that form uses itself. Rename the field, or use self-describing JSON`,
+      message: `${quoteText(c.tag)} has no schema-based JSON form: its record has a field named ${field.key}, which that form uses itself. Rename the field, or use self-describing JSON`,
       pos,
       end: pos + c.tag.length,
     })
@@ -1807,10 +1809,12 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   const definitions = [...root.own.values()].map((d) => d.definition!)
   const byName = new Map(definitions.map((d) => [d.name, d]))
   const imported = new Map([...root.scope].filter(([, d]) => d.unit !== root).map(([name, d]) => [name, d.definition!]))
+  // In source order, so that they are located in one pass over the text.
+  const place = locator(text)
   const warnings = [...root.warnings, ...deprecatedUses(root), ...noJsonForm.values()]
     .sort((a, b) => a.pos - b.pos)
     .map(({ kind, message, pos, end }): SchemaWarning => {
-      const at = locate(text, pos, START)
+      const at = place(pos)
       return { kind, code: kind, message, offset: at.offset, end, line: at.line, column: at.column }
     })
   const typeIds = new Set(allDefs.map((d) => d.definition!.id))

@@ -6,6 +6,7 @@
  * there. `Person { type: Engineer }` and `Person { type: Designer }` both feed
  * the shape of `Person.type`, which then prints as `< Engineer | Designer >`.
  */
+import { quoteText } from "./chars.js"
 import { formatShownPath } from "./errors.js"
 import { Result } from "./result.js"
 import type { HRecord, Value } from "./value.js"
@@ -294,6 +295,9 @@ const placeNotes = (text: string): string =>
 const kindCount = (s: Shape): number =>
   [s.strings, s.bytes, s.numbers, s.arrays, s.records ? 1 : 0, s.variants.size].filter((n) => n > 0).length
 
+/** The tags a note on a position of several kinds lists; the rest are `…`. */
+const MAX_TAGS_SHOWN = 10
+
 /**
  * The kinds seen at a position holding several, and a variant with one case
  * per kind (`String`, `Int` and `< Text String | Num Int >`). Tags seen there
@@ -311,10 +315,12 @@ const mixedKinds = (s: Shape): { kinds: string[]; variant: string } => {
   if (s.numbers) add(s.decimal ? "Decimal" : "Int", s.decimal ? "Num Decimal" : "Num Int")
   if (s.arrays) add("Array …", "List (Array …)")
   if (s.records) add("{ … }", "Rec { … }")
-  for (const [tag, v] of s.variants) {
-    const t = v.record || v.positional.length > 0 ? `${tag} …` : tag
+  for (const [tag, v] of [...s.variants].slice(0, MAX_TAGS_SHOWN)) {
+    const shown = quoteText(tag)
+    const t = v.record || v.positional.length > 0 ? `${shown} …` : shown
     add(t, t)
   }
+  if (s.variants.size > MAX_TAGS_SHOWN) add("…", "…")
   return { kinds, variant: `< ${cases.join(" | ")} >` }
 }
 
@@ -330,7 +336,7 @@ const NO_ELEMENT = "no element seen: replace Any with the element type"
 const ONLY_NONE = "only None seen: replace Any with the type in Some"
 const NO_VALUE = "no value seen: replace Any with its type"
 
-/** The payload forms a tag was seen with: `A`, `A { … }`, `A(2 values)`. */
+/** The payload forms a tag (as shown, `quoteText`) was seen with: `A`, `A { … }`, `A(2 values)`. */
 const formsOf = (tag: string, v: VariantShape): string[] => [
   ...(v.bare ? [tag] : []),
   ...(v.record ? [`${tag} { … }`] : []),
@@ -339,8 +345,9 @@ const formsOf = (tag: string, v: VariantShape): string[] => [
 
 /** The note for a tag left out of its variant because it was seen with several payload forms. */
 const conflictNote = (tag: string, v: VariantShape): string => {
-  const forms = formsOf(tag, v)
-  return `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}, which no one case takes: left out, so this open variant reads it as an unknown value`
+  const shown = quoteText(tag)
+  const forms = formsOf(shown, v)
+  return `${shown} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}, which no one case takes: left out, so this open variant reads it as an unknown value`
 }
 
 
@@ -713,9 +720,10 @@ const problemsOf = (inference: Inference): { readonly problems: InferenceProblem
       continue
     }
     for (const [tag, v] of s.variants) {
-      const forms = formsOf(tag, v)
+      const shown = quoteText(tag)
+      const forms = formsOf(shown, v)
       if (forms.length > 1) {
-        problem("tag-forms", at, () => `${tag} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`)
+        problem("tag-forms", at, () => `${shown} seen as ${forms.slice(0, -1).join(", ")} and ${forms.at(-1)}; a variant lists a tag once, with one payload: use one form, or a tag for each`)
         continue
       }
       fields(v.record, at)

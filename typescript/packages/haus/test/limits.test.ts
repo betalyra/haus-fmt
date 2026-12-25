@@ -222,7 +222,9 @@ describe("the string limit counts record keys and tags too (spec §7)", () => {
     expect(await collect(parseStream(["{ abcd: Abcd },\n"], { limits: four }))).toHaveLength(1)
     const key = (await errorOf(() => collect(parseStream(["1,\n{ ab", "cde: 1 },"], { limits: four })))) as HausSyntaxError
     expect([key.reason, key.line, key.column]).toEqual(["key longer than 4 characters", 2, 3])
-    const tag = (await errorOf(() => new StreamReader({ limits: four }).push("1,\n2,\n  Abcde,"))) as HausSyntaxError
+    const reader = new StreamReader({ limits: four })
+    expect(reader.push("1,\n2,\n  Abcde,")).toHaveLength(2)
+    const tag = (await errorOf(() => reader.throwFailure())) as HausSyntaxError
     expect([tag.reason, tag.line, tag.column]).toEqual(["tag longer than 4 characters", 3, 3])
   })
 

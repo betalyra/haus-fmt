@@ -1,9 +1,9 @@
 /** `Secret a`, `Any` and attributes (spec §14, §15), and the `#haus` directive (§10). */
-import { inspect } from "node:util"
+import { format, inspect } from "node:util"
 import { describe, expect, it } from "vitest"
 import {
-  canonical, checkData, compileSchemaFile, deprecation, equals, hoverAt, hoverContext, hoverMarkdown, hoverText, parse, parseAll,
-  arr, num, parseSchemaFile, parseWithLocations, rec, schemaDeclarations, Secret, str, StreamReader, variant, withoutAttributes, type RecordType, type Value, type VariantType,
+  canonical, checkData, compileSchemaFile, deprecation, equals, hoverAt, hoverContext, hoverMarkdown, hoverText, MAX_ERRORS, parse, parseAll,
+  arr, num, parseSchemaFile, parseWithLocations, rec, schemaDeclarations, Secret, str, StreamReader, variant, withoutAttributes, type HausSchemaFileError, type RecordType, type Value, type VariantType,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
 
@@ -36,6 +36,38 @@ describe("Secret", () => {
     expect(Object.keys(s)).toEqual([])
     expect({ ...s }).toEqual({})
     expect(Object.prototype.toString.call(s)).toBe("[object Secret]")
+  })
+
+  it("hides its value wherever it is held, from every way the host shows or copies a value", () => {
+    const text = "sk-ZQXJ9WVK"
+    const secret = h.Secret.make(text)
+    class Holder {
+      readonly #hidden: unknown
+      constructor(readonly shown: unknown) {
+        this.#hidden = shown
+      }
+      same = () => this.#hidden === this.shown
+    }
+    const held: readonly unknown[] = [
+      secret, [[secret]], { a: { b: { c: { d: secret } } } }, new Map([[secret, secret]]), new Set([secret]), new Holder(secret),
+      new Error("failed", { cause: secret }), Object.create(secret), Promise.resolve(secret), h.Secret.make({ deep: [text] }),
+    ]
+    const shown: ReadonlyArray<(v: unknown) => unknown> = [
+      (v) => v, (v) => String(v), (v) => `${v as string}`, (v) => JSON.stringify(v), (v) => ({ ...(v as object) }), (v) => Object.assign({}, v), (v) => structuredClone(v),
+      (v) => format("%s %o %O %j", v, v, v, v), (v) => Reflect.ownKeys(v as object), (v) => Object.getOwnPropertyDescriptors(v),
+    ]
+    for (const v of held) {
+      for (const show of shown) {
+        let out: unknown
+        try {
+          out = show(v)
+        } catch (e) {
+          out = e
+        }
+        for (const customInspect of [true, false]) expect(inspect(out, { depth: 12, showHidden: true, customInspect })).not.toContain("ZQXJ")
+        if (typeof out === "string") expect(out).not.toContain("ZQXJ")
+      }
+    }
   })
 
   it("gives the value out only through expose()", () => {
@@ -259,6 +291,49 @@ describe("attributes", () => {
     expect(parseSchemaFile(`@deprecated type A = Int`).warnings).toEqual([])
   })
 
+  it("warnings are placed in one pass over the file: in order, by code points, after line breaks of each kind", () => {
+    const text = `\ufeff@a type A = Int // 😀\r\n/* 😀 */ @b type B = { @c x: Int, "😀": A, @d y: Int }\n\n@e type C = Int`
+    expect(parseSchemaFile(text).warnings.map((w) => [w.message.slice(18, 20), w.offset, w.line, w.column])).toEqual([
+      ["@a", text.indexOf("@a"), 1, 2],
+      ["@b", text.indexOf("@b"), 2, 9],
+      ["@c", text.indexOf("@c"), 2, 23],
+      ["@d", text.indexOf("@d"), 2, 42],
+      ["@e", text.indexOf("@e"), 4, 1],
+    ])
+    // Counting lines from the start for each warning took 12 s.
+    const many = Array.from({ length: 20_000 }, (_, i) => `@since("1") type T${i} = Int`).join("\n")
+    const start = performance.now()
+    const { warnings } = parseSchemaFile(many)
+    expect(performance.now() - start).toBeLessThan(3000)
+    expect([warnings.length, warnings.at(-1)!.line, warnings.at(-1)!.column]).toEqual([20_000, 20_000, 1])
+  })
+
+  it("texts of a schema file in its errors and warnings are escaped and cut at 40 characters (spec §9.2)", () => {
+    const messageOf = (text: string): string => {
+      try {
+        return parseSchemaFile(text).warnings.map((w) => w.message).join("\n")
+      } catch (e) {
+        return (e as HausSchemaFileError).reason
+      }
+    }
+    const long = "x".repeat(100)
+    const hostile = "a\\u{1B}[2J\\u{202E}\\u{2028}\\u{9B}"
+    expect(messageOf(`type A = { "${hostile}": Int, "${hostile}": Int }`)).toBe(`field "${hostile}" appears twice`)
+    expect(messageOf(`@deprecated("${hostile}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${hostile}`)
+    expect(messageOf(`@deprecated("${long}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${"x".repeat(39)}…`)
+    for (const text of [
+      `type A = { ${long}: Int, ${long}: Int }`, `type A = < T${long} | T${long} >`, `type A = B${long}`, `type A = { a: ${long} }`, `type A${long} = Int\ntype A${long} = Int`, `type A${long} a = Array a\ntype B = A${long}`,
+      `type A ${long} ${long} = Int`, `type A = { ...B${long} }`, `type B${long} = Int\ntype A = { ...B${long} }`, `type A${long} = { ...A${long} }`, `type A${long} = A${long}`, `@${long} type A = Int`, `@deprecated type D${long} = Int\ntype A = D${long}`,
+      `import std/${long} (A)`, `import ./${long} (A)`, `import std/time (A${long})`, `import std/uuid (A${long})`, `import @a/${long}@1.2 (A)`, `type T${long} a = < X (T${long} (Array a)) >`, `type S${long} = Stream Int\ntype A = { s: S${long} }`,
+      `type A = < T${long} { _tag: Int } >`, `type A = { ...${long} }`, `type A${long} ${Array.from({ length: 50 }, (_, i) => `p${i}`).join(" ")} = Int\ntype B = A${long}`,
+    ]) {
+      const message = messageOf(text)
+      expect(message, text.slice(0, 60)).not.toBe("")
+      expect(message).not.toContain("x".repeat(40))
+      expect(message.length).toBeLessThan(320)
+    }
+  })
+
   it("accept an attribute this version doesn't define as it is, even twice", () => {
     const text = `type A = { @since("1.2") @since("1.3") x: Int }`
     const file = parseSchemaFile(text)
@@ -406,6 +481,14 @@ describe("Secret and Any in tools", () => {
       `error { "${SECRET.slice(0, 5)}: expected Map Int (a Secret: the value is not shown)`,
     ])
     for (const i of issues) expectNoPartOf(SECRET, i.message), expectNoPartOf("98765432", i.message)
+  })
+
+  it("hover masks values inside a Secret also after more errors than a check reports", () => {
+    const file = parseSchemaFile("type Root = { a: Array Int, k: { deep: Secret { pin: Int } } }")
+    const data = `{ a: [${`"x", `.repeat(MAX_ERRORS + 1)}], k: { deep: { pin: 1234 } } }`
+    const info = hoverAt(hoverContext(data, { file, type: "Root" }), data.indexOf("1234"))!
+    expect(info.secret).toBe(true)
+    expect(hoverText(info) + hoverMarkdown(info)).not.toContain("1234")
   })
 
   it("hover masks values inside a Secret", () => {

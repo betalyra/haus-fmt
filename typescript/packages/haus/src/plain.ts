@@ -17,7 +17,7 @@ import { defineOwn } from "./own.js"
 import { checkWellFormed, decodeTooDeep, guardStack } from "./errors.js"
 import { Parser } from "./parser.js"
 import { infer, isMaybeShape, printShape, recursiveNames, resolve, type RecordShape, type Shape, type VariantShape } from "./infer.js"
-import type { Value } from "./value.js"
+import { isContainer, type Value } from "./value.js"
 
 const parseAll = (text: string): Value[] => {
   checkWellFormed(text)
@@ -41,7 +41,7 @@ const onlyKind = (s: Shape | undefined, kind: "strings" | "numbers") => {
   return r !== undefined && r[kind] === r.occurrences && r.occurrences > 0
 }
 
-/** How the variants seen at one position are represented in TypeScript. */
+/** How the variants seen at one position are represented in TypeScript. Looks at every tag seen there: once per position, not per value. */
 function variantMode(shape: Shape): VariantMode {
   const tags = [...shape.variants.keys()]
   const cases = [...shape.variants.values()]
@@ -153,7 +153,21 @@ const RESERVED = new Set(["default", "class", "function", "var", "let", "const",
 
 // ── values ───────────────────────────────────────────────────
 
-function plain(v: Value, shape: Shape): unknown {
+/** The `variantMode` of each position of one conversion, computed when first needed. */
+type Modes = (shape: Shape) => VariantMode
+
+const variantModes = (): Modes => {
+  const known = new Map<Shape, VariantMode>()
+  return (shape) => {
+    const seen = known.get(shape)
+    if (seen !== undefined) return seen
+    const mode = variantMode(shape)
+    known.set(shape, mode)
+    return mode
+  }
+}
+
+function plain(v: Value, shape: Shape, modes: Modes): unknown {
   const s = resolve(shape)
   switch (v.kind) {
     case "string": return v.value
@@ -161,14 +175,14 @@ function plain(v: Value, shape: Shape): unknown {
     // Each number by itself: a whole number is a bigint, a decimal its exact text. A value's
     // type never depends on the other values (a stream reader can't look ahead).
     case "number": return INTEGER.test(v.text) ? BigInt(v.text) : v.text
-    case "array": return v.items.map((x) => plain(x, s.element!))
-    case "record": return fields(v, s.records!)
+    case "array": return v.items.map((x) => plain(x, s.element!, modes))
+    case "record": return fields(v, s.records!, modes)
     case "variant": {
-      const mode = variantMode(s)
+      const mode = modes(s)
       const vs = s.variants.get(v.tag)!
       switch (mode.kind) {
         case "bool": return v.tag === "True"
-        case "maybe": return v.tag === "None" ? { _tag: "None" } : { _tag: "Some", value: plain(v.args[0]!, vs.positional[0]!) }
+        case "maybe": return v.tag === "None" ? { _tag: "None" } : { _tag: "Some", value: plain(v.args[0]!, vs.positional[0]!, modes) }
         case "string-tag": return (v.args[0] as Extract<Value, { kind: "string" }>).value
         case "enum": return v.tag
         case "tagged": {
@@ -176,21 +190,21 @@ function plain(v: Value, shape: Shape): unknown {
           if (v.args.length === 0) return { _tag: v.tag }
           if (v.args.length === 1 && first!.kind === "record" && v.tag !== "Some") {
             // A payload with a field `_tag` (in any occurrence) is nested, so it can't replace the tag.
-            const payload = fields(first!, vs.record!)
+            const payload = fields(first!, vs.record!, modes)
             return vs.record!.fields.has("_tag") ? { _tag: v.tag, value: payload } : { _tag: v.tag, ...payload }
           }
-          return { _tag: v.tag, values: v.args.map((a, i) => plain(a, vs.positional[i]!)) }
+          return { _tag: v.tag, values: v.args.map((a, i) => plain(a, vs.positional[i]!, modes)) }
         }
       }
     }
   }
 }
 
-function fields(r: Extract<Value, { kind: "record" }>, rs: RecordShape): Record<string, unknown> {
+function fields(r: Extract<Value, { kind: "record" }>, rs: RecordShape, modes: Modes): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [k, x] of r.fields) {
     // Defined: a "__proto__" key is data, not the object's prototype.
-    defineOwn(out, k, plain(x, rs.fields.get(k)!.shape))
+    defineOwn(out, k, plain(x, rs.fields.get(k)!.shape, modes))
   }
   return out
 }
@@ -200,8 +214,9 @@ export function toPlain(values: readonly Value[]): unknown[] {
   // The engine's stack overflow is `nesting-too-deep` at `$` (spec §7).
   return guardStack(() => {
     const { root } = infer(values)
-    return values.map((v) => plain(v, root))
-  }, decodeTooDeep())
+    const modes = variantModes()
+    return values.map((v) => plain(v, root, modes))
+  }, decodeTooDeep(), () => values.some(isContainer))
 }
 
 /** A file's values in the plain view: its one value, or an array for a stream. */
