@@ -28,8 +28,8 @@ func sameError(a, b error) bool {
 
 // onePassLimits are the limits the one-pass paths are compared with: the
 // defaults, and small ones that the values of the suite and of the fuzzer
-// reach (a float's spelling longer than its literal, nesting).
-var onePassLimits = []haus.Limits{{}, {MaxNumberLength: 6}, {MaxDepth: 3}, {MaxDepth: 1, MaxStringLength: 3}}
+// reach (a float's spelling longer than its literal, nesting, length).
+var onePassLimits = []haus.Limits{{}, {MaxNumberLength: 6}, {MaxDepth: 3}, {MaxDepth: 1, MaxTextLength: 12}}
 
 // checkFormat: Type.Format writes what Type.Encode followed by
 // haus.FormatValue writes, or fails with the same error, in every layout.
@@ -45,7 +45,7 @@ func checkFormat(t *testing.T, label string, ty schema.Type, v haus.Value) {
 				var want []byte
 				enc, werr := ty.Encode(v, opts...)
 				if werr == nil {
-					want = haus.FormatValue(enc, withLayout(layout))
+					want, werr = haus.FormatValue(enc, withLayout(layout))
 				}
 				got, err := ty.Format(v, withLayout(layout), opts...)
 				if !bytes.Equal(got, want) || !sameError(err, werr) {
@@ -64,8 +64,12 @@ func checkParse(t *testing.T, label string, ty schema.Type, src []byte) {
 		opts := schema.WithLimits(lim)
 		var want schema.Decoded
 		v, werr := haus.ParseWith(src, lim)
-		if werr == nil {
+		var e *haus.Error
+		switch {
+		case werr == nil:
 			want, werr = ty.Decode(v, opts)
+		case errors.As(werr, &e) && e.Code == haus.CodeNotOneValue:
+			e.Path = "$" // with a type, the text is wrong as a value (spec §15)
 		}
 		got, err := ty.Parse(src, opts)
 		if !sameError(err, werr) || err == nil && (!haus.Equals(revealed(got), revealed(want)) || got.String() != want.String()) {
@@ -80,7 +84,7 @@ func checkOnePass(t *testing.T, label string, ty schema.Type, v haus.Value) {
 	t.Helper()
 	checkFormat(t, label, ty, v)
 	for _, layout := range []haus.Layout{haus.Minimised, haus.Pretty} {
-		checkParse(t, label, ty, haus.FormatValue(v, withLayout(layout)))
+		checkParse(t, label, ty, haus.Must(haus.FormatValue(v, withLayout(layout))))
 	}
 	if out, err := ty.Decode(v); err == nil {
 		checkFormat(t, label+" (decoded)", ty, out.Reveal())
@@ -150,6 +154,11 @@ func TestFormatOptions(t *testing.T) {
 // FuzzOnePass: for any text and any type of the suite's schemas, Type.Parse
 // gives what haus.Parse and Type.Decode give, and Type.Format of each value
 // of the text what Type.Encode and haus.FormatValue give, errors included.
+//
+// An input is a text and the number of a type, which the fuzzer changes too:
+// it goes through many more inputs than if it tried every type on each. The
+// seeds have each input of the suite with a few types of other schemas:
+// TestOnePassSuite tries all those of its own.
 func FuzzOnePass(f *testing.F) {
 	var types []schema.Type
 	seedSchemas(f, func(src string) {
@@ -157,27 +166,32 @@ func FuzzOnePass(f *testing.F) {
 			types = append(types, typesOf(s)...)
 		}
 	})
+	const typesPerSeed = 8
 	files, _ := filepath.Glob(filepath.Join(suite, "*.cases.haus"))
+	next := uint(0)
 	for _, file := range files {
 		b, _ := os.ReadFile(file)
 		values, _ := haus.ParseAll(b)
 		for _, v := range values {
 			r := v.(haus.Variant).Arg(0).(haus.Record)
 			if in, ok := r.Get("input"); ok {
-				f.Add(haus.FormatValue(in, haus.Minimised.Options()))
+				text := haus.Must(haus.FormatValue(in, haus.Minimised.Options()))
+				for range typesPerSeed {
+					f.Add(text, next%uint(len(types)))
+					next += 7 // not a divisor of the types: each comes up
+				}
 			}
 		}
 	}
-	f.Fuzz(func(t *testing.T, data []byte) {
-		values, perr := haus.ParseAll(data)
-		for _, ty := range types {
-			checkParse(t, ty.Name(), ty, data)
-			if perr != nil {
-				continue
-			}
-			for _, v := range values {
-				checkFormat(t, ty.Name(), ty, v)
-			}
+	f.Fuzz(func(t *testing.T, data []byte, number uint) {
+		ty := types[number%uint(len(types))]
+		checkParse(t, ty.Name(), ty, data)
+		values, err := haus.ParseAll(data)
+		if err != nil {
+			return
+		}
+		for _, v := range values {
+			checkFormat(t, ty.Name(), ty, v)
 		}
 	})
 }

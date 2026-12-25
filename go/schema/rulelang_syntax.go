@@ -11,9 +11,9 @@ import (
 // The syntax of the rule language (spec/rules.md §3): character sets,
 // named patterns and functions at the top level of a schema file, and a
 // rule after a type's definition. The parser is the schema file's: these
-// methods read with its cursor and blanks. Nesting is read by recursion,
-// bounded by maxReadDepth levels (§7.7); operator chains are read in loops
-// and kept as one node, so no chain costs a level.
+// methods read with its cursor and blanks. Nesting is read by recursion, at
+// most maxRuleNesting levels (§7.6); operator chains are read in loops and
+// kept as one node, so no chain costs a level.
 
 // parseValueAt reads one haus value of the text at an offset, for a rule's
 // examples (§4.4), and returns where it ends.
@@ -30,9 +30,9 @@ var ruleWords = map[string]bool{
 // builtinSets are the built-in character sets (§5.1).
 var builtinSets = map[string]bool{"digit": true, "upper": true, "lower": true, "alpha": true, "alnum": true}
 
-// maxReadDepth is how deep a pattern, an expression or a binder is read, in
-// levels as written (§7.7): deeper text is rule-too-large.
-const maxReadDepth = 2000
+// maxRuleNesting is how deep patterns, expressions and binders nest, in
+// levels as written (§7.6): deeper text is rule-too-large.
+const maxRuleNesting = 128
 
 // ── the syntax tree ──────────────────────────────────────────
 
@@ -156,8 +156,9 @@ type pat struct {
 	hi     string // pRange: its last end
 	name   string // pName, pCapture
 	kids   []*pat
-	n, m   int64 // pCount: m < 0 for p*n..
-	lo, up *expr // pCapture: the range of an integer capture
+	n, m   int64    // pCount: m < 0 for p*n..
+	lo, up *expr    // pCapture: the range of an integer capture
+	cap    *capInfo // pCapture: what loading knows of it
 }
 
 func (p *pat) integer() bool { return p.kind == pCapture && p.lo != nil }
@@ -190,28 +191,12 @@ type expr struct {
 	kind exprKind
 	pos  int
 	neg  bool   // eNum: a negative literal -n
-	num  string // eNum: its digits, without separators or the minus
+	num  string // eNum: its digits, with a '.' if it has a fraction, without separators or the minus
 	str  string // eStr
 	name string // eName, eDefault, eCall
 	op   string // eCmp: == != < <= > >=
 	ops  []byte // eSum, eTerm: '+' '-' '*' 'd' (div) 'm' (mod), between kids
 	kids []*expr
-}
-
-// isLit reports whether e is a number literal, possibly negated (§6.2).
-func (e *expr) isLit() bool { return e.kind == eNum }
-
-// litValue is a number literal's value, and whether its digits fit 64 bits
-// before the minus (§6.5).
-func (e *expr) litValue() (int64, bool) {
-	u, err := strconv.ParseInt(e.num, 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	if e.neg {
-		return -u, true
-	}
-	return u, true
 }
 
 // ── names and tokens ─────────────────────────────────────────
@@ -244,11 +229,11 @@ func (p *parser) ruleError(pos int, format string, args ...any) *synErr {
 	return failAt(pos, haus.CodeSchemaSyntax, format, args...)
 }
 
-// enterRule starts a level of nesting as written (§7.7).
+// enterRule starts a level of nesting as written (§7.6).
 func (p *parser) enterRule(pos int) *synErr {
 	p.rdepth++
-	if p.rdepth > maxReadDepth {
-		return failAt(pos, haus.CodeRuleTooLarge, "nested deeper than %d levels as written", maxReadDepth)
+	if p.rdepth > maxRuleNesting {
+		return failAt(pos, haus.CodeRuleTooLarge, "nested deeper than %d levels", maxRuleNesting)
 	}
 	return nil
 }
@@ -274,49 +259,62 @@ func (p *parser) ruleName(what string, use bool) (name string, pos int, err *syn
 	return w, pos, nil
 }
 
-// ruleNat reads a number of the rule language (§3.2), without the blanks
-// after it: its digits without separators, and its value, saturated.
-func (p *parser) ruleNat() (digits string, value int64, err *synErr) {
+// ruleNat reads a number of the rule language without a fraction (§3.2, nat),
+// without the blanks after it, and gives its value, saturated.
+func (p *parser) ruleNat() (int64, *synErr) {
+	start := p.pos
+	digits, err := p.ruleNum()
+	if err != nil {
+		return 0, err
+	}
+	if strings.IndexByte(digits, '.') >= 0 {
+		return 0, p.ruleError(start, "a count has no fraction")
+	}
+	return saturated(digits), nil
+}
+
+// ruleNum reads a number literal without its minus (§3.2, decnum), without
+// the blanks after it: its digits, without separators.
+func (p *parser) ruleNum() (string, *synErr) {
 	s := p.src
 	start := p.pos
 	if !p.atDigit() {
-		return "", 0, p.expected("a number")
+		return "", p.expected("a number")
 	}
-	// At most 1000 characters, _ counted, as a number literal of the core (§3.2).
+	// At most 1000 characters, _ and . counted, as a number literal of the core (§3.2).
 	end := start
-	for end < len(s) && (isDigit(s[end]) || s[end] == '_') {
+	for end < len(s) && (isDigit(s[end]) || s[end] == '_' || s[end] == '.' && end+1 < len(s) && isDigit(s[end+1])) {
 		end++
 	}
 	if end-start > maxRuleNumber {
-		return "", 0, failAt(start, haus.CodeNumberTooLong, "a number of %d characters: at most %d", end-start, maxRuleNumber)
+		return "", failAt(start, haus.CodeNumberTooLong, "a number of more than %d characters", maxRuleNumber)
+	}
+	// digits is where the digits end that go on at i, with single _ between them.
+	digits := func(i int) int {
+		for i < len(s) && (isDigit(s[i]) || s[i] == '_' && i+1 < len(s) && isDigit(s[i+1])) {
+			i++
+		}
+		return i
 	}
 	i := start + 1
 	if s[start] != '0' {
-		for i < len(s) {
-			switch {
-			case isDigit(s[i]):
-				i++
-				continue
-			case s[i] == '_' && i+1 < len(s) && isDigit(s[i+1]):
-				i += 2
-				continue
-			}
-			break
-		}
+		i = digits(i)
+	}
+	if i+1 < len(s) && s[i] == '.' && isDigit(s[i+1]) {
+		i = digits(i + 2)
 	}
 	switch {
 	case i < len(s) && (isDigit(s[i]) || s[i] == '_'):
-		return "", 0, p.ruleError(i, "a number is 0, or digits that don't start with 0, with single _ between digits")
+		return "", p.ruleError(i, "a number is 0, or digits that don't start with 0, with single _ between digits")
 	case i < len(s) && s[i] == '.' && !strings.HasPrefix(s[i:], ".."):
-		return "", 0, p.ruleError(i, "numbers of the rule language are integers")
+		return "", p.ruleError(i, "a '.' in a number stands between two digits")
 	}
-	digits = strings.ReplaceAll(s[start:i], "_", "")
 	p.pos = i
-	return digits, saturated(digits), nil
+	return strings.ReplaceAll(s[start:i], "_", ""), nil
 }
 
 // maxRuleNumber is the most characters of a number of the rule language,
-// its _ counted (§3.2).
+// its _ and . counted (§3.2).
 const maxRuleNumber = 1000
 
 func (p *parser) atDigit() bool { return p.pos < len(p.src) && isDigit(p.src[p.pos]) }
@@ -578,13 +576,17 @@ func (p *parser) exampleValue() (haus.Value, *synErr) {
 	return v, p.ws()
 }
 
-// textCodes are the codes of the comments, whitespace and strings a schema
-// file shares with data files (core §14), which keep their codes inside an
-// example; any other error of an example's value is schema-syntax.
+// textCodes are the codes that a mistake in an example keeps (§8.1): those of
+// comments, whitespace and strings, and of the default limits. Any other
+// error of an example's value is schema-syntax.
 var textCodes = map[haus.ErrorCode]bool{
-	haus.CodeUnterminatedString: true, haus.CodeStringLineBreak: true, haus.CodeControlCharacter: true,
-	haus.CodeBidiControl: true, haus.CodeInvalidEscape: true, haus.CodeUnterminatedBlockString: true,
-	haus.CodeLoneCarriageReturn: true, haus.CodeUnterminatedComment: true, haus.CodeStraySlash: true,
+	haus.CodeStraySlash: true, haus.CodeUnterminatedComment: true, haus.CodeLoneCarriageReturn: true,
+	haus.CodeControlCharacter: true, haus.CodeBidiControl: true,
+	haus.CodeUnterminatedString: true, haus.CodeStringLineBreak: true,
+	haus.CodeInvalidEscape: true, haus.CodeInvalidUnicodeEscape: true,
+	haus.CodeBlockStringOpening: true, haus.CodeBlockStringClosing: true, haus.CodeBlockStringIndent: true,
+	haus.CodeUnterminatedBlockString: true,
+	haus.CodeNumberTooLong:           true, haus.CodeExponentTooLarge: true, haus.CodeNestingTooDeep: true,
 	haus.CodeInvalidUTF8: true,
 }
 
@@ -627,10 +629,6 @@ func (p *parser) clause() (*clause, *synErr) {
 // binder reads Tag or Tag(sub, …), and the blanks after it.
 func (p *parser) binder() (*binder, *synErr) {
 	b := &binder{pos: p.pos}
-	if err := p.enterRule(p.pos); err != nil {
-		return nil, err
-	}
-	defer p.leaveRule()
 	var err *synErr
 	if b.tag, _, err = p.upper("a tag"); err != nil {
 		return nil, err
@@ -653,9 +651,13 @@ func (p *parser) binder() (*binder, *synErr) {
 				return nil, err
 			}
 		case p.pos < len(p.src) && isUpper(p.src[p.pos]):
+			if err := p.enterRule(p.pos); err != nil {
+				return nil, err
+			}
 			if s.nested, err = p.binder(); err != nil {
 				return nil, err
 			}
+			p.leaveRule()
 		default:
 			if s.name, _, err = p.ruleName("a name, _ or a binder", true); err != nil {
 				return nil, err
@@ -821,7 +823,7 @@ func (p *parser) patRep() (*pat, *synErr) {
 			prim = &pat{kind: pStar, pos: start, kids: []*pat{prim}}
 			break
 		}
-		_, n, err := p.ruleNat()
+		n, err := p.ruleNat()
 		if err != nil {
 			return nil, err
 		}
@@ -830,7 +832,7 @@ func (p *parser) patRep() (*pat, *synErr) {
 			p.pos += 2
 			c.m = -1
 			if p.atDigit() {
-				if _, c.m, err = p.ruleNat(); err != nil {
+				if c.m, err = p.ruleNat(); err != nil {
 					return nil, err
 				}
 			}
@@ -1105,7 +1107,7 @@ func (p *parser) literal() (*expr, *synErr) {
 		if neg {
 			p.pos++
 		}
-		digits, _, err := p.ruleNat()
+		digits, err := p.ruleNum()
 		if err != nil {
 			return nil, err
 		}
@@ -1174,7 +1176,7 @@ func (p *parser) unary() (*expr, *synErr) {
 			return nil, err
 		}
 		if p.atDigit() {
-			digits, _, err := p.ruleNat()
+			digits, err := p.ruleNum()
 			if err != nil {
 				return nil, err
 			}
@@ -1190,7 +1192,7 @@ func (p *parser) unary() (*expr, *synErr) {
 		}
 		return &expr{kind: eNeg, pos: start, kids: []*expr{x}}, nil
 	case p.atDigit():
-		digits, _, err := p.ruleNat()
+		digits, err := p.ruleNum()
 		if err != nil {
 			return nil, err
 		}

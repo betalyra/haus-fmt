@@ -171,7 +171,7 @@ func TestRuleLoadErrors(t *testing.T) {
 		code haus.ErrorCode
 	}{
 		{`type T = closed < T String > by "x" where T(s): s is "a"* "a"* ok T("a") bad T("b")`, haus.CodeRuleInvalid},
-		{`type T = closed < T String > by "x" where T(s): s is "a"*256 ok T("a") bad T("b")`, haus.CodeRuleTooLarge},
+		{`type T = closed < T String > by "x" where T(s): s is "a"*256 ok T("a") bad T("b")`, ""},
 		{`type T = closed < T String > by "x" where T(s): s is "a" ok T("a")`, haus.CodeRuleInvalid},
 		{`type T = closed < T String > by "x" ok T("a") bad T("b")`, haus.CodeRuleInvalid},
 		{`type T = closed < T String > where T(s): s is "a" ok T("a") bad T("b")`, haus.CodeSchemaSyntax},
@@ -181,8 +181,7 @@ type T = closed < T String >`, haus.CodeRuleInvalid},
 		{`type T in = closed < T String >`, haus.CodeSchemaSyntax},
 	} {
 		_, err := schema.Parse([]byte(c.text))
-		var e *haus.Error
-		if !errors.As(err, &e) || e.Code != c.code {
+		if codeOf(err) != c.code {
 			t.Errorf("%s: got %v, want %s", c.text, err, c.code)
 		}
 	}
@@ -241,11 +240,9 @@ func TestRuleKindsOnce(t *testing.T) {
 	}
 }
 
-// TestRuleDeepText reads rule text nested as deep as the reader goes, 2000
-// levels as written (spec/rules.md §7.7), and deeper, on goroutines whose
-// stacks may not grow past 16 MiB: every check runs on the text the reader
-// takes, which is over the limit of 128 levels, and the reader stops at
-// deeper text with rule-too-large.
+// TestRuleDeepText reads rule text nested deeper than 128 levels as written
+// (spec/rules.md §7.6), however deep, without reading it by recursion to its
+// end.
 func TestRuleDeepText(t *testing.T) {
 	old := debug.SetMaxStack(16 << 20)
 	defer debug.SetMaxStack(old)
@@ -259,7 +256,7 @@ func TestRuleDeepText(t *testing.T) {
 		}
 		return b.String() + `"a"` + strings.Repeat("}", n)
 	}
-	for _, n := range []int{2000, 2001, 100_000} {
+	for _, n := range []int{129, 2000, 100_000} {
 		for _, rule := range []string{
 			`where T(s): len(s) > ` + nest(n, "(", "1", ")"),
 			`where T(s): ` + nest(n, "not ", "len(s) > 1", ""),
@@ -270,7 +267,7 @@ func TestRuleDeepText(t *testing.T) {
 			`where T(s): s is ` + nest(n, "(", `"a"`, ")"),
 			`where T(s): s is ` + captures(n),
 			`where tag is ` + nest(n, "(", `"A"`, ")"),
-			`where ` + nest(n, "A(", "s", ")") + `: len(s) > 1`,
+			`where ` + nest(n+1, "A(", "s", ")") + `: len(s) > 1`,
 		} {
 			text := "fn f(x) = x\ntype T = closed < T String >\n  by \"t\"\n  " + rule + "\n  ok T(\"a\")\n  bad T(\"b\")\n"
 			done := make(chan error)
@@ -280,7 +277,7 @@ func TestRuleDeepText(t *testing.T) {
 			}()
 			err := <-done
 			var e *haus.Error
-			ok := errors.As(err, &e) && (e.Code == haus.CodeRuleTooLarge || n <= 2000 && e.Code == haus.CodeRuleInvalid)
+			ok := errors.As(err, &e) && e.Code == haus.CodeRuleTooLarge
 			if !ok {
 				t.Errorf("%d levels: %.60s…: got %v", n, rule, err)
 			}
@@ -288,24 +285,43 @@ func TestRuleDeepText(t *testing.T) {
 	}
 }
 
-// TestRuleChain reads and evaluates an operator chain of the most nodes a
-// clause may have (§7.7), and reads a longer one, too large, without
+// TestRuleChain reads and evaluates an operator chain of the most operations
+// a clause may have (§7.4), and reads a longer one, too large, without
 // recursing per operator.
 func TestRuleChain(t *testing.T) {
 	chain := func(terms int) string {
 		return "type T = closed < T String >\n  by \"t\"\n  where T(s): len(s)" + strings.Repeat(" + -1", terms) +
 			" > 0 otherwise \"m\"\n  ok T(\"a\")\n  bad T(\"b\")\n"
 	}
-	s := mustSchema(t, chain(2046))
+	s := mustSchema(t, chain(62))
 	ty := mustType(t, s, "T")
-	if _, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 2047) + `")`)); err != nil {
+	if _, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 63) + `")`)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 2046) + `")`))
+	_, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 62) + `")`))
 	wantRejected(t, err, "$", "./schema#T", "m")
 	_, err = schema.Parse([]byte(chain(20_000)))
 	var e *haus.Error
 	if !errors.As(err, &e) || e.Code != haus.CodeRuleTooLarge {
 		t.Fatalf("got %v, want rule-too-large", err)
 	}
+}
+
+// TestRuleEmptyAlternative: of an alternative, only the captures of the part
+// that read the empty text took part.
+func TestRuleEmptyAlternative(t *testing.T) {
+	s := mustSchema(t, `type T = closed < T String >
+  by "a test"
+  where T(s):
+    s is {a: "ab"} | {b: {c: ""}},
+    has(b) and not has(a) otherwise "a took part"
+  ok  T("")
+  bad T("ab")
+`)
+	ty := mustType(t, s, "T")
+	if _, err := ty.Parse([]byte(`T("")`)); err != nil {
+		t.Error(err)
+	}
+	_, err := ty.Parse([]byte(`T("ab")`))
+	wantRejected(t, err, "$", "./schema#T", "a took part")
 }

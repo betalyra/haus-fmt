@@ -62,7 +62,7 @@ func TestGenericDecoderHidesSecrets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		written := haus.FormatValue(enc, haus.DefaultFormatOptions())
+		written := haus.Must(haus.FormatValue(enc, haus.DefaultFormatOptions()))
 		if !strings.Contains(string(written), `"hunter2"`) {
 			t.Errorf("%s: encoded as %s", how, written)
 		}

@@ -3,6 +3,7 @@ package schema
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -201,40 +202,37 @@ func isSemver(version string) bool {
 // quote returns text from a file for a message (spec §9.2): control and
 // bidirectional characters escaped as \u{…}, at most 40 characters, cut
 // with an ellipsis.
-func quote(text string) string {
-	const maxChars = 40
-	var pieces []string
-	total := 0
+func quote(text string) string { return quoteAt(text, 40) }
+
+// maxShownPath is the most characters shown of an import's module or a
+// file's path (spec §9.2).
+const maxShownPath = 256
+
+// quoteAt is quote with at most most characters. It reads no more of the
+// text than it shows.
+func quoteAt(text string, most int) string {
+	var b strings.Builder
+	used, cut := 0, 0 // the characters written, and the bytes that fit with an ellipsis after them
 	for i, r := range text {
 		if r == utf8.RuneError {
 			if _, size := utf8.DecodeRuneInString(text[i:]); size == 1 {
 				r = 0xFFFD
 			}
 		}
-		piece := string(r)
+		if used < most {
+			cut = b.Len()
+		}
 		if isControlOrBidi(r) {
-			piece = fmt.Sprintf(`\u{%X}`, r)
+			used += len(`\u{}`) + len(strconv.FormatInt(int64(r), 16))
+			fmt.Fprintf(&b, `\u{%X}`, r)
+		} else {
+			used++
+			b.WriteRune(r)
 		}
-		pieces = append(pieces, piece)
-		total += utf8.RuneCountInString(piece)
-		if total > maxChars {
-			break
+		if used > most {
+			return b.String()[:cut] + "…"
 		}
 	}
-	if total <= maxChars {
-		return strings.Join(pieces, "")
-	}
-	var b strings.Builder
-	used := 0
-	for _, piece := range pieces {
-		n := utf8.RuneCountInString(piece)
-		if used+n > maxChars-1 {
-			break
-		}
-		b.WriteString(piece)
-		used += n
-	}
-	b.WriteString("…")
 	return b.String()
 }
 
@@ -248,7 +246,21 @@ func quoteKey(k string) string {
 	if isIdent(k) {
 		return quote(k) // cut at 40 characters too (spec §9, item 2)
 	}
+	n := 0
+	for i := range k { // no more of it than is shown
+		if n > 40 {
+			k = k[:i]
+			break
+		}
+		n++
+	}
 	return quote(string(appendQuoted(nil, k)))
+}
+
+// quoteID is the id of a type for a message: its name cut as quote does.
+func quoteID(id string) string {
+	from := strings.IndexByte(id, '#') + 1
+	return quoteAt(id[:from], maxShownPath) + quote(id[from:])
 }
 
 // isIdent reports whether k is a bare key: [a-z_][A-Za-z0-9_]*.

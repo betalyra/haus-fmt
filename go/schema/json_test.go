@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"reflect"
 	"slices"
@@ -106,6 +107,7 @@ func TestSchemaJSONSuite(t *testing.T) {
 			case "Read":
 				checkRead(t, name, ty, got, readErr, get(r, "output"))
 			case "Err":
+				checkHides(t, name, readErr, strs(get(r, "hides")))
 				code, path := codeAndPath(readErr)
 				if string(code) != str(get(r, "code")) {
 					t.Errorf("%s: got %v, want %s", name, readErr, str(get(r, "code")))
@@ -262,13 +264,14 @@ type Open = < A >
 	if _, err := deep.FromJSON([]byte(`[null]`), three); err != nil {
 		t.Errorf("shallow: %v", err)
 	}
+	// The text limit is that of the JSON text, as it is written.
 	text, _ := s.Type("Text")
-	small := schema.WithLimits(haus.Limits{MaxStringLength: 4})
-	if _, err := text.FromJSON([]byte(`{"s": "éééé", "b": "AAE="}`), small); err != nil {
+	short := []byte(`{"s": "éé", "b": "AAE="}`)
+	if _, err := text.FromJSON(short, schema.WithLimits(haus.Limits{MaxTextLength: 24})); err != nil {
 		t.Errorf("within limits: %v", err)
 	}
-	if _, err := text.FromJSON([]byte(`{"s": "", "b": "AAEC"}`), small); errCode(err) != haus.CodeStringTooLong {
-		t.Errorf("3 bytes are 6 characters: %v", err)
+	if _, err := text.FromJSON(short, schema.WithLimits(haus.Limits{MaxTextLength: 23})); errCode(err) != haus.CodeTextTooLong {
+		t.Errorf("a long text: %v", err)
 	}
 	open, _ := s.Type("Open")
 	v, err := open.FromJSON([]byte(`{"_tag": "B", "x": {"y": [1, null]}}`))
@@ -280,41 +283,33 @@ type Open = < A >
 	}
 }
 
-// TestSchemaJSONLengthsOnTheValue: lengths count on the value read (§16,
-// "Limits"): a map's member names and a listed field's are keys, a "_tag"
-// (listed or not) and an enum's string are tags; an ignored member of an
-// open record isn't in the value and doesn't count.
-func TestSchemaJSONLengthsOnTheValue(t *testing.T) {
-	s := mustSchema(t, `
-type M = Map String
-type Open = < A >
-type Known = < Abcdefg | Abcdef >
-type Enum = closed < A | Abcdefg | Abcdef >
-type R = { a: String }
-type Long = { abcdefg: String }
-`)
-	six := schema.WithLimits(haus.Limits{MaxStringLength: 6})
-	for _, c := range []struct {
-		ty, json string
-		code     haus.ErrorCode
-	}{
-		{"M", `{"abcdefg": "x"}`, haus.CodeKeyTooLong},
-		{"M", `{"abcdef": "abcdefg"}`, haus.CodeStringTooLong},
-		{"Open", `{"_tag": "Abcdefg"}`, haus.CodeTagTooLong},
-		{"Known", `{"_tag": "Abcdefg"}`, haus.CodeTagTooLong},
-		{"Enum", `"Abcdefg"`, haus.CodeTagTooLong},
-		{"Long", `{"abcdefg": "x"}`, haus.CodeKeyTooLong},
-		{"M", `{"abcdef": "x"}`, ""},
-		{"Open", `{"_tag": "Abcdef"}`, ""},
-		{"Known", `{"_tag": "Abcdef"}`, ""},
-		{"Enum", `"Abcdef"`, ""},
-		{"R", `{"a": "x", "abcdefg": 1}`, ""},
-		{"R", `{"a": "x", "b": "abcdefg"}`, ""},
-	} {
-		_, err := mustType(t, s, c.ty).FromJSON([]byte(c.json), six)
-		if got := errCode(err); got != c.code {
-			t.Errorf("%s %s: got %q (%v), want %q", c.ty, c.json, got, err, c.code)
-		}
+// TestJSONTo: a sink gets what ToJSON gives, in pieces, and its error comes
+// back.
+func TestJSONTo(t *testing.T) {
+	s := mustSchema(t, "type Any1 = Any\ntype R = { s: String, b: Bytes, a: Any, m: Map Int }")
+	long := strings.Repeat("é\n\"", 30_000)
+	v := haus.Must(haus.NewRecord(
+		haus.Field{Key: "s", Value: haus.Must(haus.NewString(long))},
+		haus.Field{Key: "b", Value: haus.Must(haus.NewBytes([]byte(long)))},
+		haus.Field{Key: "a", Value: haus.Must(haus.NewArray(haus.Must(haus.NewString(long))))},
+		haus.Field{Key: "m", Value: haus.Must(haus.NewRecord(haus.Field{Key: long, Value: haus.NumberFromInt(1)}))}))
+	r := mustType(t, s, "R")
+	want, err := r.ToJSONLines([]haus.Value{v, v})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bytes.Buffer
+	if err := r.JSONLinesTo(&got, []haus.Value{v, v}); err != nil || !bytes.Equal(got.Bytes(), want) {
+		t.Errorf("%v: %d bytes, want %d", err, got.Len(), len(want))
+	}
+	full := errors.New("the disk is full")
+	pr, pw := io.Pipe()
+	_ = pr.CloseWithError(full)
+	if err := r.JSONTo(pw, v); !errors.Is(err, full) {
+		t.Errorf("a sink that fails: %v", err)
+	}
+	if err := r.JSONTo(&got, haus.NumberFromInt(1)); errCode(err) != haus.CodeTypeMismatch {
+		t.Errorf("another value: %v", err)
 	}
 }
 

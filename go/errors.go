@@ -55,9 +55,12 @@ type Error struct {
 	// a package (package schema); "" otherwise. It is part of the text of
 	// [Error.Error], not of the JSON form.
 	File   string
-	Line   int    // 1-based; 0 if the error has no place in text
-	Column int    // 1-based, in code points; 0 if the error has no place in text
-	Path   string // the place in a value, such as $.items[2]; "" if none
+	Line   int // 1-based; 0 if the error has no place in text
+	Column int // 1-based, in code points; 0 if the error has no place in text
+	// Path is the place in a value, such as $.items[2]; "" if none. Its keys
+	// are whole, for a program to find the value; [Error.Error] shows long
+	// ones cut, and so does the Path of an issue of a check (package schema).
+	Path string
 	// Expected and Found describe what should be there and what is, where
 	// that is natural; otherwise "".
 	Expected string
@@ -97,12 +100,12 @@ func (e *Error) Error() string {
 		fmt.Fprintf(&b, "%d:%d: ", e.Line, e.Column)
 	}
 	if e.Path != "" {
-		b.WriteString(e.Path)
+		b.WriteString(cutPath(e.Path))
 		b.WriteString(": ")
 	}
 	if e.Type != "" {
 		b.WriteString("type ")
-		b.WriteString(e.Type)
+		b.WriteString(cutID(e.Type))
 		b.WriteString(": ")
 	}
 	b.WriteString(e.Message)
@@ -171,56 +174,100 @@ func newError(code ErrorCode, msg string) *Error {
 	return &Error{Code: code, Message: msg}
 }
 
-// quoteForMessage quotes text for an error message (spec §9): control,
-// bidi and line-separator characters (and bytes that aren't UTF-8) are
-// escaped, quotes and backslashes too, and then the text as shown is at
-// most 40 characters. A longer one is cut to whole characters within 39
-// and marked with …, so a cut never falls inside an escape.
+// maxShown is the most characters of a text quoted in a message (spec §9).
+const maxShown = 40
+
+// quoteForMessage quotes text for an error message (spec §9) as a "…" string
+// (bytes that aren't UTF-8 as U+FFFD), of at most 40 characters as shown,
+// after escaping. It looks at no more of the text than it shows.
 func quoteForMessage(s string) string {
-	const maxChars = 40
-	// The pieces as shown, one per character, until they pass the limit.
-	var pieces []string
-	shown := 0
-	for i, r := range s {
-		var piece string
-		switch {
-		case r == utf8.RuneError && !strings.HasPrefix(s[i:], "�"):
-			piece = `\u{FFFD}`
-		case r == '"' || r == '\\':
-			piece = `\` + string(r)
-		case needsEscape(r):
-			var e strings.Builder
-			writeUnicodeEscape(&e, r)
-			piece = e.String()
-		default:
-			piece = string(r)
-		}
-		pieces = append(pieces, piece)
-		shown += utf8.RuneCountInString(piece)
-		if shown > maxChars {
+	n, end := 0, len(s)
+	for i := range s {
+		if n > maxShown {
+			end = i
 			break
 		}
+		n++
+	}
+	return cutQuoted(string(appendQuoted(nil, strings.ToValidUTF8(s[:end], "\uFFFD"))))
+}
+
+// cutQuoted cuts a "…" string whose text is longer than 40 characters as
+// shown to 39 and a …. An escape that would cross the cut is left out.
+func cutQuoted(quoted string) string {
+	text := quoted[1 : len(quoted)-1]
+	if utf8.RuneCountInString(text) <= maxShown {
+		return quoted
+	}
+	end := 0
+	for shown := 0; ; {
+		_, size := utf8.DecodeRuneInString(text[end:])
+		n := 1 // the characters of the next one as shown
+		if text[end] == '\\' {
+			n = 2
+			if text[end+1] == 'u' {
+				n = strings.IndexByte(text[end:], '}') + 1
+			}
+			size = n
+		}
+		if shown += n; shown > maxShown-1 {
+			return `"` + text[:end] + `…"`
+		}
+		end += size
+	}
+}
+
+// cutPath is a path as a message shows it (spec §15): a key that is longer
+// than 40 characters as shown is cut.
+func cutPath(path string) string {
+	if len(path) <= maxShown {
+		return path
 	}
 	var b strings.Builder
-	b.WriteByte('"')
-	if shown <= maxChars {
-		for _, p := range pieces {
-			b.WriteString(p)
-		}
-	} else {
-		used := 0
-		for _, p := range pieces {
-			n := utf8.RuneCountInString(p)
-			if used+n > maxChars-1 {
-				break
+	for path != "" {
+		end := 1
+		quoted := strings.HasPrefix(path, `["`)
+		if quoted {
+			for end = 2; path[end] != '"'; end++ {
+				if path[end] == '\\' {
+					end++
+				}
 			}
-			b.WriteString(p)
-			used += n
+			end += 2
+		} else {
+			for end < len(path) && path[end] != '.' && path[end] != '[' {
+				end++
+			}
 		}
-		b.WriteString("…")
+		step := path[:end]
+		path = path[end:]
+		switch {
+		case quoted:
+			step = "[" + cutQuoted(step[1:len(step)-1]) + "]"
+		case step[0] == '.' && len(step)-1 > maxShown:
+			step = "[" + quoteForMessage(step[1:]) + "]"
+		}
+		b.WriteString(step)
 	}
-	b.WriteByte('"')
 	return b.String()
+}
+
+// cutID is a type's id as a message shows it: a name (which is ASCII) that
+// is longer than 40 characters is cut.
+func cutID(id string) string {
+	from := strings.IndexByte(id, '#') + 1
+	if len(id)-from <= maxShown {
+		return id
+	}
+	return id[:from+maxShown-1] + "…"
+}
+
+// pathKeyForMessage writes a key as a step of a path, cut as [cutPath] does.
+func pathKeyForMessage(key string) string {
+	if len(key) <= maxShown && isIdent(key) {
+		return "." + key
+	}
+	return "[" + quoteForMessage(key) + "]"
 }
 
 // describeChar names the character at s[i] for a message: 'x', U+0007, or

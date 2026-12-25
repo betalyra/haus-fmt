@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	haus "github.com/betalyra/haus-fmt/go"
 )
@@ -38,11 +37,51 @@ type Decoded struct {
 
 type decoded struct {
 	v       haus.Value
-	secrets [][]step // the places of the secrets in v, as decoding found them
+	secrets *secretsIn // nil if v has none
 }
 
-func newDecoded(v haus.Value, secrets [][]step) Decoded {
+func newDecoded(v haus.Value, secrets *secretsIn) Decoded {
 	return Decoded{func() decoded { return decoded{v, secrets} }}
+}
+
+// secretsIn says where the secrets of a decoded value are: it is one itself,
+// or they are in its parts, at the places at (of an array's items, a
+// record's fields or a variant's arguments), in order.
+type secretsIn struct {
+	itself bool
+	at     []int32
+	in     []*secretsIn
+}
+
+// isSecret is a value of a Secret type.
+var isSecret = &secretsIn{itself: true}
+
+// with is s (nil for none yet) and the secrets in, of the part at the place i.
+func (s *secretsIn) with(i int, in *secretsIn) *secretsIn {
+	if s == nil {
+		s = &secretsIn{}
+	}
+	s.at, s.in = append(s.at, int32(i)), append(s.in, in)
+	return s
+}
+
+// below is the secrets of a value whose part at the place i has the secrets
+// s; nil if it has none.
+func (s *secretsIn) below(i int) *secretsIn {
+	if s == nil {
+		return nil
+	}
+	return (*secretsIn)(nil).with(i, s)
+}
+
+// next is the secrets of the part at the place i, nil if it has none, for
+// parts asked for in order: asked is how many were found.
+func (s *secretsIn) next(i int, asked *int) *secretsIn {
+	if *asked < len(s.at) && int(s.at[*asked]) == i {
+		*asked++
+		return s.in[*asked-1]
+	}
+	return nil
 }
 
 // held is what d holds: nothing for the zero Decoded.
@@ -61,23 +100,53 @@ func NewDecoded(v haus.Value) Decoded { return newDecoded(v, nil) }
 // when it does, or for the zero Decoded.
 func (d Decoded) Value() (haus.Value, bool) {
 	h := d.held()
-	if len(h.secrets) > 0 || h.v == nil {
+	if h.secrets != nil || h.v == nil {
 		return nil, false
 	}
 	return h.v, true
 }
 
 // HasSecrets reports whether a secret is inside.
-func (d Decoded) HasSecrets() bool { return len(d.held().secrets) > 0 }
+func (d Decoded) HasSecrets() bool { return d.held().secrets != nil }
 
 // Secrets returns the places of the secrets inside (spec §15 paths: $.key,
 // $.vault["a"]), in the order decoding found them. They name the secrets,
 // and show nothing of them.
 func (d Decoded) Secrets() []string {
-	secrets := d.held().secrets
-	out := make([]string, len(secrets))
-	for i, s := range secrets {
-		out[i] = pathString(s)
+	h := d.held()
+	var (
+		out  = []string{}
+		path []step
+		walk func(v haus.Value, s *secretsIn)
+	)
+	walk = func(v haus.Value, s *secretsIn) {
+		if s.itself {
+			out = append(out, pathString(path))
+			return
+		}
+		for i, at := range s.at {
+			var part haus.Value
+			next := step{index: int(at)}
+			switch v := v.(type) {
+			case haus.Array:
+				part = v.At(int(at))
+			case haus.Record:
+				f := v.At(int(at))
+				part, next = f.Value, step{key: f.Key, index: -1}
+			case haus.Variant:
+				part = v.Arg(int(at))
+				if _, ok := v.Payload(); ok { // Tag { … }: its fields are the variant's
+					walk(part, s.in[i])
+					continue
+				}
+			}
+			path = append(path, next)
+			walk(part, s.in[i])
+			path = path[:len(path)-1]
+		}
+	}
+	if h.secrets != nil {
+		walk(h.v, h.secrets)
 	}
 	return out
 }
@@ -93,9 +162,7 @@ func (d Decoded) String() string {
 	if h.v == nil {
 		return ""
 	}
-	var b strings.Builder
-	writeRedacted(&b, h.v, secretTrie(h.secrets), false)
-	return b.String()
+	return string(appendRedacted(nil, h.v, h.secrets))
 }
 
 // GoString returns the text of [Decoded.String], for %#v.
@@ -113,95 +180,56 @@ func (d Decoded) MarshalText() ([]byte, error) { return []byte(d.String()), nil 
 // LogValue logs the text of [Decoded.String] with log/slog.
 func (d Decoded) LogValue() slog.Value { return slog.StringValue(d.String()) }
 
-// trie is the places of the secrets, by step.
-type trie struct {
-	here bool
-	next map[step]*trie
-}
-
-func secretTrie(paths [][]step) *trie {
-	root := &trie{}
-	for _, p := range paths {
-		t := root
-		for _, s := range p {
-			if t.next == nil {
-				t.next = map[step]*trie{}
-			}
-			n, ok := t.next[s]
-			if !ok {
-				n = &trie{}
-				t.next[s] = n
-			}
-			t = n
-		}
-		t.here = true
+// appendRedacted appends the canonical form of v, the fields in order, with
+// the secrets in it as <redacted>.
+func appendRedacted(b []byte, v haus.Value, secrets *secretsIn) []byte {
+	switch {
+	case secrets == nil:
+		return haus.AppendCanonical(b, v)
+	case secrets.itself:
+		return append(b, redacted...)
 	}
-	return root
-}
-
-func (t *trie) at(s step) *trie {
-	if t == nil {
-		return nil
-	}
-	return t.next[s]
-}
-
-// writeRedacted writes v with the secrets at t as <redacted>. payload is set
-// for the record of Tag { … }, whose fields are at the variant's level.
-func writeRedacted(b *strings.Builder, v haus.Value, t *trie, payload bool) {
-	if t != nil && t.here && !payload {
-		b.WriteString(redacted)
-		return
-	}
-	if t == nil || len(t.next) == 0 {
-		b.WriteString(haus.Canonical(v))
-		return
-	}
+	asked := 0
 	switch v := v.(type) {
 	case haus.Array:
-		b.WriteByte('[')
+		b = append(b, '[')
 		for i, x := range v.All() {
 			if i > 0 {
-				b.WriteByte(',')
+				b = append(b, ',')
 			}
-			writeRedacted(b, x, t.at(step{index: i}), false)
+			b = appendRedacted(b, x, secrets.next(i, &asked))
 		}
-		b.WriteByte(']')
+		return append(b, ']')
 	case haus.Record:
-		b.WriteByte('{')
+		b = append(b, '{')
 		i := 0
 		for k, x := range v.All() {
 			if i > 0 {
-				b.WriteByte(',')
+				b = append(b, ',')
 			}
-			i++
 			if isIdent(k) {
-				b.WriteString(k)
+				b = append(b, k...)
 			} else {
-				b.Write(appendQuoted(nil, k))
+				b = appendQuoted(b, k)
 			}
-			b.WriteByte(':')
-			writeRedacted(b, x, t.at(step{key: k, index: -1}), false)
+			b = append(b, ':')
+			b = appendRedacted(b, x, secrets.next(i, &asked))
+			i++
 		}
-		b.WriteByte('}')
+		return append(b, '}')
 	case haus.Variant:
-		b.WriteString(v.Tag().String())
-		if r, ok := v.Payload(); ok {
-			writeRedacted(b, r, t, true)
-			return
+		b = append(b, v.Tag().String()...)
+		if _, ok := v.Payload(); ok {
+			return appendRedacted(b, v.Arg(0), secrets.next(0, &asked))
 		}
-		if v.Len() == 0 {
-			return
-		}
-		b.WriteByte('(')
+		b = append(b, '(')
 		for i, x := range v.All() {
 			if i > 0 {
-				b.WriteByte(',')
+				b = append(b, ',')
 			}
-			writeRedacted(b, x, t.at(step{index: i}), false)
+			b = appendRedacted(b, x, secrets.next(i, &asked))
 		}
-		b.WriteByte(')')
-	default:
-		b.WriteString(haus.Canonical(v))
+		b = append(b, ')')
 	}
+	return b
 }

@@ -1,8 +1,10 @@
 package haus
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -37,7 +39,7 @@ func (l Layout) String() string {
 
 // FormatOptions configure [Format], [FormatValue] and [FormatValues]: a
 // layout, its indent and width, whether the file is a stream, and the limits
-// of the text [Format] reads. They are checked when they are made (spec §11,
+// of the text read and written. They are checked when they are made (spec §11,
 // "format.options.checked-when-made"), so writing a value with them can't
 // fail: get them from [DefaultFormatOptions], [Layout.Options] or
 // [NewFormatOptions].
@@ -50,6 +52,9 @@ type FormatOptions struct {
 	stream        bool
 	limits        Limits
 }
+
+// MaxIndent is the largest indent of the pretty layout (spec §11).
+const MaxIndent = 16
 
 // DefaultFormatOptions returns the default options: the pretty layout with
 // an indent of 2, a width of 80 and the default limits.
@@ -72,14 +77,16 @@ func (l Layout) Options() FormatOptions {
 // indented, and with a width of 0 nothing fits on one line, so every
 // non-empty array and positional payload is written one entry per line. The
 // compact and minimised layouts ignore both. It fails with an error wrapping
-// [ErrInvalidOptions] for a negative indent or width, or a layout other than
-// the three.
+// [ErrInvalidOptions] for a negative indent or width, an indent above
+// [MaxIndent], or a layout other than the three.
 func NewFormatOptions(layout Layout, indent, width int) (FormatOptions, error) {
 	switch {
 	case layout != Pretty && layout != Compact && layout != Minimised:
 		return FormatOptions{}, fmt.Errorf("%w: %v is no layout", ErrInvalidOptions, layout)
 	case indent < 0:
 		return FormatOptions{}, fmt.Errorf("%w: indent %d is negative", ErrInvalidOptions, indent)
+	case indent > MaxIndent:
+		return FormatOptions{}, fmt.Errorf("%w: indent %d is more than %d", ErrInvalidOptions, indent, MaxIndent)
 	case width < 0:
 		return FormatOptions{}, fmt.Errorf("%w: width %d is negative", ErrInvalidOptions, width)
 	}
@@ -97,9 +104,11 @@ func (o FormatOptions) WithStream(stream bool) FormatOptions {
 	return o
 }
 
-// WithLimits returns the options with the limits of the text [Format] reads
-// (spec §7); zero fields take their defaults. The writers of values apply no
-// limits (spec §11): a value is within the limits it was built with.
+// WithLimits returns the options with the limits of the text that [Format]
+// reads, and of the text it writes and the pretty layout of a value takes
+// ([Limits.MaxTextLength], spec §11, "Sizes"); zero fields take their
+// defaults. Otherwise the writers of values apply no limits: a value is
+// within the limits it was built with.
 func (o FormatOptions) WithLimits(limits Limits) FormatOptions {
 	o.limits = limits
 	return o
@@ -117,11 +126,12 @@ func (o FormatOptions) Width() int { return o.width }
 // Stream reports whether the file is written as a stream.
 func (o FormatOptions) Stream() bool { return o.stream }
 
-// Limits returns the limits of the text [Format] reads.
+// Limits returns the limits of the text read and written.
 func (o FormatOptions) Limits() Limits { return o.limits }
 
 // ErrInvalidOptions is the error, wrapped with the detail, of options no
-// layout takes: a negative indent or width ([NewFormatOptions]). It is a
+// layout takes: a negative indent or width, or an indent above [MaxIndent]
+// ([NewFormatOptions]). It is a
 // mistake in the calling program, not in the text or the values, so it isn't
 // an [*Error] and has no code (spec §17).
 var ErrInvalidOptions = errors.New("haus: invalid format options")
@@ -129,20 +139,58 @@ var ErrInvalidOptions = errors.New("haus: invalid format options")
 // Format reformats haus text in a standard layout (spec §11). Numbers, byte
 // strings and "…" strings keep their spelling. The pretty layout keeps
 // comments and blank lines; compact and minimised drop them (see
-// [HasComments] for tools that rewrite files in place). It fails only on
-// the text, which it parses with the limits of the options.
+// [HasComments] for tools that rewrite files in place).
+//
+// It fails on text that isn't haus within the limits of the options, and
+// with text-too-long when the formatted text would be longer than their text
+// limit: pretty indents each line by its depth, so it can be many times
+// longer than the text. With [FormatOptions.WithStream] the limit is that of
+// each item, in the text read and in the text written.
 func Format(src []byte, opts FormatOptions) ([]byte, error) {
-	lim, err := opts.limits.resolve()
+	return format(nil, src, opts)
+}
+
+// FormatTo is [Format], writing to w in pieces: the formatted text is never
+// held whole. When it is over the limit, w has the text up to there.
+func FormatTo(w io.Writer, src []byte, opts FormatOptions) error {
+	_, err := format(w, src, opts)
+	return err
+}
+
+func format(sink io.Writer, src []byte, opts FormatOptions) ([]byte, error) {
+	f, lim, err := parseTree(src, opts.limits, opts.stream)
 	if err != nil {
 		return nil, err
+	}
+	pr := &printer{output: limitedOutput(sink, lim.MaxTextLength, opts.stream),
+		indent: opts.indent, width: opts.width, layout: opts.layout}
+	pr.file(f, opts.stream)
+	return pr.end()
+}
+
+// parseTree parses a file into the syntax tree of the formatter, and returns
+// the limits with their defaults. The text limit is that of each item in a
+// stream, and otherwise that of the text.
+func parseTree(src []byte, limits Limits, stream bool) (*fileNode, Limits, error) {
+	lim, err := limits.resolve()
+	if err != nil {
+		return nil, lim, err
+	}
+	if long := checkTextLength(src, lim.MaxTextLength, true); long != nil {
+		if !stream {
+			return nil, lim, long
+		}
+		// As a stream it can be longer than the limit: each item is counted.
+		for _, err := range NewStreamReader(bytes.NewReader(src), StreamOptions{Limits: lim}).All() {
+			if err != nil {
+				return nil, lim, err
+			}
+		}
 	}
 	p := newParser(string(src), lim, true)
 	defer p.release()
 	_, f, err := p.file()
-	if err != nil {
-		return nil, err
-	}
-	return printFile(f, opts), nil
+	return f, lim, err
 }
 
 // HasComments reports whether haus text has comments, which the compact and
@@ -154,13 +202,7 @@ func HasComments(src []byte) (bool, error) {
 
 // HasCommentsWith is [HasComments] with the given limits.
 func HasCommentsWith(src []byte, limits Limits) (bool, error) {
-	lim, err := limits.resolve()
-	if err != nil {
-		return false, err
-	}
-	p := newParser(string(src), lim, true)
-	defer p.release()
-	_, f, err := p.file()
+	f, _, err := parseTree(src, limits, false)
 	if err != nil {
 		return false, err
 	}
@@ -195,74 +237,45 @@ func (n *node) hasComments() bool {
 // no source text, numbers are written normalized and in decimal, byte strings
 // in lowercase hex without spaces, and strings with the fewest escapes.
 //
-// It is total (spec §11, "Writers apply no limits"): a value is within the
-// limits it was built with, so a reader with those limits reads the text
-// back, a reader with the default limits for every value built by the
-// constructors. The options' stream setting and limits don't apply to it.
-func FormatValue(v Value, opts FormatOptions) []byte {
+// It fails only in the pretty layout, with text-too-long: indentation can
+// make its text many times longer than the value, and longer than the text
+// limit of the options no reader with that limit reads it back (spec §11,
+// "Sizes"). The options' stream setting doesn't apply to it.
+func FormatValue(v Value, opts FormatOptions) ([]byte, error) {
 	opts.stream = false // one value, not a file of them
-	return formatValues([]Value{v}, opts)
+	return formatValues(nil, []Value{v}, opts)
+}
+
+// FormatValueTo is [FormatValue], writing to w in pieces: besides the value,
+// it holds memory only for the open brackets and one line of the width.
+func FormatValueTo(w io.Writer, v Value, opts FormatOptions) error {
+	opts.stream = false
+	_, err := formatValues(w, []Value{v}, opts)
+	return err
 }
 
 // FormatValues writes values as a file (spec §6): one value alone, two or
 // more as a stream with a comma after each; with [FormatOptions.WithStream],
 // a single value with a comma too. See [FormatValue].
-func FormatValues(vs []Value, opts FormatOptions) []byte {
-	return formatValues(vs, opts)
+func FormatValues(vs []Value, opts FormatOptions) ([]byte, error) {
+	return formatValues(nil, vs, opts)
 }
 
-func formatValues(vs []Value, opts FormatOptions) []byte {
+// FormatValuesTo is [FormatValues], writing to w in pieces, as
+// [FormatValueTo] does.
+func FormatValuesTo(w io.Writer, vs []Value, opts FormatOptions) error {
+	_, err := formatValues(w, vs, opts)
+	return err
+}
+
+func formatValues(sink io.Writer, vs []Value, opts FormatOptions) ([]byte, error) {
 	for _, v := range vs {
 		mustBeValue(v)
 	}
 	if opts.layout == Compact || opts.layout == Minimised {
-		// No layout decisions to make: written as the values are walked.
-		return writeLines(vs, opts.layout == Minimised, opts.stream)
+		return writeLines(sink, vs, opts.layout == Minimised, opts.stream)
 	}
-	f := &fileNode{items: make([]*item, len(vs))}
-	for i, v := range vs {
-		f.items[i] = &item{val: valueNode(v)}
-	}
-	return printFile(f, opts)
-}
-
-// valueNode turns a value into a syntax node for the pretty layout.
-func valueNode(v Value) *node {
-	switch v := v.(type) {
-	case Number:
-		return &node{val: v, text: v.String()}
-	case Bytes:
-		return &node{val: v, text: string(appendBytesLiteral(nil, v.s))}
-	case Array:
-		n := &node{val: v, items: make([]*item, len(v.items))}
-		for i, e := range v.items {
-			n.items[i] = &item{val: valueNode(e)}
-		}
-		return n
-	case Record:
-		return fieldNodes(v, &node{val: v})
-	case Variant:
-		if len(v.args) == 0 {
-			return &node{val: v}
-		}
-		if r, ok := v.Payload(); ok {
-			return fieldNodes(r, &node{val: v, form: formBraces})
-		}
-		n := &node{val: v, form: formParens, items: make([]*item, len(v.args))}
-		for i, a := range v.args {
-			n.items[i] = &item{val: valueNode(a)}
-		}
-		return n
-	}
-	return &node{val: v}
-}
-
-func fieldNodes(r Record, n *node) *node {
-	n.items = make([]*item, len(r.fields))
-	for i, f := range r.fields {
-		n.items[i] = &item{keyed: true, key: f.Key, val: valueNode(f.Value)}
-	}
-	return n
+	return writePretty(sink, vs, opts)
 }
 
 // pathKey writes a key as a step of a path (spec §15): .name or ["pt-BR"].
@@ -294,24 +307,24 @@ func isWordTail(s string) bool {
 
 // printer writes a syntax tree in a layout.
 type printer struct {
-	b      []byte
+	output
 	indent int
 	width  int
 	layout Layout
 }
 
-func printFile(f *fileNode, opts FormatOptions) []byte {
-	pr := &printer{indent: opts.indent, width: opts.width, layout: opts.layout}
-	stream := opts.stream || len(f.items) > 1
-	if opts.layout == Compact || opts.layout == Minimised {
+// file writes a file, as a stream if stream or if it has several items.
+func (pr *printer) file(f *fileNode, stream bool) {
+	stream = stream || len(f.items) > 1
+	if pr.layout == Compact || pr.layout == Minimised {
 		for _, it := range f.items {
 			pr.compact(it.val)
 			if stream {
-				pr.b = append(pr.b, ',')
+				pr.comma()
 			}
 			pr.b = append(pr.b, '\n')
 		}
-		return pr.b
+		return
 	}
 	first := true
 	multiline := false
@@ -320,7 +333,6 @@ func printFile(f *fileNode, opts FormatOptions) []byte {
 		multiline = pr.entry(it, 0, stream)
 	}
 	pr.comments(f.dangling, 0, &first)
-	return pr.b
 }
 
 // blankLine writes a blank line if one is wanted and this isn't the first
@@ -332,19 +344,17 @@ func (pr *printer) blankLine(blank bool, first *bool) {
 	*first = false
 }
 
-func (pr *printer) writeIndent(level int) {
-	for range level * pr.indent {
-		pr.b = append(pr.b, ' ')
-	}
-}
+// writeIndent writes the indent of a line at level.
+func (pr *printer) writeIndent(level int) { pr.spaces(level * pr.indent) }
 
 // comments writes comments on lines of their own.
 func (pr *printer) comments(cs []comment, level int, first *bool) {
 	for _, c := range cs {
 		pr.blankLine(c.blank(), first)
 		pr.writeIndent(level)
-		pr.b = append(pr.b, c.text...)
+		pr.text(c.text)
 		pr.b = append(pr.b, '\n')
+		pr.sync()
 	}
 }
 
@@ -354,106 +364,107 @@ func (pr *printer) leading(it *item, level int, first *bool, force bool) {
 	for i, c := range it.leading {
 		pr.blankLine(c.blank() || force && i == 0, first)
 		pr.writeIndent(level)
-		pr.b = append(pr.b, c.text...)
+		pr.text(c.text)
 		pr.b = append(pr.b, '\n')
+		pr.sync()
 	}
 	pr.blankLine(it.blank || force && len(it.leading) == 0, first)
 }
 
 // entry writes an item on its line(s) in the pretty layout, and reports
-// whether its value took more than one line.
+// whether its value took more than one line. The items of the file are at
+// level 0.
 func (pr *printer) entry(it *item, level int, comma bool) bool {
 	pr.writeIndent(level)
 	col := level * pr.indent
 	if it.keyed {
-		start := len(pr.b)
-		pr.key(it)
+		pr.key(it.key)
 		pr.b = append(pr.b, ": "...)
-		col += utf8.RuneCount(pr.b[start:])
+		col += keyWidth(it.key) + 2
 	}
-	start := len(pr.b)
 	suffix := 0
 	if comma {
 		suffix = 1
 	}
-	pr.value(it.val, level, col, suffix)
-	multiline := strings.IndexByte(string(pr.b[start:]), '\n') >= 0
-	if comma {
+	multiline := pr.value(it.val, level, col, suffix)
+	switch {
+	case comma && level == 0:
+		pr.comma()
+	case comma:
 		pr.b = append(pr.b, ',')
 	}
 	for _, c := range it.trailing {
 		pr.b = append(pr.b, ' ')
-		pr.b = append(pr.b, c.text...)
+		pr.text(c.text)
 	}
 	pr.b = append(pr.b, '\n')
+	pr.sync()
 	return multiline
 }
 
-func (pr *printer) key(it *item) {
-	switch {
-	case isIdent(it.key):
-		pr.b = append(pr.b, it.key...)
-	default:
-		pr.b = appendQuoted(pr.b, it.key)
-	}
-}
-
 // value writes a value in the pretty layout, starting at column col (in code
-// points), with suffix characters to follow it on its last line.
-func (pr *printer) value(n *node, level, col, suffix int) {
+// points), with suffix characters to follow it on its last line. It reports
+// whether it took more than one line.
+func (pr *printer) value(n *node, level, col, suffix int) bool {
 	switch v := n.val.(type) {
 	case String:
 		if strings.IndexByte(v.s, '\n') >= 0 {
-			pr.blockString(v.s, level)
-			return
+			pr.blockString(v.s, (level+1)*pr.indent)
+			return true
 		}
 		pr.scalar(n)
 	case Record:
-		pr.container('{', '}', n, level)
+		return pr.container('{', '}', n, level)
 	case Array:
 		if len(n.items) > 0 {
 			if w := pr.inlineWidth(n); w >= 0 && col+w+suffix <= pr.width {
 				pr.compact(n)
-				return
+				return false
 			}
 		}
-		pr.container('[', ']', n, level)
+		return pr.container('[', ']', n, level)
 	case Variant:
 		switch n.form {
 		case formBare:
-			pr.b = append(pr.b, v.tag.name...)
+			pr.text(v.tag.name)
 		case formBraces:
-			pr.b = append(pr.b, v.tag.name...)
+			pr.text(v.tag.name)
 			pr.b = append(pr.b, ' ')
-			pr.container('{', '}', n, level)
+			return pr.container('{', '}', n, level)
 		case formParens:
 			if w := pr.inlineWidth(n); w >= 0 && col+w+suffix <= pr.width {
 				pr.compact(n)
-				return
+				return false
 			}
-			pr.b = append(pr.b, v.tag.name...)
-			pr.container('(', ')', n, level)
+			pr.text(v.tag.name)
+			return pr.container('(', ')', n, level)
 		}
 	default:
 		pr.scalar(n)
 	}
+	return false
 }
 
-// container writes a record, array or payload one entry per line.
-func (pr *printer) container(open, closer byte, n *node, level int) {
+// container writes a record, array or payload one entry per line, and
+// reports whether it has any.
+func (pr *printer) container(open, closer byte, n *node, level int) bool {
 	if len(n.items) == 0 && len(n.dangling) == 0 {
 		pr.b = append(pr.b, open, closer)
-		return
+		return false
 	}
 	pr.b = append(pr.b, open, '\n')
 	first := true
 	for _, it := range n.items {
+		if pr.err != nil {
+			break
+		}
 		pr.leading(it, level+1, &first, false)
 		pr.entry(it, level+1, true)
 	}
 	pr.comments(n.dangling, level+1, &first)
 	pr.writeIndent(level)
 	pr.b = append(pr.b, closer)
+	return true
 }
 
 // inlineWidth returns the width of a value written on one line in the
@@ -497,9 +508,9 @@ func (pr *printer) measure(n *node, scalar bool) int {
 			return -1
 		}
 		if n.text != "" {
-			return utf8.RuneCount(appendSpelling(nil, n.text))
+			return spellingWidth(n.text)
 		}
-		return utf8.RuneCount(appendQuoted(nil, v.s))
+		return quotedLength(v.s)
 	case Record:
 		if !scalar && len(n.items) == 0 && len(n.dangling) == 0 {
 			return 2
@@ -561,14 +572,17 @@ func (pr *printer) measure(n *node, scalar bool) int {
 // scalar writes a number, byte string or single-line string.
 func (pr *printer) scalar(n *node) {
 	if s, ok := n.val.(String); ok && n.text == "" {
-		pr.b = appendQuoted(pr.b, s.s)
+		pr.quoted(s.s)
 		return
 	}
-	pr.b = appendSpelling(pr.b, n.text)
+	pr.spelling(n.text)
 }
 
 // compact writes a value on one line, in the compact or minimised layout.
 func (pr *printer) compact(n *node) {
+	if !pr.sync() {
+		return
+	}
 	minimised := pr.layout == Minimised
 	switch v := n.val.(type) {
 	case Record:
@@ -576,7 +590,7 @@ func (pr *printer) compact(n *node) {
 	case Array:
 		pr.compactItems('[', ']', n, minimised)
 	case Variant:
-		pr.b = append(pr.b, v.tag.name...)
+		pr.text(v.tag.name)
 		switch n.form {
 		case formBraces:
 			if !minimised {
@@ -621,7 +635,7 @@ func (pr *printer) compactFields(open, closer byte, n *node, minimised bool) {
 				pr.b = append(pr.b, ' ')
 			}
 		}
-		pr.key(it)
+		pr.key(it.key)
 		pr.b = append(pr.b, ':')
 		if !minimised {
 			pr.b = append(pr.b, ' ')
@@ -634,32 +648,7 @@ func (pr *printer) compactFields(open, closer byte, n *node, minimised bool) {
 	pr.b = append(pr.b, closer)
 }
 
-// blockString writes a string with line feeds as a """ block string, its
-// content one level deeper than the entry (spec §11).
-func (pr *printer) blockString(s string, level int) {
-	pr.b = append(pr.b, `"""`...)
-	pr.b = append(pr.b, '\n')
-	for {
-		line, rest, more := strings.Cut(s, "\n")
-		if line != "" {
-			pr.writeIndent(level + 1)
-			pr.b = appendBlockLine(pr.b, line)
-		}
-		pr.b = append(pr.b, '\n')
-		if !more {
-			break
-		}
-		s = rest
-	}
-	pr.writeIndent(level + 1)
-	pr.b = append(pr.b, `"""`...)
-}
-
 const hexDigits = "0123456789ABCDEF"
-
-func writeUnicodeEscape(b *strings.Builder, r rune) {
-	b.Write(appendUnicodeEscape(nil, r))
-}
 
 // appendUnicodeEscape appends \u{…} with uppercase hex digits and no leading
 // zeros.
@@ -686,8 +675,14 @@ func appendQuoted(b []byte, s string) []byte {
 // appendQuotedValid is appendQuoted, and reports whether s is valid UTF-8
 // (bytes that aren't are written as they are).
 func appendQuotedValid(b []byte, s string) ([]byte, bool) {
+	b, valid := appendEscaped(append(b, '"'), s)
+	return append(b, '"'), valid
+}
+
+// appendEscaped appends s as it is written between the quotes of a "…"
+// string, and reports whether it is valid UTF-8.
+func appendEscaped(b []byte, s string) ([]byte, bool) {
 	valid := true
-	b = append(b, '"')
 	plain := 0
 	for i := 0; ; {
 		if i = plainRun(s, i, &quoteStop); i == len(s) {
@@ -723,8 +718,7 @@ func appendQuotedValid(b []byte, s string) ([]byte, bool) {
 		i += size
 		plain = i
 	}
-	b = append(b, s[plain:]...)
-	return append(b, '"'), valid
+	return append(b, s[plain:]...), valid
 }
 
 // appendSpelling appends a scalar as written in the source, with raw U+2028
@@ -746,37 +740,16 @@ func appendSpelling(b []byte, text string) []byte {
 	}
 }
 
-// appendBlockLine appends one content line of a block string: a quote
-// followed by two more is escaped, a carriage return is \r, and the last
-// character is escaped if it is a space or tab, so that no line ends in one.
-func appendBlockLine(b []byte, line string) []byte {
-	last := len(line) - 1
-	for i := 0; i < len(line); {
-		c := line[i]
-		switch {
-		case c == '\\':
-			b = append(b, `\\`...)
-		case c == '"' && strings.HasPrefix(line[i:], `"""`):
-			b = append(b, `\"`...)
-		case c == ' ' && i == last:
-			b = append(b, `\u{20}`...)
-		case c == '\t' && i == last:
-			b = append(b, `\t`...)
-		case c == '\t' || c >= 0x20 && c < 0x7f:
-			b = append(b, c)
-		case c == '\r':
-			b = append(b, `\r`...)
-		default:
-			r, size := utf8.DecodeRuneInString(line[i:])
-			if needsEscape(r) {
-				b = appendUnicodeEscape(b, r)
-			} else {
-				b = append(b, line[i:i+size]...)
-			}
-			i += size
-			continue
-		}
-		i++
+// spellingWidth is the width of what appendSpelling appends.
+func spellingWidth(text string) int {
+	separators := strings.Count(text, "\u2028") + strings.Count(text, "\u2029")
+	return utf8.RuneCountInString(text) + separators*(len(`\u{2028}`)-1)
+}
+
+// keyWidth is the width of a key as it is written.
+func keyWidth(key string) int {
+	if isIdent(key) {
+		return len(key)
 	}
-	return b
+	return quotedLength(key)
 }

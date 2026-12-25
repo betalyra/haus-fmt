@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-// The DFA (rulelang_dfa.go) against the simulation of the automaton: the
+// The DFA (rulelang_match.go) against the simulation of the automaton: the
 // same verdict and the same captures, on every text over a small alphabet
 // and on mutations of std/time's examples.
 
 const dfaRules = `
-pattern tail = {a: "x"*} "x" {b: "y"?}
+pattern tail = {a: "x"*} "x" {b: "y"?} where len(a) < 9 or b == ""
 type Tail = closed < Tail String >
   by "a test"
   where Tail(s): s is tail "z"?
@@ -21,7 +21,7 @@ type Tail = closed < Tail String >
 
 type Loop = closed < Loop String >
   by "a test"
-  where Loop(s): s is ("x" | "é" "y"*)* {r: "z"*1..2} {q: "y"?}
+  where Loop(s): s is ("x" | "é" "y"*)* {r: "z"*1..2} {q: "y"?}, r != q
   ok  Loop("xyyéz")
   bad Loop("y")
 
@@ -61,22 +61,9 @@ func sameMatch(t *testing.T, a *automaton, text string) {
 	t.Helper()
 	got, gotOK := a.run(text, nil)
 	want, wantOK := a.simulate(text, nil)
-	if gotOK != wantOK || gotOK && !slices.Equal(readCaps(a, got), readCaps(a, want)) {
+	if gotOK != wantOK || gotOK && !slices.Equal(got, want) {
 		t.Fatalf("%q: the DFA gives %v %v, the simulation %v %v", text, gotOK, got, wantOK, want)
 	}
-}
-
-// readCaps are the offsets of caps that a check reads: both of a capture,
-// where a use of a named pattern closes.
-func readCaps(a *automaton, caps []int32) []int32 {
-	var out []int32
-	for t, tg := range a.tags {
-		if tg.capture {
-			out = append(out, caps[2*t])
-		}
-		out = append(out, caps[2*t+1])
-	}
-	return out
 }
 
 func TestDFAAsSimulation(t *testing.T) {
@@ -97,7 +84,7 @@ func TestDFAAsSimulation(t *testing.T) {
 			sameMatch(t, a, s)
 		}
 	}
-	if !slices.ContainsFunc(autos, func(a *automaton) bool { return a.dfa.ok && !a.dfa.single }) {
+	if !slices.ContainsFunc(autos, func(a *automaton) bool { return a.dfa != nil && a.dfa.backs != nil }) {
 		t.Fatal("no automaton has a state of several positions")
 	}
 }

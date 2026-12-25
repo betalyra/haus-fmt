@@ -47,7 +47,7 @@ func TestOnePassTaken(t *testing.T) {
 					if err != nil {
 						continue
 					}
-					want := haus.FormatValue(enc, opts)
+					want := haus.Must(haus.FormatValue(enc, opts))
 					total++
 					got, ok := ty.formatOnePass(input, opts, reveal)
 					if !ok {

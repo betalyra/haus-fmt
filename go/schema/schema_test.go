@@ -308,8 +308,8 @@ func TestEncodeLimits(t *testing.T) {
 	if _, err := tree.Encode(deep, schema.WithLimits(haus.Limits{MaxDepth: 10})); codeOfErr(err) != "nesting-too-deep" {
 		t.Errorf("deep: %v", err)
 	}
-	if _, err := tree.Encode(deep, schema.WithLimits(haus.Limits{MaxStringLength: 0, MaxNodes: 10})); !isAt(err, haus.CodeTooManyNodes, "$") {
-		t.Errorf("nodes: %v", err)
+	if _, err := tree.Encode(deep, schema.WithLimits(haus.Limits{MaxTextLength: 10})); !isAt(err, haus.CodeTextTooLong, "$") {
+		t.Errorf("long: %v", err)
 	}
 	boxed := haus.Must(haus.NewRecord(haus.Field{Key: "key", Value: deep}))
 	box := mustType(t, s, "Box")
@@ -329,9 +329,9 @@ func TestSecretErrors(t *testing.T) {
 	s := mustSchema(t, "type Vault = { keys: Secret (Map Int), raw: Secret Any }")
 	vault := mustType(t, s, "Vault")
 	leaky := haus.Must(haus.NewRecord(haus.Field{Key: "keys", Value: parse(t, "{}")},
-		haus.Field{Key: "raw", Value: haus.Must(haus.NewArray(haus.Must(haus.NewString("sk-live-123 hunter2"))))}))
+		haus.Field{Key: "raw", Value: parse(t, `[["sk-live-123 hunter2"]]`)}))
 	for _, v := range []haus.Value{parse(t, `{ keys: { "sk-live-123": "hunter2" }, raw: 1 }`), leaky} {
-		_, err := vault.Decode(v, schema.WithLimits(haus.Limits{MaxStringLength: 10}))
+		_, err := vault.Decode(v, schema.WithLimits(haus.Limits{MaxDepth: 2}))
 		code, path := codeAndPath(err)
 		j, _ := json.Marshal(err)
 		if code != "invalid-secret" || strings.Contains(err.Error(), "sk-live") || strings.Contains(err.Error(), "hunter2") ||
@@ -755,7 +755,8 @@ func TestTypedNotOneValue(t *testing.T) {
 	}
 }
 
-// sharedTree is n levels of [x, x] around [], whose size is 2^(n+1)−1.
+// sharedTree is n levels of [x, x] around []: written out, more than 2^n
+// arrays.
 func sharedTree(n int) haus.Value {
 	v := haus.Value(haus.Must(haus.NewArray()))
 	for range n {
@@ -764,24 +765,24 @@ func sharedTree(n int) haus.Value {
 	return v
 }
 
-// TestTooManyNodesPlace: too-many-nodes from encoding a value whose parts
-// share each other, over the encoder's node limit, is at $, the value
+// TestTextTooLongPlace: text-too-long from encoding a value whose parts
+// share each other, over the encoder's text limit, is at $, the value
 // given, and at $[i] for the i-th value of a stream; decoding never raises
 // it (spec §7, §15).
-func TestTooManyNodesPlace(t *testing.T) {
+func TestTextTooLongPlace(t *testing.T) {
 	s := mustSchema(t, "type Tree = Array Tree\ntype Root = { a: { b: Tree } }\ntype Trees = Stream Tree")
 	inner := haus.Must(haus.NewRecord(haus.Field{Key: "b", Value: sharedTree(10)}))
 	root := haus.Must(haus.NewRecord(haus.Field{Key: "a", Value: inner}))
-	lim := schema.WithLimits(haus.Limits{MaxNodes: 100})
+	lim := schema.WithLimits(haus.Limits{MaxTextLength: 100})
 	r := mustType(t, s, "Root")
 	if _, err := r.Decode(root, lim); err != nil {
 		t.Errorf("Decode: %v", err)
 	}
-	if _, err := r.Encode(root, lim); !isAt(err, haus.CodeTooManyNodes, "$") {
+	if _, err := r.Encode(root, lim); !isAt(err, haus.CodeTextTooLong, "$") {
 		t.Errorf("Encode: %v", err)
 	}
 	trees := mustType(t, s, "Trees")
-	if _, err := trees.ToJSONLines([]haus.Value{sharedTree(1), sharedTree(10)}, lim); !isAt(err, haus.CodeTooManyNodes, "$[1]") {
+	if _, err := trees.ToJSONLines([]haus.Value{sharedTree(1), sharedTree(10)}, lim); !isAt(err, haus.CodeTextTooLong, "$[1]") {
 		t.Errorf("ToJSONLines: %v", err)
 	}
 }

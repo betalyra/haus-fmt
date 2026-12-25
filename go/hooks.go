@@ -1,6 +1,10 @@
 package haus
 
-import "github.com/betalyra/haus-fmt/go/internal/hooks"
+import (
+	"io"
+
+	"github.com/betalyra/haus-fmt/go/internal/hooks"
+)
 
 func init() {
 	hooks.RecordOwned = func(fields []Field) Record { return mkRecord(fields, nil) }
@@ -50,5 +54,19 @@ func init() {
 	hooks.AppendJSONString = appendJSONString
 	hooks.JSONLines = jsonLines
 	hooks.Depth = func(v Value) int { return int(depthOf(v)) }
-	hooks.Size = func(v Value) int { return int(sizeOf(v)) }
+	hooks.Length = func(v Value) int64 { return int64(lengthOf(v)) }
+	hooks.PathKeyForMessage = pathKeyForMessage
+	hooks.CutPath = cutPath
+	hooks.SelfDescribingTo = func(w io.Writer, v Value) error {
+		j := jsonWriter{output{sink: w}}
+		j.value(v)
+		_, err := j.end()
+		return err
+	}
+	hooks.OverText = func(v Value, lim Limits) error {
+		if overText(lengthOf(v), lim) {
+			return &Error{Code: CodeTextTooLong, Path: "$", Message: overTextMessage(lim)}
+		}
+		return nil
+	}
 }

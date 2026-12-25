@@ -72,7 +72,7 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			out := FormatValues(values, inLayout(l))
+			out := Must(FormatValues(values, inLayout(l)))
 			vs, err := ParseAll(out)
 			if err != nil {
 				t.Fatalf("%s from values %q doesn't parse: %v", l, out, err)
@@ -147,7 +147,7 @@ func FuzzFormatString(f *testing.F) {
 		values := []Value{String{s}, rec, mkVariant("Note", []Value{String{s}, String{s}})}
 		for _, vs := range [][]Value{values, values[:1], values[1:2]} {
 			for _, l := range []Layout{Pretty, Compact, Minimised} {
-				out := FormatValues(vs, inLayout(l))
+				out := Must(FormatValues(vs, inLayout(l)))
 				back, err := ParseAll(out)
 				if err != nil || !Equals(mkArray(back), mkArray(vs)) {
 					t.Fatalf("%s: %q reads back as %v (%v)", l, out, back, err)

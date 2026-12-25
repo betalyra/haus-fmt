@@ -12,7 +12,7 @@ import (
 
 // StreamOptions configure a [StreamReader].
 type StreamOptions struct {
-	// Limits apply to each value; MaxValueLength bounds how much of the
+	// Limits apply to each value; MaxTextLength bounds how much of the
 	// input is held at once. Zero fields take their defaults.
 	Limits Limits
 	// Strict requires a comma after the last value (spec §6), so that a
@@ -22,13 +22,18 @@ type StreamOptions struct {
 }
 
 // StreamReader reads the top-level values of a file or stream (spec §6) one
-// at a time from an [io.Reader]. Memory stays bounded by the largest value.
-// Errors carry the line and column in the whole input, and have the same
-// codes as when the whole input is parsed at once. Invalid UTF-8 ends the
-// input where it is: the values before it come first, then invalid-utf8. An
-// error of the [io.Reader] does the same: the values completed before it come
-// first, then the error. A value is returned as soon as the comma after it is
-// read.
+// at a time from an [io.Reader]. Memory stays bounded by the text limit, not
+// by the length of the stream: at most 4 bytes for each character of
+// [Limits.MaxTextLength], and what the value being read takes.
+//
+// It gives the values and the first error in the order of the stream,
+// whatever pieces the input comes in: a value as soon as the comma after it
+// is read, and an error in a value no later than that. A line break in a "…"
+// string, text after an opening """ and a closing bracket that doesn't match
+// end a value where they are, without waiting for a comma. Errors carry the
+// line and column in the whole input. Invalid UTF-8 ends the input where it
+// is, and so does an error of the [io.Reader]: the values completed before it
+// come first.
 //
 //	r := haus.NewStreamReader(conn, haus.StreamOptions{Strict: true})
 //	for v, err := range r.All() {
@@ -119,13 +124,13 @@ func (s *StreamReader) next() (Value, error) {
 		}
 		// The rest of the input, after the last comma.
 		switch {
-		case s.bad:
+		case s.bad && s.scan.mode != openingReturn:
 			for _, b := range s.held {
 				s.move(b)
 			}
 			s.move(s.buf[s.start:])
 			return nil, &Error{Code: CodeInvalidUTF8, Message: "invalid UTF-8", Line: s.line, Column: s.col}
-		case s.fault != nil:
+		case s.fault != nil && !s.bad:
 			return nil, s.fault
 		case s.held == nil && s.start == len(s.buf):
 			return nil, io.EOF
@@ -182,28 +187,36 @@ func (s *StreamReader) makeRoom() {
 	s.valid -= keep
 }
 
-// check checks the input read since the last check. A character whose last
-// bytes aren't read yet, at most three, waits for them, unless the input has
-// ended. Invalid UTF-8 ends the input before it.
+// check checks the input read since the last check. Invalid UTF-8 ends the
+// input before it.
 func (s *StreamReader) check(ended bool) {
-	b := s.buf[s.valid:]
+	n, bad := validUTF8(s.buf[s.valid:], ended)
+	s.valid += n
+	if bad {
+		s.buf = s.buf[:s.valid]
+		s.eof, s.bad = true, true
+	}
+}
+
+// validUTF8 returns how much of b, a piece of text, is UTF-8, and whether
+// what follows is no character. The start of a character at the end of b, at
+// most three bytes, waits for the rest, unless the text has ended.
+func validUTF8(b []byte, ended bool) (n int, bad bool) {
+	whole := b
 	if !ended {
 		for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
 			if utf8.RuneStart(b[i]) {
 				if !utf8.FullRune(b[i:]) {
-					b = b[:i]
+					whole = b[:i]
 				}
 				break
 			}
 		}
 	}
-	if utf8.Valid(b) {
-		s.valid += len(b)
-		return
+	if utf8.Valid(whole) {
+		return len(whole), false
 	}
-	s.valid += invalidUTF8(string(b))
-	s.buf = s.buf[:s.valid]
-	s.eof, s.bad = true, true
+	return invalidUTF8(whole), true
 }
 
 // parse parses the current value, whose text ends at end in buf: whitespace
@@ -245,7 +258,7 @@ func (s *StreamReader) take(end int) string {
 	s.pos = max(s.pos, end)
 	s.first = false
 	s.chars = 0
-	s.scan = scanState{}
+	s.scan = scanState{open: s.scan.open[:0]}
 	return text
 }
 
@@ -276,173 +289,221 @@ func (s *StreamReader) move(text []byte) {
 	s.col += utf8.RuneCount(text)
 }
 
-// scanMode is what the scanner is inside of.
+// endsEarly returns the error of the current value, which ends at end in
+// buf, after a character that no value goes on after (spec §6): that error,
+// or one before it.
+func (s *StreamReader) endsEarly(end int) error {
+	line, col := s.line, s.col
+	if _, err := s.parse(end); err != nil {
+		return err
+	}
+	// The parser finds a mistake at every such character: not reached.
+	return &Error{Code: CodeUnexpectedCloser, Message: "a value that can't go on", Line: line, Column: col}
+}
+
+// tooLong is the error of a value over the text limit, at the first
+// character counted: after the previous comma, or the first of the stream,
+// after a byte order mark (spec §7.2).
+func (s *StreamReader) tooLong() error {
+	col := s.col
+	if s.first && s.bom {
+		col++
+	}
+	return &Error{Code: CodeTextTooLong, Line: s.line, Column: col,
+		Message: fmt.Sprintf("a top-level value of more than %d characters, the text limit", s.lim.MaxTextLength)}
+}
+
+// scanMode is what the scanner is inside of, or what it has just read when
+// the next byte decides what that is.
 type scanMode uint8
 
 const (
-	inCode scanMode = iota
-	inLineComment
-	inBlockComment
-	inString
-	inBlockString
-	inBytes
+	inCode         scanMode = iota
+	afterSlash              // a '/', which may start a comment
+	inLineComment           //
+	inBlockComment          //
+	afterQuote              // a '"', which starts a string
+	afterQuotes             // two: an empty string, or the start of an opening """
+	inString                //
+	inStringEscape          // after a backslash
+	inOpening               // on the line of an opening """
+	openingReturn           // there, after a carriage return
+	inBlockString           //
+	inBlockEscape           // after a backslash
+	inBytes                 //
 )
 
-// scanState is the state of the scanner that finds the top-level commas. It
-// only needs to know where strings, comments and brackets are; the parser
-// checks everything else. On valid input it agrees with the parser, and on
-// invalid input it never ends a construct before the parser would, so the
-// text it hands the parser holds the first error.
+// scanState is the state of the scanner that finds where the values of a
+// stream end (spec §6). It knows where strings, comments and brackets are,
+// as the parser takes them; the parser checks everything else.
 type scanState struct {
 	mode     scanMode
-	depth    int  // open brackets
-	comments int  // nesting of block comments
-	blanks   bool // in a block string: the line so far is spaces and tabs
-	opening  bool // in a block string: still on the line of the opening """
-	word     bool // the previous byte is [A-Za-z0-9_]
+	word     bool   // in code: the previous byte is [A-Za-z0-9_]
+	bytes    bool   // in code: the previous byte is an x that starts a word
+	last     byte   // in a block comment: the previous byte, if '/' or '*' and not used
+	comments int    // nesting of block comments
+	quotes   int    // in a block string: the quotes just read
+	open     []byte // the closers of the open brackets
 }
 
-// waits reports whether b, the last one or two bytes read, may start a token
-// that takes more bytes to tell. Everything else is scanned as it comes, so
-// that a value is complete when its comma is read.
-func (st *scanState) waits(b []byte) bool {
-	switch c := b[0]; st.mode {
-	case inCode:
-		return len(b) == 1 && (c == '/' || c == '"' || c == 'x' && !st.word) || string(b) == `""`
-	case inBlockComment:
-		return len(b) == 1 && (c == '/' || c == '*')
-	case inString:
-		return len(b) == 1 && c == '\\'
-	case inBlockString:
-		return len(b) == 1 && (c == '\\' || c == '"' && st.blanks) || string(b) == `""` && st.blanks
-	}
-	return false
+// scanStops marks, for the modes that have long runs, the bytes that may
+// change something; the scanner goes past the others.
+var scanStops = [...]*[256]bool{
+	inCode:         ptr(byteTable(",{}[]()/\"x", false)),
+	inLineComment:  ptr(byteTable("\n", false)),
+	inBlockComment: ptr(byteTable("/*", false)),
+	inString:       ptr(byteTable("\"\\\n", false)),
+	inBlockString:  ptr(byteTable("\"\\", false)),
+	inBytes:        ptr(byteTable("\"\n", false)),
 }
+
+func ptr[T any](v T) *T { return &v }
 
 // findComma scans for the next top-level comma and returns its offset in
-// buf, or -1 if more input is needed (or there is none).
+// buf, or -1 if more input is needed (or there is none). It fails when the
+// value is over the text limit, or can't go on.
 func (s *StreamReader) findComma() (int, error) {
 	b := s.buf[:s.valid]
 	st := &s.scan
-	limit := s.lim.MaxValueLength
 	i := s.pos
 	if s.first && i == 0 && s.held == nil && bytes.HasPrefix(b, []byte(bom)) {
 		i, s.bom = len(bom), true // the byte order mark is not part of the first value
 	}
-	for ; i < len(b); i++ {
+	for i < len(b) {
+		if stop := scanStops[st.mode]; stop != nil {
+			from := i
+			for i < len(b) && !stop[b[i]] {
+				if b[i]&0xC0 != 0x80 {
+					s.chars++
+				}
+				i++
+			}
+			if i > from {
+				st.word, st.bytes, st.last, st.quotes = isWordChar(b[i-1]), false, 0, 0
+				if s.chars > s.lim.MaxTextLength {
+					return -1, s.tooLong()
+				}
+				continue
+			}
+		}
 		c := b[i]
-		if !s.eof && i+3 > len(b) && st.waits(b[i:]) {
-			break
+		switch st.mode {
+		case inCode:
+			word, x := false, false
+			switch c {
+			case ',':
+				if len(st.open) == 0 {
+					s.pos = i
+					return i, nil
+				}
+			case '{':
+				st.open = append(st.open, '}')
+			case '[':
+				st.open = append(st.open, ']')
+			case '(':
+				st.open = append(st.open, ')')
+			case '}', ']', ')':
+				last := len(st.open) - 1
+				if last < 0 || st.open[last] != c {
+					return -1, s.endsEarly(i + 1)
+				}
+				st.open = st.open[:last]
+			case '/':
+				st.mode = afterSlash
+			case '"':
+				if st.mode = afterQuote; st.bytes {
+					st.mode = inBytes
+				}
+			case 'x':
+				word, x = true, !st.word
+			}
+			st.word, st.bytes = word, x
+		case afterSlash:
+			switch c {
+			case '/':
+				st.mode = inLineComment
+			case '*':
+				st.mode, st.comments, st.last = inBlockComment, 1, 0
+			default:
+				st.mode = inCode
+				continue
+			}
+		case inLineComment: // a line feed
+			st.mode = inCode
+		case inBlockComment:
+			switch {
+			case c == '*' && st.last == '/':
+				st.comments++
+				c = 0
+			case c == '/' && st.last == '*':
+				st.comments--
+				c = 0
+			}
+			st.last = c
+			if st.comments == 0 {
+				st.mode = inCode
+			}
+		case afterQuote:
+			if c != '"' {
+				st.mode = inString
+				continue
+			}
+			st.mode = afterQuotes
+		case afterQuotes:
+			if c != '"' {
+				st.mode = inCode
+				continue
+			}
+			st.mode = inOpening
+		case inString, inStringEscape, inBytes:
+			switch {
+			case c == '\n':
+				return -1, s.endsEarly(i + 1)
+			case st.mode == inStringEscape:
+				st.mode = inString
+			case c == '\\':
+				st.mode = inStringEscape
+			default: // a quote
+				st.mode = inCode
+			}
+		case inOpening:
+			switch c {
+			case ' ', '\t':
+			case '\n':
+				st.mode, st.quotes = inBlockString, 0
+			case '\r':
+				st.mode = openingReturn
+			default:
+				_, size := utf8.DecodeRune(b[i:])
+				return -1, s.endsEarly(i + size)
+			}
+		case openingReturn:
+			if c != '\n' {
+				// The value ends at the carriage return, which is counted.
+				if s.chars-1 > s.lim.MaxTextLength {
+					return -1, s.tooLong()
+				}
+				return -1, s.endsEarly(i)
+			}
+			st.mode, st.quotes = inBlockString, 0
+		case inBlockString:
+			if c == '\\' {
+				st.mode, st.quotes = inBlockEscape, 0
+				break
+			}
+			st.quotes++
+			if st.quotes == 3 {
+				st.mode = inCode
+			}
+		case inBlockEscape:
+			st.mode = inBlockString
 		}
 		if c&0xC0 != 0x80 {
 			s.chars++
 		}
-		next := byte(0)
-		if i+1 < len(b) {
-			next = b[i+1]
-		}
-		switch st.mode {
-		case inCode:
-			word := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_'
-			switch c {
-			case ',':
-				if st.depth == 0 {
-					s.pos = i
-					s.chars--
-					return i, nil
-				}
-			case '{', '[', '(':
-				st.depth++
-			case '}', ']', ')':
-				st.depth = max(st.depth-1, 0)
-			case '/':
-				switch next {
-				case '/':
-					st.mode = inLineComment
-					i++
-					s.chars++
-				case '*':
-					st.mode, st.comments = inBlockComment, 1
-					i++
-					s.chars++
-				}
-			case '"':
-				if next == '"' && i+2 < len(b) && b[i+2] == '"' {
-					st.mode, st.blanks, st.opening = inBlockString, false, true
-					i += 2
-					s.chars += 2
-				} else {
-					st.mode = inString
-				}
-			case 'x':
-				if !st.word && next == '"' {
-					st.mode = inBytes
-					i++
-					s.chars++
-					word = false
-				}
-			}
-			st.word = word
-		case inLineComment:
-			if c == '\n' {
-				st.mode = inCode
-			}
-		case inBlockComment:
-			switch {
-			case c == '/' && next == '*':
-				st.comments++
-				i++
-				s.chars++
-			case c == '*' && next == '/':
-				st.comments--
-				i++
-				s.chars++
-				if st.comments == 0 {
-					st.mode, st.word = inCode, false
-				}
-			}
-		case inString:
-			switch c {
-			case '\\':
-				if next == '"' || next == '\\' {
-					i++
-					s.chars++
-				}
-			case '"', '\n':
-				st.mode, st.word = inCode, false
-			}
-		case inBlockString:
-			switch {
-			case c == '\n':
-				st.blanks, st.opening = true, false
-			case c == ' ' || c == '\t':
-			case c == '\\':
-				st.blanks = false
-				if next == '"' || next == '\\' {
-					i++
-					s.chars++
-				}
-			case c == '"' && next == '"' && i+2 < len(b) && b[i+2] == '"' && st.blanks && !st.opening:
-				st.mode, st.word = inCode, false
-				i += 2
-				s.chars += 2
-			default:
-				st.blanks = false
-			}
-		case inBytes:
-			if c == '"' || c == '\n' {
-				st.mode, st.word = inCode, false
-			}
-		}
-		if s.chars > limit {
-			// At the first character counted: after the previous comma, or
-			// the first of the stream, after a byte order mark (spec §7).
-			col := s.col
-			if s.first && s.bom {
-				col++
-			}
-			return -1, &Error{Code: CodeValueTooLong, Line: s.line, Column: col,
-				Message: fmt.Sprintf("a top-level value of more than %d characters", limit)}
+		i++
+		if s.chars > s.lim.MaxTextLength && st.mode != openingReturn {
+			return -1, s.tooLong()
 		}
 	}
 	s.pos = i

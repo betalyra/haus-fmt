@@ -37,7 +37,7 @@ var (
 	// ParseSchemaJSON is a func(src string, lim haus.Limits, skipBOM bool)
 	// (haus.Value, error) that reads a JSON text for schema-based JSON
 	// (spec §16.3) as the value the import gives (§16.1), with the nesting
-	// limit 4·d+1 and no string limits; lim is resolved.
+	// limit 4·d+1; lim is resolved.
 	ParseSchemaJSON any
 	// ParseValues is a func(src string) ([]haus.Value, error) that parses
 	// values within a file, as the arguments of an attribute (spec §14):
@@ -69,14 +69,28 @@ var (
 	// AppendJSONString is a func([]byte, string) []byte that appends a JSON
 	// string with the escapes of §16.
 	AppendJSONString any
-	// JSONLines is a func(r io.Reader, convert func(line string, i int)
-	// (haus.Value, error)) iter.Seq2[haus.Value, error] that reads JSON Lines
-	// (§16, "Streams").
+	// JSONLines is a func(r io.Reader, lim haus.Limits, convert func(line
+	// string, i int) (haus.Value, error)) iter.Seq2[haus.Value, error] that
+	// reads JSON Lines (§16, "Streams"); lim is resolved.
 	JSONLines any
 	// Depth is a func(haus.Value) int that gives the depth a value recorded
 	// when it was built (spec §7), counted as for values built in code.
 	Depth any
-	// Size is a func(haus.Value) int that gives the size a value recorded
-	// when it was built (spec §7): the values it is written as.
-	Size any
+	// Length is a func(haus.Value) int64 that gives the length of a value
+	// (spec §7.2): the characters of its canonical form, which a container
+	// recorded when it was built. It stops at the largest uint32.
+	Length any
+	// PathKeyForMessage is a func(string) string that writes a key as a step
+	// of a path, cut as messages show it (spec §15).
+	PathKeyForMessage any
+	// CutPath is a func(string) string that cuts the long keys of a path as
+	// messages show them.
+	CutPath any
+	// SelfDescribingTo is a func(io.Writer, haus.Value) error that writes
+	// what AppendSelfDescribing appends, in pieces.
+	SelfDescribingTo any
+	// OverText is a func(haus.Value, haus.Limits) error that gives the
+	// error, at $, of a value longer than the text limit written out (spec
+	// §7.2), or nil; the limits are resolved.
+	OverText any
 )

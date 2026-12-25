@@ -49,6 +49,7 @@ type schemaCase struct {
 	code, path string
 	name       string
 	secrets    []string // the places of the secrets in the decoded value
+	hides      []string // what the error doesn't show
 }
 
 func readCases(t *testing.T, path string) []schemaCase {
@@ -69,7 +70,7 @@ func readCases(t *testing.T, path string) []schemaCase {
 			t.Fatalf("%s: not a case: %v", path, v)
 		}
 		c := schemaCase{ok: x.Tag().String() == "Ok", typ: str(get(r, "type")), input: get(r, "input"),
-			code: str(get(r, "code")), path: str(get(r, "path")), secrets: strs(get(r, "secrets"))}
+			code: str(get(r, "code")), path: str(get(r, "path")), secrets: strs(get(r, "secrets")), hides: strs(get(r, "hides"))}
 		c.output = get(r, "output")
 		if c.output == nil {
 			c.output = c.input
@@ -139,6 +140,10 @@ func TestSchemaSuite(t *testing.T) {
 					if string(code) != c.code || path != c.path {
 						t.Errorf("%s: failed with %s at %s (%v), expected %s at %s", label, code, path, err, c.code, c.path)
 					}
+					checkHides(t, label, err, c.hides)
+					for _, is := range s.Check(c.typ, []haus.Value{c.input}) {
+						checkHides(t, label+" (check)", is.Err(), c.hides)
+					}
 					// Encoding, with the secrets revealed, fails alike (rule-rejected becomes cannot-encode).
 					wantEncode := code
 					if code == haus.CodeRuleRejected {
@@ -156,6 +161,22 @@ func TestSchemaSuite(t *testing.T) {
 	t.Logf("schema suite: %d cases (each schema with and without its attributes)", count)
 }
 
+// checkHides checks that nothing an error says has one of the texts it must
+// not show (test-suite/README.md, `hides`).
+func checkHides(t *testing.T, label string, err error, hides []string) {
+	t.Helper()
+	var e *haus.Error
+	if !errors.As(err, &e) {
+		return
+	}
+	j, _ := e.MarshalJSON()
+	for _, h := range hides {
+		if strings.Contains(e.Error()+e.Found+e.Hint+string(j), h) {
+			t.Errorf("%s: %q shows in %s", label, h, j)
+		}
+	}
+}
+
 // checkSecrets checks a decoded value of an Ok case against the places of
 // its secrets (test-suite/README.md): encoding it with RevealSecrets gives
 // it back, and it can be written; without the option, encoding fails with
@@ -170,7 +191,7 @@ func checkSecrets(t *testing.T, label string, typ schema.Type, out schema.Decode
 	if canonical(t, enc) != canonical(t, out.Reveal()) {
 		t.Errorf("%s: encoded as %s", label, canonical(t, enc))
 	}
-	if len(haus.FormatValue(enc, haus.DefaultFormatOptions())) == 0 {
+	if len(haus.Must(haus.FormatValue(enc, haus.DefaultFormatOptions()))) == 0 {
 		t.Errorf("%s: decoded and encoded, but written as nothing", label)
 	}
 	found := out.Secrets()
@@ -233,7 +254,7 @@ func TestTypedStreamSuite(t *testing.T) {
 		if !ok || x.Tag().String() != "Ok" && x.Tag().String() != "Err" || !isPayload {
 			t.Fatalf("not a case: %v", v)
 		}
-		data := str(get(r, "text"))
+		data := caseData(get(r, "text"))
 		want := "Err " + str(get(r, "code")) + " at " + str(get(r, "path"))
 		if x.Tag().String() == "Ok" {
 			want = "Ok " + canonical(t, get(r, "output"))
@@ -242,7 +263,7 @@ func TestTypedStreamSuite(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := decodeText(t, typ, []byte(data))
+		got, err := decodeText(t, typ, data)
 		if got != want {
 			t.Errorf("%s %q: got %s (%v), want %s", typ.Name(), data, got, err, want)
 		}

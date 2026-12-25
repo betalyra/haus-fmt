@@ -32,14 +32,9 @@ var (
 	appendQuoted = hooks.AppendQuoted.(func([]byte, string) []byte)
 	appendLine   = hooks.AppendLine.(func([]byte, haus.Value, bool) []byte)
 	depthOf      = hooks.Depth.(func(haus.Value) int)
-	sizeOf       = hooks.Size.(func(haus.Value) int)
-)
-
-// stepsPerValue is the work budget of one decode: steps per value of the
-// input, after a start of budgetStart (spec §9.8).
-const (
-	stepsPerValue = 16
-	budgetStart   = 1024
+	pathKeyShown = hooks.PathKeyForMessage.(func(string) string)
+	cutPath      = hooks.CutPath.(func(string) string)
+	overText     = hooks.OverText.(func(haus.Value, haus.Limits) error)
 )
 
 // Type is a named type of a [Schema], without parameters: what a whole
@@ -61,10 +56,10 @@ type valueOptions struct {
 }
 
 // WithLimits sets the limits (spec §7) of decoding and encoding: the depth
-// limit, and the limits raw values (an Any, an unknown tag) and, when
-// encoding, the values built are checked against; for [Type.Parse] and the
-// JSON readers, the limits of the text read too. Zero fields take their
-// defaults.
+// limit, the limits that the numbers of raw values (an Any, an unknown tag)
+// and of values encoded are checked against, and, when encoding, the text
+// limit of the value written out; for [Type.Parse] and the JSON readers, the
+// limits of the text read too. Zero fields take their defaults.
 func WithLimits(limits haus.Limits) ValueOption {
 	return func(o *valueOptions) { o.limits = limits }
 }
@@ -135,9 +130,9 @@ func (t Type) Decode(v haus.Value, opts ...ValueOption) (Decoded, error) {
 // (spec §15): what Decode gives for it, with every secret in full. Without
 // [RevealSecrets], a value of a Secret type is refused, with cannot-encode at
 // the secret. A value a type's rule or a codec rejects is cannot-encode
-// at the place of its type. With limits ([WithLimits]) lower than the
-// defaults the value was built with, it is checked against them: its depth,
-// lengths, numbers and size (too-many-nodes, at $).
+// at the place of its type. With limits ([WithLimits]) lower than those the
+// value was built with, it is checked against them: its depth, its numbers,
+// and its length written out (text-too-long, at $).
 func (t Type) Encode(v haus.Value, opts ...ValueOption) (haus.Value, error) {
 	return t.run(v, valueOptionsOf(opts), true, nil)
 }
@@ -193,21 +188,21 @@ func (t Type) DecodeStream(r io.Reader, opts haus.StreamOptions) iter.Seq2[Decod
 	}
 }
 
-// decode decodes v, and keeps the places of its secrets.
+// decode decodes v, and keeps where its secrets are.
 func (t Type) decode(v haus.Value, o valueOptions, prefix []step) (Decoded, error) {
-	var secrets [][]step
-	out, err := t.walk(v, o, false, prefix, &secrets)
+	var in *secretsIn
+	out, err := t.walk(v, o, false, prefix, &in)
 	if err != nil {
 		return Decoded{}, err
 	}
-	return newDecoded(out, secrets), nil
+	return newDecoded(out, in), nil
 }
 
 func (t Type) run(v haus.Value, o valueOptions, encoding bool, prefix []step) (haus.Value, error) {
 	return t.walk(v, o, encoding, prefix, nil)
 }
 
-func (t Type) walk(v haus.Value, o valueOptions, encoding bool, prefix []step, secrets *[][]step) (haus.Value, error) {
+func (t Type) walk(v haus.Value, o valueOptions, encoding bool, prefix []step, secrets **secretsIn) (haus.Value, error) {
 	if t.t == nil {
 		return nil, newError(haus.CodeUnknownType, "a zero Type: get one with Schema.Type")
 	}
@@ -218,21 +213,29 @@ func (t Type) walk(v haus.Value, o valueOptions, encoding bool, prefix []step, s
 	if v == nil {
 		return nil, &haus.Error{Code: haus.CodeTypeMismatch, Message: "a nil value, which is no haus value", Path: pathString(prefix)}
 	}
-	if encoding && sizeOf(v) > lim.MaxNodes {
-		return nil, tooManyNodes(lim.MaxNodes, prefix)
-	}
 	w := newWalker(lim, v, prefix)
 	w.encoding, w.codecs, w.reveal = encoding, t.codecs(), o.reveal
 	w.plain = !encoding && len(w.codecs) == 0
 	out, _, err := w.value(v, t.t)
-	if err == nil && secrets != nil {
-		*secrets = w.secrets
+	if secrets != nil {
+		*secrets = w.inside
 	}
 	w.release()
 	if err != nil {
 		return nil, err
 	}
+	if encoding {
+		return out, atPrefix(overText(out, lim), prefix)
+	}
 	return out, nil
+}
+
+// atPrefix places err, an error at $ or nil, at prefix.
+func atPrefix(err error, prefix []step) error {
+	if e, ok := err.(*haus.Error); ok {
+		e.Path = pathString(prefix)
+	}
+	return err
 }
 
 // codecs returns the codecs of the type's schema, by id.
@@ -241,11 +244,6 @@ func (t Type) codecs() map[string]Codec {
 		return nil
 	}
 	return t.s.codecs
-}
-
-func tooManyNodes(limit int, prefix []step) error {
-	return &haus.Error{Code: haus.CodeTooManyNodes, Path: pathString(prefix),
-		Message: fmt.Sprintf("the value is written as more than %d values, the node limit: its parts share one another", limit)}
 }
 
 // resolveLimits fills in the default limits and checks the depth limit.
@@ -261,9 +259,7 @@ func resolveLimits(l haus.Limits) (haus.Limits, error) {
 		MaxDepth:        pick(l.MaxDepth, d.MaxDepth),
 		MaxNumberLength: pick(l.MaxNumberLength, d.MaxNumberLength),
 		MaxExponent:     pick(l.MaxExponent, d.MaxExponent),
-		MaxStringLength: pick(l.MaxStringLength, d.MaxStringLength),
-		MaxValueLength:  pick(l.MaxValueLength, d.MaxValueLength),
-		MaxNodes:        pick(l.MaxNodes, d.MaxNodes),
+		MaxTextLength:   pick(l.MaxTextLength, d.MaxTextLength),
 	}
 	if r.MaxDepth > haus.MaxSupportedDepth {
 		return r, newError(haus.CodeUnsupportedDepth, "MaxDepth %d is more than the supported maximum, %d", r.MaxDepth, haus.MaxSupportedDepth)
@@ -279,7 +275,10 @@ type step struct {
 
 // pathString writes a path from $: .key for an identifier, ["key"] with the
 // key as a string in canonical form otherwise, [i] for an index.
-func pathString(steps []step) string {
+func pathString(steps []step) string { return writePath(steps, false) }
+
+// writePath is pathString, with long keys cut (spec §15) if cut.
+func writePath(steps []step, cut bool) string {
 	var b strings.Builder
 	b.WriteByte('$')
 	for _, s := range steps {
@@ -288,6 +287,8 @@ func pathString(steps []step) string {
 			b.WriteByte('[')
 			b.WriteString(strconv.Itoa(s.index))
 			b.WriteByte(']')
+		case cut:
+			b.WriteString(pathKeyShown(s.key))
 		case isIdent(s.key):
 			b.WriteByte('.')
 			b.WriteString(s.key)
@@ -314,14 +315,15 @@ type walker struct {
 	// JSON or writing): scalars decoded as they are take a shorter way.
 	plain  bool
 	codecs map[string]Codec
-	root   haus.Value
-	path   []step
-	prefix int // steps of path before the root: a stream's index
-	depth  int
-	steps  int
-	budget int
-	// secrets are the places of the secrets decoded, after the prefix.
-	secrets [][]step
+	meter
+	path  []step
+	depth int
+	// hiding is how many Secrets the walk is in: errors there are replaced
+	// by one at the secret, so they say nothing (errHidden).
+	hiding int
+	// inside is where the secrets of the value just decoded are, nil if it
+	// has none; nil again once its container has noted them.
+	inside *secretsIn
 	// writing (with encoding) also appends the value the walk returns to
 	// b, in the compact or minimised layout, as it is checked (see
 	// Type.Format); the returned values are then not built. Any error makes
@@ -331,30 +333,17 @@ type walker struct {
 	writing   bool
 	minimised bool
 	b         []byte
-	// tooLong is set when a writing walk wrote a string, key, tag or byte
-	// string longer than the string limit: the two passes report it.
-	tooLong bool
-}
-
-// writeTag writes a tag, noting one longer than the string limit.
-func (w *walker) writeTag(tag string) {
-	if len(tag) > w.lim.MaxStringLength {
-		w.tooLong = true
-	}
-	w.b = append(w.b, tag...)
-}
-
-// writeLength notes a string or key longer than the string limit, in code
-// points.
-func (w *walker) writeLength(s string) {
-	if len(s) > w.lim.MaxStringLength && utf8.RuneCountInString(s) > w.lim.MaxStringLength {
-		w.tooLong = true
-	}
+	// issues is set when errors are the issues of a check: long keys in
+	// their paths are cut.
+	issues bool
 }
 
 // errTwoPasses is what a writing walk gives up with where the value is
 // left to Type.Encode and haus.FormatValue.
 var errTwoPasses = errors.New("schema: left to encoding and writing in two passes")
+
+// errHidden is an error inside a Secret.
+var errHidden = errors.New("schema: an error inside a Secret")
 
 // walkers keeps walkers for reuse, so that their paths and buffers don't
 // grow anew for every value.
@@ -374,8 +363,15 @@ func newWalker(lim haus.Limits, root haus.Value, prefix []step) *walker {
 	if cap(path) < 16 {
 		path = make([]step, 0, 16)
 	}
-	*w = walker{lim: lim, budget: budgetStart, root: root, path: append(path, prefix...), prefix: len(prefix), b: b}
+	*w = walker{lim: withoutText(lim), meter: newMeter(root), path: append(path, prefix...), b: b}
 	return w
+}
+
+// withoutText is the limits of a walk: the text limit isn't that of a part,
+// but of the whole value encoded (Type.walk).
+func withoutText(lim haus.Limits) haus.Limits {
+	lim.MaxTextLength = math.MaxInt
+	return lim
 }
 
 // release returns w to the pool, without the values it refers to. w must
@@ -390,14 +386,20 @@ func (w *walker) release() {
 }
 
 func (w *walker) fail(code haus.ErrorCode, format string, args ...any) error {
-	return &haus.Error{Code: code, Message: fmt.Sprintf(format, args...), Path: pathString(w.path)}
+	if w.hiding > 0 {
+		return errHidden
+	}
+	return &haus.Error{Code: code, Message: fmt.Sprintf(format, args...), Path: w.place()}
 }
+
+// place is the path of the walk, for an error.
+func (w *walker) place() string { return writePath(w.path, w.issues) }
 
 // child decodes v with t one level deeper, at the step s.
 func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 	// A scalar decoded as it is takes a shorter way, with the same counts
 	// (nest, value): nothing in it can fail or nest.
-	if (w.plain || w.writing) && w.depth < w.lim.MaxDepth && w.steps < w.budget+stepsPerValue && !hasRule(t) {
+	if (w.plain || w.writing) && w.depth < w.lim.MaxDepth && ruled(t) == nil {
 		rt := resolve(t)
 		var done bool
 		if w.plain {
@@ -406,23 +408,12 @@ func (w *walker) child(s step, v haus.Value, t *typ) (haus.Value, bool, error) {
 			done = w.writeScalar(v, rt)
 		}
 		if done {
-			w.budget += stepsPerValue
-			w.steps++
+			w.steps += 1 + characters(v)
 			return v, false, nil
 		}
 	}
 	w.path = append(w.path, s)
 	return w.nest(v, t, 1)
-}
-
-// hasRule reports whether t, or a named type it stands for, has a rule.
-func hasRule(t *typ) bool {
-	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.lang != nil {
-			return true
-		}
-	}
-	return false
 }
 
 // writeScalar writes v as encoding it with rt (resolved) and writing it
@@ -434,10 +425,9 @@ func (w *walker) writeScalar(v haus.Value, rt *typ) bool {
 	}
 	switch v := v.(type) {
 	case haus.String:
-		w.writeLength(v.String())
 		w.b = appendQuoted(w.b, v.String())
 	case haus.Variant:
-		w.writeTag(v.Tag().String())
+		w.b = append(w.b, v.Tag().String()...)
 	case haus.Number:
 		text := v.String()
 		if len(text) > w.lim.MaxNumberLength || strings.IndexByte(text, 'e') >= 0 {
@@ -450,8 +440,8 @@ func (w *walker) writeScalar(v haus.Value, rt *typ) bool {
 
 // plainScalar reports whether decoding v with rt (resolved) gives v itself
 // without looking deeper: a string as a String, a tag of an enum (Bool,
-// None of a Maybe), a number as a Decimal or as an integer that is written
-// as one (not -0) and in range.
+// None of a Maybe), a number as a Decimal, as an integer that is written as
+// one (not -0) and in range, or as a float in its one spelling.
 func plainScalar(v haus.Value, rt *typ) bool {
 	switch v := v.(type) {
 	case haus.String:
@@ -475,6 +465,10 @@ func plainScalar(v haus.Value, rt *typ) bool {
 			return true
 		case kInt, kInt8, kInt16, kInt32, kInt64, kUInt8, kUInt16, kUInt32, kUInt64:
 			return plainInteger(v.String(), rt.kind)
+		case kFloat32:
+			return floats.IsShortest(v.String(), 32)
+		case kFloat64:
+			return floats.IsShortest(v.String(), 64)
 		}
 	}
 	return false
@@ -520,7 +514,6 @@ func (w *walker) nest(v haus.Value, t *typ, pop int) (haus.Value, bool, error) {
 	if w.depth >= w.lim.MaxDepth {
 		return nil, false, w.fail(haus.CodeNestingTooDeep, "nesting deeper than %d levels", w.lim.MaxDepth)
 	}
-	w.budget += stepsPerValue
 	w.depth++
 	out, changed, err := w.value(v, t)
 	w.depth--
@@ -532,10 +525,8 @@ func (w *walker) nest(v haus.Value, t *typ, pop int) (haus.Value, bool, error) {
 
 // value decodes v with t. changed is false when the result is v itself.
 func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
-	w.steps++
-	if w.steps > w.budget {
-		return nil, false, w.fail(haus.CodeStepBudget,
-			"decode budget of %d steps exceeded (a schema doing more work than the input justifies)", w.budget)
+	if !w.count(1 + characters(v)) {
+		return nil, false, w.fail(haus.CodeStepBudget, "%s", w.exceeded())
 	}
 	rt := resolve(t)
 	var (
@@ -564,43 +555,31 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 	}
 	// A type's rule is checked on the value the schema decoded, after its
 	// parts and before any codec, also behind other names (spec/rules.md
-	// §9.1).
-	for x := t; x.kind == kRef; x = x.inst.body {
-		if x.inst.lang != nil && !w.noRules {
-			if w.writing {
-				// std/uuid#Uuid is closed < Uuid String >: encoding never alters
-				// the string, so out is already the encoded value and can be
-				// checked in one pass (rejections fall back to two passes).
-				if x.inst.id != "std/uuid#Uuid" {
-					return nil, false, errTwoPasses // checked on the value encoded
-				}
-				if _, bad := x.inst.lang.check(out); bad {
-					return nil, false, errTwoPasses
-				}
-				continue
-			}
-			if msg, bad := x.inst.lang.check(out); bad {
-				if w.encoding {
-					return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its rule: %s", x.inst.id, msg)
-				}
-				return nil, false, &haus.Error{Code: haus.CodeRuleRejected, Message: msg, Path: pathString(w.path), Type: x.inst.id}
-			}
+	// §9.1). A codec applies wherever its type occurs, also behind other names.
+	if inst := ruled(t); inst != nil && !w.noRules {
+		if w.writing && inst.id != uuidID {
+			// The rule sees the value encoded, which isn't built. A Uuid's
+			// string is encoded as it is.
+			return nil, false, errTwoPasses
+		}
+		msg, bad, steps := inst.lang.check(out)
+		switch {
+		case bad && w.writing:
+			return nil, false, errTwoPasses
+		case bad && w.hiding > 0:
+			return nil, false, errHidden
+		case bad && w.encoding:
+			return nil, false, w.fail(haus.CodeCannotEncode, "%s is rejected by its rule: %s", quoteID(inst.id), msg)
+		case bad:
+			return nil, false, &haus.Error{Code: haus.CodeRuleRejected, Message: msg, Path: pathString(w.path), Type: inst.id}
+		case !w.count(steps):
+			return nil, false, w.fail(haus.CodeStepBudget, "%s", w.exceeded())
 		}
 	}
-	if len(w.codecs) == 0 {
-		return out, changed, nil
+	if len(w.codecs) > 0 {
+		err = w.applyCodecs(out, rt, t)
 	}
-	// A codec applies wherever its type occurs, also behind other names.
-	for x := t; ; x = x.inst.body {
-		if codec := codecFor(w.codecs, x); codec != nil {
-			if out, changed, err = w.applyCodec(codec, out, changed); err != nil {
-				return out, changed, err
-			}
-		}
-		if x.kind != kRef {
-			return out, changed, nil
-		}
-	}
+	return out, changed, err
 }
 
 // emptyLevel reports whether v is an empty record or array, or a variant
@@ -669,31 +648,27 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 		if w.writing {
 			w.b = append(w.b, '[')
 		}
-		var out []haus.Value
+		var out items
 		for i := range a.Len() {
 			if w.writing && i > 0 {
 				w.separator()
 			}
-			x := a.At(i)
-			y, changed, err := w.child(step{index: i}, x, rt.elem)
+			y, changed, err := w.child(step{index: i}, a.At(i), rt.elem)
 			if err != nil {
 				return nil, false, err
 			}
-			if changed && out == nil {
-				out = make([]haus.Value, a.Len())
-				for j := range i {
-					out[j] = a.At(j)
-				}
+			if changed {
+				out.start(a.Len(), i, a.At)
 			}
-			if out != nil {
-				out[i] = y
-			}
+			out.set(i, y)
+			out.note(i, w)
 		}
+		w.inside = out.secrets
 		if w.writing {
 			w.b = append(w.b, ']')
 		}
-		if out != nil {
-			return arrayOwned(out), true, nil
+		if out.values != nil {
+			return arrayOwned(out.values), true, nil
 		}
 		return v, false, nil
 	case kMap:
@@ -707,13 +682,13 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 		switch {
 		case ok && x.Tag().String() == "None" && x.Len() == 0:
 			if w.writing {
-				w.writeTag("None")
+				w.b = append(w.b, "None"...)
 			}
 			return v, false, nil
 		case ok && x.Tag().String() == "Some" && x.Len() == 1:
 			var record bool
 			if w.writing {
-				w.writeTag("Some")
+				w.b = append(w.b, "Some"...)
 				record = w.payloadStart(x.Arg(0))
 			}
 			y, changed, err := w.child(step{index: 0}, x.Arg(0), rt.elem)
@@ -723,12 +698,13 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 				}
 				return v, false, err
 			}
+			w.inside = w.inside.below(0)
 			if err != nil || !changed {
 				return v, false, err
 			}
 			return variantOwned("Some", []haus.Value{y}), true, nil
 		}
-		return nil, false, w.fail(notCase(v, "None", "Some"), "expected None or Some(…) (%s), found %s", describe(t), found(v))
+		return nil, false, w.fail(notCase(v, "None", "Some"), "expected None or Some(…) (%s), found %s", describe(t), foundFor(v, rt))
 	case kSecret:
 		return w.secret(v, rt.elem)
 	case kRecord:
@@ -738,7 +714,7 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 		}
 		return w.record(v, r, rt.rec)
 	case kVariant:
-		return w.variant(v, rt.vrt, t)
+		return w.variant(v, rt, t)
 	case kParam:
 		if w.writing {
 			return v, false, w.writeRaw(v)
@@ -749,7 +725,7 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 }
 
 func (w *walker) mismatch(v haus.Value, t *typ) (haus.Value, bool, error) {
-	return nil, false, w.fail(haus.CodeTypeMismatch, "expected %s, found %s", describe(t), found(v))
+	return nil, false, w.fail(haus.CodeTypeMismatch, "expected %s, found %s", describe(t), foundFor(v, t))
 }
 
 // notCase is the code for a value that isn't one of the cases of a closed
@@ -768,8 +744,8 @@ func notCase(v haus.Value, tags ...string) haus.ErrorCode {
 
 // secret decodes v as item, and replaces any error inside by one at the
 // secret itself, with its type only (spec §15): messages quote values, keys
-// and tags of the data, and paths may name keys. Decoding notes the
-// secret's place, so that the result hides it ([Decoded]). Encoding and
+// and tags of the data, and paths may name keys. Decoding notes that the
+// value is a secret, so that the result hides it ([Decoded]). Encoding and
 // writing refuse it, unless the secrets are revealed (spec §15, "Encoding a
 // secret").
 func (w *walker) secret(v haus.Value, item *typ) (haus.Value, bool, error) {
@@ -777,33 +753,20 @@ func (w *walker) secret(v haus.Value, item *typ) (haus.Value, bool, error) {
 		return nil, false, w.fail(haus.CodeCannotEncode,
 			"a value of a Secret type (%s), which is written only when secrets are revealed (RevealSecrets): the value is not shown", describe(item))
 	}
-	at := len(w.path)
-	depth := w.depth
+	at, depth := len(w.path), w.depth
+	w.hiding++
+	w.steps -= characters(v) // read once, however many Secrets are around it
 	out, changed, err := w.value(v, item)
-	if err == errTwoPasses {
+	w.hiding--
+	switch {
+	case err == errTwoPasses:
 		return nil, false, err
-	}
-	if err != nil {
+	case err != nil:
 		w.path, w.depth = w.path[:at], depth
 		return nil, false, w.fail(haus.CodeInvalidSecret, "expected %s (a Secret: the value is not shown)", describe(item))
 	}
-	if !w.encoding && !w.writing {
-		w.secrets = append(w.secrets, append([]step(nil), w.path[w.prefix:]...))
-	}
+	w.inside = isSecret
 	return out, changed, nil
-}
-
-// limited checks a string, key, tag or byte string being encoded against
-// the encoder's string limit (a value built in code is within the default
-// one).
-func (w *walker) limited(s string, code haus.ErrorCode, what string) error {
-	if !w.encoding || w.parsed || len(s) <= w.lim.MaxStringLength {
-		return nil
-	}
-	if n := utf8.RuneCountInString(s); n > w.lim.MaxStringLength {
-		return w.fail(code, "a %s of %d characters, more than the limit of %d", what, n, w.lim.MaxStringLength)
-	}
-	return nil
 }
 
 func (w *walker) builtin(v haus.Value, k kind, t *typ) (haus.Value, bool, error) {
@@ -812,20 +775,13 @@ func (w *walker) builtin(v haus.Value, k kind, t *typ) (haus.Value, bool, error)
 		return w.raw(v)
 	case kString:
 		if s, ok := v.(haus.String); ok {
-			if err := w.limited(s.String(), haus.CodeStringTooLong, "string"); err != nil {
-				return nil, false, err
-			}
 			if w.writing {
-				w.writeLength(s.String())
 				w.b = appendQuoted(w.b, s.String())
 			}
 			return v, false, nil
 		}
 	case kBytes:
 		if b, ok := v.(haus.Bytes); ok {
-			if w.encoding && !w.parsed && 2*b.Len() > w.lim.MaxStringLength {
-				return nil, false, w.fail(haus.CodeStringTooLong, "a byte string of %d bytes, more than the limit of %d characters", b.Len(), w.lim.MaxStringLength)
-			}
 			if w.writing {
 				w.b = haus.AppendCanonical(w.b, b)
 			}
@@ -836,7 +792,7 @@ func (w *walker) builtin(v haus.Value, k kind, t *typ) (haus.Value, bool, error)
 			switch {
 			case (x.Tag().String() == "True" || x.Tag().String() == "False") && x.Len() == 0:
 				if w.writing {
-					w.writeTag(x.Tag().String())
+					w.b = append(w.b, x.Tag().String()...)
 				}
 				return v, false, nil
 			case x.Tag().String() == "True" || x.Tag().String() == "False":
@@ -847,7 +803,7 @@ func (w *walker) builtin(v haus.Value, k kind, t *typ) (haus.Value, bool, error)
 	case kFloat32, kFloat64:
 		if x, ok := v.(haus.Variant); ok && x.Len() == 0 && (x.Tag().String() == "NaN" || x.Tag().String() == "Infinity" || x.Tag().String() == "NegInfinity") {
 			if w.writing {
-				w.writeTag(x.Tag().String())
+				w.b = append(w.b, x.Tag().String()...)
 			}
 			return v, false, nil
 		}
@@ -1031,7 +987,14 @@ func (w *walker) rawLimits(v haus.Value) error {
 	if e.Code == haus.CodeNestingTooDeep {
 		msg = fmt.Sprintf("nesting deeper than %d levels", w.lim.MaxDepth)
 	}
-	return &haus.Error{Code: e.Code, Message: msg, Path: pathString(w.path) + strings.TrimPrefix(e.Path, "$")}
+	if w.hiding > 0 {
+		return errHidden
+	}
+	inside := e.Path
+	if w.issues {
+		inside = cutPath(inside)
+	}
+	return &haus.Error{Code: e.Code, Message: msg, Path: w.place() + strings.TrimPrefix(inside, "$")}
 }
 
 // writeRaw writes a value the walk keeps as it is.
@@ -1055,29 +1018,18 @@ func (w *walker) time(v haus.Value, name string, t *typ) (haus.Value, bool, erro
 	if x.Len() != 1 || !ok {
 		return nil, false, w.fail(haus.CodeTypeMismatch, "write %s(\"…\") with one string", name)
 	}
+	w.countTime(s.String())
 	if err := timeProblem(timeRule(name), name, s.String()); err != nil {
 		w.path = append(w.path, step{index: 0})
 		return nil, false, w.fail(haus.CodeInvalidTime, "%v", err)
 	}
 	if w.writing {
-		w.writeTag(name)
+		w.b = append(w.b, name...)
 		w.b = append(w.b, '(')
-		w.writeLength(s.String())
 		w.b = appendQuoted(w.b, s.String())
 		w.b = append(w.b, ')')
 	}
 	return v, false, nil
-}
-
-// key checks a key being encoded against the encoder's string limit.
-func (w *walker) key(k string) error {
-	if !w.encoding || w.parsed || len(k) <= w.lim.MaxStringLength {
-		return nil
-	}
-	w.path = append(w.path, step{key: k, index: -1})
-	err := w.limited(k, haus.CodeKeyTooLong, "key")
-	w.path = w.path[:len(w.path)-1]
-	return err
 }
 
 // writeKey writes the key of the next of a record's entries, the n-th (from
@@ -1088,7 +1040,6 @@ func (w *walker) writeKey(n int, key string, quote bool) {
 	} else {
 		w.space()
 	}
-	w.writeLength(key)
 	if quote {
 		w.b = appendQuoted(w.b, key)
 	} else {
@@ -1111,12 +1062,10 @@ func (w *walker) mapEntries(v haus.Value, r haus.Record, elem *typ) (haus.Value,
 	if w.writing {
 		w.b = append(w.b, '{')
 	}
-	var out []haus.Field
+	var out entries
 	for i := range fields {
 		k := fields[i].Key
-		if err := w.key(k); err != nil {
-			return nil, false, err
-		}
+		w.steps += int64(len(k))
 		if w.writing {
 			w.writeKey(i, k, !isIdent(k))
 		}
@@ -1124,43 +1073,49 @@ func (w *walker) mapEntries(v haus.Value, r haus.Record, elem *typ) (haus.Value,
 		if err != nil {
 			return nil, false, err
 		}
-		if changed && out == nil {
-			out = append(make([]haus.Field, 0, len(fields)), fields[:i]...)
+		if changed {
+			out.start(fields, i)
 		}
-		if out != nil {
-			out = append(out, haus.Field{Key: k, Value: y})
-		}
+		out.add(k, y)
+		out.note(i, w)
 	}
+	w.inside = out.secrets
 	if w.writing {
 		w.writeClose(len(fields))
 	}
-	if out != nil {
-		return recordOwned(out), true, nil
+	if out.fields != nil {
+		return recordOwned(out.fields), true, nil
 	}
 	return v, false, nil
 }
 
+// absent calls yield with each field that rt requires and r lacks, until it
+// returns false. It looks at one more field than r has for each it finds.
+func (rt *recordType) absent(r haus.Record, yield func(f *fieldType) bool) {
+	for _, i := range rt.required {
+		f := &rt.fields[i]
+		if _, ok := r.Get(f.key); !ok && !yield(f) {
+			return
+		}
+	}
+}
+
 // missing returns the error for the fields of rt that r lacks, or nil.
 func (w *walker) missing(r haus.Record, rt *recordType) error {
+	const shown = 5
 	var missing []string
-	for i := range rt.fields {
-		f := &rt.fields[i]
-		if f.optional {
-			continue
-		}
-		if _, ok := r.Get(f.key); !ok {
-			missing = append(missing, quoteKey(f.key))
-		}
-	}
-	if len(missing) == 0 {
+	rt.absent(r, func(f *fieldType) bool {
+		missing = append(missing, quoteKey(f.key))
+		return len(missing) <= shown
+	})
+	s := "s"
+	switch {
+	case len(missing) == 0:
 		return nil
-	}
-	s := ""
-	if len(missing) > 1 {
-		s = "s"
-	}
-	if len(missing) > 5 {
-		missing = append(missing[:5], "…")
+	case len(missing) == 1:
+		s = ""
+	case len(missing) > shown:
+		missing[shown] = "…"
 	}
 	return w.fail(haus.CodeMissingField, "missing field%s %s", s, strings.Join(missing, ", "))
 }
@@ -1169,7 +1124,7 @@ func (w *walker) missing(r haus.Record, rt *recordType) error {
 // lacks any, instead of err, an error inside r (nil: none so far); at is
 // the length of the path at r.
 func (w *walker) missingFirst(r haus.Record, rt *recordType, at int, err error) error {
-	if rt.required == 0 || err == errTwoPasses {
+	if len(rt.required) == 0 || err == errTwoPasses {
 		return err
 	}
 	w.path = w.path[:at]
@@ -1189,10 +1144,11 @@ func (w *walker) record(v haus.Value, r haus.Record, rt *recordType) (haus.Value
 	if w.writing {
 		w.b = append(w.b, '{')
 	}
-	var out []haus.Field
-	required, written, next := 0, 0, 0
+	var out entries
+	required, listed, next := 0, 0, 0
 	for i := range fields {
 		k := fields[i].Key
+		w.steps += int64(len(k))
 		f := rt.fieldAt(k, &next)
 		if f == nil {
 			if rt.closed {
@@ -1202,46 +1158,44 @@ func (w *walker) record(v haus.Value, r haus.Record, rt *recordType) (haus.Value
 				w.path = append(w.path, step{key: k, index: -1})
 				return nil, false, w.fail(haus.CodeUnknownField, "%s is not a field of this closed record", quoteKey(k))
 			}
-			if out == nil && !w.writing {
-				out = append(make([]haus.Field, 0, len(fields)), fields[:i]...)
+			if !w.writing {
+				out.start(fields, i)
 			}
 			continue
-		}
-		if err := w.key(k); err != nil {
-			return nil, false, err
 		}
 		if !f.optional {
 			required++
 		}
 		if w.writing {
-			w.writeKey(written, f.written, false)
-			written++
+			w.writeKey(listed, f.written, false)
 		}
 		y, changed, err := w.child(step{key: k, index: -1}, fields[i].Value, f.typ)
 		if err != nil {
 			return nil, false, w.missingFirst(r, rt, at, err)
 		}
-		if changed && out == nil && !w.writing {
-			out = append(make([]haus.Field, 0, len(fields)), fields[:i]...)
+		if changed && !w.writing {
+			out.start(fields, i)
 		}
-		if out != nil {
-			out = append(out, haus.Field{Key: k, Value: y})
-		}
+		out.add(k, y)
+		out.note(listed, w)
+		listed++
 	}
-	if required < rt.required {
+	if required < len(rt.required) {
 		return nil, false, w.missing(r, rt)
 	}
+	w.inside = out.secrets
 	if w.writing {
-		w.writeClose(written)
+		w.writeClose(listed)
 		return v, false, nil
 	}
-	if out != nil {
-		return recordOwned(out), true, nil
+	if out.fields != nil {
+		return recordOwned(out.fields), true, nil
 	}
 	return v, false, nil
 }
 
-func (w *walker) variant(v haus.Value, vt *variantType, t *typ) (haus.Value, bool, error) {
+func (w *walker) variant(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
+	vt := rt.vrt
 	x, ok := v.(haus.Variant)
 	if !ok {
 		return w.mismatch(v, t)
@@ -1252,24 +1206,24 @@ func (w *walker) variant(v haus.Value, vt *variantType, t *typ) (haus.Value, boo
 		if vt.open {
 			return w.raw(v)
 		}
-		return nil, false, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", quote(tag), tags(vt))
+		return nil, false, w.fail(haus.CodeUnknownTag, "%s is not allowed here: expected %s", tagFor(tag, rt), tags(vt))
 	}
 	switch c.payload {
 	case payloadNone:
 		if x.Len() == 0 {
 			if w.writing {
-				w.writeTag(tag)
+				w.b = append(w.b, tag...)
 			}
 			return v, false, nil
 		}
-		return nil, false, w.fail(haus.CodeWrongPayload, "%s takes no payload", tag)
+		return nil, false, w.fail(haus.CodeWrongPayload, "%s takes no payload", tagFor(tag, rt))
 	case payloadRecord, payloadNamed:
 		r, ok := x.Payload()
 		if !ok {
-			return nil, false, w.fail(haus.CodeWrongPayload, "%s takes one argument, a record; found %s", tag, foundArgs(x))
+			return nil, false, w.fail(haus.CodeWrongPayload, "%s takes one argument, a record; found %s", tagFor(tag, rt), foundArgs(x, rt))
 		}
 		if w.writing {
-			w.writeTag(tag)
+			w.b = append(w.b, tag...)
 			w.space()
 		}
 		// Tag { … }: the record is at the variant's level and place.
@@ -1283,33 +1237,25 @@ func (w *walker) variant(v haus.Value, vt *variantType, t *typ) (haus.Value, boo
 		} else {
 			y, changed, err = w.value(r, c.named)
 		}
+		w.inside = w.inside.below(0)
 		if err != nil || !changed || w.writing {
 			return v, false, err
 		}
 		return variantOwned(tag, []haus.Value{y}), true, nil
 	}
 	if len(c.items) != x.Len() {
-		described := make([]string, len(c.items))
-		for i, it := range c.items {
-			described[i] = describe(it)
-		}
-		s := "s"
-		if len(c.items) == 1 {
-			s = ""
-		}
-		return nil, false, w.fail(haus.CodeWrongPayload, "%s takes %d argument%s (%s), found %d",
-			tag, len(c.items), s, strings.Join(described, ", "), x.Len())
+		return nil, false, w.fail(haus.CodeWrongPayload, "%s, found %d", c.takes(tagFor(tag, rt)), x.Len())
 	}
 	record := false
 	if w.writing {
-		w.writeTag(tag)
+		w.b = append(w.b, tag...)
 		if x.Len() == 1 {
 			record = w.payloadStart(x.Arg(0))
 		} else {
 			w.b = append(w.b, '(')
 		}
 	}
-	var out []haus.Value
+	var out items
 	for i := range x.Len() {
 		if w.writing && i > 0 {
 			w.separator()
@@ -1318,34 +1264,108 @@ func (w *walker) variant(v haus.Value, vt *variantType, t *typ) (haus.Value, boo
 		if err != nil {
 			return nil, false, err
 		}
-		if changed && out == nil && !w.writing {
-			out = make([]haus.Value, x.Len())
-			for j := range i {
-				out[j] = x.Arg(j)
-			}
+		if changed && !w.writing {
+			out.start(x.Len(), i, x.Arg)
 		}
-		if out != nil {
-			out[i] = y
-		}
+		out.set(i, y)
+		out.note(i, w)
 	}
+	w.inside = out.secrets
 	if w.writing {
 		if !record {
 			w.b = append(w.b, ')')
 		}
 		return v, false, nil
 	}
-	if out != nil {
-		return variantOwned(tag, out), true, nil
+	if out.values != nil {
+		return variantOwned(tag, out.values), true, nil
 	}
 	return v, false, nil
 }
 
-func foundArgs(x haus.Variant) string {
+// takes says what a case with positional arguments takes, for messages: tag
+// takes 2 arguments (Int, String).
+func (c *caseType) takes(tag string) string {
+	const shown = 5
+	described := make([]string, 0, shown+1)
+	for i, it := range c.items {
+		if i == shown {
+			described = append(described, "…")
+			break
+		}
+		described = append(described, describe(it))
+	}
+	s := "s"
+	if len(c.items) == 1 {
+		s = ""
+	}
+	return fmt.Sprintf("%s takes %d argument%s (%s)", tag, len(c.items), s, strings.Join(described, ", "))
+}
+
+// items is the values decoded of an array or a payload: those of the input
+// until one changes, from which on values has all.
+type items struct {
+	values  []haus.Value
+	secrets *secretsIn
+}
+
+// start has values from the i-th of n on, the ones before it as they are
+// (at gives them).
+func (x *items) start(n, i int, at func(int) haus.Value) {
+	if x.values != nil {
+		return
+	}
+	x.values = make([]haus.Value, n)
+	for j := range i {
+		x.values[j] = at(j)
+	}
+}
+
+func (x *items) set(i int, v haus.Value) {
+	if x.values != nil {
+		x.values[i] = v
+	}
+}
+
+// note notes the secrets in the i-th value, just decoded.
+func (x *items) note(i int, w *walker) {
+	if w.inside != nil {
+		x.secrets = x.secrets.with(i, w.inside)
+		w.inside = nil
+	}
+}
+
+// entries is the fields decoded of a record, as [items] is of an array.
+type entries struct {
+	fields  []haus.Field
+	secrets *secretsIn
+}
+
+func (x *entries) start(fields []haus.Field, i int) {
+	if x.fields == nil {
+		x.fields = append(make([]haus.Field, 0, len(fields)), fields[:i]...)
+	}
+}
+
+func (x *entries) add(k string, v haus.Value) {
+	if x.fields != nil {
+		x.fields = append(x.fields, haus.Field{Key: k, Value: v})
+	}
+}
+
+func (x *entries) note(i int, w *walker) {
+	if w.inside != nil {
+		x.secrets = x.secrets.with(i, w.inside)
+		w.inside = nil
+	}
+}
+
+func foundArgs(x haus.Variant, t *typ) string {
 	switch x.Len() {
 	case 0:
 		return "no payload"
 	case 1:
-		return found(x.Arg(0))
+		return foundFor(x.Arg(0), t)
 	}
 	return fmt.Sprintf("%d arguments", x.Len())
 }
@@ -1356,6 +1376,33 @@ func short(text string) string {
 		return text[:30] + "…"
 	}
 	return text
+}
+
+// foundFor is found for a value that isn't one of t. Where t has a Secret
+// below it, the value may be that secret, given without what is around it, so
+// only its kind is said (spec §15, "Secrets").
+func foundFor(v haus.Value, t *typ) string {
+	if !resolve(t).private {
+		return found(v)
+	}
+	switch v.(type) {
+	case haus.String:
+		return "a string"
+	case haus.Number:
+		return "a number"
+	case haus.Variant:
+		return "a variant"
+	}
+	return found(v)
+}
+
+// tagFor is a tag of a value that isn't one of t, for messages (see
+// foundFor).
+func tagFor(tag string, t *typ) string {
+	if t.private {
+		return "this tag"
+	}
+	return quote(tag)
 }
 
 // found is a short description of a value, for messages.

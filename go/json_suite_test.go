@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 // jsonCase is one case of the JSON suite (test-suite/README.md, "JSON
@@ -149,20 +150,22 @@ func TestJSONLinesSuite(t *testing.T) {
 	if len(cases) == 0 {
 		t.Fatal("no cases")
 	}
-	readers := map[string]func([]byte) ([]Value, error){
-		"stream": func(b []byte) ([]Value, error) {
-			var out []Value
-			for v, err := range ReadHausJSONLines(bytes.NewReader(b), JSONLinesOptions{}) {
-				if err != nil {
-					return nil, err
-				}
-				out = append(out, v)
-			}
-			return out, nil
-		},
-		"whole": FromHausJSONLines,
-	}
 	for _, c := range cases {
+		opts := JSONLinesOptions{}
+		if n, ok := c.fields.Get("maxTextLength"); ok {
+			opts.Limits.MaxTextLength = Must(strconv.Atoi(n.(Number).String()))
+		}
+		readers := map[string]func([]byte) ([]Value, error){
+			"stream": func(b []byte) ([]Value, error) {
+				return collect(ReadHausJSONLines(bytes.NewReader(b), opts))
+			},
+			"by byte": func(b []byte) ([]Value, error) {
+				return collect(ReadHausJSONLines(iotest.OneByteReader(bytes.NewReader(b)), opts))
+			},
+		}
+		if opts == (JSONLinesOptions{}) {
+			readers["whole"] = FromHausJSONLines
+		}
 		text := c.str(t, "json")
 		for how, read := range readers {
 			got, err := read([]byte(text))

@@ -188,7 +188,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(strings.TrimSuffix(string(haus.FormatValue(encoded, haus.Compact.Options())), "\n"))
+	line := haus.Must(haus.FormatValue(encoded, haus.Compact.Options()))
+	fmt.Println(strings.TrimSuffix(string(line), "\n"))
 
 	// The packages' rules are always checked: Eur is a valid tag, but not
 	// ISO-shaped, with codecs or without. Codecs can reject more values.

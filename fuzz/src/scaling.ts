@@ -440,7 +440,7 @@ export const CELLS: readonly Cell[] = [
   { construct: "field", shape: "deep", op: "schema-load", variant: "variant", about: "n nested variants", sizes: DEEP, refusable: true, gen: (n) => ({ schema: `type V = ${nested(n, "< A ", " >", "Int")}\n` }) },
   { construct: "field", shape: "deep", op: "decode", about: "n lists that nest 200 deep", sizes: [125, 1000, 4000], gen: (n) => ({ schema: "type L = { n?: L }\ntype Root = Array L\n", data: array(n, () => nested(200, "{n:", "}", "{}")) }) },
   { construct: "field", shape: "deep", op: "json", about: "the same lists, written as JSON", sizes: [125, 1000, 4000], gen: (n) => ({ schema: "type L = { n?: L }\ntype Root = Array L\n", data: array(n, () => nested(200, "{n:", "}", "{}")) }) },
-  { construct: "field", shape: "deep", op: "format", about: "n numbers inside 256 arrays: each on a line of its own, 512 columns in", sizes: [8000, 128_000, 1_024_000], gen: (n) => ({ data: nested(255, "[", "]", array(n, () => "1")) }) },
+  { construct: "field", shape: "deep", op: "format", about: "n numbers inside 256 arrays: each on a line of its own, 512 columns in; formatted, they pass the text limit", sizes: [8000, 128_000, 1_024_000], refusable: true, gen: (n) => ({ data: nested(255, "[", "]", array(n, () => "1")) }) },
   { construct: "field", shape: "deep", op: "hash", about: "n values nested 200 deep", sizes: [125, 1000, 4000], gen: (n) => ({ data: `a:${n} ${rep(n, () => `${"a:1 ".repeat(200)}n:31`, " ")}` }) },
 
   // ── attribute

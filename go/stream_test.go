@@ -103,13 +103,13 @@ func TestStreamStrict(t *testing.T) {
 }
 
 func TestStreamValueLength(t *testing.T) {
-	lim := Limits{MaxValueLength: 10}
+	lim := Limits{MaxTextLength: 10}
 	ok := "1234567890,  12345678," // the second value is 10 characters with its spaces
 	if _, err := readStream([]byte(ok), StreamOptions{Limits: lim}, readers["one byte"]); err != nil {
 		t.Errorf("%q: %v", ok, err)
 	}
-	if _, err := ParseAllWith([]byte(ok), lim); err != nil {
-		t.Errorf("%q: %v", ok, err)
+	if _, err := ParseAllWith([]byte(ok), lim); errorCode(err) != CodeTextTooLong {
+		t.Errorf("%q (whole): %v, want text-too-long", ok, err)
 	}
 	// Characters, not bytes: ten é are ten characters.
 	text := `"` + strings.Repeat("é", 8) + `",`
@@ -119,13 +119,8 @@ func TestStreamValueLength(t *testing.T) {
 	for _, bad := range []string{"1, 12345678901,", "1, [1,2,3,4,5]", "1, /* a long comment */ 2"} {
 		_, err := readStream([]byte(bad), StreamOptions{Limits: lim}, readers["one byte"])
 		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeValueTooLong {
-			t.Errorf("%q: got %v, want value-too-long", bad, err)
-		}
-		// The whole text is already in memory: the limit is the stream
-		// reader's alone (spec §7).
-		if _, err := ParseAllWith([]byte(bad), lim); err != nil {
-			t.Errorf("%q (whole): %v, want no error", bad, err)
+		if !errors.As(err, &e) || e.Code != CodeTextTooLong {
+			t.Errorf("%q: got %v, want text-too-long", bad, err)
 		}
 	}
 }
@@ -168,7 +163,7 @@ func (e *endless) Read(b []byte) (int, error) {
 
 // TestStreamInvalidUTF8Ends: invalid UTF-8 ends the stream in the chunk it
 // arrives in, after the values before it, wherever it is: continuation bytes
-// aren't characters, so the value limit never stops a run of them (spec §4,
+// aren't characters, so the text limit never stops a run of them (spec §4,
 // strings.utf8.checked-first; §7, limits.memory.stream-reader).
 func TestStreamInvalidUTF8Ends(t *testing.T) {
 	cases := []struct {
@@ -249,16 +244,16 @@ func TestStreamLongValues(t *testing.T) {
 }
 
 // TestStreamMemory: what a reader allocates for a value it refuses is close
-// to the value limit, not a multiple of it.
+// to the text limit, not a multiple of it.
 func TestStreamMemory(t *testing.T) {
 	const limit = 8 << 20
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	r := NewStreamReader(&endless{start: `"`, unit: "a"}, StreamOptions{Limits: Limits{MaxValueLength: limit}})
+	r := NewStreamReader(&endless{start: `"`, unit: "a"}, StreamOptions{Limits: Limits{MaxTextLength: limit}})
 	_, err := r.Next()
 	runtime.ReadMemStats(&after)
-	if errorCode(err) != CodeValueTooLong {
-		t.Fatalf("got %v, want value-too-long", err)
+	if errorCode(err) != CodeTextTooLong {
+		t.Fatalf("got %v, want text-too-long", err)
 	}
 	if got := after.TotalAlloc - before.TotalAlloc; got > limit+limit/4 {
 		t.Errorf("%d bytes allocated for a limit of %d", got, limit)
