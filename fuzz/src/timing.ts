@@ -594,6 +594,8 @@ if (a.matrix) {
   const passed = await runMatrix({ bindings, quick: a.quick, settings, only: a.cells?.split(","), strict: a.strict })
   stopWatching()
   rmdirSync(DIR)
+  // An exit doesn't wait for what is still to be written to a pipe (a CI log): the summary would be cut off.
+  await new Promise((written) => process.stdout.write("", written))
   process.exit(passed ? (process.exitCode ?? 0) : 1)
 }
 

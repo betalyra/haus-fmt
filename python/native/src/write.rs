@@ -32,14 +32,9 @@ fn next_escaped(s: &str, from: usize) -> Option<(usize, u32, usize)> {
             }
             0xE2 => {
                 if let (Some(&b1), Some(&b2)) = (b.get(i + 1), b.get(i + 2))
-                    && ((b1 == 0x80 && (0xA8..=0xAE).contains(&b2))
-                        || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2)))
+                    && ((b1 == 0x80 && (0xA8..=0xAE).contains(&b2)) || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2)))
                 {
-                    return Some((
-                        i,
-                        0x2000 + ((u32::from(b1) & 0x3f) << 6) + (u32::from(b2) & 0x3f),
-                        3,
-                    ));
+                    return Some((i, 0x2000 + ((u32::from(b1) & 0x3f) << 6) + (u32::from(b2) & 0x3f), 3));
                 }
                 i += 1;
             }
@@ -108,26 +103,17 @@ fn quoted_width(s: &str) -> i64 {
 /// Whether a key is written bare: `[a-z_][A-Za-z0-9_]*`.
 fn is_bare(k: &str) -> bool {
     let b = k.as_bytes();
-    matches!(b.first(), Some(b'a'..=b'z' | b'_'))
-        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+    matches!(b.first(), Some(b'a'..=b'z' | b'_')) && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 /// A key bare if it can be, else quoted (`key_text` in haus/_scan.py).
 fn key_text(k: &str, out: &mut String) {
-    if is_bare(k) {
-        out.push_str(k)
-    } else {
-        quote(k, out)
-    }
+    if is_bare(k) { out.push_str(k) } else { quote(k, out) }
 }
 
 /// Its length in characters.
 fn key_width(k: &str) -> i64 {
-    if is_bare(k) {
-        k.len() as i64
-    } else {
-        quoted_width(k)
-    }
+    if is_bare(k) { k.len() as i64 } else { quoted_width(k) }
 }
 
 /// Bytes as `x"…"`, two lowercase hex digits each.
@@ -146,17 +132,8 @@ fn hex(b: &[u8], out: &mut String) {
 
 /// What is left to write of an open container.
 enum Open<'a> {
-    Items {
-        t: Obj,
-        i: usize,
-        n: usize,
-        close: char,
-    },
-    Fields {
-        f: Vec<(&'a str, Obj)>,
-        i: usize,
-        close: char,
-    },
+    Items { t: Obj, i: usize, n: usize, close: char },
+    Fields { f: Vec<(&'a str, Obj)>, i: usize, close: char },
 }
 
 /// The canonical form of a value (spec §12), as `canonical_at` in
@@ -167,9 +144,7 @@ pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
     unsafe {
         let (depth, length) = m.shape(root)?;
         // A character takes at most 4 bytes. One that contains itself writes more and more.
-        let most = usize::try_from(length)
-            .unwrap_or(usize::MAX)
-            .saturating_mul(4);
+        let most = usize::try_from(length).unwrap_or(usize::MAX).saturating_mul(4);
         // The fields it can have, each a character at least: one that contains itself would hold its sorted fields
         // again at each level.
         let mut room = usize::try_from(length).unwrap_or(usize::MAX);
@@ -184,20 +159,11 @@ pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
                     View::Bytes(b) => hex(b, &mut out),
                     View::Array(t) => {
                         out.push('[');
-                        stack.push(Open::Items {
-                            t,
-                            i: 0,
-                            n: tuple_len(t),
-                            close: ']',
-                        });
+                        stack.push(Open::Items { t, i: 0, n: tuple_len(t), close: ']' });
                     }
                     View::Record(d) => {
                         out.push('{');
-                        stack.push(Open::Fields {
-                            f: sorted_fields(d, &mut room)?,
-                            i: 0,
-                            close: '}',
-                        });
+                        stack.push(Open::Fields { f: sorted_fields(d, &mut room)?, i: 0, close: '}' });
                     }
                     View::Variant(tag, args) => {
                         out.push_str(tag);
@@ -207,19 +173,10 @@ pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
                                 return None;
                             };
                             out.push('{');
-                            stack.push(Open::Fields {
-                                f: sorted_fields(d, &mut room)?,
-                                i: 0,
-                                close: '}',
-                            });
+                            stack.push(Open::Fields { f: sorted_fields(d, &mut room)?, i: 0, close: '}' });
                         } else if n > 0 {
                             out.push('(');
-                            stack.push(Open::Items {
-                                t: args,
-                                i: 0,
-                                n,
-                                close: ')',
-                            });
+                            stack.push(Open::Items { t: args, i: 0, n, close: ')' });
                         }
                     }
                 }
@@ -315,12 +272,7 @@ struct Item<'a> {
 
 impl<'a> Node<'a> {
     fn new(kind: Kind<'a>, items: Vec<Item<'a>>) -> Self {
-        Node {
-            kind,
-            items,
-            iw: Cell::new(0),
-            sw: Cell::new(0),
-        }
+        Node { kind, items, iw: Cell::new(0), sw: Cell::new(0) }
     }
 }
 
@@ -385,10 +337,7 @@ impl<'m> Tree<'m> {
                         };
                         Node::new(Kind::Variant(tag, Form::Braces), self.fields(d, depth)?)
                     } else {
-                        Node::new(
-                            Kind::Variant(tag, Form::Parens),
-                            self.sequence(args, depth)?,
-                        )
+                        Node::new(Kind::Variant(tag, Form::Parens), self.sequence(args, depth)?)
                     }
                 }
             })
@@ -399,14 +348,7 @@ impl<'m> Tree<'m> {
         unsafe {
             let n = tuple_len(t);
             self.count(n.max(1) as i64 + 1)?;
-            (0..n)
-                .map(|i| {
-                    Some(Item {
-                        key: None,
-                        node: self.node(tuple_item(t, i), depth + 1)?,
-                    })
-                })
-                .collect()
+            (0..n).map(|i| Some(Item { key: None, node: self.node(tuple_item(t, i), depth + 1)? })).collect()
         }
     }
 
@@ -415,14 +357,7 @@ impl<'m> Tree<'m> {
             let f = dict_fields(d)?;
             let keys: i64 = f.iter().map(|(k, _)| key_width(k) + 1).sum();
             self.count(f.len().max(1) as i64 + 1 + keys)?;
-            f.into_iter()
-                .map(|(k, v)| {
-                    Some(Item {
-                        key: Some(k),
-                        node: self.node(v, depth + 1)?,
-                    })
-                })
-                .collect()
+            f.into_iter().map(|(k, v)| Some(Item { key: Some(k), node: self.node(v, depth + 1)? })).collect()
         }
     }
 }
@@ -450,19 +385,11 @@ pub(crate) unsafe fn stringify(m: &Model, values: Obj, o: &Options) -> Option<St
         for i in 0..n {
             let v = tuple_item(values, i);
             let (depth, length) = m.shape(v)?;
-            let mut tree = Tree {
-                m,
-                count: 0,
-                length,
-                max_depth: depth.most(),
-            };
+            let mut tree = Tree { m, count: 0, length, max_depth: depth.most() };
             if tree.max_depth > MAX_DEPTH {
                 return None;
             }
-            items.push(Item {
-                key: None,
-                node: tree.node(v, 0)?,
-            });
+            items.push(Item { key: None, node: tree.node(v, 0)? });
             if !as_built(depth, length, tree.count) {
                 return None;
             }
@@ -474,22 +401,14 @@ pub(crate) unsafe fn stringify(m: &Model, values: Obj, o: &Options) -> Option<St
             stream: o.stream,
             minimised: o.minimised,
             indents: Vec::new(),
-            limit: if o.pretty {
-                o.max_text_length
-            } else {
-                usize::MAX
-            },
+            limit: if o.pretty { o.max_text_length } else { usize::MAX },
             start: 0,
         };
         if !o.file {
             let [item] = items.as_slice() else {
                 return None;
             };
-            if o.pretty {
-                p.value(&item.node, 0, 0, 0)
-            } else {
-                p.compact(&item.node)
-            }
+            if o.pretty { p.value(&item.node, 0, 0, 0) } else { p.compact(&item.node) }
         } else if o.pretty {
             p.pretty(&items)
         } else {
@@ -516,11 +435,7 @@ struct Printer {
 impl Printer {
     /// Compact and minimised: each top-level item on its line, with a comma after each in a stream.
     fn lines(&mut self, items: &[Item<'_>]) {
-        let end = if self.stream || items.len() > 1 {
-            ",\n"
-        } else {
-            "\n"
-        };
+        let end = if self.stream || items.len() > 1 { ",\n" } else { "\n" };
         for item in items {
             self.compact(&item.node);
             self.out.push_str(end);
@@ -832,13 +747,9 @@ fn block_line(line: &str, out: &mut String) {
             0xC2 if matches!(b.get(i + 1), Some(0x80..=0x9f)) => (u32::from(b[i + 1]), 2),
             0xE2 => match (b.get(i + 1), b.get(i + 2)) {
                 (Some(&b1), Some(&b2))
-                    if (b1 == 0x80 && (0xA8..=0xAE).contains(&b2))
-                        || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2)) =>
+                    if (b1 == 0x80 && (0xA8..=0xAE).contains(&b2)) || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2)) =>
                 {
-                    (
-                        0x2000 + ((u32::from(b1) & 0x3f) << 6) + (u32::from(b2) & 0x3f),
-                        3,
-                    )
+                    (0x2000 + ((u32::from(b1) & 0x3f) << 6) + (u32::from(b2) & 0x3f), 3)
                 }
                 _ => {
                     i += 1;

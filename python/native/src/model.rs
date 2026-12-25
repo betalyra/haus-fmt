@@ -64,9 +64,7 @@ static MODEL: PyOnceLock<Model> = PyOnceLock::new();
 
 /// The model, once [`setup`] has run.
 pub(crate) fn model(py: Python<'_>) -> PyResult<&'static Model> {
-    MODEL
-        .get(py)
-        .ok_or_else(|| PyTypeError::new_err("haus._native: setup() has not run"))
+    MODEL.get(py).ok_or_else(|| PyTypeError::new_err("haus._native: setup() has not run"))
 }
 
 /// Looks up what the native core needs of the six value classes.
@@ -107,24 +105,17 @@ pub(crate) fn setup(classes: [&Bound<'_, PyType>; 6]) -> PyResult<()> {
         variant_shape,
     ] {
         if unsafe { ffi::Py_TYPE(d) } != member {
-            return Err(PyTypeError::new_err(
-                "haus._native: a value class's slots aren't member descriptors",
-            ));
+            return Err(PyTypeError::new_err("haus._native: a value class's slots aren't member descriptors"));
         }
     }
     let get = unsafe { ffi::PyType_GetSlot(member, ffi::Py_tp_descr_get) };
     let set = unsafe { ffi::PyType_GetSlot(member, ffi::Py_tp_descr_set) };
-    let proxy = py
-        .import("types")?
-        .getattr("MappingProxyType")?
-        .cast_into::<PyType>()?;
+    let proxy = py.import("types")?.getattr("MappingProxyType")?.cast_into::<PyType>()?;
     let proxy_ptr = proxy.as_type_ptr();
     let traverse = unsafe { ffi::PyType_GetSlot(proxy_ptr, ffi::Py_tp_traverse) };
     keep.push(proxy.into_any().unbind());
     if get.is_null() || set.is_null() || traverse.is_null() {
-        return Err(PyTypeError::new_err(
-            "haus._native: no descriptor or traverse slot",
-        ));
+        return Err(PyTypeError::new_err("haus._native: no descriptor or traverse slot"));
     }
     let m = Model {
         number: class(number, &mut keep)?,
@@ -159,15 +150,10 @@ pub(crate) fn class(cls: &Bound<'_, PyType>, keep: &mut Vec<Py<PyAny>>) -> PyRes
     let ty = cls.as_type_ptr();
     let alloc = unsafe { ffi::PyType_GetSlot(ty, ffi::Py_tp_alloc) };
     if alloc.is_null() {
-        return Err(PyTypeError::new_err(
-            "haus._native: a class has no tp_alloc",
-        ));
+        return Err(PyTypeError::new_err("haus._native: a class has no tp_alloc"));
     }
     keep.push(cls.clone().into_any().unbind());
-    Ok(Class {
-        ty,
-        alloc: unsafe { std::mem::transmute::<*mut c_void, ffi::allocfunc>(alloc) },
-    })
+    Ok(Class { ty, alloc: unsafe { std::mem::transmute::<*mut c_void, ffi::allocfunc>(alloc) } })
 }
 
 /// Stores the first object `tp_traverse` visits in `*arg`, and stops.
@@ -230,9 +216,7 @@ impl Model {
                 return utf8(self.slot(v, self.number_text)).map(View::Number);
             }
             if ty == self.record.ty {
-                return self
-                    .dict(self.slot(v, self.record_fields))
-                    .map(View::Record);
+                return self.dict(self.slot(v, self.record_fields)).map(View::Record);
             }
             if ty == self.array.ty {
                 return tuple(self.slot(v, self.array_items)).map(View::Array);
@@ -252,10 +236,7 @@ impl Model {
                     ffi::PyErr_Clear();
                     return None;
                 }
-                return Some(View::Bytes(std::slice::from_raw_parts(
-                    p.cast::<u8>(),
-                    n as usize,
-                )));
+                return Some(View::Bytes(std::slice::from_raw_parts(p.cast::<u8>(), n as usize)));
             }
             None
         }
@@ -291,11 +272,7 @@ impl Model {
             let depth = integer(tuple_item(shape, 0))?;
             let length = integer(tuple_item(shape, 1))?;
             // `~d`: at most `d`.
-            let depth = if depth < 0 {
-                Depth::AtMost(!depth as u64)
-            } else {
-                Depth::Exactly(depth as u64)
-            };
+            let depth = if depth < 0 { Depth::AtMost(!depth as u64) } else { Depth::Exactly(depth as u64) };
             Some((depth, u64::try_from(length).ok()?))
         }
     }
@@ -358,10 +335,7 @@ pub(crate) unsafe fn utf8<'a>(s: Obj) -> Option<&'a str> {
             ffi::PyErr_Clear();
             return None;
         }
-        Some(std::str::from_utf8_unchecked(std::slice::from_raw_parts(
-            p.cast::<u8>(),
-            n as usize,
-        )))
+        Some(std::str::from_utf8_unchecked(std::slice::from_raw_parts(p.cast::<u8>(), n as usize)))
     }
 }
 

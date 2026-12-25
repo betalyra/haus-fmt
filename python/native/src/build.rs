@@ -24,11 +24,7 @@ impl Owned {
     /// `p`, a new reference, or the Python error if it is null.
     #[inline]
     pub(crate) fn new(py: Python<'_>, p: Obj) -> PyResult<Owned> {
-        if p.is_null() {
-            Err(PyErr::fetch(py))
-        } else {
-            Ok(Owned(p))
-        }
+        if p.is_null() { Err(PyErr::fetch(py)) } else { Ok(Owned(p)) }
     }
 
     #[inline]
@@ -81,17 +77,9 @@ struct Built {
 
 impl<'py, 'v> Builder<'py, 'v> {
     /// For the values of a text of at most `text_length` characters, read with `max_depth`.
-    pub(crate) fn new(
-        py: Python<'py>,
-        m: &'static Model,
-        max_depth: usize,
-        text_length: usize,
-    ) -> PyResult<Self> {
+    pub(crate) fn new(py: Python<'py>, m: &'static Model, max_depth: usize, text_length: usize) -> PyResult<Self> {
         let shape = unsafe {
-            let depth = Owned::new(
-                py,
-                ffi::PyLong_FromLongLong(!i64::try_from(max_depth).unwrap_or(i64::MAX)),
-            )?;
+            let depth = Owned::new(py, ffi::PyLong_FromLongLong(!i64::try_from(max_depth).unwrap_or(i64::MAX)))?;
             let length = 8 * (text_length as u64 + 1);
             let length = Owned::new(py, ffi::PyLong_FromUnsignedLongLong(length))?;
             let shape = Owned::new(py, ffi::PyTuple_New(2))?;
@@ -103,13 +91,7 @@ impl<'py, 'v> Builder<'py, 'v> {
         // Never wait: another thread's parse may hold them while it runs Python code (a finalizer
         // during an allocation), and this one would wait with the GIL held.
         let kept = NAMES.try_lock().ok();
-        Ok(Builder {
-            py,
-            m,
-            shape,
-            names: HashMap::new(),
-            kept,
-        })
+        Ok(Builder { py, m, shape, names: HashMap::new(), kept })
     }
 
     /// The values of a file, as a list.
@@ -143,10 +125,7 @@ impl<'py, 'v> Builder<'py, 'v> {
                 Value::String(s) => self.scalar(&m.string, m.string_value, text(s.as_str())),
                 Value::Bytes(b) => {
                     let b = b.as_slice();
-                    let data = ffi::PyBytes_FromStringAndSize(
-                        b.as_ptr().cast(),
-                        b.len() as ffi::Py_ssize_t,
-                    );
+                    let data = ffi::PyBytes_FromStringAndSize(b.as_ptr().cast(), b.len() as ffi::Py_ssize_t);
                     self.scalar(&m.bytes, m.bytes_data, data)
                 }
                 Value::Array(items) => {
@@ -156,21 +135,14 @@ impl<'py, 'v> Builder<'py, 'v> {
                 }
                 Value::Record(r) => {
                     let parts = self.record(r.as_slice())?;
-                    let slots = [
-                        (m.record_fields, parts.obj.0),
-                        (m.record_shape, self.shape.0),
-                    ];
+                    let slots = [(m.record_fields, parts.obj.0), (m.record_shape, self.shape.0)];
                     self.container(&m.record, &slots, parts.tracked)
                 }
                 Value::Variant { tag, args } => {
                     let tag = self.name(tag.as_str())?;
                     let parts = self.tuple(args.as_slice())?;
                     let shape = self.shape.0;
-                    let slots = [
-                        (m.variant_tag, tag.0),
-                        (m.variant_args, parts.obj.0),
-                        (m.variant_shape, shape),
-                    ];
+                    let slots = [(m.variant_tag, tag.0), (m.variant_args, parts.obj.0), (m.variant_shape, shape)];
                     self.container(&m.variant, &slots, parts.tracked)
                 }
             }
@@ -186,10 +158,7 @@ impl<'py, 'v> Builder<'py, 'v> {
                 return Err(PyErr::fetch(self.py));
             }
             untrack(&obj, false);
-            Ok(Built {
-                obj,
-                tracked: false,
-            })
+            Ok(Built { obj, tracked: false })
         }
     }
 
@@ -240,10 +209,7 @@ impl<'py, 'v> Builder<'py, 'v> {
             // tracked: its deallocator expects it to be. What holds it needn't be.
             untrack(&d, tracked);
             let proxy = Owned::new(self.py, ffi::PyDictProxy_New(d.0))?;
-            Ok(Built {
-                obj: proxy,
-                tracked,
-            })
+            Ok(Built { obj: proxy, tracked })
         }
     }
 

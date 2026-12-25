@@ -197,7 +197,9 @@ struct InputBuffer: Sendable {
 
     /// Calls `body` with the text here, all of it UTF-8, from its first byte.
     func withText<T, E: Error>(_ body: (Bytes) throws(E) -> T) throws(E) -> T {
-        try bytes.withUnsafeBufferPointer { b throws(E) in try body(Bytes(rebasing: b[..<checked])) }
+        try bytes.withUnsafeBufferPointer { b in
+            Result { () throws(E) in try body(Bytes(rebasing: b[..<checked])) }
+        }.get()
     }
 }
 

@@ -331,6 +331,20 @@ def test_a_finished_value_does_not_wait_for_more(text: bool, sent: bytes) -> Non
         assert within(10, lambda: list(values)) == []
 
 
+def test_a_pipe_that_says_it_is_seekable() -> None:
+    """As on Windows, where `seekable()` is true for a pipe."""
+
+    class Pipe(io.TextIOWrapper):
+        def seekable(self) -> bool:
+            return True
+
+    receive, send = os.pipe()
+    with Pipe(open(receive, "rb")) as reader, open(send, "wb", buffering=0) as writer:
+        writer.write(b"1,\n")
+        assert within(10, lambda: next(haus.parse_stream(reader))) == Number("1")
+        writer.close()
+
+
 def test_a_slash_at_the_end_is_an_error() -> None:
     for text in ["1 /", "/", "[1] /", "1, /"]:
         with pytest.raises(haus.HausSyntaxError):

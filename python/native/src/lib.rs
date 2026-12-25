@@ -27,12 +27,7 @@ const DETACH_AT: usize = 16 * 1024;
 /// The limits of the Rust parser for those of a `haus.Limits`: the same, but
 /// a depth of at most the Rust parser's maximum, 256 (deeper text falls back
 /// to the pure code, which reads up to 512 levels).
-fn limits(
-    max_depth: usize,
-    max_number_length: usize,
-    max_exponent: u64,
-    max_text_length: usize,
-) -> haus::Limits {
+fn limits(max_depth: usize, max_number_length: usize, max_exponent: u64, max_text_length: usize) -> haus::Limits {
     haus::Limits {
         max_depth: max_depth.min(haus::MAX_SUPPORTED_DEPTH),
         max_number_length,
@@ -71,13 +66,9 @@ impl<'py> Source<'py> {
                 unsafe { ffi::PyErr_Clear() };
                 return None;
             }
-            return Some(Source::Str(unsafe {
-                Bound::from_owned_ptr(text.py(), utf8).cast_into_unchecked()
-            }));
+            return Some(Source::Str(unsafe { Bound::from_owned_ptr(text.py(), utf8).cast_into_unchecked() }));
         }
-        text.cast_exact::<PyBytes>()
-            .ok()
-            .map(|b| Source::Bytes(b.clone()))
+        text.cast_exact::<PyBytes>().ok().map(|b| Source::Bytes(b.clone()))
     }
 
     fn text(&self) -> Option<&str> {
@@ -91,11 +82,7 @@ impl<'py> Source<'py> {
 
 /// Runs `f` on the text, without the GIL if the text is long.
 fn on_text<T: Send>(py: Python<'_>, text: &str, f: impl FnOnce(&str) -> T + Send) -> T {
-    if text.len() >= DETACH_AT {
-        py.detach(|| f(text))
-    } else {
-        f(text)
-    }
+    if text.len() >= DETACH_AT { py.detach(|| f(text)) } else { f(text) }
 }
 
 /// The values of a file (`Parser.parse_sequence`), or None.
@@ -119,9 +106,7 @@ fn parse<'py>(
     let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else {
         return Ok(None);
     };
-    Builder::new(py, m, max_depth, src.len())?
-        .list(&values)
-        .map(Some)
+    Builder::new(py, m, max_depth, src.len())?.list(&values).map(Some)
 }
 
 /// `haus.format`, or None. `indent` is at most 16, as the caller checked.
@@ -161,9 +146,7 @@ fn format<'py>(
     if options.check().is_err() {
         return Ok(None);
     }
-    on_text(py, src, |src| haus::format(src, &options).ok())
-        .map(|out| build::string(py, &out))
-        .transpose()
+    on_text(py, src, |src| haus::format(src, &options).ok()).map(|out| build::string(py, &out)).transpose()
 }
 
 /// `haus.has_comments`, or None.
@@ -184,14 +167,9 @@ fn has_comments(
 
 /// `haus.canonical`, or None.
 #[pyfunction]
-fn canonical<'py>(
-    py: Python<'py>,
-    value: &Bound<'py, PyAny>,
-) -> PyResult<Option<Bound<'py, PyAny>>> {
+fn canonical<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
-    unsafe { write::canonical(m, value.as_ptr() as Obj) }
-        .map(|out| build::string(py, &out))
-        .transpose()
+    unsafe { write::canonical(m, value.as_ptr() as Obj) }.map(|out| build::string(py, &out)).transpose()
 }
 
 /// `stringify_all` of a tuple of values, or, without `file`, `stringify` of
@@ -215,18 +193,8 @@ fn stringify<'py>(
         "minimised" => (false, true),
         _ => return Ok(None),
     };
-    let options = write::Options {
-        pretty,
-        minimised,
-        indent,
-        width,
-        stream,
-        max_text_length,
-        file,
-    };
-    unsafe { write::stringify(m, values.as_ptr(), &options) }
-        .map(|out| build::string(py, &out))
-        .transpose()
+    let options = write::Options { pretty, minimised, indent, width, stream, max_text_length, file };
+    unsafe { write::stringify(m, values.as_ptr(), &options) }.map(|out| build::string(py, &out)).transpose()
 }
 
 /// Hands the host classes (haus/_host.py) to the native core, once, after `setup`.
@@ -275,14 +243,7 @@ fn schema_parse<'py>(
     let [root] = values.as_slice() else {
         return Ok(None);
     };
-    schema::run(
-        py,
-        m,
-        plan.get(),
-        schema::Val::R(root),
-        limits.max_depth,
-        src.len(),
-    )
+    schema::run(py, m, plan.get(), schema::Val::R(root), limits.max_depth, src.len())
 }
 
 /// `SchemaType.decode` of a value object, or None.
@@ -301,14 +262,7 @@ fn schema_decode<'py>(
     if max_depth > haus::MAX_SUPPORTED_DEPTH || depth.most() > max_depth as u64 {
         return Ok(None);
     }
-    schema::run(
-        py,
-        m,
-        plan.get(),
-        schema::Val::P(value.as_ptr()),
-        max_depth,
-        0,
-    )
+    schema::run(py, m, plan.get(), schema::Val::P(value.as_ptr()), max_depth, 0)
 }
 
 #[pymodule]
