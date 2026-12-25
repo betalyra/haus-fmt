@@ -19,6 +19,7 @@ from decimal import Decimal
 from functools import partial
 from typing import Any, Never, TypeAlias
 
+from .._scan import quote_for_message as quote
 from ._syntax import (
     Call,
     Chain,
@@ -133,7 +134,11 @@ def check_body(fn: Function, functions: Mapping[str, Function], invalid: Callabl
         match e:
             case Name(name, pos):
                 if name not in params:
-                    invalid(f"{name} is not a parameter of {fn.name}: a function's body sees only its parameters", pos)
+                    invalid(
+                        f"{quote(name)} is not a parameter of {quote(fn.name)}:"
+                        " a function's body sees only its parameters",
+                        pos,
+                    )
             case Default(pos=pos):
                 invalid("?? applies to captures only, never in a function's body", pos)
             case Call("has", _, pos):
@@ -142,7 +147,10 @@ def check_body(fn: Function, functions: Mapping[str, Function], invalid: Callabl
                 if name != "len":
                     callee = functions.get(name)
                     if callee is None:
-                        invalid(f"{name} is not a function defined before {fn.name}", pos)
+                        invalid(
+                            f"{quote(name)} is not a function defined before {quote(fn.name)}",
+                            pos,
+                        )
                     callee.used = True
                 for a in args:
                     yield walk(a)
@@ -184,7 +192,7 @@ def children(e: Expr) -> tuple[Expr, ...]:
 def arity(e: Call, functions: Mapping[str, Function], invalid: Callable[[str, int], Never]) -> None:
     want = 1 if e.name in ("len", "has") else len(functions[e.name].params)
     if len(e.args) != want:
-        invalid(f"{e.name} takes {want} argument{'' if want == 1 else 's'}, not {len(e.args)}", e.pos)
+        invalid(f"{quote(e.name)} takes {want} argument{'' if want == 1 else 's'}, not {len(e.args)}", e.pos)
 
 
 def literals(e: Chain, invalid: Callable[[str, int], Never]) -> None:
@@ -218,7 +226,7 @@ class Kinds:
     def capture(self, name: str, pos: int, env: Mapping[str, Var], what: str) -> Var:
         v = env.get(name)
         if v is None or not v.capture:
-            self.invalid(f"{what} applies to a capture, and {name} is none", pos)
+            self.invalid(f"{what} applies to a capture, and {quote(name)} is none", pos)
         return v
 
     def kind(self, e: Expr, env: Mapping[str, Var]) -> Step[Kind]:
@@ -231,9 +239,13 @@ class Kinds:
             case Name(name, pos):
                 v = env.get(name)
                 if v is None:
-                    bad(f"{name} is not defined here (names are defined before their use)", pos)
+                    bad(f"{quote(name)} is not defined here (names are defined before their use)", pos)
                 if v.absent:
-                    bad(f"the capture {name} may be absent: use it as has({name}) or {name} ?? default", pos)
+                    bad(
+                        f"the capture {quote(name)} may be absent:"
+                        f" use it as has({quote(name)}) or {quote(name)} ?? default",
+                        pos,
+                    )
                 return v.kind
             case Paren(inner):
                 return (yield self.kind(inner, env))
@@ -248,7 +260,10 @@ class Kinds:
             case Default(name, d, pos):
                 v = self.capture(name, pos, env, "??")
                 if (v.kind == INT) != _literal(d):
-                    bad(f"the default of {name} ?? is {'a number' if v.kind == INT else 'a string'} literal", d.pos)
+                    bad(
+                        f"the default of {quote(name)} ?? is {'a number' if v.kind == INT else 'a string'} literal",
+                        d.pos,
+                    )
                 return v.kind
             case Call("has", args, pos):
                 if len(args) != 1:
@@ -266,7 +281,7 @@ class Kinds:
             case Call(name, args, pos):
                 fn = self.functions.get(name)
                 if fn is None:
-                    bad(f"{name} is not a function defined before its use", pos)
+                    bad(f"{quote(name)} is not a function defined before its use", pos)
                 fn.used = True
                 arity(e, self.functions, bad)
                 kinds: list[Kind] = []
@@ -276,7 +291,7 @@ class Kinds:
                 if fn.param_kinds is not None:
                     if given != fn.param_kinds:
                         expected = ", ".join(describe(k) for k in fn.param_kinds)
-                        bad(f"{name} takes {expected}, the kinds of its first call (§6.4)", pos)
+                        bad(f"{quote(name)} takes {expected}, the kinds of its first call (§6.4)", pos)
                     assert fn.kind is not None
                     return fn.kind
                 fn.param_kinds = given

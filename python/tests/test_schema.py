@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import inspect
+import json
 import logging
 import pickle
+import pprint
+import traceback
 from collections.abc import Callable
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -297,7 +304,93 @@ def test_a_secret_is_written_only_with_reveal_secrets() -> None:
         assert e.value.code == "cannot-encode" and e.value.path[-1] == "key" and "sk-1" not in str(e.value)
     assert t.canonical(config, reveal_secrets=True) == '{key:"sk-1",name:"a",pins:{a:1}}'
     assert t.to_json(config, reveal_secrets=True) == '{"name":"a","key":"sk-1","pins":{"a":"1"}}'
-    assert pickle.loads(pickle.dumps(Secret("x"))).expose() == "x"
+
+
+def test_a_copied_secret_is_a_secret() -> None:
+    @dataclasses.dataclass
+    class Config:
+        name: str
+        keys: list[Secret[list[str]]]
+
+    key = Secret(["sk-123456"])
+    assert copy.copy(key) is key
+    deep = copy.deepcopy(key)
+    assert isinstance(deep, Secret) and deep.expose() == key.expose() and deep.expose() is not key.expose()
+    copied: dict[str, Any] = dataclasses.asdict(Config("a", [key]))
+    assert isinstance(copied["keys"][0], Secret) and "sk-123456" not in repr(copied)
+    assert isinstance(copy.deepcopy(SCHEMA["Config"].parse('{ name: "a", key: "sk-1" }'))["key"], Secret)
+
+
+def test_a_secret_is_not_pickled() -> None:
+    key = Secret("sk-123456")
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        with pytest.raises(TypeError, match="isn't pickled") as e:
+            pickle.dumps({"key": key}, protocol)
+        assert "sk-123456" not in str(e.value)
+    for hook in (key.__reduce__, key.__getstate__, lambda: key.__reduce_ex__(2)):
+        with pytest.raises(TypeError, match="isn't pickled"):
+            hook()
+
+
+def test_a_secret_shows_nothing_to_tools_that_look_inside() -> None:
+    key = Secret("sk-123456")
+    assert "sk-123456" not in repr([(name, repr(x)) for name, x in inspect.getmembers(key)])
+    for write in (lambda: vars(key), lambda: json.dumps(key), lambda: json.dumps(key, default=vars)):
+        with pytest.raises(TypeError):
+            write()
+    assert json.dumps({"key": key}, default=str) == '{"key": "<redacted>"}'
+    assert pprint.pformat({"key": key}) == "{'key': Secret(<redacted>)}"
+    assert f"{key:>40}" == "<redacted>"
+    assert hash(key) != hash(Secret("sk-123456"))  # its identity, not the value
+
+    def fails(secret: Secret[str]) -> None:
+        raise ValueError("no")
+
+    with pytest.raises(ValueError, match="no") as e:
+        fails(key)
+    shown = "".join(traceback.TracebackException.from_exception(e.value, capture_locals=True).format())
+    assert "secret = Secret(<redacted>)" in shown
+
+
+def test_a_secret_without_its_wrapper_is_not_quoted() -> None:
+    """`key: "sk-1"` for a `Maybe (Secret String)`, its `Some(…)` forgotten: the value found is the secret itself,
+    though the error is outside it. The same for the other types directly around a secret."""
+    s = compile_schema("""
+        type Config = { key?: Maybe Key, keys?: Array Key, map?: Map Key, plan?: Maybe (Secret < Gold | Free >),
+                        nested?: Maybe (Maybe Key), auth?: < Token Key | Basic { password: Key } >,
+                        name?: Maybe String }
+        type Key = Secret String
+    """)
+    t = s["Config"]
+    cases = [
+        ('{ key: "sk-1" }', "key", "type-mismatch", "a string"),
+        ("{ key: 987 }", "key", "type-mismatch", "a number"),
+        ('{ key: { "sk-1": 1 } }', "key", "type-mismatch", "record"),
+        ('{ keys: "sk-1" }', "keys", "type-mismatch", "a string"),
+        ('{ map: "sk-1" }', "map", "type-mismatch", "a string"),
+        ("{ plan: Gold }", "plan", "unknown-tag", "a variant"),
+        ('{ nested: "sk-1" }', "nested", "type-mismatch", "a string"),
+        ('{ auth: "sk-1" }', "auth", "type-mismatch", "a string"),
+        ('{ auth: Basic("sk-1") }', "auth", "wrong-payload", "a string"),
+    ]
+    for text, key, code, found in cases:
+        with pytest.raises(HausDecodeError) as d:
+            t.parse(text)
+        assert (d.value.code, d.value.path, d.value.found) == (code, (key,), found), text
+        shown = json.dumps(d.value.to_json()) + str(d.value)
+        assert "sk-1" not in shown and "987" not in shown and "Gold" not in shown.split("found")[-1]
+    for value in ("sk-1", 987, ["sk-1"]):
+        for key in ("key", "nested", "map", "auth"):
+            with pytest.raises(HausEncodeError) as e:
+                t.encode({key: value}, reveal_secrets=True)
+            assert "sk-1" not in str(e.value) and "987" not in str(e.value)
+    for j in ('{"nested":"sk-1"}', '{"keys":"sk-1"}', '{"map":"sk-1"}', '{"auth":"sk-1"}'):
+        with pytest.raises(HausDecodeError) as d:
+            t.from_json(j)
+        assert d.value.found == "a string" and "sk-1" not in str(d.value)
+    # A type without a secret says what it found.
+    with pytest.raises(HausDecodeError, match='found string "Ada"'):
+        t.parse('{ name: "Ada" }')
 
 
 # ── errors ───────────────────────────────────────────────────

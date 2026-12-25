@@ -17,7 +17,7 @@ from typing import Literal, Never, Protocol, TypeAlias
 from .._error_codes import ErrorCode
 from .._errors import HausSyntaxError
 from .._parser import Parser
-from .._scan import escape_for_message
+from .._scan import quote_for_message as quote
 from .._value import String, Value
 from ._trampoline import Step, run
 
@@ -453,8 +453,8 @@ class _Lexer:
             if (nxt.isdigit() and nxt.isascii()) or nxt == "_" or (nxt == "." and s[end + 1 : end + 2] != "."):
                 self.fail(
                     "schema-syntax",
-                    f"{s[pos:end]}{nxt}: a number of the rule language is a decimal integer without leading zeros,"
-                    " with single _ between digits",
+                    f"{quote(s[pos:end] + nxt)}: a number of the rule language is a decimal integer without leading"
+                    " zeros, with single _ between digits",
                     pos,
                 )
             # At most 1000 characters, `_` counted, as a number literal of the core (§3.2); checked before the
@@ -476,7 +476,7 @@ class _Lexer:
                 return Token("op", op, pos, pos + len(op))
         if c == "/":
             self.fail("stray-slash", "unexpected '/' (comments are // or /* */)", pos)
-        self.fail("schema-syntax", f"unexpected character {escape_for_message(c)!r} in a rule", pos)
+        self.fail("schema-syntax", f"unexpected character '{quote(c)}' in a rule", pos)
 
 
 # ── the parser ─────────────────────────────────────────────────
@@ -527,7 +527,7 @@ class RuleParser:
 
     def unexpected(self, what: str) -> Never:
         t = self.tok
-        found = "the end of the file" if t.kind == "eof" else f"{escape_for_message(t.text)!r}"
+        found = "the end of the file" if t.kind == "eof" else f"'{quote(t.text)}'"
         if t.kind == "str":
             found = "a string"
         self.fail("schema-syntax", f"expected {what}, found {found}", t.pos)
@@ -560,7 +560,7 @@ class RuleParser:
                 if t.text in BUILTIN_SETS
                 else "not a name"
             )
-            self.fail("schema-syntax", f"{t.text} can't be {what}: it is {why}", t.pos)
+            self.fail("schema-syntax", f"{quote(t.text)} can't be {what}: it is {why}", t.pos)
         return self.advance()
 
     def otherwise(self) -> str | None:
@@ -790,7 +790,9 @@ class RuleParser:
             return p
         if not self.adjacent():
             self.fail(
-                "schema-syntax", f"a suffix {self.tok.text} follows its part directly, with no blank", self.tok.pos
+                "schema-syntax",
+                f"a suffix {quote(self.tok.text)} follows its part directly, with no blank",
+                self.tok.pos,
             )
         if self.advance().text == "?":
             return PRep(p, "?", 0, 1, pos)
@@ -943,7 +945,11 @@ class RuleParser:
         if t.kind == "word" and t.text in ("len", "has"):
             self.advance()
             if not self.is_op("("):
-                self.fail("schema-syntax", f"{t.text} stands only as a call: {t.text}(x)", t.pos)
+                self.fail(
+                    "schema-syntax",
+                    f"{quote(t.text)} stands only as a call: {quote(t.text)}(x)",
+                    t.pos,
+                )
             args = yield self.args()
             return Call(t.text, args, t.pos)
         if t.kind == "word":

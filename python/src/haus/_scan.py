@@ -171,8 +171,8 @@ def quote_for_message(text: str, most: int = MAX_QUOTED) -> str:
     >>> quote_for_message("x" * 50)
     'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…'
     """
-    escaped = escape_for_message(text)
-    if len(escaped) <= most:
+    # Every character shows as at least one: a longer text is cut, whatever is in it, and only its start is escaped.
+    if len(text) <= most and len(escaped := escape_for_message(text)) <= most:
         return escaped
     out: list[str] = []
     size = 0

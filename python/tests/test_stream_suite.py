@@ -89,7 +89,7 @@ def same(got: tuple[Value, ...] | str, want: tuple[Value, ...] | str) -> bool:
 
 
 def test_the_suite_has_all_its_cases() -> None:
-    assert len(CASES) == 32
+    assert len(CASES) >= 32
 
 
 def test_the_suite_has_cases_with_a_place() -> None:

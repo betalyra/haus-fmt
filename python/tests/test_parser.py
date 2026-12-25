@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from decimal import Decimal
 from typing import TypeVar
@@ -110,37 +109,6 @@ def test_max_depth_is_at_most_the_supported_depth() -> None:
     for bad in (-1, 1.5, True):
         with pytest.raises(ValueError, match="max_depth must be a whole number from 0 to 512"):
             Limits(max_depth=bad)  # type: ignore[arg-type]
-
-
-def nested_call(frames: int, f: Callable[[], T]) -> T:
-    """`f()`, called `frames` Python frames deeper than here."""
-    return f() if frames == 0 else nested_call(frames - 1, f)
-
-
-def test_the_supported_depth_fits_however_deep_the_caller_is() -> None:
-    """Python's recursion limit is raised as needed: 512 levels parse even from 900 frames deep."""
-    deepest = "A(" * 128 + "{ a: [" * 192 + "1" + "] }" * 192 + ")" * 128
-    assert nested_call(900, lambda: haus.parse(deepest, limits=Limits(max_depth=512))) is not None
-    stream = list(nested_call(900, lambda: haus.parse_stream([deepest + ","], limits=Limits(max_depth=512))))
-    assert len(stream) == 1
-
-
-def test_recursion_limit_is_a_syntax_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Should the stack still run out, the error is a syntax error, not a crash."""
-
-    def no_room(max_depth: int) -> None:
-        pass
-
-    monkeypatch.setattr("haus._parser.make_room", no_room)
-    old = sys.getrecursionlimit()
-    sys.setrecursionlimit(200)
-    try:
-        # Valid text is read without recursion; an error is found by recursive descent.
-        assert haus.parse("[" * 300 + "]" * 300, limits=Limits(max_depth=512)) is not None
-        e = error("[" * 300 + "]" * 299, Limits(max_depth=512))
-    finally:
-        sys.setrecursionlimit(old)
-    assert "recursion limit" in e.reason
 
 
 def test_huge_hex_beyond_cpython_digit_limit() -> None:

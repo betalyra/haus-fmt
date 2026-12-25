@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from bisect import bisect_right
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache, partial
 from typing import Literal, Never, Protocol, TypeAlias, TypeVar
@@ -94,7 +95,8 @@ given."""
 _PRELUDE_GENERIC = {"Array": 1, "Map": 1, "Maybe": 1, "Result": 2, "Secret": 1, "Stream": 1}
 _MAX_NESTING = 128
 _MAX_INSTANCES = 10_000
-_MAX_FILES = 256
+MAX_FILES = 256
+"""The schema files in one schema, the root included (spec §13.3)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,7 +375,7 @@ def deprecation(attributes: Sequence[Attribute]) -> str | None:
 
 def deprecation_note(name: str, attributes: Sequence[Attribute]) -> str | None:
     why = deprecation(attributes)
-    return None if why is None else f"{name} is deprecated" + (f": {why}" if why else "")
+    return None if why is None else f"{quote(name)} is deprecated" + (f": {quote(why)}" if why else "")
 
 
 # ── imports ──────────────────────────────────────────────────
@@ -424,6 +426,13 @@ escape = escape_for_message
 """`text` with control and bidirectional characters escaped as `\\u{…}`, for a message (spec §9.2)."""
 quote = quote_for_message
 """Text from a file (a token, a name, a version) as a message quotes it: escaped, at most 40 characters."""
+
+
+def _listed(names: Iterable[str]) -> str:
+    """Up to ten names, each as a message quotes it, and how many there are if there are more."""
+    ns = list(names)
+    shown = ", ".join(map(quote, ns[:10]))
+    return shown if len(ns) <= 10 else f"{shown}, … ({len(ns)})"
 
 
 # ── lexer ────────────────────────────────────────────────────
@@ -785,7 +794,7 @@ class _SchemaParser:
         args: tuple[Value, ...] = ()
         if self.is_("("):
             if self.tok.pos != name_end:
-                self.fail("attribute-space", f"no space is allowed between @{t.value} and '('", name_end)
+                self.fail("attribute-space", f"no space is allowed between @{quote(t.value)} and '('", name_end)
             args = self.parse_attribute_args(self.tok.pos)
         return _AttributeNode(Attribute(t.value, args), t.pos, self.last_end)
 
@@ -794,7 +803,7 @@ class _SchemaParser:
         name = a.attribute.name
         if name not in ATTRIBUTES:
             known = ", ".join(f"@{n}" for n in ATTRIBUTES)
-            message = f"unknown attribute @{name}: this version of haus gives it no meaning (it knows {known})"
+            message = f"unknown attribute @{quote(name)}: this version of haus gives it no meaning (it knows {known})"
             self.warnings.append(_RawWarning("unknown-attribute", message, a.pos, a.end))
             return
         if any(b.attribute.name == name for b in before):
@@ -869,7 +878,7 @@ class _SchemaParser:
         if module.startswith(("./", "../")) and not FILE_PATH.fullmatch(module):
             self.fail(
                 "schema-syntax",
-                f"{module} is not a file path: it goes up with .. only at its start, then names files and"
+                f"{quote(module)} is not a file path: it goes up with .. only at its start, then names files and"
                 " directories; a name starts with a letter, a digit, _ or -, and the path doesn't end in /",
                 start,
             )
@@ -1005,7 +1014,7 @@ class _SchemaParser:
         if t.kind == "lower" and not self.keyword():
             self.fail(
                 "row-parameter",
-                f"row parameters (...{t.value}) aren't supported; spread a named type instead: ...UserEvent",
+                f"row parameters (...{quote(t.value)}) aren't supported; spread a named type instead: ...UserEvent",
                 t.pos,
             )
         if t.kind != "upper":
@@ -1134,9 +1143,24 @@ def _doc_comment(text: str, pos: int) -> tuple[int, str]:
         line = text[prev : start - 1].strip()
         if not line.startswith("//"):
             break
-        lines.insert(0, re.sub(r"^// ?", "", line))
+        lines.append(re.sub(r"^// ?", "", line))
         start = prev
-    return start, "\n".join(lines)
+    return start, "\n".join(reversed(lines))
+
+
+class _Lines:
+    """Where a text's lines start: the line and column of many positions in it, without counting from its start for
+    each."""
+
+    __slots__ = ("starts",)
+
+    def __init__(self, text: str) -> None:
+        self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
+
+    def place(self, pos: int) -> tuple[int, int]:
+        """The line and column of a position, 1-based."""
+        line = bisect_right(self.starts, pos)
+        return line, pos - self.starts[line - 1] + 1
 
 
 def _fail_in(text: str) -> Fail:
@@ -1215,6 +1239,11 @@ _PACKAGE_IMPORT = re.compile(
 """A package import: npm's rules for scoped names, in lowercase, no part `node_modules` (spec §13.3)."""
 _PACKAGE_ID = re.compile(r"(@[^@/]+/[^@/]+)@[0-9]+")
 """The id of a package's schema, `@org/name@major`, with the package's name."""
+
+
+def _applied(name: str, d: _Def) -> str:
+    """`Pair a b`: how the type is written with its parameters, as a message quotes it."""
+    return quote(" ".join((name, *d.params[:20])))
 
 
 def _plural(n: int) -> str:
@@ -1341,17 +1370,18 @@ def _check_expansive_cycles(defs: Sequence[_Def]) -> None:
     if growing is None:
         return
     (d, index), target = growing.source, growing.target
-    name, param = d.decl.name, d.params[index]
+    name, param = quote(d.decl.name), quote(d.params[index])
     if growing.source == target:
         d.unit.fail(
             "growing-recursion",
             f"{name} passes its parameter {param} to itself inside a bigger type: instances could grow without bound",
             growing.pos,
         )
-    to = "itself" if target[0] is d else target[0].decl.name
+    to = "itself" if target[0] is d else quote(target[0].decl.name)
     same = component[growing.source]
     path = _shortest_path(target, growing.source, lambda n: [m for m in out.get(n, []) if component[m] == same])
-    cycle = " → ".join(n[0].decl.name for n in (growing.source, *path))
+    names = [quote(n[0].decl.name) for n in (growing.source, *path[:-1][:9])]
+    cycle = " → ".join([*names, *(["…"] if len(path) > 10 else []), quote(path[-1][0].decl.name)])
     d.unit.fail(
         "growing-recursion",
         f"{name} passes its parameter {param} to {to} inside a bigger type, and it comes back ({cycle}): "
@@ -1396,8 +1426,8 @@ class _Checker:
     # ── loading ──
 
     def load(self, text: str, key: str | None, id: str | None, fail: Fail, *, root: bool) -> _Unit:
-        if len(self.units) >= _MAX_FILES:
-            fail("too-many-files", f"more than {_MAX_FILES} schema files are imported", 0)
+        if len(self.units) >= MAX_FILES:
+            fail("too-many-files", f"more than {MAX_FILES} schema files are imported", 0)
         parser = _SchemaParser(text, fail, runner=self.runner)
         imports, types = parser.parse_file()
         unit = _Unit(root, id, text, fail, parser.warnings, items=parser.items)
@@ -1421,18 +1451,18 @@ class _Checker:
 
         def check_new(name: str, pos: int) -> None:
             if name in unit.std or name in unit.scope:
-                fail("duplicate-import", f"{name} is imported twice", pos)
+                fail("duplicate-import", f"{quote(name)} is imported twice", pos)
 
         if imp.module.startswith("std/"):
             names = STD_MODULES.get(imp.module)
             if names is None:
-                listed = ", ".join(n for n, _ in imp.names)
+                listed = _listed(n for n, _ in imp.names)
                 moved = _MOVED_MODULES.get(imp.module)
                 fail(
                     "unknown-module",
                     f"{imp.module} is no longer a standard module; it is the package {moved}: import {moved} ({listed})"
                     if moved
-                    else f"unknown standard module {imp.module} (there is {', '.join(STD_MODULES)})",
+                    else f"unknown standard module {quote(imp.module)} (there is {', '.join(STD_MODULES)})",
                     imp.pos,
                 )
             if imp.module != STD_TIME:
@@ -1442,7 +1472,11 @@ class _Checker:
                 unit.time_import = imp.pos
             for name, pos in imp.names:
                 if name not in names:
-                    fail("unknown-import", f"{quote(imp.module)} has no type {name} (it has {', '.join(names)})", pos)
+                    fail(
+                        "unknown-import",
+                        f"{quote(imp.module)} has no type {quote(name)} (it has {', '.join(names)})",
+                        pos,
+                    )
                 check_new(name, pos)
                 unit.std[name] = name
             return
@@ -1464,7 +1498,7 @@ class _Checker:
     def import_names(self, unit: _Unit, imp: _ImportDecl, dep: _Unit, check_new: Callable[[str, int], None]) -> None:
         for name, pos in imp.names:
             if (d := dep.own.get(name)) is None:
-                has = f" (it has {', '.join(map(quote, dep.own))})" if dep.own else ""
+                has = f" (it has {_listed(dep.own)})" if dep.own else ""
                 unit.fail("unknown-import", f"{quote(imp.module)} has no type {quote(name)}{has}", pos)
             check_new(name, pos)
             unit.scope[name] = d
@@ -1516,7 +1550,7 @@ class _Checker:
                 hint=None
                 if moved is None
                 else f"{module} is no longer a package: its types are in the standard module {moved} (spec §13.2);"
-                f" import {moved} ({', '.join(n for n, _ in imp.names)})",
+                f" import {moved} ({_listed(n for n, _ in imp.names)})",
             )
         # Major versions compare as text: `@18446744073709551616` is valid, and no package has it.
         wanted = _WANTED_MAJOR.fullmatch(imp.module)
@@ -1560,9 +1594,9 @@ class _Checker:
     def define(self, unit: _Unit, decl: _TypeDecl) -> None:
         fail = unit.fail
         if decl.name in unit.own:
-            fail("duplicate-type", f"type {decl.name} is defined twice", decl.pos)
+            fail("duplicate-type", f"type {quote(decl.name)} is defined twice", decl.pos)
         if decl.name in unit.scope or decl.name in unit.std:
-            fail("duplicate-type", f"type {decl.name} is already imported", decl.pos)
+            fail("duplicate-type", f"type {quote(decl.name)} is already imported", decl.pos)
         if decl.name in BUILTINS or decl.name in _PRELUDE_GENERIC:
             fail("redefine-prelude", f"{decl.name} is a prelude type and can't be redefined", decl.pos)
         seen: set[str] = set()
@@ -1570,9 +1604,9 @@ class _Checker:
             if p == "_":
                 fail("invalid-parameter", "_ can't be a parameter name", pos)
             if not _PARAM.fullmatch(p):
-                fail("invalid-parameter", f"type parameter {p} must start with a lowercase letter", pos)
+                fail("invalid-parameter", f"type parameter {quote(p)} must start with a lowercase letter", pos)
             if p in seen:
-                fail("invalid-parameter", f"parameter {p} appears twice", pos)
+                fail("invalid-parameter", f"parameter {quote(p)} appears twice", pos)
             seen.add(p)
         d = _Def(decl, unit)
         unit.own[decl.name] = d
@@ -1585,7 +1619,7 @@ class _Checker:
         fail, params = d.unit.fail, d.params
         for n in _nodes(d.decl.body):
             if isinstance(n, _Var) and n.name not in params:
-                fail("unknown-parameter", f"unknown type parameter {n.name}", n.pos)
+                fail("unknown-parameter", f"unknown type parameter {quote(n.name)}", n.pos)
 
     # ── evaluation ──
 
@@ -1644,7 +1678,9 @@ class _Checker:
                 return
             if inst.state == "evaluating":
                 self.fail(
-                    "spread-cycle", f"type {d.decl.name} spreads itself (directly or through another type)", d.decl.pos
+                    "spread-cycle",
+                    f"type {quote(d.decl.name)} spreads itself (directly or through another type)",
+                    d.decl.pos,
                 )
             inst.state = "evaluating"
             env = dict(zip(d.params, inst.args, strict=True))
@@ -1718,7 +1754,7 @@ class _Checker:
                     if inst in seen:
                         self.fail(
                             "unguarded-recursion",
-                            f"type {inst.name} refers to itself without a record, array or variant in between",
+                            f"type {quote(inst.name)} refers to itself without a record, array or variant in between",
                             pos,
                         )
                     seen.add(inst)
@@ -1731,7 +1767,7 @@ class _Checker:
         if (d := unit.scope.get(name)) is not None:
             if d.params:
                 n = len(d.params)
-                self.fail("wrong-arity", f"{name} needs {n} argument{_plural(n)} ({' '.join((name, *d.params))})", pos)
+                self.fail("wrong-arity", f"{quote(name)} needs {n} argument{_plural(n)} ({_applied(name, d)})", pos)
             return self.ref_to(self.instance(d, (), pos), pos)
         if name in unit.std:
             return StdType(name)
@@ -1747,7 +1783,7 @@ class _Checker:
         if name in ("Url", "Email", "Ipv4", "Ipv6", "Ip"):
             module = "@haus-fmt/net"
         if module is None:
-            self.fail("unknown-type", f"unknown type {name}", pos)
+            self.fail("unknown-type", f"unknown type {quote(name)}", pos)
         how = f"import it with: import {module} ({name})"
         self.fail("unknown-type", f"unknown type {name}; {how}", pos, hint=f"I{how[1:]}.")
 
@@ -1755,7 +1791,7 @@ class _Checker:
         if inst.state == "done" and inst.stream:
             self.fail(
                 "misplaced-stream",
-                f"{inst.name} is a Stream; a stream can only be the whole file, not part of a type",
+                f"{quote(inst.name)} is a Stream; a stream can only be the whole file, not part of a type",
                 pos,
             )
         self.pending_streams.append((inst, pos, self.unit))
@@ -1769,7 +1805,7 @@ class _Checker:
                 return self.lookup_name(name, pos)
             case _Var(name, pos):
                 if name not in env:  # a batch runner goes on past core §14 (rules.md App. A)
-                    self.fail("unknown-parameter", f"unknown type parameter {name}", pos)
+                    self.fail("unknown-parameter", f"unknown type parameter {quote(name)}", pos)
                 return env[name]
             case _App():
                 return self.apply(n, env)
@@ -1809,13 +1845,13 @@ class _Checker:
         d = self.unit.scope.get(n.head)
         if d is None:
             if n.head in self.unit.std or n.head in BUILTINS:
-                self.fail("wrong-arity", f"{n.head} takes no arguments", n.pos)
+                self.fail("wrong-arity", f"{quote(n.head)} takes no arguments", n.pos)
             return self.lookup_name(n.head, n.pos)
         if len(n.args) != len(d.params):
-            own = " ".join((n.head, *d.params))
             self.fail(
                 "wrong-arity",
-                f"{n.head} needs {len(d.params)} argument{_plural(len(d.params))} ({own}), got {len(n.args)}",
+                f"{quote(n.head)} needs {len(d.params)} argument{_plural(len(d.params))} ({_applied(n.head, d)}),"
+                f" got {len(n.args)}",
                 n.pos,
             )
         return self.ref_to(self.instance(d, tuple(self.evaluate(a, env) for a in n.args), n.pos), n.pos)
@@ -1828,14 +1864,16 @@ class _Checker:
             # any other name is unknown (with an import hint when it's a standard type not imported).
             if sp.name not in self.unit.std and sp.name not in BUILTINS and sp.name not in _PRELUDE_GENERIC:
                 self.lookup_name(sp.name, sp.pos)
-            self.fail("invalid-spread", f"{sp.name} is not a {want}, so it can't be spread here", sp.pos)
+            self.fail("invalid-spread", f"{quote(sp.name)} is not a {want}, so it can't be spread here", sp.pos)
         if d.unit.is_standard:
-            self.fail("invalid-spread", f"{sp.name} is a type of a standard module, which can't be spread", sp.pos)
+            self.fail(
+                "invalid-spread", f"{quote(sp.name)} is a type of a standard module, which can't be spread", sp.pos
+            )
         if d.params:
-            own = " ".join((sp.name, *d.params))
             self.fail(
                 "invalid-spread",
-                f"{sp.name} has parameters ({own}); only a type without parameters can be spread",
+                f"{quote(sp.name)} has parameters ({_applied(sp.name, d)});"
+                " only a type without parameters can be spread",
                 sp.pos,
             )
         inst = self.instance(d, (), sp.pos)
@@ -1846,22 +1884,24 @@ class _Checker:
             if cur in seen:
                 self.fail(
                     "unguarded-recursion",
-                    f"type {cur.name} refers to itself without a record, array or variant in between",
+                    f"type {quote(cur.name)} refers to itself without a record, array or variant in between",
                     sp.pos,
                 )
             if self.def_of[cur].unit.is_standard:
-                self.fail("invalid-spread", f"{sp.name} is a type of a standard module, which can't be spread", sp.pos)
+                self.fail(
+                    "invalid-spread", f"{quote(sp.name)} is a type of a standard module, which can't be spread", sp.pos
+                )
             seen.add(cur)
             t = self.body_of(cur)
             if cur.stream:
-                self.fail("invalid-spread", f"{sp.name} is a Stream and can't be spread", sp.pos)
+                self.fail("invalid-spread", f"{quote(sp.name)} is a Stream and can't be spread", sp.pos)
         match t:
             case RecordType() if want == "record":
                 return t
             case VariantType() if want == "variant":
                 return t
             case _:
-                self.fail("invalid-spread", f"{sp.name} is not a {want}, so it can't be spread here", sp.pos)
+                self.fail("invalid-spread", f"{quote(sp.name)} is not a {want}, so it can't be spread here", sp.pos)
 
     def evaluate_record(self, n: _RecordNode, env: Mapping[str, Type]) -> RecordType:
         own = [(Field(f.key, f.optional, self.evaluate(f.type, env), f.attributes), "", f.pos) for f in n.fields]
@@ -1869,7 +1909,7 @@ class _Checker:
         def spread(sp: _Spread) -> list[tuple[Field, str, int]]:
             record = self.spread_of(sp, "record")
             assert isinstance(record, RecordType)
-            return [(f, f"from ...{sp.name}", sp.pos) for f in record.fields]
+            return [(f, f"from ...{quote(sp.name)}", sp.pos) for f in record.fields]
 
         entries = _in_order(own, n.spreads, spread)
         self.once("field", [(f.key, origin, pos) for f, origin, pos in entries])
@@ -1896,7 +1936,7 @@ class _Checker:
         def spread(sp: _Spread) -> list[tuple[Case, str, int]]:
             variant = self.spread_of(sp, "variant")
             assert isinstance(variant, VariantType)
-            return [(c, f"from ...{sp.name}", sp.pos) for c in variant.cases]
+            return [(c, f"from ...{quote(sp.name)}", sp.pos) for c in variant.cases]
 
         entries = _in_order(own, n.spreads, spread)
         self.once("tag", [(c.tag, origin, pos) for c, origin, pos in entries])
@@ -1909,7 +1949,7 @@ class _Checker:
             if (before := seen.get(name)) is not None:
                 where = " and ".join(x for x in (before, origin) if x)
                 code: ErrorCode = "duplicate-field" if what == "field" else "duplicate-tag"
-                self.fail(code, f"{what} {name} appears twice" + (f" ({where})" if where else ""), pos)
+                self.fail(code, f"{what} {quote(name)} appears twice" + (f" ({where})" if where else ""), pos)
             seen[name] = origin
 
     # ── keys of instances ──
@@ -2003,8 +2043,9 @@ class _Checker:
         imported = {name: self.definition_of(d) for name, d in root.scope.items() if d.unit is not root}
         instances = {name: templates[d] for name, d in root.scope.items() if d in templates}
         raw = [*root.warnings, *_deprecated_uses(root), *_without_json_form(self.root_cases)]
-        located = ((w, HausSyntaxError.at(text, w.pos, w.kind, w.message)) for w in sorted(raw, key=lambda w: w.pos))
-        warnings = tuple(SchemaWarning(w.kind, w.message, at.offset, w.end, at.line, at.column) for w, at in located)
+        raw.sort(key=lambda w: w.pos)
+        lines = _Lines(text)
+        warnings = tuple(SchemaWarning(w.kind, w.message, w.pos, w.end, *lines.place(w.pos)) for w in raw)
         return SchemaFile(definitions, dict(root.std), imported, id, warnings, instances, rules)
 
     def core(self, step: Callable[[], object]) -> None:
@@ -2035,7 +2076,7 @@ class _Checker:
             if inst.stream:
                 unit.fail(
                     "misplaced-stream",
-                    f"{inst.name} is a Stream; a stream can only be the whole file, not part of a type",
+                    f"{quote(inst.name)} is a Stream; a stream can only be the whole file, not part of a type",
                     pos,
                 )
 
@@ -2181,7 +2222,7 @@ def _without_json_form(cases: Mapping[int, Case]) -> list[_RawWarning]:
             case NoPayload():
                 fields = ()
         if (key := next((f.key for f in fields if f.key in ("_tag", "_args")), None)) is not None:
-            message = f"{case.tag} has a field named {key}, so it has no schema-based JSON form"
+            message = f"{quote(case.tag)} has a field named {key}, so it has no schema-based JSON form"
             out.append(_RawWarning("no-json-form", message, pos, pos + len(case.tag)))
     return out
 
