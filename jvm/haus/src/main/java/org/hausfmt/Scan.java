@@ -1,5 +1,6 @@
 package org.hausfmt;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -212,6 +213,12 @@ final class Scan {
 
   // ── UTF-8 ──
 
+  /**
+   * The high bit of each of eight bytes, read as one long: set in every byte that isn't ASCII. They
+   * are read through a {@link ByteBuffer}, which every Android version has; the VM compiles it away.
+   */
+  private static final long HIGH_BITS = 0x8080808080808080L;
+
   /** Whether a byte continues a UTF-8 sequence: {@code 10xxxxxx}. */
   static boolean isContinuation(byte b) {
     return (b & 0xC0) == 0x80;
@@ -240,13 +247,32 @@ final class Scan {
 
   /** The number of characters (code points) in valid UTF-8 text: the bytes that start one. */
   static int countChars(byte[] s, int from, int to) {
-    int n = 0;
-    for (int i = from; i < to; i++) {
-      if (!isContinuation(s[i])) {
-        n++;
+    ByteBuffer eight = ByteBuffer.wrap(s);
+    int n = to - from;
+    int i = from;
+    for (; i + 8 <= to; i += 8) {
+      long x = eight.getLong(i);
+      n -= Long.bitCount(x & ~(x << 1) & HIGH_BITS); // 10 at the top: a continuation byte
+    }
+    for (; i < to; i++) {
+      if (isContinuation(s[i])) {
+        n--;
       }
     }
     return n;
+  }
+
+  /** The end of the ASCII bytes that {@code s[from..to)} starts with. */
+  static int asciiEnd(byte[] s, int from, int to) {
+    ByteBuffer eight = ByteBuffer.wrap(s);
+    int i = from;
+    while (i + 8 <= to && (eight.getLong(i) & HIGH_BITS) == 0) {
+      i += 8;
+    }
+    while (i < to && s[i] >= 0) {
+      i++;
+    }
+    return i;
   }
 
   /**
@@ -255,11 +281,10 @@ final class Scan {
    * the text is valid.
    */
   static int invalidUtf8(byte[] s, int from, int to) {
+    ByteBuffer eight = ByteBuffer.wrap(s);
     int i = from;
     while (i < to) {
-      // ASCII, eight bytes at a time: no byte has its high bit set.
-      while (i + 8 <= to
-          && (s[i] | s[i + 1] | s[i + 2] | s[i + 3] | s[i + 4] | s[i + 5] | s[i + 6] | s[i + 7]) >= 0) {
+      while (i + 8 <= to && (eight.getLong(i) & HIGH_BITS) == 0) {
         i += 8;
       }
       if (i >= to) {
@@ -311,6 +336,23 @@ final class Scan {
       }
     }
     return n;
+  }
+
+  /** Whether {@code s[i..to)} is the start of a valid multi-byte sequence whose other bytes are missing. */
+  static boolean isCutSequence(byte[] s, int i, int to) {
+    if (to - i > 3) {
+      return false;
+    }
+    // Whether some continuation completes it: A0 does after every first byte but ED and F4, whose
+    // second byte is limited to 9F and 8F; there 80 does.
+    for (byte rest : new byte[] {(byte) 0xA0, (byte) 0x80}) {
+      byte[] whole = {rest, rest, rest, rest};
+      System.arraycopy(s, i, whole, 0, to - i);
+      if (validSequence(whole, 0, whole.length) > to - i) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Whether {@code s} starts with the byte order mark at {@code i}. */

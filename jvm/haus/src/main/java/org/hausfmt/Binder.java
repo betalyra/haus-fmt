@@ -36,6 +36,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.hausfmt.SchemaTypes.CaseType;
 import org.hausfmt.SchemaTypes.FieldType;
 import org.hausfmt.SchemaTypes.Kind;
@@ -85,15 +86,9 @@ final class Binder {
 
   private Bind bind(Typ t, Type host, String where) {
     Class<?> raw = rawClass(host);
-    // A codec applies wherever its type occurs, also behind other names, if it gives the host type.
-    for (Typ x = t; ; x = x.inst.body) {
-      Codec<?> codec = codecs.forType(x);
-      if (codec != null && box(raw).isAssignableFrom(codec.hostType())) {
-        return new CodecBind(codec);
-      }
-      if (x.kind != Kind.REF) {
-        break;
-      }
+    Codec<?> codec = codec(t, raw);
+    if (codec != null) {
+      return new CodecBind(codec);
     }
     if (Value.class.isAssignableFrom(raw)) {
       return new ValueBind(raw);
@@ -150,7 +145,14 @@ final class Binder {
         throw misfit(where, host, "is not a Map<String, …>");
       case MAYBE:
         if (raw == Optional.class) {
-          return new OptionalBind(bind(t.elem, typeArgument(host, 0, where), where + "[0]"));
+          Type elem = typeArgument(host, 0, where);
+          if (nullable(t.elem, elem)) {
+            throw misfit(where, host, "can't hold Some(None): use Optional<Optional<" + elem.getTypeName() + ">>");
+          }
+          return new OptionalBind(bind(t.elem, elem, where + "[0]"));
+        }
+        if (raw.isPrimitive()) {
+          throw misfit(where, host, "can't be null for None: use a boxed type or Optional<…>");
         }
         if (t.elem.resolve().kind == Kind.MAYBE) {
           throw misfit(where, host, "can't tell None from Some(None): use Optional<…>");
@@ -158,7 +160,11 @@ final class Binder {
         return new NullableBind(bind(t.elem, host, where + "[0]"));
       case SECRET:
         if (raw == Secret.class) {
-          return new SecretBind(bind(t.elem, typeArgument(host, 0, where), where));
+          Type elem = typeArgument(host, 0, where);
+          if (nullable(t.elem, elem)) {
+            throw misfit(where, host, "can't hold None: use Secret<Optional<" + elem.getTypeName() + ">>");
+          }
+          return new SecretBind(t.elem, bind(t.elem, elem, where));
         }
         throw misfit(where, host, "is not a Secret<…>");
       case RECORD:
@@ -170,6 +176,29 @@ final class Binder {
       default:
         return IntBind.of(t.kind, raw, where, host);
     }
+  }
+
+  /** The codec {@code t} is read with as {@code raw}, or null: one applies wherever its type occurs, also behind other names, if it gives the host type. */
+  private Codec<?> codec(Typ t, Class<?> raw) {
+    for (Typ x = t; ; x = x.inst.body) {
+      Codec<?> codec = codecs.forType(x);
+      if (codec != null && box(raw).isAssignableFrom(codec.hostType())) {
+        return codec;
+      }
+      if (x.kind != Kind.REF) {
+        return null;
+      }
+    }
+  }
+
+  /**
+   * Whether {@code t} as {@code host} is null for None: a {@link NullableBind}, told from the types,
+   * as the bind of a recursive type may not be there yet.
+   */
+  private boolean nullable(Typ t, Type host) {
+    Class<?> raw = rawClass(host);
+    return t.resolve().kind == Kind.MAYBE && raw != Optional.class && !Value.class.isAssignableFrom(raw)
+        && codec(t, raw) == null;
   }
 
   private static boolean isStdUuid(Typ t) {
@@ -307,6 +336,7 @@ final class Binder {
     int n = s.names.length;
     FieldType[] fields = new FieldType[n];
     Bind[] binds = new Bind[n];
+    boolean[] nullable = new boolean[n];
     for (int i = 0; i < n; i++) {
       FieldType f = rt.field(s.names[i]);
       if (f == null) {
@@ -314,7 +344,8 @@ final class Binder {
       }
       fields[i] = f;
       Bind b = bind(f.typ(), s.types[i], where + "." + s.names[i]);
-      if (f.optional() && b instanceof NullableBind) {
+      nullable[i] = nullable(f.typ(), s.types[i]);
+      if (f.optional() && nullable[i]) {
         throw misfit(where + "." + s.names[i], s.types[i], "can't tell a missing field from None: use Optional<…>");
       }
       if (f.optional() && rawClass(s.types[i]).isPrimitive()) {
@@ -327,7 +358,7 @@ final class Binder {
         throw misfit(where, host, "has no component for the field " + SchemaText.quoteKey(f.key()));
       }
     }
-    return new RecordBind(s, fields, binds);
+    return new RecordBind(s, fields, binds, nullable);
   }
 
   private Bind variant(VariantType vt, Type host, String where) {
@@ -1042,22 +1073,41 @@ final class Binder {
     }
   }
 
+  /**
+   * {@code Secret a} as a {@link Secret} of A. An error inside is one at the secret, with its type
+   * only (spec §15), as in the decoder: messages quote the value, paths name its keys, and an
+   * exception of the host type's own code may do either.
+   */
   private static final class SecretBind extends Bind {
+    private final Typ item;
     private final Bind elem;
 
-    SecretBind(Bind elem) {
+    SecretBind(Typ item, Bind elem) {
+      this.item = item;
       this.elem = elem;
     }
 
     @Override
     Object read(Value v, Path path) {
       // The schema decoded it hidden (spec §15); the host Secret hides it from here on.
-      return Secret.of(elem.read(v instanceof Value.Secret s ? s.reveal() : v, path));
+      Value hidden = v instanceof Value.Secret s ? s.reveal() : v;
+      return Secret.of(concealed(path, () -> elem.read(hidden, path)));
     }
 
     @Override
     Value write(Object x, Path path) {
-      return elem.write(cast(x, Secret.class, path).reveal(), path);
+      Object hidden = cast(x, Secret.class, path).reveal();
+      return concealed(path, () -> elem.write(hidden, path));
+    }
+
+    private <T> T concealed(Path path, Supplier<T> inside) {
+      int at = path.size();
+      try {
+        return inside.get();
+      } catch (RuntimeException e) {
+        path.truncate(at);
+        throw error(path, ErrorCode.INVALID_SECRET, Decoder.invalidSecret(item));
+      }
     }
   }
 
@@ -1065,11 +1115,14 @@ final class Binder {
     private final Shape shape;
     private final FieldType[] fields;
     private final Bind[] binds;
+    /** Which components are null for None. */
+    private final boolean[] nullable;
 
-    RecordBind(Shape shape, FieldType[] fields, Bind[] binds) {
+    RecordBind(Shape shape, FieldType[] fields, Bind[] binds, boolean[] nullable) {
       this.shape = shape;
       this.fields = fields;
       this.binds = binds;
+      this.nullable = nullable;
     }
 
     @Override
@@ -1101,7 +1154,7 @@ final class Binder {
           continue;
         }
         path.key(fields[i].key());
-        if (c == null && !(binds[i] instanceof NullableBind)) {
+        if (c == null && !nullable[i]) {
           throw error(path, ErrorCode.CANNOT_ENCODE, "null for a field that isn't optional");
         }
         keys[n] = fields[i].key();

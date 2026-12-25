@@ -126,7 +126,14 @@ final class SchemaJsonWriter {
         maybe(v, rt);
         return;
       case SECRET:
-        value(v instanceof Value.Secret s ? s.reveal() : v, rt.elem);
+        int at = path.size();
+        try {
+          value(v instanceof Value.Secret s ? s.reveal() : v, rt.elem);
+        } catch (HausException e) {
+          // At the secret, with its type only (spec §15), as in the decoder.
+          path.truncate(at);
+          throw fail(ErrorCode.INVALID_SECRET, Decoder.invalidSecret(rt.elem));
+        }
         return;
       case RECORD:
         if (v instanceof Value.Record) {

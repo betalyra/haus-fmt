@@ -1,6 +1,8 @@
 package org.hausfmt;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 
 /**
@@ -97,10 +99,6 @@ final class Syntax {
     boolean empty() {
       return items.isEmpty() && dangling.isEmpty();
     }
-
-    boolean hasComments() {
-      return !dangling.isEmpty() || items.stream().anyMatch(Item::hasComments);
-    }
   }
 
   /** An entry of a container or file: a field, an element or an argument, with its comments. */
@@ -119,10 +117,6 @@ final class Syntax {
     boolean keyed() {
       return key != null;
     }
-
-    boolean hasComments() {
-      return !leading.isEmpty() || !trailing.isEmpty() || node.hasComments();
-    }
   }
 
   /** A whole file: its top-level items and the comments after them. */
@@ -130,8 +124,24 @@ final class Syntax {
     final List<Item> items = new ArrayList<>();
     List<Comment> dangling = new ArrayList<>();
 
+    /** Whether the file has a comment anywhere: the items to look at wait in a queue, not on the call stack. */
     boolean hasComments() {
-      return !dangling.isEmpty() || items.stream().anyMatch(Item::hasComments);
+      if (!dangling.isEmpty()) {
+        return true;
+      }
+      Deque<List<Item>> pending = new ArrayDeque<>();
+      pending.add(items);
+      while (!pending.isEmpty()) {
+        for (Item it : pending.remove()) {
+          if (!it.leading.isEmpty() || !it.trailing.isEmpty() || !it.node.dangling.isEmpty()) {
+            return true;
+          }
+          if (!it.node.items.isEmpty()) {
+            pending.add(it.node.items);
+          }
+        }
+      }
+      return false;
     }
   }
 

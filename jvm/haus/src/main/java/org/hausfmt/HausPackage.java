@@ -14,6 +14,7 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -223,21 +224,30 @@ public final class HausPackage {
     }
     Collections.sort(dirs);
     List<HausPackage> out = new ArrayList<>();
+    // Several entries may be links to one directory, whose files are read once (spec §13.3, packages.files.read-once).
+    Map<String, HausPackage> byDir = new HashMap<>();
     for (String dir : dirs) {
       Path entryName = Path.of(dir).getFileName();
       String named = realName == null ? entryName.toString() : realName.resolve(entryName).toString();
       try {
-        String resolved = SchemaFiles.realPath(dir);
-        SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, named);
-        checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), named);
-        out.add(of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, true));
+        HausPackage p = byDir.computeIfAbsent(SchemaFiles.realPath(dir), resolved -> readInFolder(resolved, named));
+        out.add(p.skipped == null ? p : skippedDir(named, p.skipped));
       } catch (IOException e) {
         out.add(skippedDir(named, HausException.of(ErrorCode.IMPORT_NOT_FOUND, SchemaFiles.describe(e))));
-      } catch (HausException e) {
-        out.add(skippedDir(named, e));
       }
     }
     return List.copyOf(out);
+  }
+
+  /** The package of a folder in the directory {@code resolved} (a real path), or why it is skipped; {@code named} names it in messages. */
+  private static HausPackage readInFolder(String resolved, String named) {
+    try {
+      SchemaFiles.PackageFiles files = SchemaFiles.readPackage(resolved, named);
+      checkVersion(files.pkg(), SchemaFiles.lenientVersion(resolved), named);
+      return of(files.pkg(), files.schema(), Paths.get(resolved, SchemaFiles.SCHEMA_FILE).toString(), null, true);
+    } catch (HausException e) {
+      return skippedDir(named, e);
+    }
   }
 
   private static HausPackage skippedDir(String named, HausException why) {

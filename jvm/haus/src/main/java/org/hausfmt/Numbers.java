@@ -17,8 +17,9 @@ final class Numbers {
    * Reads the number literal that starts at {@code s[pos]} (a {@code -} or a digit, or a {@code +}
    * or {@code .} to report).
    *
-   * @param lim the limits, or {@code null} for none: a number built in code is checked for validity
-   *     only (spec §11, "Values built in code")
+   * @param lim the limits, or {@code null} for a number built in code, whose limits are measured on
+   *     its normalized literal (spec §11, "Values built in code"; {@link #overLimits}): here only
+   *     a hex or binary literal is refused, before it is converted, if it is far over them
    * @throws SyntaxError for a literal that breaks the grammar or the limits, at the literal's first
    *     character (spec §8)
    */
@@ -111,7 +112,11 @@ final class Numbers {
           ErrorCode.NUMBER_TOO_LONG,
           "a hex literal with " + text.length() + " hex digits, more than the limit of " + lim.maxHexDigits());
     }
-    String decimal = new BigInteger(text, base).toString();
+    String digits = stripZeros(text);
+    if (lim == null && farOver((digits.length() - 1L) * (base == 16 ? 4 : 1), Limits.DEFAULT)) {
+      throw new SyntaxError(start, ErrorCode.NUMBER_TOO_LONG, tooManyBits(Limits.DEFAULT));
+    }
+    String decimal = new BigInteger(digits, base).toString();
     return new Scanned(j, negative ? "-" + decimal : decimal);
   }
 
@@ -222,6 +227,24 @@ final class Numbers {
       i++;
     }
     return i;
+  }
+
+  /**
+   * Whether an integer of at least 2^{@code bits} is over the number limit whatever its digits, to
+   * refuse it before the conversion to decimal, which isn't linear (spec §7, "Work"): 16^n has more
+   * than n digits.
+   */
+  private static boolean farOver(long bits, Limits lim) {
+    return bits >= 4L * lim.maxNumberLength();
+  }
+
+  /** The error of an integer that {@link #farOver} refuses, or null. */
+  static HausException overLimits(BigInteger n, Limits lim) {
+    return farOver(n.bitLength() - 1L, lim) ? HausException.of(ErrorCode.NUMBER_TOO_LONG, tooManyBits(lim)) : null;
+  }
+
+  private static String tooManyBits(Limits lim) {
+    return "a number of more than " + lim.maxNumberLength() + " digits, the limit";
   }
 
   /**

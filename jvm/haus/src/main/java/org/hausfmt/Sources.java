@@ -112,7 +112,8 @@ public final class Sources {
   /**
    * Reads every file the relative imports of the file at {@code path} reach, once each, and notes
    * what each import gave: the file, or the error the compile reports at the import. A file that
-   * doesn't parse is the compile's to report.
+   * doesn't parse is the compile's to report. It stops at the most files a build reads: the compile
+   * reports {@code too-many-files} at an import that isn't noted.
    */
   private static void walk(SchemaFiles files, String text, String path, Map<String, Object> relative) {
     Set<String> seen = new HashSet<>(Set.of(path));
@@ -135,11 +136,13 @@ public final class Sources {
         try {
           SchemaFiles.Source src = files.openRelative(module, next[0]);
           relative.put(key, src);
-          // Past the most files a build reads, the compile stops with too-many-files.
-          if (seen.add(src.path) && seen.size() <= SchemaFiles.MAX_FILES + 1) {
+          if (seen.add(src.path)) {
             queue.add(new String[] {src.path, src.text});
           }
         } catch (HausException e) {
+          if (e.code() == ErrorCode.TOO_MANY_FILES) {
+            return;
+          }
           relative.put(key, e);
         }
       }
