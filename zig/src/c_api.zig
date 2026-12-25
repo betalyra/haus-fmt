@@ -228,7 +228,7 @@ fn defOf(h: ?*const haus_type) ?*const Def {
 
 fn clear(err: ?*haus_error) void {
     if (err) |e| {
-        e.code[0] = 0;
+        @memset(&e.code, 0);
         e.line = 0;
         e.column = 0;
         e.message[0] = 0;
@@ -238,12 +238,14 @@ fn clear(err: ?*haus_error) void {
     }
 }
 
+/// `src`, cut to fit, and zeros up to the end: what the caller's memory held
+/// before doesn't stay in an error, and a reader may look at whole words.
 fn copyZ(dst: []u8, src: []const u8) void {
     var n = @min(src.len, dst.len - 1);
     // Don't cut a UTF-8 sequence.
     while (n > 0 and n < src.len and (src[n] & 0xC0) == 0x80) n -= 1;
     @memcpy(dst[0..n], src[0..n]);
-    dst[n] = 0;
+    @memset(dst[n..], 0);
 }
 
 /// The last path of the thread that was longer than `haus_error.path`.
@@ -278,7 +280,7 @@ fn report(err: ?*haus_error, e: haus.Error, d: *const Diagnostic) c_int {
                 out.line = d.line;
                 out.column = d.column;
                 const message = haus.errors.printCut(out.message[0 .. out.message.len - 1], "{s}", .{d.message()});
-                out.message[message.len] = 0;
+                @memset(out.message[message.len..], 0);
                 copyZ(&out.path, d.path());
                 keepPath(d.path(), out.path.len - 1);
                 copyZ(&out.type_id, d.typeId());

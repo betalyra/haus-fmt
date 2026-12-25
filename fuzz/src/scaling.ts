@@ -420,6 +420,8 @@ export const CELLS: readonly Cell[] = [
   },
   {
     construct: "binder", shape: "chain", op: "check", about: "one string that the clauses of n nested types read", sizes: [8, 64, 64], refusable: true,
+    // Each of the n types reads the 32,768·n characters, up to the 64 steps a character that a schema may take.
+    cost: (n) => n * n,
     gen: (n) => {
       const wrap = (k: number, inner: string) => `${rep(k, (i) => `T${k - i}(`)}T0(${inner})${")".repeat(k)}`
       const rule = (i: number) => `  by "x"\n  where ${wrap(i, "s")}: s is c*\n  ok ${wrap(i, '"a"')}\n  bad ${wrap(i, '"x"')}\n`

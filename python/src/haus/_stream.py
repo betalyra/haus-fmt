@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import codecs
 import io
+import os
 import re
+import stat
 from collections.abc import Iterable, Iterator
 from enum import Enum, auto
 from typing import Final, NamedTuple, Never, Protocol, cast, runtime_checkable
@@ -515,7 +517,16 @@ def chunks_of(source: Readable | Iterable[str | bytes]) -> Iterator[str | bytes]
         return
     if isinstance(source, io.BufferedIOBase):
         read = source.read1
-    elif isinstance(source, io.TextIOBase) and not source.seekable():
+    elif isinstance(source, io.TextIOBase) and not _at_hand(source):
         read = source.readline
     while chunk := read(_CHUNK_SIZE):
         yield chunk
+
+
+def _at_hand(source: io.TextIOBase) -> bool:
+    """Whether a text source has all its text already: a file or memory, not a pipe, a terminal or a socket. Its
+    `seekable()` doesn't tell: Windows says yes for a pipe."""
+    try:
+        return stat.S_ISREG(os.fstat(source.fileno()).st_mode)
+    except (OSError, ValueError):  # no file descriptor
+        return source.seekable()

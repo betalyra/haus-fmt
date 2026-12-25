@@ -62,8 +62,7 @@ unsafe impl Sync for Host {}
 static HOST: PyOnceLock<Host> = PyOnceLock::new();
 
 pub(crate) fn host(py: Python<'_>) -> PyResult<&'static Host> {
-    HOST.get(py)
-        .ok_or_else(|| PyTypeError::new_err("haus._native: setup_schema() has not run"))
+    HOST.get(py).ok_or_else(|| PyTypeError::new_err("haus._native: setup_schema() has not run"))
 }
 
 /// Looks up what the decoder needs of `Some`, `Nothing`, `Tagged`, `Unknown` and `Secret`, once.
@@ -77,9 +76,7 @@ pub(crate) fn setup(m: &Model, classes: [&Bound<'_, PyType>; 5]) -> PyResult<()>
     let mut descr = |cls: &Bound<'_, PyType>, name: &str| -> PyResult<Obj> {
         let d = cls.getattr("__dict__")?.get_item(name)?;
         if unsafe { ffi::Py_TYPE(d.as_ptr()) } != m.member {
-            return Err(PyTypeError::new_err(
-                "haus._native: a host class's slot isn't a member descriptor",
-            ));
+            return Err(PyTypeError::new_err("haus._native: a host class's slot isn't a member descriptor"));
         }
         let p = d.as_ptr();
         keep.push(d.unbind());
@@ -272,9 +269,7 @@ pub(crate) struct Plan {
 fn index(x: &Bound<'_, PyAny>, n: usize) -> PyResult<usize> {
     let i: usize = x.extract()?;
     if i >= n {
-        return Err(PyTypeError::new_err(
-            "haus._native: a plan's index out of range",
-        ));
+        return Err(PyTypeError::new_err("haus._native: a plan's index out of range"));
     }
     Ok(i)
 }
@@ -288,10 +283,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
     let mut out = Vec::with_capacity(n);
     // Copies of a case share one tuple of arguments, which `nodes` keeps: read once (spec §14, "The work of loading").
     let mut lists: HashMap<*mut ffi::PyObject, Arc<[usize]>> = HashMap::new();
-    let mut reader = Reader {
-        state: RandomState::new(),
-        known: HashMap::new(),
-    };
+    let mut reader = Reader { state: RandomState::new(), known: HashMap::new() };
     for item in nodes.iter() {
         let t = item.cast::<PyTuple>()?;
         let kind: String = t.get_item(0)?.extract()?;
@@ -317,20 +309,13 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
             },
             "time" => {
                 let tag = t.get_item(1)?.cast_into::<PyString>()?;
-                Node::Time {
-                    name: tag.to_str()?.into(),
-                    tag: tag.unbind(),
-                    check: t.get_item(2)?.unbind(),
-                }
+                Node::Time { name: tag.to_str()?.into(), tag: tag.unbind(), check: t.get_item(2)?.unbind() }
             }
             "array" => Node::Array(index(&t.get_item(1)?, n)?),
             "map" => Node::Map(index(&t.get_item(1)?, n)?),
             "maybe" => Node::Maybe(index(&t.get_item(1)?, n)?),
             "secret" => Node::Secret(index(&t.get_item(1)?, n)?),
-            "checked" => Node::Checked {
-                inner: index(&t.get_item(1)?, n)?,
-                check: t.get_item(2)?.unbind(),
-            },
+            "checked" => Node::Checked { inner: index(&t.get_item(1)?, n)?, check: t.get_item(2)?.unbind() },
             "uuid" => Node::Uuid(index(&t.get_item(1)?, n)?),
             "record" => {
                 let closed: bool = t.get_item(1)?.extract()?;
@@ -347,12 +332,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                     });
                 }
                 let required = fields.iter().filter(|f| !f.optional).count();
-                Node::Record(Rec {
-                    closed,
-                    fields,
-                    required,
-                    names: reader.names(keys),
-                })
+                Node::Record(Rec { closed, fields, required, names: reader.names(keys) })
             }
             "variant" => {
                 let open: bool = t.get_item(1)?.extract()?;
@@ -382,16 +362,9 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                             })
                         }
                     };
-                    cases.push(Case {
-                        tag: tag.unbind(),
-                        payload,
-                    });
+                    cases.push(Case { tag: tag.unbind(), payload });
                 }
-                Node::Variant {
-                    open,
-                    cases,
-                    tags: reader.names(tags),
-                }
+                Node::Variant { open, cases, tags: reader.names(tags) }
             }
             _ => return Ok(None),
         };
@@ -548,9 +521,7 @@ impl<'v> Val<'v> {
                 Value::Bytes(b) => Shape::Bytes(b.as_slice()),
                 Value::Array(items) => Shape::Array(Items::R(items.as_slice())),
                 Value::Record(r) => Shape::Record(Fields::R(r.as_slice())),
-                Value::Variant { tag, args } => {
-                    Shape::Variant(tag.as_str(), Items::R(args.as_slice()))
-                }
+                Value::Variant { tag, args } => Shape::Variant(tag.as_str(), Items::R(args.as_slice())),
             }),
             Val::P(o) => unsafe {
                 m.view(o).map(|v| match v {
@@ -598,9 +569,9 @@ impl Shape<'_> {
     /// Python code, and another thread could meanwhile set the value's slot to another object.
     fn keep(&self) -> Option<Owned> {
         match *self {
-            Shape::Array(Items::P(o))
-            | Shape::Variant(_, Items::P(o))
-            | Shape::Record(Fields::P(o)) => Some(borrowed(o)),
+            Shape::Array(Items::P(o)) | Shape::Variant(_, Items::P(o)) | Shape::Record(Fields::P(o)) => {
+                Some(borrowed(o))
+            }
             _ => None,
         }
     }
@@ -626,11 +597,7 @@ fn fetched(py: Python<'_>) -> Stop {
 
 #[inline]
 fn owned(py: Python<'_>, p: Obj) -> Res<Owned> {
-    if p.is_null() {
-        Err(fetched(py))
-    } else {
-        Ok(Owned(p))
-    }
+    if p.is_null() { Err(fetched(py)) } else { Ok(Owned(p)) }
 }
 
 #[inline]
@@ -642,11 +609,7 @@ fn borrowed(p: Obj) -> Owned {
 /// A part of a value object (borrowed, which `view` found set), as a new reference.
 #[inline]
 fn part(p: Obj) -> Res<Owned> {
-    if p.is_null() {
-        Err(Stop::Back)
-    } else {
-        Ok(borrowed(p))
-    }
+    if p.is_null() { Err(Stop::Back) } else { Ok(borrowed(p)) }
 }
 
 /// Frames of `Cx::decode` at most: four per level of the deepest nesting the native core reads
@@ -676,11 +639,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
     #[inline]
     fn took(&mut self, n: u64) -> Res<()> {
         self.steps += n;
-        if self.steps <= self.max_steps {
-            Ok(())
-        } else {
-            self.over_budget()
-        }
+        if self.steps <= self.max_steps { Ok(()) } else { self.over_budget() }
     }
 
     #[cold]
@@ -699,22 +658,14 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
     /// The depth of a child, as `_At.child`.
     #[inline]
     fn child(&self, depth: u64) -> Res<u64> {
-        if depth >= self.max_depth {
-            Err(Stop::Back)
-        } else {
-            Ok(depth + 1)
-        }
+        if depth >= self.max_depth { Err(Stop::Back) } else { Ok(depth + 1) }
     }
 
     /// The depth of a payload's only argument, as `_At.argument`: a record there is the payload's own level.
     #[inline]
     fn argument(&self, v: Val<'v>, depth: u64) -> Res<u64> {
         let inside = self.child(depth)?;
-        Ok(if matches!(v.shape(self.m), Some(Shape::Record(_))) {
-            depth
-        } else {
-            inside
-        })
+        Ok(if matches!(v.shape(self.m), Some(Shape::Record(_))) { depth } else { inside })
     }
 
     fn decode(&mut self, n: usize, v: Val<'v>, depth: u64) -> Res<Owned> {
@@ -746,12 +697,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                     return Err(Stop::Back);
                 }
                 let s = unsafe { Bound::from_borrowed_ptr(self.py, tuple_item(payload, 0)) };
-                let u = self
-                    .h
-                    .uuid_cls
-                    .bind(self.py)
-                    .call1((s,))
-                    .map_err(|e| stop(self.py, e))?;
+                let u = self.h.uuid_cls.bind(self.py).call1((s,)).map_err(|e| stop(self.py, e))?;
                 return Ok(Owned(u.into_ptr()));
             }
             Node::Secret(item) => {
@@ -779,13 +725,9 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 (Node::String, Shape::String(s)) => self.text(v, s, self.m.string_value),
                 (Node::Decimal, Shape::Number(t)) => self.text(v, t, self.m.number_text),
                 (Node::Bytes, Shape::Bytes(b)) => match v {
-                    Val::R(_) => owned(
-                        py,
-                        ffi::PyBytes_FromStringAndSize(
-                            b.as_ptr().cast(),
-                            b.len() as ffi::Py_ssize_t,
-                        ),
-                    ),
+                    Val::R(_) => {
+                        owned(py, ffi::PyBytes_FromStringAndSize(b.as_ptr().cast(), b.len() as ffi::Py_ssize_t))
+                    }
                     Val::P(o) => part(self.m.slot(o, self.m.bytes_data)),
                 },
                 (Node::Bool, Shape::Variant(tag, items)) if items.len() == 0 => match tag {
@@ -796,20 +738,13 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                 (Node::Any, _) => self.raw(v),
                 (Node::Int(range), Shape::Number(t)) => int(py, t, *range),
                 (Node::Float { single, .. }, Shape::Number(t)) => float(py, t, *single),
-                (
-                    Node::Float {
-                        nan, inf, neg_inf, ..
-                    },
-                    Shape::Variant(tag, items),
-                ) if items.len() == 0 => match tag {
+                (Node::Float { nan, inf, neg_inf, .. }, Shape::Variant(tag, items)) if items.len() == 0 => match tag {
                     "NaN" => Ok(borrowed(nan.as_ptr())),
                     "Infinity" => Ok(borrowed(inf.as_ptr())),
                     "NegInfinity" => Ok(borrowed(neg_inf.as_ptr())),
                     _ => Err(Stop::Back),
                 },
-                (Node::Time { name, tag, check }, Shape::Variant(t, items))
-                    if t == &**name && items.len() == 1 =>
-                {
+                (Node::Time { name, tag, check }, Shape::Variant(t, items)) if t == &**name && items.len() == 1 => {
                     let arg = items.get(0);
                     let Some(Shape::String(s)) = arg.shape(self.m) else {
                         return Err(Stop::Back);
@@ -820,10 +755,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                     let args = owned(py, ffi::PyTuple_New(1))?;
                     ffi::PyTuple_SetItem(args.0, 0, borrowed(text.0).take());
                     let h = self.h;
-                    let tagged = self.make(
-                        &h.tagged,
-                        &[(h.tagged_tag, tag.as_ptr()), (h.tagged_payload, args.0)],
-                    )?;
+                    let tagged = self.make(&h.tagged, &[(h.tagged_tag, tag.as_ptr()), (h.tagged_payload, args.0)])?;
                     self.check(check, tagged.0)?;
                     Ok(text)
                 }
@@ -883,8 +815,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                             let Node::Record(rec) = &nodes[*r] else {
                                 return Err(Stop::Back);
                             };
-                            let Some(record @ Shape::Record(fields)) = items.get(0).shape(self.m)
-                            else {
+                            let Some(record @ Shape::Record(fields)) = items.get(0).shape(self.m) else {
                                 return Err(Stop::Back);
                             };
                             self.took(1)?;
@@ -906,13 +837,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
                         }
                         _ => return Err(Stop::Back),
                     };
-                    self.make(
-                        &h.tagged,
-                        &[
-                            (h.tagged_tag, case.tag.as_ptr()),
-                            (h.tagged_payload, payload.0),
-                        ],
-                    )
+                    self.make(&h.tagged, &[(h.tagged_tag, case.tag.as_ptr()), (h.tagged_payload, payload.0)])
                 }
                 _ => Err(Stop::Back),
             }
@@ -981,20 +906,11 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
             }
         })?;
         self.took(characters)?;
-        if found
-            .iter()
-            .filter(|(i, _)| !rec.fields[*i].optional)
-            .count()
-            != rec.required
-        {
+        if found.iter().filter(|(i, _)| !rec.fields[*i].optional).count() != rec.required {
             return Err(Stop::Back);
         }
         found.sort_unstable_by_key(|(i, _)| *i);
-        let d = if found.is_empty() {
-            depth
-        } else {
-            self.child(depth)?
-        };
+        let d = if found.is_empty() { depth } else { self.child(depth)? };
         let dict = owned(self.py, unsafe { ffi::PyDict_New() })?;
         for (i, x) in found {
             self.field(&dict, &rec.fields[i], x, d)?;
@@ -1014,10 +930,9 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
     fn text(&self, v: Val<'v>, s: &str, slot: Obj) -> Res<Owned> {
         unsafe {
             match v {
-                Val::R(_) => owned(
-                    self.py,
-                    ffi::PyUnicode_FromStringAndSize(s.as_ptr().cast(), s.len() as ffi::Py_ssize_t),
-                ),
+                Val::R(_) => {
+                    owned(self.py, ffi::PyUnicode_FromStringAndSize(s.as_ptr().cast(), s.len() as ffi::Py_ssize_t))
+                }
                 Val::P(o) => part(self.m.slot(o, slot)),
             }
         }
@@ -1074,11 +989,7 @@ impl<'py, 'p, 'v> Cx<'py, 'p, 'v> {
 }
 
 fn stop(py: Python<'_>, e: PyErr) -> Stop {
-    if e.is_instance_of::<PyException>(py) {
-        Stop::Back
-    } else {
-        Stop::Raise(e)
-    }
+    if e.is_instance_of::<PyException>(py) { Stop::Back } else { Stop::Raise(e) }
 }
 
 /// An integer (`_Int`): a normalized literal without fraction or exponent, in the range of a sized one.
@@ -1107,19 +1018,13 @@ fn int(py: Python<'_>, t: &str, range: Option<(i128, i128)>) -> Res<Owned> {
                     Err(Stop::Back)
                 }
             }
-            None if t.len() <= 18 => owned(
-                py,
-                ffi::PyLong_FromLongLong(t.parse().map_err(|_| Stop::Back)?),
-            ),
+            None if t.len() <= 18 => owned(py, ffi::PyLong_FromLongLong(t.parse().map_err(|_| Stop::Back)?)),
             // `int(text)`, as `to_int` below 4000 digits (with CPython's limit on digits, if lowered).
             None if t.len() < 4000 => {
                 let mut c = Vec::with_capacity(t.len() + 1);
                 c.extend_from_slice(b);
                 c.push(0);
-                owned(
-                    py,
-                    ffi::PyLong_FromString(c.as_ptr().cast(), ptr::null_mut(), 10),
-                )
+                owned(py, ffi::PyLong_FromString(c.as_ptr().cast(), ptr::null_mut(), 10))
             }
             None => Err(Stop::Back),
         }
@@ -1165,11 +1070,7 @@ fn float(py: Python<'_>, t: &str, single: bool) -> Res<Owned> {
     if !literal(t) {
         return Err(Stop::Back);
     }
-    let x = if single {
-        t.parse::<f32>().map(f64::from)
-    } else {
-        t.parse::<f64>()
-    };
+    let x = if single { t.parse::<f32>().map(f64::from) } else { t.parse::<f64>() };
     match x {
         Ok(x) if x.is_finite() => owned(py, unsafe { ffi::PyFloat_FromDouble(x) }),
         _ => Err(Stop::Back),

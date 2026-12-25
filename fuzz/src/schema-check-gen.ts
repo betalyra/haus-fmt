@@ -236,7 +236,7 @@ const MISTAKES: readonly ((r: Rng, f: Parts) => void)[] = [
       "type Q = < ...R >\ntype R = < ...Q >",
       "type Q = { x: { ...R } }\ntype R = { y: { ...Q } }",
       "type Q = { x: Array { ...R } }\ntype R = { y: < Y { ...S } > }\ntype S = Q",
-      "type Q = < X { ...R } >\ntype R = { y: Maybe { ...Q } }",
+      "type Q = < X { ...R } >\ntype R = { y: Maybe < ...Q > }",
       "type G a = { x: a }\ntype Q = { ...G }",
       "type G a = { x: a }\ntype Q = { ...G Int }",
       "type R = { x: Int }\ntype Q = { ...R, ...R }",

@@ -418,7 +418,7 @@ func normalizeJSONNumber(_ s: String) -> String {
     let negative = exponent.hasPrefix("-")
     let digits = exponent.drop { $0 == "+" || $0 == "-" }.drop { $0 == "0" }
     if digits.isEmpty { return s[..<e] + "e0" }
-    return s[..<e] + (negative ? "e-" : "e") + digits
+    return String(s[..<e]) + (negative ? "e-" : "e") + String(digits)
 }
 
 // ── writing ─────────────────────────────────────────────────────

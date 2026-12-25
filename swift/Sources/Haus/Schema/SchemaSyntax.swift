@@ -769,7 +769,7 @@ struct SchemaParser {
 /// Parses the arguments of an attribute: values within the file, where a
 /// byte order mark is a mistake and `#haus` no version directive.
 func parseValues(_ text: [UInt8]) throws(HausError) -> [HausValue] {
-    try text.withUnsafeBufferPointer { (b) throws(HausError) in
+    try withBytes(text) { (b) throws(HausError) in
         var p = Parser(b, limits: Limits(), keep: false)
         p.fileStart = false
         return try p.file().values
