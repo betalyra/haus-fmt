@@ -42,6 +42,19 @@ fn schemas(
     Ok(out)
 }
 
+/// The schema files the lines name by a path from test-suite/schema (a SUITE
+/// with a slash), as the timing suite's matrix does (fuzz/src/matrix.ts).
+fn add_paths(schemas: &mut HashMap<String, Result<Schema, String>>, text: &str) -> std::io::Result<()> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-suite/schema");
+    for suite in text.lines().filter_map(|l| l.split(' ').next()).filter(|s| s.contains('/')) {
+        if !schemas.contains_key(suite) {
+            let file = fs::read_to_string(dir.join(format!("{suite}.schema.haus")))?;
+            schemas.insert(suite.to_owned(), Schema::parse(&file).map_err(|e| e.to_string()));
+        }
+    }
+    Ok(())
+}
+
 fn one_line(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
 }
@@ -142,7 +155,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [file] => (false, file.as_str()),
         _ => return Err("usage: check_runner [--all-errors] FILE".into()),
     };
-    let schemas = if all_errors {
+    let mut schemas = if all_errors {
         schemas(
             &["../../test-suite/schema", "../schema", "../../test-suite/stream", "../../test-suite/rules/schemas"],
             true,
@@ -151,6 +164,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         schemas(&["../../test-suite/schema", "../schema"], false)?
     };
     let text = fs::read_to_string(file)?;
+    add_paths(&mut schemas, &text)?;
     let mut out = BufWriter::new(std::io::stdout().lock());
     for l in text.lines().filter(|l| !l.is_empty()) {
         let res = if all_errors { all_errors_line(&schemas, l) } else { line(&schemas, l) };

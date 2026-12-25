@@ -849,7 +849,7 @@ jobs:
               fuzz/.build/jvm-runner
               jvm/haus/build/classes/java/main jvm/haus/build/resources/main jvm/haus/build/classes/java/test
           - part: roc
-            files: fuzz/.build/roc-runner fuzz/.build/roc-time-runner fuzz/.build/roc-rule-runner fuzz/.build/roc-schema-runner fuzz/.build/roc-json-runner
+            files: fuzz/.build/roc-runner fuzz/.build/roc-time-runner fuzz/.build/roc-rule-runner fuzz/.build/roc-rules-runner fuzz/.build/roc-schema-runner fuzz/.build/roc-json-runner rust/target/release/examples/rule_compile
           # The clean-room OCaml implementation (ocaml/), built with dune.
           - part: ocaml
             files: ocaml/_build/default/fuzz/runner.exe ocaml/_build/default/fuzz/rule_runner.exe
@@ -932,8 +932,9 @@ jobs:
     runs-on: ubuntu-24.04
     # A pull request's fuzzing takes a minute or two per mode: a stall fails after
     # 15 minutes instead of an hour (the nightly counts take longer). The timing
-    # suite runs the same families every time, longer than a pull request's modes: 30.
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && 60 || matrix.mode == 'timing' && 30 || 15 }}
+    # suite and the scaling matrix run the same inputs every time, longer than a pull request's modes: 30.
+    # The matrix's nightly form takes the longest: 120.
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly) && (startsWith(matrix.mode, 'scaling') && 120 || 60) || (matrix.mode == 'timing' || startsWith(matrix.mode, 'scaling')) && 30 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -969,6 +970,14 @@ jobs:
           # fails a family whose time grows clearly faster than its input (fuzz/README.md, "Timing"). No count:
           # the same families every run, about 4 minutes on a laptop, longer here (its own time limit below).
           - { mode: timing, run: "node fuzz/src/timing.ts --quick --runners rust,typescript,python,go,zig,jvm,swift,ocaml,roc,lean", pr: 0, nightly: 0 }
+          # Hostile schemas and rules, generated as construct × shape × operation (fuzz/README.md, "The scaling matrix");
+          # fails a cell whose time or memory grows faster than its input, unless fuzz/src/known.ts lists it. Pull
+          # requests run small sizes; the nightly run larger ones, where a listed cell that passes fails too (--strict).
+          # Four jobs, of five to eleven minutes each on a laptop for a pull request; Lean's reference runs at night only.
+          - { mode: scaling-1, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners rust,go,zig,roc", pr: 0, nightly: 0 }
+          - { mode: scaling-2, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners typescript", pr: 0, nightly: 0 }
+          - { mode: scaling-3, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners jvm,swift${{ (github.event_name == 'schedule' || inputs.nightly) && ',lean' || '' }}", pr: 0, nightly: 0 }
+          - { mode: scaling-4, run: "node fuzz/src/timing.ts --matrix ${{ (github.event_name == 'schedule' || inputs.nightly) && '--strict' || '--quick' }} --runners python,ocaml", pr: 0, nightly: 0 }
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v10.3.3
