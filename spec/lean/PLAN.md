@@ -499,21 +499,31 @@ about the function that runs:
 3. **C3, matching** ✅ (`Compiled/Proofs/Width.lean`, `CoLive.lean`,
    `Matching.lean`). `run_eq_auto`, `run_live_le`, `run_steps_le`,
    `patAuto_width`, for every pattern that `patAuto` accepts.
-4. **C4, programs.** The value of a clause's program at a condition's root is
-   `evalExpr` of the condition with calls inlined, and `Prog.unfit = none`
-   exactly when `ivOf` accepts it; so `load_intsFit` moves over.
-   **Both are false today.** Number literals are one value when their values
-   are equal (`rules.md` §7.2), so `1.0` and `1` are, but `Prog.num` gives
-   the shared value the integer 0 and no interval when `1.0` is written
-   first. In `type T = < P Decimal String >` with
-   `P(d, s): d > 1.0 and len(s) > 1`, the value `P(2, "a")` is accepted,
-   and with `P(d, n): d > 1.0 and n + 1 > n` on an `Int64` the schema loads,
-   though `n + 1` may not fit 64 bits; with `d > 1` it is `rule-invalid`.
-   The repair: an integral literal gets its integer and its interval however
-   it is written (`DNum.top ≥` the number of its digits), so that both
-   spellings make the same `VInfo`.
+4. **C4, programs** ✅ (`Compiled/Proofs/Literals.lean`, `Meaning.lean`,
+   `Resolved.lean`, `Kinds.lean`, `Inlined.lean`, `Programs.lean`,
+   `Compile.lean`, `Needs.lean`, `Running.lean`, `Clauses.lean`,
+   `Conditions.lean`, `Clause.lean`, `Written.lean`, `Patterns.lean`,
+   `Kinded.lean`, `RuleMeaning.lean`). `loadRules_means`; `valueOf_ok` for one
+   condition, `clause_ok` for one clause, `condition_intsFit` for the integers.
+   The equality of texts, sets and literals is proven from their characters
+   and values (`textEq_plain`, `set_plain`, `Dec.int?_iff`); the order of two
+   decimals is still `DNum.compare`, not yet that of the numbers. Left out:
+   `fill` (the arguments in their places), `constant` (the ends of a capture's
+   range) and the 64-bit check at a named pattern's own definition; its
+   conditions are checked again, and covered, at each use.
 5. **C5, check.** `decode` on a schema that loaded never gives `step-budget`,
-   and `steps ≤ 257 · values + 65 · characters`.
+   and `steps ≤ 257 · values + 65 · characters`, with no allowance: no
+   counterexample found, and nothing in the rows of core §15 needs one. To do:
+   (a) the characters: a value that isn't a text has no origin, so `ite` must
+   be shown to give none (kinds: a field of `Den` and `ProgOk`); then the
+   steps `addReads` counts bound `condChars`, and with `run_steps_le` a clause
+   takes at most its operations and `steps · characters` for each argument;
+   (b) `patClause` and `loadRule` keep those at 64 and 128; (c) `fill` and
+   `takesOf`; (d) what `Types` must give: at most 128 `Secret`s around a
+   value, and that a nested binder's path leads through the types that
+   `decode` meets there (`through`), so that the readers of one text are those
+   `totalSteps` adds up; (e) the induction over `decode`, with `Gives`
+   (`Running.lean`) for its steps.
 6. **C6, order.** `load`'s cost is the same for any order of the units and of
    the definitions of a file that keeps every name defined before its use.
 7. **C7, streams.** `read` gives, for bytes that are UTF-8 and whose items are

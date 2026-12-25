@@ -123,3 +123,4 @@ import Haus.Compiled.Proofs
 import Haus.Compiled.Proofs.Matching
 import Haus.Compiled.Proofs.FileCounts
 import Haus.Compiled.Proofs.Expansion
+import Haus.Compiled.Proofs.RuleMeaning
