@@ -157,7 +157,7 @@ inductive Chars (ok : Char → Prop) : Text → Text → Prop
 /-- `basic_string ::= '"' ( basic_char | escape )* '"'` -/
 inductive BasicString (L : Limits) : Text → String → Prop
   | mk (raw s : Text) :
-      Chars BasicChar raw s → s.length ≤ L.maxStringLength →
+      Chars BasicChar raw s → s.length ≤ L.maxTextLength →
       BasicString L ('"' :: raw ++ ['"']) (String.ofList s)
 
 /--
@@ -188,7 +188,7 @@ inductive BlockString (L : Limits) : Text → String → Prop
   | mk (sp nl content indent : Text) (ss : List Text) :
       (∀ c ∈ sp, isBlank c = true) → Newline nl → (∀ c ∈ indent, isBlank c = true) →
       BlockLines indent content ss → noTripleQuote (content ++ indent) = true →
-      (blockText ss).length ≤ L.maxStringLength →
+      (blockText ss).length ≤ L.maxTextLength →
       BlockString L (['"', '"', '"'] ++ sp ++ nl ++ content ++ indent ++ ['"', '"', '"']) (blockText ss)
 
 /-! ## Byte strings -/
@@ -203,9 +203,9 @@ inductive ByteChars : Text → List UInt8 → Prop
 
 /-! ## Values -/
 
-/-- `key ::= ident | basic_string`, at most `maxStringLength` characters, like a string (§7). -/
+/-- `key ::= ident | basic_string`, at most `maxTextLength` characters, like a string (§7). -/
 inductive Key (L : Limits) : Text → String → Prop
-  | ident (t : Text) : Ident t → t.length ≤ L.maxStringLength → Key L t (String.ofList t)
+  | ident (t : Text) : Ident t → t.length ≤ L.maxTextLength → Key L t (String.ofList t)
   | quoted (t : Text) (s : String) : BasicString L t s → Key L t s
 
 mutual
@@ -215,21 +215,21 @@ mutual
     | string (n : Nat) (t : Text) (s : String) : BasicString L t s → Val L n t (.str s)
     | blockString (n : Nat) (t : Text) (s : String) : BlockString L t s → Val L n t (.str s)
     | bytes (n : Nat) (raw : Text) (bs : List UInt8) :
-        ByteChars raw bs → raw.length ≤ L.maxStringLength →
+        ByteChars raw bs → raw.length ≤ L.maxTextLength →
         Val L n (['x', '"'] ++ raw ++ ['"']) (.bytes bs)
     | array (n : Nat) (inner : Text) (xs : List Value) :
         Items L n inner xs → Val L (n + 1) ('[' :: inner ++ [']']) (.arr xs)
     | record (n : Nat) (t : Text) (fs : List (String × Value)) :
         Record L n t fs → Val L (n + 1) t (.record fs)
-    /-- `Tag`. A tag has at most `maxStringLength` characters, like a string (§7). -/
-    | tag (n : Nat) (t : Text) : Tag t → t.length ≤ L.maxStringLength → Val L n t (.variant (String.ofList t) [])
+    /-- `Tag`. A tag has at most `maxTextLength` characters, like a string (§7). -/
+    | tag (n : Nat) (t : Text) : Tag t → t.length ≤ L.maxTextLength → Val L n t (.variant (String.ofList t) [])
     /-- `Tag(a, b)`: the payload starts on the tag's line. `Tag()` is not allowed. -/
     | payload (n : Nat) (t sp inner : Text) (xs : List Value) :
-        Tag t → t.length ≤ L.maxStringLength → (∀ c ∈ sp, isBlank c = true) → Items L n inner xs → xs ≠ [] →
+        Tag t → t.length ≤ L.maxTextLength → (∀ c ∈ sp, isBlank c = true) → Items L n inner xs → xs ≠ [] →
         Val L (n + 1) (t ++ sp ++ '(' :: inner ++ [')']) (.variant (String.ofList t) xs)
     /-- `Tag { … }`: the same value as `Tag({ … })`, but one level. -/
     | recordPayload (n : Nat) (t sp r : Text) (fs : List (String × Value)) :
-        Tag t → t.length ≤ L.maxStringLength → (∀ c ∈ sp, isBlank c = true) → Record L n r fs →
+        Tag t → t.length ≤ L.maxTextLength → (∀ c ∈ sp, isBlank c = true) → Record L n r fs →
         Val L (n + 1) (t ++ sp ++ r) (.variant (String.ofList t) [.record fs])
 
   /-- `ws ( value ws ( "," ws value ws )* ( "," ws )? )?`: the inside of `[…]` and `(…)`. -/

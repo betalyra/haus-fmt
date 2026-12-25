@@ -888,9 +888,9 @@ end
 
 /-! ## Pretty: leaves -/
 
-/-- A checked string leaf fits `L.maxStringLength`. -/
+/-- A checked string leaf fits `L.maxTextLength`. -/
 theorem leafOk_str_length {s : Text} {x : String} (h : leafOk L s (.str x) = true) :
-    x.length ≤ L.maxStringLength := by
+    x.length ≤ L.maxTextLength := by
   simp only [leafOk] at h
   split at h
   · rename_i t0

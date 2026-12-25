@@ -22,7 +22,7 @@ proves it right against the scan:
   (`String`, ordered as their characters).
 
 The cost model counts comparisons of two keys, each one step. A key is at
-most `maxStringLength` characters (§7), so a comparison is bounded by a
+most `maxTextLength` characters (§7), so a comparison is bounded by a
 constant. The hash tables of the bindings are outside the model: their
 bound is probabilistic.
 -/

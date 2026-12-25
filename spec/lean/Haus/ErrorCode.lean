@@ -25,17 +25,17 @@ inductive Code
   | blockStringIndent | unterminatedBlockString | unterminatedBytes | bytesNotHex
   | bytesOddDigits | loneCarriageReturn | unterminatedComment | straySlash
   -- limits (§7)
-  | nestingTooDeep | numberTooLong | exponentTooLarge | stringTooLong | keyTooLong | tagTooLong
-  | valueTooLong
+  | nestingTooDeep | numberTooLong | exponentTooLarge | textTooLong
   -- streams (§6)
   | streamTruncated | notOneValue
   -- decoding with a schema (§15)
   | typeMismatch | notAnInteger | outOfRange | missingField | unknownField | unknownTag
   | wrongPayload | invalidTime | invalidSecret | ruleRejected | codecRejected | unguardedRecursion
   | unknownType
-  -- building values (§7, §11, §15): a value built in code over the node limit; a secret
-  -- encoded without `revealSecrets`
-  | tooManyNodes | cannotEncode
+  -- encoding a secret without `revealSecrets` (§15)
+  | cannotEncode
+  -- the meter of a decode (§9 item 8)
+  | stepBudget
   -- JSON (§16)
   | jsonSyntax | unpairedSurrogate | hausJsonForm | hausJsonVersion | hausJsonNumber | hausJsonBytes | invalidTag
   | invalidBase64 | missingMember | unexpectedMember | noJsonForm
@@ -46,6 +46,8 @@ inductive Code
   | importOutsideRoot
   -- rules in a package's schema.haus (packages.md §6, rules.md §10), as a compile loads them
   | ruleInvalid | ruleTooLarge
+  -- the load budget (§14), and the warnings about a schema (§14)
+  | schemaTooLarge | spreadDropsRule | uninhabitedType | unknownAttribute | deprecated
   -- the static rules of schema files (§14), as the schema-file checker reports them
   | wrongArity | redefinePrelude | unknownParameter | invalidParameter | underscoreType
   | duplicateField | duplicateTag | closedEmptyVariant | invalidSpread | spreadCycle
@@ -94,10 +96,7 @@ def Code.name : Code → String
   | .nestingTooDeep => "nesting-too-deep"
   | .numberTooLong => "number-too-long"
   | .exponentTooLarge => "exponent-too-large"
-  | .stringTooLong => "string-too-long"
-  | .keyTooLong => "key-too-long"
-  | .tagTooLong => "tag-too-long"
-  | .valueTooLong => "value-too-long"
+  | .textTooLong => "text-too-long"
   | .streamTruncated => "stream-truncated"
   | .notOneValue => "not-one-value"
   | .typeMismatch => "type-mismatch"
@@ -113,8 +112,8 @@ def Code.name : Code → String
   | .codecRejected => "codec-rejected"
   | .unguardedRecursion => "unguarded-recursion"
   | .unknownType => "unknown-type"
-  | .tooManyNodes => "too-many-nodes"
   | .cannotEncode => "cannot-encode"
+  | .stepBudget => "step-budget"
   | .jsonSyntax => "json-syntax"
   | .unpairedSurrogate => "unpaired-surrogate"
   | .hausJsonForm => "haus-json-form"
@@ -144,6 +143,11 @@ def Code.name : Code → String
   | .importOutsideRoot => "import-outside-root"
   | .ruleInvalid => "rule-invalid"
   | .ruleTooLarge => "rule-too-large"
+  | .schemaTooLarge => "schema-too-large"
+  | .spreadDropsRule => "spread-drops-rule"
+  | .uninhabitedType => "uninhabited-type"
+  | .unknownAttribute => "unknown-attribute"
+  | .deprecated => "deprecated"
   | .wrongArity => "wrong-arity"
   | .redefinePrelude => "redefine-prelude"
   | .unknownParameter => "unknown-parameter"
@@ -176,14 +180,14 @@ def Code.all : List Code := [
   .invalidEscape, .invalidUnicodeEscape, .blockStringOpening, .blockStringClosing,
   .blockStringIndent, .unterminatedBlockString, .unterminatedBytes, .bytesNotHex, .bytesOddDigits,
   .loneCarriageReturn, .unterminatedComment, .straySlash, .nestingTooDeep, .numberTooLong,
-  .exponentTooLarge, .stringTooLong, .keyTooLong, .tagTooLong, .valueTooLong, .streamTruncated, .notOneValue,
+  .exponentTooLarge, .textTooLong, .streamTruncated, .notOneValue,
   .typeMismatch, .notAnInteger, .outOfRange, .missingField, .unknownField, .unknownTag,
-  .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .unguardedRecursion, .unknownType, .tooManyNodes, .cannotEncode, .jsonSyntax,
+  .wrongPayload, .invalidTime, .invalidSecret, .ruleRejected, .codecRejected, .unguardedRecursion, .unknownType, .cannotEncode, .stepBudget, .jsonSyntax,
   .unpairedSurrogate, .hausJsonForm, .hausJsonVersion, .hausJsonNumber, .hausJsonBytes,
   .invalidTag, .invalidBase64, .missingMember, .unexpectedMember, .noJsonForm, .schemaSyntax,
   .unknownModule, .unknownImport, .duplicateImport, .duplicateType, .importNotFound,
   .importVersion, .importCycle, .duplicatePackage, .undeclaredPackage, .packageManifest,
-  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .ruleInvalid, .ruleTooLarge, .wrongArity, .redefinePrelude,
+  .packageVersion, .packagePath, .fileTooLarge, .tooManyFiles, .importOutsideRoot, .ruleInvalid, .ruleTooLarge, .schemaTooLarge, .spreadDropsRule, .uninhabitedType, .unknownAttribute, .deprecated, .wrongArity, .redefinePrelude,
   .unknownParameter, .invalidParameter, .underscoreType, .duplicateField, .duplicateTag,
   .closedEmptyVariant, .invalidSpread, .spreadCycle, .rowParameter, .misplacedStream,
   .growingRecursion, .typeTooDeep, .attributeArguments, .attributeTwice, .attributeSpace,

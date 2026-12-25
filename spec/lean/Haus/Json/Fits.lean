@@ -19,7 +19,7 @@ Side conditions on the limits, which the defaults meet
   within the limits has at most `maxNumberLength` characters;
 - the envelope's version `1` is a number token within the limits.
 
-Record keys and tags count against `maxStringLength` in haus as in JSON
+Record keys and tags count against `maxTextLength` in haus as in JSON
 (§7), and a byte string's hex has two characters a byte, as `Value.fits`
 counts it. Nesting: `Tag { … }` is one level in haus and four in
 self-describing JSON (`{"_tag", "_args": [{"_rec": {…}}]}`), so
@@ -30,7 +30,7 @@ namespace Haus
 
 /-- What `hausJson_fits` needs of the limits: room for the member names, the number literals and the version. -/
 def Limits.SelfDescribingOk (L : Limits) : Prop :=
-  6 ≤ L.maxStringLength ∧ L.maxNumberLength ≤ L.maxStringLength ∧ 1 ≤ L.maxNumberLength
+  6 ≤ L.maxTextLength ∧ L.maxNumberLength ≤ L.maxTextLength ∧ 1 ≤ L.maxNumberLength
 
 theorem Limits.selfDescribingOk_default : Limits.SelfDescribingOk {} := by unfold Limits.SelfDescribingOk; decide
 
@@ -64,7 +64,7 @@ theorem fits_succ {d : Nat} (h : 1 ≤ d) : ∃ d', d = d' + 1 := ⟨d - 1, by o
 variable {L : Limits}
 
 theorem names_le (hL : L.SelfDescribingOk) {ms : List (String × JSON)} (h : ∀ m ∈ ms, m.1.length ≤ 6) :
-    ∀ m ∈ ms, m.1.length ≤ L.maxStringLength :=
+    ∀ m ∈ ms, m.1.length ≤ L.maxTextLength :=
   fun m hm => Nat.le_trans (h m hm) hL.1
 
 mutual
@@ -166,7 +166,7 @@ theorem selfDescribingList_fitsD (hL : L.SelfDescribingOk) :
 
 theorem selfDescribingFields_fitsD (hL : L.SelfDescribingOk) :
     ∀ (fs : List (String × Value)) {d : Nat}, 4 * Value.depthFields fs + 1 ≤ d → Value.leavesFields L fs = true →
-      ∀ m ∈ selfDescribingFields fs, m.1.length ≤ L.maxStringLength ∧ Fits L d m.2
+      ∀ m ∈ selfDescribingFields fs, m.1.length ≤ L.maxTextLength ∧ Fits L d m.2
   | [], _, _, _ => by simp [selfDescribingFields]
   | (k, x) :: fs, d, hd, hl => by
     simp only [Value.depthFields] at hd

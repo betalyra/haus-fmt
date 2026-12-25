@@ -33,7 +33,7 @@ theorem byteChars_sound : ∀ (t : Text) (bs : List UInt8) (rest : Text), byteCh
 theorem bytes_sound (L : Limits) (t0 rest : Text) (v : Value)
     (h : (bytes L).run ('x' :: '"' :: t0) = .ok (v, rest)) :
     ∃ raw bs, 'x' :: '"' :: t0 = ['x', '"'] ++ raw ++ ['"'] ++ rest ∧ ByteChars raw bs ∧
-      raw.length ≤ L.maxStringLength ∧ v = .bytes bs := by
+      raw.length ≤ L.maxTextLength ∧ v = .bytes bs := by
   simp only [bytes, run_bind, run_get] at h
   cases hb : byteChars t0 with
   | error e =>

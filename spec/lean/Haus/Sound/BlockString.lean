@@ -170,7 +170,7 @@ theorem blockBody_sound (L : Limits) (start r2 rest : Text) (str : String)
     (h : (blockBody L start).run r2 = .ok (str, rest)) :
     ∃ content indent ss, r2 = content ++ indent ++ ['"', '"', '"'] ++ rest ∧
       (∀ c ∈ indent, isBlank c = true) ∧ BlockLines indent content ss ∧
-      noTripleQuote (content ++ indent) = true ∧ (blockText ss).length ≤ L.maxStringLength ∧
+      noTripleQuote (content ++ indent) = true ∧ (blockText ss).length ≤ L.maxTextLength ∧
       str = blockText ss := by
   simp only [blockBody, run_bind, run_get] at h
   cases hf : findClose r2 with
