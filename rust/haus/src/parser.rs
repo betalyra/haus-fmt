@@ -113,6 +113,33 @@ pub fn parse_with(src: &str, limits: &Limits) -> Result<Vec<Value>, Error> {
     Parser::new(src, limits, start, Some(start))?.sequence()
 }
 
+/// [`parse_with`], one value at a time: each is parsed when it is asked for,
+/// so a file of many values takes the memory of the largest one. The values,
+/// and the error it ends with, are those of [`parse_with`]; a value with no
+/// comma between it and the next is not given.
+///
+/// ```
+/// let limits = haus::Limits::default();
+/// let mut values = haus::parse_each("1, [2, 3], 4 5", &limits);
+/// assert_eq!(values.by_ref().map_while(Result::ok).count(), 2);
+/// assert_eq!(haus::parse_each("1 2", &limits).next().unwrap().unwrap_err().code, haus::ErrorCode::MissingComma);
+/// ```
+pub fn parse_each<'a>(src: &'a str, limits: &'a Limits) -> impl Iterator<Item = Result<Value, Error>> + use<'a> {
+    let start = if src.starts_with('\u{FEFF}') { 3 } else { 0 };
+    // None after the last value, or an error.
+    let mut parser = Some(Parser::new(src, limits, start, Some(start)));
+    std::iter::from_fn(move || {
+        let item = parser.take()?.and_then(|mut p| Ok((p.item()?, p)));
+        match item {
+            Ok((value, p)) => {
+                parser = value.is_some().then_some(Ok(p));
+                value.map(Ok)
+            }
+            Err(e) => Some(Err(e)),
+        }
+    })
+}
+
 /// The rest of a stream: like `parse_with`, but a byte order mark is not
 /// skipped (the reader removes the one at the start). `at_start`: the text
 /// is the start of the file.
@@ -257,20 +284,26 @@ impl<'a> Parser<'a> {
 
     fn sequence(&mut self) -> R<Vec<Value>> {
         let mut out = Vec::new();
-        self.trivia()?;
-        while !self.eof() {
-            out.push(self.value()?);
-            self.trivia()?;
-            if self.eof() {
-                break;
-            }
-            if self.peek() != Some(b',') {
-                return Err(self.separator_error(out.last(), "expected ',' between top-level values", None));
-            }
-            self.pos += 1;
-            self.trivia()?;
+        while let Some(value) = self.item()? {
+            out.push(value);
         }
         Ok(out)
+    }
+
+    /// The next top-level value and the comma after it; None at the end.
+    fn item(&mut self) -> R<Option<Value>> {
+        self.trivia()?;
+        if self.eof() {
+            return Ok(None);
+        }
+        let value = self.value()?;
+        self.trivia()?;
+        match self.peek() {
+            None => {}
+            Some(b',') => self.pos += 1,
+            _ => return Err(self.separator_error(Some(&value), "expected ',' between top-level values", None)),
+        }
+        Ok(Some(value))
     }
 
     /// `comma`: the text ends with the comma after the value.

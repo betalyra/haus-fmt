@@ -12,6 +12,7 @@ const errors = @import("errors.zig");
 const Error = errors.Error;
 const canon = @import("canonical.zig");
 const WriteOptions = canon.WriteOptions;
+const checkLimits = @import("root.zig").checkLimits;
 
 pub const Layout = enum { pretty, compact, minimised };
 
@@ -533,6 +534,7 @@ pub const Writer = struct {
 
 /// One value in a layout (spec §11), without a line break after it.
 pub fn stringify(gpa: Allocator, val: Value, options: FormatOptions) Error![]u8 {
+    try checkLimits(options.write.limits, options.write.diagnostic);
     if (options.layout != .pretty) {
         var out: std.ArrayList(u8) = .empty;
         errdefer out.deinit(gpa);
@@ -559,6 +561,7 @@ pub fn stringify(gpa: Allocator, val: Value, options: FormatOptions) Error![]u8 
 /// a comma (with `options.stream`, a single one too); a line break at the
 /// end unless there are none.
 pub fn stringifyAll(gpa: Allocator, values: []const Value, options: FormatOptions) Error![]u8 {
+    try checkLimits(options.write.limits, options.write.diagnostic);
     if (options.layout != .pretty) {
         // As `Writer.file`: each value on its line, a comma after each when
         // there are several or the file is a stream.

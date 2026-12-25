@@ -52,7 +52,15 @@ from ._canonical import canonical as _canonical
 from ._canonical import canonical_at
 from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
 from ._decode import Codec
-from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
+from ._errors import (
+    HausDecodeError,
+    HausEncodeError,
+    HausJsonError,
+    format_path,
+    needs_room,
+    no_room_for_json,
+    no_room_to_write,
+)
 from ._host import (
     Date,
     DateTime,
@@ -307,6 +315,7 @@ class SchemaType:
 
     # ── JSON (spec §16.3) ──
 
+    @needs_room(no_room_to_write)
     def to_json(
         self,
         value: object,
@@ -322,6 +331,7 @@ class SchemaType:
         """
         return write_json(_decode.to_schema_json(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets))
 
+    @needs_room(no_room_for_json)
     def from_json(self, text: str | bytes, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
         """Read a JSON text of this type's schema-based JSON (spec §16.3) as its Python value.
 

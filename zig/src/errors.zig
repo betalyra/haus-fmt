@@ -156,8 +156,8 @@ pub const Error = error{ Haus, OutOfMemory };
 /// kept in the struct, so filling it in never allocates.
 pub const Diagnostic = struct {
     code: Code = .@"expected-value",
-    line: u32 = 0,
-    column: u32 = 0,
+    line: u64 = 0,
+    column: u64 = 0,
     /// Byte offset of the error in the text (0 where there is no position).
     offset: usize = 0,
     message_buf: [512]u8 = undefined,
@@ -185,7 +185,7 @@ pub const Diagnostic = struct {
     }
 
     pub fn setPath(d: *Diagnostic, p: []const u8) void {
-        const n = @min(p.len, path_capacity);
+        const n = cutAt(p, path_capacity);
         @memcpy(d.path_buf[0..n], p[0..n]);
         d.path_len = n;
     }
@@ -198,7 +198,7 @@ pub const Diagnostic = struct {
 
     /// Sets the type id of a rejection (cut to its buffer).
     pub fn setTypeId(d: *Diagnostic, type_id: []const u8) void {
-        d.type_len = @min(type_id.len, type_capacity);
+        d.type_len = cutAt(type_id, type_capacity);
         @memcpy(d.type_buf[0..d.type_len], type_id[0..d.type_len]);
     }
 
@@ -213,19 +213,7 @@ pub const Diagnostic = struct {
         d.path_len = 0;
         d.type_len = 0;
         d.cause = null;
-        const out = std.fmt.bufPrint(&d.message_buf, fmt, args) catch blk: {
-            // Too long: cut, and mark the cut.
-            const cut = "…";
-            const keep = d.message_buf.len - cut.len;
-            var w = std.Io.Writer.fixed(d.message_buf[0..keep]);
-            w.print(fmt, args) catch {};
-            var n = w.end;
-            // Don't cut a UTF-8 sequence in half.
-            while (n > 0 and n < keep and (d.message_buf[n] & 0xC0) == 0x80) n -= 1;
-            @memcpy(d.message_buf[n .. n + cut.len], cut);
-            break :blk d.message_buf[0 .. n + cut.len];
-        };
-        d.message_len = out.len;
+        d.message_len = printCut(&d.message_buf, fmt, args).len;
     }
 
     /// Writes the error as `code line:column message`.
@@ -256,6 +244,33 @@ pub const Diagnostic = struct {
     }
 };
 
+/// Prints a message into `buf`; one that doesn't fit is cut (`cutAt`) and
+/// ends with `…`.
+pub fn printCut(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
+    var w = std.Io.Writer.fixed(buf);
+    if (w.print(fmt, args)) |_| return w.buffered() else |_| {}
+    // The buffer is full of the message's start.
+    const mark = "…";
+    const n = cutAt(buf, buf.len - mark.len);
+    @memcpy(buf[n..][0..mark.len], mark);
+    return buf[0 .. n + mark.len];
+}
+
+/// How many bytes of `text` to keep, at most `max`: never a part of a
+/// character, nor of an escape of quoted text (`\u{202E}`, spec §9 item 2).
+pub fn cutAt(text: []const u8, max: usize) usize {
+    if (text.len <= max) return text.len;
+    var n = max;
+    while (n > 0 and (text[n] & 0xC0) == 0x80) n -= 1;
+    const longest = "\\u{202E}".len;
+    for (n -| (longest - 1)..n) |i| {
+        if (!std.mem.startsWith(u8, text[i..], "\\u{")) continue;
+        const close = std.mem.indexOfScalar(u8, text[i..@min(i + longest, text.len)], '}') orelse return i;
+        if (i + close >= n) return i;
+    }
+    return n;
+}
+
 /// A JSON string: `"` and `\` escaped, control characters as `\u00XX`.
 fn jsonString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
     try w.writeByte('"');
@@ -283,15 +298,7 @@ pub const Configuration = struct {
     /// Sets the message (if `c` is given) and returns `error.Configuration`.
     pub fn fail(c: ?*Configuration, comptime fmt: []const u8, args: anytype) error{Configuration} {
         if (c) |out| {
-            const s = std.fmt.bufPrint(&out.message_buf, fmt, args) catch blk: {
-                var w = std.Io.Writer.fixed(out.message_buf[0 .. out.message_buf.len - 3]);
-                w.print(fmt, args) catch {};
-                var n = w.end;
-                while (n > 0 and (out.message_buf[n] & 0xC0) == 0x80) n -= 1;
-                @memcpy(out.message_buf[n .. n + 3], "…");
-                break :blk out.message_buf[0 .. n + 3];
-            };
-            out.message_len = s.len;
+            out.message_len = printCut(&out.message_buf, fmt, args).len;
         }
         return error.Configuration;
     }
@@ -328,22 +335,35 @@ pub fn quoteChar(buf: []u8, cp: u21) []const u8 {
     return buf[0 .. n + 2];
 }
 
-/// Writes a token quoted from the input for a message: escaped like
+/// A token quoted from the input for a message (`{f}`): escaped like
 /// `quoteChar` and at most 40 characters as shown, a cut marked with `…`
 /// within those 40 (spec §9 item 2). Bytes that aren't UTF-8 (a tag or key
 /// built in code, spec §11) are shown as U+FFFD, one per byte.
-pub fn quoteText(buf: []u8, text: []const u8) []const u8 {
-    return quoteWithin(buf, text, max_quoted);
+pub fn quoted(text: []const u8) Quoted {
+    return .{ .text = text, .max = max_quoted };
 }
 
 /// The most characters of quoted text, as shown (spec §9 item 2).
 pub const max_quoted = 40;
 
+/// The most bytes `quoted` writes: its characters, of at most four bytes
+/// each, and the quotes.
+pub const quote_size = max_quoted * 4 + 2;
+
+/// `quoted` as text in `buf`.
+pub fn quoteText(buf: *[quote_size]u8, text: []const u8) []const u8 {
+    var w = std.Io.Writer.fixed(buf);
+    quoted(text).format(&w) catch unreachable;
+    return w.buffered();
+}
+
 /// Writes a path for a message (spec §9 item 2, §13.3 "The root"): escaped
-/// as `quoteText` escapes, and never cut, since only text quoted from the
-/// input is cut. `buf` needs `pathQuoteSize(text.len)` bytes for all of it.
+/// as `quoted` escapes, and never cut, since only text quoted from the
+/// input is cut. `buf` has `pathQuoteSize(text.len)` bytes for all of it.
 pub fn quotePath(buf: []u8, text: []const u8) []const u8 {
-    return quoteWithin(buf, text, null);
+    var w = std.Io.Writer.fixed(buf);
+    (Quoted{ .text = text, .max = null }).format(&w) catch unreachable;
+    return w.buffered();
 }
 
 /// The bytes `quotePath` may write for a text of `len` bytes: each byte as
@@ -394,31 +414,34 @@ fn shownWidth(text: []const u8, stop: usize) usize {
     return shown;
 }
 
-fn quoteWithin(buf: []u8, text: []const u8, max: ?usize) []const u8 {
-    var w = std.Io.Writer.fixed(buf);
-    w.writeByte('\'') catch return buf[0..0];
-    // A text that fits whole is shown whole; a longer one is cut with room
-    // for the cut mark within the most.
-    const limit: ?usize = if (max) |m| (if (shownWidth(text, m) <= m) null else m - 1) else null;
-    var shown: usize = 0;
-    var i: usize = 0;
-    while (i < text.len) {
-        var tmp: [12]u8 = undefined;
-        const piece = shownPoint(&tmp, nextPoint(text, &i));
-        const width = std.unicode.utf8CountCodepoints(piece) catch piece.len;
-        if (limit) |l| if (shown + width > l) {
-            w.writeAll("…") catch {};
-            break;
-        };
-        w.writeAll(piece) catch break;
-        shown += width;
+/// Text in quotes, escaped, of at most `max` characters as shown.
+pub const Quoted = struct {
+    text: []const u8,
+    max: ?usize,
+
+    pub fn format(q: Quoted, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeByte('\'');
+        // A text that fits whole is shown whole; a longer one is cut with
+        // room for the cut mark within the most.
+        const limit: ?usize = if (q.max) |m| (if (shownWidth(q.text, m) <= m) null else m - 1) else null;
+        var shown: usize = 0;
+        var i: usize = 0;
+        while (i < q.text.len) {
+            var tmp: [12]u8 = undefined;
+            const piece = shownPoint(&tmp, nextPoint(q.text, &i));
+            shown += std.unicode.utf8CountCodepoints(piece) catch piece.len;
+            if (limit) |l| if (shown > l) {
+                try w.writeAll("…");
+                break;
+            };
+            try w.writeAll(piece);
+        }
+        try w.writeByte('\'');
     }
-    w.writeByte('\'') catch {};
-    return w.buffered();
-}
+};
 
 test "quoteText cuts at 40 characters" {
-    var buf: [256]u8 = undefined;
+    var buf: [quote_size]u8 = undefined;
     const long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const q = quoteText(&buf, long);
     // 39 'a', the cut mark, and the quotes.
@@ -437,4 +460,42 @@ test "quoteText cuts at 40 characters" {
     var big: [pathQuoteSize(long.len + 1)]u8 = undefined;
     const p = quotePath(&big, long ++ "\x1b");
     try std.testing.expectEqualStrings("'" ++ long ++ "\\u{1B}'", p);
+}
+
+test "quoted text of any characters fits whole, up to 40 of them" {
+    var buf: [quote_size]u8 = undefined;
+    const wide = comptime blk: {
+        var t: []const u8 = "";
+        for (0..25) |_| t = t ++ "\u{1F600}";
+        break :blk t;
+    };
+    try std.testing.expectEqualStrings("'" ++ wide ++ "'", quoteText(&buf, wide));
+    const cut = quoteText(&buf, wide ++ wide);
+    try std.testing.expectEqual(39 * 4 + "'…'".len, cut.len);
+    try std.testing.expect(std.unicode.utf8ValidateSlice(cut));
+    // In messages of the parser too, whose buffers were smaller.
+    var d: Diagnostic = .{};
+    const root = @import("root.zig");
+    try std.testing.expectError(error.Haus, root.parse(std.testing.allocator, "{ \"" ++ wide ++ "\": 1, \"" ++ wide ++ "\": 2 }", .{ .diagnostic = &d }));
+    try std.testing.expectEqualStrings("duplicate key '" ++ wide ++ "'", d.message());
+}
+
+test "a message is cut between characters and escapes" {
+    var d: Diagnostic = .{};
+    const fill: [600]u8 = @splat('a');
+    // 509 bytes are kept, then the mark: every place a character of three
+    // bytes and an escape of eight can have around the cut.
+    for (495..512) |n| for ([_][]const u8{ "\u{20AC}", "\\u{202E}" }) |piece| {
+        d.set(.@"rule-rejected", "{s}{s}{s}", .{ fill[0..n], piece, &fill });
+        const whole = n + piece.len <= 509;
+        const want = if (whole) 509 else @min(n, 509);
+        try std.testing.expectEqual(want + "…".len, d.message().len);
+        try std.testing.expect(std.unicode.utf8ValidateSlice(d.message()));
+        try std.testing.expectEqual(whole, std.mem.indexOf(u8, d.message(), piece) != null);
+    };
+    // A path and a type id too.
+    d.setPath(@as([Diagnostic.path_capacity - 1]u8, @splat('a')) ++ "\u{20AC}");
+    try std.testing.expectEqual(Diagnostic.path_capacity - 1, d.path().len);
+    d.setTypeId(@as([Diagnostic.type_capacity - 1]u8, @splat('a')) ++ "\u{20AC}");
+    try std.testing.expectEqual(Diagnostic.type_capacity - 1, d.typeId().len);
 }

@@ -416,6 +416,7 @@ import haus
 from haus import Number
 from haus._value import array_unchecked as array, variant_unchecked as variant
 
+LIMIT = sys.getrecursionlimit()
 MAX = haus.Limits(max_depth=haus.MAX_SUPPORTED_DEPTH)
 done = []
 
@@ -423,7 +424,7 @@ def run():
     text = "[" * 512 + "]" * 512
     haus.stringify(haus.parse(text, limits=MAX))
     haus.format(text, limits=MAX)
-    try:  # read by recursive descent, which raises the recursion limit
+    try:  # read by recursive descent
         haus.parse("[" * 511 + "x" + "]" * 511, limits=MAX)
     except haus.HausSyntaxError:
         pass
@@ -440,14 +441,14 @@ threading.stack_size(512 * 1024)
 t = threading.Thread(target=run)
 t.start()
 t.join()
-assert done and done[0] > 1000, done
+assert done == [LIMIT], done
 """
 
 
 def test_the_supported_depth_on_a_small_stack() -> None:
     """Spec §7: the parser, the writers, the formatter and the JSON mappings at the maximum depth, and `==`, `hash`
-    and `repr` of a deep value built in code, on a thread with a 512 KiB stack, after the recursion limit was raised
-    for the maximum depth. In a process of its own: a stack overflow kills it."""
+    and `repr` of a deep value built in code, on a thread with a 512 KiB stack and with Python's own recursion limit,
+    which haus leaves alone. In a process of its own: a stack overflow kills it."""
     run = subprocess.run([sys.executable, "-c", SMALL_STACK], capture_output=True, text=True, timeout=300)
     assert run.returncode == 0, run.stderr[-2000:]
 

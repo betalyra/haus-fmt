@@ -135,6 +135,15 @@ func schemas(_ dirs: [String]) -> [String: Result<HausSchema, HausError>] {
     return out
 }
 
+/// The schema file a line names, or nil. A SUITE with a slash is a path from
+/// test-suite/schema (the timing suite's matrix, fuzz/src/matrix.ts).
+func suite(_ name: String, _ suites: [String: Result<HausSchema, HausError>]) -> Result<HausSchema, HausError>? {
+    guard suites[name] == nil, name.contains("/") else { return suites[name] }
+    let path = root.appendingPathComponent("test-suite/schema").path + "/" + name + ".schema.haus"
+    guard let data = FileManager.default.contents(atPath: path) else { return nil }
+    return Result { () throws(HausError) in try HausSchema(bytes: [UInt8](data)) }
+}
+
 /// The result of a line `SUITE TYPE HEX`: `one` with the type it names and
 /// the case's bytes, or the line to print instead.
 func typed(
@@ -142,7 +151,7 @@ func typed(
 ) -> String {
     let parts = line.split(separator: " ", omittingEmptySubsequences: false)
     guard parts.count == 3 else { return "crash bad line" }
-    switch suites[String(parts[0])] {
+    switch suite(String(parts[0]), suites) {
     case nil: return "crash no schema \(parts[0])"
     case .failure(let error)?: return "err $ - the schema is rejected: \(error)"
     case .success(let schema)?:

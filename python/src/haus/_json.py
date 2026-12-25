@@ -15,16 +15,17 @@ import binascii
 import codecs
 import json
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Final, Never, TypeAlias, TypeVar
+from itertools import islice
+from typing import Any, Final, Never, TypeAlias, TypeVar, cast
 
 from ._error_codes import ErrorCode
 from ._errors import UNPAIRED_SURROGATE, HausJsonError, PathKey, unpaired_surrogate
 from ._number import number_limit_issue
 from ._parser import Limits
 from ._scan import NORMALIZED_NUMBER, TAG, quote_for_message
-from ._stream import Readable
+from ._stream import Readable, chunks_of
 from ._value import (
     Array,
     Bytes,
@@ -416,7 +417,7 @@ def _string(s: str) -> str:
 
 
 # ── haus values without a schema (§16.1, §16.2) ─────────────
-# Loops rather than comprehensions: one Python frame per level of nesting.
+# With stacks of their own, not Python's: any nesting within the limits, wherever they are called from.
 
 _TRUE, _FALSE, _NONE = Variant("True"), Variant("False"), Variant("None")
 _HEX_BYTES = re.compile(r"(?:[0-9a-f]{2})*+")
@@ -424,42 +425,124 @@ _VERSION: Final = JsonNumber("1")
 """The version of self-describing JSON, `_haus` in its envelope (§16.2)."""
 
 
-def imported(
-    j: Json, limits: Limits, max_depth: int | None = None, depth: int = 0, path: tuple[PathKey, ...] = ()
-) -> Value:
+class _Open:
+    """An array, record or payload being read: its parts left to read, and those read."""
+
+    __slots__ = ("finish", "key", "parts", "path", "read")
+
+    def __init__(
+        self,
+        parts: Iterator[tuple[PathKey, Json]],
+        read: list[Value] | dict[str, Value],
+        finish: Callable[[Any], Value],
+        path: tuple[PathKey, ...] = (),
+    ) -> None:
+        self.parts = parts
+        self.read = read
+        self.finish = finish
+        """The value of the parts read."""
+        self.path = path
+        """The steps from the container before this one to this one's parts, before `key`."""
+        self.key: PathKey = 0
+        """The part being read."""
+
+
+class _Builder:
+    """Builds a haus value from JSON, a container at a time (`start`), its errors with their paths."""
+
+    __slots__ = ("limits", "open", "prefix")
+
+    def __init__(self, limits: Limits, prefix: tuple[PathKey, ...]) -> None:
+        self.limits = limits
+        self.prefix = prefix
+        self.open: list[_Open] = []
+
+    def start(self, j: Json) -> Value | _Open:
+        """The value of `j` if nothing is nested in it, else its container, opened."""
+        raise NotImplementedError
+
+    def fail(self, reason: str, code: ErrorCode, path: tuple[PathKey, ...] = ()) -> Never:
+        """Fails at `path` in the JSON value being read."""
+        steps = [step for x in self.open for step in (*x.path, x.key)]
+        raise HausJsonError(reason, code=code, path=(*self.prefix, *steps, *path))
+
+    def string(self, s: str) -> Value:
+        if (issue := string_length_issue(s, self.limits)) is not None:
+            self.fail(issue[1], issue[0])
+        return string_unchecked(s)
+
+    def build(self, j: Json) -> Value:
+        while True:
+            x = self.start(j)
+            if type(x) is _Open:
+                self.open.append(x)
+            else:
+                value = cast("Value", x)
+                if not self.open:
+                    return value
+                self.add(value)
+            while (part := next((top := self.open[-1]).parts, None)) is None:
+                self.open.pop()
+                value = top.finish(top.read)
+                if not self.open:
+                    return value
+                self.add(value)
+            key, j = part
+            if type(key) is str and (issue := key_length_issue(key, self.limits)) is not None:
+                top = self.open.pop()
+                self.fail(issue[1], issue[0], top.path)
+            top.key = key
+
+    def add(self, value: Value) -> None:
+        top = self.open[-1]
+        if type(top.read) is dict:
+            top.read[cast("str", top.key)] = value
+        else:
+            cast("list[Value]", top.read).append(value)
+
+
+def _array(items: list[Value]) -> Value:
+    return array_unchecked(tuple(items))
+
+
+class _Imported(_Builder):
+    """The JSON import (§16.1)."""
+
+    __slots__ = ("depth",)
+
+    def __init__(self, limits: Limits, prefix: tuple[PathKey, ...], depth: int | None) -> None:
+        super().__init__(limits, prefix)
+        self.depth = depth
+        """How deep the value is in another one: its containers count from here. None: the reader counted them."""
+
+    def start(self, j: Json) -> Value | _Open:
+        match j:
+            case None:
+                return _NONE
+            case True:
+                return _TRUE
+            case False:
+                return _FALSE
+            case str():
+                return self.string(j)
+            case JsonNumber(text):
+                return number_unchecked(text)
+            case list() | dict():
+                if self.depth is not None and self.depth + len(self.open) >= self.limits.max_depth:
+                    self.fail(f"nesting deeper than {self.limits.max_depth} levels", "nesting-too-deep")
+                if isinstance(j, list):
+                    return _Open(enumerate(j), [], _array)
+                return _Open(iter(j.items()), {}, record_unchecked)
+
+
+def imported(j: Json, limits: Limits, depth: int | None = None, path: tuple[PathKey, ...] = ()) -> Value:
     """Any JSON as a haus value, the JSON import (§16.1): objects are records, `null` is `None`.
 
     Nothing in the data is special: `{"_tag": "A"}` is a record. Strings and keys are checked against
-    `limits` (`HausJsonError` with the path). With `max_depth`, a container at `depth` or deeper is an
-    error too; without it, the reader has limited the nesting already.
+    `limits` (`HausJsonError` with the path, after `path`). With `depth`, the levels `j` is in already,
+    its nesting is checked too; without it, the reader has limited it.
     """
-    if isinstance(j, list | dict) and max_depth is not None and depth >= max_depth:
-        raise HausJsonError(f"nesting deeper than {max_depth} levels", code="nesting-too-deep", path=path)
-    match j:
-        case None:
-            return _NONE
-        case True:
-            return _TRUE
-        case False:
-            return _FALSE
-        case str():
-            if (issue := string_length_issue(j, limits)) is not None:
-                raise HausJsonError(issue[1], code=issue[0], path=path)
-            return string_unchecked(j)
-        case JsonNumber(text):
-            return number_unchecked(text)
-        case list():
-            items: list[Value] = []
-            for i, x in enumerate(j):
-                items.append(imported(x, limits, max_depth, depth + 1, (*path, i)))
-            return array_unchecked(tuple(items))
-        case dict():
-            fields: dict[str, Value] = {}
-            for k, x in j.items():
-                if (issue := key_length_issue(k, limits)) is not None:
-                    raise HausJsonError(issue[1], code=issue[0], path=path)
-                fields[k] = imported(x, limits, max_depth, depth + 1, (*path, k))
-            return record_unchecked(fields)
+    return _Imported(limits, path, depth).build(j)
 
 
 def envelope(j: Json) -> Json:
@@ -472,31 +555,42 @@ def self_describing(v: Value) -> Json:
 
     The value must be valid (checked with the `Any` type).
     """
-    match v:
-        case String(s):
-            return s
-        case Number(text):
-            return {"_num": text}
-        case Bytes(data):
-            return {"_bytes": data.hex()}
-        case Array(items):
-            return _self_describing_items(items)
-        case Record(fields):
+    # Each array and object is put in its place when it is met, and filled later.
+    arrays: list[tuple[list[Json], tuple[Value, ...]]] = []
+    records: list[tuple[dict[str, Json], Mapping[str, Value]]] = []
+
+    def form(v: Value) -> Json:
+        if type(v) is String:
+            return v.value
+        if type(v) is Number:
+            return {"_num": v.text}
+        if type(v) is Record:
             out: dict[str, Json] = {}
-            for k, x in fields.items():
-                out[k] = self_describing(x)
+            records.append((out, v.fields))
             return {"_rec": out}
-        case Variant(tag, ()):
-            return {"_tag": tag}
-        case Variant(tag, args):
-            return {"_tag": tag, "_args": _self_describing_items(args)}
+        if type(v) is Array:
+            return array(v.items)
+        if type(v) is Variant:
+            return {"_tag": v.tag, "_args": array(v.args)} if v.args else {"_tag": v.tag}
+        assert type(v) is Bytes
+        return {"_bytes": v.data.hex()}
 
+    def array(items: tuple[Value, ...]) -> list[Json]:
+        out: list[Json] = []
+        arrays.append((out, items))
+        return out
 
-def _self_describing_items(items: tuple[Value, ...]) -> list[Json]:
-    out: list[Json] = []
-    for x in items:
-        out.append(self_describing(x))
-    return out
+    whole = form(v)
+    while arrays or records:
+        while arrays:
+            values, items = arrays.pop()
+            for x in items:
+                values.append(form(x))
+        while records:
+            members, fields = records.pop()
+            for k, x in fields.items():
+                members[k] = form(x)
+    return whole
 
 
 def from_envelope(j: Json, limits: Limits, prefix: tuple[PathKey, ...] = ()) -> Value:
@@ -506,14 +600,14 @@ def from_envelope(j: Json, limits: Limits, prefix: tuple[PathKey, ...] = ()) -> 
     """
     reader = _SelfDescribing(limits, prefix)
     if not isinstance(j, dict) or len(j) != 2 or "_haus" not in j or "_value" not in j:
-        reader.fail(f'expected the envelope {{"_haus": 1, "_value": …}}, found {describe(j)}', ())
+        reader.fail(f'expected the envelope {{"_haus": 1, "_value": …}}, found {describe(j)}')
     if j["_haus"] != _VERSION:
         reader.fail(
             f"expected version 1 of self-describing JSON in '_haus', found {describe(j['_haus'])}",
-            ("_haus",),
             "haus-json-version",
+            ("_haus",),
         )
-    return reader.value(j["_value"], 0, ("_value",))
+    return from_self_describing(j["_value"], limits, 0, (*prefix, "_value"))
 
 
 def from_self_describing(j: Json, limits: Limits, depth: int = 0, path: tuple[PathKey, ...] = ()) -> Value:
@@ -521,107 +615,114 @@ def from_self_describing(j: Json, limits: Limits, depth: int = 0, path: tuple[Pa
 
     Raises `HausJsonError` with the path (after `path`).
     """
-    return _SelfDescribing(limits, path).value(j, depth, ())
+    return _SelfDescribing(limits, path, depth).build(j)
 
 
-class _SelfDescribing:
-    __slots__ = ("limits", "prefix")
+class _SelfDescribing(_Builder):
+    """The self-describing form (§16.2), without the envelope."""
 
-    def __init__(self, limits: Limits, prefix: tuple[PathKey, ...]) -> None:
-        self.limits = limits
-        self.prefix = prefix
+    __slots__ = ("depth",)
 
-    def fail(self, reason: str, path: tuple[PathKey, ...], code: ErrorCode = "haus-json-form") -> Never:
-        raise HausJsonError(reason, code=code, path=(*self.prefix, *path))
+    def __init__(self, limits: Limits, prefix: tuple[PathKey, ...], depth: int = 0) -> None:
+        super().__init__(limits, prefix)
+        self.depth = depth
 
-    def deeper(self, depth: int, path: tuple[PathKey, ...]) -> int:
+    def fail(self, reason: str, code: ErrorCode = "haus-json-form", path: tuple[PathKey, ...] = ()) -> Never:
+        super().fail(reason, code, path)
+
+    def deeper(self, path: tuple[PathKey, ...] = ()) -> None:
         """Into a container (record, array or payload): one more level, at most `max_depth`."""
-        if depth >= self.limits.max_depth:
-            self.fail(f"nesting deeper than {self.limits.max_depth} levels", path, "nesting-too-deep")
-        return depth + 1
+        if self.depth + len(self.open) >= self.limits.max_depth:
+            self.fail(f"nesting deeper than {self.limits.max_depth} levels", "nesting-too-deep", path)
 
-    def value(self, j: Json, depth: int, path: tuple[PathKey, ...]) -> Value:
+    def start(self, j: Json) -> Value | _Open:
+        """A string, an array, `{"_rec": …}`, `{"_num": …}`, `{"_bytes": …}`, `{"_tag": …}` or
+        `{"_tag": …, "_args": […]}`."""
         match j:
             case str():
-                if (issue := string_length_issue(j, self.limits)) is not None:
-                    self.fail(issue[1], path, issue[0])
-                return string_unchecked(j)
+                return self.string(j)
             case list():
-                return array_unchecked(self.items(j, self.deeper(depth, path), path))
+                self.deeper()
+                return _Open(enumerate(j), [], _array)
             case dict():
-                return self.object(j, depth, path)
+                return self.object(j)
             case _:
-                self.fail(f"expected the self-describing form of a haus value, found {describe(j)}", path)
+                self.fail(f"expected the self-describing form of a haus value, found {describe(j)}")
 
-    def object(self, j: dict[str, Json], depth: int, path: tuple[PathKey, ...]) -> Value:
-        """`{"_rec": …}`, `{"_num": …}`, `{"_bytes": …}`, `{"_tag": …}` or `{"_tag": …, "_args": […]}`."""
+    def object(self, j: dict[str, Json]) -> Value | _Open:
         match j:
             case {"_rec": fields} if len(j) == 1:
-                return self.record(fields, depth, path)
+                return self.record(fields, record_unchecked, ())
             case {"_num": text} if len(j) == 1:
                 if not isinstance(text, str) or not NORMALIZED_NUMBER.fullmatch(text):
-                    self.fail("expected a normalized number literal in '_num'", (*path, "_num"), "haus-json-number")
+                    self.fail("expected a normalized number literal in '_num'", "haus-json-number", ("_num",))
                 if (issue := number_limit_issue(text, self.limits)) is not None:
-                    self.fail(issue[1], (*path, "_num"), issue[0])
+                    self.fail(issue[1], issue[0], ("_num",))
                 return number_unchecked(text)
             case {"_bytes": digits} if len(j) == 1:
                 if not isinstance(digits, str) or not _HEX_BYTES.fullmatch(digits):
-                    self.fail(
-                        "expected two lowercase hex digits per byte in '_bytes'", (*path, "_bytes"), "haus-json-bytes"
-                    )
+                    self.fail("expected two lowercase hex digits per byte in '_bytes'", "haus-json-bytes", ("_bytes",))
                 if len(digits) > self.limits.max_string_length:
                     limit = self.limits.max_string_length
-                    self.fail(f"byte string longer than {limit} characters", (*path, "_bytes"), "string-too-long")
+                    self.fail(f"byte string longer than {limit} characters", "string-too-long", ("_bytes",))
                 return bytes_unchecked(bytes.fromhex(digits))
             case {"_tag": tag} if len(j) == 1:
-                return variant_unchecked(self.tag(tag, path))
+                return variant_unchecked(self.tag(tag))
             case {"_tag": tag, "_args": args} if len(j) == 2:
-                return self.variant(self.tag(tag, path), args, depth, path)
+                return self.variant(self.tag(tag), args)
             case _:
-                self.fail(f"expected the self-describing form of a haus value, found {describe(j)}", path)
+                self.fail(f"expected the self-describing form of a haus value, found {describe(j)}")
 
-    def variant(self, tag: str, args: Json, depth: int, path: tuple[PathKey, ...]) -> Variant:
-        """A tag with its `_args` at `path` (the variant's object)."""
-        args_path = (*path, "_args")
+    def variant(self, tag: str, args: Json) -> _Open:
+        """A tag with its `_args`."""
         if not isinstance(args, list) or not args:
-            self.fail("'_args' must be a non-empty array (a tag without arguments has no '_args')", args_path)
+            reason = "'_args' must be a non-empty array (a tag without arguments has no '_args')"
+            self.fail(reason, path=("_args",))
         match args:
             case [dict() as only] if len(only) == 1 and "_rec" in only:
                 # `Tag { … }` is one level, as in the parser.
-                return variant_unchecked(tag, (self.record(only["_rec"], depth, (*args_path, 0)),))
+                return self.record(
+                    only["_rec"], lambda out: variant_unchecked(tag, (record_unchecked(out),)), ("_args", 0)
+                )
             case _:
-                return variant_unchecked(tag, self.items(args, self.deeper(depth, path), args_path))
+                self.deeper()
+                return _Open(enumerate(args), [], lambda out: variant_unchecked(tag, tuple(out)), ("_args",))
 
-    def items(self, items: list[Json], depth: int, path: tuple[PathKey, ...]) -> tuple[Value, ...]:
-        out: list[Value] = []
-        for i, x in enumerate(items):
-            out.append(self.value(x, depth, (*path, i)))
-        return tuple(out)
-
-    def record(self, fields: Json, depth: int, path: tuple[PathKey, ...]) -> Record:
+    def record(self, fields: Json, finish: Callable[[dict[str, Value]], Value], path: tuple[PathKey, ...]) -> _Open:
         if not isinstance(fields, dict):
-            self.fail(f"expected the fields of a record (an object), found {describe(fields)}", (*path, "_rec"))
-        d = self.deeper(depth, path)
-        out: dict[str, Value] = {}
-        for k, x in fields.items():
-            if (issue := key_length_issue(k, self.limits)) is not None:
-                self.fail(issue[1], (*path, "_rec"), issue[0])
-            out[k] = self.value(x, d, (*path, "_rec", k))
-        return record_unchecked(out)
+            reason = f"expected the fields of a record (an object), found {describe(fields)}"
+            self.fail(reason, path=(*path, "_rec"))
+        self.deeper(path)
+        return _Open(iter(fields.items()), {}, finish, (*path, "_rec"))
 
-    def tag(self, tag: Json, path: tuple[PathKey, ...]) -> str:
+    def tag(self, tag: Json) -> str:
         if not isinstance(tag, str) or not TAG.fullmatch(tag):
-            self.fail(f"expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found {describe(tag)}", path, "invalid-tag")
+            self.fail(f"expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found {describe(tag)}", "invalid-tag")
         if len(tag) > self.limits.max_string_length:
-            self.fail(f"tag longer than {self.limits.max_string_length} characters", path, "tag-too-long")
+            self.fail(f"tag longer than {self.limits.max_string_length} characters", "tag-too-long")
         return tag
 
 
-def self_describing_arguments(
-    tag: str, args: Json, limits: Limits, depth: int, path: tuple[PathKey, ...] = ()
-) -> Variant:
-    """`tag` with the self-describing arguments `args` (no envelope), as the `_args` of the object at `path`."""
-    return _SelfDescribing(limits, path).variant(tag, args, depth, ())
+def self_describing_arguments(tag: str, args: Json, limits: Limits, depth: int) -> Variant:
+    """`tag` with the self-describing arguments `args` (no envelope), as the `_args` of an object."""
+    return cast("Variant", from_self_describing({"_tag": tag, "_args": args}, limits, depth))
+
+
+def describe_kind(j: Json) -> str:
+    """What `describe` says without anything of the value itself."""
+    match j:
+        case None:
+            return "null"
+        case bool():
+            return "a boolean"
+        case str():
+            return "a string"
+        case JsonNumber():
+            return "a number"
+        case list():
+            return "an array"
+        case dict():
+            return "an object"
 
 
 def describe(j: Json) -> str:
@@ -632,13 +733,14 @@ def describe(j: Json) -> str:
         case bool():
             return "true" if j else "false"
         case str():
-            return f"string {_string(j if len(j) <= 30 else j[:30] + '…')}"
+            return f'string "{quote_for_message(j, 31)}"'
         case JsonNumber(text):
-            return f"number {text if len(text) <= 30 else text[:30] + '…'}"
+            return f"number {quote_for_message(text, 31)}"
         case list():
             return "an array"
         case dict():
-            return "an object" if not j else f"an object with {', '.join(_string(k) for k in list(j)[:3])}"
+            keys = ", ".join(f'"{quote_for_message(k)}"' for k in islice(j, 3))
+            return f"an object with {keys}" if keys else "an object"
 
 
 # ── base64 (RFC 4648 §4, with padding) ───────────────────────
@@ -663,8 +765,6 @@ def to_base64(data: bytes) -> str:
 
 # ── JSON Lines ───────────────────────────────────────────────
 
-_CHUNK_SIZE = 64 * 1024
-
 
 def json_lines(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterator[str]:
     """The lines of JSON Lines, without their line feeds, from a text, a file or chunks split anywhere.
@@ -675,11 +775,12 @@ def json_lines(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterat
     decoder = codecs.getincrementaldecoder("utf-8")("strict")
     pending = ""
     line = 1
-    for chunk in _chunks(source):
+    for chunk in [source] if isinstance(source, str | bytes) else chunks_of(source):
+        valid = True
         try:
             text = decoder.decode(chunk) if isinstance(chunk, bytes) else chunk
-        except UnicodeDecodeError:
-            raise HausJsonError("invalid UTF-8", code="invalid-utf8", line=line, column=len(pending) + 1) from None
+        except UnicodeDecodeError as e:  # raised after the lines before it
+            text, valid = e.object[: e.start].decode("utf-8"), False
         start = 0
         while (end := text.find("\n", start)) >= 0:
             yield pending + text[start:end]
@@ -687,6 +788,8 @@ def json_lines(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterat
             start = end + 1
             line += 1
         pending += text[start:]
+        if not valid:
+            raise HausJsonError("invalid UTF-8", code="invalid-utf8", line=line, column=len(pending) + 1)
     try:
         pending += decoder.decode(b"", final=True)
     except UnicodeDecodeError:
@@ -695,16 +798,6 @@ def json_lines(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterat
         ) from None
     if pending:
         yield pending
-
-
-def _chunks(source: str | bytes | Readable | Iterable[str | bytes]) -> Iterator[str | bytes]:
-    if isinstance(source, str | bytes):
-        yield source
-    elif isinstance(source, Readable):
-        while chunk := source.read(_CHUNK_SIZE):
-            yield chunk
-    else:
-        yield from source
 
 
 def read_lines(

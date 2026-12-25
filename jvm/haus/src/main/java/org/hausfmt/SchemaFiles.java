@@ -30,9 +30,11 @@ import java.nio.file.attribute.BasicFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.jar.JarEntry;
@@ -80,9 +82,11 @@ import java.util.jar.JarEntry;
  * before anything is looked at. Messages show paths relative to the root ({@code ../vendor/x} for
  * a package outside it).
  *
- * <p>An instance is the files one schema reads, each once, by real path: a file needed in two
- * roles is read once, and every use sees the same bytes. Each use keeps its own checks: a
- * package's files are never read through a link, and each kind of file has its own size limit.
+ * <p>An instance is the files one schema reads, each once, by real path, so that every import of a
+ * file sees the same text: the entry file, its package's manifest if it is a package's schema, and
+ * at most {@link #MAX_FILES} schema files with the entry file, whose limit is checked before one is
+ * opened. Each directory is listed once too: every name looked up in it is checked against the
+ * same list.
  *
  * <p>Paths are strings: real paths (absolute, every link resolved) where the comments say so. A
  * package given as classpath resources that aren't files on disk (in a jar) has the URL of its
@@ -158,11 +162,6 @@ final class SchemaFiles {
     static Opened read(byte[] bytes, int limit) {
       return bytes.length > limit ? tooLarge(bytes.length) : new Opened(State.OPENED, bytes, bytes.length, null);
     }
-
-    /** The file read for one use, as another use with its own limit sees it. */
-    Opened within(Kind kind) {
-      return state == State.OPENED && bytes.length > kind.limit ? tooLarge(bytes.length) : this;
-    }
   }
 
   /**
@@ -233,8 +232,10 @@ final class SchemaFiles {
     static final Version NONE = new Version(null, false);
   }
 
-  /** The files read, by real path (or URL). */
-  private final Map<String, Opened> opened = new HashMap<>();
+  /** The schema files outside packages opened, by real path: a {@link Source}, or the {@link HausException} opening it gave. */
+  private final Map<String, Object> schemas = new HashMap<>();
+  /** The names each directory lists, by its path; empty for one that can't be listed. */
+  private final Map<Path, Optional<Set<String>>> listings = new HashMap<>();
   /** The packages whose schema.haus has been read, by its path: they import no files. */
   private final Map<String, FoundPackage> packageSchemas = new HashMap<>();
   /** How messages name the paths of packages of classpath resources in a jar, and of package values. */
@@ -393,33 +394,12 @@ final class SchemaFiles {
     }
   }
 
-  /** The cached read of the file at path, for a use of the kind, and the real path it is cached by. */
-  private record Keyed(String key, Opened file) {}
-
   /**
-   * Reads the file at path as {@code kind} says, once per real path. A package's file is found
-   * only if its directory lists its name with that spelling.
+   * Reads the file at path as {@code kind} says. A package's file is found only if its directory
+   * lists its name with that spelling.
    */
-  private Keyed open(String path, Kind kind) {
-    if (kind != Kind.SCHEMA && !listed(path)) {
-      return new Keyed(path, Opened.MISSING);
-    }
-    try {
-      if (Files.readAttributes(Paths.get(path), BasicFileAttributes.class, NOFOLLOW).isSymbolicLink()) {
-        // Not cached: its target, read in another role at its own real path, may be readable.
-        return new Keyed(path, Opened.NOT_REGULAR);
-      }
-    } catch (NoSuchFileException | InvalidPathException e) {
-      return new Keyed(path, Opened.MISSING);
-    } catch (IOException e) {
-      // Read below, which says why it fails.
-    }
-    Opened r = opened.get(path);
-    if (r == null) {
-      r = readFile(path, Math.max(MAX_FILE, MAX_MANIFEST));
-      opened.put(path, r);
-    }
-    return new Keyed(path, r.within(kind));
+  private static Opened open(String path, Kind kind) {
+    return kind == Kind.SCHEMA || listed(path) ? readFile(path, kind.limit) : Opened.MISSING;
   }
 
   /**
@@ -544,7 +524,7 @@ final class SchemaFiles {
    * {@code missingWhy} says why a missing one is missing.
    */
   private String schemaText(String path, Kind kind, Supplier<String> missingWhy) {
-    return schemaText(open(path, kind).file(), path, kind, missingWhy);
+    return schemaText(open(path, kind), path, kind, missingWhy);
   }
 
   String schemaText(Opened r, String path, Kind kind, Supplier<String> missingWhy) {
@@ -587,7 +567,8 @@ final class SchemaFiles {
    * names stay inside the root, checked on the text before anything is looked at ({@code
    * import-outside-root}); the walk down the names, each listed with that spelling and none a
    * symbolic link ({@code import-not-found}); a target outside a package's directory ({@code
-   * package-path}); then the file, regular and within its limit.
+   * package-path}); then the file, regular and within its limit. A file that would be one more
+   * than {@link #MAX_FILES} is {@code too-many-files} when it would be opened, and isn't.
    */
   Source openRelative(String module, String from) {
     if (from == null) {
@@ -624,10 +605,31 @@ final class SchemaFiles {
       throw outsideRoot(shown(module) + " goes above the build's root directory; nothing there is looked at");
     }
     int first = (int) names.stream().takeWhile(n -> n.equals(".") || n.equals("..")).count();
-    String path = walkByHandle(top, names.subList(first, names.size()));
+    return walkByHandle(top, names.subList(first, names.size()));
+  }
+
+  /**
+   * The schema file at path, the end of a relative import's walk: checked to be in no package's
+   * directory, then opened by {@code read}, once for all its imports.
+   */
+  private Source schemaAt(String path, Supplier<Opened> read) {
     checkOutsidePackages(path);
-    String text = schemaText(path, Kind.SCHEMA, () -> "file not found: " + show(path));
-    return new Source(path, text, null);
+    Object r = schemas.get(path);
+    if (r == null) {
+      if (schemas.size() >= MAX_FILES) {
+        throw HausException.of(ErrorCode.TOO_MANY_FILES, "more than " + MAX_FILES + " schema files are imported");
+      }
+      try {
+        r = new Source(path, schemaText(read.get(), path, Kind.SCHEMA, () -> "file not found: " + show(path)), null);
+      } catch (HausException e) {
+        r = e;
+      }
+      schemas.put(path, r);
+    }
+    if (r instanceof HausException e) {
+      throw e;
+    }
+    return (Source) r;
   }
 
   /**
@@ -665,19 +667,19 @@ final class SchemaFiles {
    * without following it); each name but the last a directory. A directory that can't be listed
    * can't show how a name is spelled. Nothing behind a link is looked at, and a message about one
    * doesn't say where it points. The path reached has no links; what its last name is (a regular
-   * file or not) is checked when it is opened.
+   * file or not) is checked when it is opened ({@link #schemaAt}), in its directory's handle.
    */
-  private String walkByHandle(Path dir, List<String> names) {
+  private Source walkByHandle(Path dir, List<String> names) {
     DirectoryStream<Path> start;
     try {
       start = Files.newDirectoryStream(dir);
     } catch (IOException | InvalidPathException e) {
-      return walkNames(dir, names).toString(); // says why
+      return walkByPath(dir, names); // says why
     }
     if (!(start instanceof SecureDirectoryStream<Path> sds)) {
       // No openat on this platform (Windows): names checked by path, the file opened by its path.
       closeQuietly(start);
-      return walkNames(dir, names).toString();
+      return walkByPath(dir, names);
     }
     String target;
     try {
@@ -694,32 +696,15 @@ final class SchemaFiles {
         Path rel = at.getFileSystem().getPath(name);
         Path p = at.resolve(name);
         // Listed through the handle: the directory opened, not one put at its path since.
-        boolean listed = false;
-        try {
-          for (Path e : cur) {
-            if (e.getFileName().toString().equals(name)) {
-              listed = true;
-              break;
-            }
-          }
-        } catch (DirectoryIteratorException e) {
-          throw notFound("file not found: " + target + " (" + show(at.toString()) + " can't be listed, so how "
-              + Quoting.forMessage(name) + " is spelled can't be checked)");
-        }
-        if (!listed) {
-          throw notFound("file not found: " + target + " (no " + Quoting.forMessage(name)
-              + " in its directory: names are spelled as the directory lists them)");
-        }
+        SecureDirectoryStream<Path> here = cur;
+        checkListed(listings.computeIfAbsent(at, d -> namesIn(here)), at, name, target);
         BasicFileAttributes a = attributesIn(cur, rel, target, p);
         if (isLink(a)) {
           throw notFound(show(p.toString())
               + " is a symbolic link: a relative import follows no link, and nothing behind it is read");
         }
         if (i == names.size() - 1) {
-          // The file, opened in its directory's handle; read once, by its path, as open() would.
-          SecureDirectoryStream<Path> here = cur;
-          opened.computeIfAbsent(p.toString(), k -> readIn(here, rel, a));
-          return p.toString();
+          return schemaAt(p.toString(), () -> readIn(here, rel, a));
         }
         if (!a.isDirectory()) {
           throw notFound("file not found: " + target + " (" + show(p.toString()) + " is not a directory)");
@@ -760,7 +745,7 @@ final class SchemaFiles {
     if (!before.isRegularFile()) {
       return Opened.NOT_REGULAR;
     }
-    int limit = Math.max(MAX_FILE, MAX_MANIFEST);
+    int limit = Kind.SCHEMA.limit;
     try (SeekableByteChannel channel = dir.newByteChannel(rel, READ_NOFOLLOW)) {
       Object key = before.fileKey();
       if (key != null) {
@@ -792,7 +777,8 @@ final class SchemaFiles {
     }
   }
 
-  private Path walkNames(Path dir, List<String> names) {
+  /** {@link #walkByHandle} where a directory can't be opened as a handle: each name checked, and the file opened, by its path. */
+  private Source walkByPath(Path dir, List<String> names) {
     // The file the import names, for messages.
     String target;
     try {
@@ -804,15 +790,7 @@ final class SchemaFiles {
     for (int i = 0; i < names.size(); i++) {
       String name = names.get(i);
       Path p = at.resolve(name);
-      Boolean listed = lists(at, name);
-      if (listed == null) {
-        throw notFound("file not found: " + target + " (" + show(at.toString()) + " can't be listed, so how "
-            + Quoting.forMessage(name) + " is spelled can't be checked)");
-      }
-      if (!listed) {
-        throw notFound("file not found: " + target + " (no " + Quoting.forMessage(name)
-            + " in its directory: names are spelled as the directory lists them)");
-      }
+      checkListed(listing(at), at, name, target);
       BasicFileAttributes a;
       try {
         a = Files.readAttributes(p, BasicFileAttributes.class, NOFOLLOW);
@@ -828,7 +806,20 @@ final class SchemaFiles {
       }
       at = p;
     }
-    return at;
+    String path = at.toString();
+    return schemaAt(path, () -> readFile(path, Kind.SCHEMA.limit));
+  }
+
+  /** Checks that the directory dir, which lists {@code names}, has {@code name} spelled so ({@code target} is the import's file). */
+  private void checkListed(Optional<Set<String>> names, Path dir, String name, String target) {
+    if (names.isEmpty()) {
+      throw notFound("file not found: " + target + " (" + show(dir.toString()) + " can't be listed, so how "
+          + Quoting.forMessage(name) + " is spelled can't be checked)");
+    }
+    if (!names.get().contains(name)) {
+      throw notFound("file not found: " + target + " (no " + Quoting.forMessage(name)
+          + " in its directory: names are spelled as the directory lists them)");
+    }
   }
 
   /**
@@ -840,21 +831,26 @@ final class SchemaFiles {
     return a.isSymbolicLink() || a.isDirectory() && a.isOther();
   }
 
-  /**
-   * Whether dir lists name with that spelling, also on file systems that ignore case; null if dir
-   * can't be listed.
-   */
-  private static Boolean lists(Path dir, String name) {
-    try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir)) {
-      for (Path e : entries) {
-        if (e.getFileName().toString().equals(name)) {
-          return true;
-        }
+  /** The names dir lists, as it spells them, also on file systems that ignore case; empty if it can't be listed. */
+  private Optional<Set<String>> listing(Path dir) {
+    return listings.computeIfAbsent(dir, d -> {
+      try (DirectoryStream<Path> entries = Files.newDirectoryStream(d)) {
+        return namesIn(entries);
+      } catch (IOException e) {
+        return Optional.empty();
       }
-      return false;
-    } catch (IOException | DirectoryIteratorException e) {
-      return null;
+    });
+  }
+
+  /** The names an open directory lists; empty if it can't be listed. */
+  private static Optional<Set<String>> namesIn(DirectoryStream<Path> entries) {
+    Set<String> names = new HashSet<>();
+    try {
+      entries.forEach(e -> names.add(e.getFileName().toString()));
+    } catch (DirectoryIteratorException e) {
+      return Optional.empty();
     }
+    return Optional.of(names);
   }
 
   /**
@@ -867,12 +863,12 @@ final class SchemaFiles {
   private void checkOutsidePackages(String path) {
     Path rootPath = Paths.get(root);
     for (Path d = Paths.get(path).getParent(); d != null && d.startsWith(rootPath); d = d.getParent()) {
-      Boolean pkg = lists(d, MANIFEST_FILE);
-      if (pkg == null) {
+      Optional<Set<String>> names = listing(d);
+      if (names.isEmpty()) {
         throw notFound("whether " + show(d.toString()) + " is a package's directory can't be checked (it can't be listed); "
             + show(path) + " is not read");
       }
-      if (pkg) {
+      if (names.get().contains(MANIFEST_FILE)) {
         throw HausException.of(ErrorCode.PACKAGE_PATH, "the file is in the package directory " + show(d.toString())
             + ": import the package by its name");
       }
@@ -991,7 +987,9 @@ final class SchemaFiles {
     }
     Kind kind = isPackageSchema(resolved) ? Kind.PACKAGE_SCHEMA : Kind.SCHEMA;
     try {
-      return new String[] {resolved, schemaText(resolved, kind, () -> "file not found: " + show(resolved))};
+      String text = schemaText(resolved, kind, () -> "file not found: " + show(resolved));
+      schemas.put(resolved, new Source(resolved, text, null));
+      return new String[] {resolved, text};
     } catch (HausException e) {
       throw inFile(e);
     }
@@ -1022,7 +1020,7 @@ final class SchemaFiles {
         return null;
       }
       String dir = parent(path);
-      pkg = manifestOf(dir, show(dir), open(join(dir, MANIFEST_FILE), Kind.MANIFEST).file());
+      pkg = manifestOf(dir, show(dir), open(join(dir, MANIFEST_FILE), Kind.MANIFEST));
     }
     if (pkg != null) {
       packageSchemas.put(path, pkg);

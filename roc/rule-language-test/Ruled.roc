@@ -246,6 +246,68 @@ Ruled := [].{
 	rule_item : Value -> Try({}, Str)
 	rule_item = |v| Rules.check(rules, 3, v)
 
+	## A rule on a value that holds a secret.
+	##
+	## haus type `./ruled#Login`.
+	Login := [Login(Str, Secret(Str))]
+
+	decode_login : Value -> Try(Login, Decode.Error)
+	decode_login = |v| Decode.within_depth(v, read_value_login)
+
+	read_value_login : Value -> Try(Login, Decode.Error)
+	read_value_login = |v| Decode.ruled(read_shape_login(v)?, "./ruled#Login", rule_login, encode_shape_login)
+
+	encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_login = |v, e| Encode.ruled(encode_shape_login(v, e), "./ruled#Login", rule_login)
+
+	from_json_login : JsonValue -> Try(Login, Decode.Error)
+	from_json_login = |j| FromJson.within_depth(j, read_json_login, encode_login)
+
+	read_json_login : JsonValue -> Try(Login, Decode.Error)
+	read_json_login = |j| Decode.ruled(read_json_shape_login(j)?, "./ruled#Login", rule_login, encode_shape_login)
+
+	to_json_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_login = |v, e| {
+		_ = encode_login(v, e)?
+		to_json_shape_login(v, e)
+	}
+
+	## The shape of `Login` alone, without its rule: what `read_value_login` decodes before it checks the rule.
+	read_shape_login : Value -> Try(Login, Decode.Error)
+	read_shape_login = |v| match v.view() {
+		Tag("Login", [a0, a1]) => Ok(Login(Decode.arg("Login", 0, a0, Decode.str)?, Decode.arg("Login", 1, a1, |x5| Decode.secret(x5, "Secret String", Decode.str))?))
+		Tag("Login", _) => Decode.arity("Login", 2)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Login"])
+		_ => Decode.expected("a variant (Login)", v)
+	}
+
+	## `encode_login` without the rule: the value whose shape the rule checks.
+	encode_shape_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_login = |v, e| match v {
+		Login(a0, a1) => Encode.tagged_args("Login", e, [|e6| Encode.str(a0, e6), |e7| Encode.secret(a1, "Secret String", e7, Encode.str)])
+	}
+
+	read_json_shape_login : JsonValue -> Try(Login, Decode.Error)
+	read_json_shape_login = |j| {
+		(tag, ms) = FromJson.variant(j, "Login")?
+		match tag {
+			"Login" => match FromJson.args(ms, 2)? {
+				[a0, a1] => Ok(Login(FromJson.arg(2, 0, a0, FromJson.str)?, FromJson.arg(2, 1, a1, |y5| FromJson.secret(y5, "Secret String", FromJson.str))?))
+				_ => FromJson.arity("Login", 2)
+			}
+			_ => Decode.unknown_tag(tag, ["Login"])
+		}
+	}
+
+	to_json_shape_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_shape_login = |v, e| match v {
+		Login(a0, a1) => ToJson.tagged_args("Login", e, [|e6| ToJson.str(a0, e6), |e7| ToJson.secret(a1, "Secret String", e7, ToJson.str)])
+	}
+
+	## The rule of `./ruled#Login` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
+	rule_login : Value -> Try({}, Str)
+	rule_login = |v| Rules.check(rules, 4, v)
+
 	## haus type `./ruled#Count`.
 	Count : Pos
 
@@ -276,11 +338,11 @@ Ruled := [].{
 	read_value_order : Value -> Try(Order, Decode.Error)
 	read_value_order = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ items: Decode.field(fs, "items", |x5| Decode.list(x5, read_value_item))?, code: Decode.field(fs, "code", read_value_code)?, total: Decode.field(fs, "total", read_value_count)?, pin: Decode.optional_field(fs, "pin", |x6| Decode.secret(x6, "Secret Pos", read_value_pos))? })
+		Ok({ items: Decode.field(fs, "items", |x8| Decode.list(x8, read_value_item))?, code: Decode.field(fs, "code", read_value_code)?, total: Decode.field(fs, "total", read_value_count)?, pin: Decode.optional_field(fs, "pin", |x9| Decode.secret(x9, "Secret Pos", read_value_pos))? })
 	}
 
 	encode_order : Order, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_order = |v, e| Encode.record(e, [("items", Present(|e7| Encode.list(v.items, e7, encode_item))), ("code", Encode.required(v.code, encode_code)), ("total", Encode.required(v.total, encode_count)), ("pin", Encode.optional(v.pin, |x8, e8| Encode.secret(x8, "Secret Pos", e8, encode_pos)))])
+	encode_order = |v, e| Encode.record(e, [("items", Present(|e10| Encode.list(v.items, e10, encode_item))), ("code", Encode.required(v.code, encode_code)), ("total", Encode.required(v.total, encode_count)), ("pin", Encode.optional(v.pin, |x11, e11| Encode.secret(x11, "Secret Pos", e11, encode_pos)))])
 
 	from_json_order : JsonValue -> Try(Order, Decode.Error)
 	from_json_order = |j| FromJson.within_depth(j, read_json_order, encode_order)
@@ -288,15 +350,15 @@ Ruled := [].{
 	read_json_order : JsonValue -> Try(Order, Decode.Error)
 	read_json_order = |j| {
 		fs = FromJson.object(j, "Order")?
-		Ok({ items: FromJson.field(fs, "items", |y5| FromJson.list(y5, read_json_item))?, code: FromJson.field(fs, "code", read_json_code)?, total: FromJson.field(fs, "total", read_json_count)?, pin: FromJson.optional_field(fs, "pin", |y6| FromJson.secret(y6, "Secret Pos", read_json_pos))? })
+		Ok({ items: FromJson.field(fs, "items", |y8| FromJson.list(y8, read_json_item))?, code: FromJson.field(fs, "code", read_json_code)?, total: FromJson.field(fs, "total", read_json_count)?, pin: FromJson.optional_field(fs, "pin", |y9| FromJson.secret(y9, "Secret Pos", read_json_pos))? })
 	}
 
 	to_json_order : Order, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_order = |v, e| ToJson.object(e, [("items", Present(|e7| ToJson.list(v.items, e7, to_json_item))), ("code", ToJson.required(v.code, to_json_code)), ("total", ToJson.required(v.total, to_json_count)), ("pin", ToJson.optional(v.pin, |y8, e8| ToJson.secret(y8, "Secret Pos", e8, to_json_pos)))])
+	to_json_order = |v, e| ToJson.object(e, [("items", Present(|e10| ToJson.list(v.items, e10, to_json_item))), ("code", ToJson.required(v.code, to_json_code)), ("total", ToJson.required(v.total, to_json_count)), ("pin", ToJson.optional(v.pin, |y11, e11| ToJson.secret(y11, "Secret Pos", e11, to_json_pos)))])
 
 	## The rules of `./ruled`'s types in the rule language (spec/rules.md), compiled by haus-gen.
 	rules : Rules.Program
-	rules = match Rules.load_hex("0104000103506f7301010002010103030000000e04010c6e6f7420706f736974697665000001040001415a01415a01415a040101000102000103000004000000010000000001196e6f74207468726565206361706974616c206c65747465727300000105536d616c6c010100040101030300020831363737373231360e03010a61626f766520325e32340100000001044974656d0101000002010403000700180e0300000000070001415a01415a012d2d0130390130390130390701010200020000010200010301010001040100010106000001050007000000000102010101020102010101020102010101020302000102ce0f01020002000000000101010601126e6f7420612070726f6475637420636f646500000101010404010d0400020e00010e616e206576656e206e756d62657200") {
+	rules = match Rules.load_hex("0105000103506f7301010002010103030000000e04010c6e6f7420706f736974697665000001040001415a01415a01415a040101000102000103000004000000010000000001196e6f74207468726565206361706974616c206c65747465727300000105536d616c6c010100040101030300020831363737373231360e03010a61626f766520325e32340100000001044974656d0101000002010403000700180e0300000000070001415a01415a012d2d0130390130390130390701010200020000010200010301010001040100010106000001050007000000000102010101020102010101020102010101020302000102ce0f01020002000000000101010601126e6f7420612070726f6475637420636f646500000001054c6f67696e0101000001010403000700100e03011061206c6f6e672075736572206e616d6500000101010404010d0400020e00010e616e206576656e206e756d62657200") {
 		Ok(program) => program
 		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}

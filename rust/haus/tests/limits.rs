@@ -188,7 +188,8 @@ fn keys_and_tags_count_against_the_string_limit() {
     assert_eq!(reader.push(b"Abcd,\n{ abcd: 1 },\n").unwrap().len(), 2);
     assert_eq!(reader.push(b"{ abcde: 1 },").unwrap_err().to_string(), "key longer than 4 characters at 3:3");
     let mut reader = Reader::new(options);
-    assert_eq!(reader.push(b"1,\nAbcde,").unwrap_err().to_string(), "tag longer than 4 characters at 2:1");
+    assert_eq!(reader.push(b"1,\n").unwrap().len(), 1);
+    assert_eq!(reader.push(b"Abcde,").unwrap_err().to_string(), "tag longer than 4 characters at 2:1");
 
     // Values built in code with such limits: keys and tags checked where they are built.
     let record = |k: &str| haus::Record::from_fields_with([(k, Value::from(1))], &limits);

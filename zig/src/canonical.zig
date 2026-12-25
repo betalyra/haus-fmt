@@ -73,13 +73,11 @@ pub const Checker = struct {
         const limits = c.options.limits;
         switch (val) {
             .number => |n| if (!number.isNormalized(n)) {
-                var buf: [64]u8 = undefined;
-                return failValue(diag, .@"invalid-number", "{s} is not a normalized number literal", .{errors.quoteText(&buf, n)});
+                return failValue(diag, .@"invalid-number", "{f} is not a normalized number literal", .{errors.quoted(n)});
             },
             .string => |s| if (!v.validUtf8(s)) return failValue(diag, .@"cannot-encode", "a string that isn't UTF-8", .{}),
             .variant => |x| if (!v.isTag(x.tag)) {
-                var buf: [64]u8 = undefined;
-                return failValue(diag, .@"invalid-tag", "{s} is not a tag", .{errors.quoteText(&buf, x.tag)});
+                return failValue(diag, .@"invalid-tag", "{f} is not a tag", .{errors.quoted(x.tag)});
             },
             else => {},
         }
@@ -97,7 +95,7 @@ pub const Checker = struct {
                 },
                 // No more characters than bytes: only a long string is counted.
                 .string => |s| if (s.len > limits.max_string_length and v.countCodePoints(s) > limits.max_string_length) return failValue(diag, .@"string-too-long", "string longer than {d} characters", .{limits.max_string_length}),
-                .bytes => |b| if (2 * @as(u64, b.len) > limits.max_string_length) return failValue(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length}),
+                .bytes => |b| if (b.len > limits.max_string_length / 2) return failValue(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length}),
                 .variant => |x| if (x.tag.len > limits.max_string_length) return failValue(diag, .@"tag-too-long", "tag longer than {d} characters", .{limits.max_string_length}),
                 .array, .record => {},
             }
@@ -143,8 +141,7 @@ pub fn sortedFields(gpa: Allocator, fields: []const Field, diag: ?*Diagnostic) E
     var i: usize = 1;
     while (i < sorted.len) : (i += 1) {
         if (std.mem.eql(u8, sorted[i - 1].key, sorted[i].key)) {
-            var buf: [64]u8 = undefined;
-            return failValue(diag, .@"duplicate-key", "duplicate key {s}", .{errors.quoteText(&buf, sorted[i].key)});
+            return failValue(diag, .@"duplicate-key", "duplicate key {f}", .{errors.quoted(sorted[i].key)});
         }
     }
     return sorted;

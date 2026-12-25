@@ -8,6 +8,7 @@ import haus.Encode
 import haus.ErrorCode
 import haus.JsonValue
 import haus.Rules
+import haus.ToJson
 import haus.Value
 import Geo
 import Ruled
@@ -85,6 +86,19 @@ expect decoded(order("", "EUR", "Pos(0)"), Ruled.decode_order) == "rule-rejected
 # Inside a Secret, the error says nothing of the value (§9.5).
 expect decoded("{ items: [], code: EUR, total: Pos(1), pin: Pos(0) }", Ruled.decode_order) == "invalid-secret at $.pin: not a valid Secret Pos (the value is hidden)"
 expect decoded("{ items: [], code: EUR, total: Pos(1), pin: Pos(7) }", Ruled.decode_order) == "ok"
+
+# A rule on a value with a secret in it: decoding checks it on the whole value, and
+# only a revealing encoder writes the value back.
+expect decoded("Login(\"ada.lovelace\", \"hunter2\")", Ruled.decode_login) == "rule-rejected at $: a long user name (./ruled#Login)"
+expect from_json("{\"_tag\": \"Login\", \"values\": [\"ada\", \"hunter2\"]}", Ruled.from_json_login) == "ok"
+expect {
+	login = Decode.one("Login(\"ada\", \"hunter2\")", Ruled.decode_login)
+	place = |r| r.map_err(|e| "${e.code} at ${ErrorCode.place(e.path)}")
+	login.map_ok(|x| place(Encode.value(x, Ruled.encode_login).map_ok(|v| Encode.to_str(v) ?? ""))) == Ok(Err("cannot-encode at $[1]"))
+		and login.map_ok(|x| place(Encode.value(x, Encode.reveal_secrets(Ruled.encode_login)).map_ok(|v| Encode.to_str(v) ?? ""))) == Ok(Ok("Login(\"ada\", \"hunter2\")"))
+		and login.map_ok(|x| place(ToJson.to_str(x, Ruled.to_json_login))) == Ok(Err("cannot-encode at $[1]"))
+		and login.map_ok(|x| place(ToJson.to_str(x, Encode.reveal_secrets(Ruled.to_json_login)))) == Ok(Ok("{\"_tag\":\"Login\",\"values\":[\"ada\",\"hunter2\"]}"))
+}
 
 # ── encoding ─────────────────────────────────────────────────
 

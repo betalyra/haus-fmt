@@ -16,19 +16,29 @@
 /// code"): a ``HausTag`` is checked when it is built (`invalid-tag`), a
 /// ``HausNumber`` from text too (`invalid-number`), a ``HausRecord`` has no
 /// key twice (`duplicate-key`), and Swift's strings are always Unicode
-/// scalars. So the canonical form, hashing and equality fail for no value;
-/// writers check the limits (spec §7).
+/// scalars. Its containers, ``HausArray``, ``HausRecord`` and
+/// ``HausArguments``, are within the default limits of spec §7 when they are
+/// built: at most 256 levels (`nesting-too-deep`), and at most 64 Mi values
+/// written (`too-many-nodes`), a part that stands in several places counting
+/// in each. So the canonical form, hashing and equality fail for no value,
+/// and their work is bounded by the value written out.
+///
+/// ``array(_:)``, ``record(_:)``, ``variant(_:_:)`` and ``tag(_:_:_:)`` build
+/// them, and throw: data read from elsewhere can be 256 levels deep already,
+/// and then nothing can be put around it. One `try` covers a whole expression:
+///
+/// ```swift
+/// let reply = try HausValue.record(["id": 7, "tags": .array(["a", "b"]), "data": data])
+/// ```
+///
+/// String and integer literals are values. There are no array or dictionary
+/// literals: a literal can't throw, so one that holds data could only stop the
+/// program.
 ///
 /// Equality doesn't recurse, hashing covers the first ``hashedLevels``
-/// levels, and ``description`` is the compact layout, which a value deeper
-/// than ``Limits/maxSupportedDepth`` doesn't have (it shows the error).
-/// Swift releases an enum's payloads itself, once per level of nesting, on
-/// the call stack, and no hook of the type can change that. The parser never
-/// gives values deeper than ``Limits/maxSupportedDepth``, which any stack
-/// holds. A value built in code more than about 1,000 levels deep (`Tag { … }`
-/// on each level, in a debug build; about 2,000 of arrays) overflows a
-/// 512 KiB thread when it is dropped: release it with ``release()``, which
-/// takes a level at a time.
+/// levels, and ``description`` is the compact layout. Swift releases an enum's
+/// payloads itself, once per level of nesting, on the call stack; any stack
+/// holds the levels a value can have.
 ///
 /// ```swift
 /// let order = try parse(#"{ id: 7, status: Shipped { tracking: "DE-4711" } }"#)
@@ -44,12 +54,12 @@ public enum HausValue: Sendable {
     /// A sequence of bytes, written `x"0b34ff"`.
     case bytes([UInt8])
     /// An ordered sequence of values.
-    case array([HausValue])
+    case array(HausArray)
     /// Fields with distinct string keys, in the order they were written.
     case record(HausRecord)
     /// A tag with zero or more arguments: `None`, `Some(1)`, `Circle { r: 1 }`
     /// (one record argument).
-    case variant(HausTag, [HausValue])
+    case variant(HausTag, HausArguments)
     /// The value of a `Secret` type, hidden (spec §15): no value of the
     /// format, but what ``SchemaType/decode(_:limits:)`` gives for a secret.
     /// It shows as `<redacted>` and is given out by ``Secret/reveal()``;
@@ -61,9 +71,31 @@ public enum HausValue: Sendable {
 }
 
 extension HausValue {
-    /// The variant `tag(args…)`: `.tag("None")`, `.tag("Some", 1)`.
-    public static func tag(_ tag: HausTag, _ args: HausValue...) -> HausValue {
-        .variant(tag, args)
+    /// The variant without arguments `tag`: `.tag("None")`.
+    public static func tag(_ tag: HausTag) -> HausValue { .unchecked(tag, []) }
+
+    /// The variant `tag(first, rest…)`: `try .tag("Some", 1)`. It fails with
+    /// `nesting-too-deep` or `too-many-nodes` over the default limits.
+    public static func tag(_ tag: HausTag, _ first: HausValue, _ rest: HausValue...) throws(HausError) -> HausValue {
+        try .variant(tag, [first] + rest)
+    }
+
+    /// The array of `elements`. It fails with `nesting-too-deep` or
+    /// `too-many-nodes` over the default limits.
+    public static func array(_ elements: [HausValue]) throws(HausError) -> HausValue {
+        .array(try HausArray(elements))
+    }
+
+    /// The variant of `tag` with the arguments `args`. It fails with
+    /// `nesting-too-deep` or `too-many-nodes` over the default limits.
+    public static func variant(_ tag: HausTag, _ args: [HausValue]) throws(HausError) -> HausValue {
+        .variant(tag, try HausArguments(args))
+    }
+
+    /// The record of the fields, in order: `try .record(["id": id])`. It fails
+    /// as ``HausRecord/init(_:)`` does.
+    public static func record(_ fields: KeyValuePairs<String, HausValue>) throws(HausError) -> HausValue {
+        .record(try HausRecord(fields.map { (key: $0.key, value: $0.value) }))
     }
 
     /// The value of the field `key`, for a record or a variant whose one
@@ -81,29 +113,26 @@ extension HausValue {
     /// there is none.
     public subscript(index: Int) -> HausValue? {
         switch self {
-        case .array(let items), .variant(_, let items): items.indices.contains(index) ? items[index] : nil
+        case .array(let items): items.indices.contains(index) ? items[index] : nil
+        case .variant(_, let args): args.indices.contains(index) ? args[index] : nil
         default: nil
         }
     }
 
     /// Releases the value without recursion, however deep it is, and leaves
-    /// the empty array in its place (spec §7: freeing a value built in code
-    /// doesn't overflow the stack). Swift releases a value it drops one level
+    /// the empty array in its place. Swift releases a value it drops one level
     /// per call; this takes the items of each level out first, so that no
     /// level is freed while it still holds the next one. Parts the value
-    /// shares with other values are left to them.
-    ///
-    /// ```swift
-    /// var deep: HausValue = 0
-    /// for _ in 0..<1_000_000 { deep = [deep] }
-    /// deep.release()
-    /// ```
+    /// shares with other values are left to them. No value needs it but one of
+    /// secrets nested in secrets by the thousand, which are no levels and which
+    /// only code builds: any stack holds the levels a value can have.
     public mutating func release() {
         var pending = [self]
-        self = .array([])
+        self = .unchecked([])
         while let value = pending.popLast() {
             switch value {
-            case .array(let items), .variant(_, let items): pending += items
+            case .array(let items): pending += items.elements
+            case .variant(_, let args): pending += args.elements
             case .record(let r): pending += r.fields.lazy.map(\.value)
             case .secret(let s): pending.append(s.reveal())
             case .number, .string, .bytes: break
@@ -133,9 +162,9 @@ extension HausValue: Hashable {
         case (.number(let x), .number(let y)): return x == y
         case (.string(let x), .string(let y)): return sameCodePoints(x, y)
         case (.bytes(let x), .bytes(let y)): return x == y
-        case (.array(let x), .array(let y)): return sameItems(x, y, adding: &pending)
+        case (.array(let x), .array(let y)): return sameItems(x.elements, y.elements, adding: &pending)
         case (.variant(let t, let x), .variant(let u, let y)):
-            return t == u && sameItems(x, y, adding: &pending)
+            return t == u && sameItems(x.elements, y.elements, adding: &pending)
         case (.record(let x), .record(let y)):
             guard x.count == y.count else { return false }
             for (key, value) in x.fields {
@@ -169,14 +198,14 @@ extension HausValue: Hashable {
             hasher.combine(b)
         case .array(let items):
             hasher.combine(3)
-            hashItems(items, into: &hasher, levels: levels)
+            hashItems(items.elements, into: &hasher, levels: levels)
         case .record(let r):
             hasher.combine(4)
             r.hash(into: &hasher, levels: levels)
         case .variant(let tag, let args):
             hasher.combine(5)
             hasher.combine(tag)
-            hashItems(args, into: &hasher, levels: levels)
+            hashItems(args.elements, into: &hasher, levels: levels)
         case .secret:
             hasher.combine(6)  // equal to nothing: the value takes no part
         }
@@ -193,7 +222,7 @@ private func sameItems(_ x: [HausValue], _ y: [HausValue], adding pending: inout
 }
 
 /// Hashes the number of items, and the items down to `levels` levels.
-private func hashItems(_ items: [HausValue], into hasher: inout Hasher, levels: Int) {
+func hashItems(_ items: [HausValue], into hasher: inout Hasher, levels: Int) {
     hasher.combine(items.count)
     guard levels > 0 else { return }
     for item in items { item.hash(into: &hasher, levels: levels - 1) }
@@ -230,7 +259,7 @@ struct CodePointKey: Hashable, Sendable {
 /// let none: HausValue = .tag("None")         // a literal: checked when it is made
 /// ```
 ///
-/// A string literal is a tag too, for readability (`.variant("Some", [1])`,
+/// A string literal is a tag too, for readability (`.tag("None")`,
 /// `case .variant("Some", let args)`): it is checked when the literal is
 /// made, and a literal that isn't a tag stops the program
 /// (`preconditionFailure`), as a mistake in the code. Use the throwing
@@ -240,10 +269,14 @@ public struct HausTag: Sendable, Hashable, Comparable, CustomStringConvertible, 
     public let name: String
 
     /// The tag `name`. It fails with `invalid-tag` if `name` isn't
-    /// `[A-Z][A-Za-z0-9_]*`. It applies no limit: a writer rejects a tag
-    /// longer than its string limit (`tag-too-long`).
+    /// `[A-Z][A-Za-z0-9_]*`, and with `tag-too-long` if it is longer than the
+    /// default string limit (spec §7).
     public init(_ name: String) throws(HausError) {
         guard isTag(name) else { throw HausError(.invalidTag, invalidTag(name)) }
+        let limit = Limits.standard.maxStringLength
+        guard name.utf8.count <= limit else {
+            throw HausError(.tagTooLong, "a tag longer than the limit of \(limit) characters")
+        }
         self.name = name
     }
 
@@ -252,8 +285,11 @@ public struct HausTag: Sendable, Hashable, Comparable, CustomStringConvertible, 
 
     /// The tag of a string literal, which must be one (see above).
     public init(stringLiteral value: String) {
-        guard isTag(value) else { preconditionFailure(invalidTag(value)) }
-        name = value
+        do throws(HausError) {
+            self = try HausTag(value)
+        } catch {
+            preconditionFailure("\(error)")
+        }
     }
 
     public var description: String { name }
@@ -277,21 +313,6 @@ extension HausValue: ExpressibleByIntegerLiteral {
     public init(integerLiteral value: Int) { self = .number(HausNumber(value)) }
 }
 
-extension HausValue: ExpressibleByArrayLiteral {
-    public init(arrayLiteral elements: HausValue...) { self = .array(elements) }
-}
-
-extension HausValue: ExpressibleByDictionaryLiteral {
-    /// A record of the fields, in order. The keys must be distinct.
-    public init(dictionaryLiteral elements: (String, HausValue)...) {
-        do {
-            self = .record(try HausRecord(elements.map { (key: $0, value: $1) }))
-        } catch {
-            preconditionFailure("\(error)")
-        }
-    }
-}
-
 extension HausValue: CustomStringConvertible {
     /// The value in the compact layout (spec §11).
     public var description: String {
@@ -307,7 +328,8 @@ extension HausValue: CustomStringConvertible {
 
 /// The fields of a record: distinct string keys, in the order they were
 /// written. Field order is kept for formatting but doesn't take part in
-/// equality (spec §2). Keys are compared by code point (spec §4).
+/// equality (spec §2). Keys are compared by code point (spec §4). A record
+/// built in code is within the default limits, as a ``HausArray`` is.
 public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
     public typealias Field = (key: String, value: HausValue)
 
@@ -315,24 +337,33 @@ public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
     public let fields: [Field]
     /// Where each key is.
     private let index: KeyIndex
+    let extent: Extent
 
     /// A record of the fields, in order. It fails with the code
-    /// `duplicate-key` if two fields have the same key.
+    /// `duplicate-key` if two fields have the same key, and over the default
+    /// limits of spec §7 with `key-too-long`, `nesting-too-deep` or
+    /// `too-many-nodes`.
     public init(_ fields: [Field]) throws(HausError) {
+        let limit = Limits.standard.maxStringLength
         var builder = RecordBuilder()
         for (key, value) in fields {
+            if let n = longerThan(key, limit) {
+                throw HausError(.keyTooLong, "a key of \(n) characters, more than the limit of \(limit)")
+            }
             guard builder.isNew(key) else {
                 throw HausError(.duplicateKey, "the key \(quoteForMessage(key)) is in the record twice")
             }
             builder.append(key, value)
         }
         self = builder.record
+        try extent.check()
     }
 
-    /// A record of fields with distinct keys, and their index.
-    fileprivate init(unique fields: [Field], index: KeyIndex) {
+    /// A record of fields with distinct keys, their index, and their values counted.
+    fileprivate init(unique fields: [Field], index: KeyIndex, parts: Extent) {
         self.fields = fields
         self.index = index
+        extent = parts.level
     }
 
     /// A record of fields whose keys are known to be distinct.
@@ -346,11 +377,12 @@ public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
     }
 
     /// The empty record.
-    public init() { self.init(unique: [], index: KeyIndex()) }
+    public init() { self.init(unique: [], index: KeyIndex(), parts: .one) }
 
     /// The record with the keys of `record`, in order, and `values`, one per key.
     init(keysOf record: HausRecord, values: [HausValue]) {
-        self.init(unique: zip(record.fields, values).map { ($0.key, $1) }, index: record.index)
+        self.init(
+            unique: zip(record.fields, values).map { ($0.key, $1) }, index: record.index, parts: Extent(parts: values))
     }
 
     /// The value of the field `key`, or nil if there is none.
@@ -394,6 +426,7 @@ public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
 struct RecordBuilder {
     private var fields: [HausRecord.Field] = []
     private var index = KeyIndex()
+    private var parts = Extent.one
 
     /// Whether no field so far has the key `key`. If so, the key is added:
     /// the next field appended must have it.
@@ -403,8 +436,9 @@ struct RecordBuilder {
 
     /// Adds the field of the key ``isNew(_:)`` added.
     mutating func append(_ key: String, _ value: HausValue) {
+        parts.add(value)
         fields.append((key, value))
     }
 
-    var record: HausRecord { HausRecord(unique: fields, index: index) }
+    var record: HausRecord { HausRecord(unique: fields, index: index, parts: parts) }
 }

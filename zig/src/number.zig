@@ -123,6 +123,32 @@ fn scanLiteral(text: []const u8, start: usize) ?Scanned {
     return .{ .end = i, .base = base, .digits = digits, .exponent = exponent };
 }
 
+/// The limit the normalized literal of `literal`, a valid one, breaks
+/// whatever its digits are (spec §7), found from its length alone: null
+/// means that `appendNormalized` has little to do, and `checkLimits` on
+/// what it gives decides.
+pub fn normalizedLimit(literal: []const u8, limits: Limits) ?Code {
+    const max: u64 = limits.max_number_length;
+    var s = literal;
+    if (s[0] == '-') s = s[1..];
+    if (s.len >= 2 and (s[1] == 'x' or s[1] == 'b')) {
+        // The digits without leading zeros: the first is at least 1, so n
+        // of them make a number of at least (n − 1)·bits·log10(2) digits.
+        const n = countDigits(std.mem.trimStart(u8, s[2..], "0_"));
+        const bits = (n -| 1) * @as(u64, if (s[1] == 'x') 4 else 1);
+        // 0.301 < log10(2).
+        return if (bits / 1000 * 301 >= max) .@"number-too-long" else null;
+    }
+    const e = std.mem.indexOfAny(u8, s, "eE") orelse return if (countDigits(s) > max) .@"number-too-long" else null;
+    const exponent = std.mem.trimStart(u8, s[e + 1 ..], "+-0_");
+    return if (countDigits(s[0..e]) + countDigits(exponent) > max) .@"number-too-long" else null;
+}
+
+/// The characters of `s` that aren't separators.
+fn countDigits(s: []const u8) u64 {
+    return s.len - std.mem.countScalar(u8, s, '_');
+}
+
 /// Appends the normalized literal (spec §2) of a valid literal: separators
 /// removed, the exponent as `e` and its value (no `+`, no leading zeros, no
 /// `-` on zero), hex and binary as decimal integers with their sign.

@@ -160,7 +160,7 @@ pub const Name = struct {
 pub const Param = struct {
     name: []const u8,
     at: u32 = 0,
-    index: u16 = 0,
+    index: u32 = 0,
 };
 
 /// The arguments of a generic definition's instance: parameter i of the
@@ -291,13 +291,13 @@ pub const Visit = enum { unvisited, visiting, done };
 /// parameter of the definition.
 pub const Head = union(enum) {
     guarded,
-    param: u16,
+    param: u32,
 };
 
 pub const Warning = struct {
     code: Code,
-    line: u32,
-    column: u32,
+    line: u64,
+    column: u64,
     offset: u32,
 };
 
@@ -467,14 +467,14 @@ const Reader = struct {
     }
 
     /// What is at `at`, for a message: a word, a character or the end.
-    fn found(r: *const Reader, at: usize, buf: []u8) []const u8 {
+    fn found(r: *const Reader, at: usize, buf: *[errors.quote_size]u8) []const u8 {
         const w = r.wordAt(at);
         if (w.len > 0) return errors.quoteText(buf, w);
         return r.p.found(at, buf);
     }
 
     fn syntax(r: *Reader, comptime what: []const u8) Error {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         return r.fail(.@"schema-syntax", r.p.pos, "expected " ++ what ++ ", found {s}", .{r.found(r.p.pos, &buf)});
     }
 
@@ -651,7 +651,7 @@ const Reader = struct {
         r.p.pos += "import".len;
         try r.ws();
         const module_at = r.here();
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         const module: Module = blk: {
             if (r.p.startsWith(r.p.pos, "std/")) {
                 const name = if (r.p.pos + 4 < r.p.end and v.isKeyStart(r.p.text[r.p.pos + 4])) r.wordAt(r.p.pos + 4) else "";
@@ -1046,7 +1046,7 @@ const Checker = struct {
                     p.index = @intCast(i);
                     return;
                 };
-                var buf: [64]u8 = undefined;
+                var buf: [errors.quote_size]u8 = undefined;
                 if (!c.rule_runner) return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
                 // The batch runner loads the file: a parameter the type
                 // doesn't have counts as a type the file doesn't define,
@@ -1057,7 +1057,7 @@ const Checker = struct {
                 return;
             },
             .name => |*n| {
-                var buf: [64]u8 = undefined;
+                var buf: [errors.quote_size]u8 = undefined;
                 const ref = c.lookup(n.name) orelse {
                     if (!c.rule_runner) return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
                     // The batch runner loads the file: the name stays
@@ -1111,7 +1111,7 @@ const Checker = struct {
     }
 
     fn resolveSpread(c: *Checker, s: *Spread) Error!void {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         const ref = c.lookup(s.name) orelse return c.fail(.@"unknown-type", s.at, "unknown type {s}", .{errors.quoteText(&buf, s.name)});
         s.ref = ref;
         switch (ref) {
@@ -1275,7 +1275,7 @@ const Checker = struct {
         for (rec.fields, 0..) |f, i| {
             const gop = try rec.index.getOrPut(c.arena, f.key);
             if (gop.found_existing) {
-                var buf: [64]u8 = undefined;
+                var buf: [errors.quote_size]u8 = undefined;
                 return c.fail(.@"duplicate-field", f.at, "field {s} listed twice", .{errors.quoteText(&buf, f.key)});
             }
             gop.value_ptr.* = @intCast(i);
@@ -1532,7 +1532,7 @@ const Checker = struct {
     }
 
     /// Whether parameter `p` occurs in `e`.
-    fn occurs(e: *const Expr, p: u16) bool {
+    fn occurs(e: *const Expr, p: u32) bool {
         switch (e.kind) {
             .paren => |inner| return occurs(inner, p),
             .param => |q| return q.index == p,
@@ -1743,9 +1743,22 @@ fn lessWarning(_: void, a: Warning, b: Warning) bool {
     return a.offset < b.offset;
 }
 
+/// The bytes of the largest schema text `load` reads.
+pub const max_text = std.math.maxInt(u32);
+
 /// Reads and checks a schema file. Fails with the error code of spec §17
 /// and its position (spec §8) in the diagnostic.
 pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schema {
+    // Places in a schema, and the numbers of its parts, are of 32 bits.
+    if (text.len > max_text) {
+        if (options.diagnostic) |d| {
+            d.set(.@"file-too-large", "a schema of more than 4 GiB, the largest this binding reads", .{});
+            d.line = 0;
+            d.column = 0;
+            d.offset = 0;
+        }
+        return error.Haus;
+    }
     if (!std.unicode.utf8ValidateSlice(text)) {
         if (options.diagnostic) |d| {
             d.set(.@"invalid-utf8", "invalid UTF-8", .{});
@@ -1794,7 +1807,7 @@ pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schem
     // Imports (spec §13.3).
     const imported = &s.imported;
     for (r.imports.items) |imp| {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         if (imp.names.len == 0) return c.fail(.@"unknown-import", imp.at, "an import names at least one type", .{});
         if (options.rule_runner) {
             // Read for its syntax only: the names stand for any value.
@@ -1935,6 +1948,15 @@ test "the standard modules: std/time's types built in, std/uuid's a definition w
     try std.testing.expectEqual(Code.@"invalid-spread", d.code);
     try std.testing.expectError(error.Haus, load(gpa, "import std/uuid (Uuid)\ntype U = Uuid\ntype V = < ...U | Other >", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"invalid-spread", d.code);
+}
+
+test "a schema text of 4 GiB is refused before it is read" {
+    if (@bitSizeOf(usize) < 64) return error.SkipZigTest;
+    // Only its first byte is there.
+    const start: [*]const u8 = "x";
+    var d: Diagnostic = .{};
+    try std.testing.expectError(error.Haus, load(std.testing.allocator, start[0 .. max_text + 1], .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"file-too-large", d.code);
 }
 
 test "prelude names" {

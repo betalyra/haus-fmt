@@ -4,7 +4,6 @@ package schema
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -32,7 +31,7 @@ func (c *fileCache) walkFile(dir string, names []string) (string, *lastFile, err
 	defer func() { _ = root.Close() }()
 	at := dir
 	for i, name := range names {
-		listed, err := rootLists(root, name)
+		listed, err := c.rootLists(at, root, name)
 		switch {
 		case err != nil:
 			return "", nil, c.unlistable(wanted, name, err)
@@ -96,26 +95,19 @@ func (c *fileCache) walkFile(dir string, names []string) (string, *lastFile, err
 // and its open: tests swap a directory or the file for a link there.
 var walkHook = func(string) {}
 
-// rootLists reports whether the directory root lists name, spelled byte for
-// byte, read through its handle; an error says it can't be listed (then it
-// shows no name, spec §13.3, "Spelling").
-func rootLists(root *os.Root, name string) (bool, error) {
-	d, err := root.Open(".")
-	if err != nil {
-		return false, err
+// rootLists is lists for the directory at, opened as root: it is listed
+// through its handle, once per load. A listing kept for at counts only if it
+// is of the very directory root is open on; one put in its place since is
+// listed itself.
+func (c *fileCache) rootLists(at string, root *os.Root, name string) (bool, error) {
+	l, ok := c.listings[at]
+	if ok {
+		fi, err := root.Stat(".")
+		ok = err == nil && os.SameFile(l.dir, fi)
 	}
-	defer func() { _ = d.Close() }()
-	found := false
-	for {
-		batch, err := d.Readdirnames(256)
-		for _, n := range batch {
-			found = found || n == name
-		}
-		switch {
-		case errors.Is(err, io.EOF):
-			return found, nil
-		case err != nil:
-			return false, err
-		}
+	if !ok {
+		l = listOpened(root.Open("."))
+		c.listings[at] = l
 	}
+	return l.names[name], l.err
 }

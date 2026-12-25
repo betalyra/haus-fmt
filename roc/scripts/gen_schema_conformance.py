@@ -130,10 +130,12 @@ for schema in schemas:
     cases = SUITE / f"{name}.cases.haus"
     src = f"{snake(name)}_cases"
     imports.append(f'import "../../test-suite/schema/{cases.name}" as {src} : Str')
-    # One case per line in the suite; the test checks the count, so a case
-    # spread over several lines fails instead of being skipped.
+    # One case per line in the suite, each with an `expect` that shows it. The
+    # cases after them, added since this module was generated or spread over
+    # several lines, run too, in one `expect`, which fails if there are fewer
+    # cases than there were, so none is skipped silently.
     lines = [l.strip() for l in cases.read_text(encoding="utf-8").splitlines() if re.match(r"\s*(Ok|Err)\s*\{", l)]
-    tests.append(f"# {cases.name}\nexpect SchemaTest.count({src}) == {len(lines)}")
+    tests.append(f"# {cases.name}: at least {len(lines)} cases\nexpect SchemaTest.check_after({src}, {len(lines)}, SchemaTest.{snake(name)})")
     for i, line in enumerate(lines):
         tests.append(f"# {line}\nexpect SchemaTest.check({src}, {i}, SchemaTest.{snake(name)})")
         if has_bare:
@@ -279,20 +281,31 @@ encoded_one = |decoded, encode| {
     + """
 
 SchemaTest := [].{
-	## The result of decoding a value with a type of a schema, encoded again.
-	Codec : [Decoded(Try(Value, Decode.Error)), NoType]
+	## The result of decoding a value with a type of a schema, encoded again:
+	## revealing its secrets (spec §15, "Encoding a secret"), and not.
+	Codec : [Decoded(Try(Encodings, Decode.Error)), NoType]
 
-	## How many cases a cases file has.
-	count : Str -> U64
-	count = |cases| match Value.parse_all(cases) {
-		Ok(values) => values.len()
-		Err(_) => 0
+	Encodings : { revealed : Value, refusing : Try(Value, Encode.Error) }
+
+	## A cases file has at least `known` cases, and those after them pass `check`.
+	check_after : Str, U64, (Str, Value -> Codec) -> Bool
+	check_after = |cases, known, codec| {
+		n = Value.parse_all(cases).map_ok(|values| values.len()) ?? 0
+		var $ok = known > 0 and n >= known
+		var $i = known
+		while $i < n {
+			$ok = check(cases, $i, codec) and $ok
+			$i = $i + 1
+		}
+		$ok
 	}
 
 	## Case `i` of a cases file (see test-suite/schema/numbers.cases.haus):
-	## `Ok { type, input, output? }` decodes `input` with `type`, and encoding
-	## the result gives the canonical form of `output` (or of `input`), which
-	## the writer takes; `Err { type, input, code, path }` doesn't decode, and
+	## `Ok { type, input, output?, secrets? }` decodes `input` with `type`, and
+	## encoding the result, its secrets revealed, gives the canonical form of
+	## `output` (or of `input`), which the writer takes; without revealing them
+	## it fails at one of `secrets`, or gives the same if there are none;
+	## `Err { type, input, code, path }` doesn't decode, and
 	## fails with the error code `code` (spec §17) at the place `path`
 	## (spec §15, as `ErrorCode.place` writes it), compared as text.
 	check : Str, U64, (Str, Value -> Codec) -> Bool
@@ -304,8 +317,11 @@ SchemaTest := [].{
 						want = field(fields, "output") ?? input
 						match codec(ty, input) {
 							# The writer takes it too (it checks what it writes).
-							Decoded(Ok(got)) if Encode.equals(got, want) == Ok(True) => Encode.to_str(got).map_ok(|_| {}).map_err(|e| "can't be written: ${Encode.message(e)}")
-							Decoded(Ok(got)) => Err("wrote ${form(got)}, expected ${form(want)}")
+							Decoded(Ok(got)) if Encode.equals(got.revealed, want) == Ok(True) => match Encode.to_str(got.revealed) {
+								Ok(_) => secrets_refused(got, fields)
+								Err(e) => Err("can't be written: ${Encode.message(e)}")
+							}
+							Decoded(Ok(got)) => Err("wrote ${form(got.revealed)}, expected ${form(want)}")
 							Decoded(Err(e)) => Err("didn't decode: ${Decode.message(e)}")
 							NoType => Err("the schema has no type ${ty}")
 						}
@@ -316,7 +332,7 @@ SchemaTest := [].{
 					(Ok(ty), Ok(input), Ok(code), Ok(path)) => match codec(ty, input) {
 						Decoded(Err(e)) if e.code == code and ErrorCode.place(e.path) == path => Ok({})
 						Decoded(Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected ${code} at ${path}: ${Decode.message(e)}")
-						Decoded(Ok(got)) => Err("decoded, and wrote ${form(got)}")
+						Decoded(Ok(got)) => Err("decoded, and wrote ${form(got.revealed)}")
 						NoType => Err("the schema has no type ${ty}")
 					}
 					_ => Err("a case without a type, an input, a code or a path")
@@ -339,8 +355,27 @@ SchemaTest := [].{
     + """}
 
 ## The decoded value, encoded again.
-encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |decoded, encode| Encode.value(decoded?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(SchemaTest.Encodings, Decode.Error)
+encoded = |decoded, encode| {
+	x = decoded?
+	revealed = Encode.value(x, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
+	Ok({ revealed, refusing: Encode.value(x, encode) })
+}
+
+## Encoding without revealing secrets: `cannot-encode` at one of the case's
+## `secrets`, or, if the value holds none, the same value.
+secrets_refused : SchemaTest.Encodings, List((Str, Value)) -> Try({}, Str)
+secrets_refused = |got, fields| {
+	secrets = field(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
+	match (secrets, got.refusing) {
+		(Ok([]), Ok(v)) if Encode.equals(v, got.revealed) == Ok(True) => Ok({})
+		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
+		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
+		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
+		(Ok(_), Ok(v)) => Err("wrote ${form(v)} without revealing its secrets")
+		(Err(_), _) => Err("a case whose secrets aren't a list of places")
+	}
+}
 
 field : List((Str, Value)), Str -> Try(Value, [Missing])
 field = |fields, key| match fields.find_first(|(k, _)| k == key) {

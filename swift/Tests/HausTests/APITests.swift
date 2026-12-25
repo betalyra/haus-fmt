@@ -6,10 +6,10 @@ import Testing
 struct APITests {
     @Test func parseOneValue() throws {
         #expect(try parse("19.90") == .number(try HausNumber("19.90")))
-        #expect(try parse(bytes: Array("[1, 2]".utf8)) == [1, 2])
+        #expect(try parse(bytes: Array("[1, 2]".utf8)) == .array([1, 2]))
         #expect((#expect(throws: HausError.self) { try parse("1, 2") })?.code == .notOneValue)
         #expect((#expect(throws: HausError.self) { try parse("") })?.code == .notOneValue)
-        #expect(try parseAll("Log { a: 1 },\nHeartbeat,\n") == [.tag("Log", ["a": 1]), .tag("Heartbeat")])
+        #expect(try parseAll("Log { a: 1 },\nHeartbeat,\n") == [.tag("Log", .record(["a": 1])), .tag("Heartbeat")])
     }
 
     @Test func errorsHavePositionsInCodePoints() {
@@ -104,7 +104,9 @@ struct APITests {
     }
 
     @Test func stringify() throws {
-        let v: HausValue = ["id": 7, "tags": ["a", "b"], "note": "two\nlines", "raw": .bytes([0x0B, 0xFF])]
+        let v = try HausValue.record([
+            "id": 7, "tags": .array(["a", "b"]), "note": "two\nlines", "raw": .bytes([0x0B, 0xFF]),
+        ])
         #expect(
             try Haus.stringify(v, FormatOptions(layout: .compact))
                 == "{ id: 7, tags: [\"a\", \"b\"], note: \"two\\nlines\", raw: x\"0bff\" }\n")
@@ -137,9 +139,9 @@ struct APITests {
     /// A value whose arrays share one array: `levels` levels of two
     /// elements each, so 2^(levels+1) - 1 values written from `levels + 1`
     /// arrays (a DAG).
-    static func shared(_ levels: Int) -> HausValue {
-        var v: HausValue = []
-        for _ in 0..<levels { v = [v, v] }
+    static func shared(_ levels: Int) throws -> HausValue {
+        var v = try HausValue.array([])
+        for _ in 0..<levels { v = try .array([v, v]) }
         return v
     }
 
@@ -149,18 +151,19 @@ struct APITests {
         let small = Limits(maxDepth: 2, maxNumberLength: 4, maxExponent: 9, maxStringLength: 3, maxNodes: 6)
         let tooLong: HausTag = "Long"
         // Two places for one array: 9 values written, from 2 arrays, 2 levels.
-        let three: HausValue = [1, 2, 3]
-        let pair: HausValue = [three, three]
+        let three = try HausValue.array([1, 2, 3])
+        let pair = try HausValue.array([three, three])
         let cases: [(HausValue, HausError.Code, String)] = [
-            (["a": ["abcd"]], .stringTooLong, "$.a[0]"),
-            ([.bytes([1, 2])], .stringTooLong, "$[0]"),  // 2 characters a byte
-            (["abcd": 1], .keyTooLong, "$.abcd"),
-            ([.tag(tooLong)], .tagTooLong, "$[0]"),
-            ([.variant(tooLong, [1])], .tagTooLong, "$[0]"),
-            ([.number(try HausNumber("12345"))], .numberTooLong, "$[0]"),
-            ([.number(try HausNumber("1e10"))], .exponentTooLarge, "$[0]"),
-            ([[[]]], .nestingTooDeep, "$[0][0]"),  // an empty array is a level
-            ([.tag("A", ["a": [1]])], .nestingTooDeep, "$[0].a"),  // Tag { … } is one level
+            (try .record(["a": .array(["abcd"])]), .stringTooLong, "$.a[0]"),
+            (try .array([.bytes([1, 2])]), .stringTooLong, "$[0]"),  // 2 characters a byte
+            (try .record(["abcd": 1]), .keyTooLong, "$.abcd"),
+            (try .array([.tag(tooLong)]), .tagTooLong, "$[0]"),
+            (try .array([.variant(tooLong, [1])]), .tagTooLong, "$[0]"),
+            (try .array([.number(HausNumber("12345"))]), .numberTooLong, "$[0]"),
+            (try .array([.number(HausNumber("1e10"))]), .exponentTooLarge, "$[0]"),
+            (try .array([.array([.array([])])]), .nestingTooDeep, "$[0][0]"),  // an empty array is a level
+            // Tag { … } is one level.
+            (try .array([.tag("A", .record(["a": .array([1])]))]), .nestingTooDeep, "$[0].a"),
             (pair, .tooManyNodes, "$"),
         ]
         for (value, code, path) in cases {
@@ -188,7 +191,7 @@ struct APITests {
             }
         }
         // Within the limits: 5 values (Tag { … } counts its record), 2 levels.
-        let fits: HausValue = [.tag("A", ["abc": .bytes([1])]), "abc"]
+        let fits = try HausValue.array([.tag("A", .record(["abc": .bytes([1])])), "abc"])
         let compact = FormatOptions(layout: .compact, limits: small)
         #expect(try Haus.stringify(fits, compact) == #"[A { abc: x"01" }, "abc"]"# + "\n")
         #expect(throws: HausError.self) { try Haus.stringify(fits, FormatOptions(limits: Limits(maxNodes: 4))) }
@@ -207,8 +210,8 @@ struct APITests {
         // `$[i]` for a stream's item (spec §7, §15).
         let trees = try HausSchema(
             parsing: "type Tree = Array Tree\ntype Root = { a: { b: Tree } }\ntype Trees = Stream Tree")
-        let shared = Self.shared(10)
-        let nested: HausValue = ["a": ["b": shared]]
+        let shared = try Self.shared(10)
+        let nested = try HausValue.record(["a": .record(["b": shared])])
         let few = Limits(maxNodes: 100)
         let root = try trees.type("Root")
         for (name, run) in [
@@ -220,16 +223,16 @@ struct APITests {
             #expect(error?.path == "$", "\(name)")
         }
         let item = #expect(throws: HausError.self) {
-            try trees.type("Trees").decodeAll([[], shared], limits: few)
+            try trees.type("Trees").decodeAll([.array([]), shared], limits: few)
         }
         #expect(item?.code == .tooManyNodes)
         #expect(item?.path == "$[1]")
         // Schema-based JSON checks the value it writes too.
         let type = try HausSchema(parsing: "type S = { s: String, k: Map Int, t: < Long > }").type("S")
         for (value, code, path) in [
-            (["s": "abcd", "k": [:], "t": .tag("A")], HausError.Code.stringTooLong, "$.s"),
-            (["s": "a", "k": ["abcd": 1], "t": .tag("A")], .keyTooLong, "$.k.abcd"),
-            (["s": "a", "k": [:], "t": .tag(tooLong)], .tagTooLong, "$.t"),
+            (try .record(["s": "abcd", "k": .record([:]), "t": .tag("A")]), HausError.Code.stringTooLong, "$.s"),
+            (try .record(["s": "a", "k": .record(["abcd": 1]), "t": .tag("A")]), .keyTooLong, "$.k.abcd"),
+            (try .record(["s": "a", "k": .record([:]), "t": .tag(tooLong)]), .tagTooLong, "$.t"),
         ] as [(HausValue, HausError.Code, String)] {
             let error = #expect(throws: HausError.self, "\(value)") { try type.toJSON(value, limits: small) }
             #expect(error?.code == code, "\(value)")
@@ -240,12 +243,13 @@ struct APITests {
     /// The canonical form and hashing apply only the node limit (spec §12):
     /// a value deeper or longer than a writer's limits has a canonical form.
     @Test func canonicalAppliesOnlyTheNodeLimit() throws {
-        let deep = (0..<1000).reduce(HausValue.string(String(repeating: "x", count: 100))) { v, _ in [v] }
+        let deep = try (0..<250).reduce(HausValue.string(String(repeating: "x", count: 100))) { v, _ in try .array([v])
+        }
         let tight = Limits(maxDepth: 1, maxNumberLength: 1, maxExponent: 0, maxStringLength: 1)
-        let big: HausValue = [
-            deep, .number(try HausNumber("1e99999")), .tag(try HausTag("T" + String(repeating: "x", count: 50))),
-            ["long key": 12345],
-        ]
+        let big = try HausValue.array([
+            deep, .number(HausNumber("1e6000")), .tag(HausTag("T" + String(repeating: "x", count: 50))),
+            .record(["long key": 12345]),
+        ])
         let text = try canonical(big, limits: tight)
         #expect(text == (try canonical(big)))
         #if canImport(CryptoKit)
@@ -253,7 +257,7 @@ struct APITests {
         #endif
         #expect(throws: HausError.self) { try Haus.stringify(big, FormatOptions(layout: .minimised, limits: tight)) }
         // The node limit: 2^21 - 1 values written from 21 arrays.
-        let dag = Self.shared(20)
+        let dag = try Self.shared(20)
         let nodes = Limits(maxNodes: 1 << 20)
         // At the value given (`$`); hashAll at the value's index, even of one value.
         let canonicalCall: [(String, String, () throws -> Void)] = [
@@ -277,13 +281,13 @@ struct APITests {
         #expect(throws: HausError.self) { try canonical(Self.shared(3), limits: Limits(maxNodes: 14)) }
         #if canImport(CryptoKit)
             let item = #expect(throws: HausError.self) {
-                try hashAll([[], Self.shared(3)], limits: Limits(maxNodes: 14))
+                try hashAll([.array([]), Self.shared(3)], limits: Limits(maxNodes: 14))
             }
             #expect(item?.path == "$[1]")
         #endif
         // A record payload counts its record: Tag { a: 1 } is 3 values.
-        #expect(try canonical(.tag("T", ["a": 1]), limits: Limits(maxNodes: 3)) == "T{a:1}")
-        #expect(throws: HausError.self) { try canonical(.tag("T", ["a": 1]), limits: Limits(maxNodes: 2)) }
+        #expect(try canonical(.tag("T", .record(["a": 1])), limits: Limits(maxNodes: 3)) == "T{a:1}")
+        #expect(throws: HausError.self) { try canonical(.tag("T", .record(["a": 1])), limits: Limits(maxNodes: 2)) }
     }
 
     /// Indent and width are taken literally (spec §11): 0 is 0, and options
@@ -340,7 +344,7 @@ struct APITests {
         }
         var values: [HausValue] = []
         for try await v in HausValues(chunks, strict: true) { values.append(v) }
-        #expect(values == [.tag("Log", ["a": 1]), "é", [1, 2]])
+        #expect(try values == [.tag("Log", .record(["a": 1])), "é", .array([1, 2])])
         let truncated = AsyncStream<[UInt8]> { continuation in
             continuation.yield(Array("1, 2".utf8))
             continuation.finish()

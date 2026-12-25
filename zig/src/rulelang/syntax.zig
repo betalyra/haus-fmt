@@ -348,7 +348,7 @@ pub const Reader = struct {
 
     /// "expected …, found X".
     fn expected(r: *Reader, comptime what: []const u8) Error {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         const w = r.word();
         const found = if (w.len > 0) errors.quoteText(&buf, w) else r.p.found(r.p.pos, &buf);
         return r.fail(r.p.pos, "expected " ++ what ++ ", found {s}", .{found});
@@ -437,7 +437,7 @@ pub const Reader = struct {
         const w = r.word();
         if (!lowerStart(w)) return r.expected(what);
         if (!isName(w)) {
-            var buf: [64]u8 = undefined;
+            var buf: [errors.quote_size]u8 = undefined;
             return r.fail(r.p.pos, "{s} can't be a name: it is a word of the rule language, import, _ or a built-in character set", .{errors.quoteText(&buf, w)});
         }
         r.p.pos += w.len;

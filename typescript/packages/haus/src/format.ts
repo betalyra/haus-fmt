@@ -234,13 +234,13 @@ class Formatter {
     const entries = values.map(entryOf)
     const end = this.source?.length ?? 0
     const list = this.entryList(0, end, entries, "", stream ? "," : "", stream, 0, true)
-    return guardStack(() => this.run({ kind: "entries", list }), encodeTooDeep()).replace(/\n$/, "")
+    return guardStack(() => this.run({ kind: "entries", list }), encodeTooDeep(), () => values.some(isContainer)).replace(/\n$/, "")
   }
 
   /** Pretty: `v` at indentation 0, its errors under `at`. */
   value(v: Value, at: Path): string {
     this.begin(v, at)
-    return guardStack(() => this.run({ kind: "value", value: v, ind: "", used: 0, depth: 0 }), encodeTooDeep(at))
+    return guardStack(() => this.run({ kind: "value", value: v, ind: "", used: 0, depth: 0 }), encodeTooDeep(at), () => isContainer(v))
   }
 
   /**
@@ -254,7 +254,7 @@ class Formatter {
   line(v: Value, at: Path): string {
     this.begin(v, at)
     // The engine's stack overflow is `nesting-too-deep` at the value (spec §7).
-    return guardStack(() => this.inline(v, false, Infinity, 0, this.spacing, at)!, encodeTooDeep(at))
+    return guardStack(() => this.inline(v, false, Infinity, 0, this.spacing, at)!, encodeTooDeep(at), () => isContainer(v))
   }
 
   // ── checks ─────────────────────────────────────────────────

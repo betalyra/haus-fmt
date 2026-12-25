@@ -31,10 +31,10 @@ func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue
         if let v = x as? HausValue { return v }
         if let n = x as? HausNumber { return .number(n) }
         if let t = x as? any HausTimeCoding {
-            return .tag(HausTag(valid: type(of: t).hausTimeType), .string(t.rawValue))
+            return .unchecked(HausTag(valid: type(of: t).hausTimeType), [.string(t.rawValue)])
         }
         if let u = x as? UUID, isUuidNode(e.node) {
-            return .tag(HausTag(valid: "Uuid"), .string(u.uuidString.lowercased()))
+            return .unchecked(HausTag(valid: "Uuid"), [.string(u.uuidString.lowercased())])
         }
         return nil
     }
@@ -50,7 +50,7 @@ func encodeMaybe<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ element: SchemaNode
 
 /// `Some(x)`, `x` written with the `Maybe`'s element type.
 func some<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ element: SchemaNode) throws -> HausValue {
-    .tag("Some", try encodeValue(x, SchemaEncoder(element, e.state, at: e, .index(0), nil)))
+    .unchecked("Some", [try encodeValue(x, SchemaEncoder(element, e.state, at: e, .index(0), nil))])
 }
 
 /// `x` at a `Secret a`: it must be a ``Secret``, whose errors don't show the value.
@@ -95,7 +95,7 @@ extension Place {
 /// The value of a scalar at the type `n`; nil at a `Secret`, which needs a ``Secret``.
 func scalarOf(_ s: Scalar, _ n: SchemaNode?) throws(HausError) -> HausValue? {
     let kind = n?.resolved.kind
-    if case .maybe(let element)? = kind { return try scalarOf(s, element).map { .tag("Some", $0) } }
+    if case .maybe(let element)? = kind { return try scalarOf(s, element).map { .unchecked("Some", [$0]) } }
     switch (s, kind) {
     case (_, .secret?): return nil
     case (.bool(let b), _): return .tag(b ? "True" : "False")
@@ -198,9 +198,19 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
         switch stored {
         case .nothing: throw place.fail(.typeMismatch, "the Swift value wrote nothing")
         case .value(let v): return v
-        case .items(let box): return try box.value
-        case .fields(let box): return try fieldsValue(box)
+        case .items(let box): return try withinNodes(box.value)
+        case .fields(let box): return try withinNodes(fieldsValue(box))
         }
+    }
+
+    /// A container built, within the node limit (spec §7, "Size"): Swift
+    /// objects can share parts, and one that is written again and again is
+    /// stopped here, not once all of it is written. At `$`, the value given.
+    private func withinNodes(_ v: HausValue) throws(HausError) -> HausValue {
+        guard Int(v.extent.size) <= state.maxNodes else {
+            throw HausError(.tooManyNodes, "the value has more than \(state.maxNodes) nodes", path: "$")
+        }
+        return v
     }
 
     /// The value of a keyed container: a record, or a variant.
@@ -331,17 +341,17 @@ struct Chosen {
         }
         switch self.case?.payload {
         case .none?: return .tag(tag)
-        case .positional(let items)?: return .variant(tag, try arguments(items.count))
+        case .positional(let items)?: return .unchecked(tag, try arguments(items.count))
         case .record?, .named?:
-            if let whole = try payload.entry("_0") { return .variant(tag, [whole]) }
-            return .variant(tag, [.record(try payload.record(filling: self.case?.record))])
+            if let whole = try payload.entry("_0") { return .unchecked(tag, [whole]) }
+            return .unchecked(tag, [.record(try payload.record(filling: self.case?.record))])
         case nil:
             // A tag the type doesn't list: positional if every key is `_i`.
             if payload.fields.isEmpty { return .tag(tag) }
             if payload.fields.allSatisfy({ $0.key.hasPrefix("_") }) {
-                return .variant(tag, try arguments(payload.fields.count))
+                return .unchecked(tag, try arguments(payload.fields.count))
             }
-            return .variant(tag, [.record(try payload.record(filling: nil))])
+            return .unchecked(tag, [.record(try payload.record(filling: nil))])
         }
     }
 
@@ -497,7 +507,7 @@ final class ItemsBox {
     var value: HausValue {
         get throws {
             if isBytes { return .bytes(bytes) }
-            return .array(
+            return .unchecked(
                 try items.map {
                     switch $0 {
                     case .value(let v): v

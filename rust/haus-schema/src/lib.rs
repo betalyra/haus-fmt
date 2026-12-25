@@ -80,17 +80,21 @@ mod locator;
 pub mod packages;
 mod resolve;
 pub mod rulelang;
+mod secrets;
 mod sources;
 pub mod syntax;
 mod types;
 
+pub use secrets::Visible;
 pub use sources::{Folder, Package, PackageText, Sources, read_folder};
 
 pub use check::{
     CheckOptions, CheckReport, EncodeOptions, Issue, MAX_ERRORS, MAX_HINTS, Position, Segment, Severity, StreamCheck,
 };
 pub use decoded::Decoded;
-pub use files::FileCache;
+pub use files::{FileCache, MAX_FILE};
+#[doc(hidden)]
+pub use files::{Opened, open_regular, read_regular};
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
 pub use resolve::{Definition, Options, Schema, SchemaFile, SchemaPackage, TEXT_SCHEMA_ID};

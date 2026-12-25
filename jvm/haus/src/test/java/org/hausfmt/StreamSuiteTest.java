@@ -94,7 +94,7 @@ class StreamSuiteTest {
   @TestFactory
   Stream<DynamicTest> limits() {
     List<Value> cases = Haus.parseAll(Suite.bytes(Suite.suite("stream", "limits.cases.haus")));
-    assertEquals(32, cases.size());
+    assertTrue(cases.size() >= 32, cases.size() + " cases");
     assertTrue(cases.stream().anyMatch(c -> ((Value.Record) c).get("line") != null), "no cases with a place");
     return cases.stream().map(c -> {
       Value.Record r = (Value.Record) c;

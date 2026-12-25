@@ -210,6 +210,29 @@ impl SyntaxError {
         }
     }
 
+    /// The same error, at its place, with nothing of the text in its message,
+    /// what was found or its hint: for a text that may hold a secret where
+    /// the error is (spec §15, "Secrets").
+    ///
+    /// ```
+    /// let e = haus::parse("{ password: hunter2 }").unwrap_err().without_text();
+    /// assert_eq!(e.reason, "bare identifier (the text is not shown: it may hold a Secret)");
+    /// assert_eq!((e.code, e.column, e.found()), (haus::ErrorCode::BareIdentifier, 13, None));
+    /// ```
+    pub fn without_text(self) -> SyntaxError {
+        let reason = format!(
+            "{} (the text is not shown: it may hold a Secret)",
+            self.code.as_str().replace('-', " ").replace("utf8", "UTF-8")
+        );
+        // What was expected is of the grammar, never of the text.
+        let expected = self.expected().map(str::to_owned);
+        let e = SyntaxError { reason, details: Details::default(), ..self };
+        match expected {
+            Some(expected) => e.with_expected(expected),
+            None => e,
+        }
+    }
+
     /// The same error, in a piece of text that starts at `origin` of the whole input.
     pub(crate) fn from(self, origin: Position) -> SyntaxError {
         SyntaxError {

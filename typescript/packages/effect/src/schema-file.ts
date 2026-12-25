@@ -33,7 +33,7 @@
  * `Haus.instantAsDateTime` and `Haus.zonedDateTimeAsDateTime`.
  */
 import {
-  definitionDoc, deprecatedDoc, describeType, parseSchemaFile, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
+  definitionDoc, deprecatedDoc, describeType, parseSchemaFile, quoteText, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
   type SchemaFile, type StdType, type Type,
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
@@ -244,7 +244,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     for (; t.kind === "ref"; t = t.instance.body) {
       const { id } = t.instance.definition
       if (t.instance.args.length === 0 && byId.has(id)) {
-        throw schemaErrorOf(`the codec for ${id} can't apply in the record case ${tag}: a record case's fields sit beside "_tag" in the host value (spec §15)`, "codec-unreachable")
+        throw schemaErrorOf(`the codec for ${id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, "codec-unreachable")
       }
     }
   }

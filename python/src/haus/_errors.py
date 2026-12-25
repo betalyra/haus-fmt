@@ -4,7 +4,9 @@ a message (`reason`), a hint, and a JSON form for tools and agents (`to_json`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import wraps
+from typing import ParamSpec, TypeVar
 
 from ._error_codes import ERROR_CODES, ErrorCode
 from ._scan import BARE_KEY, quote
@@ -19,6 +21,32 @@ def format_path(path: Iterable[PathKey]) -> str:
     """`$.items[2].price`, `$["x-y"]`: a key that isn't an identifier as a canonical haus string (spec §12, §15)."""
     parts = (f"[{p}]" if isinstance(p, int) else f".{p}" if BARE_KEY.fullmatch(p) else f"[{quote(p)}]" for p in path)
     return "$" + "".join(parts)
+
+
+NO_ROOM = "Python's recursion limit is reached: the program's own calls leave no room for this one"
+"""The reason of a `nesting-too-deep` raised for the depth of the caller, not of the data."""
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def needs_room(error: Callable[[], HausError]) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """A function that takes a few dozen frames of Python's stack at most, whatever its input: where the program's
+    own calls leave fewer, it raises `error()` and not a `RecursionError` (but for a caller right at the limit,
+    where no call works)."""
+
+    def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        @wraps(f)
+        def call(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                return f(*args, **kwargs)
+            except RecursionError:
+                pass
+            raise error()
+
+        return call
+
+    return decorate
 
 
 UNPAIRED_SURROGATE = "an unpaired surrogate, which has no UTF-8 form"
@@ -244,6 +272,16 @@ class HausLimitsError(HausError):
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason, code="unsupported-depth", reason=reason)
+
+
+def no_room_for_json() -> HausJsonError:
+    """The error of a JSON reader (`needs_room`)."""
+    return HausJsonError(NO_ROOM, code="nesting-too-deep", line=1, column=1)
+
+
+def no_room_to_write() -> HausEncodeError:
+    """The error of a writer (`needs_room`)."""
+    return HausEncodeError(NO_ROOM, (), "nesting-too-deep")
 
 
 class ErrorAtPath(HausError):

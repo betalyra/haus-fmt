@@ -127,10 +127,10 @@ final class Parts {
             return nil
         }
         switch result {
-        case .array: return .array(results ?? values)
+        case .array: return .unchecked(results ?? values)
         case .record: return .record(record!)
-        case .variant(let tag): return .variant(tag, results ?? values)
-        case .payload(let tag): return .variant(tag, [.record(record!)])
+        case .variant(let tag): return .unchecked(tag, results ?? values)
+        case .payload(let tag): return .unchecked(tag, [.record(record!)])
         }
     }
 }

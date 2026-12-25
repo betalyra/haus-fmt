@@ -40,21 +40,21 @@ inductive WellFormed : JSON → Prop
 
 /--
 **JSON within the limits** (§16, "Limits"), nested at most `d`: strings and
-member names at most `maxStringLength` characters, number tokens as written
+member names at most `maxTextLength` characters, number tokens as written
 within `tokenFits`.
 -/
 inductive Fits (L : Limits) : Nat → JSON → Prop
   | null (d : Nat) : Fits L d .null
   | bool (d : Nat) (b : Bool) : Fits L d (.bool b)
   | num (d : Nat) (t : String) : tokenFits L t.toList = true → Fits L d (.num t)
-  | str (d : Nat) (s : String) : s.length ≤ L.maxStringLength → Fits L d (.str s)
+  | str (d : Nat) (s : String) : s.length ≤ L.maxTextLength → Fits L d (.str s)
   | arr (d : Nat) (xs : List JSON) : (∀ x ∈ xs, Fits L d x) → Fits L (d + 1) (.arr xs)
   | obj (d : Nat) (ms : List (String × JSON)) :
-      (∀ m ∈ ms, m.1.length ≤ L.maxStringLength) → (∀ m ∈ ms, Fits L d m.2) → Fits L (d + 1) (.obj ms)
+      (∀ m ∈ ms, m.1.length ≤ L.maxTextLength) → (∀ m ∈ ms, Fits L d m.2) → Fits L (d + 1) (.obj ms)
 
 /-- JSON within the limits is within limits with a larger string limit (`textLimits`). -/
-theorem Fits.widen {L : Limits} {n d : Nat} {j : JSON} (h : Fits L d j) (hn : L.maxStringLength ≤ n) :
-    Fits { L with maxStringLength := n } d j := by
+theorem Fits.widen {L : Limits} {n d : Nat} {j : JSON} (h : Fits L d j) (hn : L.maxTextLength ≤ n) :
+    Fits { L with maxTextLength := n } d j := by
   induction h with
   | null d => exact .null d
   | bool d b => exact .bool d b
@@ -230,9 +230,9 @@ theorem escape_other {c : Char} (h1 : c ≠ '"') (h2 : c ≠ '\\') (h3 : c ≠ '
 
 /-- An escaped character reads back as itself. -/
 theorem strChars_escape {L : Limits} {strict : Bool} (c : Char) (f : Nat) (acc : List Char) (n : Nat) (r : Text)
-    (hn : n ≤ L.maxStringLength) :
+    (hn : n ≤ L.maxTextLength) :
     strChars L strict (f + 1) (escape c ++ r) acc n = strChars L strict f r (c :: acc) (n + 1) := by
-  have hn' : ¬ n > L.maxStringLength := by omega
+  have hn' : ¬ n > L.maxTextLength := by omega
   by_cases h1 : c = '"'
   · subst h1; simp [escape, strChars, hn']
   by_cases h2 : c = '\\'
@@ -262,10 +262,10 @@ theorem strChars_escape {L : Limits} {strict : Bool} (c : Char) (f : Nat) (acc :
 
 /-- A string's escaped characters read back as the string. -/
 theorem strChars_write {L : Limits} {strict : Bool} : ∀ (cs : List Char) (fuel : Nat) (acc : List Char) (n : Nat) (rest : Text),
-    n + cs.length ≤ L.maxStringLength → cs.length < fuel →
+    n + cs.length ≤ L.maxTextLength → cs.length < fuel →
     strChars L strict fuel (cs.flatMap escape ++ '"' :: rest) acc n = .ok (String.ofList (acc.reverse ++ cs), rest)
   | [], fuel + 1, acc, n, rest, hl, _ => by
-    have hn' : ¬ n > L.maxStringLength := by simp at hl; omega
+    have hn' : ¬ n > L.maxTextLength := by simp at hl; omega
     simp [strChars, hn']
   | c :: cs, fuel + 1, acc, n, rest, hl, hf => by
     simp only [List.length_cons] at hl hf
@@ -273,7 +273,7 @@ theorem strChars_write {L : Limits} {strict : Bool} : ∀ (cs : List Char) (fuel
       strChars_write cs fuel (c :: acc) (n + 1) rest (by omega) (by omega)]
     simp
 
-theorem strChars_writeString {L : Limits} {strict : Bool} (s : String) (rest : Text) (h : s.length ≤ L.maxStringLength) :
+theorem strChars_writeString {L : Limits} {strict : Bool} (s : String) (rest : Text) (h : s.length ≤ L.maxTextLength) :
     strChars L strict ((s.toList.flatMap escape ++ '"' :: rest).length + 1) (s.toList.flatMap escape ++ '"' :: rest) [] 0 =
       .ok (s, rest) := by
   have hle : ∀ cs : List Char, cs.length ≤ (cs.flatMap escape).length := by
@@ -501,7 +501,7 @@ theorem read_write : ∀ fuel : Nat,
       items L strict fuel d (writeItems xs ++ ']' :: rest) acc = .ok (.arr (acc.reverse ++ xs), rest)) ∧
     (∀ (ms : List (String × JSON)) (d : Nat) (rest : Text) (acc : List (String × JSON)) (keys : List String),
       ms ≠ [] → (ms.map (·.1)).Nodup → (∀ m ∈ ms, m.1 ∉ keys) → (∀ m ∈ ms, WellFormed m.2) →
-      (∀ m ∈ ms, m.1.length ≤ L.maxStringLength) → (∀ m ∈ ms, Fits L d m.2) →
+      (∀ m ∈ ms, m.1.length ≤ L.maxTextLength) → (∀ m ∈ ms, Fits L d m.2) →
       (writeMembers ms).length < fuel →
       members L strict fuel d (writeMembers ms ++ '}' :: rest) acc keys = .ok (.obj (acc.reverse ++ ms), rest))
   | 0 => by
@@ -719,7 +719,7 @@ theorem parseLines_writeLines {js : List JSON} (hw : ∀ j ∈ js, WellFormed j)
 
 /-- A string read is within the length limit. -/
 theorem strChars_length : ∀ (fuel : Nat) (t : Text) (acc : List Char) (n : Nat) (s : String) (r : Text),
-    strChars L strict fuel t acc n = .ok (s, r) → acc.length = n → s.length ≤ L.maxStringLength
+    strChars L strict fuel t acc n = .ok (s, r) → acc.length = n → s.length ≤ L.maxTextLength
   | 0, _, _, _, _, _, h, _ => by simp [strChars] at h
   | f + 1, t, acc, n, s, r, h, hn => by
     have ih := strChars_length f
@@ -768,10 +768,10 @@ theorem read_sound : ∀ fuel : Nat,
     (∀ d t acc j r, (∀ x ∈ acc, WellFormed x ∧ Fits L d x) → items L strict fuel d t acc = .ok (j, r) →
       ∃ xs, j = .arr xs ∧ ∀ x ∈ xs, WellFormed x ∧ Fits L d x) ∧
     (∀ d t acc keys j r, keys = acc.map (·.1) → (acc.map (·.1)).Nodup →
-      (∀ m ∈ acc, m.1.length ≤ L.maxStringLength ∧ WellFormed m.2 ∧ Fits L d m.2) →
+      (∀ m ∈ acc, m.1.length ≤ L.maxTextLength ∧ WellFormed m.2 ∧ Fits L d m.2) →
       members L strict fuel d t acc keys = .ok (j, r) →
       ∃ ms, j = .obj ms ∧ (ms.map (·.1)).Nodup ∧
-        ∀ m ∈ ms, m.1.length ≤ L.maxStringLength ∧ WellFormed m.2 ∧ Fits L d m.2)
+        ∀ m ∈ ms, m.1.length ≤ L.maxTextLength ∧ WellFormed m.2 ∧ Fits L d m.2)
   | 0 => by
     refine ⟨?_, ?_, ?_⟩
     · intro _ _ _ _ h; simp [value] at h
@@ -849,7 +849,7 @@ theorem read_sound : ∀ fuel : Nat,
           rename_i q hq
           obtain ⟨hqw, hqf⟩ := hv _ _ _ _ hq
           have hnk' : p.1 ∉ acc.map (·.1) := by subst hk; simpa using hnk
-          have hacc' : ∀ m ∈ (p.1, q.1) :: acc, m.1.length ≤ L.maxStringLength ∧ WellFormed m.2 ∧ Fits L d m.2 := by
+          have hacc' : ∀ m ∈ (p.1, q.1) :: acc, m.1.length ≤ L.maxTextLength ∧ WellFormed m.2 ∧ Fits L d m.2 := by
             intro m hm
             rcases List.mem_cons.mp hm with rfl | hm
             · exact ⟨hlen, hqw, hqf⟩

@@ -42,8 +42,8 @@ import java.util.stream.Stream;
  *       {@code Float64}: double; {@code Float32}: float or double; {@code Decimal}: {@link Decimal}
  *       or {@link Value.Number} (lossless), or {@code BigDecimal} (lossy: forgets {@code -0} and
  *       how an exponent is written);
- *   <li>{@code Maybe a}: {@code Optional<A>}, or A with null for None; {@code Array a}: {@code
- *       List<A>}; {@code Map v}: {@code Map<String, V>}; {@code Secret a}: {@link Secret} (of A);
+ *   <li>{@code Maybe a}: {@code Optional<A>}, or A with null for None, except as a primitive and in
+ *       a {@link Secret} or another Optional, which hold no null; {@code Array a}: {@code List<A>}; {@code Map v}: {@code Map<String, V>}; {@code Secret a}: {@link Secret} (of A);
  *       {@code Any}: {@link Value};
  *   <li>{@code std/uuid#Uuid}: {@link java.util.UUID} (lossless);
  *   <li>std/time types: lossless defaults are {@code LocalDate} (Date), {@code YearMonth}
@@ -113,7 +113,23 @@ public final class HausCodec<T> {
 
   /** The value of the host value {@code x}, checked and encoded with the type ({@link SchemaType#encode}). */
   public Value toValue(T x) {
-    return type.encode(bind.write(x, new Path()), options);
+    return type.encode(write(x, options), options);
+  }
+
+  /**
+   * The value of {@code x}, for the schema to check and encode. Without {@code revealSecrets} a
+   * secret is refused whatever it holds (spec §15, "Encoding a secret"), so also one whose content
+   * can't be written: only with it is that {@code invalid-secret}.
+   */
+  private Value write(T x, DecodeOptions opts) {
+    try {
+      return bind.write(x, new Path());
+    } catch (HausException e) {
+      if (e.code() == ErrorCode.INVALID_SECRET && !opts.revealSecrets()) {
+        throw HausException.at(e.path(), ErrorCode.CANNOT_ENCODE, Decoder.SECRET_REFUSED);
+      }
+      throw e;
+    }
   }
 
   /** The host value of haus text holding one value. */
@@ -133,7 +149,7 @@ public final class HausCodec<T> {
    */
   public String encode(T x, FormatOptions format) {
     DecodeOptions opts = format.revealSecrets() ? options.withRevealSecrets(true) : options;
-    return Haus.write(type.encode(bind.write(x, new Path()), opts), format);
+    return Haus.write(type.encode(write(x, opts), opts), format);
   }
 
   /** {@code x} as haus text in the pretty layout. */
@@ -149,7 +165,7 @@ public final class HausCodec<T> {
 
   /** {@code x} as the type's schema-based JSON (spec §16.3). */
   public String toJson(T x) {
-    return type.toJson(bind.write(x, new Path()), options);
+    return type.toJson(write(x, options), options);
   }
 
   /**

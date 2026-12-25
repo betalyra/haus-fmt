@@ -9,11 +9,14 @@ and never quote a file that wasn't read. And imports name only major versions.
 from __future__ import annotations
 
 import os
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 
+import haus
+from haus import Sources, read_sources
 from haus._resolve import FileResolver
 from haus.schema import (
     MAX_FOLDER_ENTRIES,
@@ -609,20 +612,6 @@ def test_schema_files_are_at_most_1_mib(tmp_path: Path) -> None:
     assert "larger than 1024 KiB" in failure("file-too-large", USE, FileResolver(tmp_path, [money]))
 
 
-def test_a_schema_reaches_at_most_256_files(tmp_path: Path) -> None:
-    def chain(n: int) -> Path:
-        directory = tmp_path / f"chain{n}"
-        for i in range(n):
-            imports = f"import ./f{i + 1} (T{i + 1})\n" if i + 1 < n else ""
-            write(directory / f"f{i}.schema.haus", f"{imports}type T{i} = Int")
-        return directory / "f0.schema.haus"
-
-    load_schema(chain(256))  # the root included
-    with pytest.raises(HausSchemaFileError, match="more than 256") as info:
-        load_schema(chain(257))
-    assert info.value.code == "too-many-files"
-
-
 def count_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The names of the files opened from now on (not a link refused by `O_NOFOLLOW`, nor the directories a
     relative import's walk opens), through a test hook on `os.open`."""
@@ -637,6 +626,95 @@ def count_opens(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(os, "open", counting_open)
     return opened
+
+
+def many_files(directory: Path, n: int) -> Path:
+    """An entry file that imports `n - 1` others."""
+    for i in range(1, n):
+        write(directory / f"f{i}.schema.haus", f"type T{i} = Int")
+    imports = "".join(f"import ./f{i} (T{i})\n" for i in range(1, n))
+    write(directory / "main.schema.haus", f"{imports}type Root = Int")
+    return directory / "main.schema.haus"
+
+
+def test_a_schema_reaches_at_most_256_files(tmp_path: Path) -> None:
+    load_schema(many_files(tmp_path / "most", 256))  # the root included
+    with pytest.raises(HausSchemaFileError, match="more than 256") as info:
+        load_schema(many_files(tmp_path / "more", 257))
+    assert (info.value.code, info.value.line, info.value.column) == ("too-many-files", 256, 1)
+
+
+def test_a_chain_of_256_files(tmp_path: Path) -> None:
+    """Reading follows imports without recursion. The compile's own loader recurses along them, a few Python frames
+    per file, so it still needs a recursion limit above the default, which haus leaves to the application."""
+
+    def chain(n: int) -> Path:
+        for i in range(n):
+            imports = f"import ./f{i + 1} (T{i + 1})\n" if i + 1 < n else ""
+            write(tmp_path / f"chain{n}" / f"f{i}.schema.haus", f"{imports}type T{i} = Int")
+        return tmp_path / f"chain{n}" / "f0.schema.haus"
+
+    most, more = read_sources(chain(256)), read_sources(chain(257))
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(3000)
+    try:
+        assert "T1" in haus.compile(most)
+        with pytest.raises(HausSchemaFileError) as info:
+            haus.compile(more)
+    finally:
+        sys.setrecursionlimit(limit)
+    assert info.value.code == "too-many-files"
+
+
+def test_reading_stops_before_it_opens_one_file_too_many(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec §13.3: the 256-file limit holds while reading, not only when compiling what was read."""
+    entry = many_files(tmp_path, 400)
+    opened = count_opens(monkeypatch)
+    sources = read_sources(entry)
+    assert len(opened) == len(set(opened)) == 256
+    with pytest.raises(HausSchemaFileError) as info:
+        haus.compile(sources)
+    assert (info.value.code, info.value.line) == ("too-many-files", 256)
+    # The same for texts given in code.
+    texts = {f"f{i}.schema.haus": f"type T{i} = Int" for i in range(1, 400)}
+    with pytest.raises(HausSchemaFileError) as info:
+        haus.compile(Sources.make(entry.read_text("utf-8"), texts))
+    assert (info.value.code, info.value.line) == ("too-many-files", 256)
+
+
+def test_reading_stops_at_the_first_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Files are read in the order the compile loads them, so nothing after an import that fails is needed."""
+    write(tmp_path / "main.schema.haus", "import ./a (A)\nimport ./none (N)\nimport ./z (Z)\ntype Root = Int")
+    write(tmp_path / "a.schema.haus", "import ./b (B)\ntype A = B")
+    write(tmp_path / "b.schema.haus", "type B = Int")
+    write(tmp_path / "z.schema.haus", "type Z = Int")
+    opened = count_opens(monkeypatch)
+    sources = read_sources(tmp_path / "main.schema.haus")
+    assert opened == ["main.schema.haus", "a.schema.haus", "b.schema.haus"]
+    with pytest.raises(HausSchemaFileError) as info:
+        haus.compile(sources)
+    assert (info.value.code, info.value.line) == ("import-not-found", 2)
+
+
+def test_each_directory_is_listed_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """However many files import from it: listing a directory of thousands of files for every import took minutes."""
+    n = 30
+    for i in range(n):
+        imports = "".join(f"import ./f{j} (T{j})\nimport ../lib/f{j} (U{j})\n" for j in range(i + 1, n))
+        write(tmp_path / "app" / f"f{i}.schema.haus", f"{imports}type T{i} = Int")
+        imports = "".join(f"import ./f{j} (U{j})\n" for j in range(i + 1, n))
+        write(tmp_path / "lib" / f"f{i}.schema.haus", f"{imports}type U{i} = Int")
+    listed: list[object] = []
+    real_listdir = os.listdir
+
+    def counting_listdir(path: int | str | os.PathLike[str] = ".") -> list[str]:
+        listed.append(path)
+        return real_listdir(path)
+
+    monkeypatch.setattr(os, "listdir", counting_listdir)
+    sources = read_sources(tmp_path / "app" / "f0.schema.haus", root="..")
+    assert len(sources.files) > 800
+    assert len(listed) == 3, listed  # app, lib and the root above them
 
 
 def test_each_file_is_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

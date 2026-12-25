@@ -5,6 +5,7 @@
  * file's schemas with it; the schema file's parser decodes a rule's examples
  * with the schemas without rules or codecs (rules.md §4.4).
  */
+import { quoteText } from "./chars.js"
 import { HausSchemaFileError } from "./errors.js"
 import type { Uuid } from "./host.js"
 import * as h from "./schema.js"
@@ -219,7 +220,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     for (let t = named; t.kind === "ref"; t = t.instance.body) {
       const { id } = t.instance.definition
       if (t.instance.args.length === 0 && byId.has(id)) {
-        throw new HausSchemaFileError(`the codec for ${id} can't apply in the record case ${tag}: a record case's fields sit beside "_tag" in the host value (spec §15)`, 0, 1, 1, "codec-unreachable")
+        throw new HausSchemaFileError(`the codec for ${id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, 0, 1, 1, "codec-unreachable")
       }
     }
   }

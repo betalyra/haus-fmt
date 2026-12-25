@@ -412,4 +412,64 @@ class HausCodecTest {
     record StringUser(String id, String alias) {}
     assertThrows(IllegalArgumentException.class, () -> s.codec("User", StringUser.class));
   }
+
+  record SecretText(Secret<String> s) {}
+
+  record SecretMaybe(Secret<Optional<String>> s) {}
+
+  record OptionalText(Optional<String> s) {}
+
+  record OptionalTwice(Optional<Optional<String>> s) {}
+
+  record PrimitiveInt(int s) {}
+
+  record BoxedInt(Integer s) {}
+
+  record Texts(List<String> s) {}
+
+  record TextMap(Map<String, String> s) {}
+
+  record SecretLink(Secret<SecretLink> s) {}
+
+  record Link(int v, Link next) {}
+
+  private static HausCodec<?> field(String type, Class<?> host) {
+    return Schema.parse("type Text = Maybe String\ntype Root = { s: " + type + " }").codec("Root", host);
+  }
+
+  /** None as null (Maybe a as A) is refused, when the codec is made, in what can't hold a null. */
+  @Test
+  void noneIsNullOnlyWhereNullFits() {
+    Map<HausCodecCase, String> misfits = Map.of(
+        new HausCodecCase("Secret (Maybe String)", SecretText.class), "use Secret<Optional<java.lang.String>>",
+        new HausCodecCase("Secret Text", SecretText.class), "use Secret<Optional<java.lang.String>>",
+        new HausCodecCase("Maybe (Secret Text)", SecretText.class), "use Secret<Optional<java.lang.String>>",
+        new HausCodecCase("Maybe (Maybe String)", OptionalText.class), "use Optional<Optional<java.lang.String>>",
+        new HausCodecCase("Maybe Text", OptionalText.class), "use Optional<Optional<java.lang.String>>",
+        new HausCodecCase("Maybe Int32", PrimitiveInt.class), "use a boxed type or Optional<…>");
+    misfits.forEach((c, why) -> {
+      IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> field(c.type(), c.host()), c.type());
+      assertTrue(e.getMessage().startsWith("$") && e.getMessage().contains(".s") && e.getMessage().endsWith(why), e.getMessage());
+    });
+    // A type that refers to itself, whose bind isn't there yet when the secret's is made.
+    Schema links = Schema.parse("type T = Maybe { s: Secret T }");
+    assertThrows(IllegalArgumentException.class, () -> links.codec("T", SecretLink.class));
+
+    assertEquals(new SecretMaybe(Secret.of(Optional.empty())), field("Secret Text", SecretMaybe.class).decode("{ s: None }"));
+    assertEquals(new OptionalTwice(Optional.of(Optional.empty())), field("Maybe Text", OptionalTwice.class).decode("{ s: Some(None) }"));
+    assertEquals(new BoxedInt(null), field("Maybe Int32", BoxedInt.class).decode("{ s: None }"));
+    assertEquals(new SecretText(null), field("Maybe (Secret String)", SecretText.class).decode("{ s: None }"));
+    // Lists and maps hold nulls.
+    assertEquals(new Texts(java.util.Arrays.asList(null, "a")), field("Array Text", Texts.class).decode("{ s: [None, Some(\"a\")] }"));
+    assertEquals(new TextMap(java.util.Collections.singletonMap("k", null)), field("Map Text", TextMap.class).decode("{ s: { k: None } }"));
+  }
+
+  private record HausCodecCase(String type, Class<?> host) {}
+
+  @Test
+  void aRecursiveMaybeIsNullForNone() {
+    HausCodec<Link> codec = Schema.parse("type Link = Maybe { v: Int32, next: Link }").codec("Link", Link.class);
+    Link two = new Link(1, new Link(2, null));
+    assertEquals(two, codec.decode(codec.encode(two)));
+  }
 }

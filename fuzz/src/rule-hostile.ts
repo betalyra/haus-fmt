@@ -61,6 +61,10 @@
  *   patterns plain, doubling and counted), calls nested up to 20,000 deep,
  *   captures nested up to 5000 deep.
  *
+ * And of the review before 1.0:
+ * - `new-limits`: binders, `chars` unions, parameters and `is` conditions at and past their limits;
+ * - `decimal-ext`: comparisons of `Decimal`s with exponents of ±6144 and literals of 1000 characters.
+ *
  * Files stay under about 400 KB (grid(200)'s sets, crossed sets and the
  * longest texts are the largest), as every runner reads every batch.
  */
@@ -1001,8 +1005,45 @@ function newLimits(f: File): void {
   }
 }
 
+/** A `Decimal` at the limits of core §7: exponents of ±6144, literals of 1000 characters. */
+function extremeDecimal(r: Rng): string {
+  const digits = (n: number) => `${1 + r.int(9)}${text(r, "0123456789", n - 1)}`
+  const sign = r.pick(["", "", "-"])
+  return sign + r.pick([
+    () => `1e${r.pick([6144, 6143, -6144, -6143])}`,
+    () => `${"9".repeat(r.pick([1, 500, 990]))}e${r.pick([6144, -6144])}`,
+    () => `${digits(1)}.${digits(r.pick([100, 985]))}e${r.pick([6144, -6144])}`,
+    () => `0.${"0".repeat(r.pick([10, 980]))}1`,
+    () => digits(r.pick([1, 990])),
+    () => r.pick(["0", "0.00", "0e6144", "0e-6144"]),
+  ])()
+}
+
+/** Two of them, or one value in two spellings, or two values that differ in the last of up to 990 digits. */
+function decimalPair(r: Rng): readonly [string, string] {
+  if (r.chance(0.4)) return [extremeDecimal(r), extremeDecimal(r)]
+  const n = r.pick([1, 50, 400])
+  const head = `${1 + r.int(9)}${text(r, "0123456789", n - 1)}`
+  const e = r.pick([0, 5000, -5000])
+  const zeros = r.pick([1, 100, 400])
+  return r.pick([
+    [`${head}5e${e}`, `${head}.5e${e + 1}`],
+    [`${head}${"0".repeat(zeros)}e${e}`, `${head}e${e + zeros}`],
+    [`${head}1e${e}`, `${head}2e${e}`],
+    [`-${head}1e${e}`, `-${head}2e${e}`],
+  ] as const)
+}
+
+/** Comparisons of `Decimal`s that rescaling to a common exponent would make thousands of digits long (rules.md §9.6): alone, and hundreds in one value. */
 function decimalExt(f: File): void {
-  f.defs.push(`type T0 = closed < T0 Decimal Decimal >\n  by "hostile"\n  where T0(a, b):\n    a <= b otherwise "order"\n  ok T0(1, 2)\n  bad T0(2, 1)`)
+  const { r } = f
+  const conditions = r.pick([["a <= b"], ["a < b"], ["a == b"], ["a != b"], ["a > 0", "a <= b"], ["a >= b or b > 0"]])
+  f.defs.push(`type T0 = closed < T0 Decimal Decimal >\n  by "hostile"\n  where T0(a, b):\n    ${conditions.map((c) => otherwise(f, c)).join(",\n    ")}\n  ok T0(1, 2)\n  bad T0(2, 1)`, "type Many = Array T0")
+  const value = () => `T0(${decimalPair(r).join(", ")})`
+  for (let i = 0; i < 20; i++) f.cases.push({ type: "=T0", s: value() })
+  // The same pair again and again: every comparison is made unless the first is rejected.
+  const again = value()
+  f.cases.push({ type: "=Many", s: `[${repeat(r.pick([200, 1000]), () => again, ", ")}]` })
 }
 
 // ── files ────────────────────────────────────────────────────

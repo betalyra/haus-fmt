@@ -355,7 +355,7 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
     const p = collected.byName.get(module)
     if (p === undefined) {
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`
-      throw new Error(`package not found: ${module} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
+      throw new Error(`package not found: ${quoteText(module)} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
     }
     const problem = rulesFieldProblem(p)
     if (problem !== undefined) throw new ModuleError("package-manifest", problem)

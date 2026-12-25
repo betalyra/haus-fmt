@@ -778,7 +778,7 @@ pub fn to_string<T: ToJson + ?Sized>(value: &T) -> Result<String, EncodeError> {
 /// (`.reveal_secrets()`). Fails if the depth limit is more than
 /// [`crate::MAX_SUPPORTED_DEPTH`].
 pub fn to_string_with<T: ToJson + ?Sized>(value: &T, e: Encoder) -> Result<String, EncodeError> {
-    write_with(&value.to_json_with(e.restarted())?, e.limits())
+    write_with(&crate::ser::apart(|| value.to_json_with(e.restarted()))?, e.limits())
 }
 
 // ── self-describing JSON and the import ──────────────────────

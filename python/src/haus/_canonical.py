@@ -30,7 +30,7 @@ from itertools import chain, repeat
 from typing import Final
 
 from . import _accel
-from ._errors import HausEncodeError, PathKey
+from ._errors import HausEncodeError, PathKey, needs_room, no_room_to_write
 from ._scan import ESCAPED, key_text, quote
 from ._value import Array, Number, Record, String, Value, Variant, size_of
 
@@ -88,8 +88,8 @@ def changed(path: tuple[PathKey, ...], operand: str = "") -> HausEncodeError:
 
 
 def unchanged(value: Value, path: tuple[PathKey, ...]) -> Value:
-    """`value`, after counting its values up to the size it had when it was built, for writers that recurse:
-    `value-changed` at `path` for one changed since (spec §11), before they could recurse without end."""
+    """`value`, after counting its values up to the size it had when it was built, for writers that don't count
+    them: `value-changed` at `path` for one changed since (spec §11), which they could follow without end."""
     budget = size_of(value) - 1
     todo: list[Value] = [value]
     while todo:
@@ -120,6 +120,7 @@ def canonical(value: Value) -> str:
     return canonical_at(value, ())
 
 
+@needs_room(no_room_to_write)
 def canonical_at(value: Value, path: tuple[PathKey, ...], operand: str = "") -> str:
     """`canonical`, failing at `path` for a changed value: the values are counted a container's children at a
     time, up to the size recorded when it was built (spec §11, `value-changed`).

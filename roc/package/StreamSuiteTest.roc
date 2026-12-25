@@ -17,7 +17,8 @@ StreamSuiteTest := [].{}
 
 expect {
 	cases = Value.parse_bytes(stream_suite) ?? []
-	cases.len() == 32 and cases.all(|c| stream_case(c).is_ok())
+	# At least the cases it had when this was written, so that it never silently runs none.
+	cases.len() >= 32 and cases.all(|c| stream_case(c).is_ok())
 }
 
 # Some cases give where the error is (`line` and `column`): they are checked too.
