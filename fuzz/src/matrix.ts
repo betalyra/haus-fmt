@@ -99,6 +99,12 @@ const BINDING_TOOLS: Readonly<Record<string, (main: Command) => Tools>> = {
   }),
 }
 
+/** Bindings whose runtime gives a thread a stack of its own: a limit on the program's says nothing. */
+const OWN_STACK: ReadonlySet<string> = new Set(["typescript", "go", "jvm"])
+
+/** A command whose main thread gets a stack of `kb` KiB. */
+const withStack = (command: Command, kb: number): Command => ["/bin/sh", "-c", 'ulimit -s "$0" && exec "$@"', String(kb), ...command]
+
 const toolOf = (c: Cell, binding: string): Tool => {
   switch (c.op) {
     case "schema-load": return c.construct === "import" ? "imports" : "load"
@@ -225,25 +231,28 @@ export async function runMatrix(o: MatrixOptions): Promise<boolean> {
     const make = BINDING_TOOLS[b.name]
     if (make === undefined) throw new Error(`no matrix modes for ${b.name}`)
     const tools = make([b.program, ...(b.prefix ?? [])])
-    const targets = new Map<Tool, Target | undefined>()
+    const targets = new Map<string, Target | undefined>()
     const [t0, calls0] = [Date.now(), calls]
     for (const c of cells) {
-      const id = cellId(c), tool = toolOf(c, b.name), command = tools[tool]
-      if ("none" in command) {
-        const why = `${b.name}: ${command.none}`
+      const id = cellId(c), tool = toolOf(c, b.name), plain = tools[tool]
+      const sitsOut = "none" in plain ? plain.none : c.stackKb !== undefined && OWN_STACK.has(b.name) ? "the runtime gives a thread a stack of its own" : undefined
+      if ("none" in plain || sitsOut !== undefined) {
+        const why = `${b.name}: ${sitsOut}`
         skipped.set(why, [...(skipped.get(why) ?? []), id])
         continue
       }
-      if (!targets.has(tool)) {
+      const command = c.stackKb === undefined ? plain : withStack(plain, c.stackKb)
+      const key = c.stackKb === undefined ? tool : `${tool}, ${c.stackKb} KiB of stack`
+      if (!targets.has(key)) {
         // A JVM's heap grows a good while before it is collected: small peaks say nothing.
         const target = new Target(command[0]!, b.name === "jvm" ? { ...o.settings, memFloorMb: 1024 } : o.settings)
         const start = prepare(command, tool, tiny(tool))
         const bad = await target.measureBaseline(start)
         start.dispose!()
-        if (bad) fresh.push(`${b.name} ${tool}: the baseline run failed (${bad.killed ?? bad.signal ?? `exit ${bad.status}`}): ${bad.stderr.trim().slice(0, 300)}`)
-        targets.set(tool, bad ? undefined : target)
+        if (bad) fresh.push(`${b.name} ${key}: the baseline run failed (${bad.killed ?? bad.signal ?? `exit ${bad.status}`}): ${bad.stderr.trim().slice(0, 300)}`)
+        targets.set(key, bad ? undefined : target)
       }
-      const target = targets.get(tool)
+      const target = targets.get(key)
       if (target === undefined) continue
       const [from, quick, full] = c.sizes
       const at = (n: number) => ({ label: String(n), x: n, make: () => prepare(command, tool, c.gen(n), c.cost?.(n)) })

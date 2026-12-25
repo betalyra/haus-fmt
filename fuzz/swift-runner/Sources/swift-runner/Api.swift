@@ -85,7 +85,8 @@ struct Instructions {
         case "a":
             var items: [HausValue] = []
             for _ in 0..<(try count()) { items.append(try value()) }
-            return .array(items)
+            let built = items
+            return try refusing { () throws(HausError) in try .array(built) }
         case "r":
             var fields: [HausRecord.Field] = []
             for _ in 0..<(try count()) {
@@ -101,7 +102,8 @@ struct Instructions {
             var args: [HausValue] = []
             for _ in 0..<(try count()) { args.append(try value()) }
             let name = try text(t[1])
-            return .variant(try refusing { () throws(HausError) in try HausTag(name) }, args)
+            let built = args
+            return try refusing { () throws(HausError) in try .variant(HausTag(name), built) }
         default: throw .bad
         }
     }
