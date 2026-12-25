@@ -41,7 +41,7 @@ theorem patAuto_ok {B : Built} {A : Auto} {w : Nat} (h : patAuto B = .ok (A, w))
         simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true] at hw
         rw [pairSearch_fst] at hm
         have h1 := starsUntaggedB_spec hw.1.1
-        obtain ⟨h2, h3⟩ := setsOkB_spec hw.1.2
+        obtain ⟨h2, h3⟩ := setsOkB_spec hw.1.2.1
         have h4 := setsNonempty_of_ne_nil h2 h3
         exact ⟨h.1.symm, h1, h2, h4, (auto_masked_eq_false_iff B.core h1 h2 h4).mp (by simpa using hm)⟩
 
