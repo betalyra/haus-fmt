@@ -170,8 +170,23 @@ Encode := [].{
 	## At the top, for a reader with `limits`: encode for the limits you
 	## write with (`to_str_with`), so that every error is found here, where
 	## the type is known (an error inside a `Secret` says nothing of the value).
+	## Secrets are refused (see `reveal_secrets`).
 	top_with : Value.Limits -> Encoder
-	top_with = |limits| { limits, depth: 0, payload: False, steps: 0 }
+	top_with = |limits| { limits, depth: 0, payload: False, steps: 0, reveal_secrets: False }
+
+	## `encode` (a generated `encode_<name>` or `to_json_<name>`), writing
+	## every `Secret` in full (spec §15, "Encoding a secret"). Without it an
+	## encoder refuses a secret, `cannot-encode` at the secret, so a secret
+	## leaves the program only where the program says so:
+	##
+	##     Encode.value(config, App.encode_config)                          # Err: cannot-encode at .key
+	##     Encode.value(config, Encode.reveal_secrets(App.encode_config))   # { key: "sk-123" }
+	##     ToJson.to_str(config, Encode.reveal_secrets(App.to_json_config))
+	##
+	## What it gives is ordinary data: whoever prints or hashes it shows the
+	## secret.
+	reveal_secrets : (a, Encoder -> Try(Encoded(b), Error)) -> (a, Encoder -> Try(Encoded(b), Error))
+	reveal_secrets = |encode| |x, e| encode(x, { ..e, reveal_secrets: True })
 
 	## The value `encode` (a generated `encode_<name>`) gives for `x`, for a
 	## reader with the default limits:
@@ -236,13 +251,9 @@ Encode := [].{
 	## parser reads it (`Value.num`), within the number limits. A text that
 	## isn't a number literal, such as a `Decimal`'s, is `cannot-encode`.
 	number : Str, Encoder -> Try(Encoded(Value), Error)
-	number = |text, e| {
-		v = Value.num(text).map_err(|err| { code: ErrorCode.cannot_encode, reason: err.reason, path: "" })?
-		match v.view() {
-			Num(literal) => check_number(literal, e.limits)?
-			_ => {}
-		}
-		made(v, e)
+	number = |text, e| match Value.num_with(text, e.limits) {
+		Ok(v) => made(v, e)
+		Err(err) => fail(if (err.code == ErrorCode.invalid_number) ErrorCode.cannot_encode else err.code, err.reason)
 	}
 
 	## An exact decimal, as its exact literal: `19.90`.
@@ -345,13 +356,13 @@ Encode := [].{
 	maybe : [None, Some(a)], Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	maybe = |m, e, encode| match m {
 		None => tag("None", e)
-		Some(x) => tagged("Some", e, |inner| encode(x, inner))
+		Some(x) => one_argument("Some", e, |inner| encode(x, inner), |path| "(Some)[0]${path}")
 	}
 
 	result : Try(a, x), Encoder, (a, Encoder -> Try(Encoded(Value), Error)), (x, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
 	result = |r, e, ok, err| match r {
-		Ok(x) => tagged("Ok", e, |inner| ok(x, inner))
-		Err(x) => tagged("Err", e, |inner| err(x, inner))
+		Ok(x) => one_argument("Ok", e, |inner| ok(x, inner), |path| "(Ok)[0]${path}")
+		Err(x) => one_argument("Err", e, |inner| err(x, inner), |path| "(Err)[0]${path}")
 	}
 
 	## A required field: `x`, encoded with `encode` inside the record, after
@@ -398,14 +409,7 @@ Encode := [].{
 	## A tag with one argument, which `encode` encodes inside it: `Some(1)`,
 	## and `Wrap { w: 1 }` for a record (`Tag { … }` takes one level, spec §7).
 	tagged : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
-	tagged = |name, e, encode| {
-		check_tag(name, e.limits)?
-		inner = payload(e)?
-		match encode({ ..inner, steps: step(e)? }) {
-			Ok(arg) => Ok({ value: constructed(Value.tag(name, [arg.value]))?, steps: arg.steps })
-			Err(err) => Err({ ..err, path: payload_path(name, err.path) })
-		}
-	}
+	tagged = |name, e, encode| one_argument(name, e, encode, |path| payload_path(name, path))
 
 	## A tag with two or more arguments, each encoded inside it after the
 	## one before: `Point(1, 2)`.
@@ -453,16 +457,19 @@ Encode := [].{
 		Ok({ value: v, steps: e.steps + made_here })
 	}
 
-	## `Secret a`: the value in full (the receiver needs it). An error inside
+	## `Secret a`: refused (`cannot-encode`), unless the encoder reveals
+	## secrets (see `reveal_secrets`); then the value in full. An error inside
 	## it is reported at the secret, saying only that it isn't a valid `what`
 	## (`"Secret Any"`), with the code `invalid-secret`: never the value, nor
 	## where in it, since a key of a `Map` or an `Any` in the path could reveal
 	## it (spec §15).
-	secret : Secret(a), Str, Encoder, (a, Encoder -> Try(Encoded(Value), Error)) -> Try(Encoded(Value), Error)
-	secret = |s, what, e, encode| match encode(s.expose(), e) {
-		Ok(v) => Ok(v)
-		Err(_) => fail(ErrorCode.invalid_secret, "not a valid ${what} (the value is hidden)")
-	}
+	secret : Secret(a), Str, Encoder, (a, Encoder -> Try(Encoded(b), Error)) -> Try(Encoded(b), Error)
+	secret = |s, what, e, encode|
+		if e.reveal_secrets {
+			encode(s.expose(), e).map_err(|_| { code: ErrorCode.invalid_secret, reason: "not a valid ${what} (the value is hidden)", path: "" })
+		} else {
+			fail(ErrorCode.cannot_encode, "a ${what} is written only by an encoder that reveals secrets (Encode.reveal_secrets)")
+		}
 
 	## A value of a type with a rule in the rule language (spec/rules.md):
 	## `encoded` by the type's encoder without the rule
@@ -500,9 +507,10 @@ Encode := [].{
 	## inside `depth` containers (records, arrays, payloads), counted as the
 	## writer counts them, after `steps` values made so far. `payload`: the
 	## value is a tag's only argument, so a record here is written `Tag { … }`
-	## and takes no level of its own. Start with `Encode.top` or
-	## `Encode.top_with(limits)`; containers take `Encode.nested`.
-	Encoder : { limits : Value.Limits, depth : U64, payload : Bool, steps : U64 }
+	## and takes no level of its own. `reveal_secrets`: secrets are written
+	## in full instead of refused (`Encode.reveal_secrets`). Start with
+	## `Encode.top` or `Encode.top_with(limits)`; containers take `Encode.nested`.
+	Encoder : { limits : Value.Limits, depth : U64, payload : Bool, steps : U64, reveal_secrets : Bool }
 
 	## What an encoder gives: the value it made, and the steps taken so far,
 	## its own included, for the next value to count on from.
@@ -620,6 +628,18 @@ at_index : Try(a, Error), U64, Str -> Try(a, Error)
 at_index = |result, i, prefix| match result {
 	Ok(x) => Ok(x)
 	Err(e) => Err({ ..e, path: "${prefix}[${i.to_str()}]${e.path}" })
+}
+
+## A tag with one argument, which `encode` encodes inside it; `place` gives an
+## error's path from its path in the argument.
+one_argument : Str, Encoder, (Encoder -> Try(Encoded(Value), Error)), (Str -> Str) -> Try(Encoded(Value), Error)
+one_argument = |name, e, encode, place| {
+	check_tag(name, e.limits)?
+	inner = Encode.payload(e)?
+	match encode({ ..inner, steps: Encode.step(e)? }) {
+		Ok(arg) => Ok({ value: constructed(Value.tag(name, [arg.value]))?, steps: arg.steps })
+		Err(err) => Err({ ..err, path: place(err.path) })
+	}
 }
 
 ## Where an error inside a tag's only argument is, as the writer says it: a
@@ -979,7 +999,7 @@ bytes_to_str = |bytes| match Str.from_utf8(bytes) {
 # Values built in code, for the tests: the constructors' value, or a string
 # that says which one failed.
 num : Str -> Value
-num = |literal| Value.num(literal) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.text("(not a number: ${literal})")
 
 rec : List((Str, Value)) -> Value
 rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
@@ -1113,7 +1133,7 @@ expect Encode.hash_all([]) == Ok("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b93
 # built, so equal values hash alike, and its canonical form has no limits.
 expect Encode.canonical(num("1e+05")) == Ok("1e5") and Encode.canonical(num("0xFF")) == Ok("255") and Encode.canonical(num("1_000")) == Ok("1000")
 expect Encode.hash(num("1E+05")) == Encode.hash(num("1e5")) and Encode.canonical(num("0x${Str.repeat("F", 1200)}")).is_ok()
-expect Encode.canonical(num("1e99999999999999999999")) == Ok("1e99999999999999999999") and Encode.canonical(variant("Point", [num("1E+05"), num("0xFF")])) == Ok("Point(1e5,255)")
+expect Encode.canonical(num("1e9999999999999999999")) == Ok("1e9999999999999999999") and Encode.canonical(variant("Point", [num("1E+05"), num("0xFF")])) == Ok("Point(1e5,255)")
 expect Encode.canonical(rec([("b", num("1E+05")), ("a", variant("Some", [rec([("z", Value.bytes([0xAB])), ("pt-BR", Value.arr([]))])]))])) == Ok("{a:Some{\"pt-BR\":[],z:x\"ab\"},b:1e5}")
 expect Encode.equals(rec([("a", num("0x10")), ("b", Value.bool(True))]), rec([("b", Value.bool(True)), ("a", num("16"))])) == Ok(True)
 expect match (Value.parse_all("{ b: 1, a: 0x2 }, \"x\", [None]"), Value.parse_all("{a:2,b:1},\"x\",[None]")) {
@@ -1256,15 +1276,23 @@ login = |v| { user: "ada", creds: Secret.new([("ok", Value.text("fine")), ("alic
 expect {
 	bad = [num("123456"), variant("Hunter2hunter2", []), Value.text("hunter2hunter2"), wrapped(5, num("1"), |v| Value.arr([v]))]
 	bad.all(
-		|v| match encode_login(login(v), { ..Encode.top, limits: { ..Value.default_limits, max_depth: 4, max_number_length: 5, max_string_length: 10 } }) {
+		|v| match encode_login(login(v), { ..Encode.top, reveal_secrets: True, limits: { ..Value.default_limits, max_depth: 4, max_number_length: 5, max_string_length: 10 } }) {
 			Err(e) => e == { code: "invalid-secret", reason: "not a valid Secret (Map Any) (the value is hidden)", path: ".creds" }
 			Ok(_) => False
 		},
 	)
 }
-expect Encode.value(login(num("1")), encode_login).map_ok(canonical_text) == Ok("{creds:{\"alice-pw\":1,ok:\"fine\"},user:\"ada\"}")
+expect Encode.value(login(num("1")), Encode.reveal_secrets(encode_login)).map_ok(canonical_text) == Ok("{creds:{\"alice-pw\":1,ok:\"fine\"},user:\"ada\"}")
+# Without `reveal_secrets` a secret is refused, at the secret, whatever it holds (spec §15).
+expect ["1", "1e7000"].all(|n| Encode.value(login(num(n)), encode_login).map_ok(|_| {}) == Err({ code: "cannot-encode", reason: "a Secret (Map Any) is written only by an encoder that reveals secrets (Encode.reveal_secrets)", path: ".creds" }))
+expect Encode.value(Some(login(num("1"))), |m, e| Encode.maybe(m, e, encode_login)).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("cannot-encode", "(Some)[0].creds"))
+# Revealing reaches the encoder it wraps, and no other.
+expect {
+	both = |(a, b), e| Encode.tagged_args("Pair", e, [|inner| encode_login(a, inner), |inner| Encode.reveal_secrets(encode_login)(b, inner)])
+	Encode.value((login(num("1")), login(num("2"))), both).map_ok(|_| {}).map_err(|e| (e.code, e.path)) == Err(("cannot-encode", "(Pair)[0].creds"))
+}
 # Inside a tag's argument: the secret's place, as the writer names it.
-expect Encode.value(Some(login(num("1e7000"))), |m, e| Encode.maybe(m, e, encode_login)).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("invalid-secret", "(Some).creds"))
+expect Encode.value(Some(login(num("1e7000"))), Encode.reveal_secrets(|m, e| Encode.maybe(m, e, encode_login))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("invalid-secret", "(Some)[0].creds"))
 # Outside a secret, the place in the value, as the writer gives it.
 expect Encode.value([("a", num("1")), ("pt-BR", Value.arr([num("1e7000")]))], |m, e| Encode.map(m, e, Encode.any)).map_ok(canonical_text) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144", path: "[\"pt-BR\"][0]" })
 expect Encode.value([("a", 1.I32), ("a", 2)], |m, e| Encode.map(m, e, |n, e1| Encode.number(n.to_str(), e1))).map_err(|e| (e.code, e.path)).map_ok(canonical_text) == Err(("duplicate-key", ".a"))

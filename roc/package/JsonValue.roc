@@ -36,6 +36,7 @@
 ## and for self-describing JSON `haus-json-form`, `haus-json-version`,
 ## `haus-json-number`, `haus-json-bytes`, `invalid-tag`, `control-character`
 ## and `bidi-control`.
+import Decimal
 import ErrorCode
 import Value
 import Decode
@@ -772,7 +773,7 @@ imported : JsonValue, U64, Value.Limits -> Try(Value, Decode.Error)
 imported = |json, depth, limits| match json {
 	Null => built(Value.tag("None", []))
 	Boolean(b) => Ok(Value.bool(b))
-	Number(n) => built(Value.num(n))
+	Number(n) => built(Value.num_with(n, limits))
 	String(s) => text_within(s, "string", limits).map_ok(|_| Value.text(s))
 	Array(items) => {
 		enter(depth, limits)?
@@ -882,20 +883,12 @@ described_items = |items, depth, limits| {
 	Ok($out)
 }
 
-## `"19.90"`: a normalized literal (spec §2) that a reader with `limits` takes.
+## `"19.90"`: a normalized literal (spec §2), so no hex or binary one, that a
+## reader with `limits` takes: one beyond them has the limit's code.
 described_number : JsonValue, Value.Limits -> Try(Value, Decode.Error)
 described_number = |json, limits| match json {
-	String(n) => {
-		v = Value.num(n) ?? Value.text("")
-		match v.view() {
-			Num(normalized) if normalized == n => {
-				# A literal beyond the limits has the limit's code.
-				_ = Encode.to_str_with(v, limits).map_err(|e| Decode.error(e.code, e.reason))?
-				Ok(v)
-			}
-			_ => Decode.fail(ErrorCode.haus_json_number, "${quote_str(n)} is not a normalized number literal")
-		}
-	}
+	String(n) if Decimal.from_str(n).is_ok() => built(Value.num_with(n, limits))
+	String(n) => Decode.fail(ErrorCode.haus_json_number, "${quote_str(n)} is not a normalized number literal")
 	_ => Decode.fail(ErrorCode.haus_json_number, "expected a string, found ${describe_json(json)}")
 }
 
@@ -1341,6 +1334,10 @@ expect match Value.parse("0x${"f".repeat(829)}") {
 	Err(_) => False
 }
 expect json_code(JsonValue.from_haus_json(env("{\"_num\": \"1${"0".repeat(1000)}\"}"))) == "number-too-long at $._value._num"
+# `_num` is a normalized literal, so a hex literal, however long, is never converted.
+expect ["0x${"f".repeat(1_000_000)}", "0b${"1".repeat(100_000)}", "0xff", "1E5", "1_000"].all(|n| json_code(JsonValue.from_haus_json(env("{\"_num\": \"${n}\"}"))) == "haus-json-number at $._value._num")
+# JSON built in code: a text that is no JSON number, however long.
+expect JsonValue.import_value(Number("0x${"f".repeat(1_000_000)}")).map_ok(|_| {}).map_err(|e| e.code) == Err("number-too-long")
 expect JsonValue.to_haus_json_with(num("1000000000000"), { ..Value.default_limits, max_number_length: 12 }).map_err(|e| e.code) == Err("number-too-long")
 expect json_code(JsonValue.import_json("[1,]")) == "json-syntax at 1:4" and json_code(JsonValue.import_json("NaN")) == "json-syntax at 1:1" and json_code(JsonValue.import_json("1 2")) == "json-syntax at 1:3"
 expect json_code(JsonValue.import_json("\"\\ud83d\"")) == "unpaired-surrogate at 1:2" and json_code(JsonValue.import_json("\"\\u12\"")) == "invalid-unicode-escape at 1:4"
@@ -1440,7 +1437,7 @@ canonical_text = |v| Encode.canonical(v) ?? "(no canonical form)"
 # Values built in code, for the tests: the constructors' value, or a string
 # that says which one failed.
 num : Str -> Value
-num = |literal| Value.num(literal) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.text("(not a number: ${literal})")
 
 rec : List((Str, Value)) -> Value
 rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
