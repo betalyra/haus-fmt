@@ -11,7 +11,8 @@ through the formatters and value writers: see [Formatters](#formatters); with
 through the APIs that take no bytes: see [Values built in code](#values-built-in-code),
 [Relative imports](#relative-imports) and [String APIs](#string-apis); and
 [`src/timing.ts`](src/timing.ts) times them on hostile inputs: see
-[Timing](#timing)). They must agree on every input:
+[Timing](#timing)), and hostile schemas and rules: see
+[The scaling matrix](#the-scaling-matrix)). They must agree on every input:
 accepted with the same values, or rejected. A disagreement is a bug in at
 least one of them, or a gap in the spec.
 
@@ -269,6 +270,8 @@ near the budget starts with a comment giving its cost):
 | `big-numbers` | rule numbers of 999–100,000 characters (`_` counted) in comparisons, sets (with data numbers of up to 1001 digits), counts, capture ranges, calls, examples | ≤ 110 KB |
 | `messages` | `otherwise`/`by` texts of 1–20,000 characters (511–513 code points with astral characters, escapes, combining marks), with control, bidi and U+2028/9 characters escaped or raw, or allowed neighbours | ≤ 200 KB |
 | `deep-chains` | chains of up to 10,000 definitions (functions, sets, named patterns plain, doubling, counted), calls nested up to 20,000 deep, captures up to 5000 | ≤ 270 KB |
+| `new-limits` | binders, `chars` unions, function parameters and `is` conditions at and past their limits | ≤ 300 KB |
+| `decimal-ext` | comparisons of two `Decimal`s with exponents of ±6144 and literals of 1000 characters, of one value in two spellings, and of values that differ in the last digit; also 1000 of them in one value | ≤ 2 MB of cases |
 
 ## Schema decoding
 
@@ -324,6 +327,12 @@ tests the check: `node --test fuzz/src/`.
 | JVM | [`jvm-runner --schema`](jvm/src/main/java/org/hausfmt/fuzz/SchemaModes.java): `Schema.parse`, `SchemaType.decode`, `SchemaType.encode` |
 | Zig | [`zig-runner --schema`](../zig/test/fuzz_schema.zig): `schema.load`, `decoding.decode`, `decoding.encode` |
 | OCaml | [`runner.exe --schema`](../ocaml/fuzz/lines.ml): `Packages.compile` of the schema text, `Decode.decode_value`, `Decode.encode` (revealing secrets) |
+
+A SUITE with a `/` in it is a path from `test-suite/schema` to a schema file,
+without `.schema.haus`. [The scaling matrix](#the-scaling-matrix) uses it for
+its own schemas. The runners of Go, Rust (`rust-check`), the JVM, Swift, Zig and
+OCaml take it, in `--schema`, `--all-errors` and `--json write` where they
+have them.
 
 Nothing is masked: every binding's default host types keep the value (spec
 §13.4), so every runner must agree with Lean exactly. Where Lean and another
@@ -858,10 +867,15 @@ node fuzz/src/timing.ts --program ocaml=PATH        # a runner built elsewhere
 | Strings | one long string, of escapes only, of 2- to 4-byte characters; a block string of many lines; a long byte string |
 | Shape | wide arrays and payloads, many lines, many top-level values, many comments, block comments nested *n* deep (they have no depth limit); an error at the end of a long line or of many lines (its place is counted); values nested 256 deep, doubling the depth with the bytes fixed (`depth`), and one level past the limit around *n* bytes (`deep-past`: rejected at once) |
 
-**Measuring.** Each call pays the start of its process (a JVM, Python,
+**Measuring.** A run's time is its CPU time, or the time by the clock if that
+is less (a garbage collector on several threads). So other programs on the
+machine change it little. A small `python3` wrapper asks the system for it
+(`wait4`), and for the peak memory; without `/usr/bin/python3` it is the time by
+the clock. Each call pays the start of its process (a JVM, Python,
 Node), which would flatten the ratios at small sizes. So a tiny document
 (`0`) is timed three times first, the runner's baseline, and its fastest
-time is subtracted from every run: what is left is the work. A step whose
+time is subtracted from every run: what is left is the work. A later run that
+is faster lowers the baseline. A step whose
 work is near or above the floor is timed three times and the fastest
 counts (noise only adds time); while the work is tiny, one run, and the
 sizes grow fourfold.
@@ -882,7 +896,8 @@ before a step that would take about half the time limit (a warning, not a
 failure, when the last ratio was above 3: rerun it with a larger `--timeout`
 or a smaller `--min` to confirm).
 
-**Memory.** Each run's peak RSS is recorded (the high-water mark, below),
+**Memory.** Each run's peak RSS is recorded (the larger of what `wait4` says
+and the high-water mark, below),
 and the baseline document's peak is subtracted, as its time is: what is
 left (column `MB`) is the memory the input took. A step's memory is the
 smallest peak of its runs. Memory is judged as time is: its ratio per
@@ -893,9 +908,8 @@ fails when two judged ratios in a row are above 3 (measured again first, as
 for time). `--no-memory` reports the memory without judging it. The
 default sizes (up to 8M) judge only the steps above the floor, a few per
 family; `--quick` (up to 1M) rarely reaches the floor, so in CI the memory
-is mostly reported. A peak is unknown (`?`) when a run ended before the
-first poll (100 ms): the fast runners on small inputs, which take little
-memory anyway; the baseline's peak is then taken as 0. On 2026-12-18
+is mostly reported. Without the wrapper a peak is unknown (`?`) when a run
+ended before the first poll (25 ms); the baseline's peak is then taken as 0. On 2026-12-18
 (Rust, TypeScript, Go, Zig, the JVM, Swift; canonical and stream, the
 default sizes, 20 minutes) no family's memory grew faster than linear (the
 judged ratios 1.0 to 2.9). Many small values cost the most: Rust's runner takes
@@ -918,11 +932,19 @@ garbage-collected heaps grow to their working size; the JVM's grew from
 276 to 673 MB between 16M and 64M), 64M (the reference) and 1G (`--flat-max`;
 256M with `--quick`), each checked for the right number of values. A runner
 fails when its peak RSS at the largest stream is more than 32 MB
-(`--slack`) above the reference's: a reader that keeps its values or its
+(`--slack`) above the reference's, twice: a reader that keeps its values or its
 input grows by at least the bytes between the two (960 MB; 192 MB with
 `--quick`), and one that leaks a few bytes per value by tens of MB, while
 the readers that keep nothing stay within a few MB (below). A kill by the
-memory watchdog is a failure here. A runner without `--stream-stdin` (Lean
+memory watchdog is a failure here.
+
+Two more streams are one value that never ends and isn't UTF-8: a run of
+continuation bytes (0x80), outside a string (`continuation`) and inside one
+(`continuation-in-string`). A reader must reject them, with any code, and its
+memory must stay as flat. A reader that counts characters towards the value
+limit counts none here, so it keeps the whole stream. The readers that fail
+today are in [`src/known.ts`](src/known.ts), as `flat/…`
+([Known failures](#known-failures)). A runner without `--stream-stdin` (Lean
 has no stream reader) is skipped with a note.
 
 | `--flat`, peak RSS in MB, M-series laptop, 2026-12-18 | 16M | 64M | 1G | MB/s | 1G takes |
@@ -940,10 +962,10 @@ reader (about 3 MB/s); `--flat --quick` about 3 minutes (Python 2.5 of
 them, the others 5 to 15 s each). `--flat --quick` runs nightly in CI.
 
 **Safety.** One runner call at a time, never in parallel. Each call has a
-time limit (`--timeout`, SIGKILL; 600 s with `--flat`, which stops before a
+time limit (`--timeout`, of CPU time; 5 times it by the clock; 600 s with `--flat`, which stops before a
 stream that the speed so far says would take most of it) and a memory
 watchdog: the resident memory of the runner's process tree is read every
-100 ms (Linux: `/proc`, VmRSS and the high-water mark VmHWM; macOS:
+25 ms (Linux: `/proc`, VmRSS and the high-water mark VmHWM; macOS:
 libproc's `proc_pid_rusage` through one `python3` helper, the larger of the
 resident size and the footprint, which counts compressed and swapped pages,
 and the lifetime maximum footprint as the high-water mark; else `ps`, whose
@@ -963,10 +985,80 @@ with less output to print). On a laptop (M-series): Rust, Go and Zig about
 5 s each, Swift 10 s, OCaml and Roc 15 s, the JVM 30 s, Lean 40 s,
 TypeScript 45 s, Python 70 s; all ten about 4 minutes.
 
-The rule-language engines' worst cases ([`src/rule-hostile.ts`](src/rule-hostile.ts))
-are still checked only by a fixed time limit in `rule-diff.ts`; they are
-the next families (rules files whose cost budget doubles, timed through the
-rule runners).
+The code that runs, measures and judges is in
+[`src/measure.ts`](src/measure.ts). The scaling matrix uses it too.
+
+## The scaling matrix
+
+`timing.ts --matrix` does the same for schemas and rules: it runs generated
+hostile inputs at growing sizes and fails when the time or the memory grows
+faster than the input. The cells are in [`src/scaling.ts`](src/scaling.ts).
+
+```sh
+node fuzz/src/timing.ts --matrix --quick                 # what a pull request runs
+node fuzz/src/timing.ts --matrix                         # larger sizes, 30 s a call: the nightly run
+node fuzz/src/timing.ts --matrix --cells alias/chain --runners go,zig   # the cells whose names start so
+node fuzz/src/timing.ts --matrix --list                  # the cells, the known failures, what is left out and why
+node fuzz/src/timing.ts --matrix --show spread/chain/schema-load --min 4   # one cell's input at size 4
+```
+
+**A cell** is `construct/shape/operation`, sometimes with a variant at the
+end.
+
+| Part | Values |
+|---|---|
+| Construct: what refers to something | alias, spread, generic application, import, function call, named pattern, `chars` reference, nested binder, field, attribute, `is` condition, condition clause; and two that are only data, literal and comment |
+| Shape: how the references lie | `chain` (each to the one before), `fan` (many to one), `diamond` (each twice to the one before: 2^n paths), `wide` (one definition with many parts), `deep` (one definition nested deep) |
+| Operation | `schema-load`, `rule-load`, `decode`, `check` (a rule), `all-errors`, `json`, `format`, `hash`; and two functions of TypeScript, `plain` and `declarations` |
+
+**The input** is everything the binding reads: the schema and the data. A
+cell that decodes doubles both. So work of schema size × data size counts as
+quadratic, although it is linear in the data for any one schema.
+
+**Judging** is that of [Timing](#timing), with these differences:
+
+- The threshold for two steps in a row is a ratio of 2.8, halfway between linear (2) and quadratic (4).
+- When only the last ratio is high, a size in between is measured to decide.
+- A kill, for time or for memory (3 GB), is a failure. So is an answer the cell doesn't expect.
+- A cell marked `refusable` may end in a clean limit error, one of `LIMITS`.
+  Then the growth before the first refusal is forgiven, because the limit
+  bounds it. What the refusals cost is still judged, so a limit that is
+  checked after the work fails.
+- A cell with a `cost` is judged against that instead of the input's size. Only
+  the load of one large pattern has one: the spec allows it P² for P positions.
+- The JVM gets a heap of 2 GB (`-Xmx2g`), and its memory is judged only from
+  1 GB: its heap grows a good while before it is collected.
+
+**Runners.** A cell uses the modes that the fuzzers above use: `--schema-check`,
+`--imports`, the batch format of the rule runners (also for `decode`: a value
+of any schema), `--all-errors`, `--json`, `--format` and `--build`. A binding
+whose runner has no mode for a cell sits it out, and the end of the output says
+why (`BINDING_TOOLS` in [`src/matrix.ts`](src/matrix.ts)).
+
+### Known failures
+
+[`src/known.ts`](src/known.ts) lists the cells that fail today: the bindings,
+the cells and the finding. A run fails only on a failure that isn't in it.
+A cell in the list that passes is printed under "Now passing". Take it out then. With
+`--strict`, as in the nightly run, it fails the run, so the list can only get
+shorter. An entry marked `fullOnly` needs the sizes of the full form to fail. One
+marked `unsteady` is so near the threshold that some runs pass it; it is never
+reported. `until` names a commit that should fix the entry: when it is merged, run
+the cells and take the entry out.
+
+Before you add an entry, run the cell alone, twice, on a quiet machine.
+
+### Adding a row
+
+1. Add the construct to `CONSTRUCTS` in [`src/scaling.ts`](src/scaling.ts).
+2. Add its cells to `CELLS`: a generator that takes a size, and three sizes
+   (the first, the last with `--quick`, the last without). Start small enough
+   that a quadratic binding gets three steps between 25 ms and a few seconds.
+3. Mark a cell `refusable` only if a limit of the spec may stop it.
+4. Run `node --test fuzz/src/scaling.test.ts`. It names every shape and
+   operation that has neither a cell nor a reason in `LEFT_OUT`, and checks that
+   the schemas load.
+5. Run the cells on every binding: `--matrix --cells NAME`.
 
 ## When it finds something
 

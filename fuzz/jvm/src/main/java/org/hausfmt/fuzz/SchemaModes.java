@@ -49,6 +49,29 @@ final class SchemaModes {
   /** A schema file of the fuzzers, or why it is rejected. */
   private record Loaded(Schema schema, HausException error) {}
 
+  private static Loaded load(Path p) throws IOException {
+    try {
+      return new Loaded(Schema.parse(Files.readString(p, StandardCharsets.UTF_8)), null);
+    } catch (HausException e) {
+      return new Loaded(null, e);
+    }
+  }
+
+  /**
+   * The schema file a line names, or null. A SUITE with a slash is a path from test-suite/schema,
+   * read when it is first used (the timing suite's matrix, fuzz/src/matrix.ts).
+   */
+  private static Loaded suite(Map<String, Loaded> suites, String name) {
+    if (!suites.containsKey(name) && name.contains("/")) {
+      try {
+        suites.put(name, load(root().resolve("test-suite/schema/" + name + ".schema.haus")));
+      } catch (IOException e) {
+        return null;
+      }
+    }
+    return suites.get(name);
+  }
+
   /** Every schema file of the directories (relative to the checkout), by suite name. */
   private static Map<String, Loaded> schemas(String... dirs) {
     Map<String, Loaded> out = new HashMap<>();
@@ -60,11 +83,7 @@ final class SchemaModes {
             continue;
           }
           String suite = name.substring(0, name.length() - ".schema.haus".length());
-          try {
-            out.put(suite, new Loaded(Schema.parse(Files.readString(p, StandardCharsets.UTF_8)), null));
-          } catch (HausException e) {
-            out.put(suite, new Loaded(null, e));
-          }
+          out.put(suite, load(p));
         }
       } catch (IOException e) {
         throw new UncheckedIOException(e);
@@ -75,7 +94,7 @@ final class SchemaModes {
 
   /** The line for a type that isn't there, or null and the type in {@code found[0]}. */
   private static String typeOf(Map<String, Loaded> suites, String suite, String name, SchemaType[] found) {
-    Loaded l = suites.get(suite);
+    Loaded l = suite(suites, suite);
     if (l == null) {
       return "crash no schema " + suite;
     }

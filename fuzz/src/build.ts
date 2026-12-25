@@ -354,7 +354,7 @@ const codeOf = (e: unknown): string => {
 }
 const hexOf = (s: string) => Buffer.from(s, "utf8").toString("hex")
 
-async function tsOne(l: string): Promise<string> {
+export async function tsOne(l: string): Promise<string> {
   let v: Value
   try {
     v = tsReadLine(l)()
