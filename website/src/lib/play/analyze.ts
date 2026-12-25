@@ -98,6 +98,15 @@ const inferred = (values: Value[]): { inferred: string; inferredWithAny?: string
   };
 };
 
+/** An output, or why there is none: deeply nested data can be longer, indented, than a JavaScript string can be. */
+const orReason = (output: () => string): string => {
+  try {
+    return output();
+  } catch (e) {
+    return `// ${(e as Error).message}`;
+  }
+};
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 /**
@@ -208,14 +217,8 @@ export function analyze(data: string, schemaText: string): Analysis {
             prettyDeclarations(schemaDeclarations(schema.file)),
           ].join("\n")
         : `// data.haus\n${prettyDeclarations(plainDeclarations(data, "data.haus"))}`,
-      json: (() => {
-        try {
-          return json(program) ?? "undefined";
-        } catch (e) {
-          return `// ${(e as Error).message}`;
-        }
-      })(),
-      formatted: format(values, { source: data, comments }),
+      json: orReason(() => json(program) ?? "undefined"),
+      formatted: orReason(() => format(values, { source: data, comments })),
     },
     summary: `${what}${checked}`,
   };

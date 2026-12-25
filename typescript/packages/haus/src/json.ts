@@ -15,8 +15,8 @@ import { toHex } from "./format.js"
 import { isNormalizedNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
 import { checkLimits, longerThan, MAX_DEPTH, MAX_SUPPORTED_DEPTH, withDefaults, type Limits } from "./parser.js"
-import { chunks, type ChunkSource } from "./stream.js"
-import { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type Value } from "./value.js"
+import { texts, type ChunkSource } from "./stream.js"
+import { isContainer, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type Value } from "./value.js"
 import { checkUnchanged } from "./written.js"
 
 // ── the JSON data model ──────────────────────────────────────
@@ -117,6 +117,8 @@ const DISPLAY_CONTROLS = new RegExp(DISPLAY_CONTROL.source, "g")
  */
 class Reader {
   private pos = 0
+  /** Whether an array or object was opened. */
+  private nested = false
 
   constructor(
     private readonly src: string,
@@ -131,7 +133,7 @@ class Reader {
     const value = guardStack(() => this.value(0), (reason) => {
       const p = locate(this.src, this.pos, this.origin)
       return new HausSyntaxError(`JSON: ${reason}`, p.offset, p.line, p.column, "nesting-too-deep")
-    })
+    }, () => this.nested)
     this.space()
     if (this.pos < this.src.length) this.fail("json-syntax", `unexpected ${this.found()} after the JSON value`, this.pos, { expected: "the end of the JSON text", found: this.found() })
     return value
@@ -193,6 +195,7 @@ class Reader {
 
   private open(depth: number) {
     if (depth >= this.limits.maxDepth) this.fail("nesting-too-deep", `nesting deeper than ${this.limits.maxDepth} levels`)
+    this.nested = true
     this.pos++
     this.space()
   }
@@ -308,8 +311,10 @@ class Reader {
         }
         return this.fail("unpaired-surrogate", `unpaired surrogate \\u${hex4(hi)}`, at)
       }
-      default:
-        return this.fail("invalid-escape", `invalid escape \\${e ?? ""}`, at)
+      default: {
+        const after = this.src.codePointAt(at + 1)
+        return this.fail("invalid-escape", `invalid escape \\${after === undefined ? "" : quoteText(String.fromCodePoint(after))}`, at)
+      }
     }
   }
 }
@@ -563,6 +568,9 @@ const imported = (j: Json, limits: Limits, depth: number, place: Place, places?:
   return places ? places.note(v, place) : v
 }
 
+/** Whether a JSON value holds others: an array or an object. */
+export const isNested = (j: Json): boolean => Array.isArray(j) || isJsonObject(j)
+
 const importedHere = (j: Json, limits: Limits, depth: number, place: Place, places: JsonPlaces | undefined): Value => {
   if (j === null) return uncheckedVariant("None")
   if (j === true || j === false) return uncheckedVariant(j ? "True" : "False")
@@ -579,7 +587,7 @@ const importedHere = (j: Json, limits: Limits, depth: number, place: Place, plac
  * conversion. The engine's stack overflow is `nesting-too-deep` at `place` (spec §7).
  */
 export const importedValue = (j: Json, limits: Limits, place: Place, places?: JsonPlaces): Value =>
-  guardStack(() => imported(j, limits, 0, place, places), decodeTooDeep(place.path()))
+  guardStack(() => imported(j, limits, 0, place, places), decodeTooDeep(place.path()), () => isNested(j))
 
 /**
  * Import JSON text as a haus value, without a schema (spec §16.1): an object
@@ -631,7 +639,7 @@ export const hausJsonOf = (value: Value, place: Place): Json => {
   }
   checkUnchanged(value, place.path())
   // The engine's stack overflow is `nesting-too-deep` at `place` (spec §7): only for a value deeper than this binding supports.
-  return guardStack(() => write(value, place), encodeTooDeep(place.path()))
+  return guardStack(() => write(value, place), encodeTooDeep(place.path()), () => isContainer(value))
 }
 
 /** A haus value from its self-describing JSON without the envelope (spec §16.2, as inside schema-based JSON); any other JSON is an error. */
@@ -699,7 +707,7 @@ export const valueOfHausJson = (json: Json, limits: Limits, place: Place, places
     return fail(`not a self-describing form: an object with the members ${members}${keys.length > 5 ? ", …" : ""} (expected {"_num"}, {"_bytes"}, {"_rec"} or {"_tag"[, "_args"]})`, at)
   }
   // The engine's stack overflow is `nesting-too-deep` at `place` (spec §7).
-  return guardStack(() => read(json, 0, place, false), decodeTooDeep(place.path()))
+  return guardStack(() => read(json, 0, place, false), decodeTooDeep(place.path()), () => isNested(json))
 }
 
 /** The envelope of self-describing JSON (spec §16.2): `{"_haus": 1, "_value": …}`. */
@@ -778,7 +786,6 @@ export async function* readLines<T>(
   options: JsonLinesOptions,
   read: (text: string, origin: Origin, index: number) => T,
 ): AsyncGenerator<T, void, undefined> {
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
   let pending: string[] = []
   let origin: Origin = START
   let index = 0
@@ -805,8 +812,7 @@ export async function* readLines<T>(
     }
     if (start < chunk.length) pending.push(chunk.slice(start))
   }
-  for await (const chunk of chunks(source)) yield* push(typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true }))
-  yield* push(decoder.decode())
+  for await (const text of texts(source)) yield* push(text)
   if (pending.length > 0) {
     if (options.requireTerminator) {
       throw new HausSyntaxError("JSON Lines: the stream ended without a line feed after the last value (truncated?)", origin.offset, origin.line, origin.column, "stream-truncated")

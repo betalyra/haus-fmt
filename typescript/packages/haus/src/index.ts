@@ -10,7 +10,7 @@ import { Parser, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
 export {
-  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, formatShownPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, payloadHint,
+  ERROR_CODES, errorCode, errorDocs, errorHint, errorJson, formatPath, formatShownPath, causeMessage, HausCodecRejectedError, HausConfigError, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausPackageError, HausSyntaxError, isErrorCode, isHausError, isValueDecodeError, messageKey, messagePath, payloadHint,
   type CasePayload, type ErrorCategory, type ErrorCode, type ErrorDetails, type ErrorJson, type HausError, type Path, type ValueDecodeError,
 } from "./errors.js"
 export {
@@ -29,7 +29,7 @@ export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./
 export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
 export { isNormalizedNumber, normalizeNumber } from "./number.js"
-export { unpairedSurrogate } from "./chars.js"
+export { quoteKey, quoteNames, unpairedSurrogate } from "./chars.js"
 export { HausInferenceError, infer, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"
 

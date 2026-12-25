@@ -18,8 +18,8 @@
  * dispatch on the tag, depth is limited, and every call has a work budget.
  * Types that contain themselves are declared with `h.Recursive`.
  */
-import { quoteText, TAG, unpairedSurrogate } from "./chars.js"
-import { checkWellFormed, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
+import { cutType, quoteKey, quoteNames, quoteText, TAG, unpairedSurrogate } from "./chars.js"
+import { argsOf, checkWellFormed, decodeTooDeep, encodeTooDeep, causeMessage, guardStack, HausCodecRejectedError, HausDecodeError, HausEncodeError, HausRuleRejectedError, isStackOverflow, isValueDecodeError, payloadHint, START, type CasePayload, type ErrorCode, type ErrorDetails, type Path } from "./errors.js"
 import { format, stringify as stringifyValue, stringifyAt, type FormatOptions } from "./format.js"
 import { INTEGER, normalizeNumber, numberLimitIssue } from "./number.js"
 import { checkLimits, longerThan, Parser, withDefaults, type Limits as ValueLimits } from "./parser.js"
@@ -414,10 +414,10 @@ const encodeAt = (limits: Limits, key?: string | number): At => At.root(encodeCo
  * (a small stack, JavaScript can't choose its own) is `nesting-too-deep` at
  * `at` (spec §7), not a RangeError.
  */
-const decodeFrom = <A>(schema: Schema<A>, value: Value, at: At): A => guardStack(() => schema.decode(value, at), decodeTooDeep(at.path()))
+const decodeFrom = <A>(schema: Schema<A>, value: Value, at: At): A => guardStack(() => schema.decode(value, at), decodeTooDeep(at.path()), () => isContainer(value))
 
 /** `schema.encode(value, at)` from an entry point, as `decodeFrom`. */
-const encodeFrom = <A>(schema: Schema<A>, value: A, at: At): Value => guardStack(() => schema.encode(value, at), encodeTooDeep(at.path()))
+const encodeFrom = <A>(schema: Schema<A>, value: A, at: At): Value => guardStack(() => schema.encode(value, at), encodeTooDeep(at.path()), () => typeof value === "object" && value !== null)
 
 /**
  * Every schema is also a Standard Schema (standard.ts), so it plugs into
@@ -746,8 +746,17 @@ const writable = (s: string, what: "string" | "key", at: At): string => {
 }
 
 const short = (text: string) => quoteText(text)
-/** A type's description inside another's, at most 80 characters. */
-const brief = (text: string) => (text.length > 80 ? text.slice(0, 79) + "…" : text)
+/** A type's description inside a record's, at most 80 characters. */
+const brief = (text: string) => cutType(text, 80)
+
+/** The fields a record's description lists; the rest are `…`. */
+const MAX_FIELDS_SHOWN = 10
+
+/** A record type in messages: `{ id: Int, name?: String | _ }`, its keys quoted, at most MAX_TYPE_SHOWN characters. */
+const recordExpected = (entries: readonly (readonly [string, AnySchema])[], closed: boolean): string => {
+  const fields = entries.slice(0, MAX_FIELDS_SHOWN).map(([k, s]) => `${quoteKey(k)}${s.optional ? "?" : ""}: ${brief(s.expected)}`)
+  return cutType(`{ ${[...fields, ...(entries.length > MAX_FIELDS_SHOWN ? ["…"] : [])].join(", ")}${closed ? "" : " | _"} }`)
+}
 
 /**
  * An integer as a number value, always decimal (spec §11): one longer than
@@ -929,10 +938,11 @@ export {
 
 // ── containers ───────────────────────────────────────────────
 
-const array_ = <A>(item: Schema<A>): Schema<readonly A[]> =>
-  make<readonly A[]>(
-    `Array ${item.expected}`,
-    (v, p) => (v.kind === "array" ? v.items.map((x, i) => item.decode(x, p.child(i))) : mismatch(`Array ${item.expected}`, v, p)),
+const array_ = <A>(item: Schema<A>): Schema<readonly A[]> => {
+  const expected = cutType(`Array ${item.expected}`)
+  return make<readonly A[]>(
+    expected,
+    (v, p) => (v.kind === "array" ? v.items.map((x, i) => item.decode(x, p.child(i))) : mismatch(expected, v, p)),
     (xs, p) => {
       if (!Array.isArray(xs)) return invalid("an array", xs, p)
       p.open()
@@ -941,6 +951,7 @@ const array_ = <A>(item: Schema<A>): Schema<readonly A[]> =>
     { kind: "array", item: jsonType(item) },
     { kind: "array", item },
   )
+}
 
 export { array_ as Array }
 
@@ -952,7 +963,7 @@ export { array_ as Array }
  */
 const map_ = <A>(value: Schema<A>): Schema<ReadonlyMap<string, A>> =>
   make<ReadonlyMap<string, A>>(
-    `Map ${value.expected}`,
+    cutType(`Map ${value.expected}`),
     (v, p) => {
       if (v.kind !== "record") return mismatch(`Map ${value.expected} (a record)`, v, p)
       const out = new Map<string, A>()
@@ -995,11 +1006,11 @@ const isMaybe = (u: unknown): u is Maybe<unknown> =>
 
 const maybe_ = <A>(inner: Schema<A>): Schema<Maybe<A>> =>
   make(
-    `Maybe ${inner.expected}`,
+    cutType(`Maybe ${inner.expected}`),
     (v, p) => {
       if (v.kind === "variant" && v.tag === "None" && v.args.length === 0) return none
       if (v.kind === "variant" && v.tag === "Some" && v.args.length === 1) return { _tag: "Some", value: inner.decode(v.args[0]!, p.child(0)) }
-      return notCase(`None | Some(${inner.expected})`, v, p, MAYBE_TAGS, (tag) => (tag === "Some" ? { kind: "args", types: [inner.expected] } : { kind: "none" }))
+      return notCase(`None | Some(${inner.expected})`, v, p, MAYBE_TAGS, (tag) => (tag === "Some" ? argsOf([inner], (s) => s.expected) : { kind: "none" }))
     },
     (a, p) => {
       if (!isMaybe(a)) return invalid(`a Maybe ({ _tag: "None" } or { _tag: "Some", value })`, a, p)
@@ -1075,7 +1086,7 @@ export interface RecordSchema<A> extends Schema<A> {
 const record_ = <F extends Fields>(fields: F, options: { closed?: boolean } = {}): RecordSchema<RecordOf<F>> => {
   const entries = Object.entries(fields)
   // Field types shortened: records nested in records (P a a inside P a a …) would otherwise double the text at every level.
-  const expected = `{ ${entries.map(([k, s]) => `${k}${s.optional ? "?" : ""}: ${brief(s.expected)}`).join(", ")}${options.closed ? "" : " | _"} }`
+  const expected = recordExpected(entries, options.closed === true)
   const decodeRecord = (v: HRecord, at: At) => {
     const out: Record<string, unknown> = {}
     for (const [key, schema] of entries) {
@@ -1203,7 +1214,7 @@ const payloadFound = (v: HVariant): string =>
   : `${v.args.length} arguments`
 
 /** A list of tags for error messages, shortened for very large variants. */
-const tagList = (tags: readonly string[]) => (tags.length > 10 ? `${tags.slice(0, 10).join(" | ")} | … (${tags.length} tags)` : tags.join(" | "))
+const tagList = (tags: readonly string[]) => (tags.length > 10 ? `${quoteNames(tags.slice(0, 10), " | ")} | … (${tags.length} tags)` : quoteNames(tags, " | "))
 
 /**
  * A case as it is used: a `Recursive` whose schema is a record is a record
@@ -1233,11 +1244,11 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
     }
     const wrong = (shape: string, takes: CasePayload): never =>
       at.reject("wrong-payload", `'${quoteText(v.tag)}' expects ${shape}, found ${payloadFound(v)}`, { expected: shape, found: payloadFound(v), hint: payloadHint(v.tag, takes) })
-    const arity = (n: number, shape: string, takes: CasePayload) => {
-      if (v.args.length !== n) wrong(shape, takes)
+    const arity = (n: number, shape: string, takes: () => CasePayload) => {
+      if (v.args.length !== n) wrong(shape, takes())
     }
     if (c === Unit) {
-      arity(0, "no payload", { kind: "none" })
+      arity(0, "no payload", () => ({ kind: "none" }))
       return { _tag: v.tag } as A
     }
     if (isRecordSchema(c)) {
@@ -1249,10 +1260,10 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       return Object.defineProperties({ _tag: v.tag }, Object.getOwnPropertyDescriptors(out)) as A
     }
     if (isTuple(c)) {
-      arity(c.items.length, `${c.items.length} argument(s)`, { kind: "args", types: c.items.map((s) => s.expected) })
+      arity(c.items.length, `${c.items.length} argument(s)`, () => argsOf(c.items, (s) => s.expected))
       return { _tag: v.tag, values: c.items.map((s, i) => s.decode(v.args[i]!, at.child(i))) } as A
     }
-    arity(1, "one argument", { kind: "args", types: [(c as AnySchema).expected] })
+    arity(1, "one argument", () => argsOf([c as AnySchema], (s) => s.expected))
     return { _tag: v.tag, value: (c as AnySchema).decode(v.args[0]!, at.child(0)) } as A
   }, (a, at) => {
     const obj = a as { _tag?: unknown; tag?: unknown; value?: unknown; values?: unknown }
@@ -1263,7 +1274,7 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       const raw = checkedValue(obj.value, at)
       // An unknown value is one whose tag the variant doesn't list (spec §15).
       if (raw.kind !== "variant") return invalid("a variant", raw, at)
-      if (byTag().has(raw.tag)) return invalid(`a tag the variant doesn't list (${raw.tag} is one of its cases)`, raw.tag, at)
+      if (byTag().has(raw.tag)) return invalid(`a tag the variant doesn't list (${quoteText(raw.tag)} is one of its cases)`, raw.tag, at)
       return raw
     }
     const c = byTag().get(obj._tag)
@@ -1449,7 +1460,7 @@ const concealed = <R>(expected: string, at: At, f: () => R): R => {
 export const Secret = Object.assign(
   <A>(inner: Schema<A>): Schema<SecretValue<A>> =>
     make(
-      `Secret ${inner.expected}`,
+      cutType(`Secret ${inner.expected}`),
       (v, at) => new SecretValue(concealed(inner.expected, at, () => inner.decode(v, at))),
       (s, at) =>
         // Not even a short description of what was given instead: it may be the secret itself.

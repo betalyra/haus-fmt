@@ -14,11 +14,25 @@ import { presets } from "./presets";
 import { copyLink, decodeState, encodeState } from "../share";
 import { analysisBudget, BUDGET_MS } from "./budget";
 
-/** The data alone, and the schema's problem: its analysis took longer than the budget, and was stopped. */
-function tooSlow(data: string, schemaText: string): Analysis {
+/** Nothing to show: no analysis yet, or data whose analysis is too slow for the page. */
+const nothing = (output: string, summary: string): Analysis => ({
+  dataProblems: [],
+  schemaProblems: [],
+  outputs: { inferred: output, typescript: output, json: output, formatted: output },
+  summary,
+});
+
+/** The data alone, analysed in time without the schema, and the schema's problem: with it, the analysis was stopped. */
+function schemaTooSlow(data: string): Analysis {
   const a = analyze(data, "");
   const message = `this schema takes too long to load or check (more than ${BUDGET_MS / 1000} s): the data is shown without it`;
   return { ...a, schemaProblems: [{ from: 0, to: 0, severity: "error", message }], summary: `${a.summary}; ${message}` };
+}
+
+/** The data alone takes too long: it is shown in its editor only. */
+function dataTooSlow(): Analysis {
+  const message = `this data takes too long to analyse (more than ${BUDGET_MS / 1000} s)`;
+  return { ...nothing(`// ${message}`, message), dataProblems: [{ from: 0, to: 0, severity: "error", message }] };
 }
 
 /** The output tabs; "code" shows the outputs of the chosen target. */
@@ -56,16 +70,22 @@ async function start() {
   /** The schema text, if it is switched on. */
   const schemaIn = (text: string) => (use.checked ? text : "");
   // Each pair of texts is analysed in a worker first, within a time budget (budget.ts): a shared link's
-  // schema that takes too long to load is stopped there, and the page shows the data without it.
+  // schema that takes too long to load is stopped there, and the page shows the data without it. Its data
+  // too: only a preset's is analysed here before the worker has.
   const budget = analysisBudget();
-  let analysis: Analysis = analyze(first.data, "");
+  let analysis: Analysis = shared ? nothing("", "Analysing…") : analyze(first.data, "");
   let updates = 0;
   /** The analysis of the two texts, in the page once the worker finished it in time; undefined when newer texts came. */
   const analysed = async (dataText: string, schemaText: string): Promise<Analysis | undefined> => {
     const turn = ++updates;
     const verdict = await budget.check(dataText, schemaText);
     if (verdict === "stale" || turn !== updates) return undefined;
-    return verdict === "ok" ? analyze(dataText, schemaText) : tooSlow(dataText, schemaText);
+    if (verdict === "ok") return analyze(dataText, schemaText);
+    if (!schemaText.trim()) return dataTooSlow();
+    // The schema or the data: the data alone, within the budget too.
+    const alone = await budget.check(dataText, "");
+    if (alone === "stale" || turn !== updates) return undefined;
+    return alone === "ok" ? schemaTooSlow(dataText) : dataTooSlow();
   };
   let output: Output = "code";
   const allowAny = $<HTMLInputElement>("#play-allow-any");
@@ -140,7 +160,7 @@ async function start() {
     if (code && declarations) {
       if (target === "plain" || !analysis.schema) setText(out, analysis.outputs.typescript);
       else void declarationsText().then((text) => turn === shown && setText(out, text));
-    } else if (code) setText(out, analysis.code ? inYourCode(analysis.code, target, how) : "// fix the error to see this");
+    } else if (code) setText(out, analysis.code ? inYourCode(analysis.code, target, how) : analysis.outputs.typescript);
     else setText(out, output === "inferred" ? inferredSchema() ?? analysis.outputs.inferred : analysis.outputs[output]);
     // Where no schema type fits the data, "Use as schema" waits for Allow Any.
     const fits = analysis.outputs.inferredWithAny === undefined;
@@ -244,7 +264,7 @@ async function start() {
   });
 
   $("#play-schema").toggleAttribute("data-off", !use.checked);
-  // The data at once, without the schema; then both, once the worker found they load in time.
+  // A preset's data at once, without the schema; then both, once the worker found they load in time.
   show();
   void update(false);
 }

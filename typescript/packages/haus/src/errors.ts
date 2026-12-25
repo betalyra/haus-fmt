@@ -40,13 +40,23 @@ export const errorHint = (code: ErrorCode): string => ERROR_CODES[code].hint
 
 /**
  * What a variant's case takes (spec §15): no payload, one record (its type, if
- * known), or positional arguments (their types, or just how many).
+ * known), or positional arguments: how many, and their types as a message
+ * lists them, if known (`argsOf`).
  */
 export type CasePayload =
   | { readonly kind: "none" }
   | { readonly kind: "record"; readonly type?: string }
-  | { readonly kind: "args"; readonly types: readonly string[] }
-  | { readonly kind: "args"; readonly count: number }
+  | { readonly kind: "args"; readonly count: number; readonly types?: string }
+
+/** The arguments a message lists of a case; the rest are `…`. */
+const MAX_ARGS_SHOWN = 10
+
+/** A case that takes these arguments, for messages: `describe` gives the type of one. */
+export const argsOf = <T>(items: readonly T[], describe: (item: T) => string): Extract<CasePayload, { readonly kind: "args" }> & { readonly types: string } => ({
+  kind: "args",
+  count: items.length,
+  types: [...items.slice(0, MAX_ARGS_SHOWN).map(describe), ...(items.length > MAX_ARGS_SHOWN ? ["…"] : [])].join(", "),
+})
 
 /**
  * The hint of a `wrong-payload` error: the case the tag has, instead of the
@@ -54,16 +64,16 @@ export type CasePayload =
  * \`Point(…, …)\`.`
  */
 export const payloadHint = (tag: string, takes: CasePayload): string => {
+  const name = quoteText(tag)
   switch (takes.kind) {
     case "none":
-      return `${tag} takes no payload: write \`${tag}\`.`
+      return `${name} takes no payload: write \`${name}\`.`
     case "record":
-      return `${tag} takes one argument, a record${takes.type === undefined ? "" : ` ${takes.type}`}: write \`${tag} { … }\`.`
+      return `${name} takes one argument, a record${takes.type === undefined ? "" : ` ${takes.type}`}: write \`${name} { … }\`.`
     case "args": {
-      const types = "types" in takes ? takes.types : undefined
-      const n = types?.length ?? ("count" in takes ? takes.count : 0)
-      const listed = types === undefined ? "" : ` (${types.join(", ")})`
-      return `${tag} takes ${n} argument${n === 1 ? "" : "s"}${listed}: write \`${tag}(${Array.from({ length: n }, () => "…").join(", ")})\`.`
+      const n = takes.count
+      const listed = takes.types === undefined ? "" : ` (${takes.types})`
+      return `${name} takes ${n} argument${n === 1 ? "" : "s"}${listed}: write \`${name}(${Array.from({ length: Math.min(n, MAX_ARGS_SHOWN) }, () => "…").join(", ")})\`.`
     }
   }
 }
@@ -169,10 +179,12 @@ export function checkWellFormed(text: string, origin: Origin = START): void {
  * Position of `pos` within `text`, given that `text` starts at `origin`.
  * Columns count Unicode code points (spec), so a surrogate pair is one column.
  */
-export function locate(text: string, pos: number, origin: Origin): Origin {
-  let line = origin.line
-  let column = origin.column
-  for (let i = 0; i < pos && i < text.length; i++) {
+export const locate = (text: string, pos: number, origin: Origin): Origin => advance(text, 0, pos, origin)
+
+/** The place of `text[to]`, given the place `at` of `text[from]`. */
+const advance = (text: string, from: number, to: number, at: Origin): Origin => {
+  let { line, column } = at
+  for (let i = from; i < to && i < text.length; i++) {
     const c = text.charCodeAt(i)
     if (c === 10) {
       line++
@@ -181,7 +193,16 @@ export function locate(text: string, pos: number, origin: Origin): Origin {
       column++
     }
   }
-  return { offset: origin.offset + pos, line, column }
+  return { offset: at.offset + to - from, line, column }
+}
+
+/**
+ * `locate` for many places of one whole text: each is found from the one
+ * before it, so places given in ascending order take one pass over the text.
+ */
+export const locator = (text: string): ((pos: number) => Origin) => {
+  let last = START
+  return (pos) => (last = pos < last.offset ? locate(text, pos, START) : advance(text, last.offset, pos, last))
 }
 
 /** A place in a value: field names and array (or argument) indexes. */
@@ -202,6 +223,20 @@ export const formatPath = (path: Path) =>
 export const formatShownPath = (path: Path) =>
   "$" + path.map((p) => (typeof p === "number" ? `[${p}]` : p.length <= 40 && /^[a-z_]\w*$/.test(p) ? `.${p}` : `["${quoteText(p)}"]`)).join("")
 
+/** A key of a path in brackets, as an error's message shows it: a haus string (`["pt-BR"]`), cut at 40 characters (§9.2). */
+export const messageKey = (key: string): string => {
+  const whole = key.length > 40 ? undefined : escaped(key)
+  return whole === undefined || whole.length > 42 ? `["${quoteText(key)}"]` : `[${whole}]`
+}
+
+/**
+ * A path as an error's message ends with it: `formatPath`, but with each key
+ * at most 40 characters, so that one long key doesn't fill the message. The
+ * error's `path` gives the place whole.
+ */
+export const messagePath = (path: Path): string =>
+  "$" + path.map((p) => (typeof p === "number" ? `[${p}]` : p.length <= 40 && /^[a-z_]\w*$/.test(p) ? `.${p}` : messageKey(p))).join("")
+
 /** Valid input (haus or JSON) that doesn't fit what is expected: a schema, or a JSON mapping (spec §15, §16). */
 export class HausDecodeError extends Error {
   override readonly name = "HausDecodeError"
@@ -218,7 +253,7 @@ export class HausDecodeError extends Error {
     readonly code: ErrorCode,
     details: ErrorDetails = {},
   ) {
-    super(`${reason} at ${formatPath(path)}`)
+    super(`${reason} at ${messagePath(path)}`)
     this.hint = details.hint ?? errorHint(code)
     if (details.expected !== undefined) this.expected = details.expected
     if (details.found !== undefined) this.found = details.found
@@ -253,7 +288,7 @@ export class HausRuleRejectedError extends Error {
     /** The id of the type whose rule it is: `@haus-fmt/geo@1#LatLng`. */
     readonly type: string,
   ) {
-    super(`${reason} at ${formatPath(path)}`)
+    super(`${reason} at ${messagePath(path)}`)
     this.hint = errorHint("rule-rejected")
   }
 
@@ -310,7 +345,7 @@ export class HausCodecRejectedError<E = unknown> extends Error {
     readonly type: string,
     cause: E,
   ) {
-    super(`${reason} at ${formatPath(path)}`)
+    super(`${reason} at ${messagePath(path)}`)
     this.cause = cause
     this.hint = errorHint("codec-rejected")
   }
@@ -355,7 +390,7 @@ export class HausEncodeError extends Error {
     readonly code: ErrorCode,
     details: ErrorDetails = {},
   ) {
-    super(`${reason} at ${formatPath(path)}`)
+    super(`${reason} at ${messagePath(path)}`)
     this.hint = details.hint ?? errorHint(code)
     if (details.expected !== undefined) this.expected = details.expected
     if (details.found !== undefined) this.found = details.found
@@ -449,12 +484,14 @@ export const STACK_EXHAUSTED = "nesting too deep for the stack it runs on (512 l
  * makes (`nesting-too-deep`, spec §7) instead of a RangeError: JavaScript
  * code can't set the size of the stack it runs on (a worker thread's may be
  * small), so a deep value on a small stack fails as too deep, never as a crash.
+ * Only when what it works on is `nested`: nothing nested can't be too deep,
+ * so there the RangeError has another cause, and is thrown as it is.
  */
-export const guardStack = <T>(run: () => T, tooDeep: (reason: string) => Error): T => {
+export const guardStack = <T>(run: () => T, tooDeep: (reason: string) => Error, nested: () => boolean): T => {
   try {
     return run()
   } catch (e) {
-    throw isStackOverflow(e) ? tooDeep(STACK_EXHAUSTED) : e
+    throw isStackOverflow(e) && nested() ? tooDeep(STACK_EXHAUSTED) : e
   }
 }
 

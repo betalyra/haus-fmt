@@ -37,7 +37,7 @@
  * `Haus.zonedDateTimeAsDateTime` for schema files (`Schema.BigDecimal`,
  * `Schema.DateTimeUtc` and `Schema.DateTimeZoned` work as well, with the same losses).
  */
-import { errorCode, HausSyntaxError, parseAll, parseStream, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
+import { errorCode, HausSyntaxError, isContainer, parseAll, parseStream, quoteText, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
 import {
   checkStdTime, globalTemporal, isNormalizedNumber, plainDateToHaus, plainYearMonthToHaus, type PlainDate, type PlainYearMonth, type StdTimeType, type TemporalPlainDate,
   type TemporalPlainYearMonth,
@@ -190,14 +190,17 @@ const fromSync = <A, E>(f: () => A, expected: (e: unknown) => Option.Option<E>):
 /**
  * Effect's own decoder or encoder, which recurses per level: the engine's
  * stack overflow (a small stack: JavaScript can't choose its own) fails with
- * `nesting-too-deep` (spec §7) instead of being a defect.
+ * `nesting-too-deep` (spec §7) instead of being a defect. Only for a value
+ * that is `nested`: on any other, a codec that recurses without end is a bug.
  */
-const withinStack = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | HausSchemaError, R> =>
+const withinStack = <A, E, R>(effect: Effect.Effect<A, E, R>, nested: boolean): Effect.Effect<A, E | HausSchemaError, R> =>
   effect.pipe(
     Effect.catchDefect((defect) =>
-      isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep")) as HausSchemaError) : Effect.die(defect),
+      nested && isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep")) as HausSchemaError) : Effect.die(defect),
     ),
   )
+
+const isObject = (value: unknown): boolean => typeof value === "object" && value !== null
 
 // ── open unions ──────────────────────────────────────────────
 
@@ -398,7 +401,7 @@ const asDateTimeUtc = <S extends Schema.Codec<string, string>>(base: S) =>
       SchemaTransformation.transformEffect({
         decode: (s: string) =>
           Option.match(EffectDateTime.make(s), {
-            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${s} is not a DateTime.Utc`, ...CODEC_REJECTED })),
+            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${quoteText(s)} is not a DateTime.Utc`, ...CODEC_REJECTED })),
             onSome: (d) => Effect.succeed(EffectDateTime.toUtc(d)),
           }),
         encode: writeDateTime,
@@ -413,7 +416,7 @@ const asDateTimeZoned = <S extends Schema.Codec<string, string>>(base: S) =>
       SchemaTransformation.transformEffect({
         decode: (s: string) =>
           Option.match(EffectDateTime.makeZonedFromString(s), {
-            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${s}: a zone that Intl doesn't know`, ...CODEC_REJECTED })),
+            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${quoteText(/\[(.*)\]$/.exec(s)?.[1] ?? s)}: a zone that Intl doesn't know`, ...CODEC_REJECTED })),
             onSome: Effect.succeed,
           }),
         encode: writeDateTime,
@@ -477,7 +480,7 @@ export const decodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       limits,
       // Conversion work is bounded by the size of the input (see convert.ts).
       fromSync(() => decoding(value, limits, convert), conversionErrorOf(value)).pipe(
-        Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions))),
+        Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions), isContainer(value))),
         Effect.mapError((e) => (isValueError(e) ? e : issueError(e, value, "decode"))),
       ),
     ) as Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>
@@ -526,7 +529,7 @@ export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyC
   return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
     fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf(inHost(ast, value))).pipe(
-      Effect.flatMap(() => withinStack(encode(value))),
+      Effect.flatMap(() => withinStack(encode(value), isObject(value))),
       Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
       // The haus value, secrets included (it is never written), its rules left to the decoding, which checks them (and reports rule-rejected).
       Effect.flatMap((encoded) => fromSync(() => encoding({}, () => toValue(encoded), true, false), encodeErrorOf(inHost(ast, encoded)))),
@@ -618,7 +621,7 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       // Effect's encoder has no budget: the value is checked first (see `checkEncodable`).
       // Errors are at their place in `value`, the host object (a conversion's, in the value Effect encoded from it).
       fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf(inHost(ast, value))).pipe(
-        Effect.flatMap(() => withinStack(encode(value, { errors: "first" }))),
+        Effect.flatMap(() => withinStack(encode(value, { errors: "first" }), isObject(value))),
         Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
         Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf(inHost(ast, encoded)))),
       ),

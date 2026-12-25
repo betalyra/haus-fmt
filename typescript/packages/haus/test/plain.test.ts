@@ -21,6 +21,17 @@ describe("plain view", () => {
   })
 })
 
+describe("plain view: many tags", () => {
+  it("is linear in the number of distinct tags at one place (spec §7, \"Work\")", () => {
+    const tags = Array.from({ length: 20_000 }, (_, i) => `T${i}`)
+    const start = performance.now()
+    expect(parsePlain(`[${tags.join(", ")}]`)).toEqual(tags)
+    expect(parsePlain(`[${tags.map((t) => `${t}(1)`).join(", ")}]`)).toHaveLength(tags.length)
+    // Looking at every tag for every value took over 10 s.
+    expect(performance.now() - start).toBeLessThan(3000)
+  })
+})
+
 describe("plain view: Maybe", () => {
   it("is tagged like h.Maybe, so Some(None) stays apart from None", () => {
     const text = `None,\nSome(None),\nSome(Some(1)),`

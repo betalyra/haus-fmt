@@ -235,6 +235,39 @@ describe("decodeStream", () => {
       const exit = yield* Stream.runCollect(Haus.decodeStream(AppEvent)(broken())).pipe(Effect.exit)
       expect(exit._tag === "Failure" && exit.cause.reasons.some((r) => r._tag === "Die" && r.defect === bug)).toBe(true)
     }))
+
+  const bytes = (text: string, ...more: ReadonlyArray<number>) => Uint8Array.from([...new TextEncoder().encode(text), ...more])
+  /** What a stream gives, in order: its values, then its error's code (a source's own error as it is) or `end`. */
+  const events = <E>(source: Stream.Stream<string | Uint8Array, E>) =>
+    Effect.gen(function* () {
+      const got: Array<unknown> = []
+      yield* Stream.runForEach(Haus.decodeStream(Schema.Finite)(source), (n) => Effect.sync(() => got.push(n))).pipe(
+        Effect.match({ onFailure: (e) => got.push(typeof e === "object" && e !== null && "code" in e ? e.code : e), onSuccess: () => got.push("end") }),
+      )
+      return got
+    })
+
+  it.effect("values completed before the source fails, or before a later error, come before it", () =>
+    Effect.gen(function* () {
+      expect(yield* events(Stream.concat(Stream.make("1, 2, 3"), Stream.fail("source failed")))).toEqual([1, 2, "source failed"])
+      const input = bytes("1, [2 3], ", 0xff)
+      expect(yield* events(Stream.make(input))).toEqual([1, "missing-comma"])
+      expect(yield* events(Stream.fromIterable([...input].map((b) => Uint8Array.of(b))))).toEqual([1, "missing-comma"])
+      expect(yield* events(Stream.make(bytes("1, 2, ", 0xff)))).toEqual([1, 2, "invalid-utf8"])
+      // An item that parses and doesn't decode comes before the syntax error of a later one.
+      expect(yield* events(Stream.make("1, \"x\", [2 3],"))).toEqual([1, "type-mismatch"])
+      const lines: Array<number> = []
+      const e = yield* Stream.runForEach(Haus.decodeJsonLines(Schema.Finite)([bytes("1\n2\n", 0xff)]), (n) => Effect.sync(() => lines.push(n))).pipe(Effect.flip)
+      expect([...lines, e.code]).toEqual([1, 2, "invalid-utf8"])
+    }))
+
+  it.live("a finished value comes as soon as its comma has arrived, from a source that then stays silent", () =>
+    Effect.gen(function* () {
+      for (const chunk of ["1,", "1,\n", bytes("1,"), bytes("1,\"", 0xe2)]) {
+        const first = yield* Haus.decodeStream(Schema.Finite)(Stream.concat(Stream.make(chunk), Stream.never)).pipe(Stream.take(1), Stream.runCollect, Effect.timeout("5 seconds"))
+        expect([...first]).toEqual([1])
+      }
+    }))
 })
 
 describe("errors", () => {

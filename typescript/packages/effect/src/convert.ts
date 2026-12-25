@@ -11,7 +11,7 @@
  * the error with its path (errors.ts gives Effect's issues their codes).
  */
 import {
-  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, MAX_DEPTH, payloadHint, quoteText, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
+  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, MAX_DEPTH, payloadHint, quoteKey, quoteNames, quoteText, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
   uncheckedRec, uncheckedStr, uncheckedVariant, unpairedSurrogate, type CasePayload, type ErrorCode, type FloatType, type HVariant, type StdTimeType, type Value,
 } from "@haus-fmt/haus/internal"
 import { h } from "@haus-fmt/haus/internal"
@@ -993,6 +993,10 @@ function compileObject(ast: SchemaAST.Objects): Converter {
     Option.getOrUndefined,
   )
 
+  const shown = Option.match(tag, { onNone: () => "", onSome: quoteText })
+  /** A record case as the data writes it, for messages: `Circle { r: … }`, at most 10 fields. */
+  const recordForm = (): string => `${shown} { ${[...positional.slice(0, 10).map((n) => `${quoteKey(n)}: …`), ...(positional.length > 10 ? ["…"] : [])].join(", ")} }`
+
   /**
    * Fields of the value: a record for a struct; for a tagged struct, the
    * payload its variant takes (spec §15): none without fields, else one record.
@@ -1000,18 +1004,17 @@ function compileObject(ast: SchemaAST.Objects): Converter {
   const fieldsOf = (v: Value): ReadonlyArray<readonly [string, Value]> => {
     if (Option.isNone(tag)) return v.kind === "record" ? [...v.fields] : mismatch("a record", v)
     const name = tag.value
-    if (v.kind !== "variant" || v.tag !== name) return mismatch(`the variant ${name}`, v, v.kind === "variant" ? "unknown-tag" : "type-mismatch")
+    if (v.kind !== "variant" || v.tag !== name) return mismatch(`the variant ${shown}`, v, v.kind === "variant" ? "unknown-tag" : "type-mismatch")
     // Point(1, 2) → { values: [1, 2] }, with as many arguments as the case lists (spec §15).
-    if (values) return arity === undefined || v.args.length === arity ? [["values", uncheckedArr(v.args)]] : wrongPayload(`${name} with ${arity} argument(s)`, v, { kind: "args", count: arity })
+    if (values) return arity === undefined || v.args.length === arity ? [["values", uncheckedArr(v.args)]] : wrongPayload(`${shown} with ${arity} argument(s)`, v, { kind: "args", count: arity })
     const [first] = v.args
-    const record = `${name} { ${positional.map((n) => `${n}: …`).join(", ")} }`
-    if (nested) return v.args.length === 1 && first?.kind === "record" ? [["value", first]] : notRecord(v, `expected ${name} { … }, got ${describe(v)}`) // Odd { _tag: 1 } → { value: { _tag: 1 } }
-    if (positional.length === 0) return v.args.length === 0 ? [] : wrongPayload(`${name} without a payload`, v, { kind: "none" }) // Heartbeat
+    if (nested) return v.args.length === 1 && first?.kind === "record" ? [["value", first]] : notRecord(v, `expected ${shown} { … }, got ${describe(v)}`) // Odd { _tag: 1 } → { value: { _tag: 1 } }
+    if (positional.length === 0) return v.args.length === 0 ? [] : wrongPayload(`${shown} without a payload`, v, { kind: "none" }) // Heartbeat
     if (v.args.length === 1 && first?.kind === "record") return [...first.fields] // Circle { radius: 5 }
-    if (v.args.length === 0) return wrongPayload(record, v, { kind: "record" })
+    if (v.args.length === 0) return wrongPayload(recordForm(), v, { kind: "record" })
     // Point(1, 2) fills fields in declaration order, but only when the schema
     // opts in: otherwise reordering fields would silently swap values.
-    if (!allowPositional) return notRecord(v, `'${name}' has positional arguments; write ${record} or wrap its schema in Haus.Positional`)
+    if (!allowPositional) return notRecord(v, `'${shown}' has positional arguments; write ${recordForm()} or wrap its schema in Haus.Positional`)
     return v.args.map((arg, i) => [positional[i] ?? `#${i}`, arg] as const)
   }
 
@@ -1077,8 +1080,9 @@ function compileUnion(ast: SchemaAST.Union): Converter {
   // No members: a closed variant whose spreads copy no tag (`closed < ...E >`, E empty) takes no value.
   const none = types.length === 0
   const expected = [
-    ...(open || anyTag || none ? ["a variant"] : tags.length > 0 ? [`one of the tags ${tags.join(", ")}`] : []),
-    ...literals.map(([written]) => describe(written)),
+    ...(open || anyTag || none ? ["a variant"] : tags.length > 0 ? [`one of the tags ${quoteNames(tags)}`] : []),
+    ...literals.slice(0, 10).map(([written]) => describe(written)),
+    ...(literals.length > 10 ? ["another literal"] : []),
     ...others.map((m) => `a value of ${resolve(m)._tag}`),
   ].join(" or ")
   const otherwise: Converter = others.some((m) => m.annotations?.[VALUE] === true) ? asValue
@@ -1332,7 +1336,7 @@ export const dateTimeText = (d: DateTime.DateTime): { readonly type: "Instant" |
 /** `text` when std/time accepts it as `type`, else a ConversionError. */
 const stdTimeText = (type: StdTimeType, text: string): string => {
   const reason = checkStdTime(type, text)
-  if (reason !== undefined) throw new ConversionError(`can't write ${type}("${text}"): ${reason}`, "cannot-encode")
+  if (reason !== undefined) throw new ConversionError(`can't write ${type}("${quoteText(text)}"): ${reason}`, "cannot-encode")
   return text
 }
 
@@ -1449,7 +1453,7 @@ function encodeObject(ast: SchemaAST.Objects): Encoder {
     }
     if (nested && tag !== undefined) {
       const payload = valueProp === undefined ? undefined : at("value", () => valueProp.encode(obj["value"]))
-      return payload?.kind === "record" ? vVariant(tag, [payload]) : fail(`'${tag}' takes a record payload, its value`, "cannot-encode")
+      return payload?.kind === "record" ? vVariant(tag, [payload]) : fail(`'${quoteText(tag)}' takes a record payload, its value`, "cannot-encode")
     }
     const present: { name: string; encode: Encoder }[] = props.filter((p) => Object.hasOwn(obj, p.name) && obj[p.name] !== undefined)
     if (Option.isSome(rest)) {
