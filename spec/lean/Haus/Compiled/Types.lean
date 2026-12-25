@@ -951,12 +951,70 @@ def uninhabited (T : Types) : TM Unit := do
       warn { code := .uninhabitedType, unit := d.unit, off := d.off,
              message := s!"no value has the type {msgText d.name}: each would hold another one, without end" }
 
+/-! ## What decoding relies on -/
+
+/-- Where the names from a place end: at most one step to an argument and one to the end of its chain. -/
+def Types.whnf (T : Types) (p : Pos) : Pos :=
+  let p := match T.nodes[p.node]! with
+    | .param i => T.terms[T.insts[p.inst]!.args[i]!]!.pos
+    | _ => p
+  match T.nodes[p.node]! with
+  | .named _ _ =>
+    let i := T.insts[p.inst]!
+    T.insts[i.refs[p.node - T.defs[i.d]!.base]! - 1]!.head
+  | _ => p
+
+/-- A place that is there: a node of the definition whose instance it is read in. -/
+def Types.isAt (T : Types) (p : Pos) : Bool :=
+  let d := T.defs[T.insts[p.inst]!.d]!
+  p.inst < T.insts.size && d.base ≤ p.node && p.node < d.base + d.count
+
+/-- The `Secret`s directly around the type at a place, as `follow` found them for its node (`F`) and `expand` for the argument they lead to. -/
+def Types.secretsAt (T : Types) (F : Array Follow) (p : Pos) : Nat :=
+  let f := F[p.node]!
+  f.secrets + match f.param with
+    | some q => T.terms[T.insts[p.inst]!.args[q]!]!.secrets
+    | none => 0
+
+/--
+The place `p` leads to places that are there: a name to where its chain
+ends (`whnf`), the whole type of its definition if that is a variant
+written there; the fields of a record are found by their numbers; a record
+case has one argument; and it has
+at most `maxSecrets` `Secret`s directly around it, one more than the place
+in it.
+-/
+def Types.placeOk (T : Types) (F : Array Follow) (p : Pos) : Bool :=
+  let s := T.secretsAt F p
+  s ≤ maxSecrets && (match T.nodes[p.node]! with
+    | .param _ => let q := T.whnf p; T.isAt q && T.secretsAt F q ≤ s
+    | .named e args => let q := T.whnf p; T.isAt q && T.secretsAt F q ≤ s &&
+        (!args.isEmpty || !(T.nodes[T.defs[e]!.root]! matches .variant _ _) || q.node == T.defs[e]!.root && T.insts[q.inst]!.d == e)
+    | .wrap .secret a => T.isAt ⟨a, p.inst⟩ && T.secretsAt F ⟨a, p.inst⟩ + 1 ≤ s
+    | .wrap _ a => T.isAt ⟨a, p.inst⟩
+    | .result e a => T.isAt ⟨e, p.inst⟩ && T.isAt ⟨a, p.inst⟩
+    | _ => true) &&
+  match T.shapes[p.node]! with
+  | .record _ fs index _ => (fs.all fun f => T.isAt ⟨f.ty, f.env.getD p.inst⟩) && index.toList.all fun x => x.2 < fs.size
+  | .variant _ cs _ => cs.all fun c => (!c.recordCase || c.args.size == 1) && c.args.all fun a => T.isAt ⟨a, c.env.getD p.inst⟩
+  | .none => true
+
+/-- Every place of every instance is as decoding relies on it, and every definition without parameters has one. -/
+def Types.sound (T : Types) (F : Array Follow) : Bool :=
+  ((List.range T.insts.size).all fun i =>
+    let d := T.defs[T.insts[i]!.d]!
+    (List.range d.count).all fun j => T.placeOk F ⟨d.base + j, i⟩) &&
+  (List.range T.defs.size).all fun k => T.closed[k]! == 0 || T.isAt ⟨T.defs[k]!.root, T.closed[k]! - 1⟩
+
 /-! ## All of them -/
 
 /--
 **The compiled types of a schema** (core §14), and the entries they add to
 its load cost, or the first error. `lenient` is for the runner of rules.md
-Appendix A, which loads a file with `closed < >`.
+Appendix A, which loads a file with `closed < >`. That every place leads to
+places that are there, which the theorems about decoding ask for, is checked
+here, in time linear in the entries; `outOfFuel` would say that one doesn't.
+No schema is known that gives it; that none does isn't proven (`PLAN.md`, C5).
 -/
 def compileTypes (units : Array SUnit) (lenient : Bool := false) : TM Types := do
   let (defs, scopes) ← declare units
@@ -975,6 +1033,8 @@ def compileTypes (units : Array SUnit) (lenient : Bool := false) : TM Types := d
   let shapes ← members R defs heads closed order
   let s := (← get).data
   let T : Types := { defs, nodes := R.nodes, owner := R.owner, shapes, insts := s.insts, terms := s.terms, closed, syms := R.syms }
+  tick (T.insts.foldl (fun n i => n + T.defs[i.d]!.size) 0)
+  if !T.sound secrets then throw { code := .outOfFuel, reason := "a place that leads nowhere" }
   uninhabited T
   for h : u in [0:units.size] do
     for a in units[u].file.unknownAttrs do

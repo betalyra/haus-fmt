@@ -51,7 +51,7 @@ def building {σ τ α : Type} (d : τ) (x : M τ α) : M σ (α × τ) := fun s
   | .ok a t => .ok (a, t.data) { entries := t.entries, pairs := t.pairs, work := t.work, warnings := t.warnings, warned := t.warned, noted := t.noted, data := old }
   | .error e t => .error e { entries := t.entries, pairs := t.pairs, work := t.work, warnings := t.warnings, warned := t.warned, noted := t.noted, data := old }
 
-/-- The steps that a clause takes itself, by the type and the place of the argument: for binders that lead to it. -/
+/-- The steps that the clauses of a type take themselves, added up, by the type and the place of the argument: for binders that lead to it. -/
 abbrev Own := Std.HashMap (Nat × List Nat) Nat
 
 /-- The steps of the string of `std/uuid`'s `Uuid` in its own rule. -/
@@ -92,7 +92,7 @@ def loadTypeRule (T : Types) (std : Thunk StdRules) (u : Nat) (file : File) (ski
     let some id := ids.get? k | badRule u d.off "the type isn't resolved"
     let { names, fns, defs, taken, rules, pats, own } := st
     let R ← loadRule { unit := u, names, fns, pats := defs } T id d r
-    let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) a.steps else own) own
+    let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
     stepsOk T own (if R.args.any (·.through.contains none) then uuidSteps std else 0) R r.off
     -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
     let closed := T.closed[id]!
@@ -159,8 +159,7 @@ def loadUnits (std : Thunk StdRules) (units : Array SUnit) (lenient : Bool) : M 
   let mut rules : Std.HashMap Nat TRule := {}
   let mut pats : Array (Array (String × Use)) := #[]
   let mut own : Own := {}
-  for h : u in [0:units.size] do
-    let unit := units[u]
+  for (unit, u) in units.zipIdx do
     let (rs, ps, own') ← Prod.fst <$> building {} (loadRules T std u unit.file unit.skip ids[u]! own)
     own := own'
     pats := pats.push ps
@@ -172,7 +171,7 @@ def loadUnits (std : Thunk StdRules) (units : Array SUnit) (lenient : Bool) : M 
       : RM Unit)
   let summed := rules.map fun _ r => { r with args := r.args.map fun a =>
     if a.steps == 0 then a
-    else { a with steps := totalSteps own (if a.through.contains none then uuidSteps std else 0) a } }
+    else { a with total := totalSteps own (if a.through.contains none then uuidSteps std else 0) a } }
   let s ← get
   return { units := units.map (·.id), types := T, rules := summed, pats, std, entries := s.entries, pairs := s.pairs, work := s.work,
            warnings := s.warnings, warned := s.warned, noted := s.noted }
@@ -200,14 +199,19 @@ def loadTextWith (std : Thunk StdRules) (text : Text) (id : String := "./schema"
 
 /-! ## The standard modules -/
 
+/-- The rules of a schema given as text, by the names of their types. -/
+def rulesByName (id text : String) : Std.HashMap String TRule :=
+  match loadTextWith (Thunk.pure {}) text.toList id with
+  | .ok S => S.rules.fold (fun m d r => m.insert S.types.defs[d]!.name r) {}
+  | .error _ => {}
+
+@[irreducible] def stdTimeText : String := include_str "../../../std/time.schema.haus"
+@[irreducible] def stdUuidText : String := include_str "../../../std/uuid.schema.haus"
+
 /-- `std/time` and `std/uuid`, their schemas read as they are published. -/
 def stdRulesOf : StdRules :=
-  let rulesOf (id text : String) : Std.HashMap String TRule :=
-    match loadTextWith (Thunk.pure {}) text.toList id with
-    | .ok S => S.rules.fold (fun m d r => m.insert S.types.defs[d]!.name r) {}
-    | .error _ => {}
-  { time := rulesOf "std/time" (include_str "../../../std/time.schema.haus")
-    uuid := (rulesOf "std/uuid" (include_str "../../../std/uuid.schema.haus")).get? "Uuid" }
+  { time := rulesByName "std/time" stdTimeText
+    uuid := (rulesByName "std/uuid" stdUuidText).get? "Uuid" }
 
 def stdRules : Thunk StdRules := Thunk.mk fun _ => stdRulesOf
 
