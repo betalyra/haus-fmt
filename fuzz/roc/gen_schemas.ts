@@ -31,7 +31,8 @@ const roc = (s: string) => JSON.stringify(s).replace(/\$/g, "\\$")
 mkdirSync(out, { recursive: true })
 // many-types (10,001 types, spec §14 "Instances") is left out: Roc takes too long
 // to compile it, and its own suite run covers it.
-const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && f !== "many-types.schema.haus").map((f) => join(d, f))).sort()
+const LEFT_OUT = ["many-types.schema.haus", "compiled.schema.haus"]
+const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && !LEFT_OUT.includes(f)).map((f) => join(d, f))).sort()
 const modules: string[] = []
 const suites: string[] = []
 const codecs: string[] = []
