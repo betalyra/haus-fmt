@@ -3,6 +3,7 @@
 //! bytes at a time where that pays: a word of eight bytes is tested for a
 //! byte of interest with a few arithmetic operations.
 
+use std::fmt::Write as _;
 use std::ops::RangeInclusive;
 
 // ── characters a string can't hold raw (spec §4) ────────────────
@@ -40,27 +41,81 @@ const SHOWN: usize = 40;
 /// text is cut to whole characters (never inside an escape) within 39 and
 /// marked with `…`, which is within the 40.
 pub(crate) fn shown(text: &str) -> String {
-    let piece = |c: char| match is_control(c) || is_bidi(c) || LINE_SEPARATORS.contains(&c) {
-        true => format!("\\u{{{:X}}}", u32::from(c)),
-        false => c.to_string(),
-    };
-    let width = |c: char| match is_control(c) || is_bidi(c) || LINE_SEPARATORS.contains(&c) {
-        true => format!("{:X}", u32::from(c)).len() + 4,
-        false => 1,
-    };
-    if text.chars().map(width).sum::<usize>() <= SHOWN {
-        return text.chars().map(piece).collect();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for c in text.chars() {
-        used += width(c);
-        if used > SHOWN - 1 {
-            break;
+    cut(text, |c, out| match is_control(c) || is_bidi(c) || LINE_SEPARATORS.contains(&c) {
+        true => {
+            let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
         }
-        out.push_str(&piece(c));
+        false => out.push(c),
+    })
+    .0
+}
+
+/// [`shown`], for a text shown between quotes, with the escapes of a string
+/// (spec §12); and whether it is cut.
+pub(crate) fn shown_quoted(text: &str) -> (String, bool) {
+    cut(text, |c, out| {
+        let _ = match Special::of(c) {
+            None => write!(out, "{c}"),
+            Some(Special::Quote | Special::Backslash) => write!(out, "\\{c}"),
+            Some(_) => match c {
+                '\n' => write!(out, "\\n"),
+                '\r' => write!(out, "\\r"),
+                '\t' => write!(out, "\\t"),
+                c => write!(out, "\\u{{{:X}}}", u32::from(c)),
+            },
+        };
+    })
+}
+
+/// The characters of `text`, each written by `piece`: at most [`SHOWN`], a
+/// longer text cut between two pieces, with a `…` in its place; and whether
+/// it is cut. Reads no further than it shows.
+fn cut(text: &str, piece: impl Fn(char, &mut String)) -> (String, bool) {
+    let mut out = String::new();
+    // The characters shown so far, and where the text is cut if more follow
+    // than fit: before the first piece that leaves no room for the `…`.
+    let (mut used, mut end) = (0, None);
+    for c in text.chars() {
+        let before = out.len();
+        piece(c, &mut out);
+        used += out[before..].chars().count();
+        if used > SHOWN - 1 {
+            end = end.or(Some(before));
+        }
+        if used > SHOWN {
+            out.truncate(end.unwrap_or(before));
+            return (out + "…", true);
+        }
     }
-    out + "…"
+    (out, false)
+}
+
+/// The characters of `c` written as `\u{…}`, in uppercase hex without leading zeros.
+fn escape_length(c: char) -> usize {
+    4 + (1 + (u32::from(c) | 1).ilog2() as usize / 4)
+}
+
+// ── lengths (spec §7.2) ─────────────────────────────────────────
+
+/// Whether `s` has more than `max` characters, counted only when it has
+/// more than `max` bytes.
+pub(crate) fn longer(s: &str, max: usize) -> bool {
+    s.len() > max && s.chars().count() > max
+}
+
+/// The characters of `s` as the canonical form writes it, quotes and escapes included (spec §12).
+pub(crate) fn quoted_length(s: &str) -> u64 {
+    let mut extra = 2;
+    let mut at = 0;
+    while let Some((i, special)) = next_special(s, at) {
+        extra += match (special, s.as_bytes()[i]) {
+            (Special::Quote | Special::Backslash, _) | (Special::Control, b'\n' | b'\r' | b'\t') => 1,
+            _ => s[i..].chars().next().map_or(0, escape_length) - 1,
+        };
+        at = i + special.width();
+    }
+    let characters = if s.is_ascii() { s.len() } else { s.chars().count() };
+    (characters + extra) as u64
 }
 
 /// A character that ends a run of plain string text.

@@ -71,7 +71,7 @@ VariantsJson := [].{
 		Circle(r) => Encode.tagged_record("Circle", e, [("r", Encode.required(r.r, Encode.f64))])
 		Point(a0, a1) => Encode.tagged_args("Point", e, [|e1| Encode.f64(a0, e1), |e2| Encode.f64(a1, e2)])
 		Empty => Encode.tag("Empty", e)
-		Wrap(a0) => Encode.tagged("Wrap", e, |e3| encode_box(a0, e3))
+		Wrap(a0) => Encode.record_case("Wrap", e, |e3| encode_box(a0, e3))
 		Pair(a0, a1) => Encode.tagged_args("Pair", e, [|e4| Encode.int(a0, e4), |e5| Encode.str(a1, e5)])
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -311,7 +311,7 @@ VariantsJson := [].{
 	## A record that reaches its own record case by name (found by the schema-file fuzzer).
 	##
 	## haus type `./variants#Node`.
-	Node := { s : [S(Next), N, Unknown(Str, List(Value))], o : [Missing, Present([T(Next), Unknown(Str, List(Value))])] }
+	Node := { s : NodeS, o : [Missing, Present(NodeO)] }
 
 	decode_node : Value -> Try(Node, Decode.Error)
 	decode_node = |v| Decode.within_depth(v, read_value_node)
@@ -405,7 +405,10 @@ VariantsJson := [].{
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
-	decode_node_s : Value -> Try([S(Next), N, Unknown(Str, List(Value))], Decode.Error)
+	## `NodeS`, inline in Node.
+	NodeS : [S(Next), N, Unknown(Str, List(Value))]
+
+	decode_node_s : Value -> Try(NodeS, Decode.Error)
 	decode_node_s = |v| match v.view() {
 		Tag("S", [p]) => Ok(S(Decode.record_arg("S", p, read_value_next)?))
 		Tag("N", []) => Ok(N)
@@ -415,14 +418,14 @@ VariantsJson := [].{
 		_ => Decode.expected("a variant (NodeS)", v)
 	}
 
-	encode_node_s : [S(Next), N, Unknown(Str, List(Value))], Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_node_s : NodeS, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_s = |v, e| match v {
-		S(a0) => Encode.tagged("S", e, |e9| encode_next(a0, e9))
+		S(a0) => Encode.record_case("S", e, |e9| encode_next(a0, e9))
 		N => Encode.tag("N", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
-	from_json_node_s : JsonValue -> Try([S(Next), N, Unknown(Str, List(Value))], Decode.Error)
+	from_json_node_s : JsonValue -> Try(NodeS, Decode.Error)
 	from_json_node_s = |j| {
 		(tag, ms) = FromJson.variant(j, "NodeS")?
 		match tag {
@@ -435,14 +438,17 @@ VariantsJson := [].{
 		}
 	}
 
-	to_json_node_s : [S(Next), N, Unknown(Str, List(Value))], Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_node_s : NodeS, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_node_s = |v, e| match v {
 		S(a0) => ToJson.record_case("S", e, |e9| to_json_next(a0, e9))
 		N => ToJson.tag("N", e)
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
-	decode_node_o : Value -> Try([T(Next), Unknown(Str, List(Value))], Decode.Error)
+	## `NodeO`, inline in Node.
+	NodeO : [T(Next), Unknown(Str, List(Value))]
+
+	decode_node_o : Value -> Try(NodeO, Decode.Error)
 	decode_node_o = |v| match v.view() {
 		Tag("T", [p]) => Ok(T(Decode.record_arg("T", p, read_value_next)?))
 		Tag("T", _) => Decode.arity("T", 1)
@@ -450,13 +456,13 @@ VariantsJson := [].{
 		_ => Decode.expected("a variant (NodeO)", v)
 	}
 
-	encode_node_o : [T(Next), Unknown(Str, List(Value))], Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_node_o : NodeO, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_node_o = |v, e| match v {
-		T(a0) => Encode.tagged("T", e, |e10| encode_next(a0, e10))
+		T(a0) => Encode.record_case("T", e, |e10| encode_next(a0, e10))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
-	from_json_node_o : JsonValue -> Try([T(Next), Unknown(Str, List(Value))], Decode.Error)
+	from_json_node_o : JsonValue -> Try(NodeO, Decode.Error)
 	from_json_node_o = |j| {
 		(tag, ms) = FromJson.variant(j, "NodeO")?
 		match tag {
@@ -465,7 +471,7 @@ VariantsJson := [].{
 		}
 	}
 
-	to_json_node_o : [T(Next), Unknown(Str, List(Value))], Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_node_o : NodeO, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_node_o = |v, e| match v {
 		T(a0) => ToJson.record_case("T", e, |e10| to_json_next(a0, e10))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)

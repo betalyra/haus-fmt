@@ -14,13 +14,11 @@
 //! Inside schema-based JSON (`Any`, unknown values, §16.3) the value appears
 //! without the envelope: that is [`to_value`] and [`from_value_at`].
 
-use super::import::key;
 use super::{Json, JsonNumber, JsonObject, decode_supported, open};
-use crate::ser::{check_length, check_number, check_tag};
+use crate::ser::{Out, check_number, hex as hex_digits};
 use crate::value::{is_normalized, is_tag};
 use crate::{ByteString, DecodeError, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Tag, Text, Value};
 use std::collections::HashSet;
-use std::fmt::Write as _;
 
 /// The version of the form, the envelope's `_haus`.
 const VERSION: &str = "1";
@@ -101,10 +99,64 @@ pub(crate) fn from_value_at(json: &Json, limits: &Limits, depth: usize) -> Resul
 
 /// Two lowercase hex digits per byte.
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
+    let mut out = String::with_capacity(2 * bytes.len());
+    let Ok(()) = hex_digits(bytes, &mut out);
+    out
+}
+
+/// A value as self-describing JSON text, in its envelope, written as it is
+/// walked: the same text as [`to_self_describing`]'s, without holding it as
+/// [`Json`]. Recurses once per level, as [`to_value`] does.
+pub(crate) fn write<O: Out>(value: &Value, out: &mut O) -> Result<(), O::Error> {
+    out.text(r#"{"_haus":1,"_value":"#)?;
+    write_value(value, out)?;
+    out.text("}")
+}
+
+fn write_value<O: Out>(value: &Value, out: &mut O) -> Result<(), O::Error> {
+    match value {
+        Value::Number(n) => {
+            out.text(r#"{"_num":""#)?;
+            out.text(n)?;
+            out.text(r#""}"#)
+        }
+        Value::String(s) => super::escape(s, out),
+        Value::Bytes(b) => {
+            out.text(r#"{"_bytes":""#)?;
+            hex_digits(b, out)?;
+            out.text(r#""}"#)
+        }
+        Value::Array(items) => write_items(items, out),
+        Value::Record(r) => {
+            out.text(r#"{"_rec":{"#)?;
+            for (i, (k, v)) in r.iter().enumerate() {
+                out.text(if i > 0 { "," } else { "" })?;
+                super::escape(k, out)?;
+                out.text(":")?;
+                write_value(v, out)?;
+            }
+            out.text("}}")
+        }
+        Value::Variant { tag, args } => {
+            out.text(r#"{"_tag":""#)?;
+            out.text(tag)?;
+            if !args.is_empty() {
+                out.text(r#"","_args":"#)?;
+                write_items(args, out)?;
+                return out.text("}");
+            }
+            out.text(r#""}"#)
+        }
+    }
+}
+
+fn write_items<O: Out>(items: &[Value], out: &mut O) -> Result<(), O::Error> {
+    out.text("[")?;
+    for (i, x) in items.iter().enumerate() {
+        out.text(if i > 0 { "," } else { "" })?;
+        write_value(x, out)?;
+    }
+    out.text("]")
 }
 
 /// A string, number or byte string.
@@ -165,14 +217,11 @@ impl Reader<'_> {
     /// A string, number, byte string or tag without arguments.
     fn leaf(&self, json: &Json) -> R {
         match json {
-            Json::String(s) => {
-                check_length(s, self.limits).map_err(EncodeError::into_decode)?;
-                Ok(Value::String(Text::from_checked(s.clone())))
-            }
+            Json::String(s) => Ok(Value::String(Text::from_checked(s.clone()))),
             Json::Object(members) => match members.as_slice() {
                 [(k, v)] if k == "_num" => self.number(v).map_err(|e| e.field("_num")),
-                [(k, v)] if k == "_bytes" => bytes(v, self.limits).map_err(|e| e.field("_bytes")),
-                [(k, v)] if k == "_tag" => Ok(tag_name(v, self.limits)?.into()),
+                [(k, v)] if k == "_bytes" => bytes(v).map_err(|e| e.field("_bytes")),
+                [(k, v)] if k == "_tag" => Ok(tag_name(v)?.into()),
                 _ => Err(mismatch(json)),
             },
             _ => Err(mismatch(json)),
@@ -214,14 +263,14 @@ impl Reader<'_> {
         let mut seen = HashSet::with_capacity(members.len());
         let mut fields = Vec::with_capacity(members.len());
         for (k, v) in members.iter() {
-            new_key(&mut seen, k, self.limits)?;
+            new_key(&mut seen, k)?;
             fields.push((k.clone(), self.value(v, depth).map_err(|e| e.field(k))?));
         }
         Ok(Value::Record(Record::from_unique(fields)))
     }
 
     fn variant(&self, tag: &Json, args: &Json, depth: usize) -> R {
-        let tag = tag_name(tag, self.limits)?;
+        let tag = tag_name(tag)?;
         let args = match args {
             Json::Array(items) if items.is_empty() => return Err(bad_args(args)),
             // `Tag { … }`: the record is the payload's only level, as the writer writes it.
@@ -236,12 +285,12 @@ impl Reader<'_> {
 }
 
 /// A record key not in `seen` (the reader already rejects duplicate names;
-/// a Json built in code may repeat one), within the string limit. Kept out
+/// a Json built in code may repeat one). Kept out
 /// of [`Reader::record`], which recurses: its frame stays small.
 #[inline(never)]
-fn new_key<'a>(seen: &mut HashSet<&'a str>, k: &'a str, limits: &Limits) -> Result<(), DecodeError> {
+fn new_key<'a>(seen: &mut HashSet<&'a str>, k: &'a str) -> Result<(), DecodeError> {
     match seen.insert(k) {
-        true => key(k, limits),
+        true => Ok(()),
         false => {
             Err(DecodeError::new(Code::DuplicateKey, format!("the key \"{}\" is used twice", crate::scan::shown(k))))
         }
@@ -270,14 +319,11 @@ fn mismatch(json: &Json) -> DecodeError {
     super::de::mismatch(FORMS, json).with_code(Code::HausJsonForm)
 }
 
-/// `"Circle"`: a tag name, within the string limit. Errors are at the
+/// `"Circle"`: a tag name. Errors are at the
 /// variant, the object that holds `"_tag"`, as an unknown tag is (spec §15).
-pub(crate) fn tag_name(json: &Json, limits: &Limits) -> Result<Tag, DecodeError> {
+pub(crate) fn tag_name(json: &Json) -> Result<Tag, DecodeError> {
     match json {
-        Json::String(t) if is_tag(t) => match check_tag(t, limits) {
-            Ok(()) => Ok(Tag::from_valid(t.clone())),
-            Err(e) => Err(e.into_decode()),
-        },
+        Json::String(t) if is_tag(t) => Ok(Tag::from_valid(t.clone())),
         Json::String(t) => {
             let reason =
                 format!("\"{}\" is not a tag name (A to Z, then letters, digits and _)", crate::scan::shown(t));
@@ -287,16 +333,11 @@ pub(crate) fn tag_name(json: &Json, limits: &Limits) -> Result<Tag, DecodeError>
     }
 }
 
-/// `"0b34ff"`: two lowercase hex digits per byte, within the string limit
-/// as the haus byte string's hex.
-fn bytes(json: &Json, limits: &Limits) -> R {
+/// `"0b34ff"`: two lowercase hex digits per byte.
+fn bytes(json: &Json) -> R {
     let Json::String(text) = json else {
         return Err(super::de::mismatch("a string", json).with_code(Code::HausJsonBytes));
     };
-    if text.len() > limits.max_string_length {
-        let reason = format!("byte string longer than {} characters", limits.max_string_length);
-        return Err(DecodeError::new(Code::StringTooLong, reason));
-    }
     let digit = |c: u8| match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(c - b'a' + 10),

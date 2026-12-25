@@ -307,6 +307,48 @@ SchemaBased := [].{
 	to_json_key : Key, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_key = |v, e| ToJson.secret(v, "Secret String", e, ToJson.str)
 
+	## haus type `./schema-based#MaybeKey`.
+	MaybeKey : [None, Some(Secret(Str))]
+
+	decode_maybe_key : Value -> Try(MaybeKey, Decode.Error)
+	decode_maybe_key = |v| Decode.within_depth(v, read_value_maybe_key)
+
+	read_value_maybe_key : Value -> Try(MaybeKey, Decode.Error)
+	read_value_maybe_key = |v| Decode.maybe(v, |x1| Decode.secret(x1, "Secret String", Decode.str))
+
+	encode_maybe_key : MaybeKey, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_maybe_key = |v, e| Encode.maybe(v, e, |x2, e2| Encode.secret(x2, "Secret String", e2, Encode.str))
+
+	from_json_maybe_key : JsonValue -> Try(MaybeKey, Decode.Error)
+	from_json_maybe_key = |j| FromJson.within_depth(j, read_json_maybe_key, encode_maybe_key)
+
+	read_json_maybe_key : JsonValue -> Try(MaybeKey, Decode.Error)
+	read_json_maybe_key = |j| FromJson.maybe(j, False, |y1| FromJson.secret(y1, "Secret String", FromJson.str))
+
+	to_json_maybe_key : MaybeKey, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_maybe_key = |v, e| ToJson.maybe(v, e, False, |y2, e2| ToJson.secret(y2, "Secret String", e2, ToJson.str))
+
+	## haus type `./schema-based#Keys`.
+	Keys : List(Secret(Str))
+
+	decode_keys : Value -> Try(Keys, Decode.Error)
+	decode_keys = |v| Decode.within_depth(v, read_value_keys)
+
+	read_value_keys : Value -> Try(Keys, Decode.Error)
+	read_value_keys = |v| Decode.list(v, |x3| Decode.secret(x3, "Secret String", Decode.str))
+
+	encode_keys : Keys, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_keys = |v, e| Encode.list(v, e, |x4, e4| Encode.secret(x4, "Secret String", e4, Encode.str))
+
+	from_json_keys : JsonValue -> Try(Keys, Decode.Error)
+	from_json_keys = |j| FromJson.within_depth(j, read_json_keys, encode_keys)
+
+	read_json_keys : JsonValue -> Try(Keys, Decode.Error)
+	read_json_keys = |j| FromJson.list(j, |y3| FromJson.secret(y3, "Secret String", FromJson.str))
+
+	to_json_keys : Keys, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_keys = |v, e| ToJson.list(v, e, |y4, e4| ToJson.secret(y4, "Secret String", e4, ToJson.str))
+
 	## haus type `./schema-based#Ints`.
 	Ints : List(I32)
 
@@ -317,7 +359,7 @@ SchemaBased := [].{
 	read_value_ints = |v| Decode.list(v, Decode.i32)
 
 	encode_ints : Ints, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_ints = |v, e| Encode.list(v, e, |x1, e1| Encode.number(x1.to_str(), e1))
+	encode_ints = |v, e| Encode.list(v, e, |x5, e5| Encode.number(x5.to_str(), e5))
 
 	from_json_ints : JsonValue -> Try(Ints, Decode.Error)
 	from_json_ints = |j| FromJson.within_depth(j, read_json_ints, encode_ints)
@@ -338,7 +380,7 @@ SchemaBased := [].{
 	read_value_counts = |v| Decode.map(v, Decode.i32)
 
 	encode_counts : Counts, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_counts = |v, e| Encode.map(v, e, |x2, e2| Encode.number(x2.to_str(), e2))
+	encode_counts = |v, e| Encode.map(v, e, |x6, e6| Encode.number(x6.to_str(), e6))
 
 	from_json_counts : JsonValue -> Try(Counts, Decode.Error)
 	from_json_counts = |j| FromJson.within_depth(j, read_json_counts, encode_counts)
@@ -359,7 +401,7 @@ SchemaBased := [].{
 	read_value_opt = |v| Decode.maybe(v, Decode.i32)
 
 	encode_opt : Opt, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_opt = |v, e| Encode.maybe(v, e, |x3, e3| Encode.number(x3.to_str(), e3))
+	encode_opt = |v, e| Encode.maybe(v, e, |x7, e7| Encode.number(x7.to_str(), e7))
 
 	from_json_opt : JsonValue -> Try(Opt, Decode.Error)
 	from_json_opt = |j| FromJson.within_depth(j, read_json_opt, encode_opt)
@@ -377,19 +419,19 @@ SchemaBased := [].{
 	decode_nested = |v| Decode.within_depth(v, read_value_nested)
 
 	read_value_nested : Value -> Try(Nested, Decode.Error)
-	read_value_nested = |v| Decode.maybe(v, |x5| Decode.maybe(x5, Decode.i32))
+	read_value_nested = |v| Decode.maybe(v, |x9| Decode.maybe(x9, Decode.i32))
 
 	encode_nested : Nested, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_nested = |v, e| Encode.maybe(v, e, |x6, e6| Encode.maybe(x6, e6, |x4, e4| Encode.number(x4.to_str(), e4)))
+	encode_nested = |v, e| Encode.maybe(v, e, |x10, e10| Encode.maybe(x10, e10, |x8, e8| Encode.number(x8.to_str(), e8)))
 
 	from_json_nested : JsonValue -> Try(Nested, Decode.Error)
 	from_json_nested = |j| FromJson.within_depth(j, read_json_nested, encode_nested)
 
 	read_json_nested : JsonValue -> Try(Nested, Decode.Error)
-	read_json_nested = |j| FromJson.maybe(j, True, |y1| FromJson.maybe(y1, False, FromJson.i32))
+	read_json_nested = |j| FromJson.maybe(j, True, |y5| FromJson.maybe(y5, False, FromJson.i32))
 
 	to_json_nested : Nested, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_nested = |v, e| ToJson.maybe(v, e, True, |y2, e2| ToJson.maybe(y2, e2, False, ToJson.i32))
+	to_json_nested = |v, e| ToJson.maybe(v, e, True, |y6, e6| ToJson.maybe(y6, e6, False, ToJson.i32))
 
 	## haus type `./schema-based#OptBig`.
 	OptBig : [None, Some(Int)]
@@ -422,7 +464,7 @@ SchemaBased := [].{
 	read_value_outcome = |v| Decode.result(v, Decode.i32, Decode.str)
 
 	encode_outcome : Outcome, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_outcome = |v, e| Encode.result(v, e, |x7, e7| Encode.number(x7.to_str(), e7), Encode.str)
+	encode_outcome = |v, e| Encode.result(v, e, |x11, e11| Encode.number(x11.to_str(), e11), Encode.str)
 
 	from_json_outcome : JsonValue -> Try(Outcome, Decode.Error)
 	from_json_outcome = |j| FromJson.within_depth(j, read_json_outcome, encode_outcome)
@@ -503,8 +545,8 @@ SchemaBased := [].{
 	encode_shape : Shape, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_shape = |v, e| match v {
 		Circle(r) => Encode.tagged_record("Circle", e, [("r", Encode.required(r.r, Encode.f64))])
-		Point(a0, a1) => Encode.tagged_args("Point", e, [|e8| Encode.f64(a0, e8), |e9| Encode.f64(a1, e9)])
-		Wrap(a0) => Encode.tagged("Wrap", e, |e10| Encode.number(a0.to_str(), e10))
+		Point(a0, a1) => Encode.tagged_args("Point", e, [|e12| Encode.f64(a0, e12), |e13| Encode.f64(a1, e13)])
+		Wrap(a0) => Encode.tagged("Wrap", e, |e14| Encode.number(a0.to_str(), e14))
 		Empty => Encode.tag("Empty", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -538,8 +580,8 @@ SchemaBased := [].{
 	to_json_shape : Shape, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_shape = |v, e| match v {
 		Circle(r) => ToJson.tagged_object("Circle", e, [("r", ToJson.required(r.r, ToJson.f64))])
-		Point(a0, a1) => ToJson.tagged_args("Point", e, [|e3| ToJson.f64(a0, e3), |e4| ToJson.f64(a1, e4)])
-		Wrap(a0) => ToJson.tagged("Wrap", e, |e5| ToJson.i32(a0, e5))
+		Point(a0, a1) => ToJson.tagged_args("Point", e, [|e7| ToJson.f64(a0, e7), |e8| ToJson.f64(a1, e8)])
+		Wrap(a0) => ToJson.tagged("Wrap", e, |e9| ToJson.i32(a0, e9))
 		Empty => ToJson.tag("Empty", e)
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
@@ -553,11 +595,11 @@ SchemaBased := [].{
 	read_value_user : Value -> Try(User, Decode.Error)
 	read_value_user = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ id: Decode.field(fs, "id", Decode.i32)?, name: Decode.field(fs, "name", Decode.str)?, nick: Decode.optional_field(fs, "nick", Decode.str)?, note: Decode.optional_field(fs, "note", |x11| Decode.maybe(x11, Decode.str))? })
+		Ok({ id: Decode.field(fs, "id", Decode.i32)?, name: Decode.field(fs, "name", Decode.str)?, nick: Decode.optional_field(fs, "nick", Decode.str)?, note: Decode.optional_field(fs, "note", |x15| Decode.maybe(x15, Decode.str))? })
 	}
 
 	encode_user : User, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_user = |v, e| Encode.record(e, [("id", Present(|e12| Encode.number(v.id.to_str(), e12))), ("name", Encode.required(v.name, Encode.str)), ("nick", Encode.optional(v.nick, Encode.str)), ("note", Encode.optional(v.note, |x13, e13| Encode.maybe(x13, e13, Encode.str)))])
+	encode_user = |v, e| Encode.record(e, [("id", Present(|e16| Encode.number(v.id.to_str(), e16))), ("name", Encode.required(v.name, Encode.str)), ("nick", Encode.optional(v.nick, Encode.str)), ("note", Encode.optional(v.note, |x17, e17| Encode.maybe(x17, e17, Encode.str)))])
 
 	from_json_user : JsonValue -> Try(User, Decode.Error)
 	from_json_user = |j| FromJson.within_depth(j, read_json_user, encode_user)
@@ -565,11 +607,11 @@ SchemaBased := [].{
 	read_json_user : JsonValue -> Try(User, Decode.Error)
 	read_json_user = |j| {
 		fs = FromJson.object(j, "User")?
-		Ok({ id: FromJson.field(fs, "id", FromJson.i32)?, name: FromJson.field(fs, "name", FromJson.str)?, nick: FromJson.optional_field(fs, "nick", FromJson.str)?, note: FromJson.optional_field(fs, "note", |y6| FromJson.maybe(y6, False, FromJson.str))? })
+		Ok({ id: FromJson.field(fs, "id", FromJson.i32)?, name: FromJson.field(fs, "name", FromJson.str)?, nick: FromJson.optional_field(fs, "nick", FromJson.str)?, note: FromJson.optional_field(fs, "note", |y10| FromJson.maybe(y10, False, FromJson.str))? })
 	}
 
 	to_json_user : User, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_user = |v, e| ToJson.object(e, [("id", ToJson.required(v.id, ToJson.i32)), ("name", ToJson.required(v.name, ToJson.str)), ("nick", ToJson.optional(v.nick, ToJson.str)), ("note", ToJson.optional(v.note, |y7, e7| ToJson.maybe(y7, e7, False, ToJson.str)))])
+	to_json_user = |v, e| ToJson.object(e, [("id", ToJson.required(v.id, ToJson.i32)), ("name", ToJson.required(v.name, ToJson.str)), ("nick", ToJson.optional(v.nick, ToJson.str)), ("note", ToJson.optional(v.note, |y11, e11| ToJson.maybe(y11, e11, False, ToJson.str)))])
 
 	## haus type `./schema-based#Strict`.
 	Strict : { id : I32 }
@@ -585,7 +627,7 @@ SchemaBased := [].{
 	}
 
 	encode_strict : Strict, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_strict = |v, e| Encode.record(e, [("id", Present(|e14| Encode.number(v.id.to_str(), e14)))])
+	encode_strict = |v, e| Encode.record(e, [("id", Present(|e18| Encode.number(v.id.to_str(), e18)))])
 
 	from_json_strict : JsonValue -> Try(Strict, Decode.Error)
 	from_json_strict = |j| FromJson.within_depth(j, read_json_strict, encode_strict)
@@ -679,7 +721,7 @@ SchemaBased := [].{
 	}
 
 	encode_box_rec : BoxRec, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_box_rec = |v, e| Encode.record(e, [("w", Present(|e15| Encode.number(v.w.to_str(), e15)))])
+	encode_box_rec = |v, e| Encode.record(e, [("w", Present(|e19| Encode.number(v.w.to_str(), e19)))])
 
 	from_json_box_rec : JsonValue -> Try(BoxRec, Decode.Error)
 	from_json_box_rec = |j| FromJson.within_depth(j, read_json_box_rec, encode_box_rec)
@@ -709,7 +751,7 @@ SchemaBased := [].{
 
 	encode_boxed : Boxed, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_boxed = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e16| encode_box_rec(a0, e16))
+		Box(a0) => Encode.record_case("Box", e, |e20| encode_box_rec(a0, e20))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -727,7 +769,7 @@ SchemaBased := [].{
 
 	to_json_boxed : Boxed, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_boxed = |v, e| match v {
-		Box(a0) => ToJson.record_case("Box", e, |e8| to_json_box_rec(a0, e8))
+		Box(a0) => ToJson.record_case("Box", e, |e12| to_json_box_rec(a0, e12))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -774,7 +816,7 @@ SchemaBased := [].{
 
 	encode_paren_box : ParenBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_paren_box = |v, e| match v {
-		Box(r) => Encode.tagged_record("Box", e, [("w", Present(|e17| Encode.number(r.w.to_str(), e17)))])
+		Box(r) => Encode.tagged_record("Box", e, [("w", Present(|e21| Encode.number(r.w.to_str(), e21)))])
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -814,7 +856,7 @@ SchemaBased := [].{
 
 	encode_alias_box : AliasBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_alias_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e18| encode_box_alias(a0, e18))
+		Box(a0) => Encode.record_case("Box", e, |e22| encode_box_alias(a0, e22))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -832,7 +874,7 @@ SchemaBased := [].{
 
 	to_json_alias_box : AliasBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_alias_box = |v, e| match v {
-		Box(a0) => ToJson.record_case("Box", e, |e9| to_json_box_alias(a0, e9))
+		Box(a0) => ToJson.record_case("Box", e, |e13| to_json_box_alias(a0, e13))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -842,20 +884,20 @@ SchemaBased := [].{
 	decode_page : Value, (Value -> Try(a, Decode.Error)) -> Try(Page(a), Decode.Error)
 	decode_page = |v, decode_a| {
 		fs = Decode.strict_record(v)?
-		Ok({ items: Decode.field(fs, "items", |x19| Decode.list(x19, decode_a))? })
+		Ok({ items: Decode.field(fs, "items", |x23| Decode.list(x23, decode_a))? })
 	}
 
 	encode_page : Page(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_page = |v, e, encode_a| Encode.record(e, [("items", Present(|e20| Encode.list(v.items, e20, encode_a)))])
+	encode_page = |v, e, encode_a| Encode.record(e, [("items", Present(|e24| Encode.list(v.items, e24, encode_a)))])
 
 	from_json_page : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Page(a), Decode.Error)
 	from_json_page = |j, from_json_a, _nullable_a| {
 		fs = FromJson.object(j, "Page")?
-		Ok({ items: FromJson.field(fs, "items", |y10| FromJson.list(y10, from_json_a))? })
+		Ok({ items: FromJson.field(fs, "items", |y14| FromJson.list(y14, from_json_a))? })
 	}
 
 	to_json_page : Page(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_page = |v, e, to_json_a, _nullable_a| ToJson.object(e, [("items", Present(|e11| ToJson.list(v.items, e11, to_json_a)))])
+	to_json_page = |v, e, to_json_a, _nullable_a| ToJson.object(e, [("items", Present(|e15| ToJson.list(v.items, e15, to_json_a)))])
 
 	## haus type `./schema-based#Found`.
 	Found := [Found(Page(I32)), Unknown(Str, List(Value))]
@@ -865,7 +907,7 @@ SchemaBased := [].{
 
 	read_value_found : Value -> Try(Found, Decode.Error)
 	read_value_found = |v| match v.view() {
-		Tag("Found", [p]) => Ok(Found(Decode.record_arg("Found", p, |x22| decode_page(x22, Decode.i32))?))
+		Tag("Found", [p]) => Ok(Found(Decode.record_arg("Found", p, |x26| decode_page(x26, Decode.i32))?))
 		Tag("Found", _) => Decode.arity("Found", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (Found)", v)
@@ -873,7 +915,7 @@ SchemaBased := [].{
 
 	encode_found : Found, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_found = |v, e| match v {
-		Found(a0) => Encode.tagged("Found", e, |e23| encode_page(a0, e23, |x21, e21| Encode.number(x21.to_str(), e21)))
+		Found(a0) => Encode.record_case("Found", e, |e27| encode_page(a0, e27, |x25, e25| Encode.number(x25.to_str(), e25)))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -884,14 +926,14 @@ SchemaBased := [].{
 	read_json_found = |j| {
 		(tag, ms) = FromJson.variant(j, "Found")?
 		match tag {
-			"Found" => Ok(Found(FromJson.record_case(ms, |y12| from_json_page(y12, FromJson.i32, False))?))
+			"Found" => Ok(Found(FromJson.record_case(ms, |y16| from_json_page(y16, FromJson.i32, False))?))
 			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
 		}
 	}
 
 	to_json_found : Found, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_found = |v, e| match v {
-		Found(a0) => ToJson.record_case("Found", e, |e13| to_json_page(a0, e13, ToJson.i32, False))
+		Found(a0) => ToJson.record_case("Found", e, |e17| to_json_page(a0, e17, ToJson.i32, False))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -908,7 +950,7 @@ SchemaBased := [].{
 
 	encode_gen_box : GenBox(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_gen_box = |v, e, encode_a| match v {
-		Box(a0) => Encode.tagged("Box", e, |e24| encode_a(a0, e24))
+		Box(a0) => Encode.tagged("Box", e, |e28| encode_a(a0, e28))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -926,7 +968,7 @@ SchemaBased := [].{
 
 	to_json_gen_box : GenBox(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_gen_box = |v, e, to_json_a, _nullable_a| match v {
-		Box(a0) => ToJson.tagged("Box", e, |e14| to_json_a(a0, e14))
+		Box(a0) => ToJson.tagged("Box", e, |e18| to_json_a(a0, e18))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -967,7 +1009,7 @@ SchemaBased := [].{
 
 	encode_strict_box : StrictBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_strict_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e25| encode_strict(a0, e25))
+		Box(a0) => Encode.record_case("Box", e, |e29| encode_strict(a0, e29))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -985,7 +1027,7 @@ SchemaBased := [].{
 
 	to_json_strict_box : StrictBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_strict_box = |v, e| match v {
-		Box(a0) => ToJson.record_case("Box", e, |e15| to_json_strict(a0, e15))
+		Box(a0) => ToJson.record_case("Box", e, |e19| to_json_strict(a0, e19))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -1026,7 +1068,7 @@ SchemaBased := [].{
 
 	encode_secret_box : SecretBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_secret_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e26| encode_secret_rec(a0, e26))
+		Box(a0) => Encode.tagged("Box", e, |e30| encode_secret_rec(a0, e30))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -1047,19 +1089,19 @@ SchemaBased := [].{
 
 	to_json_secret_box : SecretBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_secret_box = |v, e| match v {
-		Box(a0) => ToJson.tagged("Box", e, |e16| to_json_secret_rec(a0, e16))
+		Box(a0) => ToJson.tagged("Box", e, |e20| to_json_secret_rec(a0, e20))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
 	## haus type `./schema-based#InlineSecretBox`.
-	InlineSecretBox := [Box(Secret({ w : I32 })), Unknown(Str, List(Value))]
+	InlineSecretBox := [Box(Secret(InlineSecretBoxBox)), Unknown(Str, List(Value))]
 
 	decode_inline_secret_box : Value -> Try(InlineSecretBox, Decode.Error)
 	decode_inline_secret_box = |v| Decode.within_depth(v, read_value_inline_secret_box)
 
 	read_value_inline_secret_box : Value -> Try(InlineSecretBox, Decode.Error)
 	read_value_inline_secret_box = |v| match v.view() {
-		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x28| Decode.secret(x28, "Secret { … }", decode_inline_secret_box_box))?))
+		Tag("Box", [a0]) => Ok(Box(Decode.arg("Box", 0, a0, |x31| Decode.secret(x31, "Secret { … }", decode_inline_secret_box_box))?))
 		Tag("Box", _) => Decode.arity("Box", 1)
 		Tag(tag, args) => Ok(Unknown(tag, args))
 		_ => Decode.expected("a variant (InlineSecretBox)", v)
@@ -1067,7 +1109,7 @@ SchemaBased := [].{
 
 	encode_inline_secret_box : InlineSecretBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_inline_secret_box = |v, e| match v {
-		Box(a0) => Encode.tagged("Box", e, |e29| Encode.secret(a0, "Secret { … }", e29, encode_inline_secret_box_box))
+		Box(a0) => Encode.tagged("Box", e, |e32| Encode.secret(a0, "Secret { … }", e32, encode_inline_secret_box_box))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -1079,7 +1121,7 @@ SchemaBased := [].{
 		(tag, ms) = FromJson.variant(j, "InlineSecretBox")?
 		match tag {
 			"Box" => match FromJson.args(ms, 1)? {
-				[a0] => Ok(Box(FromJson.arg(1, 0, a0, |y17| FromJson.secret(y17, "Secret { … }", from_json_inline_secret_box_box))?))
+				[a0] => Ok(Box(FromJson.arg(1, 0, a0, |y21| FromJson.secret(y21, "Secret { … }", from_json_inline_secret_box_box))?))
 				_ => FromJson.arity("Box", 1)
 			}
 			_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))
@@ -1088,7 +1130,7 @@ SchemaBased := [].{
 
 	to_json_inline_secret_box : InlineSecretBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_inline_secret_box = |v, e| match v {
-		Box(a0) => ToJson.tagged("Box", e, |e18| ToJson.secret(a0, "Secret { … }", e18, to_json_inline_secret_box_box))
+		Box(a0) => ToJson.tagged("Box", e, |e22| ToJson.secret(a0, "Secret { … }", e22, to_json_inline_secret_box_box))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
@@ -1114,19 +1156,19 @@ SchemaBased := [].{
 	to_json_holder = |v, e, to_json_v, _nullable_v| ToJson.object(e, [("item", ToJson.required(v.item, to_json_v))])
 
 	## haus type `./schema-based#Inner`.
-	Inner(a) : Holder([X(a), Unknown(Str, List(Value))])
+	Inner(a) : Holder(Inner1(a))
 
 	decode_inner : Value, (Value -> Try(a, Decode.Error)) -> Try(Inner(a), Decode.Error)
-	decode_inner = |v, decode_a| decode_holder(v, |x31| decode_inner1(x31, decode_a))
+	decode_inner = |v, decode_a| decode_holder(v, |x34| decode_inner1(x34, decode_a))
 
 	encode_inner : Inner(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_inner = |v, e, encode_a| encode_holder(v, e, |x32, e32| encode_inner1(x32, e32, encode_a))
+	encode_inner = |v, e, encode_a| encode_holder(v, e, |x35, e35| encode_inner1(x35, e35, encode_a))
 
 	from_json_inner : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Inner(a), Decode.Error)
-	from_json_inner = |j, from_json_a, nullable_a| from_json_holder(j, |y20| from_json_inner1(y20, from_json_a, nullable_a), False)
+	from_json_inner = |j, from_json_a, nullable_a| from_json_holder(j, |y23| from_json_inner1(y23, from_json_a, nullable_a), False)
 
 	to_json_inner : Inner(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_inner = |v, e, to_json_a, nullable_a| to_json_holder(v, e, |y21, e21| to_json_inner1(y21, e21, to_json_a, nullable_a), False)
+	to_json_inner = |v, e, to_json_a, nullable_a| to_json_holder(v, e, |y24, e24| to_json_inner1(y24, e24, to_json_a, nullable_a), False)
 
 	## haus type `./schema-based#InnerRec`.
 	InnerRec : Inner(BoxRec)
@@ -1158,14 +1200,14 @@ SchemaBased := [].{
 		Tag("Some", [a0]) => Ok(Some(Decode.arg("Some", 0, a0, decode_a)?))
 		Tag("None", _) => Decode.arity("None", 0)
 		Tag("Some", _) => Decode.arity("Some", 1)
-		Tag(tag, _) => Decode.unknown_tag(tag, ["None", "Some"])
+		Tag(_, _) => Decode.hidden_tag(["None", "Some"])
 		_ => Decode.expected("a variant (MyMaybe)", v)
 	}
 
 	encode_my_maybe : MyMaybe(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_my_maybe = |v, e, encode_a| match v {
 		None => Encode.tag("None", e)
-		Some(a0) => Encode.tagged("Some", e, |e33| encode_a(a0, e33))
+		Some(a0) => Encode.tagged("Some", e, |e37| encode_a(a0, e37))
 	}
 
 	from_json_my_maybe : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(MyMaybe(a), Decode.Error)
@@ -1180,14 +1222,14 @@ SchemaBased := [].{
 				[a0] => Ok(Some(FromJson.arg(1, 0, a0, from_json_a)?))
 				_ => FromJson.arity("Some", 1)
 			}
-			_ => Decode.unknown_tag(tag, ["None", "Some"])
+			_ => Decode.hidden_tag(["None", "Some"])
 		}
 	}
 
 	to_json_my_maybe : MyMaybe(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_my_maybe = |v, e, to_json_a, _nullable_a| match v {
 		None => ToJson.tag("None", e)
-		Some(a0) => ToJson.tagged("Some", e, |e22| to_json_a(a0, e22))
+		Some(a0) => ToJson.tagged("Some", e, |e26| to_json_a(a0, e26))
 	}
 
 	## haus type `./schema-based#Mine`.
@@ -1200,7 +1242,7 @@ SchemaBased := [].{
 	read_value_mine = |v| decode_my_maybe(v, Decode.i32)
 
 	encode_mine : Mine, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_mine = |v, e| encode_my_maybe(v, e, |x34, e34| Encode.number(x34.to_str(), e34))
+	encode_mine = |v, e| encode_my_maybe(v, e, |x38, e38| Encode.number(x38.to_str(), e38))
 
 	from_json_mine : JsonValue -> Try(Mine, Decode.Error)
 	from_json_mine = |j| FromJson.within_depth(j, read_json_mine, encode_mine)
@@ -1235,7 +1277,7 @@ SchemaBased := [].{
 	## a variant written in place inside the prelude Maybe is not itself the prelude Maybe: its None is a tag, not null
 	##
 	## haus type `./schema-based#InPlace`.
-	InPlace : [None, Some([None, Some(I32)])]
+	InPlace : [None, Some(InPlaceItem)]
 
 	decode_in_place : Value -> Try(InPlace, Decode.Error)
 	decode_in_place = |v| Decode.within_depth(v, read_value_in_place)
@@ -1303,7 +1345,7 @@ SchemaBased := [].{
 	read_value_opt_int = |v| decode_opt2(v, Decode.i32)
 
 	encode_opt_int : OptInt, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_opt_int = |v, e| encode_opt2(v, e, |x36, e36| Encode.number(x36.to_str(), e36))
+	encode_opt_int = |v, e| encode_opt2(v, e, |x40, e40| Encode.number(x40.to_str(), e40))
 
 	from_json_opt_int : JsonValue -> Try(OptInt, Decode.Error)
 	from_json_opt_int = |j| FromJson.within_depth(j, read_json_opt_int, encode_opt_int)
@@ -1321,19 +1363,19 @@ SchemaBased := [].{
 	decode_opt_opt = |v| Decode.within_depth(v, read_value_opt_opt)
 
 	read_value_opt_opt : Value -> Try(OptOpt, Decode.Error)
-	read_value_opt_opt = |v| decode_opt2(v, |x38| Decode.maybe(x38, Decode.i32))
+	read_value_opt_opt = |v| decode_opt2(v, |x42| Decode.maybe(x42, Decode.i32))
 
 	encode_opt_opt : OptOpt, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_opt_opt = |v, e| encode_opt2(v, e, |x39, e39| Encode.maybe(x39, e39, |x37, e37| Encode.number(x37.to_str(), e37)))
+	encode_opt_opt = |v, e| encode_opt2(v, e, |x43, e43| Encode.maybe(x43, e43, |x41, e41| Encode.number(x41.to_str(), e41)))
 
 	from_json_opt_opt : JsonValue -> Try(OptOpt, Decode.Error)
 	from_json_opt_opt = |j| FromJson.within_depth(j, read_json_opt_opt, encode_opt_opt)
 
 	read_json_opt_opt : JsonValue -> Try(OptOpt, Decode.Error)
-	read_json_opt_opt = |j| from_json_opt2(j, |y24| FromJson.maybe(y24, False, FromJson.i32), True)
+	read_json_opt_opt = |j| from_json_opt2(j, |y28| FromJson.maybe(y28, False, FromJson.i32), True)
 
 	to_json_opt_opt : OptOpt, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_opt_opt = |v, e| to_json_opt2(v, e, |y25, e25| ToJson.maybe(y25, e25, False, ToJson.i32), True)
+	to_json_opt_opt = |v, e| to_json_opt2(v, e, |y29, e29| ToJson.maybe(y29, e29, False, ToJson.i32), True)
 
 	## a document for the places of errors (spec §16.3 "Places")
 	##
@@ -1346,11 +1388,11 @@ SchemaBased := [].{
 	read_value_doc : Value -> Try(Doc, Decode.Error)
 	read_value_doc = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ shape: Decode.optional_field(fs, "shape", read_value_shape)?, maybe: Decode.optional_field(fs, "maybe", read_value_nested)?, users: Decode.optional_field(fs, "users", |x40| Decode.list(x40, read_value_user))?, strict: Decode.optional_field(fs, "strict", read_value_strict)?, counts: Decode.optional_field(fs, "counts", read_value_counts)?, raw: Decode.optional_field(fs, "raw", read_value_raw)?, key: Decode.optional_field(fs, "key", read_value_key)?, boxed: Decode.optional_field(fs, "boxed", read_value_gen_rec)?, level: Decode.optional_field(fs, "level", read_value_level)?, bits: Decode.optional_field(fs, "bits", read_value_bits)?, id: Decode.optional_field(fs, "id", StdUuid.read_value_uuid)? })
+		Ok({ shape: Decode.optional_field(fs, "shape", read_value_shape)?, maybe: Decode.optional_field(fs, "maybe", read_value_nested)?, users: Decode.optional_field(fs, "users", |x44| Decode.list(x44, read_value_user))?, strict: Decode.optional_field(fs, "strict", read_value_strict)?, counts: Decode.optional_field(fs, "counts", read_value_counts)?, raw: Decode.optional_field(fs, "raw", read_value_raw)?, key: Decode.optional_field(fs, "key", read_value_key)?, boxed: Decode.optional_field(fs, "boxed", read_value_gen_rec)?, level: Decode.optional_field(fs, "level", read_value_level)?, bits: Decode.optional_field(fs, "bits", read_value_bits)?, id: Decode.optional_field(fs, "id", StdUuid.read_value_uuid)? })
 	}
 
 	encode_doc : Doc, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_doc = |v, e| Encode.record(e, [("shape", Encode.optional(v.shape, encode_shape)), ("maybe", Encode.optional(v.maybe, encode_nested)), ("users", Encode.optional(v.users, |x41, e41| Encode.list(x41, e41, encode_user))), ("strict", Encode.optional(v.strict, encode_strict)), ("counts", Encode.optional(v.counts, encode_counts)), ("raw", Encode.optional(v.raw, encode_raw)), ("key", Encode.optional(v.key, encode_key)), ("boxed", Encode.optional(v.boxed, encode_gen_rec)), ("level", Encode.optional(v.level, encode_level)), ("bits", Encode.optional(v.bits, encode_bits)), ("id", Encode.optional(v.id, StdUuid.encode_uuid))])
+	encode_doc = |v, e| Encode.record(e, [("shape", Encode.optional(v.shape, encode_shape)), ("maybe", Encode.optional(v.maybe, encode_nested)), ("users", Encode.optional(v.users, |x45, e45| Encode.list(x45, e45, encode_user))), ("strict", Encode.optional(v.strict, encode_strict)), ("counts", Encode.optional(v.counts, encode_counts)), ("raw", Encode.optional(v.raw, encode_raw)), ("key", Encode.optional(v.key, encode_key)), ("boxed", Encode.optional(v.boxed, encode_gen_rec)), ("level", Encode.optional(v.level, encode_level)), ("bits", Encode.optional(v.bits, encode_bits)), ("id", Encode.optional(v.id, StdUuid.encode_uuid))])
 
 	from_json_doc : JsonValue -> Try(Doc, Decode.Error)
 	from_json_doc = |j| FromJson.within_depth(j, read_json_doc, encode_doc)
@@ -1358,11 +1400,11 @@ SchemaBased := [].{
 	read_json_doc : JsonValue -> Try(Doc, Decode.Error)
 	read_json_doc = |j| {
 		fs = FromJson.object(j, "Doc")?
-		Ok({ shape: FromJson.optional_field(fs, "shape", read_json_shape)?, maybe: FromJson.optional_field(fs, "maybe", read_json_nested)?, users: FromJson.optional_field(fs, "users", |y26| FromJson.list(y26, read_json_user))?, strict: FromJson.optional_field(fs, "strict", read_json_strict)?, counts: FromJson.optional_field(fs, "counts", read_json_counts)?, raw: FromJson.optional_field(fs, "raw", read_json_raw)?, key: FromJson.optional_field(fs, "key", read_json_key)?, boxed: FromJson.optional_field(fs, "boxed", read_json_gen_rec)?, level: FromJson.optional_field(fs, "level", read_json_level)?, bits: FromJson.optional_field(fs, "bits", read_json_bits)?, id: FromJson.optional_field(fs, "id", StdUuid.read_json_uuid)? })
+		Ok({ shape: FromJson.optional_field(fs, "shape", read_json_shape)?, maybe: FromJson.optional_field(fs, "maybe", read_json_nested)?, users: FromJson.optional_field(fs, "users", |y30| FromJson.list(y30, read_json_user))?, strict: FromJson.optional_field(fs, "strict", read_json_strict)?, counts: FromJson.optional_field(fs, "counts", read_json_counts)?, raw: FromJson.optional_field(fs, "raw", read_json_raw)?, key: FromJson.optional_field(fs, "key", read_json_key)?, boxed: FromJson.optional_field(fs, "boxed", read_json_gen_rec)?, level: FromJson.optional_field(fs, "level", read_json_level)?, bits: FromJson.optional_field(fs, "bits", read_json_bits)?, id: FromJson.optional_field(fs, "id", StdUuid.read_json_uuid)? })
 	}
 
 	to_json_doc : Doc, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_doc = |v, e| ToJson.object(e, [("shape", ToJson.optional(v.shape, to_json_shape)), ("maybe", ToJson.optional(v.maybe, to_json_nested)), ("users", ToJson.optional(v.users, |y27, e27| ToJson.list(y27, e27, to_json_user))), ("strict", ToJson.optional(v.strict, to_json_strict)), ("counts", ToJson.optional(v.counts, to_json_counts)), ("raw", ToJson.optional(v.raw, to_json_raw)), ("key", ToJson.optional(v.key, to_json_key)), ("boxed", ToJson.optional(v.boxed, to_json_gen_rec)), ("level", ToJson.optional(v.level, to_json_level)), ("bits", ToJson.optional(v.bits, to_json_bits)), ("id", ToJson.optional(v.id, StdUuid.to_json_uuid))])
+	to_json_doc = |v, e| ToJson.object(e, [("shape", ToJson.optional(v.shape, to_json_shape)), ("maybe", ToJson.optional(v.maybe, to_json_nested)), ("users", ToJson.optional(v.users, |y31, e31| ToJson.list(y31, e31, to_json_user))), ("strict", ToJson.optional(v.strict, to_json_strict)), ("counts", ToJson.optional(v.counts, to_json_counts)), ("raw", ToJson.optional(v.raw, to_json_raw)), ("key", ToJson.optional(v.key, to_json_key)), ("boxed", ToJson.optional(v.boxed, to_json_gen_rec)), ("level", ToJson.optional(v.level, to_json_level)), ("bits", ToJson.optional(v.bits, to_json_bits)), ("id", ToJson.optional(v.id, StdUuid.to_json_uuid))])
 
 	## a record case with a field named _tag has no schema-based form; the other cases have (spec §16.3)
 	##
@@ -1398,9 +1440,9 @@ SchemaBased := [].{
 
 	encode_no_form : NoForm, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_no_form = |v, e| match v {
-		Tagged(r) => Encode.tagged_record("Tagged", e, [("_tag", Present(|e42| Encode.number(r.tag.to_str(), e42)))])
+		Tagged(r) => Encode.tagged_record("Tagged", e, [("_tag", Present(|e46| Encode.number(r.tag.to_str(), e46)))])
 		Plain => Encode.tag("Plain", e)
-		Fine(r) => Encode.tagged_record("Fine", e, [("tag", Present(|e43| Encode.number(r.tag.to_str(), e43)))])
+		Fine(r) => Encode.tagged_record("Fine", e, [("tag", Present(|e47| Encode.number(r.tag.to_str(), e47)))])
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
@@ -1482,19 +1524,19 @@ SchemaBased := [].{
 	decode_nested_id = |v| Decode.within_depth(v, read_value_nested_id)
 
 	read_value_nested_id : Value -> Try(NestedId, Decode.Error)
-	read_value_nested_id = |v| Decode.maybe(v, |x44| Decode.maybe(x44, StdUuid.read_value_uuid))
+	read_value_nested_id = |v| Decode.maybe(v, |x48| Decode.maybe(x48, StdUuid.read_value_uuid))
 
 	encode_nested_id : NestedId, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_nested_id = |v, e| Encode.maybe(v, e, |x45, e45| Encode.maybe(x45, e45, StdUuid.encode_uuid))
+	encode_nested_id = |v, e| Encode.maybe(v, e, |x49, e49| Encode.maybe(x49, e49, StdUuid.encode_uuid))
 
 	from_json_nested_id : JsonValue -> Try(NestedId, Decode.Error)
 	from_json_nested_id = |j| FromJson.within_depth(j, read_json_nested_id, encode_nested_id)
 
 	read_json_nested_id : JsonValue -> Try(NestedId, Decode.Error)
-	read_json_nested_id = |j| FromJson.maybe(j, True, |y28| FromJson.maybe(y28, False, StdUuid.read_json_uuid))
+	read_json_nested_id = |j| FromJson.maybe(j, True, |y32| FromJson.maybe(y32, False, StdUuid.read_json_uuid))
 
 	to_json_nested_id : NestedId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_nested_id = |v, e| ToJson.maybe(v, e, True, |y29, e29| ToJson.maybe(y29, e29, False, StdUuid.to_json_uuid))
+	to_json_nested_id = |v, e| ToJson.maybe(v, e, True, |y33, e33| ToJson.maybe(y33, e33, False, StdUuid.to_json_uuid))
 
 	## haus type `./schema-based#SecretId`.
 	SecretId : Secret(StdUuid.Uuid)
@@ -1533,7 +1575,7 @@ SchemaBased := [].{
 
 	encode_user_uuid : UserUuid, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_user_uuid = |v, e| match v {
-		Uuid(a0) => Encode.tagged("Uuid", e, |e46| Encode.str(a0, e46))
+		Uuid(a0) => Encode.tagged("Uuid", e, |e50| Encode.str(a0, e50))
 	}
 
 	from_json_user_uuid : JsonValue -> Try(UserUuid, Decode.Error)
@@ -1553,28 +1595,34 @@ SchemaBased := [].{
 
 	to_json_user_uuid : UserUuid, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_user_uuid = |v, e| match v {
-		Uuid(a0) => ToJson.tagged("Uuid", e, |e30| ToJson.str(a0, e30))
+		Uuid(a0) => ToJson.tagged("Uuid", e, |e34| ToJson.str(a0, e34))
 	}
 
-	decode_inline_secret_box_box : Value -> Try({ w : I32 }, Decode.Error)
+	## `InlineSecretBoxBox`, inline in InlineSecretBox.
+	InlineSecretBoxBox : { w : I32 }
+
+	decode_inline_secret_box_box : Value -> Try(InlineSecretBoxBox, Decode.Error)
 	decode_inline_secret_box_box = |v| {
 		fs = Decode.strict_record(v)?
 		Ok({ w: Decode.field(fs, "w", Decode.i32)? })
 	}
 
-	encode_inline_secret_box_box : { w : I32 }, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_inline_secret_box_box = |v, e| Encode.record(e, [("w", Present(|e27| Encode.number(v.w.to_str(), e27)))])
+	encode_inline_secret_box_box : InlineSecretBoxBox, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_inline_secret_box_box = |v, e| Encode.record(e, [("w", Present(|e33| Encode.number(v.w.to_str(), e33)))])
 
-	from_json_inline_secret_box_box : JsonValue -> Try({ w : I32 }, Decode.Error)
+	from_json_inline_secret_box_box : JsonValue -> Try(InlineSecretBoxBox, Decode.Error)
 	from_json_inline_secret_box_box = |j| {
 		fs = FromJson.object(j, "InlineSecretBoxBox")?
 		Ok({ w: FromJson.field(fs, "w", FromJson.i32)? })
 	}
 
-	to_json_inline_secret_box_box : { w : I32 }, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_inline_secret_box_box : InlineSecretBoxBox, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_inline_secret_box_box = |v, e| ToJson.object(e, [("w", ToJson.required(v.w, ToJson.i32))])
 
-	decode_inner1 : Value, (Value -> Try(a, Decode.Error)) -> Try([X(a), Unknown(Str, List(Value))], Decode.Error)
+	## `Inner1`, inline in Inner.
+	Inner1(a) : [X(a), Unknown(Str, List(Value))]
+
+	decode_inner1 : Value, (Value -> Try(a, Decode.Error)) -> Try(Inner1(a), Decode.Error)
 	decode_inner1 = |v, decode_a| match v.view() {
 		Tag("X", [a0]) => Ok(X(Decode.arg("X", 0, a0, decode_a)?))
 		Tag("X", _) => Decode.arity("X", 1)
@@ -1582,13 +1630,13 @@ SchemaBased := [].{
 		_ => Decode.expected("a variant (Inner1)", v)
 	}
 
-	encode_inner1 : [X(a), Unknown(Str, List(Value))], Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_inner1 : Inner1(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_inner1 = |v, e, encode_a| match v {
-		X(a0) => Encode.tagged("X", e, |e30| encode_a(a0, e30))
+		X(a0) => Encode.tagged("X", e, |e36| encode_a(a0, e36))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 
-	from_json_inner1 : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try([X(a), Unknown(Str, List(Value))], Decode.Error)
+	from_json_inner1 : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Inner1(a), Decode.Error)
 	from_json_inner1 = |j, from_json_a, _nullable_a| {
 		(tag, ms) = FromJson.variant(j, "Inner1")?
 		match tag {
@@ -1600,13 +1648,16 @@ SchemaBased := [].{
 		}
 	}
 
-	to_json_inner1 : [X(a), Unknown(Str, List(Value))], Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_inner1 : Inner1(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_inner1 = |v, e, to_json_a, _nullable_a| match v {
-		X(a0) => ToJson.tagged("X", e, |e19| to_json_a(a0, e19))
+		X(a0) => ToJson.tagged("X", e, |e25| to_json_a(a0, e25))
 		Unknown(tag, args) => ToJson.unknown(tag, args, e)
 	}
 
-	decode_in_place_item : Value -> Try([None, Some(I32)], Decode.Error)
+	## `InPlaceItem`, inline in InPlace.
+	InPlaceItem : [None, Some(I32)]
+
+	decode_in_place_item : Value -> Try(InPlaceItem, Decode.Error)
 	decode_in_place_item = |v| match v.view() {
 		Tag("None", []) => Ok(None)
 		Tag("Some", [a0]) => Ok(Some(Decode.arg("Some", 0, a0, Decode.i32)?))
@@ -1616,13 +1667,13 @@ SchemaBased := [].{
 		_ => Decode.expected("a variant (InPlaceItem)", v)
 	}
 
-	encode_in_place_item : [None, Some(I32)], Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_in_place_item : InPlaceItem, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_in_place_item = |v, e| match v {
 		None => Encode.tag("None", e)
-		Some(a0) => Encode.tagged("Some", e, |e35| Encode.number(a0.to_str(), e35))
+		Some(a0) => Encode.tagged("Some", e, |e39| Encode.number(a0.to_str(), e39))
 	}
 
-	from_json_in_place_item : JsonValue -> Try([None, Some(I32)], Decode.Error)
+	from_json_in_place_item : JsonValue -> Try(InPlaceItem, Decode.Error)
 	from_json_in_place_item = |j| {
 		(tag, ms) = FromJson.variant(j, "InPlaceItem")?
 		match tag {
@@ -1638,10 +1689,10 @@ SchemaBased := [].{
 		}
 	}
 
-	to_json_in_place_item : [None, Some(I32)], Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_in_place_item : InPlaceItem, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_in_place_item = |v, e| match v {
 		None => ToJson.tag("None", e)
-		Some(a0) => ToJson.tagged("Some", e, |e23| ToJson.i32(a0, e23))
+		Some(a0) => ToJson.tagged("Some", e, |e27| ToJson.i32(a0, e27))
 	}
 
 }

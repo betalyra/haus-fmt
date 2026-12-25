@@ -88,8 +88,8 @@ fn the_rules_suite_passes() {
             count += 1;
             let key = format!("{k:05}");
             let got: Vec<String> = batch::run(&key, &s.rules, &s.cases).lines().map(str::to_owned).collect();
+            let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if got != s.expected {
-                let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 failed.push(format!("{name} [{k}] {}:\n  want {:?}\n  got  {:?}", s.title, s.expected, got));
             }
         }

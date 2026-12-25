@@ -25,7 +25,7 @@ use crate::files::{self, FileCache, Kind};
 use crate::locator::Explicit;
 use crate::packages::{Manifest, SCHEMA};
 use crate::resolve::{Options, Schema};
-use crate::{Error, Result, quote, shown, syntax};
+use crate::{Error, Result, quote, quote_module, shown, syntax};
 use haus::ErrorCode as Code;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -73,12 +73,16 @@ impl Package {
     /// `file-too-large`), the `version` of a `package.json` beside them
     /// (`package-version`, read leniently).
     pub fn read(dir: impl AsRef<Path>) -> Result<Package> {
-        let dir = dir.as_ref();
+        Package::read_through(dir.as_ref(), &mut FileCache::new())
+    }
+
+    /// [`Package::read`], its files read through `cache`.
+    pub(crate) fn read_through(dir: &Path, cache: &mut FileCache) -> Result<Package> {
         let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), Code::ImportNotFound, e))?;
         let shown_dir = files::shown_given(&real);
-        let mut cache = FileCache::of_package(&real);
+        cache.set_package(&real);
         let (manifest, manifest_text) = cache.manifest(&real)?;
-        if let Some(version) = crate::locator::explicit_version(&real, &mut cache)
+        if let Some(version) = crate::locator::explicit_version(&real, cache)?
             && version != manifest.version
         {
             let reason = format!(
@@ -138,13 +142,13 @@ impl Package {
 /// subdirectories that have a `package.haus`, each read as
 /// [`Package::read`] reads it. One that can't be read, or whose
 /// `package.json` gives another version, is left out, and named (by the
-/// folder's last name and its own, `schemas/broken`) with why.
+/// folder's last name and its own, `schemas/broken`) with why. More than a
+/// build may read together is `too-many-files`.
 pub fn read_folder(folder: impl AsRef<Path>) -> Result<Folder> {
-    let (packages, skipped) = Explicit::new().folder(folder)?.read_values();
-    Ok(Folder { packages, skipped })
+    Explicit::new().folder(folder)?.read_values()
 }
 
-/// The packages of a folder ([`read_folder`]).
+/// Packages read as values ([`read_folder`], [`Explicit::read_values`]).
 #[derive(Debug, Clone)]
 pub struct Folder {
     /// The packages read.
@@ -233,14 +237,13 @@ impl Sources {
         let mut todo = if entry_package.is_some() { vec![] } else { vec![entry.clone()] };
         while let Some(from) = todo.pop() {
             let text = files[&from].clone();
-            let shown_from = cache.shown(&from);
-            let file = syntax::parse_with_imported_spreads(&text)
-                .map_err(|e| Error::from(e).in_file(Path::new(&shown_from)))?;
+            let place = files::relative(&root, &from);
+            let file = syntax::parse(&text).map_err(|e| Error::from(e).in_file(&place))?;
             for import in file.imports.iter().filter(|i| i.module.starts_with("./") || i.module.starts_with("../")) {
                 let at = |e: Error| {
-                    let reason = format!("can't import {}: {}", quote(&import.module), e.reason());
+                    let reason = format!("can't import {}: {}", quote_module(&import.module), e.reason());
                     let code = e.code().unwrap_or(Code::ImportNotFound);
-                    Error::from(syntax::error(&text, import.pos, code, reason)).in_file(Path::new(&shown_from))
+                    Error::from(syntax::error(&text, import.pos, code, reason)).in_file(&place)
                 };
                 let source = files::file(&import.module, Some(&from), None, &mut cache).map_err(at)?;
                 if files.contains_key(&source.path) {

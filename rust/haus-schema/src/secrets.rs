@@ -2,8 +2,8 @@
 //! may show of the text around an issue depends on it ([`Visible`]).
 
 use crate::resolve::Schema;
-use crate::types::{Payload, Record, Type, Variant};
-use std::collections::{HashMap, HashSet};
+use crate::types::{Payload, Type, TypeId};
+use std::collections::HashMap;
 
 /// What a tool that shows the source line of an issue may show of it (spec
 /// §15: tools should mask the values of a `Secret`), beside its place, its
@@ -20,98 +20,55 @@ pub enum Visible {
     Nothing,
 }
 
-/// A type that others refer to, by its place in the schema: those of records
-/// and variants don't change, as a schema holds them in an `Arc`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Node {
-    Instance(usize),
-    Record(usize),
-    Variant(usize),
-}
-
-/// What a type is, below its arrays, maps and maybes.
-enum Below<'t> {
-    Secret,
-    Node(Node, Parts<'t>),
-    /// A scalar.
-    Nothing,
-}
-
-/// The types right inside one.
-enum Parts<'t> {
-    Instance,
-    Record(&'t Record),
-    Variant(&'t Variant),
-}
-
-fn record(r: &Record) -> Node {
-    Node::Record(std::ptr::from_ref(r).addr())
-}
-
-fn below(mut ty: &Type) -> Below<'_> {
-    loop {
-        match ty {
-            Type::Secret(_) => return Below::Secret,
-            Type::Array(item) | Type::Map(item) | Type::Maybe(item) => ty = item,
-            Type::Ref(id) => return Below::Node(Node::Instance(id.0), Parts::Instance),
-            Type::Record(r) => return Below::Node(record(r), Parts::Record(r)),
-            Type::Variant(v) => {
-                return Below::Node(Node::Variant(std::ptr::from_ref(&**v).addr()), Parts::Variant(v));
-            }
-            Type::Builtin(_) | Type::Time(_) | Type::Param(_) => return Below::Nothing,
-        }
-    }
-}
-
-/// The types of a schema that have a `Secret` below them, at any depth.
+/// The types of a schema that have a `Secret` below them, at any depth: per type, by its number.
 #[derive(Debug, Clone)]
-pub(crate) struct Secrets(HashSet<Node>);
+pub(crate) struct Secrets(Vec<bool>);
 
 impl Secrets {
-    /// Found in time linear in the schema: from the types that have a
-    /// `Secret` right inside, up through those that refer to them.
+    /// Found in time linear in the schema: from each `Secret` up through the
+    /// types that refer to it.
     pub(crate) fn of(schema: &Schema) -> Secrets {
-        let mut parents: HashMap<Node, Vec<Node>> = HashMap::new();
-        let mut holding: HashSet<Node> = HashSet::new();
-        let mut seen: HashSet<Node> = HashSet::new();
-        // Each type still to look at, and what it is right inside.
-        let mut todo: Vec<(Node, &Type)> =
-            schema.instances().iter().enumerate().map(|(i, x)| (Node::Instance(i), &x.body)).collect();
-        while let Some((parent, ty)) = todo.pop() {
-            let (node, parts) = match below(ty) {
-                Below::Nothing => continue,
-                Below::Secret => {
-                    holding.insert(parent);
-                    continue;
+        let types = schema.types();
+        let mut parents: Vec<Vec<u32>> = vec![vec![]; types.len()];
+        // After the types, a vertex for each payload, which the copies of a case share.
+        let mut payloads = HashMap::new();
+        let mut holding = vec![false; types.len()];
+        let mut up = vec![];
+        for (ty, n) in types.iter().zip(0u32..) {
+            let inside: Vec<TypeId> = match ty {
+                Type::Secret(_) => {
+                    holding[n as usize] = true;
+                    up.push(n);
+                    vec![]
                 }
-                Below::Node(node, parts) => (node, parts),
-            };
-            parents.entry(node).or_default().push(parent);
-            if !seen.insert(node) {
-                continue;
-            }
-            match parts {
-                Parts::Instance => {}
-                Parts::Record(r) => todo.extend(r.fields.iter().map(|f| (node, &f.ty))),
-                Parts::Variant(v) => {
-                    for case in &v.cases {
-                        match &case.payload {
-                            Payload::None => {}
-                            Payload::Named(t) => todo.push((node, t)),
-                            Payload::Positional(items) => todo.extend(items.iter().map(|t| (node, t))),
-                            Payload::Record(r) => {
-                                parents.entry(record(r)).or_default().push(node);
-                                todo.extend(r.fields.iter().map(|f| (record(r), &f.ty)));
-                            }
-                        }
+                Type::Builtin(_) | Type::Time(_) | Type::Param(_) => vec![],
+                Type::Array(t) | Type::Map(t) | Type::Maybe(t) => vec![*t],
+                Type::Ref(id) => vec![schema.instance(*id).body],
+                Type::Applied(id, args) => args.iter().copied().chain([schema.instance(*id).body]).collect(),
+                Type::Record(r) => r.fields.iter().map(|f| f.ty).collect(),
+                Type::Variant(v) => {
+                    for c in &v.cases {
+                        let vertex = match &c.payload {
+                            Payload::None => continue,
+                            Payload::Record(t) => t.0,
+                            Payload::Positional(args) => *payloads.entry(args.as_ptr()).or_insert_with(|| {
+                                let vertex = parents.len() as u32;
+                                parents.push(vec![]);
+                                args.iter().for_each(|t| parents[t.index()].push(vertex));
+                                vertex
+                            }),
+                        };
+                        parents[vertex as usize].push(n);
                     }
+                    vec![]
                 }
-            }
+            };
+            inside.into_iter().for_each(|t| parents[t.index()].push(n));
         }
-        let mut up: Vec<Node> = holding.iter().copied().collect();
-        while let Some(node) = up.pop() {
-            for &parent in parents.get(&node).into_iter().flatten() {
-                if holding.insert(parent) {
+        holding.resize(parents.len(), false);
+        while let Some(n) = up.pop() {
+            for &parent in &parents[n as usize] {
+                if !std::mem::replace(&mut holding[parent as usize], true) {
                     up.push(parent);
                 }
             }
@@ -121,20 +78,12 @@ impl Secrets {
 
     /// Whether the schema has a `Secret` anywhere.
     pub(crate) fn any(&self) -> bool {
-        !self.0.is_empty()
+        self.0.contains(&true)
     }
 
     /// Whether a value of the type `ty`, of the schema, can have a secret in it, or be one.
-    pub(crate) fn below(&self, ty: &Type) -> bool {
-        match below(ty) {
-            Below::Secret => true,
-            Below::Node(node, _) => self.0.contains(&node),
-            Below::Nothing => false,
-        }
-    }
-
-    /// [`Secrets::below`] for a record type.
-    pub(crate) fn below_record(&self, r: &Record) -> bool {
-        self.0.contains(&record(r))
+    #[inline]
+    pub(crate) fn below(&self, ty: TypeId) -> bool {
+        self.0[ty.index()]
     }
 }

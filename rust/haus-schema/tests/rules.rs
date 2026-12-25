@@ -158,7 +158,7 @@ fn std_uuid_is_a_standard_module_with_its_rule() {
     // Its shape is its schema's: `closed < Uuid String >`.
     assert_eq!(decode(r#"{ id: Guid("x") }"#).unwrap_err().code, ErrorCode::UnknownTag);
     // A schema from text is ./schema (spec §13.3, packages.identity.text-schema).
-    assert_eq!(schema.definition("Root").map(|d| d.id.as_str()), Some("./schema#Root"));
+    assert_eq!(schema.definition("Root").map(|d| &*d.id), Some("./schema#Root"));
     let file = schema.files().iter().find(|f| f.id.as_deref() == Some("std/uuid")).expect("std/uuid is loaded");
     assert!(file.is_standard() && file.path.is_none());
     let e = Schema::parse("import std/uuid (Guid)\ntype R = Guid").unwrap_err();

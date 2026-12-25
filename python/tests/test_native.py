@@ -693,6 +693,35 @@ def test_step_budget_and_limits_at_their_edges() -> None:
 
 
 @needs_native
+def test_string_limit_at_its_edges() -> None:
+    """The limit of each string, key, tag and byte string (native/src/string_limit.rs), one below, at and one above
+    their length, in a text longer than it: the Rust parser has a limit for a whole text only."""
+    texts = (
+        '["abcd", "ab"]',
+        r'["a\u{1F600}cd", "ab"]',
+        '{ héé1: 1, b: "é😀é😀" }',
+        "[Abcd, B { Abcd: 1 }, Efgh(1)]",
+        '[x"0a 0b", x"0a0b", x"0a \t"]',
+        '["x\\"0a0b0c0d", x""]',
+        "[1234567, 1.5e3] // abcdefgh",
+        '{ s: "abcd" }, "abcdef"',
+    )
+    for text in texts:
+        for n in range(0, 9):
+            limits = Limits(max_string_length=n)
+            same(haus.parse_all, text, limits=limits)
+            same(haus.has_comments, text, limits=limits)
+            for style in ("pretty", "compact", "minimised"):
+                same(haus.format, text, style=style, limits=limits)
+            same_decoded(compile_schema("type T = Any")["T"].parse, text, limits=limits)
+    # A text longer than the Rust parser's own default, whose strings are within the limit, is read natively.
+    long = "[" + f'"{"a" * 1023}",' * (17 * 1024) + "]"
+    assert _accel.native is not None
+    native = _accel.native.parse(long, 256, 1000, 6144, haus.DEFAULT_LIMITS.max_string_length)
+    assert native is not None and len(native) == 1
+
+
+@needs_native
 def test_open_variants_any_and_unknown_keep_the_values() -> None:
     """`Any` and an unknown case are the parsed values, with the depth and size they record; from a value object,
     the very object."""

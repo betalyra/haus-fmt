@@ -41,6 +41,6 @@ impl From<Members> for Json {
 /// The JSON text, on one line. The output is built from strings and small
 /// numbers, well within the writer's limits.
 pub fn write(json: &Json) -> String {
-    let limits = haus::Limits { max_string_length: usize::MAX, ..haus::Limits::default() };
+    let limits = haus::Limits { max_text_length: usize::MAX, ..haus::Limits::default() };
     haus::json::write_with(json, &limits).unwrap_or_else(|e| panic!("writing JSON output: {e}"))
 }

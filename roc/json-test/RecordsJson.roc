@@ -183,4 +183,35 @@ RecordsJson := [].{
 	to_json_quoted : Quoted, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_quoted = |v, e| ToJson.object(e, [("content-type", ToJson.required(v.content_type, ToJson.str)), ("tab\there", ToJson.required(v.tab_here, ToJson.int)), ("line\nbreak", ToJson.required(v.line_break, ToJson.int)), ("smile😀", ToJson.required(v.smile_, ToJson.bool)), ("q\"\\", ToJson.required(v.q_, ToJson.int))])
 
+	## A name with a control character, which no message shows raw (spec §9, item 2).
+	##
+	## haus type `./records#OddName`.
+	OddName : { a_2_jb : Int }
+
+	decode_odd_name : Value -> Try(OddName, Decode.Error)
+	decode_odd_name = |v| Decode.within_depth(v, read_value_odd_name)
+
+	read_value_odd_name : Value -> Try(OddName, Decode.Error)
+	read_value_odd_name = |v| {
+		fs = Decode.strict_record(v)?
+		Decode.closed(fs, ["a\u(1B)[2Jb"])?
+		Ok({ a_2_jb: Decode.field(fs, "a\u(1B)[2Jb", Decode.int)? })
+	}
+
+	encode_odd_name : OddName, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_odd_name = |v, e| Encode.record(e, [("a\u(1B)[2Jb", Encode.required(v.a_2_jb, Encode.int))])
+
+	from_json_odd_name : JsonValue -> Try(OddName, Decode.Error)
+	from_json_odd_name = |j| FromJson.within_depth(j, read_json_odd_name, encode_odd_name)
+
+	read_json_odd_name : JsonValue -> Try(OddName, Decode.Error)
+	read_json_odd_name = |j| {
+		fs = FromJson.object(j, "OddName")?
+		FromJson.closed(fs, ["a\u(1B)[2Jb"])?
+		Ok({ a_2_jb: FromJson.field(fs, "a\u(1B)[2Jb", FromJson.int)? })
+	}
+
+	to_json_odd_name : OddName, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_odd_name = |v, e| ToJson.object(e, [("a\u(1B)[2Jb", ToJson.required(v.a_2_jb, ToJson.int))])
+
 }

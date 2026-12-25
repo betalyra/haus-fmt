@@ -7,7 +7,7 @@ use std::path::PathBuf;
 #[macro_export]
 macro_rules! spec_version {
     () => {
-        "draft 0.1"
+        "draft of 1.0"
     };
 }
 
@@ -66,6 +66,9 @@ pub enum Command {
     /// Schema packages (spec §13.3): `haus package check`.
     #[command(subcommand)]
     Package(PackageCommand),
+    /// Schemas (spec §14): `haus schema report`.
+    #[command(subcommand)]
+    Schema(SchemaCommand),
     /// Print a shell completion script.
     Completions {
         #[arg(value_enum)]
@@ -136,6 +139,31 @@ pub enum PackageCommand {
     /// when installed (no npm install scripts). The files are only read:
     /// nothing is run, packed or fetched.
     Check(PackageCheckArgs),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SchemaCommand {
+    /// Print the compile report of a schema: what it costs to load.
+    ///
+    /// A schema loads if its cost is at most 16777216 (spec §14, "The load
+    /// cost"). The report is one line for each number, in the format of
+    /// spec/rules.md, Appendix B, sorted: `cost TOTAL ENTRIES PAIRS`; `type ID
+    /// ENTRIES OPERATIONS` for each type; `argument ID CASE PATH STEPS` for
+    /// each text a rule reads, with its steps for each character; and `use
+    /// ID K NODES POSITIONS RUNS WIDTH` for each pattern of a rule. For a
+    /// schema that doesn't load it is `error CODE`, with the error on
+    /// standard error and the exit code 1.
+    Report(ReportArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ReportArgs {
+    /// The schema file.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+
+    #[command(flatten)]
+    pub packages: PackageArgs,
 }
 
 #[derive(Debug, Args)]
@@ -243,9 +271,9 @@ pub struct LimitArgs {
     #[arg(long, value_name = "N")]
     pub max_exponent: Option<u64>,
 
-    /// Characters in one string, key, tag or byte string [default: 16777216].
+    /// Characters in one text: a file, or one value of a stream [default: 16777216].
     #[arg(long, value_name = "N")]
-    pub max_string_length: Option<u64>,
+    pub max_text_length: Option<u64>,
 }
 
 impl LimitArgs {
@@ -256,8 +284,7 @@ impl LimitArgs {
             max_depth: self.max_depth.map_or(default.max_depth, usize::from),
             max_number_length: size(self.max_number_length, default.max_number_length),
             max_exponent: self.max_exponent.unwrap_or(default.max_exponent),
-            max_string_length: size(self.max_string_length, default.max_string_length),
-            ..default
+            max_text_length: size(self.max_text_length, default.max_text_length),
         }
     }
 }

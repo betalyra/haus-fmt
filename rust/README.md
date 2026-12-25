@@ -111,6 +111,7 @@ let order: order::Root = haus::json::from_str(&json)?;
 | `{ a: T, b?: U }` | `struct { a: T, b: Option<U> }` |
 | `< A \| B T \| C { … } >` | `enum { A, B(T), C { … }, Unknown(haus::Unknown) }` (open), without `Unknown` when closed |
 | `closed < Tag T U >` | `struct Tag(T, U)` |
+| `type T = < >` | `struct T(haus::AnyTag)`, with or without a rule; written inline, a `haus::AnyTag` |
 | `Maybe a`, `Result e a`, `Array a`, `Map v` | `Option<A>`, `Result<A, E>`, `Vec<A>`, `BTreeMap<String, V>` |
 | `Int`, `Decimal`, `Int8`…`UInt64`, `Float64` | `haus::Int`, `haus::Decimal` (exact text), `i8`…`u64`, `f64` |
 | `Date`, `Instant`, … (std/time) | `haus::time::Date`, … (the text, checked by the type's rule; codecs map them to `jiff` and others) |
@@ -118,6 +119,11 @@ let order: order::Root = haus::json::from_str(&json)?;
 | `Any` | `haus::Value`: any value, as parsed |
 | `Secret a` | `haus::Secret<A>`: `Debug` and `Display` print `<redacted>`; `expose()` / `into_inner()` give the value |
 | `@deprecated("why")` on a type, field or tag | `#[deprecated(note = "why")]` |
+
+A definition that writes out a shape (`{ … }`, `< … >`, `< >`) is a Rust type
+of its own; one that only gives another type a name (`type UserId = String`,
+`type Tags = Array String`, `type Same = Label`) is an alias. A rule never
+decides which: adding one to a schema changes no Rust type.
 
 A key becomes a field in snake case, with every other character as `_`
 (`deliverTo` → `deliver_to`, `x.y` → `x_y`, `+1` → `_1`, `type` →
@@ -409,7 +415,7 @@ let minimised = haus::format(&text, &haus::FormatOptions { style: haus::Style::M
 | `indent` | 2 | Spaces per level. |
 | `width` | 80 | Positional payloads like `Money(7.90, EUR)` stay inline up to this width, counted in code points and including the comma after the entry. |
 | `stream` | `false` | The file is a stream, in every layout: a comma after every top-level item, a single one too, so that a log holding one item so far can be appended to (`haus fmt --stream`). Without it a single item has none; more than one, or none, are written the same either way. |
-| `limits` | `Limits::default()` | The limits the text is parsed with. |
+| `limits` | `Limits::default()` | The limits the text is parsed with. Its text limit is that of the formatted text too: of the whole, or of each item with `stream`. |
 
 Numbers, single-line strings and byte strings keep their source spelling
 (`0xFF` stays `0xFF`, `x"9f86 d081"` keeps its blank, also in minimised), and
@@ -419,8 +425,11 @@ tab (the last one is written `\u{20}` or `\t`), so an editor that trims
 trailing whitespace can't change the value. A tool that rewrites a file in
 place in compact or minimised should refuse when `haus::has_comments` is
 true, unless asked to drop them (spec §11). A text
-that doesn't parse gives the same `SyntaxError` as `haus::parse_with`. The
-formatter uses no call stack per level of nesting: at
+that doesn't parse gives the same `SyntaxError` as `haus::parse_with`, as a
+`haus::Error`. Formatted text over the text limit is `text-too-long`: no
+reader with that limit could read it back, and deep nesting can make pretty
+text hundreds of times as long as it was. `haus::format_to` writes to a sink
+in pieces, and stops there. The formatter uses no call stack per level of nesting: at
 `haus::MAX_SUPPORTED_DEPTH` the parser that checks the text is the deepest
 part, within a 2 MiB thread.
 

@@ -96,6 +96,21 @@ impl Diagnostic {
         }
     }
 
+    /// Why `text` isn't formatted: a mistake in it, or its layout would be
+    /// over the text limit.
+    pub fn format(e: &haus::Error, text: Option<&str>) -> Diagnostic {
+        match e {
+            haus::Error::Syntax(e) => Diagnostic::syntax(e, text),
+            haus::Error::Encode(e) => Diagnostic {
+                path: Some(e.place()),
+                hint: e.hint().to_owned(),
+                ..Diagnostic::new(Severity::Error, e.code, &e.reason)
+            },
+            // Formatting text reads and decodes nothing.
+            e => Diagnostic::new(Severity::Error, e.code().unwrap_or(ErrorCode::CannotEncode), e.to_string()),
+        }
+    }
+
     /// The same diagnostic, for a text that may hold a secret where it is:
     /// nothing of its line is shown.
     pub fn hidden(self) -> Diagnostic {
@@ -115,7 +130,7 @@ impl Diagnostic {
         Diagnostic {
             position: i.position.map(|p| (p.line, p.column)),
             // Keys cut at 40 characters as shown (spec §14, "Showing issues").
-            path: Some(i.shown_path()),
+            path: Some(i.path_string()),
             hint: i.hint().to_owned(),
             type_id: i.rejection().map(|r| r.type_id().to_owned()),
             visible: i.visible(),

@@ -32,6 +32,7 @@ installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?
 | `haus canonical [FILE]` | the canonical form (spec §12) of each value, one per line |
 | `haus hash [FILE]` | `hashAll` of the file's values (spec §12); `--each` hashes each value |
 | `haus package check [DIR…]` | a schema package before it is published: its manifest, schema and rules, and its `package.json`, `Cargo.toml` and `pyproject.toml` |
+| `haus schema report FILE` | what a schema costs to load, against the limit, and its rules to check (spec §14, "The compile report") |
 | `haus completions SHELL` | a completion script for bash, zsh, fish, elvish or PowerShell |
 
 A `PATH` is a file, a directory or `-` (standard input). `check` and `fmt`
@@ -194,6 +195,7 @@ value by value.
 | `files[].diagnostics[]` | the error form of spec §17, with `severity` first |
 | `files[].stopped` | `true` when the check stopped after 200 errors: the file may have more; absent otherwise |
 | `files[].hintsNotShown` | how many hints past the first 200 aren't listed; absent when none |
+| `files[].warningsNotShown` | the same for warnings about a schema file |
 | `severity` | `"error"` (fails the check), `"warning"` (schema files) or `"hint"` (data files) |
 | `code`, `message`, `hint`, `docs` | always: the [error code](/docs/errors), the message, a fix, its documentation |
 | `file` | when the place is in another file than the one checked: the data file's schema, when that schema is broken |
@@ -245,7 +247,9 @@ of numbers, strings and byte strings (`0xFF` stays `0xFF`); formatting twice
 changes nothing. Prints each file it rewrites (with `--check`, each file that
 would change) on standard output, one path per line. A file with a syntax
 error is never written: the error goes to standard error and the exit code
-is 1.
+is 1. So it is with a file that would be longer than the text limit
+(`text-too-long`; `--max-text-length` sets another), which no reader with
+that limit could read back.
 
 | `--layout` | | For |
 |---|---|---|
@@ -413,6 +417,39 @@ With `--json`, one document, like `haus check`'s:
 and the diagnostics, each with the `file` it is about. A `--package` that can't be used gives the top-level
 `error`, as with `haus check`.
 
+### `haus schema report`
+
+```sh
+haus schema report order.schema.haus
+```
+
+What a schema costs to load, and its rules to check, one line for each
+number, sorted: for finding out how close a large schema is to the limit, and
+for comparing two implementations. A schema loads if its cost is at most
+16,777,216 (spec §14, "The load cost"); the format is that of
+[spec/rules.md](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md),
+Appendix B.
+
+```
+argument ./order#Code Code $[0] 2
+cost 530 16 18
+type ./order#Code 3 1
+type ./order#Order 8 0
+use ./order#Code 0 4 3 3 1
+```
+
+- `cost TOTAL ENTRIES PAIRS`: 32 for each entry of the compiled schema, and
+  what its patterns add.
+- `type ID ENTRIES OPERATIONS`: a type's own entries, and the operations its
+  rule takes.
+- `argument ID CASE PATH STEPS`: the steps for each character of a text that
+  a rule reads.
+- `use ID K NODES POSITIONS RUNS WIDTH`: a pattern of a rule.
+
+For a schema that doesn't load, the output is `error CODE`, the error is on
+standard error, and the exit code is 1. Packages are given as for `haus
+check` (`--package`, `--packages`).
+
 ### Streams and `tail -f`
 
 `haus check -`, `haus canonical`, `haus hash --each` and `haus fmt --layout
@@ -432,7 +469,7 @@ the end; `haus fmt` in the pretty layout reads all of standard input first.
 `--max-depth N` (at most 256, the deepest this binding supports),
 `--max-number-length N` (which also sets the most hex digits in a hex
 literal: 829 for the default 1000), `--max-exponent N` and
-`--max-string-length N`.
+`--max-text-length N` (the characters of a file, or of one value of a stream).
 
 ## Exit codes
 

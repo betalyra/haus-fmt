@@ -12,10 +12,11 @@ mod official;
 mod output;
 mod package;
 mod pieces;
+mod schema;
 mod values;
 
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Command, PackageCommand};
+use cli::{Cli, Command, PackageCommand, SchemaCommand};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -26,6 +27,7 @@ fn main() -> ExitCode {
         Command::Canonical(args) => values::canonical(&args, cli.color),
         Command::Hash(args) => values::hash(&args, cli.color),
         Command::Package(PackageCommand::Check(args)) => package::check(&args, cli.color),
+        Command::Schema(SchemaCommand::Report(args)) => schema::report(&args, cli.color),
         Command::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "haus", &mut std::io::stdout());
             output::Status::Ok

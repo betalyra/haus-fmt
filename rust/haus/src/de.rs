@@ -3,16 +3,18 @@
 //!
 //! Decoding is linear in the input (spec §9): records are indexed once, and a
 //! variant's case is chosen by its tag, never by trying cases in turn. The
-//! input is a [`Value`], which owns its parts: one built in code can't share
-//! them (a DAG) or contain itself, so it needs no node limit beyond the
-//! memory it takes, only the depth limit of [`Decoder`].
+//! [`Decoder`] counts the steps of each decode, and ends one that takes more
+//! than any schema can need (spec §9.8, §15). The input is a [`Value`], which
+//! owns its parts: one built in code can't share them (a DAG) or contain itself.
 
+use crate::meter::{Input, Meter, characters, json_characters};
+use crate::scan::shown;
 use crate::{Codec, DecodeError, Encode, Encoder, ErrorCode as Code, Limits, Number, Ruled, Secret, Tag, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type R<T> = Result<T, DecodeError>;
 
-/// Where a value is read with a type, as [`Encoder`](crate::Encoder) is
+/// Where a value is read with a type, as [`Encoder`] is
 /// where one is written: the limits of the reader, and how many containers
 /// (records, arrays, payloads) the value is inside, counted as the parser
 /// counts them. Decoding ([`Decode`]) and reading schema-based JSON
@@ -31,12 +33,15 @@ pub struct Decoder {
     /// The value is a tag's only argument: a record here is `Tag { … }`,
     /// inside the payload's level rather than one more (§7).
     payload: bool,
+    /// The steps of the decode it belongs to (spec §9.8), which the first
+    /// value read with it starts.
+    meter: Meter,
 }
 
 impl Decoder {
     /// At the top, for a reader with `limits`.
     pub fn new(limits: &Limits) -> Decoder {
-        Decoder { limits: *limits, depth: 0, in_tag: false, payload: false }
+        Decoder { limits: *limits, ..Decoder::default() }
     }
 
     pub fn limits(&self) -> &Limits {
@@ -91,6 +96,47 @@ impl Decoder {
     pub(crate) fn is_in_tag(&self) -> bool {
         self.in_tag
     }
+
+    /// Reads `v`: its steps are counted (spec §15), one for it and one for
+    /// each of its characters, `step-budget` if the decode takes too many.
+    /// The first value read starts the decode, whose input it is; the
+    /// decoder for its parts, returned, belongs to it.
+    #[inline]
+    pub(crate) fn read(self, v: &Value) -> R<Decoder> {
+        self.count(|| Input::of(v), 1 + characters(v))
+    }
+
+    /// [`Decoder::read`] for a JSON value.
+    #[inline]
+    pub(crate) fn read_json(self, json: &crate::Json) -> R<Decoder> {
+        self.count(|| Input::of_json(json), 1 + json_characters(json))
+    }
+
+    /// [`Decoder::read`] for a value kept as it is (an `Any`), with the steps
+    /// of everything in it.
+    pub(crate) fn read_whole(self, v: &Value) -> R<Decoder> {
+        let input = Input::of(v);
+        self.count(|| input, input.values + input.characters)
+    }
+
+    /// [`Decoder::read_whole`] for a JSON value.
+    pub(crate) fn read_whole_json(self, json: &crate::Json) -> R<Decoder> {
+        let input = Input::of_json(json);
+        self.count(|| input, input.values + input.characters)
+    }
+
+    #[inline]
+    fn count(self, input: impl FnOnce() -> Input, steps: u64) -> R<Decoder> {
+        let meter = if self.meter.is_running() { self.meter } else { Meter::start(input()) };
+        meter.count(steps)?;
+        Ok(Decoder { meter, ..self })
+    }
+
+    /// `n` more steps of a decode that has begun: the check of a rule, or a
+    /// `Secret` around a value.
+    pub(crate) fn steps(&self, n: u64) -> R<()> {
+        if self.meter.is_running() { self.meter.count(n) } else { Ok(()) }
+    }
 }
 
 /// A Rust type that a haus value decodes to.
@@ -140,6 +186,7 @@ macro_rules! seen_encoded {
 /// is: an `Any`, or the payload of an unknown tag), counted as the writer
 /// counts it. Stops at the limit, so it recurses at most that deep.
 pub fn within_depth(v: &Value, d: Decoder) -> R<()> {
+    let d = d.read(v)?;
     match v {
         Value::Array(items) => {
             let inner = d.nested()?;
@@ -173,14 +220,34 @@ fn args_within_depth(tag: &str, args: &[Value], d: Decoder) -> R<()> {
 /// What a value is, for messages: `a string`, `the tag Open`.
 pub fn describe(v: &Value) -> String {
     match v {
-        Value::Number(n) => format!("the number {}", crate::scan::shown(n)),
+        Value::Number(n) => format!("the number {}", shown(n)),
         Value::String(_) => "a string".into(),
         Value::Bytes(_) => "a byte string".into(),
         Value::Array(_) => "an array".into(),
         Value::Record(_) => "a record".into(),
-        Value::Variant { tag, args } if args.is_empty() => format!("the tag {}", crate::scan::shown(tag)),
-        Value::Variant { tag, .. } => format!("{}(…)", crate::scan::shown(tag)),
+        Value::Variant { tag, args } if args.is_empty() => format!("the tag {}", shown(tag)),
+        Value::Variant { tag, .. } => format!("{}(…)", shown(tag)),
     }
+}
+
+/// What kind of value a value is, without anything it says: for a message
+/// where a type with a `Secret` inside may be expected (spec §15).
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Bytes(_) => "a byte string",
+        Value::Array(_) => "an array",
+        Value::Record(_) => "a record",
+        Value::Variant { .. } => "a tag",
+    }
+}
+
+/// `expected <what>, found <the kind of v>`: a value of another kind in the
+/// place of a container, whose parts may be secrets.
+fn other_kind(what: &str, v: &Value) -> DecodeError {
+    let found = kind(v);
+    DecodeError::new(Code::TypeMismatch, format!("expected {what}, found {found}")).with_expected_found(what, found)
 }
 
 /// `expected <what>, found <v>`: a value of another kind (`type-mismatch`).
@@ -196,7 +263,9 @@ fn mismatch_as(code: Code, what: &str, v: &Value) -> DecodeError {
 
 /// `v` isn't one of the cases of a closed variant with `tags` (`Bool`,
 /// `Maybe`, `Result`): an unknown tag, a known tag with the wrong payload, or
-/// not a variant at all (spec §17).
+/// not a variant at all (spec §17). Its message names the kind of what was
+/// found, and a tag only if it is one of `tags`: what `Maybe` and `Result`
+/// hold may be a secret.
 fn not_case(what: &str, v: &Value, tags: &[&str]) -> DecodeError {
     match v {
         Value::Variant { tag, .. } if tags.contains(&tag.as_str()) => {
@@ -204,8 +273,8 @@ fn not_case(what: &str, v: &Value, tags: &[&str]) -> DecodeError {
             let n = usize::from(!matches!(tag.as_str(), "True" | "False" | "None"));
             mismatch_as(Code::WrongPayload, what, v).with_hint(positional_hint(tag, n, &[]))
         }
-        Value::Variant { .. } => mismatch_as(Code::UnknownTag, what, v),
-        _ => mismatch_as(Code::TypeMismatch, what, v),
+        Value::Variant { .. } => other_kind(what, v).with_code(Code::UnknownTag),
+        _ => other_kind(what, v),
     }
 }
 
@@ -224,12 +293,13 @@ pub struct Record<'a> {
 impl<'a> Record<'a> {
     /// `v` as a record, at `d`; `what` names the expected type in errors.
     pub fn new(v: &'a Value, d: Decoder, what: &str) -> R<Record<'a>> {
+        let d = d.read(v)?;
         match v {
             Value::Record(r) => {
                 let index = r.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 Ok(Record { fields: r.as_slice(), index, tag: None, d: d.record_level()? })
             }
-            _ => Err(mismatch(&format!("a record ({what})"), v)),
+            _ => Err(other_kind(&format!("a record ({})", shown(what)), v)),
         }
     }
 
@@ -242,12 +312,10 @@ impl<'a> Record<'a> {
 
     /// A closed record has only the fields listed.
     pub fn closed(&self, known: &[&str]) -> R<()> {
-        match self.fields.iter().find(|(k, _)| !known.contains(&k.as_str())) {
-            Some((k, _)) => {
-                let e = DecodeError::new(
-                    Code::UnknownField,
-                    format!("unknown field \"{}\" in a closed record", crate::scan::shown(k)),
-                );
+        match unlisted(self.fields.iter().map(|(k, _)| k.as_str()), known) {
+            Some(k) => {
+                let e =
+                    DecodeError::new(Code::UnknownField, format!("unknown field \"{}\" in a closed record", shown(k)));
                 Err(self.at(e.field(k)))
             }
             None => Ok(()),
@@ -258,8 +326,8 @@ impl<'a> Record<'a> {
         match self.index.get(key) {
             Some(v) => f(v, self.d).map_err(|e| self.at(e.field(key))),
             None => {
-                let e = DecodeError::new(Code::MissingField, format!("missing field {key}"));
-                Err(self.at(e.with_expected(format!("the field '{key}'"))))
+                let e = DecodeError::new(Code::MissingField, format!("missing field {}", crate::error::shown_key(key)));
+                Err(self.at(e.with_expected(format!("the field '{}'", shown(key)))))
             }
         }
     }
@@ -270,13 +338,28 @@ impl<'a> Record<'a> {
     }
 }
 
+/// The first of `names` that isn't one of `known`: the names listed are
+/// looked up, not gone through for each name.
+pub(crate) fn unlisted<'k>(mut names: impl Iterator<Item = &'k str>, known: &[&str]) -> Option<&'k str> {
+    const FEW: usize = 8;
+    if known.len() <= FEW {
+        return names.find(|k| !known.contains(k));
+    }
+    let mut names = names.peekable();
+    names.peek()?;
+    let known: HashSet<&str> = known.iter().copied().collect();
+    names.find(|k| !known.contains(k))
+}
+
 // ── variants ─────────────────────────────────────────────────
 
-/// `v` as a variant: its tag and payload.
-pub fn variant<'a>(v: &'a Value, what: &str) -> R<(&'a str, &'a [Value])> {
+/// `v` as a variant, read at `d`: its tag and payload, and the decoder to
+/// read the payload with, where the variant is.
+pub fn variant<'a>(v: &'a Value, d: Decoder, what: &str) -> R<(&'a str, &'a [Value], Decoder)> {
+    let d = d.read(v)?;
     match v {
-        Value::Variant { tag, args } => Ok((tag.as_str(), args)),
-        _ => Err(mismatch(&format!("a variant ({what})"), v)),
+        Value::Variant { tag, args } => Ok((tag.as_str(), args, d)),
+        _ => Err(other_kind(&format!("a variant ({})", shown(what)), v)),
     }
 }
 
@@ -289,6 +372,8 @@ pub fn args<'a, const N: usize>(tag: &str, args: &'a [Value]) -> R<&'a [Value; N
 /// (`["Float64", "Float64"]`), which the hint names; `[]` if not known.
 pub fn typed_args<'a, const N: usize>(tag: &str, args: &'a [Value], types: &[&str]) -> R<&'a [Value; N]> {
     args.try_into().map_err(|_| {
+        let hint = positional_hint(tag, N, types);
+        let tag = shown(tag);
         let (reason, expected) = match N {
             0 => (format!("{tag} takes no payload"), "no payload".to_owned()),
             1 => (format!("{tag} takes one value, found {}", args.len()), "one value".to_owned()),
@@ -296,29 +381,40 @@ pub fn typed_args<'a, const N: usize>(tag: &str, args: &'a [Value], types: &[&st
         };
         DecodeError::new(Code::WrongPayload, reason)
             .with_expected_found(expected, format!("{} argument(s)", args.len()))
-            .with_hint(positional_hint(tag, N, types))
+            .with_hint(hint)
     })
+}
+
+/// The most names a message lists.
+const FEW: usize = 6;
+
+/// The first of `names`, for a message: `A, B`, or `A, B, C, D, E, F, …` of more than six.
+fn few(names: &[&str]) -> String {
+    let shown: Vec<String> = names.iter().take(FEW).map(|n| shown(n)).collect();
+    shown.join(", ") + if names.len() > FEW { ", …" } else { "" }
 }
 
 /// What a tag with `n` positional values takes, as a hint:
 /// ``Point takes 2 arguments (Float64, Float64): write `Point(…, …)`.``
 /// `types` are the schema types, or `[]` if not known.
 pub fn positional_hint(tag: &str, n: usize, types: &[&str]) -> String {
+    let tag = shown(tag);
     if n == 0 {
         return format!("{tag} takes no payload: write `{tag}`.");
     }
     let s = if n == 1 { "" } else { "s" };
     let types = match types.len() == n {
-        true => format!(" ({})", types.join(", ")),
+        true => format!(" ({})", few(types)),
         false => String::new(),
     };
-    format!("{tag} takes {n} argument{s}{types}: write `{tag}({})`.", vec!["…"; n].join(", "))
+    format!("{tag} takes {n} argument{s}{types}: write `{tag}({})`.", vec!["…"; n.min(FEW)].join(", "))
 }
 
 /// What a tag with a record payload takes, as a hint:
 /// ``Circle takes one argument, a record { r: Float64 }: write `Circle { … }`.``
 /// `record` is the record type as the schema writes it, or `""` if not known.
 pub fn record_hint(tag: &str, record: &str) -> String {
+    let tag = shown(tag);
     let record = match record.is_empty() {
         true => String::new(),
         false => format!(" {record}"),
@@ -375,19 +471,27 @@ pub fn record_arg<T>(
 fn not_one_record(tag: &str, args: &[Value], record: &str) -> DecodeError {
     let found = match args {
         [] => "no payload".to_owned(),
-        [v] => describe(v),
+        [v] => kind(v).to_owned(),
         _ => format!("{} arguments", args.len()),
     };
-    DecodeError::new(Code::WrongPayload, format!("{tag} takes one argument, a record; found {found}"))
+    DecodeError::new(Code::WrongPayload, format!("{} takes one argument, a record; found {found}", shown(tag)))
         .with_expected_found("one argument, a record", found)
         .with_hint(record_hint(tag, record))
 }
 
 /// A tag a closed variant doesn't list.
 pub fn unknown_tag(tag: &str, known: &[&str]) -> DecodeError {
-    let expected = format!("one of {}", known.join(", "));
-    DecodeError::new(Code::UnknownTag, format!("unknown tag {}; expected {expected}", crate::scan::shown(tag)))
-        .with_expected_found(expected, tag)
+    let expected = format!("one of {}", few(known));
+    DecodeError::new(Code::UnknownTag, format!("unknown tag {}; expected {expected}", shown(tag)))
+        .with_expected_found(expected, shown(tag))
+}
+
+/// [`unknown_tag`] where a case of the variant has a `Secret` in it: the tag
+/// found isn't shown, as it may be the secret, written without its case (spec §15).
+pub fn hidden_tag(known: &[&str]) -> DecodeError {
+    let expected = format!("one of {}", few(known));
+    let reason = format!("expected {expected}, found another tag (hidden, as it may be a secret)");
+    DecodeError::new(Code::UnknownTag, reason).with_expected_found(expected, "another tag")
 }
 
 /// A tag an open variant doesn't list: kept as it was (spec §9: untrusted).
@@ -408,6 +512,7 @@ impl Unknown {
 /// that isn't a tag name (`invalid-tag`), which no variant read has.
 pub fn unknown(tag: &str, args: &[Value], d: Decoder) -> R<Unknown> {
     let tag = Tag::new(tag)?;
+    args.iter().try_for_each(|v| d.read_whole(v).map(drop))?;
     args_within_depth(&tag, args, d)?;
     Ok(Unknown::new(tag, args.to_vec()))
 }
@@ -432,6 +537,7 @@ impl std::fmt::Display for AnyTag {
 impl Decode for AnyTag {
     seen_encoded!();
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        let d = d.read(v)?;
         match v {
             Value::Variant { tag, args } if args.is_empty() => Ok(AnyTag::Bare(tag.clone())),
             Value::Variant { tag, args } => {
@@ -447,31 +553,36 @@ impl Decode for AnyTag {
 
 /// `Array a`, at `d`.
 pub fn array<T>(v: &Value, d: Decoder, f: impl Fn(&Value, Decoder) -> R<T>) -> R<Vec<T>> {
+    let d = d.read(v)?;
     match v {
         Value::Array(items) => {
             let inner = d.nested()?;
             items.iter().enumerate().map(|(i, x)| f(x, inner).map_err(|e| e.index(i))).collect()
         }
-        _ => Err(mismatch("an array", v)),
+        _ => Err(other_kind("an array", v)),
     }
 }
 
 /// `Map v`: a record used as a dictionary, at `d`.
 pub fn map<T>(v: &Value, d: Decoder, f: impl Fn(&Value, Decoder) -> R<T>) -> R<BTreeMap<String, T>> {
+    let d = d.read(v)?;
     match v {
         Value::Record(fields) => {
             let inner = d.record_level()?;
             fields.iter().map(|(k, x)| Ok((k.clone(), f(x, inner).map_err(|e| e.field(k))?))).collect()
         }
-        _ => Err(mismatch("a record (Map)", v)),
+        _ => Err(other_kind("a record (Map)", v)),
     }
 }
 
 /// `Maybe a`: `None` or `Some(a)`, at `d`.
 pub fn maybe<T>(v: &Value, d: Decoder, f: impl FnOnce(&Value, Decoder) -> R<T>) -> R<Option<T>> {
-    match variant(v, "Maybe")? {
-        ("None", []) => Ok(None),
-        ("Some", [x]) => f(x, d.payload()?).map(Some).map_err(|e| e.index(0).tag("Some")),
+    let d = d.read(v)?;
+    match v {
+        Value::Variant { tag, args } if tag == "None" && args.is_empty() => Ok(None),
+        Value::Variant { tag, args } if tag == "Some" && args.len() == 1 => {
+            f(&args[0], d.payload()?).map(Some).map_err(|e| e.index(0).tag("Some"))
+        }
         _ => Err(not_case("None or Some(…)", v, &["None", "Some"])),
     }
 }
@@ -483,9 +594,14 @@ pub fn result<A, E>(
     ok: impl FnOnce(&Value, Decoder) -> R<A>,
     err: impl FnOnce(&Value, Decoder) -> R<E>,
 ) -> R<Result<A, E>> {
-    match variant(v, "Result")? {
-        ("Ok", [x]) => ok(x, d.payload()?).map(Ok).map_err(|e| e.index(0).tag("Ok")),
-        ("Err", [x]) => err(x, d.payload()?).map(Err).map_err(|e| e.index(0).tag("Err")),
+    let d = d.read(v)?;
+    match v {
+        Value::Variant { tag, args } if tag == "Ok" && args.len() == 1 => {
+            ok(&args[0], d.payload()?).map(Ok).map_err(|e| e.index(0).tag("Ok"))
+        }
+        Value::Variant { tag, args } if tag == "Err" && args.len() == 1 => {
+            err(&args[0], d.payload()?).map(Err).map_err(|e| e.index(0).tag("Err"))
+        }
         _ => Err(not_case("Ok(…) or Err(…)", v, &["Ok", "Err"])),
     }
 }
@@ -494,7 +610,8 @@ pub fn result<A, E>(
 /// isn't a valid `what` (`Secret String`), never what was found or where in
 /// it (spec §15). The path to the secret itself is added on the way out.
 pub fn secret<T>(v: &Value, d: Decoder, what: &str, f: impl FnOnce(&Value, Decoder) -> R<T>) -> R<Secret<T>> {
-    f(v, d).map(Secret::new).map_err(|_| hidden(what))
+    // A step for the secret, beside those of the value in it.
+    f(v, d).and_then(|x| d.steps(1).map(|()| Secret::new(x))).map_err(|_| hidden(what))
 }
 
 /// The error for a `Secret` (`what`) whose value doesn't decode: nothing of the value (spec §15).
@@ -561,10 +678,10 @@ pub fn ruled<Ru: Ruled, T: Encode>(x: T, d: Decoder) -> R<T> {
 pub fn ruled_value<Ru: Ruled, T: Encode>(decoded: R<Seen<T>>, d: Decoder) -> R<Seen<T>> {
     let (x, value) = decoded?;
     let value = known(&x, value, d)?;
-    match Ru::check(&value) {
-        Ok(()) => Ok((x, Some(value))),
-        Err(reason) => Err(rule_rejected::<Ru>(reason)),
-    }
+    let mut steps = 0;
+    Ru::check(&value, &mut steps).map_err(rule_rejected::<Ru>)?;
+    d.steps(steps)?;
+    Ok((x, Some(value)))
 }
 
 /// A value the rule `Ru` rejects for `reason`: `rule-rejected` (rules.md §9.5).
@@ -591,21 +708,19 @@ pub fn codec_ruled_value<C: Codec, Ru: Ruled>(v: &Value, d: Decoder) -> R<Seen<C
 
 /// The encoder that builds the value a rule sees from the values of its
 /// parts: secrets revealed, no rules checked (the decoder checks them), and
-/// no node budget of its own (the parts were decoded, not expanded).
+/// no count of characters (the parts were decoded, not expanded).
 fn seen_by_rules(d: Decoder) -> Encoder {
     Encoder::uncounted(d.limits()).reveal_secrets().without_rules()
 }
 
 /// `value`, or if it isn't known (a type with a hand-written [`Decode`],
 /// which only a codec's base can be inside a generated type: see
-/// [`codec_value`]), what `x` encodes to, within the node limit as any
-/// encoding of a Rust value.
+/// [`codec_value`]), what `x` encodes to: of any length, as it was decoded
+/// from a value that exists (spec §7.2).
 pub(crate) fn known<T: Encode>(x: &T, value: Option<Value>, d: Decoder) -> R<Value> {
     match value {
         Some(value) => Ok(value),
-        None => x
-            .encode_with(Encoder::new(d.limits()).reveal_secrets().without_rules())
-            .map_err(crate::EncodeError::into_decode),
+        None => x.encode_with(seen_by_rules(d)).map_err(crate::EncodeError::into_decode),
     }
 }
 
@@ -673,7 +788,7 @@ pub fn unknown_value(u: &Unknown, d: Decoder) -> R<Option<Value>> {
     u.encode_with(seen_by_rules(d)).map(Some).map_err(crate::EncodeError::into_decode)
 }
 
-/// [`array`] of values with the values the schema decoded.
+/// [`array()`] of values with the values the schema decoded.
 pub fn array_value<T>(items: R<Vec<Seen<T>>>, d: Decoder) -> R<Seen<Vec<T>>> {
     let (items, values): (Vec<T>, Vec<Option<Value>>) = items?.into_iter().unzip();
     let value = values.into_iter().collect::<Option<Vec<_>>>().map(|v| crate::ser::array_of(v, seen_by_rules(d)));
@@ -769,13 +884,14 @@ impl<T: Decode> Decode for Box<T> {
 impl Decode for Value {
     seen_encoded!();
     fn decode_with(v: &Value, d: Decoder) -> R<Self> {
-        within_depth(v, d).map(|()| v.clone())
+        within_depth(v, d.read_whole(v)?).map(|()| v.clone())
     }
 }
 
 impl Decode for String {
     seen_encoded!();
-    fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+    fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        d.read(v)?;
         match v {
             Value::String(s) => Ok(s.to_string()),
             _ => Err(mismatch("a string", v)),
@@ -789,7 +905,8 @@ pub struct Bytes(pub Vec<u8>);
 
 impl Decode for Bytes {
     seen_encoded!();
-    fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+    fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        d.read(v)?;
         match v {
             Value::Bytes(b) => Ok(Bytes(b.to_vec())),
             _ => Err(mismatch("a byte string", v)),
@@ -799,10 +916,10 @@ impl Decode for Bytes {
 
 impl Decode for bool {
     seen_encoded!();
-    fn decode_with(v: &Value, _: Decoder) -> R<Self> {
-        match variant(v, "Bool")? {
-            ("True", []) => Ok(true),
-            ("False", []) => Ok(false),
+    fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        match variant(v, d, "Bool")? {
+            ("True", [], _) => Ok(true),
+            ("False", [], _) => Ok(false),
             _ => Err(not_case("True or False", v, &["True", "False"])),
         }
     }
@@ -818,24 +935,22 @@ fn whole(text: &str) -> Option<&str> {
 
 /// A number with a fraction or an exponent where an integer type (`name`) is expected.
 fn not_whole(name: &str, text: &str) -> DecodeError {
-    DecodeError::new(
-        Code::NotAnInteger,
-        format!("expected a whole number ({name}), found {}", crate::scan::shown(text)),
-    )
-    .with_expected_found(name, text)
+    DecodeError::new(Code::NotAnInteger, format!("expected a whole number ({name}), found {}", shown(text)))
+        .with_expected_found(name, shown(text))
 }
 
 macro_rules! integers {
     ($($t:ty => $name:literal),*) => {$(
         impl Decode for $t {
             seen_encoded!();
-            fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+            fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+                d.read(v)?;
                 let Value::Number(text) = v else { return Err(mismatch(concat!("a number (", $name, ")"), v)) };
                 let Some(n) = whole(text) else { return Err(not_whole($name, text)) };
                 n.parse().map_err(|_| {
                     let range = format!("{} ({} to {})", $name, <$t>::MIN, <$t>::MAX);
-                    DecodeError::new(Code::OutOfRange, format!("{} is out of range for {range}", crate::scan::shown(text)))
-                        .with_expected_found(range, text.as_str())
+                    DecodeError::new(Code::OutOfRange, format!("{} is out of range for {range}", shown(text)))
+                        .with_expected_found(range, shown(text))
                 })
             }
         }
@@ -852,13 +967,14 @@ macro_rules! floats {
     ($($t:ty => $name:literal),*) => {$(
         impl Decode for $t {
             seen_encoded!();
-            fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+            fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+                d.read(v)?;
                 match v {
                     Value::Number(text) => match text.parse::<$t>() {
                         Ok(x) if x.is_finite() => Ok(x),
-                        Ok(_) => Err(DecodeError::new(Code::OutOfRange, format!("{} is too large for {}", crate::scan::shown(text), $name))
-                            .with_expected_found($name, text.as_str())),
-                        Err(_) => Err(DecodeError::new(Code::TypeMismatch, format!("{} is not a {}", crate::scan::shown(text), $name))),
+                        Ok(_) => Err(DecodeError::new(Code::OutOfRange, format!("{} is too large for {}", shown(text), $name))
+                            .with_expected_found($name, shown(text))),
+                        Err(_) => Err(DecodeError::new(Code::TypeMismatch, format!("{} is not a {}", shown(text), $name))),
                     },
                     Value::Variant { tag, args } if args.is_empty() && tag == "NaN" => Ok(<$t>::NAN),
                     Value::Variant { tag, args } if args.is_empty() && tag == "Infinity" => Ok(<$t>::INFINITY),
@@ -928,7 +1044,8 @@ impl From<i128> for Int {
 
 impl Decode for Int {
     seen_encoded!();
-    fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+    fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        d.read(v)?;
         match v {
             Value::Number(text) => match whole(text) {
                 Some(n) => Ok(Int(Number::from_normalized(n.to_owned()))),
@@ -995,7 +1112,7 @@ impl Decimal {
         if !crate::value::is_normalized(text) {
             return Err(crate::ValueError::new(
                 Code::InvalidNumber,
-                format!("invalid decimal '{}': expected an exact haus number spelling", crate::scan::shown(text)),
+                format!("invalid decimal '{}': expected an exact haus number spelling", shown(text)),
             ));
         }
         crate::value::check_number(text, &crate::Limits::default())?;
@@ -1028,7 +1145,8 @@ impl From<Number> for Decimal {
 
 impl Decode for Decimal {
     seen_encoded!();
-    fn decode_with(v: &Value, _: Decoder) -> R<Self> {
+    fn decode_with(v: &Value, d: Decoder) -> R<Self> {
+        d.read(v)?;
         match v {
             Value::Number(text) => Ok(Decimal(text.clone())),
             _ => Err(mismatch("a number (Decimal)", v)),

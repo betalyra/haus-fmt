@@ -110,8 +110,9 @@ fn require_terminator_reports_a_cut_off_last_value() {
 }
 
 #[test]
-fn max_value_length_bounds_memory_for_a_value_that_never_ends() {
-    let mut r = Reader::new(Options { max_value_length: 100, ..Options::default() });
+fn the_text_limit_bounds_memory_for_a_value_that_never_ends() {
+    let limits = Limits { max_text_length: 100, ..Limits::default() };
+    let mut r = Reader::new(Options { limits, ..Options::default() });
     let e = r.push(format!("[{}", "1, ".repeat(100)).as_bytes()).unwrap_err();
     assert!(e.reason.contains("value longer than 100"));
 }
@@ -209,7 +210,7 @@ fn values_before_invalid_utf8_come_first() {
 /// `invalid-utf8` before one in the item the byte is in.
 #[test]
 fn errors_come_in_stream_order() {
-    use haus::ErrorCode::{InvalidUtf8, MissingComma, ValueTooLong};
+    use haus::ErrorCode::{InvalidUtf8, MissingComma, TextTooLong};
     for (text, code) in [
         (b"1, [2 3], \xFF".as_slice(), MissingComma),
         (b"1, [2 3],\xFF 4,", MissingComma),
@@ -223,11 +224,14 @@ fn errors_come_in_stream_order() {
             assert_eq!(got, (vec![Value::from(1)], Some(code)), "{text:?}, chunk size {size}");
         }
     }
-    // The value limit is reached before the bad byte.
+    // The text limit is reached before the bad byte.
     for size in 1..=12 {
-        let mut r = Reader::new(Options { max_value_length: 5, ..Options::default() });
+        let mut r = Reader::new(Options {
+            limits: haus::Limits { max_text_length: 5, ..Default::default() },
+            ..Options::default()
+        });
         let mut pushed = b"\"1234567\xFF\",".chunks(size).map(|c| r.push(c));
-        assert_eq!(pushed.find_map(Result::err).unwrap().code, ValueTooLong, "chunk size {size}");
+        assert_eq!(pushed.find_map(Result::err).unwrap().code, TextTooLong, "chunk size {size}");
     }
 }
 

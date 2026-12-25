@@ -183,7 +183,8 @@ fn load(root: &Path, case: &Value) -> Result<Loaded, Error> {
     let schema = Schema::load_with(&path, &options)?;
     let mut reached: Vec<String> = schema.packages().iter().map(|p| format!("{}@{}", p.name, p.version)).collect();
     reached.sort();
-    let ids = schema.definitions().iter().chain(schema.imported()).map(|d| (d.name.clone(), d.id.clone())).collect();
+    let ids =
+        schema.definitions().iter().chain(schema.imported()).map(|d| (d.name.to_string(), d.id.to_string())).collect();
     Ok(Loaded { reached, ids })
 }
 

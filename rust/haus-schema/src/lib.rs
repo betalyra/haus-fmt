@@ -72,12 +72,17 @@
 //!   from these.
 
 mod check;
+mod cost;
 mod decoded;
 mod examples;
 mod files;
+mod graph;
+mod instances;
+mod lexical;
 mod locate;
 mod locator;
 pub mod packages;
+mod report;
 mod resolve;
 pub mod rulelang;
 mod secrets;
@@ -91,14 +96,18 @@ pub use sources::{Folder, Package, PackageText, Sources, read_folder};
 pub use check::{
     CheckOptions, CheckReport, EncodeOptions, Issue, MAX_ERRORS, MAX_HINTS, Position, Segment, Severity, StreamCheck,
 };
+pub use cost::{Cost, MAX_LOAD_COST};
 pub use decoded::Decoded;
-pub use files::{FileCache, MAX_FILE};
+pub use files::{FileCache, MAX_ENTRIES, MAX_FILE, MAX_TEXTS};
 #[doc(hidden)]
-pub use files::{Opened, open_regular, read_regular};
+pub use files::{Opened, Together, open_regular, read_regular};
+#[doc(hidden)]
+pub use graph::components;
 pub use locator::{Explicit, Location, Locator, NoImports, Or};
 pub use packages::{Manifest, Packages};
-pub use resolve::{Definition, Options, Schema, SchemaFile, SchemaPackage, TEXT_SCHEMA_ID};
-pub use types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, Variant};
+pub use report::compile_report;
+pub use resolve::{Definition, MAX_WARNINGS, Options, Schema, SchemaFile, SchemaPackage, TEXT_SCHEMA_ID};
+pub use types::{Builtin, Case, Deprecation, Field, Instance, InstanceId, Payload, Record, Type, TypeId, Variant};
 
 // A built schema, its types and its errors are Send and Sync (checked here,
 // at compile time): a schema doesn't change once it is built, so threads
@@ -140,6 +149,7 @@ pub fn std_module(module: &str) -> Option<&'static str> {
 use haus::ErrorCode;
 use std::env;
 use std::fmt::{self, Display};
+use std::iter;
 use std::path::{Path, PathBuf};
 
 /// What went wrong, and where: `src/order.schema.haus:3:5: unknown type Strin`,
@@ -266,22 +276,52 @@ pub type Warning = Error;
 
 type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Text from a file, for a message (spec §9.2): control and bidirectional
-/// characters escaped as `\u{…}`, and at most 40 characters, cut with `…`.
-/// Reads at most a few characters past the 40 shown, however long the text.
+/// Text from the input, for a message (spec §9, item 2): control and
+/// bidirectional characters escaped as `\u{…}`, and at most 40 characters as
+/// shown, a cut marked with `…`. Every message that shows text of a schema,
+/// of data or of a manifest shows it with this or [`quote_string`].
 pub(crate) fn quote(text: &str) -> String {
-    const MAX: usize = 40;
+    cut(text.chars().map(escape), MAX_QUOTED)
+}
+
+/// [`quote`] for what an import names, which is shown up to 256 characters,
+/// as a file's path is ([`shown`]).
+pub(crate) fn quote_module(module: &str) -> String {
+    cut(module.chars().map(escape), MAX_PATH)
+}
+
+/// [`quote`] for a string, between quotes and with the escapes of one: a
+/// longer one is cut, and has no closing quote.
+pub(crate) fn quote_string(text: &str) -> String {
+    let piece = |c| match c {
+        '"' | '\\' => format!("\\{c}"),
+        '\n' => "\\n".to_owned(),
+        '\r' => "\\r".to_owned(),
+        '\t' => "\\t".to_owned(),
+        c => escape(c),
+    };
+    let quote = || iter::once("\"".to_owned());
+    cut(quote().chain(text.chars().map(piece)).chain(quote()), MAX_QUOTED)
+}
+
+/// The most characters of a quoted text that are shown, and of a path.
+const MAX_QUOTED: usize = 40;
+const MAX_PATH: usize = 256;
+
+/// The pieces of a text as they are shown, each whole or not at all, within
+/// `max` characters. Takes only a few pieces past them, however many there are.
+fn cut(pieces: impl Iterator<Item = String>, max: usize) -> String {
     let mut out = String::new();
     let mut used = 0;
-    // Where the text is cut if it is longer than MAX: before the first piece
+    // Where the text is cut if it is longer than `max`: before the first piece
     // that wouldn't leave room for the `…`.
     let mut cut = None;
-    for piece in text.chars().map(escape) {
+    for piece in pieces {
         let n = piece.chars().count();
-        if used + n > MAX - 1 && cut.is_none() {
+        if used + n > max - 1 && cut.is_none() {
             cut = Some(out.len());
         }
-        if used + n > MAX {
+        if used + n > max {
             out.truncate(cut.unwrap_or(out.len()));
             return out + "…";
         }
@@ -292,9 +332,28 @@ pub(crate) fn quote(text: &str) -> String {
 }
 
 /// A path, for a message: as the platform writes it, with its control and
-/// bidirectional characters escaped.
+/// bidirectional characters escaped, up to 256 characters (spec §9, item 2).
 pub(crate) fn shown(path: &Path) -> String {
-    plain(path).chars().map(escape).collect()
+    cut(plain(path).chars().map(escape), MAX_PATH)
+}
+
+/// The most characters of a text of a schema that messages show whole:
+/// `by`, `otherwise` and the text of `@deprecated`.
+pub(crate) const MAX_TEXT: usize = 512;
+
+/// Whether such a text has more than [`MAX_TEXT`] characters.
+pub(crate) fn is_long(text: &str) -> bool {
+    text.chars().nth(MAX_TEXT).is_some()
+}
+
+/// Why such a text can't be shown whole, if it can't: it holds a control
+/// character (C0, DEL, C1), a bidirectional control, U+2028 or U+2029.
+pub(crate) fn unshowable(text: &str) -> Option<String> {
+    let bad = |c: &char| {
+        c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    };
+    let c = text.chars().find(bad)?;
+    Some(format!("holds U+{:04X}: no control or bidirectional control character, nor U+2028 or U+2029", u32::from(c)))
 }
 
 /// A path as people write it. On Windows a real path (`canonicalize`)
@@ -319,7 +378,6 @@ fn without_verbatim(text: &str) -> String {
     }
 }
 
-/// A character as a message shows it: control and bidirectional ones as `\u{…}`.
 /// A character as a message shows it (spec §9): control, bidirectional and
 /// line-separator characters as `\u{…}`, in uppercase hex as the canonical
 /// form writes them (spec §12).
@@ -338,7 +396,25 @@ fn var(key: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::without_verbatim;
+    use super::{quote, quote_string, without_verbatim};
+
+    /// Text from the input is escaped, and cut before what is read of it (spec §9, item 2).
+    #[test]
+    fn quoted_text_is_escaped_and_cut() {
+        assert_eq!(quote("a\u{202E}\u{2028}\u{7F}\u{9B}"), "a\\u{202E}\\u{2028}\\u{7F}\\u{9B}");
+        assert_eq!(quote_string("a \"b\"\\\n\u{202E}\u{1}"), r#""a \"b\"\\\n\u{202E}\u{1}""#);
+        assert_eq!(quote_string(&"k ".repeat(19)), format!("\"{}\"", "k ".repeat(19)));
+        assert_eq!(quote_string(&"k ".repeat(20)), format!("\"{}…", "k ".repeat(19)));
+        // An escape is never split.
+        assert_eq!(quote_string(&"\u{202E}".repeat(9)), format!("\"{}…", "\\u{202E}".repeat(4)));
+        for text in ["\u{202E}", "\"", "a", "\n", "漢"] {
+            let long = text.repeat(1 << 20);
+            for shown in [quote(&long), quote_string(&long)] {
+                let n = shown.chars().count();
+                assert!((32..=40).contains(&n) && shown.ends_with('…'), "{shown}");
+            }
+        }
+    }
 
     /// Real paths on Windows, as messages show them (tested on every platform).
     #[test]

@@ -40,8 +40,9 @@
 //! still be followed there (the file opened is still a regular file).
 
 use crate::locator::{Locator, duplicate};
-use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, SCHEMA, has_manifest, is_semver};
-use crate::{Error, Result, quote, shown};
+use crate::packages::{MANIFEST, MAX_MANIFEST, Manifest, OFFICIAL, SCHEMA, has_manifest, is_semver};
+use crate::sources::PackageText;
+use crate::{Error, Result, quote, quote_module, shown};
 use haus::ErrorCode;
 use haus::json::Json;
 use std::collections::{HashMap, HashSet};
@@ -55,6 +56,11 @@ use std::rc::Rc;
 pub(crate) const EXTENSION: &str = ".schema.haus";
 /// The largest schema file and `package.json`, in bytes (1 MiB).
 pub const MAX_FILE: u64 = 1024 * 1024;
+/// The most bytes the texts of one build have together (16 MiB): its schema
+/// files, manifests and `package.json` files, read or given as values.
+pub const MAX_TEXTS: u64 = 16 * 1024 * 1024;
+/// The most entries of the directories that one build lists, together.
+pub const MAX_ENTRIES: usize = 1024 * 1024;
 
 /// Which file is read, and so how (spec §13.3, "Files and limits").
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,8 +100,30 @@ pub enum Opened {
     NotRegular,
     /// Its size: more than the limit, so not read.
     TooLarge(u64),
+    /// Over what the build may read together, so not read.
+    TooMany(Together),
     Failed(String),
     Read(Rc<[u8]>),
+}
+
+/// What the files of a build may not have more of together (spec §13.3, "Files and limits").
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Together {
+    /// More than [`MAX_TEXTS`] bytes, with this file's, so many.
+    Texts(u64),
+    /// More than [`MAX_ENTRIES`] entries in the directories listed.
+    Entries,
+}
+
+impl Together {
+    fn error(self) -> Error {
+        let reason = match self {
+            Together::Texts(_) => format!("the files of the build have more than {MAX_TEXTS} bytes together"),
+            Together::Entries => format!("the directories to look names up in have more than {MAX_ENTRIES} entries"),
+        };
+        Error::new(ErrorCode::TooManyFiles, reason)
+    }
 }
 
 /// Opens the file at `path` as `kind` says and reads it: a regular file,
@@ -103,7 +131,7 @@ pub enum Opened {
 pub(crate) fn open(path: &Path, kind: Kind) -> Opened {
     match unlisted(path, kind, listed) {
         true => Opened::Missing,
-        false => read(path, kind.limit()),
+        false => read(path, kind.limit(), u64::MAX),
     }
 }
 
@@ -130,7 +158,7 @@ const MAX_READ: u64 = if MAX_FILE > MAX_MANIFEST { MAX_FILE } else { MAX_MANIFES
 /// are read by the same rules.
 #[doc(hidden)]
 pub fn read_regular(path: &Path, limit: u64) -> Opened {
-    read(path, limit)
+    read(path, limit, u64::MAX)
 }
 
 /// [`read_regular`], opened only: for a file without a limit.
@@ -145,9 +173,10 @@ pub fn open_regular(path: &Path) -> io::Result<fs::File> {
 
 /// Opens the file at `path` without following a link at its last name, and
 /// reads it: a regular file of at most `limit` bytes, the same file `lstat`
-/// saw, checked on the opened file (spec §13.3, "Files read").
-fn read(path: &Path, limit: u64) -> Opened {
-    opened(path).map_or_else(|why| why, |file| read_opened(file, limit))
+/// saw, checked on the opened file (spec §13.3, "Files read"); `left` are
+/// the bytes the build may still read.
+fn read(path: &Path, limit: u64, left: u64) -> Opened {
+    opened(path).map_or_else(|why| why, |file| read_opened(file, limit, left))
 }
 
 /// Opens the file at `path` as [`read`] does; or why it isn't.
@@ -182,19 +211,25 @@ fn regular(file: fs::File, same: impl FnOnce(&Metadata) -> bool) -> Result<fs::F
     }
 }
 
-/// Reads the regular file opened, `file`, of at most `limit` bytes.
-fn read_opened(file: fs::File, limit: u64) -> Opened {
+/// Reads the regular file opened, `file`, of at most `limit` bytes, and of
+/// at most `left`, those the build may still read.
+fn read_opened(file: fs::File, limit: u64, left: u64) -> Opened {
+    let over = |size: u64| match size {
+        n if n > limit => Some(Opened::TooLarge(n)),
+        n if n > left => Some(Opened::TooMany(Together::Texts(n))),
+        _ => None,
+    };
     let meta = match file.metadata() {
         Ok(meta) => meta,
         Err(e) => return Opened::Failed(e.to_string()),
     };
-    if meta.len() > limit {
-        return Opened::TooLarge(meta.len());
+    if let Some(over) = over(meta.len()) {
+        return over;
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
-    match file.take(limit + 1).read_to_end(&mut bytes) {
-        Ok(_) if bytes.len() as u64 > limit => Opened::TooLarge(bytes.len() as u64),
-        Ok(_) => Opened::Read(bytes.into()),
+    // It may have grown since.
+    match file.take(limit.min(left).saturating_add(1)).read_to_end(&mut bytes) {
+        Ok(_) => over(bytes.len() as u64).unwrap_or_else(|| Opened::Read(bytes.into())),
         Err(e) => Opened::Failed(e.to_string()),
     }
 }
@@ -260,6 +295,7 @@ fn options() -> OpenOptions {
 fn within(opened: Opened, kind: Kind) -> Opened {
     match opened {
         Opened::Read(bytes) if bytes.len() as u64 > kind.limit() => Opened::TooLarge(bytes.len() as u64),
+        Opened::TooMany(Together::Texts(n)) if n > kind.limit() => Opened::TooLarge(n),
         opened => opened,
     }
 }
@@ -274,8 +310,15 @@ fn within(opened: Opened, kind: Kind) -> Opened {
 /// What an import names is looked up once too, and each directory is listed
 /// once: a schema may import from one file thousands of times, next to
 /// thousands of other files.
+///
+/// What it reads together is limited, checked before it is read (spec
+/// §13.3, "Files and limits"): [`MAX_TEXTS`] bytes, the texts given as
+/// values included, and [`MAX_ENTRIES`] entries of directories.
 #[derive(Debug, Default)]
 pub struct FileCache {
+    left: Left,
+    /// The texts given as values that are counted, by the path they are known by.
+    given: HashSet<PathBuf>,
     /// By real path; a file that isn't there by the path it was looked for at.
     opened: HashMap<PathBuf, Opened>,
     /// The `package.json` files parsed, by real path: `null` if not valid JSON.
@@ -286,6 +329,19 @@ pub struct FileCache {
     resolved: HashMap<(Option<PathBuf>, String), Source>,
     /// The real path of the build's root (spec §13.3, "The root"), if known.
     root: Option<PathBuf>,
+}
+
+/// What a build may still read.
+#[derive(Debug)]
+struct Left {
+    texts: u64,
+    entries: usize,
+}
+
+impl Default for Left {
+    fn default() -> Left {
+        Left { texts: MAX_TEXTS, entries: MAX_ENTRIES }
+    }
 }
 
 /// The names a directory lists.
@@ -316,8 +372,8 @@ impl FileCache {
     /// For reading the package in `dir` (a real path) before a build has a
     /// root: messages show paths relative to the directory above it
     /// (`orders/package.haus`, see [`given`]).
-    pub(crate) fn of_package(dir: &Path) -> FileCache {
-        FileCache { root: dir.parent().map(Path::to_owned), ..FileCache::default() }
+    pub(crate) fn set_package(&mut self, dir: &Path) {
+        self.root = dir.parent().map(Path::to_owned);
     }
 
     /// A path, for a message: relative to the build's root if it is known
@@ -347,20 +403,65 @@ impl FileCache {
         Ok(source)
     }
 
-    /// The names the directory at `dir` lists; None if it can't be listed, or not to the end.
+    /// The names the directory at `dir` lists; None if it can't be listed, or
+    /// not to the end. An error when the build has listed too many entries.
     #[cfg(unix)]
-    fn list(&mut self, dir: &Path) -> Option<Rc<Names>> {
-        handle::list(&handle::open_dir(dir).ok()?, self)
+    fn list(&mut self, dir: &Path) -> Result<Option<Rc<Names>>, Together> {
+        match handle::open_dir(dir) {
+            Ok(dir) => handle::list(&dir, self),
+            Err(_) => Ok(None),
+        }
     }
 
-    /// The names the directory at `dir` lists; None if it can't be listed, or not to the end.
+    /// The names the directory at `dir` lists; None if it can't be listed, or
+    /// not to the end. An error when the build has listed too many entries.
     #[cfg(not(unix))]
-    fn list(&mut self, dir: &Path) -> Option<Rc<Names>> {
+    fn list(&mut self, dir: &Path) -> Result<Option<Rc<Names>>, Together> {
         if let Some(names) = self.listings.get(dir) {
-            return Some(names.clone());
+            return Ok(Some(names.clone()));
         }
-        let names: Names = fs::read_dir(dir).ok()?.map(|e| e.map(|e| e.file_name()).ok()).collect::<Option<_>>()?;
-        Some(self.listings.entry(dir.to_owned()).or_insert(Rc::new(names)).clone())
+        let Ok(entries) = fs::read_dir(dir) else { return Ok(None) };
+        let read: Option<Names> = entries.take(self.left.entries + 1).map(|e| Some(e.ok()?.file_name())).collect();
+        read.map(|names| self.keep_names(dir.to_owned(), names)).transpose()
+    }
+
+    /// Keeps the names that the directory `id` lists, read at most to one
+    /// more than the build may still list.
+    fn keep_names(&mut self, id: DirId, names: Names) -> Result<Rc<Names>, Together> {
+        self.left.entries = self.left.entries.checked_sub(names.len()).ok_or(Together::Entries)?;
+        let names = Rc::new(names);
+        self.listings.insert(id, names.clone());
+        Ok(names)
+    }
+
+    /// Whether the directory `dir` lists `name`, byte for byte ([`listed`]).
+    fn lists(&mut self, dir: &Path, name: &OsStr) -> Result<bool, Together> {
+        Ok(self.list(dir)?.is_some_and(|names| names.contains(name)))
+    }
+
+    /// [`has_manifest`], the directory listed once for the build.
+    pub(crate) fn has_manifest(&mut self, dir: &Path) -> Result<bool> {
+        match dir.join(MANIFEST).symlink_metadata().and_then(|_| dir.canonicalize()) {
+            Ok(real) => self.lists(&real, MANIFEST.as_ref()).map_err(Together::error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Counts a text given as a value, `bytes` long and known by `path`, once.
+    pub(crate) fn count_given(&mut self, path: &Path, bytes: usize) -> Result<()> {
+        if self.given.insert(path.to_owned()) {
+            let bytes = bytes as u64;
+            self.left.texts = self.left.texts.checked_sub(bytes).ok_or_else(|| Together::Texts(bytes).error())?;
+        }
+        Ok(())
+    }
+
+    /// Keeps what was read of the file at `path`, and counts it.
+    fn keep(&mut self, path: PathBuf, opened: &Opened) {
+        if let Opened::Read(bytes) = opened {
+            self.left.texts = self.left.texts.saturating_sub(bytes.len() as u64);
+        }
+        self.opened.insert(path, opened.clone());
     }
 
     pub(crate) fn open(&mut self, path: &Path, kind: Kind) -> Opened {
@@ -369,8 +470,15 @@ impl FileCache {
 
     /// The file at `path`, read as `kind` says, and the path it is cached by.
     fn opened_at(&mut self, path: &Path, kind: Kind) -> (PathBuf, Opened) {
-        if unlisted(path, kind, |dir, name| self.list(dir).is_some_and(|names| names.contains(name))) {
-            return (path.to_owned(), Opened::Missing);
+        let mut over = None;
+        let lists = |dir: &Path, name: &OsStr| {
+            self.lists(dir, name).unwrap_or_else(|together| {
+                over = Some(together);
+                false
+            })
+        };
+        if unlisted(path, kind, lists) {
+            return (path.to_owned(), over.map_or(Opened::Missing, Opened::TooMany));
         }
         // Never through a link at its last name (checked again on the opened file).
         match fs::symlink_metadata(path) {
@@ -379,8 +487,15 @@ impl FileCache {
             _ => {}
         }
         let key = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        let opened = self.opened.entry(key.clone()).or_insert_with(|| read(path, MAX_READ));
-        (key, within(opened.clone(), kind))
+        let opened = match self.opened.get(&key) {
+            Some(opened) => opened.clone(),
+            None => {
+                let opened = read(path, MAX_READ, self.left.texts);
+                self.keep(key.clone(), &opened);
+                opened
+            }
+        };
+        (key, within(opened, kind))
     }
 
     /// A package's `package.json`: None if there is none, JSON `null` if it
@@ -394,6 +509,7 @@ impl FileCache {
                 Err(Error::new(ErrorCode::PackagePath, reason))
             }
             Opened::TooLarge(size) => Err(too_large(&self.shown(path), size)),
+            Opened::TooMany(together) => Err(together.error()),
             Opened::Failed(e) => Err(not_found(format!("{}: {e}", self.shown(path)))),
             Opened::Read(bytes) => {
                 let json = self.json.entry(key).or_insert_with(|| {
@@ -403,6 +519,19 @@ impl FileCache {
                 Ok(Some(json.clone()))
             }
         }
+    }
+
+    /// The bytes of the manifest and the schema of the package in `dir` (a
+    /// real path); None if one can't be read.
+    pub(crate) fn package_bytes(&mut self, dir: &Path) -> Result<Option<[Rc<[u8]>; 2]>> {
+        let mut read = |name: &str, kind: Kind| match self.open(&dir.join(name), kind) {
+            Opened::Read(bytes) => Ok(Some(bytes)),
+            Opened::TooMany(together) => Err(together.error()),
+            _ => Ok(None),
+        };
+        let manifest = read(MANIFEST, Kind::Manifest)?;
+        let schema = read(SCHEMA, Kind::PackageSchema)?;
+        Ok(manifest.zip(schema).map(|(m, s)| [m, s]))
     }
 
     /// The manifest of the package in `dir` (a real path), and its text.
@@ -426,9 +555,9 @@ impl FileCache {
         let opened = match self.opened.get(path) {
             Some(opened) => opened.clone(),
             None => {
-                let opened = last.read(path, MAX_READ);
+                let opened = last.read(path, MAX_READ, self.left.texts);
                 if matches!(opened, Opened::Read(_)) {
-                    self.opened.insert(path.to_owned(), opened.clone());
+                    self.keep(path.to_owned(), &opened);
                 }
                 opened
             }
@@ -455,6 +584,7 @@ impl FileCache {
             }
             Opened::NotRegular => Err(not_found(format!("{} is not a regular file; it is not read", self.shown(path)))),
             Opened::TooLarge(size) => Err(too_large(&self.shown(path), size)),
+            Opened::TooMany(together) => Err(together.error()),
             Opened::Failed(e) => Err(not_found(format!("{}: {e}", self.shown(path)))),
         }
     }
@@ -504,6 +634,7 @@ pub(crate) fn manifest(shown_dir: &str, opened: Opened) -> Result<(Manifest, Str
             Err(Error::new(ErrorCode::PackagePath, reason))
         }
         Opened::TooLarge(size) => Err(invalid(format!("the manifest has {size} bytes, more than 64 KiB"))),
+        Opened::TooMany(together) => Err(together.error()),
         Opened::Failed(e) => Err(Error::at(&path, ErrorCode::ImportNotFound, e)),
     }
 }
@@ -555,7 +686,7 @@ pub(crate) fn package(
 fn locate(packages: &dyn Locator, name: &str, from: Option<&Path>, files: &mut FileCache) -> Result<Source> {
     let location = packages.locate_in(name, from, files)?;
     if let Some(value) = &location.value {
-        return value_package(&location.dir, name, value);
+        return value_package(&location.dir, name, value, files);
     }
     let source = open_package(&location.dir, name, location.version.as_deref(), files)?;
     if let Some(copy) = &location.same_as {
@@ -568,11 +699,19 @@ fn locate(packages: &dyn Locator, name: &str, from: Option<&Path>, files: &mut F
     Ok(source)
 }
 
-/// The package given as the value `value`, known by `dir`: nothing is read.
-fn value_package(dir: &Path, name: &str, value: &crate::sources::PackageText) -> Result<Source> {
+/// The package given as the value `value`, known by `dir`: nothing is read,
+/// but its texts count, unless they are built in.
+fn value_package(dir: &Path, name: &str, value: &PackageText, files: &mut FileCache) -> Result<Source> {
+    if !OFFICIAL.iter().any(|(_, manifest, schema)| *manifest == value.manifest && *schema == value.schema) {
+        files.count_given(dir, value.manifest.len() + value.schema.len())?;
+    }
     let manifest = Manifest::parse(&value.manifest).map_err(|reason| Error::new(ErrorCode::PackageManifest, reason))?;
     if manifest.name != name {
-        return Err(not_found(format!("the package given names itself {}, not {name}", quote(&manifest.name))));
+        return Err(not_found(format!(
+            "the package given names itself {}, not {}",
+            quote(&manifest.name),
+            quote(name)
+        )));
     }
     let found = Found { manifest, dir: dir.to_owned(), manifest_text: value.manifest.clone() };
     Ok(Source { path: dir.join(SCHEMA), text: value.schema.as_str().into(), package: Some(Rc::new(found)) })
@@ -583,12 +722,16 @@ fn open_package(dir: &Path, name: &str, version: Option<&str>, files: &mut FileC
     let dir = dir.canonicalize().map_err(|e| not_found(format!("{}: {e}", files.shown(dir))))?;
     let (manifest, manifest_text) = files.manifest(&dir)?;
     if manifest.name != name {
-        let reason =
-            format!("{} names the package {}, not {name}", files.shown(&dir.join(MANIFEST)), quote(&manifest.name));
+        let reason = format!(
+            "{} names the package {}, not {}",
+            files.shown(&dir.join(MANIFEST)),
+            quote(&manifest.name),
+            quote(name)
+        );
         return Err(not_found(reason));
     }
     if let Some(version) = version.filter(|v| *v != manifest.version) {
-        let says = quote(&manifest.version);
+        let (name, says) = (quote(name), quote(&manifest.version));
         let reason = match is_semver(version) {
             true => format!(
                 "the package.haus of {name} says version {says}, its package manager {} ({})",
@@ -605,8 +748,9 @@ fn open_package(dir: &Path, name: &str, version: Option<&str>, files: &mut FileC
     }
     let path = dir.join(SCHEMA);
     let shown_dir = files.shown(&dir);
-    let text = files
-        .schema(&path, Kind::PackageSchema, || format!("{name} has no {SCHEMA} next to its manifest ({shown_dir})"))?;
+    let text = files.schema(&path, Kind::PackageSchema, || {
+        format!("{} has no {SCHEMA} next to its manifest ({shown_dir})", quote(name))
+    })?;
     Ok(Source { path, text, package: Some(Rc::new(Found { manifest, dir, manifest_text })) })
 }
 
@@ -639,7 +783,7 @@ pub(crate) fn file(module: &str, from: Option<&Path>, package: Option<&str>, fil
     };
     // A package is one file: its schema imports other packages by name (spec §13.3).
     if let Some(name) = package {
-        let reason = format!("the schema of {name} can't import files, only packages by name");
+        let reason = format!("the schema of {} can't import files, only packages by name", quote(name));
         return Err(Error::new(ErrorCode::PackagePath, reason));
     }
     files.once(from.parent(), module, |files| walk_to(module, from, files))
@@ -664,13 +808,13 @@ fn walk_to(module: &str, from: &Path, files: &mut FileCache) -> Result<Source> {
         let target = format!("{}{EXTENSION}", names[up..].join("/"));
         let path = match (&root, start) {
             (Some(root), Some(start)) => shown(&relative(root, start).join(&target)),
-            _ => quote(module),
+            _ => quote_module(module),
         };
         let reason = format!("{path} is above the build's root; nothing there is looked at");
         return Err(Error::new(ErrorCode::ImportOutsideRoot, reason).with_hint(ROOT_HINT));
     }
     let Some(start) = start else {
-        return Err(not_found(format!("file not found: {}", quote(module))));
+        return Err(not_found(format!("file not found: {}", quote_module(module))));
     };
     let mut down: Vec<String> = names[up..].iter().map(|n| (*n).to_owned()).collect();
     if let Some(last) = down.last_mut() {
@@ -747,7 +891,7 @@ mod walked {
 /// followed: opening it in its parent's handle fails.
 #[cfg(unix)]
 mod handle {
-    use super::{FileCache, Names, Opened, walked};
+    use super::{FileCache, Names, Opened, Together, walked};
     use crate::Result;
     use std::ffi::{CStr, CString, OsStr, OsString};
     use std::fs::{File, Metadata};
@@ -767,15 +911,16 @@ mod handle {
     }
 
     impl Last {
-        /// Reads it: a regular file, the one checked, of at most `limit` bytes.
-        pub(crate) fn read(self, path: &Path, limit: u64) -> Opened {
+        /// Reads it: a regular file, the one checked, of at most `limit`
+        /// bytes; `left` are those the build may still read.
+        pub(crate) fn read(self, path: &Path, limit: u64, left: u64) -> Opened {
             #[cfg(test)]
             super::tests::OPENED.with(|o| o.borrow_mut().push(path.to_owned()));
             #[cfg(not(test))]
             let _ = path;
             match self {
                 Last::File(file, id) => super::regular(file, |meta: &Metadata| (meta.dev(), meta.ino()) == id)
-                    .map_or_else(|why| why, |file| super::read_opened(file, limit)),
+                    .map_or_else(|why| why, |file| super::read_opened(file, limit, left)),
                 Last::Not(opened) => opened,
             }
         }
@@ -871,19 +1016,18 @@ mod handle {
     }
 
     /// The names the directory `dir` lists, read once for a build, through
-    /// its handle; None if it can't be listed, or not to the end.
-    pub(super) fn list(dir: &OwnedFd, files: &mut FileCache) -> Option<Rc<Names>> {
-        let id = id(&stat_at(dir, OsStr::new(".")).ok()?);
-        if let Some(names) = files.listings.get(&id) {
-            return Some(names.clone());
+    /// its handle; None if it can't be listed, or not to the end. An error
+    /// when the build has listed too many entries.
+    pub(super) fn list(dir: &OwnedFd, files: &mut FileCache) -> Result<Option<Rc<Names>>, Together> {
+        let Ok(st) = stat_at(dir, OsStr::new(".")) else { return Ok(None) };
+        if let Some(names) = files.listings.get(&id(&st)) {
+            return Ok(Some(names.clone()));
         }
-        let names = Rc::new(read_names(dir)?);
-        files.listings.insert(id, names.clone());
-        Some(names)
+        read_names(dir, files.left.entries + 1).map(|names| files.keep_names(id(&st), names)).transpose()
     }
 
-    /// [`list`], read from the directory.
-    fn read_names(dir: &OwnedFd) -> Option<Names> {
+    /// [`list`], read from the directory: at most the first `most` names.
+    fn read_names(dir: &OwnedFd, most: usize) -> Option<Names> {
         #[cfg(test)]
         super::tests::LISTED.with(|n| n.set(n.get() + 1));
         // A handle of its own, at the start of the directory, which the stream takes.
@@ -897,6 +1041,9 @@ mod handle {
         }
         let mut names = Names::new();
         let complete = loop {
+            if names.len() == most {
+                break true;
+            }
             let cleared = clear_errno();
             // SAFETY: `stream` is an open directory stream, used by this thread only.
             let entry = unsafe { libc::readdir(stream) };
@@ -907,7 +1054,10 @@ mod handle {
             // SAFETY: the `d_name` of an entry `readdir` returned is a NUL-terminated
             // string, valid until the next call on the stream.
             let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
-            names.insert(OsString::from_vec(name.to_bytes().to_vec()));
+            // The directory itself and the one above it are no entries.
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                names.insert(OsString::from_vec(name.to_bytes().to_vec()));
+            }
         };
         // SAFETY: the stream is open, and closed once (which closes `own`).
         unsafe { libc::closedir(stream) };
@@ -922,7 +1072,7 @@ mod handle {
         let mut handle = open_dir(dir).map_err(|e| walked::failed(files, &wanted, e))?;
         let mut at = dir.to_owned();
         for (i, name) in names.iter().enumerate() {
-            let Some(listed) = list(&handle, files) else {
+            let Some(listed) = list(&handle, files).map_err(Together::error)? else {
                 return Err(walked::unlistable(files, &wanted, &at));
             };
             if !listed.contains(OsStr::new(name)) {
@@ -1009,7 +1159,7 @@ fn walk(dir: &Path, names: &[String], files: &mut FileCache) -> Result<PathBuf> 
     let wanted = names.iter().fold(dir.to_owned(), |path, name| path.join(name));
     let mut at = dir.to_owned();
     for (i, name) in names.iter().enumerate() {
-        let Some(listed) = files.list(&at) else {
+        let Some(listed) = files.list(&at).map_err(Together::error)? else {
             return Err(walked::unlistable(files, &wanted, &at));
         };
         if !listed.contains(OsStr::new(name)) {
@@ -1034,7 +1184,7 @@ fn walk(dir: &Path, names: &[String], files: &mut FileCache) -> Result<PathBuf> 
 /// fails (`import-not-found`), never passes as one outside a package.
 fn in_package(path: &Path, root: Option<&Path>, files: &mut FileCache) -> Result<()> {
     for dir in path.ancestors().skip(1).take_while(|d| root.is_none_or(|root| d.starts_with(root))) {
-        let Some(names) = files.list(dir) else {
+        let Some(names) = files.list(dir).map_err(Together::error)? else {
             return Err(not_found(format!(
                 "whether {} is a package's directory can't be checked (it can't be listed); it is not read",
                 files.shown(dir)
@@ -1059,11 +1209,12 @@ pub(crate) fn root_path(path: &Path) -> Result<PathBuf> {
 /// The text of the root schema file `path`, whose real path is `real`
 /// ([`root_path`]). A package's `schema.haus` is read as one.
 pub(crate) fn read_root(path: &Path, real: &Path, files: &mut FileCache) -> Result<Rc<str>> {
-    let kind = match is_package_schema(real) {
+    let named = |e: Error| e.in_file(path);
+    let kind = match in_package_dir(real, files).map_err(named)? {
         true => Kind::PackageSchema,
         false => Kind::Schema,
     };
-    files.schema(real, kind, || format!("file not found: {}", shown(path))).map_err(|e| e.in_file(path))
+    files.schema(real, kind, || format!("file not found: {}", shown(path))).map_err(named)
 }
 
 /// The build's root (spec §13.3, "The root") for the entry file whose real
@@ -1097,12 +1248,21 @@ pub(crate) fn is_package_schema(path: &Path) -> bool {
     path.file_name() == Some(SCHEMA.as_ref()) && path.parent().is_some_and(has_manifest)
 }
 
+/// [`is_package_schema`], its directory listed once for the build.
+fn in_package_dir(path: &Path, files: &mut FileCache) -> Result<bool> {
+    match path.parent().filter(|_| path.file_name() == Some(SCHEMA.as_ref())) {
+        Some(dir) => files.has_manifest(dir),
+        None => Ok(false),
+    }
+}
+
 /// The package whose `schema.haus` is the file at `path` (a real path), if
 /// it is one, with its manifest checked.
 pub(crate) fn package_of(path: &Path, files: &mut FileCache) -> Result<Option<Found>> {
-    let Some(dir) = path.parent().filter(|_| is_package_schema(path)) else {
+    if !in_package_dir(path, files)? {
         return Ok(None);
-    };
+    }
+    let dir = path.parent().unwrap_or(path);
     let (manifest, manifest_text) = files.manifest(dir)?;
     Ok(Some(Found { manifest, dir: dir.to_owned(), manifest_text }))
 }
@@ -1221,6 +1381,95 @@ pub(crate) mod tests {
         };
         assert_eq!(counted(&|| drop(Schema::load(&entry, &NoImports).unwrap())), (3, 2));
         assert_eq!(counted(&|| drop(Sources::read(&entry).unwrap())), (3, 2));
+    }
+
+    /// The files of a build have at most 16 MiB together, whether they are
+    /// read or given: the one over it isn't read.
+    #[test]
+    fn the_texts_of_a_build_are_limited_together() {
+        use crate::{Explicit, NoImports, Package, Schema, Sources, read_folder};
+        use std::fs;
+        let code = |e: crate::Error| e.code().unwrap().as_str();
+        let import = |i: usize| format!("import ./f{i} (T{i})\n");
+        // Each file of exactly 1 MiB, the entry file too.
+        let padded = |text: String| text.clone() + &" ".repeat((1 << 20) - text.len());
+        let file = |i: usize| padded(format!("type T{i} = Int"));
+        let entry = |n: usize| (0..n).map(import).chain(["type A = T0".to_owned()]).collect::<String>();
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..20 {
+            fs::write(dir.path().join(format!("f{i}.schema.haus")), file(i)).unwrap();
+        }
+        let path = dir.path().join("a.schema.haus");
+        for (files, ok) in [(15, true), (16, false), (20, false)] {
+            fs::write(&path, padded(entry(files))).unwrap();
+            OPENED.with(|o| o.borrow_mut().clear());
+            let loaded = Schema::load(&path, &NoImports).map(drop).map_err(code);
+            // Up to the first file over the limit, which is opened to see its size.
+            assert_eq!(OPENED.with(|o| o.borrow().len()), files.min(16) + 1, "{files}");
+            let read = Sources::read(&path).map_err(code);
+            let given = (0..files).map(|i| (format!("f{i}.schema.haus"), file(i)));
+            let given = given.chain([("a.schema.haus".to_owned(), padded(entry(files)))]);
+            let made = Schema::compile(&Sources::make("a.schema.haus", given).unwrap()).map(drop).map_err(code);
+            let want = if ok { Ok(()) } else { Err("too-many-files") };
+            assert_eq!((loaded, made), (want, want), "{files}");
+            assert_eq!(read.and_then(|sources| Schema::compile(&sources).map(drop).map_err(code)), want, "{files}");
+        }
+        let long = " ".repeat(super::MAX_TEXTS as usize);
+        assert_eq!(
+            Schema::parse(&(long.clone() + "\n")).unwrap_err().code().map(|c| c.as_str()),
+            Some("too-many-files")
+        );
+
+        // Packages, as values and in a folder: their manifests count, too.
+        let folder = dir.path().join("packages");
+        let manifest = |i: usize| format!("{{ name: \"@a/p{i}\", version: \"1.0.0\" }}");
+        let imports = |n: usize| (0..n).map(|i| format!("import @a/p{i} (T{i})\n")).collect::<String>() + "type A = T0";
+        for i in 0..16 {
+            let package = folder.join(format!("p{i}"));
+            fs::create_dir_all(&package).unwrap();
+            fs::write(package.join("package.haus"), manifest(i)).unwrap();
+            fs::write(package.join("schema.haus"), file(i)).unwrap();
+            let values = (0..=i).map(|i| Package::make(&manifest(i), &file(i)).unwrap());
+            let sources = Sources::make("a.schema.haus", [("a.schema.haus", imports(i + 1))]).unwrap();
+            let made = Schema::compile(&sources.with_packages(values).unwrap()).map(drop).map_err(code);
+            let given = Explicit::new().folder(&folder).unwrap();
+            fs::write(&path, imports(i + 1)).unwrap();
+            let loaded = Schema::load(&path, &given).map(drop).map_err(code);
+            let want = if i < 15 { Ok(()) } else { Err("too-many-files") };
+            assert_eq!((made, loaded), (want, want), "{i}");
+            assert_eq!(read_folder(&folder).map(drop).map_err(code), want, "{i}");
+        }
+    }
+
+    /// Too many entries in the directories that imports are looked up in:
+    /// an error, before the names are looked at; the limit itself is no error.
+    #[test]
+    fn the_entries_of_the_directories_listed_are_limited_together() {
+        use super::{FileCache, Left, file};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("sub/x.schema.haus"), "type X = Int").unwrap();
+        for i in 0..7 {
+            fs::write(root.join(format!("{i}")), "").unwrap();
+        }
+        // Eight entries in the root, one in `sub`.
+        let read = |entries: usize| {
+            let mut files = FileCache { left: Left { entries, ..Left::default() }, ..FileCache::new() };
+            files.set_root(root.clone());
+            let from = root.join("a.schema.haus");
+            // Twice: each directory is counted once.
+            let first = file("./sub/x", Some(&from), None, &mut files).map(drop);
+            first.and_then(|()| file("./y", Some(&from), None, &mut files).map(drop))
+        };
+        let code = |entries: usize| read(entries).unwrap_err().code().unwrap().as_str();
+        assert_eq!((code(7), code(8), code(0)), ("too-many-files", "too-many-files", "too-many-files"));
+        assert_eq!(code(9), "import-not-found");
+        // The packages of a folder.
+        let mut files = FileCache { left: Left { entries: 1, ..Left::default() }, ..FileCache::new() };
+        fs::write(root.join("sub/package.haus"), "").unwrap();
+        assert_eq!(files.has_manifest(&root.join("sub")).unwrap_err().code().unwrap().as_str(), "too-many-files");
     }
 
     /// Loads `app/a.schema.haus`, which imports `./sub/x`, with `swap` run

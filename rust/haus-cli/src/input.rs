@@ -87,7 +87,7 @@ fn read_opened(mut file: File) -> io::Result<Vec<u8>> {
 pub fn read_small(path: &Path) -> io::Result<Option<String>> {
     match haus_schema::read_regular(path, MAX_FILE) {
         Opened::Read(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Opened::TooLarge(_) => Ok(None),
+        Opened::TooLarge(_) | Opened::TooMany(_) => Ok(None),
         Opened::Missing => Err(io::ErrorKind::NotFound.into()),
         Opened::NotRegular => Err(io::Error::other("not a regular file")),
         Opened::Failed(e) => Err(io::Error::other(e)),
