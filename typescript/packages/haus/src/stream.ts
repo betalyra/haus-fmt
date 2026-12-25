@@ -247,7 +247,10 @@ export class ItemStreamReader<T> {
             if (!has(1)) return
             if (this.buf[this.i + 1] !== "\n") this.endEarly()
           } else if (c === "\n") this.mode = "block"
-          else if (c !== " " && c !== "\t") this.endEarly()
+          else if (c !== " " && c !== "\t") {
+            if (c >= "\ud800" && c <= "\udbff" && !has(1)) return // the other half of the character is to come
+            this.endEarly()
+          }
           this.i++
           continue
 
@@ -312,7 +315,7 @@ export class ItemStreamReader<T> {
 
   /** The scan stops at the character at `i`: the item ends there, and has an error, which the parser words. */
   private endEarly(): never {
-    const text = this.scanned(this.i + 1)
+    const text = this.scanned(this.i + (this.buf.codePointAt(this.i)! > 0xffff ? 2 : 1))
     checkWellFormed(text, this.origin)
     new Parser(text, this.origin, this.limits).parseSingle()
     const p = locate(text, text.length - 1, this.origin)

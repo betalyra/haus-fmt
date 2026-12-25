@@ -73,6 +73,7 @@
 { text: x"312c2022c0af222c20322c", maxValueLength: 64, result: Err("invalid-utf8"), before: [1] }, // `1, "<C0><AF>", 2,`: an overlong form
 // where an item ends early, without a comma
 { text: "1, \"\"\"a\", 2,", maxValueLength: 64, result: Err("block-string-opening"), before: [1], line: 1, column: 7 },
+{ text: "1, \"\"\"\u{1F600}\", 2,", maxValueLength: 64, result: Err("block-string-opening"), before: [1], line: 1, column: 7 }, // a character of two UTF-16 units
 { text: "1, [2}, 3,", maxValueLength: 64, result: Err("unexpected-closer"), before: [1], line: 1, column: 6 },
 { text: x"312c205b327dff", maxValueLength: 64, result: Err("unexpected-closer"), before: [1], line: 1, column: 6 }, // `1, [2}<FF>`: the item ended before the invalid byte
 { text: x"222222ff", maxValueLength: 64, result: Err("invalid-utf8"), before: [] }, // `"""<FF>`: an invalid byte is no character, and ends no item
