@@ -33,7 +33,9 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyList, PyString, PyTuple, PyType};
 use std::collections::HashMap;
+use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::ptr;
+use std::sync::Arc;
 
 // ── the host classes ─────────────────────────────────────────
 
@@ -109,28 +111,87 @@ pub(crate) fn setup(m: &Model, classes: [&Bound<'_, PyType>; 5]) -> PyResult<()>
 
 // ── the plan ─────────────────────────────────────────────────
 
-/// Names (record keys, tags) to their index: a scan for a few, a map for more.
-struct Names {
-    keys: Vec<Box<str>>,
-    map: Option<HashMap<Box<str>, usize>>,
+/// A name and its hash, made once: the members that spreads copy share it, however long it is (spec §14,
+/// "The work of loading").
+#[derive(Clone)]
+struct Name {
+    text: Arc<str>,
+    hash: u64,
 }
 
-impl Names {
-    fn new(keys: Vec<Box<str>>) -> Names {
+/// The names of a plan as they are read, by the Python string that the copies share (which the plan's list keeps).
+struct Reader {
+    state: RandomState,
+    known: HashMap<*mut ffi::PyObject, Name>,
+}
+
+impl Reader {
+    fn name(&mut self, s: &Bound<'_, PyString>) -> PyResult<Name> {
+        if let Some(name) = self.known.get(&s.as_ptr()) {
+            return Ok(name.clone());
+        }
+        let text: Arc<str> = s.to_str()?.into();
+        let hash = self.state.hash_one(&*text);
+        let name = Name { text, hash };
+        self.known.insert(s.as_ptr(), name.clone());
+        Ok(name)
+    }
+
+    fn names(&self, keys: Vec<Name>) -> Names {
         let map = (keys.len() > 8).then(|| {
-            keys.iter()
-                .enumerate()
-                .map(|(i, k)| (k.clone(), i))
-                .collect()
+            let mut map = Places::with_capacity_and_hasher(keys.len(), Default::default());
+            for (i, k) in keys.iter().enumerate() {
+                let mut at = k.hash;
+                while map.contains_key(&at) {
+                    at = at.wrapping_add(1);
+                }
+                map.insert(at, i);
+            }
+            (self.state.clone(), map)
         });
         Names { keys, map }
     }
+}
 
+/// The hasher of a map whose keys are hashes already, seeded at random.
+#[derive(Default)]
+struct Hashed(u64);
+
+impl Hasher for Hashed {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("a key is a u64")
+    }
+    fn write_u64(&mut self, hash: u64) {
+        self.0 = hash;
+    }
+}
+
+/// The index of each name, by its hash.
+type Places = HashMap<u64, usize, BuildHasherDefault<Hashed>>;
+
+/// Names (record keys, tags) to their index: a scan for a few, a map for more, from a name's hash, or the next number
+/// that is free where two have the same.
+struct Names {
+    keys: Vec<Name>,
+    map: Option<(RandomState, Places)>,
+}
+
+impl Names {
     #[inline]
     fn find(&self, k: &str) -> Option<usize> {
-        match &self.map {
-            Some(map) => map.get(k).copied(),
-            None => self.keys.iter().position(|x| &**x == k),
+        let Some((state, map)) = &self.map else {
+            return self.keys.iter().position(|x| &*x.text == k);
+        };
+        let mut at = state.hash_one(k);
+        loop {
+            let i = *map.get(&at)?;
+            if &*self.keys[i].text == k {
+                return Some(i);
+            }
+            at = at.wrapping_add(1);
         }
     }
 }
@@ -153,7 +214,8 @@ enum Payload {
     Unit,
     /// A record case: the index of its record's node.
     Record(usize),
-    Args(Vec<usize>),
+    /// One list for all the copies of a case that spreads make.
+    Args(Arc<[usize]>),
 }
 
 struct Case {
@@ -224,6 +286,12 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
         return Ok(None);
     }
     let mut out = Vec::with_capacity(n);
+    // Copies of a case share one tuple of arguments, which `nodes` keeps: read once (spec §14, "The work of loading").
+    let mut lists: HashMap<*mut ffi::PyObject, Arc<[usize]>> = HashMap::new();
+    let mut reader = Reader {
+        state: RandomState::new(),
+        known: HashMap::new(),
+    };
     for item in nodes.iter() {
         let t = item.cast::<PyTuple>()?;
         let kind: String = t.get_item(0)?.extract()?;
@@ -271,7 +339,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                 for f in t.get_item(2)?.cast::<PyTuple>()?.iter() {
                     let f = f.cast::<PyTuple>()?;
                     let key = f.get_item(0)?.cast_into::<PyString>()?;
-                    keys.push(Box::<str>::from(key.to_str()?));
+                    keys.push(reader.name(&key)?);
                     fields.push(Field {
                         key: key.unbind(),
                         node: index(&f.get_item(1)?, n)?,
@@ -283,7 +351,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                     closed,
                     fields,
                     required,
-                    names: Names::new(keys),
+                    names: reader.names(keys),
                 })
             }
             "variant" => {
@@ -293,18 +361,26 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                 for c in t.get_item(2)?.cast::<PyTuple>()?.iter() {
                     let c = c.cast::<PyTuple>()?;
                     let tag = c.get_item(0)?.cast_into::<PyString>()?;
-                    tags.push(Box::<str>::from(tag.to_str()?));
+                    tags.push(reader.name(&tag)?);
                     let kind: u8 = c.get_item(1)?.extract()?;
                     let payload = match kind {
                         0 => Payload::Unit,
                         1 => Payload::Record(index(&c.get_item(2)?, n)?),
-                        _ => Payload::Args(
-                            c.get_item(2)?
-                                .cast::<PyTuple>()?
-                                .iter()
-                                .map(|i| index(&i, n))
-                                .collect::<PyResult<_>>()?,
-                        ),
+                        _ => {
+                            let args = c.get_item(2)?;
+                            Payload::Args(match lists.get(&args.as_ptr()) {
+                                Some(list) => Arc::clone(list),
+                                None => {
+                                    let list = args
+                                        .cast::<PyTuple>()?
+                                        .iter()
+                                        .map(|i| index(&i, n))
+                                        .collect::<PyResult<Arc<[usize]>>>()?;
+                                    lists.insert(args.as_ptr(), Arc::clone(&list));
+                                    list
+                                }
+                            })
+                        }
                     };
                     cases.push(Case {
                         tag: tag.unbind(),
@@ -314,7 +390,7 @@ pub(crate) fn plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<Plan>> {
                 Node::Variant {
                     open,
                     cases,
-                    tags: Names::new(tags),
+                    tags: reader.names(tags),
                 }
             }
             _ => return Ok(None),

@@ -132,6 +132,20 @@ const AB = 'chars c = "a" | "b"\n'
 /** `open` and `close` around `inner`, n deep. */
 const nested = (n: number, open: string, close: string, inner: string): string => open.repeat(n) + inner + close.repeat(n)
 
+/**
+ * A case of n arguments that n variants copy, each the type of a field, and a value that takes another case of each.
+ * The `Secret` is for bindings that look for what holds one only in a schema with one.
+ */
+const copied = (n: number): Input => ({
+  schema: `type V = < A ${rep(n, () => "Int", " ")} >\n${rep(n, (i) => `type W${i} = < ...V | Z >\n`)}type Root = { s?: Secret Int, ${rep(n, (i) => `w${i}: W${i}`, ", ")} }\n`,
+  data: `{ ${rep(n, (i) => `w${i}: Z`, ", ")} }`,
+})
+/** The same for names: a tag and a key of 16·n characters each. */
+const longNames = (n: number): Input => ({
+  schema: `type V = < A${"a".repeat(16 * n)} >\ntype R = { k${"k".repeat(16 * n)}?: Int }\n${rep(n, (i) => `type W${i} = < ...V | Z { ...R } >\n`)}type Root = { s?: Secret Int, ${rep(n, (i) => `w${i}: W${i}`, ", ")} }\n`,
+  data: `{ ${rep(n, (i) => `w${i}: Z {}`, ", ")} }`,
+})
+
 /** A record of n optional fields, and 64·n records without one of them. */
 const sparse = (n: number): Input => ({ schema: `type R = { ${rep(n, (i) => `f${i}?: Int`, ", ")} }\ntype Root = Array R\n`, data: array(64 * n, () => "{}") })
 
@@ -179,6 +193,21 @@ export const CELLS: readonly Cell[] = [
     construct: "spread", shape: "fan", op: "schema-load", about: "n records spread one of n fields", sizes: [125, 4000, 16_000], refusable: true,
     gen: (n) => ({ schema: `type Big = { ${rep(n, (i) => `f${i}: Int`, ", ")} }\n${rep(n, (i) => `type A${i} = { ...Big, z${i}: Int }\n`)}` }),
   },
+  {
+    construct: "spread", shape: "fan", op: "schema-load", variant: "arguments", about: "n variants spread a case of n arguments, which each copy shares", sizes: [500, 16_000, 32_000], refusable: true,
+    gen: (n) => ({ schema: copied(n).schema }),
+  },
+  {
+    construct: "spread", shape: "fan", op: "schema-load", variant: "arguments-recursive", about: "the same, each variant also holding itself", sizes: [500, 16_000, 24_000], refusable: true,
+    gen: (n) => ({ schema: `type V = < A ${rep(n, () => "Int", " ")} >\n${rep(n, (i) => `type W${i} = < ...V | S W${i} >\n`)}` }),
+  },
+  { construct: "spread", shape: "fan", op: "decode", variant: "arguments", about: "a value of each of those variants", sizes: [500, 8000, 16_000], refusable: true, gen: copied },
+  { construct: "spread", shape: "fan", op: "all-errors", variant: "arguments", about: "the same value, checked", sizes: [500, 8000, 16_000], refusable: true, gen: copied },
+  { construct: "spread", shape: "fan", op: "json", variant: "arguments", about: "the same value, written as JSON", sizes: [500, 8000, 16_000], refusable: true, gen: copied },
+  { construct: "spread", shape: "fan", op: "schema-load", variant: "names", about: "n variants spread a tag and a key of 16·n characters, which each copy shares", sizes: [500, 8000, 11_000], refusable: true, gen: (n) => ({ schema: longNames(n).schema }) },
+  { construct: "spread", shape: "fan", op: "decode", variant: "names", about: "a value of each of those variants", sizes: [500, 8000, 11_000], refusable: true, gen: longNames },
+  { construct: "spread", shape: "fan", op: "all-errors", variant: "names", about: "the same value, checked", sizes: [500, 8000, 11_000], refusable: true, gen: longNames },
+  { construct: "spread", shape: "fan", op: "json", variant: "names", about: "the same value, written as JSON", sizes: [500, 8000, 11_000], refusable: true, gen: longNames },
   {
     construct: "spread", shape: "diamond", op: "schema-load", about: "R_i = { a: { ...R_(i-1) }, b: { ...R_(i-1) } }", sizes: [4, 128, 128],
     gen: (n) => ({ schema: `type R0 = { x: Int }\n${steps(n, (i, b) => `type R${i} = { a: { ...R${b} }, b: { ...R${b} } }\n`)}type Root = R${n}\n` }),
@@ -240,6 +269,10 @@ export const CELLS: readonly Cell[] = [
   {
     construct: "generic", shape: "fan", op: "schema-load", about: "a body of n fields at n arguments", sizes: [125, 4000, 8000], refusable: true,
     gen: (n) => ({ schema: `type G a = { ${rep(n, (i) => `f${i}: a`, ", ")} }\n${rep(n, (i) => `type T${i} = < X${i} >\n`)}type Root = { ${rep(n, (i) => `u${i}: G T${i}`, ", ")} }\n` }),
+  },
+  {
+    construct: "generic", shape: "fan", op: "schema-load", variant: "arguments", about: "n instances that each spread a case of n arguments", sizes: [500, 16_000, 24_000], refusable: true,
+    gen: (n) => ({ schema: `type V = < A ${rep(n, () => "Int", " ")} >\ntype G a = < ...V | B a >\n${rep(n, (i) => `type W${i} = G { x: Int }\n`)}` }),
   },
   {
     construct: "generic", shape: "wide", op: "schema-load", about: "one record with n instances of a small type", sizes: [500, 8000, 8000], refusable: true,

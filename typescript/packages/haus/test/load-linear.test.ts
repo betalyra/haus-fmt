@@ -25,6 +25,7 @@ describe("the work of loading", () => {
   it.each([
     ["40,000 definitions on one line", () => list(40_000, (i) => `type A${i} = Int`, " ")],
     ["8,000 spreads of a type at the end of 8,000 names", () => `type A0 = < X >\n` + list(8000, (i) => `type A${i + 1} = A${i}\n`) + list(8000, (i) => `type S${i} = < ...A8000 | Y >\n`)],
+    ["10,000 spreads of a case with 10,000 arguments", () => `type V = < A${" Int".repeat(10_000)} >\n` + list(10_000, (i) => `type S${i} = < ...V | B S${i} >\n`)],
     ["the length of a long literal in 2,500 rules", () => `fn n() = len("${"x".repeat(600_000)}")\n` + list(2500, (i) => ruled(`T${i}`, `n() > 0, s != "a"`))],
     ["a long part repeated no times, in a named pattern of 2,500 rules", () => `pattern p = {x: "1"} ("${"y".repeat(300_000)}")*0 where x == "1"\n` + list(2500, (i) => ruled(`T${i}`, "s is p"))],
     ["10,000 uses of a type with 100,000 attributes", () => `${"@a ".repeat(100_000)}type D = Int\ntype R = { ${list(10_000, (i) => `f${i}: D`, ", ")} }`],

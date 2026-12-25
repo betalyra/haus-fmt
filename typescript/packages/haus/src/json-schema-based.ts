@@ -333,19 +333,23 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
   return guardStack(() => write(type, value, place, 0, 0), encodeTooDeep(place.path()), () => isContainer(value))
 }
 
+/** A JSON form, or those of a case's arguments: the copies of a case share that list, which is looked at once. */
+type JsonNode = JsonType | readonly JsonType[]
+const isJsonList = (t: JsonNode): t is readonly JsonType[] => Array.isArray(t)
 /** The types in a JSON form, directly. */
-const partsOf = (t: JsonType): readonly JsonType[] => {
+const partsOf = (t: JsonNode): readonly JsonNode[] => {
+  if (isJsonList(t)) return t
   switch (t.kind) {
     case "secret": case "array": case "maybe": return [t.item]
     case "map": return [t.value]
     case "tuple": return t.rest === undefined ? t.items : [...t.items, t.rest]
     case "record": return [...t.fields.values()]
-    case "variant": return [...t.cases.values()].flatMap((c) => (c.kind === "unit" ? [] : c.kind === "record" ? [c.record] : c.items))
+    case "variant": return [...t.cases.values()].flatMap((c): readonly JsonNode[] => (c.kind === "unit" ? [] : [c.kind === "record" ? c.record : c.items]))
     case "lazy": return [t.get()]
     default: return []
   }
 }
-const holdsSecret = reaching<JsonType>((t) => t.kind === "secret", partsOf)
+const holdsSecret = reaching<JsonNode>((t) => !isJsonList(t) && t.kind === "secret", partsOf)
 const kindOfJson = (j: Json): string =>
   j === null ? "null" : typeof j === "string" ? "a string" : typeof j === "boolean" ? "a boolean" : j instanceof JsonNumber ? "a number" : Array.isArray(j) ? "an array" : "an object"
 

@@ -602,7 +602,7 @@ class _Types:
         self.found: list[Instance] = []
         """Every instance, in the order they were found."""
         self.secrets: list[tuple[SecretType, Def]] = []
-        self.structs: list[RecordType | VariantType] = []
+        self.structs: list[_Struct] = []
         """Every record and variant built, each after those written inside it."""
 
     def number(self, key: _Key) -> _Key:
@@ -672,7 +672,7 @@ class _Types:
                         if isinstance(t, SecretType):
                             self.secrets.append((t, d))
                         elif isinstance(t, VariantType):
-                            self.structs.append(t)
+                            self.add_variant(t, t.cases)
                 case RecordNode():
                     t = self.record(n, [t for t, _ in take(len(n.fields))], scope)
                     key = (id(n), *(keys[i] for i in d.occurring.get(id(n), ())))
@@ -709,8 +709,14 @@ class _Types:
             else:
                 cases.append(m)
         t = VariantType(tuple(cases), open=not n.closed)
-        self.structs.append(t)
+        self.add_variant(t, own)
         return t
+
+    def add_variant(self, t: VariantType, own: Iterable[Case]) -> None:
+        """Lists a variant among the structures, after the arguments of its own cases: those of a copied case are
+        listed already, once for all its copies (spec §14, "The work of loading")."""
+        self.structs += [c.payload for c in own if isinstance(c.payload, PositionalPayload)]
+        self.structs.append(t)
 
     def check_secrets(self) -> None:
         """A `Secret` directly around another, also through names, nests at most 128 levels (spec §14)."""
@@ -755,7 +761,12 @@ def _reached(t: Type) -> Type | Instance:
     return t.instance if isinstance(t, RefType) else t
 
 
-def _parts(t: Type | Instance) -> Iterator[Type | Instance]:
+_Struct: TypeAlias = RecordType | VariantType | PositionalPayload
+"""What needs values of its parts to have one. The arguments of a case are a structure of their own: a spread copies
+the case and shares them, so they are looked at once, not again for each copy."""
+
+
+def _parts(t: Type | Instance | PositionalPayload) -> Iterator[Type | Instance | PositionalPayload]:
     """What a type refers to directly."""
     match t:
         case Instance(body=body):
@@ -769,26 +780,28 @@ def _parts(t: Type | Instance) -> Iterator[Type | Instance]:
                 match c.payload:
                     case RecordPayload(record):
                         yield record
-                    case PositionalPayload(items):
-                        yield from map(_reached, items)
+                    case PositionalPayload() as arguments:
+                        yield arguments
                     case NoPayload():
                         pass
+        case PositionalPayload(items):
+            yield from map(_reached, items)
         case _:
             pass
 
 
-def _needs(t: Type) -> list[tuple[Type, ...]]:
+def _needs(t: _Struct) -> Sequence[tuple[Type | PositionalPayload, ...]]:
     """What a value of `t` needs a value of: one of the tuples, each whole."""
     match t:
-        case SecretType(item):
-            return [(item,)]
+        case PositionalPayload(items):
+            return [items]
         case RecordType(fields):
             return [tuple(f.type for f in fields if not f.optional)]
         case VariantType(cases, open=False):
             return [
                 (c.payload.record,)
                 if isinstance(c.payload, RecordPayload)
-                else c.payload.items
+                else (c.payload,)
                 if isinstance(c.payload, PositionalPayload)
                 else ()
                 for c in cases
@@ -797,13 +810,13 @@ def _needs(t: Type) -> list[tuple[Type, ...]]:
             return [()]
 
 
-def _without_value(structs: Sequence[Type], instances: Iterable[Instance]) -> set[Instance]:
+def _without_value(structs: Sequence[_Struct], instances: Iterable[Instance]) -> set[Instance]:
     """The instances that no finite value has and that lead back to themselves."""
 
-    def known(t: Type) -> bool:
+    def known(t: Type | PositionalPayload) -> bool:
         while isinstance(t, SecretType | RefType):
             t = t.item if isinstance(t, SecretType) else t.instance.resolved
-        return id(t) in having or not isinstance(t, RecordType | VariantType)
+        return id(t) in having or not isinstance(t, _Struct)
 
     having: set[int] = set()
     left = list(structs)
@@ -815,7 +828,7 @@ def _without_value(structs: Sequence[Type], instances: Iterable[Instance]) -> se
     empty = [i for i in instances if not known(i.ref)]
     if not empty:
         return set()
-    nodes: dict[int, Type | Instance] = {}
+    nodes: dict[int, Type | Instance | PositionalPayload] = {}
 
     def edges(n: int) -> list[int]:
         parts = [(id(x), x) for x in _parts(nodes[n])]
@@ -830,27 +843,27 @@ def _without_value(structs: Sequence[Type], instances: Iterable[Instance]) -> se
     return {i for i in empty if size[component[id(i)]] > 1}
 
 
-def _settles(t: Type, known: Callable[[Type], bool], having: set[int]) -> bool:
+def _settles(t: _Struct, known: Callable[[Type | PositionalPayload], bool], having: set[int]) -> bool:
     if any(all(map(known, need)) for need in _needs(t)):
         having.add(id(t))
         return True
     return False
 
 
-def _settle(left: Sequence[Type], having: set[int]) -> None:
+def _settle(left: Sequence[_Struct], having: set[int]) -> None:
     """Adds to `having` each type of `left` with a value: when the last one that a case or a record waits for has
     one, so has it."""
-    waiting: dict[int, list[tuple[Type, list[int]]]] = {}
-    ready: list[Type] = []
+    waiting: dict[int, list[tuple[_Struct, list[int]]]] = {}
+    ready: list[_Struct] = []
 
-    def struct(t: Type) -> Type:
+    def struct(t: Type | PositionalPayload) -> Type | PositionalPayload:
         while isinstance(t, SecretType | RefType):
             t = t.item if isinstance(t, SecretType) else t.instance.resolved
         return t
 
     for t in left:
         for need in _needs(t):
-            open_ = [s for s in map(struct, need) if isinstance(s, RecordType | VariantType) and id(s) not in having]
+            open_ = [s for s in map(struct, need) if isinstance(s, _Struct) and id(s) not in having]
             count = [len(open_)]
             if not open_:
                 ready.append(t)

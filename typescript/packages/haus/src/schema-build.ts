@@ -10,7 +10,7 @@ import { HausSchemaFileError } from "./errors.js"
 import type { Uuid } from "./host.js"
 import * as h from "./schema.js"
 import type { Builtin } from "./schema-names.js"
-import { Instance, partsOf, type Case, type Field, type Type } from "./schema-types.js"
+import { Instance, isTypeList, nodesOf, type Case, type Field, type Type, type TypeNode } from "./schema-types.js"
 import { reaching } from "./reach.js"
 import { run, sub, type Task } from "./task.js"
 import type { RuleCheck } from "./rules/compile.js"
@@ -68,12 +68,13 @@ const builtin = (name: Builtin): h.AnySchema => {
  * those are built again with codecs, the others are shared with the schemas without codecs.
  */
 const codecReach = (byId: ReadonlyMap<string, Codec>, unwrapHost: boolean): ((root: Instance | Type) => boolean) =>
-  reaching<Instance | Type>(
+  reaching<TypeNode>(
     (x) =>
-      x instanceof Instance ? x.args.length === 0 && (byId.has(x.definition.id) || (unwrapHost && x.definition.id === UUID_ID))
+      isTypeList(x) ? false
+      : x instanceof Instance ? x.args.length === 0 && (byId.has(x.definition.id) || (unwrapHost && x.definition.id === UUID_ID))
       : x.kind === "builtin" ? byId.has(`prelude#${x.name}`)
       : x.kind === "std" && byId.has(`std/time#${x.name}`),
-    (x) => (x instanceof Instance ? [x.body] : x.kind === "ref" ? [x.instance] : partsOf(x)),
+    nodesOf,
   )
 
 /**
@@ -217,6 +218,8 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
   // One schema per type object: arguments are shared, not copied, so a type written once can be
   // reached along exponentially many paths (`P a a` inside `P a a` …) and is built once.
   const builtTypes = new Map<Type, h.AnySchema>()
+  /** The same for the arguments of a case, which its copies share. */
+  const builtLists = new Map<readonly Type[], readonly h.AnySchema[]>()
   const known = (t: Type): h.AnySchema | undefined => (t.kind === "ref" ? built.get(t.instance) : builtTypes.get(t))
   function* buildT(t: Type): Task<h.AnySchema> {
     if (t.kind === "ref") return yield* refT(t.instance)
@@ -252,8 +255,12 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
           const { payload } = c
           if (payload.kind === "none") cases.push([c.tag, h.Unit])
           else if (payload.kind === "positional") {
-            const items: h.AnySchema[] = []
-            for (const x of payload.items) items.push(known(x) ?? (yield* sub(buildT(x))))
+            let items = builtLists.get(payload.items)
+            if (items === undefined) {
+              const made: h.AnySchema[] = []
+              for (const x of payload.items) made.push(known(x) ?? (yield* sub(buildT(x))))
+              builtLists.set(payload.items, (items = made))
+            }
             cases.push([c.tag, { kind: "tuple", items }]) // `h.Tuple` takes no more than a call's arguments
           } else if (payload.named === undefined) cases.push([c.tag, yield* sub(buildT(payload.record))]) // once, also where a spread copied the case
           else {
