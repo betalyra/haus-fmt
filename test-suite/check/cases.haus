@@ -262,3 +262,6 @@ Data { schema: "type Root = Map Int", type: "Root", data: "{ pneumonoultramicros
 // ── a parameter used again after an argument that holds it (spec §14) ──
 Data { schema: "type L a = Array a\ntype P a = { x: L { y: a }, z: a }\ntype Q a = { v: L < Some a | Other { w: a } >, z: Maybe a }\ntype Root = { p: P Int, q: Q String }", type: "Root", data: "{ p: { x: [{ y: 1 }], z: 2 }, q: { v: [Other { w: \"a\" }], z: Some(\"b\") } }", issues: [] },
 Data { schema: "type L a = Array a\ntype P a = { x: L { y: a }, z: a }\ntype Root = P Int", type: "Root", data: "{ x: [{ y: \"a\" }], z: \"b\" }", issues: [Error("type-mismatch", "$.x[0].y"), Error("type-mismatch", "$.z")] },
+
+// ── a key in the path of an issue is a haus string in canonical form (spec §15): a line break is \n ──
+Data { schema: "type Root = Map Int", type: "Root", data: "{ \"a\\nb\": \"x\", \"a\\u{202E}b\": \"x\" }", issues: [Error("type-mismatch", "$[\"a\\nb\"]"), Error("type-mismatch", "$[\"a\\u{202E}b\"]")] },
