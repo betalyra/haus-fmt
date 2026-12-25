@@ -292,10 +292,9 @@ example, a set with no literal (`x in {}`), a call written `T()` as a
 binder, a comma after an example's last value (a comma must be followed by a
 value: `ok T("a"),` before `bad`, `type`, `where`, another comma or the end
 of the file; so also a comma between two examples, `ok T("a"), bad T("b")`),
-and an example value that is not a
-valid haus value within the default limits of core §7 (`ok T(007)`). The
-comments, whitespace and strings of a schema file have the codes of core §14
-(`unterminated-string`, `control-character`, …).
+and an example value that is not a haus value (`ok T(007)`, `ok T(abc)`). The
+mistakes of comments, whitespace and strings, and values beyond the default
+limits of core §7, have codes of their own, in an example too (§8.1).
 
 ## 4. Rules on types
 
@@ -809,7 +808,8 @@ cost stays below. Every limit is fixed, the same in every binding:
 
 | Limit | Value | Loads | Doesn't | Code |
 |---|---|---|---|---|
-| operations of a type's rule for one value (§7.4) | 128 | `len(s) + 1 + … + 1 > 0` with 126 terms `1` | 127 terms | `rule-too-large` |
+| operations of a tag clause for one value (§7.4) | 32 | `tag is {c1: "A"} {c2: "A"} … {c31: "A"}` | 32 captures | `rule-too-large` |
+| operations of a case clause for one value (§7.4) | 64 | `len(s) + 1 + … + 1 > 0` with 62 terms `1` | 63 terms | `rule-too-large` |
 | steps for each character of a string, a tag or a number (§7.5) | 64 | `s is c* "a" c*30`, with `chars c = "a" \| "b"` | `s is c* "a" c*31` | `rule-too-large` |
 | load cost of a schema, all its files together (core §14, §7.2, §7.3) | 2²⁴ | 7 uses of a pattern of 1024 literal characters, its definition included | 8 uses | `schema-too-large` |
 | nesting of a pattern, an expression or a binder, as written (§7.6) | 128 | `len(s) > ((…5…))` with 128 parentheses | 129 | `rule-too-large` |
@@ -838,20 +838,31 @@ before it.
   arguments give. It is compiled once for each *distinct* call: the same
   function on the same operands.
 - Two expressions with the same operator on the same operands, in the same
-  order, are one operation, wherever in the clause they stand. Number
-  literals are the same when their values are (`1000` and `1_000`), strings
-  when their characters are, and the sets of `in { … }` when they have the
-  same elements in the same order. The captures of two uses of a pattern are
-  different operands.
+  order, are one operation, wherever in the clause they stand. The captures of
+  two uses of a pattern are different operands.
+  <!-- rule: rules.program.equal-literals -->
+- Number literals are one operand when their values are equal (`1000`,
+  `1_000` and `1000.0`), strings when their characters are, and the sets of
+  `in { … }` when they have the same elements in the same order (`{1.0, 2}`
+  and `{1, 2}`). That is only about counting: each literal keeps the kind it
+  is written in, so `1.0` is a fraction (§6.6) and `1` an integer in one
+  clause. A literal whose value is whole has its integer and its interval
+  (§6.5) however it is written and whichever of the equal ones comes first:
+  `d > 1.0, len(s) > 1` checks the same as `len(s) > 1, d > 1.0`.
 - Each `is` that is written is an operation of its own, also when another says
   the same.
 - Nothing else is simplified: `1 + 2` is an operation, and `a + b` and
   `b + a` are two.
-- Of the expressions, only what a condition's result needs is an operation. An
-  argument whose parameter the body doesn't use is checked when the schema is
-  loaded (§6.4), and adds none. The captures of a pattern, their ranges, and
-  its uses of named patterns with conditions always count, whether a condition
-  names them or not.
+  <!-- rule: rules.program.needed -->
+- Of the expressions, only those that a condition's result *needs* are
+  operations: the condition's own, and those whose results its operations take,
+  followed through all calls down to arguments, captures and literals. An
+  argument that no such operation takes is checked when the schema is loaded
+  (§6.4), and adds none. With `fn f0(p) = 10` and `fn f1(p) = f0(p)`, the
+  argument of `f1(len(s) + 1)` isn't needed, although `f1`'s body names `p`:
+  `f1(len(s) + 1) == 10` is one operation. The captures of a pattern, their
+  ranges, and its uses of named patterns with conditions always count, whether
+  a condition names them or not.
 
 <!-- rule: rules.program.once -->
 So `f(x) + f(x)` computes `f(x)` once, and with `fn f1(x) = x` and
@@ -887,7 +898,7 @@ length is known when they are decoded.)
 | Part | Entries |
 |---|---|
 | a condition of a clause or of a named pattern | its nodes, as written |
-| each distinct call, those in the bodies of functions called included, counted separately for the conditions of a clause, those of a named pattern, and each end of a capture range | the nodes of the function's body, as written |
+| each distinct call, those in the bodies of functions called and those in arguments that aren't needed included, counted separately for the conditions of a clause, those of a named pattern, and each end of a capture range | the nodes of the function's body, as written |
 | an end of a capture range | its nodes, as written |
 | the conditions and ranges of a named pattern | the above at its definition, and again at each use, also at each use inside another named pattern, at that one's definition and at each of its uses |
 | a character set (`chars`) | the runs of its items, before they are merged |
@@ -896,8 +907,10 @@ length is known when they are decoded.)
 The **nodes** of an expression are counted as it is written: 1 for a literal
 (also a negative one, `-5`), a name, `has(x)`, `x ?? d`, and `s is p`; 1 for
 each operator and each `if`, `in`, `len` and call, plus their operands;
-nothing for parentheses. `a in { l₁, …, lₖ }` is 1 plus `a` plus k. A tag
-clause has no node of its own: it adds the nodes of its pattern, and the
+nothing for parentheses. `a in { l₁, …, lₖ }` is 1 plus `a` plus k. A call in
+an argument that isn't needed counts because it is checked at load all the
+same: its kinds and intervals.
+A tag clause has no node of its own: it adds the nodes of its pattern, and the
 conditions and ranges in it. So `a + b + c` has 5 nodes. An item of a character set has 1 run for a
 character, a range, `digit`, `upper` or `lower`, 2 for `alpha`, 3 for
 `alnum`, and for another `chars` the maximal runs of consecutive code points
@@ -982,44 +995,73 @@ The operations of a program, each counted once (§7.2):
 |---|---|
 | `+`, `-`, `*`, `div`, `mod`, a unary minus (not a negative literal), a comparison, `not`, `and`, `or`, `if`, `len`, `has`, `??` | 1 |
 | `a in x..y` | 1 |
-| `a in { … }`, whatever the number of its elements | 1 |
+| `a in { l₁, …, lₖ }` | 1 + ⌈log₂ k⌉ |
 | `s is p` | 1 |
 | a capture of `p`, those in the named patterns it uses included: finding its text | 1 |
 | a capture's range: reading its digits, at most 18, and comparing | 1 |
 | a use of a named pattern that has conditions: whether it took part | 1 |
 | a condition that names a `Float32` or `Float64` argument: the test for `NaN` | 1 for each such argument |
-| a nested binder: reaching its value | 1 |
+| a nested binder: reaching its value | 1, once for the clause |
 | a literal, a name, parentheses, a call by itself | 0 |
 
 <!-- rule: rules.cost.set-lookup -->
-A set is one operation, so a binding MUST look a value up in it in time
-logarithmic in its elements or better (they can be sorted or hashed when the
-schema is loaded), never by a scan.
+A set with k elements, counted as they are written (also those that are
+equal), takes 1 + ⌈log₂ k⌉ operations: 1 for one element, 2 for two, 3 for
+three or four, 9 for 180, 13 for 4000. So a binding MUST look a value up in a
+set in time logarithmic in its elements or better (they can be sorted or
+hashed when the schema is loaded), never by a scan.
+
+<!-- rule: rules.cost.unread-binders -->
+A binder name that no operation takes and no `is` reads costs nothing, and
+MUST take no work when a value is checked, however many there are: in
+`where T(a, b, c): a > 0`, `b` and `c` aren't looked at.
 
 <!-- rule: rules.cost.operations-limit -->
-The operations of a type's rule are those of its tag clause plus those of its
-longest case clause, since both can run for one value. They are at most 128,
-else `rule-too-large`. A part of a value that has a type with a rule of its
-own is a value of its own, with its own operations. The most in the official
-schemas are 56 (`Duration`) and 54 (`ZonedDateTime`).
+A tag clause takes at most 32 operations and a case clause at most 64, else
+`rule-too-large`. Each clause is counted by itself, also when a type has
+several: one value is checked by one of them only. A type with a tag clause
+rejects a value with a payload at once, without matching its tag (§9.1), so
+that clause takes operations only for a value without payload, and the clause
+of a case with a payload only in a type without a tag clause.
+<!-- rule: rules.cost.payloadless-clause -->
+A clause for a case without payload (`where None: 1 < 2`) names nothing of a
+value, so its conditions hold for all of them or for none. It has the limit of
+64, and a binding works it out when it loads the schema: when a value is
+checked it takes no operation, so none is added to those of a tag clause.
+
+A part of a value that has a type with a rule of its own is a value of its
+own, with its own operations. The most in the official schemas are 56, for
+`Duration` and for `ZonedDateTime`.
 
 ### 7.5 Steps for each character
 
 <!-- rule: rules.cost.characters -->
 A rule reads the characters of its arguments: of a `String`, of a number
-whose literal is kept (`Int`, `Decimal`), and of the tag, in a tag clause.
+whose literal is kept (`Int`, `Decimal`), of a `UInt64` where it is looked up
+in a set, and of the tag, in a tag clause.
 For each such argument, a rule takes, for each of its characters:
 
 | What | Steps |
 |---|---|
 | each `is` on it | twice the *width* of the pattern (below) |
-| each operation of the program that is a comparison, `in x..y` or `in { … }` and has the argument, or a text capture of it, as an operand (also one passed to a function, or from `??`) | 1 |
+| each operation of the program that is a comparison or `in x..y` and has the argument, or a text capture of it, as an operand (also one passed to a function, or from `??`) | 1; 0 for a `UInt64` |
+| each operation of the program that is `in { l₁, …, lₖ }` and looks up the argument, or a text capture of it (in the same way) | 1 + ⌈log₂ k⌉ |
+| the operation `len` of the argument itself, a `String` | 1 |
 
 An operation counts once for the argument, also when both its operands come
-from it. An integer capture counts nothing here: it is a number of at most 18
-digits by then, whose reading is an operation (§7.4). `len` counts nothing
-either: reading a string gives its length, and matching gives that of a
-capture.
+from it. Comparing a `UInt64` with another or with a literal reads no
+characters: it is one operation on two integers of 64 bits. An integer capture counts nothing here: it is a number of at most 18
+digits by then, whose reading is an operation (§7.4).
+<!-- rule: rules.cost.set-steps -->
+A set counts more than a comparison, since each step of a search in it can
+read an equally long text again.
+<!-- rule: rules.cost.len-steps -->
+`len` of a string counts because many hosts must count its characters. It is
+one operation of a program, so it counts once for a clause, however often the
+clause measures the string; a clause around it, whose nested binder reaches
+the string, measures it anew. `len` of a capture (matching gives its length),
+of a byte string, an array or a map counts nothing, and nor does the length
+first of an `is` (§9.2), which is part of the `is`.
 
 <!-- rule: rules.cost.nested-readers -->
 <!-- rule: rules.cost.characters-limit -->
@@ -1055,8 +1097,10 @@ than the width.
 | `c* "a" c*30` | 32 | whether an `a` is the 31st character from the end is known only at the end |
 
 So `c* "a" c*30` takes 64 steps for each character, the limit, and 32
-conditions `s is lower*` on one string do too. The most in the official
-schemas are 36 (`Ip`) and 28 (`Ipv6`, `Url`).
+conditions `s is lower*` on one string do too. With `len(s) > 0` beside
+either, the clause takes 65 and is `rule-too-large`. `s in { … }` with 180
+texts takes 9. The most in the official schemas are 36 (`Ip`) and 28 (`Ipv6`,
+`Url`).
 
 *Note (not normative).* An `is` counts twice the width because a matcher
 does two things for a character: it looks up each live position, and enters
@@ -1101,12 +1145,32 @@ error in this order:
 
 <!-- rule: rules.load.syntax-first -->
 1. The whole file is read first: any syntax error is reported before
-   anything else, the first in source order (`schema-syntax`, with the
-   codes of core §14 for comments, whitespace and strings, also inside an
-   example: an unterminated string there is `unterminated-string`; a number
-   of the rule language over 1000 characters is `number-too-long`, §3.2;
-   nesting beyond 128 levels is `rule-too-large`, §7.6). An integer capture
-   of more than 18 digits is no syntax error, wherever a binding finds it.
+   anything else, the first in source order. It is `schema-syntax`, except
+   for:
+   - comments and whitespace, everywhere in the file, also inside an example:
+     `stray-slash`, `unterminated-comment`, `lone-carriage-return`,
+     `control-character` and `bidi-control`;
+   - strings, those inside an example included: `unterminated-string`,
+     `string-line-break`, `control-character`, `bidi-control`,
+     `invalid-escape` and `invalid-unicode-escape`; and block strings, which
+     only an example can hold: `block-string-opening`,
+     `block-string-closing`, `block-string-indent` and
+     `unterminated-block-string`;
+     <!-- rule: rules.load.example-codes -->
+   - an example beyond a default limit of core §7: `number-too-long`,
+     `exponent-too-large` and `nesting-too-deep`. Any other mistake in an
+     example is `schema-syntax`, as the example is then no haus value: a word
+     (`ok T(abc)`), a wrong number (`ok T(007)`), a missing comma, a key
+     written twice, a byte string with a wrong or missing character;
+   - a number of the rule language over 1000 characters: `number-too-long`
+     (§3.2);
+   - nesting beyond 128 levels: `rule-too-large` (§7.6);
+   - what is wrong with the file or its types as text, with the codes of core
+     §14: `invalid-utf8` (before anything else), `version-directive`,
+     `type-too-deep`.
+
+   An integer capture of more than 18 digits is no syntax error, wherever a
+   binding finds it.
    <!-- rule: rules.load.definition-order -->
 2. Then the definitions, in source order. Within one definition, the steps
    below in order, each over the whole definition before the next: an
@@ -1124,6 +1188,13 @@ error in this order:
    <!-- rule: rules.load.uncalled-last -->
 3. Then every function that no definition calls (§6.4), the first in source
    order.
+   <!-- rule: rules.load.nested-steps-last -->
+4. Last, the steps that several clauses take together for each character of
+   an argument that nested binders reach (§7.5, `rule-too-large`). A type may
+   be defined after one whose binder looks into it, or in another file, so
+   these sums are made when all files are read and every definition is
+   checked. The first of them reported is that of the clause, in source order,
+   that brings a sum above 64.
 
 The errors of core §14 (an unknown type, a type defined twice, `closed < >`,
 …) are reported as the core says; which is reported first, one of them or a
@@ -1178,14 +1249,16 @@ For a **type with a rule**:
    use; the kinds of §6; captures that may be absent (§6.3); the characters
    of its texts, the `by` and each `otherwise` (§4.1).
 3. Size (`rule-too-large`): the digits of integer captures (§5.4) and the
-   length of its texts (§4.1); the operations of the rule (§7.4); each `is`
+   length of its texts (§4.1); the operations of each clause (§7.4); each `is`
    and tag clause and each clause's conditions added to the load cost (§7.2,
    §7.3).
 4. Intervals (`rule-invalid`, §6.5): capture ranges are evaluated and not
    empty, and every expression fits 64 bits.
 5. Patterns (`rule-invalid`): ambiguity (§5.5); a tag clause's pattern
-   accepts only tags (§4.3). Then the steps for each character
-   (`rule-too-large`, §7.5), whose widths come from the ambiguity check.
+   accepts only tags (§4.3). Then the steps that each clause takes by itself
+   for each character of an argument or the tag (`rule-too-large`, §7.5),
+   whose widths come from the ambiguity check. The sums with the clauses of
+   the types inside come after all definitions (§8.1, item 4).
 6. Examples (`rule-invalid`): each is a value of the type's shape (§4.4).
    They are not run (§10).
 
@@ -1194,10 +1267,11 @@ For a **type with a rule**:
 <!-- rule: rules.load.codes -->
 | Code | When |
 |---|---|
-| `schema-syntax` | the grammar (§3); a word or built-in character set name as a name; a capture, parameter or binder named like a character set, pattern or function of the file; a missing `by`; a rule without examples; an example that is not a valid haus value |
+| `schema-syntax` | the grammar (§3); a word or built-in character set name as a name; a capture, parameter or binder named like a character set, pattern or function of the file; a missing `by`; a rule without examples; an example that is no haus value |
+| those of comments, whitespace, strings and limits | the mistakes listed in §8.1, item 1, also inside an example |
 | `number-too-long` | a number of more than 1000 characters (§3.2) |
 | `rule-invalid` | a rule that breaks the rules of §2, §4, §5 or §6: its place, its names and kinds, a capture, a range or count, the 64-bit check, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the shape, a missing `ok` or `bad`, a name defined twice, a function no definition calls, a control or bidirectional character, U+2028 or U+2029 in a text (§4.1) |
-| `rule-too-large` | a limit of §7.1: operations for one value, steps for one character, nesting, digits of an integer capture, the length of a text |
+| `rule-too-large` | a limit of §7.1: operations of a clause for one value, steps for one character, nesting, digits of an integer capture, the length of a text |
 | `schema-too-large` | the load cost of the schema, its rules included, is over the budget (core §14) |
 | `rule-rejected` | a value a rule rejects (§9.5) |
 | `rule-example` | an example that doesn't hold, from a tool that runs them (§10) |
@@ -1361,9 +1435,13 @@ them, describe the shape only.
 
 <!-- rule: rules.check.linear -->
 Checking a value takes the steps of core §15 ("The cost of decoding"): the
-operations of its rule, at most 128 (§7.4), and at most 64 for each character
-of its strings and numbers (§7.5). A binding MUST NOT take more than a
-constant times that.
+operations of the clause that checks it, at most 32 for a tag clause and 64
+for a case clause (§7.4), and at most 64 for each character of its strings and
+numbers (§7.5). A binding MUST NOT take more than a constant times that.
+<!-- rule: rules.check.needed-work-only -->
+So what the count leaves out takes no work either: a name that nothing reads
+is not looked at, and the value of a nested binder is reached once for a
+clause, however many conditions read its names (§7.4).
 
 <!-- rule: rules.check.one-pass -->
 <!-- rule: rules.check.successor-lookup -->
@@ -1373,7 +1451,8 @@ position (two would be two paths meeting, §5.5), so a simulation of the
 position automaton keeps at most one path for each position, and at most
 *width* paths (§7.5). For each live position it MUST find the targets that
 read the next character in time logarithmic in the runs of the position's
-targets, plus one step for each target found: never by trying each outgoing
+targets, or in a time bounded by a constant that the load cost fixes, plus
+one step for each target found: never by trying each outgoing
 edge, nor each run of a set. After the `"a"` in `("a" (c1 | c2 | … |
 c500))*`, one position is live and 500 edges leave it; finding the one that
 reads the character is one lookup.
@@ -1381,7 +1460,11 @@ reads the character is one lookup.
 What a binding keeps for this MUST fit the load cost, and so must anything it
 caches while matching (the states of a lazy DFA): it drops a cache that grows
 beyond that. *(Not normative:* the targets' runs of a position, sorted and
-searched as an interval tree, take at most P × R entries in all. A table with
+searched as an interval tree, take at most P × R entries in all. Rows of one
+bit for each position, one for the targets of a position and one for the
+positions that read a class of characters, are met in at most 46 words of 64
+bits, since no pattern has more than 2,888 positions (§7.3): that is such a
+constant. A table with
 the list of targets for each interval of characters can take hundreds of
 times the cost of the pattern.*)*
 
@@ -1646,11 +1729,14 @@ define (a typo, an imported type, or a parameter the type doesn't have, such
 as `closed < T tring >`), directly or through the types it names
 (`type X = Strig` and a case `U X`), is `rule-invalid`, in its first step
 (place); a type without a rule may, and the file loads (its `=` lines give
-the core error's code, as above: `err unknown-type`, `err unknown-parameter`). A type defined twice is `rule-invalid` there, in the first step of
+the core error's code, as above: `err unknown-type`, `err unknown-parameter`).
+A type whose definition has another of these errors (`type R = R`) is left out
+too, and a type with a rule that names it sees it as `Any`. A type defined twice is `rule-invalid` there, in the first step of
 the second definition (in a schema binding, `duplicate-type`), and
 `closed < >` with a rule is `rule-invalid` (the clause names no case; in a
 schema binding also `closed-empty-variant`). A runner reports the errors of
-comments, whitespace and strings, also inside examples, as `schema-syntax`.
+comments, whitespace and strings, also inside examples, and an example beyond
+the depth or the exponent limit, as `schema-syntax`.
 
 ## Appendix B. Compile report
 
@@ -1664,10 +1750,10 @@ these lines, sorted by their bytes, the fields separated by one space:
   `PAIRS`).
 - `type ID ENTRIES OPERATIONS`, for each type definition of the schema's
   files, unused ones too: its type nodes and members, without its instances
-  and its rule, and the operations of its rule (§7.4), those of its tag clause
-  and of its longest case clause together, 0 without a rule.
+  and its rule, and the operations of its rule (§7.4): the most that one of its
+  clauses has, 0 without a rule.
 - `argument ID CASE PATH STEPS`, for each argument on which a case clause of
-  the type itself takes a step (§7.5; an `is`, or a comparison): `CASE` is the
+  the type itself takes a step (§7.5): `CASE` is the
   clause's tag, `PATH` the place of the argument from the value, and `STEPS`
   the sum over every clause that reads it, those of the types inside included.
   A type with a tag clause has one more line, with `-` for `CASE` and `PATH`
@@ -1745,8 +1831,9 @@ rfield   ::= name | key ws ":" ws sub
   record's shape and its parts, and rejects it at the record (§9.5).
 - A spread of the record drops its rule, as elsewhere (core §14).
 
-**Cost.** Naming a field is one operation (its place is known when the
-decoder has read the record), and a nested binder one. The characters of a
+**Cost.** A field that a condition reads is one operation (its place is known
+when the decoder has read the record), one that nothing reads none, and a
+nested binder is one. The characters of a
 field's string count like those of an argument, summed through nested
 binders, and a default such as `note ?? "…"` is a literal of the schema
 (§7.2). `PATH` in the compile report has the field's key: `$.note`,

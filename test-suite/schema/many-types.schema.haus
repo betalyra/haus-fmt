@@ -1,6 +1,6 @@
 // 10,001 types without parameters (spec §14, "Instances"): a definition
-// without parameters is no instance, so no binding's bound on the instances
-// of generic types (at least 10,000) counts them, and the schema loads.
+// without parameters is no instance, and the load cost is the only limit on how
+// many a schema has, so this one loads.
 // Generated: type T1 to type T10001, each an Int.
 // rule: schema.instances.generic-only
 

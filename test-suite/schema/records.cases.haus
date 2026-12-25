@@ -38,3 +38,8 @@ Err { type: "Profile", input: { nickname: "ada" }, code: "type-mismatch", path: 
 Ok { type: "Quoted", input: { "content-type": "a", "tab\there": 1, "line\nbreak": 2, "smile\u{1F600}": True, "q\"\\": 3 } },
 Ok { type: "Quoted", input: { "content-type": "a", "tab\u{9}here": 1, "line\u{A}break": 2, "smile😀": True, "q\u{22}\u{5C}": 3 } },
 Err { type: "Quoted", input: { "content-type": "a", "tab\there": 1, "line\nbreak": 2, "q\"\\": 3 }, code: "missing-field", path: "$" },
+
+// ── a control character in a name is escaped in messages (spec §9, item 2) ──
+Ok { type: "OddName", input: { "a\u{1B}[2Jb": 1 } },
+Err { type: "OddName", input: {}, code: "missing-field", path: "$", hides: ["\u{1B}"] },
+Err { type: "OddName", input: { "a\u{1B}[2Jb": 1, "c\u{1B}d": 2 }, code: "unknown-field", path: "$[\"c\\u{1B}d\"]", hides: ["\u{1B}"] },

@@ -90,3 +90,76 @@ type T = closed < T String >
 6b20205428226122290a2020626164205428226222290a
 === expected
 00004 load err invalid-utf8
+
+=== rules type R = R stands for Any in a type with a rule
+type R = R
+type T = closed < T String R >
+  by "test"
+  where T(s, _): len(s) > 0 otherwise "m"
+  ok  T("a", 1)
+  bad T("", {})
+=== cases
+T 61
+T
+=T 54282261222c203129 T("a", 1)
+=R 31 1
+=== expected
+00005 load ok
+00005 0 ok
+00005 1 no 6d
+00005 2 err unguarded-recursion
+00005 3 err unguarded-recursion
+
+=== rules ... and so does a wrong number of arguments
+type R = Array Int Int
+type T = closed < T String R >
+  by "test"
+  where T(s, _): len(s) > 0 otherwise "m"
+  ok  T("a", 1)
+  bad T("", {})
+=== cases
+T 61
+T
+=T 54282261222c203129 T("a", 1)
+=== expected
+00006 load ok
+00006 0 ok
+00006 1 no 6d
+00006 2 err wrong-arity
+
+=== rules ... but a name that isn't there is rule-invalid
+type R = Nope
+type T = closed < T String R >
+  by "test"
+  where T(s, _): len(s) > 0 otherwise "m"
+  ok  T("a", 1)
+  bad T("", {})
+=== expected
+00007 load err rule-invalid
+
+=== rules a comment's, a string's and a limit's mistake in an example are schema-syntax here
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("\q")
+  bad T("b")
+=== expected
+00008 load err schema-syntax
+
+=== rules ... an exponent of 7000
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T(1e7000)
+  bad T("b")
+=== expected
+00009 load err schema-syntax
+
+=== rules ... but a number of 1001 characters is number-too-long, in an example too
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T(11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111)
+  bad T("b")
+=== expected
+00010 load err number-too-long

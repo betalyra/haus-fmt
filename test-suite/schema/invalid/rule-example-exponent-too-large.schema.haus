@@ -1,0 +1,6 @@
+// An example with a mistake (rules.md §8.1): an exponent of 6145.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T(1e6145)
+  bad T("")

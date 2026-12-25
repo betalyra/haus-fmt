@@ -39,7 +39,12 @@ rules"); without `secrets`, the value holds no secret, and encoding must
 succeed as with the option. For
 `Err`, decoding must fail with the error code `code` (spec §17), at the place
 `path` (spec §15, "General rules": `$.items[2].price`, `$.m["pt-BR"]`,
-`$[1].of[0]`), compared as text. Error messages are not compared.
+`$[1].of[0]`), compared as text. The path is the error's own `path`, with its
+keys whole (spec §17), also a long one; in the issues of a check, a long key is
+cut (spec §14). Error messages are not compared, but an
+`Err` case may have `hides`, a list of strings: none may stand in any part of
+the error (its message, `found`, `hint` and `path` as shown), nor in what a tool
+prints for it, beside the data itself. A runner that doesn't check it says so.
 
 `schema/invalid/NAME.schema.haus` must be rejected by schema checkers (spec §14),
 with the error code in `schema/invalid/NAME.error`.
@@ -79,7 +84,7 @@ Conformance is tested with the default limits from the spec:
 | characters in a number literal | 1000 |
 | hex digits in a hex literal (`_` not counted) | 829 |
 | absolute exponent | 6144 |
-| characters in a string | 16 Mi |
+| characters of a text, a stream's value or a value built in code | 16 Mi |
 
 `valid/limits-boundary.haus` sits exactly at the number limits (its hex
 literals have 829 hex digits, and canonical form and JSON write them in
@@ -101,47 +106,59 @@ format holds a value built in code. What happens when one is built (spec §7,
 
 - the constructors' errors: `invalid-tag`, `invalid-number`, `duplicate-key`,
   `cannot-encode` (an unpaired surrogate); the default limits of §7, each
-  one past them where it is built: `string-too-long`, `key-too-long`,
-  `tag-too-long`, `number-too-long` (an integer of 1001 digits, measured on
-  its normalized literal), `exponent-too-large`, `nesting-too-deep` (257
-  levels, counted as §7 counts values built in code); and `too-many-nodes`
-  for a value whose parts share each other, *x*<sub>*n*+1</sub> =
-  [*x*<sub>*n*</sub>, *x*<sub>*n*</sub>], refused where it is built;
+  one past them where it is built: `number-too-long` (an integer of 1001
+  digits, measured on its normalized literal; a hex literal of 832 digits,
+  refused before it is converted), `exponent-too-large`, `nesting-too-deep`
+  (257 levels, counted as §7 counts values built in code); and `text-too-long`,
+  for a string and for a value whose parts share each other,
+  *x*<sub>*n*+1</sub> = [*x*<sub>*n*</sub>, *x*<sub>*n*</sub>], refused where it
+  is built;
 - that the writers, `canonical`, `hash`, `hashAll`, `equals` and `compare`
-  never fail on a value that exists: their signatures have no error, and
+  never fail on a value that exists, but for the pretty layout's text limit
+  (spec §11, "Sizes"): their signatures have no error, and
   a value at every default limit (256 levels, 1000-digit integers) is
   written and read back by a reader with the default limits;
 - in a binding whose language can't keep code from changing a value: a value
   changed after it was built (an array that contains itself, an element
   added) gives `value-changed`, and never a hang;
 - encoding objects of the program whose parts share each other:
-  `too-many-nodes` at `$`, and `cyclic-value` for one that contains itself.
+  `text-too-long` at `$`, and `cyclic-value` for one that contains itself.
 
 ## Stream suite
 
-`stream/limits.cases.haus` checks stream readers (spec §6) against the value
-limit (§7) and strict mode. Each case is a record: `text`, `maxValueLength`,
-`strict` (optional, default `False`), and `result`: `Ok([values])`, compared
-as values (§2), or `Err("code")`. A reader must give the same result for every
-way of splitting `text` into chunks: run each case at least whole, one
-character at a time, and split at every position. The value limit applies to
-stream readers only; parsing the whole text doesn't apply it: a case with
-`whole: Ok([values])` must also parse whole (as `parseAll`, default limits)
-to these values. An `Err` case may also give `line` and `column` (both or
-neither, 1-based, counted as in the positions suite below): the reader's error
-must be there for every split. `value-too-long` is at the first character the
-value limit counts, the one after the previous top-level comma (`1,⏎ 1234567`:
-line 1, column 3, the line break), or the start of the stream after a byte
-order mark (column 2). Runners that ignored unknown fields must now read these
-two, or say they skip the places.
+`stream/limits.cases.haus` checks stream readers (spec §6) against the text
+limit (§7.2), strict mode, and the order of values and errors. Each case is a
+record:
+
+- `text`: a string, or a byte string (`x"…"`) for a text that isn't UTF-8, with
+  the text shown in a comment beside it (`<FF>` for the byte FF). A reader that
+  takes the language's strings gets such a text as the checker suite says below.
+- `maxValueLength`: the reader's text limit, for each value.
+- `strict` (optional, default `False`).
+- `result`: `Ok([values])`, compared as values (§2), or `Err("code")`.
+- `before` (optional, in an `Err` case): the values the reader gives before the
+  error.
+- `line` and `column` (optional, in an `Err` case, both or neither): the place of
+  the error, 1-based, counted as in the positions suite below.
+- `whole` (optional): what parsing the same text whole gives, as `parseAll` with
+  the default limits: `Ok([values])` or `Err("code")`.
+
+A reader must give the same result, `before` and place included, for every way
+of splitting `text` into pieces: run each case at least whole, one character at a
+time, and split at every position; a byte string, and any text for a reader of
+bytes, also at every byte. `text-too-long` is at the first character the limit
+counts, the one after the previous top-level comma (`1,⏎ 1234567`: line 1, column
+3, the line break), or the start of the stream after a byte order mark (column
+2). A runner that can't give the places, or the values before an error, says so.
 
 `stream/document.cases.haus` checks readers of a single document (spec §6,
-as `parse`): `text`, and `result`: `Ok(value)` or `Err("code")`. One value,
+as `parse`): `text`, a string or a byte string as above, and `result`:
+`Ok(value)` or `Err("code")`. One value,
 with or without a comma after it, is a document; no value, or two or more,
 is `not-one-value`.
 
 `stream/typed.schema.haus` and `stream/typed.cases.haus` decode a text with
-a type (spec §15, "Streams"). `Ok { type, text, output }`: a `Stream a` type
+a type (spec §15, "Streams"); `text` may be a byte string here too. `Ok { type, text, output }`: a `Stream a` type
 decodes each top-level value of `text` as an `a`, and encoding the results
 gives the array `output`; a type that isn't a stream decodes the one value
 of `text`, and encoding it gives `output`. For such a type, a `text` with no
@@ -186,7 +203,9 @@ case, one file without imports.
 - `Schema { schema, warnings }`: the schema loads, and its warnings are
   exactly `warnings`: `Warning(code, line, column)`, at what the warning is
   about (an unknown attribute's `@`, the use of a deprecated type, a case
-  without a schema-based JSON form).
+  without a schema-based JSON form). Of more than 200 warnings, the first 200 in
+  source order are listed. `warnings: []` also checks that a schema loads: the
+  largest one that may, among others.
 - `Data { schema, type, data, issues, first? }`: checking the text `data`
   against `type` (every value for a `Stream` type, item by item, else
   exactly one) gives exactly `issues`: `Hint(code, path)` for what is
@@ -233,7 +252,10 @@ haus, with JSON text in strings:
 - `lines.cases.haus`: JSON Lines of self-describing JSON, read as a stream
   (`Ok { json, output }` with `output` an array of the values read,
   `Err { json, code, path? }`). The place of an error in a line starts with
-  the line's index: `$[1]._value._num`.
+  the line's index: `$[1]._value._num`. `maxTextLength`, where given, is the
+  reader's text limit for each line (spec §16, "Streams").
+
+An `Err` case may have `hides`, as in the schema suite.
 
 JSON is compared as data: member order and whitespace don't matter, and
 numbers compare by their text.
@@ -323,19 +345,19 @@ NOT read `node_modules`, which the cases check.
   No case has it yet: Cargo passes packages through build-script metadata,
   which a file tree can't express, and `haus-build` runs the core cases.
 
-There are 102 cases, all `"core"`; 4 of them have `os: "unix"`, and 2
+There are 105 cases, all `"core"`; 5 of them have `os: "unix"`, and 2
 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
 at 1.0, and the package layer has a version of its own (spec §10,
 [`../spec/packages.md`](../spec/packages.md)). The cases are told apart by
-their `mode`, without a field of their own: the 47 cases with
+their `mode`, without a field of their own: the 48 cases with
 `mode: Explicit {}` (all `"core"`) give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
 reads, the import rules, ids, a package's `schema.haus` as the entry file);
-the other 55 give it packages and test the package
+the other 57 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
-the 47 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
+the 48 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
 others too. (The `ecosystem` `"core"` is another thing: every implementation
 runs those cases.)
 

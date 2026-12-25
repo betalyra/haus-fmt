@@ -66,6 +66,10 @@ Err { type: "Raw", json: "1", code: "haus-json-form" },
 // `Any` is the value without the envelope
 Err { type: "Raw", json: "{\"_haus\": 1, \"_value\": \"x\"}", code: "haus-json-form" },
 Ok { type: "Key", input: "sk-1", json: "\"sk-1\"", secrets: ["$"] },
+Ok { type: "MaybeKey", input: Some("sk-1"), json: "\"sk-1\"", secrets: ["$[0]"] },
+Ok { type: "MaybeKey", input: None, json: "null" },
+Ok { type: "Keys", input: ["sk-1", "sk-2"], json: "[\"sk-1\", \"sk-2\"]", secrets: ["$[0]", "$[1]"] },
+Err { type: "Keys", json: "\"sk-live-1\"", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
 
 // ── containers ──
 Ok { type: "Ints", input: [1, 2], json: "[1, 2]" },
