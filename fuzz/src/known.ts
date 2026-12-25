@@ -29,7 +29,6 @@ export interface KnownRules {
 }
 
 export const KNOWN_RULES: readonly KnownRules[] = [
-  { finding: '`"""` in a rule taken for a block string: what follows is not checked, and deep parentheses overflow the stack', runners: ["roc"], category: "quotes" },
 ]
 
 export const KNOWN: readonly Known[] = [

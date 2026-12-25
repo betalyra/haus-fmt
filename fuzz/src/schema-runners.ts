@@ -93,8 +93,10 @@ function single(text: string): { value: any } | { error: string } {
  * Whether the fuzzer leaves a suite's schema file out. many-types (10,001 types, spec §14
  * "Instances") is left out: cases for each of its types and codecs built for all of them
  * take longer than a fuzz job has, and its own suite run covers it in every binding.
+ * So is compiled (chains of 300 types, spec §14 "The compiled schema"), which Roc's
+ * compiler takes more than 20 minutes for.
  */
-export const unfuzzed = (suite: string): boolean => suite === "many-types"
+export const unfuzzed = (suite: string): boolean => suite === "many-types" || suite === "compiled"
 
 /** The schema files of `dir` the fuzzer uses (see `unfuzzed`). */
 export const fuzzedSchemaFiles = (dir: string): string[] =>

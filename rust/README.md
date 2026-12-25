@@ -186,12 +186,11 @@ compact one, for the wire and storage.
 which carries the limits and counts the depth while the native value is
 traversed: a value nested deeper than the limit fails there with the encoder's
 error (`[0][0]…: nesting deeper than 256 levels`), however deep it goes. It
-also counts the values it makes, against the node limit
-(`Limits::max_nodes`, 64 Mi): a value whose parts are shared, an `Rc`
-reached many times (a DAG), fails with `too-many-nodes` instead of expanding
-without bound (spec §7, §9.8). It checks the strings, keys, tags and numbers
-it makes against its limits (`string-too-long`, `key-too-long`,
-`tag-too-long`, `number-too-long`, `exponent-too-large`), and a raw value
+also counts the characters it writes, against the text limit
+(`Limits::max_text_length`, 16 Mi): a value whose parts are shared, an `Rc`
+reached many times (a DAG), fails with `text-too-long` instead of expanding
+without bound (spec §7.2, §9.8). It checks the numbers it makes
+(`number-too-long`, `exponent-too-large`), and a raw value
 (an `Any`, an unknown variant's payload) for its depth where it is put: the
 value keeps the lengths it was built with (spec §7). `Decode::decode_with`
 takes a `haus::Decoder` in the same way. For a reader with other limits,
@@ -220,14 +219,13 @@ Record::from_fields([("a", Value::from(1)), ("b", Value::from(Tag::new("None")?)
 
 `Number::new` normalizes the literal as the parser does (`1E+05` is `1e5`,
 `0xFF` is `255`, `1_000` is `1000`). Every constructor checks the default
-limits of spec §7 where the value is built (`string-too-long`,
-`key-too-long`, `tag-too-long`, `number-too-long` on the normalized literal,
+limits of spec §7 where the value is built (`text-too-long` for its length as
+it is written out, `number-too-long` on the normalized literal,
 `exponent-too-large`, `nesting-too-deep`; the `with_limits` constructors take
 others), so a value that exists is read back by a reader with the default
 limits, and the writers, `canonical`, `hash`, `hash_all`, `equals` and
 `compare` have no error. A value's parts are reached by shared reference
-only, so a value doesn't change once built (spec §11) and needs no node
-count: its parts can't share each other. `Record::insert` rejects a key the
+only, so a value doesn't change once built (spec §11). `Record::insert` rejects a key the
 record has already (`duplicate-key`, leaving the record as it was) rather
 than replacing its value. It takes time linear in the key, also for records
 with many keys. `Number` and `Tag` deref to their
@@ -480,15 +478,15 @@ Every type you share is `Send` and `Sync`, checked at compile time: values, `Lim
 Reading enforces the limits of spec §7, `haus::Limits`: by default a depth of
 256, number literals of 1000 characters (hex literals of at most 829 hex
 digits, `Limits::max_hex_digits()`, so that every integer fits in decimal),
-exponents up to 6144, and strings, record keys and tags of 16 Mi characters.
-Writers check the same limits for the value they write, and also the node
-limit, `max_nodes`: at most 64 Mi values written for one value (spec §7,
-"Values written"), which ends a native value whose parts are shared (an
-`Rc` reached many times) and would expand without bound. The node limit
-applies to writers only: a `Value` owns its parts, so it can't share them,
-and the canonical form and hashing need no limit. A writer of several
-values (a stream, `to_string_all`, JSON Lines) counts each on its own and
-reports an error in value i at `$[i]`. Every reader and writer has a version that takes
+exponents up to 6144, and the text limit, `max_text_length`: 16 Mi characters
+of a text given whole, of one value of a stream or line of JSON Lines, and of
+a value built in code as it is written out (spec §7.2). Strings, record keys
+and tags have no limit of their own. Encoding a native value checks the same
+limits, so one whose parts are shared (an `Rc` reached many times) and would
+expand without bound ends with `text-too-long`. The canonical form and hashing
+of a `Value` need no limit. A writer of several values (a stream,
+`to_string_all`, JSON Lines) counts each on its own and reports an error in
+value i at `$[i]`. Every reader and writer has a version that takes
 other limits:
 
 | | With limits |
