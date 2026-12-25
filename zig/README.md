@@ -54,19 +54,19 @@ of the speed, and no size.
 | Numbers (§3) | exact: the normalized literal; hex and binary to decimal of any size |
 | Strings (§4) | UTF-8, escapes, block strings, control and bidi characters |
 | Parser (§1–§8, §17) | `parseAll` (a file), `parse` (one document, `not-one-value`), `parseDocument` (with positions and comments); every error with its code, line and column |
-| Streams (§6, §7) | `StreamReader`: chunks of bytes in, values out once their comma arrives; the value limit and strict mode; the same results for every way of cutting the input |
-| Limits (§7) | `Limits`, the spec's defaults, all configurable; the depth this binding supports is 256 (`unsupported-depth` above): the parser, writers, formatter, decoder and JSON readers recurse once per level. At 256 the paths without a schema (the parser, the formatter, the writers, JSON import, self-describing JSON) run on a thread with a 512 KiB stack in ReleaseSafe and ReleaseFast; decoding, checking, encoding and schema-based JSON need up to 608 KiB there (nested arrays, record payloads) and more with codecs: give them 1 MiB (both tested); ReleaseSmall needs more than 512 KiB, and a Debug build about 2 MiB. `canonical`, `hash`, `equals` and `compare` take any depth |
-| Layouts (§11) | `format` (a document's text, spellings as written, comments in pretty), `stringify`, `stringifyAll` (values); pretty with `indent` and `width`, compact, minimised; `.stream = true` for `format` and `stringifyAll`: the file is a stream, so a single item has a comma after it too (a file of none or several is written as without it) |
+| Streams (§6, §7) | `StreamReader`: chunks of bytes in, values out once their comma arrives, an error after the values before it (from the next call); the text limit for each value and strict mode; the same results for every way of cutting the input |
+| Limits (§7) | `Limits`, the spec's defaults, all configurable: the depth, the numbers, and one limit of length, `max_text_length` (16 Mi characters: a text given whole, a value of a stream, a value built in code, and what the formatter and the pretty layout write; `text-too-long`). The depth this binding supports is 256 (`unsupported-depth` above): the parser, writers, formatter, decoder and JSON readers recurse once per level, and at 256 all of them, decoding with rules and codecs too, run on a thread with a 512 KiB stack in ReleaseSafe (tested); a Debug build needs about 2 MiB. `canonical`, `hash`, `equals` and `compare` take any depth, and nothing recurses along the references of a schema |
+| Layouts (§11) | `format` (a document's text, spellings as written, comments in pretty), `stringify`, `stringifyAll` (values), and `formatTo`, `stringifyTo`, `stringifyAllTo` and `canonicalTo` into a `std.Io.Writer`, in pieces; pretty with `indent` (at most 16, else `error.Configuration`) and `width`, compact, minimised; `.stream = true` for `format` and `stringifyAll`: the file is a stream, so a single item has a comma after it too (a file of none or several is written as without it) |
 | Canonical form and hashes (§12) | `canonical`, `hash`, `hashAll` (SHA-256 of `std.crypto`) |
 | Standard modules (§13.2) | `std/time` and `std/uuid`, built in (`official.std_time`, `official.std_uuid`: byte for byte `../spec/std`); their rules are checked by the rule engine (below) |
-| Schema files (§14) | `schema.load`: the grammar, names, arities, parameters, spreads, `Stream`, attributes, guarded and growing recursion; warnings (`unknown-attribute`, `deprecated`, `no-json-form`) with their line and column; every type's id (`Def.id`, §13.3 "Identity") |
-| Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode` (a `Secret` refused unless `.reveal_secrets = true`), `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; items are read one at a time, so an item's error comes before a syntax error in a later item), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped; at most `max_hints` hints, a cap of their own, 200 by default, and `CheckReport.hints_left_out` counts the others). Decoding still ends at the first error |
+| Schema files (§14) | `schema.load`: the grammar, names, arities, parameters, spreads, `Stream`, attributes, guarded and growing recursion; warnings (`unknown-attribute`, `deprecated`, `spread-drops-rule`, `uninhabited-type`, `no-json-form`) with their line and column, the first 200 of a schema; the load cost, at most 2²⁴ (`schema-too-large`), and the compile report (`report.write`); every type's id (`Def.id`, §13.3 "Identity") |
+| Decoding (§15) | `decoding.decode` to a `Decoded` (a `Secret` is hidden, below), `decoding.encode` (a `Secret` refused unless `.reveal_secrets = true`), `decoding.decodeText`, `TypedStreamReader` (`$[i]` places; the items before an error first, then the error from the next call), `decoding.check` / `checkWith` / `checkReport` (as a checker reports them, §14 "Every error": the hints and every error, each once (two missing fields are two `missing-field` at the record); a document with a syntax or limit error has that one error; a `Stream` is checked item by item, the items' errors before the syntax error that ends it, which has a line and column and no path; nothing below a value that failed at its own level, any error inside a `Secret` one `invalid-secret` at it; `.first = true` stops at the first error, with the hints found before it; at most `max_errors` errors in the whole check, hints not counted, 200 by default, and `CheckReport.stopped` says when it stopped; at most `max_hints` hints, a cap of their own, 200 by default, and `CheckReport.hints_left_out` counts the others). Decoding still ends at the first error |
 | Codecs (§13.4) | `Codec(T)`, `Codecs` by type id (`Build.makeCodecs` checks them against a build); std/time as Zig values in `codecs` (below) |
 | Rules (spec/rules.md, packages.md §6) | the rule language: loaded with each schema file (`haus.rulelang`), checked on every value of a type with a rule (below) |
 | JSON (§16) | `json.importJson` (§16.1), `json.toHausJson` / `fromHausJson` / `fromHausJsonLines` (§16.2), `json.toJson` / `fromJson` (§16.3) |
 | Packages (§13.3, packages.md) | `packages.build(gpa, io, entry, options)`: the official packages built in (`official`), packages given as values (`Package`: plain data or a library's bundle), by directory, by folder, or as file trees in code (`packages.Tree`: files embedded with `@embedFile`, or a directory handle); the build's root (`import-outside-root`), checked before the entry file is read; no links followed in relative imports, walked on directory handles; regular files only, checked on the open handle; names spelled as their directory lists them; manifests (the `rules` field of packages 0.2 is `package-manifest`, and so is a name in the reserved scope `@haus-fmt/` that isn't built in), the version check, duplicates (a value and a folder's package of one name with other files too), cycles and the limits; a package's `schema.haus` given as the entry file is that package's schema, and one of the build's packages, given as by its directory (it replaces a folder's copy); the names on the entry file's path from the root must be path names (`import-not-found`); a package given by its directory or as a tree is used instead of one with its name in a folder; messages show paths relative to the root, escaped and never cut, and a relative import as written (quoted, cut at 40, an escape never split) followed by its path from the root (`'./billing/order' ('billing/order.schema.haus')`). This binding belongs to no package manager's ecosystem: it never reads `node_modules` |
-| Values built in code (§7, §11) | `values`: `number`, `string`, `bytes`, `array`, `record`, `variant` check what they are given and the default limits when a value is built (below) |
-| Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `cause`; `writeJson` gives the JSON form. `Code` has the 121 codes of `spec/errors.md` |
+| Values built in code (§7, §11) | `values`: `number`, `string`, `bytes`, `array`, `record`, `variant` check what they are given and the limits when a value is built (below) |
+| Errors (§17) | `Diagnostic`: code, line and column, message, `path()`, `typeId()`, `cause`; `writeJson` gives the JSON form. `Code` has the 120 codes of `spec/errors.md` |
 | C ABI | `include/haus.h`, `src/c_api.zig` (below) |
 
 A decoded `Secret` (`Decoded.secret`, a `Decoded.Hidden`) shows nothing of its
@@ -84,17 +84,18 @@ document with a secret in it again sets it).
 
 **Values built in code.** Build them with the constructors of `haus.values`
 (spec §7, §11): each checks what it is given (`invalid-number`, `cannot-encode`,
-`invalid-tag`, `duplicate-key`) and the default limits of §7 when the value is
-built: the length of each string, byte string, key and tag (`string-too-long`,
-`key-too-long`, `tag-too-long`), each number on its normalized literal
-(`number-too-long`, `exponent-too-large`), the depth (`nesting-too-deep`: 256
-levels, a record payload `Tag { … }` one level with its record) and the size,
-the values it is written as (`too-many-nodes`, 64 Mi: a container whose parts
-share each other is refused where it is built). A `values.Built` carries its
-depth and size next to the value, so building a container costs one step per
-part; `values.of` measures a value that exists (a parsed one) to build from.
-The writers, `canonical`, `hash`, `equals` and `compare` never fail on a value
-built so, and a reader with the default limits reads its text back.
+`invalid-tag`, `duplicate-key`) and the limits of §7 when the value is built:
+each number on its normalized literal (`number-too-long`,
+`exponent-too-large`), the depth (`nesting-too-deep`: 256 levels, a record
+payload `Tag { … }` one level with its record) and the length, the characters
+the value is written as (`text-too-long`: a container whose parts share each
+other is refused where it is built). A `values.Built` carries its depth and
+length next to the value, so building a container costs one step per part;
+`values.of` measures a value that exists (a parsed one) to build from. A
+`values.Builder` has limits of its own, for a document longer than the default
+ones allow. `canonical`, `hash`, `equals`, `compare` and the writers never fail
+on a value built so, but for the text limit of the pretty layout, and a reader
+with the same limits reads its text back.
 
 ```zig
 var d: haus.Diagnostic = .{};
@@ -107,9 +108,8 @@ const text = try haus.stringify(arena, money.value, .{});
 `Value` itself is a plain union, so a value can still be made without the
 constructors (a union literal). That is a programming error (spec §11, "Values
 don't change"): the writers check such a value again, as a safety net, with the
-constructors' codes, and apply the limits of their options (the writers every
-limit of §7, the canonical form, `hash`, `equals` and `compare` the node
-limit, which also stops a value that contains itself).
+constructors' codes and the text limit of their options, which also stops a
+value that contains itself.
 
 ## Use
 
@@ -180,30 +180,26 @@ value, and a string the type's rule rejects is `invalid-time` at the string
 (`$[0]` for `Date("2026-02-30")`), not `rule-rejected`. std/uuid's `Uuid` is a
 type with a rule like any other (`std/uuid#Uuid`).
 
-Rule text is read and checked without recursion: operator chains of any
-length cost no stack, and a function's body is analysed once per combination
-of its arguments' kinds (§6.4). A pattern or an expression nested deeper than
-2000 levels as written (§7.5's levels, before inlining: a call `f(…)` counts
-one level, as `len(…)` does) is not read on:
-`rule-too-large` where reading stops (§7.7; such text is over the limit of
-128 anyway). A number of more than 1000 characters is `number-too-long`
-while the file is read (§3.2); a `by` or `otherwise` text with a control or
-bidirectional character, U+2028 or U+2029 is `rule-invalid`, one of more
-than 512 characters `rule-too-large` (§4.1).
+Rule text is read and checked without recursion from one definition to
+another, and operator chains of any length cost no stack. Patterns,
+expressions and binders nest at most 128 levels (§7.6), else `rule-too-large`
+where reading stops. A number of more than 1000 characters is
+`number-too-long` while the file is read (§3.2); a `by` or `otherwise` text
+with a control or bidirectional character, U+2028 or U+2029 is `rule-invalid`,
+one of more than 512 characters `rule-too-large` (§4.1).
 
-**Load cost (§7.8, §9.6).** Each use of a pattern (each `is`, tag clause and
-named pattern's definition) costs `N + P × (P + R)`; a schema, all its files
-together (`packages.build` shares one `schema.LoadBudget` among them, each
-standard module counted once), loads at most 2²⁴, else `rule-too-large` at
-the use that passes it, or at the import of the standard module when that
-use is in one. `Schema.load_cost` is a file's own. Loading a use
-takes `O(N + P² + P × R)` operations on rows of `P + 1` bits: the edges are
-built top down (what follows each node's end), the rows of the positions
-whose sets meet come from the classes the alphabet is cut into, and the
-ambiguity check is the masked pair search of §9.6 (`pairSearch` in
-`src/rulelang/glushkov.zig`, kept on its own). A character is tested against
-a set by a binary search over its ranges (an ASCII mask below 128), or by
-the classes of the cached automaton.
+**Cost (core §14, rules.md §7).** What a schema compiles to is counted before
+it is made: its type nodes, members and instances, the programs of its
+conditions, and `N` entries and `P × (P + R)` for each use of a pattern. A
+schema, all its files together, loads at most 2²⁴ (`schema.Cost`), else
+`schema-too-large`. The conditions of a clause compile to one program in which
+equal operations are one, so each is computed at most once for a value: at
+most 64 operations for a value and 64 steps for each character. A pattern is
+matched in one pass by its position automaton, kept as rows of bits (what may
+follow each position, and who reads each class of characters), with a table
+for ASCII; its captures are read off the places where the match went from one
+part of the pattern to the next. `report.write` prints the compile report of
+rules.md's Appendix B (`zig-out/bin/haus-rule-runner --report FILE…`).
 
 ## Packages
 
@@ -347,18 +343,20 @@ isn't equal, with another canonical form and hash: hash and sign parsed values.
 |---|---|
 | Text in, text out | `haus_canonical`, `haus_hash_all`, `haus_format` (a layout, `HAUS_STREAM` or'ed in for a stream) |
 | Docs and values | `haus_parse`, `haus_parse_all`, `haus_doc_count`, `haus_doc_value`; `haus_kind`, `haus_number` (the normalized literal), `haus_string`, `haus_bytes`, `haus_len`, `haus_array_get`, `haus_record_key`, `haus_record_value`, `haus_record_get`, `haus_variant_tag`, `haus_variant_arg`, `haus_secret_reveal`, `haus_number_int64`, `haus_number_double` |
-| Building | `haus_doc_new`; `haus_new_number` (any spelling, `invalid-number`), `haus_new_string` (`cannot-encode`), `haus_new_bytes`, `haus_new_array`, `haus_new_record` (`duplicate-key`), `haus_new_variant` (`invalid-tag`); each checks the default limits of §7 when the value is built (the lengths, `nesting-too-deep`, `too-many-nodes`: a doc records the depth and size of what is built in it), so writing a built value never fails |
+| Building | `haus_doc_new`; `haus_new_number` (any spelling, `invalid-number`), `haus_new_string` (`cannot-encode`), `haus_new_bytes`, `haus_new_array`, `haus_new_record` (`duplicate-key`), `haus_new_variant` (`invalid-tag`); each checks the limits of §7 when the value is built (`nesting-too-deep`, `text-too-long`: a doc records the depth and length of what is built in it) |
 | Writing, comparing | `haus_stringify` (layout, indent, width), `haus_stringify_doc` (`HAUS_STREAM` as for `haus_format`), `haus_value_canonical`, `haus_value_hash`, `haus_value_equals`, `haus_value_compare` |
+| Writing in pieces | `haus_canonical_to`, `haus_format_to`, `haus_stringify_to`, `haus_stringify_doc_to`, `haus_value_canonical_to`: into a function of the program (`haus_write`), which can stop them (`HAUS_STOPPED`) |
+| Limits (§7) | `haus_limits`, `haus_limits_default`; `haus_parse_all_limits`, `haus_doc_new_limits`, `haus_encode_limits`, and the streams take them |
 | JSON | `haus_import_json`, `haus_to_haus_json`, `haus_from_haus_json`; with a type `haus_type_to_json`, `haus_type_from_json` |
-| Schemas | `haus_schema_load` (text; it imports std/time and std/uuid), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, and a root), `haus_schema_warning_count`/`_warning`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode` (flags: `HAUS_REVEAL_SECRETS`), `haus_check_text` (the hints, at most `HAUS_CHECK_MAX_HINTS` (200), `haus_issues_hints_left_out` counting the others, and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json`; the encoders (`haus_encode`, `haus_type_to_json`, `haus_to_json`, `haus_from_json`) take `int flags` and refuse a `Secret` (`cannot-encode` at it) unless it has `HAUS_REVEAL_SECRETS` |
-| Streams | `haus_stream_new` (strict or not), `haus_typed_stream_new` (a `Stream` type), `haus_stream_push`, `haus_stream_end` |
+| Schemas | `haus_schema_load` (text; it imports std/time and std/uuid), `haus_schema_build` (a file, with the official packages built in, packages as values (`haus_package_value`), by directory, folder or in-memory trees, and a root), `haus_schema_warning_count`/`_warning`/`_warnings_left_out`, `haus_schema_type`, `haus_type_id`, `haus_type_is_stream`; `haus_decode`, `haus_decode_text`, `haus_encode` (flags: `HAUS_REVEAL_SECRETS`), `haus_check_text` (the hints, at most `HAUS_CHECK_MAX_HINTS` (200), `haus_issues_hints_left_out` counting the others, and every error, at most `HAUS_CHECK_MAX_ERRORS` (200) in the whole check, `haus_issues_stopped` when it stopped there; a syntax or limit error has an empty path, and its line and column), `haus_check_text_first` (the hints before the first error, and that error), and the one-call `haus_check`, `haus_to_json`, `haus_from_json`; the encoders (`haus_encode`, `haus_type_to_json`, `haus_to_json`, `haus_from_json`) take `int flags` and refuse a `Secret` (`cannot-encode` at it) unless it has `HAUS_REVEAL_SECRETS` |
+| Streams | `haus_stream_new`, `haus_typed_stream_new` (a `Stream` type), both strict or not and with limits, `haus_stream_push` (an error after some values comes from the next call), `haus_stream_end` |
 
 **Statuses.** `HAUS_OK`, `HAUS_ERROR` (the `haus_error` has the code of §17,
 line, column, message and, for a decoder, encoder or JSON reader, the place:
-`$.lines[0].qty`), `HAUS_OUT_OF_MEMORY`, `HAUS_INVALID_ARGUMENT` (a NULL
-pointer, a negative indent or width, an unknown layout, a type that doesn't fit
+`$.lines[0].qty`; `haus_last_path` has a path longer than the struct holds), `HAUS_OUT_OF_MEMORY`, `HAUS_INVALID_ARGUMENT` (a NULL
+pointer, a negative indent or width, an indent above 16, an unknown layout, a type that doesn't fit
 the call, such as a `Stream` type for `haus_decode`), `HAUS_SCHEMA_ERROR`
-(a mistake in a schema file or a build). The error pointer may be NULL. A
+(a mistake in a schema file or a build), `HAUS_STOPPED`. The error pointer may be NULL. A
 `rule-rejected` error has the rule's message, its `path` and the type's
 `type_id`, and `haus_error_json` writes an error's JSON form (spec §17). A
 check's `haus_issue` has `type_id` too.
@@ -375,9 +373,11 @@ borrowed from the `haus_doc` that holds it: values are never freed one by one.
 Builders share the values they are given, and `haus_decode`/`haus_encode` may
 share parts of their input: keep those docs alive while the new value is used.
 A `haus_type` is borrowed from its schema; docs that schema functions return
-don't refer to the schema.
+don't refer to the schema, but a typed stream does. Structs have reserved
+members for later versions: set one that you fill to zero first.
 
-**Threads.** No global state. Every function may run on several threads at
+**Threads.** Nothing is kept between calls but the last long path of each
+thread (`haus_last_path`). Every function may run on several threads at
 once; a schema, its types and a doc no longer built into may be read from
 several threads; a doc being built into, and a stream, belong to one thread at
 a time.

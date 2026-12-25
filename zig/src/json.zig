@@ -21,8 +21,7 @@ const trieIndex = @import("parser.zig").trieIndex;
 const checkLimits = @import("root.zig").checkLimits;
 const canonical = @import("canonical.zig");
 const schema_mod = @import("schema.zig");
-const Expr = schema_mod.Expr;
-const Env = schema_mod.Env;
+const Type = schema_mod.Type;
 const Def = schema_mod.Def;
 const decode_mod = @import("decode.zig");
 const Decoded = decode_mod.Decoded;
@@ -253,7 +252,6 @@ const Reader = struct {
         const open = r.pos;
         var i = r.pos + 1;
         r.chars.clearRetainingCapacity();
-        var count: usize = 0;
         while (true) {
             if (i >= r.text.len) return r.fail(.@"unterminated-string", open, "unterminated string", .{});
             const c = r.text[i];
@@ -307,8 +305,6 @@ const Reader = struct {
                 try r.chars.appendSlice(r.gpa, r.text[i .. i + d.len]);
                 i += d.len;
             }
-            count += 1;
-            if (count > r.limits.max_string_length) return r.fail(.@"string-too-long", open, "string longer than {d} characters", .{r.limits.max_string_length});
         }
         r.pos = i + 1;
         return r.arena.dupe(u8, r.chars.items);
@@ -373,16 +369,16 @@ fn checkNumberLimits(token: []const u8, limits: Limits, r: *Reader, at: usize) E
     };
 }
 
+/// A JSON text before it is parsed (§16 "Limits"): its length and UTF-8.
+fn checkText(text: []const u8, options: ReadOptions) Error!void {
+    @import("root.zig").checkText(text, options.limits, options.diagnostic) catch |e| {
+        if (options.diagnostic) |d| d.setPath("$");
+        return e;
+    };
+}
+
 fn readJson(arena: Allocator, gpa: Allocator, text: []const u8, flavor: Flavor, options: ReadOptions) Error!Json {
-    if (!std.unicode.utf8ValidateSlice(text)) {
-        if (options.diagnostic) |d| {
-            d.set(.@"invalid-utf8", "invalid UTF-8", .{});
-            d.line = 0;
-            d.column = 0;
-            d.setPath("$");
-        }
-        return error.Haus;
-    }
+    try checkText(text, options);
     var r: Reader = .{ .arena = arena, .gpa = gpa, .text = text, .flavor = flavor, .limits = options.limits, .diag = options.diagnostic };
     defer r.chars.deinit(gpa);
     defer r.trie.deinit(gpa);
@@ -404,17 +400,13 @@ pub fn parse(arena: Allocator, gpa: Allocator, text: []const u8, max_depth: u32,
 
 /// Never inlined: its buffer would grow the frames of the recursive
 /// readers that call it (spec §7, the stack needed at the supported depth).
-noinline fn failAt(diag: ?*Diagnostic, code: Code, path: *const Path, comptime fmt: []const u8, args: anytype) Error {
+noinline fn failAt(arena: Allocator, diag: ?*Diagnostic, code: Code, path: *const Path, comptime fmt: []const u8, args: anytype) Error {
     if (diag) |d| {
         d.set(code, fmt, args);
         d.line = 0;
         d.column = 0;
         d.offset = 0;
-        var buf: [Diagnostic.path_capacity]u8 = undefined;
-        var fba = std.heap.FixedBufferAllocator.init(&buf);
-        var out: std.ArrayList(u8) = .empty;
-        path.write(fba.allocator(), &out) catch {};
-        d.setPath(out.items);
+        path.setIn(d, arena, null);
     }
     return error.Haus;
 }
@@ -512,19 +504,19 @@ fn hausValue(arena: Allocator, j: Json, path: *const Path, options: ReadOptions)
             if (members.len == 1 and std.mem.eql(u8, members[0].name, "_num")) {
                 const p = path.key("_num");
                 const n = members[0].value;
-                if (n != .string) return failAt(diag, .@"haus-json-number", &p, "_num is not a string", .{});
+                if (n != .string) return failAt(arena, diag, .@"haus-json-number", &p, "_num is not a string", .{});
                 if (!number.isNormalized(n.string)) {
-                    return failAt(diag, .@"haus-json-number", &p, "{f} is not a normalized number literal", .{errors.quoted(n.string)});
+                    return failAt(arena, diag, .@"haus-json-number", &p, "{f} is not a normalized number literal", .{errors.quoted(n.string)});
                 }
-                if (numberLimitCode(n.string, options.limits)) |code| return failAt(diag, code, &p, "the number is outside the limits", .{});
+                if (numberLimitCode(n.string, options.limits)) |code| return failAt(arena, diag, code, &p, "the number is outside the limits", .{});
                 return .{ .number = n.string };
             }
             if (members.len == 1 and std.mem.eql(u8, members[0].name, "_bytes")) {
                 const p = path.key("_bytes");
                 const b = members[0].value;
-                if (b != .string or b.string.len % 2 != 0) return failAt(diag, .@"haus-json-bytes", &p, "_bytes is not two lowercase hex digits per byte", .{});
+                if (b != .string or b.string.len % 2 != 0) return failAt(arena, diag, .@"haus-json-bytes", &p, "_bytes is not two lowercase hex digits per byte", .{});
                 for (b.string) |c| if (!((c >= '0' and c <= '9') or (c >= 'a' and c <= 'f'))) {
-                    return failAt(diag, .@"haus-json-bytes", &p, "_bytes is not two lowercase hex digits per byte", .{});
+                    return failAt(arena, diag, .@"haus-json-bytes", &p, "_bytes is not two lowercase hex digits per byte", .{});
                 };
                 const out = try arena.alloc(u8, b.string.len / 2);
                 _ = std.fmt.hexToBytes(out, b.string) catch unreachable;
@@ -533,7 +525,7 @@ fn hausValue(arena: Allocator, j: Json, path: *const Path, options: ReadOptions)
             if (members.len == 1 and std.mem.eql(u8, members[0].name, "_rec")) {
                 const p = path.key("_rec");
                 const rec = members[0].value;
-                if (rec != .object) return failAt(diag, .@"haus-json-form", &p, "_rec is not an object", .{});
+                if (rec != .object) return failAt(arena, diag, .@"haus-json-form", &p, "_rec is not an object", .{});
                 const out = try arena.alloc(v.Field, rec.object.len);
                 for (rec.object, 0..) |m, i| {
                     const q = p.key(m.name);
@@ -544,10 +536,10 @@ fn hausValue(arena: Allocator, j: Json, path: *const Path, options: ReadOptions)
             const tag = j.get("_tag");
             const args = j.get("_args");
             if (tag != null and (members.len == 1 or (members.len == 2 and args != null))) {
-                if (tag.? != .string or !v.isTag(tag.?.string)) return failAt(diag, .@"invalid-tag", path, "_tag is not a tag", .{});
+                if (tag.? != .string or !v.isTag(tag.?.string)) return failAt(arena, diag, .@"invalid-tag", path, "_tag is not a tag", .{});
                 if (args) |a| {
                     const p = path.key("_args");
-                    if (a != .array or a.array.len == 0) return failAt(diag, .@"haus-json-form", &p, "_args is not a non-empty array", .{});
+                    if (a != .array or a.array.len == 0) return failAt(arena, diag, .@"haus-json-form", &p, "_args is not a non-empty array", .{});
                     const out = try arena.alloc(Value, a.array.len);
                     for (a.array, 0..) |x, i| {
                         const q = p.index(i);
@@ -557,22 +549,22 @@ fn hausValue(arena: Allocator, j: Json, path: *const Path, options: ReadOptions)
                 }
                 return Value.tag(tag.?.string);
             }
-            return failAt(diag, .@"haus-json-form", path, "an object that is none of the forms of self-describing JSON", .{});
+            return failAt(arena, diag, .@"haus-json-form", path, "an object that is none of the forms of self-describing JSON", .{});
         },
-        .number => return failAt(diag, .@"haus-json-form", path, "a bare number: write {{\"_num\": \"…\"}}", .{}),
-        .bool => return failAt(diag, .@"haus-json-form", path, "true or false: write {{\"_tag\": \"True\"}}", .{}),
-        .null => return failAt(diag, .@"haus-json-form", path, "null: write {{\"_tag\": \"None\"}}", .{}),
+        .number => return failAt(arena, diag, .@"haus-json-form", path, "a bare number: write {{\"_num\": \"…\"}}", .{}),
+        .bool => return failAt(arena, diag, .@"haus-json-form", path, "true or false: write {{\"_tag\": \"True\"}}", .{}),
+        .null => return failAt(arena, diag, .@"haus-json-form", path, "null: write {{\"_tag\": \"None\"}}", .{}),
     }
 }
 
 fn envelope(arena: Allocator, j: Json, path: *const Path, options: ReadOptions) Error!Value {
     const diag = options.diagnostic;
-    if (j != .object or j.object.len != 2) return failAt(diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
-    const version = j.get("_haus") orelse return failAt(diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
-    const val = j.get("_value") orelse return failAt(diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
+    if (j != .object or j.object.len != 2) return failAt(arena, diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
+    const version = j.get("_haus") orelse return failAt(arena, diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
+    const val = j.get("_value") orelse return failAt(arena, diag, .@"haus-json-form", path, "not an envelope {{\"_haus\": 1, \"_value\": …}}", .{});
     if (version != .number or !std.mem.eql(u8, version.number, "1")) {
         const p = path.key("_haus");
-        return failAt(diag, .@"haus-json-version", &p, "_haus is not 1, the only version of the form", .{});
+        return failAt(arena, diag, .@"haus-json-version", &p, "_haus is not 1, the only version of the form", .{});
     }
     const p = path.key("_value");
     const out = try hausValue(arena, val, &p, options);
@@ -606,6 +598,7 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
         rest = if (nl) |k| rest[k + 1 ..] else rest[rest.len..];
         if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
         const p = Path.root.index(index);
+        try checkLine(line, line_no, options);
         if (std.mem.trim(u8, line, " \t").len == 0) {
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "line {d} is empty: no JSON text", .{line_no});
@@ -624,15 +617,6 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
             }
             return error.Haus;
         }
-        if (!std.unicode.utf8ValidateSlice(line)) {
-            if (options.diagnostic) |d| {
-                d.set(.@"invalid-utf8", "invalid UTF-8", .{});
-                d.line = 0;
-                d.column = 0;
-                d.setPath("$");
-            }
-            return error.Haus;
-        }
         var r: Reader = .{ .arena = arena, .gpa = gpa, .text = line, .flavor = hausFlavor(options.limits), .limits = options.limits, .diag = options.diagnostic, .base_line = line_no };
         defer r.chars.deinit(gpa);
         defer r.trie.deinit(gpa);
@@ -647,6 +631,17 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
         line_no += 1;
     }
     return out.items;
+}
+
+/// The text limit applies to each line, its end not counted.
+fn checkLine(line: []const u8, line_no: u64, options: ReadOptions) Error!void {
+    checkText(line, options) catch |e| {
+        if (options.diagnostic) |d| if (d.line != 0) {
+            d.line = line_no;
+            d.column = 1;
+        };
+        return e;
+    };
 }
 
 /// Appends `s` as a JSON string, escaping what §16 asks writers to escape.
@@ -735,88 +730,9 @@ pub fn toHausJson(gpa: Allocator, val: Value, options: canonical.WriteOptions) E
 
 // ── schema-based JSON (§16.3) ────────────────────────────────
 
-/// A type with its arguments: an expression and where its parameters stand.
-const Typed = struct { e: *const Expr, env: ?*const Env };
-
-/// The type without parentheses and names, and without `Secret` when
-/// `secret` is set: what decides the JSON form.
-fn unfold(arena: Allocator, t0: Typed, through_secret: bool) Allocator.Error!Typed {
-    var t = t0;
-    var steps: usize = 0;
-    while (steps < 1 << 16) : (steps += 1) {
-        switch (t.e.kind) {
-            .paren => |inner| t.e = inner,
-            .param => |p| {
-                const en = t.env.?;
-                t = .{ .e = en.args[p.index], .env = en.parent };
-            },
-            .name => |n| switch (n.ref) {
-                .def => |d| {
-                    if (d.prelude != .none or d.isStdUuid()) return t;
-                    t = .{ .e = d.body, .env = try pushEnv(arena, n.args, t.env) };
-                },
-                .builtin => |b| {
-                    if (b == .Secret and through_secret) {
-                        t.e = n.args[0];
-                    } else return t;
-                },
-                else => return t,
-            },
-            else => return t,
-        }
-    }
-    return t;
-}
-
-fn pushEnv(arena: Allocator, args: []const *Expr, parent: ?*const Env) Allocator.Error!?*const Env {
-    if (args.len == 0) return null;
-    const en = try arena.create(Env);
-    en.* = .{ .args = args, .parent = parent };
-    return en;
-}
-
-fn preludeOf(t: Typed) schema_mod.Prelude {
-    if (t.e.kind != .name) return .none;
-    return switch (t.e.kind.name.ref) {
-        .def => |d| d.prelude,
-        else => .none,
-    };
-}
-
-/// Whether a `Maybe` written at `m` reaches itself through `Maybe`,
-/// `Secret` and names only (§16.3: then it always uses the tagged form).
-fn reachesItself(arena: Allocator, m: Typed) Allocator.Error!bool {
-    var t: Typed = .{ .e = m.e.kind.name.args[0], .env = m.env };
-    var steps: usize = 0;
-    while (steps < 4096) : (steps += 1) {
-        t = try unfold(arena, t, true);
-        if (preludeOf(t) != .Maybe) return false;
-        if (t.e == m.e) return true;
-        t = .{ .e = t.e.kind.name.args[0], .env = t.env };
-    }
-    return false;
-}
-
-/// Whether a type's JSON can be `null` (§16.3): a `Maybe` that uses `null`,
-/// directly or through names and `Secret`.
-fn nullable(arena: Allocator, t0: Typed) Allocator.Error!bool {
-    const t = try unfold(arena, t0, true);
-    if (preludeOf(t) != .Maybe) return false;
-    return usesNull(arena, t);
-}
-
-/// Whether the prelude `Maybe` at `m` writes `None` as `null`.
-fn usesNull(arena: Allocator, m: Typed) Allocator.Error!bool {
-    if (try reachesItself(arena, m)) return false;
-    return !(try nullable(arena, .{ .e = m.e.kind.name.args[0], .env = m.env }));
-}
-
-/// A closed variant whose tags all have no payload (`Bool` aside): written
-/// as a string.
-fn isEnum(vt: *const schema_mod.VariantType) bool {
-    if (!vt.closed) return false;
-    for (vt.cases) |c| if (c.form != .none) return false;
-    return true;
+/// The JSON form of `std/uuid`'s `Uuid` is its string (§16.3).
+fn isUuid(t: *const Type) bool {
+    return t.kind == .named and t.kind.named.end.isStdUuid();
 }
 
 fn appendBase64(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
@@ -837,36 +753,24 @@ const Writer = struct {
         try w.out.appendSlice(w.gpa, s);
     }
 
-    fn write(w: *Writer, t0: Typed, d: Decoded, path: *const Path) Error!void {
-        const t = try unfold(w.arena, t0, false);
-        switch (t.e.kind) {
-            .record => |rec| return w.record(rec, t.env, d.record, path),
-            .variant => |vt| return w.variant(vt, t.env, d, path),
-            .name => |n| switch (n.ref) {
-                .time => return appendString(w.gpa, w.out, d.time.text),
-                .builtin => |b| return w.builtin(b, n.args, t.env, d, path),
-                .def => |def| {
-                    if (def.isStdUuid()) return appendString(w.gpa, w.out, d.variant.args[0].string);
-                    switch (def.prelude) {
-                        .Bool => return w.put(if (std.mem.eql(u8, d.variant.tag, "True")) "true" else "false"),
-                        .Maybe => {
-                            if (try usesNull(w.arena, t)) {
-                                if (std.mem.eql(u8, d.variant.tag, "None")) return w.put("null");
-                                return w.write(.{ .e = n.args[0], .env = t.env }, d.variant.args[0], path);
-                            }
-                            return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path);
-                        },
-                        .Result => return w.variant(def.body.kind.variant, try pushEnv(w.arena, n.args, t.env), d, path),
-                        .none => unreachable,
-                    }
-                },
-                .unresolved => unreachable,
+    fn write(w: *Writer, t: *const Type, d: Decoded, path: *const Path) Error!void {
+        if (isUuid(t)) return appendString(w.gpa, w.out, d.variant.args[0].string);
+        switch (t.structure().kind) {
+            .record => |rec| return w.record(rec, d.record, path),
+            .variant => |vt| {
+                if (vt.uses_null) {
+                    if (d.variant.args.len == 0) return w.put("null");
+                    return w.write(vt.payloads[1].args[0], d.variant.args[0], path);
+                }
+                return w.variant(vt, d, path);
             },
-            else => unreachable,
+            .time => return appendString(w.gpa, w.out, d.time.text),
+            .builtin => |b| return w.builtin(b.type, b.arg, d, path),
+            .named, .link => unreachable,
         }
     }
 
-    fn builtin(w: *Writer, b: schema_mod.Builtin, args: []const *Expr, env: ?*const Env, d: Decoded, path: *const Path) Error!void {
+    fn builtin(w: *Writer, b: schema_mod.Builtin, arg: *const Type, d: Decoded, path: *const Path) Error!void {
         switch (b) {
             .String => try appendString(w.gpa, w.out, d.string),
             .Bytes => {
@@ -884,19 +788,20 @@ const Writer = struct {
                 try w.put(if (b == .Float64) decode_mod.formatFloat(f64, d.float64, &buf) else decode_mod.formatFloat(f32, d.float32, &buf));
             },
             .Decimal => try appendString(w.gpa, w.out, d.decimal),
+            .Bool => try w.put(if (std.mem.eql(u8, d.variant.tag, "True")) "true" else "false"),
             .Any => try appendHausValue(w.gpa, w.out, d.any),
             // Refused unless the writer was told to reveal secrets (spec
             // §15, "Encoding a secret"), as `toJson`'s check already did.
             .Secret => {
-                if (!w.reveal_secrets) return failAt(w.diag, .@"cannot-encode", path, "a Secret is not written unless the writer is told to reveal secrets (reveal_secrets); the value is not shown", .{});
-                try w.write(.{ .e = args[0], .env = env }, d.reveal(), path);
+                if (!w.reveal_secrets) return failAt(w.arena, w.diag, .@"cannot-encode", path, "a Secret is not written unless the writer is told to reveal secrets (reveal_secrets); the value is not shown", .{});
+                try w.write(arg, d.reveal(), path);
             },
             .Array => {
                 try w.put("[");
                 for (d.array, 0..) |x, i| {
                     if (i > 0) try w.put(",");
                     const p = path.index(i);
-                    try w.write(.{ .e = args[0], .env = env }, x, &p);
+                    try w.write(arg, x, &p);
                 }
                 try w.put("]");
             },
@@ -907,34 +812,36 @@ const Writer = struct {
                     try appendString(w.gpa, w.out, e.key);
                     try w.put(":");
                     const p = path.key(e.key);
-                    try w.write(.{ .e = args[0], .env = env }, e.value, &p);
+                    try w.write(arg, e.value, &p);
                 }
                 try w.put("}");
             },
-            .Stream => unreachable,
+            .Stream, .Maybe, .Result => unreachable,
         }
     }
 
-    fn fields(w: *Writer, rec: *const schema_mod.RecordType, env: ?*const Env, entries: []const Decoded.Entry, path: *const Path, first: bool) Error!void {
+    fn fields(w: *Writer, rec: *const schema_mod.Record, entries: []const Decoded.Entry, path: *const Path, first: bool) Error!void {
         var sep = !first;
+        var guess: usize = 0;
         for (entries) |e| {
-            const field = rec.fields[rec.index.get(e.key).?];
+            const k = rec.shape.find(e.key, guess).?;
+            guess = k + 1;
             if (sep) try w.put(",");
             sep = true;
             try appendString(w.gpa, w.out, e.key);
             try w.put(":");
             const p = path.key(e.key);
-            try w.write(.{ .e = field.type, .env = field.env orelse env }, e.value, &p);
+            try w.write(rec.types[k], e.value, &p);
         }
     }
 
-    fn record(w: *Writer, rec: *const schema_mod.RecordType, env: ?*const Env, entries: []const Decoded.Entry, path: *const Path) Error!void {
+    fn record(w: *Writer, rec: *const schema_mod.Record, entries: []const Decoded.Entry, path: *const Path) Error!void {
         try w.put("{");
-        try w.fields(rec, env, entries, path, true);
+        try w.fields(rec, entries, path, true);
         try w.put("}");
     }
 
-    fn variant(w: *Writer, vt: *const schema_mod.VariantType, env: ?*const Env, d: Decoded, path: *const Path) Error!void {
+    fn variant(w: *Writer, vt: *const schema_mod.Variant, d: Decoded, path: *const Path) Error!void {
         if (d == .unknown) {
             try w.put("{\"_tag\":");
             try appendString(w.gpa, w.out, d.unknown.tag);
@@ -949,39 +856,39 @@ const Writer = struct {
             return w.put("}");
         }
         const t = d.variant;
-        if (isEnum(vt)) return appendString(w.gpa, w.out, t.tag);
-        const case = vt.cases[vt.index.get(t.tag).?];
-        const case_env = case.env orelse env;
-        switch (case.form) {
+        if (vt.shape.is_enum) return appendString(w.gpa, w.out, t.tag);
+        const k = vt.shape.find(t.tag).?;
+        const types = vt.payloads[k].args;
+        switch (vt.shape.cases[k].form) {
             .none => {
                 try w.put("{\"_tag\":");
                 try appendString(w.gpa, w.out, t.tag);
                 try w.put("}");
             },
             .record => {
-                const target = try decode_mod.unfoldRecord(w.arena, case.args[0], case_env);
-                if (target.rec.index.contains("_tag") or target.rec.index.contains("_args")) {
-                    return failAt(w.diag, .@"no-json-form", path, "{s} has a field named _tag or _args: it has no schema-based JSON form", .{t.tag});
+                const rec = types[0].structure().kind.record;
+                if (rec.shape.json_names) {
+                    return failAt(w.arena, w.diag, .@"no-json-form", path, "{f} has a field named _tag or _args: it has no schema-based JSON form", .{errors.quoted(t.tag)});
                 }
                 try w.put("{\"_tag\":");
                 try appendString(w.gpa, w.out, t.tag);
-                try w.fields(target.rec, target.env, t.args[0].record, path, false);
+                try w.fields(rec, t.args[0].record, path, false);
                 try w.put("}");
             },
             .positional => {
                 try w.put("{\"_tag\":");
                 try appendString(w.gpa, w.out, t.tag);
-                if (case.args.len == 1) {
+                if (types.len == 1) {
                     try w.put(",\"value\":");
                     const p = path.key("value");
-                    try w.write(.{ .e = case.args[0], .env = case_env }, t.args[0], &p);
+                    try w.write(types[0], t.args[0], &p);
                 } else {
                     try w.put(",\"values\":[");
                     const vp = path.key("values");
                     for (t.args, 0..) |a, i| {
                         if (i > 0) try w.put(",");
                         const p = vp.index(i);
-                        try w.write(.{ .e = case.args[i], .env = case_env }, a, &p);
+                        try w.write(types[i], a, &p);
                     }
                     try w.put("]");
                 }
@@ -1005,6 +912,7 @@ pub const WriteJsonOptions = struct {
 pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOptions) Error![]u8 {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
+    defer if (options.diagnostic) |dg| dg.dropLongPath();
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic, .reveal_secrets = options.reveal_secrets };
@@ -1014,11 +922,7 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     // `cannot-encode`, at the type's place); nor a secret, unless told to
     // reveal it, nor a value built in code at a secret's place.
     _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
-    if (def.isStdUuid()) {
-        try appendString(gpa, &out, plain.variant.args[0].string);
-    } else {
-        try w.write(.{ .e = def.body, .env = null }, plain, &Path.root);
-    }
+    try w.write(if (def.stream) def.body else &def.node, plain, &Path.root);
     return out.toOwnedSlice(gpa);
 }
 
@@ -1028,10 +932,12 @@ const JsonReader = struct {
     arena: Allocator,
     diag: ?*Diagnostic,
     options: ReadOptions,
-    secret_depth: u32 = 0,
+    /// The steps its rules took. The text read bounds them (§15, "The cost
+    /// of decoding"), which `fromJson` checks at the end.
+    steps: u64 = 0,
 
     fn fail(r: *JsonReader, code: Code, path: *const Path, comptime fmt: []const u8, args: anytype) Error {
-        return failAt(r.diag, code, path, fmt, args);
+        return failAt(r.arena, r.diag, code, path, fmt, args);
     }
 
     fn kindName(j: Json) []const u8 {
@@ -1053,15 +959,21 @@ const JsonReader = struct {
         return r.fail(.@"missing-field", path, "missing field {f}", .{errors.quoted(key)});
     }
 
-    noinline fn failUnknownTag(r: *JsonReader, path: *const Path, tag: []const u8) Error {
+    noinline fn failUnknownTag(r: *JsonReader, vt: *const schema_mod.Variant, path: *const Path, tag: []const u8) Error {
+        if (vt.holds_secret) return r.fail(.@"unknown-tag", path, "not a tag of this closed variant", .{});
         return r.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(tag)});
+    }
+
+    noinline fn failPayload(r: *JsonReader, vt: *const schema_mod.Variant, path: *const Path, tag: []const u8, want: usize) Error {
+        if (vt.holds_secret) return r.fail(.@"wrong-payload", path, "the tag takes {d} values", .{want});
+        return r.fail(.@"wrong-payload", path, "{f} takes {d} values", .{ errors.quoted(tag), want });
     }
 
     /// A std/time value's JSON form, its string (spec §16.3), checked with
     /// the type's rule: `invalid-time` when it rejects it.
     noinline fn timeString(r: *JsonReader, t: *const schema_mod.TimeType, j: Json, path: *const Path) Error!Decoded {
         if (j != .string) return r.mismatch(path, "a string", j);
-        switch (try decode_mod.timeRule(r.arena, t, j.string)) {
+        switch (try decode_mod.timeRule(r.arena, t, j.string, &r.steps)) {
             .ok => {},
             .rejected => |m| return r.fail(.@"invalid-time", path, "not a valid {s}: {f}", .{ t.kind.typeName(), m }),
         }
@@ -1079,51 +991,25 @@ const JsonReader = struct {
         return d;
     }
 
-    /// Reads `j` as a value of `t0`, then checks the rules of the named
-    /// types `t0` is written with (packages.md §6: a rule is checked
-    /// where a binding decodes haus JSON), from the inside out.
-    fn read(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
-        const d = try r.readValue(t0, j, path);
-        if (namesRule(t0)) try r.rules(t0, d, path);
-        return d;
+    /// Reads `j` as a value of `t`, then checks the rule of the type its
+    /// names stand for (packages.md §6: a rule is checked where a binding
+    /// decodes haus JSON).
+    fn read(r: *JsonReader, t: *const Type, j: Json, path: *const Path) Error!Decoded {
+        if (t.kind == .named and decode_mod.hasRule(t.kind.named)) return r.ruled(t.kind.named.end, j, path);
+        return r.readValue(t, j, path);
     }
 
-    /// Whether `t` is written with a named type that has a rule (cheap: no
-    /// allocation, the names only).
-    fn namesRule(t0: Typed) bool {
-        var e = t0.e;
-        var steps: usize = 0;
-        while (steps < 1 << 16) : (steps += 1) switch (e.kind) {
-            .paren => |inner| e = inner,
-            .name => |n| switch (n.ref) {
-                .def => |d| {
-                    if (d.prelude != .none or d.isStdUuid()) return false;
-                    if (decode_mod.hasRule(d)) return true;
-                    e = d.body;
-                },
-                else => return false,
-            },
-            // A parameter's type has its own rules, checked where it is read.
-            else => return false,
-        };
-        return false;
-    }
-
-    /// The rules of the names `t` is written with, the innermost first.
-    noinline fn rules(r: *JsonReader, t: Typed, d: Decoded, path: *const Path) Error!void {
-        const e = t.e.strip();
-        if (e.kind != .name or e.kind.name.ref != .def) return;
-        const def = e.kind.name.ref.def;
-        if (def.prelude != .none or def.isStdUuid()) return;
-        try r.rules(.{ .e = def.body, .env = null }, d, path);
-        if (e.kind.name.args.len > 0) return;
+    /// A step of its own, which keeps the frame of the recursion small.
+    noinline fn ruled(r: *JsonReader, def: *const Def, j: Json, path: *const Path) Error!Decoded {
+        if (def.isStdUuid()) return r.uuidString(def, j, path);
+        const d = try @call(.never_inline, readValue, .{ r, def.body, j, path });
         try r.checkRule(def, d, path);
+        return d;
     }
 
     /// The type's rule (spec/rules.md §9).
     noinline fn checkRule(r: *JsonReader, def: *const Def, d: Decoded, path: *const Path) Error!void {
-        const lr = def.lang_rule orelse return;
-        switch (try decode_mod.langRule(r.arena, lr, d)) {
+        switch (try decode_mod.langRule(r.arena, def, d, &r.steps)) {
             .ok => {},
             .rejected => |m| {
                 const err = r.fail(.@"rule-rejected", path, "{f}", .{m});
@@ -1133,41 +1019,24 @@ const JsonReader = struct {
         }
     }
 
-    fn readValue(r: *JsonReader, t0: Typed, j: Json, path: *const Path) Error!Decoded {
-        const t = try unfold(r.arena, t0, false);
-        switch (t.e.kind) {
+    fn readValue(r: *JsonReader, t: *const Type, j: Json, path: *const Path) Error!Decoded {
+        switch (t.structure().kind) {
             .record => |rec| {
                 if (j != .object) return r.mismatch(path, "an object", j);
-                return .{ .record = try r.recordFields(rec, t.env, j.object, path, null) };
+                return .{ .record = try r.recordFields(rec, j.object, path, null) };
             },
-            .variant => |vt| return r.variant(vt, t.env, j, path),
-            .name => |n| switch (n.ref) {
-                .time => |tt| return r.timeString(tt, j, path),
-                .builtin => |b| return r.builtin(b, n.args, t.env, j, path),
-                .def => |def| {
-                    if (def.isStdUuid()) return r.uuidString(def, j, path);
-                    switch (def.prelude) {
-                        .Bool => {
-                            if (j != .bool) return r.mismatch(path, "true or false", j);
-                            return .{ .variant = .{ .tag = if (j.bool) "True" else "False" } };
-                        },
-                        .Maybe => {
-                            if (try usesNull(r.arena, t)) {
-                                if (j == .null) return .{ .variant = .{ .tag = "None" } };
-                                const inner = try r.read(.{ .e = n.args[0], .env = t.env }, j, path);
-                                const args = try r.arena.alloc(Decoded, 1);
-                                args[0] = inner;
-                                return .{ .variant = .{ .tag = "Some", .args = args } };
-                            }
-                            return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path);
-                        },
-                        .Result => return r.variant(def.body.kind.variant, try pushEnv(r.arena, n.args, t.env), j, path),
-                        .none => unreachable,
-                    }
-                },
-                .unresolved => unreachable,
+            .variant => |vt| {
+                if (vt.uses_null) {
+                    if (j == .null) return .{ .variant = .{ .tag = "None" } };
+                    const args = try r.arena.alloc(Decoded, 1);
+                    args[0] = try r.read(vt.payloads[1].args[0], j, path);
+                    return .{ .variant = .{ .tag = "Some", .args = args } };
+                }
+                return r.variant(vt, j, path);
             },
-            else => unreachable,
+            .time => |x| return r.timeString(x, j, path),
+            .builtin => |b| return r.builtin(b.type, b.arg, j, path),
+            .named, .link => unreachable,
         }
     }
 
@@ -1189,7 +1058,7 @@ const JsonReader = struct {
             return .{ .int = text };
         }
         const val: Value = .{ .number = text };
-        return decode_mod.decodeExpr(r.arena, builtinExpr(b), null, val, .{ .diagnostic = r.diag, .base = path });
+        return decode_mod.decodeType(r.arena, &schema_mod.scalars[@backingInt(b)], val, .{ .diagnostic = r.diag, .base = path });
     }
 
     noinline fn builtinScalar(r: *JsonReader, b: schema_mod.Builtin, j: Json, path: *const Path) Error!Decoded {
@@ -1201,7 +1070,7 @@ const JsonReader = struct {
             },
             .Int8, .Int16, .Int32, .UInt8, .UInt16, .UInt32 => {
                 if (j != .number) return r.mismatch(path, "a number", j);
-                return decode_mod.decodeExpr(r.arena, builtinExpr(b), null, .{ .number = try normalized(r.arena, j.number) }, .{ .diagnostic = r.diag, .base = path });
+                return decode_mod.decodeType(r.arena, &schema_mod.scalars[@backingInt(b)], .{ .number = try normalized(r.arena, j.number) }, .{ .diagnostic = r.diag, .base = path });
             },
             .Int, .Int64, .UInt64 => return r.bigInteger(b, j, path),
             .Float64, .Float32 => {
@@ -1212,7 +1081,7 @@ const JsonReader = struct {
                     return r.fail(.@"type-mismatch", path, "expected a number, \"NaN\", \"Infinity\" or \"-Infinity\", found {f}", .{errors.quoted(s)});
                 }
                 if (j != .number) return r.mismatch(path, "a number", j);
-                return decode_mod.decodeExpr(r.arena, builtinExpr(b), null, .{ .number = try normalized(r.arena, j.number) }, .{ .diagnostic = r.diag, .base = path });
+                return decode_mod.decodeType(r.arena, &schema_mod.scalars[@backingInt(b)], .{ .number = try normalized(r.arena, j.number) }, .{ .diagnostic = r.diag, .base = path });
             },
             .Decimal => {
                 if (j != .string) return r.mismatch(path, "a string holding a number", j);
@@ -1221,17 +1090,19 @@ const JsonReader = struct {
                 return .{ .decimal = try normalized(r.arena, j.string) };
             },
             .Any => return .{ .any = try hausValue(r.arena, j, path, r.options) },
+            .Bool => {
+                if (j != .bool) return r.mismatch(path, "true or false", j);
+                return .{ .variant = .{ .tag = if (j.bool) "True" else "False" } };
+            },
             .Stream => return r.fail(.@"type-mismatch", path, "a Stream describes a whole file", .{}),
-            .Secret, .Array, .Map => unreachable,
+            .Secret, .Array, .Map, .Maybe, .Result => unreachable,
         }
     }
 
-    fn builtin(r: *JsonReader, b: schema_mod.Builtin, args: []const *Expr, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
+    fn builtin(r: *JsonReader, b: schema_mod.Builtin, arg: *const Type, j: Json, path: *const Path) Error!Decoded {
         switch (b) {
             .Secret => {
-                r.secret_depth += 1;
-                defer r.secret_depth -= 1;
-                const inner = r.read(.{ .e = args[0], .env = env }, j, path) catch |e| switch (e) {
+                const inner = r.read(arg, j, path) catch |e| switch (e) {
                     error.Haus => return r.fail(.@"invalid-secret", path, "the value of this Secret is not valid for its type (the value is not shown)", .{}),
                     else => return e,
                 };
@@ -1244,7 +1115,7 @@ const JsonReader = struct {
                 const out = try r.arena.alloc(Decoded, j.array.len);
                 for (j.array, 0..) |x, i| {
                     const p = path.index(i);
-                    out[i] = try r.read(.{ .e = args[0], .env = env }, x, &p);
+                    out[i] = try r.read(arg, x, &p);
                 }
                 return .{ .array = out };
             },
@@ -1253,7 +1124,7 @@ const JsonReader = struct {
                 const out = try r.arena.alloc(Decoded.Entry, j.object.len);
                 for (j.object, 0..) |m, i| {
                     const p = path.key(m.name);
-                    out[i] = .{ .key = m.name, .value = try r.read(.{ .e = args[0], .env = env }, m.value, &p) };
+                    out[i] = .{ .key = m.name, .value = try r.read(arg, m.value, &p) };
                 }
                 return .{ .map = out };
             },
@@ -1263,84 +1134,93 @@ const JsonReader = struct {
 
     /// The fields of a record from an object's members; `skip` is a member
     /// that isn't a field (`_tag` beside a record case's fields).
-    fn recordFields(r: *JsonReader, rec: *const schema_mod.RecordType, env: ?*const Env, members: []const Json.Member, path: *const Path, skip: ?[]const u8) Error![]const Decoded.Entry {
-        const present = try r.arena.alloc(bool, rec.fields.len);
-        @memset(present, false);
-        for (members) |m| {
-            if (rec.index.get(m.name)) |k| present[k] = true;
+    fn recordFields(r: *JsonReader, rec: *const schema_mod.Record, members: []const Json.Member, path: *const Path, skip: ?[]const u8) Error![]const Decoded.Entry {
+        const shape = rec.shape;
+        const absent = std.math.maxInt(u32);
+        const slots = try r.arena.alloc(u32, members.len);
+        var required: u32 = 0;
+        var guess: usize = 0;
+        for (members, slots) |m, *slot| {
+            slot.* = shape.find(m.name, guess) orelse absent;
+            if (slot.* == absent) continue;
+            guess = slot.* + 1;
+            if (!shape.fields[slot.*].optional) required += 1;
         }
-        for (rec.fields, 0..) |f, k| {
-            if (!f.optional and !present[k]) return r.failMissingField(path, f.key);
-        }
+        if (required < shape.required) return r.missing(shape, slots, path);
         var out: std.ArrayList(Decoded.Entry) = .empty;
-        for (members) |m| {
+        try out.ensureTotalCapacity(r.arena, members.len);
+        for (members, slots) |m, slot| {
             if (skip) |s| if (std.mem.eql(u8, m.name, s)) continue;
             const p = path.key(m.name);
-            if (rec.index.get(m.name)) |k| {
-                const field = rec.fields[k];
-                try out.append(r.arena, .{ .key = m.name, .value = try r.read(.{ .e = field.type, .env = field.env orelse env }, m.value, &p) });
-            } else if (rec.closed) {
+            if (slot != absent) {
+                out.appendAssumeCapacity(.{ .key = m.name, .value = try r.read(rec.types[slot], m.value, &p) });
+            } else if (shape.closed) {
                 return r.fail(.@"unknown-field", &p, "not a field of this closed record", .{});
             }
         }
         return out.items;
     }
 
-    noinline fn variantEnum(r: *JsonReader, vt: *const schema_mod.VariantType, j: Json, path: *const Path) Error!Decoded {
+    /// `missing-field` for the first required field that no slot names.
+    noinline fn missing(r: *JsonReader, shape: *const schema_mod.RecordShape, slots: []const u32, path: *const Path) Error {
+        var present = try std.DynamicBitSetUnmanaged.initEmpty(r.arena, shape.fields.len);
+        for (slots) |slot| if (slot < shape.fields.len) present.set(slot);
+        for (shape.fields, 0..) |f, k| if (!f.optional and !present.isSet(k)) return r.failMissingField(path, f.name.text);
+        unreachable;
+    }
+
+    noinline fn variantEnum(r: *JsonReader, vt: *const schema_mod.Variant, j: Json, path: *const Path) Error!Decoded {
         if (j != .string) return r.mismatch(path, "a string (a tag)", j);
         if (!v.isTag(j.string)) return r.fail(.@"invalid-tag", path, "{f} is not a tag", .{errors.quoted(j.string)});
-        if (vt.index.get(j.string) == null) return r.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(j.string)});
+        if (vt.shape.find(j.string) == null) return r.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(j.string)});
         return .{ .variant = .{ .tag = j.string } };
     }
 
-    fn variant(r: *JsonReader, vt: *const schema_mod.VariantType, env: ?*const Env, j: Json, path: *const Path) Error!Decoded {
-        if (isEnum(vt)) return r.variantEnum(vt, j, path);
+    fn variant(r: *JsonReader, vt: *const schema_mod.Variant, j: Json, path: *const Path) Error!Decoded {
+        if (vt.shape.is_enum) return r.variantEnum(vt, j, path);
         if (j != .object) return r.mismatch(path, "an object with \"_tag\"", j);
         const tag_json = j.get("_tag") orelse return r.fail(.@"missing-member", path, "missing member \"_tag\"", .{});
         if (tag_json != .string or !v.isTag(tag_json.string)) return r.fail(.@"invalid-tag", path, "\"_tag\" is not a tag", .{});
         const tag = tag_json.string;
-        const k = vt.index.get(tag) orelse {
-            if (vt.closed) return r.failUnknownTag(path, tag);
+        const k = vt.shape.find(tag) orelse {
+            if (vt.shape.closed) return r.failUnknownTag(vt, path, tag);
             return r.unknown(j, tag, path);
         };
-        const case = vt.cases[k];
-        const case_env = case.env orelse env;
-        switch (case.form) {
+        const types = vt.payloads[k].args;
+        switch (vt.shape.cases[k].form) {
             .none => {
                 for (j.object) |m| if (!std.mem.eql(u8, m.name, "_tag")) {
                     const p = path.key(m.name);
-                    return r.fail(.@"unexpected-member", &p, "{s} takes no payload", .{tag});
+                    return r.fail(.@"unexpected-member", &p, "the tag takes no payload", .{});
                 };
                 return .{ .variant = .{ .tag = tag } };
             },
             .record => {
-                const target = try decode_mod.unfoldRecord(r.arena, case.args[0], case_env);
-                if (target.rec.index.contains("_tag") or target.rec.index.contains("_args")) {
-                    return r.fail(.@"no-json-form", path, "{s} has a field named _tag or _args: it has no schema-based JSON form", .{tag});
+                const rec = types[0].structure().kind.record;
+                if (rec.shape.json_names) {
+                    return r.fail(.@"no-json-form", path, "{f} has a field named _tag or _args: it has no schema-based JSON form", .{errors.quoted(tag)});
                 }
-                const entries = try r.recordFields(target.rec, target.env, j.object, path, "_tag");
+                const entries = try r.recordFields(rec, j.object, path, "_tag");
                 const args = try r.arena.alloc(Decoded, 1);
                 args[0] = .{ .record = entries };
-                // The rules of the names the payload is written with.
-                if (namesRule(.{ .e = case.args[0], .env = case_env })) try r.rules(.{ .e = case.args[0], .env = case_env }, args[0], path);
                 return .{ .variant = .{ .tag = tag, .args = args } };
             },
             .positional => {
-                const name = if (case.args.len == 1) "value" else "values";
+                const name = if (types.len == 1) "value" else "values";
                 const payload = j.get(name) orelse return r.fail(.@"missing-member", path, "missing member \"{s}\"", .{name});
                 for (j.object) |m| if (!std.mem.eql(u8, m.name, "_tag") and !std.mem.eql(u8, m.name, name)) {
                     const p = path.key(m.name);
                     return r.fail(.@"unexpected-member", &p, "unexpected member beside \"_tag\" and \"{s}\"", .{name});
                 };
-                const args = try r.arena.alloc(Decoded, case.args.len);
+                const args = try r.arena.alloc(Decoded, types.len);
                 const pp = path.key(name);
-                if (case.args.len == 1) {
-                    args[0] = try r.read(.{ .e = case.args[0], .env = case_env }, payload, &pp);
+                if (types.len == 1) {
+                    args[0] = try r.read(types[0], payload, &pp);
                 } else {
-                    if (payload != .array or payload.array.len != case.args.len) return r.fail(.@"wrong-payload", path, "{s} takes {d} values", .{ tag, case.args.len });
+                    if (payload != .array or payload.array.len != types.len) return r.failPayload(vt, path, tag, types.len);
                     for (payload.array, 0..) |x, i| {
                         const p = pp.index(i);
-                        args[i] = try r.read(.{ .e = case.args[i], .env = case_env }, x, &p);
+                        args[i] = try r.read(types[i], x, &p);
                     }
                 }
                 return .{ .variant = .{ .tag = tag, .args = args } };
@@ -1414,30 +1294,14 @@ fn decodeBase64(arena: Allocator, s: []const u8) ?[]const u8 {
     return out;
 }
 
-/// A type expression for a built-in type without arguments.
-fn builtinExpr(b: schema_mod.Builtin) *const Expr {
-    const table = comptime blk: {
-        var t: [@backingInt(schema_mod.Builtin.Stream) + 1]Expr = undefined;
-        for (&t, 0..) |*e, i| e.* = .{ .at = 0, .kind = .{ .name = .{ .name = @tagName(@as(schema_mod.Builtin, @fromBackingInt(@intCast(i)))), .args = &.{}, .ref = .{ .builtin = @fromBackingInt(@intCast(i)) } } } };
-        break :blk t;
-    };
-    return &table[@backingInt(b)];
-}
-
 /// Reads schema-based JSON with `def` (§16.3): the decoded value, as
 /// decoding the haus value would give it.
 pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const u8, options: ReadOptions) Error!Decoded {
     try checkLimits(options.limits, options.diagnostic);
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = 4 * options.limits.max_depth + 1 }, options);
     var r: JsonReader = .{ .arena = arena, .diag = options.diagnostic, .options = options };
-    const d = if (def.isStdUuid())
-        try r.uuidString(def, j, &Path.root)
-    else blk: {
-        const res = try r.read(.{ .e = def.body, .env = null }, j, &Path.root);
-        // The definition's own rule, as where its name is used.
-        if (def.params.len == 0 and !def.stream) try r.checkRule(def, res, &Path.root);
-        break :blk res;
-    };
+    const d = try r.read(if (def.stream) def.body else &def.node, j, &Path.root);
+    if (r.steps > 1024 + 257 * @as(u64, text.len)) return r.fail(.@"step-budget", &Path.root, "decoding took more steps than the input allows", .{});
     // The limits apply to the value the result encodes to (§16 "Limits").
     try checkDepth(try decode_mod.toValueRevealed(arena, d, options.diagnostic), options.limits, options.diagnostic);
     return d;
@@ -1484,7 +1348,7 @@ test "std/uuid#Uuid schema-based JSON is a bare string directly, through aliases
     var d: Diagnostic = .{};
 
     // Direct std/uuid#Uuid definition itself
-    const uuid_def = s.scope.get("Uuid").?.def;
+    const uuid_def = s.lookup("Uuid").?.def;
     const direct = try fromJson(a, a, uuid_def, id_json, .{ .diagnostic = &d });
     try std.testing.expectEqualStrings(id_json, try toJson(a, uuid_def, direct, .{ .diagnostic = &d }));
     try std.testing.expectError(error.Haus, fromJson(a, a, uuid_def, "\"not-a-uuid\"", .{ .diagnostic = &d }));

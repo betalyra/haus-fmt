@@ -2,7 +2,7 @@
 
 const std = @import("std");
 
-/// The codes of the catalogue (spec/errors.md), all 121 of them. The tag
+/// The codes of the catalogue (spec/errors.md), all 120 of them. The tag
 /// name is the code: `@tagName(code)`.
 pub const Code = enum {
     // Syntax
@@ -43,20 +43,16 @@ pub const Code = enum {
     @"nesting-too-deep",
     @"number-too-long",
     @"exponent-too-large",
-    @"string-too-long",
-    @"key-too-long",
-    @"tag-too-long",
-    @"value-too-long",
+    @"text-too-long",
     @"unsupported-depth",
     // Streams
     @"not-one-value",
     @"stream-truncated",
     // Values built in code
     @"invalid-tag",
-    @"too-many-nodes",
     /// Never reported here: values are plain data, which every writer
     /// checks again (spec §11, "Plain-data values"); a value that contains
-    /// itself is `too-many-nodes`.
+    /// itself is `text-too-long`.
     @"value-changed",
     // Schema files (§14)
     @"schema-syntax",
@@ -85,6 +81,8 @@ pub const Code = enum {
     @"rule-invalid",
     @"rule-too-large",
     @"rule-example",
+    // The load cost (§14)
+    @"schema-too-large",
     // Imports (§13.3)
     @"unknown-module",
     @"unknown-import",
@@ -138,6 +136,8 @@ pub const Code = enum {
     deprecated,
     @"unlisted-field",
     @"unlisted-tag",
+    @"spread-drops-rule",
+    @"uninhabited-type",
     /// A warning about the application's codecs (§13.4): `decoding.unusedCodecs`.
     @"unused-codec",
 
@@ -153,19 +153,22 @@ pub const Error = error{ Haus, OutOfMemory };
 /// What went wrong: the code of spec §17, the 1-based line and column of
 /// spec §8 (0 and 0 where there is no position: invalid UTF-8 in a whole
 /// text, a value built in code), and a message for people. The message is
-/// kept in the struct, so filling it in never allocates.
+/// kept in the struct, so filling it in never allocates; a path longer than
+/// `path_capacity` is in the memory of the call that failed (the arena or
+/// allocator its result would have had).
 pub const Diagnostic = struct {
     code: Code = .@"expected-value",
     line: u64 = 0,
     column: u64 = 0,
     /// Byte offset of the error in the text (0 where there is no position).
     offset: usize = 0,
-    message_buf: [512]u8 = undefined,
+    message_buf: [message_capacity]u8 = undefined,
     message_len: usize = 0,
     /// The place in a value (spec §15), for an error of a decoder or a
     /// JSON reader: `$.items[2].price`. Empty for an error in text.
     path_buf: [path_capacity]u8 = undefined,
     path_len: usize = 0,
+    long_path: ?[]const u8 = null,
     /// In `codec-rejected` and `rule-rejected`, the id of the type whose
     /// codec or rule rejected the value (`typeId`). Empty otherwise. The
     /// codec's own reason, its cause, is the message; a rule's message is
@@ -177,17 +180,37 @@ pub const Diagnostic = struct {
     /// for every other error.
     cause: ?anyerror = null,
 
+    /// Room for a rule's `otherwise` or a `by` of 512 characters (at most
+    /// 2048 bytes), which a message shows whole, and what is said around it.
+    pub const message_capacity = 2303;
     pub const path_capacity = 4096;
     pub const type_capacity = 256;
 
     pub fn path(d: *const Diagnostic) []const u8 {
-        return d.path_buf[0..d.path_len];
+        return d.long_path orelse d.path_buf[0..d.path_len];
+    }
+
+    /// Whether it is the error of a value, which has a path.
+    fn hasPath(d: *const Diagnostic) bool {
+        return d.path_len > 0 or d.long_path != null;
     }
 
     pub fn setPath(d: *Diagnostic, p: []const u8) void {
+        d.long_path = null;
         const n = cutAt(p, path_capacity);
         @memcpy(d.path_buf[0..n], p[0..n]);
         d.path_len = n;
+    }
+
+    /// Sets a path of any length; a long one is kept, not copied.
+    pub fn keepPath(d: *Diagnostic, p: []const u8) void {
+        d.setPath(p);
+        if (p.len > path_capacity) d.long_path = p;
+    }
+
+    /// Cuts a long path to what the struct holds, before its memory goes.
+    pub fn dropLongPath(d: *Diagnostic) void {
+        if (d.long_path) |p| d.setPath(p);
     }
 
     /// The id of the type whose codec or rule rejected the value
@@ -211,6 +234,7 @@ pub const Diagnostic = struct {
     pub fn set(d: *Diagnostic, code: Code, comptime fmt: []const u8, args: anytype) void {
         d.code = code;
         d.path_len = 0;
+        d.long_path = null;
         d.type_len = 0;
         d.cause = null;
         d.message_len = printCut(&d.message_buf, fmt, args).len;
@@ -232,7 +256,7 @@ pub const Diagnostic = struct {
         try w.writeAll(",\"message\":");
         try jsonString(w, d.message());
         if (d.line > 0) try w.print(",\"line\":{d},\"column\":{d}", .{ d.line, d.column });
-        if (d.path_len > 0) {
+        if (d.hasPath()) {
             try w.writeAll(",\"path\":");
             try jsonString(w, d.path());
         }
@@ -318,7 +342,7 @@ test "the JSON form of an error" {
 }
 
 test "the codes of the catalogue" {
-    try std.testing.expectEqual(121, std.enums.values(Code).len);
+    try std.testing.expectEqual(120, std.enums.values(Code).len);
 }
 
 /// Writes `cp` for a message, as spec §9 item 2 asks of quoted text: control
@@ -350,6 +374,19 @@ pub const max_quoted = 40;
 /// each, and the quotes.
 pub const quote_size = max_quoted * 4 + 2;
 
+/// A key cut at 40 characters, without quotes around it, for a path.
+pub fn cutKey(text: []const u8) Cut {
+    return .{ .text = text };
+}
+
+const Cut = struct {
+    text: []const u8,
+
+    pub fn format(c: Cut, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try (Quoted{ .text = c.text, .max = max_quoted }).inner(w);
+    }
+};
+
 /// `quoted` as text in `buf`.
 pub fn quoteText(buf: *[quote_size]u8, text: []const u8) []const u8 {
     var w = std.Io.Writer.fixed(buf);
@@ -357,19 +394,10 @@ pub fn quoteText(buf: *[quote_size]u8, text: []const u8) []const u8 {
     return w.buffered();
 }
 
-/// Writes a path for a message (spec §9 item 2, §13.3 "The root"): escaped
-/// as `quoted` escapes, and never cut, since only text quoted from the
-/// input is cut. `buf` has `pathQuoteSize(text.len)` bytes for all of it.
-pub fn quotePath(buf: []u8, text: []const u8) []const u8 {
-    var w = std.Io.Writer.fixed(buf);
-    (Quoted{ .text = text, .max = null }).format(&w) catch unreachable;
-    return w.buffered();
-}
-
-/// The bytes `quotePath` may write for a text of `len` bytes: each byte as
-/// at most six (`\u{7F}`), and the quotes.
-pub fn pathQuoteSize(len: usize) usize {
-    return len * 6 + 2;
+/// The path of a file, or the module of an import, for a message (spec §9
+/// item 2): quoted, escaped and cut as `quoted`, at 256 characters.
+pub fn quotedPath(text: []const u8) Quoted {
+    return .{ .text = text, .max = 256 };
 }
 
 /// One code point of `text` at `i.*`, U+FFFD for a byte that isn't UTF-8.
@@ -403,7 +431,7 @@ fn shownPoint(tmp: *[12]u8, cp: u21) []const u8 {
 
 /// The characters `text` takes as shown, escapes included, counting at
 /// most up to `stop`.
-fn shownWidth(text: []const u8, stop: usize) usize {
+pub fn shownWidth(text: []const u8, stop: usize) usize {
     var shown: usize = 0;
     var i: usize = 0;
     while (i < text.len and shown <= stop) {
@@ -417,13 +445,18 @@ fn shownWidth(text: []const u8, stop: usize) usize {
 /// Text in quotes, escaped, of at most `max` characters as shown.
 pub const Quoted = struct {
     text: []const u8,
-    max: ?usize,
+    max: usize,
 
     pub fn format(q: Quoted, w: *std.Io.Writer) std.Io.Writer.Error!void {
         try w.writeByte('\'');
+        try q.inner(w);
+        try w.writeByte('\'');
+    }
+
+    fn inner(q: Quoted, w: *std.Io.Writer) std.Io.Writer.Error!void {
         // A text that fits whole is shown whole; a longer one is cut with
         // room for the cut mark within the most.
-        const limit: ?usize = if (q.max) |m| (if (shownWidth(q.text, m) <= m) null else m - 1) else null;
+        const limit: ?usize = if (shownWidth(q.text, q.max) <= q.max) null else q.max - 1;
         var shown: usize = 0;
         var i: usize = 0;
         while (i < q.text.len) {
@@ -436,7 +469,6 @@ pub const Quoted = struct {
             };
             try w.writeAll(piece);
         }
-        try w.writeByte('\'');
     }
 };
 
@@ -456,10 +488,11 @@ test "quoteText cuts at 40 characters" {
     try std.testing.expectEqualStrings("'" ++ long[0..36] ++ "…'", quoteText(&buf, long[0..36] ++ "\x1b" ++ long[0..10]));
     // One that ends at the 39th is shown whole, then the cut mark.
     try std.testing.expectEqualStrings("'" ++ long[0..33] ++ "\\u{1B}…'", quoteText(&buf, long[0..33] ++ "\x1b" ++ long[0..10]));
-    // A path is escaped, never cut.
-    var big: [pathQuoteSize(long.len + 1)]u8 = undefined;
-    const p = quotePath(&big, long ++ "\x1b");
-    try std.testing.expectEqualStrings("'" ++ long ++ "\\u{1B}'", p);
+    // A path is escaped, and cut at 256.
+    var big: [512]u8 = undefined;
+    try std.testing.expectEqualStrings("'" ++ long ++ "\\u{1B}'", try std.fmt.bufPrint(&big, "{f}", .{quotedPath(long ++ "\x1b")}));
+    const path: [300]u8 = @splat('p');
+    try std.testing.expectEqualStrings("'" ++ path[0..255] ++ "…'", try std.fmt.bufPrint(&big, "{f}", .{quotedPath(&path)}));
 }
 
 test "quoted text of any characters fits whole, up to 40 of them" {
@@ -482,13 +515,14 @@ test "quoted text of any characters fits whole, up to 40 of them" {
 
 test "a message is cut between characters and escapes" {
     var d: Diagnostic = .{};
-    const fill: [600]u8 = @splat('a');
-    // 509 bytes are kept, then the mark: every place a character of three
+    const max = Diagnostic.message_capacity - "…".len;
+    const fill: [Diagnostic.message_capacity]u8 = @splat('a');
+    // `max` bytes are kept, then the mark: every place a character of three
     // bytes and an escape of eight can have around the cut.
-    for (495..512) |n| for ([_][]const u8{ "\u{20AC}", "\\u{202E}" }) |piece| {
+    for (max - 14..max + 3) |n| for ([_][]const u8{ "\u{20AC}", "\\u{202E}" }) |piece| {
         d.set(.@"rule-rejected", "{s}{s}{s}", .{ fill[0..n], piece, &fill });
-        const whole = n + piece.len <= 509;
-        const want = if (whole) 509 else @min(n, 509);
+        const whole = n + piece.len <= max;
+        const want = if (whole) max else @min(n, max);
         try std.testing.expectEqual(want + "…".len, d.message().len);
         try std.testing.expect(std.unicode.utf8ValidateSlice(d.message()));
         try std.testing.expectEqual(whole, std.mem.indexOf(u8, d.message(), piece) != null);

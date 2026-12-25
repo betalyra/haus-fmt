@@ -232,8 +232,28 @@ const Builder = struct {
 
 /// Formats a document's text in a layout (spec §11): spellings as written,
 /// and in pretty its comments and blank lines.
-pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) Error![]u8 {
-    var doc = try root.parseDocument(gpa, text, .{ .limits = options.write.limits, .diagnostic = options.write.diagnostic });
+/// Its text is at most as long as the text limit of `options.write.limits`
+/// (`text-too-long`), for a stream (`options.stream`) each item's.
+pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) w.TextError![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    formatInto(gpa, &out, null, text, options) catch |e| return w.unsunk(e);
+    return out.toOwnedSlice(gpa);
+}
+
+/// `format` into `sink`, in pieces (spec §7.1).
+pub fn formatTo(gpa: Allocator, sink: *std.Io.Writer, text: []const u8, options: w.FormatOptions) w.FormatError!void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try formatInto(gpa, &out, sink, text, options);
+}
+
+fn formatInto(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, text: []const u8, options: w.FormatOptions) w.FormatError!void {
+    if (options.indent > w.max_indent) return error.Configuration;
+    var limits = options.write.limits;
+    // A stream's limit is each item's, which is checked as it is written.
+    if (options.stream) limits.max_text_length = std.math.maxInt(u64);
+    var doc = try root.parseDocument(gpa, text, .{ .limits = limits, .diagnostic = options.write.diagnostic });
     defer doc.deinit();
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -245,11 +265,9 @@ pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) Error!
         .comments = if (options.comments) doc.syntax.comments.items else &.{},
     };
     const top = try b.container(doc.values, null, 0, text.len, null);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var writer = w.Writer{ .gpa = gpa, .out = &out, .indent = options.indent, .width = options.width };
+    var writer = w.Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
     try writer.file(top, options.layout, options.stream);
-    return out.toOwnedSlice(gpa);
+    try writer.finish();
 }
 
 test "comments between the braces and the parentheses: their place, in linear time" {

@@ -145,22 +145,20 @@ const Pkg = struct {
     rules_field: bool = false,
     schema_text: ?[]const u8 = null,
     explicit: bool = false,
-    schema: ?*Schema = null,
+    file: ?*FileState = null,
 };
 
+/// A schema file of the build.
 const FileState = struct {
-    schema: ?*Schema = null,
-    loading: bool = true,
+    real: []const u8,
+    package: ?*Pkg,
+    schema: *Schema = undefined,
+    /// Its imports before this one are found.
+    next: usize = 0,
+    state: enum { new, open, done } = .new,
     /// A relative import has reached the file, so its path has passed the
     /// checks of one: another import of it needs none.
     reached: bool,
-};
-
-/// The importing file, for the resolver.
-const Importer = struct {
-    build: *Build,
-    real: []const u8,
-    package: ?*Pkg,
 };
 
 const Names = files.Names;
@@ -194,23 +192,19 @@ pub const Build = struct {
     /// The real path of the file a relative import names, while it is
     /// looked up: one buffer for all of them.
     target: std.ArrayList(u8) = .empty,
+    /// The schemas of the files, each after those it imports.
     schemas: std.ArrayList(*Schema) = .empty,
-    /// Whether an error's message already names the package whose
-    /// `schema.haus` has it (an error passes through every file on the
-    /// way back to the entry file).
-    named_package: bool = false,
+    /// What they share: their memory, names and load cost.
+    shared: *schema_mod.Build = undefined,
     /// The packages given as values, each once.
     values_seen: std.AutoArrayHashMapUnmanaged(*const Package, void) = .empty,
-    /// The schema's load cost (spec/rules.md §7.8), shared by its files.
-    budget: schema_mod.LoadBudget = .{},
-
     fn arena(b: *Build) Allocator {
         return b.arena_state.allocator();
     }
 
     pub fn deinit(b: *Build) void {
-        for (b.schemas.items) |s| s.deinit();
         b.schemas.deinit(b.gpa);
+        b.shared.destroy();
         const gpa = b.gpa;
         b.arena_state.deinit();
         gpa.destroy(b);
@@ -236,6 +230,7 @@ pub const Build = struct {
         defer gpa.free(all);
         for (b.schemas.items, all) |s, *slot| slot.* = s;
         try cs.check(gpa, all, conf);
+        try cs.bind(gpa, all);
         return cs;
     }
 
@@ -243,7 +238,7 @@ pub const Build = struct {
     pub fn packageList(b: *Build, out_arena: Allocator) Allocator.Error![]const []const u8 {
         var set: std.StringArrayHashMapUnmanaged(void) = .empty;
         var it = b.by_dir.valueIterator();
-        while (it.next()) |p| if (p.*.schema != null) {
+        while (it.next()) |p| if (p.*.file != null) {
             try set.put(out_arena, try std.fmt.allocPrint(out_arena, "{s}@{s}", .{ p.*.name, p.*.version }), {});
         };
         const list = try out_arena.dupe([]const u8, set.keys());
@@ -273,11 +268,9 @@ pub const Build = struct {
     }
 
     /// A path for a message, already relative to the root (`display`):
-    /// escaped, never cut (spec §9 item 2 cuts only text quoted from the
-    /// input).
+    /// escaped, and cut at 256 characters (spec §9 item 2).
     fn quotePath(b: *Build, path: []const u8) []const u8 {
-        const buf = b.arena().alloc(u8, errors.pathQuoteSize(path.len)) catch return "…";
-        return errors.quotePath(buf, path);
+        return std.fmt.allocPrint(b.arena(), "{f}", .{errors.quotedPath(path)}) catch "…";
     }
 
     /// A path with `\` written as `/`, for messages.
@@ -401,11 +394,11 @@ pub const Build = struct {
 
     // ── schema files ─────────────────────────────────────────
 
-    /// The schema of a file reached before; one still being read imports
-    /// itself (`import-cycle`).
-    fn loaded(b: *Build, st: *const FileState, real: []const u8) Error!*Schema {
-        if (st.loading) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quotePath(b.shownFile(real))});
-        return st.schema.?;
+    /// A file reached before; one whose imports are still being found
+    /// imports itself (`import-cycle`).
+    fn loaded(b: *Build, st: *FileState) Error!*FileState {
+        if (st.state == .open) return b.fail(.@"import-cycle", "import cycle: {s} imports itself, directly or not", .{b.quotePath(b.shownFile(st.real))});
+        return st;
     }
 
     /// Whether the schema may have one more file (spec §13.3, "Files and
@@ -414,16 +407,15 @@ pub const Build = struct {
         if (b.schema_files >= b.options.max_schema_files) return b.fail(.@"too-many-files", "the schema imports more than {d} schema files", .{b.options.max_schema_files});
     }
 
-    /// `reached`: by a relative import (`FileState.reached`).
-    fn loadFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8, reached: bool) Error!*Schema {
-        if (b.files.get(real)) |st| return b.loaded(st, real);
+    /// Reads a file's syntax. `reached`: by a relative import
+    /// (`FileState.reached`).
+    fn readFile(b: *Build, real: []const u8, package: ?*Pkg, text: []const u8, reached: bool) Error!*FileState {
+        if (b.files.get(real)) |st| return b.loaded(st);
         try b.checkRoom();
         b.schema_files += 1;
         const st = try b.arena().create(FileState);
-        st.* = .{ .reached = reached };
+        st.* = .{ .real = real, .package = package, .reached = reached };
         try b.files.put(b.arena(), real, st);
-        const importer = try b.arena().create(Importer);
-        importer.* = .{ .build = b, .real = real, .package = package };
         // The ids of its types (§13.3, "Identity"): a package's name and
         // major version, or `./` and the file's path from the root without
         // `.schema.haus` (`./billing/order`), the same in every binding,
@@ -432,32 +424,56 @@ pub const Build = struct {
             try std.fmt.allocPrint(b.arena(), "{s}@{s}", .{ p.name, p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len] })
         else
             try std.fmt.allocPrint(b.arena(), "./{s}", .{fileModule(b.displayReal(real))});
-        const s = schema_mod.load(b.gpa, text, .{
-            .diagnostic = b.options.diagnostic,
-            // One load cost budget for every file of the schema
-            // (spec/rules.md §7.8).
-            .budget = &b.budget,
-            .resolver = .{ .context = importer, .resolve = resolve },
-            .module = module,
-        }) catch |e| {
-            if (e == error.Haus and package != null) b.namePackage(package.?);
+        st.schema = b.shared.read(text, .{ .diagnostic = b.options.diagnostic, .module = module }) catch |e| {
+            if (e == error.Haus) b.namePackage(package);
             return e;
         };
-        b.schemas.append(b.gpa, s) catch |e| {
-            s.deinit();
+        return st;
+    }
+
+    /// Finds and reads the files that `root` imports, and those they do,
+    /// with a stack of its own, then checks them all, each after those it
+    /// imports.
+    fn load(b: *Build, root: *FileState) Error!void {
+        var stack: std.ArrayList(*FileState) = .empty;
+        defer stack.deinit(b.gpa);
+        root.state = .open;
+        try stack.append(b.gpa, root);
+        while (stack.items.len > 0) {
+            const st = stack.items[stack.items.len - 1];
+            const imports = st.schema.reader.imports.items;
+            if (st.next == imports.len) {
+                st.state = .done;
+                try b.schemas.append(b.gpa, st.schema);
+                _ = stack.pop();
+                continue;
+            }
+            const imp = &imports[st.next];
+            st.next += 1;
+            const target = switch (imp.module) {
+                .std => continue,
+                .file => |rel| try b.resolveFile(st, rel),
+                .package => |p| try b.resolvePackage(p.name, p.major),
+            };
+            imp.target = target.schema;
+            if (target.state != .new) continue;
+            target.state = .open;
+            try stack.append(b.gpa, target);
+        }
+        b.shared.load(b.schemas.items) catch |e| {
+            if (e == error.Haus) {
+                var it = b.files.valueIterator();
+                while (it.next()) |st| if (st.*.schema == b.shared.current) b.namePackage(st.*.package);
+            }
             return e;
         };
-        st.schema = s;
-        st.loading = false;
-        return s;
     }
 
     /// Puts the package's name before the message of an error in its
     /// `schema.haus` (a rule that doesn't load, `rule-invalid`): its line
     /// and column are in that file.
-    fn namePackage(b: *Build, p: *const Pkg) void {
-        if (b.named_package) return;
-        b.named_package = true;
+    fn namePackage(b: *Build, package: ?*const Pkg) void {
+        const p = package orelse return;
         const d = b.options.diagnostic orelse return;
         // The message is formatted into the diagnostic's own buffer: copy it first.
         var buf: @TypeOf(d.message_buf) = undefined;
@@ -465,16 +481,6 @@ pub const Build = struct {
         @memcpy(message, d.message());
         // `set` keeps the position (in the package's file).
         d.set(d.code, "in the schema.haus of {s}: {s}", .{ b.quote(p.name), message });
-    }
-
-    fn resolve(context: *anyopaque, _: ?*const Schema, module: Module, _: ?*Diagnostic) Error!*const Schema {
-        const imp: *Importer = @ptrCast(@alignCast(context));
-        const b = imp.build;
-        return switch (module) {
-            .file => |rel| b.resolveFile(imp, rel),
-            .package => |p| b.resolvePackage(p.name, p.major),
-            .std => unreachable,
-        };
     }
 
     /// `import ./x`: the file `x.schema.haus` next to the importing file,
@@ -486,7 +492,7 @@ pub const Build = struct {
     /// then opening the file. They are made once for each file: its path is
     /// the text's alone (it has no links), so another import that names a
     /// file reached before is found by it, and looks at nothing.
-    fn resolveFile(b: *Build, imp: *Importer, rel: []const u8) Error!*const Schema {
+    fn resolveFile(b: *Build, imp: *const FileState, rel: []const u8) Error!*FileState {
         // Only a package's own `schema.haus` imports no files.
         if (imp.package) |p| {
             return b.fail(.@"package-path", "the package {s} imports a file ({s}): a package imports other packages by name", .{ b.quote(p.name), b.quote(rel) });
@@ -513,14 +519,14 @@ pub const Build = struct {
         try b.target.appendSlice(b.arena(), ".schema.haus");
         const inside = within(b.root_dir, dir);
         if (inside) if (b.files.get(b.target.items)) |st| {
-            if (st.reached) return b.loaded(st, b.target.items);
+            if (st.reached) return b.loaded(st);
         };
-        // A message about the import shows it as written, as quoted text
-        // (cut at 40), then the path it resolves to from the root, as a
-        // path, never cut (spec §13.3, `packages.root.import-in-messages`):
+        // A message about the import shows it as written, then the path it
+        // resolves to from the root (spec §13.3,
+        // `packages.root.import-in-messages`):
         // `'./billing/order' (billing/order.schema.haus)`.
         const from = b.quotePath(b.displayReal(imp.real));
-        const what = try std.fmt.allocPrint(b.arena(), "{s} ({s})", .{ b.quote(rel), b.quotePath(b.displayReal(b.target.items)) });
+        const what = try std.fmt.allocPrint(b.arena(), "{s} ({s})", .{ b.quotePath(rel), b.quotePath(b.displayReal(b.target.items)) });
         if (!inside) {
             return b.fail(.@"import-outside-root", "{s} imports {s}, which goes above the build's root", .{ from, what });
         }
@@ -567,7 +573,7 @@ pub const Build = struct {
         // read already.
         if (b.files.get(real)) |st| {
             st.reached = true;
-            return b.loaded(st, real);
+            return b.loaded(st);
         }
         try b.checkRoom();
         // Its last name is opened in the last directory's handle, not
@@ -577,7 +583,7 @@ pub const Build = struct {
             .too_large => return b.fail(.@"file-too-large", "{s} imports {s}, which is larger than {d} bytes; it is not read", .{ from, what, b.options.max_file }),
             else => return b.fail(.@"import-not-found", "{s} imports {s}: it is not a regular file; it is not read", .{ from, what }),
         };
-        return b.loadFile(real, null, text, true);
+        return b.readFile(real, null, text, true);
     }
 
     /// A relative import doesn't reach into a package's directory (spec
@@ -597,26 +603,25 @@ pub const Build = struct {
 
     // ── packages ─────────────────────────────────────────────
 
-    fn resolvePackage(b: *Build, name: []const u8, major: ?[]const u8) Error!*const Schema {
+    fn resolvePackage(b: *Build, name: []const u8, major: ?[]const u8) Error!*FileState {
         const p = try b.findPackage(name);
         // Rules are written in schema.haus now (packages.md §4): a package
         // that still lists them would load with its rules unchecked.
         if (p.rules_field) return b.fail(.@"package-manifest", "the package.haus of {s} has the field rules of packages 0.2: a package's rules are written in its schema.haus now, in the rule language; remove the field", .{b.quote(p.name)});
         if (major) |m| {
             const have = p.version[0 .. std.mem.indexOfScalar(u8, p.version, '.') orelse p.version.len];
-            if (!std.mem.eql(u8, have, m)) return b.fail(.@"import-version", "{s}@{s} is imported, and {s} is given", .{ b.quote(name), m, p.version });
+            if (!std.mem.eql(u8, have, m)) return b.fail(.@"import-version", "{s}@{s} is imported, and {s} is given", .{ b.quote(name), b.quote(m), b.quote(p.version) });
         }
         try b.register(p);
-        if (p.schema) |s| return s;
+        if (p.file) |st| return b.loaded(st);
         const text = p.schema_text orelse blk: {
             try b.checkRoom();
             break :blk try b.readSchemaText(p);
         };
         p.schema_text = text;
         try b.checkIdentical(p);
-        const s = try b.loadFile(try std.fs.path.join(b.arena(), &.{ p.dir, "schema.haus" }), p, text, false);
-        p.schema = s;
-        return s;
+        p.file = try b.readFile(try std.fs.path.join(b.arena(), &.{ p.dir, "schema.haus" }), p, text, false);
+        return p.file.?;
     }
 
     /// Reads the `schema.haus` of a package read from files.
@@ -1031,6 +1036,10 @@ pub fn validSemver(v: []const u8) bool {
 pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!*Build {
     const b = try gpa.create(Build);
     b.* = .{ .gpa = gpa, .io = io, .arena_state = .init(gpa), .options = options };
+    b.shared = schema_mod.Build.create(gpa) catch |e| {
+        gpa.destroy(b);
+        return e;
+    };
     errdefer b.deinit();
     // The entry file and the root option are resolved to real paths once,
     // here (they may be reached through links); nothing a relative import
@@ -1061,12 +1070,11 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!
     };
     // A package's `schema.haus` given as the entry file is that package's
     // schema.
-    if (try b.entryPackage(real, text)) |p| {
-        b.root = try b.loadFile(real, p, text, false);
-        p.schema = b.root;
-        return b;
-    }
-    b.root = try b.loadFile(real, null, text, false);
+    const package = try b.entryPackage(real, text);
+    const root = try b.readFile(real, package, text, false);
+    if (package) |p| p.file = root;
+    b.root = root.schema;
+    try b.load(root);
     return b;
 }
 
@@ -1233,7 +1241,7 @@ test "messages show paths relative to the root" {
     try testing.expect(std.mem.indexOf(u8, d.message(), root) == null);
 }
 
-test "not found: the missing name and the path wanted, paths not cut" {
+test "not found: the missing name and the path wanted, cut at 256 characters" {
     const testing = std.testing;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -1257,11 +1265,11 @@ test "not found: the missing name and the path wanted, paths not cut" {
     // The import as written, quoted, then its path from the root (spec
     // §13.3, `packages.root.import-in-messages`).
     try testing.expect(std.mem.indexOf(u8, d.message(), "'./sub/missing' ('" ++ long ++ "/sub/missing.schema.haus')") != null);
-    // A long import is cut at 40 as quoted text, its path never.
-    const name = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"; // 50
+    // A long import, and its path, are cut at 256.
+    const name: [300]u8 = @splat('m');
     try tmp.dir.writeFile(io, .{ .sub_path = "proj/" ++ long ++ "/a.schema.haus", .data = "import ./sub/" ++ name ++ " (X)\ntype Root = { x: X }" });
     try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
-    try testing.expect(std.mem.indexOf(u8, d.message(), "'./sub/" ++ name[0..33] ++ "…' ('" ++ long ++ "/sub/" ++ name ++ ".schema.haus')") != null);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "'./sub/" ++ name[0..249] ++ "…' ('" ++ long ++ "/sub/" ++ name[0 .. 250 - long.len] ++ "…')") != null);
     // Above the root: the path from the root, made from the text alone.
     try tmp.dir.writeFile(io, .{ .sub_path = "proj/" ++ long ++ "/a.schema.haus", .data = "import ../../elsewhere/s (X)\ntype Root = { x: X }" });
     try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .root = "..", .diagnostic = &d }));
@@ -1457,7 +1465,7 @@ test "a value and a folder's package of one name; the reserved scope" {
     try testing.expect(std.mem.indexOf(u8, d.message(), "@haus-fmt/uuid") != null);
 }
 
-test "one load cost budget for the files of a schema (spec/rules.md §7.8)" {
+test "one load cost budget for the files of a schema (spec §14)" {
     const testing = std.testing;
     const io = testing.io;
     var tmp = testing.tmpDir(.{});
@@ -1465,8 +1473,8 @@ test "one load cost budget for the files of a schema (spec/rules.md §7.8)" {
         tmp.dir.close(io);
         tmp.parent_dir.close(io);
     }
-    // 4 uses of a pattern of 1024 literal characters (2,099,206 each): a
-    // file costs 8,396,824, two files 16,793,648, above 2^24.
+    // 4 uses of a pattern of 1024 literal characters (2,162,880 each): two
+    // files are above 2^24.
     const rules =
         \\pattern big = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
         \\type NAME = closed < NAME String >
@@ -1488,7 +1496,8 @@ test "one load cost budget for the files of a schema (spec/rules.md §7.8)" {
     const alone = try tmp.dir.realPathFileAlloc(io, "alone.schema.haus", testing.allocator);
     defer testing.allocator.free(alone);
     const one = try build(testing.allocator, io, alone, .{});
-    try testing.expectEqual(@as(u64, 8_396_824), one.budget.used);
+    // The rule's `is`es and the type are 3 and 3 entries.
+    try testing.expectEqual(@as(u64, 4 * 2_162_880 + 32 * 6), one.shared.cost.total());
     one.deinit();
     const b_path = try tmp.dir.realPathFileAlloc(io, "b.schema.haus", testing.allocator);
     defer testing.allocator.free(b_path);
@@ -1498,7 +1507,7 @@ test "one load cost budget for the files of a schema (spec/rules.md §7.8)" {
     defer testing.allocator.free(entry);
     var d: Diagnostic = .{};
     try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .diagnostic = &d }));
-    try testing.expectEqual(Code.@"rule-too-large", d.code);
+    try testing.expectEqual(Code.@"schema-too-large", d.code);
 }
 
 test "a relative root is relative to the entry file's real directory" {

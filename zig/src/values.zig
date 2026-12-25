@@ -1,20 +1,24 @@
 //! Values built in code (spec §7 "Values built in code", §11): the
 //! constructors. Building a value is the one step that can fail: each
-//! constructor checks what it is given and the default limits of §7 when
-//! the value is built (the length of each string, byte string, key and tag,
-//! each number on its normalized literal, the nesting depth as §7 counts a
-//! value built in code, and the size: the values it is written as). So a
-//! value built with them is within the default limits, and the writers,
-//! `canonical`, `hash`, `equals` and `compare` never fail on it; a reader
-//! with the default limits reads its text back.
+//! constructor checks what it is given and the limits of §7 when the value
+//! is built (each number on its normalized literal, the nesting depth as §7
+//! counts a value built in code, and the length: that of the text it is
+//! written as). So `canonical`, `hash`, `equals`, `compare` and the writers
+//! never fail on a value built with them, but for the pretty layout's text
+//! limit; a reader with the same limits reads its canonical text back.
 //!
-//! A `Built` carries its value with its depth and size, so that building a
-//! container costs one step per part, whatever the parts share:
+//! A `Built` carries its value with its depth and length, so that building
+//! a container costs one step per part, whatever the parts share:
 //!
 //!     const a = try haus.values.number(arena, "19.90", &d);
 //!     const b = try haus.values.variant(arena, "EUR", &.{}, &d);
 //!     const m = try haus.values.variant(arena, "Money", &.{ a, b }, &d);
 //!     const text = try haus.stringify(arena, m.value, .{});
+//!
+//! These use the default limits; a `Builder` has limits of its own:
+//!
+//!     const b: haus.values.Builder = .{ .arena = arena, .limits = .{ .max_text_length = 1 << 30 } };
+//!     const big = try b.string(text);
 //!
 //! Zig's `Value` is a plain union: a value made without these constructors
 //! (a union literal) is not checked when it is made. Such a value is a
@@ -31,6 +35,7 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const number_mod = @import("number.zig");
+const canonical = @import("canonical.zig");
 
 /// A value built with the constructors, with what §7 records of it.
 pub const Built = struct {
@@ -39,120 +44,171 @@ pub const Built = struct {
     /// record or variant with arguments is a level (an empty one too), a
     /// record payload `Tag { … }` one level with its record.
     depth: u32 = 0,
-    /// The values it is written as (§7, "Size"): itself and every
-    /// element, field value and argument inside it, as often as each is
-    /// written.
-    size: u64 = 1,
+    /// The characters of its canonical form (§7.2, "Length"), in which a
+    /// part that stands in several places counts in each.
+    length: u64,
 };
 
 /// A field given to `record`.
 pub const FieldIn = struct { key: []const u8, value: Built };
 
-/// The limits constructors apply: the defaults of §7.
-pub const limits: Limits = .{};
+/// The canonical text of a value, and in a file the comma and the line
+/// break after it (§7.2).
+const around = 2;
 
-fn fail(diag: ?*Diagnostic, code: Code, comptime fmt: []const u8, args: anytype) Error {
-    if (diag) |d| {
-        d.set(code, fmt, args);
-        d.line = 0;
-        d.column = 0;
-        d.offset = 0;
-    }
-    return error.Haus;
-}
+pub const Builder = struct {
+    arena: Allocator,
+    limits: Limits = .{},
+    diagnostic: ?*Diagnostic = null,
 
-/// A number from a literal in any spelling (`0xFF`, `1E+05`, `1_000`),
-/// normalized as the parser does (spec §2: `255`, `1e5`, `1000`); one that
-/// isn't a literal is `invalid-number`, one past the number limits on its
-/// normalized literal `number-too-long` or `exponent-too-large`.
-pub fn number(arena: Allocator, literal: []const u8, diag: ?*Diagnostic) Error!Built {
-    if (!number_mod.isLiteral(literal)) {
-        return fail(diag, .@"invalid-number", "{f} is not a number literal", .{errors.quoted(literal)});
+    fn fail(b: Builder, code: Code, comptime fmt: []const u8, args: anytype) Error {
+        if (b.diagnostic) |d| {
+            d.set(code, fmt, args);
+            d.line = 0;
+            d.column = 0;
+            d.offset = 0;
+        }
+        return error.Haus;
     }
-    // Before it is converted (spec §7, "Work"): a long hex literal takes
-    // time quadratic in its length.
-    if (number_mod.normalizedLimit(literal, limits)) |code| return numberFail(diag, code);
-    var text: std.ArrayList(u8) = .empty;
-    try number_mod.appendNormalized(arena, &text, literal);
-    if (checkNumber(text.items)) |code| return numberFail(diag, code);
-    return .{ .value = .{ .number = text.items } };
-}
+
+    fn within(b: Builder, length: u64) Error!void {
+        if (length +| around > b.limits.max_text_length) return b.fail(.@"text-too-long", "the value is written as more than {d} characters", .{b.limits.max_text_length});
+    }
+
+    /// A number from a literal in any spelling (`0xFF`, `1E+05`, `1_000`),
+    /// normalized as the parser does (spec §2: `255`, `1e5`, `1000`); one
+    /// that isn't a literal is `invalid-number`, one past the number limits
+    /// on its normalized literal `number-too-long` or `exponent-too-large`.
+    pub fn number(b: Builder, literal: []const u8) Error!Built {
+        if (!number_mod.isLiteral(literal)) return b.fail(.@"invalid-number", "{f} is not a number literal", .{errors.quoted(literal)});
+        // Before it is converted (spec §7.1): a long hex literal takes time
+        // quadratic in its length.
+        if (number_mod.normalizedLimit(literal, b.limits)) |code| return b.numberFail(code);
+        var text: std.ArrayList(u8) = .empty;
+        try number_mod.appendNormalized(b.arena, &text, literal);
+        if (checkNumber(text.items, b.limits)) |code| return b.numberFail(code);
+        try b.within(text.items.len);
+        return .{ .value = .{ .number = text.items }, .length = text.items.len };
+    }
+
+    fn numberFail(b: Builder, code: Code) Error {
+        return switch (code) {
+            .@"exponent-too-large" => b.fail(code, "exponent larger than {d}", .{b.limits.max_exponent}),
+            else => b.fail(.@"number-too-long", "number longer than {d} characters", .{b.limits.max_number_length}),
+        };
+    }
+
+    /// A string (UTF-8, else `cannot-encode`; borrowed: it must outlive the
+    /// value).
+    pub fn string(b: Builder, s: []const u8) Error!Built {
+        if (!v.validUtf8(s)) return b.fail(.@"cannot-encode", "a string that isn't UTF-8", .{});
+        const length = canonical.quotedLength(s);
+        try b.within(length);
+        return .{ .value = .{ .string = s }, .length = length };
+    }
+
+    /// A byte string (borrowed).
+    pub fn bytes(b: Builder, data: []const u8) Error!Built {
+        const length = 3 + 2 * @as(u64, data.len);
+        try b.within(length);
+        return .{ .value = .{ .bytes = data }, .length = length };
+    }
+
+    /// The depth and length of a container of `parts` between two brackets.
+    fn container(b: Builder, parts: anytype, outside: u64) Error!struct { u32, u64 } {
+        var depth: u32 = 0;
+        var length: u64 = outside +| 2 +| (parts.len -| 1);
+        for (parts) |p| {
+            const x: Built = if (@TypeOf(p) == FieldIn) p.value else p;
+            depth = @max(depth, x.depth);
+            length +|= x.length;
+            if (@TypeOf(p) == FieldIn) length +|= canonical.keyLength(p.key) + 1;
+        }
+        try b.deep(depth + 1);
+        try b.within(length);
+        return .{ depth + 1, length };
+    }
+
+    fn deep(b: Builder, depth: u32) Error!void {
+        if (depth > b.limits.max_depth) return b.fail(.@"nesting-too-deep", "nesting deeper than {d} levels", .{b.limits.max_depth});
+    }
+
+    /// An array of `items` (their values copied into the arena).
+    pub fn array(b: Builder, items: []const Built) Error!Built {
+        const depth, const length = try b.container(items, 0);
+        const out = try b.arena.alloc(Value, items.len);
+        for (items, out) |x, *slot| slot.* = x.value;
+        return .{ .value = .{ .array = out }, .depth = depth, .length = length };
+    }
+
+    /// A record of `fields`, in this order: each key UTF-8, none twice
+    /// (`duplicate-key`).
+    pub fn record(b: Builder, fields: []const FieldIn) Error!Built {
+        const keys = try b.arena.alloc([]const u8, fields.len);
+        for (fields, keys) |f, *k| {
+            if (!v.validUtf8(f.key)) return b.fail(.@"cannot-encode", "a record key that isn't UTF-8", .{});
+            k.* = f.key;
+        }
+        if (try repeatedKey(b.arena, keys)) |i| return b.fail(.@"duplicate-key", "the key {f} is there twice", .{errors.quoted(keys[i])});
+        const depth, const length = try b.container(fields, 0);
+        const out = try b.arena.alloc(v.Field, fields.len);
+        for (fields, out) |f, *slot| slot.* = .{ .key = f.key, .value = f.value.value };
+        return .{ .value = .{ .record = out }, .depth = depth, .length = length };
+    }
+
+    /// A variant: `tag` (`[A-Z][A-Za-z0-9_]*`, else `invalid-tag`) and its
+    /// arguments. `Tag { … }` is a variant with one record argument: one
+    /// level with its record.
+    pub fn variant(b: Builder, tag: []const u8, args: []const Built) Error!Built {
+        if (!v.isTag(tag)) return b.fail(.@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{errors.quoted(tag)});
+        const out = try b.arena.alloc(Value, args.len);
+        for (args, out) |x, *slot| slot.* = x.value;
+        const value: Value = .{ .variant = .{ .tag = tag, .args = out } };
+        if (args.len == 0 or (args.len == 1 and args[0].value == .record)) {
+            const payload: Built = if (args.len == 0) .{ .value = value, .length = 0 } else args[0];
+            const depth = if (args.len == 0) 0 else @max(payload.depth, 1);
+            const length = tag.len +| payload.length;
+            try b.deep(depth);
+            try b.within(length);
+            return .{ .value = value, .depth = depth, .length = length };
+        }
+        const depth, const length = try b.container(args, tag.len);
+        return .{ .value = value, .depth = depth, .length = length };
+    }
+};
 
 /// The number limit a normalized literal breaks, if any.
-pub fn checkNumber(normalized: []const u8) ?Code {
+pub fn checkNumber(normalized: []const u8, limits: Limits) ?Code {
     return switch (number_mod.scan(normalized, 0, limits)) {
         .ok => null,
         .err => |code| if (code == .@"exponent-too-large") code else .@"number-too-long",
     };
 }
 
-fn numberFail(diag: ?*Diagnostic, code: Code) Error {
-    return switch (code) {
-        .@"exponent-too-large" => fail(diag, code, "exponent larger than {d}", .{limits.max_exponent}),
-        else => fail(diag, .@"number-too-long", "number longer than {d} characters", .{limits.max_number_length}),
-    };
+// The constructors with the default limits: `Builder`'s.
+
+pub fn number(arena: Allocator, literal: []const u8, diag: ?*Diagnostic) Error!Built {
+    return (Builder{ .arena = arena, .diagnostic = diag }).number(literal);
 }
 
-/// The text of a string, a key or a tag, checked: UTF-8 (else
-/// `cannot-encode`) and at most the string limit in characters.
-fn textWithin(diag: ?*Diagnostic, s: []const u8, comptime what: []const u8, too_long: Code) Error!void {
-    if (!v.validUtf8(s)) return fail(diag, .@"cannot-encode", "a " ++ what ++ " that isn't UTF-8", .{});
-    // No more characters than bytes: only a long text is counted.
-    if (s.len > limits.max_string_length and v.countCodePoints(s) > limits.max_string_length) return fail(diag, too_long, what ++ " longer than {d} characters", .{limits.max_string_length});
-}
-
-/// A string (UTF-8, borrowed: it must outlive the value).
 pub fn string(s: []const u8, diag: ?*Diagnostic) Error!Built {
-    try textWithin(diag, s, "string", .@"string-too-long");
-    return .{ .value = .{ .string = s } };
+    return (Builder{ .arena = undefined, .diagnostic = diag }).string(s);
 }
 
-/// A byte string (borrowed). Its hex digits count against the string
-/// limit, two a byte, as written between the quotes.
 pub fn bytes(b: []const u8, diag: ?*Diagnostic) Error!Built {
-    if (b.len > limits.max_string_length / 2) return fail(diag, .@"string-too-long", "byte string longer than {d} characters", .{limits.max_string_length});
-    return .{ .value = .{ .bytes = b } };
+    return (Builder{ .arena = undefined, .diagnostic = diag }).bytes(b);
 }
 
-/// The depth and size of a container of `parts`, checked.
-fn container(diag: ?*Diagnostic, parts: anytype, extra: u64) Error!struct { u32, u64 } {
-    var depth: u32 = 0;
-    var size: u64 = 1 + extra;
-    for (parts) |p| {
-        const b: Built = if (@TypeOf(p) == FieldIn) p.value else p;
-        depth = @max(depth, b.depth);
-        size +|= b.size;
-    }
-    if (depth + 1 > limits.max_depth) return fail(diag, .@"nesting-too-deep", "nesting deeper than {d} levels", .{limits.max_depth});
-    if (size > limits.max_nodes) return fail(diag, .@"too-many-nodes", "the value is written as more than {d} values: its parts share each other", .{limits.max_nodes});
-    return .{ depth + 1, size };
-}
-
-/// An array of `items` (their values copied into `arena`).
 pub fn array(arena: Allocator, items: []const Built, diag: ?*Diagnostic) Error!Built {
-    const depth, const size = try container(diag, items, 0);
-    const out = try arena.alloc(Value, items.len);
-    for (items, out) |x, *slot| slot.* = x.value;
-    return .{ .value = .{ .array = out }, .depth = depth, .size = size };
+    return (Builder{ .arena = arena, .diagnostic = diag }).array(items);
 }
 
-/// A record of `fields`, in this order: each key UTF-8 and within the
-/// string limit (`key-too-long`), none twice (`duplicate-key`).
 pub fn record(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Error!Built {
-    try checkKeys(arena, fields, diag);
-    const depth, const size = try container(diag, fields, 0);
-    const out = try arena.alloc(v.Field, fields.len);
-    for (fields, out) |f, *slot| slot.* = .{ .key = f.key, .value = f.value.value };
-    return .{ .value = .{ .record = out }, .depth = depth, .size = size };
+    return (Builder{ .arena = arena, .diagnostic = diag }).record(fields);
 }
 
-fn checkKeys(arena: Allocator, fields: []const FieldIn, diag: ?*Diagnostic) Error!void {
-    for (fields) |f| try textWithin(diag, f.key, "record key", .@"key-too-long");
-    const keys = try arena.alloc([]const u8, fields.len);
-    for (fields, keys) |f, *k| k.* = f.key;
-    if (try repeatedKey(arena, keys)) |i| {
-        return fail(diag, .@"duplicate-key", "the key {f} is there twice", .{errors.quoted(keys[i])});
-    }
+pub fn variant(arena: Allocator, tag: []const u8, args: []const Built, diag: ?*Diagnostic) Error!Built {
+    return (Builder{ .arena = arena, .diagnostic = diag }).variant(tag, args);
 }
 
 /// The first index whose key an earlier one has, or null: found by sorting
@@ -181,94 +237,84 @@ pub fn repeatedKey(gpa: Allocator, keys: []const []const u8) Allocator.Error!?us
     return first;
 }
 
-/// A variant: `tag` (`[A-Z][A-Za-z0-9_]*`, else `invalid-tag`, checked
-/// first; within the string limit, else `tag-too-long`) and its
-/// arguments. `Tag { … }` is a variant with one record argument: one level
-/// with its record.
-pub fn variant(arena: Allocator, tag: []const u8, args: []const Built, diag: ?*Diagnostic) Error!Built {
-    if (!v.isTag(tag)) {
-        return fail(diag, .@"invalid-tag", "{f} is not a tag: [A-Z][A-Za-z0-9_]*", .{errors.quoted(tag)});
-    }
-    if (tag.len > limits.max_string_length) return fail(diag, .@"tag-too-long", "tag longer than {d} characters", .{limits.max_string_length});
-    const out = try arena.alloc(Value, args.len);
-    for (args, out) |x, *slot| slot.* = x.value;
-    const value: Value = .{ .variant = .{ .tag = tag, .args = out } };
-    if (args.len == 0) return .{ .value = value };
-    if (args.len == 1 and args[0].value == .record) {
-        // The payload's level is the variant's: its fields one level down.
-        const payload = args[0];
-        const fields_depth = if (payload.depth > 0) payload.depth - 1 else 0;
-        const depth = fields_depth + 1;
-        const size = 1 +| payload.size;
-        if (depth > limits.max_depth) return fail(diag, .@"nesting-too-deep", "nesting deeper than {d} levels", .{limits.max_depth});
-        if (size > limits.max_nodes) return fail(diag, .@"too-many-nodes", "the value is written as more than {d} values: its parts share each other", .{limits.max_nodes});
-        return .{ .value = value, .depth = depth, .size = size };
-    }
-    const depth, const size = try container(diag, args, 0);
-    return .{ .value = value, .depth = depth, .size = size };
-}
-
-/// The depth and size of a value that exists, such as a parsed one or a
-/// part of one (§7: a container built from a parsed part counts the
-/// part's depth and size, and doesn't check its lengths again). Each
+/// The depth and length of a value that exists, such as a parsed one or a
+/// part of one (§7.2: a container built from a parsed part counts the
+/// part's depth and length, and checks nothing else about it again). Each
 /// shared slice is measured once (`Measurer.memo`), so this is linear in
 /// the distinct parts; past `limits.max_depth` levels it stops descending
 /// and gives a depth over the limit.
 pub const Measurer = struct {
     gpa: Allocator,
-    /// By the address of a container's slice: complete measures only.
-    memo: std.AutoHashMapUnmanaged(usize, Built) = .empty,
+    limits: Limits = .{},
+    /// By the address of a container's slice, and whether it is a
+    /// variant's: complete measures only.
+    memo: std.AutoHashMapUnmanaged(usize, Result) = .empty,
 
     pub fn deinit(m: *Measurer) void {
         m.memo.deinit(m.gpa);
     }
 
     pub fn measure(m: *Measurer, val: Value) Allocator.Error!Built {
-        const r = try m.walk(val, limits.max_depth + 1);
-        return .{ .value = val, .depth = r.depth, .size = r.size };
+        const r = try m.walk(val, m.limits.max_depth + 1);
+        return .{ .value = val, .depth = r.depth, .length = r.length };
     }
 
-    const Result = struct { depth: u32, size: u64, cut: bool = false };
+    /// For a container, its length without what stands before its bracket.
+    const Result = struct { depth: u32, length: u64, cut: bool = false };
 
     fn walk(m: *Measurer, val: Value, budget: u32) Allocator.Error!Result {
-        const key: usize, const parts_len: usize = switch (val) {
-            .array => |xs| .{ @intFromPtr(xs.ptr), xs.len },
-            .record => |fs| .{ @intFromPtr(fs.ptr), fs.len },
-            .variant => |x| .{ @intFromPtr(x.args.ptr), x.args.len },
-            else => return .{ .depth = 0, .size = 1 },
+        const key: usize, const parts_len: usize, const outside: u64 = switch (val) {
+            .array => |xs| .{ @intFromPtr(xs.ptr) << 1, xs.len, 0 },
+            .record => |fs| .{ @intFromPtr(fs.ptr) << 1, fs.len, 0 },
+            .variant => |x| .{ @intFromPtr(x.args.ptr) << 1 | 1, x.args.len, x.tag.len },
+            .number => |n| return .{ .depth = 0, .length = n.len },
+            .string => |s| {
+                // A long one that stands in many places is read once.
+                if (s.len < 256) return .{ .depth = 0, .length = canonical.quotedLength(s) };
+                const gop = try m.memo.getOrPut(m.gpa, @intFromPtr(s.ptr) << 1);
+                if (!gop.found_existing) gop.value_ptr.* = .{ .depth = 0, .length = canonical.quotedLength(s) };
+                return gop.value_ptr.*;
+            },
+            .bytes => |b| return .{ .depth = 0, .length = 3 + 2 * @as(u64, b.len) },
         };
-        if (val == .variant and parts_len == 0) return .{ .depth = 0, .size = 1 };
-        if (parts_len == 0) return .{ .depth = 1, .size = 1 };
-        if (m.memo.get(key)) |b| return .{ .depth = b.depth, .size = b.size };
+        if (parts_len == 0) return if (val == .variant) .{ .depth = 0, .length = outside } else .{ .depth = 1, .length = 2 };
+        if (m.memo.get(key)) |r| return .{ .depth = r.depth, .length = r.length +| outside };
         // Too deep already: no need to look further.
-        if (budget == 0) return .{ .depth = limits.max_depth + 1, .size = 1, .cut = true };
-        var r: Result = .{ .depth = 0, .size = 1 };
+        if (budget == 0) return .{ .depth = m.limits.max_depth + 1, .length = 0, .cut = true };
+        var r: Result = .{ .depth = 0, .length = 1 + @as(u64, parts_len) };
         switch (val) {
             .array => |xs| for (xs) |x| try m.add(&r, x, budget - 1),
-            .record => |fs| for (fs) |f| try m.add(&r, f.value, budget - 1),
+            .record => |fs| try m.fields(&r, fs, budget),
             .variant => |x| if (x.args.len == 1 and x.args[0] == .record) {
-                // The record payload: written as a value, one level with the variant.
-                r.size += 1;
-                for (x.args[0].record) |f| try m.add(&r, f.value, budget - 1);
+                // One level with its record, and no parentheses.
+                r.length = 1 + @max(x.args[0].record.len, 1);
+                try m.fields(&r, x.args[0].record, budget);
             } else for (x.args) |a| try m.add(&r, a, budget - 1),
             else => unreachable,
         }
         r.depth += 1;
-        if (!r.cut) try m.memo.put(m.gpa, key, .{ .value = val, .depth = r.depth, .size = r.size });
+        if (!r.cut) try m.memo.put(m.gpa, key, r);
+        r.length +|= outside;
         return r;
+    }
+
+    fn fields(m: *Measurer, r: *Result, list: []const v.Field, budget: u32) Allocator.Error!void {
+        for (list) |f| {
+            r.length +|= canonical.keyLength(f.key) + 1;
+            try m.add(r, f.value, budget - 1);
+        }
     }
 
     fn add(m: *Measurer, r: *Result, part: Value, budget: u32) Allocator.Error!void {
         const p = try m.walk(part, budget);
         r.depth = @max(r.depth, p.depth);
-        // Saturated past the limit: it is over it.
-        r.size = @min(r.size +| p.size, limits.max_nodes + 1);
+        r.length +|= p.length;
         r.cut = r.cut or p.cut;
     }
 };
 
 /// A value that exists (parsed, or a part of one) as a `Built`, to build
-/// containers from: its depth and size measured.
+/// containers from: its depth and length measured.
 pub fn of(gpa: Allocator, val: Value) Allocator.Error!Built {
     var m: Measurer = .{ .gpa = gpa };
     defer m.deinit();
@@ -319,14 +365,15 @@ test "constructors check what they are given and the default limits" {
     var y = try array(a, &.{}, &d);
     var n: usize = 0;
     while (array(a, &.{ y, y }, &d)) |z| : (n += 1) y = z else |_| {}
-    try testing.expectEqual(Code.@"too-many-nodes", d.code);
-    try testing.expectEqual(@as(usize, 25), n);
-    // T { a: 1 } is 3 values written; a parsed value measured the same way.
+    try testing.expectEqual(Code.@"text-too-long", d.code);
+    // 5 · 2ⁿ − 3 characters, and 2 around them.
+    try testing.expectEqual(@as(usize, 21), n);
+    // `T{a:1}`; a parsed value measured the same way.
     const t = try variant(a, "T", &.{try record(a, &.{.{ .key = "a", .value = one }}, &d)}, &d);
-    try testing.expectEqual(@as(u64, 3), t.size);
+    try testing.expectEqual(@as(u64, 6), t.length);
     try testing.expectEqual(@as(u32, 1), t.depth);
     const measured = try of(testing.allocator, t.value);
-    try testing.expectEqual(t.size, measured.size);
+    try testing.expectEqual(t.length, measured.length);
     try testing.expectEqual(t.depth, measured.depth);
 }
 

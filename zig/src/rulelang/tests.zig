@@ -1,7 +1,7 @@
 //! Tests of the rule language through `schema.load`: every allocation is
 //! freed (`std.testing.allocator`), and text nested far deeper than the
 //! limits, chains of any length and long chains of functions are read and
-//! checked without recursion (rules.md §7.7).
+//! checked without recursion.
 
 const std = @import("std");
 const testing = std.testing;
@@ -26,7 +26,8 @@ fn checkString(s: *const schema.Schema, type_name: []const u8, text: []const u8)
     const rule = s.get(type_name).?.lang_rule.?;
     const tag = try eval.checkTag(rule, testing.allocator, type_name, true);
     if (tag != .ok) return tag;
-    const case = rule.caseFor(type_name) orelse return .ok;
+    const k = s.get(type_name).?.body.kind.variant.shape.find(type_name) orelse return .ok;
+    const case = rule.cases[k] orelse return .ok;
     var binders = [_]eval.RVal{.{ .text = text }};
     return eval.checkCase(case, rule.file, testing.allocator, &binders);
 }
@@ -81,17 +82,17 @@ test "the overview's rules load and check values" {
     try expectRejected(try eval.checkTag(currency, testing.allocator, "Eur", false), "does not match");
     try expectRejected(try eval.checkTag(currency, testing.allocator, "EUR", true), "does not match");
     const lat_lng = s.get("LatLng").?.lang_rule.?;
-    const case = lat_lng.caseFor("LatLng").?;
-    var nan = [_]eval.RVal{ .{ .num = .{ .float = std.math.nan(f64) } }, .{ .num = .{ .float = 0 } } };
+    const case = lat_lng.cases[0].?;
+    var nan = [_]eval.RVal{ .{ .float = std.math.nan(f64) }, .{ .float = 0 } };
     try expectRejected(try eval.checkCase(case, lat_lng.file, testing.allocator, &nan), "the latitude is out of range");
-    var ok = [_]eval.RVal{ .{ .num = .{ .float = -90 } }, .{ .num = .{ .float = 180 } } };
+    var ok = [_]eval.RVal{ .{ .float = -90 }, .{ .float = 180 } };
     try testing.expect(try eval.checkCase(case, lat_lng.file, testing.allocator, &ok) == .ok);
 }
 
 test "load errors free everything" {
     try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("fn u() = 1\ntype T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"\n  ok T(\"a\")\n  bad T(\"b\")\n"));
     try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"* \"a\"*\n  ok T(\"a\")\n  bad T(\"b\")\n"));
-    try testing.expectEqual(errors.Code.@"rule-too-large", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"*256\n  ok T(\"a\")\n  bad T(\"b\")\n"));
+    try testing.expectEqual(errors.Code.@"rule-too-large", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is {d: digit*19 in 0..9}\n  ok T(\"a\")\n  bad T(\"b\")\n"));
     try testing.expectEqual(errors.Code.@"schema-syntax", try loadError("type T = closed < T String >\n  where T(s): s is \"a\"\n  ok T(\"a\")\n  bad T(\"b\")\n"));
     try testing.expectEqual(errors.Code.@"rule-invalid", try loadError("type T = closed < T String >\n  by \"t\"\n  where T(s): s is \"a\"\n  ok T(1)\n  bad T(\"b\")\n"));
 }
@@ -111,7 +112,7 @@ fn deepRule(gpa: std.mem.Allocator, head: []const u8, open: []const u8, middle: 
     return out.toOwnedSlice(gpa);
 }
 
-test "text nested to the cap of 2000 levels and far beyond: no recursion" {
+test "text nested 128 levels loads, deeper is refused, without recursion" {
     const gpa = testing.allocator;
     const Case = struct { head: []const u8 = "", open: []const u8, middle: []const u8, close: []const u8 = "", tail: []const u8 = "" };
     const cases = [_]Case{
@@ -120,51 +121,14 @@ test "text nested to the cap of 2000 levels and far beyond: no recursion" {
         .{ .open = "-(", .middle = "len(s)", .close = ")", .tail = " < 0" },
         .{ .head = "s is ", .open = "(", .middle = "\"a\"", .close = ")" },
         .{ .head = "s is ", .open = "(", .middle = "\"a\"", .close = ")?" },
+        .{ .head = "s is ", .open = "{c: ", .middle = "\"a\"", .close = "}" },
     };
-    for ([_]usize{ 2000, 40_000, 100_000 }) |n| {
+    for ([_]usize{ 129, 40_000, 100_000 }) |n| {
         for (cases) |c| {
             const text = try deepRule(gpa, c.head, c.open, c.middle, c.close, c.tail, n);
             defer gpa.free(text);
             try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text));
         }
-    }
-    // 2000 levels are read (and are over 128); 2001 are not read on.
-    const at_cap = [_]Case{
-        .{ .open = "(", .middle = "s == \"a\"", .close = ")" },
-        .{ .open = "not ", .middle = "s == \"a\"" },
-        cases[3],
-    };
-    for (at_cap) |c| {
-        for ([_]usize{ 2000, 2001 }) |n| {
-            const text = try deepRule(gpa, c.head, c.open, c.middle, c.close, c.tail, n);
-            defer gpa.free(text);
-            var d: errors.Diagnostic = .{};
-            try testing.expectError(error.Haus, schema.load(gpa, text, .{ .diagnostic = &d }));
-            try testing.expectEqual(errors.Code.@"rule-too-large", d.code);
-            try testing.expectEqual(n > 2000, std.mem.indexOf(u8, d.message(), "stops reading") != null);
-        }
-    }
-    // Nested captures: reading stops past 2000 levels (§7.7), so 40,000 of
-    // them cost no more than 2001.
-    for ([_]usize{ 2001, 40_000 }) |n| {
-        const text = try deepRule(gpa, "s is ", "{c: ", "\"a\"", "}", "", n);
-        defer gpa.free(text);
-        var d: errors.Diagnostic = .{};
-        try testing.expectError(error.Haus, schema.load(gpa, text, .{ .diagnostic = &d }));
-        try testing.expectEqual(errors.Code.@"rule-too-large", d.code);
-        try testing.expect(std.mem.indexOf(u8, d.message(), "stops reading") != null);
-    }
-    // A call `f(` counts one level as written, as `len(` does (§7.7): 2000
-    // calls are read, 2001 are not read on, and 100,000 cost no more.
-    for ([_]usize{ 2000, 2001, 100_000 }) |n| {
-        const rule = try deepRule(gpa, "len(s) == ", "f(", "1", ")", "", n);
-        defer gpa.free(rule);
-        const with_fn = try std.mem.concat(gpa, u8, &.{ "fn f(x) = x\n", rule });
-        defer gpa.free(with_fn);
-        var d: errors.Diagnostic = .{};
-        try testing.expectError(error.Haus, schema.load(gpa, with_fn, .{ .diagnostic = &d }));
-        try testing.expectEqual(errors.Code.@"rule-too-large", d.code);
-        try testing.expectEqual(n > 2000, std.mem.indexOf(u8, d.message(), "stops reading") != null);
     }
     // At the limit, 128 levels (len adds one), it loads and evaluates.
     const text = try deepRule(gpa, "", "(", "len(s) == 1", ")", "", 127);
@@ -200,31 +164,28 @@ test "numbers of at most 1000 characters; texts without controls, of at most 512
     s.deinit();
 }
 
-test "the load cost of the official schemas (rules.md §7.8)" {
+test "the load cost of the official schemas (rules.md §7.3)" {
     const official = @import("../official.zig");
     const gpa = testing.allocator;
-    const Want = struct { text: []const u8, module: []const u8, cost: u64 };
+    const Want = struct { text: []const u8, module: []const u8, cost: schema.Cost };
     for ([_]Want{
-        .{ .text = official.std_time.schema, .module = "std/time", .cost = 75_543 },
-        .{ .text = official.std_uuid.schema, .module = "std/uuid", .cost = 3_790 },
-        .{ .text = official.money.schema, .module = "@haus-fmt/money@1", .cost = 22 },
-        .{ .text = official.geo.schema, .module = "@haus-fmt/geo@1", .cost = 0 },
-        .{ .text = official.net.schema, .module = "@haus-fmt/net@1", .cost = 1_743_425 },
+        .{ .text = official.std_time.schema, .module = "std/time", .cost = .{ .entries = 1_584, .pairs = 74_472 } },
+        .{ .text = official.std_uuid.schema, .module = "std/uuid", .cost = .{ .entries = 52, .pairs = 3_744 } },
+        .{ .text = official.money.schema, .module = "@haus-fmt/money@1", .cost = .{ .entries = 9, .pairs = 18 } },
+        .{ .text = official.geo.schema, .module = "@haus-fmt/geo@1", .cost = .{ .entries = 19, .pairs = 0 } },
+        .{ .text = official.net.schema, .module = "@haus-fmt/net@1", .cost = .{ .entries = 3_944, .pairs = 1_739_609 } },
+        // The standard modules don't count.
+        .{ .text = "import std/time (Date)\nimport std/uuid (Uuid)\ntype T = { d: Date, u: Uuid }", .module = "./t", .cost = .{ .entries = 5, .pairs = 0 } },
     }) |w| {
         const s = try schema.load(gpa, w.text, .{ .module = w.module });
         defer s.deinit();
-        try testing.expectEqual(w.cost, s.load_cost);
+        try testing.expectEqual(w.cost, s.build.cost);
     }
-    // A schema that imports both standard modules counts each once.
-    var budget: schema.LoadBudget = .{};
-    const s = try schema.load(gpa, "import std/time (Date)\nimport std/uuid (Uuid)\ntype T = { d: Date, u: Uuid }", .{ .budget = &budget });
-    defer s.deinit();
-    try testing.expectEqual(@as(u64, 75_543 + 3_790), budget.used);
 }
 
 test "loading stays within the bound of rules.md §9.6 near the load budget" {
     const gpa = testing.allocator;
-    // One `is` of 1024 positions of a set of 14 runs: 15,729,670 of the
+    // One `is` of 1024 positions of a set of 14 runs: 15,761,600 of the
     // 2^24, rows of the classes rather than a scan of pairs of sets.
     const big =
         \\chars c = "a" | "c" | "e" | "g" | "i" | "k" | "m" | "o" | "q" | "s" | "u" | "w" | "y" | "0"
@@ -237,7 +198,7 @@ test "loading stays within the bound of rules.md §9.6 near the load budget" {
     ;
     const s = try schema.load(gpa, big, .{});
     defer s.deinit();
-    try testing.expectEqual(@as(u64, 15_729_670), s.load_cost);
+    try testing.expectEqual(@as(u64, 15_761_600 + 32 * 18), s.build.cost.total());
     // Many last positions, then thousands of "" (rules.md §9.6, note 1):
     // what follows each node is built top down, once.
     const empties =
@@ -269,22 +230,19 @@ test "a chain of 20,000 operators and one of 5,000 functions" {
         try text.appendSlice(gpa, "fn f0(x) = x\n");
         for (1..5000) |i| try text.print(gpa, "fn f{d}(x) = f{d}(x)\n", .{ i, i - 1 });
         try text.appendSlice(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): f4999(len(s)) > 0\n  ok T(\"a\")\n  bad T(\"b\")\n");
-        try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
+        const s = try schema.load(gpa, text.items, .{});
+        defer s.deinit();
+        try testing.expect(try checkString(s, "T", "a") == .ok);
     }
     {
-        // Doubling chains in a capture's range: its ends count as
-        // condition nodes (§7.4), with saturating counts, so a long chain
-        // is too large before anything is evaluated, and a short one loads.
+        // Doubling chains in a capture's range: each distinct call is
+        // compiled once.
         for ([_]usize{ 60, 6 }) |n| {
             var text: std.ArrayList(u8) = .empty;
             defer text.deinit(gpa);
             try text.appendSlice(gpa, "fn g0(x) = x\n");
             for (1..n) |i| try text.print(gpa, "fn g{d}(x) = g{d}(x) + g{d}(x) - g{d}(x)\n", .{ i, i - 1, i - 1, i - 1 });
             try text.print(gpa, "type T = closed < T String >\n  by \"t\"\n  where T(s): s is {{d: digit in 0..g{d}(9)}}\n  ok T(\"a\")\n  bad T(\"b\")\n", .{n - 1});
-            if (n == 60) {
-                try testing.expectEqual(errors.Code.@"rule-too-large", try loadError(text.items));
-                continue;
-            }
             const s = try schema.load(gpa, text.items, .{});
             defer s.deinit();
             try testing.expect(try checkString(s, "T", "9") == .ok);
