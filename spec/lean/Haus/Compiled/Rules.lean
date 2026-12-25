@@ -65,16 +65,20 @@ inductive RItem where
   deriving Inhabited
 
 mutual
-/-- What a binder takes of a value's arguments: the places of the names, and the nested binders. -/
+/--
+What a binder takes of a value's arguments: the places of the names that a
+condition reads, and whether it reads their characters (`Bound.reads`); and
+the nested binders.
+-/
 inductive Take where
-  | name (dst : Nat)
+  | name (dst : Nat) (reads : Bool)
   | nest (t : Takes)
 inductive Takes where
   | nil
   | cons (i : Nat) (t : Take) (rest : Takes)
 end
 
-instance : Inhabited Take := ⟨.name 0⟩
+instance : Inhabited Take := ⟨.name 0 false⟩
 instance : Inhabited Takes := ⟨.nil⟩
 
 /-- A clause: the values it starts with (the literals in their places), what its binder takes, and its conditions. -/
@@ -93,6 +97,8 @@ structure ArgSteps where
   /-- The definitions of the nested binders on the way, the outermost first; none for `std/uuid`'s `Uuid`. -/
   through : List (Option Nat)
   steps : Nat
+  /-- Those of every rule that reads it (rules.md §7.5), known once all files are read. -/
+  total : Nat := 0
   deriving Repr, Inhabited
 
 /-- A use of a pattern (rules.md §7.3), as the compile report has it. -/
@@ -592,17 +598,35 @@ def Placed.item (vals : Array VInfo) (st : Placed × List Matcher × Array RItem
     let (p, caps) := p.caps vals caps
     (p, st.2.1.tail, st.2.2.push (.is { arg := p.at arg, matcher := st.2.1.headD default, bound, checks := cs, caps, msg }))
 
+/-- The places a condition reads, marked: those of its operands, of its value and of the floats it names. -/
+def RCond.marks (read : Array Bool) (c : RCond) : Array Bool :=
+  let read := c.ops.foldl (fun read o => o.op.operands.foldl (fun read a => read.set! a true) read) read
+  c.floats.foldl (fun read a => read.set! a true) (read.set! c.root true)
+
+/-- The places a condition of a clause reads, those of the named patterns it uses included. -/
+def RItem.marks (read : Array Bool) : RItem → Array Bool
+  | .expr c => c.marks read
+  | .is i => i.checks.foldl (fun read ch => match ch with
+    | .range _ _ _ => read
+    | .conds _ _ conds => conds.foldl RCond.marks read) (read.set! i.arg true)
+
+/-- Per place of a clause of `n` places, whether one of its conditions reads it. -/
+def placesRead (items : Array RItem) (n : Nat) : Array Bool := items.foldl RItem.marks (Array.replicate n false)
+
 /--
 The clause as it runs: only the values its conditions need, renumbered from
-0, so that a value is checked in arrays as small as its program.
+0, so that a value is checked in arrays as small as its program. `takes` is
+given the place of each of the binder's names that a condition reads: one
+that none reads takes no work (rules.md §7.4).
 -/
-def finish (c : CSt) (items : Array CItem') (matchers : Array Matcher) (names : Array Nat) (takes : (Nat → Nat) → Takes) :
+def finish (c : CSt) (items : Array CItem') (matchers : Array Matcher) (names : Array Nat) (takes : (Nat → Option Nat) → Takes) :
     RM RClause := do
   tick items.size
   let vals := c.P.vals
   let p := names.foldl (Placed.put vals) {}
   let (p, _, out) := items.foldl (Placed.item vals) (p, matchers.toList, #[])
-  return { init := p.init, items := out, ops := c.ops, takes := takes p.at }
+  let read := placesRead out p.init.size
+  return { init := p.init, items := out, ops := c.ops, takes := takes fun v => if read[p.at v]! then some (p.at v) else none }
 
 /-! ## Length first (rules.md §9.2) -/
 
@@ -800,7 +824,7 @@ def bindersOf (T : Types) (unit off : Nat) : Nat → Binder → Array Nat → Li
         | .named e as =>
           if !as.isEmpty then no
           let d := T.defs[e]!
-          let .variant true cases _ := T.shapes[d.root]! | no
+          let (.variant _ _, .variant true cases _) := (T.nodes[d.root]!, T.shapes[d.root]!) | no
           if !d.direct || cases.size != 1 || cases[0]!.tag != b.tag then no
           acc ← bindersOf T unit off n b cases[0]!.args (path ++ [i]) (through ++ [some e]) acc
         | _ => no
@@ -812,20 +836,30 @@ def nestedCount : Nat → Binder → Nat
   | 0, _ => 0
   | n + 1, .mk _ subs => subs.foldl (fun k s => match s with | .bind b => k + 1 + nestedCount n b | _ => k) 0
 
-/-- What a binder takes, its names in the order `bindersOf` gives them: `place k` is where the k-th goes. -/
-def takesOf (place : Nat → Nat) : Nat → List Sub → Nat → Nat → Takes × Nat
-  | 0, _, _, k => (.nil, k)
-  | _ + 1, [], _, k => (.nil, k)
-  | n + 1, .skip :: ss, i, k => takesOf place n ss (i + 1) k
-  | n + 1, .name _ :: ss, i, k =>
-    let (rest, k') := takesOf place n ss (i + 1) (k + 1)
-    (.cons i (.name (place k)) rest, k')
-  | n + 1, .bind b :: ss, i, k =>
-    let (inner, k) := takesOf place n b.subs 0 k
-    let (rest, k) := takesOf place n ss (i + 1) k
+mutual
+/-- What a binder takes, its names in the order `bindersOf` gives them: `take k` is what is done with the k-th, none if nothing reads it. -/
+def Binder.takes (take : Nat → Option Take) : Binder → Nat → Takes × Nat
+  | .mk _ subs, k => subsTakes take subs 0 k
+/-- `Binder.takes` for its arguments from the `i`-th on. -/
+def subsTakes (take : Nat → Option Take) : List Sub → Nat → Nat → Takes × Nat
+  | [], _, k => (.nil, k)
+  | .skip :: ss, i, k => subsTakes take ss (i + 1) k
+  | .name _ :: ss, i, k =>
+    let (rest, k') := subsTakes take ss (i + 1) (k + 1)
+    (match take k with | some t => .cons i t rest | none => rest, k')
+  | .bind b :: ss, i, k =>
+    let (inner, k) := b.takes take k
+    let (rest, k) := subsTakes take ss (i + 1) k
     (.cons i (.nest inner) rest, k)
+end
 
 /-! ## Types with a rule -/
+
+/-- The case of the definition `d`, a variant, that a tag is, spreads included: the lookup that decoding makes. -/
+def Types.case? (T : Types) (d : Nat) (tag : String) : Option CCase :=
+  match T.shapes[T.defs[d]!.root]! with
+  | .variant _ cases index => ((T.syms.get? tag).bind (index.get? ·)).map (cases[·]!)
+  | _ => none
 
 /-- The steps for each character of an argument: a type's own, and those of the types around which its binders lead (rules.md §7.5). -/
 def totalSteps (own : Std.HashMap (Nat × List Nat) Nat) (uuid : Nat) (a : ArgSteps) : Nat :=
@@ -853,16 +887,12 @@ def placeRule (T : Types) (unit k : Nat) (td : TypeDef) (r : Rule) : RM (Array (
   let badAt {α : Type} (off : Nat) (reason : String) : RM α := badRule unit off reason
   let d := T.defs[k]!
   -- 1. Place.
-  let .variant _ written := T.nodes[d.root]! | badAt td.off "a rule stands only on a variant written directly as the type"
+  let .variant _ _ := T.nodes[d.root]! | badAt td.off "a rule stands only on a variant written directly as the type"
   if !td.direct || d.stream then badAt td.off "a rule stands only on a variant written directly as the type"
   if d.arity != 0 then badAt td.off "a rule on a type with parameters"
   if r.clauses.isEmpty then badAt td.off "by without a clause"
   if !r.examples.any (·.ok) then badAt td.off "a rule needs an ok example"
   if !r.examples.any (!·.ok) then badAt td.off "a rule needs a bad example"
-  let mut cases : Std.HashMap String (Array Nat) := {}
-  for m in written do
-    tick
-    if let .case _ tag args _ := m then cases := cases.insert tag args
   let mut seen : Std.HashSet String := {}
   let mut tagSeen := false
   let mut binds : Array (Array Bound) := #[]
@@ -872,8 +902,9 @@ def placeRule (T : Types) (unit k : Nat) (td : TypeDef) (r : Rule) : RM (Array (
     | .case b _ off =>
       if seen.contains b.tag then badAt off s!"two clauses for the case {msgText b.tag}"
       seen := seen.insert b.tag
-      match cases.get? b.tag with
-      | some args => binds := binds.push (← bindersOf T unit off 130 b args [] [] #[])
+      -- A case that a spread copied is no case of this type's own.
+      match (T.case? k b.tag).filter (·.env.isNone) with
+      | some c => binds := binds.push (← bindersOf T unit off 130 b c.args [] [] #[])
       | none => badAt off s!"the type has no case {msgText b.tag}"
     | .tag _ _ off =>
       if tagSeen then badAt off "two tag clauses"
@@ -1033,6 +1064,23 @@ def usesOf (kinded : Array KClause) (widths : Array Nat) : Array Use :=
   ((kinded.toList.flatMap fun kc => kc.items.toList.filterMap KItem.use?).mapIdx fun i (_, f) =>
     { nodes := f.nodes, positions := f.positions, runs := f.runs, width := widths[i]! }).toArray
 
+/-- The arguments a case clause binds, with the steps it takes for each of their characters. -/
+def argSteps (tag : String) (bs : Array Bound) (steps : Std.HashMap Nat Nat) : Array ArgSteps :=
+  bs.mapIdx fun i x => { tag, path := x.path, through := x.through, steps := steps.getD i 0 }
+
+/-- Step 5 for one clause, and the clause as it runs, in the rule; the widths of its uses after those before. -/
+def addClause (env : Env) (st : TRule × Array Nat) (sc : SClause) : RM (TRule × Array Nat) := do
+  let (rule, widths) := st
+  let (matchers, steps, ws) ← patClause env sc
+  match sc.clause with
+  | .tag _ _ _ =>
+    let cl ← finish sc.st sc.out matchers sc.named fun _ => .nil
+    return ({ rule with tag := some cl, tagSteps := steps.getD 0 0 }, widths ++ ws)
+  | .case b _ _ =>
+    let cl ← finish sc.st sc.out matchers sc.named fun place =>
+      (b.takes (fun i => (place sc.named[i]!).map fun dst => .name dst sc.binds[i]!.reads) 0).1
+    return ({ rule with cases := rule.cases.insert b.tag cl, args := rule.args ++ argSteps b.tag sc.binds steps }, widths ++ ws)
+
 /-- A type's rule (rules.md §8.2), all but its examples. -/
 def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TRule := do
   let unit := env.unit
@@ -1060,20 +1108,9 @@ def loadRule (env : Env) (T : Types) (k : Nat) (td : TypeDef) (r : Rule) : RM TR
   -- 4. Intervals.
   if let some e := compiled.foldl (fun (u : Option String) sc => u <|> sc.unfit) none then badAt td.off e
   -- 5. Patterns, then the steps for each character.
-  let mut rule : TRule := { d := k, ops := tagOps + caseOps }
-  let mut widths : Array Nat := #[]
-  for sc in compiled do
-    let (matchers, steps, ws) ← patClause env sc
-    widths := widths ++ ws
-    match sc.clause with
-    | .tag _ _ _ =>
-      let cl ← finish sc.st sc.out matchers sc.named fun _ => .nil
-      rule := { rule with tag := some cl, tagSteps := steps.getD 0 0 }
-    | .case b _ _ =>
-      let cl ← finish sc.st sc.out matchers sc.named fun place => (takesOf (fun i => place sc.named[i]!) (2 ^ 21) b.subs 0 0).1
-      rule := { rule with
-        cases := rule.cases.insert b.tag cl
-        args := rule.args ++ sc.binds.mapIdx fun i x => { tag := b.tag, path := x.path, through := x.through, steps := steps.getD i 0 } }
+  let mut st : TRule × Array Nat := ({ d := k, ops := tagOps + caseOps }, #[])
+  for sc in compiled do st ← addClause env st sc
+  let (rule, widths) := st
   return { rule with uses := usesOf kinded widths }
 
 end Haus.Compiled

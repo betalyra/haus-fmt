@@ -503,27 +503,29 @@ about the function that runs:
    `Resolved.lean`, `Kinds.lean`, `Inlined.lean`, `Programs.lean`,
    `Compile.lean`, `Needs.lean`, `Running.lean`, `Clauses.lean`,
    `Conditions.lean`, `Clause.lean`, `Written.lean`, `Patterns.lean`,
-   `Kinded.lean`, `RuleMeaning.lean`). `loadRules_means`; `valueOf_ok` for one
+   `Kinded.lean`, `RuleMeaning.lean`, `Value.lean`). `loadRules_means`, and
+   `loadRules_decides` on the arguments of a value; `valueOf_ok` for one
    condition, `clause_ok` for one clause, `condition_intsFit` for the integers.
    The equality of texts, sets and literals is proven from their characters
    and values (`textEq_plain`, `set_plain`, `Dec.int?_iff`); the order of two
    decimals is still `DNum.compare`, not yet that of the numbers. Left out:
-   `fill` (the arguments in their places), `constant` (the ends of a capture's
-   range) and the 64-bit check at a named pattern's own definition; its
+   `constant` (the ends of a capture's range) and the 64-bit check at a named pattern's own definition; its
    conditions are checked again, and covered, at each use.
-5. **C5, check.** `decode` on a schema that loaded never gives `step-budget`,
-   and `steps ≤ 257 · values + 65 · characters`, with no allowance: no
-   counterexample found, and nothing in the rows of core §15 needs one. To do:
-   (a) the characters: a value that isn't a text has no origin, so `ite` must
-   be shown to give none (kinds: a field of `Den` and `ProgOk`); then the
-   steps `addReads` counts bound `condChars`, and with `run_steps_le` a clause
-   takes at most its operations and `steps · characters` for each argument;
-   (b) `patClause` and `loadRule` keep those at 64 and 128; (c) `fill` and
-   `takesOf`; (d) what `Types` must give: at most 128 `Secret`s around a
-   value, and that a nested binder's path leads through the types that
-   `decode` meets there (`through`), so that the readers of one text are those
-   `totalSteps` adds up; (e) the induction over `decode`, with `Gives`
-   (`Running.lean`) for its steps.
+5. **C5, check** ✅ (`Compiled/Proofs/Binding.lean`, `Cost.lean`,
+   `Budget.lean`, `Met.lean`, `Checking.lean`). `Schema.decode_within`: for
+   every schema that `loadUnits` accepts, each type and each value, no
+   `step-budget`, and `steps ≤ 257 · values + 65 · characters` of the input,
+   with no allowance. The parts: `chars_le` (whose characters a value has),
+   `patClause_weigh` and `rootsChars_le` (the steps for each character),
+   `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths
+   are the types that `decode` meets), `decode_safe` (the induction). What it
+   takes from the types, `Types.sound`, `compileTypes` checks at its end, in
+   linear time, and gives `out-of-fuel` if it didn't hold. **To prove: it
+   always holds** (so no schema is refused for it): `follow` gives each node
+   the `Secret`s that its parts need, `expand` runs for every instance and
+   fills its `refs`, `instHeads` ends every chain, `members` keeps nodes in
+   the definitions of their instances. None of 10,000 random type schemas
+   that load, nor any suite, has met it.
 6. **C6, order.** `load`'s cost is the same for any order of the units and of
    the definitions of a file that keeps every name defined before its use.
 7. **C7, streams.** `read` gives, for bytes that are UTF-8 and whose items are
