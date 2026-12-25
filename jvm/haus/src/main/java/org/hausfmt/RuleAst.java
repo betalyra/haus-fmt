@@ -7,120 +7,175 @@ import java.util.List;
  * The syntax tree of the rule language (spec/rules.md §3): character sets, named patterns,
  * functions and the rules written after a type. Positions are char offsets into the schema file.
  *
- * <p>Trees are as written, of any depth (the reader reads text of any depth, spec/rules.md §7.7),
- * so the passes that read them before the size limits are checked walk them with stacks of their
- * own ({@link RuleWalk}), never the thread's. Operator chains ({@code a + b + c}, {@code a or b or c})
- * are one node each, however long.
+ * <p>Expressions and patterns are lists of their nodes, each after its parts and the whole last, as
+ * the parser reads them: a pass over one is a loop, whatever its length and depth.
  */
 final class RuleAst {
   private RuleAst() {}
 
+  private static final int[] NONE = new int[0];
+
   // ── Patterns (§5) ──
 
-  /** A pattern as written. */
-  sealed interface Pat permits Lit, Range, Ref, Seq, Alt, Opt, Star, Count, Group, Cap {
-    int pos();
+  enum P {
+    LITERAL, // "text"
+    RANGE, // "a".."f"
+    REF, // a character set, built-in or defined, or a named pattern
+    SEQ, // p q …, two or more
+    ALT, // p | q | …, two or more
+    OPT, // p?
+    STAR, // p*
+    COUNT, // p*n, p*n..m, p*n..
+    CAPTURE // {name: p}, {name: p in lo..hi}
   }
 
-  /** {@code "text"}: its code points. */
-  record Lit(int pos, int[] cps) implements Pat {}
+  /** A node of a pattern, its parts by their places in the pattern's list. */
+  static final class PatNode {
+    final P kind;
+    final int pos;
+    final int[] parts;
+    /** A reference's or a capture's name. */
+    final String name;
+    /** The literal; the ends of a range as written (each must be one code point, checked at load). */
+    final String text;
+    final String to;
+    /** The counts as written, of any size; {@code most} null for {@code p*n..}. */
+    final BigInteger least;
+    final BigInteger most;
+    /** The ends of an integer capture's range, else null. */
+    final Expr lo;
+    final Expr hi;
+    /** Whether it is written in parentheses, {@code ( p )}. */
+    boolean parens;
 
-  /** {@code "a".."f"}: the two strings as written (each must be one code point, checked at load). */
-  record Range(int pos, String from, String to) implements Pat {}
+    private PatNode(P kind, int pos, int[] parts, String name, String text, String to, BigInteger least, BigInteger most,
+        Expr lo, Expr hi) {
+      this.kind = kind;
+      this.pos = pos;
+      this.parts = parts;
+      this.name = name;
+      this.text = text;
+      this.to = to;
+      this.least = least;
+      this.most = most;
+      this.lo = lo;
+      this.hi = hi;
+    }
 
-  /** A character set (built-in or defined) or a named pattern. */
-  record Ref(int pos, String name) implements Pat {}
+    static PatNode literal(int pos, String text) {
+      return new PatNode(P.LITERAL, pos, NONE, null, text, null, null, null, null, null);
+    }
 
-  /** {@code p q …}, two or more. */
-  record Seq(int pos, List<Pat> parts) implements Pat {}
+    static PatNode range(int pos, String from, String to) {
+      return new PatNode(P.RANGE, pos, NONE, null, from, to, null, null, null, null);
+    }
 
-  /** {@code p | q | …}, two or more. */
-  record Alt(int pos, List<Pat> alts) implements Pat {}
+    static PatNode ref(int pos, String name) {
+      return new PatNode(P.REF, pos, NONE, name, null, null, null, null, null, null);
+    }
 
-  /** {@code p?}. */
-  record Opt(int pos, Pat p) implements Pat {}
+    /** A sequence, an alternative, an option or a star. */
+    static PatNode of(P kind, int pos, int... parts) {
+      return new PatNode(kind, pos, parts, null, null, null, null, null, null, null);
+    }
 
-  /** {@code p*}. */
-  record Star(int pos, Pat p) implements Pat {}
+    static PatNode count(int pos, int part, BigInteger least, BigInteger most) {
+      return new PatNode(P.COUNT, pos, new int[] {part}, null, null, null, least, most, null, null);
+    }
 
-  /** {@code p*n}, {@code p*n..m}, {@code p*n..} ({@code m} null): counts as written, of any size. */
-  record Count(int pos, Pat p, BigInteger n, BigInteger m) implements Pat {}
+    static PatNode capture(int pos, String name, int part, Expr lo, Expr hi) {
+      return new PatNode(P.CAPTURE, pos, new int[] {part}, name, null, null, null, null, lo, hi);
+    }
 
-  /** {@code ( p )}. */
-  record Group(int pos, Pat p) implements Pat {}
-
-  /** {@code {name: p}}, or {@code {name: p in lo..hi}}, an integer capture. */
-  record Cap(int pos, String name, Pat p, Expr lo, Expr hi) implements Pat {
     boolean integer() {
       return lo != null;
+    }
+  }
+
+  /** A pattern: its nodes, the whole last. */
+  record Pat(int pos, List<PatNode> nodes) {
+    PatNode root() {
+      return nodes.get(nodes.size() - 1);
     }
   }
 
   // ── Expressions (§6) ──
 
   enum Op {
+    NUMBER, TEXT, NAME, HAS, DEFAULT, CALL, LEN("len"), NEG("-"), NOT("not"), IF("if"), IN_RANGE("in"), IN_SET("in"),
     ADD("+"), SUB("-"), MUL("*"), DIV("div"), MOD("mod"), AND("and"), OR("or"),
     EQ("=="), NE("!="), LT("<"), LE("<="), GT(">"), GE(">=");
 
     final String text;
 
+    Op() {
+      this("");
+    }
+
     Op(String text) {
       this.text = text;
     }
+
+    boolean compares() {
+      return ordinal() >= EQ.ordinal();
+    }
+
+    /** The same comparison with its sides exchanged. */
+    Op flipped() {
+      return switch (this) {
+        case LT -> GT;
+        case LE -> GE;
+        case GT -> LT;
+        case GE -> LE;
+        default -> this;
+      };
+    }
   }
 
-  /** An expression as written. */
-  sealed interface Expr permits Num, Str, Name, Paren, Neg, Not, Chain, Cmp, InRange, InSet, If, Call, Len, Has, Default {
-    int pos();
+  /** A literal: a number, written with a minus or a fraction or not, or a string after its escapes. */
+  record Literal(int pos, ExactNumber number, boolean minus, boolean fraction, String string) {
+    Literal negated(int minusPos) {
+      return new Literal(minusPos, number.negate(), true, fraction, null);
+    }
   }
 
-  /** A number literal (without sign), of any size: the 64-bit check is a load step. */
-  record Num(int pos, BigInteger value) implements Expr {}
+  /** A node of an expression, its operands by their places in the expression's list. */
+  static final class Node {
+    final Op op;
+    final int pos;
+    final int[] kids;
+    /** The name of NAME, HAS, DEFAULT and CALL. */
+    final String name;
+    /** The literal of NUMBER, TEXT and DEFAULT; the elements of IN_SET. */
+    final List<Literal> literals;
+    /** Whether it is written in parentheses: {@code (3)} is no literal (§6.2). */
+    boolean parens;
 
-  /** A string literal, after its escapes. */
-  record Str(int pos, String value) implements Expr {}
+    Node(Op op, int pos, String name, List<Literal> literals, int... kids) {
+      this.op = op;
+      this.pos = pos;
+      this.kids = kids;
+      this.name = name;
+      this.literals = literals;
+    }
 
-  record Name(int pos, String name) implements Expr {}
+    /** A number literal as an operand that must be one (§6.2): not in parentheses. */
+    boolean isNumber() {
+      return op == Op.NUMBER && !parens;
+    }
 
-  record Paren(int pos, Expr e) implements Expr {}
+    Literal literal() {
+      return literals.get(0);
+    }
+  }
 
-  /** A unary minus; a negative literal when its operand is a {@link Num} itself. */
-  record Neg(int pos, Expr e) implements Expr {}
-
-  record Not(int pos, Expr e) implements Expr {}
-
-  /**
-   * A chain of one precedence level, grouping to the left: {@code + -}, {@code * div mod},
-   * {@code and}, {@code or}. {@code ops.get(i)} stands between {@code operands.get(i)} and
-   * {@code operands.get(i + 1)}.
-   */
-  record Chain(int pos, List<Expr> operands, List<Op> ops) implements Expr {}
-
-  /** A comparison {@code a op b}. */
-  record Cmp(int pos, Op op, Expr a, Expr b) implements Expr {}
-
-  /** {@code a in lo..hi}. */
-  record InRange(int pos, Expr a, Expr lo, Expr hi) implements Expr {}
-
-  /** {@code a in { l, … }}. */
-  record InSet(int pos, Expr a, List<Literal> items) implements Expr {}
-
-  record If(int pos, Expr cond, Expr then, Expr otherwise) implements Expr {}
-
-  /** A call of a function {@code f(a, …)}. */
-  record Call(int pos, String name, List<Expr> args) implements Expr {}
-
-  /** {@code len(…)}: its arguments as written (one is valid). */
-  record Len(int pos, List<Expr> args) implements Expr {}
-
-  /** {@code has(…)}: its arguments as written (one capture name is valid). */
-  record Has(int pos, List<Expr> args) implements Expr {}
-
-  /** {@code name ?? literal}. */
-  record Default(int pos, String name, Literal value) implements Expr {}
-
-  /** A literal of a set or after {@code ??}: a number with its sign, or a string. */
-  record Literal(int pos, BigInteger number, String string) {}
+  /** An expression: its nodes, the whole last. */
+  record Expr(int pos, List<Node> nodes) {
+    /** Its nodes as §7.2 counts them: one for each operator, name and literal, those of sets too. */
+    long entries() {
+      return nodes.size() + nodes.stream().filter(n -> n.op == Op.IN_SET).mapToLong(n -> n.literals.size()).sum();
+    }
+  }
 
   // ── Conditions, rules and definitions ──
 
@@ -134,7 +189,7 @@ final class RuleAst {
     }
   }
 
-  /** A binder {@code Tag} or {@code Tag(sub, …)} ({@code subs} null without parentheses). */
+  /** A binder {@code Tag} or {@code Tag(sub, …)} ({@code subs} empty without parentheses). */
   record Binder(int pos, String tag, List<Sub> subs) {}
 
   /** {@code _}, a name, or a nested binder. */

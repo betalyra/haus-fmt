@@ -40,9 +40,9 @@ class SchemaDepthTest {
       // [[[…]]]: 256 arrays.
       String arrays = "[".repeat(depth) + "]".repeat(depth);
       SchemaType a = s.type("A");
-      Value v = a.decode(Haus.parse(arrays));
+      Value v = a.decode(Haus.parse(arrays)).value();
       assertEquals(depth, a.encode(v).depth());
-      assertEquals(v, a.fromJson(a.toJson(v)));
+      assertEquals(v, a.fromJson(a.toJson(v)).value());
       // { kids: [{ kids: [ … ] }] }: 128 records in 128 arrays, as records.
       StringBuilder b = new StringBuilder();
       for (int i = 0; i < depth / 2 - 1; i++) {
@@ -62,8 +62,8 @@ class SchemaDepthTest {
       m.append("{ next: None }");
       m.append(")) }".repeat(levels));
       SchemaType mt = s.type("M");
-      Value mv = mt.decode(Haus.parse(m.toString()));
-      assertEquals(mv, mt.fromJson(mt.toJson(mv)));
+      Value mv = mt.decode(Haus.parse(m.toString())).value();
+      assertEquals(mv, mt.fromJson(mt.toJson(mv)).value());
     });
   }
 }

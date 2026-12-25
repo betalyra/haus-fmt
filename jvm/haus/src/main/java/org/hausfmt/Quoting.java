@@ -30,7 +30,38 @@ final class Quoting {
       b.append(s).append('"');
       return true;
     }
-    return appendQuotedFrom(b, s, i);
+    b.append(s, 0, i);
+    boolean valid = appendEscaped(b, s, i, n);
+    b.append('"');
+    return valid;
+  }
+
+  /** The characters of a key as it is written: bare when it can be, quoted otherwise. */
+  static int keyLength(String key) {
+    return Scan.isIdent(key) ? key.length() : quotedLength(key);
+  }
+
+  /** The characters that {@link #appendQuoted} writes for {@code s}, up to {@link Integer#MAX_VALUE}. */
+  static int quotedLength(String s) {
+    int n = s.length();
+    long length = 2L + n;
+    for (int i = 0; i < n; i++) {
+      char c = s.charAt(i);
+      if (isPlain(c) || isPlainBeyondAscii(c)) {
+        continue;
+      }
+      if (Character.isHighSurrogate(c) && i + 1 < n && Character.isLowSurrogate(s.charAt(i + 1))) {
+        i++;
+        length--;
+      } else if (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t') {
+        length++;
+      } else if (Character.isSurrogate(c)) {
+        length += 7; // written as U+FFFD
+      } else if (Scan.needsEscape(c)) {
+        length += 3 + (c < 0x10 ? 1 : c < 0x100 ? 2 : 4); // from U+0100 on, those of four digits only
+      }
+    }
+    return (int) Math.min(Integer.MAX_VALUE, length);
   }
 
   /** Printable ASCII but {@code "} and {@code \\}: the characters that need no look in a {@code "…"} string. */
@@ -55,11 +86,10 @@ final class Quoting {
     return c >= 0xA0 && (c < 0x2028 || c > 0x2069 && c < Character.MIN_SURROGATE || c > Character.MAX_SURROGATE);
   }
 
-  /** {@link #appendQuoted} from {@code s[from]}, the first character that isn't plain; the quote is written. */
-  private static boolean appendQuotedFrom(StringBuilder b, String s, int from) {
+  /** The characters of {@code s} from {@code from} up to {@code n} as {@link #appendQuoted} writes them. */
+  static boolean appendEscaped(StringBuilder b, String s, int from, int n) {
     boolean valid = true;
-    int plain = 0;
-    int n = s.length();
+    int plain = from;
     for (int i = from; i < n; i++) {
       char c = s.charAt(i);
       if (isPlain(c) || isPlainBeyondAscii(c)) {
@@ -83,7 +113,6 @@ final class Quoting {
       plain = i + 1;
     }
     b.append(s, plain, n);
-    b.append('"');
     return valid;
   }
 
@@ -147,13 +176,19 @@ final class Quoting {
     return false;
   }
 
+  /** Whether a spelling has a raw U+2028 or U+2029, which {@link #appendSpelling} escapes. */
+  static boolean hasSeparators(String text) {
+    return text.indexOf(Scan.LINE_SEPARATOR) >= 0 || text.indexOf(Scan.PARAGRAPH_SEPARATOR) >= 0;
+  }
+
   /**
-   * Appends a number, byte string or {@code "…"} string as written in the source, with raw U+2028
-   * and U+2029 escaped, which no layout writes raw (spec §11).
+   * Appends the characters from {@code from} up to {@code to} of a number, byte string or {@code
+   * "…"} string as written in the source, with raw U+2028 and U+2029 escaped, which no layout
+   * writes raw (spec §11).
    */
-  static void appendSpelling(StringBuilder b, String text) {
-    int plain = 0;
-    for (int i = 0; i < text.length(); i++) {
+  static void appendSpelling(StringBuilder b, String text, int from, int to) {
+    int plain = from;
+    for (int i = from; i < to; i++) {
       char c = text.charAt(i);
       if (c == Scan.LINE_SEPARATOR || c == Scan.PARAGRAPH_SEPARATOR) {
         b.append(text, plain, i);
@@ -161,17 +196,18 @@ final class Quoting {
         plain = i + 1;
       }
     }
-    b.append(text, plain, text.length());
+    b.append(text, plain, to);
   }
 
   /**
-   * Appends one content line of a block string (spec §11): a quote followed by two more is
-   * escaped, a carriage return is {@code \r}, and the last character is escaped if it is a space
-   * or tab, so that no line ends in one.
+   * Appends the characters from {@code from} up to {@code to} of a content line of a block string,
+   * which ends before {@code end} (spec §11): a quote followed by two more is escaped, a carriage
+   * return is {@code \r}, and the last character is escaped if it is a space or tab, so that no
+   * line ends in one.
    */
-  static void appendBlockLine(StringBuilder b, String line) {
-    int last = line.length() - 1;
-    for (int i = 0; i <= last; i++) {
+  static void appendBlockLine(StringBuilder b, String line, int from, int to, int end) {
+    int last = end - 1;
+    for (int i = from; i < to; i++) {
       char c = line.charAt(i);
       if (c == '\\') {
         b.append("\\\\");

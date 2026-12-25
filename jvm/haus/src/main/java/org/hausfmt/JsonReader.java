@@ -13,14 +13,11 @@ import java.util.List;
 final class JsonReader {
   /** What a JSON text is read for: it sets the nesting limit and which checks happen while reading. */
   enum Mode {
-    /** The import (§16.1): nesting up to d, and the string limits checked on every string and member name. */
+    /** The import (§16.1): nesting up to d. */
     IMPORT,
     /** Self-describing JSON (§16.2): nesting up to 4·d + 2 (the envelope), raw DEL, C1 and bidi controls rejected. */
     SELF_DESCRIBING,
-    /**
-     * Schema-based JSON (§16.3): nesting up to 4·d + 1, read as the import reads it but with the
-     * string limits left to the walk with the type, which counts the haus value.
-     */
+    /** Schema-based JSON (§16.3): nesting up to 4·d + 1, read as the import reads it. */
     SCHEMA
   }
 
@@ -176,7 +173,7 @@ final class JsonReader {
       throw syntax("a member name", "expected a member name (a string)");
     }
     int at = pos;
-    String key = string(ErrorCode.KEY_TOO_LONG);
+    String key = string();
     List<String> keys = o.keys;
     if (o.index == null && keys.size() + 1 >= Keys.FEW) {
       o.index = new Keys(Keys.FEW);
@@ -200,7 +197,7 @@ final class JsonReader {
   private Value scalar() {
     int c = s[pos];
     if (c == '"') {
-      return new Value.Text(string(ErrorCode.STRING_TOO_LONG));
+      return new Value.Text(string());
     }
     if (c == '-' || Scan.isDigit(c)) {
       return number();
@@ -268,12 +265,8 @@ final class JsonReader {
     return pos > from;
   }
 
-  /**
-   * Reads a string token at {@code pos} (a quote). Its length is checked only by the import: the
-   * other forms count the haus value (§16, "Limits"), and a JSON string can be a member name of the
-   * form, a number or bytes.
-   */
-  private String string(ErrorCode tooLong) {
+  /** Reads a string token at {@code pos} (a quote). */
+  private String string() {
     int start = pos;
     boolean strict = mode == Mode.SELF_DESCRIBING;
     StringBuilder b = null;
@@ -312,12 +305,6 @@ final class JsonReader {
     }
     String out = b == null ? Scan.utf8(s, plain, i) : b.append(Scan.utf8(s, plain, i)).toString();
     pos = i + 1;
-    if (mode == Mode.IMPORT
-        && out.length() > lim.maxStringLength()
-        && out.codePointCount(0, out.length()) > lim.maxStringLength()) {
-      String what = tooLong == ErrorCode.KEY_TOO_LONG ? "member name" : "string";
-      throw new SyntaxError(start, tooLong, "a " + what + " longer than the limit of " + lim.maxStringLength() + " characters");
-    }
     return out;
   }
 

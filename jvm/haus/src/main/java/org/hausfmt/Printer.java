@@ -8,36 +8,42 @@ import org.hausfmt.Syntax.Node;
 
 /** Writes a syntax tree in one of the layouts of spec §11. */
 final class Printer {
-  private final StringBuilder b = new StringBuilder();
+  private final Output out;
+  private final StringBuilder b;
   private final int indent;
   private final int width;
   private final Layout layout;
-  /** Told that the file is a stream: a comma after a single item too. */
-  private final boolean told;
 
-  private Printer(FormatOptions options) {
+  private Printer(Output out, FormatOptions options) {
+    this.out = out;
+    this.b = out.b;
     this.indent = options.indent();
     this.width = options.width();
     this.layout = options.layout();
-    this.told = options.stream();
   }
 
-  /** The file in the layout of {@code options}. */
-  static String print(Syntax.File f, FormatOptions options) {
-    return new Printer(options).file(f);
+  /**
+   * Writes the file in the layout of {@code options} to {@code sink}, or returns the text if that is
+   * null. It is {@code text-too-long} over the text limit: that of the whole text, or of each item
+   * when the options say that the file is a stream (spec §11, "Sizes").
+   */
+  static String print(Syntax.File f, FormatOptions options, Appendable sink) {
+    Output out = new Output(sink, options.limits().maxTextLength(), options.stream());
+    new Printer(out, options).file(f, options.stream() || f.items.size() > 1);
+    return out.end();
   }
 
-  private String file(Syntax.File f) {
-    boolean stream = told || f.items.size() > 1;
+  private void file(Syntax.File f, boolean stream) {
     if (layout != Layout.PRETTY) {
       for (Item it : f.items) {
         compact(it.node);
         if (stream) {
-          b.append(',');
+          out.comma();
         }
         b.append('\n');
+        out.sync();
       }
-      return b.toString();
+      return;
     }
     boolean[] first = {true};
     boolean multiline = false;
@@ -47,7 +53,6 @@ final class Printer {
       multiline = entry(it, 0, stream);
     }
     comments(f.dangling, 0, first);
-    return b.toString();
   }
 
   // ── Pretty ──
@@ -61,14 +66,14 @@ final class Printer {
   }
 
   private void writeIndent(int level) {
-    for (int i = level * indent; i > 0; i--) {
-      b.append(' ');
-    }
+    out.spaces(level * indent);
   }
 
   private void commentLine(Comment c, int level) {
     writeIndent(level);
-    b.append(c.text).append('\n');
+    out.text(c.text);
+    b.append('\n');
+    out.sync();
   }
 
   /** Writes comments on lines of their own. */
@@ -92,86 +97,87 @@ final class Printer {
   /** Writes an item on its line(s) in the pretty layout; whether its value took more than one line. */
   private boolean entry(Item it, int level, boolean comma) {
     writeIndent(level);
-    int col = level * indent;
+    long col = level * indent;
     if (it.keyed()) {
-      int start = b.length();
-      WriteCheck.appendKey(b, it.key);
+      if (Scan.isIdent(it.key)) {
+        out.text(it.key);
+        col += it.key.length();
+      } else {
+        out.quoted(it.key);
+        col += Quoting.quotedLength(it.key);
+      }
       b.append(": ");
-      col += b.codePointCount(start, b.length());
+      col += 2;
     }
-    int start = b.length();
-    value(it.node, level, col, comma ? 1 : 0);
-    boolean multiline = b.indexOf("\n", start) >= 0;
+    boolean multiline = value(it.node, level, col, comma ? 1 : 0);
     if (comma) {
-      b.append(',');
+      if (level == 0) {
+        out.comma();
+      } else {
+        b.append(',');
+      }
     }
     for (Comment c : it.trailing) {
-      b.append(' ').append(c.text);
+      b.append(' ');
+      out.text(c.text);
     }
     b.append('\n');
+    out.sync();
     return multiline;
   }
 
   /**
    * Writes a value in the pretty layout, starting at column {@code col} (in code points), with
-   * {@code suffix} characters to follow it on its last line.
+   * {@code suffix} characters to follow it on its last line; whether it took more than one line.
    */
-  private void value(Node n, int level, int col, int suffix) {
+  private boolean value(Node n, int level, long col, int suffix) {
     switch (n.value.kind()) {
       case STRING:
         String s = ((Value.Text) n.value).value();
         if (s.indexOf('\n') >= 0) {
-          blockString(s, level);
-        } else {
-          scalar(n);
+          out.blockString(s, (level + 1) * indent);
+          return true;
         }
-        break;
+        scalar(n);
+        return false;
       case RECORD:
-        container('{', '}', n, level);
-        break;
+        return container('{', '}', n, level);
       case ARRAY:
-        if (n.empty()) {
-          b.append("[]");
-        } else {
-          int w = inlineWidth(n);
-          if (w >= 0 && (long) col + w + suffix <= width) {
-            compact(n);
-          } else {
-            container('[', ']', n, level);
-          }
+        if (n.empty() || !fits(n, col + suffix)) {
+          return container('[', ']', n, level);
         }
-        break;
+        compact(n);
+        return false;
       case VARIANT:
         String tag = ((Value.Variant) n.value).tag();
-        switch (n.form) {
-          case BARE:
-            b.append(tag);
-            break;
-          case BRACES:
-            b.append(tag).append(' ');
-            container('{', '}', n, level);
-            break;
-          case PARENS:
-            int w = inlineWidth(n);
-            if (w >= 0 && (long) col + w + suffix <= width) {
-              compact(n);
-            } else {
-              b.append(tag);
-              container('(', ')', n, level);
-            }
-            break;
+        if (n.form == Form.PARENS && !fits(n, col + suffix)) {
+          out.text(tag);
+          return container('(', ')', n, level);
         }
-        break;
+        if (n.form == Form.BRACES) {
+          out.text(tag);
+          b.append(' ');
+          return container('{', '}', n, level);
+        }
+        compact(n);
+        return false;
       default:
         scalar(n);
+        return false;
     }
   }
 
-  /** Writes a record, array or payload one entry per line. */
-  private void container(char open, char closer, Node n, int level) {
+  /** Whether a value is written on one line, on which {@code taken} characters are taken. */
+  private boolean fits(Node n, long taken) {
+    int w = inlineWidth(n);
+    return w >= 0 && taken + w <= width;
+  }
+
+  /** Writes a record, array or payload one entry per line; whether it has any, or a comment. */
+  private boolean container(char open, char closer, Node n, int level) {
     if (n.empty()) {
       b.append(open).append(closer);
-      return;
+      return false;
     }
     b.append(open).append('\n');
     boolean[] first = {true};
@@ -182,6 +188,7 @@ final class Printer {
     comments(n.dangling, level + 1, first);
     writeIndent(level);
     b.append(closer);
+    return true;
   }
 
   /**
@@ -216,7 +223,7 @@ final class Printer {
         if (s.indexOf('\n') >= 0) {
           return -1;
         }
-        return width(scalarText(n));
+        return width(n);
       case RECORD:
       case ARRAY:
         return -1;
@@ -244,7 +251,7 @@ final class Printer {
         }
         return w;
       default:
-        return width(scalarText(n));
+        return width(n);
     }
   }
 
@@ -255,7 +262,7 @@ final class Printer {
         if (s.indexOf('\n') >= 0) {
           return -1;
         }
-        return width(scalarText(n));
+        return width(n);
       case RECORD:
         return n.empty() ? 2 : -1;
       case ARRAY:
@@ -301,31 +308,31 @@ final class Printer {
         }
         return w;
       default:
-        return width(scalarText(n));
+        return width(n);
     }
   }
 
-  private static int width(String text) {
-    return text.codePointCount(0, text.length());
-  }
-
-  /** A number, byte string or single-line string, as {@link #scalar} writes it. */
-  private static String scalarText(Node n) {
-    StringBuilder t = new StringBuilder();
-    appendScalar(t, n);
-    return t.toString();
-  }
-
-  private void scalar(Node n) {
-    appendScalar(b, n);
+  /** The width of a number, byte string or single-line string, as {@link #scalar} writes it. */
+  private static int width(Node n) {
+    if (n.text == null) {
+      return ValueBuilder.lengthOf(n.value);
+    }
+    int w = n.text.codePointCount(0, n.text.length());
+    for (int i = 0; Quoting.hasSeparators(n.text) && i < n.text.length(); i++) {
+      char c = n.text.charAt(i);
+      if (c == Scan.LINE_SEPARATOR || c == Scan.PARAGRAPH_SEPARATOR) {
+        w += 7; // eight characters escaped
+      }
+    }
+    return w;
   }
 
   /** A number, byte string or single-line string: its spelling, or, without one, written from the value. */
-  private static void appendScalar(StringBuilder b, Node n) {
+  private void scalar(Node n) {
     if (n.text != null) {
-      Quoting.appendSpelling(b, n.text);
+      out.spelling(n.text);
     } else {
-      Quoting.appendQuoted(b, ((Value.Text) n.value).value());
+      out.quoted(((Value.Text) n.value).value());
     }
   }
 
@@ -342,7 +349,7 @@ final class Printer {
         compactItems('[', ']', n, minimised);
         break;
       case VARIANT:
-        b.append(((Value.Variant) n.value).tag());
+        out.text(((Value.Variant) n.value).tag());
         if (n.form == Form.BRACES) {
           if (!minimised) {
             b.append(' ');
@@ -355,6 +362,7 @@ final class Printer {
       default:
         scalar(n);
     }
+    out.sync();
   }
 
   private void compactItems(char open, char closer, Node n, boolean minimised) {
@@ -379,31 +387,10 @@ final class Printer {
         b.append(minimised ? "," : ", ");
       }
       Item it = n.items.get(i);
-      WriteCheck.appendKey(b, it.key);
+      out.key(it.key);
       b.append(minimised ? ":" : ": ");
       compact(it.node);
     }
     b.append(minimised ? "}" : " }");
-  }
-
-  /** Writes a string with line feeds as a {@code """} block string, its content one level deeper than the entry (spec §11). */
-  private void blockString(String s, int level) {
-    b.append("\"\"\"\n");
-    int from = 0;
-    while (true) {
-      int nl = s.indexOf('\n', from);
-      String line = s.substring(from, nl < 0 ? s.length() : nl);
-      if (!line.isEmpty()) {
-        writeIndent(level + 1);
-        Quoting.appendBlockLine(b, line);
-      }
-      b.append('\n');
-      if (nl < 0) {
-        break;
-      }
-      from = nl + 1;
-    }
-    writeIndent(level + 1);
-    b.append("\"\"\"");
   }
 }

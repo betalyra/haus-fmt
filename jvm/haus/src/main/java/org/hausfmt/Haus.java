@@ -1,6 +1,9 @@
 package org.hausfmt;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
 
@@ -34,7 +37,7 @@ public final class Haus {
 
   /** {@link #parse(String)} with the given limits. */
   public static Value parse(String text, Limits limits) {
-    return parse(Source.of(text), limits);
+    return parse(Source.of(text, limits), limits);
   }
 
   /** {@link #parse(String)} of UTF-8 bytes. */
@@ -44,7 +47,7 @@ public final class Haus {
 
   /** {@link #parse(String)} of UTF-8 bytes, with the given limits. */
   public static Value parse(byte[] text, Limits limits) {
-    return parse(new Source(text), limits);
+    return parse(Source.of(text, limits), limits);
   }
 
   /** A single document: {@code not-one-value} at the end of the input (spec §8) unless one value. */
@@ -59,7 +62,8 @@ public final class Haus {
 
   /**
    * Reads a file (spec §1, §6): zero or more top-level values, separated by commas, with an
-   * optional comma after the last, with the default limits.
+   * optional comma after the last, with the default limits. The text limit is that of the whole
+   * text: read a long file of many values with a {@link StreamReader}.
    */
   public static List<Value> parseAll(String text) {
     return parseAll(text, Limits.DEFAULT);
@@ -67,7 +71,7 @@ public final class Haus {
 
   /** {@link #parseAll(String)} with the given limits. */
   public static List<Value> parseAll(String text, Limits limits) {
-    return parseAll(Source.of(text), limits);
+    return parseAll(Source.of(text, limits), limits);
   }
 
   /** {@link #parseAll(String)} of UTF-8 bytes. */
@@ -77,7 +81,7 @@ public final class Haus {
 
   /** {@link #parseAll(String)} of UTF-8 bytes, with the given limits. */
   public static List<Value> parseAll(byte[] text, Limits limits) {
-    return parseAll(new Source(text), limits);
+    return parseAll(Source.of(text, limits), limits);
   }
 
   private static List<Value> parseAll(Source src, Limits limits) {
@@ -107,18 +111,49 @@ public final class Haus {
    * Reformats haus text in a standard layout (spec §11). Numbers, byte strings and {@code "…"}
    * strings keep their spelling. The pretty layout keeps comments and blank lines; compact and
    * minimised drop them (see {@link #hasComments}).
+   *
+   * @throws HausException for invalid text, and {@code text-too-long} when the text read or the
+   *     result is over the text limit: that of each item when the options say that the file is a
+   *     stream, then at {@code $[i]}
    */
   public static String format(String text, FormatOptions options) {
-    return format(Source.of(text), options);
+    return Printer.print(syntax(text, options), options, null);
   }
 
   /** {@link #format(String, FormatOptions)} of UTF-8 bytes. */
   public static String format(byte[] text, FormatOptions options) {
-    return format(new Source(text), options);
+    return Printer.print(syntax(text, options), options, null);
   }
 
-  private static String format(Source src, FormatOptions options) {
-    return Printer.print(syntax(src, options.limits()), options);
+  private static Syntax.File syntax(String text, FormatOptions options) {
+    return options.stream() ? syntax(Source.utf8(text), options) : syntax(Source.of(text, options.limits()), options.limits());
+  }
+
+  private static Syntax.File syntax(byte[] text, FormatOptions options) {
+    Limits limits = options.limits();
+    if (!options.stream()) {
+      return syntax(Source.of(text, limits), limits);
+    }
+    if (text.length > limits.maxTextLength()) {
+      // The limit is that of each item: reading them checks it.
+      new StreamReader(new ByteArrayInputStream(text), StreamOptions.DEFAULT.withLimits(limits)).forEachRemaining(v -> { });
+    }
+    return syntax(new Source(text), limits);
+  }
+
+  /**
+   * {@link #format(String, FormatOptions)}, written to {@code out} in pieces. When the result is
+   * {@code text-too-long}, {@code out} has at most what the limit allows of it.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public static void format(String text, FormatOptions options, Appendable out) throws IOException {
+    Output.passing(out, sink -> Printer.print(syntax(text, options), options, sink));
+  }
+
+  /** {@link #format(String, FormatOptions, Appendable)} of UTF-8 bytes. */
+  public static void format(byte[] text, FormatOptions options, Appendable out) throws IOException {
+    Output.passing(out, sink -> Printer.print(syntax(text, options), options, sink));
   }
 
   /**
@@ -127,12 +162,12 @@ public final class Haus {
    * to drop them).
    */
   public static boolean hasComments(String text) {
-    return syntax(Source.of(text), Limits.DEFAULT).hasComments();
+    return syntax(Source.of(text, Limits.DEFAULT), Limits.DEFAULT).hasComments();
   }
 
   /** {@link #hasComments(String)} of UTF-8 bytes. */
   public static boolean hasComments(byte[] text) {
-    return syntax(new Source(text), Limits.DEFAULT).hasComments();
+    return syntax(Source.of(text, Limits.DEFAULT), Limits.DEFAULT).hasComments();
   }
 
   /** The syntax tree of a text, with its comments. */
@@ -158,42 +193,58 @@ public final class Haus {
    * written normalized and in decimal, byte strings in lowercase hex without spaces, and strings
    * with the fewest escapes. The text ends with a line break.
    *
-   * <p>Writing applies no limits and can't fail (spec §11): a value is within the limits it was
-   * built with, and values are immutable. The one exception is a {@link Value.Secret} a schema
-   * decoded, which is no haus value: {@code cannot-encode} at its place, unless {@link
-   * FormatOptions#revealSecrets} is set.
+   * <p>Every value can be written (spec §11): it is within the limits it was built with. Only the
+   * pretty layout has a limit, as its indentation can make the text many times longer.
+   *
+   * @throws HausException {@code text-too-long} for a pretty text over the options' text limit
    */
   public static String write(Value value, FormatOptions options) {
-    return write(Collections.singletonList(value), options.withStream(false), false);
+    return write(List.of(value).iterator(), options.withStream(false), null);
+  }
+
+  /** {@link #write(Value, FormatOptions)}, written to {@code out} as {@link #writeAll(Iterable, FormatOptions, Appendable)} writes. */
+  public static void write(Value value, FormatOptions options, Appendable out) throws IOException {
+    Output.passing(out, sink -> write(List.of(value).iterator(), options.withStream(false), sink));
   }
 
   /**
    * Writes values as a file (spec §6): one value alone, two or more as a stream with a comma after
    * each; with {@link FormatOptions#stream()}, a single value has a comma after it too. See {@link
-   * #write(Value, FormatOptions)}; an error's path starts with the value's index, {@code $[3]},
-   * also when there is one value ({@code $[0]}, spec §11).
+   * #write(Value, FormatOptions)}; with {@code stream}, the text limit of the pretty layout is that
+   * of each value, and its error at the value's index, {@code $[3]}.
    */
-  public static String writeAll(List<Value> values, FormatOptions options) {
-    return write(values, options, true);
-  }
-
-  /** Writes values as a file; with {@code indexed}, an error's path starts with its value's index. */
-  private static String write(List<Value> values, FormatOptions options, boolean indexed) {
-    if (options.layout() == Layout.PRETTY) {
-      return Printer.print(TreeBuilder.file(values, options.revealSecrets(), indexed), options);
-    }
-    return LineWriter.file(
-        values, options.revealSecrets(), options.layout() == Layout.MINIMISED, options.stream(), indexed);
+  public static String writeAll(Iterable<? extends Value> values, FormatOptions options) {
+    return write(values.iterator(), options, null);
   }
 
   /**
-   * Checks that a value built in code can be written within the limits (spec §7, §9.8): numbers,
-   * strings, keys, tags and byte strings within their limits, nesting within the depth limit (a
-   * record payload counting one level, an empty container one level), strings and keys with a
-   * UTF-8 form ({@code cannot-encode}), and at most {@link Limits#maxNodes} values written ({@code
-   * too-many-nodes}, at {@code $}, for values that share containers many times), as the writers
-   * check them (spec §11). Values that {@link #parse} returns pass with the limits they were parsed
-   * with.
+   * {@link #writeAll(Iterable, FormatOptions)}, written to {@code out} in pieces: a {@code
+   * Writer}, for an {@code OutputStream} a {@code OutputStreamWriter} in UTF-8, which the caller
+   * flushes. It holds no more than a value and a piece of text at a time. When a value is {@code
+   * text-too-long}, {@code out} has the values before it, and at most what the limit allows of it.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public static void writeAll(Iterable<? extends Value> values, FormatOptions options, Appendable out) throws IOException {
+    Output.passing(out, sink -> write(values.iterator(), options, sink));
+  }
+
+  /** Writes values as a file to {@code sink}, or returns the text if that is null. */
+  private static String write(Iterator<? extends Value> values, FormatOptions options, Appendable sink) {
+    if (options.layout() != Layout.PRETTY) {
+      Output out = new Output(sink);
+      new LineWriter(out, options.layout() == Layout.MINIMISED).file(values, options.stream());
+      return out.end();
+    }
+    Output out = new Output(sink, options.limits().maxTextLength(), options.stream());
+    new PrettyWriter(out, options.indent(), options.width()).file(values, options.stream());
+    return out.end();
+  }
+
+  /**
+   * Checks that a value is within the limits (spec §7, §9.8), for a value built with others: its
+   * numbers, its nesting (a record payload counting one level, an empty container one level), and
+   * its length written out ({@code text-too-long}, at {@code $}).
    *
    * @throws HausException with the path of the problem, such as {@code $.items[2]}
    */
@@ -208,11 +259,19 @@ public final class Haus {
    * exactly when their canonical forms are identical. Records are sorted by key, numbers
    * normalized and in decimal, and there is no whitespace outside strings.
    *
-   * <p>It is total (spec §12): every value has one, and no limit applies. A {@link Value.Secret}
-   * a schema decoded is no haus value and has none: {@code cannot-encode}.
+   * <p>It is total (spec §12): every value has one, and no limit applies.
    */
   public static String canonical(Value value) {
-    return Canonical.of(value, Limits.DEFAULT);
+    return Output.text(out -> Canonical.write(out, value));
+  }
+
+  /**
+   * {@link #canonical(Value)}, written to {@code out} in pieces.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public static void canonical(Value value, Appendable out) throws IOException {
+    Output.to(out, o -> Canonical.write(o, value));
   }
 
   /**
@@ -221,7 +280,7 @@ public final class Haus {
    * private content (spec §9).
    */
   public static String hash(Value value) {
-    return Canonical.sha256(Canonical.of(value, Limits.DEFAULT));
+    return Canonical.hash(List.of(value));
   }
 
   /**
@@ -231,7 +290,7 @@ public final class Haus {
    * #hash}. Total, as {@link #canonical} is.
    */
   public static String hashAll(List<Value> values) {
-    return Canonical.sha256(Canonical.ofAll(values, Limits.DEFAULT));
+    return Canonical.hash(values);
   }
 
   /**
@@ -240,6 +299,6 @@ public final class Haus {
    * numeric order: {@code 10} sorts before {@code 9}. Total, as {@link #canonical} is.
    */
   public static int compare(Value a, Value b) {
-    return Canonical.compare(a, b, Limits.DEFAULT);
+    return Canonical.compare(a, b);
   }
 }

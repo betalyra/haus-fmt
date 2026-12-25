@@ -170,7 +170,17 @@ class SuiteTest {
   private static String withoutComments(byte[] text, FormatOptions o) {
     Syntax.File f = Haus.syntax(new Source(text), Limits.DEFAULT);
     Syntax.stripComments(f);
-    return Printer.print(f, o);
+    return Printer.print(f, o, null);
+  }
+
+  /** {@code Ok(text)}, or {@code TooLong} for the error {@code text-too-long}. */
+  private static String orTooLong(java.util.concurrent.Callable<String> writer) throws Exception {
+    try {
+      return "Ok(" + writer.call() + ")";
+    } catch (HausException e) {
+      assertEquals(ErrorCode.TEXT_TOO_LONG, e.code(), e.getMessage());
+      return "TooLong";
+    }
   }
 
   private static String withoutBlankLines(String s) {
@@ -191,9 +201,11 @@ class SuiteTest {
       Value.Record r = (Value.Record) c;
       String input = ((Value.Text) r.get("input")).value();
       Value.Variant result = (Value.Variant) r.get("result");
-      String want = result.tag().equals("Ok") ? "Ok(" + ((Value.Text) result.get(0)).value() + ")" : "Rejected";
+      String want = result.tag().equals("Ok") ? "Ok(" + ((Value.Text) result.get(0)).value() + ")" : result.tag();
       String got;
       String written;
+      StringBuilder formatted = new StringBuilder();
+      StringBuilder sunk = new StringBuilder();
       try {
         FormatOptions o = FormatOptions.PRETTY.withStream(streamOption(r.get("stream")));
         if (r.get("indent") != null) {
@@ -202,8 +214,21 @@ class SuiteTest {
         if (r.get("width") != null) {
           o = o.withWidth(number(r.get("width")));
         }
-        got = "Ok(" + Haus.format(input, o) + ")";
-        written = "Ok(" + Haus.writeAll(Haus.parseAll(input), o) + ")";
+        if (r.get("maxTextLength") != null) {
+          o = o.withLimits(Limits.DEFAULT.withMaxTextLength(number(r.get("maxTextLength"))));
+        }
+        FormatOptions options = o;
+        List<Value> values = Haus.parseAll(input);
+        got = orTooLong(() -> Haus.format(input, options));
+        written = orTooLong(() -> Haus.writeAll(values, options));
+        assertEquals(want, orTooLong(() -> {
+          Haus.format(input, options, formatted);
+          return formatted.toString();
+        }), "format to an Appendable");
+        assertEquals(want, orTooLong(() -> {
+          Haus.writeAll(values, options, sunk);
+          return sunk.toString();
+        }), "writeAll to an Appendable");
       } catch (IllegalArgumentException e) {
         got = "Rejected";
         written = "Rejected";

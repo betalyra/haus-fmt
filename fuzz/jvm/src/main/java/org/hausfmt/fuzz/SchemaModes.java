@@ -142,7 +142,7 @@ final class SchemaModes {
   static String roundtrip(SchemaType t, Value v, DecodeOptions options) {
     Value decoded;
     try {
-      decoded = t.decode(v, options);
+      decoded = t.decode(v, options).reveal();
     } catch (HausException e) {
       return Runner.placed(e);
     }
@@ -176,7 +176,7 @@ final class SchemaModes {
           return e.line;
         }
         try {
-          return "ok " + t.toJson(t.decode(v), DecodeOptions.DEFAULT.withRevealSecrets(true));
+          return "ok " + t.toJson(t.decode(v).reveal(), DecodeOptions.DEFAULT.withRevealSecrets(true));
         } catch (HausException e) {
           return Runner.placed(e);
         }
@@ -185,7 +185,7 @@ final class SchemaModes {
     return typed(suites, (t, data) -> {
       Value read;
       try {
-        read = t.fromJson(data, DecodeOptions.DEFAULT);
+        read = t.fromJson(data, DecodeOptions.DEFAULT).reveal();
       } catch (HausException e) {
         return Runner.placed(e);
       }

@@ -1,8 +1,8 @@
 package org.hausfmt;
 
-import java.util.Base64;
 import org.hausfmt.SchemaTypes.CaseType;
 import org.hausfmt.SchemaTypes.FieldType;
+import org.hausfmt.SchemaTypes.Kind;
 import org.hausfmt.SchemaTypes.Payload;
 import org.hausfmt.SchemaTypes.RecordType;
 import org.hausfmt.SchemaTypes.Typ;
@@ -13,11 +13,17 @@ import org.hausfmt.SchemaTypes.VariantType;
  * spaces. The value has been checked and encoded with the type first.
  */
 final class SchemaJsonWriter {
+  private final Output out;
   private final StringBuilder b;
   private final Path path = new Path();
 
-  SchemaJsonWriter(StringBuilder b) {
-    this.b = b;
+  SchemaJsonWriter(Output out) {
+    this.out = out;
+    this.b = out.b;
+  }
+
+  private void string(String s) {
+    JsonWriter.string(out, s);
   }
 
   private HausException fail(ErrorCode code, String reason) {
@@ -26,31 +32,34 @@ final class SchemaJsonWriter {
 
   /** Writes {@code v}, which the type {@code t} decoded (or encoded). */
   void value(Value v, Typ t) {
+    out.sync();
     if (SchemaTypes.isStdUuid(t)) {
       if (v instanceof Value.Variant && ((Value.Variant) v).size() == 1
           && ((Value.Variant) v).get(0) instanceof Value.Text) {
-        JsonWriter.appendString(b, ((Value.Text) ((Value.Variant) v).get(0)).value());
+        string(((Value.Text) ((Value.Variant) v).get(0)).value());
         return;
       }
-      throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v));
+      throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v, t));
     }
     Typ rt = t.resolve();
     switch (rt.kind) {
       case STRING:
         if (v instanceof Value.Text) {
-          JsonWriter.appendString(b, ((Value.Text) v).value());
+          string(((Value.Text) v).value());
           return;
         }
         break;
       case TIME:
         if (v instanceof Value.Variant && ((Value.Variant) v).size() == 1 && ((Value.Variant) v).get(0) instanceof Value.Text) {
-          JsonWriter.appendString(b, ((Value.Text) ((Value.Variant) v).get(0)).value());
+          string(((Value.Text) ((Value.Variant) v).get(0)).value());
           return;
         }
         break;
       case BYTES:
         if (v instanceof Value.Bytes) {
-          b.append('"').append(Base64.getEncoder().encodeToString(((Value.Bytes) v).unsafeBytes())).append('"');
+          b.append('"');
+          out.base64(((Value.Bytes) v).unsafeBytes());
+          b.append('"');
           return;
         }
         break;
@@ -93,7 +102,7 @@ final class SchemaJsonWriter {
         }
         break;
       case ANY:
-        JsonWriter.appendSelfDescribing(b, v);
+        JsonWriter.selfDescribing(out, v);
         return;
       case ARRAY:
         if (v instanceof Value.Array) {
@@ -128,7 +137,12 @@ final class SchemaJsonWriter {
       case SECRET:
         int at = path.size();
         try {
-          value(v instanceof Value.Secret s ? s.reveal() : v, rt.elem);
+          // Secrets directly around one another, at most 128 (spec §14), don't recurse.
+          Typ inner = rt.elem;
+          while (inner.resolve().kind == Kind.SECRET) {
+            inner = inner.resolve().elem;
+          }
+          value(v, inner);
         } catch (HausException e) {
           // At the secret, with its type only (spec §15), as in the decoder.
           path.truncate(at);
@@ -152,7 +166,7 @@ final class SchemaJsonWriter {
       default:
         break;
     }
-    throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v));
+    throw fail(ErrorCode.CANNOT_ENCODE, "expected " + SchemaTypes.describe(t) + ", found " + Decoder.found(v, t));
   }
 
   /** Writes {@code "key": value}, after a comma unless first. */
@@ -160,7 +174,7 @@ final class SchemaJsonWriter {
     if (!first) {
       b.append(',');
     }
-    JsonWriter.appendString(b, k);
+    string(k);
     b.append(':');
     path.key(k);
     value(x, t);
@@ -183,7 +197,7 @@ final class SchemaJsonWriter {
   private void maybe(Value v, Typ rt) {
     if (!(v instanceof Value.Variant)
         || !((Value.Variant) v).tag().equals("None") && ((Value.Variant) v).size() != 1) {
-      throw fail(ErrorCode.CANNOT_ENCODE, "expected None or Some(…), found " + Decoder.found(v));
+      throw fail(ErrorCode.CANNOT_ENCODE, "expected None or Some(…), found " + Decoder.found(v, rt));
     }
     Value.Variant x = (Value.Variant) v;
     if (x.tag().equals("None")) {
@@ -203,23 +217,17 @@ final class SchemaJsonWriter {
 
   private void variant(Value.Variant x, VariantType vt) {
     if (vt.enumLike) {
-      JsonWriter.appendString(b, x.tag());
+      string(x.tag());
       return;
     }
     b.append("{\"_tag\":");
-    JsonWriter.appendString(b, x.tag());
+    string(x.tag());
     CaseType c = vt.caseOf(x.tag());
     Value[] args = x.unsafeArgs();
     if (c == null) {
       if (args.length > 0) { // an unknown value
-        b.append(",\"_args\":[");
-        for (int i = 0; i < args.length; i++) {
-          if (i > 0) {
-            b.append(',');
-          }
-          JsonWriter.appendSelfDescribing(b, args[i]);
-        }
-        b.append(']');
+        b.append(",\"_args\":");
+        JsonWriter.items(out, args);
       }
     } else if (c.payload == Payload.RECORD || c.payload == Payload.NAMED) {
       String f = SchemaLoader.reservedField(c);

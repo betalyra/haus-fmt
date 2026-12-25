@@ -65,13 +65,18 @@ class StreamSuiteTest {
 
   /** The values read, or the code of the error and, with {@code place}, where it is. */
   static String read(List<byte[]> pieces, StreamOptions options, boolean place) {
+    return read(pieces, options, place, false);
+  }
+
+  /** {@link #read(List, StreamOptions, boolean)}, and with {@code before} the values read before an error. */
+  static String read(List<byte[]> pieces, StreamOptions options, boolean place, boolean before) {
     List<Value> values = new ArrayList<>();
     try (StreamReader r = new StreamReader(new Pieces(pieces), options)) {
       for (Value v; (v = r.read()) != null; ) {
         values.add(v);
       }
     } catch (HausException e) {
-      return "Err(" + e.code() + ")" + (place ? " at " + e.line() + ":" + e.column() : "");
+      return "Err(" + e.code() + ")" + (place ? " at " + e.line() + ":" + e.column() : "") + (before ? " after " + values : "");
     } catch (IOException e) {
       throw new AssertionError(e);
     }
@@ -81,10 +86,17 @@ class StreamSuiteTest {
   private static Map<String, List<byte[]>> splits(byte[] text) {
     Map<String, List<byte[]>> out = new LinkedHashMap<>();
     out.put("whole", List.of(text));
+    List<byte[]> bytes = new ArrayList<>();
+    for (byte b : text) {
+      bytes.add(new byte[] {b});
+    }
+    out.put("by byte", bytes);
     List<byte[]> chars = new ArrayList<>();
     String s = new String(text, StandardCharsets.UTF_8);
-    s.codePoints().forEach(cp -> chars.add(new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8)));
-    out.put("by character", chars);
+    if (Arrays.equals(s.getBytes(StandardCharsets.UTF_8), text)) {
+      s.codePoints().forEach(cp -> chars.add(new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8)));
+      out.put("by character", chars);
+    }
     for (int i = 0; i <= text.length; i++) {
       out.put("split at byte " + i, List.of(Arrays.copyOfRange(text, 0, i), Arrays.copyOfRange(text, i, text.length)));
     }
@@ -98,7 +110,8 @@ class StreamSuiteTest {
     assertTrue(cases.stream().anyMatch(c -> ((Value.Record) c).get("line") != null), "no cases with a place");
     return cases.stream().map(c -> {
       Value.Record r = (Value.Record) c;
-      String text = ((Value.Text) r.get("text")).value();
+      byte[] text = Suite.textBytes(r.get("text"));
+      Value before = r.get("before");
       int max = ((Value.Number) r.get("maxValueLength")).toBigInteger().intValueExact();
       boolean strict = Value.bool(true).equals(r.get("strict"));
       Value.Variant result = (Value.Variant) r.get("result");
@@ -111,10 +124,11 @@ class StreamSuiteTest {
           ? "Ok(" + ((Value.Array) result.get(0)).items() + ")"
           : "Err(" + ((Value.Text) result.get(0)).value() + ")"
               + (place ? " at " + ((Value.Number) line).toBigInteger() + ":" + ((Value.Number) column).toBigInteger()
-                  : "");
-      StreamOptions options = new StreamOptions(Limits.DEFAULT.withMaxValueLength(max), strict);
-      return dynamicTest(c.toString(), () -> splits(text.getBytes(StandardCharsets.UTF_8))
-          .forEach((how, pieces) -> assertEquals(want, read(pieces, options, place), how)));
+                  : "")
+              + (before == null ? "" : " after " + ((Value.Array) before).items());
+      StreamOptions options = new StreamOptions(Limits.DEFAULT.withMaxTextLength(max), strict);
+      return dynamicTest(c.toString(), () -> splits(text)
+          .forEach((how, pieces) -> assertEquals(want, read(pieces, options, place, before != null), how)));
     });
   }
 
@@ -135,9 +149,10 @@ class StreamSuiteTest {
         .collect(Collectors.toList());
     assertTrue(cases.size() > 0, "no cases with whole");
     return cases.stream().map(r -> {
-      String text = ((Value.Text) r.get("text")).value();
+      byte[] text = Suite.textBytes(r.get("text"));
       Value.Variant whole = (Value.Variant) r.get("whole");
-      String want = "Ok(" + canonical(((Value.Array) whole.get(0)).items()) + ")";
+      String want = whole.tag().equals("Ok") ? "Ok(" + canonical(((Value.Array) whole.get(0)).items()) + ")"
+          : "Err(" + ((Value.Text) whole.get(0)).value() + ")";
       return dynamicTest(r.toString(), () -> {
         String got;
         try {
@@ -157,7 +172,7 @@ class StreamSuiteTest {
     assertTrue(cases.size() > 0, "no cases");
     return cases.stream().map(c -> {
       Value.Record r = (Value.Record) c;
-      String text = ((Value.Text) r.get("text")).value();
+      byte[] text = Suite.textBytes(r.get("text"));
       Value.Variant result = (Value.Variant) r.get("result");
       String want = result.tag().equals("Ok")
           ? "Ok(" + Haus.canonical(result.get(0)) + ")"
@@ -187,7 +202,7 @@ class StreamSuiteTest {
     assertTrue(cases.size() > 0, "no cases");
     return cases.stream().map(c -> {
       SchemaType t = schema.type(Suite.str(c, "type"));
-      String text = Suite.str(c, "text");
+      byte[] text = Suite.textBytes(c.payload().get("text"));
       String want = c.tag().equals("Ok")
           ? "Ok(" + Haus.canonical(c.payload().get("output")) + ")"
           : "Err(" + Suite.str(c, "code") + " at " + Suite.str(c, "path") + ")";
@@ -195,9 +210,9 @@ class StreamSuiteTest {
         String got;
         try {
           if (t.isStream()) {
-            InputStream in = new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8));
-            try (Stream<Value> items = t.decodeStream(in, StreamOptions.DEFAULT)) {
-              got = "Ok(" + canonical(items.map(t::encode).collect(Collectors.toList())) + ")";
+            InputStream in = new ByteArrayInputStream(text);
+            try (Stream<Decoded> items = t.decodeStream(in, StreamOptions.DEFAULT)) {
+              got = "Ok(" + canonical(items.map(d -> t.encode(d.value())).collect(Collectors.toList())) + ")";
             }
           } else {
             got = "Ok(" + Haus.canonical(t.encode(schema.codec(t.name(), Value.class).decode(text))) + ")";

@@ -148,6 +148,7 @@ class JsonSuiteTest {
     if (path != null) {
       assertEquals(((Value.Text) path).value(), e.path(), e.getMessage());
     }
+    assertEquals(List.of(), Suite.shown(c, e), e.getMessage());
   }
 
   @TestFactory
@@ -191,10 +192,10 @@ class JsonSuiteTest {
   }
 
   /** Reads self-describing JSON Lines as a stream, with {@link HausJson#hausJsonLinesReader}. */
-  private static List<Value> readLines(String json) throws IOException {
+  private static List<Value> readLines(String json, Limits limits) throws IOException {
     List<Value> values = new ArrayList<>();
-    try (JsonLinesReader r = HausJson.hausJsonLinesReader(
-        new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)), Limits.DEFAULT)) {
+    try (JsonLinesReader<Value> r = HausJson.hausJsonLinesReader(
+        new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)), limits)) {
       for (Value v; (v = r.read()) != null; ) {
         values.add(v);
       }
@@ -206,23 +207,33 @@ class JsonSuiteTest {
     return values.stream().map(Haus::canonical).collect(Collectors.joining(",", "[", "]"));
   }
 
-  /** lines.cases.haus: each case read as a stream, and as a whole text ({@link HausJson#fromHausJsonLines}). */
+  /**
+   * lines.cases.haus: each case read as a stream, and without a limit of its own as a whole text
+   * ({@link HausJson#fromHausJsonLines}).
+   */
   @TestFactory
   Stream<DynamicTest> jsonLines() {
     List<Value.Variant> cases = Suite.cases(Suite.suite("json", "lines.cases.haus"));
     assertTrue(cases.size() > 0, "no cases");
     return cases.stream().map(c -> {
       String json = Suite.str(c, "json");
+      Value limit = c.payload().get("maxTextLength");
+      Limits limits = limit == null ? Limits.DEFAULT
+          : Limits.DEFAULT.withMaxTextLength(((Value.Number) limit).toBigInteger().intValueExact());
       return dynamicTest(c.tag() + " " + json, () -> {
         switch (c.tag()) {
           case "Ok":
             String want = canonical(((Value.Array) c.payload().get("output")).items());
-            assertEquals(want, canonical(readLines(json)), "as a stream");
-            assertEquals(want, canonical(HausJson.fromHausJsonLines(json)), "whole");
+            assertEquals(want, canonical(readLines(json, limits)), "as a stream");
+            if (limit == null) {
+              assertEquals(want, canonical(HausJson.fromHausJsonLines(json)), "whole");
+            }
             break;
           case "Err":
-            checkErr(c, () -> readLines(json));
-            checkErr(c, () -> HausJson.fromHausJsonLines(json));
+            checkErr(c, () -> readLines(json, limits));
+            if (limit == null) {
+              checkErr(c, () -> HausJson.fromHausJsonLines(json));
+            }
             break;
           default:
             throw new AssertionError("unknown case " + c.tag());

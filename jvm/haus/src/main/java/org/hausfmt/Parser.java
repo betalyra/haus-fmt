@@ -382,7 +382,7 @@ final class Parser {
         node(it, v, null);
         return v;
       }
-      Value v = new Value.Text(basicString(ErrorCode.STRING_TOO_LONG));
+      Value v = new Value.Text(basicString());
       node(it, v, keep ? Scan.utf8(s, start, pos) : null);
       return v;
     }
@@ -557,16 +557,13 @@ final class Parser {
     int c = s[i];
     if (Scan.isLower(c) || c == '_') {
       pos = Scan.wordEnd(s, i, end);
-      if (pos - i > lim.maxStringLength()) {
-        throw fail(i, ErrorCode.KEY_TOO_LONG, "a key longer than the limit of " + lim.maxStringLength() + " characters");
-      }
       return Scan.ascii(s, i, pos);
     }
     if (c == '"') {
       if (Scan.startsWith(s, i, end, "\"\"\"")) {
         throw fail(i, ErrorCode.BLOCK_STRING_KEY, "a block string (\"\"\") can't be a key");
       }
-      return basicString(ErrorCode.KEY_TOO_LONG);
+      return basicString();
     }
     if (Scan.isUpper(c)) {
       String word = Scan.ascii(s, i, Scan.wordEnd(s, i, end));
@@ -640,9 +637,6 @@ final class Parser {
   private Value variant(Item it) {
     int start = pos;
     int tagEnd = Scan.wordEnd(s, start, end);
-    if (tagEnd - start > lim.maxStringLength()) {
-      throw fail(start, ErrorCode.TAG_TOO_LONG, "a tag longer than the limit of " + lim.maxStringLength() + " characters");
-    }
     String tag = Scan.ascii(s, start, tagEnd);
     int j = tagEnd;
     while (j < end && (s[j] == ' ' || s[j] == '\t')) {
@@ -675,8 +669,8 @@ final class Parser {
 
   // ── Strings ──
 
-  /** Reads a {@code "…"} string at {@code pos}. {@code tooLong} is the error for one over the length limit. */
-  private String basicString(ErrorCode tooLong) {
+  /** Reads a {@code "…"} string at {@code pos}. */
+  private String basicString() {
     int start = pos;
     int i = start + 1;
     int length = 0; // of the decoded bytes in buffer, once an escape needs decoding
@@ -692,11 +686,9 @@ final class Parser {
       if (c == '"') {
         pos = i + 1;
         if (!escaped) {
-          checkLength(s, plain, i, start, tooLong);
           return ascii ? Scan.ascii(s, plain, i) : Scan.utf8(s, plain, i);
         }
         length = append(length, plain, i);
-        checkLength(buffer, 0, length, start, tooLong);
         return Scan.utf8(buffer, 0, length);
       }
       if (c == '\\') {
@@ -726,16 +718,6 @@ final class Parser {
           i += n;
           ascii = false;
         }
-      }
-    }
-  }
-
-  /** A string's characters against the length limit; its bytes are an upper bound. */
-  private void checkLength(byte[] b, int from, int to, int start, ErrorCode tooLong) {
-    if (to - from > lim.maxStringLength()) {
-      int n = Scan.countChars(b, from, to);
-      if (n > lim.maxStringLength()) {
-        throw fail(start, tooLong, "a string of " + n + " characters, more than the limit of " + lim.maxStringLength());
       }
     }
   }
@@ -905,7 +887,6 @@ final class Parser {
       }
       length = blockLine(from, to, length);
     }
-    checkLength(buffer, 0, length, start, ErrorCode.STRING_TOO_LONG);
     return new Value.Text(Scan.utf8(buffer, 0, length));
   }
 
@@ -996,11 +977,6 @@ final class Parser {
       i += 2;
     }
     pos = i + 1;
-    int chars = i - start - 2;
-    if (chars > lim.maxStringLength()) {
-      throw fail(start, ErrorCode.STRING_TOO_LONG,
-          "a byte string of " + chars + " characters, more than the limit of " + lim.maxStringLength());
-    }
     return new Value.Bytes(Arrays.copyOf(buffer, length));
   }
 }

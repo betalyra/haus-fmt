@@ -1,13 +1,11 @@
 package org.hausfmt;
 
-import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
-import java.util.NoSuchElementException;
 import java.util.Spliterator;
 import java.util.Spliterators;
 import java.util.stream.Stream;
@@ -16,7 +14,9 @@ import java.util.stream.StreamSupport;
 /**
  * Reads the top-level values of a file or stream (spec §6) one at a time from an {@link
  * InputStream}, holding at most one value's text in memory. Errors carry the line and column in
- * the whole input, and have the same codes as when the whole input is parsed at once.
+ * the whole input, and have the same codes as when the whole input is parsed at once; but the text
+ * limit is that of each value, from the comma before it up to the one after it, so a stream may be
+ * of any length.
  *
  * <pre>{@code
  * try (StreamReader reader = new StreamReader(in, StreamOptions.DEFAULT.withStrict(true))) {
@@ -26,42 +26,14 @@ import java.util.stream.StreamSupport;
  * }
  * }</pre>
  *
- * <p>It is also an {@link Iterator}, and {@link #stream()} gives the values as a {@link Stream};
- * those throw I/O errors as {@link UncheckedIOException}. After an error, every call throws it
- * again.
+ * <p>In strict mode, a stream that ends without a comma after its last value is {@code
+ * stream-truncated}. It is also an {@link Iterator}, and {@link #stream()} gives the values as a
+ * {@link Stream}; those throw I/O errors as {@link UncheckedIOException}.
  */
-public final class StreamReader implements Iterator<Value>, Closeable {
-  private static final int READ_SIZE = 64 << 10;
-  /** The largest array a VM gives. */
-  private static final int MAX_BUFFER = Integer.MAX_VALUE - 8;
-
-  private final InputStream in;
+public final class StreamReader extends ValueReader<Value> {
   private final StreamOptions options;
-  private RuntimeException error;
-  private IOException ioError;
-  private Value peeked;
-
-  private byte[] buf = new byte[READ_SIZE];
-  private int len;
-  /**
-   * How far buf is checked: buf[start..valid) is valid UTF-8, and after it come at most three bytes
-   * of a character that hasn't arrived whole, or, once {@link #invalid}, a byte that isn't UTF-8.
-   */
-  private int valid;
-  /** Whether buf[valid] is no UTF-8: the values before it are read first, and nothing after it. */
-  private boolean invalid;
-  /** The start of the current value's text in buf. */
-  private int start;
-  /** How far the scanner has read. */
-  private int pos;
-  /** Whether the input has no more bytes. */
-  private boolean eof;
   /** Whether the current value is the first of the stream. */
   private boolean first = true;
-  /** Characters of the current value before pos. */
-  private int chars;
-  /** Whether buf[start..valid) is ASCII, where a character is a byte. */
-  private boolean ascii;
   /** The position of buf[start] in the whole input. */
   private int line = 1;
 
@@ -70,7 +42,15 @@ public final class StreamReader implements Iterator<Value>, Closeable {
   private int lineBreaks;
 
   private int lastLine;
-  private final ScanState scan = new ScanState();
+
+  /** What the scanner is inside of. */
+  private Mode mode = Mode.CODE;
+  /** The closing brackets that the open ones need, the innermost last. */
+  private byte[] closers = new byte[64];
+
+  private int depth;
+  /** Nesting of block comments. */
+  private int comments;
 
   /** A reader of the values in {@code in}, with the default options. */
   public StreamReader(InputStream in) {
@@ -79,60 +59,8 @@ public final class StreamReader implements Iterator<Value>, Closeable {
 
   /** A reader of the values in {@code in}. */
   public StreamReader(InputStream in, StreamOptions options) {
-    this.in = in;
+    super(in, options.limits());
     this.options = options;
-  }
-
-  /**
-   * The next value, or null when there are no more.
-   *
-   * @throws HausException for invalid input, a value longer than {@link Limits#maxValueLength()},
-   *     or, in strict mode, a stream that ends without a comma ({@code stream-truncated})
-   * @throws IOException if the input can't be read
-   */
-  public Value read() throws IOException {
-    if (peeked != null) {
-      Value v = peeked;
-      peeked = null;
-      return v;
-    }
-    if (error != null) {
-      throw error;
-    }
-    if (ioError != null) {
-      throw ioError;
-    }
-    try {
-      return next0();
-    } catch (HausException e) {
-      error = e;
-      throw e;
-    } catch (IOException e) {
-      ioError = e;
-      throw e;
-    }
-  }
-
-  @Override
-  public boolean hasNext() {
-    if (peeked == null) {
-      try {
-        peeked = read();
-      } catch (IOException e) {
-        throw new UncheckedIOException(e);
-      }
-    }
-    return peeked != null;
-  }
-
-  @Override
-  public Value next() {
-    if (!hasNext()) {
-      throw new NoSuchElementException();
-    }
-    Value v = peeked;
-    peeked = null;
-    return v;
   }
 
   /** The values that remain, as a sequential stream. */
@@ -140,26 +68,25 @@ public final class StreamReader implements Iterator<Value>, Closeable {
     return StreamSupport.stream(Spliterators.spliteratorUnknownSize(this, Spliterator.ORDERED | Spliterator.NONNULL), false);
   }
 
-  /** Closes the input. */
   @Override
-  public void close() throws IOException {
-    in.close();
-  }
-
-  private Value next0() throws IOException {
+  Value readNext() throws IOException {
     while (true) {
-      int comma = findComma();
-      if (comma >= 0) {
-        Value v = parse(comma + 1);
-        advance(comma + 1);
+      Found found = scan();
+      if (found == Found.COMMA) {
+        int end = pos + 1;
+        Value v = parse(end);
+        advance(end);
         if (v != null) {
           return v;
         }
         continue; // only whitespace and comments: impossible before a comma, but harmless
       }
+      if (found == Found.EARLY_END) {
+        parse(pos + Scan.sequenceLength(buf[pos]));
+        throw new IllegalStateException("a value whose text ends early was read without an error");
+      }
       if (invalid) {
-        throw new Source(buf, start, len, line, column)
-            .error(new SyntaxError(valid, ErrorCode.INVALID_UTF8, "invalid UTF-8"));
+        throw source(start, len, line, column).error(new SyntaxError(valid, ErrorCode.INVALID_UTF8, "invalid UTF-8"));
       }
       if (!eof) {
         fill();
@@ -171,10 +98,7 @@ public final class StreamReader implements Iterator<Value>, Closeable {
       }
       Value v = parse(len);
       advance(len);
-      if (v == null) {
-        return null;
-      }
-      if (options.strict()) {
+      if (v != null && options.strict()) {
         throw new HausException(ErrorCode.STREAM_TRUNCATED,
             "the stream ends without a comma after its last value, which may be cut off",
             line, column, null, "','", "end of input");
@@ -183,44 +107,11 @@ public final class StreamReader implements Iterator<Value>, Closeable {
     }
   }
 
-  /**
-   * Reads more input, keeping the current value, and checks it for UTF-8 (spec §4): bytes that
-   * aren't are no characters, so the value limit doesn't count them and wouldn't bound them.
-   */
-  private void fill() throws IOException {
-    if (start > 0 && start >= len / 2) {
-      System.arraycopy(buf, start, buf, 0, len - start);
-      len -= start;
-      pos -= start;
-      valid -= start;
-      start = 0;
-    }
-    if (buf.length - len < READ_SIZE && buf.length < MAX_BUFFER) {
-      buf = Arrays.copyOf(buf, (int) Math.min(2L * buf.length + READ_SIZE, MAX_BUFFER));
-    }
-    if (len == buf.length) {
-      // Only with a larger value limit than the default, whose longest value has 256 MiB.
-      throw tooLong("a top-level value of more than " + len + " bytes");
-    }
-    int n = in.read(buf, len, buf.length - len);
-    if (n < 0) {
-      eof = true;
-    } else {
-      len += n;
-    }
-    int plain = Scan.asciiEnd(buf, valid, len);
-    ascii = plain == len && (ascii || start == valid);
-    valid = Scan.invalidUtf8(buf, plain, len);
-    invalid = valid < len && (eof || !Scan.isCutSequence(buf, valid, len));
-  }
-
-  /**
-   * {@code value-too-long}, at the first character counted: after the previous comma, or the first
-   * of the stream, after a byte order mark (spec §7).
-   */
-  private HausException tooLong(String reason) {
-    int bom = first && start == 0 && Scan.isBom(buf, 0, len) ? 1 : 0;
-    return new HausException(ErrorCode.VALUE_TOO_LONG, reason, line, column + bom, null, null, null);
+  /** At the first character counted: after the previous comma, or the first of the stream, after a byte order mark (spec §7.2). */
+  @Override
+  HausException tooLong(String reason) {
+    int bom = first && Scan.isBom(buf, start, len) ? 1 : 0;
+    return new HausException(ErrorCode.TEXT_TOO_LONG, reason, line, column + bom, null, null, null);
   }
 
   /**
@@ -228,9 +119,9 @@ public final class StreamReader implements Iterator<Value>, Closeable {
    * and the comma after it, if any. Null if there is no value.
    */
   private Value parse(int to) {
-    Source src = new Source(buf, start, to, line, column);
+    Source src = source(start, to, line, column);
     try {
-      List<Value> values = Parser.ofCheckedChunks(src, options.limits(), first).file();
+      List<Value> values = Parser.ofCheckedChunks(src, lim, first).file();
       // Two values: the scanner found no comma between them, so the parser reported
       // missing-comma already.
       return values.isEmpty() ? null : values.get(0);
@@ -239,109 +130,96 @@ public final class StreamReader implements Iterator<Value>, Closeable {
     }
   }
 
-  /** The characters of buf[from..to), part of the current value. */
-  private int count(int from, int to) {
-    return ascii ? to - from : Scan.countChars(buf, from, to);
-  }
-
   /** Moves past a value whose text ends at {@code to}, to which it was scanned, keeping the position. */
   private void advance(int to) {
     column = lineBreaks > 0 ? 1 + count(start + lastLine, to) : column + count(start, to);
     line += lineBreaks;
     lineBreaks = 0;
     start = to;
-    pos = Math.max(pos, to);
+    pos = to;
     first = false;
     chars = 0;
-    scan.reset();
+    mode = Mode.CODE;
+    depth = 0;
+    comments = 0;
   }
 
-  /** What the scanner is inside of. */
+  // ── The scan ──
+
   private enum Mode {
     CODE,
     LINE_COMMENT,
     BLOCK_COMMENT,
     STRING,
+    /** After the opening {@code """} of a block string, on its line. */
+    BLOCK_OPENING,
     BLOCK_STRING,
     BYTES
   }
 
-  /**
-   * The state of the scanner that finds the top-level commas. It only needs to know where strings,
-   * comments and brackets are; the parser checks everything else. On valid input it agrees with
-   * the parser, and on invalid input it never ends a construct before the parser would, so the text
-   * it hands the parser holds the first error.
-   */
-  private static final class ScanState {
-    Mode mode = Mode.CODE;
-    /** Open brackets. */
-    int depth;
-    /** Nesting of block comments. */
-    int comments;
-
-    void reset() {
-      mode = Mode.CODE;
-      depth = 0;
-      comments = 0;
-    }
+  /** What the scanner stopped at. */
+  private enum Found {
+    /** The comma after the value, at pos. */
+    COMMA,
+    /** The character at pos, where the scan can't go on: the text of the value up to it has an error (spec §6). */
+    EARLY_END,
+    /** The end of what is there. */
+    NOTHING
   }
 
-  /** What the scanner stops at in each mode, by byte: a line break everywhere, to count the lines. */
-  private static final boolean[] CODE_STOPS = stops(",{}[]()/\"x");
+  /** The bytes the scanner stops at in each mode: a line break everywhere, to count the lines. */
+  private static final boolean[][] STOPS = new boolean[Mode.values().length][];
 
-  private static final boolean[] LINE_COMMENT_STOPS = stops("");
-  private static final boolean[] BLOCK_COMMENT_STOPS = stops("/*");
-  private static final boolean[] STRING_STOPS = stops("\"\\");
-  private static final boolean[] BYTES_STOPS = stops("\"");
+  static {
+    stops(Mode.CODE, ",{}[]()/\"x");
+    stops(Mode.LINE_COMMENT, "");
+    stops(Mode.BLOCK_COMMENT, "/*");
+    stops(Mode.STRING, "\"\\");
+    stops(Mode.BLOCK_STRING, "\"\\");
+    stops(Mode.BYTES, "\"");
+    boolean[] opening = new boolean[256];
+    Arrays.fill(opening, true);
+    opening[' '] = false;
+    opening['\t'] = false;
+    STOPS[Mode.BLOCK_OPENING.ordinal()] = opening;
+  }
 
-  private static boolean[] stops(String bytes) {
+  private static void stops(Mode mode, String bytes) {
     boolean[] out = new boolean[256];
     out['\n'] = true;
     bytes.chars().forEach(c -> out[c] = true);
-    return out;
-  }
-
-  private static boolean[] stops(Mode mode) {
-    return switch (mode) {
-      case CODE -> CODE_STOPS;
-      case LINE_COMMENT -> LINE_COMMENT_STOPS;
-      case BLOCK_COMMENT -> BLOCK_COMMENT_STOPS;
-      case STRING, BLOCK_STRING -> STRING_STOPS;
-      case BYTES -> BYTES_STOPS;
-    };
+    STOPS[mode.ordinal()] = out;
   }
 
   /**
-   * How many bytes after c, one the scanner stops at in the mode, say what c starts or ends. The
+   * How many bytes after b[i], one the scanner stops at in the mode, say what it starts or ends. The
    * scanner waits for those and no more, so that a value is returned once its comma is read, not
-   * later.
+   * later. {@code next} is the byte after it, or 0 if that hasn't arrived.
    */
-  private static int lookahead(Mode mode, byte c) {
+  private static int lookahead(Mode mode, byte c, byte next) {
     return switch (c) {
-      case '"' -> mode == Mode.CODE || mode == Mode.BLOCK_STRING ? 2 : 0;
-      case '/', '*', 'x', '\\' -> 1;
+      case '"' -> mode != Mode.CODE && mode != Mode.BLOCK_STRING ? 0 : next == '"' ? 2 : 1;
+      case '\r' -> mode == Mode.BLOCK_OPENING ? 1 : 0;
+      case '/', '*', 'x', '\\' -> mode == Mode.BLOCK_OPENING ? 0 : 1;
       default -> 0;
     };
   }
 
   /**
-   * Scans for the next top-level comma: its offset in buf, or −1 if more input is needed (or there
-   * is none). It notes the line breaks on the way, and checks the value limit (spec §7) at the
-   * comma, or for the text so far.
+   * Scans for the end of the value's text, past strings, comments and brackets as the parser takes
+   * them (spec §6, "Items"), from pos on, where it leaves pos. It notes the line breaks on the way,
+   * and checks the text limit for the characters before the end, or for the text so far.
    */
-  private int findComma() {
+  private Found scan() {
     byte[] b = buf;
     int end = valid;
-    boolean more = !eof && !invalid;
     int i = pos;
-    if (first && start == 0 && i == 0 && Scan.isBom(b, 0, end)) {
-      i = Scan.BOM_BYTES.length; // the byte order mark is not part of the first value
+    if (first && i == start && Scan.isBom(b, i, end)) {
+      i += Scan.BOM_BYTES.length; // the byte order mark is not part of the first value
       pos = i;
     }
-    Mode mode = scan.mode;
-    int depth = scan.depth;
-    int comments = scan.comments;
-    boolean[] stops = stops(mode);
+    boolean[] stops = STOPS[mode.ordinal()];
+    Found found = Found.NOTHING;
     while (true) {
       while (i < end && !stops[b[i] & 0xFF]) {
         i++;
@@ -351,30 +229,36 @@ public final class StreamReader implements Iterator<Value>, Closeable {
         break;
       }
       byte c = b[i];
-      if (more && i + 2 >= end && i + lookahead(mode, c) >= end) {
+      byte next = i + 1 < end ? b[i + 1] : 0;
+      if (i + 2 >= end && i + lookahead(mode, c, next) >= end && more()) {
         break;
       }
-      byte next = i + 1 < end ? b[i + 1] : 0;
       Mode to = mode;
       switch (mode) {
         case CODE:
           switch (c) {
             case ',':
               if (depth == 0) {
-                checkLength(i);
-                pos = i;
-                return i;
+                found = Found.COMMA;
               }
               break;
             case '{':
+              open((byte) '}');
+              break;
             case '[':
+              open((byte) ']');
+              break;
             case '(':
-              depth++;
+              open((byte) ')');
               break;
             case '}':
             case ']':
             case ')':
-              depth = Math.max(depth - 1, 0);
+              if (depth == 0 || closers[depth - 1] != c) {
+                found = Found.EARLY_END;
+              } else {
+                depth--;
+              }
               break;
             case '/':
               if (next == '/') {
@@ -388,7 +272,7 @@ public final class StreamReader implements Iterator<Value>, Closeable {
               break;
             case '"':
               if (next == '"' && i + 2 < end && b[i + 2] == '"') {
-                to = Mode.BLOCK_STRING;
+                to = Mode.BLOCK_OPENING;
                 i += 2;
               } else {
                 to = Mode.STRING;
@@ -421,25 +305,41 @@ public final class StreamReader implements Iterator<Value>, Closeable {
           }
           break;
         case STRING:
-          if (c != '\\') {
+          if (c == '\n') {
+            found = Found.EARLY_END;
+          } else if (c == '"') {
             to = Mode.CODE;
-          } else if (next == '"' || next == '\\') {
-            i++;
+          } else if (next != '\n') {
+            i++; // a backslash takes the next character, of which the first byte is enough
+          }
+          break;
+        case BLOCK_OPENING:
+          if (c == '\n') {
+            to = Mode.BLOCK_STRING;
+          } else if (c != '\r' || next != '\n') {
+            found = Found.EARLY_END;
           }
           break;
         case BLOCK_STRING:
           if (c == '\\') {
-            if (next == '"' || next == '\\') {
+            if (next != '\n') {
               i++;
             }
-          } else if (c == '"' && next == '"' && i + 2 < end && b[i + 2] == '"' && afterBlanks(i)) {
+          } else if (c == '"' && next == '"' && i + 2 < end && b[i + 2] == '"') {
             to = Mode.CODE;
             i += 2;
           }
           break;
         case BYTES:
-          to = Mode.CODE;
+          if (c == '\n') {
+            found = Found.EARLY_END;
+          } else {
+            to = Mode.CODE;
+          }
           break;
+      }
+      if (found != Found.NOTHING) {
+        break;
       }
       if (c == '\n') {
         lineBreaks++;
@@ -448,32 +348,22 @@ public final class StreamReader implements Iterator<Value>, Closeable {
       i++;
       if (to != mode) {
         mode = to;
-        stops = stops(mode);
+        stops = STOPS[mode.ordinal()];
       }
     }
-    checkLength(i);
+    i = Math.min(i, end);
+    if (over(i)) {
+      throw tooLong("a top-level value of more than " + lim.maxTextLength() + " characters");
+    }
     chars += count(pos, i);
     pos = i;
-    scan.mode = mode;
-    scan.depth = depth;
-    scan.comments = comments;
-    return -1;
+    return found;
   }
 
-  /** Whether only spaces and tabs stand between the last line break and buf[i], in a block string. */
-  private boolean afterBlanks(int i) {
-    int j = i - 1;
-    while (buf[j] == ' ' || buf[j] == '\t') {
-      j--; // ends at the latest at the opening quotes
+  private void open(byte closer) {
+    if (depth == closers.length) {
+      closers = Arrays.copyOf(closers, 2 * depth);
     }
-    return buf[j] == '\n';
-  }
-
-  /** Checks the value's characters up to {@code to}, before the comma, against the value limit. */
-  private void checkLength(int to) {
-    int limit = options.limits().maxValueLength();
-    if (to - start > limit && chars + count(pos, to) > limit) {
-      throw tooLong("a top-level value of more than " + limit + " characters");
-    }
+    closers[depth++] = closer;
   }
 }

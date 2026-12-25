@@ -1,5 +1,6 @@
 package org.hausfmt;
 
+import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -67,26 +68,39 @@ public final class SchemaType {
 
   /**
    * Decodes {@code v} with the type, with the default limits, and returns the value an encoder
-   * writes back (spec §15). An error inside a {@code Secret} is {@code invalid-secret}, at the
-   * secret. For a {@code Stream} definition, {@code v} is one value of the stream.
+   * writes back (spec §15), its secrets hidden. An error inside a {@code Secret} is {@code
+   * invalid-secret}, at the secret; where a value may be a secret (the type holds one, as {@code
+   * Maybe (Secret String)} does), an error names only its kind. For a {@code Stream} definition,
+   * {@code v} is one value of the stream.
    *
    * @throws HausException with the code and the path of the failing value
    */
-  public Value decode(Value v) {
+  public Decoded decode(Value v) {
     return decode(v, DecodeOptions.DEFAULT);
   }
 
-  /** {@link #decode(Value)} with options: limits and codecs. */
-  public Value decode(Value v, DecodeOptions options) {
-    return Decoder.run(t, codecs, Objects.requireNonNull(v, "value"), options, false, "$");
+  /** {@link #decode(Value)} with options: limits. */
+  public Decoded decode(Value v, DecodeOptions options) {
+    return decode(v, options.limits(), "$");
+  }
+
+  private Decoded decode(Value v, Limits limits, String root) {
+    return new Decoded(decodeValue(v, limits, root), t);
+  }
+
+  /** The decoded value with its secrets in it: for {@link HausCodec}, whose host types hide them. */
+  Value decodeValue(Value v, Limits limits, String root) {
+    return Decoder.decode(t, codecs, Objects.requireNonNull(v, "value"), limits, root);
   }
 
   /**
    * Checks a value built in code against the type and returns the value to write (spec §15): what
-   * {@link #decode} gives for it. Besides decode's errors, it detects strings and keys with an
-   * unpaired surrogate ({@code cannot-encode}) and numbers beyond the limits. A value where the type
-   * has a {@code Secret} is {@code cannot-encode}, at the secret, unless the options have {@code
-   * revealSecrets} ({@link DecodeOptions#withRevealSecrets}, spec §15): then it is written in full.
+   * {@link #decode} gives for it, in full. Besides decode's errors, it detects numbers beyond the
+   * limits, and a value longer than the text limit written out ({@code text-too-long}, at {@code
+   * $}). A value where the type has a {@code Secret} is {@code cannot-encode}, at the secret, unless
+   * the options have {@code revealSecrets} ({@link DecodeOptions#withRevealSecrets}, spec §15): then
+   * it is written in full. A decoded value is written back with {@code
+   * type.encode(decoded.reveal(), options)}.
    */
   public Value encode(Value v) {
     return encode(v, DecodeOptions.DEFAULT);
@@ -94,7 +108,7 @@ public final class SchemaType {
 
   /** {@link #encode(Value)} with options. */
   public Value encode(Value v, DecodeOptions options) {
-    return Decoder.run(t, codecs, Objects.requireNonNull(v, "value"), options, true, "$");
+    return Decoder.encode(t, codecs, Objects.requireNonNull(v, "value"), options);
   }
 
   /**
@@ -102,7 +116,7 @@ public final class SchemaType {
    * definition holds; any other type expects exactly one value ({@code not-one-value}). An error's
    * path starts with the value's index for a stream: {@code $[3].total}.
    */
-  public List<Value> decodeAll(List<Value> values) {
+  public List<Decoded> decodeAll(List<Value> values) {
     if (!isStream()) {
       if (values.size() != 1) {
         throw HausException.at("$", ErrorCode.NOT_ONE_VALUE,
@@ -110,9 +124,9 @@ public final class SchemaType {
       }
       return List.of(decode(values.get(0)));
     }
-    List<Value> out = new ArrayList<>(values.size());
+    List<Decoded> out = new ArrayList<>(values.size());
     for (int i = 0; i < values.size(); i++) {
-      out.add(Decoder.run(t, codecs, values.get(i), DecodeOptions.DEFAULT, false, "$[" + i + "]"));
+      out.add(decode(values.get(i), Limits.DEFAULT, "$[" + i + "]"));
     }
     return Collections.unmodifiableList(out);
   }
@@ -122,11 +136,15 @@ public final class SchemaType {
    * §15). An error's path starts with the value's index: {@code $[3].total}. The stream throws
    * at the first error; close it to close the input.
    */
-  public Stream<Value> decodeStream(InputStream in, StreamOptions options) {
+  public Stream<Decoded> decodeStream(InputStream in, StreamOptions options) {
+    return decodeValues(in, options).map(v -> new Decoded(v, t));
+  }
+
+  /** {@link #decodeStream}, the values with their secrets in them, as {@link #decodeValue} gives them. */
+  Stream<Value> decodeValues(InputStream in, StreamOptions options) {
     StreamReader reader = new StreamReader(in, options);
-    DecodeOptions opts = DecodeOptions.DEFAULT.withLimits(options.limits());
     int[] index = {0};
-    return reader.stream().map(v -> Decoder.run(t, codecs, v, opts, false, "$[" + index[0]++ + "]"));
+    return reader.stream().map(v -> decodeValue(v, options.limits(), "$[" + index[0]++ + "]"));
   }
 
   // ── Schema-based JSON (§16.3) ──
@@ -143,9 +161,20 @@ public final class SchemaType {
 
   /** {@link #toJson(Value)} with options. */
   public String toJson(Value v, DecodeOptions options) {
-    StringBuilder b = new StringBuilder();
-    new SchemaJsonWriter(b).value(encode(v, options), t);
-    return b.toString();
+    return Output.text(out -> json(out, v, options));
+  }
+
+  /**
+   * {@link #toJson(Value, DecodeOptions)}, written to {@code out} in pieces.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public void toJson(Value v, DecodeOptions options, Appendable out) throws IOException {
+    Output.to(out, o -> json(o, v, options));
+  }
+
+  private void json(Output out, Value v, DecodeOptions options) {
+    new SchemaJsonWriter(out).value(encode(v, options), t);
   }
 
   /**
@@ -154,57 +183,76 @@ public final class SchemaType {
    * list; a tag an open variant doesn't list reads as an unknown value. Errors in the JSON text
    * have its position; errors in the value have the path of the JSON member.
    */
-  public Value fromJson(String json) {
-    return fromJson(Source.of(json), DecodeOptions.DEFAULT, true, "$");
+  public Decoded fromJson(String json) {
+    return new Decoded(jsonValue(json, Limits.DEFAULT), t);
   }
 
   /** {@link #fromJson(String)} of UTF-8 bytes, with options. */
-  public Value fromJson(byte[] json, DecodeOptions options) {
-    return fromJson(new Source(json), options, true, "$");
+  public Decoded fromJson(byte[] json, DecodeOptions options) {
+    return new Decoded(jsonValue(Source.of(json, options.limits()), options.limits(), true), t);
   }
 
-  private Value fromJson(Source src, DecodeOptions options, boolean skipBom, String root) {
-    Value j = JsonReader.read(src, options.limits(), JsonReader.Mode.SCHEMA, skipBom);
-    return Decoder.readJson(t, codecs, j, options, root);
+  /** {@link #fromJson(String)}, the value with its secrets in it, as {@link #decodeValue} gives it. */
+  Value jsonValue(String json, Limits limits) {
+    return jsonValue(Source.of(json, limits), limits, true);
+  }
+
+  private Value jsonValue(Source src, Limits limits, boolean skipBom) {
+    Value j = JsonReader.read(src, limits, JsonReader.Mode.SCHEMA, skipBom);
+    return Decoder.readJson(t, codecs, j, limits);
   }
 
   /**
    * Writes values as JSON Lines (spec §16, "Streams"): the schema-based JSON of each, followed by
    * a line feed. An error's path starts with the value's index, {@code $[3].total}.
    */
-  public String toJsonLines(List<Value> values) {
+  public String toJsonLines(Iterable<? extends Value> values) {
     return toJsonLines(values, DecodeOptions.DEFAULT);
   }
 
-  /** {@link #toJsonLines(List)} with options: limits, and {@code revealSecrets} to write secrets. */
-  public String toJsonLines(List<Value> values, DecodeOptions options) {
-    StringBuilder b = new StringBuilder();
-    for (int i = 0; i < values.size(); i++) {
+  /** {@link #toJsonLines(Iterable)} with options: limits, and {@code revealSecrets} to write secrets. */
+  public String toJsonLines(Iterable<? extends Value> values, DecodeOptions options) {
+    return Output.text(out -> jsonLines(out, values, options));
+  }
+
+  /**
+   * {@link #toJsonLines(Iterable, DecodeOptions)}, written to {@code out} in pieces: it has the lines
+   * before a value that can't be written, and may have a part of that one's.
+   *
+   * @throws IOException if {@code out} can't be written to
+   */
+  public void toJsonLines(Iterable<? extends Value> values, DecodeOptions options, Appendable out) throws IOException {
+    Output.to(out, o -> jsonLines(o, values, options));
+  }
+
+  private void jsonLines(Output out, Iterable<? extends Value> values, DecodeOptions options) {
+    int i = 0;
+    for (Value v : values) {
       try {
-        b.append(toJson(values.get(i), options)).append('\n');
+        json(out, v, options);
       } catch (HausException e) {
-        throw e.withPath(Path.under("$[" + i + "]", e.path() == null ? "$" : e.path()));
+        throw JsonLinesReader.inLine(e, i);
       }
+      out.b.append('\n');
+      i++;
     }
-    return b.toString();
   }
 
   /** Reads a whole text of JSON Lines with the type: every value, or the first error. */
-  public List<Value> fromJsonLines(String text) {
-    return Collections.unmodifiableList(JsonLinesReader.readAll(Source.utf8(text), jsonLine(DecodeOptions.DEFAULT)));
+  public List<Decoded> fromJsonLines(String text) {
+    return Collections.unmodifiableList(JsonLinesReader.readAll(text, Limits.DEFAULT, jsonLine(Limits.DEFAULT)));
   }
 
   /**
    * A reader of JSON Lines from {@code in}, each line the schema-based JSON of a value of the type,
-   * holding one line at a time; each value is read within the options' limits (a line has no
-   * length limit of its own).
+   * holding one line at a time; the options' limits are those of each line and its value.
    */
-  public JsonLinesReader jsonLinesReader(InputStream in, DecodeOptions options) {
-    return new JsonLinesReader(in, jsonLine(options));
+  public JsonLinesReader<Decoded> jsonLinesReader(InputStream in, DecodeOptions options) {
+    return new JsonLinesReader<>(in, options.limits(), jsonLine(options.limits()));
   }
 
-  private JsonLinesReader.Converter jsonLine(DecodeOptions options) {
-    return (line, index) -> fromJson(line, options, index == 0, "$");
+  private JsonLinesReader.Converter<Decoded> jsonLine(Limits limits) {
+    return (line, index) -> new Decoded(jsonValue(line, limits, index == 0), t);
   }
 
   @Override

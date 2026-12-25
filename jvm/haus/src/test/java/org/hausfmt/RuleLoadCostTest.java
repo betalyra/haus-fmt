@@ -15,14 +15,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * The load cost of a schema (spec/rules.md §7.8, §9.6; security round 2, D11 and D12): {@code N + P × (P + R)} per
- * use, one budget of 2^24 for every file a schema loads, and loading within it fast.
+ * The load cost of the rules of a schema (spec §14, spec/rules.md §7.3, §9.6): {@code 32 × N + P × (P + R)} for
+ * each use of a pattern, one budget of 2^24 for every file a schema loads, and loading within it fast.
  */
 class RuleLoadCostTest {
-  private static final int BUDGET = 1 << 24;
-  /** 1024 literal characters: 2054 nodes, each use costs 2054 + 1024 × 2048. */
+  /** 1024 literal characters: 2054 nodes, each use costs 32 × 2054 + 1024 × 2048. */
   private static final String BIG = "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n";
-  private static final int BIG_USE = 2_099_206;
+  private static final int BIG_USE = 2_162_880;
 
   private static String typed(String name, List<String> conditions) {
     return "type " + name + " = closed < " + name + " String >\n  by \"t\"\n  where " + name + "(s): "
@@ -32,21 +31,6 @@ class RuleLoadCostTest {
   /** A type whose clause uses {@code big} {@code uses} times (the definition of {@code big} is one more use). */
   private static String usesOfBig(String name, int uses) {
     return typed(name, Collections.nCopies(uses, "s is big"));
-  }
-
-  /** A type whose uses have no positions and cost {@code cost} together: {@code (""*255)*a ""*b} has 3 + 256a + b nodes. */
-  private static String filler(int cost) {
-    int whole = cost / 65_536;
-    int rest = cost % 65_536;
-    if (rest > 0 && rest < 3) {
-      whole--;
-      rest += 65_536;
-    }
-    List<String> uses = new ArrayList<>(Collections.nCopies(whole, "s is (\"\"*255)*255 \"\"*253"));
-    if (rest > 0) {
-      uses.add("s is (\"\"*255)*" + (rest - 3) / 256 + " \"\"*" + (rest - 3) % 256);
-    }
-    return typed("F", uses);
   }
 
   private static HausPackage pkg(String name, String schema) {
@@ -66,41 +50,28 @@ class RuleLoadCostTest {
     assertDoesNotThrow(() -> Schema.parse(codes));
     HausPackage acme = pkg("@acme/codes", codes);
     HausPackage other = pkg("@acme/other", "import @acme/codes (Code)\ntype Other = { code: Code }");
-    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.compile(
+    fails(ErrorCode.SCHEMA_TOO_LARGE, () -> Schema.compile(
         Sources.of("import @acme/codes (Code)\n" + BIG + usesOfBig("Tag", 4)).withPackage(acme)));
     // 3 uses here and 5 in @acme/codes: 8, over.
-    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.compile(Sources.of(
+    fails(ErrorCode.SCHEMA_TOO_LARGE, () -> Schema.compile(Sources.of(
         "import @acme/codes (Code)\nimport @acme/other (Other)\n" + BIG + usesOfBig("Tag", 2)).withPackage(acme, other)));
     // 2 uses here and 5 there: 7, under: @acme/codes counts once, though two files import it.
     assertDoesNotThrow(() -> Schema.compile(Sources.of(
         "import @acme/codes (Code)\nimport @acme/other (Other)\n" + BIG + usesOfBig("Tag", 1)).withPackage(acme, other)));
     // Files of the application, the same.
-    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.compile(Sources.of("main.schema.haus", Map.of(
+    fails(ErrorCode.SCHEMA_TOO_LARGE, () -> Schema.compile(Sources.of("main.schema.haus", Map.of(
         "main.schema.haus", "import ./codes (Code)\n" + BIG + usesOfBig("Tag", 4),
         "codes.schema.haus", codes))));
   }
 
   @Test
-  void stdTimeAndStdUuidCountOnce() {
-    String own = BIG + usesOfBig("Tag", 6); // 7 uses
-    String text = own + filler(BUDGET - 7 * BIG_USE - 75_543);
-    assertDoesNotThrow(() -> Schema.parse(text));
-    assertDoesNotThrow(() -> Schema.parse("import std/time (Date)\n" + text)); // exactly 2^24
-    String over = own + filler(BUDGET - 7 * BIG_USE - 75_543 + 1);
-    assertDoesNotThrow(() -> Schema.parse(over));
-    // std/time is counted at the file that imports it, before its own uses: the last of them passes the budget.
-    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse("import std/time (Date)\n" + over));
-    // A file checked before fills the budget to 1000 below it: std/uuid's use, or std/time in a package checked after
-    // it, passes the budget, reported at the import.
-    String full = own + filler(BUDGET - 7 * BIG_USE - 1000);
-    HausException uuid = fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse("import std/uuid (Uuid)\n" + full));
-    assertEquals(1, uuid.line());
-    assertTrue(uuid.reason().startsWith("std/uuid ("), uuid.reason());
-    HausPackage dates = pkg("@acme/dates", "import std/time (Date)\ntype D = { d: Date }");
-    HausException late = fails(ErrorCode.RULE_TOO_LARGE,
-        () -> Schema.compile(Sources.of("import @acme/dates (D)\n" + full).withPackage(dates)));
-    assertEquals(1, late.line());
-    assertTrue(late.reason().startsWith("@acme/dates (1:1): std/time"), late.reason());
+  void theStandardModulesCountNothing() {
+    // The type's variant, case and String, and an entry for each `is`, beside the uses, the definition one of them.
+    String cost = "cost " + (7 * BIG_USE + 32 * (3 + 6)) + " " + (7 * 2054 + 3 + 6) + " " + 7 * 1024 * 2048;
+    String text = BIG + usesOfBig("Tag", 6);
+    assertTrue(Schema.parse(text).compileReport().contains(cost));
+    assertTrue(Schema.parse("import std/time (Date)\nimport std/uuid (Uuid)\n" + text).compileReport().contains(cost));
+    fails(ErrorCode.SCHEMA_TOO_LARGE, () -> Schema.parse(BIG + usesOfBig("Tag", 7)));
   }
 
   private static String ch(int c) {
@@ -137,19 +108,14 @@ class RuleLoadCostTest {
         + trie(depth, "z2", "o2") + " (" + ys + ")"));
   }
 
-  /**
-   * The families of the D2 revision proposal: within the budget, each took seconds to minutes with the old methods
-   * (an unmasked pair search, last × first at each sequence and star); now O(N + P² + P × R) row operations a use.
-   */
+  /** Patterns that an unmasked pair search, or last × first at each sequence and star, takes seconds to minutes for. */
   @Test
   void theAnalysisFamiliesLoadFast() {
     String alternatives = IntStream.range(0, 1024).mapToObj(i -> "\"" + ch(i) + "\"").collect(Collectors.joining(" | "));
     Map<String, String> families = Map.of(
-        "grid", grid(100),
-        "tries", tries(6, 96),
         "nested stars", typed("T", List.of("s is " + "(".repeat(127) + alternatives + ")*".repeat(127))),
         "empty chain", typed("T", List.of("s is (" + alternatives + ")" + " \"\"".repeat(30_000))),
-        "node-heavy uses", typed("T", Collections.nCopies(256, "s is (\"\"*255)*255 \"\"*253")));
+        "node-heavy uses", typed("T", Collections.nCopies(7, "s is (\"\"*255)*255 \"\"*253")));
     for (Map.Entry<String, String> f : families.entrySet()) {
       long start = System.nanoTime();
       assertDoesNotThrow(() -> Schema.parse(f.getValue()), f.getKey());
@@ -159,6 +125,9 @@ class RuleLoadCostTest {
     String readings = IntStream.rangeClosed(1, 31).mapToObj(i -> "({c" + i + ": \"\"} | \"\")")
         .collect(Collectors.joining(" "));
     long start = System.nanoTime();
+    // Their width is known once they are found unambiguous.
+    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse(grid(100)));
+    fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse(tries(6, 96)));
     fails(ErrorCode.RULE_INVALID, () -> Schema.parse(typed("T", List.of("s is " + readings + " \"a\""))));
     assertTrue((System.nanoTime() - start) / 1_000_000 < 3000);
   }

@@ -58,8 +58,63 @@ class SourcesLimitTest {
       Files.write(dir.resolve("f" + i + ".schema.haus"), new byte[] {(byte) 0xFF});
     }
     Sources invalid = Sources.read(dir.resolve("many.schema.haus"));
-    assertEquals(255, invalid.relative.size());
+    assertEquals(255 + 1, invalid.relative.size(), "the error of each, and why reading stopped");
     fails(ErrorCode.INVALID_UTF8, invalid);
+  }
+
+  /** A type and a comment, 1 MiB together. */
+  private static String large(String type) {
+    String text = "type " + type + " = Int\n//";
+    return text + "x".repeat(SchemaFiles.MAX_FILE - text.length());
+  }
+
+  /** At most 16 MiB of files together, read or given, the packages' included. */
+  @Test
+  void theTextsOfABuildAreCountedTogether() throws IOException {
+    for (int i = 0; i < 17; i++) {
+      write("f" + i, large("T" + i));
+    }
+    // The entry file is some bytes of the 16 MiB: the 16th file is one too many, and isn't read.
+    Sources read = Sources.read(write("a", imports(0, 17) + "type Root = T0\n"));
+    assertEquals(15, read(read));
+    HausException e = fails(ErrorCode.TOO_MANY_FILES, read);
+    assertEquals(16, e.line());
+    assertTrue(e.reason().contains("16777216 bytes together"), e.reason());
+    Schema.compile(Sources.read(write("b", imports(0, 15) + "type Root = T0\n")));
+
+    // Values count too, whether they are imported or not, and a package given twice counts once.
+    HausPackage[] packages = new HausPackage[16];
+    for (int i = 0; i < 16; i++) {
+      packages[i] = HausPackage.of("{ name: \"@acme/p" + i + "\", version: \"1.0.0\" }", large("T"));
+    }
+    Sources given = Sources.of("import @acme/p0 (T)\ntype Root = T\n");
+    fails(ErrorCode.TOO_MANY_FILES, given.withPackage(packages));
+    Schema.compile(given.withPackages(java.util.List.of(packages).subList(0, 15)).withPackage(packages[0]));
+
+    Path folder = Files.createDirectory(dir.resolve("packages"));
+    for (int i = 0; i < 16; i++) {
+      Path p = Files.createDirectory(folder.resolve("p" + i));
+      Files.writeString(p.resolve("package.haus"), "{ name: \"@acme/p" + i + "\", version: \"1.0.0\" }");
+      Files.writeString(p.resolve("schema.haus"), large("T"));
+    }
+    assertEquals(ErrorCode.TOO_MANY_FILES, assertThrows(HausException.class, () -> HausPackage.readFolder(folder)).code());
+  }
+
+  @Test
+  void theEntriesListedAreCountedTogether() throws IOException {
+    write("sub/f0", "type T0 = Int\n");
+    String entry = write("a", "type Root = Int\n").toString();
+    for (int left : new int[] {3, 2}) { // sub and a.schema.haus, then f0.schema.haus
+      SchemaFiles files = new SchemaFiles();
+      files.entries = SchemaFiles.MAX_ENTRIES - left;
+      String real = files.rootSource(entry)[0];
+      if (left == 3) {
+        files.openRelative("./sub/f0", real);
+      } else {
+        assertEquals(ErrorCode.TOO_MANY_FILES,
+            assertThrows(HausException.class, () -> files.openRelative("./sub/f0", real)).code());
+      }
+    }
   }
 
   /** The checks before a file is opened come first (spec §13.3, packages.relative.check-order), also past the limit. */

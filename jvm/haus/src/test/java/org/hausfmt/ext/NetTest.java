@@ -29,7 +29,7 @@ class NetTest {
   @Test
   void eachTypeChecksItsRule() {
     Value ok = Haus.parse("{ home: Url(\"https://example.org/a?b#c\"), at: Ip(\"2001:db8::1\") }");
-    assertEquals(ok, NET.decode("User", ok));
+    assertEquals(ok, NET.decode("User", ok).value());
     Map<String, String> bad = Map.of(
         "Url", "example.org", "Email", "jan.@example.org", "Ipv4", "01.2.3.4", "Ipv6", "fe80::1%eth0", "Ip", "localhost");
     bad.forEach((type, text) -> {

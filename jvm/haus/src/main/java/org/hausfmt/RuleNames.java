@@ -72,22 +72,18 @@ final class RuleNames {
   }
 
   private static void captures(Pat p, Consumer<Use> out) {
-    RuleWalk.eachPat(p, x -> {
-      if (x instanceof RuleAst.Cap cap) {
-        out.accept(new Use(cap.pos(), cap.name(), "a capture"));
+    for (RuleAst.PatNode x : p.nodes()) {
+      if (x.kind == RuleAst.P.CAPTURE) {
+        out.accept(new Use(x.pos, x.name, "a capture"));
       }
-    });
+    }
   }
 
   private static void binderNames(Binder b, Consumer<Use> out) {
     List<Binder> stack = new ArrayList<>();
     stack.add(b);
     while (!stack.isEmpty()) {
-      Binder x = stack.remove(stack.size() - 1);
-      if (x.subs() == null) {
-        continue;
-      }
-      for (Sub s : x.subs()) {
+      for (Sub s : stack.remove(stack.size() - 1).subs()) {
         if (s.nested() != null) {
           stack.add(s.nested());
         } else if (!s.skip()) {

@@ -1,13 +1,13 @@
 package org.hausfmt;
 
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * The syntax tree of one schema file (spec §14, grammar.ebnf "Schema files") and its parser: a
@@ -31,8 +31,8 @@ final class SchemaSyntax {
       Map.entry("Secret", 1), Map.entry("Stream", 1));
 
   private static final Set<String> KEYWORDS = Set.of("type", "import", "closed");
-  /** The attributes this version defines (spec §14). */
-  private static final Set<String> DEFINED_ATTRIBUTES = Set.of("deprecated");
+  /** The attribute this version defines (spec §14). */
+  private static final String DEPRECATED = "deprecated";
 
   // ── The tree ──
 
@@ -118,7 +118,8 @@ final class SchemaSyntax {
     final List<RuleAst.Def> ruleDefs = new ArrayList<>();
     /** The types and the definitions of the rule language in source order: {@link TypeDef}s and {@link RuleAst.Def}s. */
     final List<Object> order = new ArrayList<>();
-    List<Fail> warnings = new ArrayList<>();
+    /** The attributes this version doesn't define, to warn about (spec §14). */
+    final List<Attribute> unknownAttributes = new ArrayList<>();
   }
 
   /**
@@ -155,12 +156,18 @@ final class SchemaSyntax {
    */
   static File parseFile(String src) {
     File f = parseRules(src);
-    List<Fail> warnings = check(f);
-    warnings.addAll(deprecatedUses(f));
-    f.warnings = warnings;
+    check(f);
+    int[] lines = lineStarts(src);
+    int line = -1;
+    String doc = null;
     for (TypeDef d : f.types) {
-      int at = d.attrs.isEmpty() ? d.pos : d.attrs.get(0).pos();
-      d.doc = docComment(src, at);
+      int at = Arrays.binarySearch(lines, d.attrs.isEmpty() ? d.pos : d.attrs.get(0).pos());
+      int own = at < 0 ? -at - 2 : at;
+      if (own != line) { // definitions on one line share the comment above it
+        line = own;
+        doc = docComment(src, lines, own);
+      }
+      d.doc = doc;
     }
     return f;
   }
@@ -211,6 +218,31 @@ final class SchemaSyntax {
       }
     }
     return new int[] {line, 1 + text.codePointCount(start, pos)};
+  }
+
+  /** {@link #lineCol} of several offsets, in order: the text is read once. */
+  static int[][] lineCols(String text, int[] places) {
+    int[][] out = new int[places.length][];
+    int at = 0;
+    int line = 1;
+    int column = 1;
+    for (int k = 0; k < places.length; k++) {
+      for (; at < places[k] && at < text.length(); at++) {
+        if (text.charAt(at) == '\n') {
+          line++;
+          column = 1;
+        } else if (at == 0 || !Character.isSurrogatePair(text.charAt(at - 1), text.charAt(at))) {
+          column++;
+        }
+      }
+      out[k] = new int[] {line, column};
+    }
+    return out;
+  }
+
+  private static int[] lineStarts(String text) {
+    return IntStream.concat(IntStream.of(0), IntStream.range(1, text.length() + 1).filter(i -> text.charAt(i - 1) == '\n'))
+        .toArray();
   }
 
   /** The char offset of a 1-based line and column (in code points) of the text from {@code base}. */
@@ -557,7 +589,7 @@ final class SchemaSyntax {
      */
     List<Value> parseValues(String text, int base, String where) {
       try {
-        Source src = Source.of(text);
+        Source src = new Source(Source.utf8(text));
         try {
           return new Parser(src, Limits.DEFAULT, false, false).file();
         } catch (SyntaxError e) {
@@ -837,36 +869,29 @@ final class SchemaSyntax {
     return -1;
   }
 
-  /** The // lines directly above the line of {@code pos}. */
-  static String docComment(String src, int pos) {
-    String before = src.substring(0, pos);
-    int nl = before.lastIndexOf('\n');
-    if (nl < 0) {
-      return "";
+  /** The // lines directly above the line {@code own}, of a text whose lines start at {@code lines}. */
+  private static String docComment(String src, int[] lines, int own) {
+    int first = own;
+    while (first > 0 && lineAt(src, lines, first - 1).startsWith("//")) {
+      first--;
     }
-    before = before.substring(0, nl);
-    List<String> lines = new ArrayList<>();
-    while (!before.isEmpty()) {
-      int i = before.lastIndexOf('\n');
-      String line = before.substring(i + 1).strip();
-      if (!line.startsWith("//")) {
-        break;
-      }
-      String text = line.substring(2);
-      lines.add(text.startsWith(" ") ? text.substring(1) : text);
-      if (i < 0) {
-        break;
-      }
-      before = before.substring(0, i);
+    StringBuilder b = new StringBuilder();
+    for (int i = first; i < own; i++) {
+      String text = lineAt(src, lines, i).substring(2);
+      b.append(i > first ? "\n" : "").append(text.startsWith(" ") ? text.substring(1) : text);
     }
-    Collections.reverse(lines);
-    return String.join("\n", lines);
+    return b.toString();
+  }
+
+  /** The line {@code i}, which another one follows, without the blanks around it. */
+  private static String lineAt(String src, int[] lines, int i) {
+    return src.substring(lines[i], lines[i + 1] - 1).strip();
   }
 
   // ── Checks ──
 
-  /** Reports what the grammar allows but the spec doesn't (§14); returns the warnings. */
-  static List<Fail> check(File f) {
+  /** Reports what the grammar allows but the spec doesn't (§14). */
+  private static void check(File f) {
     Set<String> names = new HashSet<>();
     for (TypeDef d : f.types) {
       if (!names.add(d.name)) {
@@ -911,9 +936,7 @@ final class SchemaSyntax {
     for (TypeDef d : f.types) {
       checkTy(d.ty);
     }
-    List<Fail> warnings = new ArrayList<>();
-    eachAttributes(f, attrs -> warnings.addAll(checkAttributes(attrs)));
-    return warnings;
+    eachAttributes(f, attrs -> checkAttributes(attrs, f.unknownAttributes));
   }
 
   private static void checkTy(Ty t) {
@@ -990,95 +1013,48 @@ final class SchemaSyntax {
 
   /**
    * Checks the attributes of one type, field or tag: defined ones take the right arguments and
-   * are written once. Unknown ones are accepted, with a warning (spec §14).
+   * are written once. Unknown ones are accepted, to be warned about (spec §14).
    */
-  private static List<Fail> checkAttributes(List<Attribute> attrs) {
-    List<Fail> warnings = new ArrayList<>();
-    for (int i = 0; i < attrs.size(); i++) {
-      Attribute a = attrs.get(i);
-      if (!DEFINED_ATTRIBUTES.contains(a.name())) {
-        warnings.add(new Fail(a.pos(), ErrorCode.UNKNOWN_ATTRIBUTE,
-            "unknown attribute @" + a.name() + ": this version of haus ignores it"));
+  private static void checkAttributes(List<Attribute> attrs, List<Attribute> unknown) {
+    boolean deprecated = false;
+    for (Attribute a : attrs) {
+      if (!a.name().equals(DEPRECATED)) {
+        unknown.add(a);
         continue;
       }
-      for (Attribute b : attrs.subList(0, i)) {
-        if (b.name().equals(a.name())) {
-          throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_TWICE, "@" + a.name() + " is written twice here");
-        }
+      if (deprecated) {
+        throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_TWICE, "@deprecated is written twice here");
       }
-      if (a.name().equals("deprecated") && (a.args().size() > 1 || a.args().size() == 1 && !hasValidDeprecation(attrs))) {
+      deprecated = true;
+      if (a.args().size() > 1 || a.args().size() == 1 && !(a.args().get(0) instanceof Value.Text)) {
         throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_ARGUMENTS,
             "@deprecated takes at most one argument, a string: @deprecated(\"use email\")");
       }
+      String advice = advice(a);
+      int bad = SchemaText.notShown(advice);
+      if (bad >= 0) {
+        throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_ARGUMENTS,
+            String.format("the text of @deprecated holds U+%04X, a control character", bad));
+      }
+      if (SchemaText.tooLong(advice)) {
+        throw new Fail(a.pos(), ErrorCode.ATTRIBUTE_ARGUMENTS,
+            "the text of @deprecated has at most " + SchemaText.AUTHORS_TEXT + " characters");
+      }
     }
-    return warnings;
   }
 
-  private static boolean hasValidDeprecation(List<Attribute> attrs) {
+  private static String advice(Attribute a) {
+    return a.args().isEmpty() ? "" : ((Value.Text) a.args().get(0)).value();
+  }
+
+  /** The advice of the {@code @deprecated} among {@code attrs}, "" for one without; null if there is none. */
+  static String deprecated(List<Attribute> attrs) {
     for (Attribute a : attrs) {
-      if (a.name().equals("deprecated")) {
-        return a.args().isEmpty() || a.args().size() == 1 && a.args().get(0) instanceof Value.Text;
+      if (a.name().equals(DEPRECATED)) {
+        return advice(a);
       }
     }
-    return false;
-  }
-
-  /** The message of the first {@code @deprecated} of {@code attrs}: "" without one or without a string. */
-  static String deprecation(List<Attribute> attrs) {
-    for (Attribute a : attrs) {
-      if (a.name().equals("deprecated")) {
-        return a.args().size() == 1 && a.args().get(0) instanceof Value.Text ? ((Value.Text) a.args().get(0)).value() : "";
-      }
-    }
-    return "";
-  }
-
-  /** Whether {@code attrs} mark something deprecated. */
-  static boolean isDeprecated(List<Attribute> attrs) {
-    for (Attribute a : attrs) {
-      if (a.name().equals("deprecated")) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /**
-   * Warns about uses of the file's deprecated types outside deprecated types, once where each is
-   * written (spec §14), spreads included.
-   */
-  private static List<Fail> deprecatedUses(File f) {
-    Map<String, String> deprecated = new HashMap<>();
-    for (TypeDef d : f.types) {
-      if (isDeprecated(d.attrs)) {
-        deprecated.put(d.name, deprecation(d.attrs));
-      }
-    }
-    List<Fail> out = new ArrayList<>();
-    if (deprecated.isEmpty()) {
-      return out;
-    }
-    for (TypeDef d : f.types) {
-      if (deprecated.containsKey(d.name)) {
-        continue;
-      }
-      walkTy(d.ty, t -> {
-        if (t.kind == TyKind.NAME) {
-          use(deprecated, t.name, t.pos, out);
-        }
-        for (SpreadDef sp : t.spreads) {
-          use(deprecated, sp.name(), sp.pos(), out);
-        }
-      });
-    }
-    return out;
-  }
-
-  private static void use(Map<String, String> deprecated, String name, int pos, List<Fail> out) {
-    String why = deprecated.get(name);
-    if (why != null) {
-      out.add(new Fail(pos, ErrorCode.DEPRECATED, name + " is deprecated" + (why.isEmpty() ? "" : ": " + why)));
-    }
+    return null;
   }
 
   /** Drops every attribute of the file, as if none were written: decoding is the same (§15). */
@@ -1094,7 +1070,7 @@ final class SchemaSyntax {
         }
       });
     }
-    f.warnings = new ArrayList<>();
+    f.unknownAttributes.clear();
   }
 
   /** Calls {@code f} on every type expression in {@code t}, outermost first. */

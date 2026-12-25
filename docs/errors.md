@@ -26,25 +26,25 @@ Bindings also give each error as JSON, so tools and agents can act on it:
 
 **Syntax:** [invalid-utf8](#invalid-utf8), [version-directive](#version-directive), [expected-value](#expected-value), [missing-comma](#missing-comma), [payload-newline](#payload-newline), [unexpected-closer](#unexpected-closer), [unclosed-bracket](#unclosed-bracket), [null-literal](#null-literal), [boolean-literal](#boolean-literal), [bare-identifier](#bare-identifier), [expected-key](#expected-key), [uppercase-key](#uppercase-key), [block-string-key](#block-string-key), [missing-colon](#missing-colon), [duplicate-key](#duplicate-key), [empty-payload](#empty-payload), [invalid-number](#invalid-number), [unterminated-string](#unterminated-string), [string-line-break](#string-line-break), [control-character](#control-character), [bidi-control](#bidi-control), [invalid-escape](#invalid-escape), [invalid-unicode-escape](#invalid-unicode-escape), [block-string-opening](#block-string-opening), [block-string-closing](#block-string-closing), [block-string-indent](#block-string-indent), [unterminated-block-string](#unterminated-block-string), [unterminated-bytes](#unterminated-bytes), [bytes-not-hex](#bytes-not-hex), [bytes-odd-digits](#bytes-odd-digits), [lone-carriage-return](#lone-carriage-return), [unterminated-comment](#unterminated-comment), [stray-slash](#stray-slash)
 
-**Limits:** [nesting-too-deep](#nesting-too-deep), [number-too-long](#number-too-long), [exponent-too-large](#exponent-too-large), [string-too-long](#string-too-long), [key-too-long](#key-too-long), [tag-too-long](#tag-too-long), [value-too-long](#value-too-long), [unsupported-depth](#unsupported-depth)
+**Limits:** [nesting-too-deep](#nesting-too-deep), [number-too-long](#number-too-long), [exponent-too-large](#exponent-too-large), [text-too-long](#text-too-long), [unsupported-depth](#unsupported-depth)
 
 **Streams:** [not-one-value](#not-one-value), [stream-truncated](#stream-truncated)
 
-**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
+**Schema files:** [schema-syntax](#schema-syntax), [unknown-type](#unknown-type), [wrong-arity](#wrong-arity), [duplicate-type](#duplicate-type), [redefine-prelude](#redefine-prelude), [unknown-parameter](#unknown-parameter), [invalid-parameter](#invalid-parameter), [underscore-type](#underscore-type), [duplicate-field](#duplicate-field), [duplicate-tag](#duplicate-tag), [closed-empty-variant](#closed-empty-variant), [invalid-spread](#invalid-spread), [spread-cycle](#spread-cycle), [row-parameter](#row-parameter), [misplaced-stream](#misplaced-stream), [unguarded-recursion](#unguarded-recursion), [growing-recursion](#growing-recursion), [type-too-deep](#type-too-deep), [schema-too-large](#schema-too-large), [attribute-arguments](#attribute-arguments), [attribute-twice](#attribute-twice), [attribute-space](#attribute-space), [attribute-on-spread](#attribute-on-spread), [rule-invalid](#rule-invalid), [rule-too-large](#rule-too-large), [rule-example](#rule-example)
 
 **Imports:** [unknown-module](#unknown-module), [unknown-import](#unknown-import), [duplicate-import](#duplicate-import), [import-unavailable](#import-unavailable), [import-not-found](#import-not-found), [import-outside-root](#import-outside-root), [import-version](#import-version), [import-cycle](#import-cycle), [duplicate-package](#duplicate-package), [undeclared-package](#undeclared-package), [package-manifest](#package-manifest), [package-version](#package-version), [package-path](#package-path), [package-name](#package-name), [package-crate](#package-crate), [package-install-script](#package-install-script), [package-files](#package-files), [package-wrapper](#package-wrapper), [codec-unreachable](#codec-unreachable), [file-too-large](#file-too-large), [too-many-files](#too-many-files)
 
-**Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [rule-rejected](#rule-rejected), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget), [too-many-nodes](#too-many-nodes)
+**Decoding and encoding:** [type-mismatch](#type-mismatch), [not-an-integer](#not-an-integer), [out-of-range](#out-of-range), [missing-field](#missing-field), [unknown-field](#unknown-field), [unknown-tag](#unknown-tag), [wrong-payload](#wrong-payload), [invalid-time](#invalid-time), [invalid-secret](#invalid-secret), [rule-rejected](#rule-rejected), [codec-rejected](#codec-rejected), [cannot-encode](#cannot-encode), [cyclic-value](#cyclic-value), [value-changed](#value-changed), [step-budget](#step-budget)
 
 **JSON:** [json-syntax](#json-syntax), [unpaired-surrogate](#unpaired-surrogate), [haus-json-form](#haus-json-form), [haus-json-version](#haus-json-version), [haus-json-number](#haus-json-number), [haus-json-bytes](#haus-json-bytes), [invalid-tag](#invalid-tag), [invalid-base64](#invalid-base64), [missing-member](#missing-member), [unexpected-member](#unexpected-member), [no-json-form](#no-json-form)
 
-**Hints and warnings:** [unknown-attribute](#unknown-attribute), [deprecated](#deprecated), [unlisted-field](#unlisted-field), [unlisted-tag](#unlisted-tag), [unused-codec](#unused-codec)
+**Hints and warnings:** [unknown-attribute](#unknown-attribute), [deprecated](#deprecated), [spread-drops-rule](#spread-drops-rule), [uninhabited-type](#uninhabited-type), [unlisted-field](#unlisted-field), [unlisted-tag](#unlisted-tag), [unused-codec](#unused-codec)
 
 ## invalid-utf8
 
 *Syntax.* The input is not valid UTF-8 (§4): a byte sequence that encodes no character, an overlong form or a surrogate. Also an unpaired surrogate in a string of the language (UTF-16) given to a parser instead of bytes.
 
-**Reported at:** Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. Text is checked before it is parsed (§4), a stream's chunk by chunk as it arrives; a `Stream` checked item by item, in the item it is in (§14). An unpaired surrogate in a string of the language: at it, one column.
+**Reported at:** Informative (§8): an implementation SHOULD give the first byte of the maximal ill-formed subsequence (Unicode §3.9), and MAY give no place. A text given whole is checked before it is parsed; in a stream, and in a `Stream` checked item by item, it is an error of the item it stands in, after the items before it (§4, §6). An unpaired surrogate in a string of the language: at it, one column.
 
 For example: the bytes 22 FF 22: a quote, a byte that never starts a character, a quote.
 
@@ -471,45 +471,15 @@ For example: a number with 1001 digits.
 
 **Fix:** Write a number with a smaller exponent, or raise the exponent limit.
 
-## string-too-long
+## text-too-long
 
-*Limits.* A string or byte string has more characters than the limit (default 16 Mi).
+*Limits.* A text has more characters than the text limit (default 16 Mi, §7.2): a haus or JSON text given whole, one value of a stream, or one line of JSON Lines (§16). Strings, keys and tags have no limit of their own. Also a value built in code, by a constructor or by an encoder with a schema, that would be longer than that when written out, such as one whose parts share each other so much that it expands. And a result that would be longer: that of a formatter, or of a writer in the pretty layout, over the text limit (§11, "Sizes"), and any writer's that is too long for one string of the host (§7.1).
 
-**Reported at:** The opening quote; for a byte string, its `x` (§8). Building a value in code: the constructor, informative (§11).
+**Reported at:** The first character counted: the start of the text (column 2 after a byte order mark), or in a stream the character after the previous top-level comma, whatever it is (`1,⏎ 1234567`: line 1, column 3, the line break). Building a value in code: the constructor, informative (§11). Encoding with a schema: `$`, the value given; `$[i]` for the i-th item of a stream encoded (§15). Formatting or writing: the same, `$` or `$[i]`.
 
-For example: a string of 16,777,217 characters.
+For example: a document of 16,777,217 characters; x0 = []; x(n+1) = [xn, xn], at x22.
 
-**Fix:** Split the string, or raise the string length limit.
-
-## key-too-long
-
-*Limits.* A record key has more characters than the string limit (default 16 Mi).
-
-**Reported at:** The key's first character. Building a value in code: the constructor, informative (§11).
-
-For example: a bare key of 16,777,217 characters.
-
-**Fix:** Use a shorter key, or raise the string length limit.
-
-## tag-too-long
-
-*Limits.* A tag has more characters than the string limit (default 16 Mi).
-
-**Reported at:** The tag's first character. Building a value in code: the constructor, informative (§11).
-
-For example: a tag of 16,777,217 characters.
-
-**Fix:** Use a shorter tag, or raise the string length limit.
-
-## value-too-long
-
-*Limits.* One top-level value of a haus stream has more characters than the limit (default 64 Mi). A line of JSON Lines has no such limit (§16).
-
-**Reported at:** The start of the value's text: the character after the previous top-level comma, whatever it is (`1,⏎ 1234567`: line 1, column 3, the line break), or the start of the stream, after a byte order mark (column 2).
-
-For example: a stream whose second value is 64 Mi characters long.
-
-**Fix:** Send smaller values, or raise the value length limit.
+**Fix:** Read a long file of many values with a stream reader, send smaller values, or raise the text limit where the reader accepts it. For formatted text, use a smaller indent, or the compact or minimised layout.
 
 ## unsupported-depth
 
@@ -535,7 +505,7 @@ For example: parse("1, 2"): two values where one is expected.
 
 *Streams.* In strict mode, a stream ended without a comma (or, in JSON Lines, a line feed) after its last value, so the last value may be cut off (§6).
 
-**Reported at:** The end of the stream.
+**Reported at:** The end of the stream. A source that fails is reported with its own error, not this one (§6).
 
 For example: 1, 2, 3 (strict mode: the last value has no comma).
 
@@ -543,7 +513,7 @@ For example: 1, 2, 3 (strict mode: the last value has no comma).
 
 ## schema-syntax
 
-*Schema files.* A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace, strings and values a schema file shares with data files (§14) have the codes they have there: `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, …
+*Schema files.* A schema file doesn't follow the grammar: an unexpected token, a character that has no place there. Mistakes in the comments, whitespace and strings a schema file shares with data files (§14) have the codes they have there, and so has an example beyond a limit (rules.md §8.1): `unterminated-string`, `unterminated-comment`, `lone-carriage-return`, `control-character`, `bidi-control`, `invalid-utf8`, `invalid-escape`, `string-line-break`, `invalid-unicode-escape`, `stray-slash`, … Any other mistake in an example of a rule, which is then no haus value (`ok T(abc)`), is `schema-syntax`.
 
 **Reported at:** The token found, or the end of the file. *(Informative, §8.)*
 
@@ -739,7 +709,7 @@ type B = A
 
 ## growing-recursion
 
-*Schema files.* Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10). Also a schema whose generic types make more instances than the bound a binding documents, at least 10,000 (definitions without parameters don't count, §14).
+*Schema files.* Generic types whose instances could grow without bound: a type parameter passes, wrapped in a bigger type, along a cycle of references back to itself (`type T a = < X (T (Pair a a)) >`, §9.10). A schema whose types are finite but too many is `schema-too-large`.
 
 **Reported at:** The reference on the cycle that passes the parameter in a bigger type. *(Informative, §8.)*
 
@@ -751,17 +721,27 @@ type Nest a = < Leaf a | Deeper (Nest (Array a)) >
 
 ## type-too-deep
 
-*Schema files.* Type expressions are nested deeper than the schema parser's limit (128), or a definition's expanded type tree after resolving spreads has more than 65,536 nodes (§14).
+*Schema files.* Type expressions are nested more than 128 levels deep as they are written, or more than 128 `Secret`s stand directly inside each other, through names too (§14).
 
-**Reported at:** The bracket that opens the first level too deep. *(Informative, §8.)*
+**Reported at:** The bracket that opens the first level too deep; for `Secret`s, the definition. *(Informative, §8.)*
 
 For example: Array (Array (Array … )) nested 300 levels.
 
 **Fix:** Name the inner types with definitions of their own.
 
+## schema-too-large
+
+*Schema files.* What the schema stands for costs more to load than the budget allows (§14, "The compiled schema and its cost"): all its files together, 32 for each entry (a type, a field or case after spreads, those of each instance of a generic type again, a node of a rule's conditions or of a pattern, a run of a character set) plus P × (P + R) for each use of a pattern (rules.md §7.3) is above 2^24. A short schema can be over it: a long chain of records that each spread the one before, a big generic type used with thousands of arguments, a long pattern used many times.
+
+**Reported at:** A definition, an instance or a pattern that brings the cost above the budget; which one may differ. *(Informative, §8.)*
+
+For example: `type R0 = { f0: Int }`, then `type R1 = { ...R0, f1: Int }` and so on up to `R1021`.
+
+**Fix:** Copy fewer fields by spreads (put the shared record in a field instead), use fewer instances of big generic types, or shorten the patterns.
+
 ## attribute-arguments
 
-*Schema files.* An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string. Also empty parentheses after an attribute.
+*Schema files.* An attribute this version defines, given arguments it doesn't take: `@deprecated` takes nothing or one string, of at most 512 characters and without control or bidirectional characters, U+2028 and U+2029, as messages show it whole (§14). Also empty parentheses after an attribute.
 
 **Reported at:** The attribute's `@`. *(Informative, §8.)*
 
@@ -770,7 +750,7 @@ For example: Array (Array (Array … )) nested 300 levels.
 type A = Int
 ```
 
-**Fix:** Give the attribute only the arguments it takes: `@deprecated` takes none, or one string.
+**Fix:** Give the attribute only the arguments it takes: `@deprecated` takes none, or one short string.
 
 ## attribute-twice
 
@@ -812,7 +792,7 @@ type A = { @deprecated ...B }
 
 ## rule-invalid
 
-*Schema files.* A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls, a `by` or `otherwise` text that holds a control or bidirectional character, U+2028 or U+2029 after its escapes. Reported in the order of rules.md §8.1.
+*Schema files.* A rule that breaks the rules of the rule language (rules.md §2, §4–§6): a rule not on a variant written directly as the type, a clause for a case the type doesn't have, a binder that doesn't fit its case, a name not defined before its use or defined twice, a comparison of two kinds, a capture in a repetition, a capture that may be absent used without `has` or `??`, a reversed range or count, an integer capture of other characters than digits, an integer expression that may not fit 64 bits, a literal with a fraction that isn't compared with a `Decimal`, an ambiguous pattern, a tag pattern that accepts more than tags, an example that doesn't fit the type's shape, a rule without an `ok` or a `bad` example, `by` without a clause, a function no definition calls, a `by` or `otherwise` text that holds a control or bidirectional character, U+2028 or U+2029 after its escapes. Reported in the order of rules.md §8.1.
 
 **Reported at:** What it is about: the definition, the clause, the condition or the pattern. *(Informative, §8.)*
 
@@ -822,13 +802,13 @@ For example: `where T(s): s is {x: "a"}?, x == "a"`: the capture x may be absent
 
 ## rule-too-large
 
-*Schema files.* A rule beyond a limit of the rule language (rules.md §7), computed when the schema is loaded: more than 1024 positions in a pattern (256 with captures), a count over 255, more than 65,536 pattern nodes, more than 32 captures, an integer capture of more than 18 digits, more than 4096 nodes in a clause's conditions, more than 256 `is` conditions in one clause, more than 32 parameters on a function, more than 4096 runs expanded in one `chars` definition, patterns, expressions or binders nested deeper than 128 levels after inlining named patterns and functions, more than 64 examples of one kind, a `by` or `otherwise` text of more than 512 characters, patterns whose load cost in one schema, all its files together, is above 2^24 (rules.md §7.8); also text nested too deep to read (at least 2000 levels).
+*Schema files.* A rule beyond a limit of the rule language (rules.md §7.1), computed when the schema is loaded: a tag clause that takes more than 32 operations for one value, or a case clause more than 64 (a set counts 1 and the logarithm of its elements), a string, tag or number of which rules take more than 64 steps for each character (patterns with many ways open at once, many conditions on one string, or large sets looked up often), a pattern, expression or binder nested more than 128 levels deep as written, an integer capture of more than 18 digits, a `by` or `otherwise` text of more than 512 characters. A schema whose rules cost too much to load, all together, is `schema-too-large`.
 
 **Reported at:** What it is about: the definition, the clause, the condition or the pattern. *(Informative, §8.)*
 
-For example: `where T(s): s is "a"*256`: a count over 255.
+For example: `where T(s): s is alpha* "a" alpha*31`: the matcher must keep 33 ways open.
 
-**Fix:** Split the pattern or the conditions, or name inner parts with definitions of their own; the message names the limit.
+**Fix:** Write the pattern so that fewer alternatives stay open at once (put what they share first, count from the start), or use fewer conditions; the message names the limit.
 
 ## rule-example
 
@@ -1057,13 +1037,13 @@ For example: an imported common.schema.haus of 3 MiB.
 
 ## too-many-files
 
-*Imports.* A schema imports more schema files, directly or not, than the tool allows (256 by default, the root included), or a folder of packages has more entries than allowed (4096).
+*Imports.* A build reads more than the tool allows (§13.3): more than 256 schema files, the root included, more than 16 MiB in all its files together, a folder of packages with more than 4096 entries, or directories to look names up in with more than 1,048,576 entries together.
 
-**Reported at:** The import that reaches one file too many, or the folder. *(Informative, §8.)*
+**Reported at:** The import that reaches one file or byte too many, or the folder. *(Informative, §8.)*
 
 For example: a schema whose imports reach 300 files.
 
-**Fix:** Import fewer files.
+**Fix:** Import fewer or smaller files, or raise the limit if you trust them.
 
 ## type-mismatch
 
@@ -1196,7 +1176,7 @@ type Root = { on: Date }
 
 ## invalid-secret
 
-*Decoding and encoding.* A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15).
+*Decoding and encoding.* A value of a `Secret` type that its type doesn't accept, when decoding, or that can't be written, when encoding. The error names the place and the type only, never the value or why it failed (§15). A value found where a type around a secret is expected (a `Maybe (Secret String)` given the string itself) keeps its own code, such as `type-mismatch`, and the message names its kind only.
 
 **Reported at:** The secret itself, never a place inside it.
 
@@ -1252,7 +1232,7 @@ For example: const a = { children: [] }; a.children.push(a); encode(Tree, a).
 
 ## value-changed
 
-*Decoding and encoding.* A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose size differs from the one recorded when it was built (§7). A value used as it was built never has this error. A binding whose values are plain data, which records no size (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `too-many-nodes` there (§11, "Plain-data values").
+*Decoding and encoding.* A value was changed after it was built, or made without the binding's constructors (a cast), in a language that can't keep code from changing it (§11, "Values don't change"): a writer, the canonical form, the hash, equality or order found a container that contains itself, or whose length differs from the one recorded when it was built (§7.2). A value used as it was built never has this error. A binding whose values are plain data, which records no length (Zig), never reports it: it checks every value it is given again, with the constructors' codes and limits, and a value that contains itself is `text-too-long` there (§11, "Plain-data values").
 
 **Reported at:** `$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.
 
@@ -1262,23 +1242,13 @@ For example: const v = Value.array([]); v.items.push(v); stringify(v).
 
 ## step-budget
 
-*Decoding and encoding.* Decoding or encoding took more steps than the input justifies, a sign of a schema doing unbounded work. Bindings MUST bound the work of one decode (§9.8).
+*Decoding and encoding.* Decoding or encoding took more steps than any schema that loads can need for the input, 193 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself.
 
 **Reported at:** `$`: the whole decode or encode.
 
 For example: a hand-written schema that decodes each value many times.
 
-**Fix:** Simplify the schema, or raise the step limit if the work is expected.
-
-## too-many-nodes
-
-*Decoding and encoding.* A value built in code (not parsed) has a size over the node limit (default 64 Mi, §7): its parts share each other so much that it would expand beyond the limit when written out. Raised when the value is built: by the constructor of the container that goes over the limit (§11), or by an encoder with a schema given objects of the program that share parts (§15). Never by parsing, decoding, the writers, the canonical form, the hash, equality or order.
-
-**Reported at:** Building a value in code: the constructor, informative (§11). Encoding with a schema: `$`, the value given; `$[i]` for the i-th item of a stream encoded (§15).
-
-For example: x0 = []; x(n+1) = [xn, xn]: x26 has size 2^27 − 1, the first over the default limit.
-
-**Fix:** Build a value whose parts share each other less, or raise the limit where the binding lets you.
+**Fix:** Change the composed decoder so that it decodes each value once; if there is none, report the bug to the binding.
 
 ## json-syntax
 
@@ -1464,6 +1434,35 @@ type Root = { @deprecated("use email") mail?: String, email?: String }
 ```
 
 **Fix:** Use what the deprecation note says instead.
+
+## spread-drops-rule
+
+*Hints and warnings.* A warning: a type spreads the cases of a type that has a rule (§14). The spread copies the cases, not the rule, so the new type accepts values that the rule rejects.
+
+**Reported at:** The name after `...`.
+
+```haus-schema
+type Port = closed < Port Int32 >
+  by "TCP port numbers"
+  where Port(n): n in 1..65535
+  ok  Port(80)
+  bad Port(0)
+type Endpoint = closed < ...Port | Socket String >
+```
+
+**Fix:** Use the type in a payload (`closed < Tcp Port | Socket String >`), or write a rule for the new type.
+
+## uninhabited-type
+
+*Hints and warnings.* A warning: a type that no value has and that leads back to itself (§14): most often because each value would have to hold another one, without end.
+
+**Reported at:** The definition.
+
+```haus-schema
+type Node = { next: Node }
+```
+
+**Fix:** Make the field or payload that leads back to the type optional (`next?: Node`), or a `Maybe`.
 
 ## unlisted-field
 
