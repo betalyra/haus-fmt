@@ -1,0 +1,171 @@
+namespace haus
+
+priv fn fmt_field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn load_format_options(path: str) -> FormatOptions needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    if !(std.sys.Fs.exists(path)?) {
+        return FormatOptions.default()
+    }
+    let raw = std.sys.Fs.read(path)?
+    let v = parse_bytes(raw.view_of())?
+    let opts = FormatOptions.default()
+    if v is .Record(fs) {
+        if fmt_field_get(fs.view_of(), "indent") is .Some(.Number(n)) {
+            opts.indent = std.num.parse_u64(n) ?? 2
+        }
+        if fmt_field_get(fs.view_of(), "width") is .Some(.Number(n)) {
+            opts.width = std.num.parse_u64(n) ?? 80
+        }
+        if fmt_field_get(fs.view_of(), "stream") is .Some(.Variant { tag: "True", args }) {
+            if args.is_empty() {
+                opts.stream = true
+            }
+        }
+    }
+    opts
+}
+
+priv fn check_format_dir(input_dir: str, expect_dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Error } {
+    let entries = std.sys.Fs.list(input_dir)?
+    let count: u64 = 0
+    for e in entries {
+        if !e.name.ends_with(".haus") {
+            continue
+        }
+        let stem = e.name[0..e.name.len() - 5]
+        let raw = std.sys.Fs.read("${input_dir}/${e.name}")?
+        let opts = load_format_options("${expect_dir}/${stem}.options")?
+        let lim = Limits.default()
+
+        let want_pretty = std.sys.Fs.read_text("${expect_dir}/${stem}.pretty")?
+        let want_compact = std.sys.Fs.read_text("${expect_dir}/${stem}.compact")?
+        let want_min = std.sys.Fs.read_text("${expect_dir}/${stem}.minimised")?
+
+        let got_pretty = format_bytes_with(raw.view_of(), .Pretty, opts, lim)?
+        assert got_pretty == want_pretty
+
+        let got_compact = format_bytes_with(raw.view_of(), .Compact, opts, lim)?
+        assert got_compact == want_compact
+
+        let got_min = format_bytes_with(raw.view_of(), .Minimised, opts, lim)?
+        assert got_min == want_min
+
+        // Idempotence
+        assert format_with(got_pretty, .Pretty, opts, lim)? == got_pretty
+        assert format_with(got_compact, .Compact, opts, lim)? == got_compact
+        assert format_with(got_min, .Minimised, opts, lim)? == got_min
+
+        count += 1
+    }
+    count
+}
+
+test "conformance: format/cases" {
+    provide { std.sys.SystemFs } {
+        let n = check_format_dir("../test-suite/format/cases", "../test-suite/format/cases")?
+        assert n > 0
+    }
+}
+
+test "conformance: format/examples" {
+    provide { std.sys.SystemFs } {
+        let n = check_format_dir("../test-suite/format/examples", "../test-suite/format/examples")?
+        assert n > 0
+    }
+}
+
+test "conformance: format/valid" {
+    provide { std.sys.SystemFs } {
+        let n = check_format_dir("../test-suite/valid", "../test-suite/format/valid")?
+        assert n >= 34
+    }
+}
+
+test "conformance: format/options.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/format/options.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for item in cases {
+            let .Record(fs) = item else {
+                assert false
+                continue
+            }
+            let input = match fmt_field_get(fs.view_of(), "input") {
+                .Some(.String(s)) => s.clone()
+                _ => ""
+            }
+            let res_v = match fmt_field_get(fs.view_of(), "result") {
+                .Some(v) => move v
+                .None => {
+                    assert false
+                    continue
+                }
+            }
+
+            let neg_opt = false
+            let opts = FormatOptions.default()
+            if fmt_field_get(fs.view_of(), "indent") is .Some(.Number(n)) {
+                let iv = std.num.parse_i64(n) ?? -1
+                if iv < 0 {
+                    neg_opt = true
+                } else {
+                    opts.indent = iv.to_u64()
+                }
+            }
+            if fmt_field_get(fs.view_of(), "width") is .Some(.Number(n)) {
+                let wv = std.num.parse_i64(n) ?? -1
+                if wv < 0 {
+                    neg_opt = true
+                } else {
+                    opts.width = wv.to_u64()
+                }
+            }
+            if fmt_field_get(fs.view_of(), "stream") is .Some(.Variant { tag: "True", args }) {
+                if args.is_empty() {
+                    opts.stream = true
+                }
+            }
+            let lim = Limits.default()
+            if fmt_field_get(fs.view_of(), "maxTextLength") is .Some(.Number(n)) {
+                lim.max_text_length = std.num.parse_u64(n) ?? DEFAULT_MAX_TEXT_LENGTH
+            }
+
+            match res_v {
+                .Variant { tag: "Rejected", args: _ } => {
+                    if !neg_opt {
+                        let r = try format_with(input, .Pretty, opts, lim)
+                        assert r.is_err()
+                    }
+                }
+                .Variant { tag: "TooLong", args: _ } => {
+                    let r = try format_with(input, .Pretty, opts, lim)
+                    assert r is .Err(Error { code: "text-too-long", .. })
+                    let parsed = parse_all(input)?
+                    let r2 = try stringify_all_with(parsed.view_of(), .Pretty, opts, lim)
+                    assert r2 is .Err(Error { code: "text-too-long", .. })
+                }
+                .Variant { tag: "Ok", args } => {
+                    assert args.len() == 1
+                    let want = match args[0] {
+                        .String(s) => s.clone()
+                        _ => ""
+                    }
+                    let got = format_with(input, .Pretty, opts, lim)?
+                    assert got == want
+                    let parsed = parse_all(input)?
+                    let got2 = stringify_all_with(parsed.view_of(), .Pretty, opts, lim)?
+                    assert got2 == want
+                }
+                _ => assert false
+            }
+        }
+    }
+}
