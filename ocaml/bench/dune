@@ -1,0 +1,5 @@
+; The speed benchmark (bench/README.md, "Speed (OCaml)"). It compares with Yojson, which nothing
+; else here needs: so `dune build` leaves it out (../dune), and `dune build bench/speed.exe` builds it.
+(executable
+ (name speed)
+ (libraries haus yojson unix))

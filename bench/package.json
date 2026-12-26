@@ -1,7 +1,7 @@
 {
   "name": "haus-bench",
   "private": true,
-  "description": "Benchmarks: haus against JSON on real data: size, tokens and compression (size/), TypeScript speed (speed/ts/); Rust speed is speed/rust/ (cargo bench), Go speed speed/go/ (go run ./cmd/speed), Python speed speed/py/ (uv run python -m haus_bench_speed), JVM speed speed/jvm/ (JMH, gradlew run), Zig speed speed/zig/ (zig build run), Swift speed speed/swift/ (swift run), OCaml speed speed/ocaml/ (dune), Roc speed speed/roc/ (roc build)",
+  "description": "Benchmarks: haus against JSON on real data: size, tokens and compression (size/), TypeScript speed (speed/ts/); Rust speed is speed/rust/ (cargo bench), Go speed speed/go/ (go run ./cmd/speed), Python speed speed/py/ (uv run python -m haus_bench_speed), JVM speed speed/jvm/ (JMH, gradlew run), Zig speed speed/zig/ (zig build run), Swift speed speed/swift/ (swift run), OCaml speed ../ocaml/bench/ (dune), Roc speed speed/roc/ (roc build)",
   "type": "module",
   "scripts": {
     "prepare-haus": "pnpm --dir ../typescript --filter @haus-fmt/haus --filter @haus-fmt/effect build",
@@ -17,7 +17,7 @@
     "speed-jvm": "../jvm/gradlew -p speed/jvm --quiet run",
     "speed-zig": "zig build --build-file speed/zig/build.zig run",
     "speed-swift": "swift run -c release --package-path speed/swift haus-bench-speed",
-    "speed-ocaml": "cd speed/ocaml && dune build --profile release ./speed.exe && ./_build/default/speed.exe",
+    "speed-ocaml": "cd ../ocaml && dune build --profile release bench/speed.exe && cd ../bench/speed && ../../ocaml/_build/default/bench/speed.exe",
     "speed-roc": "cd speed/roc && node gen.ts && mkdir -p build && roc build --output=build/speed main.roc && ./build/speed",
     "report": "node main.node.ts report",
     "all": "pnpm run prepare-haus && node --use-env-proxy --expose-gc main.node.ts all",

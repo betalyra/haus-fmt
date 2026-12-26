@@ -1,14 +1,14 @@
 (* Speed of the haus OCaml implementation against Yojson, on the corpus `bench
    convert` exported (bench/.out/<source>/corpus), the same documents every
    other language reads. The tasks, the checks before the timing and the
-   settings are those of the other languages (../../README.md, "Speed
+   settings are those of the other languages (bench/README.md, "Speed
    (OCaml)"). Results: bench/.out/<source>/speed-ocaml.json. *)
 
 open Settings
 
-(* The machine, from ../machine.sh, as the results record it. *)
+(* The machine, from bench/speed/machine.sh, as the results record it. *)
 let machine () : Yojson.Safe.t =
-  let lines = In_channel.input_all (Unix.open_process_in "sh ../machine.sh") |> String.trim |> String.split_on_char '\n' in
+  let lines = In_channel.input_all (Unix.open_process_in "sh ./machine.sh") |> String.trim |> String.split_on_char '\n' in
   match lines with
   | [ cpu; cores; memory_gb; os ] ->
     `Assoc
@@ -20,7 +20,7 @@ let machine () : Yojson.Safe.t =
         ("runtime", `String (Printf.sprintf "ocaml %s (ocamlopt)" Sys.ocaml_version));
         ("gc", `Bool true);
       ]
-  | _ -> fail "../machine.sh: %s" (String.concat " | " lines)
+  | _ -> fail "machine.sh: %s" (String.concat " | " lines)
 
 (* A row, in the shape every language writes (`SpeedRow` in bench/size/src/results.ts). *)
 let row_json (r : Tasks.row) : Yojson.Safe.t =
