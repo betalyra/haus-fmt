@@ -125,8 +125,9 @@ pub const Compiler = struct {
     /// Warns about the definitions that have no value and lead back to
     /// themselves, once each: a least fixed point over the nodes, then,
     /// if any has none, the cycles of the graph.
-    pub fn uninhabited(c: *Compiler) Error!void {
+    pub fn uninhabited(c: *Compiler, b: *Build) Error!void {
         const n = c.units.items.len;
+        try c.stepParts(b);
         var state = std.heap.ArenaAllocator.init(c.gpa);
         defer state.deinit();
         const a = state.allocator();
@@ -176,6 +177,7 @@ pub const Compiler = struct {
             if (!done[m.node.index]) break true;
         } else false;
         if (!empty) return;
+        try c.stepParts(b);
         const cyclic = try c.cycles(a);
         var warned: std.AutoHashMapUnmanaged(*Def, void) = .empty;
         for (c.made.items) |m| {
@@ -187,12 +189,13 @@ pub const Compiler = struct {
 
     /// Marks the variants that hold a `Secret` at any depth (spec §15,
     /// "Secrets"): a value found where one is expected may be the secret.
-    pub fn secrets(c: *Compiler) Allocator.Error!void {
+    pub fn secrets(c: *Compiler, b: *Build) Error!void {
         const n = c.units.items.len;
         const any = for (c.units.items) |u| {
             if (isSecret(u)) break true;
         } else false;
         if (!any) return;
+        try c.stepParts(b);
         var state = std.heap.ArenaAllocator.init(c.gpa);
         defer state.deinit();
         const a = state.allocator();
@@ -223,6 +226,15 @@ pub const Compiler = struct {
                 holds[p] = true;
                 try work.append(a, p);
             }
+        }
+    }
+
+    /// Counts the steps of a pass over the nodes and their parts, two for
+    /// each (once there, and once back).
+    fn stepParts(c: *Compiler, b: *Build) Error!void {
+        for (c.units.items) |u| {
+            const p = Parts.of(u);
+            try b.step(b.current.?, 0, 2 * (2 + p.types.len + p.payloads.len));
         }
     }
 
@@ -376,6 +388,11 @@ const File = struct {
         return f.fail(.@"schema-too-large", if (f.foreign) 0 else at, "the schema's load cost is above 2^24, the budget (spec §14, \"The load cost\")", .{});
     }
 
+    /// Counts `n` steps, before they are taken.
+    fn step(f: *File, at: usize, n: usize) Error!void {
+        try f.b.step(f.s, if (f.foreign) 0 else at, n);
+    }
+
     fn warn(f: *File, code: errors.Code, at: u32) Error!void {
         try f.s.reader.warnings.add(f.b.gpa, code, at);
     }
@@ -457,6 +474,7 @@ const File = struct {
     fn resolveDef(f: *File, def: *Def) Error!void {
         // Parameters: each once, none starting with `_` (spec §14).
         const mark = f.b.names.nextMark();
+        try f.step(def.at, 1 + def.params.len);
         for (def.params, 0..) |p, i| {
             var buf: [errors.quote_size]u8 = undefined;
             if (p.name.text[0] == '_') return f.fail(.@"invalid-parameter", p.at, "type parameter {s} starts with '_'", .{errors.quoteText(&buf, p.name.text)});
@@ -470,6 +488,7 @@ const File = struct {
     /// Resolves the names of an expression. `whole`: it is the whole type
     /// of a definition. `argument`: it is an argument of a type.
     fn resolve(f: *File, params: u32, e: *Expr, whole: bool, argument: bool) Error!void {
+        try f.step(e.at, 1 + partsOf(e));
         var buf: [errors.quote_size]u8 = undefined;
         switch (e.kind) {
             .paren => |inner| try f.resolve(params, inner, whole, argument),
@@ -540,6 +559,16 @@ const File = struct {
         }
     }
 
+    /// How many arguments or members are written in an expression.
+    fn partsOf(e: *const Expr) usize {
+        return switch (e.kind) {
+            .paren, .param => 0,
+            .name => |n| n.args.len,
+            .record => |rec| rec.members.len,
+            .variant => |vt| vt.alts.len,
+        };
+    }
+
     /// A record or variant written as an argument: its number, and the
     /// parameters that occur in it.
     fn place(f: *File, p: *schema.Place, e: *const Expr) Error!void {
@@ -551,7 +580,8 @@ const File = struct {
 
     /// Adds the parameters in `e` to `list`, each once: `id` is that of the
     /// place they are looked for in.
-    fn occurring(f: *File, e: *const Expr, id: u32, list: *std.ArrayList(u32)) Allocator.Error!void {
+    fn occurring(f: *File, e: *const Expr, id: u32, list: *std.ArrayList(u32)) Error!void {
+        try f.step(e.at, 1 + partsOf(e));
         switch (e.kind) {
             .paren => |inner| try f.occurring(inner, id, list),
             .param => |p| if (f.occurs[p.index] != id) {
@@ -615,10 +645,10 @@ const File = struct {
 
     /// Unfolds the outermost names of a definition whose own heads are
     /// known; returns the first whose isn't.
-    fn stepHead(_: *File, d: *Def) Error!?*Def {
+    fn stepHead(f: *File, d: *Def) Error!?*Def {
         var e: *Expr = d.expr;
         var h: Head = .{ .state = .visiting };
-        while (true) switch (e.kind) {
+        while (true) : (try f.step(d.at, 1)) switch (e.kind) {
             .paren => |inner| e = inner,
             .param => |p| {
                 h.end = .{ .param = p.index };
@@ -671,6 +701,7 @@ const File = struct {
             var edges: std.ArrayList(*Def) = .empty;
             try f.spreadEdges(d.expr, true, &edges);
             x.* = .{ .edges = edges.items };
+            try f.step(d.at, 1 + edges.items.len);
             try index.put(f.temp, d, @intCast(i));
         }
         var out: std.ArrayList(*Def) = .empty;
@@ -776,18 +807,26 @@ const File = struct {
 
     fn recordShape(f: *File, rec: *RecordExpr) Error!void {
         rec.place.order = f.nextPlace();
+        try f.step(0, rec.members.len);
         var n: usize = 0;
-        for (rec.members) |*m| switch (m.*) {
-            .field => n += 1,
-            .spread => |*s| {
-                const from = (try f.target(s, .record)).kind.record.shape.fields.len;
-                try f.copied(from, s.at);
-                n += from;
-            },
-        };
+        for (rec.members) |*m| {
+            const from = switch (m.*) {
+                .field => 1,
+                .spread => |*s| blk: {
+                    const from = (try f.target(s, .record)).kind.record.shape.fields.len;
+                    try f.copied(from, s.at);
+                    break :blk from;
+                },
+            };
+            if (from == 0) continue;
+            n += from;
+            std.mem.swap(schema.Member, m, &rec.members[rec.filled]);
+            rec.filled += 1;
+        }
+        try f.step(0, n);
         const fields = try f.arena.alloc(schema.Field, n);
         var i: usize = 0;
-        for (rec.members) |*m| switch (m.*) {
+        for (rec.members[0..rec.filled]) |*m| switch (m.*) {
             .field => |*x| {
                 fields[i] = .{ .name = x.name, .at = x.at, .optional = x.optional, .copied = false, .deprecated = if (x.deprecated) |*d| d else null };
                 i += 1;
@@ -816,18 +855,27 @@ const File = struct {
 
     fn variantShape(f: *File, vt: *VariantExpr) Error!void {
         vt.place.order = f.nextPlace();
+        try f.step(0, vt.alts.len);
         var n: usize = 0;
-        for (vt.alts) |*alt| switch (alt.*) {
-            .case => n += 1,
-            .spread => |*s| {
-                const from = (try f.target(s, .variant)).kind.variant.shape.cases.len;
-                try f.copied(from, s.at);
-                n += from;
-            },
-        };
+        for (vt.alts) |*alt| {
+            const from = switch (alt.*) {
+                .case => 1,
+                .spread => |*s| blk: {
+                    const from = (try f.target(s, .variant)).kind.variant.shape.cases.len;
+                    try f.copied(from, s.at);
+                    if (ruleOf(s.ref.def)) try f.warn(.@"spread-drops-rule", s.at);
+                    break :blk from;
+                },
+            };
+            if (from == 0) continue;
+            n += from;
+            std.mem.swap(schema.Alt, alt, &vt.alts[vt.filled]);
+            vt.filled += 1;
+        }
+        try f.step(0, n);
         const cases = try f.arena.alloc(schema.Case, n);
         var i: usize = 0;
-        for (vt.alts) |*alt| switch (alt.*) {
+        for (vt.alts[0..vt.filled]) |*alt| switch (alt.*) {
             .case => |*x| {
                 const form: schema.Form = if (x.args.len == 0) .none else if (x.args.len == 1 and recordOf(x.args[0]) != null) .record else .positional;
                 cases[i] = .{ .name = x.name, .at = x.at, .form = form, .copied = false, .deprecated = if (x.deprecated) |*d| d else null, .args = x.args };
@@ -841,7 +889,6 @@ const File = struct {
                     x.copied = true;
                 }
                 i += from.len;
-                if (ruleOf(s.ref.def)) try f.warn(.@"spread-drops-rule", s.at);
             },
         };
         vt.shape.cases = cases;
@@ -923,6 +970,7 @@ const File = struct {
             try f.paramEdges(d.expr, base.get(d).?, &base, null, &graph);
             try owner.appendNTimes(f.temp, d, graph.items.len - owner.items.len);
         };
+        for (graph.items) |edges| try f.step(0, 1 + edges.items.len);
         const comp = try f.temp.alloc(u32, graph.items.len);
         try components(f.temp, graph.items, comp);
         for (graph.items, 0..) |edges, from| for (edges.items) |edge| {
@@ -1114,7 +1162,8 @@ const File = struct {
         for (f.copies.items) |x| switch (x.to) {
             .record => |r| {
                 var i: usize = 0;
-                for (r.expr.members) |m| switch (m) {
+                try f.step(0, r.expr.filled + r.types.len);
+                for (r.expr.members[0..r.expr.filled]) |m| switch (m) {
                     .field => i += 1,
                     .spread => |s| {
                         const from = s.ref.def.node.structure().kind.record.types;
@@ -1125,7 +1174,8 @@ const File = struct {
             },
             .variant => |r| {
                 var i: usize = 0;
-                for (r.expr.alts) |alt| switch (alt) {
+                try f.step(0, r.expr.filled + r.payloads.len);
+                for (r.expr.alts[0..r.expr.filled]) |alt| switch (alt) {
                     .case => i += 1,
                     .spread => |s| {
                         const from = s.ref.def.node.structure().kind.variant.payloads;
@@ -1151,6 +1201,7 @@ const File = struct {
             if (u != .type) continue;
             var next = maybeOf(u.type);
             while (next) |m| {
+                try f.step(0, 1);
                 const gop = try state.getOrPut(f.temp, m);
                 if (gop.found_existing) {
                     // A chain that comes back to itself: the tagged form.
@@ -1185,6 +1236,7 @@ const File = struct {
         for (f.links.items) |first| {
             var t: *const Type = first;
             while (t.kind == .link) : (t = t.kind.link) try chain.append(f.temp, @constCast(t));
+            try f.step(0, 1 + chain.items.len);
             while (chain.pop()) |x| x.kind = t.kind;
         }
         var defs: std.ArrayList(*Def) = .empty;
@@ -1195,6 +1247,7 @@ const File = struct {
                 d.names = d.body.kind.named;
                 try defs.append(f.temp, d);
             }
+            try f.step(0, 1 + defs.items.len);
             while (defs.pop()) |x| x.end = d.end;
         }
     }
@@ -1203,6 +1256,7 @@ const File = struct {
     /// it is an argument itself, whose number is asked for.
     fn compile(f: *File, e0: *const Expr, args: []const Arg, numbered: bool) Error!Arg {
         const e = e0.strip();
+        try f.step(e.at, 1);
         switch (e.kind) {
             .paren => unreachable,
             .param => |p| return args[p.index],
@@ -1213,6 +1267,7 @@ const File = struct {
                 if (!numbered) return .{ .number = 0, .type = node };
                 // The same place with the same arguments is the same type.
                 const p = if (e.kind == .record) &e.kind.record.place else &e.kind.variant.place;
+                try f.step(e.at, p.params.len);
                 const key = try f.temp.alloc(u32, p.params.len + 1);
                 key[0] = p.id;
                 for (p.params, key[1..]) |i, *k| k.* = args[i].number;
@@ -1287,9 +1342,10 @@ const File = struct {
     fn composite(f: *File, e: *const Expr, args: []const Arg) Error!Type.Kind {
         if (e.kind == .record) {
             const rec = e.kind.record;
+            try f.step(e.at, rec.filled);
             const types = try f.arena.alloc(*const Type, rec.shape.fields.len);
             var i: usize = 0;
-            for (rec.members) |m| switch (m) {
+            for (rec.members[0..rec.filled]) |m| switch (m) {
                 .field => |x| {
                     types[i] = (try f.compile(x.type, args, false)).type;
                     i += 1;
@@ -1302,9 +1358,10 @@ const File = struct {
             return .{ .record = node };
         }
         const vt = e.kind.variant;
+        try f.step(e.at, vt.filled);
         const payloads = try f.arena.alloc(*const Payload, vt.shape.cases.len);
         var i: usize = 0;
-        for (vt.alts) |alt| switch (alt) {
+        for (vt.alts[0..vt.filled]) |alt| switch (alt) {
             .case => |cd| {
                 if (cd.args.len == 0) {
                     payloads[i] = &schema.no_payload;
@@ -1324,19 +1381,20 @@ const File = struct {
     }
 
     /// `Secret`s directly around each other, through names too, nest at
-    /// most 128 levels (spec §14).
+    /// most 4 levels (spec §14).
     fn checkSecrets(f: *File) Error!void {
         const units = f.c.units.items;
         for (units[f.c.checked..]) |u| {
             if (u != .type) continue;
             var t = u.type;
             // From the outermost of a chain that isn't too deep, at most
-            // 128 steps; one that starts inside another is shorter.
+            // 4 steps; one that starts inside another is shorter.
             var depth: usize = 0;
             while (t.kind == .builtin and t.kind.builtin.type == .Secret) : (depth += 1) {
-                if (depth == schema.max_type_depth) return f.fail(.@"type-too-deep", 0, "Secrets nested more than {d} levels deep, with no field, element or payload in between", .{schema.max_type_depth});
+                if (depth == schema.max_secrets) return f.fail(.@"type-too-deep", 0, "Secrets nested more than {d} levels deep, with no field, element or payload in between", .{schema.max_secrets});
                 t = t.kind.builtin.arg.structure();
             }
+            try f.step(0, 1 + depth);
         }
     }
 

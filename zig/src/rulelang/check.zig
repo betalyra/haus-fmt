@@ -146,8 +146,8 @@ fn innerClause(def: *const schema.Def) ?*const ClauseCost {
 /// The last step of loading rules (§8.1, item 4), when the rules of every
 /// file are checked: the steps for each character of an argument that
 /// nested binders reach, summed over the clauses that read it.
-pub fn nestedSteps(gpa: Allocator, s: *schema.Schema) Error!void {
-    var state = std.heap.ArenaAllocator.init(gpa);
+pub fn nestedSteps(b: *schema.Build, s: *schema.Schema) Error!void {
+    var state = std.heap.ArenaAllocator.init(b.gpa);
     defer state.deinit();
     for (s.defs) |def| for ((def.rule_cost orelse continue).clauses) |*clause| {
         _ = state.reset(.retain_capacity);
@@ -160,6 +160,7 @@ pub fn nestedSteps(gpa: Allocator, s: *schema.Schema) Error!void {
         while (i > 0) {
             i -= 1;
             const node = &clause.nodes[i];
+            try b.step(s, clause.at, node.subs.len * (1 + inside[i].len));
             for (node.subs, node.steps, node.total, 0..) |sub, own, *total, k| switch (sub) {
                 .skip => {},
                 .name => {
@@ -319,6 +320,11 @@ const Loader = struct {
         if (!l.b.charge(entries, pairs)) return l.s.fail(.@"schema-too-large", at, "the schema's load cost is above 2^24, the budget (spec §14, \"The load cost\")", .{});
     }
 
+    /// Counts `n` steps, before they are taken.
+    fn step(l: *Loader, at: u32, n: usize) Error!void {
+        try l.b.step(l.s, at, n);
+    }
+
     /// The characters of a `by` or `otherwise` (§4.1), in the step of kinds.
     fn textCharacters(l: *Loader, at: u32, text: ?[]const u8) Error!void {
         if (syntax.unshowable(text orelse return)) |c| return l.invalid(at, "a by or otherwise text holds U+{X:0>4}, a control or bidirectional character or a line separator: messages show texts as they are", .{c});
@@ -365,6 +371,7 @@ const Loader = struct {
             runs += set.len;
         }
         try l.charge(d.at, runs, 0);
+        try l.step(d.at, d.items.len + runs);
         try l.charsets.append(l.temp, try glushkov.normalize(l.temp, try std.mem.concat(l.temp, glushkov.Range, sets)));
     }
 
@@ -393,6 +400,7 @@ const Loader = struct {
     fn fnDef(l: *Loader, d: *const syntax.FnDef) Error!void {
         try l.define(d.name, d.at, .func, l.fns.items.len);
         const mark = l.b.names.nextMark();
+        try l.step(d.at, d.params.len);
         for (d.params, 0..) |x, i| if (!x.name.note(mark, @intCast(i))) {
             return l.invalid(x.at, "the parameter {f} is named twice", .{errors.quoted(x.name.text)});
         };
@@ -409,6 +417,7 @@ const Loader = struct {
         @memset(exempt, false);
         var entries: u64 = 0;
         for (e.nodes, refs) |*n, *ref| {
+            try l.step(n.at, 1 + partsOf(n));
             ref.* = 0;
             if (n.data != .paren) entries += 1;
             switch (n.data) {
@@ -551,13 +560,14 @@ const Loader = struct {
         try l.patternIntervals(&ps, &slots);
         try programs.checkIntervals();
         // 5. Ambiguity.
-        var b = glushkov.Builder.init(l.gpa);
+        var b = glushkov.Builder.init(l.gpa, &l.b.steps);
         defer b.deinit();
-        const built = try l.expand(&b, &ps);
+        const built = l.expand(&b, &ps) catch |e| return l.stopped(d.body.at, e);
         const template = try b.template(l.temp, built.root, built.capture_tags);
         var scratch = std.heap.ArenaAllocator.init(l.gpa);
         defer scratch.deinit();
-        const found = try b.finish(scratch.allocator(), built.root, null) orelse return l.ambiguous(d.body.at);
+        const finished = b.finish(scratch.allocator(), built.root, null) catch |e| return l.stopped(d.body.at, e);
+        const found = finished orelse return l.ambiguous(d.body.at);
         size.use.width = found.width;
         const reads = try l.temp.alloc(bool, slots.captures.items.len);
         const used = try programs.finish(reads, &.{});
@@ -573,6 +583,14 @@ const Loader = struct {
     /// The uses of the file's named patterns, for the compile report.
     fn recordUse(l: *Loader, d: *const syntax.PatternDef) Error!void {
         try l.s.pattern_uses.append(l.arena, .{ .name = d.name, .cost = l.patterns.items[l.patterns.items.len - 1].size.use });
+    }
+
+    /// The error of a pattern whose automaton isn't made.
+    fn stopped(l: *Loader, at: u32, e: glushkov.Error) Error {
+        return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.TooManySteps => schema.tooManySteps(l.s, at),
+        };
     }
 
     fn ambiguous(l: *Loader, at: u32) Error {
@@ -611,6 +629,7 @@ const Loader = struct {
     /// `binder`: the argument it is matched with, in a clause.
     fn patternScope(l: *Loader, pat: Pattern, scope: *Scope, slots: *Slots, binder: ?u32) Error!PatternState {
         const nodes = pat.nodes;
+        try l.step(pat.at, nodes.len);
         const resolved = try l.temp.alloc(Resolved, nodes.len);
         @memset(resolved, .none);
         // Names, ranges and counts.
@@ -768,10 +787,12 @@ const Loader = struct {
                     break :blk .{ .nodes = 2 +| copies *| x.nodes, .positions = copies *| x.positions, .runs = copies *| x.runs, .longest = longest, .bound = longest };
                 }
                 const m = c.m.capped(std.math.maxInt(u64));
+                // `p*0` counts like `p*1`: what it repeats is written.
+                const copies = @max(m, 1);
                 break :blk .{
-                    .nodes = 1 +| m *| x.nodes +| (m - least_count),
-                    .positions = m *| x.positions,
-                    .runs = m *| x.runs,
+                    .nodes = 1 +| copies *| x.nodes +| (m - least_count),
+                    .positions = copies *| x.positions,
+                    .runs = copies *| x.runs,
                     .longest = times(m, x.longest),
                     .bound = times(m, x.bound),
                 };
@@ -808,25 +829,15 @@ const Loader = struct {
 
     const Expanded = struct { root: u32, capture_tags: []const u32 };
 
-    /// The expansion of a pattern (§5.5), built bottom-up; the parts in a
-    /// repetition of zero copies are not built.
-    fn expand(l: *Loader, b: *glushkov.Builder, ps: *const PatternState) Error!Expanded {
+    /// The expansion of a pattern (§5.5), built bottom-up. Its cost is paid,
+    /// so its counts are small.
+    fn expand(l: *Loader, b: *glushkov.Builder, ps: *const PatternState) glushkov.Error!Expanded {
         const nodes = ps.pat.nodes;
-        const live = try l.temp.alloc(bool, nodes.len);
-        live[nodes.len - 1] = true;
-        var i = nodes.len;
-        while (i > 0) {
-            i -= 1;
-            var buf: [1]u32 = undefined;
-            const none = nodes[i].data == .count and nodes[i].data.count.form != .open and nodes[i].data.count.m.value == @as(?u64, 0);
-            for (syntax.patternChildren(nodes[i], &buf)) |k| live[k] = live[i] and !none;
-        }
         const roots = try l.temp.alloc(u32, nodes.len);
         var list: std.ArrayList(u32) = .empty;
         const capture_tags = try l.temp.alloc(u32, ps.captures.items.len);
         var capture: u32 = 0;
         for (nodes, 0..) |n, k| {
-            if (!live[k]) continue;
             list.clearRetainingCapacity();
             roots[k] = switch (n.data) {
                 .lit => |t| blk: {
@@ -865,10 +876,10 @@ const Loader = struct {
         return .{ .root = roots[nodes.len - 1], .capture_tags = capture_tags };
     }
 
-    fn countOf(l: *Loader, b: *glushkov.Builder, child: u32, c: syntax.PNode.Count) Error!u32 {
+    fn countOf(l: *Loader, b: *glushkov.Builder, child: u32, c: syntax.PNode.Count) glushkov.Error!u32 {
         const n: usize = @intCast(c.n.value.?);
         const m: usize = if (c.form == .open) n + 1 else @intCast(c.m.value.?);
-        if (m == 0) return b.empty();
+        if (m == 0) return b.none(child);
         // Copies: the part itself first, then fresh ones.
         const copies = try l.temp.alloc(u32, m);
         copies[0] = child;
@@ -1004,6 +1015,7 @@ const TypeCheck = struct {
         if (!ok) return l.invalid(rule.at, "a rule has at least one ok example", .{});
         if (!bad) return l.invalid(rule.at, "a rule has at least one bad example", .{});
         const shape = &def.expr.kind.variant.shape;
+        try l.step(rule.at, shape.cases.len + rule.clauses.len);
         const taken = try l.temp.alloc(bool, shape.cases.len);
         @memset(taken, false);
         var tagged = false;
@@ -1042,6 +1054,7 @@ const TypeCheck = struct {
         while (i > 0) {
             i -= 1;
             const n = &b.nodes[i];
+            try l.step(n.at, 1 + n.subs.len);
             if (n.subs.len != args[i].len) return l.invalid(n.at, "{f} has {d} argument{s}: the binder names {d}", .{ errors.quoted(n.tag.text), args[i].len, if (args[i].len == 1) "" else "s", n.subs.len });
             const steps = try l.arena.alloc(u64, 2 * n.subs.len);
             @memset(steps, 0);
@@ -1193,6 +1206,7 @@ const TypeCheck = struct {
 
     fn caseRule(t: *TypeCheck, c: *Clause, conds: []const syntax.Cond) Error!*const eval.CaseRule {
         const l = t.l;
+        try l.step(c.syntax.at, c.places.items.len + c.nodes.len + c.conds.len);
         const steps = try l.temp.alloc(u64, c.places.items.len);
         const captures = try l.temp.alloc(bool, c.slots.captures.items.len);
         const compiled = try c.programs.finish(captures, steps);
@@ -1264,9 +1278,9 @@ const TypeCheck = struct {
     /// its captures the clause's conditions read.
     fn use(t: *TypeCheck, ps: *const Loader.PatternState, size: *PatternSize, first_capture: u32, reads: []const bool) Error!struct { eval.Use, glushkov.Builder.Finished } {
         const l = t.l;
-        var b = glushkov.Builder.init(l.gpa);
+        var b = glushkov.Builder.init(l.gpa, &l.b.steps);
         defer b.deinit();
-        const expanded = try l.expand(&b, ps);
+        const expanded = l.expand(&b, ps) catch |e| return l.stopped(ps.pat.at, e);
         // The tags whose text is needed: those with a range, those a
         // condition reads, and named patterns with conditions.
         const needed = try l.temp.alloc(bool, b.tags.items.len);
@@ -1277,7 +1291,8 @@ const TypeCheck = struct {
         for (b.tags.items) |*tag| if (tag.* == .marker) {
             for (tag.marker.captures, l.patterns.items[tag.marker.pattern].reads) |i, r| needed[i] = needed[i] or r;
         };
-        const found = try b.finish(l.arena, expanded.root, needed) orelse return l.ambiguous(ps.pat.at);
+        const finished = b.finish(l.arena, expanded.root, needed) catch |e| return l.stopped(ps.pat.at, e);
+        const found = finished orelse return l.ambiguous(ps.pat.at);
         size.use.width = found.width;
         try t.uses.append(l.temp, size.use);
         const tags = try l.arena.dupe(glushkov.Tag, b.tags.items);
@@ -1292,6 +1307,7 @@ const TypeCheck = struct {
         const l = t.l;
         var scratch = std.heap.ArenaAllocator.init(l.gpa);
         defer scratch.deinit();
+        try l.step(t.rule.at, t.rule.examples.len);
         for (t.rule.examples) |x| {
             _ = scratch.reset(.{ .retain_with_limit = 1 << 16 });
             var d: errors.Diagnostic = .{};
@@ -1386,6 +1402,15 @@ fn singleCase(arg: *const schema.Expr, tag: *const Name) ?*const schema.Def {
 
 // ── walking expressions ──────────────────────────────────────
 
+/// How many arguments or elements a pass over a node goes through.
+fn partsOf(n: *const syntax.ENode) usize {
+    return switch (n.data) {
+        .call => |c| c.args.len,
+        .in_set => |x| x.items.len,
+        else => 0,
+    };
+}
+
 /// Goes over an expression, its nodes children first, entering the body of
 /// a function at a call with a frame of its own. `D` gives each node its
 /// value (`node`), and a call of a function that it knows already
@@ -1400,6 +1425,7 @@ fn walk(comptime D: type, d: *D, l: *Loader, body: *const Body) Error!D.Value {
         const f = &frames.items[frames.items.len - 1];
         while (f.next < f.body.nodes.len) : (f.next += 1) {
             const n = &f.body.nodes[f.next];
+            try l.step(n.at, 1 + partsOf(n));
             if (n.data == .call and n.data.call.callee == .user) {
                 const callee = f.body.refs[f.next];
                 const args = try a.alloc(D.Value, n.data.call.args.len);
@@ -1945,6 +1971,7 @@ const Programs = struct {
     fn finish(p: *Programs, captures: []bool, steps: []u64) Error!Finished {
         const l = p.l;
         const nodes = p.nodes.items;
+        try l.b.step(l.s, 0, nodes.len);
         const count = if (p.needed.len == nodes.len) 0 else try p.operations();
         @memset(captures, false);
         @memset(steps, 0);

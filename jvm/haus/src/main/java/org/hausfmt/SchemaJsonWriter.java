@@ -137,7 +137,7 @@ final class SchemaJsonWriter {
       case SECRET:
         int at = path.size();
         try {
-          // Secrets directly around one another, at most 128 (spec §14), don't recurse.
+          // Secrets directly around one another, at most 4 (spec §14), don't recurse.
           Typ inner = rt.elem;
           while (inner.resolve().kind == Kind.SECRET) {
             inner = inner.resolve().elem;

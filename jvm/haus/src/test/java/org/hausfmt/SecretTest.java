@@ -286,7 +286,7 @@ class SecretTest {
   /** Secrets directly around one another, at each level of the deepest value, don't take the stack. */
   @Test
   void manySecretsAtEachLevel() throws Exception {
-    SchemaType t = Schema.parse("type T = " + "Secret (".repeat(127) + "Array T" + ")".repeat(127)).type("T");
+    SchemaType t = Schema.parse("type T = " + "Secret (".repeat(4) + "Array T" + ")".repeat(4)).type("T");
     Value v = Haus.parse("[".repeat(256) + "]".repeat(256));
     DecodeOptions reveal = DecodeOptions.DEFAULT.withRevealSecrets(true);
     Throwable[] failure = new Throwable[1];

@@ -7,6 +7,7 @@ const std = @import("std");
 const testing = std.testing;
 const schema = @import("../schema.zig");
 const errors = @import("../errors.zig");
+const Steps = @import("../steps.zig").Steps;
 const decoding = @import("../decode.zig");
 const json = @import("../json.zig");
 const eval = @import("eval.zig");
@@ -309,4 +310,121 @@ test "rules on the decode paths: text, check-only, JSON, encoding, Secret" {
     const zero: decoding.Decoded = .{ .variant = .{ .tag = "Pos", .args = &.{.{ .int = "0" }} } };
     try testing.expectError(error.Haus, decoding.encode(arena, pos, zero, .{ .diagnostic = &d }));
     try testing.expectEqual(errors.Code.@"cannot-encode", d.code);
+}
+
+/// The code of the error that loading `text` ends with, given `each` steps
+/// for each byte and each unit of the load cost (steps.zig).
+fn meteredLoad(text: []const u8, each: u64) !?errors.Code {
+    var d: errors.Diagnostic = .{};
+    const b = try schema.Build.create(testing.allocator);
+    defer b.destroy();
+    b.steps.each = each;
+    const s = try b.read(text, .{ .diagnostic = &d });
+    b.load(&.{s}) catch |e| return if (e == error.Haus) d.code else e;
+    return null;
+}
+
+/// A text, made a piece at a time.
+const Pieces = struct {
+    text: std.ArrayList(u8) = .empty,
+
+    fn add(p: *Pieces, comptime fmt: []const u8, args: anytype) !void {
+        try p.text.print(testing.allocator, fmt, args);
+    }
+
+    fn repeat(p: *Pieces, n: usize, piece: []const u8) !void {
+        for (0..n) |_| try p.text.appendSlice(testing.allocator, piece);
+    }
+
+    /// The text so far, and none left.
+    fn take(p: *Pieces) ![]const u8 {
+        return p.text.toOwnedSlice(testing.allocator);
+    }
+
+    fn rule(p: *Pieces, conditions: []const u8) !void {
+        try p.add("type T = closed < T String > by \"t\" where T(s): {s} ok T(\"x\") bad T(\"y\")\n", .{conditions});
+    }
+};
+
+test "every part of loading is metered (spec §14)" {
+    var p: Pieces = .{};
+    var texts: [9][]const u8 = undefined;
+    for (0..20_000) |i| try p.add("type T{d} = {{ a: Int }}\n", .{i});
+    texts[0] = try p.take();
+    try p.add("type E = {{}}\ntype T = {{ ", .{});
+    try p.repeat(70_000, "...E, ");
+    try p.add("}}", .{});
+    texts[1] = try p.take();
+    // Members copied, and instances.
+    for ([_][]const u8{ "R", "R a" }, 2..) |head, k| {
+        try p.add("type {s} = {{ ", .{head});
+        for (0..500) |i| try p.add("f{d}: {s}, ", .{ i, if (k == 2) "Int" else "a" });
+        try p.add("}}\n", .{});
+        for (0..200) |i| if (k == 2) try p.add("type T{d} = {{ ...R }}\n", .{i}) else try p.add("type A{d} = {{}}\ntype B{d} = R A{d}\n", .{ i, i, i });
+        texts[k] = try p.take();
+    }
+    try p.add("type T = Int\nchars c = ", .{});
+    try p.repeat(70_000, "\"a\" | ");
+    try p.add("\"a\"", .{});
+    texts[4] = try p.take();
+    try p.add("type T = Int\npattern p = (\"\"*500 \"a\")*200", .{});
+    texts[5] = try p.take();
+    try p.add("type T = Int\npattern p = (", .{});
+    for (0..400) |i| try p.add("\"{u}\" | ", .{@as(u21, @intCast('一' + i))});
+    try p.add("\"a\")*", .{});
+    texts[6] = try p.take();
+    // Arguments that nothing needs: a long expression, and many calls.
+    try p.add("fn f(a) = 1 < 2\nfn g(a) = a + 1\ntype T = closed < T String > by \"t\" where T(s): f(", .{});
+    try p.repeat(10_000, "1 + ");
+    for (0..5_000) |i| try p.add("g({d}) + ", .{i});
+    try p.add("1) ok T(\"x\") bad T(\"y\")", .{});
+    texts[7] = try p.take();
+    try p.rule("s == \"x\"");
+    try p.repeat(70_000, "  ok T(\"x\")\n");
+    texts[8] = try p.take();
+    for (texts, 0..) |text, i| {
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("text {d}\n", .{i});
+        try testing.expectEqual(errors.Code.@"step-budget", try meteredLoad(text, 0));
+        try testing.expectEqual(null, try meteredLoad(text, Steps.for_each));
+    }
+}
+
+test "the shapes with the most steps for their text and cost take less than half of what they may" {
+    var p: Pieces = .{};
+    try p.repeat(1, "chars c = \"a\"\n");
+    for (0..10_000) |i| try p.add("pattern p{d} = c\n", .{i});
+    try p.repeat(1, "pattern p = (\"a\" | \"b\")*1000 \"a\"\n");
+    for (0..5_000) |i| try p.add("type T{d} = Secret (Secret (Secret (Secret Int)))\n", .{i});
+    const text = try p.take();
+    defer testing.allocator.free(text);
+    try testing.expectEqual(null, try meteredLoad(text, Steps.for_each / 2));
+}
+
+test "what has no effect costs its text at most, and no more for each type that uses it" {
+    var p: Pieces = .{};
+    for ([_][2][]const u8{ .{ "{}", "{ " }, .{ "< >", "< " } }, [_][]const u8{ "...E, ", "| ...E " }, [_][]const u8{ "}", ">" }) |open, spread, end| {
+        try p.add("type E = {s}\ntype T a = {s}", .{ open[0], open[1] });
+        try p.repeat(60_000, spread);
+        try p.add("{s}\n", .{end});
+        // Ten thousand instances that go through 60,000 spreads each would take minutes.
+        for (0..10_000) |i| try p.add("type A{d} = {{}}\ntype B{d} = T A{d}\n", .{ i, i, i });
+        const text = try p.take();
+        defer testing.allocator.free(text);
+        try testing.expectEqual(null, try meteredLoad(text, Steps.for_each));
+    }
+    const big = "pattern big = (\"a\"*255)*4\n";
+    for ([_]struct { []const u8, ?errors.Code }{
+        .{ "s is {c: \"x\"} big*0 (big \"y\")*0", null },
+        // Over the budget: refused before it is built.
+        .{ "s is \"x\" (\"a\"*0..99999999999)*0", .@"schema-too-large" },
+        .{ "s is \"x\" (\"a\"*0..99999999999999999999999)*0", .@"schema-too-large" },
+        .{ "s is \"x\" (\"\"*99999999999999999999)*0", .@"schema-too-large" },
+    }) |x| {
+        try p.add("{s}", .{big});
+        try p.rule(x[0]);
+        const text = try p.take();
+        defer testing.allocator.free(text);
+        try testing.expectEqual(x[1], try meteredLoad(text, Steps.for_each));
+    }
 }

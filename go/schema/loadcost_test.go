@@ -285,3 +285,36 @@ func TestAnalysisFamiliesLoadFast(t *testing.T) {
 		t.Logf("%s: %v", c.name, took)
 	}
 }
+
+// What is written and has no effect costs its text at most, and no more for
+// each type that uses it.
+func TestWhatHasNoEffectCostsItsText(t *testing.T) {
+	parse := func(text string) func() {
+		return func() {
+			if _, err := schema.Parse([]byte(text)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, x := range []struct{ empty, open, spread, end string }{{"{}", "{ ", "...E, ", "}"}, {"< >", "< ", "| ...E ", ">"}} {
+		assertLinear(t, 3_000, func(n int) func() {
+			var types strings.Builder
+			for i := range n {
+				fmt.Fprintf(&types, "type A%d = {}\ntype B%d = T A%d\n", i, i, i)
+			}
+			return parse("type E = " + x.empty + "\ntype T a = " + x.open + strings.Repeat(x.spread, 5*n) + x.end + "\n" + types.String())
+		})
+	}
+	rule := func(head, conditions string) string {
+		return head + "type T = closed < T String > by \"t\" where T(s): " + conditions + " ok T(\"x\") bad T(\"y\")"
+	}
+	const big = "pattern big = (\"a\"*255)*4\n"
+	parse(rule(big, `s is {c: "x"} big*0 (big "y")*0`))()
+	// Over the budget: refused before it is built.
+	for _, pattern := range []string{`("a"*0..99999999999)*0`, `(""*99999999999999999999)*0`, strings.Repeat(" big*0", 100_000)} {
+		_, err := schema.Parse([]byte(rule(big, `s is "x" `+pattern)))
+		if codeOf(err) != haus.CodeSchemaTooLarge {
+			t.Errorf("%.30s: %v, not schema-too-large", pattern, err)
+		}
+	}
+}

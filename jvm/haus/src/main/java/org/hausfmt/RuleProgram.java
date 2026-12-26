@@ -211,6 +211,7 @@ final class RuleProgram {
         continue;
       }
       Node n = f.e.nodes().get(f.next);
+      functions.meter.step(RuleKinds.turns(n));
       if (n.op != Op.CALL) {
         f.done[f.next++] = node(n, f, root.pos());
         continue;
@@ -461,6 +462,7 @@ final class RuleProgram {
 
   /** The condition whose result is {@code v} and whose operations are {@code needed}; {@code floats}: those named in it. */
   Condition condition(Val v, List<Val> needed, String message, List<Val> floats) {
+    functions.meter.step(1 + needed.size() + floats.size());
     List<Operation> run = new ArrayList<>();
     for (Val x : needed) {
       if (x.literal != null) {

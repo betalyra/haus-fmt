@@ -80,7 +80,7 @@ canonical form, hashing, `equals` and `compare` take any depth.
 - **Decoding.** `Decode.decode_value` gives a decoded tree (`Decoded.t`; OCaml
   has no code generator) or the first error. A value costs steps in proportion
   to its characters, whatever the schema; a meter ends a decode with
-  `step-budget` past what §15 allows (225 for each value, 65 for each
+  `step-budget` past what §15 allows (101 for each value, 65 for each
   character, 1024 once).
 - **Checking.** `Decode.read_text` checks a text with every error or only the
   first, and with hints; `Decode.read_stream` does the same for a stream in

@@ -368,16 +368,16 @@ struct RuleCostTests {
     /// The meter (core §15, "The cost of decoding"): the dearest value for
     /// what it allows is within it, and the allowance is as in the text.
     @Test func theMeter() throws {
-        #expect(Meter.allowed(1) == 1024 + 225 + 65)
+        #expect(Meter.allowed(1) == 1024 + 101 + 65)
         // T, its record, the bytes, the array, Some and the string.
         let sixValues = try Meter.allowed(parse(#"T { ab: x"00ff", c: [Some("é")] }"#))
-        #expect(sixValues == 1024 + 6 * 225 + 65 * (1 + 2 + 4 + 1 + 4 + 2))
+        #expect(sixValues == 1024 + 6 * 101 + 65 * (1 + 2 + 4 + 1 + 4 + 2))
         var meter = Meter("abc")
-        let most: Int64 = 1024 + 225 + 3 * 65
+        let most: Int64 = 1024 + 101 + 3 * 65
         let (within, over) = (meter.count(most), meter.count(1))
         #expect(within == nil && over == most)
-        // 32 Secrets around each item, and a rule of 96 operations on it.
-        let secrets = (0..<32).reduce("T") { t, _ in "Secret (\(t))" }
+        // 4 Secrets around each item, and a rule of 96 operations on it.
+        let secrets = (0..<4).reduce("T") { t, _ in "Secret (\(t))" }
         let schema = try HausSchema(
             parsing: """
                 type T = closed < T String >

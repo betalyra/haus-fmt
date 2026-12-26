@@ -234,7 +234,7 @@ extension HausError {
         ///
         /// Reported at (informative): The reference on the cycle that passes the parameter in a bigger type.
         case growingRecursion = "growing-recursion"
-        /// `type-too-deep`: Type expressions are nested more than 128 levels deep as they are written, or more than 128 `Secret`s stand directly inside each other, through names too (§14).
+        /// `type-too-deep`: Type expressions are nested more than 128 levels deep as they are written, or more than 4 `Secret`s stand directly inside each other, through names too (§14).
         ///
         /// Reported at (informative): The bracket that opens the first level too deep; for `Secret`s, the definition.
         case typeTooDeep = "type-too-deep"
@@ -410,9 +410,9 @@ extension HausError {
         ///
         /// Reported at: `$`: the value given to the writer, the canonical form or the hash; `$[i]` for the i-th value of a stream written, or of `hashAll`, also when there is one value (`$[0]`). From `equals` or `compare`: `$`, and the message says which operand.
         case valueChanged = "value-changed"
-        /// `step-budget`: Decoding or encoding took more steps than any schema that loads can need for the input, 225 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself.
+        /// `step-budget`: Decoding or encoding took more steps than any schema that loads can need for the input, 101 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Or loading a schema took more steps than its text and its load cost allow (§14): a mistake in the binding.
         ///
-        /// Reported at: `$`: the whole decode or encode.
+        /// Reported at: `$`: the whole decode or encode; for a schema, where loading stopped.
         case stepBudget = "step-budget"
         /// `json-syntax`: Text that isn't JSON (RFC 8259): a missing comma or colon, an unquoted name, a trailing comma, a comment, text after the value. Also an empty line in JSON Lines, or a byte order mark at the start of a line after the first. A string that isn't closed, and a bad escape, have the codes of haus text: `unterminated-string`, `invalid-escape`, `invalid-unicode-escape`.
         ///

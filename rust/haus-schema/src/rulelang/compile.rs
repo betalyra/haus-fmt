@@ -12,13 +12,13 @@
 //! of it, so nothing here recurses.
 
 use super::expr::{Calls, Code, Exprs, Functions, Interval, Kind, Number, Reads, Scope, Slot, Source, Value};
-use super::pattern::{Expansion, accepts_only_tags};
+use super::pattern::{Expansion, Refused, accepts_only_tags};
 use super::syntax::{
     Ast, B, Builtin, CharsItem, Clause, Cond, Definition, E, Expr, Name, P, Pat, Rule, Sub, Test as Written,
     pat_children,
 };
 use super::{R, invalid, too_large};
-use crate::cost::Cost;
+use crate::cost::Budget;
 use crate::graph::{Graph, Kind as Node, Member, Wrap};
 use crate::resolve::Schema;
 use crate::types::{Builtin as Prelude, InstanceId};
@@ -115,8 +115,9 @@ impl Steps {
     /// Adds up the steps of every rule that reads each argument of `c`, from
     /// its own type's outwards, once all of them are loaded (§8.1): over
     /// [`MAX_STEPS`], `rule-too-large` at the clause.
-    pub(crate) fn sum(&self, c: &mut Certificate) -> R<()> {
+    pub(crate) fn sum(&self, c: &mut Certificate, budget: &Budget) -> R<()> {
         for a in &mut c.arguments {
+            budget.step(1 + a.through.len()).map_err(|over| over.at(a.pos))?;
             let inside = |(k, &def): (usize, &u32)| self.0.get(&(def, a.path[k + 1..].into())).copied().unwrap_or(0);
             a.steps = a.own.saturating_add(a.through.iter().enumerate().map(inside).sum());
             if a.steps > MAX_STEPS {
@@ -228,8 +229,9 @@ impl Facts {
         Facts { nullable: true, longest: empty, bound: empty, ..self.within() }
     }
 
+    /// `p*0` counts like `p*1`: what it repeats is written, though it reads nothing.
     fn repeated(self, least: u64, most: Option<u64>) -> Facts {
-        let copies = most.unwrap_or(least.saturating_add(1));
+        let copies = most.unwrap_or(least.saturating_add(1)).max(1);
         // An option for each of the last copies, or a star around the last one; and the sequence.
         let around = most.map_or(1, |m| m.saturating_sub(least)).saturating_add(1);
         let empty = self.longest.filter(|&n| n == 0);
@@ -397,7 +399,9 @@ pub(crate) struct Loader<'a> {
     graph: &'a Graph,
     /// Decodes the examples, with no rule.
     schema: &'a Schema,
-    cost: &'a mut Cost,
+    budget: &'a Budget,
+    /// The file is a standard module, with a budget of their own.
+    standard: bool,
     steps: &'a mut Steps,
     exprs: Exprs<'a>,
     names: HashMap<&'a str, Defined>,
@@ -415,16 +419,18 @@ impl<'a> Loader<'a> {
         ast: &'a Ast,
         graph: &'a Graph,
         schema: &'a Schema,
-        cost: &'a mut Cost,
+        budget: &'a Budget,
+        standard: bool,
         steps: &'a mut Steps,
     ) -> Loader<'a> {
         Loader {
             ast,
             graph,
             schema,
-            cost,
+            budget,
+            standard,
             steps,
-            exprs: Exprs::new(ast),
+            exprs: Exprs::new(ast, budget),
             names: HashMap::new(),
             functions: HashMap::new(),
             patterns: vec![],
@@ -472,8 +478,17 @@ impl<'a> Loader<'a> {
         }
     }
 
-    fn pay(&mut self, entries: u64, pairs: u64, pos: usize) -> R<()> {
-        self.cost.add(entries, pairs).map_err(|over| over.at(pos))
+    fn pay(&self, entries: u64, pairs: u64, pos: usize) -> R<()> {
+        self.budget.pay(self.standard, entries, pairs).map_err(|over| over.at(pos))
+    }
+
+    /// The entries paid so far.
+    fn entries(&self) -> u64 {
+        self.budget.paid(self.standard).entries
+    }
+
+    fn step(&self, n: usize, pos: usize) -> R<()> {
+        self.budget.step(n).map_err(|over| over.at(pos))
     }
 
     /// The number of a class.
@@ -491,6 +506,7 @@ impl<'a> Loader<'a> {
 
     fn chars(&mut self, name: &'a Name, items: &[CharsItem], pos: usize) -> R<()> {
         self.taken(name)?;
+        self.step(items.len(), pos)?;
         let mut parts: Vec<Vec<(u32, u32)>> = vec![];
         let mut sets = vec![];
         let mut runs = 0u64;
@@ -516,6 +532,7 @@ impl<'a> Loader<'a> {
             parts.push(own);
         }
         self.pay(runs, 0, pos)?;
+        self.step(runs as usize, pos)?;
         parts.extend(sets.iter().map(|&class| self.classes[class as usize].runs().to_vec()));
         let class = Class::new(parts.concat());
         let digits = class.runs().iter().all(|&(lo, hi)| 48 <= lo && hi <= 57);
@@ -534,6 +551,7 @@ impl<'a> Loader<'a> {
         let tree = ast.pat_tree(root);
         let first = *tree.start();
         let count = (root - first + 1) as usize;
+        self.step(count, pos)?;
         // From the whole to its parts: what stands in a repetition, and in an option or alternative.
         let (mut repeated, mut maybe) = (vec![false; count], vec![false; count]);
         for id in tree.clone().rev() {
@@ -645,7 +663,7 @@ impl<'a> Loader<'a> {
         }
         let Facts { nodes, positions, runs, entries, .. } = *facts;
         self.pay(nodes.saturating_add(entries), positions.saturating_mul(positions.saturating_add(runs)), pos)?;
-        let before = self.cost.entries;
+        let before = self.entries();
         let mut ranges = vec![];
         for c in captures {
             let Some(ends) = c.range else {
@@ -656,8 +674,8 @@ impl<'a> Loader<'a> {
             for (end, (e, nodes)) in range.iter_mut().zip(ends) {
                 self.pay(nodes, 0, pos)?;
                 let mut code = Code::default();
-                let cost = &mut *self.cost;
-                let value = self.exprs.value(&mut code, &mut Calls::new(), e, &[], pos, |n| cost.add(n, 0))?;
+                let pay = |n| self.budget.pay(self.standard, n, 0);
+                let value = self.exprs.value(&mut code, &mut Calls::new(), e, &[], pos, pay)?;
                 *unfit = unfit.take().or(code.unfit);
                 if let Some(Operand::Int(n)) = self.exprs.builder.constant(code.ops, value.operand) {
                     *end = n.into();
@@ -668,11 +686,11 @@ impl<'a> Loader<'a> {
             }
             ranges.push(Some((range[0], range[1])));
         }
-        Ok((ranges, self.cost.entries - before))
+        Ok((ranges, self.entries() - before))
     }
 
     /// The expansion of a pattern (§5.5), its cost paid before; `ranges` are those of its captures.
-    fn expand(&mut self, root: P, ranges: &[Option<Interval>]) -> Expanded {
+    fn expand(&mut self, root: P, ranges: &[Option<Interval>], pos: usize) -> R<Expanded> {
         let ast = self.ast;
         let tree = ast.pat_tree(root);
         let first = *tree.start();
@@ -680,11 +698,13 @@ impl<'a> Loader<'a> {
         let mut starts: Vec<usize> = Vec::with_capacity((root - first + 1) as usize);
         let mut out = Expanded::default();
         for id in tree {
+            self.step(1, pos)?;
             let start = |p: &P| starts[(*p - first) as usize];
             let x = &mut out.pattern;
             let here = x.end();
             starts.push(match ast.pat(id) {
                 Pat::Lit(cs) => {
+                    self.step(cs.len(), pos)?;
                     for &c in cs {
                         let class = self.class(Class::new(vec![(c as u32, c as u32)]));
                         x.class(class);
@@ -707,6 +727,7 @@ impl<'a> Loader<'a> {
                         Defined::Pattern(p) => {
                             let shift = x.slots();
                             let named = &self.patterns[p as usize].expanded;
+                            self.step(named.pattern.end(), pos)?;
                             x.append(&named.pattern);
                             out.marks.extend(named.marks.iter().map(|m| match *m {
                                 Mark::Conditions { pattern, first } => {
@@ -737,7 +758,7 @@ impl<'a> Loader<'a> {
                     start(p)
                 }
                 Pat::Rep { body, least, most, .. } => {
-                    x.repeat(start(body), *least, *most);
+                    x.repeat(start(body), *least, *most, self.budget).map_err(|over| over.at(pos))?;
                     start(body)
                 }
                 Pat::Cap { body, .. } => {
@@ -748,14 +769,17 @@ impl<'a> Loader<'a> {
                 }
             });
         }
-        out
+        Ok(out)
     }
 
     /// Step 5 of a use: its automaton and width. One of two readings is `rule-invalid`.
     fn automaton(&self, x: &Expanded, tagged: bool, what: &str, pos: usize) -> R<(Automaton, u32)> {
-        x.pattern
-            .automaton(&self.classes, tagged)
-            .or_else(|text| invalid(pos, format!("{what} is ambiguous: \"{}\" has two readings", quote(&text))))
+        x.pattern.automaton(&self.classes, tagged, self.budget).or_else(|refused| match refused {
+            Refused::Ambiguous(text) => {
+                invalid(pos, format!("{what} is ambiguous: \"{}\" has two readings", quote(&text)))
+            }
+            Refused::Over(over) => Err(over.at(pos)),
+        })
     }
 
     /// The named pattern that `p` is and nothing more, if it has no slot.
@@ -818,23 +842,23 @@ impl<'a> Loader<'a> {
         }
         let mut unfit = None;
         let (ranges, own) = self.size(&facts, &captures, pos, &mut unfit)?;
-        let before = self.cost.entries;
+        let before = self.entries();
         let mut code = Code::default();
         let mut calls = Calls::new();
         let values: Vec<Value> = (0..).zip(&ranges).map(|(i, range)| capture(i, *range, None)).collect();
         for (c, nodes) in conditions.iter().zip(nodes) {
             self.pay(nodes, 0, c.pos)?;
             let Written::Expr(e) = c.test else { continue };
-            let cost = &mut *self.cost;
-            self.exprs.value(&mut code, &mut calls, e, &values, c.pos, |n| cost.add(n, 0))?;
+            let pay = |n| self.budget.pay(self.standard, n, 0);
+            self.exprs.value(&mut code, &mut calls, e, &values, c.pos, pay)?;
         }
-        let entries = self.cost.entries - before + own;
+        let entries = self.entries() - before + own;
         // 4. Intervals.
         if let Some((at, reason)) = unfit.or(code.unfit) {
             return invalid(at, reason);
         }
         // 5. Ambiguity.
-        let mut expanded = self.expand(body, &ranges);
+        let mut expanded = self.expand(body, &ranges, pos)?;
         let what = format!("the pattern {}", quote(&name.text));
         let plain = expanded.pattern.slots() == 0;
         let automaton = self.automaton(&expanded, false, &what, pos)?;
@@ -906,6 +930,7 @@ impl<'a> Loader<'a> {
             return too_large(pos, format!("{reason}, more than {MAX_STEPS} ({READING})"));
         }
         // 6. Examples: each a value of the type's shape (§4.4); not run.
+        self.step(rule.examples.len(), rule.pos)?;
         for x in &rule.examples {
             if let Err(why) = self.schema.decode_shape(InstanceId(d), &x.value) {
                 let name = quote(&self.graph.def(d).name);
@@ -943,6 +968,7 @@ impl<'a> Loader<'a> {
             }
         }
         // The cases written in the variant itself.
+        self.step(self.graph.members(def.root).len() + rule.clauses.len(), rule.pos)?;
         let mut cases: HashMap<&str, &[u32]> = HashMap::new();
         for m in self.graph.members(def.root) {
             if let Member::Case { tag, args, .. } = m {
@@ -987,6 +1013,7 @@ impl<'a> Loader<'a> {
                 return invalid(pos, reason);
             }
             let Some(sub) = binder.subs.get(i) else { continue };
+            self.step(1, pos)?;
             stack.push((b, args, of, i + 1));
             let index = i as u32;
             match sub {
@@ -1160,7 +1187,7 @@ impl<'a> Loader<'a> {
                     let kept = self.alone(*pattern);
                     let expanded = match kept {
                         Some(_) => Expanded::default(),
-                        None => self.expand(*pattern, &ranges),
+                        None => self.expand(*pattern, &ranges, *at)?,
                     };
                     for (&slot, range) in expanded.captures.iter().zip(&ranges) {
                         values.push(capture(c.captures.len() as u32, *range, Some(*arg)));
@@ -1172,8 +1199,8 @@ impl<'a> Loader<'a> {
                 }
                 Checked::Expr { e, nodes, nan } => {
                     self.pay(*nodes, 0, *at)?;
-                    let cost = &mut *self.cost;
-                    let value = self.exprs.value(&mut c.code, &mut calls, *e, &values, *at, |n| cost.add(n, 0))?;
+                    let pay = |n| self.budget.pay(self.standard, n, 0);
+                    let value = self.exprs.value(&mut c.code, &mut calls, *e, &values, *at, pay)?;
                     let needed = c.code.need(value.operand, &mut c.steps);
                     c.count(needed.saturating_add(nan.len() as u64))?;
                     c.conditions.push(Sized::Expr(value.operand, nan.clone()));
@@ -1190,6 +1217,7 @@ impl<'a> Loader<'a> {
     /// the use's, paid before.
     fn checks(&self, marks: &[Mark], run: u32, arg: u32, c: &mut Compiling, pos: usize) -> R<Vec<Check>> {
         let mut out = vec![];
+        self.step(marks.len(), pos)?;
         for (mark, slot) in marks.iter().zip(0..) {
             match *mark {
                 Mark::Text => {}
@@ -1197,6 +1225,7 @@ impl<'a> Loader<'a> {
                 Mark::Integer((lo, hi)) => out.push(Check::Range { slot, lo: clamp(lo), hi: clamp(hi) }),
                 Mark::Conditions { pattern, first } => {
                     let named = &self.patterns[pattern as usize];
+                    self.step(named.expanded.captures.len() + named.conditions.len(), pos)?;
                     let mut values = vec![];
                     for &own in &named.expanded.captures {
                         let range = match named.expanded.marks[own as usize] {
@@ -1234,6 +1263,8 @@ impl<'a> Loader<'a> {
         out: &mut TypeRule,
         certificate: &mut Certificate,
     ) -> R<u64> {
+        // The operations found are gone through again to choose those that are needed.
+        self.step(c.code.ops.len() + c.captures.len() + c.conditions.len(), c.pos)?;
         let mut steps = c.steps;
         // One with the result of a condition before it holds where that one
         // did: it is left out, so that a clause takes its operations and no
@@ -1243,7 +1274,11 @@ impl<'a> Loader<'a> {
             conditions.push(match (sized, checked) {
                 (Sized::Is { arg, expanded, kept, checks, bound }, Checked::Is { facts, .. }) => {
                     let (automaton, width) = match kept {
-                        Some(kept) => (*kept).clone(),
+                        Some(kept) => {
+                            let targets = kept.0.follows.iter().map(|f| f.targets.len()).sum::<usize>();
+                            self.step(kept.0.reads.len() + targets, *pos)?;
+                            (*kept).clone()
+                        }
                         None => self.automaton(&expanded, expanded.pattern.slots() > 0, "the pattern", *pos)?,
                     };
                     if matches!(clause, Clause::Tag { .. }) && !accepts_only_tags(&automaton) {

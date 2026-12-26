@@ -127,6 +127,9 @@ final class SchemaGraph {
     /// What a record or variant has after its spreads.
     struct Shape {
         var members = 0
+        /// Its fields, cases and spreads, among ``SchemaGraph/members``, but
+        /// for spreads that copy nothing: no instance looks at those again.
+        var own: Range<Int32> = 0..<0
         /// Its first field that schema-based JSON has another use for (spec §16.3).
         var reserved: Int32 = -1
     }
@@ -140,6 +143,7 @@ final class SchemaGraph {
 
     let units: [Unit]
     let leave: Unresolved
+    let cost: LoadCost
     let names = SchemaNames()
     /// The number of the first definition of each file.
     private(set) var firstOf: [Int] = []
@@ -160,9 +164,10 @@ final class SchemaGraph {
 
     /// Reads the types of the files, with every rule of spec §14 that needs
     /// no instance checked.
-    init(_ units: [Unit], leaving leave: Unresolved = Unresolved()) throws(LoadFailure) {
+    init(_ units: [Unit], leaving leave: Unresolved = Unresolved(), _ cost: LoadCost) throws(LoadFailure) {
         self.units = units
         self.leave = leave
+        self.cost = cost
         for (u, unit) in units.enumerated() {
             firstOf.append(defs.count)
             for (place, source) in unit.file.types.enumerated() {
@@ -187,6 +192,11 @@ final class SchemaGraph {
     /// A mistake about a definition as a whole.
     func fail(_ d: Int32, _ code: HausError.Code, _ message: String) -> LoadFailure {
         fail(d, Int32(defs[Int(d)].source.pos), code, message)
+    }
+
+    /// Counts turns of the loops that make the types, at the definition `d`.
+    func step(_ turns: Int, _ d: Int32) throws(LoadFailure) {
+        guard cost.step(turns) else { throw fail(d, .stepBudget, tooManySteps) }
     }
 
     func name(_ d: Int32) -> String { quoteForMessage(defs[Int(d)].source.name) }
@@ -215,6 +225,7 @@ final class SchemaGraph {
         }
         defs[Int(d)].root = root
         defs[Int(d)].nodes = first..<Int32(nodes.count)
+        try step(nodes.count - Int(first), d)
     }
 
     private func add(_ node: Node) -> Int32 {
@@ -431,6 +442,7 @@ final class SchemaGraph {
             state[start] = .busy
             while let n = stack.last {
                 let node = nodes[Int(n)]
+                try step(1, node.def)
                 var end = End(node: n)
                 var needed: Int32?  // the node it needs first
                 switch node.kind {
@@ -505,6 +517,7 @@ final class SchemaGraph {
         var edges = [[Int32]](repeating: [], count: defs.count)
         for d in defs.indices where !defs[d].nodes.isEmpty {
             for n in defs[d].nodes {
+                try step(1 + nodes[Int(n)].members.count, Int32(d))
                 for m in nodes[Int(n)].members {
                     if case .spread(let of) = members[Int(m)].kind { edges[d].append(of) }
                 }
@@ -519,6 +532,7 @@ final class SchemaGraph {
                 n = arguments[Int(nodes[Int(n)].args.lowerBound + p)]
             }
         }
+        if !defs.isEmpty { try step(edges.reduce(edges.count) { $0 + $1.count }, 0) }
         let component = components(edges)
         var size = [Int32](repeating: 0, count: defs.count)
         for c in component { size[Int(c)] += 1 }
@@ -533,6 +547,8 @@ final class SchemaGraph {
         return order
     }
 
+    private func range(_ r: Range<Int32>) -> Range<Int> { Int(r.lowerBound)..<Int(r.upperBound) }
+
     /// Counts the members of each record and variant after its spreads, and
     /// the entries of each definition.
     private func countMembers() throws(LoadFailure) {
@@ -541,7 +557,10 @@ final class SchemaGraph {
             var entries = defs[Int(d)].nodes.count
             for n in defs[Int(d)].nodes where !nodes[Int(n)].members.isEmpty {
                 let node = nodes[Int(n)]
+                try step(1 + node.members.count, d)
                 var shape = Shape()
+                var own: [Member] = []
+                var idle: [Member] = []  // spreads that copy nothing
                 for i in node.members {
                     let m = members[Int(i)]
                     var reserved: Int32 = -1
@@ -556,14 +575,21 @@ final class SchemaGraph {
                         }
                         shape.members = satAdd(shape.members, shapes[Int(end)].members)
                         reserved = shapes[Int(end)].reserved
+                        if shapes[Int(end)].members == 0 {
+                            idle.append(m)
+                            continue
+                        }
                     case .field:
                         shape.members = satAdd(shape.members, 1)
                         if SchemaNames.reserved.contains(m.name) { reserved = m.name }
                     case .tag:
                         shape.members = satAdd(shape.members, 1)
                     }
+                    own.append(m)
                     if shape.reserved < 0 { shape.reserved = reserved }
                 }
+                shape.own = node.members.lowerBound..<(node.members.lowerBound + Int32(own.count))
+                if !idle.isEmpty { members.replaceSubrange(range(node.members), with: own + idle) }
                 shapes[Int(n)] = shape
                 entries = satAdd(entries, shape.members)
             }

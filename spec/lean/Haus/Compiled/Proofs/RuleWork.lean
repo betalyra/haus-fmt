@@ -359,18 +359,9 @@ structure IsSmall (n : Nat) (e : Exp) (body : Array RNode) (w : Nat) : Prop wher
   pos : 1 ≤ stepsOf body
   small : stepsOf body ≤ 300 * w
 
-/-- **Names resolved**: at most a constant for each node, argument and literal written, and the logarithm of sorting its sets. -/
-theorem resolveExp_costs {sc : Scope} (hsc : ∀ (f : String) i, sc.fns.get? f = some i → i < n) (e : Exp) (u o : Nat) {L : Nat} (hL : ∀ x ∈ e, SetsWithin L x) :
-    Costs n (resolveExp sc e u o) (e.weight * (L + 2)) fun r => IsSmall n e r.1 r.2 := by
-  unfold resolveExp
-  refine ((resolveNodes_costs hsc e u o e.toList 0 (Array.mkEmpty e.size) 0 (fun x hx => hL x (Array.mem_toList_iff.mp hx)) ⟨by simp [stepsOf], fun r hr => absurd hr (by simp)⟩).bind (m := 0) fun r hr => ?_).le (Nat.le_refl _)
-  obtain ⟨body, w⟩ := r
-  dsimp only at hr ⊢
-  refine .ite (fun hb => ?_) fun _ => .throw
-  simp only [Bool.and_eq_true, decide_eq_true_eq, bodySteps_eq, stepsPerNode] at hb
-  refine .pure ⟨⟨by have := hr.steps; rw [Nat.zero_add] at this; exact this, hr.calls⟩, ?_, hb.2⟩
+theorem bodyOk_steps {body : Array RNode} (hb : bodyOk body = true) : 1 ≤ stepsOf body := by
   have h0 : 0 < body.size := by
-    have := hb.1
+    have := hb
     unfold bodyOk at this
     simp only [Bool.and_eq_true, decide_eq_true_eq] at this
     exact this.1.1.1.1
@@ -385,6 +376,17 @@ theorem resolveExp_costs {sc : Scope} (hsc : ∀ (f : String) i, sc.fns.get? f =
       simp only [List.map_cons, List.sum_cons]
       have := r.steps_pos; omega
   exact h2 _ h1
+
+/-- **Names resolved**: at most a constant for each node, argument and literal written, and the logarithm of sorting its sets. -/
+theorem resolveExp_costs {sc : Scope} (hsc : ∀ (f : String) i, sc.fns.get? f = some i → i < n) (e : Exp) (u o : Nat) {L : Nat} (hL : ∀ x ∈ e, SetsWithin L x) :
+    Costs n (resolveExp sc e u o) (e.weight * (L + 2)) fun r => IsSmall n e r.1 r.2 := by
+  unfold resolveExp
+  refine ((resolveNodes_costs hsc e u o e.toList 0 (Array.mkEmpty e.size) 0 (fun x hx => hL x (Array.mem_toList_iff.mp hx)) ⟨by simp [stepsOf], fun r hr => absurd hr (by simp)⟩).bind (m := 0) fun r hr => ?_).le (Nat.le_refl _)
+  obtain ⟨body, w⟩ := r
+  dsimp only at hr ⊢
+  refine .ite (fun hb => ?_) fun _ => .throw
+  simp only [Bool.and_eq_true, decide_eq_true_eq, bodySteps_eq, stepsPerNode] at hb
+  exact .pure ⟨⟨by have := hr.steps; rw [Nat.zero_add] at this; exact this, hr.calls⟩, bodyOk_steps hb.1, hb.2⟩
 
 /-! ## Functions -/
 

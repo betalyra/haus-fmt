@@ -18,7 +18,7 @@ import { numberLiteral, type Literal, type TextLiteral } from "./literal.js"
 
 /** A load check's error (rules.md §8.3): the place is the caller's, the definition being checked. */
 export class RuleError extends Error {
-  constructor(readonly code: "rule-invalid" | "rule-too-large" | "rule-example" | "schema-too-large", message: string) {
+  constructor(readonly code: "rule-invalid" | "rule-too-large" | "rule-example" | "schema-too-large" | "step-budget", message: string) {
     super(message)
   }
 }

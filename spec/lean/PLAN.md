@@ -534,11 +534,17 @@ about the function that runs:
      the parser). The bounds above hold whether it is or not.
    - the steps the parser itself takes: `work` starts after it.
 
-   Found by going through the loops, and fixed: a pattern under `*0` counts
+   **Everything written counts** ✅ (`Proofs/Once.lean`,
+   `Proofs/OnceTypes.lean`): each node of a pattern (`written_le`) and of a
+   condition (`resolveExp_count`), each type expression, field and case
+   (`compileTypes_once`); and the core built for a use is at most a constant
+   times what is charged for it (`coreSize_le`).
+
+   Found by going through the loops, and fixed: a pattern under `*0` counted
    nothing but was built all the same, so `("a"*0..99999999999)*0`, 25
    characters at next to no cost, didn't end, and `n` uses `big*0` after a
-   capture copied `big` `n` times (only what the whole needs is built now);
-   the length bounds of a clause
+   capture copied `big` `n` times (`p*0` counts like `p*1` now, `rules.md`
+   §7.3); the length bounds of a clause
    were looked up in all its conditions for each `is`; the fuel of `kindOf`
    summed over all functions for each condition; `uninhabited` went through
    the arguments of every copy of a case, so a variant with one case of `k`
@@ -567,7 +573,7 @@ about the function that runs:
 5. **C5, check** ✅ (`Compiled/Proofs/Binding.lean`, `Cost.lean`,
    `Budget.lean`, `Met.lean`, `Checking.lean`). `Schema.decode_within`: for
    every schema that `loadUnits` accepts, each type and each value, no
-   `step-budget`, and `steps ≤ 225 · values + 65 · characters` of the input,
+   `step-budget`, and `steps ≤ 101 · values + 65 · characters` of the input,
    with no allowance. The parts: `chars_le` (whose characters a value has),
    `patClause_weigh` and `rootsChars_le` (the steps for each character),
    `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths

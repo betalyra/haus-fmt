@@ -59,6 +59,17 @@ final class RuleKinds {
   }
 
   private final Map<String, Function> functions = new HashMap<>();
+  /** Counts the steps of loading. */
+  final LoadMeter meter;
+
+  RuleKinds(LoadMeter meter) {
+    this.meter = meter;
+  }
+
+  /** How many operands, arguments or elements a pass over a node goes through, and the node. */
+  static int turns(Node n) {
+    return 1 + n.kids.length + (n.literals == null ? 0 : n.literals.size());
+  }
 
   static Fail invalid(int pos, String msg) {
     return new Fail(pos, ErrorCode.RULE_INVALID, msg);
@@ -67,6 +78,7 @@ final class RuleKinds {
   /** Adds a function whose name is new: its parameters, and its body, checked as far as it goes without a call. */
   void define(RuleAst.FnDef d) {
     Set<String> params = new HashSet<>();
+    meter.step(d.params().size() + d.body().nodes().size());
     for (int i = 0; i < d.params().size(); i++) {
       if (!params.add(d.params().get(i))) {
         throw invalid(d.paramPos().get(i), "parameter " + SchemaText.quote(d.params().get(i)) + " appears twice");
@@ -176,6 +188,7 @@ final class RuleKinds {
         continue;
       }
       Node n = f.e.nodes().get(f.next);
+      meter.step(turns(n));
       if (n.op != Op.CALL) {
         f.kinds[f.next++] = kind(n, f);
         continue;

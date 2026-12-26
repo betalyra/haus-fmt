@@ -10,7 +10,7 @@
 //! argument is looked up among those there are, by the numbers of its parts.
 
 use crate::cost::Budget;
-use crate::graph::{End, Graph, Kind, Member, Wrap, Wrong, components};
+use crate::graph::{End, Graph, Kind, Member, Wrap, Wrong, components, size};
 use crate::quote;
 use crate::types::{Builtin, Case, Field, Instance, InstanceId, Payload, Record, Type, TypeId, Variant};
 use haus::ErrorCode as Code;
@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// So many `Secret`s may stand directly around one another (spec §14).
-const MAX_SECRETS: u32 = 128;
+const MAX_SECRETS: u32 = 4;
 
 /// The types and instances of a schema, by their numbers. The instance of
 /// the definition with the number `d` is the `d`-th: its type if it has no
@@ -74,13 +74,13 @@ struct Maker<'a> {
 /// The types of the schema `graph`, whose definitions come in the order
 /// `order`. Every definition pays for its entries before anything is made,
 /// and every instance before it is.
-pub(crate) fn types(graph: &Graph, order: &[u32], budget: &mut Budget) -> R<Types> {
+pub(crate) fn types(graph: &Graph, order: &[u32], budget: &Budget) -> R<Types> {
     for (d, def) in graph.defs.iter().enumerate() {
         pay(graph, d as u32, d as u32, def.pos, budget)?;
     }
     let mut m = Maker {
         graph,
-        facts: Facts::new(graph),
+        facts: Facts::new(graph, budget)?,
         out: Types::default(),
         made: vec![],
         applied: HashMap::new(),
@@ -114,13 +114,13 @@ pub(crate) fn types(graph: &Graph, order: &[u32], budget: &mut Budget) -> R<Type
 }
 
 /// The entries of the definition `d`, paid in `at` at `pos`.
-fn pay(graph: &Graph, d: u32, at: u32, pos: usize, budget: &mut Budget) -> R<()> {
+fn pay(graph: &Graph, d: u32, at: u32, pos: usize, budget: &Budget) -> R<()> {
     let def = graph.def(d);
-    budget.of(def.standard).add(def.size, 0).map_err(|over| graph.wrong(at, pos, Code::SchemaTooLarge, over.reason()))
+    budget.pay(def.standard, def.size, 0).map_err(|over| graph.over(at, pos, over))
 }
 
 impl Facts {
-    fn new(graph: &Graph) -> Facts {
+    fn new(graph: &Graph, budget: &Budget) -> R<Facts> {
         let count = graph.nodes.len();
         let mut in_argument = vec![false; count];
         // From the whole to its parts, which come before it.
@@ -142,12 +142,13 @@ impl Facts {
             first.push(graph.inside(n).map(|k| first[k as usize]).min().unwrap_or(n));
             let shape = matches!(graph.node(n).kind, Kind::Record { .. } | Kind::Variant { .. });
             if shape && in_argument[n as usize] && !graph.def(graph.node(n).def).params.is_empty() {
+                graph.step(graph.node(n).def, (n - first[n as usize]) as usize, budget)?;
                 let params = (first[n as usize]..n)
                     .filter_map(|k| if let Kind::Param(p) = graph.node(k).kind { Some(p) } else { None });
                 occurs[n as usize] = params.filter(|&p| last_in.insert(p, n) != Some(n)).collect();
             }
         }
-        Facts { in_argument, occurs }
+        Ok(Facts { in_argument, occurs })
     }
 }
 
@@ -178,7 +179,7 @@ impl Maker<'_> {
 
     /// The definition `d` applied to `args` in the definition `at`: the
     /// instance there is, or a new one, whose entries are paid first.
-    fn apply(&mut self, d: u32, args: Arc<[TypeId]>, at: u32, pos: usize, budget: &mut Budget) -> R<InstanceId> {
+    fn apply(&mut self, d: u32, args: Arc<[TypeId]>, at: u32, pos: usize, budget: &Budget) -> R<InstanceId> {
         if let Some(&id) = self.applied.get(&(d, args.clone())) {
             return Ok(id);
         }
@@ -200,7 +201,7 @@ impl Maker<'_> {
 
     /// Makes the body of the instance `id`: a type for each node of its
     /// definition, in order. The instances it applies are made later.
-    fn make(&mut self, id: InstanceId, budget: &mut Budget) -> R<()> {
+    fn make(&mut self, id: InstanceId, budget: &Budget) -> R<()> {
         if std::mem::replace(&mut self.made[id.index()], true) {
             return Ok(());
         }
@@ -210,10 +211,12 @@ impl Maker<'_> {
         let template = id.index() < graph.defs.len() && !def.params.is_empty();
         let base = def.nodes.start;
         let mut types: Vec<TypeId> = Vec::with_capacity(def.nodes.len());
+        graph.step(d, 1 + args.len(), budget)?;
         for n in def.nodes.clone() {
             let node = graph.node(n);
             let in_argument = self.facts.in_argument[n as usize];
             let part = |k: u32| types[(k - base) as usize];
+            graph.step(d, 1 + self.facts.occurs[n as usize].len(), budget)?;
             let ty = match &node.kind {
                 Kind::Param(p) => args[*p as usize],
                 &Kind::Builtin(b) => match self.builtins.get(&b) {
@@ -251,6 +254,7 @@ impl Maker<'_> {
                     self.out.instances[*callee as usize].refers
                 }
                 Kind::Named(callee, given) => {
+                    graph.step(d, given.len(), budget)?;
                     let given: Arc<[TypeId]> = given.iter().map(|&k| part(k)).collect();
                     match template {
                         true => {
@@ -271,6 +275,7 @@ impl Maker<'_> {
                     match term.as_ref().and_then(|t| self.terms.get(t)) {
                         Some(&ty) => ty,
                         None => {
+                            graph.step(d, self.turns(n), budget)?;
                             let shape = self.shape(n, d, part)?;
                             let ty = self.add(shape);
                             if let Some(term) = term {
@@ -312,6 +317,15 @@ impl Maker<'_> {
         Ok(())
     }
 
+    /// The members that making the record or variant at the node `n` goes
+    /// through: those written, those copied in, and the arguments of its cases.
+    fn turns(&self, n: u32) -> usize {
+        let args = |m: &Member| if let Member::Case { args, .. } = m { args.len() } else { 0 };
+        let written = self.graph.filled(n);
+        let copied = self.graph.shapes[n as usize].members as usize;
+        written.len() + copied + written.iter().map(args).sum::<usize>()
+    }
+
     /// The record or variant at the node `n`, its spreads copied in: `part`
     /// gives the types of the nodes in it. A key or tag that is there twice,
     /// also one copied in, is an error.
@@ -319,7 +333,7 @@ impl Maker<'_> {
         let graph = self.graph;
         self.shape += 1;
         let shape = self.shape;
-        let count = graph.shapes[n as usize].members as usize;
+        let (count, written) = (graph.shapes[n as usize].members as usize, graph.filled(n));
         // The spread types are made already: they come before in the order.
         let spread = |out: &Types, def: u32| {
             let head = out.instances[def as usize].head;
@@ -328,7 +342,7 @@ impl Maker<'_> {
         match graph.node(n).kind {
             Kind::Record { closed, .. } => {
                 let mut fields: Vec<Field> = Vec::with_capacity(count);
-                for m in graph.members(n) {
+                for m in written {
                     let (new, at) = match m {
                         Member::Field { sym, key, optional, ty, deprecated, pos } => {
                             let (sym, key, optional, ty) = (*sym, key.clone(), *optional, part(*ty));
@@ -355,7 +369,7 @@ impl Maker<'_> {
             }
             Kind::Variant { closed, .. } => {
                 let mut cases: Vec<Case> = Vec::with_capacity(count);
-                for m in graph.members(n) {
+                for m in written {
                     let (new, at) = match m {
                         Member::Case { sym, tag, args, deprecated, pos } => {
                             let payload = match args[..] {
@@ -390,10 +404,11 @@ impl Maker<'_> {
 
     /// Where the names of the instance `id` lead: each hop taken once,
     /// whatever chains it is in, and an instance on the way made if it isn't yet.
-    fn lead(&mut self, id: InstanceId, budget: &mut Budget) -> R<()> {
+    fn lead(&mut self, id: InstanceId, budget: &Budget) -> R<()> {
         let mut way = vec![];
         let mut at = id;
         let head = loop {
+            self.graph.step(self.out.instances[at.index()].def, 1, budget)?;
             self.make(at, budget)?;
             let instance = &self.out.instances[at.index()];
             if instance.head != at {
@@ -430,7 +445,7 @@ fn result(err: TypeId, ok: TypeId) -> Variant {
 /// A least fixed point: each type waits for as many others as it needs a
 /// value of, and has one when the last of them does. A payload that spreads
 /// copied is looked at once.
-pub(crate) fn uninhabited(graph: &Graph, t: &Types) -> Vec<u32> {
+pub(crate) fn uninhabited(graph: &Graph, t: &Types, budget: &Budget) -> R<Vec<u32>> {
     // The types, then a vertex for each payload, which needs a value of each argument.
     let mut waits: Vec<u32> = vec![1; t.types.len()];
     let mut waiting: Vec<Vec<u32>> = vec![vec![]; t.types.len()];
@@ -439,6 +454,12 @@ pub(crate) fn uninhabited(graph: &Graph, t: &Types) -> Vec<u32> {
     let mut payloads: HashMap<*const TypeId, u32> = HashMap::new();
     for (i, ty) in t.types.iter().enumerate() {
         let n = i as u32;
+        let members = match ty {
+            Type::Record(r) => r.fields.len(),
+            Type::Variant(v) => v.cases.len(),
+            _ => 0,
+        };
+        graph.step(0, 1 + members, budget)?;
         // What it needs a value of, and what else is in it.
         let (needs, others): (Vec<TypeId>, Vec<TypeId>) = match ty {
             Type::Ref(id) => (vec![t.instances[id.index()].body], vec![]),
@@ -490,6 +511,7 @@ pub(crate) fn uninhabited(graph: &Graph, t: &Types) -> Vec<u32> {
             _ => {}
         }
     }
+    graph.step(0, size(&waiting) + size(&leads), budget)?;
     let mut has = vec![false; waits.len()];
     while let Some(n) = have.pop() {
         if std::mem::replace(&mut has[n as usize], true) {
@@ -509,12 +531,12 @@ pub(crate) fn uninhabited(graph: &Graph, t: &Types) -> Vec<u32> {
         .map(|(_, x)| x)
         .collect();
     if empty.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     let component = components(&leads);
-    let mut size = vec![0u32; component.len()];
-    component.iter().for_each(|&c| size[c as usize] += 1);
+    let mut together = vec![0u32; component.len()];
+    component.iter().for_each(|&c| together[c as usize] += 1);
     let mut told = HashSet::new();
-    let back = |ty: TypeId| size[component[ty.index()] as usize] > 1 || leads[ty.index()].contains(&ty.0);
-    empty.iter().filter(|x| back(x.body) && told.insert(x.def)).map(|x| x.def).collect()
+    let back = |ty: TypeId| together[component[ty.index()] as usize] > 1 || leads[ty.index()].contains(&ty.0);
+    Ok(empty.iter().filter(|x| back(x.body) && told.insert(x.def)).map(|x| x.def).collect())
 }

@@ -4,6 +4,7 @@ takes the caller's stack, whatever its chains."""
 from __future__ import annotations
 
 import sys
+import tracemalloc
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -11,14 +12,17 @@ import pytest
 
 import haus
 from haus import Sources
+from haus._rulelang import LoadCost
 from haus._schema_file import compile_report
 from haus.schema import (
+    HausDecodeError,
     HausSchemaFileError,
     RecordPayload,
     RecordType,
     ResolvedModule,
     VariantType,
     compile_schema,
+    from_schema_file,
     parse_schema_file,
 )
 
@@ -246,3 +250,90 @@ def test_a_resolver_s_long_names_are_cut() -> None:
     with pytest.raises(HausSchemaFileError) as e:
         parse_schema_file(f"import {long} (T)", resolver=Resolver())
     assert len(e.value.reason) < 5000 and long[:200] in e.value.reason and long[:300] not in e.value.reason
+
+
+# ── the meter of loading (spec §14) ──
+
+
+def _ruled(condition: str, ok: str = "x", bad: str = "y") -> str:
+    return f'type T = closed < T String > by "b" where T(s): {condition} ok T("{ok}") bad T("{bad}")\n'
+
+
+def _many(n: int, part: Callable[[int], str], between: str = " ") -> str:
+    return between.join(map(part, range(n)))
+
+
+def _allows(steps: int) -> Callable[[LoadCost], int]:
+    return lambda _: steps
+
+
+METERED: dict[str, str] = {
+    "names": f"type A = {{ {_many(500, lambda i: f'f{i}: Int', ', ')} }}",
+    "spreads": f"type E = {{}} type A = {{ {'...E, ' * 500} }}",
+    "instances": f"type G a = {{ x: a, y: a }} {_many(100, lambda i: f'type A{i} = G B{i} type B{i} = Int')}",
+    "terms": "fn no(x) = 1 " + _ruled(f'no(len(s){" + 1" * 300}) == 1, s != "y"'),
+    "calls": "fn no(x) = 1 fn f(x) = x + 1 " + _ruled(f'no({_many(150, lambda i: f"f({i})", " + ")}) == 1, s != "y"'),
+    "character sets": "chars c = " + _many(200, lambda i: f'"{chr(0x4E00 + 2 * i)}"', " | ") + " type A = Int",
+    "named patterns": 'pattern p = {a: "x"} ' + _ruled("s is p" + ' ""' * 500),
+    "positions": _ruled('s is "x" "b"*0..300'),
+    "ambiguity": _ruled('s is digit* "1" digit*25', "1" * 26, ""),
+    "examples": _ruled('s != "y"') + ' ok T("x")' * 1000,
+}
+
+
+@pytest.mark.parametrize("name", METERED)
+def test_the_meter_counts(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With so few steps allowed, whatever the schema, a small one loads, and one with much of each part doesn't."""
+    compile_schema(METERED[name])
+    monkeypatch.setattr(LoadCost, "allowed", _allows(1000))
+    compile_schema("type E = {} type G a = { ...E, x: a } type A = G Int " + _ruled("s is lower*3, len(s) > 0", "abc"))
+    e = refused(METERED[name])
+    assert e.code == "step-budget" and "a mistake in the binding, please report it" in e.reason
+
+
+def test_the_meter_says_where_loading_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    file = parse_schema_file(METERED["names"])
+    monkeypatch.setattr(LoadCost, "allowed", _allows(400))
+    assert refused("type A = Int\n" + METERED["names"]).line == 2
+    assert refused("type A = Int\n\n" + METERED["positions"]).line == 3
+    with pytest.raises(HausSchemaFileError) as e:
+        from_schema_file(file)
+    assert e.value.code == "step-budget"
+
+
+def test_a_large_set_in_many_patterns_stays_within_the_meter() -> None:
+    runs = _many(1000, lambda i: f'"{chr(0x4E00 + 2 * i)}"', " | ")
+    compile_schema(f"chars c = {runs}\n" + _many(500, lambda i: f"pattern p{i} = c", "\n") + "\ntype T = Int")
+
+
+def test_captures_that_may_be_empty() -> None:
+    """Each edge crosses the captures between its ends, also many of them; its tags aren't written out for each edge."""
+
+    def parts(n: int) -> str:
+        return _many(n, lambda i: f'{{c{i}: "{chr(0x4E00 + 2 * i)}"?}} "{chr(0x4E01 + 2 * i)}"?')
+
+    t = compile_schema(_ruled(f's is {parts(40)}, c3 == "\u4e06", c4 == "", c39 == "\u4e4e"'))["T"]
+    for text in ("\u4e06\u4e4e", "\u4e01\u4e06\u4e07\u4e4d\u4e4e\u4e4f"):
+        assert t.parse(f'T("{text}")')
+    for text in ("\u4e06", "\u4e4e", "\u4e06\u4e08\u4e4e", "\u4e4e\u4e06"):
+        with pytest.raises(HausDecodeError):
+            t.parse(f'T("{text}")')
+    clauses = _many(20, lambda i: f" where C{i}(s): s is {parts(90)}", "\n")
+    cases = _many(20, lambda i: f"C{i} String", " | ")
+    tracemalloc.start()
+    compile_schema(f'type T = closed < {cases} > by "b"\n{clauses}\n ok C0("") bad C0("a")')
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert peak < 30_000_000
+
+
+def test_what_is_repeated_no_times_counts_before_it_is_made() -> None:
+    """rules.md §7.3: `p*0` counts like `p*1`."""
+    big = '("a"*255 "a"*255 "a"*255 "a"*255)*0 '
+    for pattern in ('("a"*0..99999999999)*0 "x"', f'("{"a" * 1_000_000}")*0 "x"', '"x" ' + big * 4000):
+        assert refused(_ruled("s is " + pattern)).code == "schema-too-large"
+    t = compile_schema(_ruled('s is ("a"*0..200)*0 "x"'))["T"]
+    assert t.parse('T("x")')
+    for text in ("", "a", "ax"):
+        with pytest.raises(HausDecodeError):
+            t.parse(f'T("{text}")')

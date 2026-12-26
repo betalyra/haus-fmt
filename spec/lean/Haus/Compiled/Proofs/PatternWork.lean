@@ -203,14 +203,15 @@ theorem buildPat_costs (env : Env) (p : Pat) (ranges : Array (Option (Int × Int
   exact go _ _ _ _ _
 
 /-- **The automaton of a use** is paid by its pairs. -/
-theorem autoOf_costs {B : Built} {p r : Nat} (h : B.core.sets.length = p) (u o : Nat) : Costs n (autoOf B u o) (4 * (p * (p + r)) + 1) := by
+theorem autoOf_costs {B : Built} {p r : Nat} (h : B.core.sets.length ≤ p) (u o : Nat) : Costs n (autoOf B u o) (4 * (p * (p + r)) + 1) := by
   unfold autoOf
   split
   · next x hx =>
     refine (Costs.tick_pure trivial).le ?_
     have hA : x.1 = B.core.auto := by obtain ⟨A, w⟩ := x; exact (patAuto_ok hx).1
-    have hs : x.1.size = p := by rw [hA, auto_size]; exact h
-    rw [hs]
+    have hs : x.1.size ≤ p := by rw [hA, auto_size]; exact h
+    refine Nat.le_trans (Nat.mul_le_mul (Nat.succ_le_succ hs) (Nat.succ_le_succ hs)) ?_
+    show (p + 1) * (p + 1) ≤ _
     have h1 : p * p ≤ p * (p + r) := Nat.mul_le_mul_left _ (Nat.le_add_right _ _)
     have h2 : p ≤ p * p := by cases p with
       | zero => exact Nat.le_refl _
@@ -298,7 +299,7 @@ theorem loadPat_costs {env : Env} {named : Array PTree} (hn : EnvOk env named) (
       refine ((buildPat_costs env body ranges _).known.bind (m := 4 * facts.back!.pairs + 1) fun B hB => ?_).le (by omega)
       obtain ⟨_, s3, t3, h3⟩ := hB
       obtain ⟨_, u2, u3, u4, _⟩ := use_counts hn h1 h2 h3
-      exact ((autoOf_costs (r := facts.back!.runs) (u4.trans u2.symm) env.unit off).bind (m := 0) fun _ _ => .pure trivial).le (Nat.le_refl _)
+      exact ((autoOf_costs (r := facts.back!.runs) (Nat.le_trans u4 (Nat.le_of_eq u2.symm)) env.unit off).bind (m := 0) fun _ _ => .pure trivial).le (Nat.le_refl _)
     split
     · exact .bad_bind
     · exact tail _

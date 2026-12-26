@@ -610,3 +610,77 @@ T 62 "b"
 00034 load ok
 00034 0 ok
 00034 1 no 6d
+
+=== rules what p*0 is written with counts, though it reads nothing: a huge count in it
+// p*0 counts like p*1 (rules.md §7.3): nothing of it may be built before that
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*0..99999999999)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== expected
+00035 load err schema-too-large
+
+=== rules ... a small one loads
+// 605 nodes, 201 positions, 201 runs, width 1: 32 x (605 + 1 + 3) + 201 x 402 = 100,290
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*0..200)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== cases
+T 78
+T 61
+T 6178
+=== expected
+00036 load ok
+00036 0 ok
+00036 1 no 646f6573206e6f74206d61746368
+00036 2 no 6c6f6e676572207468616e20312063686172616374657273
+
+=== rules ... at the budget
+// the use: 2002 nodes, 1000 positions, 1000 runs: 64,064 + 2,000,000; z fills the rest of the budget
+pattern z = ""*459781
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*1000)*0
+  ok  T("")
+  bad T("b")
+=== cases
+T
+T 61
+=== expected
+00037 load ok
+00037 0 ok
+00037 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules ... one entry more
+// the use: 2002 nodes, 1000 positions, 1000 runs: 64,064 + 2,000,000; z fills the rest of the budget
+pattern z = ""*459782
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*1000)*0
+  ok  T("")
+  bad T("b")
+=== expected
+00038 load err schema-too-large
+
+=== rules ... a named pattern in it counts at each use
+// p: 5601 nodes, 2800 positions: 15,859,232 for its definition, and again for p*0
+pattern p = "a"*2800
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "x"} p*0
+  ok  T("x")
+  bad T("y")
+=== expected
+00039 load err schema-too-large
+
+=== rules ... a count beyond 64 bits in it, of a pattern without positions
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*99999999999999999999)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== expected
+00040 load err schema-too-large

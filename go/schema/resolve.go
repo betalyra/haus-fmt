@@ -182,10 +182,10 @@ type loader struct {
 	// by the one before.
 	pending []importing
 	// What the files give together.
-	graph *graph
-	insts []*instance
-	defOf []int32
-	cost  loadCost
+	graph  *graph
+	insts  []*instance
+	defOf  []int32
+	budget *loadBudget
 }
 
 // importing is a file whose imports are being resolved, or a copy of a
@@ -289,21 +289,24 @@ func (l *loader) run(text, path, root string) (*Schema, error) {
 	if err != nil || l.reading {
 		return nil, err
 	}
-	g, order, f := newGraph(l.units, unresolved{})
+	l.budget = l.newBudget()
+	g, order, f := newGraph(l.units, unresolved{}, l.budget)
 	if f != nil {
 		return nil, l.lift(f)
 	}
 	l.graph = g
-	if l.insts, l.defOf, f = makeTypes(g, order, &l.cost); f != nil {
+	if l.insts, l.defOf, f = makeTypes(g, order); f != nil {
 		return nil, l.lift(f)
 	}
-	g.notes(l.insts, l.defOf)
+	if f = g.notes(l.insts, l.defOf); f != nil {
+		return nil, l.lift(f)
+	}
 	rules, f := l.compileRules()
 	if f != nil {
 		return nil, l.lift(f)
 	}
 	s := l.schema(rootUnit)
-	s.report = func() []string { return report(g, l.cost, rules) }
+	s.report = func() []string { return report(g, l.budget.schema, rules) }
 	given, err := byName(l.cfg.codecs, s)
 	if err != nil {
 		return nil, err
@@ -316,6 +319,15 @@ func (l *loader) run(text, path, root string) (*Schema, error) {
 	s.codecs = codecs
 	s.warnings = append(s.warnings, warnings...)
 	return s, nil
+}
+
+// newBudget is the budget of the files loaded.
+func (l *loader) newBudget() *loadBudget {
+	bytes := 0
+	for _, unit := range l.units {
+		bytes += len(unit.text)
+	}
+	return newLoadBudget(int64(bytes), l.cfg.steps)
 }
 
 // schema builds the result for the root file.
@@ -358,7 +370,7 @@ func (l *loader) schema(root int) *Schema {
 	}
 	s.warnings = l.graph.notices.of(root, u.text)
 	s.leftOut = l.graph.notices.found - len(l.graph.notices.kept)
-	s.cost = l.cost
+	s.cost = l.budget.schema
 	names := make([]string, 0, len(l.reached))
 	for name := range l.reached {
 		names = append(names, name)

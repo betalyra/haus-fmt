@@ -152,6 +152,9 @@ const maxDigits = 18
 // inRep is set inside a repetition, optional inside an option or alternative
 // of the pattern. It recurses only as deep as the pattern nests (§7.6).
 func (c *ruleChecker) sumPattern(p *pat, x *captures, inRep, optional bool) (patSum, *fail) {
+	if f := c.step(p.pos, 1); f != nil {
+		return patSum{}, f
+	}
 	switch p.kind {
 	case pLit:
 		n := int64(utf8.RuneCountInString(p.text))
@@ -218,7 +221,8 @@ func (c *ruleChecker) sumPattern(p *pat, x *captures, inRep, optional bool) (pat
 			s.longest = starBound(k.longest)
 			s.bound = s.longest
 		} else { // p*n..m: m copies, the last m − n in options
-			s.nodes = sadd(sadd(1, smul(p.m, k.nodes)), p.m-p.n)
+			copies = max(copies, 1) // p*0 counts like p*1: what it repeats is written
+			s.nodes = sadd(sadd(1, smul(copies, k.nodes)), p.m-p.n)
 			s.longest, s.bound = timesOrNone(p.m, k.longest), timesOrNone(p.m, k.bound)
 		}
 		s.positions, s.runs = smul(copies, k.positions), smul(copies, k.runs)
@@ -491,9 +495,14 @@ func (x *expansion) copyParts(parts []part, root, base, positions int32, tags in
 
 // expand appends the expansion of p. It recurses only as deep as the pattern
 // nests as written: a named pattern is copied.
+//
+// Once the steps are used up it copies nothing more; the caller looks at the
+// budget when it is done.
 func (c *ruleChecker) expand(x *expansion, p *pat) int32 {
+	c.budget.step(1)
 	switch p.kind {
 	case pLit:
+		c.budget.step(len(p.text))
 		out := noPart
 		for _, r := range p.text {
 			out = x.seq(out, x.position(c.single(rng{r, r})))
@@ -507,7 +516,11 @@ func (c *ruleChecker) expand(x *expansion, p *pat) int32 {
 		if s, ok := c.charSetOf(p.name); ok {
 			return x.position(s)
 		}
-		return x.use(c.pats[p.name])
+		np := c.pats[p.name]
+		if !c.budget.step(len(np.expansion.parts) + len(np.expansion.tags)) {
+			return noPart
+		}
+		return x.use(np)
 	case pSeq:
 		out := noPart
 		for _, k := range p.kids {
@@ -547,6 +560,9 @@ func (c *ruleChecker) expandCount(x *expansion, p *pat) int32 {
 	one := c.expand(x, p.kids[0])
 	if one == noPart {
 		return noPart // whatever the count
+	}
+	if !c.budget.step(int(copies) * (len(x.parts) - first)) {
+		return noPart
 	}
 	parts, sets := slices.Clone(x.parts[first:]), slices.Clone(x.sets[positions:])
 	next := func() int32 {
@@ -669,11 +685,13 @@ type automaton struct {
 }
 
 // build builds the automaton of an expansion.
-func (x *expansion) build() *automaton {
+func (x *expansion) build(budget *loadBudget) *automaton {
 	n := len(x.sets) + 1
 	a := &automaton{states: n, targets: newBitRows(n, n), final: make([]uint64, (n+63)/64), tags: x.tags}
-	a.links(x)
-	a.classes(x.sets)
+	if budget.step(2 * len(x.parts)) { // bottom up, and top down
+		a.links(x)
+		a.classes(x.sets, budget)
+	}
 	return a
 }
 
@@ -752,7 +770,7 @@ func (a *automaton) links(x *expansion) {
 
 // classes cuts the code points into classes, and finds the states that read
 // each.
-func (a *automaton) classes(sets []charSet) {
+func (a *automaton) classes(sets []charSet, budget *loadBudget) {
 	a.bounds = []rune{0}
 	seen := map[*rng]bool{} // a set is the same by where it is
 	for _, s := range sets {
@@ -760,6 +778,7 @@ func (a *automaton) classes(sets []charSet) {
 			continue
 		}
 		seen[&s[0]] = true
+		budget.step(len(s))
 		for _, r := range s {
 			a.bounds = append(a.bounds, r.lo, r.hi+1)
 		}
@@ -768,18 +787,22 @@ func (a *automaton) classes(sets []charSet) {
 	a.bounds = slices.Compact(a.bounds)
 	a.reads = newBitRows(len(a.bounds), a.states)
 	for i, s := range sets {
-		a.classesOf(s, func(class int) { a.reads.set(class, int32(i+1)) })
+		if !budget.step(a.classesOf(s, func(class int) { a.reads.set(class, int32(i+1)) })) {
+			return
+		}
 	}
 }
 
-// classesOf calls f with each class of a set.
-func (a *automaton) classesOf(s charSet, f func(class int)) {
+// classesOf calls f with each class of a set, and gives how many there are.
+func (a *automaton) classesOf(s charSet, f func(class int)) (n int) {
 	for _, r := range s {
 		class, _ := slices.BinarySearch(a.bounds, r.lo)
 		for ; class < len(a.bounds) && a.bounds[class] <= r.hi; class++ {
 			f(class)
+			n++
 		}
 	}
+	return n
 }
 
 // ── ambiguity ────────────────────────────────────────────────
@@ -787,7 +810,7 @@ func (a *automaton) classesOf(s charSet, f func(class int)) {
 // meetRows gives, for each position, the row of the positions whose sets
 // meet its own: one row per distinct set, of[x] the row of position x
 // (§9.6's note, the second part): the or of the rows of its classes.
-func (a *automaton) meetRows(sets []charSet) (rows bitRows, of []int) {
+func (a *automaton) meetRows(sets []charSet, budget *loadBudget) (rows bitRows, of []int) {
 	numbers := map[*rng]int{}
 	of = make([]int, a.states)
 	var distinct []charSet
@@ -803,31 +826,34 @@ func (a *automaton) meetRows(sets []charSet) (rows bitRows, of []int) {
 	meets := newBitRows(len(distinct), a.states)
 	for n, s := range distinct {
 		row := meets.row(n)
-		a.classesOf(s, func(class int) {
+		or := func(class int) {
 			for w, word := range a.reads.row(class) {
 				row[w] |= word
 			}
-		})
+		}
+		if !budget.step(a.classesOf(s, or)) {
+			break
+		}
 	}
 	return meets, of
 }
 
 // width decides whether some text has two readings (§5.5), and gives the
-// pattern's width (§7.5).
-func (a *automaton) width(sets []charSet) (width int64, ambiguous bool) {
+// pattern's width (§7.5): neither, if the steps are used up.
+func (a *automaton) width(sets []charSet, budget *loadBudget) (width int64, ambiguous bool) {
 	if len(sets) == 0 {
 		return 1, false
 	}
-	meets, of := a.meetRows(sets)
+	meets, of := a.meetRows(sets, budget)
 	final := make([]bool, a.states)
 	for s := range final {
 		final[s] = has(a.final, int32(s))
 	}
-	seen, ambiguous := pairSearch(a.states, a.targets, meets, of, final)
-	if ambiguous {
-		return 0, true
+	seen, ambiguous := pairSearch(a.states, a.targets, meets, of, final, budget)
+	if seen == nil {
+		return 0, ambiguous
 	}
-	return degeneracy(a.states, bitRows{a.targets.words, seen}) + 1, false
+	return degeneracy(a.states, bitRows{a.targets.words, seen}, budget) + 1, false
 }
 
 // pairSearch is the pair search of §9.6's note (the third part), on rows of
@@ -850,16 +876,27 @@ func (a *automaton) width(sets []charSet) (width int64, ambiguous bool) {
 // first and the last of T(p) or T(q) that aren't zero: in most patterns a state
 // is followed by few others, near each other.
 //
+// Its steps, a pair or an x taken each, are counted a few thousand at a time;
+// it stops, without seen, when they are used up.
+//
 // This function is the whole search: the Lean model proves the method
 // (spec/lean, Proofs/MaskedSearch.lean), and a change to it changes only
 // this function.
-func pairSearch(n int, targets, meets bitRows, of []int, final []bool) (seen []uint64, ambiguous bool) {
+func pairSearch(n int, targets, meets bitRows, of []int, final []bool, budget *loadBudget) (seen []uint64, ambiguous bool) {
 	words := targets.words
 	spans := targets.spans()
 	taken := make([]uint64, n*words)
 	seen = make([]uint64, n*words)
 	stack := []int32{0, 0}
+	steps := 0
 	for len(stack) > 0 {
+		steps++
+		if steps >= 4096 {
+			if !budget.step(steps) {
+				return nil, false
+			}
+			steps = 0
+		}
 		p, q := stack[len(stack)-2], stack[len(stack)-1]
 		stack = stack[:len(stack)-2]
 		tp, tq := targets.row(int(p)), targets.row(int(q))
@@ -875,6 +912,7 @@ func pairSearch(n int, targets, meets bitRows, of []int, final []bool) (seen []u
 		for w := inP.from; w < inP.to; w++ {
 			xs := tp[w] &^ tk[w]
 			tk[w] |= xs
+			steps += bits.OnesCount64(xs)
 			for ; xs != 0; xs &= xs - 1 {
 				x := int32(w*64 + bits.TrailingZeros64(xs))
 				m := meets.row(of[x])
@@ -893,13 +931,16 @@ func pairSearch(n int, targets, meets bitRows, of []int, final []bool) (seen []u
 			}
 		}
 	}
+	if !budget.step(steps) {
+		return nil, false
+	}
 	return seen, false
 }
 
 // degeneracy takes away, again and again, a vertex with the fewest
 // neighbours left, and gives the largest number of neighbours any had then.
 // graph has the row of each vertex's neighbours; itself doesn't count.
-func degeneracy(n int, graph bitRows) int64 {
+func degeneracy(n int, graph bitRows, budget *loadBudget) int64 {
 	degree := make([]int, n)
 	byDegree := make([][]int32, n+1) // where each vertex was put; it moved on if its degree is another
 	for v := range n {
@@ -910,6 +951,9 @@ func degeneracy(n int, graph bitRows) int64 {
 			degree[v]--
 		}
 		byDegree[degree[v]] = append(byDegree[degree[v]], int32(v))
+		if !budget.step(1 + degree[v]) {
+			return 0
+		}
 	}
 	gone := make([]bool, n)
 	most := 0

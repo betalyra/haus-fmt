@@ -921,7 +921,7 @@ def facts {σ : Type} (R : Resolved) (first : Array Nat) (secrets : Array Follow
   return { inArg, occurs, secrets }
 
 /-- More `Secret`s than this directly around one another is `type-too-deep` (core §14). -/
-def maxSecrets : Nat := 128
+def maxSecrets : Nat := 4
 
 /-- What an instance is made with: its number, its definition and its arguments; and per definition without parameters 1 + its instance. -/
 structure Making where

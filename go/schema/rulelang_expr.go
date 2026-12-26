@@ -157,6 +157,14 @@ const (
 	xCall                  // the function a of args
 )
 
+// turns is how many operands, arguments or elements a pass over the node n goes through, and the node.
+func (c *ruleChecker) turns(n *flatNode) int {
+	if n.op == xSet {
+		return 1 + len(c.sets[n.b].elements)
+	}
+	return 1 + len(n.args)
+}
+
 // flatNode is a node of an expression; its operands come before it.
 type flatNode struct {
 	op       nodeOp
@@ -251,6 +259,9 @@ func (c *ruleChecker) flattenInto(f *flat, e *expr, s *scope) (int32, *fail) {
 		return i, nil
 	}
 	f.size++
+	if f := c.step(e.pos, 1+len(e.kids)); f != nil {
+		return 0, f
+	}
 	switch e.kind {
 	case eNum:
 		return f.add(flatNode{op: xNum, a: c.lits.number(e.num, e.neg), fraction: strings.IndexByte(e.num, '.') >= 0, pos: e.pos}), nil
@@ -458,6 +469,9 @@ func (c *ruleChecker) kindOf(f *flat, vars []variable) (kindT, *fail) {
 			continue
 		}
 		n := &x.f.nodes[x.next]
+		if f := c.step(n.pos, c.turns(n)); f != nil {
+			return 0, f
+		}
 		own := kinds[x.base:]
 		var k kindT
 		why := ""
@@ -710,6 +724,9 @@ func (b *opBuilder) compile(f *flat, vars []int32) (int32, *fail) {
 		if len(calls) > 1 {
 			at = f.nodes[calls[0].next].pos
 		}
+		if f := b.c.step(at, b.c.turns(n)); f != nil {
+			return 0, f
+		}
 		var v int32
 		if n.op == xCall {
 			b.key = binary.LittleEndian.AppendUint32(b.key[:0], uint32(n.a))
@@ -720,8 +737,10 @@ func (b *opBuilder) compile(f *flat, vars []int32) (int32, *fail) {
 			known, ok := b.done[string(b.key)]
 			if !ok {
 				body := b.c.fnList[n.a].body
-				if !b.paid && !b.c.cost.pay(body.size, 0) {
-					return 0, b.c.tooCostly(at)
+				if !b.paid {
+					if f := b.c.pay(at, body.size, 0); f != nil {
+						return 0, f
+					}
 				}
 				params := make([]int32, len(n.args))
 				for i, a := range n.args {

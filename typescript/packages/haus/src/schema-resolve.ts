@@ -94,6 +94,8 @@ export interface Scope {
 export interface Def {
   readonly name: string
   readonly params: readonly string[]
+  /** The place of each parameter among them. */
+  readonly paramAt: ReadonlyMap<string, number>
   readonly body: Node
   readonly pos: number
   readonly unit: Scope
@@ -106,9 +108,8 @@ const streamItem = (def: Def): Node | undefined => (def.body.t === "app" && def.
 // ── names (spec §14, "Implementations MUST reject") ──────────
 
 /** Every name in a definition is a type in scope with as many arguments as it takes, or one of its parameters. */
-function checkNames(def: Def): void {
+function checkNames(def: Def, cost: LoadCost): void {
   const { fail, scope, std } = def.unit
-  const params = new Set(def.params)
   const arity = (shown: string, wants: number, got: number, pos: number, form = "") => {
     if (wants === got) return
     fail("wrong-arity", wants === 0 ? `${shown} takes no arguments` : `${shown} needs ${wants} argument${wants > 1 ? "s" : ""}${form}${got > 0 ? `, got ${got}` : ""}`, pos)
@@ -133,9 +134,10 @@ function checkNames(def: Def): void {
     fail("unknown-type", `unknown type ${name}; ${hint}`, pos, { missingImport: { module, name }, hint: `I${hint.slice(1)}.` })
   }
   eachNode(def.body, (n) => {
+    cost.step(1)
     if (n.t === "name") checkName(n.name, 0, n.pos, false)
     else if (n.t === "app") checkName(n.head, n.args.length, n.pos, n === def.body)
-    else if (n.t === "var" && !params.has(n.name)) fail("unknown-parameter", `unknown type parameter ${quoteText(n.name)}`, n.pos)
+    else if (n.t === "var" && !def.paramAt.has(n.name)) fail("unknown-parameter", `unknown type parameter ${quoteText(n.name)}`, n.pos)
   })
 }
 
@@ -145,7 +147,7 @@ function checkNames(def: Def): void {
  * The strongly connected components of a graph on 0…n−1 (Tarjan's algorithm, with a stack of its own rather than
  * recursion): the number of each node's component.
  */
-export function components(next: readonly (readonly number[])[]): Int32Array {
+function components(next: readonly (readonly number[])[], cost: LoadCost): Int32Array {
   const n = next.length
   const index = new Int32Array(n).fill(-1)
   const low = new Int32Array(n)
@@ -154,6 +156,7 @@ export function components(next: readonly (readonly number[])[]): Int32Array {
   const work: { readonly node: number; at: number }[] = []
   let [visited, count] = [0, 0]
   const visit = (node: number) => {
+    cost.step(1 + next[node]!.length)
     index[node] = low[node] = visited++
     stack.push(node)
     work.push({ node, at: 0 })
@@ -196,7 +199,7 @@ export function components(next: readonly (readonly number[])[]): Int32Array {
  * the arguments it is nested in) and B's, so that the graph is as large as the
  * definitions are.
  */
-function checkGrowth(defs: readonly Def[]): void {
+function checkGrowth(defs: readonly Def[], cost: LoadCost): void {
   const next: number[][] = []
   const owner: { readonly def: Def; readonly param: number | undefined }[] = []
   const node = (def: Def, param: number | undefined): number => {
@@ -207,12 +210,14 @@ function checkGrowth(defs: readonly Def[]): void {
   const expanding: { readonly from: number; readonly to: number; readonly ref: Extract<Node, { t: "app" }>; readonly def: Def; readonly target: Def; readonly param: number }[] = []
   for (const def of defs) {
     if (def.params.length === 0) continue // no parameter occurs in it
-    const own = new Map(def.params.map((p, i) => [p, paramsOf.get(def)![i]!] as const))
+    cost.at = def
+    const own = (name: string) => paramsOf.get(def)![def.paramAt.get(name)!]!
     // `around`: the argument that the node is inside, if any.
     const walk = (n: Node, around: number | undefined): void => {
+      cost.step(1)
       switch (n.t) {
         case "name": return
-        case "var": if (around !== undefined) next[own.get(n.name)!]!.push(around); return
+        case "var": if (around !== undefined) next[own(n.name)]!.push(around); return
         case "record": for (const f of n.fields) walk(f.type, around); return
         case "variant": for (const c of n.cases) for (const a of c.args) walk(a, around); return
         case "app": {
@@ -221,7 +226,7 @@ function checkGrowth(defs: readonly Def[]): void {
             if (target === undefined) return walk(arg, around)
             const to = paramsOf.get(target)![i]!
             if (arg.t === "var") {
-              next[own.get(arg.name)!]!.push(to)
+              next[own(arg.name)]!.push(to)
               return walk(arg, around)
             }
             const whole = node(def, undefined)
@@ -235,7 +240,7 @@ function checkGrowth(defs: readonly Def[]): void {
     }
     walk(def.body, undefined)
   }
-  const component = components(next)
+  const component = components(next, cost)
   const growing = expanding.find((e) => component[e.from] === component[e.to])
   if (growing === undefined) return
   const { def, target, ref } = growing
@@ -276,6 +281,8 @@ class Meanings {
   private readonly known = new Map<Def, Stands>()
   private readonly open = new Set<Def>()
 
+  constructor(private readonly cost: LoadCost) {}
+
   of(def: Def): Stands {
     return this.known.get(def) ?? run(this.define(def))
   }
@@ -301,8 +308,9 @@ class Meanings {
     const via: Def[] = []
     let secret = false
     for (let n = start; ; ) {
+      this.cost.step(1)
       if (n.t === "record" || n.t === "variant") return { shape: { k: "node", node: n }, secret, via }
-      if (n.t === "var") return { shape: { k: "param", index: def.params.indexOf(n.name) }, secret, via }
+      if (n.t === "var") return { shape: { k: "param", index: def.paramAt.get(n.name)! }, secret, via }
       const to = def.unit.scope.get(n.t === "name" ? n.name : n.head)
       if (to === undefined) {
         if (n.t !== "app" || n.head !== "Secret") return { shape: { k: "other" }, secret, via }
@@ -343,6 +351,8 @@ function spreadSource(sp: SpreadNode, want: "record" | "variant", def: Def, mean
 /** What a record or variant holds after its spreads, as far as it is known before they are copied. */
 interface Members {
   readonly count: number
+  /** The spreads that copy something: no instance looks at the others again. */
+  readonly spreads: readonly SpreadNode[]
   /** A field of a record that schema-based JSON uses itself (spec §16.3). */
   readonly reserved: string | undefined
 }
@@ -351,17 +361,20 @@ interface Members {
  * The definitions in an order in which each comes after those it spreads, and what each record and variant holds.
  * A type that spreads itself, directly or through other types and names, is `spread-cycle`.
  */
-function spreadOrder(defs: readonly Def[], meanings: Meanings): { readonly order: readonly Def[]; readonly members: ReadonlyMap<Node, Members> } {
+function spreadOrder(defs: readonly Def[], meanings: Meanings, cost: LoadCost): { readonly order: readonly Def[]; readonly members: ReadonlyMap<Node, Members> } {
   const order: Def[] = []
   const members = new Map<Node, Members>()
   const state = new Map<Def, "open" | "done">()
   const work: { readonly def: Def; readonly needs: readonly Def[]; readonly nodes: readonly (RecordNode | VariantNode)[]; at: number }[] = []
   const visit = (def: Def) => {
+    cost.at = def
     state.set(def, "open")
     const needs = new Set(meanings.of(def).via)
     const nodes: (RecordNode | VariantNode)[] = []
     eachNode(def.body, (n) => {
+      cost.step(1)
       if (n.t !== "record" && n.t !== "variant") return
+      cost.step(n.spreads.length)
       nodes.push(n)
       for (const sp of n.spreads) needs.add(spreadSource(sp, n.t, def, meanings).target)
     })
@@ -382,14 +395,17 @@ function spreadOrder(defs: readonly Def[], meanings: Meanings): { readonly order
       }
       work.pop()
       for (const n of frame.nodes) {
+        const spreads: SpreadNode[] = []
+        cost.step(1 + n.spreads.length)
         let count = n.t === "record" ? n.fields.length : n.cases.length
         let reserved = n.t === "record" ? n.fields.find((f) => f.key === "_tag" || f.key === "_args")?.key : undefined
         for (const sp of n.spreads) {
           const from = members.get(spreadSource(sp, n.t, def, meanings).node)!
+          if (from.count > 0) spreads.push(sp)
           count += from.count
           reserved ??= from.reserved
         }
-        members.set(n, { count, reserved })
+        members.set(n, { count, spreads, reserved })
       }
       state.set(def, "done")
       order.push(def)
@@ -417,20 +433,24 @@ export interface Resolved {
 }
 
 /** Checks the definitions of a schema's files and makes their graph, every part of it paid from `cost` before. */
-export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
-  for (const def of defs) checkNames(def)
-  const meanings = new Meanings()
-  for (const def of defs) meanings.of(def)
-  checkGrowth(defs)
-  const { order, members } = spreadOrder(defs, meanings)
+export const resolveTypes = (defs: readonly Def[], cost: LoadCost): Resolved => cost.metered(() => resolved(defs, cost))
+
+function resolved(defs: readonly Def[], cost: LoadCost): Resolved {
+  for (const def of defs) checkNames((cost.at = def), cost)
+  const meanings = new Meanings(cost)
+  for (const def of defs) meanings.of((cost.at = def))
+  checkGrowth(defs, cost)
+  const { order, members } = spreadOrder(defs, meanings, cost)
 
   const sizes = new Map<Def, number>()
   const pay = (def: Def, entries: number, fail: Fail, pos: number) => {
     if (!def.unit.standard && !cost.pay(entries)) fail("schema-too-large", overBudget, pos)
   }
   for (const def of order) {
+    cost.at = def
     let size = 0
     eachNode(def.body, (n) => {
+      cost.step(1)
       size += 1 + (members.get(n)?.count ?? 0)
     })
     sizes.set(def, size)
@@ -459,6 +479,7 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
     if (place === undefined) {
       const params = new Set<string>()
       eachNode(n, (x) => {
+        cost.step(1)
         if (x.t === "var") params.add(x.name)
       })
       written.set(n, (place = { id: written.size, params: [...params] }))
@@ -466,7 +487,9 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
     return place
   }
 
+  /** By the numbers of their definitions and the keys of their arguments: a definition's name can be long. */
   const instances = new Map<string, Instance>()
+  const numberOf = new Map(defs.map((def, i) => [def, i] as const))
   const serial = new Map<Instance, number>()
   const defOf = new Map<Instance, Def>()
   const reached: Instance[] = []
@@ -479,11 +502,12 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
   const instance = (def: Def, args: readonly Type[], counts: boolean, user: Def, pos: number): Instance => {
     const { name, id } = def.definition
     const named = def.unit.root ? name : id
-    const key = args.length === 0 ? named : `${named}(${args.map(keyOf).join(",")})`
+    const of = args.length === 0 ? "" : `(${args.map(keyOf).join(",")})`
+    const key = `${numberOf.get(def)}${of}`
     let inst = instances.get(key)
     if (inst === undefined) {
       const env: Env = new Map(def.params.map((p, i) => [p, args[i]!]))
-      const made: Instance = new Instance(def.definition, args, key, streamItem(def) !== undefined, () => evaluate(streamItem(def) ?? def.body, env, def, counted.has(made)))
+      const made: Instance = new Instance(def.definition, args, named + of, streamItem(def) !== undefined, () => evaluate(streamItem(def) ?? def.body, env, def, counted.has(made)))
       inst = made
       serial.set(inst, instances.size)
       instances.set(key, inst)
@@ -499,6 +523,7 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
   const counted = new Set<Instance>()
 
   const evaluate = (n: Node, env: Env, def: Def, counts: boolean): Type => {
+    cost.step(1)
     const { scope, std } = def.unit
     switch (n.t) {
       case "var": return env.get(n.name)!
@@ -526,13 +551,16 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
     const t = evaluate(n, env, def, counts)
     if (n.t === "record" || n.t === "variant") {
       const { id, params } = placeOf(n)
+      cost.step(params.length)
       keys.set(t, numbered(`@${id}(${params.map((p) => keyOf(env.get(p)!)).join(",")})`))
     }
     return t
   }
 
   /** Own members and spread ones, in the order they are written, each name once; `from`: the spread it came by. */
-  const inOrder = <T>(what: "field" | "tag", own: readonly { readonly x: T; readonly pos: number }[], spreads: readonly SpreadNode[], name: (x: T) => string, copied: (sp: SpreadNode) => readonly T[], def: Def): T[] => {
+  const inOrder = <T>(n: RecordNode | VariantNode, what: "field" | "tag", own: readonly { readonly x: T; readonly pos: number }[], name: (x: T) => string, copied: (sp: SpreadNode) => readonly T[], def: Def): T[] => {
+    const { count, spreads } = members.get(n)!
+    cost.step(count + spreads.length)
     const out: T[] = []
     const seen = new Map<string, string>()
     const add = (x: T, from: string, pos: number) => {
@@ -557,14 +585,14 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
   // Open or closed is decided by the record or variant itself, never by what is spread in.
   const record = (n: RecordNode, env: Env, def: Def, counts: boolean): RecordType => ({
     kind: "record",
-    fields: inOrder<Field>("field", n.fields.map((f) => ({ x: { key: f.key, optional: f.optional, type: evaluate(f.type, env, def, counts), attributes: f.attributes }, pos: f.pos })),
-      n.spreads, (f) => f.key, (sp) => (source(sp, def) as RecordType).fields, def),
+    fields: inOrder<Field>(n, "field", n.fields.map((f) => ({ x: { key: f.key, optional: f.optional, type: evaluate(f.type, env, def, counts), attributes: f.attributes }, pos: f.pos })),
+      (f) => f.key, (sp) => (source(sp, def) as RecordType).fields, def),
     closed: n.closed,
   })
   const variant = (n: VariantNode, env: Env, def: Def, counts: boolean): VariantType => ({
     kind: "variant",
-    cases: inOrder<Case>("tag", n.cases.map((c) => ({ x: { tag: c.tag, payload: payload(c, env, def, counts), attributes: c.attributes }, pos: c.pos })),
-      n.spreads, (c) => c.tag, (sp) => (source(sp, def) as VariantType).cases, def),
+    cases: inOrder<Case>(n, "tag", n.cases.map((c) => ({ x: { tag: c.tag, payload: payload(c, env, def, counts), attributes: c.attributes }, pos: c.pos })),
+      (c) => c.tag, (sp) => (source(sp, def) as VariantType).cases, def),
     open: !n.closed,
   })
   const payload = (c: CaseNode, env: Env, def: Def, counts: boolean): Payload => {
@@ -594,10 +622,13 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
     return inst
   }
   // Each definition after those it spreads: a spread finds what it copies made.
-  for (const def of order) void template(def).body
+  for (const def of order) void template((cost.at = def)).body
   // An instance's body reaches others, which join the list.
-  for (let i = 0; i < reached.length; i++) void reached[i]!.body
-  checkSecrets(secrets)
+  for (let i = 0; i < reached.length; i++) {
+    cost.at = defOf.get(reached[i]!)
+    void reached[i]!.body
+  }
+  checkSecrets(secrets, cost)
 
   return {
     template,
@@ -607,7 +638,11 @@ export function resolveTypes(defs: readonly Def[], cost: LoadCost): Resolved {
       const node = c.args.length === 1 ? recordOf(c.args[0]!, def) : undefined
       return node === undefined ? undefined : members.get(node)!.reserved
     },
-    through: (own) => reaching(own, (def) => meanings.of(def).via),
+    through: (own) => reaching(own, (def) => {
+      const { via } = meanings.of(def)
+      cost.step(1 + via.length)
+      return via
+    }),
   }
 }
 
@@ -627,14 +662,15 @@ const apply = (name: string, args: readonly Type[]): Type => {
 }
 
 /** `Secret`s directly around each other, also through names (spec §14). */
-const MAX_SECRETS = 128
-function checkSecrets(secrets: readonly { readonly type: Extract<Type, { kind: "secret" }>; readonly def: Def; readonly pos: number }[]): void {
+const MAX_SECRETS = 4
+function checkSecrets(secrets: readonly { readonly type: Extract<Type, { kind: "secret" }>; readonly def: Def; readonly pos: number }[], cost: LoadCost): void {
   const depth = new Map<Type, number>()
   const inside = (t: Type): Type => (t.kind === "ref" ? t.instance.target : t)
   for (const { type, def, pos } of secrets) {
     const chain: Type[] = []
     let t: Type = type
     for (; t.kind === "secret" && !depth.has(t); t = inside(t.item)) chain.push(t)
+    cost.step(1 + chain.length)
     let n = depth.get(t) ?? 0
     for (let i = chain.length - 1; i >= 0; i--) depth.set(chain[i]!, ++n)
     if (depth.get(type)! > MAX_SECRETS) def.unit.fail("type-too-deep", `more than ${MAX_SECRETS} Secrets directly around each other`, pos)
@@ -661,7 +697,7 @@ const needsOf = (t: TypeNode): Needs => {
  * The instances that no finite value has and that lead back to themselves (`uninhabited-type`): those of the
  * recursive ones that a least fixpoint, in time linear in the graph, never finds a value for.
  */
-export function uninhabited(instances: readonly Instance[]): readonly Instance[] {
+export function uninhabited(instances: readonly Instance[], cost: LoadCost): readonly Instance[] {
   // The graph: each instance, each type in one and each list of arguments, once.
   const index = new Map<TypeNode, number>()
   const types: TypeNode[] = []
@@ -673,8 +709,12 @@ export function uninhabited(instances: readonly Instance[]): readonly Instance[]
   }
   for (const inst of instances) add(inst)
   const parts: number[][] = []
-  for (let i = 0; i < types.length; i++) parts.push(nodesOf(types[i]!).map(add))
-  const component = components(parts)
+  for (let i = 0; i < types.length; i++) {
+    const inside = nodesOf(types[i]!)
+    cost.step(1 + inside.length)
+    parts.push(inside.map(add))
+  }
+  const component = components(parts, cost)
   const size = new Int32Array(types.length)
   for (const c of component) size[c]!++
   const recursive = instances.filter((inst) => size[component[index.get(inst)!]!]! > 1)
@@ -685,6 +725,7 @@ export function uninhabited(instances: readonly Instance[]): readonly Instance[]
   const users: { left: number; readonly type: number }[][] = types.map(() => [])
   const found: number[] = []
   const wait = (type: number, group: readonly TypeNode[]) => {
+    cost.step(1 + 2 * group.length) // now, and when each has a value
     if (group.length === 0) found.push(type)
     const w = { left: group.length, type }
     for (const t of group) users[add(t)]!.push(w)

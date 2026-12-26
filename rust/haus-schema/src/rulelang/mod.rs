@@ -22,7 +22,7 @@ pub mod syntax;
 pub use compile::{Argument, Certificate, Compiled, Use};
 pub(crate) use compile::{Item, Loader, Steps, TypeItem, path};
 
-use crate::cost::OverBudget;
+use crate::cost::Over;
 use haus::ErrorCode as Code;
 
 /// An error of a file's rules, at a place of the file.
@@ -34,11 +34,10 @@ pub(crate) struct RuleError {
 }
 
 type R<T> = Result<T, RuleError>;
-type Over = OverBudget;
 
-impl OverBudget {
+impl Over {
     fn at(self, pos: usize) -> RuleError {
-        RuleError { code: Code::SchemaTooLarge, pos, message: self.reason() }
+        RuleError { code: self.code(), pos, message: self.reason() }
     }
 }
 

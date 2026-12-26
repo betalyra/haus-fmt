@@ -97,13 +97,12 @@ extension SchemaLoader {
         for (u, unit) in units.enumerated() where !unit.file.rules.isEmpty {
             // A standard module doesn't count (spec §14, "The load cost").
             let checker = RuleChecker(
-                unit.file, unit: u, self, unit.isStandard ? LoadCost() : cost, leaving: leave)
+                unit.file, unit: u, self, unit.isStandard ? LoadCost(bytes: unit.text.count) : cost, leaving: leave)
             do throws(SchemaFailure) {
                 try checker.run()
             } catch {
                 throw LoadFailure(unit: u, pos: error.pos, code: error.code, message: error.message)
             }
-            if !unit.isStandard { cost = checker.cost }
             for (d, rule) in checker.rules { template(DefRef(unit: u, def: d)).rule = rule }
             rules[u] = checker.costs
         }
@@ -151,6 +150,9 @@ extension SchemaLoader {
                     // 128 levels.
                     var inside: [[(clause: ReachedClause, nest: Int)]] = [[]]
                     for n in c.nests {
+                        guard cost.step(1 + inside[n.of].count) else {
+                            throw LoadFailure(unit: u, pos: c.pos, code: .stepBudget, message: tooManySteps)
+                        }
                         var here = inside[n.of].compactMap { at in
                             at.clause.nests[.init(of: at.nest, arg: n.arg)].map { (clause: at.clause, nest: $0) }
                         }
@@ -159,6 +161,7 @@ extension SchemaLoader {
                     }
                     for i in c.names.indices {
                         let n = c.names[i]
+                        cost.step(1 + inside[n.of].count)
                         let total = inside[n.of].reduce(n.own) { sum, at in
                             satAdd(sum, at.clause.steps[.init(of: at.nest, arg: n.arg)] ?? 0)
                         }
@@ -333,7 +336,9 @@ extension SchemaLoader {
                 try makeTypes(leaving: leave)
                 return first
             } catch {
-                guard let def = error.def, error.code != .schemaTooLarge else { throw error }
+                guard let def = error.def, error.code != .schemaTooLarge, error.code != .stepBudget else {
+                    throw error
+                }
                 first = first ?? error.code
                 let d = Int(def)
                 if error.code == .unknownType || error.code == .unknownParameter || leave.any.contains(d) {

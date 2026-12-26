@@ -67,7 +67,7 @@ func loadRuleBatch(src string) (bf *batchFile, code string) {
 		}
 		return nil, string(c)
 	}
-	l := newLoader(&config{}, nil, nil)
+	l := newLoader(&config{steps: stepsToLoad}, nil, nil)
 	u := &unit{text: src, file: f, own: map[string]int{}, scope: map[string]defRef{}, std: map[string]string{}}
 	l.units = []*unit{u}
 	leave := unresolved{out: map[int]bool{}, any: map[int]bool{}}
@@ -90,7 +90,7 @@ func loadRuleBatch(src string) (bf *batchFile, code string) {
 	if bf.core == nil {
 		bf.core = core
 	}
-	c := newRuleChecker(0, f, unitRules{l, 0, &leave}, &l.cost)
+	c := newRuleChecker(0, f, unitRules{l, 0, &leave}, l.budget, false)
 	if fl := c.run(); fl != nil {
 		return nil, string(fl.code)
 	}

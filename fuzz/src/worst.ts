@@ -60,7 +60,7 @@ const DATA: Readonly<Record<string, Data>> = {
   variants: { about: "tags without payload", schema: "type Root = Array < A | B >\n", piece: () => "A", values: 1, counted: all },
   strings: { about: "strings of one character", schema: "type Root = Array String\n", piece: () => '"a"', values: 1, counted: () => 1 },
   string: { about: "one long string", schema: "type Root = Array String\n", piece: (n) => `"${"a".repeat(n)}"`, values: 1, counted: (p) => p.length - 2, whole: true },
-  secrets: { about: "numbers in 120 secrets each", schema: `type S = ${"Secret (".repeat(120)}Int${")".repeat(120)}\ntype Root = Array S\n`, piece: () => "1", values: 1, counted: () => 121 },
+  secrets: { about: "numbers in 4 secrets each, the most", schema: "type S = Secret (Secret (Secret (Secret Int)))\ntype Root = Array S\n", piece: () => "1", values: 1, counted: () => 5 },
   operations: {
     about: "96 operations on a number of one digit",
     schema: rule("Int32", "a", rep(48, (i) => `a + ${i} < 1000`, ", "), "T(1)", "T(2000)"),
@@ -102,6 +102,11 @@ const LOAD: Readonly<Record<string, Load>> = {
     cost: 32 * 503_500,
   },
   "load-pattern": { about: "a pattern of 1024 positions with 14 runs each", schema: one("s is c*255 c*255 c*255 c*255 c*4", "A".repeat(1024), "x", RUNS), cost: 15_761_600 },
+  "load-ranges": {
+    about: "58 patterns of 30 wide ranges and a set of 9000 runs in all of them",
+    schema: `chars c = ${rep(9000, (i) => `"${String.fromCharCode(0x4e00 + 2 * i)}"`, " | ")}\n${rep(58, (k) => `pattern p${k} = ${rep(30, (i) => `"${String.fromCharCode(0x3000 + i)}".."${String.fromCodePoint(0x9fff0 + i)}"`, " ")} c\n`)}type Root = Int\n`,
+    cost: 16_639_102,
+  },
   "load-literal": { about: "a pattern of 2800 letters", schema: one(`s is ${rep(10, () => '"a"*255', " ")} "a"*250`, "a".repeat(2800), "x"), cost: 15_860_000 },
   "load-calls": {
     about: "4000 calls of a function of 101 nodes, in an argument that isn't used",

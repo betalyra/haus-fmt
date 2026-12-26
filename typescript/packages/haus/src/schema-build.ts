@@ -8,6 +8,7 @@
 import { quoteText } from "./chars.js"
 import { HausSchemaFileError } from "./errors.js"
 import type { Uuid } from "./host.js"
+import type { LoadCost } from "./load-cost.js"
 import * as h from "./schema.js"
 import type { Builtin } from "./schema-names.js"
 import { Instance, isTypeList, nodesOf, type Case, type Field, type Type, type TypeNode } from "./schema-types.js"
@@ -151,19 +152,19 @@ export interface Builder {
  * (`ruled`), from schemas of their own that keep what they decoded for the
  * call (`remember`, `remembered`).
  */
-export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, remember = false, unwrapHost = false): Builder => {
+export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, cost: LoadCost, remember = false, unwrapHost = false): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
   const reaches = plain === undefined ? undefined : codecReach(byId, unwrapHost)
   /** With codecs: the schemas without, whose ruled types keep what they decoded for the call. Built when first needed. */
   let forRules: Builder | undefined
-  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, true, false)).ref(inst)
+  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, cost, true, false)).ref(inst)
   /** The schema with the codec for `id` applied, if one is set. */
   const withCodec = (id: string, schema: h.AnySchema): h.AnySchema => byId.get(id)?.apply(schema) ?? schema
 
   // Tasks (`run`): types refer to each other in chains of any length.
-  const ref = (inst: Instance): h.AnySchema => built.get(inst) ?? run(refT(inst))
-  const build = (t: Type): h.AnySchema => run(buildT(t))
+  const ref = (inst: Instance): h.AnySchema => built.get(inst) ?? cost.metered(() => run(refT(inst)))
+  const build = (t: Type): h.AnySchema => cost.metered(() => run(buildT(t)))
   function* refT(inst: Instance): Task<h.AnySchema> {
     const done = built.get(inst)
     if (done) return done
@@ -207,6 +208,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
   }
 
   function* fieldsT(fs: readonly Field[]): Task<h.Fields> {
+    cost.step(fs.length)
     const out: [string, h.AnySchema][] = []
     for (const f of fs) {
       const type = known(f.type) ?? (yield* sub(buildT(f.type)))
@@ -230,6 +232,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     return schema
   }
   function* buildNew(t: Exclude<Type, { kind: "ref" }>): Task<h.AnySchema> {
+    cost.step(1)
     switch (t.kind) {
       // The prelude's and std/time's types take codecs too (spec §13.4): a codec for `prelude#Decimal` applies to every Decimal.
       case "builtin":
@@ -247,6 +250,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
       case "record":
         return h.Record(yield* fieldsT(t.fields), { closed: t.closed })
       case "variant": {
+        cost.step(t.cases.length)
         if (isEnum(t.cases) && !t.open) return h.enumOf(t.cases.map((c) => c.tag))
         // `< >` accepts any tag; a closed variant with no tags (`closed < ...E >`, E empty) accepts none.
         if (t.cases.length === 0) return t.open ? h.AnyTag : h.Enum<string[]>()
@@ -257,6 +261,7 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
           else if (payload.kind === "positional") {
             let items = builtLists.get(payload.items)
             if (items === undefined) {
+              cost.step(payload.items.length)
               const made: h.AnySchema[] = []
               for (const x of payload.items) made.push(known(x) ?? (yield* sub(buildT(x))))
               builtLists.set(payload.items, (items = made))

@@ -156,10 +156,10 @@ final class RuleAutomaton {
   final int slots;
   private final Alphabet alphabet;
   private final int groups;
-  /** Per state, the tags crossed when the text ends there; null if it may not. */
-  private final int[][] finals;
-  /** The sequences of tags that edges cross: the opening (2·slot) and the closing (2·slot + 1) of slots. */
-  private final int[][] tags;
+  /** Per state, the sequence of tags crossed when the text ends there; {@link #ENDLESS} if it may not. */
+  private final int[] finals;
+  /** The sequences of tags that are crossed. */
+  final Tags tags;
   /**
    * Per state and group, the step from it: the first place of the row of the state it leads to, -1
    * if none, {@link #SPLITS} throughout the row of a state that a character may leave by several ways.
@@ -172,16 +172,36 @@ final class RuleAutomaton {
 
   private static final int SPLITS = -2;
 
-  RuleAutomaton(Alphabet alphabet, Follow[] follow, int[][] tags, int[][] finals, int slots) {
+  /** The cells of the table of steps for so many states and groups of characters; 0 if it is too large to have. */
+  static long cells(int states, int groups) {
+    long cells = (long) states * groups;
+    return cells <= MAX_STEPS ? cells : 0;
+  }
+
+  /**
+   * Sequences of tags, each named by its number: the tag it starts with, the opening (2·slot) or the
+   * closing (2·slot + 1) of a slot, and the sequence after that, {@link #NONE} if there is none. They
+   * share their ends: in a pattern of n captures that may all read the empty text, n² pairs of
+   * positions cross up to 2n tags each.
+   */
+  record Tags(int[] tag, int[] rest) {
+    /** The empty sequence. */
+    static final int NONE = -1;
+  }
+
+  /** In place of a sequence, at a state where the text may not end. */
+  static final int ENDLESS = -2;
+
+  RuleAutomaton(Alphabet alphabet, Follow[] follow, Tags tags, int[] finals, int slots) {
     this.alphabet = alphabet;
     this.groups = alphabet.count();
     this.tags = tags;
     this.finals = finals;
     this.slots = slots;
     int states = follow.length;
-    boolean table = (long) states * groups <= MAX_STEPS;
+    boolean table = cells(states, groups) > 0;
     steps = table ? new int[states * groups] : null;
-    stepTags = table && tags.length > 0 ? new int[steps.length] : null;
+    stepTags = table && tags.tag.length > 0 ? new int[steps.length] : null;
     boolean splits = !table;
     Map<Follow, Integer> done = new HashMap<>(); // the first state of each follow
     for (int s = 0; table && s < states; s++) {
@@ -228,8 +248,8 @@ final class RuleAutomaton {
     return (long) chars << 32 | characters;
   }
 
-  /** An edge with tags that a path took: the one before it, its tags and its place. Paths share them. */
-  private record Crossed(Crossed before, int[] tags, long at) {}
+  /** An edge with tags that a path took: the one before it, the sequence of its tags and its place. Paths share them. */
+  private record Crossed(Crossed before, int tags, long at) {}
 
   /**
    * Reads {@code s} once: whether the pattern accepts it. The opening and closing places of each slot
@@ -271,7 +291,7 @@ final class RuleAutomaton {
           return false;
         }
         if (stepTags != null && stepTags[row + group] != 0) {
-          apply(tags[stepTags[row + group] - 1], place(i, read), places, base);
+          apply(stepTags[row + group] - 1, place(i, read), places, base);
         }
         row = to;
         i += cp > 0xffff ? 2 : 1;
@@ -308,7 +328,7 @@ final class RuleAutomaton {
               int to = w << 6 | Long.numberOfTrailingZeros(both);
               int crossed = f.crossed(to);
               next[found] = to;
-              nextPaths[found++] = crossed == 0 ? paths[p] : new Crossed(paths[p], tags[crossed - 1], place(i, read));
+              nextPaths[found++] = crossed == 0 ? paths[p] : new Crossed(paths[p], crossed - 1, place(i, read));
             }
           }
         }
@@ -342,14 +362,14 @@ final class RuleAutomaton {
   /** The path among the first {@code count} of {@code live} that may end the text: one at most; -1 if none. */
   private int ending(int[] live, int count) {
     int p = count - 1;
-    while (p >= 0 && finals[live[p]] == null) {
+    while (p >= 0 && finals[live[p]] == ENDLESS) {
       p--;
     }
     return p;
   }
 
   private boolean end(int state, long at, long[] places, int base) {
-    if (finals[state] == null) {
+    if (finals[state] == ENDLESS) {
       return false;
     }
     apply(finals[state], at, places, base);
@@ -357,7 +377,7 @@ final class RuleAutomaton {
   }
 
   /** Applies the tags that a path crossed, the first ones first. */
-  private static void settle(Crossed path, long[] places, int base) {
+  private void settle(Crossed path, long[] places, int base) {
     List<Crossed> way = new ArrayList<>();
     for (Crossed c = path; c != null; c = c.before) {
       way.add(c);
@@ -367,9 +387,10 @@ final class RuleAutomaton {
     }
   }
 
-  private static void apply(int[] tags, long at, long[] places, int base) {
-    for (int t : tags) {
-      places[base + t] = at;
+  /** Applies the tags of a sequence. */
+  private void apply(int sequence, long at, long[] places, int base) {
+    for (int s = sequence; s != Tags.NONE; s = tags.rest[s]) {
+      places[base + tags.tag[s]] = at;
     }
   }
 }

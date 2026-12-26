@@ -65,7 +65,8 @@ def measure(
     inside: dict[int, Measures] | None = None,
 ) -> Measures:
     """The sizes of `p`. `named` gives those of a use of a named pattern (its bound with its own `len` bound);
-    `inside` gets those of the pattern in each capture of `p`, by the capture's id."""
+    `inside` holds those of the pattern in each capture of `p`, by the capture's id: one that it has is not measured
+    again."""
 
     def walk(p: Pattern) -> Step[Measures]:
         match p:
@@ -80,7 +81,8 @@ def measure(
             case PGroup(inner):
                 return (yield walk(inner))
             case PCapture(inner=inner):
-                m: Measures = yield walk(inner)
+                known = None if inside is None else inside.get(id(p))
+                m: Measures = known or (yield walk(inner))
                 if inside is not None:
                     inside[id(p)] = m
                 return Measures(
@@ -113,13 +115,13 @@ def measure(
                 elif most is None:  # p*n..: n copies, and a star of one more
                     copies, own = n + 1, 2
                 else:
-                    copies, own = most, 1 + most - n
+                    copies, own = max(most, 1), 1 + most - n  # p*0 counts like p*1
                 endless = 0 if m.longest == 0 else None
                 return Measures(
                     min(own + copies * m.nodes, MANY),
                     min(copies * m.positions, MANY),
                     min(copies * m.runs, MANY),
-                    m.tags and copies > 0,
+                    m.tags,
                     endless if most is None else _times(most, m.longest),
                     endless if most is None else _times(most, m.bound),
                     n == 0 or m.nullable,

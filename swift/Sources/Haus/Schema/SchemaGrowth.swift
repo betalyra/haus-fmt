@@ -27,6 +27,7 @@ extension SchemaGraph {
         var vertex = [Int32](repeating: -1, count: nodes.count)
         for n in nodes.indices {
             let node = nodes[n]
+            try step(1 + node.args.count + node.members.count, node.def)
             var v: Int32 = -1
             var joined = false
             func join(_ k: Int32) {
@@ -59,6 +60,7 @@ extension SchemaGraph {
             }
             vertex[n] = v
         }
+        try step(edges.reduce(edges.count) { $0 + $1.count }, Int32(owner[0]))
         let component = components(edges)
         for p in passes where component[Int(p.from)] == component[Int(p.to)] {
             let node = nodes[Int(p.node)]

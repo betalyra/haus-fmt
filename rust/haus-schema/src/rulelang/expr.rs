@@ -13,7 +13,8 @@
 //!   each distinct call, and equal operations on equal operands are one.
 
 use super::syntax::{Ast, BinOp, Chain, E, Expr, Lit, Name, Num};
-use super::{Over, R, invalid};
+use super::{R, invalid};
+use crate::cost::{Budget, Over};
 use crate::quote;
 use haus::rules::{Builder, CmpOp, Op, Operand, Operations, set_operations};
 use std::borrow::Cow;
@@ -239,6 +240,8 @@ pub type Calls = HashMap<Call, Value>;
 /// The expressions of a file, and what is known of them so far.
 pub struct Exprs<'a> {
     ast: &'a Ast,
+    /// Counts the steps.
+    budget: &'a Budget,
     pub builder: Builder,
     functions: Vec<Function<'a>>,
     /// Per node: the slot a name stands for, or the function a call calls.
@@ -273,10 +276,11 @@ struct Values<'a> {
 }
 
 impl<'a> Exprs<'a> {
-    pub fn new(ast: &'a Ast) -> Exprs<'a> {
+    pub fn new(ast: &'a Ast, budget: &'a Budget) -> Exprs<'a> {
         let nodes = ast.exprs.len();
         Exprs {
             ast,
+            budget,
             builder: Builder::default(),
             functions: vec![],
             refers: vec![0; nodes],
@@ -285,10 +289,25 @@ impl<'a> Exprs<'a> {
         }
     }
 
+    fn step(&self, n: usize, pos: usize) -> R<()> {
+        self.budget.step(n).map_err(|over| over.at(pos))
+    }
+
+    /// The parts of a node that a pass over it goes through.
+    fn parts(&self, e: E) -> usize {
+        match self.ast.expr(e) {
+            Expr::Call(_, args) => args.len(),
+            Expr::Chain(_, xs, _) => xs.len(),
+            Expr::InSet(_, set) => set.len(),
+            _ => 0,
+        }
+    }
+
     // ── functions ───────────────────────────────────────────────
 
     /// A function's definition: its number.
     pub fn define(&mut self, name: &'a Name, params: &'a [Name], body: E, pos: usize, names: &Functions<'a>) -> R<u32> {
+        self.step(params.len(), pos)?;
         let mut scope = Scope::new();
         for (p, i) in params.iter().zip(0..) {
             if scope.insert(&p.text, i).is_some() {
@@ -326,6 +345,7 @@ impl<'a> Exprs<'a> {
         };
         let mut nodes = 0u64;
         for id in ast.expr_tree(e) {
+            self.step(1 + self.parts(id), pos)?;
             let i = id as usize;
             nodes += match ast.expr(id) {
                 Expr::Num(_) => 1,
@@ -414,6 +434,7 @@ impl<'a> Exprs<'a> {
         loop {
             let Some(top) = stack.last_mut() else { unreachable!("the expression is the last to end") };
             if top.at <= top.root {
+                self.step(1 + self.parts(top.at), pos)?;
                 match self.kind_at(top, slots, pos)? {
                     Ok(kind) => {
                         top.found.push(kind);
@@ -583,7 +604,7 @@ impl<'a> Exprs<'a> {
         e: E,
         slots: &[Value],
         pos: usize,
-        mut pay: impl FnMut(u64) -> Result<(), Over>,
+        pay: impl Fn(u64) -> Result<(), Over>,
     ) -> R<Value> {
         let first = |e: E| *self.ast.expr_tree(e).start();
         let mut stack = vec![Values { call: None, slots: slots.into(), at: first(e), root: e, found: vec![] }];
@@ -591,6 +612,7 @@ impl<'a> Exprs<'a> {
         let value = loop {
             let Some(top) = stack.last_mut() else { unreachable!("the expression is the last to end") };
             if top.at <= top.root {
+                self.step(1 + self.parts(top.at), pos)?;
                 match self.value_at(code, calls, top) {
                     Ok(value) => {
                         top.found.push(value);

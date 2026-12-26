@@ -70,6 +70,25 @@ fn on_a_stack_of(kib: usize, f: impl FnOnce() + Send + 'static) {
     thread.join().expect("no stack overflow, and no failure");
 }
 
+/// The tags that edges cross are shared: written out, a clause of 95
+/// captures that may be empty would take 14 MB.
+#[test]
+fn captures_that_may_be_empty_take_little_memory() {
+    let letter = |i: u32| char::from_u32(0x4e00 + i).unwrap();
+    let captures: String =
+        (0..95).map(|i| format!("{{c{i}: \"{}\"?}} \"{}\"? ", letter(2 * i), letter(2 * i + 1))).collect();
+    let clause = |i: usize| {
+        format!(
+            "type T{i} = closed < T{i} String > by \"t\" where T{i}(s): s is {captures} ok T{i}(\"\") bad T{i}(\"x\")\n"
+        )
+    };
+    let text: String = (0..10).map(clause).collect();
+    let (schema, _, most) = counted(|| load(&text));
+    assert!(most < 15 << 20, "{most} bytes");
+    let value = haus::parse_one(&format!("T9(\"{}{}\")", letter(4), letter(189))).unwrap();
+    assert!(schema.decode("T9", &value).is_ok());
+}
+
 // ── hints and messages ───────────────────────────────────────
 
 /// Past the 200 hints that are shown, one is counted, and nothing is made for it.

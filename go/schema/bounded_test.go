@@ -110,8 +110,8 @@ func TestCheckOfNestedRulesIsLinear(t *testing.T) {
 // allows (spec §15): the most Secrets around a value, and a rule that reads
 // every character as often as it may.
 func TestDearestValuesAreWithinTheMeter(t *testing.T) {
-	src := aliases(127, "S", "String")
-	src = strings.ReplaceAll(src, " = S", " = Secret S") // 128 around the string
+	src := aliases(3, "S", "String")
+	src = strings.ReplaceAll(src, " = S", " = Secret S") // 4 around the string
 	src += `chars c = "a" | "b"
 type T = closed < T String >
   by "a text with an a before its last 30 characters"

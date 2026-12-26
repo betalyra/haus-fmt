@@ -62,11 +62,13 @@ final class RuleSteps {
   }
 
   /** Sums every clause's steps with those of the types inside; one that takes too many together is {@code rule-too-large}. */
-  void sum() {
+  void sum(LoadMeter meter) {
     for (Clause c : clauses) {
+      meter.at(c.unit, c.pos);
       for (Argument a : c.arguments) {
         LinkedList<Integer> inside = new LinkedList<>(List.of(a.index));
         for (Reach r = a.at; r != null; r = r.from) {
+          meter.step(1);
           a.steps += own.getOrDefault(r.type, Map.of()).getOrDefault(inside, 0L);
           inside.addFirst(r.index);
         }

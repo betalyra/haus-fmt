@@ -3,6 +3,9 @@ import { describe, expect, it } from "vitest"
 import {
   alt, automaton, cap, CLASSES, chars, match, opt, positions, rep, seq, star, text, type Pat,
 } from "../src/rules/pattern.js"
+import { LoadCost } from "../src/load-cost.js"
+
+const UNMETERED = new LoadCost(Infinity)
 
 const cls = (name: string) => chars(...CLASSES[name]!)
 const digit = cls("digit")
@@ -40,7 +43,7 @@ const capText = (s: string, caps: ArrayLike<number>, slot: number) =>
 describe("rules: pattern engine", () => {
   it("compiles Duration and finds it unambiguous, quickly", () => {
     const t0 = performance.now()
-    const a = automaton(duration, 10)
+    const a = automaton(duration, 10, UNMETERED)
     const w = a.witness
     const ms = performance.now() - t0
     expect(w).toBeUndefined()
@@ -49,7 +52,7 @@ describe("rules: pattern engine", () => {
   })
 
   it("matches Duration with captures", () => {
-    const a = automaton(duration, 10)
+    const a = automaton(duration, 10, UNMETERED)
     const s = "-P1Y2M3W4DT5H6M7.5S"
     const caps = match(a, s)!
     expect(["years", "months", "weeks", "days", "hours", "minutes", "seconds"].map((k) => capText(s, caps, S[k as keyof typeof S])))
@@ -62,7 +65,7 @@ describe("rules: pattern engine", () => {
   })
 
   it("compiles zone, unambiguous, and matches it with captures", () => {
-    const a = automaton(zone, 4)
+    const a = automaton(zone, 4, UNMETERED)
     expect(a.witness).toBeUndefined()
     const s = "Europe/Lisbon"
     expect(capText(s, match(a, s)!, 0)).toBe(s)
@@ -74,7 +77,7 @@ describe("rules: pattern engine", () => {
   })
 
   it("reports ambiguity with a witness", () => {
-    const amb = (p: Pat, slots = 1) => automaton(p, slots).witness
+    const amb = (p: Pat, slots = 1) => automaton(p, slots, UNMETERED).witness
     expect(amb(seq(cap(0, star(digit)), star(digit)))).toBe("0")
     expect(amb(seq(opt(cap(0, star(digit))), text("a")))).toBe("a")
     expect(amb(alt(cap(0, text("a")), text("a")))).toBe("a")
@@ -89,7 +92,7 @@ describe("rules: pattern engine", () => {
     const wide = chars([0x100, 0xffff])
     const p = star(alt(...xs.map((x) => seq(wide, chars([x, x])))))
     const t0 = performance.now()
-    const a = automaton(p, 0)
+    const a = automaton(p, 0, UNMETERED)
     expect(a.witness).toBeUndefined()
     const s = xs.map((x, i) => String.fromCodePoint(0x2000 + i, x)).join("")
     expect(match(a, s)).toBeDefined()
@@ -99,7 +102,7 @@ describe("rules: pattern engine", () => {
 
   it("tests a character against a set of many ranges by a binary search", () => {
     const ev = Array.from({ length: 10_000 }, (_, i): [number, number] => [0x10000 + 2 * i, 0x10000 + 2 * i])
-    const a = automaton(star(alt(chars(...ev), text("!"))), 0)
+    const a = automaton(star(alt(chars(...ev), text("!"))), 0, UNMETERED)
     expect(match(a, String.fromCodePoint(0x10000, 0x10000 + 2 * 9_999, 0x21))).toBeDefined()
     expect(match(a, String.fromCodePoint(0x10001))).toBeUndefined()
   })
@@ -117,7 +120,7 @@ describe("rules: pattern engine", () => {
 
     it("without captures, sets of states past their cells", () => {
       // The 15th letter from the end is a: 2^15 sets of states.
-      const a = automaton(seq(star(ab), text("a"), rep(ab, 14, 14)), 0)
+      const a = automaton(seq(star(ab), text("a"), rep(ab, 14, 14)), 0, UNMETERED)
       expect(a.deterministic).toBe(false)
       // 20,000 letters, random: more sets than the cells keep, the rest of this text and the others state by state.
       let x = 5
@@ -127,7 +130,7 @@ describe("rules: pattern engine", () => {
 
     it("with captures, by sets of states and state by state", () => {
       // Few sets of states (Duration-like), then too many for the cells (the 13th letter from the end).
-      const few = automaton(seq(opt(seq(cap(0, rep(digit, 1, 3)), text("Y"))), opt(seq(cap(1, rep(digit, 1, 3)), text("M")))), 2)
+      const few = automaton(seq(opt(seq(cap(0, rep(digit, 1, 3)), text("Y"))), opt(seq(cap(1, rep(digit, 1, 3)), text("M")))), 2, UNMETERED)
       expect(few.deterministic).toBe(false)
       for (const [s, c0, c1] of [["12Y3M", "12", "3"], ["7M", undefined, "7"], ["123Y", "123", undefined], ["", undefined, undefined]] as const) {
         const caps = match(few, s)!
@@ -135,13 +138,13 @@ describe("rules: pattern engine", () => {
       }
       for (const no of ["1", "12YM", "1234Y", "3M4Y"]) expect(match(few, no)).toBeUndefined()
       // Unbounded: a text longer than the trail goes state by state.
-      const d = automaton(duration, 10)
+      const d = automaton(duration, 10, UNMETERED)
       for (const zeros of [10, 5000]) {
         const s = `PT0.${"0".repeat(zeros)}1S`
         const caps = match(d, s)!
         expect([capText(s, caps, S.fraction), capText(s, caps, S.digits)]).toEqual([s.slice(2, -1), s.slice(4, -1)])
       }
-      const many = automaton(seq(cap(0, rep(ab, 0, 12)), text("a"), cap(1, rep(ab, 12, 12))), 2)
+      const many = automaton(seq(cap(0, rep(ab, 0, 12)), text("a"), cap(1, rep(ab, 12, 12))), 2, UNMETERED)
       expect(many.witness).toBeUndefined()
       const re = /^([ab]{0,12})a([ab]{12})$/
       for (const s of texts(500, 30)) {

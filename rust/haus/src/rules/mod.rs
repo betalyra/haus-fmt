@@ -83,7 +83,7 @@ mod skip;
 mod tests;
 mod wire;
 
-pub use automaton::{Alphabet, Automaton, Class, Follow, Tag};
+pub use automaton::{Alphabet, Automaton, Class, Follow, Sequences, Tag};
 pub use builder::{Builder, Operations};
 pub use code::{Capture, CmpOp, Located, Op, Operand, Place};
 pub use literals::{Literals, set_operations};

@@ -50,4 +50,5 @@ type file = {
   imports : import list;
   defs : def list;
   tops : Rule_ast.top list;  (** the `chars`, `pattern` and `fn` definitions (rules.md §3) *)
+  bytes : int;  (** the length of its text *)
 }

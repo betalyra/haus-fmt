@@ -15,8 +15,14 @@ final class LoadCost {
   /** Counts saturate here (spec/rules.md §7.1). */
   private static final long CAP = 1L << 40;
 
+  /** Allows steps for what is paid. */
+  private final LoadMeter meter;
   private long entries;
   private long pairs;
+
+  LoadCost(LoadMeter meter) {
+    this.meter = meter;
+  }
 
   /** The entries of the types and rules. */
   long entries() {
@@ -40,8 +46,10 @@ final class LoadCost {
       throw new SchemaSyntax.Fail(unit, pos, ErrorCode.SCHEMA_TOO_LARGE, "the schema costs more to load than the "
           + BUDGET + " a schema may (spec §14, \"The load cost\")");
     }
+    long before = total();
     entries = e;
     pairs = p;
+    meter.allow(total() - before);
   }
 
   /** The sum of two counts, saturating. */

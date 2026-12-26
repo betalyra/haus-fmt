@@ -73,13 +73,81 @@ pub enum Tag {
     Close(u32),
 }
 
+/// Sequences of tags, each named by the number of its first: a tag, and the
+/// number of the sequence after it. They share their ends, and equal ones are
+/// one: in a pattern of `n` captures that may all read the empty text, `n²`
+/// pairs of positions cross up to `2n` tags each.
+#[derive(Debug, Clone, Default)]
+pub struct Sequences {
+    all: Vec<(Tag, u32)>,
+    /// Those that go on with a sequence, and those of one tag, are a list: its
+    /// first by the number of that sequence plus 1, and the one after each
+    /// ([`Sequences::NONE`] at the end). They are few, as a clause has at most
+    /// 96 slots (spec/rules.md §7.4).
+    onto: Vec<u32>,
+    beside: Vec<u32>,
+}
+
+impl Sequences {
+    /// The number of the empty sequence.
+    pub const NONE: u32 = u32::MAX;
+
+    /// The sequence of `tag`, then those of `rest`.
+    pub fn before(&mut self, tag: Tag, rest: u32) -> u32 {
+        self.onto.resize(self.all.len() + 1, Sequences::NONE);
+        let first = &mut self.onto[rest.wrapping_add(1) as usize];
+        let mut known = *first;
+        while let Some(&(other, _)) = self.all.get(known as usize) {
+            if other == tag {
+                return known;
+            }
+            known = self.beside[known as usize];
+        }
+        self.beside.push(std::mem::replace(first, self.all.len() as u32));
+        self.all.push((tag, rest));
+        *first
+    }
+
+    /// The sequence of these tags.
+    pub fn of(&mut self, tags: &[Tag]) -> u32 {
+        tags.iter().rev().fold(Sequences::NONE, |rest, &tag| self.before(tag, rest))
+    }
+
+    /// The tags of the sequence `at`, in order.
+    pub fn tags(&self, at: u32) -> impl Iterator<Item = Tag> {
+        walk(&self.all, at)
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.all.is_empty()
+    }
+}
+
+/// The tags of the sequence `at` of `all`, each a tag and the number of the sequence after it.
+fn walk(all: &[(Tag, u32)], at: u32) -> impl Iterator<Item = Tag> {
+    std::iter::successors(all.get(at as usize), |(_, rest)| all.get(*rest as usize)).map(|(tag, _)| *tag)
+}
+
 /// The states a path may go on to from a state, in order, and the tags it
-/// crosses on the way to those where it crosses any, by their index in
-/// [`Automaton::tags`].
+/// crosses on the way to those where it crosses any: the number of their
+/// sequence.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Follow {
     pub targets: Vec<u32>,
     pub crossing: Vec<(u32, u32)>,
+}
+
+impl Follow {
+    /// The sequence of tags crossed on the way to `target`, if any is.
+    fn crossed(&self, target: u32) -> Option<u32> {
+        let i = self.crossing.binary_search_by_key(&target, |(t, _)| *t).ok()?;
+        Some(self.crossing[i].1)
+    }
 }
 
 /// An automaton: state 0 is the start, states 1… are the positions, each
@@ -94,10 +162,10 @@ pub struct Automaton {
     pub follows: Vec<Follow>,
     /// Per state, its targets.
     pub follow: Vec<u32>,
-    /// The sequences of tags that the edges cross, which many edges share.
-    pub tags: Vec<Vec<Tag>>,
-    /// Per state, the tags crossed when the text ends there, if it may.
-    pub finals: Vec<Option<Vec<Tag>>>,
+    /// The sequences of tags that are crossed ([`Sequences`]), each after the one it goes on with.
+    tags: Box<[(Tag, u32)]>,
+    /// Per state, the sequence of tags crossed when the text ends there, if it may.
+    pub finals: Vec<Option<u32>>,
     /// How many captures (and uses of named patterns with conditions) it tags.
     pub slots: usize,
     /// What a match looks up, derived from the rest.
@@ -261,19 +329,15 @@ impl Lookup {
         let rows: Vec<Option<Vec<Move>>> = (follows.iter().enumerate())
             .map(|(f, edges)| {
                 let step = |g: usize| {
-                    let mut found = vec![];
-                    self.reading(f as u32, g, |t, _| found.push(t));
-                    match found[..] {
-                        [] => Some(Move::NONE),
-                        [t] => Some(Move { row: t * groups as u32, tags: 0 }),
+                    let (mut to, mut found) = (0, 0);
+                    self.reading(f as u32, g, |t, _| (to, found) = (t, found + 1));
+                    match found {
+                        0 => Some(Move::NONE),
+                        1 => Some(Move { row: to * groups as u32, tags: edges.crossed(to).map_or(0, |tags| tags + 1) }),
                         _ => None,
                     }
                 };
-                let mut row = (0..groups).map(step).collect::<Option<Vec<Move>>>()?;
-                for (t, tags) in &edges.crossing {
-                    row.iter_mut().filter(|m| m.row == t * groups as u32).for_each(|m| m.tags = tags + 1);
-                }
-                Some(row)
+                (0..groups).map(step).collect()
             })
             .collect();
         self.one_way = follow.iter().map(|&f| rows[f as usize].is_some()).collect();
@@ -325,21 +389,22 @@ enum Stopped {
 impl Automaton {
     /// The automaton with these states, tagging `slots` slots; None if a
     /// class, a target, a sequence of tags or a slot it names isn't there.
+    /// Its own sequences are those of `tags` that are crossed, numbered in the
+    /// order in which they are: equal patterns have equal automata.
     pub fn new(
         classes: Vec<Class>,
         reads: Vec<u32>,
-        follows: Vec<Follow>,
+        mut follows: Vec<Follow>,
         follow: Vec<u32>,
-        tags: Vec<Vec<Tag>>,
-        finals: Vec<Option<Vec<Tag>>>,
+        tags: &Sequences,
+        mut finals: Vec<Option<u32>>,
         slots: usize,
     ) -> Option<Automaton> {
         let states = reads.len() + 1;
-        let in_slots =
-            |tags: &[Tag]| tags.iter().all(|t| matches!(t, Tag::Open(s) | Tag::Close(s) if (*s as usize) < slots));
         let known = follow.len() == states
             && finals.len() == states
-            && tags.iter().chain(finals.iter().flatten()).all(|t| in_slots(t))
+            && tags.all.iter().all(|(Tag::Open(s) | Tag::Close(s), _)| (*s as usize) < slots)
+            && finals.iter().flatten().all(|&end| end == Sequences::NONE || (end as usize) < tags.len())
             && reads.iter().all(|&c| (c as usize) < classes.len())
             && classes.iter().all(|c| c.runs.iter().all(|&(_, hi)| hi <= char::MAX as u32))
             && follow.iter().all(|&f| (f as usize) < follows.len())
@@ -352,6 +417,10 @@ impl Automaton {
                         .all(|&(t, crossed)| f.targets.binary_search(&t).is_ok() && (crossed as usize) < tags.len())
             });
         known.then(|| {
+            let mut own = Renumbered::new(tags);
+            follows.iter_mut().flat_map(|f| &mut f.crossing).for_each(|(_, crossed)| *crossed = own.number(*crossed));
+            finals.iter_mut().flatten().for_each(|end| *end = own.number(*end));
+            let tags = own.out.into();
             let lookup = Box::new(Lookup::new(&classes, &reads, &follows, &follow));
             Automaton { classes, reads, follows, follow, tags, finals, slots, lookup }
         })
@@ -375,9 +444,9 @@ impl Automaton {
             Stopped::Dead => None,
             Stopped::Splits(p, at) => SCRATCH.with_borrow_mut(|s| self.several(p, text, at, s, out, steps)),
         };
-        match end.and_then(|(p, at)| Some((self.finals[p].as_ref()?, at))) {
+        match end.and_then(|(p, at)| Some((self.finals[p]?, at))) {
             Some((tags, at)) => {
-                apply(out, tags, at);
+                self.apply(out, tags, at);
                 true
             }
             None => false,
@@ -408,7 +477,7 @@ impl Automaton {
                 break Stopped::Dead;
             }
             if next.tags != 0 {
-                apply(out, &self.tags[next.tags as usize - 1], place(at, read));
+                self.apply(out, next.tags - 1, place(at, read));
             }
             row = next.row as usize;
             at += width;
@@ -481,11 +550,60 @@ impl Automaton {
         let entry = |i: u32| log.get(i as usize);
         let mut crossed: Vec<&Crossed> = std::iter::successors(entry(path), |c| entry(c.before)).collect();
         while let Some(c) = crossed.pop() {
-            let tags = &self.follows[c.follow as usize].crossing;
-            if let Ok(i) = tags.binary_search_by_key(&c.target, |(t, _)| *t) {
-                apply(out, &self.tags[tags[i].1 as usize], c.at);
+            if let Some(tags) = self.follows[c.follow as usize].crossed(c.target) {
+                self.apply(out, tags, c.at);
             }
         }
+    }
+
+    /// The tags of the sequence `tags`, crossed at `at`: a slot's start or end is where its tag is crossed.
+    fn apply(&self, places: &mut [[Place; 2]], tags: u32, at: Place) {
+        for tag in self.tags(tags) {
+            match tag {
+                Tag::Open(s) => places[s as usize][0] = at,
+                Tag::Close(s) => places[s as usize][1] = at,
+            }
+        }
+    }
+
+    /// The tags of a sequence that [`Follow::crossing`] or [`Automaton::finals`] names.
+    pub fn tags(&self, sequence: u32) -> impl Iterator<Item = Tag> {
+        walk(&self.tags, sequence)
+    }
+}
+
+/// The sequences of an automaton, taken from those of a pattern as they are met.
+struct Renumbered<'a> {
+    from: &'a [(Tag, u32)],
+    /// The new number of each; [`Sequences::NONE`] until it is met.
+    to: Vec<u32>,
+    out: Vec<(Tag, u32)>,
+}
+
+impl Renumbered<'_> {
+    fn new(from: &Sequences) -> Renumbered<'_> {
+        Renumbered { from: &from.all, to: vec![Sequences::NONE; from.len()], out: vec![] }
+    }
+
+    /// The new number of the sequence `at`, those it goes on with numbered before it.
+    fn number(&mut self, at: u32) -> u32 {
+        let (mut new, mut next) = (vec![], at);
+        let mut rest = loop {
+            match self.to.get(next as usize) {
+                None => break Sequences::NONE,
+                Some(&Sequences::NONE) => {
+                    new.push(next as usize);
+                    next = self.from[next as usize].1;
+                }
+                Some(&known) => break known,
+            }
+        };
+        for i in new.into_iter().rev() {
+            self.out.push((self.from[i].0, rest));
+            rest = self.out.len() as u32 - 1;
+            self.to[i] = rest;
+        }
+        rest
     }
 }
 
@@ -561,16 +679,6 @@ thread_local! {
     static SCRATCH: RefCell<Scratch> = RefCell::default();
 }
 
-/// A slot's start or end is where its tag is crossed.
-fn apply(places: &mut [[Place; 2]], tags: &[Tag], at: Place) {
-    for &t in tags {
-        match t {
-            Tag::Open(s) => places[s as usize][0] = at,
-            Tag::Close(s) => places[s as usize][1] = at,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -593,9 +701,18 @@ mod tests {
             _ => follow(&[]),
         };
         let reads = (1..=last).map(|p| u32::from(p == 2)).collect();
-        let finals = (0..=last).map(|s| (s == last).then(Vec::new)).collect();
+        let finals = (0..=last).map(|s| (s == last).then_some(Sequences::NONE)).collect();
         let follows = (0..=last).map(after).collect();
-        Automaton::new(vec![set("ab"), set("a")], reads, follows, (0..=last).collect(), vec![], finals, 0).unwrap()
+        Automaton::new(
+            vec![set("ab"), set("a")],
+            reads,
+            follows,
+            (0..=last).collect(),
+            &Sequences::default(),
+            finals,
+            0,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -624,18 +741,18 @@ mod tests {
     #[test]
     fn places_count_bytes_and_characters() {
         use Tag::{Close, Open};
+        let mut tags = Sequences::default();
+        let finals = [&[Open(0), Close(0), Open(1), Close(1)][..], &[Close(0), Open(1), Close(1)], &[Close(1)]];
+        let finals = finals.map(|end| Some(tags.of(end))).into();
+        let (x, y, both) = (tags.of(&[Open(0)]), tags.of(&[Close(0), Open(1)]), tags.of(&[Open(0), Close(0), Open(1)]));
         let follows = vec![
-            Follow { targets: vec![1, 2], crossing: vec![(1, 0), (2, 1)] },
-            Follow { targets: vec![1, 2], crossing: vec![(2, 2)] },
+            Follow { targets: vec![1, 2], crossing: vec![(1, x), (2, both)] },
+            Follow { targets: vec![1, 2], crossing: vec![(2, y)] },
             follow(&[]),
         ];
-        let tags = vec![vec![Open(0)], vec![Open(0), Close(0), Open(1)], vec![Close(0), Open(1)]];
-        let finals = vec![
-            Some(vec![Open(0), Close(0), Open(1), Close(1)]),
-            Some(vec![Close(0), Open(1), Close(1)]),
-            Some(vec![Close(1)]),
-        ];
-        let a = Automaton::new(vec![set("é"), set("a")], vec![0, 1], follows, vec![0, 1, 2], tags, finals, 2).unwrap();
+        let a = Automaton::new(vec![set("é"), set("a")], vec![0, 1], follows, vec![0, 1, 2], &tags, finals, 2).unwrap();
+        // The fourteen tags of the edges, then of the ends, each sequence's end stored once.
+        assert_eq!(a.tags.len(), 1 + 3 + 4);
         let place = |byte, chars| Place { byte, chars };
         let at = |x: Place, y: Place, z: Place| Some(vec![[x, y], [y, z]]);
         assert_eq!(a.run("ééa"), at(place(0, 0), place(4, 2), place(5, 3)));
@@ -648,8 +765,9 @@ mod tests {
     fn an_automaton_names_only_what_is_there() {
         let new = |reads: Vec<u32>, targets: &[u32], tags: u32, slot: u32| {
             let follows = vec![Follow { targets: targets.to_vec(), crossing: vec![(1, tags)] }];
-            let tags = vec![vec![Tag::Open(slot)]];
-            Automaton::new(vec![set("a")], reads, follows, vec![0, 0], tags, vec![None, None], 1)
+            let mut own = Sequences::default();
+            own.before(Tag::Open(slot), Sequences::NONE);
+            Automaton::new(vec![set("a")], reads, follows, vec![0, 0], &own, vec![None, None], 1)
         };
         assert!(new(vec![0], &[1], 0, 0).is_some());
         let wrong = [(1, 1, 0, 0), (0, 2, 0, 0), (0, 0, 0, 0), (0, 1, 1, 0), (0, 1, 0, 1)];

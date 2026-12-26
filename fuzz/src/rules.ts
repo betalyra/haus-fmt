@@ -19,6 +19,7 @@ import { parseArgs } from "node:util"
 import { COMMENTS, Rng } from "./generate.ts"
 import { RULE_RUNNERS } from "./rule-runners.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { saysStepBudget } from "./step-budget.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -611,7 +612,7 @@ function runAll(s: Suite, schema: string, cases: readonly Case[]): string[][] {
     const verdicts = new Map<string, string>()
     for (const line of (p.stdout ?? "").split("\n")) {
       const m = /^(\d{5}) (\d+) (.*)$/.exec(line)
-      if (m) verdicts.set(`${Number(m[1]) * PER_FILE + Number(m[2])}`, m[3]!)
+      if (m) verdicts.set(`${Number(m[1]) * PER_FILE + Number(m[2])}`, saysStepBudget(line) ? "crash (step-budget)" : m[3]!)
       else if (/^\d{5} load err /.test(line)) throw new Error(`${r.name}: the schema ${s.name} doesn't load: ${line}`)
     }
     return cases.map((_, i) => verdicts.get(String(i)) ?? `crash${p.signal ? ` (${p.signal})` : p.status ? ` (exit ${p.status})` : ""}`)
@@ -621,9 +622,9 @@ function runAll(s: Suite, schema: string, cases: readonly Case[]): string[][] {
 
 // ── comparing ────────────────────────────────────────────────
 
-/** The pattern of a case's disagreements with the first runner: which runners, and what they said. Empty when all agree. */
+/** The pattern of a case's disagreements with the first runner: which runners, and what they said. Empty when all agree, and none crashed. */
 const pattern = (vs: readonly string[]) =>
-  vs.slice(1).flatMap((v, i) => (v === vs[0] ? [] : [`${runners[i + 1]!.name}: ${v.split(" ").slice(0, 2).join(" ")}`])).join("; ")
+  vs[0]!.startsWith("crash") ? `${runners[0]!.name}: ${vs[0]}` : vs.slice(1).flatMap((v, i) => (v === vs[0] ? [] : [`${runners[i + 1]!.name}: ${v.split(" ").slice(0, 2).join(" ")}`])).join("; ")
 
 /** A verdict for people: the message as text. */
 const show = (v: string) => v.replace(/^(no|at \S+) ([0-9a-f]+)$/, (_, head: string, h: string) => `${head} ${JSON.stringify(Buffer.from(h, "hex").toString("utf8"))}`)

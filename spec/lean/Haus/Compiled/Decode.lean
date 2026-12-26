@@ -13,7 +13,7 @@ or a tag is a lookup by its number, and a missing field is found by counting
 
 It is metered as core §9 item 8 asks: `spend` counts the steps of core §15
 as they are taken, `meet` the values and characters of the input, and more
-than 225 steps for each value and 65 for each character is `step-budget`.
+than 101 steps for each value and 65 for each character is `step-budget`.
 The function that is counted is the function that runs.
 `Compiled/Proofs/Checking.lean` proves that no schema that loads needs more.
 -/
@@ -39,10 +39,10 @@ structure Met where
   deriving Repr, Inhabited
 
 /-- What no schema that loads needs more than (core §9 item 8). -/
-def Met.bound (m : Met) : Nat := 225 * m.values + 65 * m.chars
+def Met.bound (m : Met) : Nat := 101 * m.values + 65 * m.chars
 
 -- One step to meet a value, its `Secret`s and the operations of its rule; one to meet a character, and those of all rules that read it.
-#guard 225 == 1 + maxSecrets + maxCaseOps && 65 == 1 + maxSteps
+#guard 101 == 1 + maxSecrets + maxCaseOps && 65 == 1 + maxSteps
 
 abbrev DM := EStateM DErr Met
 
@@ -233,7 +233,7 @@ def TRule.check (r : TRule) (tag : String) (args : List Typed) : DM (Option Stri
 
 /-! ## Decoding -/
 
-/-- The `Secret`s directly around the type at a place, at most 128 (core §14), and the type in them. -/
+/-- The `Secret`s directly around the type at a place, at most 4 (core §14), and the type in them. -/
 def Types.secrets (T : Types) : Nat → Pos → Nat × Pos
   | 0, p => (0, p)
   | n + 1, p =>
@@ -311,7 +311,7 @@ def allThere (T : Types) (fields : Array CField) (index : Std.HashMap Nat Nat) (
 mutual
 /-- **Decoding** (core §15): the value `v` with the type at the place `p`, its rules checked inside out. -/
 def decode (T : Types) (R : Ruled) (p : Pos) (v : Value) : DM Typed := do
-  let (s, p) := T.secrets 129 p
+  let (s, p) := T.secrets (maxSecrets + 1) p
   meet 1 0
   spend s
   let r : DM Typed := do

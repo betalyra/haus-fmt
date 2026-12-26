@@ -56,12 +56,12 @@ fn references_are_not_followed_on_the_stack() {
     });
 }
 
-/// The `Secret`s around a value are 128 at most, at each level of the 256.
+/// The `Secret`s around a value are 4 at most, at each level of the 256.
 #[test]
 fn nested_secrets_are_not_followed_on_the_stack() {
     on_a_small_stack(|| {
-        let secrets = lines(128, |i| format!("type S{i} = Secret S{}\n", i + 1));
-        let schema = load(&format!("{secrets}type S128 = {{ x?: S0 }}\ntype L = {{ next: S0 }}"));
+        let secrets = lines(4, |i| format!("type S{i} = Secret S{}\n", i + 1));
+        let schema = load(&format!("{secrets}type S4 = {{ x?: S0 }}\ntype L = {{ next: S0 }}"));
         let deep = value(&format!("{}{{}}{}", "{ x: ".repeat(250), " }".repeat(250)));
         assert!(schema.decode("S0", &deep).is_ok());
         let wrong = value(&format!("{}1{}", "{ x: ".repeat(250), " }".repeat(250)));
@@ -149,12 +149,12 @@ fn errors_cost_no_more_than_they_say() {
 /// spec §14) stays within the meter of spec §9.8.
 #[test]
 fn no_schema_that_loads_exceeds_the_meter() {
-    // 64 steps for each character, 96 operations, inside 128 Secrets.
-    let secrets = lines(127, |i| format!("type S{i} = Secret S{}\n", i + 1));
+    // 64 steps for each character, 96 operations, inside 4 Secrets.
+    let secrets = lines(3, |i| format!("type S{i} = Secret S{}\n", i + 1));
     let schema = load(&format!(
         "chars c = \"a\" | \"b\"\n\
          type T = closed < T String >\n  by \"t\"\n  where T(s): s is c* \"a\" c*29, len(s){} > 0, s != \"\"\n  \
-         ok T(\"{}\")\n  bad T(\"\")\n{secrets}type S127 = Secret T\ntype Root = Array S0",
+         ok T(\"{}\")\n  bad T(\"\")\n{secrets}type S3 = Secret T\ntype Root = Array S0",
         " + 1".repeat(92),
         "a".repeat(31)
     ));
@@ -180,4 +180,26 @@ fn names_are_read_once() {
     let schema = load(&format!("type V = < T{} >\n{copies}", " Int".repeat(50_000)));
     assert!(!schema.has_secret("W1"));
     assert!(start.elapsed() < within(500), "{:?}", start.elapsed());
+}
+
+/// What is written and has no effect costs its text at most, and no more
+/// for each type that uses it.
+#[test]
+fn what_has_no_effect_costs_its_text() {
+    let instances = lines(10_000, |i| format!("type A{i} = {{}}\ntype B{i} = T A{i}\n"));
+    let start = Instant::now();
+    load(&format!("type E = {{}}\ntype T a = {{ {} }}\n{instances}", "...E, ".repeat(60_000)));
+    load(&format!("type E = < >\ntype T a = < {} >\n{instances}", "| ...E ".repeat(60_000)));
+    let rule = |head: &str, conditions: &str| {
+        format!("{head}type T = closed < T String > by \"t\" where T(s): {conditions} ok T(\"x\") bad T(\"y\")")
+    };
+    let big = "pattern big = (\"a\"*255)*4\n";
+    load(&rule(big, "s is {c: \"x\"} big*0 (big \"y\")*0"));
+    load(&rule("fn f(a) = 1 < 2\n", &format!("f({} 1) and s == \"x\"", "1 + ".repeat(200_000))));
+    // Over the budget: refused before it is built.
+    for pattern in ["(\"a\"*0..99999999999)*0", "(\"\"*99999999999999999999)*0", &" big*0".repeat(100_000)] {
+        let e = Schema::parse(&rule(big, &format!("s is \"x\" {pattern}"))).unwrap_err();
+        assert_eq!(e.code(), Some(Code::SchemaTooLarge));
+    }
+    assert!(start.elapsed() < within(1000), "{:?}", start.elapsed());
 }

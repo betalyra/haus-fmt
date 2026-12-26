@@ -4,6 +4,7 @@
  * they compile to, and cost, is program.ts.
  */
 import { quoteText } from "../chars.js"
+import type { LoadCost } from "../load-cost.js"
 import type { Literal } from "./literal.js"
 import { RuleError, type Expr, type LiteralSet } from "./syntax.js"
 
@@ -34,6 +35,8 @@ const kindOfCapture = (c: Capture): Kind => (c.range === undefined ? "text" : "i
 
 export interface Fn {
   readonly name: string
+  /** Its number in the file, which tells its calls from those of others. */
+  readonly id: number
   readonly params: number
   readonly code: Code
   /** Its parameters' kinds, fixed by its first call, and its result's (rules.md §6.4). */
@@ -174,10 +177,11 @@ const compare = (a: Operand, b: Operand, ordered: boolean, names: boolean): void
  * step is linear in the rules. `used` collects the functions called; `tooWide` is told of an integer literal outside
  * 64 bits, an error of a later step.
  */
-export function kindOf(code: Code, scope: Scope, used: Set<Fn>, tooWide: (why: string) => void): Kind {
+export function kindOf(code: Code, scope: Scope, used: Set<Fn>, tooWide: (why: string) => void, cost: LoadCost): Kind {
   const stack: Operand[] = []
   // The bodies being checked, each called from the one before.
   const frames: { readonly list: readonly Instruction[]; at: number; readonly params: readonly Kind[]; readonly fn: Fn | undefined }[] = [{ list: code.list, at: 0, params: [], fn: undefined }]
+  cost.step(code.nodes)
   const result = (kind: Kind) => void stack.push({ kind, lit: undefined })
   /** An operand that is an integer, checked as one: a literal must fit 64 bits, before its minus (rules.md §6.5). */
   const integer = (x: Operand): void => {
@@ -295,6 +299,7 @@ export function kindOf(code: Code, scope: Scope, used: Set<Fn>, tooWide: (why: s
         used.add(i.fn)
         const known = i.fn.signature
         if (known === undefined) {
+          cost.step(i.fn.code.nodes)
           frames.push({ list: i.fn.code.list, at: 0, params: args.map((a) => a.kind), fn: i.fn })
           break
         }

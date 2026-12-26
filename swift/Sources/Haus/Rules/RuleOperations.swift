@@ -178,6 +178,7 @@ final class OperationBuilder {
             let base: Int
             var params: [Int32] = []
         }
+        try checker.step(f.size, at: f.nodes.last?.pos ?? 0)
         var under = [Call(expr: f, base: 0)]
         var made: [Int32] = []
         while let x = under.last {
@@ -211,6 +212,7 @@ final class OperationBuilder {
                 guard let known = calls[key] else {
                     let body = checker.functions[Int(n.a)].body
                     if pays { try checker.pay(body.size, at: pos) }
+                    try checker.step(body.size, at: pos)
                     under.append(Call(expr: body, key: key, base: made.count, params: args))
                     continue
                 }

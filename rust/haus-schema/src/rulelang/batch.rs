@@ -44,7 +44,7 @@ pub fn load(text: &str) -> Result<BatchRules, (Code, String)> {
         let code = e.fail.code;
         let place = e.def.map(|d| d as usize);
         let new = |place: &usize| !leave.left_out.contains(place) && !leave.any.contains(place);
-        match place.filter(new).filter(|_| code != Code::SchemaTooLarge) {
+        match place.filter(new).filter(|_| !matches!(code, Code::SchemaTooLarge | Code::StepBudget)) {
             Some(place) => {
                 wrong.get_or_insert(code);
                 match code {

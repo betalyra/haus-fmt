@@ -13,6 +13,8 @@
 // The suite has types nested 300 deep, more than rustc follows by default.
 #![recursion_limit = "1024"]
 
+// `Unused` of compiled.schema.haus has no instance: made by itself it would be too many `Secret`s.
+#[allow(dead_code)]
 mod suite {
     include!(concat!(env!("OUT_DIR"), "/schema_suite.rs"));
 }

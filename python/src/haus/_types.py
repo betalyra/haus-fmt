@@ -14,7 +14,7 @@ from typing import Literal, TypeAlias
 
 from ._error_codes import ERROR_CODES
 from ._errors import error_docs
-from ._rulelang import CompiledRule
+from ._rulelang import CompiledRule, LoadCost
 from ._scan import quote_for_message as quote
 from ._value import String, Value
 
@@ -281,6 +281,8 @@ class SchemaFile:
     """The warnings about each imported file that has some, by the file's id: `./common`, `@acme/ids@1`."""
     warnings_left_out: int = 0
     """How many more warnings there are, in all files, than `warnings` and `imported_warnings` hold."""
+    cost: LoadCost | None = field(default=None, repr=False, compare=False)
+    """What it cost to load; None for a file that wasn't loaded from its text."""
 
     def definition(self, name: str) -> Definition | None:
         """The definition named `name` here, own or imported."""

@@ -160,8 +160,10 @@ fn defaults_and_captures_are_compared_by_which_literal_they_are() {
     let a = Class::new(vec![(97, 97)]);
     let follows =
         vec![Follow { targets: vec![1], crossing: vec![(1, 0)] }, Follow { targets: vec![1], crossing: vec![] }];
-    let finals = vec![Some(vec![]), Some(vec![Tag::Close(0)])];
-    let automaton = Automaton::new(vec![a], vec![0], follows, vec![0, 1], vec![vec![Tag::Open(0)]], finals, 1).unwrap();
+    let mut tags = Sequences::default();
+    tags.of(&[Tag::Open(0)]);
+    let finals = vec![Some(Sequences::NONE), Some(tags.of(&[Tag::Close(0)]))];
+    let automaton = Automaton::new(vec![a], vec![0], follows, vec![0, 1], &tags, finals, 1).unwrap();
     let long = "é".repeat(1000);
     let (long, other) = (b.text(&long), b.text("aa"));
     let set = b.set(&[other, long]).unwrap();

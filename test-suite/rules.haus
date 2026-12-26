@@ -722,7 +722,7 @@
 { rule: "format.values.length-limit", cases: [], untestable: True, note: "the constructors of values built in code: binding tests, as limits.built.when-built" },
 
 // ── Compiled schemas (§14, §15) ──
-{ rule: "schema.types.secret-nesting", cases: ["schema/compiled", "schema/invalid/expanded-depth-too-deep", "schema/invalid/secrets-too-deep-in-instance"], note: "128 load, 129 don't" },
+{ rule: "schema.types.secret-nesting", cases: ["schema/compiled", "schema/invalid/expanded-depth-too-deep", "schema/invalid/secrets-too-deep-in-instance", "schema/invalid/secrets-too-deep-written", "schema/invalid/secrets-too-deep-argument"], note: "4 load, 5 don't" },
 { rule: "schema.spread.rule-dropped-warn", cases: ["check/cases"], note: "through an alias" },
 { rule: "schema.recursion.no-value-warn", cases: ["check/cases"] },
 { rule: "schema.warnings.cap", cases: ["check/cases"], note: "201 warnings, 200 reported" },
@@ -733,6 +733,7 @@
 { rule: "schema.cost.limit", cases: ["check/cases", "schema/invalid/schema-too-large", "schema/invalid/schema-too-large-instances", "rules/cases/limits-load-cost"], note: "at 2^24 and one entry over" },
 { rule: "schema.cost.files", cases: ["packages/rules#rules-load-cost-files-together", "packages/rules#rules-load-cost-each-file-once"] },
 { rule: "schema.load.no-stack", cases: ["schema/compiled", "packages/cases#chain-of-250-files", "rules/cases/limits-nesting"], note: "chains of hundreds; longer ones are the bindings' tests and the scaling matrix" },
+{ rule: "schema.load.meter", cases: [], untestable: True, note: "a mistake in a binding: the bindings' tests, with a meter lowered on purpose" },
 { rule: "schema.codegen.shared-texts", cases: [], untestable: True, note: "generated programs: the bindings' tests" },
 { rule: "schema.codegen.too-large", cases: [], untestable: True, note: "a permission for generators" },
 { rule: "decode.cost.own-codecs", cases: [], untestable: True, note: "codecs of an application: a permission" },
@@ -771,6 +772,7 @@
 { rule: "rules.cost.nodes", cases: ["rules/cases/limits-load-cost"] },
 { rule: "rules.cost.uses", cases: ["rules/cases/limits-load-cost"] },
 { rule: "rules.cost.pattern", cases: ["rules/cases/limits-load-cost"] },
+{ rule: "rules.cost.written-once", cases: ["rules/cases/limits-load-cost"], note: "p*0, and a call in an argument that isn't needed" },
 { rule: "rules.cost.operations", cases: ["rules/cases/limits-operations"] },
 { rule: "rules.cost.set-lookup", cases: ["rules/cases/limits-operations"], note: "sets of 1 to 4000 elements" },
 { rule: "rules.cost.unread-binders", cases: ["rules/cases/limits-operations"], note: "the count; that they take no work is for the scaling matrix" },

@@ -81,6 +81,8 @@ type t = {
   ends : end_ array;
   secrets : end_ array;  (** the same through Secrets, which are counted *)
   shapes : shape array;
+  copying : member list array;
+      (** per record and variant, its members but for spreads that copy nothing: no instance looks at those again *)
   entries : int array;  (** per definition *)
   order : int list;  (** each definition after those it spreads and those its names stand for *)
 }
@@ -157,6 +159,7 @@ type reading = {
   any : int -> bool;  (** definitions taken for Any (rules.md Appendix A) *)
   closed_empty : bool;  (** `closed < >` is no error (Appendix A too) *)
   notice : notice -> unit;
+  cost : Load_cost.t;
   mutable list : node list;  (** the last first *)
   mutable count : int;
 }
@@ -167,10 +170,12 @@ let is_stream (d : A.def) = match d.body with A.Name ("Stream", _, _) -> true | 
 let read_def r ~u ~place d =
   let src, info = r.heads.(d) in
   let unit_ = r.r_units.(u) in
+  Load_cost.at r.cost d src.typos;
   let fail pos code msg = reject d pos code msg in
   let notice pos code message = if not unit_.standard then r.notice { unit_ = u; pos; code; message } in
   let first = r.count in
   let node pos kind =
+    Load_cost.step r.cost 1;
     r.list <- { kind; def = d; pos } :: r.list;
     r.count <- r.count + 1;
     r.count - 1
@@ -276,14 +281,14 @@ let read_def r ~u ~place d =
 
 (* ── where names lead ── *)
 
-let max_secrets = 128
+let max_secrets = 4
 
 (* The end of the names from each node (through Secrets too, if [secrets]). A
    name's is that of its definition's type or, where that is a parameter,
    that of the argument given for it. A node that leads back to itself is
    recursion that consumes no input (§9.9). Each node is looked at once,
    whatever chain it is in. *)
-let follow (defs : def array) (nodes : node array) ~secrets =
+let follow (cost : Load_cost.t) (defs : def array) (nodes : node array) ~secrets =
   let out = Array.make (Array.length nodes) { node = 0; param = None; secrets = 0 } in
   let state = Bytes.make (Array.length nodes) 'n' in
   let cap n = min n (max_secrets + 1) in
@@ -307,6 +312,7 @@ let follow (defs : def array) (nodes : node array) ~secrets =
   let rec run = function
     | [] -> ()
     | n :: rest as stack -> (
+        Load_cost.step cost 1;
         match look n with
         | Ok e ->
             out.(n) <- e;
@@ -328,11 +334,12 @@ let follow (defs : def array) (nodes : node array) ~secrets =
 (* The strongly connected component of each vertex of a graph, [edges.(v)]
    the vertices that [v] leads to: Tarjan's algorithm with a list in place of
    recursion. An edge between two components leads to the smaller number. *)
-let components (edges : int list array) =
+let components cost (edges : int list array) =
   let n = Array.length edges in
   let index = Array.make n (-1) and low = Array.make n 0 and comp = Array.make n (-1) in
   let visited = ref 0 and count = ref 0 and open_ = ref [] in
   let enter v =
+    Load_cost.step cost (1 + List.length edges.(v));
     index.(v) <- !visited;
     low.(v) <- !visited;
     incr visited;
@@ -388,7 +395,7 @@ let parts kind =
    grow without bound (type T a = < X (T (Pair a a)) >). An argument in which
    several parameters occur gets a vertex of its own that they lead to, so
    that the edges are linear in the text. *)
-let check_growth (defs : def array) (nodes : node array) =
+let check_growth cost (defs : def array) (nodes : node array) =
   let first = Array.make (Array.length defs) 0 in
   let params = ref 0 in
   Array.iteri (fun d (x : def) -> first.(d) <- !params; params := !params + x.info.arity) defs;
@@ -421,9 +428,11 @@ let check_growth (defs : def array) (nodes : node array) =
                 end)
               args
         | _ -> ());
-        vertex.(n) <- (match x.kind with Param i -> first.(x.def) + i | k -> List.fold_left join (-1) (parts k)))
+        let inside = parts x.kind in
+        Load_cost.step cost (1 + List.length inside);
+        vertex.(n) <- (match x.kind with Param i -> first.(x.def) + i | _ -> List.fold_left join (-1) inside))
       nodes;
-    let comp = components edges in
+    let comp = components cost edges in
     List.iter
       (fun (v, w, n) ->
         if comp.(v) = comp.(w) then
@@ -437,13 +446,15 @@ let check_growth (defs : def array) (nodes : node array) =
 
 (* The definitions, each after those it spreads, at any depth, and those its
    names stand for. *)
-let order_of (defs : def array) (nodes : node array) (ends : end_ array) =
+let order_of cost (defs : def array) (nodes : node array) (ends : end_ array) =
   let edges = Array.make (Array.length defs) [] in
   let edge d e = edges.(d) <- e :: edges.(d) in
   Array.iter
     (fun x ->
       match x.kind with
-      | Record (_, ms) | Variant (_, ms) -> List.iter (function Spread s -> edge x.def s.def | _ -> ()) ms
+      | Record (_, ms) | Variant (_, ms) ->
+          Load_cost.step cost (List.length ms);
+          List.iter (function Spread s -> edge x.def s.def | _ -> ()) ms
       | _ -> ())
     nodes;
   (* the name it stands for, then that of the argument it passes through *)
@@ -455,7 +466,7 @@ let order_of (defs : def array) (nodes : node array) (ends : end_ array) =
     | _ -> ()
   in
   Array.iteri (fun d (x : def) -> stands d x.root) defs;
-  let comp = components edges in
+  let comp = components cost edges in
   let cyclic = on_cycle edges comp in
   let order = Array.make (Array.length defs) 0 in
   Array.iteri
@@ -468,9 +479,11 @@ let order_of (defs : def array) (nodes : node array) (ends : end_ array) =
 
 (* What each record and variant has after its spreads, and the entries of
    each definition, by arithmetic. *)
-let sizes (defs : def array) (nodes : node array) (ends : end_ array) order =
+let sizes cost (defs : def array) (nodes : node array) (ends : end_ array) order =
   let shapes = Array.make (Array.length nodes) { members = 0; reserved = false } in
+  let copying = Array.make (Array.length nodes) [] in
   let entries = Array.make (Array.length defs) 0 in
+  let copies = function Spread s -> shapes.(ends.(defs.(s.def).root).node).members > 0 | Field _ | Case _ -> true in
   let add d want acc = function
     | Field f -> { members = acc.members +! 1; reserved = acc.reserved || f.key.text = "_tag" || f.key.text = "_args" }
     | Case _ -> { acc with members = acc.members +! 1 }
@@ -481,20 +494,24 @@ let sizes (defs : def array) (nodes : node array) (ends : end_ array) order =
         | _ -> reject d s.pos "invalid-spread" (Printf.sprintf "%s is no %s, so it can't be spread here" (quote defs.(s.def).info.name) want));
         { members = acc.members +! shapes.(e).members; reserved = acc.reserved || shapes.(e).reserved }
   in
-  let empty = { members = 0; reserved = false } in
+  let shape d n want ms =
+    Load_cost.step cost (1 + List.length ms);
+    shapes.(n) <- List.fold_left (add d want) { members = 0; reserved = false } ms;
+    copying.(n) <- (if List.for_all copies ms then ms else List.filter copies ms)
+  in
   List.iter
     (fun d ->
       let x = defs.(d) in
       entries.(d) <- x.root_end - x.first;
       for n = x.first to x.root_end - 1 do
         (match nodes.(n).kind with
-        | Record (_, ms) -> shapes.(n) <- List.fold_left (add d "record") empty ms
-        | Variant (_, ms) -> shapes.(n) <- List.fold_left (add d "variant") empty ms
+        | Record (_, ms) -> shape d n "record" ms
+        | Variant (_, ms) -> shape d n "variant" ms
         | _ -> ());
         entries.(d) <- entries.(d) +! shapes.(n).members
       done)
     order;
-  (shapes, entries)
+  (shapes, copying, entries)
 
 (* ── the graph ── *)
 
@@ -514,7 +531,7 @@ let make_info number ((unit_ : unit_), (d : A.def)) : Types.def =
   }
 
 (* Every rule of spec §14 that needs no instance is checked here. *)
-let make ?(any = fun _ -> false) ?(closed_empty = false) ~notice (units : unit_ array) : t =
+let make ?(any = fun _ -> false) ?(closed_empty = false) ~notice (cost : Load_cost.t) (units : unit_ array) : t =
   let first_of = Array.make (Array.length units) 0 in
   let count = ref 0 in
   Array.iteri (fun u (x : unit_) -> first_of.(u) <- !count; count := !count + List.length x.file.defs) units;
@@ -525,19 +542,19 @@ let make ?(any = fun _ -> false) ?(closed_empty = false) ~notice (units : unit_ 
     |> Array.of_list
   in
   let names = Names.create () in
-  let r = { r_units = units; r_names = names; first_of; heads; any; closed_empty; notice; list = []; count = 0 } in
+  let r = { r_units = units; r_names = names; first_of; heads; any; closed_empty; notice; cost; list = []; count = 0 } in
   let defs =
     Array.to_list units
     |> List.mapi (fun u (x : unit_) -> List.mapi (fun place _ -> read_def r ~u ~place (first_of.(u) + place)) x.file.defs)
     |> List.concat_map Fun.id |> Array.of_list
   in
   let nodes = Array.of_list (List.rev r.list) in
-  let secrets = follow defs nodes ~secrets:true in
-  let ends = follow defs nodes ~secrets:false in
-  check_growth defs nodes;
-  let order = order_of defs nodes ends in
-  let shapes, entries = sizes defs nodes ends order in
-  { units; names; defs; nodes; ends; secrets; shapes; entries; order }
+  let secrets = follow cost defs nodes ~secrets:true in
+  let ends = follow cost defs nodes ~secrets:false in
+  check_growth cost defs nodes;
+  let order = order_of cost defs nodes ends in
+  let shapes, copying, entries = sizes cost defs nodes ends order in
+  { units; names; defs; nodes; ends; secrets; shapes; copying; entries; order }
 
 (* Whether the node, the one argument of a case, makes it a record case (spec
    §15), decided where it is written: names are followed to what they stand

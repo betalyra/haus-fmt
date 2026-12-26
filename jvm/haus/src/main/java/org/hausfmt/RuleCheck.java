@@ -75,32 +75,38 @@ final class RuleCheck {
   private final Shapes shapes;
   private final int unit;
   private final LoadCost cost;
+  private final LoadMeter meter;
   private final RuleSteps steps;
-  private final RuleKinds kinds = new RuleKinds();
-  private final RulePatterns patterns = new RulePatterns(kinds);
+  private final RuleKinds kinds;
+  private final RulePatterns patterns;
   private final RuleProgram.Literals literals = new RuleProgram.Literals();
   private final Set<String> defined = new HashSet<>();
   private final Rules out = new Rules(new LinkedHashMap<>(), new HashMap<>());
 
-  private RuleCheck(Shapes shapes, int unit, LoadCost cost, RuleSteps steps) {
+  private RuleCheck(Shapes shapes, int unit, LoadCost cost, LoadMeter meter, RuleSteps steps) {
     this.shapes = shapes;
     this.unit = unit;
     this.cost = cost;
+    this.meter = meter;
+    this.kinds = new RuleKinds(meter);
+    this.patterns = new RulePatterns(kinds);
     this.steps = steps;
   }
 
   /** Loads the rules of file {@code unit}, whose cost is added to {@code cost} and its clauses to {@code steps}. */
-  static Rules check(SchemaSyntax.File f, int unit, Shapes shapes, LoadCost cost, RuleSteps steps) {
-    RuleCheck c = new RuleCheck(shapes, unit, cost, steps);
+  static Rules check(SchemaSyntax.File f, int unit, Shapes shapes, LoadCost cost, LoadMeter meter, RuleSteps steps) {
+    RuleCheck c = new RuleCheck(shapes, unit, cost, meter, steps);
     try {
       for (Object o : f.order) {
         if (o instanceof TypeDef d) {
           if (d.rule != null) {
+            meter.at(unit, d.rule.pos());
             c.type(d);
           }
           continue;
         }
         RuleAst.Def d = (RuleAst.Def) o;
+        meter.at(unit, d.namePos());
         if (!c.defined.add(d.name())) {
           throw RuleKinds.invalid(d.namePos(), SchemaText.quote(d.name())
               + " is defined twice (character sets, patterns and functions share one namespace)");
@@ -307,6 +313,7 @@ final class RuleCheck {
           throw RuleKinds.invalid(w.binder.pos(), "the binder of " + SchemaText.quote(w.binder.tag()) + " has " + subs.size()
               + " name(s), and the case " + args + " argument(s)");
         }
+        meter.step(1 + args);
         List<Work> inside = new ArrayList<>();
         for (int i = 0; i < args; i++) {
           Sub s = subs.get(i);
@@ -419,6 +426,7 @@ final class RuleCheck {
     /** An {@code is} on {@code text}: paid for and expanded, the captures it writes put in {@code env}. */
     private Matching match(Bound text, Checked p, Map<String, Long> lengths, String otherwise, int pos, Map<String, Val> env) {
       Expanded x = RuleCheck.this.size(p);
+      meter.step(x.marks.size());
       // The is, each capture and its range, and each use of a named pattern with conditions.
       program.operations(1 + x.marks.size() + x.marks.stream().filter(m -> m.range() != null).count());
       operations();
@@ -484,6 +492,7 @@ final class RuleCheck {
 
     TypeRule.Clause compiled() {
       // First what reads values, which gives them their places; then the matches, whose captures may have none.
+      meter.step(conditions.size() + names.size());
       Condition[] run = new Condition[conditions.size()];
       Map<Checking, Condition> done = new IdentityHashMap<>();
       for (Object c : conditions) {
@@ -586,6 +595,7 @@ final class RuleCheck {
     if (rule.examples().stream().allMatch(RuleAst.Example::ok) || rule.examples().stream().noneMatch(RuleAst.Example::ok)) {
       throw RuleKinds.invalid(rule.pos(), "a rule has at least one ok and one bad example");
     }
+    meter.step(d.ty.cases.size() + rule.clauses().size() + rule.examples().size());
     Set<String> own = new HashSet<>();
     for (SchemaSyntax.CaseDef c : d.ty.cases) {
       own.add(c.tag);

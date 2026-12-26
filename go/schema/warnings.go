@@ -86,7 +86,7 @@ func (p *placer) at(pos int) (line, col int) {
 
 // notes finds what to point out in the files once their types are made (spec
 // §14, §16.3): a standard module's files are haus's own.
-func (g *graph) notes(insts []*instance, defOf []int32) {
+func (g *graph) notes(insts []*instance, defOf []int32) *fail {
 	for u, unit := range g.units {
 		if !unit.isStd {
 			for _, a := range unit.file.unknown {
@@ -103,6 +103,9 @@ func (g *graph) notes(insts []*instance, defOf []int32) {
 	}
 	for n := range g.nodes {
 		x := &g.nodes[n]
+		if f := g.step(x.def, 1+int(x.last-x.first)); f != nil {
+			return f
+		}
 		for _, m := range g.membersOf(x) {
 			switch {
 			case m.kind == mSpread:
@@ -122,9 +125,11 @@ func (g *graph) notes(insts []*instance, defOf []int32) {
 			}
 		}
 	}
-	for _, d := range uninhabited(g, insts, defOf) {
+	empty, f := uninhabited(g, insts, defOf)
+	for _, d := range empty {
 		warn(d, g.defs[d].src.pos, haus.CodeUninhabitedType, func() string {
 			return "no finite value has the type " + quote(g.defs[d].src.name) + ": each holds another one of it"
 		})
 	}
+	return f
 }
