@@ -37,6 +37,8 @@ concurrency:
 env:
   # The Roc release the code is written for (with basic-cli 0.28.1).
   ROC_VERSION: 0.1.0
+  # The Blood release the code is written for.
+  BLOOD_VERSION: 0.0.23
   NODE_VERSION: "26"
   PNPM_VERSION: "12.4.1"
 
@@ -776,6 +778,28 @@ jobs:
       - name: Rules suite
         run: node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 
+  # The Blood implementation (blood/: core parser, streaming, formatter, and
+  # built-in verification).
+  blood:
+    name: Blood
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        working-directory: .
+        run: sh .github/install-blood.sh
+      - name: Check and lint
+        run: blood check && blood lint
+      - name: Test
+        run: blood test && blood test -k 'property:' --fuzz 500
+
   jvm:
     name: JVM (Java and Kotlin, JDK ${{ matrix.java }})
     needs: changes
@@ -1011,6 +1035,9 @@ jobs:
           # The clean-room OCaml implementation (ocaml/), built with dune.
           - part: ocaml
             files: ocaml/_build/default/fuzz/runner.exe ocaml/_build/default/fuzz/rule_runner.exe
+          # The Blood implementation (blood/fuzz), built with blood build.
+          - part: blood
+            files: fuzz/.build/blood-runner
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -1079,6 +1106,9 @@ jobs:
           ocaml-compiler: "5.4"
       - if: matrix.part == 'ocaml'
         run: opam install --yes dune digestif
+      - if: matrix.part == 'blood'
+        name: Install Blood
+        run: sh .github/install-blood.sh
       - name: Build
         run: ${{ matrix.part == 'ocaml' && 'opam exec -- ' || '' }}sh fuzz/build.sh ${{ matrix.part }}
       # Artifacts drop the executable bit, so the runners travel as a tarball.

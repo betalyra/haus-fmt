@@ -1,0 +1,585 @@
+namespace haus
+
+@derive(Copy, Eq)
+priv enum ScanMode {
+    Code
+    Slash
+    LineComment
+    BlockComment
+    Quote
+    Quotes
+    InString
+    StringEscape
+    Opening
+    OpeningReturn
+    BlockString
+    BlockEscape
+    ByteString
+}
+
+@derive(Copy, Eq)
+priv enum ScanFound {
+    Comma(u64)
+    EndsEarly(u64)
+    TooLong
+    Open
+}
+
+priv struct Scanner {
+    limits: Limits
+    mode: ScanMode
+    word: bool
+    x: bool
+    last: u8
+    comments: u64
+    quotes: u64
+    closers: Vec<u8>
+    chars: u64
+}
+
+priv fn Scanner.new(limits: Limits) -> Scanner {
+    Scanner {
+        limits
+        mode: .Code
+        word: false
+        x: false
+        last: ' '
+        comments: 0
+        quotes: 0
+        closers: []
+        chars: 0
+    }
+}
+
+priv fn Scanner.reset_item(mut sc: Scanner) {
+    sc.mode = .Code
+    sc.word = false
+    sc.x = false
+    sc.closers.clear()
+    sc.chars = 0
+}
+
+priv fn is_stop_for(mode: ScanMode, b: u8) -> bool {
+    match mode {
+        .Code => b == ',' || b == '{' || b == '}' || b == '[' || b == ']' || b == '(' || b == ')' || b == '/' || b == '"' || b == 'x'
+        .LineComment => b == '\n'
+        .BlockComment => b == '/' || b == '*'
+        .InString => b == '"' || b == '\\' || b == '\n'
+        .BlockString => b == '"' || b == '\\'
+        .ByteString => b == '"' || b == '\n'
+        .Slash | .Quote | .Quotes | .StringEscape | .Opening | .OpeningReturn | .BlockEscape => true
+    }
+}
+
+priv fn scan_chunk(mut sc: Scanner, data: [u8], from: u64, upto: u64) -> ScanFound {
+    let limit = sc.limits.max_text_length
+    let i = from
+    while i < upto {
+        let next = i
+        while next < upto && !is_stop_for(sc.mode, data[next]) {
+            next += 1
+        }
+        if next > i {
+            sc.word = is_word_byte(data[next - 1])
+            sc.x = false
+            sc.last = ' '
+            sc.quotes = 0
+            sc.chars += utf8_count(data, i, next)
+            if sc.chars > limit {
+                return .TooLong
+            }
+            i = next
+            continue
+        }
+
+        let c = data[i]
+        match sc.mode {
+            .Code => {
+                let prev_word = sc.word
+                let prev_x = sc.x
+                sc.word = c == 'x'
+                sc.x = c == 'x' && !prev_word
+                if c == ',' && sc.closers.is_empty() {
+                    return .Comma(i)
+                } else if c == '{' {
+                    sc.closers.push('}')
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '[' {
+                    sc.closers.push(']')
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '(' {
+                    sc.closers.push(')')
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '}' || c == ']' || c == ')' {
+                    let n = sc.closers.len()
+                    if n == 0 || sc.closers[n - 1] != c {
+                        return .EndsEarly(i + 1)
+                    }
+                    sc.closers.truncate(n - 1)
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '/' {
+                    sc.mode = .Slash
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '"' {
+                    sc.mode = if prev_x { .ByteString } else { .Quote }
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                }
+            }
+            .Slash => {
+                if c == '/' {
+                    sc.mode = .LineComment
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '*' {
+                    sc.comments = 1
+                    sc.last = ' '
+                    sc.mode = .BlockComment
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.mode = .Code
+                }
+            }
+            .LineComment => {
+                sc.mode = .Code
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += 1
+            }
+            .BlockComment => {
+                let opens = c == '*' && sc.last == '/'
+                let closes = c == '/' && sc.last == '*'
+                if opens {
+                    sc.comments += 1
+                }
+                if closes {
+                    sc.comments -= 1
+                }
+                sc.last = if opens || closes { ' ' } else { c }
+                sc.mode = if sc.comments == 0 { .Code } else { .BlockComment }
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += 1
+            }
+            .Quote => {
+                if c == '"' {
+                    sc.mode = .Quotes
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.mode = .InString
+                }
+            }
+            .Quotes => {
+                if c == '"' {
+                    sc.mode = .Opening
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.mode = .Code
+                }
+            }
+            .InString => {
+                if c == '\n' {
+                    return .EndsEarly(i + 1)
+                } else if c == '\\' {
+                    sc.mode = .StringEscape
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.mode = .Code
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                }
+            }
+            .StringEscape => {
+                if c == '\n' {
+                    return .EndsEarly(i + 1)
+                }
+                sc.mode = .InString
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += utf8_lead_len(c)
+            }
+            .ByteString => {
+                if c == '\n' {
+                    return .EndsEarly(i + 1)
+                }
+                sc.mode = .Code
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += 1
+            }
+            .Opening => {
+                if c == ' ' || c == '\t' {
+                    sc.mode = .Opening
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '\n' {
+                    sc.quotes = 0
+                    sc.mode = .BlockString
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else if c == '\r' {
+                    sc.mode = .OpeningReturn
+                    i += 1
+                } else {
+                    return .EndsEarly(i + utf8_lead_len(c))
+                }
+            }
+            .OpeningReturn => {
+                if c != '\n' {
+                    return .EndsEarly(i)
+                }
+                sc.quotes = 0
+                sc.mode = .BlockString
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += 1
+            }
+            .BlockString => {
+                if c == '\\' {
+                    sc.quotes = 0
+                    sc.mode = .BlockEscape
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                } else {
+                    sc.quotes += 1
+                    sc.mode = if sc.quotes == 3 { .Code } else { .BlockString }
+                    sc.chars += 1
+                    if sc.chars > limit {
+                        return .TooLong
+                    }
+                    i += 1
+                }
+            }
+            .BlockEscape => {
+                sc.mode = .BlockString
+                sc.chars += 1
+                if sc.chars > limit {
+                    return .TooLong
+                }
+                i += utf8_lead_len(c)
+            }
+        }
+    }
+    .Open
+}
+
+/// Streaming haus reader (spec §6, §7.2).
+/// Accepts input in arbitrary byte chunks and emits top-level values as commas
+/// arrive, holding only the bytes of the currently open item.
+pub struct StreamReader {
+    strict: bool
+    sc: Scanner
+    held: std.bytes.Bytes
+    tail: Vec<u8>
+    started: bool
+    first: bool
+    line: u64
+    col: u64
+    failed: Option<Error>
+    finished: bool
+}
+
+pub fn StreamReader.new() -> StreamReader {
+    StreamReader {
+        strict: false
+        sc: Scanner.new(Limits.default())
+        held: std.bytes.Bytes.new()
+        tail: []
+        started: false
+        first: true
+        line: 1
+        col: 1
+        failed: .None
+        finished: false
+    }
+}
+
+pub fn StreamReader.with_options(lim: Limits, strict: bool) -> StreamReader fails { Error } {
+    lim.validate()?
+    StreamReader {
+        strict
+        sc: Scanner.new(lim)
+        held: std.bytes.Bytes.new()
+        tail: []
+        started: false
+        first: true
+        line: 1
+        col: 1
+        failed: .None
+        finished: false
+    }
+}
+
+priv fn StreamReader.fail_with(mut r: StreamReader, move e: Error) fails { Error } {
+    let copy_e = Error {
+        code: e.code.clone()
+        message: e.message.clone()
+        place: e.place.clone()
+    }
+    r.failed = .Some(move copy_e)
+    r.held.clear()
+    fail move e
+}
+
+priv fn StreamReader.check_failed(r: StreamReader) fails { Error } {
+    if r.failed is .Some(e) {
+        fail Error {
+            code: e.code.clone()
+            message: e.message.clone()
+            place: e.place.clone()
+        }
+    }
+}
+
+priv fn StreamReader.parse_open(mut r: StreamReader, data: [u8], from: u64, upto: u64) -> (Option<Value>, bool) fails { Error } {
+    let res = if !r.held.is_empty() {
+        r.held.push_bytes(data[from..upto])
+        let res_inner = try parse_stream_item(r.held.view_of(), 0, r.held.len(), r.line, r.col, r.first, r.sc.limits)
+        r.held.clear()
+        move res_inner
+    } else {
+        try parse_stream_item(data, from, upto, r.line, r.col, r.first, r.sc.limits)
+    }
+    match res {
+        .Err(e) => {
+            r.fail_with(move e)?
+            (.None, false)
+        }
+        .Ok((val_opt, had_comma, next_line, next_col)) => {
+            r.line = next_line
+            r.col = next_col
+            r.first = false
+            r.sc.reset_item()
+            (move val_opt, had_comma)
+        }
+    }
+}
+
+priv fn whole_characters(data: [u8], last: bool) -> (u64, bool) {
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && data[i] < 0x80 {
+            i += 1
+        }
+        if i >= n {
+            return (n, false)
+        }
+        match utf8_check(data, i, n) {
+            .Valid(k) => i += k
+            .Incomplete => {
+                if !last {
+                    return (i, false)
+                }
+                return (i, true)
+            }
+            .Invalid => return (i, true)
+        }
+    }
+    (n, false)
+}
+
+priv fn StreamReader.read_whole(mut r: StreamReader, data: [u8], start: u64, upto: u64, bad: bool, mut out: Vec<Value>) fails { Error } {
+    let from = start
+    while true {
+        match scan_chunk(mut r.sc, data, from, upto) {
+            .Comma(i) => {
+                let (v_opt, _) = r.parse_open(data, from, i + 1)?
+                if v_opt is .Some(v) {
+                    out.push(move v)
+                }
+                from = i + 1
+            }
+            .EndsEarly(i) => {
+                let line = r.line
+                let col = r.col
+                let _ = r.parse_open(data, from, i)?
+                r.fail_with(Error.at("unexpected-closer", line, col, "a value that can't go on"))?
+                break
+            }
+            .TooLong => {
+                r.fail_with(Error.at("text-too-long", r.line, r.col, "a value of the stream of more than ${r.sc.limits.max_text_length} characters, the text limit"))?
+                break
+            }
+            .Open => {
+                if bad && r.sc.mode == .OpeningReturn {
+                    let _ = r.parse_open(data, from, upto)?
+                    r.fail_with(Error.at("invalid-utf8", r.line, r.col, "the input is not valid UTF-8"))?
+                } else if bad {
+                    r.held.push_bytes(data[from..upto])
+                    let (l, c) = utf8_position(r.held.view_of(), r.held.len())
+                    let err_line = r.line + l - 1
+                    let err_col = if l == 1 { r.col + c - 1 } else { c }
+                    r.fail_with(Error.at("invalid-utf8", err_line, err_col, "the input is not valid UTF-8"))?
+                } else {
+                    if upto > from {
+                        r.held.push_bytes(data[from..upto])
+                    }
+                }
+                break
+            }
+        }
+    }
+}
+
+priv fn StreamReader.take_bytes(mut r: StreamReader, piece: [u8], last: bool, mut out: Vec<Value>) fails { Error } {
+    let combined = std.bytes.Bytes.with_capacity(r.tail.len() + piece.len())
+    if !r.tail.is_empty() {
+        combined.push_bytes(r.tail.view_of())
+        r.tail.clear()
+    }
+    combined.push_bytes(piece)
+    let view = combined.view_of()
+    let (upto, bad) = whole_characters(view, last)
+    if !bad && upto < view.len() {
+        for k in upto..view.len() {
+            r.tail.push(view[k])
+        }
+    }
+    let from: u64 = 0
+    if !r.started && upto > 0 {
+        r.started = true
+        if utf8_has_bom(view, 0, upto) {
+            r.col = 2
+            from = 3
+        }
+    }
+    if bad || upto > from {
+        r.read_whole(view, from, upto, bad, mut out)?
+    }
+}
+
+/// Push a chunk of UTF-8 bytes into the stream, appending completed values to `out`.
+pub fn StreamReader.push(mut r: StreamReader, piece: [u8], mut out: Vec<Value>) fails { Error } {
+    r.check_failed()?
+    if r.finished {
+        fail Error.nowhere("stream-finished", "StreamReader.push after finish")
+    }
+    r.take_bytes(piece, false, mut out)?
+}
+
+/// Push a string chunk into the stream, appending completed values to `out`.
+pub fn StreamReader.push_str(mut r: StreamReader, piece: str, mut out: Vec<Value>) fails { Error } {
+    let bs = std.bytes.of_str(piece)
+    r.push(bs.view_of(), mut out)?
+}
+
+/// Check a whole text as a stream (spec §7.2): the text limit applies to each
+/// item individually rather than the entire file.
+pub fn stream_check_text(data: [u8], lim: Limits) fails { Error } {
+    let (upto, bad) = whole_characters(data, true)
+    let sc = Scanner.new(lim)
+    let from: u64 = if utf8_has_bom(data, 0, upto) { 3 } else { 0 }
+    while true {
+        match scan_chunk(mut sc, data, from, upto) {
+            .Comma(i) => {
+                sc.reset_item()
+                from = i + 1
+            }
+            .TooLong => {
+                let (line, col) = utf8_position(data, from)
+                fail Error.at("text-too-long", line, col, "a value of the stream of more than ${lim.max_text_length} characters, the text limit")
+            }
+            .EndsEarly(_) | .Open => break
+        }
+    }
+    if bad {
+        let (line, col) = utf8_position(data, upto)
+        fail Error.at("invalid-utf8", line, col, "the input is not valid UTF-8")
+    }
+}
+
+/// Signal end-of-input and emit any final value (or fail `stream-truncated` in strict mode).
+pub fn StreamReader.finish(mut r: StreamReader, mut out: Vec<Value>) fails { Error } {
+    r.check_failed()?
+    if r.finished {
+        return ()
+    }
+    r.finished = true
+    let empty: [u8] = []
+    r.take_bytes(empty, true, mut out)?
+    if !r.held.is_empty() {
+        let (v_opt, _) = r.parse_open(empty, 0, 0)?
+        if v_opt is .Some(v) {
+            if r.strict {
+                r.fail_with(Error.at("stream-truncated", r.line, r.col, "the stream ends without a comma after its last value, which may be cut off"))?
+            }
+            out.push(move v)
+        }
+    }
+}
