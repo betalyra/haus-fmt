@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tracemalloc
 from collections.abc import Callable
+from decimal import Decimal
 from functools import cmp_to_key
 from types import MappingProxyType
 from typing import cast
@@ -17,6 +18,7 @@ import pytest
 
 import haus
 from haus import Array, Bytes, HausEncodeError, Limits, Number, Record, String, Value, Variant
+from haus._scan import ESCAPED, is_plain, quoted_length
 from haus._value import array_unchecked, record_unchecked, string_unchecked, variant_unchecked
 from haus.schema import Secret, Some, Tagged, Unknown, compile_schema
 
@@ -527,6 +529,26 @@ def node_error(f: Callable[[], object]) -> tuple[str, tuple[str | int, ...]]:
     return e.value.code, e.value.path
 
 
+def test_the_number_limits_hold_for_each_number_type_in_and_out_of_a_container() -> None:
+    """Spec §11: encoding checks a number as the constructors do, with the encoder's limits."""
+    kinds = ("Int", "Float64", "Float32", "Decimal")
+    schema = compile_schema("".join(f"type {k}s = Array {k}\ntype One{k} = {k}\n" for k in kinds))
+    few, small = Limits(max_number_length=5), Limits(max_exponent=20)
+    cases: list[tuple[str, object, Limits, str]] = [
+        *((k, 123456, few, "number-too-long") for k in ("Int", "Float64", "Float32")),
+        ("Decimal", Decimal(123456), few, "number-too-long"),
+        *((k, 1.234567, few, "number-too-long") for k in ("Float64", "Float32")),
+        *((k, 1e30, small, "exponent-too-large") for k in ("Float64", "Float32")),
+        *((k, 1e-30, small, "exponent-too-large") for k in ("Float64", "Float32")),
+        ("Decimal", Decimal("1e30"), small, "exponent-too-large"),
+    ]
+    for kind, x, limits, code in cases:
+        one, many = schema[f"One{kind}"], schema[f"{kind}s"]
+        assert node_error(lambda t=one, x=x, limits=limits: t.encode(x, limits=limits)) == (code, ())  # type: ignore[misc]
+        assert node_error(lambda t=many, x=x, limits=limits: t.encode([x], limits=limits)) == (code, (0,))  # type: ignore[misc]
+        assert many.canonical([x]) == f"[{one.canonical(x)}]"
+
+
 def test_the_text_limit_counts_each_place_a_shared_part_is_in() -> None:
     """Spec §7.2: x0 = [] and x(n+1) = [xn, xn] is refused at x22, the first that is longer than 16 Mi characters."""
     assert haus.canonical(shared(2)) == "[[[],[]],[[],[]]]"
@@ -600,6 +622,34 @@ def test_a_wide_record_that_contains_itself_takes_little_memory(tagged: bool) ->
         assert tracemalloc.get_traced_memory()[1] < 30_000_000
     finally:
         tracemalloc.stop()
+
+
+def test_a_plain_string_has_nothing_to_escape() -> None:
+    """`is_plain` may refuse a string that needs no escape, never the other way round; the length is exact for both."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        assert not (is_plain(c) and (ESCAPED.search(c) or "\ud800" <= c <= "\udfff"))
+    for text in ("", "plain é", 'a"b', "a\\b", "a\nb\x7f", "\u2028\u202e", "no-break\u00a0space"):
+        assert quoted_length(text) == len(haus.canonical(String(text)))
+
+
+def test_the_text_limit_is_exact_for_each_scalar_in_a_container() -> None:
+    schema = compile_schema("type R = { x: String, y: Float64 }\ntype A = Array Bool\ntype M = Map Int")
+    values: list[tuple[str, object]] = [
+        ("R", {"x": "abc", "y": 1.5}),
+        ("R", {"x": 'a"\n', "y": float("inf")}),
+        ("A", (True, False)),
+        ("M", {"a": 1, "b-c": -(10**30)}),
+    ]
+    for name, value in values:
+        t = schema[name]
+        text = t.canonical(value)
+        assert t.canonical(value, limits=Limits(max_text_length=len(text) + 2)) == text
+        for most in range(2, len(text) + 2):
+            short = Limits(max_text_length=most)
+            assert node_error(lambda t=t, value=value, short=short: t.encode(value, limits=short)) == (  # type: ignore[misc]
+                "text-too-long",
+                (),
+            )
 
 
 def test_encoders_with_a_schema_have_the_text_limit_too() -> None:

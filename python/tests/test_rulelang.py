@@ -488,6 +488,12 @@ def test_a_runner_counts_a_parameter_the_type_doesn_t_have_as_an_undefined_type(
     ]
 
 
+def test_a_case_line_s_hex_is_pairs_of_lowercase_digits() -> None:
+    lines = section("00000", rule_text("len(s) > 0").encode(), "T 61\nT 6\nT 6A\nT 6g\nT 616\nT \n")
+    assert [line.split(" ", 2)[2] for line in lines[1:-1]] == ["ok", *["err bad-hex"] * 4]
+    assert lines[-1].startswith("00000 5 no ")
+
+
 def test_a_runner_reports_no_core_error_and_its_whole_values_give_it() -> None:
     """Appendix A: a file whose types don't resolve loads; its `=` lines give the core error's code."""
     text = "type R = R\n" + rule_text("len(s) > 0")
@@ -717,13 +723,27 @@ def test_operations_shared_by_conditions() -> None:
     assert {text: rule.check(Tagged("T", (text,))) for text in texts} == texts
 
 
+def test_the_first_condition_that_does_not_hold_gives_the_message() -> None:
+    text = """type T = closed < T Int32 Float64 >
+  by "x"
+  where T(a, f): a > 0 otherwise "a", f < 9 or a > 0 otherwise "f", a < 9 otherwise "a again"
+  ok T(1, 1)
+  bad T(0, 1)
+"""
+    rule = parse_schema_file(text).rules["T"]
+    nan = float("nan")
+    cases = {(1, 1.0): None, (0, nan): "a", (1, nan): "f", (9, nan): "f", (9, 1.0): "a again"}
+    assert {payload: rule.check(Tagged("T", payload)) for payload in cases} == cases
+
+
 def test_a_clause_s_programs_have_each_operation_once() -> None:
     where = "len(s) * 2 + 1 > 0, len(s) * 2 + 1 < 90 or not len(s) * 2 == 4, 3 < 4"
     clause = parse_schema_file(rule_text(where)).rules["T"].clauses["T"]
     assert isinstance(clause, CompiledClause)
-    _, conditions = clause.expressions.ready()
+    _, (program,) = clause.expressions.ready()
     # len, *, + and >; then <, ==, not and or; the last is a constant.
-    assert [len(code) for (code, _), _, _ in conditions] == [4, 4, 0]
+    assert len(program.code) == 4 + 4
+    assert len(program.checks) == 3
     assert [clause.run(Tagged("T", (t,))) for t in ("ab", "a" * 90)] == [clause.operations + 2, clause.operations + 90]
 
 

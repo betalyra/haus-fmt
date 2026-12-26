@@ -139,16 +139,23 @@ def _escape(m: re.Match[str]) -> str:
     return _ESCAPES[m[0]]
 
 
+def is_plain(s: str) -> bool:
+    """Whether a string is written as it is, between its quotes: at once for most of those that are. Every control,
+    bidi control, line separator and surrogate is a character that `isprintable` refuses, with some that need no
+    escape: False for a string with one of them."""
+    return s.isprintable() and '"' not in s and "\\" not in s
+
+
 def quote(s: str) -> str:
     """A `"…"` string with the minimal escapes; the rest as `\\u{…}` in uppercase hex (spec §12)."""
-    if ESCAPED.search(s) is None:
+    if is_plain(s):
         return f'"{s}"'
     return '"' + ESCAPED.sub(_escape, s) + '"'
 
 
 def quoted_length(s: str) -> int:
     """`len(quote(s))`."""
-    if ESCAPED.search(s) is None:
+    if is_plain(s):
         return len(s) + 2
     return len(s) + 2 + sum(map(_EXTRA.__getitem__, ESCAPED.findall(s)))
 
