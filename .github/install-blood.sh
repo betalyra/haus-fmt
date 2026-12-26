@@ -6,7 +6,7 @@ ver="${BLOOD_VERSION:?BLOOD_VERSION must be set}"
 platform=$(uname -sm)
 case "$platform" in
   "Darwin arm64") host=macos-arm64 ;;
-  "Linux x86_64") host=linux_x86_64 ;;
+  "Linux x86_64") host=linux-x86_64 ;;
   "Linux aarch64") host=linux-arm64 ;;
   *) echo "no prebuilt blood $ver for $platform" >&2; exit 1 ;;
 esac
