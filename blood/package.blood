@@ -1,3 +1,5 @@
 Package {
     name: "haus"
+    caps: []
+    test_caps: [.Fs]
 }

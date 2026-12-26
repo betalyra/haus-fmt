@@ -1,0 +1,7 @@
+Package {
+    name: "haus.fuzz"
+    entry: "haus.fuzz.main"
+    deps: [
+        Dep { name: "haus", source: .Path { path: ".." } }
+    ]
+}
