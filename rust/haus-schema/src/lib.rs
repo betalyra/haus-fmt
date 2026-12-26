@@ -98,7 +98,7 @@ pub use check::{
 };
 pub use cost::{Cost, MAX_LOAD_COST};
 pub use decoded::Decoded;
-pub use files::{FileCache, MAX_ENTRIES, MAX_FILE, MAX_TEXTS};
+pub use files::{FileCache, MAX_ENTRIES, MAX_FILE, MAX_FILES, MAX_TEXTS};
 #[doc(hidden)]
 pub use files::{Opened, Together, open_regular, read_regular};
 #[doc(hidden)]

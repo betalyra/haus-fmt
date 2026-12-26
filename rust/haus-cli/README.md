@@ -120,7 +120,8 @@ following a link and without blocking. `haus package check` reads the
 wrappers (`package.json`, `Cargo.toml`, `pyproject.toml`) by the same rules:
 one that is a link is `package-path`. A schema file and a `package.json`
 are at most 1 MiB (`file-too-large`), and a schema reaches at most 256 schema
-files (`too-many-files`).
+files, its files have at most 16 MiB together, and the directories it looks
+names up in at most 1,048,576 entries (`too-many-files`).
 
 A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 (spec §14): its errors, and its warnings (attributes this version doesn't

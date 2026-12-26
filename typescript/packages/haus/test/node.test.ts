@@ -65,7 +65,7 @@ describe("Files", () => {
     const memory = Files.fromMap(ORDER)
     const fromMap = ok(Sources.readSync("app/order.schema.haus", memory, options))
     // As a fetch-based Files would be: Promises, and only `read` and `list`.
-    const remote: Files = { read: async (p) => memory.read(p, Infinity), list: async (d) => memory.list(d) }
+    const remote: Files = { read: async (p) => memory.read(p, Infinity), list: async (d) => memory.list(d, Infinity) }
     const fromRemote = ok(await Sources.read("/app/order.schema.haus", remote, options))
     for (const s of [fromMap, fromRemote]) {
       expect(s.entry).toBe(fromDisk.entry)
@@ -106,7 +106,7 @@ describe("nodeFiles", () => {
     expect(nodeFiles.read(join(root, "d"), 100)).toBeUndefined()
     expect(nodeFiles.read(join(root, "none"), 100)).toBeUndefined()
     expect([nodeFiles.kind?.(join(root, "a.txt")), nodeFiles.kind?.(join(root, "d")), nodeFiles.kind?.(join(root, "none"))]).toEqual(["file", "directory", undefined])
-    expect(nodeFiles.list(join(root, "d"))).toEqual(["x.txt"])
+    expect(nodeFiles.list(join(root, "d"), 100)).toEqual(["x.txt"])
   })
 
   it.skipIf(process.platform === "win32")("follows no link at the last name", async () => {

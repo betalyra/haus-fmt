@@ -131,6 +131,25 @@ class SourcesLimitTest {
     fails(ErrorCode.IMPORT_NOT_FOUND, Sources.read(write("b", full + "import ./missing (T)\nimport ./late (T)\n")));
     fails(ErrorCode.PACKAGE_PATH, Sources.read(write("c", full + "import ./pkg/x (X)\nimport ./late (T)\n")));
     fails(ErrorCode.TOO_MANY_FILES, Sources.read(write("d", full + "import ./late (T)\nimport ../out (T)\n")));
+    // Before the file is opened: neither of these could be read.
+    write("large", " ".repeat(SchemaFiles.MAX_FILE + 1));
+    Files.createDirectory(dir.resolve("folder.schema.haus"));
+    for (String name : new String[] {"large", "folder"}) {
+      Sources s = Sources.read(write("e", full + "import ./" + name + " (T)\ntype Root = Int\n"));
+      fails(ErrorCode.TOO_MANY_FILES, s);
+      assertEquals(255, read(s));
+    }
+  }
+
+  /** A standard module is built in and none of the 256 files, and a file read already is found at the limit. */
+  @Test
+  void standardModulesAreNoFiles() throws IOException {
+    for (int i = 0; i < 255; i++) {
+      write("f" + i, "type T" + i + " = Int\ntype U" + i + " = Int\n");
+    }
+    String uuid = "import std/uuid (Uuid)\n";
+    Schema.compile(Sources.read(write("a", uuid + imports(0, 255) + "import ./f0 (U0)\ntype Root = Uuid\n")));
+    Schema.compile(Sources.read(write("b", imports(0, 255) + uuid + "type Root = Uuid\n")));
   }
 
   /** A file many files import is held once, not once for each. */

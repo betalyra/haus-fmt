@@ -32,19 +32,6 @@ func loadSwapped(t *testing.T, swap func(at string)) error {
 	return err
 }
 
-func writeFiles(t *testing.T, dir string, files map[string]string) {
-	t.Helper()
-	for path, text := range files {
-		p := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 func wantNotFound(t *testing.T, err error, mentions string) {
 	t.Helper()
 	e, ok := err.(*haus.Error)

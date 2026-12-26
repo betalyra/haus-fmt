@@ -58,7 +58,9 @@ func Root(dir string) ReadOption { return func(o *readOptions) { o.root = dir } 
 // real path, a regular file) and the files its relative imports reach,
 // inside the root, under the rules of spec §13.3: names spelled as their
 // directories list them, no symbolic links on the way, regular files within
-// their limits, no file in a package's directory, at most [MaxFiles] files.
+// their limits, no file in a package's directory, at most [MaxFiles] files
+// and [MaxTexts] bytes of them together, in directories of at most
+// [MaxEntries] entries together.
 // Errors in an imported file are reported at the import, with their place
 // in that file; messages show paths relative to the root. The imports of
 // packages are not looked at: [Compile] resolves them with the packages it
@@ -235,7 +237,10 @@ func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema
 	for _, opt := range opts {
 		opt(cfg)
 	}
-	reg, err := newRegistry(cfg.packages)
+	if err := files.left.take(len(text)); err != nil {
+		return nil, err
+	}
+	reg, err := newRegistry(cfg.packages, &files.left)
 	if err != nil {
 		return nil, err
 	}

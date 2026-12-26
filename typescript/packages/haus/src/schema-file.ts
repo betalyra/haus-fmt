@@ -782,6 +782,20 @@ export class ModuleError extends Error {
   }
 }
 
+/** The most bytes the schema files, manifests and package.json files of one build have together (spec §13.3). */
+export const MAX_BUILD_BYTES = 16 * 1024 * 1024
+/** The most entries of the directories one build lists, together, folders of packages left out (spec §13.3). */
+export const MAX_BUILD_ENTRIES = 1024 * 1024
+
+/** A build over a limit of all its files together (spec §13.3): it stops, whatever file it was at. */
+export class BuildTooLargeError extends ModuleError {
+  constructor(over: "bytes" | "entries") {
+    super("too-many-files", over === "bytes"
+      ? `the files of the build have more than ${MAX_BUILD_BYTES / 1024 / 1024} MiB together`
+      : `the directories to look names up in have more than ${MAX_BUILD_ENTRIES} entries together`)
+  }
+}
+
 export interface ParseSchemaOptions {
   /** Finds imported packages and files. Without one, only std modules can be imported. */
   readonly resolver?: ModuleResolver

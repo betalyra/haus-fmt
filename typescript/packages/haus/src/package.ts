@@ -54,7 +54,7 @@ export interface Package {
 }
 
 /** UTF-8 length of `s` (a string without lone surrogates). */
-const utf8Length = (s: string): number => new TextEncoder().encode(s).length
+export const utf8Length = (s: string): number => new TextEncoder().encode(s).length
 
 /** A lone surrogate has no UTF-8 form (spec §4): such text can't be a file's. */
 const wellFormed = (s: string): boolean => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s)

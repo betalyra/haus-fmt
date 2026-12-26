@@ -245,13 +245,11 @@ impl Sources {
                     let code = e.code().unwrap_or(Code::ImportNotFound);
                     Error::from(syntax::error(&text, import.pos, code, reason)).in_file(&place)
                 };
+                // One file more than the limit is not opened.
+                cache.set_files(files.len());
                 let source = files::file(&import.module, Some(&from), None, &mut cache).map_err(at)?;
                 if files.contains_key(&source.path) {
                     continue;
-                }
-                if files.len() >= crate::resolve::MAX_FILES {
-                    let reason = format!("more than {} schema files are imported", crate::resolve::MAX_FILES);
-                    return Err(Error::new(Code::TooManyFiles, reason));
                 }
                 todo.push(source.path.clone());
                 files.insert(source.path, source.text.to_string());

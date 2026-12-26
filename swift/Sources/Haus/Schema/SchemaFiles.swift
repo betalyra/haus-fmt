@@ -37,6 +37,19 @@ public enum SchemaFileLimits {
     public static let maxFolderEntries = 4096
     /// The most schema files one schema reads, the root included.
     public static let maxFiles = 256
+    /// The most bytes the texts of one build have together (16 MiB): its
+    /// schema files, manifests and `package.json` files, read from files by
+    /// one call or given to one compile.
+    public static let maxTexts = 16 << 20
+    /// The most entries of all the directories one call lists to check how
+    /// names are spelled; a folder of packages has a limit of its own.
+    public static let maxEntries = 1 << 20
+}
+
+/// What a build may still read and list (spec §13.3, "Files and limits").
+struct BuildBudget {
+    var texts = SchemaFileLimits.maxTexts
+    var entries = SchemaFileLimits.maxEntries
 }
 
 // ── paths ───────────────────────────────────────────────────────
@@ -160,9 +173,9 @@ func directoryEntries(_ path: String, limit: Int = .max) -> [String]? {
     return names
 }
 
-/// The names in the directory whose handle is `fd` (left open); nil if it
-/// can't be read.
-private func directoryEntries(handle fd: Int32) -> [String]? {
+/// The names in the directory whose handle is `fd` (left open), at most
+/// `limit` of them; nil if it can't be read.
+private func directoryEntries(handle fd: Int32, limit: Int) -> [String]? {
     let copy = dup(fd)
     guard copy >= 0 else { return nil }
     guard let dir = fdopendir(copy) else {
@@ -172,7 +185,7 @@ private func directoryEntries(handle fd: Int32) -> [String]? {
     defer { closedir(dir) }
     rewinddir(dir)
     var names: [String] = []
-    while let entry = readdir(dir) {
+    while names.count < limit, let entry = readdir(dir) {
         let name = withUnsafePointer(to: entry.pointee.d_name) {
             $0.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: entry.pointee.d_name)) {
                 String(cString: $0)
@@ -322,12 +335,15 @@ final class SchemaFiles {
     private var listings: [DirectoryID: Listing] = [:]
     /// The schema files outside packages opened, the entry file included.
     private var schemaFiles = 0
+    /// What may still be read and listed.
+    private(set) var left: BuildBudget
 
     /// Files read for a build whose root is `root` (a real path); the
     /// current directory for a schema read from text, or for packages given
     /// before any build.
-    init(root: String = currentDirectory()) {
+    init(root: String = currentDirectory(), left: BuildBudget = BuildBudget()) {
         self.root = root
+        self.left = left
     }
 
     /// A path for a message: relative to the root (`../vendor/x` for a
@@ -337,49 +353,81 @@ final class SchemaFiles {
         shown(path.utf8.first == ASCII.slash ? FilePath.relative(from: root, to: path) : path)
     }
 
+    /// Counts a text of `bytes` bytes, read or given; `too-many-files` if it
+    /// is more than the build may still have.
+    func count(_ bytes: Int) throws(HausError) {
+        guard bytes <= left.texts else {
+            throw HausError(
+                .tooManyFiles, "the files of the build have more than \(SchemaFileLimits.maxTexts) bytes together")
+        }
+        left.texts -= bytes
+    }
+
     /// The names in the directory `dir`; nil if it can't be listed.
-    func listing(_ dir: String) -> Listing {
+    func listing(_ dir: String) throws(HausError) -> Listing {
         let fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
-        return listing(handle: fd)
+        return try listing(handle: fd)
     }
 
-    /// The names in the directory whose handle is `fd`; nil if it can't be listed.
-    func listing(handle fd: Int32) -> Listing {
+    /// The names in the directory whose handle is `fd`; nil if it can't be
+    /// listed. Listing stops at the entry over those the build may still
+    /// list (`too-many-files`).
+    func listing(handle fd: Int32) throws(HausError) -> Listing {
         var info = stat()
         guard fstat(fd, &info) == 0 else { return nil }
         let id = DirectoryID(device: info.st_dev, inode: info.st_ino)
         if let known = listings[id] { return known }
-        let names = directoryEntries(handle: fd).map { Set($0.map(CodePointKey.init(string:))) }
-        listings[id] = .some(names)
-        return names
+        let names = directoryEntries(handle: fd, limit: left.entries + 1)
+        guard names?.count ?? 0 <= left.entries else {
+            throw HausError(
+                .tooManyFiles,
+                "the directories to look names up in have more than \(SchemaFileLimits.maxEntries) entries together")
+        }
+        left.entries -= names?.count ?? 0
+        let listing = names.map { Set($0.map(CodePointKey.init(string:))) }
+        listings[id] = .some(listing)
+        return listing
     }
 
     /// Whether the directory `dir` lists `name`, spelled so, code point for
     /// code point; false if it can't be listed.
-    func lists(_ dir: String, _ name: String) -> Bool {
-        listing(dir)?.contains(CodePointKey(string: name)) ?? false
+    func lists(_ dir: String, _ name: String) throws(HausError) -> Bool {
+        try listing(dir)?.contains(CodePointKey(string: name)) ?? false
     }
 
     /// Whether `dir` has a package.haus: one its listing spells so. A
     /// directory that can't be listed (only entered) has one if something
     /// is there, so that it never passes for a directory outside packages.
-    func hasManifest(_ dir: String) -> Bool {
-        guard listing(dir) != nil else { return exists(FilePath.join(dir, PackageFile.manifest)) }
-        return lists(dir, PackageFile.manifest)
+    func hasManifest(_ dir: String) throws(HausError) -> Bool {
+        guard try listing(dir) != nil else { return exists(FilePath.join(dir, PackageFile.manifest)) }
+        return try lists(dir, PackageFile.manifest)
     }
 
     /// Reads the file at `path` (a real path, or a name in a real directory)
-    /// as `kind` says, and returns the path it is cached by.
-    func read(_ path: String, _ kind: FileKind) -> Opened {
-        if kind.isFixedName && !lists(FilePath.dir(path), FilePath.base(path)) { return .missing }
+    /// as `kind` says, once.
+    func read(_ path: String, _ kind: FileKind) throws(HausError) -> Opened {
+        if kind.isFixedName, try !lists(FilePath.dir(path), FilePath.base(path)) { return .missing }
         let key = CodePointKey(string: path)
         if let known = opened[key] { return known.within(kind) }
-        let read = readFile(path, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
-        opened[key] = read
+        try keep(key, kind) { readFile(path, limit: $0) }
         if kind == .schema { schemaFiles += 1 }
-        return read.within(kind)
+        return opened[key]?.within(kind) ?? .missing
+    }
+
+    /// Reads a file for its first use, `kind`, with `read`, which gets the
+    /// most bytes it may have, and counts it. `too-many-files` if it is
+    /// within the limit of its kind and not within what the build may still
+    /// read.
+    private func keep(_ key: CodePointKey, _ kind: FileKind, _ read: (_ limit: Int) -> Opened) throws(HausError) {
+        let file = read(min(max(SchemaFileLimits.maxFile, HausManifest.maxSize), left.texts))
+        switch file {
+        case .bytes(let text): try count(text.count)
+        case .tooLarge(let size) where size <= kind.limit: try count(size)
+        default: break
+        }
+        opened[key] = file
     }
 
     /// Reads the file at `path`, a real path that a relative import's walk
@@ -390,15 +438,14 @@ final class SchemaFiles {
         let key = CodePointKey(string: path)
         guard opened[key] == nil else { return }
         guard schemaFiles < SchemaFileLimits.maxFiles else { throw tooManyFiles() }
-        opened[key] = readFile(
-            in: dir, FilePath.base(path), seen: seen, limit: max(SchemaFileLimits.maxFile, HausManifest.maxSize))
+        try keep(key, .schema) { readFile(in: dir, FilePath.base(path), seen: seen, limit: $0) }
         schemaFiles += 1
     }
 
     /// The package.json beside a package's manifest at `path`; nil if there
     /// is none. One that can't be read throws.
     func packageJSON(_ path: String) throws(HausError) -> PackageJSON? {
-        switch read(path, .packageJSON) {
+        switch try read(path, .packageJSON) {
         case .missing: return nil
         case .notRegular:
             throw HausError(.packagePath, "\(show(path)) is a symbolic link or not a regular file; it is not read")
@@ -417,7 +464,7 @@ final class SchemaFiles {
     func manifest(_ dir: String) throws(HausError) -> (manifest: HausManifest, text: [UInt8]) {
         let path = FilePath.join(dir, PackageFile.manifest)
         let invalid = { (why: String) in HausError(.packageManifest, "\(self.show(path)): \(why)") }
-        switch read(path, .manifest) {
+        switch try read(path, .manifest) {
         case .missing: throw notFound("\(show(dir)) is not a schema package: it has no \(PackageFile.manifest)")
         case .notRegular:
             throw HausError(
@@ -438,7 +485,7 @@ final class SchemaFiles {
     /// Reads a schema file: a package's schema.haus, or a file outside
     /// packages at its real path. `missing` says why a missing one is missing.
     func schemaText(_ path: String, _ kind: FileKind, missing: () -> String) throws(HausError) -> [UInt8] {
-        switch read(path, kind) {
+        switch try read(path, kind) {
         case .bytes(let text): return text
         case .missing: throw notFound(missing())
         case .notRegular where kind == .packageSchema:
@@ -490,7 +537,7 @@ func buildRoot(entry: String, option root: String?) throws(HausError) -> String 
 /// Reads the entry file, whose real path is `path`: a package's schema.haus
 /// is read as one.
 func entryText(_ path: String, files: SchemaFiles) throws(HausError) -> [UInt8] {
-    let kind: FileKind = isPackageSchema(path, files: files) ? .packageSchema : .schema
+    let kind: FileKind = try isPackageSchema(path, files: files) ? .packageSchema : .schema
     return try files.schemaText(path, kind) { "file not found: \(files.show(path))" }
 }
 
@@ -584,7 +631,7 @@ func walkNames(
     defer { if fd >= 0 { close(fd) } }
     for (i, name) in names.enumerated() {
         let path = FilePath.join(at, name)
-        guard fd >= 0, let listing = files.listing(handle: fd) else {
+        guard fd >= 0, let listing = try files.listing(handle: fd) else {
             throw notFound(
                 "file not found: \(target) (\(files.show(at)) can't be listed, so how \(quoteFromFile(name)) is spelled can't be checked)"
             )
@@ -637,7 +684,7 @@ func walkNames(
 /// (`import-not-found`), and never passes as one outside a package.
 func checkOutsidePackages(_ path: String, files: SchemaFiles) throws(HausError) {
     for dir in ancestors(of: FilePath.dir(path)).prefix(while: { FilePath.isInside($0, files.root) }) {
-        guard let names = files.listing(dir) else {
+        guard let names = try files.listing(dir) else {
             throw notFound(
                 "whether \(files.show(dir)) is a package's directory can't be checked (it can't be listed); \(files.show(path)) is not read"
             )
@@ -651,14 +698,15 @@ func checkOutsidePackages(_ path: String, files: SchemaFiles) throws(HausError) 
 }
 
 /// Whether the file at `path` is a package's schema.haus: next to a package.haus.
-func isPackageSchema(_ path: String, files: SchemaFiles) -> Bool {
-    FilePath.base(path) == PackageFile.schema && files.hasManifest(FilePath.dir(path))
+func isPackageSchema(_ path: String, files: SchemaFiles) throws(HausError) -> Bool {
+    guard FilePath.base(path) == PackageFile.schema else { return false }
+    return try files.hasManifest(FilePath.dir(path))
 }
 
 /// The package whose schema.haus is the file at `path` (a real path), if it
 /// is one, with its manifest checked.
 func packageOfFile(_ path: String, files: SchemaFiles) throws(HausError) -> FoundPackage? {
-    guard isPackageSchema(path, files: files) else { return nil }
+    guard try isPackageSchema(path, files: files) else { return nil }
     let dir = FilePath.dir(path)
     let (m, text) = try files.manifest(dir)
     return FoundPackage(manifest: m, dir: dir, manifestText: text)

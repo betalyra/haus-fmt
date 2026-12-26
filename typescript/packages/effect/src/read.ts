@@ -22,6 +22,9 @@
  *   that and the open can still be followed, on every system (the file
  *   opened is still a regular file, not a link at its last name).
  * - `kind` is `lstat`'s (a link is a link), `realPath` is `realPath`'s.
+ * - `FileSystem.readDirectory` gives a directory's names all at once: a
+ *   directory over the read's limit of entries is refused after it is listed
+ *   whole (`nodeFiles` stops at the entry over it).
  * - Paths are given with `/` (Windows' `\` turned into `/`).
  *
  * Provide a `FileSystem`: `NodeFileSystem.layer` (`@effect/platform-node`),

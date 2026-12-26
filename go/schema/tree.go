@@ -48,25 +48,28 @@ func (p place) file(name string) string {
 // nothing), and a regular file. c keeps the listings of a load (or nil).
 func (p place) read(c *fileCache, name string, limit int64) openResult {
 	if p.tree != nil {
-		return p.tree.read(path.Join(p.inner, name), limit)
+		return p.tree.read(path.Join(p.inner, name), limit, c.left.texts)
 	}
-	if ok, err := c.lists(p.dir, name); err != nil || !ok {
+	switch ok, err := c.lists(p.dir, name); {
+	case tooMany(err):
+		return openResult{state: overBudget, over: err}
+	case err != nil || !ok:
 		return openResult{state: missing}
 	}
-	return readFile(filepath.Join(p.dir, name), limit)
+	return readFile(filepath.Join(p.dir, name), limit, c.left.texts)
 }
 
-// tree is a file tree given in code. Its id names it in keys and messages
-// (fs1:money/schema.haus): the files of two trees are never the same file.
-// Each of its directories is listed once, and at most MaxFolderEntries of
-// its entries are read: a directory with more lists nothing here (a folder
-// of packages with more is too-many-files, ReadPackagesFS).
+// tree is a file tree given in code, for one call that reads it. Its id
+// names it in keys and messages (fs1:money/schema.haus): the files of two
+// trees are never the same file. Each of its directories is listed once,
+// within the limits of a directory on disk.
 type tree struct {
 	fsys fs.FS
 	id   string
 
 	mu       sync.Mutex
 	listings map[string]treeListing
+	entries  int // those it may still list, but for the folder of packages
 }
 
 // treeListing is the entries of a tree's directory, by name, or why they
@@ -77,39 +80,52 @@ type treeListing struct {
 	err     error
 }
 
-// errTooManyEntries is a tree's directory with more than MaxFolderEntries entries.
-var errTooManyEntries = fmt.Errorf("more than %d entries", MaxFolderEntries)
-
 var trees atomic.Uint64
 
 func newTree(fsys fs.FS) *tree {
-	return &tree{fsys: fsys, id: fmt.Sprintf("fs%d", trees.Add(1)), listings: map[string]treeListing{}}
+	return &tree{fsys: fsys, id: fmt.Sprintf("fs%d", trees.Add(1)), listings: map[string]treeListing{}, entries: MaxEntries}
 }
 
-// list returns the entries of the directory dir of the tree, read once: at
-// most MaxFolderEntries + 1 of them, through the directory's
-// fs.ReadDirFile. A tree whose directories are no fs.ReadDirFile is read
-// with fs.ReadDir (an fs.ReadDirFS), which reads them whole before they are
-// counted.
+// list returns the entries of the directory dir of the tree, read once, up
+// to the one over those the tree may still list (errEntries).
 func (t *tree) list(dir string) treeListing {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if l, ok := t.listings[dir]; ok {
 		return l
 	}
-	l := t.readDir(dir)
+	l := t.readDir(dir, t.entries, errEntries)
+	t.entries -= len(l.sorted)
 	t.listings[dir] = l
 	return l
 }
 
-func (t *tree) readDir(dir string) treeListing {
+// listFolder is list for a folder of packages, which has a limit of its own:
+// over is the error of one with more than MaxFolderEntries entries.
+func (t *tree) listFolder(dir string, over error) treeListing {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	l := t.readDir(dir, MaxFolderEntries, over)
+	t.listings[dir] = l
+	return l
+}
+
+// readDir reads the entries of the directory dir, through its
+// fs.ReadDirFile: up to the one after the first most, then the error over. A
+// tree whose directories are no fs.ReadDirFile is read with fs.ReadDir (an
+// fs.ReadDirFS), which reads them whole before they are counted.
+func (t *tree) readDir(dir string, most int, over error) treeListing {
 	var entries []fs.DirEntry
 	f, err := t.fsys.Open(dir)
 	if err != nil {
 		return treeListing{err: err}
 	}
 	if rd, ok := f.(fs.ReadDirFile); ok {
-		entries, err = rd.ReadDir(MaxFolderEntries + 1)
+		for err == nil && len(entries) <= most {
+			var batch []fs.DirEntry
+			batch, err = rd.ReadDir(min(256, most+1-len(entries)))
+			entries = append(entries, batch...)
+		}
 		if isEOF(err) {
 			err = nil
 		}
@@ -118,10 +134,10 @@ func (t *tree) readDir(dir string) treeListing {
 	}
 	_ = f.Close()
 	switch {
+	case len(entries) > most:
+		return treeListing{err: over}
 	case err != nil:
 		return treeListing{err: err}
-	case len(entries) > MaxFolderEntries:
-		return treeListing{err: errTooManyEntries}
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 	byName := make(map[string]fs.DirEntry, len(entries))
@@ -174,17 +190,25 @@ func (t *tree) entry(name string) (typ fs.FileMode, found bool, err error) {
 	return 0, false, nil
 }
 
-// isDir reports whether inner is a directory of the tree, reached without
-// links.
-func (t *tree) isDir(inner string) bool {
+// dir fails if inner is no directory of the tree, reached without links.
+func (t *tree) dir(inner string) error {
 	typ, ok, err := t.entry(inner)
-	return err == nil && ok && typ.IsDir()
+	switch {
+	case tooMany(err):
+		return err
+	case err != nil || !ok || !typ.IsDir():
+		return notFound("%s is not a directory of the file tree (reached without links)", quote(inner))
+	}
+	return nil
 }
 
-// read reads the regular file name of the tree, of at most limit bytes.
-func (t *tree) read(name string, limit int64) openResult {
+// read reads the regular file name of the tree, of at most limit bytes and
+// the left bytes the build may still read.
+func (t *tree) read(name string, limit, left int64) openResult {
 	typ, ok, err := t.entry(name)
 	switch {
+	case tooMany(err):
+		return openResult{state: overBudget, over: err}
 	case err != nil || !ok:
 		return openResult{state: missing}
 	case !typ.IsRegular():
@@ -205,5 +229,5 @@ func (t *tree) read(name string, limit int64) openResult {
 	case !fi.Mode().IsRegular():
 		return openResult{state: notRegular}
 	}
-	return readOpened(f, fi.Size(), limit)
+	return readOpened(f, fi.Size(), limit, left)
 }
