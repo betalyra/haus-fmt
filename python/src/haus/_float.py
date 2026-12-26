@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Literal, NamedTuple
+from typing import Final, Literal, NamedTuple
 
 FloatKind = Literal["Float64", "Float32"]
 
@@ -162,6 +162,12 @@ def _layout(d: int, e: int) -> str:
         return "0." + "0" * -n + digits
     rest = f".{digits[1:]}" if k > 1 else ""
     return f"{digits[0]}{rest}e{n - 1}"
+
+
+MAX_FLOAT_TEXT: Final = 25
+"""The most characters of `float_text`: `-0.0000012345678901234567`."""
+MAX_FLOAT_EXPONENT: Final = 324
+"""The largest exponent in it, of `5e-324`."""
 
 
 def float_text(x: float, kind: FloatKind) -> str:
