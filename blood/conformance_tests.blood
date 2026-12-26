@@ -1,0 +1,239 @@
+namespace haus
+
+priv fn suite_dir() -> str {
+    "../test-suite"
+}
+
+/// Strip insignificant whitespace outside JSON string literals for comparing
+/// generated compact JSON against `.jsonl` fixture lines.
+priv fn compact_json(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let in_str = false
+    let esc = false
+    for i in 0..n {
+        let b = s.byte(i)
+        if in_str {
+            out.push_byte(b)
+            if esc {
+                esc = false
+            } else if b == '\\' {
+                esc = true
+            } else if b == '"' {
+                in_str = false
+            }
+        } else {
+            if b == '"' {
+                in_str = true
+                out.push_byte(b)
+            } else if b != ' ' && b != '\t' && b != '\r' && b != '\n' {
+                out.push_byte(b)
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn as_str(v: Value) -> str {
+    match v {
+        .String(s) => s.clone()
+        _ => ""
+    }
+}
+
+priv fn as_i64(v: Value) -> i64 {
+    match v {
+        .Number(n) => std.num.parse_i64(n) ?? 0
+        _ => 0
+    }
+}
+
+priv fn as_u64(v: Value) -> u64 {
+    match v {
+        .Number(n) => std.num.parse_u64(n) ?? 0
+        _ => 0
+    }
+}
+
+priv fn is_true_tag(v: Value) -> bool {
+    match v {
+        .Variant { tag, args } => tag == "True" && args.is_empty()
+        _ => false
+    }
+}
+
+test "conformance: valid suite (jsonl, canonical, hash)" {
+    provide { std.sys.Host } {
+        let dir = "${suite_dir()}/valid"
+        let entries = std.sys.Fs.list(dir)?
+        let count: u64 = 0
+        for e in entries {
+            if !e.name.ends_with(".haus") {
+                continue
+            }
+            let stem = e.name[0..e.name.len() - 5]
+            let raw = std.sys.Fs.read("${dir}/${e.name}")?
+            let values = parse_all_bytes(raw.view_of())?
+
+            // 1. Check .canonical
+            let expected_can = std.sys.Fs.read_text("${dir}/${stem}.canonical")?
+            let actual_can_buf = std.bytes.Bytes.new()
+            for v in values {
+                write_canonical(mut actual_can_buf, v)
+                actual_can_buf.push_byte('\n')
+            }
+            let actual_can = actual_can_buf.to_str() ?? ""
+            assert actual_can == expected_can
+
+            // 2. Check .hash
+            let expected_hash = std.sys.Fs.read_text("${dir}/${stem}.hash")?.trim()
+            let actual_hash = hash_all(values.view_of())
+            assert actual_hash == expected_hash
+
+            // 3. Check .jsonl
+            let expected_jsonl = std.sys.Fs.read_text("${dir}/${stem}.jsonl")?
+            let exp_lines: Vec<str> = []
+            for line in expected_jsonl.lines() {
+                if !line.trim().is_empty() {
+                    exp_lines.push(compact_json(line))
+                }
+            }
+            assert values.len() == exp_lines.len()
+            for idx in 0..values.len() {
+                let got = to_envelope_json(values[idx])
+                assert got == exp_lines[idx]
+            }
+
+            count += 1
+        }
+        assert count >= 34
+    }
+}
+
+test "conformance: invalid suite (error codes)" {
+    provide { std.sys.Host } {
+        let dir = "${suite_dir()}/invalid"
+        let entries = std.sys.Fs.list(dir)?
+        let count: u64 = 0
+        for e in entries {
+            if !e.name.ends_with(".haus") {
+                continue
+            }
+            let stem = e.name[0..e.name.len() - 5]
+            let raw = std.sys.Fs.read("${dir}/${e.name}")?
+            let expected_code = std.sys.Fs.read_text("${dir}/${stem}.error")?.trim()
+            let res = try parse_all_bytes(raw.view_of())
+            assert res.is_err()
+            if res is .Err(err) {
+                assert err.code == expected_code
+            }
+            count += 1
+        }
+        assert count >= 130
+    }
+}
+
+test "conformance: positions suite" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("${suite_dir()}/positions/cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for item in cases {
+            let .Record(fs) = item else {
+                assert false
+                continue
+            }
+            let text = match field_get(fs.view_of(), "text") {
+                .Some(v) => as_str(v)
+                .None => ""
+            }
+            let expected_code = match field_get(fs.view_of(), "code") {
+                .Some(v) => as_str(v)
+                .None => ""
+            }
+            let expected_line = match field_get(fs.view_of(), "line") {
+                .Some(v) => as_u64(v)
+                .None => 0
+            }
+            let expected_col = match field_get(fs.view_of(), "column") {
+                .Some(v) => as_u64(v)
+                .None => 0
+            }
+            let is_doc = match field_get(fs.view_of(), "document") {
+                .Some(v) => is_true_tag(v)
+                .None => false
+            }
+
+            if is_doc {
+                let res = try parse(text)
+                assert res.is_err()
+                if res is .Err(err) {
+                    assert err.code == expected_code
+                    assert err.place == .At { line: expected_line, column: expected_col }
+                }
+            } else {
+                let res = try parse_all(text)
+                assert res.is_err()
+                if res is .Err(err) {
+                    assert err.code == expected_code
+                    assert err.place == .At { line: expected_line, column: expected_col }
+                }
+            }
+        }
+    }
+}
+
+test "conformance: equality and ordering suite" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read("${suite_dir()}/equality/cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for item in cases {
+            let .Record(fs) = item else {
+                assert false
+                continue
+            }
+            let .Some(a) = field_get(fs.view_of(), "a") else {
+                assert false
+                continue
+            }
+            let .Some(b) = field_get(fs.view_of(), "b") else {
+                assert false
+                continue
+            }
+            let eq = match field_get(fs.view_of(), "equal") {
+                .Some(v) => is_true_tag(v)
+                .None => false
+            }
+            let ord = match field_get(fs.view_of(), "order") {
+                .Some(v) => as_i64(v)
+                .None => 0
+            }
+
+            assert equals(a, b) == eq
+            assert equals(b, a) == eq
+
+            let cmp_ab: i64 = match compare(a, b) {
+                .Less => -1
+                .Equal => 0
+                .Greater => 1
+            }
+            let cmp_ba: i64 = match compare(b, a) {
+                .Less => -1
+                .Equal => 0
+                .Greater => 1
+            }
+            assert cmp_ab == ord
+            assert cmp_ba == -ord
+        }
+    }
+}
