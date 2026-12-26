@@ -142,13 +142,19 @@ func (r *recordType) field(key string) *fieldType {
 	return r.fieldAt(key, &next)
 }
 
+// fieldsAhead is how many fields fieldAt looks at before it looks a key up.
+const fieldsAhead = 6
+
 // fieldAt is field for the fields of a value in turn: *next is the index
-// after the last field found, which the next key is tried at first (values
-// often have their fields in the schema's order).
+// after the last field found, from which on the next key is looked for first
+// (values often have their fields in the schema's order, without some of
+// the optional ones).
 func (r *recordType) fieldAt(key string, next *int) *fieldType {
-	if i := *next; i < len(r.fields) && r.fields[i].key == key {
-		*next = i + 1
-		return &r.fields[i]
+	for i := *next; i < min(*next+fieldsAhead, len(r.fields)); i++ {
+		if r.fields[i].key == key {
+			*next = i + 1
+			return &r.fields[i]
+		}
 	}
 	if r.lookup.sorted != nil {
 		if i := r.lookup.find(key); i >= 0 {

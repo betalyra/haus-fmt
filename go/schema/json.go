@@ -290,7 +290,9 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 				return nil, err
 			}
 			out.set(i, y)
-			out.note(i, w)
+			if w.inside != nil {
+				out.note(i, w)
+			}
 		}
 		w.inside = out.secrets
 		return arrayOwned(out.values), nil
@@ -307,7 +309,9 @@ func (w *walker) readJSON(j haus.Value, rt, t *typ) (haus.Value, error) {
 				return nil, err
 			}
 			out.add(k, y)
-			out.note(len(out.fields)-1, w)
+			if w.inside != nil {
+				out.note(len(out.fields)-1, w)
+			}
 		}
 		w.inside = out.secrets
 		return recordOwned(out.fields), nil
@@ -487,7 +491,9 @@ func (w *walker) readRecord(r haus.Record, rt *recordType, payload bool) (haus.V
 			return nil, err
 		}
 		out.add(f.key, y)
-		out.note(len(out.fields)-1, w)
+		if w.inside != nil {
+			out.note(len(out.fields)-1, w)
+		}
 	}
 	w.inside = out.secrets
 	return recordOwned(out.fields), nil
@@ -585,7 +591,9 @@ func (w *walker) readVariant(j haus.Value, rt, t *typ) (haus.Value, error) {
 			return nil, err
 		}
 		args.set(i, y)
-		args.note(i, w)
+		if w.inside != nil {
+			args.note(i, w)
+		}
 	}
 	w.inside = args.secrets
 	w.path = w.path[:len(w.path)-1]

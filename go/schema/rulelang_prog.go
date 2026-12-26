@@ -158,8 +158,9 @@ const (
 
 // check checks a value of the type, decoded by its shape (§9.1): the
 // message of the first failure, whether there is one, and the steps it took,
-// as the meter of a decode counts them.
-func (r *typeRule) check(v haus.Value) (message string, bad bool, steps int64) {
+// as the meter of a decode counts them. spare is room for slots, which the
+// checks of one decode share.
+func (r *typeRule) check(v haus.Value, spare *[]int64) (message string, bad bool, steps int64) {
 	x, ok := v.(haus.Variant)
 	if !ok {
 		return "", false, 0
@@ -181,7 +182,7 @@ func (r *typeRule) check(v haus.Value) (message string, bad bool, steps int64) {
 	case cr.fixed:
 		return cr.message, cr.failed, steps
 	}
-	return cr.check(x)
+	return cr.check(x, spare)
 }
 
 // caseOf is the case clause of the tag, nil if none.
@@ -227,14 +228,20 @@ func (r *typeRule) checkString(tag, text string) (string, bool) {
 	return cr.run(&f)
 }
 
-func (r *crule) check(x haus.Variant) (message string, bad bool, steps int64) {
+func (r *crule) check(x haus.Variant, spare *[]int64) (message string, bad bool, steps int64) {
 	var (
 		ints     [intsOnStack]int64
 		texts    [textsOnStack]textValue
 		decimals [decimalsOnStack]decimal
 		inside   [nestsOnStack]haus.Variant
 	)
-	f := r.frame(ints[:], texts[:], decimals[:])
+	slots := ints[:]
+	if r.ints > len(slots) {
+		*spare = slices.Grow((*spare)[:0], r.ints)[:r.ints]
+		slots = *spare
+		clear(slots)
+	}
+	f := r.frame(slots, texts[:], decimals[:])
 	in := inside[:0]
 	for _, n := range r.nests {
 		of := x

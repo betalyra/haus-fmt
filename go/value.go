@@ -107,14 +107,9 @@ type Field struct {
 // equality (spec §2). The zero Record is the empty record.
 type Record struct {
 	fields []Field
-	index  map[string]int // nil for small records, which are searched in order
+	index  *keyIndex // nil for small records, which are searched in order
 	shape
 }
-
-// indexFrom is the number of fields from which a Record keeps a hash index;
-// smaller records are searched in order. Go maps are seeded at random, as
-// spec §7 asks of duplicate-key checks.
-const indexFrom = 17
 
 // Number is an exact decimal number (spec §3), kept as its normalized literal
 // (spec §2): digit separators removed, the exponent written e and its value,
@@ -296,36 +291,13 @@ func (a Array) Items() []Value { return slices.Clone(a.items) }
 // [NewArray], nesting-too-deep and text-too-long.
 func NewRecord(fields ...Field) (Record, error) { return Builder{}.NewRecord(fields...) }
 
-// has reports whether one of the first n fields has the key.
-func (r Record) has(key string, n int) bool {
-	if r.index != nil {
-		_, ok := r.index[key]
-		return ok
-	}
-	for _, f := range r.fields[:n] {
-		if f.Key == key {
-			return true
-		}
-	}
-	return false
-}
-
 // Len returns the number of fields.
 func (r Record) Len() int { return len(r.fields) }
 
 // Get returns the value of the field with the key, and whether there is one.
 func (r Record) Get(key string) (Value, bool) {
-	if r.index != nil {
-		i, ok := r.index[key]
-		if !ok {
-			return nil, false
-		}
+	if i, _ := r.index.find(r.fields, key); i >= 0 {
 		return r.fields[i].Value, true
-	}
-	for _, f := range r.fields {
-		if f.Key == key {
-			return f.Value, true
-		}
 	}
 	return nil, false
 }
@@ -540,15 +512,9 @@ func mkArray(items []Value) Array {
 }
 
 // mkRecord is a record of fields with distinct keys and values, which it
-// keeps, with their index (nil to build one if needed).
-func mkRecord(fields []Field, index map[string]int) Record {
-	if index == nil && len(fields) >= indexFrom {
-		index = make(map[string]int, len(fields))
-		for i, f := range fields {
-			index[f.Key] = i
-		}
-	}
-	return Record{fields: fields, index: index, shape: recordShape(fields)}
+// keeps.
+func mkRecord(fields []Field) Record {
+	return Record{fields: fields, index: newKeyIndex(fields), shape: recordShape(fields)}
 }
 
 // mkVariant is the variant tag(args…), which it keeps: tag must be a tag,

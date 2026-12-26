@@ -104,9 +104,6 @@ func (b Builder) NewArray(items ...Value) (Array, error) {
 // NewRecord is [NewRecord] with the builder's limits.
 func (b Builder) NewRecord(fields ...Field) (Record, error) {
 	r := Record{fields: slices.Clone(fields)}
-	if len(fields) >= indexFrom {
-		r.index = make(map[string]int, len(fields))
-	}
 	for i, f := range r.fields {
 		if !utf8.ValidString(f.Key) {
 			return Record{}, newError(CodeCannotEncode, "a key that isn't valid UTF-8")
@@ -114,12 +111,11 @@ func (b Builder) NewRecord(fields ...Field) (Record, error) {
 		if err := checkPart(f.Value); err != nil {
 			return Record{}, err
 		}
-		if r.has(f.Key, i) {
+		at, slot := r.index.find(r.fields[:i], f.Key)
+		if at >= 0 {
 			return Record{}, newError(CodeDuplicateKey, "duplicate key "+quoteForMessage(f.Key))
 		}
-		if r.index != nil {
-			r.index[f.Key] = i
-		}
+		r.index = r.index.add(r.fields[:i+1], slot)
 	}
 	r.shape = recordShape(r.fields)
 	return checked(b, r, r.shape)

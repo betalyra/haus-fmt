@@ -164,10 +164,10 @@ func (r *jsonReader) object() (Value, error) {
 	if r.pos < len(r.src) && r.src[r.pos] == '}' {
 		r.pos++
 		r.depth--
-		return mkRecord(nil, nil), nil
+		return mkRecord(nil), nil
 	}
 	var fields []Field
-	var index map[string]struct{}
+	var index *keyIndex
 	for {
 		if r.pos >= len(r.src) || r.src[r.pos] != '"' {
 			return nil, r.syntax("a member name", "expected a member name (a string)")
@@ -177,19 +177,8 @@ func (r *jsonReader) object() (Value, error) {
 		if err != nil {
 			return nil, err
 		}
-		dup := false
-		if index != nil {
-			_, dup = index[key]
-			index[key] = struct{}{}
-		} else {
-			for i := range fields {
-				if fields[i].Key == key {
-					dup = true
-					break
-				}
-			}
-		}
-		if dup {
+		same, slot := index.find(fields, key)
+		if same >= 0 {
 			return nil, r.fail(at, CodeDuplicateKey, "duplicate member name %s", quoteForMessage(key))
 		}
 		r.ws()
@@ -203,12 +192,7 @@ func (r *jsonReader) object() (Value, error) {
 			return nil, err
 		}
 		fields = append(fields, Field{Key: key, Value: v})
-		if index == nil && len(fields) >= indexFrom {
-			index = make(map[string]struct{}, 2*len(fields))
-			for _, f := range fields {
-				index[f.Key] = struct{}{}
-			}
-		}
+		index = index.add(fields, slot)
 		r.ws()
 		if r.pos < len(r.src) && r.src[r.pos] == ',' {
 			r.pos++
@@ -218,7 +202,7 @@ func (r *jsonReader) object() (Value, error) {
 		if r.pos < len(r.src) && r.src[r.pos] == '}' {
 			r.pos++
 			r.depth--
-			return mkRecord(fields, nil), nil
+			return Record{fields: fields, index: index, shape: recordShape(fields)}, nil
 		}
 		return nil, r.syntax("',' or '}'", "expected ',' or '}'")
 	}
@@ -763,7 +747,7 @@ func (s *selfDescribing) record(fields Value, depth int) (Value, error) {
 		out[i] = Field{Key: f.Key, Value: v}
 	}
 	s.pop()
-	return mkRecord(out, nil), nil
+	return mkRecord(out), nil
 }
 
 // tag reads a '_tag'; its errors are at the variant, the object that holds it.

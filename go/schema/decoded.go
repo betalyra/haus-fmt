@@ -46,7 +46,8 @@ func newDecoded(v haus.Value, secrets *secretsIn) Decoded {
 
 // secretsIn says where the secrets of a decoded value are: it is one itself,
 // or they are in its parts, at the places at (of an array's items, a
-// record's fields or a variant's arguments), in order.
+// record's fields or a variant's arguments), in order. in has the secrets of
+// each of these parts; it is nil while all of them are secrets themselves.
 type secretsIn struct {
 	itself bool
 	at     []int32
@@ -61,8 +62,24 @@ func (s *secretsIn) with(i int, in *secretsIn) *secretsIn {
 	if s == nil {
 		s = &secretsIn{}
 	}
-	s.at, s.in = append(s.at, int32(i)), append(s.in, in)
+	if s.in == nil && !in.itself {
+		s.in = make([]*secretsIn, len(s.at), len(s.at)+1)
+		for j := range s.in {
+			s.in[j] = isSecret
+		}
+	}
+	if s.at = append(s.at, int32(i)); s.in != nil {
+		s.in = append(s.in, in)
+	}
 	return s
+}
+
+// part is the secrets of the part at the place at[n].
+func (s *secretsIn) part(n int) *secretsIn {
+	if s.in == nil {
+		return isSecret
+	}
+	return s.in[n]
 }
 
 // below is the secrets of a value whose part at the place i has the secrets
@@ -79,7 +96,7 @@ func (s *secretsIn) below(i int) *secretsIn {
 func (s *secretsIn) next(i int, asked *int) *secretsIn {
 	if *asked < len(s.at) && int(s.at[*asked]) == i {
 		*asked++
-		return s.in[*asked-1]
+		return s.part(*asked - 1)
 	}
 	return nil
 }
@@ -136,12 +153,12 @@ func (d Decoded) Secrets() []string {
 			case haus.Variant:
 				part = v.Arg(int(at))
 				if _, ok := v.Payload(); ok { // Tag { … }: its fields are the variant's
-					walk(part, s.in[i])
+					walk(part, s.part(i))
 					continue
 				}
 			}
 			path = append(path, next)
-			walk(part, s.in[i])
+			walk(part, s.part(i))
 			path = path[:len(path)-1]
 		}
 	}

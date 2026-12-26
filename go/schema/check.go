@@ -417,7 +417,7 @@ func (c *checker) value(v haus.Value, t *typ, l *loc) (out haus.Value, changed b
 	if out == nil || inst == nil {
 		return out, changed
 	}
-	msg, bad, steps := inst.lang.check(out)
+	msg, bad, steps := inst.lang.check(out, &c.w.slots)
 	c.w.steps += steps
 	if bad {
 		before := len(c.issues)

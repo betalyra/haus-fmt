@@ -136,7 +136,7 @@ func (bf *batchFile) line(typeField, hexField string) string {
 	if r == nil {
 		return "ok"
 	}
-	msg, bad, _ := r.check(variantOwned(name, []haus.Value{stringOf(string(b))}))
+	msg, bad, _ := r.check(variantOwned(name, []haus.Value{stringOf(string(b))}), new([]int64))
 	return verdict(msg, bad)
 }
 

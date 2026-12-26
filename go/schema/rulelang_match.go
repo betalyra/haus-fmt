@@ -455,6 +455,63 @@ func (a *automaton) runBack(text string, marks []mark) ([]mark, bool) {
 	return marks, true
 }
 
+// acceptsOnRows is accepts without a DFA: the set of live states is a row
+// itself.
+func (a *automaton) acceptsOnRows(text string) bool {
+	words := a.targets.words
+	if words == 1 {
+		return a.acceptsOnWords(text)
+	}
+	var bufs [2][16]uint64
+	live, next := bufs[0][:], bufs[1][:]
+	if words > len(live) {
+		live, next = make([]uint64, words), make([]uint64, words)
+	}
+	live, next = live[:words], next[:words]
+	live[0] = 1
+	for _, r := range text {
+		clear(next)
+		for w, word := range live {
+			for ; word != 0; word &= word - 1 {
+				for i, after := range a.targets.row(w*64 + bits.TrailingZeros64(word)) {
+					next[i] |= after
+				}
+			}
+		}
+		some := uint64(0)
+		for i, reads := range a.reads.row(a.class(r)) {
+			next[i] &= reads
+			some |= next[i]
+		}
+		if some == 0 {
+			return false
+		}
+		live, next = next, live
+	}
+	for i, final := range a.final {
+		if live[i]&final != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// acceptsOnWords is acceptsOnRows for rows of one word.
+func (a *automaton) acceptsOnWords(text string) bool {
+	targets := a.targets.bits
+	live := uint64(1)
+	for _, r := range text {
+		next := uint64(0)
+		for ; live != 0; live &= live - 1 {
+			next |= targets[bits.TrailingZeros64(live)]
+		}
+		if live = next & a.reads.bits[a.class(r)]; live == 0 {
+			return false
+		}
+	}
+	return live&a.final[0] != 0
+}
+
 // livePath is a live state, and the last crossing on the way to it.
 type livePath struct{ state, last int32 }
 
@@ -465,8 +522,12 @@ type crossing struct {
 	at             mark
 }
 
-// simulate is run on the rows of the automaton, one path for each live state.
+// simulate is run on the rows of the automaton: with tags, one path for each
+// live state.
 func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
+	if a.crossed == nil {
+		return resetMarks(marks, len(a.tags)), a.acceptsOnRows(text)
+	}
 	var bufs [2][32]livePath // at most as many as the pattern is wide (§7.5)
 	live, next := append(bufs[0][:0], livePath{0, -1}), bufs[1][:0]
 	var crossings []crossing
@@ -478,11 +539,9 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 			for w, word := range a.targets.row(int(p.state)) {
 				for word &= reads[w]; word != 0; word &= word - 1 {
 					q := livePath{int32(w*64 + bits.TrailingZeros64(word)), p.last}
-					if a.crossed != nil {
-						if e := a.crossed[int(p.state)*a.states+int(q.state)]; e != 0 {
-							crossings = append(crossings, crossing{p.last, e, mark{at, char}})
-							q.last = int32(len(crossings) - 1)
-						}
+					if e := a.crossed[int(p.state)*a.states+int(q.state)]; e != 0 {
+						crossings = append(crossings, crossing{p.last, e, mark{at, char}})
+						q.last = int32(len(crossings) - 1)
 					}
 					next = append(next, q)
 				}
@@ -499,11 +558,9 @@ func (a *automaton) simulate(text string, marks []mark) ([]mark, bool) {
 			continue
 		}
 		marks = resetMarks(marks, len(a.tags))
-		if a.crossed != nil {
-			setMarks(marks, a.events[a.atEnd[p.state]], mark{len(text), char})
-			for i := p.last; i >= 0; i = crossings[i].before {
-				setMarks(marks, a.events[crossings[i].events], crossings[i].at)
-			}
+		setMarks(marks, a.events[a.atEnd[p.state]], mark{len(text), char})
+		for i := p.last; i >= 0; i = crossings[i].before {
+			setMarks(marks, a.events[crossings[i].events], crossings[i].at)
 		}
 		return marks, true
 	}

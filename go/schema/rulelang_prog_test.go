@@ -318,10 +318,10 @@ func TestRuleLongLengths(t *testing.T) {
 	ty, _ := s.Type("T")
 	rule := ty.t.inst.lang
 	none, _ := haus.NewBytes(nil)
-	if msg, bad, _ := rule.check(variantOwned("T", []haus.Value{stringOf(strings.Repeat("a", 1<<24+9)), none})); bad {
+	if msg, bad, _ := rule.check(variantOwned("T", []haus.Value{stringOf(strings.Repeat("a", 1<<24+9)), none}), new([]int64)); bad {
 		t.Error(msg)
 	}
-	if msg, bad, _ := rule.check(variantOwned("T", []haus.Value{stringOf("a"), none})); !bad || msg != "exact" {
+	if msg, bad, _ := rule.check(variantOwned("T", []haus.Value{stringOf("a"), none}), new([]int64)); !bad || msg != "exact" {
 		t.Error(msg, bad)
 	}
 }
