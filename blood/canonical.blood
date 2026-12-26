@@ -1,0 +1,118 @@
+namespace haus
+
+/// Write the canonical form of `v` into `out` (spec §12).
+pub fn write_canonical(mut out: std.bytes.Bytes, v: Value) {
+    match v {
+        .Number(n) => out.push_str(n)
+        .String(s) => push_escaped_str(mut out, s)
+        .Bytes(bs) => {
+            out.push_str("x\"")
+            push_hex_bytes(mut out, bs.view_of())
+            out.push_byte('"')
+        }
+        .Array(xs) => {
+            out.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_canonical(mut out, xs[i])
+            }
+            out.push_byte(']')
+        }
+        .Record(fs) => {
+            out.push_byte('{')
+            let idxs: Vec<u64> = Vec.with_capacity(fs.len())
+            for i in 0..fs.len() {
+                idxs.push(i)
+            }
+            idxs.sort_by { a, b =>
+                if fs[a].key < fs[b].key {
+                    Ordering.Less
+                } else if fs[a].key > fs[b].key {
+                    Ordering.Greater
+                } else {
+                    Ordering.Equal
+                }
+            }
+            for pos in 0..idxs.len() {
+                if pos > 0 {
+                    out.push_byte(',')
+                }
+                let f = fs[idxs[pos]]
+                push_key(mut out, f.key)
+                out.push_byte(':')
+                write_canonical(mut out, f.value)
+            }
+            out.push_byte('}')
+        }
+        .Variant { tag, args } => {
+            out.push_str(tag)
+            if args.len() == 1 && args[0] is .Record(_) {
+                write_canonical(mut out, args[0])
+            } else if !args.is_empty() {
+                out.push_byte('(')
+                for i in 0..args.len() {
+                    if i > 0 {
+                        out.push_byte(',')
+                    }
+                    write_canonical(mut out, args[i])
+                }
+                out.push_byte(')')
+            }
+        }
+    }
+}
+
+/// Canonical form of `v` (spec §12).
+pub fn canonical(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    write_canonical(mut out, v)
+    out.to_str() ?? ""
+}
+
+/// SHA-256 hex digest of the canonical forms of `vs` joined by `,` (spec §12).
+pub fn hash_all(vs: [Value]) -> str {
+    let h = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.new()
+    for i in 0..vs.len() {
+        if i > 0 {
+            h.update([','])
+        }
+        buf.clear()
+        write_canonical(mut buf, vs[i])
+        h.update(buf.view_of())
+    }
+    let digest = h.finish()
+    let hex = std.bytes.Bytes.with_capacity(64)
+    push_hex_bytes(mut hex, digest)
+    hex.to_str() ?? ""
+}
+
+/// SHA-256 hex digest of the canonical form of `v` (spec §12).
+pub fn hash(v: Value) -> str {
+    let buf = std.bytes.Bytes.new()
+    write_canonical(mut buf, v)
+    let digest = std.crypto.sha256(buf.view_of())
+    let hex = std.bytes.Bytes.with_capacity(64)
+    push_hex_bytes(mut hex, digest)
+    hex.to_str() ?? ""
+}
+
+/// Bytewise comparison of canonical forms (spec §2, §12).
+pub fn compare(a: Value, b: Value) -> Ordering {
+    let ca = canonical(a)
+    let cb = canonical(b)
+    if ca < cb {
+        Ordering.Less
+    } else if ca > cb {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+/// Canonical equality of two haus values (spec §2, §12).
+pub fn equals(a: Value, b: Value) -> bool {
+    canonical(a) == canonical(b)
+}
