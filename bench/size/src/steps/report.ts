@@ -70,7 +70,7 @@ export const unions = (decisions: Readonly<Record<string, number>>): string => {
 const sameDocuments = (corpus: CorpusOut, ids: readonly string[]): boolean =>
   ids.length === corpus.documents.length && ids.every((id, i) => id === corpus.documents[i]!.id)
 
-const LANG_NAMES: Record<Lang, string> = { typescript: "TypeScript", rust: "Rust", go: "Go", python: "Python", jvm: "JVM", zig: "Zig", swift: "Swift", ocaml: "OCaml", roc: "Roc" }
+const LANG_NAMES: Record<Lang, string> = { typescript: "TypeScript", rust: "Rust", go: "Go", python: "Python", jvm: "JVM", zig: "Zig", swift: "Swift", ocaml: "OCaml", roc: "Roc", blood: "Blood" }
 
 /**
  * haus's time against a JSON task's time on the same documents, from haus's
@@ -106,6 +106,7 @@ const JSON_NOTES: Record<Lang, (n: number) => string> = {
   swift: (n) => `JSONSerialization wrote ${n} documents back as another document (floating-point numbers as Double).`,
   ocaml: (n) => `Yojson wrote ${n} documents back as another document (floating-point numbers as float).`,
   roc: () => "No JSON to compare with: Roc's `Json` only reads JSON into a program's own types.",
+  blood: (n) => `std.json's \`Value\` wrote ${n} documents back as another text (it keeps numbers as they are written).`,
 }
 
 const SAMPLE_NOTES: Record<Lang, string> = {
@@ -118,10 +119,11 @@ const SAMPLE_NOTES: Record<Lang, string> = {
   swift: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
   ocaml: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
   roc: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data); a source whose schema `haus-gen roc` refuses has no typed tasks. ",
+  blood: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
 }
 
 /** The languages without a garbage collector. */
-const COUNTED: ReadonlySet<Lang> = new Set(["rust", "zig", "swift", "roc"])
+const COUNTED: ReadonlySet<Lang> = new Set(["rust", "zig", "swift", "roc", "blood"])
 
 /** The schema-compiled JSON writers of the typed write, where a language has them. */
 const JSON_WRITERS: Partial<Record<Lang, string>> = { typescript: "fast-json-stringify", python: "pydantic or msgspec" }

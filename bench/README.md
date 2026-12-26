@@ -146,7 +146,7 @@ HAUS_BENCH_TASKS=parse-doc-json,parse-doc-haus zig build run    # only these tas
 HAUS_BENCH_TIME_MS=1000 HAUS_BENCH_WARMUP_MS=300 HAUS_BENCH_TAG=after ./zig-out/bin/haus-bench-speed   # shorter settings; results as speed-zig.after.json (for comparing two builds; the report reads speed-zig.json only)
 ```
 
-Swift, OCaml and Roc, with the same `HAUS_BENCH_*` settings as Zig (`OUT`, `SOURCES`, `QUICK`, `TASKS`, `TIME_MS`, `WARMUP_MS`, `TAG`). OCaml's and Roc's programs are run in their own directories:
+Swift, OCaml, Roc and Blood, with the same `HAUS_BENCH_*` settings as Zig (`OUT`, `SOURCES`, `QUICK`, `TASKS`, `TIME_MS`, `WARMUP_MS`, `TAG`). OCaml's and Roc's programs are run in their own directories:
 
 ```sh
 cd bench/speed/swift      # Swift 6.4
@@ -158,11 +158,17 @@ dune build --profile release ./speed.exe && ./_build/default/speed.exe    # (dun
 cd bench/speed/roc        # Roc 0.1.0, and Rust for haus-gen
 node gen.ts               # the decoders of the sources with an exported corpus (again after each convert)
 mkdir -p build && roc build --output=build/speed main.roc && ./build/speed
+
+mkdir -p bench/speed/blood/build     # Blood 0.0.23, from the repository root; the program is blood/bench
+(cd blood && blood build bench --release -o ../bench/speed/blood/build/speed)
+HAUS_BENCH_MACHINE=$(sh bench/speed/machine.sh) HAUS_BENCH_OUT=$PWD/bench/.out bench/speed/blood/build/speed
 ```
+
+Blood's program has no `TASKS`, `TIME_MS` or `WARMUP_MS`. It is compared with Blood's `std.json`, read into its `Value`.
 
 ### On a server
 
-`bench/remote.sh` rents a server, builds `bench/Dockerfile` there and runs `bench/run.sh` (the speed of every language) and, with `--worst`, `bench/worst.sh` (the dearest inputs). `--langs` picks languages: `typescript,rust,go,python,jvm,zig,swift,ocaml,roc`, which is also the default. A language that can't be built or whose benchmark fails doesn't stop the others: the report says "Not measured" with the reason, and `run.json` has it in `failed`. To add a language, give `run.sh` a `build_<lang>` and a `measure_<lang>`, `worst.sh` a case, and the report its name (`LANGS` in `size/src/results.ts`, `LANG_NAMES` in `size/src/steps/report.ts`, `LANGS` in `summary.ts`).
+`bench/remote.sh` rents a server, builds `bench/Dockerfile` there and runs `bench/run.sh` (the speed of every language) and, with `--worst`, `bench/worst.sh` (the dearest inputs). `--langs` picks languages: `typescript,rust,go,python,jvm,zig,swift,ocaml,roc,blood`, which is also the default. A language that can't be built or whose benchmark fails doesn't stop the others: the report says "Not measured" with the reason, and `run.json` has it in `failed`. To add a language, give `run.sh` a `build_<lang>` and a `measure_<lang>`, `worst.sh` a case, and the report its name (`LANGS` in `size/src/results.ts`, `LANG_NAMES` in `size/src/steps/report.ts`, `LANGS` in `summary.ts`).
 
 ```sh
 op run --env-file=bench/remote.env -- bench/remote.sh --quick --worst --langs swift,ocaml,roc   # only checks that these three work
@@ -170,7 +176,7 @@ op run --env-file=bench/remote.env -- bench/remote.sh --quick --worst --langs sw
 
 #### Swift, OCaml and Roc in the image
 
-Swift and Roc are archives that are only unpacked if they have the SHA-256 given in `bench/Dockerfile` (`SWIFT_SHA256_AMD64`, `ROC_SHA256_AMD64`, and `_ARM64` for an ARM server). Without one the language is left out of the image, and `remote.sh` stops before it rents a server for it. To fill them in, or for a new version:
+Swift, Roc and Blood are archives that are only unpacked if they have the SHA-256 given in `bench/Dockerfile` (`SWIFT_SHA256_AMD64`, `ROC_SHA256_AMD64`, `BLOOD_SHA256_AMD64`, and `_ARM64` for an ARM server). Without one the language is left out of the image, and `remote.sh` stops before it rents a server for it. To fill them in, or for a new version:
 
 ```sh
 # Swift publishes no SHA-256, but signs its archives: check the signature, then take the sum.

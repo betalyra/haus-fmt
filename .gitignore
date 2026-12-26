@@ -16,6 +16,7 @@ swift/.swiftpm/
 /.build/
 /.swiftpm/
 bench/speed/rust/target/
+bench/speed/blood/build/
 # Demo Time recordings (local only)
 .demo/
 .vscode/settings.json
