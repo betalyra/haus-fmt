@@ -379,6 +379,10 @@ jobs:
       # Every recursive path on the stack roc/README.md documents for its depth (spec §7).
       - name: Small stack
         run: python3 roc/scripts/small_stack.py
+      # Large values inside 200 levels take about as long as inside one (spec §7, §9.8).
+      - name: Deep payloads
+        working-directory: roc/stack-test
+        run: roc build --opt=speed --output="$RUNNER_TEMP/deep-payload" deep_payload.roc && "$RUNNER_TEMP/deep-payload"
 
   python:
     name: Python

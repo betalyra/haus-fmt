@@ -1,0 +1,3 @@
+// Arrays, records and payloads nested in turn around a large payload (tests/deep_payload.rs).
+type Nested = < L (Array Nested) | R { a: Nested } | Ones (Array Int) | Lines (Array String) >
+type Raw = Any
