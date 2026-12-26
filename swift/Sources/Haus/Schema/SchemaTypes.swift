@@ -212,9 +212,15 @@ final class RecordShape: Sendable {
     }
 
     /// The field `key`, or nil.
-    func field(_ key: String) -> FieldType? {
-        guard let lookup else { return fields.first { sameCodePoints($0.key, key) } }
-        return lookup.find(key).map { fields[$0] }
+    func field(_ key: String) -> FieldType? { place(key).map { fields[$0] } }
+
+    /// Where the field `key` is, or nil. It is looked for from `likely` on
+    /// first, the place after the field before it: in a record written in this
+    /// order it is there, or after a few optional fields that are left out.
+    func place(_ key: String, likely: Int = 0) -> Int? {
+        for i in likely..<min(likely + 8, fields.count) where sameCodePoints(fields[i].key, key) { return i }
+        guard let lookup else { return fields.firstIndex { sameCodePoints($0.key, key) } }
+        return lookup.find(key)
     }
 }
 

@@ -227,7 +227,7 @@ struct SchemaParser {
     /// The end of the word (`[A-Za-z0-9_]*`) at `i`.
     func wordEnd(_ i: Int) -> Int {
         var j = i
-        while let c = byte(j), classOf(c).contains(.ident) { j += 1 }
+        while let c = byte(j), isIdent(c) { j += 1 }
         return j
     }
 
@@ -410,7 +410,7 @@ struct SchemaParser {
         } else if byte(pos) == UInt8(ascii: "@") {
             // A package's version may hold `~` (`@a/b@1~x` is `import-version`).
             pos += 1
-            while let c = byte(pos), classOf(c).contains(.ident) || Self.moduleBytes.contains(c) { pos += 1 }
+            while let c = byte(pos), isIdent(c) || Self.moduleBytes.contains(c) { pos += 1 }
             if pos == start + 1 {
                 pos = start
                 throw expected(noModule)

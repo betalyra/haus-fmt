@@ -154,7 +154,7 @@ struct JSONReader {
 
         var closer: UInt8 { isObject ? ASCII.closeBrace : ASCII.closeBracket }
 
-        mutating func add(_ v: HausValue) {
+        mutating func add(_ v: consuming HausValue) {
             if isObject { fields.append(key, v) } else { items.append(v) }
         }
 
@@ -204,10 +204,11 @@ struct JSONReader {
     mutating func value() throws(HausError) -> HausValue {
         var open: [Open] = []
         while true {
-            var read = try begin(&open)
-            while let v = read {
+            guard var v = try begin(&open) else { continue }
+            while true {
                 guard !open.isEmpty else { return v }
-                read = try add(v, to: &open)
+                guard let closed = try add(v, to: &open) else { break }
+                v = closed
             }
         }
     }
@@ -249,7 +250,7 @@ struct JSONReader {
     /// Adds the value read to the innermost container, and reads the comma
     /// after it (and the next member name) or its closer: the closed
     /// container's value, or nil when its next value comes next.
-    mutating func add(_ v: HausValue, to open: inout [Open]) throws(HausError) -> HausValue? {
+    mutating func add(_ v: consuming HausValue, to open: inout [Open]) throws(HausError) -> HausValue? {
         let top = open.count - 1
         open[top].add(v)
         skipWhitespace()

@@ -17,14 +17,16 @@ public func checkValue(_ value: HausValue, limits: Limits = Limits()) throws(Hau
 
 /// Checks the numbers and the nesting of a value inside containers `depth`
 /// levels deep, at `path`. It doesn't recurse.
-func checkParts(_ value: HausValue, _ limits: Limits, depth: Int, path: [PathStep]) throws(HausError) {
+func checkParts(
+    _ value: HausValue, _ limits: Limits, depth: Int, path: @autoclosure () -> [PathStep]
+) throws(HausError) {
     var stack: [WalkFrame] = []
     func fail(_ code: HausError.Code, _ message: String) -> HausError {
         // The item each container is at.
         let steps = stack.map { frame -> PathStep in
             frame.fields.isEmpty ? .index(frame.next - 1) : .key(frame.fields[frame.next - 1].key)
         }
-        return HausError(code, message, path: pathString(path + steps))
+        return HausError(code, message, path: pathString(path() + steps))
     }
     var current = value
     while true {
@@ -53,12 +55,11 @@ func numberLimitError(_ literal: String, _ limits: Limits) -> (HausError.Code, S
             .numberTooLong, "a number of \(text.count) characters, more than the limit of \(limits.maxNumberLength)"
         )
     }
-    guard let e = text.firstIndex(of: ASCII.e) else { return nil }
-    let exponent = text[text.index(after: e)...].drop { $0 == ASCII.minus }
-    guard isWithin(exponent, limits.maxExponent) else {
-        return (.exponentTooLarge, "an exponent larger than the limit of \(limits.maxExponent)")
+    let isInRange = withUTF8(literal) { b in
+        guard let e = b.firstIndex(of: ASCII.e) else { return true }
+        return isWithin(b[(e + 1)...].drop { $0 == ASCII.minus }, limits.maxExponent)
     }
-    return nil
+    return isInRange ? nil : (.exponentTooLarge, "an exponent larger than the limit of \(limits.maxExponent)")
 }
 
 /// Whether the integer of these decimal digits is at most `limit`.

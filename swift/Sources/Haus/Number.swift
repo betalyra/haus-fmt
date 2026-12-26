@@ -88,7 +88,7 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
     /// Whether the literal has neither a fraction nor an exponent. `1e2` and
     /// `1.0` are not integers in this sense: notation is part of a haus
     /// number (spec §2), and whether `1.0` is an integer is up to a schema.
-    public var isInteger: Bool { !literal.utf8.contains { $0 == ASCII.dot || $0 == ASCII.e } }
+    public var isInteger: Bool { withUTF8(literal) { !$0.contains { $0 == ASCII.dot || $0 == ASCII.e } } }
 
     /// The number as an integer of type `T`, if it is an integer
     /// (``isInteger``) that `T` can hold.
@@ -153,7 +153,7 @@ private func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?, built: Limits)
     }
     /// The number must not be followed directly by `[A-Za-z0-9_.]`.
     func checkEnd(_ i: Int) throws(NumberError) {
-        if let c = byte(i), c == ASCII.dot || classOf(c).contains(.ident) {
+        if let c = byte(i), c == ASCII.dot || isIdent(c) {
             throw invalid("a number can't be followed directly by \(describe(i))")
         }
         if let limits, i - start > limits.maxNumberLength {

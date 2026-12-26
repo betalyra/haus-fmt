@@ -126,6 +126,12 @@ struct Parser {
         return true
     }
 
+    /// Whether the `"""` of a block string is at `i`.
+    @inline(__always)
+    func isBlockQuote(at i: Int) -> Bool {
+        byte(i) == ASCII.quote && byte(i + 1) == ASCII.quote && byte(i + 2) == ASCII.quote
+    }
+
     // ── errors ──────────────────────────────────────────────────
 
     /// The position of byte offset `i` in the whole input (spec §8).
@@ -227,7 +233,15 @@ struct Parser {
 
     /// Skips whitespace and comments; when the parser keeps them, records
     /// them in `g`.
+    @inline(__always)
     mutating func whitespace(_ g: inout Gap) throws(HausError) {
+        // Minimised text has none.
+        guard let c = byte(pos), c <= ASCII.space || c == ASCII.slash else { return }
+        try skipWhitespace(&g)
+    }
+
+    @inline(never)
+    private mutating func skipWhitespace(_ g: inout Gap) throws(HausError) {
         while let c = byte(pos) {
             switch c {
             case ASCII.space, ASCII.tab:
@@ -306,15 +320,14 @@ struct Parser {
     mutating func value() throws(HausError) -> (HausValue, Node?) {
         var open: [Container] = []
         while true {
-            var read = try begin(&open)
-            while true {
-                if let (v, n) = read {
-                    guard !open.isEmpty else { return (v, n) }
-                    try add(v, n, to: &open[open.count - 1])
-                }
-                // The next entry of the innermost container, or its end.
-                guard let closed = try entry(&open) else { break }
-                read = closed
+            if let (v, n) = try begin(&open) {
+                guard !open.isEmpty else { return (v, n) }
+                try add(v, n, to: &open[open.count - 1])
+            }
+            // The next entry of the innermost container, or its end.
+            while let (v, n) = try entry(&open) {
+                guard !open.isEmpty else { return (v, n) }
+                try add(v, n, to: &open[open.count - 1])
             }
         }
     }
@@ -361,6 +374,7 @@ struct Parser {
         if depth + 1 > limits.maxDepth {
             throw fail(pos, .nestingTooDeep, "nesting deeper than the limit of \(limits.maxDepth)")
         }
+        if open.isEmpty { open.reserveCapacity(8) }
         open.append(Container(kind, at: pos, node: keep ? Node(.unchecked([])) : nil))
         pos += 1
         try whitespace(&open[open.count - 1].gap)
@@ -398,7 +412,7 @@ struct Parser {
 
     /// Adds the value read to the container, and reads the comma or sees the
     /// closer after it.
-    mutating func add(_ v: HausValue, _ n: Node?, to container: inout Container) throws(HausError) {
+    mutating func add(_ v: consuming HausValue, _ n: Node?, to container: inout Container) throws(HausError) {
         container.add(v, n)
         try whitespace(&container.gap)
         switch byte(pos) {
@@ -409,14 +423,14 @@ struct Parser {
         case container.closer:
             break
         default:
-            throw afterValue(v, open: container.at, closer: container.closer)
+            throw afterValue(container.lastValue, open: container.at, closer: container.closer)
         }
     }
 
     /// What stands at `pos` after a value, where a comma or the closer (nil
     /// at the top level) must be. `open` is the opening bracket.
     @inline(never)
-    func afterValue(_ v: HausValue, open: Int, closer: UInt8?) -> HausError {
+    func afterValue(_ v: HausValue?, open: Int, closer: UInt8?) -> HausError {
         guard let c = byte(pos) else { return closer.map { unclosed(open, $0) } ?? expectedValue(pos) }
         let expected = closer.map { "',' or '\(Character(Unicode.Scalar($0)))'" } ?? "','"
         let found = Character(Unicode.Scalar(c))
@@ -445,7 +459,7 @@ struct Parser {
         guard let c = byte(pos) else { throw expectedValue(pos) }
         switch c {
         case ASCII.quote:
-            if hasPrefix(#"""""#.utf8, at: pos) { return try blockString() }
+            if isBlockQuote(at: pos) { return try blockString() }
             let start = pos
             let v = HausValue.string(try basicString())
             return (v, keep ? Node(v, text: Array(b[start..<pos])) : nil)
@@ -498,7 +512,7 @@ struct Parser {
             return String(decoding: Bytes(rebasing: b[start..<pos]), as: UTF8.self)
         }
         if c == ASCII.quote {
-            if hasPrefix(#"""""#.utf8, at: pos) {
+            if isBlockQuote(at: pos) {
                 throw fail(pos, .blockStringKey, #"a block string (""") can't be a key"#)
             }
             return try basicString()
@@ -616,7 +630,7 @@ struct Parser {
         }
         // The closing """, skipping escaped characters; then the lines before it.
         var end = i
-        while end < b.count && !hasPrefix(#"""""#.utf8, at: end) {
+        while end < b.count && !isBlockQuote(at: end) {
             end += b[end] == ASCII.backslash ? 2 : 1
         }
         guard end < b.count else {
@@ -754,6 +768,9 @@ struct Container {
         }
     }
 
+    /// The value added last.
+    var lastValue: HausValue? { isRecord ? fields.last : values.items.last }
+
     var closer: UInt8 {
         switch kind {
         case .record, .recordPayload: ASCII.closeBrace
@@ -763,7 +780,7 @@ struct Container {
     }
 
     /// Adds the value of the entry being read, and its node.
-    mutating func add(_ v: HausValue, _ n: Node?) {
+    mutating func add(_ v: consuming HausValue, _ n: Node?) {
         if isRecord {
             fields.append(key, v)
         } else {

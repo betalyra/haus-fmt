@@ -9,9 +9,11 @@
 /// With `reading`, the value is JSON read as by the import, and is read as
 /// schema-based JSON (§16.3, SchemaJSON.swift).
 ///
-/// The recursion is `value` and `parts`: a value is first planned (checked,
+/// The recursion is `value` and `begin`: a value is first planned (checked,
 /// and its parts that go one level deeper listed, ``Plan``) by a function
-/// that returns before the parts are decoded. A debug build gives a function
+/// that returns before the parts are decoded. The containers being decoded
+/// are on a stack of their own, from which the path of an error is made, and
+/// scalar parts are decoded without recursion. A debug build gives a function
 /// a stack slot for every temporary, so this keeps the frames of the
 /// recursion small, and values as deep as the depth limit decode on the
 /// 512 KiB stack of a thread of Swift's concurrency pool.
@@ -19,8 +21,10 @@ struct SchemaWalker {
     let limits: Limits
     let encoding: Bool
     let reading: Bool
-    var path: [PathStep]
-    var depth = 0
+    /// The path of the value the walk began with.
+    private let start: [PathStep]
+    /// The containers being decoded, one per level, the innermost last.
+    private var open: [OpenParts] = []
     var meter: Meter
     /// Whether the types' rules are checked: not on a rule's examples (spec/rules.md §4.4).
     var rules = true
@@ -35,15 +39,22 @@ struct SchemaWalker {
         self.limits = limits
         self.encoding = encoding
         self.reading = reading
-        self.path = path
+        start = path
         meter = Meter(root)
     }
 
+    /// How many levels deep the value being decoded is.
+    var depth: Int { open.count }
+
+    /// The path of the value being decoded.
+    var path: [PathStep] { start + open.flatMap(\.path) }
+
     // ── errors ──────────────────────────────────────────────────
 
+    /// An error at the value being decoded, or at `step` of it.
     @inline(never)
-    func fail(_ code: HausError.Code, _ message: String) -> HausError {
-        HausError(code, message, path: pathString(path))
+    func fail(_ code: HausError.Code, _ message: String, at step: PathStep? = nil) -> HausError {
+        HausError(code, message, path: pathString(step.map { path + [$0] } ?? path))
     }
 
     @inline(never)
@@ -82,15 +93,11 @@ struct SchemaWalker {
     /// level deeper, so that the recursion has one frame per level.
     mutating func value(_ v: HausValue, _ t: SchemaNode) throws(HausError) -> HausValue? {
         var out: HausValue?
-        if let parts = try parts(v, t, &out) {
-            var results: [HausValue]?
-            for i in 0..<parts.count {
-                guard let type = parts.type(i) else { continue }
-                try enter(parts, i)
-                let y = try value(parts.item(i), type)
-                try leave(parts, i, y, &results)
+        if try begin(v, t, &out) {
+            while let (part, type) = try nextPart() {
+                try end(try value(part, type))
             }
-            out = parts.assemble(results, fresh: reading)
+            out = close()
         }
         if rules, case .ref(let inst) = t.kind, let rule = inst.last.rule {
             try check(out ?? v, rule, of: inst.last)
@@ -115,38 +122,59 @@ struct SchemaWalker {
         throw fail(.ruleRejected, message).rejected(type: inst.id)
     }
 
-    /// The parts of `v` to decode one level deeper with `t`; nil if it has
-    /// none, and then `out` is its value (nil if unchanged).
+    /// Starts decoding `v` with `t`: whether it has parts to decode one level
+    /// deeper, which are then the innermost of `open`. Otherwise `out` is its
+    /// value (nil if unchanged).
     @inline(never)
-    mutating func parts(_ v: HausValue, _ t: SchemaNode, _ out: inout HausValue?) throws(HausError) -> Parts? {
+    mutating func begin(_ v: HausValue, _ t: SchemaNode, _ out: inout HausValue?) throws(HausError) -> Bool {
         switch try plan(v, t) {
-        case .parts(let parts): return parts
+        case .parts(let parts):
+            if depth >= limits.maxDepth && parts.keepsSome { throw tooDeep() }
+            if open.isEmpty { open.reserveCapacity(8) }
+            open.append(OpenParts(parts))
+            return true
         case .done(let value): out = value
         case .payload(let tag, let record, let type): out = try value(record, type).map { .unchecked(tag, [$0]) }
         case .secret(let x, let item): out = try secret(x, item)
         }
+        return false
+    }
+
+    /// The next part of the innermost container that takes the recursion, with
+    /// its type, after decoding the scalars before it; nil at its end.
+    @inline(never)
+    mutating func nextPart() throws(HausError) -> (HausValue, SchemaNode)? {
+        let top = open.count - 1
+        while open[top].at < open[top].parts.count {
+            guard let type = open[top].parts.type(open[top].at) else {
+                open[top].at += 1
+                continue
+            }
+            let part = open[top].parts.item(open[top].at)
+            guard !reading, let scalar = Scalar(type.resolved.kind) else { return (part, type) }
+            try count(1 + characters(part))
+            try end(try self.scalar(part, scalar, type))
+        }
         return nil
     }
 
-    /// Starts part `i` of a container, one level deeper.
+    /// Ends the part that the innermost container is at, decoded as `y` (nil
+    /// if unchanged).
     @inline(never)
-    mutating func enter(_ parts: Parts, _ i: Int) throws(HausError) {
-        if depth >= limits.maxDepth { throw tooDeep() }
-        depth += 1
-        if let prefix = parts.prefix { path.append(prefix) }
-        if let step = parts.step(i) { path.append(step) }
-    }
-
-    /// Ends part `i` of a container, decoded as `y`.
-    @inline(never)
-    mutating func leave(_ parts: Parts, _ i: Int, _ y: HausValue?, _ results: inout [HausValue]?) throws(HausError) {
+    mutating func end(_ y: HausValue?) throws(HausError) {
+        let top = open.count - 1
         // An empty record, array or record payload is a level, as when
         // parsing (spec §7), though it has nothing in it to nest.
-        if depth >= limits.maxDepth && isEmptyLevel(y ?? parts.item(i)) { throw tooDeep() }
-        depth -= 1
-        if parts.step(i) != nil { path.removeLast() }
-        if parts.prefix != nil { path.removeLast() }
-        if let y { parts.set(&results, i, y) }
+        if depth >= limits.maxDepth && isEmptyLevel(y ?? open[top].parts.item(open[top].at)) { throw tooDeep() }
+        if let y { open[top].set(y) }
+        open[top].at += 1
+    }
+
+    /// Ends the innermost container: its value, nil if unchanged.
+    @inline(never)
+    mutating func close() -> HausValue? {
+        let last = open.removeLast()
+        return last.parts.assemble(last.results, fresh: reading)
     }
 
     /// The plan for `v` with `t`, after counting its steps.
@@ -157,39 +185,44 @@ struct SchemaWalker {
         return reading ? try planJSON(v, rt, t) : try planDecode(v, rt, t)
     }
 
-    /// The type of each field of `r`, in one pass: nil for one that an open
+    /// The type of each field of `r`, in one pass: none for one that an open
     /// record drops, and for `"_tag"` in the JSON of a `payload`. It fails for
     /// a missing field, and one that a closed record doesn't list.
     @inline(never)
     mutating func types(
         of r: HausRecord, _ shape: RecordShape, payload: Bool = false
     ) throws(HausError) -> Parts.Types {
-        var types: [SchemaNode?] = []
-        types.reserveCapacity(r.count)
-        var (required, characters, unlisted) = (0, 0, String?.none)
-        for (key, _) in r.fields {
-            characters += key.utf8.count
-            guard let f = payload && sameCodePoints(key, "_tag") ? nil : shape.field(key) else {
-                if unlisted == nil && !(payload && sameCodePoints(key, "_tag")) { unlisted = key }
-                types.append(nil)
+        var places = [Int32](repeating: -1, count: r.count)
+        var (required, characters, dropped) = (0, 0, 0)
+        var next = 0  // where the next field is, if they come in the order of the type
+        for i in r.fields.indices {
+            characters += r.fields[i].key.utf8.count
+            guard let place = shape.place(r.fields[i].key, likely: next),
+                !(payload && sameCodePoints(r.fields[i].key, "_tag"))
+            else {
+                dropped += 1
                 continue
             }
-            if !f.optional { required += 1 }
-            types.append(f.type)
+            if !shape.fields[place].optional { required += 1 }
+            places[i] = Int32(place)
+            next = place + 1
         }
         try count(Int64(characters))
         if required < shape.required { throw missingFields(of: shape, in: r) }
-        if shape.closed, let unlisted {
-            path.append(.key(unlisted))
-            throw fail(.unknownField, "\(quoteKey(unlisted)) is not a field of this closed record")
+        let types = Parts.Types.fields(shape, places, dropsSome: dropped > 0)
+        if shape.closed && dropped > 0,
+            let i = places.indices.first(where: { places[$0] < 0 && !(payload && sameCodePoints(r[$0].key, "_tag")) })
+        {
+            let key = r[i].key
+            throw fail(.unknownField, "\(quoteKey(key)) is not a field of this closed record", at: .key(key))
         }
-        return .each(types)
+        return types
     }
 
     /// The parts of a map, its keys counted.
     mutating func entries(_ r: HausRecord, _ element: SchemaNode) throws(HausError) -> Parts {
         try count(r.fields.reduce(0) { $0 + Int64($1.key.utf8.count) })
-        return Parts(.fields(r), .all(element), .record)
+        return Parts(.fields(r), .all(element))
     }
 
     /// Decodes `v` as `item`, and replaces any error inside by one at the
@@ -208,12 +241,11 @@ struct SchemaWalker {
             inner = next
             try count(1)
         }
-        let (at, depth) = (path.count, self.depth)
+        let depth = self.depth
         do {
             return try value(v, inner)
         } catch {
-            path.removeLast(path.count - at)
-            self.depth = depth
+            open.removeLast(open.count - depth)
             throw invalidSecret(item)
         }
     }
@@ -228,28 +260,28 @@ struct SchemaWalker {
     mutating func planDecode(_ v: HausValue, _ rt: SchemaNode, _ t: SchemaNode) throws(HausError) -> Plan {
         switch (rt.kind, v) {
         case (.array(let element), .array(let items)):
-            return .parts(Parts(.items(items.elements), .all(element), .array))
+            return .parts(Parts(.items(items.elements), .all(element)))
         case (.map(let element), .record(let r)):
             return .parts(try entries(r, element))
         case (.record(let shape), .record(let r)):
-            return .parts(Parts(.fields(r), try types(of: r, shape), .record))
+            return .parts(Parts(.fields(r), try types(of: r, shape)))
         case (.variant(let shape), _):
             return try planVariant(v, shape, t)
         case (.maybe(let element), _):
             switch v {
-            case .variant("None", let args) where args.isEmpty:
+            case .variant(let tag, let args) where args.isEmpty && tag.name == "None":
                 return .done(nil)
-            case .variant("Some", let args) where args.count == 1:
-                return .parts(Parts(.items(args.elements), .each([element]), .variant("Some")))
+            case .variant(let tag, let args) where args.count == 1 && tag.name == "Some":
+                return .parts(Parts(.items(args.elements), .all(element), tag: tag))
             default:
                 throw notCase(v, "None", "Some", "expected None or Some(…) (\(t.described)), found \(found(v, for: t))")
             }
         case (.secret(let item), _):
             return .secret(v, item)
         case (.time(let name), _):
-            return .done(try time(v, name, t))
+            return .done(try scalar(v, .time(name), t))
         case (.builtin(let b), _):
-            return .done(try builtin(v, b, t))
+            return .done(try scalar(v, .builtin(b), t))
         case (.param, _), (.ref, _):
             return .done(nil)
         case (.array, _), (.map, _), (.record, _):
@@ -270,13 +302,13 @@ struct SchemaWalker {
         case .record(let fields):
             // Tag { … }: the record is at the variant's level and place.
             guard args.count == 1, case .record(let r) = args[0] else { throw notOneRecord(tag, args, t) }
-            return .parts(Parts(.fields(r), try types(of: r, fields), .payload(tag)))
+            return .parts(Parts(.fields(r), try types(of: r, fields), tag: tag))
         case .named(let named):
             guard args.count == 1, case .record = args[0] else { throw notOneRecord(tag, args, t) }
             return .payload(tag: tag, args[0], named)
         case .positional(let items):
             if items.count != args.count { throw wrongArguments(tag.name, items, args.count, t) }
-            return .parts(Parts(.items(args.elements), .each(items), .variant(tag)))
+            return .parts(Parts(.items(args.elements), .each(items), tag: tag))
         }
     }
 
@@ -332,12 +364,35 @@ struct SchemaWalker {
 
     // ── scalars ─────────────────────────────────────────────────
 
+    /// A type whose values are decoded without going deeper.
+    enum Scalar {
+        case builtin(Builtin)
+        case time(String)
+
+        /// Nil for a type with parts, and for a reference.
+        init?(_ kind: SchemaNode.Kind) {
+            switch kind {
+            case .builtin(let b): self = .builtin(b)
+            case .time(let name): self = .time(name)
+            default: return nil
+            }
+        }
+    }
+
+    /// Decodes `v`, whose steps are counted, with a scalar type `t`.
+    mutating func scalar(_ v: HausValue, _ scalar: Scalar, _ t: SchemaNode) throws(HausError) -> HausValue? {
+        switch scalar {
+        case .builtin(let b): try builtin(v, b, t)
+        case .time(let name): try time(v, name, t)
+        }
+    }
+
     mutating func builtin(_ v: HausValue, _ b: Builtin, _ t: SchemaNode) throws(HausError) -> HausValue? {
         switch (b, v) {
         case (.any, _): return try raw(v)
         case (.string, .string), (.bytes, .bytes): return nil
         case (.bool, .variant(let tag, let args)):
-            if tag == "True" || tag == "False" {
+            if tag.name == "True" || tag.name == "False" {
                 if args.isEmpty { return nil }
                 throw fail(.wrongPayload, "expected \(t.described), found \(found(v)) with a payload")
             }
@@ -367,11 +422,10 @@ struct SchemaWalker {
     func integer(_ n: HausNumber, _ b: Builtin) throws(HausError) -> HausValue? {
         try checkNumber(n)
         let text = n.literal
-        let digits = text.utf8.drop { $0 == ASCII.minus }
-        guard !digits.isEmpty, digits.allSatisfy(isDigit) else {
+        guard n.isInteger else {
             throw fail(.notAnInteger, "expected a whole number (\(b.rawValue)), found \(short(text))")
         }
-        let zero = digits.allSatisfy { $0 == ASCII.zero }
+        let zero = text == "0" || text == "-0"
         if let range = b.range, !zero, !fits(text, range) { throw outOfRange(text, b, range) }
         // -0 is 0 (spec §15).
         return zero && text != "0" ? .number(HausNumber(0)) : nil
@@ -388,6 +442,7 @@ struct SchemaWalker {
     /// exact decimal value, and writes it in its one spelling (spec §15).
     func float(_ n: HausNumber, _ width: FloatWidth) throws(HausError) -> HausValue? {
         try checkNumber(n)
+        if isSpelledFloat(n.literal, width) { return nil }
         let f = roundToFloat(n.literal, width)
         if f.isInfinite {
             throw fail(.outOfRange, "\(short(n.literal)) is too large for \(width == .bits32 ? "Float32" : "Float64")")
@@ -411,8 +466,7 @@ struct SchemaWalker {
         // Its rule: at most 96 operations, and 64 steps for each character (spec §15).
         try count(97 + 65 * Int64(text.utf8.count))
         if let why = timeError(name, text) {
-            path.append(.index(0))
-            throw fail(.invalidTime, why)
+            throw fail(.invalidTime, why, at: .index(0))
         }
         return nil
     }

@@ -194,7 +194,7 @@ struct ItemsBuilder {
     private var parts = Extent.opening
 
     @inline(__always)
-    mutating func append(_ v: HausValue) {
+    mutating func append(_ v: consuming HausValue) {
         parts.add(v)
         items.append(v)
     }

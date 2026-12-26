@@ -246,7 +246,7 @@ struct StreamScanner {
         while position < b.count && stops[Int(b[position])] & bit == 0 { position += 1 }
         guard position > from else { return }
         characters += codePoints(b, from: from, to: position)
-        (word, bytesPrefix, last, quotes) = (classOf(b[position - 1]).contains(.ident), false, 0, 0)
+        (word, bytesPrefix, last, quotes) = (isIdent(b[position - 1]), false, 0, 0)
     }
 
     /// Reads on in the input so far, where the current value starts at
@@ -282,7 +282,7 @@ struct StreamScanner {
             case ASCII.slash: mode = .afterSlash
             case ASCII.quote: mode = bytesPrefix ? .bytes : .afterQuote
             case ASCII.x: (isWord, isPrefix) = (true, !word)
-            default: isWord = classOf(c).contains(.ident)
+            default: isWord = isIdent(c)
             }
             (word, bytesPrefix) = (isWord, isPrefix)
         case .afterSlash:

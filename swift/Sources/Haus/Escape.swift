@@ -68,9 +68,7 @@ private func quotedLength(_ b: Bytes) -> Int {
 /// The characters of a key as it is written: bare if it can be.
 func keyLength(_ key: String) -> Int {
     withUTF8(key) { b in
-        guard let first = b.first, isLower(first) || first == ASCII.underscore, identEnd(b, from: 1) == b.count
-        else { return quotedLength(b) }
-        return b.count
+        isIdentifier(b) ? b.count : quotedLength(b)
     }
 }
 
