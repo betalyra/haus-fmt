@@ -1243,13 +1243,15 @@ priv struct TrailEntry {
 /// Run `m` on UTF-8 string `s`, recording tag byte/char spans in `marks`
 /// (4 `i64` slots per tag: open_byte, open_char, close_byte, close_char; -1 if absent).
 pub fn run_matcher(m: PatternMatcher, s: str, mut marks: Vec<i64>) -> bool {
-    let data = std.bytes.of_str(s)
-    let view = data.view_of()
+    let view: [u8] = s
     let n = view.len()
     let a = m.auto
 
+    // The states that a path has reached, each with the tags on its way there.
     let live_states: Vec<u64> = [0]
     let live_trails: Vec<Vec<TrailEntry>> = [[]]
+    let next_states: Vec<u64> = []
+    let next_trails: Vec<Vec<TrailEntry>> = []
     let byte_i: u64 = 0
     let char_i: u64 = 0
 
@@ -1257,35 +1259,43 @@ pub fn run_matcher(m: PatternMatcher, s: str, mut marks: Vec<i64>) -> bool {
         let cp = utf8_decode(view, byte_i)
         let cls = class_in_bounds(a.bounds.view_of(), cp)
         let read_base = cls * a.width
-        let next_states: Vec<u64> = []
-        let next_trails: Vec<Vec<TrailEntry>> = []
+        next_states.clear()
+        next_trails.clear()
 
         for li in 0..live_states.len() {
             let p = live_states[li]
             let at = p * a.width
+            let first = next_states.len()
             for w in 0..a.width {
                 let word = a.targets[at + w] & a.reads[read_base + w]
                 while word != 0 {
                     let b = ctz_u64(word)
                     word = word & (word - 1)
                     let q = w * 64 + b
-                    let tr = live_trails[li].clone()
-                    if m.tagged is .Some(cr) {
-                        let ev_idx = cr.between[p * a.states + q]
-                        if ev_idx != 0 {
-                            tr.push(TrailEntry { events: cr.events[ev_idx.to_u64()], byte_pos: byte_i, char_pos: char_i })
-                        }
-                    }
                     next_states.push(q)
-                    next_trails.push(move tr)
                 }
+            }
+            // The last way on takes the trail with it, the others copy it.
+            for ni in first..next_states.len() {
+                let tr = if ni + 1 == next_states.len() {
+                    std.mem.take(mut live_trails[li])
+                } else {
+                    live_trails[li].clone()
+                }
+                if m.tagged is .Some(cr) {
+                    let ev_idx = cr.between[p * a.states + next_states[ni]]
+                    if ev_idx != 0 {
+                        tr.push(TrailEntry { events: cr.events[ev_idx.to_u64()], byte_pos: byte_i, char_pos: char_i })
+                    }
+                }
+                next_trails.push(move tr)
             }
         }
         if next_states.is_empty() {
             return false
         }
-        live_states = move next_states
-        live_trails = move next_trails
+        std.mem.swap(mut live_states, mut next_states)
+        std.mem.swap(mut live_trails, mut next_trails)
         byte_i += utf8_lead_len(view[byte_i])
         char_i += 1
     }

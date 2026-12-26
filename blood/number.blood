@@ -147,6 +147,34 @@ priv fn scan_digit_run(data: [u8], start: u64, stop: u64, mode: u64) -> Option<(
     .Some((j, move s))
 }
 
+/// The end of the number literal at `start` if its text is already normalized:
+/// decimal digits with an optional sign and fraction, without `_` or an
+/// exponent. Otherwise `start`.
+pub fn plain_number_end(data: [u8], start: u64, stop: u64) -> u64 requires start <= stop && stop <= data.len {
+    let whole = if start < stop && data[start] == '-' { start + 1 } else { start }
+    let i = whole
+    while i < stop && is_digit_byte(data[i]) {
+        i += 1
+    }
+    if i == whole || (data[whole] == '0' && i > whole + 1) {
+        return start
+    }
+    if i < stop && data[i] == '.' {
+        let fraction = i + 1
+        i = fraction
+        while i < stop && is_digit_byte(data[i]) {
+            i += 1
+        }
+        if i == fraction {
+            return start
+        }
+    }
+    if i < stop && is_number_follow(data[i]) {
+        return start
+    }
+    i
+}
+
 /// Scan a haus number literal at `start` in `data[..stop]`.
 /// Returns `.None` if the text at `start` is not a valid number literal.
 pub fn scan_number(data: [u8], start: u64, stop: u64) -> Option<ScannedNumber> {
@@ -311,8 +339,7 @@ pub fn exponent_exceeds(exp_digits: str, max_exp: u64) -> bool {
 
 /// Normalize a number literal passed to `Value.number` (spec §7).
 pub fn normalize_number(text: str, lim: Limits) -> str fails { Error } {
-    let data = std.bytes.of_str(text)
-    let view = data.view_of()
+    let view: [u8] = text
     let .Some(lit) = scan_number(view, 0, view.len()) else {
         fail Error.nowhere("invalid-number", "not a number literal: ${quote_text(text)}")
     }

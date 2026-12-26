@@ -395,7 +395,7 @@ priv fn jp_value(data: [u8], mut p: JsonParser, depth: u64, max_json_depth: u64)
             p.pos += 1
             return .Obj(move members)
         }
-        let seen: Set<str> = Set.new()
+        let seen: std.BTreeSet<str> = std.BTreeSet.new()
         while true {
             jp_skip_ws(data, mut p)
             let kat = p.pos
@@ -699,7 +699,7 @@ pub fn to_haus_json_value(v: Value) -> JsonValue {
 }
 
 pub fn to_haus_json(v: Value) -> str {
-    stringify_json(to_haus_json_value(v))
+    to_envelope_json(v)
 }
 
 priv fn obj_find(ms: [JsonMember], k: str) -> Option<u64> {
@@ -818,7 +818,7 @@ priv fn value_of_haus_json_rec(
     }
 }
 
-priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> JsonValue fails { DecodeError } {
+priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> view JsonValue from { j } fails { DecodeError } {
     let .Obj(ms) = j else {
         fail err_at_path("haus-json-form", path.view_of(), "expected self-describing JSON envelope")
     }
@@ -833,7 +833,7 @@ priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> JsonValue fail
         path.push(.Key("_haus"))
         fail err_at_path("haus-json-version", path.view_of(), "expected \"_haus\": 1")
     }
-    ms[v_idx].value.clone()
+    ms[v_idx].value
 }
 
 pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeError } {
@@ -988,24 +988,8 @@ priv fn is_uuid_tid(schema: CompiledSchema, tid: u64) -> bool {
     }
 }
 
-priv fn is_unit_case(c: CompiledCase) -> bool {
-    match c.payload {
-        .Nothing => true
-        .Args(xs) => xs.is_empty()
-        .Fields(_) => false
-    }
-}
-
 priv fn is_closed_enum(v: CompiledVariant) -> bool {
-    if !v.closed || v.kind != .Normal {
-        return false
-    }
-    for c in v.cases {
-        if !is_unit_case(c) {
-            return false
-        }
-    }
-    true
+    v.closed && v.kind == .Normal && v.tags_only
 }
 
 /// Whether a type's schema-based JSON can be `null` (spec §16.3).
@@ -1077,6 +1061,17 @@ priv fn kind_of_json(j: JsonValue) -> str {
         .Arr(_) => "an array"
         .Obj(_) => "an object"
     }
+}
+
+/// The first field of a tagged record that JSON uses for the tag or its payload.
+priv fn reserved_field(rec: CompiledRecord) -> Option<str> {
+    let first = rec.fields.len()
+    for name in ["_tag", "_args"] {
+        if find_record_field(rec, name, 0) is .Some(i) {
+            first = std.num.min(first, i)
+        }
+    }
+    if first < rec.fields.len() { .Some(rec.fields[first].key.clone()) } else { .None }
 }
 
 priv fn to_schema_json_rec(
@@ -1163,13 +1158,12 @@ priv fn to_schema_json_rec(
         }
         .Record(rec) => {
             let .Record(fs) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a record") }
-            let f_map: Map<str, u64> = Map.new()
-            for f in rec.fields {
-                f_map.insert(f.key.clone(), f.ty)
-            }
+            let next: u64 = 0
             let ms: Vec<JsonMember> = Vec.with_capacity(fs.len())
             for f in fs {
-                if f_map.lookup(f.key) is .Some(ftid) {
+                if find_record_field(rec, f.key, next) is .Some(fi) {
+                    next = fi + 1
+                    let ftid = rec.fields[fi].ty
                     path.push(.Key(f.key.clone()))
                     let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
                     path.truncate(path.len() - 1)
@@ -1211,13 +1205,7 @@ priv fn to_schema_json_rec(
                 }
                 fail err_at_path("type-mismatch", path.view_of(), "expected None or Some(…)")
             }
-            let found_case: Option<u64> = for i in 0..var.cases.len() {
-                if var.cases[i].tag == tag {
-                    break .Some(i)
-                }
-            } else {
-                .None
-            }
+            let found_case = find_variant_case(var, tag)
             let .Some(ci) = found_case else {
                 if var.closed {
                     fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(tag)}")
@@ -1259,19 +1247,18 @@ priv fn to_schema_json_rec(
                     let .Record(rec) = schema.types[rr].shape else {
                         fail err_at_path("type-mismatch", path.view_of(), "expected a record")
                     }
-                    let f_map: Map<str, u64> = Map.new()
-                    for f in rec.fields {
-                        if f.key == "_tag" || f.key == "_args" {
-                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
-                        }
-                        f_map.insert(f.key.clone(), f.ty)
+                    if reserved_field(rec) is .Some(reserved) {
+                        fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${reserved}")
                     }
+                    let next: u64 = 0
                     let ms: Vec<JsonMember> = [JsonMember { key: "_tag", value: .Str(tag.clone()) }]
                     for f in fs {
                         if f.key == "_tag" || f.key == "_args" {
                             fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
                         }
-                        if f_map.lookup(f.key) is .Some(ftid) {
+                        if find_record_field(rec, f.key, next) is .Some(fi) {
+                            next = fi + 1
+                            let ftid = rec.fields[fi].ty
                             path.push(.Key(f.key.clone()))
                             let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
                             path.truncate(path.len() - 1)
@@ -1368,6 +1355,47 @@ priv fn read_tag_member(secret_inside: bool, ms: [JsonMember], path: [PathStep])
     tag.clone()
 }
 
+/// Where the walk over a JSON text stands on the way to one path of the haus
+/// value it becomes: how much of `target` the steps so far spell, if they do.
+priv struct Trail {
+    target: Option<str>
+    at: Option<u64>
+    /// The path in the JSON text of the value at `target`.
+    found: Option<str>
+}
+
+priv fn Trail.enter(mut t: Trail, step: PathStep) -> Option<u64> {
+    let outer = t.at
+    if t.target is .Some(target) && outer is .Some(at) {
+        let spelled = std.bytes.Bytes.new()
+        push_path_step(mut spelled, step)
+        let rest: [u8] = target
+        t.at = if std.bytes.starts_with(rest[at..rest.len()], spelled.view_of()) { .Some(at + spelled.len()) } else { .None }
+    }
+    outer
+}
+
+priv fn Trail.enter_index(mut t: Trail, i: u64) -> Option<u64> {
+    t.enter(.Idx(i))
+}
+
+priv fn Trail.enter_key(mut t: Trail, k: str) -> Option<u64> {
+    if t.at.is_none() {
+        return .None
+    }
+    t.enter(.Key(k.clone()))
+}
+
+priv fn Trail.leave(mut t: Trail, outer: Option<u64>) {
+    t.at = outer
+}
+
+priv fn Trail.visit(mut t: Trail, path: [PathStep]) {
+    if t.target is .Some(target) && t.at is .Some(at) && at == target.len() {
+        t.found = .Some(format_path(path, false))
+    }
+}
+
 priv fn from_schema_json_rec(
     schema: CompiledSchema,
     tid: u64,
@@ -1375,10 +1403,9 @@ priv fn from_schema_json_rec(
     lim: Limits,
     depth: u64,
     mut path: Vec<PathStep>,
-    mut hpath: Vec<PathStep>,
-    mut pmap: Map<str, str>,
+    mut trail: Trail,
 ) -> Value fails { DecodeError } {
-    pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
+    trail.visit(path.view_of())
     if depth > 4 * lim.max_depth + 1 {
         fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
     }
@@ -1388,16 +1415,16 @@ priv fn from_schema_json_rec(
             let found = if secret_inside { kind_of_json(j) } else { describe_json_val(j) }
             fail err_at_path("type-mismatch", path.view_of(), "expected a Uuid string, found ${found}")
         }
-        hpath.push(.Idx(0))
-        pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
-        hpath.truncate(hpath.len() - 1)
+        let outer = trail.enter_index(0)
+        trail.visit(path.view_of())
+        trail.leave(outer)
         return .Variant { tag: "Uuid", args: [.String(s.clone())] }
     }
     let rtid = schema.resolve(tid)
     let r_secret = secret_inside || schema.types[rtid].secret_inside
     match schema.types[rtid].shape {
         .Secret(inner) => {
-            match try from_schema_json_rec(schema, inner, j, lim, depth, mut path, mut hpath, mut pmap) {
+            match try from_schema_json_rec(schema, inner, j, lim, depth, mut path, mut trail) {
                 .Ok(v) => move v
                 .Err(_) => fail err_at_path("invalid-secret", path.view_of(), "expected a Secret value (not shown)")
             }
@@ -1478,9 +1505,9 @@ priv fn from_schema_json_rec(
                     let .Str(s) = j else {
                         fail err_at_path("type-mismatch", path.view_of(), "expected a ${tag} string")
                     }
-                    hpath.push(.Idx(0))
-                    pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
-                    hpath.truncate(hpath.len() - 1)
+                    let outer = trail.enter_index(0)
+                    trail.visit(path.view_of())
+                    trail.leave(outer)
                     .Variant { tag: tag.clone(), args: [.String(s.clone())] }
                 }
             }
@@ -1493,9 +1520,9 @@ priv fn from_schema_json_rec(
             let out: Vec<Value> = Vec.with_capacity(xs.len())
             for i in 0..xs.len() {
                 path.push(.Idx(i))
-                hpath.push(.Idx(i))
-                out.push(from_schema_json_rec(schema, elem, xs[i], lim, depth + 1, mut path, mut hpath, mut pmap)?)
-                hpath.truncate(hpath.len() - 1)
+                let outer = trail.enter_index(i)
+                out.push(from_schema_json_rec(schema, elem, xs[i], lim, depth + 1, mut path, mut trail)?)
+                trail.leave(outer)
                 path.truncate(path.len() - 1)
             }
             .Array(move out)
@@ -1508,9 +1535,9 @@ priv fn from_schema_json_rec(
             let out: Vec<Field> = Vec.with_capacity(ms.len())
             for m in ms {
                 path.push(.Key(m.key.clone()))
-                hpath.push(.Key(m.key.clone()))
-                let v = from_schema_json_rec(schema, val_ty, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
-                hpath.truncate(hpath.len() - 1)
+                let outer = trail.enter_key(m.key)
+                let v = from_schema_json_rec(schema, val_ty, m.value, lim, depth + 1, mut path, mut trail)?
+                trail.leave(outer)
                 path.truncate(path.len() - 1)
                 out.push(Field { key: m.key.clone(), value: move v })
             }
@@ -1521,17 +1548,16 @@ priv fn from_schema_json_rec(
                 let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
                 fail err_at_path("type-mismatch", path.view_of(), "expected an object, found ${found}")
             }
-            let f_map: Map<str, u64> = Map.new()
-            for f in rec.fields {
-                f_map.insert(f.key.clone(), f.ty)
-            }
+            let next: u64 = 0
             let out: Vec<Field> = []
             for m in ms {
-                if f_map.lookup(m.key) is .Some(ftid) {
+                if find_record_field(rec, m.key, next) is .Some(fi) {
+                    next = fi + 1
+                    let ftid = rec.fields[fi].ty
                     path.push(.Key(m.key.clone()))
-                    hpath.push(.Key(m.key.clone()))
-                    let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
-                    hpath.truncate(hpath.len() - 1)
+                    let outer = trail.enter_key(m.key)
+                    let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut trail)?
+                    trail.leave(outer)
                     path.truncate(path.len() - 1)
                     out.push(Field { key: m.key.clone(), value: move v })
                 } else if rec.closed {
@@ -1558,9 +1584,9 @@ priv fn from_schema_json_rec(
                     if j is .Null {
                         return .Variant { tag: "None", args: [] }
                     }
-                    hpath.push(.Idx(0))
-                    let v = from_schema_json_rec(schema, inner_tid, j, lim, depth, mut path, mut hpath, mut pmap)?
-                    hpath.truncate(hpath.len() - 1)
+                    let outer = trail.enter_index(0)
+                    let v = from_schema_json_rec(schema, inner_tid, j, lim, depth, mut path, mut trail)?
+                    trail.leave(outer)
                     return .Variant { tag: "Some", args: [move v] }
                 }
                 let .Obj(ms) = j else {
@@ -1580,9 +1606,9 @@ priv fn from_schema_json_rec(
                         fail err_at_path("missing-member", path.view_of(), "'Some' needs a member \"value\"")
                     }
                     path.push(.Key("value"))
-                    hpath.push(.Idx(0))
-                    let v = from_schema_json_rec(schema, inner_tid, ms[vi].value, lim, depth + 1, mut path, mut hpath, mut pmap)?
-                    hpath.truncate(hpath.len() - 1)
+                    let outer = trail.enter_index(0)
+                    let v = from_schema_json_rec(schema, inner_tid, ms[vi].value, lim, depth + 1, mut path, mut trail)?
+                    trail.leave(outer)
                     path.truncate(path.len() - 1)
                     return .Variant { tag: "Some", args: [move v] }
                 }
@@ -1595,8 +1621,7 @@ priv fn from_schema_json_rec(
                 if !is_valid_tag(s) {
                     fail err_at_path("invalid-tag", path.view_of(), "not a tag name")
                 }
-                let exists = for c in var.cases { if c.tag == s { break true } } else { false }
-                if !exists {
+                if find_variant_case(var, s).is_none() {
                     fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(s)}")
                 }
                 return .Variant { tag: s.clone(), args: [] }
@@ -1606,13 +1631,7 @@ priv fn from_schema_json_rec(
                 fail err_at_path("type-mismatch", path.view_of(), "expected an object with \"_tag\", found ${found}")
             }
             let tag = read_tag_member(r_secret, ms.view_of(), path.view_of())?
-            let found_case: Option<u64> = for i in 0..var.cases.len() {
-                if var.cases[i].tag == tag {
-                    break .Some(i)
-                }
-            } else {
-                .None
-            }
+            let found_case = find_variant_case(var, tag)
             let .Some(ci) = found_case else {
                 if var.closed {
                     let found = if r_secret { "a tag" } else { quote_text(tag) }
@@ -1666,23 +1685,22 @@ priv fn from_schema_json_rec(
                     let .Record(rec) = schema.types[rr].shape else {
                         fail err_at_path("type-mismatch", path.view_of(), "expected a record")
                     }
-                    let f_map: Map<str, u64> = Map.new()
-                    for f in rec.fields {
-                        if f.key == "_tag" || f.key == "_args" {
-                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
-                        }
-                        f_map.insert(f.key.clone(), f.ty)
+                    if reserved_field(rec) is .Some(reserved) {
+                        fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${reserved}")
                     }
+                    let next: u64 = 0
                     let out: Vec<Field> = []
                     for m in ms {
                         if m.key == "_tag" {
                             continue
                         }
-                        if f_map.lookup(m.key) is .Some(ftid) {
+                        if find_record_field(rec, m.key, next) is .Some(fi) {
+                            next = fi + 1
+                            let ftid = rec.fields[fi].ty
                             path.push(.Key(m.key.clone()))
-                            hpath.push(.Key(m.key.clone()))
-                            let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
-                            hpath.truncate(hpath.len() - 1)
+                            let outer = trail.enter_key(m.key)
+                            let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut trail)?
+                            trail.leave(outer)
                             path.truncate(path.len() - 1)
                             out.push(Field { key: m.key.clone(), value: move v })
                         } else if rec.closed {
@@ -1705,9 +1723,9 @@ priv fn from_schema_json_rec(
                             fail err_at_path("missing-member", path.view_of(), "${quote_text(tag)} needs a member \"value\"")
                         }
                         path.push(.Key("value"))
-                        hpath.push(.Idx(0))
-                        let v = from_schema_json_rec(schema, atys[0], ms[vi].value, lim, depth + 1, mut path, mut hpath, mut pmap)?
-                        hpath.truncate(hpath.len() - 1)
+                        let outer = trail.enter_index(0)
+                        let v = from_schema_json_rec(schema, atys[0], ms[vi].value, lim, depth + 1, mut path, mut trail)?
+                        trail.leave(outer)
                         path.truncate(path.len() - 1)
                         return .Variant { tag: move tag, args: [move v] }
                     }
@@ -1726,9 +1744,9 @@ priv fn from_schema_json_rec(
                     let out: Vec<Value> = Vec.with_capacity(xs.len())
                     for i in 0..xs.len() {
                         path.push(.Idx(i))
-                        hpath.push(.Idx(i))
-                        out.push(from_schema_json_rec(schema, atys[i], xs[i], lim, depth + 2, mut path, mut hpath, mut pmap)?)
-                        hpath.truncate(hpath.len() - 1)
+                        let outer = trail.enter_index(i)
+                        out.push(from_schema_json_rec(schema, atys[i], xs[i], lim, depth + 2, mut path, mut trail)?)
+                        trail.leave(outer)
                         path.truncate(path.len() - 1)
                     }
                     path.truncate(path.len() - 1)
@@ -1757,15 +1775,17 @@ pub fn from_schema_json_bytes(
         .Err(e) => fail syn_to_dec(e)
     }
     let path: Vec<PathStep> = []
-    let hpath: Vec<PathStep> = []
-    let pmap: Map<str, str> = Map.new()
-    let v = from_schema_json_rec(schema, tid, j, lim, 0, mut path, mut hpath, mut pmap)?
+    let trail = Trail { target: .None, at: .None, found: .None }
+    let v = from_schema_json_rec(schema, tid, j, lim, 0, mut path, mut trail)?
     match try decode_value_with(schema, schema.rules, def_idx, v, lim, true) {
         .Ok(d) => move d
         .Err(e) => {
-            let mapped = match pmap.lookup(e.path) {
-                .Some(jp) => jp.clone()
-                .None => e.path.clone()
+            // Only a value that is refused pays for the way to its place in the JSON.
+            let search = Trail { target: .Some(e.path.clone()), at: .Some(1), found: .None }
+            let again: Vec<PathStep> = []
+            let mapped = match try from_schema_json_rec(schema, tid, j, lim, 0, mut again, mut search) {
+                .Ok(_) => search.found ?? e.path
+                .Err(_) => e.path.clone()
             }
             fail DecodeError { code: e.code.clone(), path: move mapped, message: e.message.clone(), detail: e.detail.clone() }
         }

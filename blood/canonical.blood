@@ -5,11 +5,7 @@ pub fn write_canonical(mut out: std.bytes.Bytes, v: Value) {
     match v {
         .Number(n) => out.push_str(n)
         .String(s) => push_escaped_str(mut out, s)
-        .Bytes(bs) => {
-            out.push_str("x\"")
-            push_hex_bytes(mut out, bs.view_of())
-            out.push_byte('"')
-        }
+        .Bytes(bs) => push_bytes_literal(mut out, bs.view_of())
         .Array(xs) => {
             out.push_byte('[')
             for i in 0..xs.len() {

@@ -32,7 +32,28 @@ pub enum CstNode {
     Tag(str)
     Args { tag: str, lead: Vec<Trivia>, items: Vec<CstItem> }
     Payload { tag: str, lead: Vec<Trivia>, fields: Vec<CstField> }
-    Built(Value)
+}
+
+/// `Tag(…)` with its arguments. `Tag({ … })` is `Tag { … }`: the comments
+/// between the parentheses and the braces move inside the braces (spec §11).
+priv fn cst_args(move tag: str, move lead: Vec<Trivia>, move items: Vec<CstItem>) -> CstNode {
+    if items.len() != 1 || !(items[0].node is .Rec { .. }) {
+        return .Args { tag: move tag, lead: move lead, items: move items }
+    }
+    for it in move items {
+        let CstItem { node, gap } = move it
+        if move node is .Rec { lead: inner, fields } {
+            append_trivia(mut lead, move inner)
+            if fields.is_empty() {
+                append_trivia(mut lead, move gap)
+            } else {
+                let last = fields.len() - 1
+                append_trivia(mut fields[last].gap, move gap)
+            }
+            return .Payload { tag: move tag, lead: move lead, fields: move fields }
+        }
+    }
+    .Tag(move tag)
 }
 
 pub struct CstDoc {
@@ -93,12 +114,6 @@ priv fn cst_hex_val(b: u8) -> i32 {
     } else {
         -1
     }
-}
-
-priv fn cst_slice_str(data: [u8], from: u64, upto: u64) -> str {
-    let out = std.bytes.Bytes.with_capacity(upto - from)
-    out.push_bytes(data[from..upto])
-    out.to_str() ?? ""
 }
 
 priv fn cst_comment_text(c: CstCursor, data: [u8], start: u64) -> str {
@@ -284,10 +299,7 @@ priv fn cst_escape(mut c: CstCursor, data: [u8], mut out: std.bytes.Bytes, line_
 
 priv fn cst_plain_run(mut c: CstCursor, data: [u8], stop: u64) -> u64 {
     let from = c.pos
-    let p = from
-    while p < stop && !is_string_stop(data[p]) {
-        p += 1
-    }
+    let p = find_string_stop(data, from, stop)
     c.col += utf8_count(data, from, p)
     c.pos = p
     from
@@ -314,7 +326,7 @@ priv fn cst_basic_string(mut c: CstCursor, data: [u8]) -> str fails { Error } {
     if !c.eof() && c.peek(data) == '"' {
         let end_pos = c.pos
         c.adv1()
-        return cst_slice_str(data, from, end_pos)
+        return utf8_text(data, from, end_pos)
     }
     let out = std.bytes.Bytes.with_capacity((c.pos - from) * 2 + 16)
     out.push_bytes(data[from..c.pos])
@@ -513,11 +525,11 @@ priv fn cst_bytes(mut c: CstCursor, data: [u8]) -> Vec<u8> fails { Error } {
 }
 
 priv fn cst_word(mut c: CstCursor, data: [u8]) -> str {
-    let p = c.pos
-    while !c.eof() && is_word_byte(c.peek(data)) {
-        c.adv1()
-    }
-    cst_slice_str(data, p, c.pos)
+    let from = c.pos
+    let end = find_word_end(data, from, c.stop)
+    c.pos = end
+    c.col += end - from
+    utf8_text(data, from, end)
 }
 
 priv fn cst_open_level(c: CstCursor, depth: u64) fails { Error } {
@@ -538,8 +550,8 @@ priv fn cst_after_value(c: CstCursor, data: [u8], bare_tag: bool) fails { Error 
 }
 
 priv fn append_trivia(mut dst: Vec<Trivia>, move src: Vec<Trivia>) {
-    for t in src {
-        dst.push(t.clone())
+    for t in move src {
+        dst.push(move t)
     }
 }
 
@@ -585,7 +597,7 @@ priv fn cst_record_fields(mut c: CstCursor, data: [u8], depth: u64) -> (Vec<Triv
     cst_open_level(c, depth)?
     c.adv1()
     let flead = cst_ws(mut c, data)?
-    let seen: Set<str> = Set.new()
+    let seen: std.BTreeSet<str> = std.BTreeSet.new()
     let fields: Vec<CstField> = []
     while true {
         if c.eof() {
@@ -669,13 +681,13 @@ priv fn cst_value(mut c: CstCursor, data: [u8], depth: u64) -> CstNode fails { E
         } else {
             let from = c.pos
             let s = cst_basic_string(mut c, data)?
-            let src = cst_slice_str(data, from, c.pos)
+            let src = utf8_text(data, from, c.pos)
             .Scalar { value: Value.String(move s), spelling: .Source(move src) }
         }
     } else if b == 'x' && c.byte_at(data, c.pos + 1) == 34 {
         let from = c.pos
         let bs = cst_bytes(mut c, data)?
-        let src = cst_slice_str(data, from, c.pos)
+        let src = utf8_text(data, from, c.pos)
         .Scalar { value: Value.Bytes(move bs), spelling: .Source(move src) }
     } else if b == '-' || (b >= '0' && b <= '9') {
         let sl = c.line
@@ -696,7 +708,7 @@ priv fn cst_value(mut c: CstCursor, data: [u8], depth: u64) -> CstNode fails { E
         }
         c.pos = lit.stop
         c.col += len
-        let src = cst_slice_str(data, from, c.pos)
+        let src = utf8_text(data, from, c.pos)
         .Scalar { value: Value.Number(lit.normalize()), spelling: .Source(move src) }
     } else if b == '+' || b == '.' {
         fail Error.at("invalid-number", c.line, c.col, "a number starts with a digit or '-'")
@@ -717,7 +729,7 @@ priv fn cst_value(mut c: CstCursor, data: [u8], depth: u64) -> CstNode fails { E
                 fail Error.at("empty-payload", pl, pc, "empty parentheses after a tag: write the tag alone")
             }
             let items = cst_entries(mut c, data, depth + 1, ')', pl, pc)?
-            .Args { tag: move tag, lead: move lead, items: move items }
+            cst_args(move tag, move lead, move items)
         } else if !c.eof() && c.peek(data) == '{' {
             let (lead, fields) = cst_record_fields(mut c, data, depth)?
             .Payload { tag: move tag, lead: move lead, fields: move fields }

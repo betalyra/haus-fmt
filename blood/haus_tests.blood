@@ -50,3 +50,82 @@ test "hash matches single value and list" {
     let v = parse("\"just a string\"")?
     assert hash(v) == "3fe01def54b1c6cd795b2ebfcbab64150f6a507bce043040c662c682eebfed1e"
 }
+
+test "the scans for a string stop and for the end of a word agree with the tests of one byte" {
+    for b in 0u64..256 {
+        for at in [0u64, 1, 15, 16, 40] {
+            let data = Vec.filled<u8>(41, 'a')
+            data[at] = b.to_u8()
+            let want: u64 = if is_string_stop(b.to_u8()) { at } else { 41 }
+            assert find_string_stop(data.view_of(), 0, 41) == want
+            let word_end: u64 = if is_word_byte(b.to_u8()) { 41 } else { at }
+            assert find_word_end(data.view_of(), 0, 41) == word_end
+        }
+    }
+}
+
+test "utf8_count counts characters from any offset" {
+    let text = "aé\u{20AC}😀zz€€€€ñ plain text é end 😀😀 0123456789"
+    let data: [u8] = text
+    let starts: Vec<u64> = []
+    for i in 0..data.len() {
+        if (data[i] & 0xC0) != 0x80 {
+            starts.push(i)
+        }
+    }
+    starts.push(data.len())
+    for a in 0..starts.len() {
+        for b in a..starts.len() {
+            assert utf8_count(data, starts[a], starts[b]) == b - a
+        }
+    }
+}
+
+test "a float is spelled from its shortest digits, whichever way is taken" {
+    for text in ["0.1", "-0.5", "100", "123456789012345680000", "999999999999999900000", "1e21", "0.000001", "0.0000012", "9.9e-7", "10.5", "179.99998", "1e-300", "-120", "2.5e20", "0.30000000000000004"] {
+        let x = std.num.parse_f64(text)?
+        let raw = ""
+        std.text.push_f64_shortest(mut raw, x)
+        assert format_float(x, false) == float_text_of(rule_decimal_of(raw), raw)
+        assert std.num.parse_f64(format_float(x, false))? == x
+    }
+    assert format_float(100.0, false) == "100"
+    assert format_float(1e21, false) == "1e21"
+    assert format_float(0.000001, false) == "0.000001"
+    assert format_float(1e-7, false) == "1e-7"
+}
+
+test "a repeated key is found among few keys, many and crafted ones" {
+    // Keys whose hashes end in the same twelve bits share one slot of the table.
+    let keys: Vec<str> = []
+    let n: u64 = 0
+    while keys.len() < 200 {
+        let k = "k${n}"
+        if (std.hash.xxh64(k, 0) & 0xFFF) == 0 {
+            keys.push(move k)
+        }
+        n += 1
+    }
+    for i in 0u64..300 {
+        keys.push("plain${i}")
+    }
+    let checked: Vec<u64> = [0, 11, 12, 13, 63, 64, 65, 199, 200, 499]
+    let text = std.bytes.Bytes.new()
+    text.push_byte('{')
+    let sizes: Vec<u64> = []
+    for i in 0..keys.len() {
+        text.push_str("${keys[i]}:0,")
+        if checked.contains(i) {
+            for again in [0u64, i / 2, i] {
+                let twice = try parse("${text.to_str()?}${keys[again]}:1}")
+                assert twice is .Err(Error { code: "duplicate-key", .. })
+            }
+            let .Record(fields) = parse("${text.to_str()?}}")? else {
+                assert false
+                continue
+            }
+            sizes.push(fields.len() - 1)
+        }
+    }
+    assert sizes == checked
+}

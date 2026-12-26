@@ -2,11 +2,16 @@ namespace haus
 
 pub fn write_json_string(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
-    let data = std.bytes.of_str(s)
-    let view = data.view_of()
+    let view: [u8] = s
     let n = view.len()
     let i: u64 = 0
-    while i < n {
+    while true {
+        let stop = find_string_stop(view, i, n)
+        out.push_bytes(view[i..stop])
+        i = stop
+        if i >= n {
+            break
+        }
         let b = view[i]
         let size = utf8_lead_len(b)
         if b == '"' {

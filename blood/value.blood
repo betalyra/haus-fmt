@@ -14,6 +14,101 @@ pub enum Value {
     Variant { tag: str, args: Vec<Value> }
 }
 
+// ── the keys of a record ──
+
+priv const FEW_FIELDS: u64 = 12
+priv const MAX_PROBES: u64 = 64
+priv const INDEX_BITS: u64 = 0xFFFFFFFFFF
+priv const HASH_BITS: u64 = 0xFFFFFF0000000000
+
+/// The keys of an open record. A few are compared one by one, more are found
+/// in a hash table, half full at most. Its hash has no secret seed, so keys can
+/// be crafted to collide: once a search takes `MAX_PROBES` steps, a sorted set
+/// takes over, whose time no keys can raise (spec §7.1, "Crafted input").
+priv struct KeysSeen {
+    /// For each key, the high bits of its hash and its field's number from 1.
+    slots: Vec<u64>
+    sorted: std.BTreeSet<str>
+}
+
+priv fn no_keys_seen() -> KeysSeen {
+    KeysSeen { slots: [], sorted: std.BTreeSet.new() }
+}
+
+@derive(Copy, Eq)
+priv enum KeyPlace {
+    New
+    Repeated
+    Crowded
+}
+
+/// Put the key `k` of the field after `before` into `slots`, if it is new.
+priv fn place_key(mut slots: Vec<u64>, before: [Field], k: str) -> KeyPlace {
+    let hash = std.hash.xxh64(k, 0)
+    let entry = (hash & HASH_BITS) | (before.len() + 1)
+    let mask = slots.len() - 1
+    let at = hash & mask
+    for _ in 0..MAX_PROBES {
+        let slot = slots[at]
+        if slot == 0 {
+            slots[at] = entry
+            return .New
+        }
+        if (slot ^ entry) <= INDEX_BITS && before[(slot & INDEX_BITS) - 1].key == k {
+            return .Repeated
+        }
+        at = (at + 1) & mask
+    }
+    .Crowded
+}
+
+/// A larger table with the keys of `before`, or `.None` if they collide.
+priv fn table_of_keys(before: [Field]) -> Option<Vec<u64>> {
+    let size: u64 = 64
+    while size < 4 * before.len() {
+        size *= 2
+    }
+    let slots = Vec.filled<u64>(size, 0)
+    for i in 0..before.len() {
+        if place_key(mut slots, before[0..i], before[i].key) is .Crowded {
+            return .None
+        }
+    }
+    .Some(move slots)
+}
+
+/// Whether one of `before`, the fields up to this one, has the key `k`.
+/// Called for each key of a record in turn.
+priv fn key_repeats(mut seen: KeysSeen, before: [Field], k: str) -> bool {
+    let n = before.len()
+    if n < FEW_FIELDS {
+        for f in before {
+            if f.key == k {
+                return true
+            }
+        }
+        return false
+    }
+    if seen.sorted.is_empty() {
+        let roomy = 2 * n < seen.slots.len()
+        if !roomy && table_of_keys(before) is .Some(slots) {
+            seen.slots = move slots
+            roomy = true
+        }
+        if roomy {
+            match place_key(mut seen.slots, before, k) {
+                .New => return false
+                .Repeated => return true
+                .Crowded => ()
+            }
+        }
+        for f in before {
+            let _ = seen.sorted.insert(f.key.clone())
+        }
+    }
+    !seen.sorted.insert(k.clone())
+}
+
 /// Nesting depth of a value (spec §7.3).
 /// Scalars and bare tags have depth 0; `Tag { ... }` counts as 1 level with its record.
 pub fn Value.depth(v: Value) -> u64 {
@@ -158,10 +253,10 @@ pub fn Value.record(move fields: Vec<Field>) -> Value fails { Error } {
 }
 
 pub fn Value.record_with(move fields: Vec<Field>, lim: Limits) -> Value fails { Error } {
-    let seen: Set<str> = Set.new()
-    for f in fields {
-        if !seen.insert(f.key.clone()) {
-            fail Error.nowhere("duplicate-key", "the key ${quote_text(f.key)} twice")
+    let seen = no_keys_seen()
+    for i in 0..fields.len() {
+        if key_repeats(mut seen, fields.view_of()[0..i], fields[i].key) {
+            fail Error.nowhere("duplicate-key", "the key ${quote_text(fields[i].key)} twice")
         }
     }
     let v = Value.Record(move fields)

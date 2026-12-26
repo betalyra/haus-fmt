@@ -4,38 +4,40 @@ pub fn is_word_byte(b: u8) -> bool {
     (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
 }
 
+// `is_word_byte` by the two halves of a byte, as in `STOP_LOW` below. 1: digits,
+// 2: 'A' to 'O' and 'a' to 'o', 4: 'P' to 'Z' and 'p' to 'z', 8: '_'.
+priv const WORD_LOW: [u8; 16] = [5, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 2, 2, 2, 2, 10]
+priv const WORD_HIGH: [u8; 16] = [0, 0, 0, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// The first byte in `data[from..upto]` that isn't a word byte, or `upto`.
+pub fn find_word_end(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
+    std.bytes.find_stop_nibble_not(data, from, upto, WORD_LOW, WORD_HIGH)
+}
+
 pub fn is_tag(s: str) -> bool {
-    let n = s.len()
+    let view: [u8] = s
+    let n = view.len()
     if n == 0 {
         return false
     }
-    let b0 = s.byte(0)
+    let b0 = view[0]
     if b0 < 'A' || b0 > 'Z' {
         return false
     }
-    for i in 1..n {
-        if !is_word_byte(s.byte(i)) {
-            return false
-        }
-    }
-    true
+    find_word_end(view, 1, n) == n
 }
 
 pub fn is_ident(s: str) -> bool {
-    let n = s.len()
+    let view: [u8] = s
+    let n = view.len()
     if n == 0 {
         return false
     }
-    let b0 = s.byte(0)
+    let b0 = view[0]
     if !((b0 >= 'a' && b0 <= 'z') || b0 == '_') {
         return false
     }
-    for i in 1..n {
-        if !is_word_byte(s.byte(i)) {
-            return false
-        }
-    }
-    true
+    find_word_end(view, 1, n) == n
 }
 
 /// Characters written as \u{...} in every canonical string: controls, bidi,
@@ -46,6 +48,17 @@ pub fn needs_u_escape(cp: u32) -> bool {
 
 pub fn is_string_stop(b: u8) -> bool {
     b < 0x20 || b == '"' || b == '\\' || b == 0x7F || b == 0xC2 || b == 0xE2
+}
+
+// `is_string_stop` by the two halves of a byte: it stops where the entries for
+// its low and its high half share a bit. 1: below 0x20, 2: '"', 4: '\\',
+// 8: 0x7F, 16: 0xC2 and 0xE2.
+priv const STOP_LOW: [u8; 16] = [1, 1, 19, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 9]
+priv const STOP_HIGH: [u8; 16] = [1, 1, 2, 0, 0, 4, 0, 8, 0, 0, 0, 0, 16, 0, 16, 0]
+
+/// The first byte in `data[from..upto]` for which `is_string_stop` holds, or `upto`.
+pub fn find_string_stop(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
+    std.bytes.find_stop_nibble(data, from, upto, STOP_LOW, STOP_HIGH)
 }
 
 priv fn hex_upper(v: u32) -> u8 {
@@ -87,15 +100,12 @@ pub fn push_u_escape(mut out: std.bytes.Bytes, cp: u32) {
 /// Append `s` as a canonical quoted string `"..."` into `out`.
 pub fn push_escaped_str(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
-    let data = std.bytes.of_str(s)
-    let view = data.view_of()
+    let view: [u8] = s
     let n = view.len()
     let i: u64 = 0
     while i < n {
         let start = i
-        while i < n && !is_string_stop(view[i]) {
-            i += 1
-        }
+        i = find_string_stop(view, i, n)
         if i > start {
             out.push_bytes(view[start..i])
         }
@@ -143,10 +153,16 @@ pub fn push_hex_bytes(mut out: std.bytes.Bytes, data: [u8]) {
     }
 }
 
+/// Append a byte string literal: `x"..."`.
+pub fn push_bytes_literal(mut out: std.bytes.Bytes, data: [u8]) {
+    out.push_str("x\"")
+    push_hex_bytes(mut out, data)
+    out.push_byte('"')
+}
+
 /// Character count of `push_escaped_str` output (for text-length limit checks).
 pub fn escaped_str_len(s: str) -> u64 {
-    let data = std.bytes.of_str(s)
-    let view = data.view_of()
+    let view: [u8] = s
     let n = view.len()
     let count: u64 = 2
     let i: u64 = 0

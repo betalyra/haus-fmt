@@ -31,7 +31,7 @@ let digest = haus.hash(point) // 64-char lowercase SHA-256 hex
 
 - **Core:** `haus.parse` / `haus.parse_all` (and `*_bytes`, `*_with` limit variants), `haus.canonical`, `haus.hash` / `haus.hash_all`, `haus.equals`, `haus.compare`.
 - **Streaming:** `haus.StreamReader` parses arbitrary byte chunks incrementally (`push` / `finish`), and `haus.decode_stream_chunks` decodes typed `Stream a` items in bounded memory.
-- **Formatting:** `haus.format_text` (`Pretty`, `Compact`, `Minimised`) preserves comments and source structure; `haus.stringify` / `haus.stringify_all` format values directly.
+- **Formatting:** `haus.format` (`Pretty`, `Compact`, `Minimised`) preserves comments and source structure; `haus.stringify` / `haus.stringify_all` format values directly.
 
 ## Schemas, rules, JSON and packages
 
