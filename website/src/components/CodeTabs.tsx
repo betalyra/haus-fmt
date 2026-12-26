@@ -1,9 +1,9 @@
 import { useState, type ReactNode } from "react";
-import { PiArrowRightLight, PiBirdLight, PiCheckLight, PiCopyLight } from "react-icons/pi";
+import { PiArrowRightLight, PiBirdLight, PiCheckLight, PiCopyLight, PiDropLight } from "react-icons/pi";
 import { SiC, SiEffect, SiGo, SiKotlin, SiOpenjdk, SiPython, SiRust, SiSwift, SiTypescript, SiZig } from "react-icons/si";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
-/** Language marks for the tabs, by name (an island's props must be serializable). Roc has no mark in the set: its bird. */
+/** Language marks for the tabs, by name (an island's props must be serializable). Roc and Blood have no mark in the set: their bird and drop. */
 const icons = {
   typescript: SiTypescript,
   effect: SiEffect,
@@ -16,6 +16,7 @@ const icons = {
   roc: PiBirdLight,
   zig: SiZig,
   c: SiC,
+  blood: PiDropLight,
 } as const;
 
 export interface Tab {

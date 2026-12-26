@@ -120,6 +120,7 @@ What a value becomes in your code. Every default keeps the value exactly: encodi
 | JVM | `BigInteger`, `long`, `int`, … | `long`, `int`, `short`, `byte`, `BigInteger` | `Decimal` record or `Value.Number`, exact literal; `BigDecimal` opt-in (lossy) | `byte[]` | `Optional<A>`, or `null` |
 | Roc | `Int`, the exact digits | `I8` … `U64` | `Decimal` (opaque over `Str`, exact literal) | `List(U8)` | `[None, Some(a)]` |
 | Zig | `Decoded` | `Decoded` | `Decoded` / `haus.Decimal` struct | `Decoded` | `Decoded` |
+| Blood | `Decoded.Int(str)` | `Decoded.Int(str)` | `Decoded.Dec(str)`, exact literal | `Decoded.Byt(Vec<u8>)` | `Decoded.Case` (`None` / `Some`) |
 
 Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type), and Zig to its own `Decoded`, which keeps every value. In Swift and on the JVM, you choose among the listed types when you write your `Codable` types or records; a value that doesn't fit is `out-of-range`.
 
@@ -136,6 +137,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | JVM | `java.time.LocalDate` and `YearMonth` (lossless); `StdTime.Instant`, … validating records for the other six | `StdTime.LOCAL_TIME`, `JAVA_INSTANT`, `OFFSET_DATE_TIME`, `JAVA_ZONED_DATE_TIME`, `JAVA_DURATION`, `ZONE_ID` (lossy) | built in, rules always checked; `MoneyCodecs.MONEY` → `Money`, `GeoCodecs.LATLNG` → `LatLng`, `BBOX` → `BBox` |
 | Roc | `StdTime.Date`, `StdTime.Instant`, … (opaque over `Str`) | a codec module of your own | the generated modules `HausFmtMoney`, `HausFmtGeo`, `HausFmtNet`, rules always checked: `Money(Decimal, Currency)`, `LatLng(F64, F64)`, `BBox(LatLng, LatLng)`, `Url(Str)`, …; other host types with a codec module of your own |
 | Zig | `Decoded` / `haus.Date`, `haus.Instant`, … structs | `haus.codecs.time`: `date`, `year_month`, `time_of_day`, `date_time`, `instant`; `instant_timestamp` → `std.Io.Timestamp` and `duration` → `std.Io.Duration` (lossy) | built in, rules always checked (`haus.rulelang`): the same values, checked |
+| Blood | `Decoded.Time { tag, text }`, rules always checked | — | built in (`official_packages()`), rules always checked: the same values, checked |
 
 | | `std/uuid` |
 |---|---|
@@ -148,6 +150,7 @@ Go decodes to checked `haus.Value`s (`schema.DecodeAs` gives a codec's host type
 | JVM | built in: `java.util.UUID` (lossless stdlib default); `UuidCodecs.TEXT` for `String` |
 | Roc | built in: `StdUuid.Uuid` (`Uuid(Str)`), nominal |
 | Zig | built in: `Decoded` / `haus.Uuid` struct |
+| Blood | built in: `Decoded.Case` (`Uuid(str)`), RFC 9562 rule always checked |
 
 Python's `uuid.UUID` and Java's `java.util.UUID` keep the value too: the rule allows one spelling per UUID, and that is the one they write.
 
