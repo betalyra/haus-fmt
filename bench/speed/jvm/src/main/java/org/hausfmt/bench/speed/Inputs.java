@@ -70,7 +70,7 @@ final class Inputs {
       Value v = Haus.parse(d.haus());
       types.add(t);
       values.add(v);
-      decoded.add(t.decode(v));
+      decoded.add(t.decode(v).value());
       trees.add(JSON.readTree(d.json()));
     }
     return new Inputs(c, List.copyOf(types), List.copyOf(values), List.copyOf(decoded), List.copyOf(trees));
@@ -101,7 +101,7 @@ final class Inputs {
       // The typed write reads back as the decoded value, and decodes to it again.
       Value typed = decoded.get(i);
       Value back = Haus.parse(Haus.write(types.get(i).encode(typed), FormatOptions.MINIMISED));
-      if (!back.equals(typed) || !types.get(i).decode(back).equals(typed)) {
+      if (!back.equals(typed) || !types.get(i).decode(back).value().equals(typed)) {
         throw failure(d, "the typed write doesn't read back as the decoded value");
       }
       JsonNode tree = trees.get(i);
