@@ -16,7 +16,7 @@ and a reference parser that computes it.
 | [`Haus/Linear/`](Haus/Linear), [`Haus/Stream/Cost.lean`](Haus/Stream/Cost.lean) | Linear time (spec §7): a cost model (steps counted next to results), a reference parser with a trie of keys that returns what the parser returns and takes at most `256 · n + 68` steps, the stream reader's buffer in at most `3 · n + 3 · p + 6` steps, the design before S17 shown quadratic |
 | [`Haus/Stream/Memory.lean`](Haus/Stream/Memory.lean) | Bounded memory (spec §7, "Memory"): the stream reader with the value limit holds at most the limit, 3 characters and one chunk, however long the stream, and stops only where the spec's answer no longer depends on what it hasn't kept |
 | [`Haus/Canonical.lean`](Haus/Canonical.lean), [`Haus/RoundTrip/`](Haus/RoundTrip) | The canonical form (spec §12), and the proofs that it parses back and is unique |
-| [`Haus/Built.lean`](Haus/Built.lean) | Values checked when built, total afterwards (spec §7, §11, §12): `Value.Valid` (numbers normalized, tags, unique keys), `Built` (a valid value with its size and depth recorded), constructors that are the only fallible step (`invalid-number`, `invalid-tag`, `duplicate-key`, and the limits of §7: lengths, numbers on their normalized literal, depth, and the node limit as `too-many-nodes`), `parse_valid` (parsing builds valid values), and the canonical form, hash input, equality, order and layouts as total functions of a built value |
+| [`Haus/Built.lean`](Haus/Built.lean) | Values checked when built, total afterwards (spec §7.2, §11, §12): `Value.Valid` (numbers normalized, tags, unique keys), `Built` (a valid value with its written length and depth recorded), constructors that are the only fallible step (`invalid-number`, `invalid-tag`, `duplicate-key`, numbers on their normalized literal, depth, and the written length as `text-too-long`), `parse_valid` (parsing builds valid values), and the canonical form, hash input, equality, order and layouts as total functions of a built value |
 | [`Haus/Pretty/`](Haus/Pretty) | The block strings of the pretty layout (spec §4, §11), and the proofs that they parse back and that no line ends in a blank |
 | [`Haus/Layout/`](Haus/Layout) | The three layouts of spec §11 written from values, without comments: compact and minimised (one writer, the spacing a parameter; minimised is `Canonical.write`) and pretty, with the proofs that they parse back and that a compact or minimised stream splits by lines; and the standard formatter (`Format.lean`), which keeps comments, blank lines and spellings, on a concrete syntax tree, with the proofs that all three layouts (pretty, compact and minimised) keep the values |
 | [`Haus/Stream.lean`](Haus/Stream.lean), [`Haus/Stream/`](Haus/Stream) | A model of the bindings' stream readers (spec §6), and the proofs that the chunks don't matter and that it reads what `parse` does; the value limit (§7) and strict mode (§6) on top of it (`Stream/Limited.lean`) |
@@ -29,8 +29,10 @@ and a reference parser that computes it.
 | [`Haus/Version.lean`](Haus/Version.lean) | Versions (spec §10, §13.2): `Extends old new` (JSON mappings, hash, default limits, error codes, `std/uuid`), `Limits.Le` grammar and parser monotonicity (`Grammar.Val.monoLimits`, `Grammar.File.monoLimits`, `Parser.parse_mono_limits`), `ExtendsExcept` for audited security & spec-bug carve-outs, and `extends_new_edition` showing Edition 2 / `std/time@2` additions preserve `Extends` unconditionally |
 | [`Haus/Json/`](Haus/Json) | The JSON mappings (spec §16): JSON as data and as text, base64 and hex, the JSON import, self-describing and schema-based JSON, and the proofs that they round-trip and are unique, that naming a record case's record changes nothing, that an older reader reads a newer writer's JSON (§13.3), and that the readers return no duplicate keys |
 | [`Haus/Packages/`](Haus/Packages) | Package resolution (spec §13.3): a file tree with symbolic links, the reference resolver, the package suite's runner; one package per name and injective ids, the read set and non-interference, bounded work, name isolation, order independence, and folders that never change a successful result. On top of the resolver, the package layer's compile ([`packages.md`](../packages.md) §3, §4, §6; `Compile.lean`, `Official.lean`): the built-in official packages, no `rules` field in a manifest, and the rules in each reached package's `schema.haus` loaded by the rule engine |
+| [`Haus/Compiled/`](Haus/Compiled) | **Loading a schema** (spec §14, `rules.md` §3–§9): one reader for types, rules and imports (`Parse`), the load budget (`Meter`), the compiled types (`Types`), patterns, their cost, width and matching (`Pattern`), conditions as programs (`Program`), the steps of loading rules (`Rules`), the one `load` (`Load`), the metered decoder that checks every rule (`Decode`), the compile report (`Report`), the batch runner's answers (`Runner`) and what is proven of them (`Proofs.lean`, `Proofs/`). Every runner loads schemas with it; see "The compiled schema" below |
+| [`Haus/Stream/Bytes.lean`](Haus/Stream/Bytes.lean) | The stream reader over bytes, item by item (spec §4, §6, §7.1, §7.2): a function of a state and one byte, so the pieces don't matter (`read_pieces`), holding at most one character more than the text limit (`held_le`) |
 | [`Main.lean`](Main.lean) | `haus-ref`, the parser, the layout writers, the schema-file reader and the decoders on the command line |
-| [`Haus/RuleLang/`](Haus/RuleLang), [`RuleLang.lean`](RuleLang.lean) | A model of the rule language ([`rules.md`](../rules.md); written from design draft 3): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the rules suite and the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`). The model checks std/time and loads the rules of packages with this engine |
+| [`Haus/RuleLang/`](Haus/RuleLang) | The first model of the rule language, under the limits before the compiled schema. It checks std/time and std/uuid for `Haus.Schema.decode`, and its proofs about patterns, automata, ambiguity and intervals are what `Haus/Compiled` rests on; its `load` runs nowhere else. A model of the rule language ([`rules.md`](../rules.md); written from design draft 3): the parser, the load checks (scope and kinds, sizes, 64-bit intervals, the position automaton and its exact ambiguity check), the one-pass matcher and the conditions, and whole values (`Whole.lean`: a value decoded with the reference decoder, every part's rule checked inside out, for the batch format's `=TYPE` lines). Written clean-room from the draft; it imports the data parser and, for whole values, the schema-file reader and the reference decoder, and none of the proofs. `RuleLang.lean` is `haus-rulelang`, the runner of the rules suite and the differential rule fuzz (`DIR N`, the batch format of `rules.md` Appendix A) and of an engine check against the patterns' meaning (`--engine SEED COUNT`). The model checks std/time and loads the rules of packages with this engine |
 | [`scripts/schema-types.ts`](scripts/schema-types.ts), [`schema-suite.json`](schema-suite.json), [`json-suite.json`](json-suite.json) | The schema suite's and the JSON suite's types, resolved by the TypeScript binding's schema-file parser: `--json-suite` decodes with them, `--schema-suite` compares them with the Lean reader's on every case; a record case written by name keeps the name, and the model finds the record itself |
 
 It needs [elan](https://github.com/leanprover/elan) (`brew install elan-init`);
@@ -59,16 +61,18 @@ lake build
 .lake/build/bin/haus-ref --format-batch pretty 2 80 DIR N  # the standard formatter for fuzz/: each file reformatted, as JSON
 .lake/build/bin/haus-rulelang DIR N               # the rule language's batch runner (fuzz/src/rule-diff.ts --runner lean=…)
 node ../../test-suite/rules/check.ts -- .lake/build/bin/haus-rulelang  # the rules suite (rules.md Appendix A)
+.lake/build/bin/haus-rulelang --report FILE…      # the compile report of each schema file (rules.md Appendix B)
+.lake/build/bin/haus-ref --packages-report ../../test-suite/packages/rules.haus  # the same for each case, with its imports
 .lake/build/bin/haus-rulelang --engine 1 3000     # matcher, captures and ambiguity against the enumerated meaning
 ```
 
 The other suites: `--stream-suite` reads each case of `limits.cases.haus`
-with the stream reader (`Stream.readWith`) whole, one character at a time and
-split at every position, and parses a case's `whole` text with `parse`
+with the stream reader (`Stream.Bytes.read`) whole, one byte at a time and
+split at every byte, and parses a case's `whole` text with `parse`
 (default limits). It decodes `typed.cases.haus` with `typed.schema.haus`
-(read by `SchemaFile.load`): a `Stream a` definition's text by the stream
-reader (`Stream.read`), and the items it read before any syntax error by
-`Schema.decodeStream`, which puts the item's index in the place (so an
+(read by `Compiled.loadText`): a `Stream a` definition's text by the stream
+reader (`Stream.Bytes.read`), and the items it read before any syntax error by
+the compiled schema's decoder, which puts the item's index in the place (so an
 item's error comes before a later item's syntax error), any other
 type's one value by `Schema.decode`; a text that doesn't hold one value for
 such a type is `not-one-value`, at `$`. It reads each text of
@@ -86,7 +90,7 @@ model has no checker that reports warnings or hints, so
 
 `--schema-suite` reads each `NAME.schema.haus` of the schema suite itself
 (its bytes decoded as UTF-8 first, `invalid-utf8` as in data; then
-`Haus.SchemaFile.load`: parsed, checked, its generic types instantiated)
+`Haus.Compiled.loadText`: types and rules, with the load budget)
 and decodes `NAME.cases.haus` with it; every `invalid/NAME.schema.haus` must
 be rejected with the code in `invalid/NAME.error`. It then runs the cases
 again with the types the TypeScript binding (`typescript/packages/haus`,
@@ -118,6 +122,86 @@ JSON's reader names that place itself; the self-describing reader's errors
 are placed by `JSON.hausJsonPlace`, the first part it rejects in reading
 order, and in JSON Lines by `JSON.readHausJsonLinesAt`, the line's index
 first (`$[3]`).
+
+## The compiled schema (spec §14, `rules.md` §7)
+
+`Haus.Compiled.load` is the reference for "does this schema load, and what
+does it cost". It is written from the text of core §14 and `rules.md` §5–§9
+and Appendix B, and runs in every mode that loads a schema: `--schema-suite`,
+`--schema-check-batch`, `--packages`, the typed streams, and all of
+`haus-rulelang`.
+
+**One pass, one budget.** Everything that costs goes through `charge` and
+`chargePairs` (`Meter.lean`), which compare the sum with 2²⁴ *before*
+recording it and before the work it stands for. `LoadSt.work` counts the
+rounds of the loops beside it, in the function that runs. References
+between definitions (names, spreads, instances, function calls, named
+patterns) are followed by loops over arrays, never on the call stack; types,
+expressions and patterns are flat arrays of nodes in the order they end.
+
+**The compile report.** `haus-rulelang --report FILE…` prints the report of
+`rules.md` Appendix B for each file, read as a schema given as text (ids
+`./schema#…`, standard modules the only imports); with more than one file
+each comes after `== FILE`. `haus-ref --packages-report FILE` prints it for
+each case of a package suite file, after `== NAME`, with everything the case
+imports. A schema that doesn't load is `error CODE`.
+
+**What is proven** (no axiom beyond Lean's own):
+
+| Theorem | Says |
+|---|---|
+| `charge_within`, `chargePairs_within` (Meter) | What is recorded never passes the budget |
+| `pairSearch_fst` (Pattern) | The search the width is read from gives the verdict of `Auto.masked`, proven to be the ambiguity of `rules.md` §5.5 |
+| `Runs.find_eq` (Pattern), `runsOf_find` (Proofs/Matching) | Looking up a character's targets in the interval tree gives what trying every run gives |
+| `patAuto_ok`, `patAuto_accepts` (Proofs) | A pattern that loads is well formed and unambiguous, and its automaton accepts exactly its texts; `load` gets every automaton from `patAuto` |
+| `patAuto_width`, `Peels.unique`, `live_le_width` (Proofs/CoLive, Width) | The width a pattern loads with is the number of `rules.md` §7.5: positions joined when some text reaches both, the one with the fewest neighbours left taken away again and again, the largest number met, plus one; the same whichever is taken first. The positions live after any text are at most that many |
+| `run_eq_auto`, `run_accepts`, `run_captures_eq` (Proofs/Matching) | `Matcher.run`, which every check of `s is p` runs, answers what `Auto.run` answers: the texts the pattern accepts, the captures of the text's one reading |
+| `run_live_le`, `run_steps_le` (Proofs/Matching) | It keeps at most *width* paths, and the steps it counts are at most `2 · width` for each character |
+| `nodes_counted`, `positions_counted`, `runs_counted` (Proofs/Counts) | The rows of `rules.md` §7.3 for `p*n`, `p*n..m` and `p*n..` count what the copies written out would, with one copy for `p*0` |
+| `loadRules_counts`, `loadRule_counts`, `use_counts` (Proofs/FileCounts, Counts) | For a file whose rules load, `N`, `P` and `R` of every use (of its named patterns and of its rules' clauses) are those of the pattern's expansion with its named patterns inlined, every `p*0` as `p*1`; the core that is built has at most `P` positions with `R` runs |
+| `mergeRuns_spec`, `maximal_unique` (Proofs/Runs) | A character set defined has the maximal runs of what it holds, and there is one such list |
+| `buildPat_same`, `patAuto_expansion`, `run_expansion` (Proofs/Expansion) | The core that is built has the readings of the expansion as `rules.md` §5.5 writes it, so the verdict on ambiguity and the matcher's answer are those of §5.5 |
+| `loadRules_means`, `loadRule_means` (Proofs/RuleMeaning) | For a file whose rules load, each clause of each rule, as it runs, decides what its conditions say as they are written (`mItems`), with every function call written out as the function's body with its arguments (`Exp.inl`, `callsOf`): sharing equal calls and operations, working out what is made of literals, leaving out what no condition needs and renumbering the rest change no result. Its 64-bit check accepts a clause exactly when it accepts each of these conditions written out (`MItem.Fits`), those of the named patterns it uses included |
+| `clause_ok`, `items_run` (Proofs/Clause, Running) | The same for one clause, with its steps: at most the operations counted when it was loaded, the steps of its matches, and one for each character that an operation it needs reads |
+| `Schema.decode_within`, `decode_text_within` (Proofs/Checking), `loadAll_within` (Packages/Checking) | **Checking stays within the budget** (core §9 item 8, §15; `rules.md` §7.4, §7.5). For every schema that loads, from one text or from a tree of files with packages, each of its types and each value, accepted or not: `Schema.decode`, which every runner uses, never ends with `step-budget`, and takes at most `101 · values + 65 · characters` steps, those of the value given (`measure`), with no allowance. Counted are a set's lookup (1 + ⌈log₂ k⌉, for each character that is read too) and the `len` of a text argument (its characters, once for a clause) |
+| `Sorted.has_iff` (Lookup), `set_plain` (Proofs/Programs) | A value is looked up in a set by halving a sorted array, in at most the 1 + ⌈log₂ k⌉ rounds that are counted, and these find it exactly when it is equal to one of the literals written |
+| `RuleParts.cost`, `ClauseMeans.cost` (Proofs/Cost), `decode_safe` (Budget), `stdOk`, `loadUnits_ok` (Checking), `decode_meets` (Met) | The parts: a rule on any arguments takes at most the operations of its longest clause, which are at most 96 (`RuleParts.ops_le`), also a value without payload that has a tag clause and a case clause (`items_quiet`: the latter was worked out at load); 64 steps for each character of the tag, and for each character of an argument the steps that loading has added up; all rules that read one text take at most 64 together, through nested binders; at most 4 `Secret`s stand directly around a value; the rules of std/time and std/uuid keep to the same; the meter counts no value or character that the input doesn't have |
+| `follow_ok` (Proofs/Follow) | Where names end (core §9.9, §14): for types whose names lead to nodes that are there, `follow` gives every node the answer of `Followed`, never ends by its fuel, and takes at most 3 steps for each node, whether it ends or finds an unguarded recursion |
+| `buildTypes_runs` (Proofs/Building) | **The types of every schema are as decoding relies on, and are built in linear time** (core §14, "The work of loading"). For all files that the parser gives (`parse_parsed`, Proofs/Reading), whether loading ends or fails: no loop ends by its fuel; the steps are at most `6400 · allWeight + 270 · entries + 1`, `allWeight` being the definitions, parameters, nodes, members, arguments and imported names written; and the types satisfy `Types.sound`: every place leads to places that are there, with at most 128 `Secret`s around it. Without the warnings (`uninhabited`) and the rules |
+| `chain_ends` (Proofs/Heads), `instances_runs` (Instances) | Every chain of names, through instances and their arguments, ends; every instance is made, each new one charged for before it is there |
+| `loadRules_decides` (Proofs/Value) | `loadRules_means` on the arguments of a value: each case clause, run as decoding runs it, decides what is written, each name of its binder being the part of the value at its place. A name that no condition reads takes no work, and that changes nothing (`run_unread`) |
+| `valueOf_ok` (Proofs/Compile), `kindOf_ok` (Kinds), `resolveExp_ok` (Resolved) | The parts: a condition's value in the program is the condition with its calls written out, in value, interval and kind; the kinds of a function, found at its first call, are those of its body |
+| `condition_intsFit`, `eval_iv`, `eval_kind` (Proofs/Clause, Meaning) | Every integer that a checked condition computes fits 64 bits, for all operations, by the intervals of the table of `rules.md` §6.5 |
+| `Dec.int?_iff` (Proofs/Literals) | The integer a program has for a number literal is the one its value is equal to, however it is written: `1.0` and `1` are one literal |
+| `Op.interval_sound` (Proofs) | `+`, `-` and unary minus stay in the interval loading computes |
+| `read_pieces`, `held_le` (Stream.Bytes) | The stream reader's answer doesn't depend on the pieces; it holds at most the text limit and one character |
+| `fitText_ok` (Layout/Limit), `parseText_format_pretty` (Layout/FormatRoundTrip) | What a formatter gives is within the text limit, else it fails with `text-too-long`, so a reader with the same limit reads the same values back |
+| `parseText_correct` (Correct) | A text given whole is read exactly when it is within the text limit and the grammar describes it |
+
+**The work of loading** (core §14), against the text:
+
+| Theorem | Says |
+|---|---|
+| `compileTypes_runs` (Proofs/Waiting) | All of the types, the warning for types without a value and those for attributes included: at most `6401 · allWeight + 456 · entries + 1` steps, whether loading ends or fails, and no loop ends by its fuel |
+| `parse_weighs` (Proofs/Weighing) | What a file holds (`File.weight`: definitions, nodes, members, arguments, conditions, strings, the values of examples) is at most `8 · characters + 1` |
+| `compileTypes_text` (Proofs/Loading) | Both together: at most `51208 · (characters + files) + 456 · entries + 1` steps for the types of a schema |
+| `loadDefs_text` (Proofs/DefWork), `kindOf_costs`, `valueOf_costs`, `loadPat_costs` | The character sets, functions and named patterns of a file: at most `1010 · W · (lookupSteps W + 12)` steps, `W = 8 · characters + 1`, and 1000 for each entry and pair charged, whether loading ends or fails; the logarithm is that of sorting the literals of a set (core §7.1). For files whose types have no rules |
+| `written_le`, `coreSize_le`, `use_once` (Proofs/Once) | **Patterns: everything written counts.** Every node written in a pattern, but parentheses, is one of the `N` that its use is charged, also in the named patterns it uses and inside a `p*0`. What is built for the use is at most that: less than two nodes for each of the `N`, and one for each entry of the conditions its named patterns bring with them; at most `P` positions with `R` runs |
+| `resolveExp_count`, `ENode.count_pos` (Proofs/Once) | **Conditions: everything written counts.** An expression is charged one for each of its nodes, but parentheses (of `has(x)`, the name), and one for each literal of a set |
+| `compileTypes_once` (Proofs/OnceTypes) | **Types: everything written counts.** When the types of a schema compile, its load cost has an entry at least for each type expression, field and case written in any of its files, also in definitions nothing uses and in generic ones never applied. (A spread is none itself: the members it copies are.) |
+
+`lake env lean Axioms.lean`, after `lake build`, fails if a main theorem is
+gone or rests on more than `propext`, `Classical.choice` and `Quot.sound`.
+
+**What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): that `work` is
+linear in the text and the cost for the clauses of a type's rule and its
+examples, and the steps the parser itself takes; that the cost doesn't depend on the order; what the ends of a
+capture's range come to (`constant`).
+The theorems of "The rule language" below about `load`, kinds, sized
+evaluation, captures and length first, and those of `Haus/SchemaFile` about
+finitely many instances and decoding, are about the earlier definitions
+(`Haus.RuleLang.load`, `Haus.SchemaFile.load`), which are unchanged and
+still build, with the limits they had; the runners no longer use them.
 
 ## What is proven
 
@@ -356,8 +440,8 @@ apply it.
 | Theorem | Says |
 |---|---|
 | `readWith_chunks` | However the text is split, the same values and error |
-| `readWith_cases` | For any text, the reader gives what `read` gives, or stops with `value-too-long` or, in strict mode, `stream-truncated`, after some of `read`'s values |
-| `readWith_valid` | For a text `parse` accepts: `value-too-long` exactly when some value's characters exceed the limit (`Fits`), else `stream-truncated` exactly when in strict mode a value follows the last top-level comma (`Terminated`), else no error; the values are the first values of the whole text, all of them without an error |
+| `readWith_cases` | For any text, the reader gives what `read` gives, or stops with `text-too-long` or, in strict mode, `stream-truncated`, after some of `read`'s values |
+| `readWith_valid` | For a text `parse` accepts: `text-too-long` exactly when some value's characters exceed the limit (`Fits`), else `stream-truncated` exactly when in strict mode a value follows the last top-level comma (`Terminated`), else no error; the values are the first values of the whole text, all of them without an error |
 | `readWith_correct` | The reader returns `vs` without an error exactly when `parse` accepts the whole text with `vs`, every value fits, and in strict mode the stream is terminated |
 | `readWith_eq_read` | Within the limit and not strict, it is `read` |
 

@@ -27,6 +27,7 @@ import { nodeFiles } from "../../typescript/packages/haus/dist/node.js"
 import { Rng } from "./generate.ts"
 import { external, inProcess, type LineRunner } from "./lines.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { saysStepBudget } from "./step-budget.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 
@@ -332,7 +333,7 @@ function pattern(names: readonly string[], outs: readonly string[], codes: boole
     const k = !codes && v.startsWith("err ") ? "err" : v
     kinds.set(k, [...(kinds.get(k) ?? []), names[i]!])
   })
-  if (kinds.size > 1) return [...kinds].map(([k, ns]) => `${ns.join(",")}=${k}`).join(" vs ")
+  if (kinds.size > 1 || kinds.has("crash")) return [...kinds].map(([k, ns]) => `${ns.join(",")}=${k}`).join(" vs ")
   // The same types, among those that report them (not Lean).
   const types = new Map<string, string[]>()
   outs.forEach((o, i) => {
@@ -377,7 +378,7 @@ export async function run(argv: readonly string[]): Promise<number> {
       write(dir, c)
       return `${hex(join(dir, c.entry))} ${c.rootDir === undefined ? "-" : hex(join(dir, c.rootDir))}`
     })
-    const byRunner = [...(useLean ? [lean(join(out, "lean.cases.haus"), cases)] : []), ...runners.map((r) => r.run(file, lines))]
+    const byRunner = [...(useLean ? [lean(join(out, "lean.cases.haus"), cases)] : []), ...runners.map((r) => r.run(file, lines))].map((outs) => outs.map((o) => (saysStepBudget(o) ? `crash ${o}` : o)))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
   const patternOf = (c: ImportCase, rs: readonly string[]) => pattern(allNames, rs, c.suspects <= 1)

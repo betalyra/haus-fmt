@@ -15,8 +15,8 @@ const number = @import("number.zig");
 
 /// A byte range of the text.
 pub const Span = struct {
-    start: u32,
-    end: u32,
+    start: usize,
+    end: usize,
 };
 
 /// What the formatter needs besides the values: where each value, key and
@@ -40,7 +40,9 @@ const bom = "\xEF\xBB\xBF";
 /// a radix trie: each edge is labelled with a part of a key (a slice of a
 /// key the record already has), its children are a list of siblings whose
 /// labels start with different bytes, so at most 256 long. Every step down
-/// consumes at least one byte of the key.
+/// consumes at least one byte of the key. Its numbers are of 32 bits, as
+/// there is a node or two for each key of the open records: `record` and
+/// `trieIndex` refuse what they can't hold.
 const TrieNode = struct {
     label: [*]const u8 = undefined,
     label_len: u32 = 0,
@@ -54,6 +56,11 @@ const TrieNode = struct {
         return n.label[0..n.label_len];
     }
 };
+
+/// The number of a trie node: the 2^32nd (100 GiB of them) is out of memory.
+pub fn trieIndex(n: usize) Allocator.Error!u32 {
+    return std.math.cast(u32, n) orelse error.OutOfMemory;
+}
 
 pub const Parser = struct {
     /// Allocates the values (an arena is the usual choice).
@@ -70,8 +77,8 @@ pub const Parser = struct {
     depth: u32 = 0,
     /// The line and column of `text[0]` (a stream reader's segment starts
     /// in the middle of the stream).
-    base_line: u32 = 1,
-    base_column: u32 = 1,
+    base_line: u64 = 1,
+    base_column: u64 = 1,
     /// Whether the last value parsed was a tag without payload (for
     /// `payload-newline`).
     bare_tag: bool = false,
@@ -97,7 +104,7 @@ pub const Parser = struct {
 
     /// The 1-based line and column of a byte offset (spec §8): columns count
     /// code points, a byte order mark included; only LF starts a line.
-    pub fn position(p: *const Parser, offset: usize) struct { line: u32, column: u32 } {
+    pub fn position(p: *const Parser, offset: usize) struct { line: u64, column: u64 } {
         var line = p.base_line;
         var line_start: usize = 0;
         for (p.text[0..offset], 0..) |c, i| {
@@ -106,8 +113,22 @@ pub const Parser = struct {
                 line_start = i + 1;
             }
         }
-        const cols: u32 = @intCast(v.countCodePoints(p.text[line_start..offset]));
+        const cols = v.countCodePoints(p.text[line_start..offset]);
         return .{ .line = line, .column = if (line_start == 0) p.base_column + cols else 1 + cols };
+    }
+
+    /// A place reached by going forward over the text (`advance`).
+    pub const Place = struct { offset: usize = 0, line: u64 = 1, column: u64 = 1 };
+
+    /// Moves `at` forward to `offset`, reading what lies between once.
+    pub fn advance(p: *const Parser, at: *Place, offset: usize) void {
+        for (p.text[at.offset..offset]) |c| {
+            if (c == '\n') {
+                at.line += 1;
+                at.column = 1;
+            } else if (c & 0xC0 != 0x80) at.column += 1;
+        }
+        at.offset = offset;
     }
 
     pub fn fail(p: *Parser, code: Code, offset: usize, comptime fmt: []const u8, args: anytype) Error {
@@ -218,7 +239,7 @@ pub const Parser = struct {
     }
 
     fn recordComment(p: *Parser, start: usize, end: usize) Error!void {
-        if (p.syntax) |s| try s.comments.append(p.gpa, .{ .start = @intCast(start), .end = @intCast(end) });
+        if (p.syntax) |s| try s.comments.append(p.gpa, .{ .start = start, .end = end });
     }
 
     // ── files ────────────────────────────────────────────────
@@ -296,7 +317,7 @@ pub const Parser = struct {
         var node: usize = undefined;
         if (p.syntax) |s| {
             node = s.nodes.items.len;
-            try s.nodes.append(p.gpa, .{ .start = @intCast(p.pos), .end = 0 });
+            try s.nodes.append(p.gpa, .{ .start = p.pos, .end = 0 });
         }
         const start = p.pos;
         var bare = false;
@@ -325,7 +346,7 @@ pub const Parser = struct {
             },
         };
         p.bare_tag = bare;
-        if (p.syntax) |s| s.nodes.items[node].end = @intCast(p.pos);
+        if (p.syntax) |s| s.nodes.items[node].end = p.pos;
         return result;
     }
 
@@ -334,15 +355,14 @@ pub const Parser = struct {
         var i = p.pos;
         while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
         const word = p.text[start..i];
-        var buf: [64]u8 = undefined;
-        const q = errors.quoteText(&buf, word);
+        const q = errors.quoted(word);
         if (std.mem.eql(u8, word, "null")) {
-            return p.fail(.@"null-literal", start, "unexpected identifier {s}: haus has no null (use the variant None)", .{q});
+            return p.fail(.@"null-literal", start, "unexpected identifier {f}: haus has no null (use the variant None)", .{q});
         }
         if (std.mem.eql(u8, word, "true") or std.mem.eql(u8, word, "false")) {
-            return p.fail(.@"boolean-literal", start, "unexpected identifier {s}: booleans are the variants True and False", .{q});
+            return p.fail(.@"boolean-literal", start, "unexpected identifier {f}: booleans are the variants True and False", .{q});
         }
-        return p.fail(.@"bare-identifier", start, "unexpected identifier {s}: lowercase identifiers can only be record keys", .{q});
+        return p.fail(.@"bare-identifier", start, "unexpected identifier {f}: lowercase identifiers can only be record keys", .{q});
     }
 
     fn enter(p: *Parser, at: usize) Error!void {
@@ -408,26 +428,26 @@ pub const Parser = struct {
         defer p.fields.shrinkRetainingCapacity(base);
         const trie_mark = p.trie.items.len;
         defer p.trie.shrinkRetainingCapacity(trie_mark);
+        const root = try trieIndex(trie_mark);
         try p.trie.append(p.gpa, .{});
-        const root: u32 = @intCast(trie_mark);
         try p.skipWs();
         while (true) {
             if (p.eof()) return p.fail(.@"unclosed-bracket", open, "unclosed '{{'", .{});
             if (p.peek() == '}') break;
             const key_start = p.pos;
             const key = try p.parseKey();
+            // Only with a string limit raised above 2^30 characters.
+            if (key.len > std.math.maxInt(u32)) return p.fail(.@"text-too-long", key_start, "record key of more than 4 GiB, the longest this binding reads", .{});
             // A duplicate is reported as soon as its key is read, before its
             // colon and value (spec §8).
             if (!try p.insertKey(root, key)) {
-                var buf: [64]u8 = undefined;
-                return p.fail(.@"duplicate-key", key_start, "duplicate key {s}", .{errors.quoteText(&buf, key)});
+                return p.fail(.@"duplicate-key", key_start, "duplicate key {f}", .{errors.quoted(key)});
             }
-            if (p.syntax) |s| try s.keys.append(p.gpa, .{ .start = @intCast(key_start), .end = @intCast(p.pos) });
+            if (p.syntax) |s| try s.keys.append(p.gpa, .{ .start = key_start, .end = p.pos });
             try p.skipWs();
             if (p.eof() or p.peek() != ':') {
-                var buf: [64]u8 = undefined;
                 var fbuf: [16]u8 = undefined;
-                return p.fail(.@"missing-colon", p.pos, "expected ':' after key {s}, found {s}", .{ errors.quoteText(&buf, key), p.found(p.pos, &fbuf) });
+                return p.fail(.@"missing-colon", p.pos, "expected ':' after key {f}, found {s}", .{ errors.quoted(key), p.found(p.pos, &fbuf) });
             }
             p.pos += 1;
             try p.skipWs();
@@ -454,6 +474,7 @@ pub const Parser = struct {
     /// the trie's labels are slices of it.
     fn insertKey(p: *Parser, root: u32, name: []const u8) Error!bool {
         // At most two nodes are added.
+        _ = try trieIndex(p.trie.items.len + 1);
         try p.trie.ensureUnusedCapacity(p.gpa, 2);
         const nodes = p.trie.items.ptr;
         var node = root;
@@ -498,12 +519,11 @@ pub const Parser = struct {
         const c = p.peek();
         if (c == '"') {
             if (p.startsWith(start, "\"\"\"")) return p.fail(.@"block-string-key", start, "a block string can't be a record key", .{});
-            return p.basicString(.key);
+            return p.basicString();
         }
         if (v.isKeyStart(c)) {
             var i = start + 1;
             while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-            if (i - start > p.limits.max_string_length) return p.fail(.@"key-too-long", start, "record key longer than {d} characters", .{p.limits.max_string_length});
             p.pos = i;
             return p.arena.dupe(u8, p.text[start..i]);
         }
@@ -511,8 +531,7 @@ pub const Parser = struct {
         if (v.isTagStart(c)) {
             var i = start + 1;
             while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-            var kbuf: [64]u8 = undefined;
-            return p.fail(.@"uppercase-key", start, "record key {s} starts with a capital letter: quote it, or start it with a lowercase letter", .{errors.quoteText(&kbuf, p.text[start..i])});
+            return p.fail(.@"uppercase-key", start, "record key {f} starts with a capital letter: quote it, or start it with a lowercase letter", .{errors.quoted(p.text[start..i])});
         }
         return p.fail(.@"expected-key", start, "expected a record key, found {s}", .{p.found(start, &buf)});
     }
@@ -521,7 +540,6 @@ pub const Parser = struct {
         const start = p.pos;
         var i = start + 1;
         while (i < p.end and v.isIdentChar(p.text[i])) i += 1;
-        if (i - start > p.limits.max_string_length) return p.fail(.@"tag-too-long", start, "tag longer than {d} characters", .{p.limits.max_string_length});
         const tag = try p.arena.dupe(u8, p.text[start..i]);
         p.pos = i;
         // Only spaces and tabs between a tag and its payload (spec §5).
@@ -538,10 +556,10 @@ pub const Parser = struct {
             var node: usize = undefined;
             if (p.syntax) |s| {
                 node = s.nodes.items.len;
-                try s.nodes.append(p.gpa, .{ .start = @intCast(j), .end = 0 });
+                try s.nodes.append(p.gpa, .{ .start = j, .end = 0 });
             }
             const fields = try p.record();
-            if (p.syntax) |s| s.nodes.items[node].end = @intCast(p.pos);
+            if (p.syntax) |s| s.nodes.items[node].end = p.pos;
             const args = try p.arena.alloc(Value, 1);
             args[0] = .{ .record = fields };
             p.bare_tag = false;
@@ -583,25 +601,14 @@ pub const Parser = struct {
 
     fn string(p: *Parser) Error![]const u8 {
         if (p.startsWith(p.pos, "\"\"\"")) return p.blockString();
-        return p.basicString(.string);
-    }
-
-    pub const StringKind = enum { string, key };
-
-    fn tooLong(p: *Parser, kind: StringKind, at: usize) Error {
-        return switch (kind) {
-            .string => p.fail(.@"string-too-long", at, "string longer than {d} characters", .{p.limits.max_string_length}),
-            .key => p.fail(.@"key-too-long", at, "record key longer than {d} characters", .{p.limits.max_string_length}),
-        };
+        return p.basicString();
     }
 
     /// `"…"`. The characters are checked one by one; runs of them are
     /// copied as they are, and only a string with escapes is built in
     /// `chars`.
-    pub fn basicString(p: *Parser, kind: StringKind) Error![]const u8 {
+    pub fn basicString(p: *Parser) Error![]const u8 {
         const open = p.pos;
-        const max = p.limits.max_string_length;
-        var count: usize = 0;
         var i = open + 1;
         // `text[run..i]` is taken as it is; once an escape is met, `chars`
         // holds what comes before `run`.
@@ -609,11 +616,8 @@ pub const Parser = struct {
         var escaped = false;
         while (true) {
             // Sixteen printable ASCII characters at a time (no quote,
-            // backslash or control character), while within the limit.
-            while (i + plain_chunk <= p.end and count + plain_chunk <= max and plainAscii(p.text[i..][0..plain_chunk].*)) {
-                i += plain_chunk;
-                count += plain_chunk;
-            }
+            // backslash or control character).
+            while (i + plain_chunk <= p.end and plainAscii(p.text[i..][0..plain_chunk].*)) i += plain_chunk;
             if (i >= p.end) return p.fail(.@"unterminated-string", open, "unterminated string", .{});
             const c = p.text[i];
             if (c == '"') break;
@@ -635,8 +639,6 @@ pub const Parser = struct {
                 if (v.isBidi(d.cp)) return p.fail(.@"bidi-control", i, "raw bidirectional control U+{X:0>4} in a string: write it as an escape", .{d.cp});
                 i += d.len;
             }
-            count += 1;
-            if (count > max) return p.tooLong(kind, open);
         }
         p.pos = i + 1;
         if (!escaped) return p.arena.dupe(u8, p.text[run..i]);
@@ -774,7 +776,6 @@ pub const Parser = struct {
                 j += d.len;
             }
         }
-        if (v.countCodePoints(p.chars.items) > p.limits.max_string_length) return p.tooLong(.string, open);
         p.pos = i;
         return p.arena.dupe(u8, p.chars.items);
     }
@@ -803,7 +804,6 @@ pub const Parser = struct {
             try p.chars.append(p.gpa, hi * 16 + lo);
             i += 2;
         }
-        if (i - (open + 2) > p.limits.max_string_length) return p.fail(.@"string-too-long", open, "byte string longer than {d} characters", .{p.limits.max_string_length});
         p.pos = i + 1;
         return p.arena.dupe(u8, p.chars.items);
     }
@@ -828,7 +828,27 @@ test "duplicate keys, whatever their common prefixes" {
     }
 }
 
-test "strings: runs, escapes and the length limit" {
+test "positions past 2^32 lines and columns" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    var d: Diagnostic = .{};
+    var p = Parser.init(arena_state.allocator(), std.testing.allocator, "\n\n [1 2]", .{}, &d);
+    defer p.deinit();
+    p.base_line = std.math.maxInt(u32);
+    try std.testing.expectError(error.Haus, p.parseFile());
+    try std.testing.expectEqual(1 << 32 | 1, d.line);
+    try std.testing.expectEqual(5, d.column);
+    var q = Parser.init(arena_state.allocator(), std.testing.allocator, "[1 2]", .{}, &d);
+    defer q.deinit();
+    q.base_column = std.math.maxInt(u32);
+    try std.testing.expectError(error.Haus, q.parseFile());
+    try std.testing.expectEqual(1, d.line);
+    try std.testing.expectEqual((1 << 32) + 2, d.column);
+    try std.testing.expectEqual(std.math.maxInt(u32), try trieIndex(std.math.maxInt(u32)));
+    try std.testing.expectError(error.OutOfMemory, trieIndex(1 << 32));
+}
+
+test "strings: runs and escapes" {
     const root = @import("root.zig");
     const gpa = std.testing.allocator;
     const parsed = try root.parse(gpa, "[\"0123456789abcdef0123456789\\n\\u{e9}xyz\", \"caf\u{e9} 0123456789abcdef\", \"\\\"\"]", .{});
@@ -836,16 +856,6 @@ test "strings: runs, escapes and the length limit" {
     try std.testing.expectEqualStrings("0123456789abcdef0123456789\n\u{e9}xyz", parsed.value.array[0].string);
     try std.testing.expectEqualStrings("caf\u{e9} 0123456789abcdef", parsed.value.array[1].string);
     try std.testing.expectEqualStrings("\"", parsed.value.array[2].string);
-    // The limit counts characters exactly, also across runs of sixteen.
-    const text = "\"0123456789abcdef0123456789abcdef\"";
-    for ([_]u32{ 31, 32, 33 }) |max| {
-        var d: Diagnostic = .{};
-        const result = root.parse(gpa, text, .{ .limits = .{ .max_string_length = max }, .diagnostic = &d });
-        if (max < 32) {
-            try std.testing.expectError(error.Haus, result);
-            try std.testing.expectEqual(Code.@"string-too-long", d.code);
-        } else (try result).deinit();
-    }
     // A control character after a run is found where it is.
     var d: Diagnostic = .{};
     try std.testing.expectError(error.Haus, root.parse(gpa, "\"0123456789abcdef01\x01\"", .{ .diagnostic = &d }));

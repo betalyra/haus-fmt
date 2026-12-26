@@ -569,10 +569,11 @@ theorem parse_format_compact {o : Options} {input out : Text} (h : format L .com
     Parser.parse L out = Parser.parse L input := by
   unfold format at h
   cases hr : read L input with
-  | error e => simp [hr, Except.map] at h
+  | error e => rw [hr] at h; cases h
   | ok f =>
-    simp only [hr, Except.map, Except.ok.injEq, File.format] at h
-    subst h
+    rw [hr] at h
+    obtain ⟨rfl, _⟩ := Layout.fitText_ok h
+    simp only [File.format]
     exact parse_lineFile _ Spacing.spaced_blank _ hr
 
 /-- **Minimised keeps the values** (§11), as compact does. -/
@@ -580,10 +581,11 @@ theorem parse_format_minimised {o : Options} {input out : Text} (h : format L .m
     Parser.parse L out = Parser.parse L input := by
   unfold format at h
   cases hr : read L input with
-  | error e => simp [hr, Except.map] at h
+  | error e => rw [hr] at h; cases h
   | ok f =>
-    simp only [hr, Except.map, Except.ok.injEq, File.format] at h
-    subst h
+    rw [hr] at h
+    obtain ⟨rfl, _⟩ := Layout.fitText_ok h
+    simp only [File.format]
     exact parse_lineFile _ Spacing.tight_blank _ hr
 
 /-! ## Pretty: whitespace and comments -/
@@ -888,9 +890,9 @@ end
 
 /-! ## Pretty: leaves -/
 
-/-- A checked string leaf fits `L.maxStringLength`. -/
+/-- A checked string leaf fits `L.maxTextLength`. -/
 theorem leafOk_str_length {s : Text} {x : String} (h : leafOk L s (.str x) = true) :
-    x.length ≤ L.maxStringLength := by
+    x.length ≤ L.maxTextLength := by
   simp only [leafOk] at h
   split at h
   · rename_i t0
@@ -1492,10 +1494,26 @@ theorem parse_format_pretty {o : Options} {input out : Text} (h : format L .pret
     Parser.parse L out = Parser.parse L input := by
   unfold format at h
   cases hr : read L input with
-  | error e => simp [hr, Except.map] at h
+  | error e => rw [hr] at h; cases h
   | ok f =>
-    simp only [hr, Except.map, Except.ok.injEq, File.format] at h
-    subst h
+    rw [hr] at h
+    obtain ⟨rfl, _⟩ := Layout.fitText_ok h
+    simp only [File.format]
     exact parse_prettyFile o hr
+
+/-- **What the formatter writes can be read back** within the same text limit (§7, §11), unless it was told that the file is a stream. -/
+theorem parseText_format_pretty {o : Options} {input out : Text} {vs : List Value} (ho : o.stream = false)
+    (hi : Parser.parseText L input = .ok vs) (h : format L .pretty o input = .ok out) : Parser.parseText L out = .ok vs := by
+  have h1 := parse_format_pretty h
+  have h2 : Parser.countedLength out ≤ L.maxTextLength := by
+    unfold format at h
+    cases hr : read L input with
+    | error e => rw [hr] at h; cases h
+    | ok f => rw [hr] at h; exact (Layout.fitText_ok h).2 ho
+  unfold Parser.parseText at hi ⊢
+  rw [ite_eq_right (by omega), h1]
+  split at hi
+  · cases hi
+  · exact hi
 
 end Haus.Format

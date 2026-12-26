@@ -8,7 +8,7 @@ import java.util.Objects;
  * {@code Secret a} for typed decoding; the data is the same as for {@code a}, written in full only
  * by encoding with the schema. Only {@code toString} hides it: a JSON library that serializes an
  * object's fields by reflection, such as Gson, would write the value, so don't hand it one.
- * Decoding without a host type gives a {@link Value.Secret} instead.
+ * Decoding without a host type gives a {@link Decoded}, which hides the secrets in it.
  *
  * @param <T> the type of the value
  */
@@ -43,8 +43,12 @@ public final class Secret<T> {
     return o instanceof Secret && ((Secret<?>) o).value.equals(value);
   }
 
+  /**
+   * The same for every secret, as equal ones need: a hash of the value would let anyone who sees it
+   * confirm a guess. So don't key a large hash table by secrets.
+   */
   @Override
   public int hashCode() {
-    return value.hashCode();
+    return REDACTED.hashCode();
   }
 }

@@ -32,6 +32,8 @@
  *   and `schema.haus` are spelled exactly. How a file is opened (no link
  *   followed at its last name, the file opened the one looked at, no
  *   blocking) is the file access's part: `nodeFiles` does it on Node and Bun.
+ * - What one read reads and lists together is limited (`MAX_BUILD_BYTES`,
+ *   `MAX_BUILD_ENTRIES`): it stops there, `too-many-files`.
  *
  * Messages show paths relative to the root (or, for packages, to the
  * directory given's parent), never absolute ones.
@@ -42,7 +44,7 @@ import type { FileKind, Files, FilesSync } from "./files.js"
 import { MAX_MANIFEST_BYTES, MAX_SCHEMA_BYTES, packageOf, readManifest, SEMVER, type Package } from "./package.js"
 import { basename, dirname, inside, isAbsolute, join, relative, resolve } from "./paths.js"
 import { Result } from "./result.js"
-import { ModuleError, quoteText, schemaOutline } from "./schema-file.js"
+import { BuildTooLargeError, MAX_BUILD_BYTES, MAX_BUILD_ENTRIES, ModuleError, quoteText, schemaOutline } from "./schema-file.js"
 
 /** A schema package's manifest. */
 export const MANIFEST = "package.haus"
@@ -88,7 +90,7 @@ export const isSchemaFile = (path: string): boolean => path.endsWith(EXTENSION) 
  */
 export type FileRequest =
   | { readonly op: "read"; readonly path: string; readonly limit: number }
-  | { readonly op: "list"; readonly path: string }
+  | { readonly op: "list"; readonly path: string; readonly limit: number }
   | { readonly op: "kind"; readonly path: string }
   | { readonly op: "realPath"; readonly path: string }
 
@@ -110,7 +112,7 @@ const answer = (files: Files, r: FileRequest): unknown => {
     case "read":
       return files.read(r.path, r.limit)
     case "list":
-      return files.list(r.path)
+      return files.list(r.path, r.limit)
     case "kind":
       return files.kind === undefined ? UNANSWERED : files.kind(r.path)
     case "realPath":
@@ -176,6 +178,7 @@ type Read =
 
 type Opened =
   | { readonly kind: "special" }
+  | { readonly kind: "invalid" }
   | { readonly kind: "file"; readonly size: number; readonly text: string | undefined }
 
 /** What one read has read: files, by real path, each opened at most once whatever roles it has (spec §13.3), and directory listings. */
@@ -184,11 +187,15 @@ interface Reader {
   readonly root: string
   readonly cwd: string
   readonly opened: Map<string, Opened>
-  readonly listings: Map<string, readonly string[] | undefined>
+  readonly listings: Map<string, ReadonlySet<string> | undefined>
+  /** What it may still read and list. */
+  readonly left: { bytes: number; entries: number }
   readonly onOpen: ((path: string) => void) | undefined
 }
 
-const readerAt = (root: string, cwd: string, onOpen?: (path: string) => void): Reader => ({ root, cwd, opened: new Map(), listings: new Map(), onOpen })
+const readerAt = (root: string, cwd: string, onOpen?: (path: string) => void): Reader => ({
+  root, cwd, opened: new Map(), listings: new Map(), left: { bytes: MAX_BUILD_BYTES, entries: MAX_BUILD_ENTRIES }, onOpen,
+})
 
 /** `path` (absolute) relative to `root`, with `/`: `app/x.schema.haus`, `../vendor/x`; absolute only on another drive. */
 const fromRoot = (root: string, path: string): string => {
@@ -200,31 +207,40 @@ const fromRoot = (root: string, path: string): string => {
 /** A path in a message: relative to the root, escaped (control and bidirectional characters), never cut (spec §13.3). */
 const shown = (r: Reader, path: string): string => quoteText(fromRoot(r.root, path), Infinity)
 
-/** The text of a file read: UTF-8, as every haus file (spec §1). */
-const utf8 = (bytes: Uint8Array, r: Reader, path: string): string => {
+/** The text of a file read: UTF-8, as every haus file (spec §1), or undefined. */
+const utf8 = (bytes: Uint8Array): string | undefined => {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)
   } catch {
-    throw new ModuleError("invalid-utf8", `${shown(r, path)} is not UTF-8 text`)
+    return undefined
   }
 }
 
-/** The names in `dir`, listed once per read. */
-const list = function* (r: Reader, dir: string): Step<readonly string[] | undefined> {
-  if (r.listings.has(dir)) return r.listings.get(dir)
-  let names: readonly string[] | undefined
+/** The names in `dir`, the first `limit + 1` or all. */
+const listed = function* (dir: string, limit: number): Step<readonly string[] | undefined> {
   try {
-    names = (yield { op: "list", path: dir }) as readonly string[] | undefined
+    return (yield { op: "list", path: dir, limit }) as readonly string[] | undefined
   } catch {
-    names = undefined
+    return undefined
   }
+}
+
+/** The names in `dir`, listed once per read, and counted. */
+const list = function* (r: Reader, dir: string): Step<ReadonlySet<string> | undefined> {
+  if (r.listings.has(dir)) return r.listings.get(dir)
+  const all = yield* listed(dir, r.left.entries)
+  if (all !== undefined) {
+    if (all.length > r.left.entries) throw new BuildTooLargeError("entries")
+    r.left.entries -= all.length
+  }
+  const names = all && new Set(all)
   r.listings.set(dir, names)
   return names
 }
 
 /** `dir` lists `name`, spelled so (spec §13.3, "Spelling"). */
 const has = function* (r: Reader, dir: string, name: string): Step<boolean> {
-  return (yield* list(r, dir))?.includes(name) ?? false
+  return (yield* list(r, dir))?.has(name) ?? false
 }
 
 /** What is at `path`, its last name not followed; from the listings where the file access can't say (a store without links). */
@@ -250,17 +266,24 @@ const real = function* (path: string): Step<string> {
   }
 }
 
-/** Open the file at `key` (a real directory and a name): what is there, and its text when it is a regular file of at most `MAX_READ` bytes. */
+/**
+ * Open the file at `key` (a real directory and a name): what is there, and
+ * its text, counted, when it is a regular file of at most `MAX_READ` bytes
+ * and of those the read may still read (else the read stops).
+ */
 const open = function* (r: Reader, key: string): Step<Opened | { readonly kind: "missing" } | { readonly kind: "link" }> {
   const kind = yield* kindOf(r, key)
   if (kind === undefined) return { kind: "missing" }
   if (kind === "link") return { kind: "link" }
   if (kind !== "file") return { kind: "special" }
   // The file access opens it as a regular file, without following a link; a file that changed since is not one.
-  const bytes = (yield { op: "read", path: key, limit: MAX_READ }) as Uint8Array | undefined
+  const bytes = (yield { op: "read", path: key, limit: Math.min(MAX_READ, r.left.bytes) }) as Uint8Array | undefined
   if (bytes === undefined) return { kind: "special" }
   if (bytes.length > MAX_READ) return { kind: "file", size: bytes.length, text: undefined }
-  return { kind: "file", size: bytes.length, text: utf8(bytes, r, key) }
+  if (bytes.length > r.left.bytes) throw new BuildTooLargeError("bytes")
+  r.left.bytes -= bytes.length
+  const text = utf8(bytes)
+  return text === undefined ? { kind: "invalid" } : { kind: "file", size: bytes.length, text }
 }
 
 /** The file at `path`, read at most once by its real path, as one of at most `limit` bytes. */
@@ -281,6 +304,7 @@ const readFile = function* (r: Reader, path: string, limit: number): Step<Read> 
     o = got
   }
   if (o.kind === "special") return o
+  if (o.kind === "invalid") throw new ModuleError("invalid-utf8", `${shown(r, key)} is not UTF-8 text`)
   if (o.text === undefined || o.size > limit) return { kind: "large" }
   return { kind: "file", text: o.text }
 }
@@ -327,7 +351,8 @@ const versionMismatch = (p: { readonly name: string; readonly version: string },
 const kindOrNone = function* (r: Reader, path: string): Step<FileKind | undefined> {
   try {
     return yield* kindOf(r, path)
-  } catch {
+  } catch (e) {
+    if (e instanceof BuildTooLargeError) throw e
     return undefined
   }
 }
@@ -363,7 +388,8 @@ const givenDirectory = function* (r: Reader, base: string, path: string, what: s
   try {
     at = yield* realPathOf(dir)
     if (at !== undefined && (yield* kindOf(r, at)) !== "directory") at = undefined
-  } catch {
+  } catch (e) {
+    if (e instanceof BuildTooLargeError) throw e
     at = undefined
   }
   if (at === undefined) throw new ModuleError("import-not-found", `the ${what} ${shown(r, dir)} doesn't exist`)
@@ -404,22 +430,26 @@ const folderIn = function* (r: Reader, folder: string): Step<Folder> {
   const name = basename(folder)
   const packages: Package[] = []
   const skipped: string[] = []
-  const listed = yield* list(r, folder)
-  if (listed === undefined) throw new ModuleError("import-not-found", `the folder of packages ${shown(r, folder)} can't be listed`)
-  if (listed.length > MAX_FOLDER_ENTRIES) throw new ModuleError("too-many-files", `the folder of packages ${shown(r, folder)} has more than ${MAX_FOLDER_ENTRIES} entries`)
-  for (const entry of [...listed].sort()) {
+  // Its entries have a limit of their own, and don't count among those of the other directories.
+  const all = r.listings.get(folder) ?? (yield* listed(folder, MAX_FOLDER_ENTRIES))
+  const names = all && new Set(all)
+  if (names === undefined) throw new ModuleError("import-not-found", `the folder of packages ${shown(r, folder)} can't be listed`)
+  if (names.size > MAX_FOLDER_ENTRIES) throw new ModuleError("too-many-files", `the folder of packages ${shown(r, folder)} has more than ${MAX_FOLDER_ENTRIES} entries`)
+  r.listings.set(folder, names)
+  for (const entry of [...names].sort()) {
     let dir: string | undefined
     try {
       dir = yield* realPathOf(join(folder, entry))
       if (dir === undefined || (yield* kindOf(r, dir)) !== "directory" || !(yield* has(r, dir, MANIFEST))) continue
-    } catch {
+    } catch (e) {
+      if (e instanceof BuildTooLargeError) throw e
       continue
     }
     const shownAs = `${name}/${entry}`
     try {
       packages.push(yield* packageIn(r, dir, quoteText(shownAs, Infinity), "folder"))
     } catch (e) {
-      if (!(e instanceof Error)) throw e
+      if (!(e instanceof Error) || e instanceof BuildTooLargeError) throw e
       skipped.push(`${quoteText(shownAs, Infinity)} (${e.message})`)
     }
   }
@@ -470,7 +500,7 @@ const walkDown = function* (r: Reader, dir: string, names: readonly string[], pa
     const quoted = `"${quoteText(name, Infinity)}"`
     const listed = yield* list(r, current)
     if (listed === undefined) return notFound(`${shown(r, current)} can't be listed, so how ${quoted} is spelled in it can't be checked`)
-    if (!listed.includes(name)) notFound(`its directory doesn't list ${quoted} with that spelling`)
+    if (!listed.has(name)) notFound(`its directory doesn't list ${quoted} with that spelling`)
     const at = join(current, name)
     const kind = yield* kindOrNone(r, at)
     if (kind === undefined) return notFound(`${quoted} can't be looked at`)
@@ -521,6 +551,8 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
   // Every relative import, breadth first, from the real path of the file that imports it (none for a package).
   const queue: string[] = id === undefined ? [key] : []
   const seen = new Set<string>([key])
+  // The files opened, the ones that couldn't be read included.
+  const opened = new Set<string>([key])
   while (queue.length > 0) {
     const from = queue.shift()!
     const fromKey = fromRoot(root, from)
@@ -537,22 +569,27 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
         const names = (module + EXTENSION).replace(/^\.\//, "").split("/").slice(up)
         // The path the import resolves to from the root, for messages (core §13.3, packages.root.import-in-messages).
         const path = shown(r, join(start, ...names))
-        if (!inside(root, start)) throw new ModuleError("import-outside-root", `${path} is above the build's root (the entry file's directory, or the root option)`)
+        // Counted in names: above a root that is the file system's (`Files.fromMap`), `..` is the root again.
+        const depth = fromKey.split("/").length - 1
+        if (up > depth) throw new ModuleError("import-outside-root", `${path} is above the build's root (the entry file's directory, or the root option)`)
         const target = yield* walkDown(r, start, names, path)
         // An application's file doesn't reach into a package: it imports the package by name.
         for (const d of ancestors(dirname(target))) {
           if (!inside(root, d)) break
           const listed = yield* list(r, d)
           if (listed === undefined) throw new Error(`whether ${shown(r, d)} is a package's directory can't be checked (it can't be listed), so ${path} is not read`)
-          if (listed.includes(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
+          if (listed.has(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
         }
         if (seen.has(target)) continue
-        if (seen.size >= MAX_FILES) throw new ModuleError("too-many-files", `more than ${MAX_FILES} schema files are imported`)
+        if (!opened.has(target) && opened.size >= MAX_FILES) throw new ModuleError("too-many-files", `more than ${MAX_FILES} schema files are imported`)
+        opened.add(target)
         texts.set(fromRoot(root, target), yield* schemaFileText(r, target))
         seen.add(target)
         queue.push(target)
       } catch (e) {
         if (!(e instanceof Error) || e instanceof TypeError || e instanceof RangeError) throw e
+        // The build ends here: nothing after this import is read.
+        if (e instanceof BuildTooLargeError) throw new HausPackageError(`can't import ${quoteText(module)} of ${quoteText(fromKey, Infinity)}: ${e.message}`, e.code)
         failures.set(`${fromKey}\0${module}`, { code: e instanceof ModuleError ? e.code : undefined, message: e.message })
       }
     }
@@ -578,7 +615,8 @@ export const sourcesWalk = (path: string, cwd: string, options: ReadSourcesOptio
  * Gives `Sources` for `Schema.compile`. A relative import that can't be read
  * is kept and reported at the import when compiling; the entry file, a root
  * that doesn't contain it, and a package or folder given that can't be read
- * fail here.
+ * fail here, and so does a schema whose files have more than 16 MiB together
+ * or whose directories list more than 1,048,576 names (`too-many-files`).
  */
 export const readSources = (path: string, files: Files, options: ReadSourcesOptions = {}): Promise<Result<Sources, HausError>> => runAsync(sourcesWalk(path, cwdOf(files), options), files)
 

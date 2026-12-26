@@ -1,0 +1,46 @@
+import Haus
+import Lean.Elab.Command
+import Lean.Util.CollectAxioms
+
+/-!
+# The main theorems, and what they rest on
+
+`lake env lean Axioms.lean`, after `lake build`, fails when one of these
+theorems is gone or rests on anything but Lean's own three axioms
+(`propext`, `Classical.choice`, `Quot.sound`): a `sorry`, a `native_decide`
+or an axiom of the model. It prints a line for each.
+-/
+
+open Lean Elab Command
+
+/-- Each of these is a theorem that rests on Lean's own axioms only. -/
+elab "#rests_on_lean " names:ident* : command => do
+  for name in names do
+    let n ← liftCoreM (realizeGlobalConstNoOverloadWithInfo name)
+    match (← getEnv).find? n with
+    | some (.thmInfo _) =>
+      let used ← liftCoreM (collectAxioms n)
+      let bad := used.filter fun a => !(a == ``propext || a == ``Classical.choice || a == ``Quot.sound)
+      if bad.isEmpty then IO.println s!"ok {n}" else throwErrorAt name "{n} rests on {bad.toList}"
+    | _ => throwErrorAt name "{n} is no theorem"
+
+-- The data format.
+#rests_on_lean
+  Haus.parse_correct Haus.RoundTrip.parse_canonical Haus.RoundTrip.canonical_eq_iff Haus.Linear.parseC_cost
+
+-- The compiled schema: loading.
+#rests_on_lean
+  Haus.Compiled.parse_parsed Haus.Compiled.parse_weighs
+  Haus.Compiled.buildTypes_runs Haus.Compiled.compileTypes_runs Haus.Compiled.compileTypes_text Haus.Compiled.compileTypes_sound
+  Haus.Compiled.loadChars_costs Haus.Compiled.loadFn_costs Haus.Compiled.loadPat_costs Haus.Compiled.loadDefs_text
+
+-- The compiled schema: everything written counts, and what is built was counted.
+#rests_on_lean
+  Haus.Compiled.written_le Haus.Compiled.coreSize_le Haus.Compiled.use_once Haus.Compiled.FileEnv.paid
+  Haus.Compiled.ENode.count_pos Haus.Compiled.resolveExp_count
+  Haus.Compiled.TNode.written_pos Haus.Compiled.compileTypes_once
+
+-- The compiled schema: what its rules mean, and what checking takes.
+#rests_on_lean
+  Haus.Compiled.loadRules_counts Haus.Compiled.loadRules_means Haus.Compiled.loadRules_decides
+  Haus.Compiled.stdOk Haus.Compiled.Schema.decode_within Haus.Compiled.decode_text_within Haus.Packages.loadAll_within

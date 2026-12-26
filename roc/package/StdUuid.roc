@@ -18,22 +18,19 @@ StdUuid := [].{
 	decode_uuid = |v| Decode.within_depth(v, read_value_uuid)
 
 	read_value_uuid : Value -> Try(Uuid, Decode.Error)
-	read_value_uuid = |v| Decode.ruled(read_shape_uuid(v)?, "std/uuid#Uuid", rule_uuid, encode_shape_uuid)
+	read_value_uuid = |v| Decode.ruled(read_shape_uuid(v)?, "std/uuid#Uuid", rule_uuid, 1, encode_shape_uuid)
 
 	encode_uuid : Uuid, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_uuid = |v, e| Encode.ruled(encode_shape_uuid(v, e), "std/uuid#Uuid", rule_uuid)
+	encode_uuid = |v, e| Encode.ruled(e, encode_shape_uuid(v, e), "std/uuid#Uuid", rule_uuid)
 
 	from_json_uuid : JsonValue -> Try(Uuid, Decode.Error)
 	from_json_uuid = |j| FromJson.within_depth(j, read_json_uuid, encode_uuid)
 
 	read_json_uuid : JsonValue -> Try(Uuid, Decode.Error)
-	read_json_uuid = |j| Decode.ruled(read_json_shape_uuid(j)?, "std/uuid#Uuid", rule_uuid, encode_shape_uuid)
+	read_json_uuid = |j| Decode.ruled(read_json_shape_uuid(j)?, "std/uuid#Uuid", rule_uuid, 1, encode_shape_uuid)
 
 	to_json_uuid : Uuid, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_uuid = |v, e| {
-		_ = encode_uuid(v, e)?
-		to_json_shape_uuid(v, e)
-	}
+	to_json_uuid = |v, e| ToJson.ruled(to_json_shape_uuid(v, e), v, "std/uuid#Uuid", rule_uuid, 1, encode_shape_uuid)
 
 	## The shape of `Uuid` alone, without its rule: what `read_value_uuid` decodes before it checks the rule.
 	read_shape_uuid : Value -> Try(Uuid, Decode.Error)
@@ -55,16 +52,16 @@ StdUuid := [].{
 
 	to_json_shape_uuid : Uuid, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_shape_uuid = |v, e| match v {
-		Uuid(a0) => ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })
+		Uuid(a0) => ToJson.untagged("Uuid", e, |e1| ToJson.str(a0, e1))
 	}
 
-	## The rule of `std/uuid#Uuid` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_uuid : Value -> Try({}, Str)
+	## The rule of `std/uuid#Uuid` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_uuid : Value -> Try({}, Rules.Failure)
 	rule_uuid = |v| Rules.check(rules, 0, v)
 
 	## The rules of `std/uuid`'s types in the rule language (spec/rules.md), compiled by haus-gen.
 	rules : Rules.Program
-	rules = match Rules.load_hex("01010001045575696401010000010000250002303961660230396166023039616602303961660230396166023039616602303961660230396166012d2d0230396166023039616602303961660230396166012d2d0230396166023039616602303961660230396166012d2d0230396166023039616602303961660230396166012d2d02303961660230396166023039616602303961660230396166023039616602303961660230396166023039616602303961660230396166023039616625010100010200010300010400010500010600010700010800010900010a00010b00010c00010d00010e00010f00011000011100011200011300011400011500011600011700011800011900011a00011b00011c00011d00011e00011f00012000012100012200012300012400002500000000000000000000000000000000000000000000000000000000000000000000000001000000012401336e6f74206120555549443a20382d342d342d342d3132206c6f776572636173652068657861646563696d616c20646967697473000000") {
+	rules = match Rules.load_hex("0301336e6f74206120555549443a20382d342d342d342d3132206c6f776572636173652068657861646563696d616c2064696769747300000001000104557569640001000000010000020230396166012d2d2400000000000000000100000000010000000001000000000100000000000000000000000025010100010200010300010400010500010600010700010800010900010a00010b00010c00010d00010e00010f00011000011100011200011300011400011500011600011700011800011900011a00011b00011c00011d00011e00011f00012000012100012200012300012400000025000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223240025000000000000000000000000000000000000000000000000000000000000000000000000010000000124010000000001") {
 		Ok(program) => program
 		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}

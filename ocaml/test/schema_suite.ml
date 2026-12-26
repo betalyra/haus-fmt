@@ -70,8 +70,7 @@ let rec strip_ty (t : Schema_ast.ty) : Schema_ast.ty =
 
 let without_attributes text =
   let f = Schema_parser.parse text in
-  Schema.check ~id_prefix:"./schema" ~resolve:Schema.no_resolver
-    { f with defs = List.map (fun (d : Schema_ast.def) -> { d with dattrs = []; body = strip_ty d.body }) f.defs }
+  Schema.check { f with defs = List.map (fun (d : Schema_ast.def) -> { d with dattrs = []; body = strip_ty d.body }) f.defs }
 
 let schema_cases ~root ~check =
   let dir = Filename.concat root "schema" in
@@ -109,15 +108,15 @@ let spec_files ~root ~check =
   | f ->
       let names = List.map (fun (d : Schema_ast.def) -> d.name) f.defs in
       check "spec-schemas" "prelude" (names = [ "Bool"; "Maybe"; "Result" ]) (fun () -> String.concat "," names));
+  let time = Ptbl.fold (fun k _ acc -> k :: acc) Schema.std_time [] in
   List.iter
     (fun (name, built_in) ->
-      match Schema.check_text ~id_prefix:("std/" ^ name) (read_file (Filename.concat spec ("std/" ^ name ^ ".schema.haus"))) with
+      match Schema.check_text ~prefix:("std/" ^ name) (read_file (Filename.concat spec ("std/" ^ name ^ ".schema.haus"))) with
       | exception e -> check "spec-schemas" ("std/" ^ name) false (fun () -> err_str e)
       | sc ->
           let names = List.sort compare (List.map fst sc.defs) in
-          let have = List.sort compare (Ptbl.fold (fun k _ acc -> k :: acc) built_in []) in
-          check "spec-schemas" ("std/" ^ name) (names = have) (fun () -> String.concat "," names))
-    [ ("time", Schema.std_time); ("uuid", Schema.std_uuid) ]
+          check "spec-schemas" ("std/" ^ name) (names = List.sort compare built_in) (fun () -> String.concat "," names))
+    [ ("time", time); ("uuid", List.map fst Schema.std_uuid_defs) ]
 
 (* ── stream/typed ── *)
 
@@ -131,7 +130,8 @@ let stream_typed ~root ~check =
           let name = Printf.sprintf "#%d %s" i (short c) in
           let d = Option.get (Schema.find sc (str c "type")) in
           let out = ref [] in
-          let issues = Decode.read_text ~first:true ~hints:false d (str c "text") (fun _ x -> out := Decode.encode x :: !out) in
+          let text = match field c "text" with Some (Value.Bytes b) -> b | _ -> str c "text" in
+          let issues = Decode.read_text ~cut:false ~first:true ~hints:false d text (fun _ x -> out := Decode.encode x :: !out) in
           let errs = List.filter (function Decode.Hint _ -> false | _ -> true) issues in
           match (kind, errs) with
           | "Ok", [] ->

@@ -22,7 +22,7 @@ haus has a reference implementation in [Lean](https://lean-lang.org), a programm
 - **One canonical form per value.** Two values have the same canonical form exactly when they are equal, so a hash means the same thing everywhere.
 - **Block strings survive editors.** In the pretty layout, no line of a block string ends in a space or a tab, so an editor that trims trailing blanks leaves it unchanged.
 - **Chunks don't matter.** A model of the bindings' stream readers returns the same values and the same error however the input is split into chunks. A value it has returned is never taken back.
-- **Streams take bounded memory.** With the value limit, the model's buffer holds at most the limit, three characters and one chunk, however long the stream, and the values it has returned are the caller's to keep or drop. It stops at the first value over the limit, and whatever follows, the answer the spec gives is already known there: so the spec's rules for streams (the text after the last comma counted too, strict mode, `value-too-long` at the start of the value) can be met in bounded memory.
+- **Streams take bounded memory.** With the text limit, the model's buffer holds at most the limit, three characters and one chunk, however long the stream, and the values it has returned are the caller's to keep or drop. It stops at the first value over the limit, and whatever follows, the answer the spec gives is already known there: so the spec's rules for streams (the text after the last comma counted too, strict mode, `text-too-long` at the start of the value) can be met in bounded memory.
 
 ### What is proven about schemas
 
@@ -87,7 +87,7 @@ Some of the bugs it found, all fixed:
 
 haus is meant to be read from sources you don't control: a request body, a file a user uploaded, a message from another service. A parser that follows the spec gives such input no way to make it slow or show something other than what the file holds.
 
-Memory is bounded piece by piece, not for a whole file. The limits below cap each number, string and nesting level, and a stream reader holds one value at a time (the value limit and the chunk it was last given), but nothing caps the size of a file: a parser given the whole text holds all of it, and what it returns grows with it, linearly (spec §7, "Memory"). The limits also count characters, not the bytes or objects your language stores them in. So cap the size of what you accept before you parse it, or read it as a stream and handle each value as it arrives.
+Size is bounded too. A text given whole has at most 16 Mi characters, and so has each value of a stream: a stream reader holds one value at a time, and the chunk it was last given, however long the stream is. The limits count characters, not the bytes or objects your language stores them in, and what a parser returns can take several times the memory of its text. So set a lower text limit where your documents are small, and read a long file as a stream, handling each value as it arrives.
 
 ### Limits
 
@@ -99,17 +99,17 @@ Every parser enforces these while it reads, not afterwards:
 | Characters in one number literal | 1000 |
 | Hex digits in one hex literal | 829 |
 | Absolute exponent | 6144 |
-| Characters in one string, record key or tag, or between the quotes of a byte string | 16 Mi (16,777,216) |
-| Characters in one top-level value of a stream (stream readers only) | 64 Mi (67,108,864) |
-| Size of one value built in code, counted as it is written out | 64 Mi (67,108,864) |
+| Characters in one text given whole, haus or JSON, in one value of a stream, and in one value built in code as it is written out | 16 Mi (16,777,216) |
 
-All of them can be configured. With the defaults, every parser accepts every input within them, so a file one binding accepts, the others accept too. A binding that can't go as deep as you ask (because it uses the call stack) rejects the setting with an error that names its maximum, rather than crash on deep input.
+Strings, keys and tags have no limit of their own: the last row bounds them. All of them can be configured. With the defaults, every parser accepts every input within them, so a file one binding accepts, the others accept too. A binding that can't go as deep as you ask (because it uses the call stack) rejects the setting with an error that names its maximum, rather than crash on deep input.
 
 ### Linear time
 
 Parsing takes time linear in the input, for any input within the limits, including input crafted against a particular implementation. Duplicate keys are found with a sorted structure or a hash table seeded at random, never by comparing each key with every other.
 
-Decoding with a schema is linear too, whatever the schema. A variant's case is found by looking up its tag, never by trying cases in turn. Each decode has a work budget proportional to the input. Schemas can't define types that grow without bound.
+Decoding with a schema is linear too, whatever the schema and its rules. A variant's case is found by looking up its tag, never by trying cases in turn, and the rules of a schema may take only a fixed number of steps for each value and each character. Each decode counts its steps and stops above that number (the Roc binding can't count them over a whole decode, and relies on the limits of the schema).
+
+Loading a schema is bounded as well. What a schema stands for, with every spread, generic type and pattern in it, has a load cost that every binding computes alike, and one over the budget is refused before the work is done ([`schema-too-large`](/docs/errors#schema-too-large), [`rule-too-large`](/docs/errors#rule-too-large)). These limits are fixed, so a schema that loads in one language loads in all.
 
 ### What a file can't contain
 

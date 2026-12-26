@@ -1,4 +1,4 @@
-# haus specification — draft 0.1
+# haus specification — draft of 1.0
 
 The syntax is defined in [`grammar.ebnf`](grammar.ebnf). This document defines
 what the syntax means and the rules every implementation must follow. The
@@ -7,7 +7,8 @@ standard types are in [`prelude.schema.haus`](prelude.schema.haus) and [`std/`](
 build is given the packages a schema imports, a manifest's fields, how codecs are wired) is
 the companion document [`packages.md`](packages.md), with its own version (§10). The rule
 language, in which schema files write rules about values (§13.1, §14), is
-the chapter [`rules.md`](rules.md), a draft.
+the chapter [`rules.md`](rules.md). This document and that chapter are drafts until 1.0,
+and freeze together (§10).
 
 "MUST", "SHOULD" and "MAY" are used as in RFC 2119.
 
@@ -134,7 +135,11 @@ Two values (whose records have unique keys, §1) are equal when they have the sa
 <!-- rule: strings.utf8.bom-ignored -->
 - **Encoding:** input is UTF-8. Invalid UTF-8 MUST be rejected. A leading byte order mark is ignored.
   <!-- rule: strings.utf8.checked-first -->
-  Text is checked for valid UTF-8 before it is parsed, so invalid UTF-8 is reported before any syntax error in the same text (`1 2` followed by an invalid byte is `invalid-utf8`). A stream reader does this for each chunk as it arrives: it checks the text read so far. So with input in chunks, which error is reported can depend on where the chunks are cut: a syntax error in an earlier chunk can be reported before invalid UTF-8 in a later one, where a reader given the whole text reports the invalid UTF-8. The conformance suites and the fuzzer don't compare such inputs across ways of cutting them.
+  A text given whole is checked for valid UTF-8 before it is parsed, so invalid UTF-8 is reported before any syntax error in the text (`1 2` followed by an invalid byte is `invalid-utf8`).
+  <!-- rule: strings.utf8.stream-items -->
+  A stream reader reads item by item (§6), and an invalid byte is an error of the item it stands in: it is reported after the values and the errors of the items before it, and before a syntax error in its own item. So `[1 2], ` followed by the byte FF is `missing-comma` in a stream reader, and `invalid-utf8` when the text is given whole; `[1 2 ` followed by FF is `invalid-utf8` in both.
+  <!-- rule: strings.utf8.after-limit -->
+  In both, more characters than the text limit allows before the invalid byte are `text-too-long` instead (§7.2).
   <!-- rule: strings.utf8.host-strings -->
 - **Host strings:** a parser that takes the language's string type instead of bytes (UTF-16 in JavaScript and Java, Python's `str`) MUST reject an unpaired surrogate in it as `invalid-utf8` (at the surrogate, one column, where it gives a place: §8), as it rejects invalid UTF-8: the string has no UTF-8 form, so no other reader could read it. This holds for data and schema files alike. A JSON reader reports one in a JSON string as `unpaired-surrogate` (§16).
   <!-- rule: strings.escapes.set -->
@@ -216,6 +221,23 @@ Two values (whose records have unique keys, §1) are equal when they have the sa
 - **Separators:** top-level values are separated by commas, and a trailing comma is allowed. Writers of streams SHOULD put a comma after every value, including the last. Then appending to a file, `tail -f` and concatenating files all produce valid streams, and a reader knows a value is complete when it sees the comma.
   <!-- rule: streams.truncation.strict-mode -->
 - **Truncation:** a cut-off last value can look valid, e.g. `100` instead of `1000`. Stream readers MUST offer a strict mode that requires the comma after the last value and reports a stream that ends without it as truncated (`stream-truncated`). Readers of network streams SHOULD use it. A single document can't show that it was cut off: a transport that may cut data sends its length, or the value as a stream with its comma.
+  <!-- rule: streams.reader.prompt -->
+- **At once:** a stream reader MUST return a value as soon as it has read the comma after it, and report an error in a value no later than that, without waiting for another byte: the other end of a connection may be waiting for the answer.
+  <!-- rule: streams.reader.items -->
+  <!-- rule: streams.reader.item-ends-early -->
+- **Items:** a stream reader finds the items of a stream by scanning its text, past strings, block strings, byte strings, comments and brackets. An item is the text after the previous top-level comma up to and including the next one, or up to the end of the stream. The scan takes these tokens as the parser does: a backslash in a string or block string takes the next character with it, an `x` before a quote starts a byte string unless it ends a longer word (`Tax"…"` is a tag and a string, and `x"""` an empty byte string followed by a quote), a block string ends at its first closing quotes, comments nest, and a `/` that starts no comment is passed over. The scan can't go on in three places, and there the item ends early:
+  - at a line break inside a `"…"` string (after a backslash too) or a byte string. The place is the line feed: a carriage return before it still belongs to the item;
+  - at the first character other than a space or tab after an opening `"""` on its line, where that line hasn't ended (a carriage return is part of the line break only directly before a line feed);
+  - at a closing bracket that doesn't match the open one, or has none.
+
+  An invalid byte is no character and never ends an item: `"""` followed by the byte FF is `invalid-utf8`.
+
+  Nothing else ends one early: a wrong escape, a control character or two values without a comma are errors of the item, found when it is parsed, and the scan goes past them. An item that ends early always has an error, the one at its end or one before it, a limit passed included (`nesting-too-deep`, `number-too-long`), and the reader MUST report one of them, without reading on for a comma. So `"""a", 2,` is `block-string-opening` at the `a`, `[1}, 2,` is `unexpected-closer` at the `}`, and `[1 2}, 3,` is an error of its first item.
+  <!-- rule: streams.reader.item-order -->
+  <!-- rule: streams.reader.any-pieces -->
+- **In order:** a stream reader gives the values and the first error in the order of the stream, item by item. For one item it reports, in this order: `text-too-long`, when more characters than the limit stand before the place where the item ends, and before any invalid byte in it (§7.2); `invalid-utf8`, when an invalid byte stands before that place; and then the errors of parsing it. What a reader gives, which error it picks included, MUST NOT depend on how its input is cut into pieces, nor on what a piece holds after the item: a reader that is pushed a piece with a bad byte in it first gives the values and the error, if any, of the items that end before that byte.
+  <!-- rule: streams.reader.source-error -->
+- **When the source fails** (a read error, a connection reset) after it has delivered data, the values that were complete in that data, and an error in one of them, come first, and then the source's own error. An item that was still open is not a value, and is not `stream-truncated` either: the source's error says what happened.
   <!-- rule: streams.document.one-value -->
   <!-- rule: streams.document.no-value -->
   <!-- rule: streams.document.trailing-comma -->
@@ -226,13 +248,12 @@ Two values (whose records have unique keys, §1) are equal when they have the sa
 <!-- rule: limits.enforce.while-parsing -->
 <!-- rule: limits.enforce.configurable -->
 <!-- rule: limits.enforce.accept-within -->
-Implementations MUST enforce limits while parsing, and when a value is built in code (below), and MUST let users configure them for parsing and encoding (constructors apply the defaults). With the default limits, they MUST accept every input that stays within them:
+Implementations MUST enforce limits while parsing, and when a value is built in code (below), and MUST let users configure them for parsing, for encoding and for building values. With the default limits, they MUST accept every input that stays within them:
 
 <!-- rule: limits.depth.default -->
 <!-- rule: limits.number.default -->
 <!-- rule: limits.hex.default -->
 <!-- rule: limits.exponent.default -->
-<!-- rule: limits.string.default -->
 <!-- rule: limits.value.default -->
 | Limit | Default |
 |---|---|
@@ -240,53 +261,86 @@ Implementations MUST enforce limits while parsing, and when a value is built in 
 | characters in one number literal | 1000 |
 | hex digits in one hex literal (`_` not counted) | 829: derived from the number limit *n* as the largest *h* with 16<sup>*h*</sup> ≤ 10<sup>*n*−1</sup>, and 0 when *n* is 0, so that every integer's decimal form, sign included, fits in *n* characters |
 | absolute exponent | 6144 |
-| characters in one string (its value, after escapes and a block string's indent are processed), record key or tag, or between the quotes of a byte string | 16 Mi (16,777,216) |
-| characters in one top-level value of a stream | 64 Mi (67,108,864) |
-| size of one value built in code, counted as it is written out (when it is built; below) | 64 Mi (67,108,864) |
+| the **text limit**: characters of a text given whole, of one value of a stream, and of a value built in code as it is written out (all in §7.2) | 16 Mi (16,777,216) |
+
+<!-- rule: limits.value.one-limit -->
+There is one limit for length. Strings, keys, tags and byte strings have none of their own: each is part of a text, and the text limit bounds it.
 
 <!-- rule: limits.characters.code-points -->
 <!-- rule: limits.number.whole-literal -->
 <!-- rule: limits.hex.both-limits -->
 **Characters** are Unicode code points throughout this specification, whatever a language uses for its strings: an emoji is one character, also where the language stores it as two UTF-16 units. A number literal's characters are all of it as written: its sign, `0x` or `0b` prefix, digit separators `_` and exponent count. A hex literal stays within both of its limits: at most 829 hex digits (its `_` not counted) and at most 1000 characters as a whole (its `_` counted).
+<!-- rule: limits.number.decoder-as-read -->
+A parser or decoder applies its number limits to the literal as it reads it, and an encoder or constructor to the number as it is written, in its normalized form (§2). So with a number limit of 8, a decoder refuses `1_000_000`, which has 9 characters, while an encoder writes that number, as `1000000`.
 <!-- rule: limits.hex.derived -->
 The hex digit limit is not a setting of its own: it follows the number limit, and changes with it.
 
+### 7.1 Work and memory
+
 <!-- rule: limits.work.proportional -->
-**Work.** The limits bound sizes; the work they allow is bounded too. Parsing, decoding and checking with a schema, encoding and writing, the canonical form and the hash MUST take time O(*n* log *n*) in the length *n* of their input (the text read, or the value written as it is written out), with a constant fixed when the schema is loaded (spec [rules.md](rules.md) §9.6 for rules). A limit is checked before the work it guards: a number literal is counted before it is converted, a string before it is copied. No input within the limits may make an implementation do much more work than its length: many keys that collide in a hash table, a long hex literal converted to decimal digit by digit, or a value with a long path or line repeated in every message about it.
+<!-- rule: limits.work.checked-first -->
+**Work.** The limits bound sizes; the work they allow is bounded too. Every operation on data (parsing, decoding and checking with a schema, encoding, writing, formatting, the canonical form, the hash, equality and order) MUST take **linear time**: at most a constant times the length of its input, which is the text read, or the value as it is written out. The constant is the binding's, never the schema's (§15, "The cost of decoding"). Finding a duplicate key, sorting the keys of a record, and looking a key, a tag or a character up in a set may each take a logarithm more; "linear" allows for that throughout this specification. A limit is checked before the work it guards: a number literal is counted before it is converted, and refused by the number of its digits where that is enough (§11), and a text is counted before it is parsed. No input within the limits may make an implementation do much more work than its length: many keys that collide in a hash table, a long hex literal converted to decimal digit by digit, or a value with a long path or line repeated in every message about it.
 
 <!-- rule: limits.memory.parse -->
 <!-- rule: limits.memory.stream-reader -->
+<!-- rule: limits.memory.bytes -->
+**Memory of readers.** Parsing MUST use memory O(*n*) in the length *n* of the text, the values it builds included. A reader that takes its input in pieces (a stream reader, §6, a JSON Lines reader, §16, a tool reading a file or its standard input) MUST bound the **bytes** it holds, whatever the input holds and however long it is: at most 4 bytes for each character of the text limit (a character takes at most 4, so 64 MiB by default), the piece it was last given, and the state of the brackets open in the current value. Parsing that one value takes O(*m*) more for a text limit of *m* characters. It doesn't keep the values it has returned: what to keep is the caller's choice, so a stream of any length is read in bounded memory.
+<!-- rule: limits.memory.utf8-each-piece -->
+It checks each piece for valid UTF-8 when the piece arrives, before it counts its characters, and carries over at most the 3 bytes of a character whose end hasn't arrived. It holds nothing from the first invalid byte on. So bytes that are no characters are never held uncounted.
+
 <!-- rule: limits.memory.worklist -->
-**Memory.** Memory is bounded as work is. Parsing MUST use memory O(*n*) in the length *n* of the text, the values it builds included. A stream reader (§6) MUST hold O(*m* + *c*) memory while it reads, whatever the length of the stream: the current value's text, at most the value limit *m* (below), the chunk of input it was last given, *c*, and the state of the brackets open in that value, O(*d*) for depth *d*; parsing that one value takes O(*m*) more (above). It doesn't keep the values it has returned: what to keep is the caller's choice, so a stream of any length is read in bounded memory (proven in [Lean](lean/Haus/Stream/Memory.lean) for the value limit as counted below). `canonical`, `hash`, `hashAll`, `equals` and `compare` (§12) keep their pending work on a worklist, not the call stack (below), and MUST use memory linear in the size (below) of their values, their result included.
+`canonical`, `hash`, `hashAll`, `equals` and `compare` (§12) keep their pending work on a worklist, not the call stack (§7.3), and MUST use memory linear in the length of their values, their result included.
+
+<!-- rule: limits.memory.writers -->
+<!-- rule: limits.memory.whole-result -->
+<!-- rule: limits.memory.formatter-structure -->
+**Memory of writers.** Every writer and formatter MUST be offered in a form that writes to a sink in pieces (a file, a stream, a callback). It then holds, besides the value or text it writes, memory for the open brackets and for one line of the line width; the canonical form also the order of the keys of the open records. The text that a formatter holds includes what it knows about it: the places of its tokens and its decoded strings, in memory O(*n*) in the text's length *n*. A form that gives the whole result as one string can meet the largest string its host allows: it reports that as `text-too-long`, never as the host's own error. Formatted text has a limit of its own, in every form (§11, "Sizes").
+
+<!-- rule: limits.time.linear -->
+<!-- rule: limits.duplicate-keys.unpredictable -->
+**Crafted input.** Parsing time MUST be linear for any input within the limits, also for input crafted against the implementation. Duplicate keys (§1) are found with a sorted structure, or with a method that is linear in the worst case, whatever the keys, such as a trie over the keys' code points (the Lean reference parser uses one), or with a hash table whose hash an attacker can't predict (seeded at random per process, as SipHash in Rust, Python and JavaScript engines are); never with a list scan or a hash with a fixed seed, which crafted keys turn quadratic.
+
+### 7.2 The text limit
+
+<!-- rule: limits.value.whole-text -->
+**A text given whole.** A parser given a whole text (a document, or a file of many values read at once) counts every character of it: values, whitespace, comments and commas, but not a byte order mark at the start. A text of exactly the limit is accepted. A longer one is `text-too-long`, at its first character (line 1, column 1, or column 2 after a byte order mark). A long file of many values is read with a stream reader, or with a larger limit.
+<!-- rule: limits.value.stream-type -->
+A text that is decoded or checked with a `Stream` type (§15) is read item by item also when it is given whole, so there the limit applies to each item, as below, and not to the text.
 
 <!-- rule: limits.value.counting -->
-<!-- rule: limits.value.stream-only -->
-A stream reader counts a value's characters from the previous top-level comma (or the start of the stream, after a byte order mark) up to the next one: everything between the two commas counts, whitespace and comments before and after the value included, and the commas don't. A value of exactly the limit is accepted.
+**A value of a stream.** A stream reader counts a value's characters from the previous top-level comma (or the start of the stream, after a byte order mark) up to the next one: everything between the two commas counts, whitespace and comments before and after the value included, and the commas don't. A value of exactly the limit is accepted.
 <!-- rule: limits.value.error-place -->
-`value-too-long` is at the first character counted: the character after the previous top-level comma, whatever it is (in `1,⏎ 1234567` with a limit of 5, line 1, column 3: the line break), or the first character of the stream, after a byte order mark (column 2).
+`text-too-long` is then at the first character counted: the character after the previous top-level comma, whatever it is (in `1,⏎ 1234567` with a limit of 5, line 1, column 3: the line break), or the first character of the stream, after a byte order mark (column 2).
 <!-- rule: limits.value.after-last-comma -->
-After the last comma, the text up to the end of the stream counts too, also when it holds no value (only whitespace or comments): a stream reader can't know that no value follows, and must bound what it holds while it waits. This limit applies to stream readers only, which hold one value at a time while they read: it bounds their memory. A parser given the whole text already holds it, and doesn't apply this limit (all the others apply). So a file with one value larger than the limit parses as a whole and fails in a stream reader with `value-too-long`; a stream reader that must read such files needs a larger limit.
+After the last comma, the text up to the end of the stream counts too, also when it holds no value (only whitespace or comments): a stream reader can't know that no value follows, and must bound what it holds while it waits. So a stream of any length can be read whose values each stay within the limit, while the same text given whole is `text-too-long` when all of it is over the limit.
+
 <!-- rule: limits.value.before-syntax -->
-A stream reader counts a value's characters before it parses the value, so a value that is over the limit and also has a syntax error is `value-too-long` there, while parsing the whole text reports the syntax error.
-<!-- rule: limits.value.syntax-error-first -->
-To count before parsing, a reader finds the next top-level comma by scanning the text, past strings, byte strings, comments and brackets. Where that scan has no single answer, because before the limit is reached a string, byte string or comment isn't closed as the grammar says (a raw line break in a `"…"` string) or a bracket doesn't match, a stream reader may report either error: `value-too-long` or the syntax error. Any other syntax error, such as `,,` in `[1,,2,3,4]` with a limit of 5, is behind the counting: `value-too-long`.
+<!-- rule: limits.value.before-invalid-byte -->
+**Before parsing.** Characters are counted before the text or the item is parsed, so one that is over the limit and also has a syntax error is `text-too-long`: `[1,,2,3,4]` with a limit of 5. In a stream that holds as far as the item goes, and an item can end early (§6): with a limit of 5, `[1}xxxx` is `unexpected-closer`, since only two characters stand before the place where its item ends.
+An invalid byte is `invalid-utf8`, unless more characters than the limit allows stand before it: with a limit of 5, `12345` followed by the byte FF is `invalid-utf8`, and `123456` followed by it is `text-too-long`. This holds for a text given whole and for an item of a stream alike.
+
+<!-- rule: limits.enforce.when-built -->
+**Values built in code** meet the limits when they are built, as parsed values meet them when they are read: the constructors (§11) check each number on its normalized literal (`number-too-long`, `exponent-too-large`), the depth, which each container records (one more than its deepest part, counted as §7.3 counts it), and the length (below). Encoders with a schema check the same, with their own limits (§9.8, §15). A part keeps the limits it was built with: a container built from a part made with larger limits counts the part's depth and length, and checks nothing else about it again.
+
+<!-- rule: limits.built.counting -->
+**Length.** A value built in code can hold the same part in several places (a value whose arrays share an element, a DAG): it is small in memory, and written out it can be exponentially larger, since each place writes the part again. So a value is measured as it is written out. Its *length* is the number of characters of its canonical form (§12), plus 2, for the comma and the line break that may follow it in a file. So `[1,2]` has length 7, and `None` has length 6.
+<!-- rule: limits.built.when-built -->
+The length is checked when a value is built, never when it is used. Building any value whose length is over the text limit, a string, a number and a tag without a payload included, fails with `text-too-long`, at the constructor that builds it (§11): with *x*<sub>0</sub> = [] and *x*<sub>*n*+1</sub> = [*x*<sub>*n*</sub>, *x*<sub>*n*</sub>], whose length more than doubles at each step, the first array over the limit is refused where it is built. The canonical form of a container is that of its parts and of its own keys, brackets and commas, so the check costs one addition per part. A binding records the length of a container when it is built, or works it out once when it is first needed (for a parsed value put into a container); it MAY stop counting above the limit. Every binding applies this limit, also one whose values can't share parts, so that a program builds the same values in every language. The limit applies to each top-level value on its own.
+<!-- rule: limits.built.other-limits -->
+A binding MUST let a program build values with other limits than the default ones (an argument of the constructors, a builder made with limits), so that a program can build a document larger than the default when its readers accept one.
+<!-- rule: limits.built.parsed -->
+Parsing measures the text it reads, not the length of the values. A parsed value put into a container built in code counts with its length like any other part.
+<!-- rule: limits.built.schema-place -->
+Encoding with a schema (§15) builds a value from the program's objects, which can share parts, and measures it the same way: `text-too-long` raised there is at `$`, the value given (`$[i]` for the i-th item of a stream encoded). Decoding takes a value that exists, and never raises it. Encoders take the limit as an option, like the other limits.
+
+<!-- rule: limits.built.read-back -->
+**Reading back.** A value that exists is never refused by a writer (§11), except in the pretty layout, for the length of the text (below). The canonical form and the minimised layout of a value built in code, written as a document or in a stream, are read back by every reader with the limits that it and all its parts were built with: by a reader with the default limits, for a value built with the defaults from parts built with them. (A part built or parsed with larger limits may hold a longer number, or nest deeper, than the reader takes.) The compact and pretty layouts add whitespace, which counts: a long value written in compact may need a reader with a larger text limit, and in pretty it is refused when its text is over the writer's own limit (§11, "Sizes"). A parsed value may be written longer than the text it was read from, at most 8 times (a raw U+2028 is written `\u{2028}`), and may then need one too.
+
+### 7.3 Nesting
 
 <!-- rule: limits.depth.counting -->
 <!-- rule: limits.depth.values-in-code -->
 Nesting depth is counted on the text as written, since it is checked while parsing: each record, array and parenthesized payload `Tag( … )` is one level, and so is a record payload written without parentheses, `Tag { … }`. A value outside any of them, like `1`, is at depth 0. So `Some(1)`, `[1]` and `Some { a: 1 }` need depth 1, while `Some({ a: 1 })`, `Some([])` and `A(B(1))` need 2, although `Some({ a: 1 })` and `Some { a: 1 }` are the same value. Where the depth of a value built in code is checked (its constructors, §11; encoding and checking with a schema, §9.8, §15; the JSON readers, §16), a record payload counts as one level, the shorter spelling, which is also the one the canonical form uses (§12), and an empty record, array or payload counts as a level as in parsing, so a value built in code and the same value parsed have the same depth.
-
-<!-- rule: limits.enforce.when-built -->
-**Values built in code** meet the limits when they are built, as parsed values meet them when they are read: the constructors (§11) check the length of each string, key and tag, each number on its normalized literal (`number-too-long`, `exponent-too-large`), the depth, which each container records next to its size (one more than its deepest part, counted as above), and the size (below), with the default limits. Encoders with a schema check the same, with their own limits (§9.8, §15). So a value that exists is within the limits it was built with: writing it never fails (§11), and a reader with those limits reads the text back, a reader with the default limits for every value built by constructors. A part keeps the limits it was built with: a container built from a part parsed with larger limits counts the part's depth and size, and doesn't check its lengths again.
-
-<!-- rule: limits.nodes.default -->
-<!-- rule: limits.nodes.counting -->
-**Size.** A value built in code can hold the same part in several places (a value whose arrays share an element, a DAG): it is small in memory, and written out it can be exponentially larger, since each place writes the part again. So the *size* of a value counts the values it is written as: the value itself and every element, field value and argument inside it, at any depth, each as often as it is written. So `T { a: 1 }` has size 3 (the variant, its record payload and `1`; keys are not values), and so do `T(1, 2)` and `[[1]]`. The limit applies to each top-level value on its own.
-<!-- rule: limits.nodes.when-built -->
-The limit is checked when a value is built, never when it is used. Building a container in code whose size is over the limit fails with `too-many-nodes`, at the constructor that builds it (§11): with *x*<sub>0</sub> = [] and *x*<sub>*n*+1</sub> = [*x*<sub>*n*</sub>, *x*<sub>*n*</sub>], whose size more than doubles at each step, the first array over the limit is refused where it is built. A binding whose values can share parts records each container's size when the container is built, one plus its parts' sizes, so the check costs one addition per part; it MAY stop counting above the limit. A value that exists is within the limit, and the writers (§11), the canonical form, hashing, equality and order (§12) neither count nor check it, nor any other limit. A binding whose values can't share parts (each part owned by one value, as in Rust) needs no count: such a value is as large in memory as it is written out.
-<!-- rule: limits.nodes.parsed -->
-Parsing doesn't apply this limit: a parsed value shares no parts, its size is less than the number of characters of its text, and writing it is linear in that text. A container built in code from parsed parts counts their sizes like any other.
-<!-- rule: limits.nodes.schema-place -->
-Encoding with a schema (§15) builds a value from the program's objects, which can share parts, and counts its size the same way: `too-many-nodes` raised there is at `$`, the value given (`$[i]` for the i-th item of a stream encoded). Decoding takes a value that exists, and never raises it. Encoders take the limit as an option, like the other limits; constructors apply the default limits (above).
 
 <!-- rule: limits.depth.binding-maximum -->
 <!-- rule: limits.depth.reject-unsupported -->
@@ -298,14 +352,12 @@ It SHOULD also document the stack it needs at that maximum, so that an applicati
 <!-- rule: limits.depth.small-stack-tested -->
 A binding SHOULD test every path that recurses per level (parsing, the writers, decoding and encoding with a schema, the JSON readers, whose self-describing form nests up to 4·*d*+2 levels for depth *d*, §16.2) at its maximum supported depth on a thread with a small stack, 512 KiB, where its platform has threads (a secondary thread's default on macOS), and lower its maximum to what fits if that fails. A binding on a platform whose stacks grow (Go's goroutines) needs no such test. This holds for optimised (release) builds, the ones applications run: a debug build uses several times the stack per level, and need not reach the maximum on a small stack. Where a library can't set the size of the stack it runs on (JavaScript engines), the small stack this asks for is the runtime's default one.
 <!-- rule: limits.depth.host-hooks -->
-The host language's own hooks on a value, at the deepest depth the binding supports, SHOULD NOT overflow the stack either: freeing it (a destructor, reference counting), printing it for debugging (`Debug`, `toString`, `description`, `repr`) and the language's hash and equality hooks. A binding whose language does these recursively by default tests them at that depth, as the paths above, or gives its value types non-recursive ones, or bounds them: debug output MAY be cut off at some depth, and a hash hook MAY look only at the first levels, as long as equal values hash alike. A value built in code is no deeper than the default depth limit (above); a parsed value is no deeper than its parser's limit, which is at most the binding's supported depth.
+The host language's own hooks on a value, at the deepest depth the binding supports, SHOULD NOT overflow the stack either: freeing it (a destructor, reference counting), printing it for debugging (`Debug`, `toString`, `description`, `repr`) and the language's hash and equality hooks. A binding whose language does these recursively by default tests them at that depth, as the paths above, or gives its value types non-recursive ones, or bounds them: debug output MAY be cut off at some depth, and a hash hook MAY look only at the first levels, as long as equal values hash alike. A value is no deeper than the depth limit it was built or parsed with, which is at most the binding's supported depth.
+
+### 7.4 Portability
 
 <!-- rule: limits.portability.defaults -->
-**Portability.** A document within the default limits is read the same by every conforming implementation. One that needs higher limits is portable only to readers that are configured, and able, to accept it: a reader may be set to lower limits, and a binding's supported depth (above) may be lower than the depth a document needs.
-
-<!-- rule: limits.time.linear -->
-<!-- rule: limits.duplicate-keys.unpredictable -->
-Parsing time MUST be linear in the input size for any input within the limits, also for input crafted against the implementation, with one allowance: duplicate keys (§1) MAY be found with a sorted structure in O(n log n). Otherwise they are found with a method that is linear in the worst case, whatever the keys, such as a trie over the keys' code points (the Lean reference parser uses one), or with a hash table whose hash an attacker can't predict (seeded at random per process, as SipHash in Rust, Python and JavaScript engines are); never with a list scan or a hash with a fixed seed, which crafted keys turn quadratic.
+A document within the default limits is read the same by every conforming implementation, and a schema that one loads, all load (§14): what is valid never depends on a bound that a binding chooses. A document that needs higher limits is portable only to readers that are configured, and able, to accept it: a reader may be set to lower limits, and a binding's supported depth (§7.3) may be lower than the depth a document needs.
 
 ## 8. Error positions
 
@@ -317,7 +369,7 @@ Parsing time MUST be linear in the input size for any input within the limits, a
 Errors report a 1-based line and column. Columns count **Unicode code points**, so a character outside the Basic Multilingual Plane, such as an emoji, is one column. A byte order mark at the start is a character too: the first character after it is in column 2. A line ends at a line feed; a carriage return before it belongs to that line break, and no other character (not U+2028 or U+2029) starts a new line. Every error also has a code that names the mistake, the same in every implementation (§17).
 
 <!-- rule: positions.error.in-strings -->
-An error inside a string is at the character that is wrong, in a block string too: a control or bidi character, or a bad escape, at that character; a content line indented less than the closing `"""` at the start of that line; text before the closing `"""` on its line at the closing `"""`. Only an error about the string as a whole is at its opening quotes: one that isn't closed, or is longer than the string limit (§7). A byte string's opening is its `x`: every error about the whole literal is there, `unterminated-bytes` and `string-too-long` alike.
+An error inside a string is at the character that is wrong, in a block string too: a control or bidi character, or a bad escape, at that character; a content line indented less than the closing `"""` at the start of that line; text before the closing `"""` on its line at the closing `"""`. Only an error about the string as a whole is at its opening quotes: one that isn't closed. A byte string's opening is its `x`: `unterminated-bytes` is there.
 
 <!-- rule: positions.error.normative -->
 <!-- rule: positions.error.catalogue -->
@@ -326,10 +378,10 @@ An error inside a string is at the character that is wrong, in a block string to
 - An error about a character or token is at its first character: a control or bidi character, a lone carriage return, a stray `/`, a character that can't be in a byte string, a word such as `null`, a key or tag, an empty payload's `(`, a closing bracket that doesn't fit, a payload on a later line at its `(` or `{`. An escape is at its backslash. Every number error (`invalid-number`, `number-too-long`, `exponent-too-large`) is at the literal's first character, a sign or a leading `.` included. A literal that breaks more than one of these rules (a thousand digits followed by a letter) may be reported with any of their codes; the conformance suite has no such input.
 - An error about something that isn't closed is at its opening: `unclosed-bracket` at the bracket, `unterminated-string` and `unterminated-block-string` at the opening quote, `unterminated-bytes` at the `x`, `unterminated-comment` at the outermost `/*`.
 - An error about something missing is at what stands in its place: `missing-comma`, `missing-colon`, `expected-value` and `expected-key` at the next token, or at the end of the input. `bytes-odd-digits` is at the lone hex digit.
-- `nesting-too-deep` is at the opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`. The length limits are at the start of the string, key or tag (above).
+- `nesting-too-deep` is at the opening bracket of the first level too deep: the `(` of `Tag(`, the `{` of `Tag {`.
 - `duplicate-key` is at the second key, as soon as the key is read, before its colon and its value: `{ a: 1, a: "\q" }` is `duplicate-key`, not `invalid-escape`. JSON is read the same way (§16).
 - `not-one-value` is at the end of the input.
-- In a stream reader, `value-too-long` is at the start of the value's text (the character after the previous top-level comma, or the start of the stream), and `stream-truncated` at the end of the stream.
+- `text-too-long` is at the first character counted: the start of a text given whole, or of a value's text in a stream reader (the character after the previous top-level comma, or the start of the stream), §7.2. `stream-truncated` is at the end of the stream.
 - An error in JSON text (§16) is at `$`, with the line and column of its place in the text, found as in haus text: a duplicate member name at the second name, a number at its first character, an unterminated string at its opening quote, an escape at its backslash, a syntax error at the token found or at the end of the text.
 - A schema file's errors (§14, §13.3) and rule-file errors ([`rules.md`](rules.md) §8) SHOULD point at what they are about: a name, parameter, field, tag, rule clause or attribute (a second one at the second), a definition as a whole at its `type`, a module at its `import`. Their error codes are normative; their line and column places are permanently informative (and so is the catalogue's column for them), so checker improvements need not break conformance. Warnings about schema files (§14) are not affected: the conformance suite pins their places.
 - The errors of the package layer ([`packages.md`](packages.md): the packages given to a build, a manifest's fields beyond `name` and `version`, a package's version, and codecs) have informative places too, as long as that document is a draft (§10).
@@ -338,7 +390,7 @@ An error inside a string is at the character that is wrong, in a block string to
 **Invalid UTF-8** has an informative place: bytes that aren't UTF-8 are no character to point at. An implementation SHOULD give the line and column of the first byte of the maximal ill-formed subsequence (Unicode §3.9), counting the characters before it as for any other place, and of an unpaired surrogate in a host string, the surrogate (§4); it MAY give none. The conformance suites and the fuzzer compare its code only.
 
 <!-- rule: positions.error.one-of-several -->
-When an input has several mistakes, which is reported is not fixed (§17), except where this specification says which comes first: invalid UTF-8 (§4), a block string's (§4), a comment's (§4) and a duplicate key (above).
+When an input has several mistakes, which is reported is not fixed (§17), except where this specification says which comes first: invalid UTF-8 (§4), the text limit (§7.2), the items of a stream (§6), a block string's (§4), a comment's (§4) and a duplicate key (above).
 
 ## 9. Security considerations
 
@@ -351,7 +403,15 @@ When an input has several mistakes, which is reported is not fixed (§17), excep
    <!-- rule: security.errors.escape-not-cut -->
    <!-- rule: security.errors.version-quoted-if-valid -->
    <!-- rule: security.packages.declared-places -->
-2. **No references, includes or remote schemas.** The format has no anchors, references, includes or imports, and parsing never touches the network or the file system. Schemas belong to the reader. Schema imports (§13.3) are resolved when a schema is built, from the packages the application gives the build, never while parsing. A package is data: implementations read only its `package.haus` and `schema.haus`, which are never symbolic links, and its schema imports packages, never files (§13.3). So a package can't make a build read other files, and errors never show the content of a file they refused to read. Text that an error message quotes from its input (a token, a key, a tag, a name, a version) is escaped (control and bidirectional characters, and U+2028 and U+2029) and at most 40 characters long as shown, after escaping, a cut marked with `…` within those 40; an escape that would cross the cut is left out whole, never split; bytes that aren't UTF-8 (a tag built in code, in a binding whose strings are bytes, §11) are shown as U+FFFD, never raw. This holds for every message: of the data parser, the schema reader and checker, the decoders, the JSON readers and package resolution alike, whatever the input (data, a schema file, a manifest). A version quoted from a file is quoted only if it is a valid version. A build is never searched for packages: it uses only those given to it (the official packages built into a binding, packages given as values in code, and directories given explicitly), never ones found in a project, in global locations or over the network, so a package planted in a shared folder is never used ([`packages.md`](packages.md)). Relative imports stay inside the build's root directory and follow no symbolic links (§13.3), every file read is a regular file checked on its open handle, and messages about files SHOULD show paths relative to the root, never absolute ones.
+2. **No references, includes or remote schemas.** The format has no anchors, references, includes or imports, and parsing never touches the network or the file system. Schemas belong to the reader. Schema imports (§13.3) are resolved when a schema is built, from the packages the application gives the build, never while parsing. A package is data: implementations read only its `package.haus` and `schema.haus`, which are never symbolic links, and its schema imports packages, never files (§13.3). So a package can't make a build read other files, and errors never show the content of a file they refused to read. Text that an error message quotes from its input (a token, a key, a tag, a name, a version) is escaped (control and bidirectional characters, and U+2028 and U+2029) and at most 40 characters long as shown, after escaping, a cut marked with `…` within those 40; an escape that would cross the cut is left out whole, never split; bytes that aren't UTF-8 (a tag built in code, in a binding whose strings are bytes, §11) are shown as U+FFFD, never raw. A path at the end of a message is cut key by key: each key at 40 characters (§15). Two kinds of text have limits of their own. The texts that a schema's author wrote to be shown (a rule's `by` and `otherwise`, the advice of `@deprecated`) have at most 512 characters and none that needs escaping, which is checked when the schema is loaded ([`rules.md`](rules.md) §4.1, §14), so a message shows them whole. The module of an import and the path of a file are shown at up to 256 characters, escaped, and cut in the same way beyond that. This holds for every message: of the data parser, the schema reader and checker, the decoders, the JSON readers and package resolution alike, whatever the input (data, a schema file, a manifest). A version quoted from a file is quoted only if it is a valid version. A build is never searched for packages: it uses only those given to it (the official packages built into a binding, packages given as values in code, and directories given explicitly), never ones found in a project, in global locations or over the network, so a package planted in a shared folder is never used ([`packages.md`](packages.md)). Relative imports stay inside the build's root directory and follow no symbolic links (§13.3), every file read is a regular file checked on its open handle, and messages about files SHOULD show paths relative to the root, never absolute ones.
+   <!-- rule: security.errors.bounded-size -->
+   <!-- rule: security.errors.bounded-number -->
+   **Every diagnostic has a bounded size,** whatever the input: an error, a hint and a warning alike, in every form a binding gives them. No part that is shown grows with the input: a text quoted from it is cut as above, also a key in a path (§15) and the name or the arguments of a type; a source line is shown through a window (§14); and a path has one step per level of nesting. The one part that isn't cut is the `path` of the one error that ends a decode or an encode (§17), which has its keys whole, so that a program finds the place; the issues of a check, of which there can be many, have it cut (§14). Work on a quoted text is bounded too: it is escaped only as far as it is shown.
+   <!-- rule: security.errors.suggestions -->
+   A suggestion ("did you mean `price`?") compares the name found with the names the type lists. Only names of at most 64 characters are compared, and at most 100 of them: for a longer name found, and for a type that lists more than 100 names, none is made.
+   Their number is bounded: 200 errors and 200 hints of a check, and 200 warnings about a schema (§14).
+   <!-- rule: security.errors.no-work-past-cap -->
+   Past a cap nothing is computed for one but that it is there: no suggestion, no quoted text and no path.
    <!-- rule: security.limits.while-parsing -->
 3. **Enforce limits while parsing** (§7), not afterwards.
    <!-- rule: security.keys.data-only -->
@@ -362,28 +422,28 @@ When an input has several mistakes, which is reported is not fixed (§17), excep
 6. **Fail on the first error.** Parsers MUST NOT guess or repair invalid input. Two parsers that "repair" differently disagree about what a document says.
    <!-- rule: security.signatures.bytes-or-canonical -->
 7. **Signatures.** Either sign the exact bytes and transport them unchanged, as JWS and COSE do, or sign the canonical form (§12), so that equal values verify whatever their layout.
-8. **Decoding with a schema is linear in the input,** whatever the schema. Implementations MUST:
+8. **Decoding with a schema is linear in the input** (§7.1), with a constant that this specification fixes and no schema can raise (§15). Implementations MUST:
    <!-- rule: security.decode.tag-lookup -->
    - choose a variant's case by looking up its tag, never by trying cases in turn and backtracking. A union of members that the value's tag or kind can't tell apart MUST NOT be allowed in a recursive schema;
      <!-- rule: security.decode.depth-limit -->
    - limit the nesting depth while decoding and encoding (default 256, as in §7), including for values built in code rather than parsed;
      <!-- rule: security.decode.work-budget -->
-   - limit the total work of one decode to a constant times the number of values in the input (a *work budget*; TypeScript uses 16 steps per value, plus 1024). The budget ends any schema mistake, such as a combinator that decodes a value twice, before it can grow with the input.
+   - meter the work of each decode: count the steps of §15 ("The cost of decoding") as they are taken, and stop with `step-budget` when they pass 101 for each value and 65 for each character of the input. No schema that loads needs more (§14), so this error means a mistake in the binding, or in a decoder the application composed (one that decodes a value twice), caught before it grows with the input.
      <!-- rule: security.decode.work-step -->
-     A *step* is one value of the input visited, counted once at its own level, whatever type decodes it: an alias, a chain of aliases and a reference to a named type add no step (20 aliases of `Int` cost one step per value), and a value decoded twice counts twice. A decoder that visits each value a bounded number of times by construction (the bound fixed when the schema is loaded) meets the budget without counting steps;
+     A decoder MAY add steps in blocks (all operations of a rule at once), and MAY allow a decode a fixed number of steps more, at most 1024. It MAY count the values and characters of the input before it decodes, or as it first meets them, and MAY count the bytes of their UTF-8 in place of characters, if it does so both in the steps and in what it allows. A value decoded twice counts its steps twice, and itself once;
      <!-- rule: security.encode.cycles-and-work -->
-   - when encoding, detect values that contain themselves, and limit the total work, since objects shared many times (a DAG) expand when written out (the node limit of §7);
+   - when encoding, detect values that contain themselves, and limit the total work, since objects shared many times (a DAG) expand when written out (the length of §7.2);
      <!-- rule: security.encode.unknown-limits -->
    - check a raw value kept for an unknown variant (item 5) with the same limits before writing it again;
      <!-- rule: security.errors.constant-time -->
-   - build error messages in constant time: no printing of whole schemas or values.
+   - build error messages in constant time: no printing of whole schemas, types or values (item 2).
    <!-- rule: security.recursion.explicit -->
    <!-- rule: security.recursion.guarded -->
    <!-- rule: security.recursion.depth-only -->
    <!-- rule: security.recursion.smaller-limit -->
 9. **Recursive types** (a type that contains itself, like a tree) are allowed but MUST be explicit (e.g. `h.Recursive`). Every cycle MUST pass through a record field, array element or variant payload, so that each level of recursion consumes a level of input. A schema that applies itself to the same value again MUST fail. By default, recursive values are limited only by the nesting depth of §7 (256), so every binding accepts the same values; bindings MAY let applications set a smaller limit for a recursive type.
    <!-- rule: security.schemas.expansive-cycle -->
-10. **Schemas are declarative.** The schema language describes structure: records, arrays, variants, prelude types and recursion, and rules about values in a language without loops (below). Generic types MUST NOT grow without bound through their references (the *expansive-cycle* rule of .NET generics): draw a graph with one node per type parameter of every definition, and for each reference `B t₁ … tₙ` in the body of a definition `A`, an edge from each parameter `a` of `A` that occurs in `tᵢ` to the i-th parameter of `B`, marked *expanding* when `tᵢ` isn't `a` itself (`a` sits inside `Pair a a`, `Array a`, `{ x: a }`, …). A schema in which an expanding edge lies on a cycle of this graph is invalid (`growing-recursion`), and every other schema has finitely many instances. So `type List a = < Nil | Cons a (List a) >`, `Tree a` with `type Forest a = Array (Tree a)`, `type Swap a b = < S (Swap b a) | E >` and `type Node a = { value: a, meta: Meta }` with `type Meta = { history: Node String }` are fine, while `type T a = < X (T (Pair a a)) >` and `type A a = < X (B (P a a)) >` with `type B a = < Y (A (P a a)) >` are not: their instances double in size at every step. There are no type-level functions, references between values, or user code in schemas. Rules about values are those of built-in types and those that schema files write in the rule language (§13.1, [`rules.md`](rules.md)), which has no loops or recursion, and whose every size is bounded when the schema is loaded: they run in linear time. Checking a value against a schema then always terminates in linear time; anything more belongs in application code, where the work budget (item 8) still applies.
+10. **Schemas are declarative.** The schema language describes structure: records, arrays, variants, prelude types and recursion, and rules about values in a language without loops (below). Generic types MUST NOT grow without bound through their references (the *expansive-cycle* rule of .NET generics): draw a graph with one node per type parameter of every definition, and for each reference `B t₁ … tₙ` in the body of a definition `A`, an edge from each parameter `a` of `A` that occurs in `tᵢ` to the i-th parameter of `B`, marked *expanding* when `tᵢ` isn't `a` itself (`a` sits inside `Pair a a`, `Array a`, `{ x: a }`, …). A schema in which an expanding edge lies on a cycle of this graph is invalid (`growing-recursion`), and every other schema has finitely many instances. (Finitely many can still be a great many; the load cost of §14 bounds the number.) So `type List a = < Nil | Cons a (List a) >`, `Tree a` with `type Forest a = Array (Tree a)`, `type Swap a b = < S (Swap b a) | E >` and `type Node a = { value: a, meta: Meta }` with `type Meta = { history: Node String }` are fine, while `type T a = < X (T (Pair a a)) >` and `type A a = < X (B (P a a)) >` with `type B a = < Y (A (P a a)) >` are not: their instances double in size at every step. There are no type-level functions, references between values, or user code in schemas. Rules about values are those of built-in types and those that schema files write in the rule language (§13.1, [`rules.md`](rules.md)), which has no loops or recursion, and whose cost is computed when the schema is loaded and kept under fixed limits: they run in linear time. Loading a schema takes work in proportion to its text and its load cost, which is bounded too (§14). So checking a value against a schema always terminates in linear time, and a schema is data, safe to load from anyone; anything more belongs in application code, where the meter (item 8) still applies.
     <!-- rule: security.hash.hides-nothing -->
 11. **A hash hides nothing.** `hash` and `hashAll` (§12) are unkeyed: anyone who can guess a document's content can compute its hash and confirm the guess. A value with little entropy (a short password, a PIN, an email address, an amount) inside an otherwise predictable document is exposed by publishing the document's hash, whether or not a schema marks it `Secret` (§15), since the hash doesn't depend on a schema. Don't publish hashes or signatures of documents with private content on their own; use a keyed hash (HMAC) or keep the hash as private as the data.
     <!-- rule: security.calls.independent -->
@@ -398,7 +458,7 @@ This specification is versioned. Versions 0.x are drafts, in which anything may 
   <!-- rule: versions.patch.wording -->
 - A **patch version** (1.0.1, …) only clarifies wording. Nothing it changes changes behaviour.
   <!-- rule: versions.growth.no-breaking -->
-- There is **no breaking version**. A later version may make invalid text valid, through new syntax or new schema constructs. It never makes valid text invalid, never changes what valid text means, never changes what an existing schema accepts or what it decodes to, and never changes the canonical form or the hash of a value. Default limits (§7) may only grow. The rules of built-in types (§13.1) never change once published. The compact and minimised layouts (§11) never change; the pretty layout may change in a minor version, as only people read it.
+- There is **no breaking version**. A later version may make invalid text valid, through new syntax or new schema constructs. It never makes valid text invalid, never changes what valid text means, never changes what an existing schema accepts or what it decodes to, and never changes the canonical form or the hash of a value. Default limits (§7) and the fixed limits of schemas (§14, [`rules.md`](rules.md) §7) may only grow. What something counts against a limit (an entry, a node, an operation, a step) may only fall, so a schema that loads goes on loading. The rules of built-in types (§13.1) never change once published. The compact and minimised layouts (§11) never change; the pretty layout may change in a minor version, as only people read it.
   <!-- rule: versions.growth.new-syntax-error -->
 - **New syntax MUST be a syntax error in every earlier version,** so an old parser fails loudly instead of misreading newer data.
   <!-- rule: versions.growth.prelude-fixed -->
@@ -424,6 +484,19 @@ Parsers and schema-file loaders MUST report a file starting with `#haus` (after 
 
 Schema packages are versioned separately, with the rules of §13.3.
 
+### Changes from draft 0.1
+
+*(Informative; this section goes when 1.0 is released.)* The limits of §7, §13.3, §14 and [`rules.md`](rules.md) §7 are new, or replace others. What was valid under draft 0.1 and no longer is, with the default limits:
+
+- **Data:** a text given whole of more than 16 Mi characters, also one that a formatter or the pretty layout would write; a value of a stream, or one built in code, between 16 Mi and 64 Mi; a JSON text or a line of JSON Lines of more than 16 Mi. (A larger limit can be set for each.) An `indent` above 16.
+- **Schemas:** `Secret`s directly around each other more than 4 deep, through names too; a load cost over the budget, such as a chain of more than about 1,000 records that each spread the one before; more than 16 MiB of schema text in one build, or imports beside more than 1,048,576 directory entries; a `@deprecated` text of more than 512 characters, or with a control or bidirectional character.
+- **Rules:** more than 32 operations of a tag clause or 96 of a case clause for one value, where a set counts the logarithm of its elements; more than 64 steps for one character, such as more than 32 `is` on one string, or a pattern that keeps more than 32 positions live (`c* "a" c*31`).
+- **Packages:** a package given by its directory whose `package.json` has another version is always an error.
+- **Behaviour:** a stream reader reports errors item by item (§6); long keys are cut in the path that a message shows (§15); checks stop at 200 errors, and report at most 200 hints and 200 warnings.
+- **Codes:** `text-too-long` replaces `value-too-long`, `string-too-long`, `key-too-long`, `tag-too-long` and `too-many-nodes`; `schema-too-large` is new and replaces `rule-too-large` for the load budget, and `growing-recursion` and `type-too-deep` for schemas that are only too big.
+
+Gone are the limits on strings, keys and tags, on the number of instances, on expanded types, and on the positions, counts, captures, condition nodes, functions' parameters, character-set runs and examples of rules: what they were for is now counted as cost.
+
 ## 11. Standard format
 
 <!-- rule: format.layouts.exact -->
@@ -447,10 +520,14 @@ codes of §17 name mistakes in documents, so none applies), and MUST NOT read 0
 as "use the default": an API that needs a way to leave an option unset uses a
 separate value for it (an absent option, not 0). Compact and minimised don't use
 them; an API may accept them there and ignore them.
+<!-- rule: format.options.indent-max -->
+The indent is at most 16: a formatter MUST reject a larger one in the same way.
+The width has no maximum.
 <!-- rule: format.options.checked-when-made -->
 A writer of values (below, "Values built in code") checks its options when they
 are made, not when it writes: whatever makes the options rejects a negative
-indent or width, so that writing a value can't fail on them.
+indent or width and an indent above 16, so that writing a value can't fail on
+them.
 
 <!-- rule: format.pretty.keeps-comments -->
 <!-- rule: format.compact.drops-comments -->
@@ -463,6 +540,13 @@ indent or width, so that writing a value can't fail on them.
 
 <!-- rule: format.layouts.same-values -->
 The canonical form (§12) is the fourth way to write values; it sorts keys and normalizes spellings, for hashing. All four forms of the same values have the same hash (§12), as they parse to the same values.
+
+<!-- rule: format.layouts.sizes -->
+**Sizes.** Written from a value built in code, the minimised layout is as long as the canonical form, and compact is less than twice as long, plus the line breaks and commas between items. Pretty indents each line by *indent* × its depth, so a value nested *d* deep can take about *indent* × *d* / 2 times the characters of the minimised layout: 256 times at the default indent and depth limit.
+<!-- rule: format.layouts.output-limit -->
+So formatted text has a limit. A formatter, in every layout, and a writer of values in the pretty layout fail with `text-too-long` when their result would be longer than the text limit (§7.2), as no reader with that limit could read it back. A result of exactly the limit is written. The limit is counted as in reading: every character of the whole result, or, when the file is formatted as a stream (below), those of each item, from the previous top-level comma to the next. The caller sets it, as for reading.
+<!-- rule: format.layouts.output-limit-sink -->
+A form that writes to a sink (§7.1) stops there: it has then written the items before, and at most as many characters of this item, or of the whole result, as the limit allows. The error is at `$`, or at `$[i]` for the i-th item of a stream.
 
 <!-- rule: format.empty.file -->
 **Empty files.** A file with no values and no comments (empty, or only whitespace) is written as empty text in every layout, without a line break. So is a file with only comments in compact and minimised, which drop them.
@@ -607,10 +691,10 @@ Person{name:"Jane Smith",age:28,type:Designer},
 - Encoders MAY offer minimised for the wire and storage; compact stays their default.
 
 <!-- rule: format.values.built-in-code -->
-**Values built in code.** A binding's value type holds haus values (§1) and nothing else. Building a value is the one step that can fail: parsing, reading JSON (§16), encoding with a schema (§15), and the constructors a binding offers for values built in code. Once a value exists, writing it in any layout or as self-describing JSON (§16.2), its canonical form, hash, equality and order (§12) are total: they give a result for every value, and have no errors but the safety net below.
+**Values built in code.** A binding's value type holds haus values (§1) and nothing else. Building a value is the one step that can fail: parsing, reading JSON (§16), encoding with a schema (§15), and the constructors a binding offers for values built in code. Once a value exists, writing it in any layout or as self-describing JSON (§16.2), its canonical form, hash, equality and order (§12) are total: they give a result for every value, and have no errors but the safety net below, the errors of the sink they write to, a result too long for one string of the host (§7.1), and, in the pretty layout, a text over the limit ("Sizes" above).
 <!-- rule: format.values.check-when-built -->
 <!-- rule: format.values.place-informative -->
-Constructors check what they are given, when the value is built, so that a mistake is reported where it is made, with the code of the mistake, and apply the default limits of §7. Where a constructor reports it, and the place it names, is informative:
+Constructors check what they are given, when the value is built, so that a mistake is reported where it is made, with the code of the mistake, and apply the default limits of §7 or those the program gives them (§7.2). Where a constructor reports it, and the place it names, is informative:
 
 - a tag that doesn't match `[A-Z][A-Za-z0-9_]*` (§4): `invalid-tag`. The tag rule is checked first, so a tag that also has no UTF-8 form is one of them: a tag with an unpaired surrogate (`\uD800` in a JavaScript string), or, in a binding whose strings are bytes, one that isn't valid UTF-8, is `invalid-tag`, not `cannot-encode`;
 - a number whose text isn't a number literal (`01`, `NaN`, empty): `invalid-number`. A literal in another spelling (`1E+05`, `0xFF`) is a number: the constructor normalizes it as the parser does (`1e5`, `255`). A number beyond the number limits is a number too, and is refused for its length (below);
@@ -618,26 +702,28 @@ Constructors check what they are given, when the value is built, so that a mista
   <!-- rule: format.values.bytes-strings-utf8 -->
 - a string or key with an unpaired surrogate, which has no UTF-8 form (§4), or, in a binding whose strings are bytes, one that isn't valid UTF-8; or something that is no haus value at all (an object of another type where a value or a number is expected): `cannot-encode`;
   <!-- rule: format.values.limits-when-built -->
-- anything beyond the default limits of §7, with the limit's code: a string or byte string longer than the string limit, `string-too-long`; a key, `key-too-long`; a tag, `tag-too-long`; a number beyond the number limits, `number-too-long` or `exponent-too-large`; a container nested deeper than the depth limit, counted as §7 counts values built in code, `nesting-too-deep`;
-  <!-- rule: format.values.node-limit -->
-- a container whose size, counted as §7 counts it, is over the node limit: `too-many-nodes`.
+- anything beyond the limits of §7, with the limit's code: a number beyond the number limits, `number-too-long` or `exponent-too-large`; a container nested deeper than the depth limit, counted as §7.3 counts values built in code, `nesting-too-deep`;
+  <!-- rule: format.values.length-limit -->
+- any value whose length, counted as §7.2 counts it, is over the text limit, a number and a tag without a payload included: `text-too-long`.
 
 <!-- rule: format.values.number-limits-written -->
-The number limits are measured on the literal as it is written, the normalized form (§2), not on the text the number was built from: 600 digits written with a `_` between each two are more than 1000 characters and a number within the limit, while `0x` followed by 840 `f`s is `number-too-long`, its decimal form having more than 1000 digits. A number that breaks both limits, and any value with several mistakes, may fail with any of their codes (§17).
+The number limits are measured on the literal as it is written, the normalized form (§2), not on the text the number was built from (parsers and decoders measure the literal as they read it, §7): 600 digits written with a `_` between each two are more than 1000 characters and a number within the limit, while `0x` followed by 840 `f`s is `number-too-long`, its decimal form having more than 1000 digits.
+<!-- rule: format.values.hex-refused-early -->
+A hex or binary literal whose decimal form is certain to be over the limit is refused by its number of digits, before it is converted (§7.1). *h* hex digits after leading zeros stand for at least 16<sup>*h*−1</sup>, *b* binary digits for at least 2<sup>*b*−1</sup>. With the default limits that is certain from 832 hex digits, or 3,323 binary ones, on; a shorter one is converted, and then measured. A number that breaks both limits, and any value with several mistakes, may fail with any of their codes (§17).
 
 Parsing and the JSON readers build values that are valid and within their limits as they read them, and need not check them again; encoding with a schema (§15) checks the value it builds as the constructors do, with the encoder's limits.
 
 <!-- rule: format.values.writers-total -->
-**Writers apply no limits.** A value that exists is within the limits it was built with (§7), so a writer of values writes it whole and can't fail: a reader with the same limits reads the text back, a reader with the default limits for every value built by constructors. A value parsed with larger limits is written as it is, and only readers with such limits read it (§7, "Portability"). Writers work within the binding's supported depth, as its parser does (§7): no value that exists is deeper.
+**Writers apply no limits** to the values they are given. A value that exists is within the limits it was built with (§7), so a writer of values writes it whole and can't fail, except that pretty limits the text it writes ("Sizes" above); which readers read the text back is §7.2, "Reading back". A value parsed with larger limits is written as it is, and only readers with such limits read it (§7.4). Writers work within the binding's supported depth, as its parser does (§7): no value that exists is deeper.
 <!-- rule: format.values.stream-place -->
-An error writing the i-th value of a stream (a writer of several values, such as a file or JSON Lines, §16) is at `$[i]`, counted from 0, also when the stream has one value (`$[0]`); an error writing one value is at `$`. The safety net below is the only such error.
+An error writing the i-th value of a stream (a writer of several values, such as a file or JSON Lines, §16) is at `$[i]`, counted from 0, also when the stream has one value (`$[0]`); an error writing one value is at `$`. The safety net below and the text limit of pretty are the only such errors.
 
 <!-- rule: format.values.immutable -->
 **Values don't change.** A value is never changed after it is built. A binding makes its value type immutable where its language can enforce that, and otherwise documents its values as read-only: changing a value after it is built, or making one without the constructors (a cast, a reflective write), is a programming error.
 <!-- rule: format.values.changed-after-built -->
-Where the language can't keep code from changing a value (an array or list inside it changed in place), a changed value MUST NOT make a writer, the canonical form, hashing, equality or order hang, overflow the stack or break memory safety. They count the values they visit, and stop with `value-changed` when a container contains itself or has another size than the one recorded when it was built (§7; a size counted only up to the limit is compared up to it); the message says that the value was changed after it was built. A value used as it was built never gives this error. A binding needn't check a changed value further: it MAY check it again with the constructors' codes, and what it writes for a change that keeps the size is otherwise undefined.
+Where the language can't keep code from changing a value (an array or list inside it changed in place), a changed value MUST NOT make a writer, the canonical form, hashing, equality or order hang, overflow the stack or break memory safety. They count the characters they write or walk, and stop with `value-changed` when a container contains itself or has another length than the one recorded when it was built (§7.2; a length counted only up to the limit is compared up to it); the message says that the value was changed after it was built. A value used as it was built never gives this error. A binding needn't check a changed value further: it MAY check it again with the constructors' codes, and what it writes for a change that keeps the length is otherwise undefined.
 
-**Plain-data values.** A binding whose value type is plain data, which any code can build without the constructors (a Zig tagged union), has no recorded size to compare: a value made without the constructors looks like a changed one. Its constructors check and record as above, and its writers, canonical form, hash, equality and order check every value they are given again, as the safety net, with the constructors' codes (`invalid-number`, `invalid-tag`, `duplicate-key`, `cannot-encode`) and limits: the writers every limit of §7 that a value built in code meets, the canonical form, hash, equality and order the node limit only, and no depth limit (§12). So a value that contains itself is `too-many-nodes`, and such a binding never reports `value-changed`. On a value built with its constructors, or read by its parser, these checks never fail, so for such values its writers can't fail either, as above. It documents that its values are plain data and that these functions check them.
+**Plain-data values.** A binding whose value type is plain data, which any code can build without the constructors (a Zig tagged union), has no recorded length to compare: a value made without the constructors looks like a changed one. Its constructors check and record as above, and its writers, canonical form, hash, equality and order check every value they are given again, as the safety net, with the constructors' codes (`invalid-number`, `invalid-tag`, `duplicate-key`, `cannot-encode`) and limits: the writers every limit of §7 that a value built in code meets, the canonical form, hash, equality and order the length only, and no depth limit (§12). The length they allow is 8 times the text limit they are given, since a parsed value can be written that much longer than its text (§7.2). So a value that contains itself is `text-too-long`, and such a binding never reports `value-changed`. On a value built with its constructors, or read by its parser, these checks never fail, so for such values its writers can't fail either, as above. It documents that its values are plain data and that these functions check them.
 
 <!-- rule: format.comments.refuse-pretty -->
 <!-- rule: format.comments.refuse-in-place -->
@@ -660,9 +746,9 @@ exactly, so that every binding gives the same bytes and the same hash.
 <!-- rule: canonical.api.values-only -->
 They take values of the binding's value type, which holds haus values only (§11, "Values built in code"). What isn't one (a number whose text isn't a literal, such as `Number("01")`; a tag such as `lower`; a record with a key twice; a string with an unpaired surrogate, or that isn't UTF-8) is rejected when it is built, with the constructor's code (`invalid-number`, `invalid-tag`, `duplicate-key`, `cannot-encode`), and never reaches them. A number built from another spelling (`Number("1E+05")`) is the normalized number.
 <!-- rule: canonical.api.total -->
-They are total: they give a result for every value, and have no errors but the safety net of §11 (`value-changed`, for a value changed after it was built; in a binding whose values are plain data, the constructors' codes and `too-many-nodes`). Where the platform computes SHA-256 only asynchronously (Web Crypto in JavaScript), `hash` and `hashAll` give their result asynchronously, and it never fails. A language that reports running out of memory as an error of the call (Zig) reports it from them as from any other function.
+They are total: they give a result for every value, and have no errors but the safety net of §11 (`value-changed`, for a value changed after it was built; in a binding whose values are plain data, the constructors' codes and `text-too-long`). Where the platform computes SHA-256 only asynchronously (Web Crypto in JavaScript), `hash` and `hashAll` give their result asynchronously, and it never fails. A language that reports running out of memory as an error of the call (Zig) reports it from them as from any other function.
 <!-- rule: canonical.api.any-depth -->
-They apply no limit. They work at any depth (§7): no depth limit or maximum applies to them, and a value longer than a reader's limits, or deeper than its depth limit, still has a canonical form. The node limit is met when a value is built (§7), so they don't count values either, except in a binding whose values are plain data, which counts them as its safety net (§11).
+They apply no limit. They work at any depth (§7): no depth limit or maximum applies to them, and a value longer than a reader's limits, or deeper than its depth limit, still has a canonical form. The length of a value is checked when it is built (§7.2), so they don't measure it either, except in a binding whose values are plain data, which does as its safety net (§11).
 <!-- rule: canonical.api.error-place -->
 `value-changed` is at `$`, the value given; for `equals` and `compare` at `$` too, and the message (informative) says which operand; for the i-th value given to `hashAll` at `$[i]`, also when there is one value (`$[0]`).
 
@@ -753,7 +839,7 @@ A domain goes in a module even when it is built in: the prelude reserves its nam
 ### 13.1 Rules about values
 
 <!-- rule: prelude.rules.language -->
-**Rules about values are written in the rule language.** The rules of built-in types (the range of `UInt8`, the digits of a `Decimal`) are fixed by this specification. Every other rule about values is written in the rule language ([`rules.md`](rules.md)), beside its type's definition, in any schema file: a standard module, a package's `schema.haus`, or an application's own files. Every rule runs in linear time and means the same in every implementation. Where a rule stands decides who it speaks for: a rule in a standard module or a package defines a type for everyone who imports it and meets the four requirements below; a rule in an application's own schema is that application's decision and may state a preference ([`rules.md`](rules.md) §2.1). A package's rules are part of its schema, and every schema binding checks them, always, with no codec needed ([`packages.md`](packages.md) §6).
+**Rules about values are written in the rule language.** The rules of built-in types (the range of `UInt8`, the digits of a `Decimal`) are fixed by this specification. Every other rule about values is written in the rule language ([`rules.md`](rules.md)), beside its type's definition, in any schema file: a standard module, a package's `schema.haus`, or an application's own files. Every rule runs in linear time (§7.1) and means the same in every implementation. Where a rule stands decides who it speaks for: a rule in a standard module or a package defines a type for everyone who imports it and meets the four requirements below; a rule in an application's own schema is that application's decision and may state a preference ([`rules.md`](rules.md) §2.1). A package's rules are part of its schema, and every schema binding checks them, always, with no codec needed ([`packages.md`](packages.md) §6).
 
 <!-- rule: prelude.rules.line -->
 **The line.** A rule about values in the prelude, a standard module or a package decides what a value is, never whether an application accepts it: haus decides what a value is; the application decides whether it accepts it. The test: if two services disagreed about a check, would they disagree about what the data is (a rule for haus, which meets the four requirements below), or only about whether it is acceptable (the application's)? Bounds and relations that are a choice (at most 9 passengers, a booking's end after its start), patterns, lists of allowed values, and checks against the clock, a database or a locale are the application's, which checks them after decoding, in a codec (§13.4), or, where the rule language can say it, in a rule of its own schema ([`rules.md`](rules.md) §2.1), never with attributes (§14).
@@ -832,7 +918,7 @@ Which package an import reaches, and from where (the official packages built in,
 **Resolution.** Relative imports read a file of the importing file's directory, of a directory below it, or of one above it inside the root (below): `import ./common` is `common.schema.haus` (the extension is always added). A path goes up first, then down: `..` names appear only at its start (`../../shared/money`), and every other name starts with a letter, digit, `_` or `-` (grammar.ebnf, `path`), so a path has no `.` name, no `..` after a name, no empty name (`a//b`) and no `/` at its end, and `./` or `../` alone is no path; any of them is `schema-syntax`. The `..` names go up from the importing file's real directory (the directory of its real path, which has no links), and the other names go down from there, one at a time: each name of the path, every directory name and the file name, MUST be an entry its directory lists with that exact spelling, also on file systems that ignore case or Unicode normalization, and MUST NOT be a symbolic link, which is checked without following it (as `lstat` does). A link anywhere in the path is `import-not-found`: the message says that the name is a link, not where it points, and nothing behind the link is ever looked at. So a relative import reaches its file only by the names it spells: the file's path is the importer's real directory with those names, the same on the text as on the file system, and its last name ends in `.schema.haus`. Packages are found when a schema is built, never while data is parsed. A schema pins no exact version or content hash: the build uses the package it is given ([`packages.md`](packages.md) §2).
 
 <!-- rule: packages.relative.check-order -->
-The checks of a relative import are made in one order, and the first that fails gives the error: its syntax (grammar `path`, `schema-syntax`); `..` names that go above the root (`import-outside-root`, "The root" below); the walk down its names (each listed with that spelling, none a link: `import-not-found`); a target in a package's directory (`package-path`, "Imports" below); then opening the file ("Files read" below: a regular file, else `import-not-found`; within its limit, else `file-too-large`).
+The checks of a relative import are made in one order, and the first that fails gives the error: its syntax (grammar `path`, `schema-syntax`); `..` names that go above the root (`import-outside-root`, "The root" below); the walk down its names (each listed with that spelling, none a link: `import-not-found`); a target in a package's directory (`package-path`, "Imports" below); for a file the build hasn't read yet, the number of schema files (`too-many-files`, "Files and limits" below), before the file is opened; then opening the file ("Files read" below: a regular file, else `import-not-found`; within its own limit, else `file-too-large`; within that of all the build's files together, else `too-many-files`).
 
 <!-- rule: packages.root.default -->
 <!-- rule: packages.root.option -->
@@ -842,7 +928,7 @@ The checks of a relative import are made in one order, and the first that fails 
 <!-- rule: packages.root.relative-messages -->
 Messages about files SHOULD show their paths relative to the root (`../vendor/x` for a package outside it), not absolute paths, which name users and directories that build logs shouldn't show. Before a build has a root (the packages given explicitly, by their directory or in a folder, are read first), messages SHOULD show paths relative to the parent of the directory given (`schemas/broken` in the folder `schemas`), never absolute ones.
 <!-- rule: packages.root.import-in-messages -->
-A message about a relative import itself (its file not found, outside the root, in a package's directory or too large) shows the import as written, as quoted text (§9, item 2: escaped, at most 40 characters as shown), followed by the path it resolves to from the root, as a path: escaped, never cut (`./billing/order` and `billing/order.schema.haus`); for an import above the root, that path is computed on the text and starts with `..` (`../elsewhere/s.schema.haus`), and nothing is looked at. A relative import in a package's schema (`package-path`) has no path from the root: its message shows the package's name and the import as written. A binding whose messages have a fixed size (a C ABI's message buffer) MAY end a message that doesn't fit with `…` at that size, and documents the size.
+A message about a relative import itself (its file not found, outside the root, in a package's directory or too large) shows the import as written, followed by the path it resolves to from the root (`./billing/order` and `billing/order.schema.haus`), both escaped and at up to 256 characters each (§9, item 2); for an import above the root, that path is computed on the text and starts with `..` (`../elsewhere/s.schema.haus`), and nothing is looked at. A relative import in a package's schema (`package-path`) has no path from the root: its message shows the package's name and the import as written. A binding whose messages have a fixed size (a C ABI's message buffer) MAY end a message that doesn't fit with `…` at that size, and documents the size.
 
 <!-- rule: packages.files.exact-names -->
 <!-- rule: packages.files.unlistable -->
@@ -861,18 +947,28 @@ The walk down a relative import's names is made on handles too: a binding SHOULD
 <!-- rule: packages.files.regular-not-links -->
 <!-- rule: packages.files.no-follow -->
 <!-- rule: packages.files.read-once -->
-**Files and limits.** A package's `package.haus` and `schema.haus` MUST be regular files, not symbolic links (the package's directory may be one). Implementations open them without following links, check the type and the size on the opened file, and read from it, so that the file checked is the file read ("Files read", above). Each file is read at most once for a schema, by its real path: every use sees the same bytes. These limits MUST be enforced by default and MAY be raised by the user:
+**Files and limits.** A package's `package.haus` and `schema.haus` MUST be regular files, not symbolic links (the package's directory may be one). Implementations open them without following links, check the type and the size on the opened file, and read from it, so that the file checked is the file read ("Files read", above). Each file is read at most once for a schema, by its real path: every use sees the same bytes. That holds for a package's files too, when its directory is given to the build twice, or under two names: it is one package, read once.
+<!-- rule: packages.files.resolved-once -->
+A build resolves each name in a directory once, and lists each directory once, however many imports name them: the work of its imports is in proportion to the text of the files it reads and the entries of the directories it lists.
+
+These limits MUST be enforced by default and MAY be raised by the user. They are checked before the work they guard: a build stops at the file, the entry or the byte over the limit, and doesn't first read the rest:
 
 <!-- rule: packages.limits.manifest -->
 <!-- rule: packages.limits.file-size -->
 <!-- rule: packages.limits.folder-entries -->
 <!-- rule: packages.limits.schema-files -->
+<!-- rule: packages.limits.total-bytes -->
+<!-- rule: packages.limits.directory-entries -->
 | Limit | Default | Error |
 |---|---|---|
 | manifest | 64 KiB | `package-manifest` |
 | schema file | 1 MiB | `file-too-large` |
 | entries in a folder of packages | 4096 | `too-many-files` |
 | schema files in one schema, the root included (manifests don't count) | 256 | `too-many-files` |
+| all the texts of one build together: schema files, manifests and `package.json` files, read from files or given as values (not those built into the binding) | 16 MiB | `too-many-files` |
+| entries of all other directories that a build lists to check how names are spelled, together | 1,048,576 | `too-many-files` |
+
+What the schema in these files may cost to load is a limit of its own (`schema-too-large`, §14), and so is the number of warnings about it (§14). Every other loop of a build over something a file holds (its imports, its definitions) is bounded by the length of the file.
 
 How packages are published and distributed (there is no haus registry) is [`packages.md`](packages.md) §5.
 
@@ -925,8 +1021,8 @@ Errors inside an imported file are reported at the import, with their place in t
 | Version | Allowed changes | Guarantee |
 |---|---|---|
 | major | everything not listed below, for example: removing or renaming types, fields or tags; changing a field's type or a tag's payload; adding a required field (a `Maybe` field is required); making an optional field required or a required one optional; adding a field or tag to a closed type; making a type `closed` or open | none |
-| minor | new types; new optional fields (`x?: T`) in open records; new tags in open variants | see below |
-| patch | comments, documentation and attributes (§14); a rule's messages, `by` and examples, and rewrites of a rule that keep its set of values ([`rules.md`](rules.md) §11) | nothing changes |
+| minor | new types; new optional fields (`x?: T`) in open records; new tags in open variants; a rewrite of a rule that keeps its set of values and costs more ([`rules.md`](rules.md) §11) | see below |
+| patch | comments, documentation and attributes (§14); a rule's messages, `by` and examples, and rewrites of a rule that keep its set of values and don't raise what it costs ([`rules.md`](rules.md) §11) | nothing changes |
 
 A minor version guarantees, between any two versions of the same major:
 
@@ -934,6 +1030,8 @@ A minor version guarantees, between any two versions of the same major:
 - **Older data, newer reader.** Data valid under the older version that uses only the fields and tags it lists stays valid under the newer one and decodes to the same value.
   <!-- rule: packages.versions.newer-data-older-reader -->
 - **Newer data, older reader.** Data valid under the newer version stays valid under the older one, which ignores the new fields and decodes the new tags to unknown values (§15).
+
+A minor version can raise what a schema that imports the package costs to load (§14). That can stop only a schema already close to the budget, and a package keeps far below it.
 
 <!-- rule: packages.versions.unlisted-reserved -->
 A field or tag that an open type doesn't list is reserved for later versions of its schema: writers SHOULD NOT use one, as a later minor version may give it a meaning or a type the data doesn't match. `{ id: 1, note: 5 }` is valid under an open `{ id: Int }`, and invalid once 1.1 adds `note?: String`.
@@ -992,6 +1090,8 @@ The version directive of §10 applies to schema files too (per-file schema and r
 
 <!-- rule: schema.types.max-nesting -->
 Type expressions nest at most 128 levels deep, a fixed limit: each parenthesized type, record `{ … }` and variant `< … >` is one level, and deeper nesting is `type-too-deep`.
+<!-- rule: schema.types.secret-nesting -->
+A `Secret` directly around another, written so or through names and instances (`type A = Secret B`, `type B = Secret String`), nests at most 4 levels, else `type-too-deep`. Such a level takes no character of the data (§9.9), so it is work and memory that the sender doesn't pay for, and combining generic types needs only 2 (`type Credential a = { value: Secret a }` with `type ApiKey = Secret String`). A field, an element or a payload between two `Secret`s starts the count again. This is checked in the definitions without parameters and in the instances of the schema ("The compiled schema" below), not in a generic definition by itself.
 
 <!-- rule: schema.open.default -->
 <!-- rule: schema.open.closed -->
@@ -1020,16 +1120,16 @@ Inside a `Secret` (§15) they report no hints: no `unlisted-field`, `unlisted-ta
   <!-- rule: schema.check.all-errors-no-order -->
 - No order: which errors are reported is specified, their order is not, and a tool may sort them by place for display. The error of a check that stops at the first is one of them.
   <!-- rule: schema.check.all-errors-cap -->
-- A tool MAY stop after a number of errors it documents, at least 100, so that hostile input costs bounded work (§9), and SHOULD then say that it stopped; how it says so (an issue of its own, a count, a line of output) is the binding's, informative. The cap is one for the whole check, a stream's every item together, and counts errors only, not hints. The minimum binds the cap a tool documents and uses by default: a checker in a library MAY take a lower cap as an option the application sets.
+- A check stops after 200 errors, so that hostile input costs bounded work and output (§9), and SHOULD then say that it stopped; how it says so (an issue of its own, a count, a line of output) is the binding's, informative. Which 200 of more errors it reports isn't fixed. The cap is one for the whole check, a stream's every item together, and counts errors only, not hints. A library MAY take another cap as an option the application sets.
 
 <!-- rule: schema.check.hints-both-modes -->
 Hints (`unlisted-field`, `unlisted-tag`, `deprecated`) are never reported inside a `Secret`. Each mode reports the hints of the data it looked at: all of them when it reports every error, and those found before the error when it stops at the first.
 <!-- rule: schema.check.hints-cap -->
-Hints are capped as errors are, on their own: a tool MAY stop reporting hints after a number it documents, at least 100, one cap for the whole check, and SHOULD then say how many it left out (`4900 more hints not shown`). The two caps are counted apart: hints never use up the cap of errors, nor errors that of hints.
+Hints are capped as errors are, on their own: a check reports at most 200 hints, one cap for the whole check, goes on looking for errors, and SHOULD then say how many hints it left out (`4900 more hints not shown`). For those it only counts: it computes nothing else, no path and no suggestion (§9, item 2). The two caps are counted apart: hints never use up the cap of errors, nor errors that of hints.
 
 <!-- rule: schema.check.shown-paths -->
 <!-- rule: schema.check.shown-excerpt -->
-**Showing issues.** The path of an issue that a checker gives its caller is the place of §15, whole. Where a tool shows issues to a person or writes them out (a command line's text or JSON output, an editor's messages), each key of a path is quoted text (§9, item 2): escaped, and at most 40 characters as shown, a cut marked with `…`. A tool that shows the source line of an issue shows a window of at most 80 characters of it around the issue's column, escaped the same way and marked with `…` where it is cut, never the whole line: one line can hold a whole file.
+**Showing issues.** A path in a message, in an issue of a check, or in a tool's text or JSON output has the form of §15 in which a long key is cut: a check reports up to 200 issues, and a long key around them all would be written out for each. Only the `path` of the one error that ends a decode or an encode has its keys whole (§17). A checker MAY also give its caller the place as a list of steps, whose keys are then the value's own, shared with it rather than copied. A tool that shows the source line of an issue shows a window of at most 80 characters of it around the issue's column, escaped the same way and marked with `…` where it is cut, never the whole line: one line can hold a whole file.
 
 <!-- rule: schema.spread.copies -->
 **Spreads.** `...Name` copies the tags of the named variant into a variant, or the fields of the named record into a record, at the place where it is written. Whether the result is open or closed is decided by its own `closed` alone, never by the type it copies from:
@@ -1051,6 +1151,8 @@ type Person = closed { ...Base, name: String }
 Only a named type without parameters can be spread; to reuse a structure with a part left open, use a type parameter (`type Envelope e = { id: String, event: e }`). There are no row parameters: `...r` is reserved and MUST be rejected.
 <!-- rule: schema.spread.through-names -->
 The name may stand for its record or variant through other names: an alias (`type C = B`) or an instance of a generic type (`type C = Page Int`, with `type Page a = { items: Array a }`) is spread as what it stands for, and the copied fields are read with the instance's arguments (`items: Array Int`). The prelude's types can't be spread, not even `Bool`, although the prelude writes it as a variant: `< ...Bool >` is `invalid-spread`. Nor can the types of the standard modules (§13.2): `< ...Date >` with `import std/time (Date)` is `invalid-spread` too. A spread copies fields or tags, not its type: a value of the type that spreads is no value of the type it copies from, so that type's rule ([`rules.md`](rules.md) §2.2) and codec (§13.4) don't apply to it, while the copied fields and payloads keep their types, with their rules and codecs.
+<!-- rule: schema.spread.rule-dropped-warn -->
+Losing a rule this way is easily overlooked: with `type Port = closed < Port Int >` and a rule that keeps it in 1..65535, `type Endpoint = closed < ...Port | Socket String >` accepts `Port(0)`. So an implementation that loads a schema MUST warn about a spread of a type that has a rule (`spread-drops-rule`), also through an alias of it. To keep the rule, use the type in a payload instead (`closed < Tcp Port | Socket String >`).
 
 <!-- rule: schema.attributes.syntax -->
 **Attributes.** An attribute gives tools information about a type, field or tag. It is written before it:
@@ -1070,6 +1172,8 @@ Attributes are metadata: they never change which data a type accepts or what it 
 <!-- rule: schema.deprecated.codegen -->
 <!-- rule: schema.deprecated.spread-keeps -->
 - `@deprecated` or `@deprecated("why, and what to use instead")`: the type, field or tag will be removed in a later major version of its package (§13.3). Tools that check data against a schema SHOULD mark a deprecated field or tag the data uses with a hint (not an error), at the field's value or the tagged value (`$.lines[0].count`), as `unlisted-field` is; tools SHOULD mark a schema's use of a deprecated type, a spread of it (`...OldEvent`) included, once where it is written; code generators SHOULD emit the language's own marker, such as `#[deprecated]` in Rust or `@deprecated` in JSDoc. A field or tag copied by a spread keeps its attributes.
+  <!-- rule: schema.deprecated.text -->
+  The advice is a text as a rule's `by` and `otherwise` are ([`rules.md`](rules.md) §4.1), and messages show it whole: after its escapes it has at most 512 characters, and no control character, no bidirectional control, and neither U+2028 nor U+2029, else `attribute-arguments`.
 
 <!-- rule: schema.attributes.admission -->
 An attribute is added to this list only if it passes three tests: it doesn't change which data is valid or what it decodes to; tools act on it the same way in every language (text for people belongs in comments); and most target languages have a counterpart for it. Rules about values (`@min`, `@pattern`, `@default`) never pass the first test (§9.10): they belong to a type's definition or to the application (§13.1).
@@ -1095,8 +1199,14 @@ type LatLng = closed < LatLng Float64 Float64 >
 
 Such a file may also define, at its top level and before their use, character sets (`chars hex = digit | "a".."f"`), named patterns (`pattern date = …`, with conditions of their own) and functions (`fn leap(y) = …`) for its rules; they are local to the file and can't be imported. The rule language's words (`by`, `where`, `in`, …, [`rules.md`](rules.md) §3.1) and built-in character set names (`digit`, `upper`, `lower`, `alpha`, `alnum`) can't be type parameters. When a schema is loaded, its rules are checked as [`rules.md`](rules.md) §8 says (`rule-invalid`, `rule-too-large`).
 
+<!-- rule: schema.recursion.no-value-warn -->
+**Types without a value.** Recursion that passes the check of §9.9 can still leave a type that no finite value has: every value of `type A = { a: A }` would hold another one, without end. Decoding such a type is harmless (each level consumes a level of input, so it ends with a `missing-field` or at the depth limit) and always fails. An implementation that loads a schema SHOULD warn about it (`uninhabited-type`): a type gets the warning when it has no value and leads back to itself (looked at in the definitions without parameters and the instances of the schema, and reported once, at the definition). It leads back to itself when following references from its definition reaches it again: any reference counts, in an optional field or an array as in a required field. So with `type E = closed < ...N >`, `type N = < >` and `type A = { e: E, next?: A }`, `A` gets the warning, although it has no value because of `e`. `a?: A` or `a: Maybe A` is what was meant. An open variant always has values, those with other tags. A type that is empty without recursion (`closed < ...E >` with `type E = < >`, below) gets no warning: it may be empty on purpose.
+
 <!-- rule: schema.warnings.places -->
-A warning about a schema file is at what it is about (§8): an unknown attribute at its `@`, a use of a deprecated type at the type's name (after `...` for a spread), a case without a schema-based JSON form (`no-json-form`, §16.3) at its tag. A case copied by a spread is warned about once, where it is defined.
+<!-- rule: schema.warnings.cap -->
+A warning about a schema file is at what it is about (§8): a spread that drops a rule at the name after `...`, a type without a value at its definition, an unknown attribute at its `@`, a use of a deprecated type at the type's name (after `...` for a spread), a case without a schema-based JSON form (`no-json-form`, §16.3) at its tag. A case copied by a spread is warned about once, where it is defined. At most 200 warnings are reported for one schema, all its files together, and how many more there are SHOULD be said.
+<!-- rule: schema.warnings.first-kept -->
+The first 200 are kept: file by file, in the order in which the binding goes through the files, which is its own, and within a file in source order. So for a schema of one file every binding keeps the same ones. The rest are only counted: nothing else is computed for them (§9, item 2).
 
 Implementations MUST reject:
 
@@ -1120,7 +1230,7 @@ Implementations MUST reject:
 - `...r`: row parameters are not part of the language;
   <!-- rule: schema.reject.attribute-arguments -->
   <!-- rule: schema.reject.attribute-twice -->
-- an attribute this version defines with arguments it doesn't take (`@deprecated(1)`), or twice on one type, field or tag (attributes it doesn't define are accepted as they are when they follow the grammar, §14 above, also twice, each with its own warning: `@since @since x: Int` loads; `@foo()`, with no value in the parentheses, is `attribute-arguments`);
+- an attribute this version defines with arguments it doesn't take (`@deprecated(1)`, a `@deprecated` text of 513 characters), or twice on one type, field or tag (attributes it doesn't define are accepted as they are when they follow the grammar, §14 above, also twice, each with its own warning: `@since @since x: Int` loads; `@foo()`, with no value in the parentheses, is `attribute-arguments`);
   <!-- rule: schema.reject.unguarded-recursion -->
 - recursion that doesn't pass through a record field, array element or variant payload (`type A = B`, `type B = A`), §9.9, in every type defined, used or not (`type Q a = Q a`). `Secret a` is not a step of its own: `type A = Secret A` is unguarded;
   <!-- rule: schema.reject.growing-recursion -->
@@ -1128,11 +1238,63 @@ Implementations MUST reject:
   <!-- rule: schema.reject.misplaced-stream -->
   <!-- rule: schema.reject.stream-arity-first -->
 - `Stream a` anywhere but as the whole type of a definition, and references to such a definition. Its number of arguments is checked first: `type Q = Stream` and `{ e: Stream }` are the wrong number of arguments (`wrong-arity`), not a misplaced stream;
+- a schema over the load budget (`schema-too-large`, "The load cost" below);
 - the import errors of §13.3;
 - the errors of rules ([`rules.md`](rules.md) §8.3).
 
+### The compiled schema and its cost
+
+A few lines of a schema can stand for a great deal: a spread copies fields, a generic type is made anew for each of its arguments, a function's body is written once and used in many rules. This section says what a schema stands for, so that what it costs to load is a number that every implementation computes alike, and one limit on that number bounds the work.
+
+<!-- rule: schema.compiled.type-nodes -->
+<!-- rule: schema.compiled.members-shared -->
+<!-- rule: schema.compiled.instances -->
+<!-- rule: schema.compiled.names-kept -->
+**The compiled schema** is a graph:
+
+- **Type nodes.** Each type expression, as it is written, is one node: a name, a parameter, an application (`Array Int` is two nodes, `Array …` and `Int`), a record, a variant. Parentheses are none.
+- **Members.** A record node holds its fields and a variant node its cases, after its spreads. A spread copies the members of the type it names, one level deep: each copy refers to the type nodes of the field or the payload, which are never copied themselves.
+- **Instances.** A generic definition applied to arguments is an *instance*. It has the type nodes and members of the definition again, with the arguments in place of the parameters. Two applications of one definition are the same instance when their arguments are the same: the same named type or prelude type, or the same definition or prelude type applied to the same arguments. A record or variant written as an argument is the same as another when it is the same place in the text, and the parameters that occur in it stand for the same arguments; it is never the same as one written alike elsewhere. So `type L a = < C a (L { y: Int }) | N >` has two instances for `L Int`: that one, and `L` of the record, which leads back to itself.
+  <!-- rule: schema.compiled.instances-reached -->
+  The instances of a schema are those reached from its definitions without parameters: the applications written in them, and those in the bodies of the instances reached. An application inside a generic definition counts only through the instances of that definition.
+- **Names.** A definition keeps its identity also where its whole type is another name (`type UserId = String`), since a codec can be set for it (§13.4).
+- **Rules.** The programs, patterns and character sets of [`rules.md`](rules.md) §7.
+
+<!-- rule: schema.cost.entries -->
+<!-- rule: schema.cost.files -->
+**The load cost.** The compiled schema is counted in *entries*:
+
+| Part | Entries |
+|---|---|
+| a type node of a definition | 1 |
+| a member of a record or variant node, after its spreads | 1 |
+| an instance | the type nodes and members of its definition, again |
+| conditions, capture ranges, character sets and the nodes of patterns in rules | [`rules.md`](rules.md) §7.2, §7.3 |
+
+A generic definition counts once by itself, used or not, and once more for each of its instances. So `type P = { x: Int, y: Int }` is 5 entries (the record, two members, two names), and `type Q = { ...P }` is 3 (the record and two members). The entries of every file of the schema count, each file once: the entry file, the files it imports, and the packages it reaches. The prelude and the standard modules don't count: every binding has them compiled, and a type that a later version adds to one must not make a schema cost more (§10). An application of one of their types is its own type nodes and no instance.
+
+<!-- rule: schema.cost.limit -->
+The **load cost** of a schema is 32 for each entry, plus `P × (P + R)` for each use of a pattern that counts `P` positions and `R` runs ([`rules.md`](rules.md) §7.3). It is at most 2²⁴ (16,777,216), a fixed limit, else the schema is `schema-too-large`. So a schema without patterns has room for 524,288 entries. With `type R0 = { f0: Int }` and `type R_i = { ...R_(i−1), f_i: Int }`, a chain up to `R1020` loads (523,773 entries, from 35 KB of text), and one up to `R1021` doesn't. A chain of records that each copy the one before into two fields (`type R_i = { a: { ...R_(i−1) }, b: { ...R_(i−1) } }`) has 9 entries at each step, however long it is. The largest schemas we know, of public APIs, use about 5% of the budget.
+<!-- rule: schema.cost.before-work -->
+<!-- rule: schema.cost.no-order -->
+The cost is checked before the work it stands for, with saturating arithmetic. The entries of a definition follow from its text and the number of members of the types it spreads, so they are known before anything is copied; instances, and the calls of rules, are found while the compiled schema is built, and each is counted before it is made. Whether a schema is over the budget doesn't depend on the order in which an implementation goes through it. Which definition the error is reported at may.
+
+<!-- rule: schema.load.proportional -->
+<!-- rule: schema.load.no-stack -->
+**The work of loading.** Loading a schema MUST take time and memory at most a constant times the length of its files and its load cost together. So nothing else may add a factor of its own: a chain of aliases is followed once, not for each use of a name; a name is read, compared and hashed once, where it is written, and the members that spreads and instances copy refer to it, so that a field with a long name costs its length once; the place of a warning is found without reading the file again from its start; a rule's text, its `by` or an `otherwise`, is kept once, and every use refers to it, also a named pattern's that many clauses use; a limit is checked before the work, not after it. A schema that loads, whatever its shape, MUST NOT overflow the stack, neither when it is loaded, nor when it is used, nor when it is freed: references between definitions (a chain of 40,000 records, each in a field of the one before; of aliases; of instances, functions or named patterns) are not followed on the call stack.
+
+<!-- rule: schema.load.meter -->
+**A meter for loading.** An implementation MUST meter this work, as it meters decoding (§9 item 8): it counts a step for each turn of the loops that copy, expand, build or check what is loaded, and stops with `step-budget` as soon as the steps pass a constant times the characters of the schema's files and the load cost counted so far, together. The constant is the implementation's own, at most 64, and it MAY allow a fixed number of steps more, at most 65,536. Steps MAY be added in blocks, before the work they stand for. An operation on a row of bits is one step, as in [`rules.md`](rules.md) §9.6. Work that is linear in the text by itself, such as reading a file into its syntax, needn't be counted. No schema needs more, so this error means a mistake in the implementation, or work that no cost counts, caught before it takes all the time or memory there is.
+
 <!-- rule: schema.instances.generic-only -->
-**Instances and expansion.** A schema that breaks none of these rules is valid however many types it defines, within the limits of its files (§13.3). A binding MAY stop making the instances of generic types (a definition with parameters applied to arguments, §9.10) past a bound it documents, of at least 10,000 instances in one schema, and report `growing-recursion`. A definition without parameters is no instance and doesn't count: a schema of 20,000 types without parameters loads. Bindings MUST represent generic instances and type constructors as a DAG (sharing instances and shapes rather than expanding type arguments into trees or full rendered strings), so acyclic generic chains stay linear in the number of instances. To bound acyclic spread and generic-wrapper expansion (`type F₁ a = F₀ (Array … a)`), a definition or generic instance whose expanded inline type graph (stopping at named references, deduplicating shared record and variant nodes) has nesting depth above 256 or more than 65,536 unique nodes is rejected with `type-too-deep`.
+There is no other limit on the number of definitions, instances or members, and no binding may add one: a schema of 20,000 types loads.
+
+<!-- rule: schema.codegen.shared-texts -->
+<!-- rule: schema.codegen.too-large -->
+**Generated code.** A program that a code generator writes for a schema shares the texts of rules as a loaded schema does: each is in it once. The load cost doesn't bound the size of generated code, since a host language may need a type or a function written out for each member, copied ones and those of instances included. So a generator MAY refuse a schema that loads when its code would be too large, and then says that this is why. That is a limit of the generator, not an error of the schema: it has no code of §17.
+
+<!-- rule: schema.cost.report -->
+**The compile report.** An implementation SHOULD be able to print, for tests, the load cost of a schema and the numbers it is made of, in the format of [`rules.md`](rules.md) Appendix B. Two implementations that agree on it agree on which schemas load.
 
 <!-- rule: schema.which-schema.tools-may -->
 **Which schema describes a file.** The reader decides (§9.2): an application passes its schema to the decoder, and tools take one when given (`--schema`). Without one, tools MAY use the type `Root` of the schema file `x.schema.haus` next to a data file `x.haus`. A data file never names its schema.
@@ -1156,14 +1318,37 @@ A schema binding (§13.1) decodes a value with a type. The result is a value of 
     <!-- rule: decode.path.variant-argument -->
   - an argument of a variant case: `[i]`, counted from 0, also for `Some(x)` and the tags of `std/time` (`$[0]` for `Date("2026-02-30")`). The fields of a record case are steps from the case itself, without a step for the payload: `$.shape.r` for `{ shape: Circle { r: "x" } }`, however the record case is written (§15 "Variants").
 
+  <!-- rule: decode.path.keys-cut -->
+  In the path that a message shows, at its end or elsewhere, a key that is longer than 40 characters as shown is cut, as all quoted text is (§9, item 2), with the `…` in the place of its end: `$.m["pneumonoultramicroscopicsilicovolcanoco…"].x`. The `path` of the error itself (§17) has every key whole, so that a program can find the value; that of an issue of a check is cut (§14).
+
   <!-- rule: decode.path.whole-value -->
   <!-- rule: decode.path.secret -->
   <!-- rule: decode.path.stream-index -->
   An error about a value as a whole is at that value: a wrong kind of value, a missing field (at the record), a wrong payload or an unknown tag (at the variant). An unknown field of a closed record is at the field. An error inside a `Secret` is at the secret, with no step into it (`Secret` below). In a stream (§6), the path of an error in an item starts with the item's index, `$[3].price`.
-  <!-- rule: decode.path.too-many-nodes -->
-  `too-many-nodes` (§7), raised while encoding objects of the program whose parts share each other, is at `$`, the value given (`$[i]` for the i-th item of a stream). Decoding never raises it: the value it takes was counted when it was built.
+  <!-- rule: decode.path.text-too-long -->
+  `text-too-long` (§7.2), raised while encoding objects of the program that would be written out over the limit, is at `$`, the value given (`$[i]` for the i-th item of a stream). Decoding a value never raises it.
   <!-- rule: decode.general.linear -->
-- Decoding is linear in the input whatever the schema, within the limits of §9.8 and §9.9.
+- Decoding is linear in the input whatever the schema (below).
+
+<!-- rule: decode.cost.steps -->
+<!-- rule: decode.cost.nothing-else -->
+**The cost of decoding.** Decoding or checking a value, and encoding one, is counted in *steps*:
+
+| What | Steps |
+|---|---|
+| a value, at any depth | 1, and 1 for each `Secret` directly around it (at most 4, §14) |
+| a character of a string, a number, a tag or a key, and a hex digit of bytes | 1 |
+| the rule of a value's type | one for each operation of the clause that checks it: at most 96 for each value, 32 for one checked by a tag clause ([`rules.md`](rules.md) §7.4) |
+| matching, comparing and measuring a string, a tag or a number in rules | at most 64 for each of its characters, all the rules that read it together ([`rules.md`](rules.md) §7.5) |
+
+Looking up a field or a tag is part of reading its name. Nothing else may take work that grows: not the number of names a type goes through before it says what it is, not the number of fields or cases it lists. A record with 60,000 optional fields costs no more to decode from `{}` than one with a single field: an implementation goes through the fields that are there, finds that a required one is missing by counting those present, and works out which only for the error.
+<!-- rule: decode.cost.bound -->
+So for every schema that loads, decoding a value takes at most 101 · *v* + 65 · *c* steps (1 for the value, 4 for `Secret`s and 96 for the rule; 1 for reading a character and 64 for rules). *v* is the number of values it is made of: itself and every element, field value and argument in it, at any depth, a record payload counted as a value (`T(1, 2)` and `T { a: 1 }` are 3 values each). *c* is the number of characters of the second row of the table, in all of them. The numbers are this specification's, not the schema's. The meter of §9 item 8 enforces them.
+
+> **Note.** A value with a rule has a tag, and something separates it from the next, so within the default text limit that is at most about 1.4 × 10⁹ steps for one text. Most data takes a few steps for each character; only a schema written to be as expensive as the limits allow comes near the bound.
+
+<!-- rule: decode.cost.own-codecs -->
+What a codec of the application does (§13.4) isn't counted, and is the application's own. One that calls itself for a nested value without end is a mistake in the application: a binding needn't find it, and the call MAY end in the host's own error (a stack overflow, JavaScript's `RangeError`), which some hosts can't tell from nesting that is too deep.
 
 **Numbers.** Decoding works on the exact decimal a literal denotes (§3).
 
@@ -1261,6 +1446,8 @@ How it is represented is up to the binding. For example, a binding MAY represent
 - keep secrets out of the binding's value type (§11): a secret is not a haus value of the program, the value type can't hold one, and such a decoded tree is not a value;
   <!-- rule: decode.secret.no-value-in-errors -->
 - leave the value out of error messages, when decoding and when encoding: an error inside a `Secret` is reported at the secret itself (`$.apiKey`), with its type, never with the value found or any part of it. A path into the secret could itself reveal it, through the keys of a `Map` or an `Any`.
+  <!-- rule: decode.secret.around -->
+  The same care holds just outside a secret, since a forgotten wrapper puts it there: `{ key: "sk-123" }` where `key` is a `Maybe (Secret String)`. Where a type *holds a secret*, a value it doesn't accept may be that secret. A type holds one when a `Secret` stands in it, at any depth and through names and instances: in a `Maybe`, a `Result`, an `Array` or a `Map`, in a field of a record, or in the payload of a variant's case. When a value of the wrong kind, a tag that isn't listed or a wrong payload is found where such a type is expected, the error names only the kind of the value (`a string`, `a variant`): it shows no part of it and not its tag, suggests nothing, and a tool that shows the source line doesn't underline the place in it.
 
 <!-- rule: decode.secret.hiding -->
 **Hiding** means that the value never shows outside that explicit call. Printing, logging, inspecting it and converting it to JSON with the language's own tools (`JSON.stringify`, Foundation's `JSONEncoder`, serde) always show a marker such as `<redacted>`, or fail. Since the binding's value type can't hold a secret, the writers of values, the canonical form, the hash, equality and order (§11, §12) never meet one. A binding whose decoded results have no printing hooks, such as a C ABI's tree of handles, gives a secret as a node of its own kind in its decoded tree: its accessors see nothing in it, and an explicit call gives the value.
@@ -1287,7 +1474,7 @@ Tools that show data, such as editors and `haus check`, SHOULD mask values of a 
 **Named, generic and recursive types.** A named type decodes as its definition. A generic type decodes as its definition with the parameters replaced by the arguments: `Maybe Int`, `Envelope Event`. A recursive type decodes one level of the input at a time (§9.9).
 
 <!-- rule: decode.types.stream -->
-**Streams.** `Stream a` describes a file: each top-level value decodes as an `a`, on its own, as it is read. An error names the value's index in the stream. An item's error comes before a syntax error in a later item: `1,⏎"ok",⏎"ok" "oops"` decoded as `Stream String` fails with `type-mismatch` at `$[0]`.
+**Streams.** `Stream a` describes a file: each top-level value decodes as an `a`, on its own, as it is read, also from a text given whole (§7.2). An error names the value's index in the stream. An item's error comes before a syntax error in a later item: `1,⏎"ok",⏎"ok" "oops"` decoded as `Stream String` fails with `type-mismatch` at `$[0]`.
 <!-- rule: decode.types.single-document -->
 Any other type describes a single document (§6): a text with no value, or with two or more, is `not-one-value`, at `$`.
 
@@ -1357,17 +1544,21 @@ Errors in the JSON text itself have the codes of haus text where the mistake is 
 <!-- rule: json.read.raw-separators -->
 **JSON that is written.** Writers escape, in strings and member names, every character below U+0020, DEL, U+0080–U+009F, the bidi controls U+202A–U+202E and U+2066–U+2069, and U+2028 and U+2029, so that written JSON can't display differently from what it holds, as haus text can't (§4), and JSON Lines can be split at any line break software knows. Readers accept U+2028 and U+2029 raw. Which escape (`\n` or `\u000A`) is up to the writer.
 
+<!-- rule: json.limits.text -->
 <!-- rule: json.limits.result-value -->
 <!-- rule: json.limits.number-tokens -->
-<!-- rule: json.limits.lengths-on-value -->
+<!-- rule: json.limits.ignored-members -->
 <!-- rule: json.limits.nesting -->
-**Limits.** The limits of §7 apply to the haus value that results (with a type: the value the decoded result encodes to), and the number limits (characters in a number literal, and the absolute exponent) also to JSON number tokens as written, as to haus number literals: `1e-7000` is `exponent-too-large` whatever the type, as it is in haus text. They apply too to a number in a string that a type reads as one (`Int`, `Int64`, `UInt64`, `Decimal`): `"1e-7000"` for a `Decimal` is `exponent-too-large`. Lengths are counted on that value, not on the JSON text: a string's characters after its escapes are read (`"\u00e9"` is one character), a key or tag as a haus key or tag (a member name too long for a key is `key-too-long`, a `_tag` or a closed enum's string too long for a tag `tag-too-long`), and bytes as two characters per byte, as in the hex of a haus byte string, whether the JSON spells them in hex (`_bytes`) or base64. A member that an open record ignores is not part of that value, so its name and content are not counted (its number tokens still are, as written). A form can need several JSON levels for one haus level (`Tag { … }` is `{"_tag": …, "_args": [{"_rec": {…}}]}`), so the JSON nesting is limited to 4·d + 1, where d is the depth limit of §7, plus 1 for the envelope of self-describing JSON, and the depth of the resulting haus value is then checked against d, counted as §7 counts values built in code (`Tag { … }` is one level). The import's JSON nesting is limited to d.
+**Limits.** The text limit of §7.2 applies to JSON text as to haus text: a JSON text given whole, and each line of JSON Lines (below), has at most that many characters, counted as it is written, else `text-too-long` at its first character. Characters are counted before the text is parsed. What the text holds has no other limit of length, strings, member names and base64 included. The number limits (characters in a number literal, and the absolute exponent) apply to JSON number tokens as written, as to haus number literals: `1e-7000` is `exponent-too-large` whatever the type, as it is in haus text. They apply too to a number in a string that a type reads as one (`Int`, `Int64`, `UInt64`, `Decimal`): `"1e-7000"` for a `Decimal` is `exponent-too-large`. A member that an open record ignores meets all these limits like any other: its characters are part of the text, its numbers are number tokens, and its nesting counts. A form can need several JSON levels for one haus level (`Tag { … }` is `{"_tag": …, "_args": [{"_rec": {…}}]}`), so the JSON nesting is limited to 4·d + 1, where d is the depth limit of §7, plus 1 for the envelope of self-describing JSON, and the depth of the resulting haus value (with a type: the value the decoded result encodes to) is then checked against d, counted as §7.3 counts values built in code (`Tag { … }` is one level). The import's JSON nesting is limited to d.
+<!-- rule: json.limits.written-longer -->
+JSON can be much longer than the haus text of the same value: self-describing JSON writes `1` as `{"_num": "1"}`. A writer applies no limit to its JSON, so a value of a length close to the text limit can have a JSON text that only a reader with a larger limit reads.
 
 <!-- rule: json.lines.format -->
 <!-- rule: json.lines.reader-tolerance -->
 **Streams.** A stream maps to JSON Lines: one JSON text per value, each followed by a line feed. In self-describing JSON each line is an envelope of its own, so lines stay independent for appending and tailing (§6). Readers accept a missing line feed after the last value and CR LF line ends; an empty line is an error (`json-syntax`: it is no JSON text). A byte order mark is ignored only at the start of the stream, as in haus (§4), not at the start of each line, where it is `json-syntax` too. These errors name the line.
-<!-- rule: json.lines.no-value-limit -->
-The value limit of §7 counts haus text and applies to haus stream readers only: a line of JSON Lines has no haus value limit of its own, though streaming JSON Lines readers SHOULD enforce a configurable line-length limit (defaulting to the value limit of §7, 64 Mi characters, reporting `value-too-long`) to bound memory on untrusted streams. The limits on the value a line holds apply, as for any JSON text.
+<!-- rule: json.lines.length-limit -->
+<!-- rule: json.lines.order -->
+A reader of JSON Lines MUST apply the text limit to each line, its line end not counted, and hold no more than a stream reader may (§7.1): a line over the limit is `text-too-long` at its first character, also when it is only whitespace. A carriage return directly before the line feed is part of the line end, and one at the end of the last line, with no line feed after it, isn't counted either. It reads as a stream reader does (§6): it returns a value as soon as it has read the line's end, gives values and the first error in the order of the lines however its input is cut into pieces, reports invalid UTF-8 as an error of the line it stands in, and gives the values of complete lines before the error of a source that fails.
 
 ### 16.1 JSON import
 
@@ -1472,7 +1663,7 @@ So a reader accepts the schema-based JSON of a newer minor version of its schema
 
 Every error an implementation reports has a **code**: a short lowercase name such as `payload-newline`, `null-literal` or `missing-field` that says which mistake was made. Messages are for people and differ between implementations; codes are for programs, tools and agents, and are the same everywhere.
 
-The catalogue is [`errors.md`](errors.md), generated from its machine-readable source [`errors.haus`](errors.haus). It lists each code with what it means, an example and the usual fix, in eight categories: syntax (§1–§5), limits (§7), streams (§6), schema files (§14), imports (§13.3), decoding and encoding (§15), JSON (§16), and hints and warnings, which checkers and editors report without failing (§14).
+The catalogue is [`errors.md`](errors.md), generated from its machine-readable source [`errors.haus`](errors.haus). It lists each code with what it means, an example and the usual fix, in eight categories: syntax (§1–§5), limits (§7), streams (§6), schema files (§14, [`rules.md`](rules.md)), imports (§13.3), decoding and encoding (§15), JSON (§16), and hints and warnings, which checkers and editors report without failing (§14).
 
 **Rules.**
 
@@ -1485,7 +1676,7 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
   <!-- rule: errors.code.one-mistake -->
 - A code names one mistake that its user can fix, not one message: a missing comma between two values is `missing-comma`, and a payload on the line after its tag is `payload-newline`, although both are found as "no comma where one is needed".
   <!-- rule: errors.code.same-everywhere -->
-- Which error is reported when an input has several is not fixed, except where this specification fixes it: invalid UTF-8 is reported before anything in the text it is found in (§4); a block string's errors come in a fixed order (§4), and a comment's are read left to right (§4); a duplicate key is reported at its name, before its value, in haus text and in JSON (§8, §16); and the errors of a schema file's rules come in the order of [`rules.md`](rules.md) §8.1 (syntax errors first, then the definitions in source order, the steps of each, and within a step the definition's parts in source order, then functions that no definition calls). For an input with one mistake, every implementation reports the same code, at the same place (§8); the conformance suite checks this (test-suite/README.md).
+- Which error is reported when an input has several is not fixed, except where this specification fixes it: invalid UTF-8 is reported before anything in the text, or the item of a stream, it is found in (§4); a block string's errors come in a fixed order (§4), and a comment's are read left to right (§4); a text over the text limit is `text-too-long` whatever else is wrong in it, unless an invalid byte stands within the limit (§7.2); a stream's errors come item by item (§6); a duplicate key is reported at its name, before its value, in haus text and in JSON (§8, §16); and the errors of a schema file's rules come in the order of [`rules.md`](rules.md) §8.1 (syntax errors first, then the definitions in source order, the steps of each, and within a step the definition's parts in source order, then functions that no definition calls). For an input with one mistake, every implementation reports the same code, at the same place (§8); the conformance suite checks this (test-suite/README.md).
 
 <!-- rule: errors.json.object -->
 **JSON form.** An implementation that reports errors to programs, as a library or a command-line tool, SHOULD offer each error as a JSON object:
@@ -1508,7 +1699,7 @@ The catalogue is [`errors.md`](errors.md), generated from its machine-readable s
 | `code` | the code, always |
 | `message` | what went wrong, for people, without the position, always |
 | `line`, `column` | the position (§8), for an error in text: haus, a schema file, JSON text |
-| `path` | the place in the value (§15), for an error in a value: `$.items[2].price` |
+| `path` | the place in the value (§15), for an error in a value: `$.items[2].price`, with its keys whole (§15), except in an issue of a check (§14) |
 | `expected`, `found` | what should be there and what is, where that is natural |
 | `hint` | a concrete fix: the catalogue's fix for the code, or a better one for the case at hand |
 | `type` | the id of the type whose codec or rule rejected the value (§13.3, §13.4, §15), in `codec-rejected` and `rule-rejected`, always: `@haus-fmt/money@1#Currency` |

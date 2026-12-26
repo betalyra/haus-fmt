@@ -28,6 +28,8 @@ final class Parser {
    * it is a version directive. A stream reader's later values don't start the file.
    */
   private final boolean fileStart;
+  /** The text is known to be valid UTF-8, so its strings and comments aren't checked again. */
+  private final boolean checked;
 
   private int depth;
   /** The syntax tree of the file, when the parser keeps it. */
@@ -36,14 +38,15 @@ final class Parser {
   // Scratch stacks, the innermost container's entries last: the fields of the records and the
   // items of the arrays and payloads being read. A container's entries are copied out at its
   // closer, into arrays of their exact length. Entries above the top aren't cleared: the parser
-  // lives for one text.
-  private String[] keyStack = new String[16];
-  private Value[] fieldStack = new Value[16];
+  // lives for one text. Made when they are first needed, as a stream has a parser for each value,
+  // and many are small.
+  private String[] keyStack = NO_KEYS;
+  private Value[] fieldStack = NO_ARGS;
   private int fieldTop;
-  private Value[] itemStack = new Value[16];
+  private Value[] itemStack = NO_ARGS;
   private int itemTop;
   /** Decoded string bytes, when a string has escapes. */
-  private byte[] buffer = new byte[64];
+  private byte[] buffer = NO_BYTES;
   /** The depth ({@link Value#depth}) of the value read last. */
   private int height;
   /** The integers 0 to 99, shared: values never change. */
@@ -58,13 +61,29 @@ final class Parser {
   /** The arguments of a tag without payload, shared: an empty array never changes. */
   private static final Value[] NO_ARGS = new Value[0];
 
+  private static final String[] NO_KEYS = new String[0];
+  private static final byte[] NO_BYTES = new byte[0];
+
   Parser(Source src, Limits lim, boolean keep, boolean fileStart) {
+    this(src, lim, keep, fileStart, false);
+  }
+
+  /**
+   * The parser of one value's text of a stream, for {@link StreamReader} alone: it has checked each
+   * chunk for UTF-8 as it arrived (spec §4). Every other text is checked as it is read.
+   */
+  static Parser ofCheckedChunks(Source src, Limits lim, boolean fileStart) {
+    return new Parser(src, lim, false, fileStart, true);
+  }
+
+  private Parser(Source src, Limits lim, boolean keep, boolean fileStart, boolean checked) {
     this.s = src.bytes;
     this.pos = src.from;
     this.end = src.to;
     this.lim = lim;
     this.keep = keep;
     this.fileStart = fileStart;
+    this.checked = checked;
   }
 
   /**
@@ -174,6 +193,9 @@ final class Parser {
 
   /** Checks that {@code s[from..to)}, a comment or the content of a block string, is valid UTF-8. */
   private void checkUtf8(int from, int to) {
+    if (checked) {
+      return;
+    }
     int bad = Scan.invalidUtf8(s, from, to);
     if (bad < to) {
       throw invalidUtf8(bad);
@@ -360,7 +382,7 @@ final class Parser {
         node(it, v, null);
         return v;
       }
-      Value v = new Value.Text(basicString(ErrorCode.STRING_TOO_LONG));
+      Value v = new Value.Text(basicString());
       node(it, v, keep ? Scan.utf8(s, start, pos) : null);
       return v;
     }
@@ -511,8 +533,9 @@ final class Parser {
 
   private void pushField(String key, Value v) {
     if (fieldTop == keyStack.length) {
-      keyStack = Arrays.copyOf(keyStack, 2 * fieldTop);
-      fieldStack = Arrays.copyOf(fieldStack, 2 * fieldTop);
+      int capacity = Math.max(16, 2 * fieldTop);
+      keyStack = Arrays.copyOf(keyStack, capacity);
+      fieldStack = Arrays.copyOf(fieldStack, capacity);
     }
     keyStack[fieldTop] = key;
     fieldStack[fieldTop++] = v;
@@ -534,16 +557,13 @@ final class Parser {
     int c = s[i];
     if (Scan.isLower(c) || c == '_') {
       pos = Scan.wordEnd(s, i, end);
-      if (pos - i > lim.maxStringLength()) {
-        throw fail(i, ErrorCode.KEY_TOO_LONG, "a key longer than the limit of " + lim.maxStringLength() + " characters");
-      }
       return Scan.ascii(s, i, pos);
     }
     if (c == '"') {
       if (Scan.startsWith(s, i, end, "\"\"\"")) {
         throw fail(i, ErrorCode.BLOCK_STRING_KEY, "a block string (\"\"\") can't be a key");
       }
-      return basicString(ErrorCode.KEY_TOO_LONG);
+      return basicString();
     }
     if (Scan.isUpper(c)) {
       String word = Scan.ascii(s, i, Scan.wordEnd(s, i, end));
@@ -600,7 +620,7 @@ final class Parser {
       Value v = value(it);
       deepest = Math.max(deepest, height);
       if (itemTop == itemStack.length) {
-        itemStack = Arrays.copyOf(itemStack, 2 * itemTop);
+        itemStack = Arrays.copyOf(itemStack, Math.max(16, 2 * itemTop));
       }
       itemStack[itemTop++] = v;
       if (it != null) {
@@ -617,9 +637,6 @@ final class Parser {
   private Value variant(Item it) {
     int start = pos;
     int tagEnd = Scan.wordEnd(s, start, end);
-    if (tagEnd - start > lim.maxStringLength()) {
-      throw fail(start, ErrorCode.TAG_TOO_LONG, "a tag longer than the limit of " + lim.maxStringLength() + " characters");
-    }
     String tag = Scan.ascii(s, start, tagEnd);
     int j = tagEnd;
     while (j < end && (s[j] == ' ' || s[j] == '\t')) {
@@ -652,8 +669,8 @@ final class Parser {
 
   // ── Strings ──
 
-  /** Reads a {@code "…"} string at {@code pos}. {@code tooLong} is the error for one over the length limit. */
-  private String basicString(ErrorCode tooLong) {
+  /** Reads a {@code "…"} string at {@code pos}. */
+  private String basicString() {
     int start = pos;
     int i = start + 1;
     int length = 0; // of the decoded bytes in buffer, once an escape needs decoding
@@ -669,11 +686,9 @@ final class Parser {
       if (c == '"') {
         pos = i + 1;
         if (!escaped) {
-          checkLength(s, plain, i, start, tooLong);
           return ascii ? Scan.ascii(s, plain, i) : Scan.utf8(s, plain, i);
         }
         length = append(length, plain, i);
-        checkLength(buffer, 0, length, start, tooLong);
         return Scan.utf8(buffer, 0, length);
       }
       if (c == '\\') {
@@ -696,23 +711,13 @@ final class Parser {
         if (c >= 0) {
           i++;
         } else {
-          int n = Scan.validSequence(s, i, end);
+          int n = checked ? Scan.sequenceLength(s[i]) : Scan.validSequence(s, i, end);
           if (n == 0) {
             throw invalidUtf8(i);
           }
           i += n;
           ascii = false;
         }
-      }
-    }
-  }
-
-  /** A string's characters against the length limit; its bytes are an upper bound. */
-  private void checkLength(byte[] b, int from, int to, int start, ErrorCode tooLong) {
-    if (to - from > lim.maxStringLength()) {
-      int n = Scan.countChars(b, from, to);
-      if (n > lim.maxStringLength()) {
-        throw fail(start, tooLong, "a string of " + n + " characters, more than the limit of " + lim.maxStringLength());
       }
     }
   }
@@ -727,7 +732,7 @@ final class Parser {
 
   private void ensure(int capacity) {
     if (capacity > buffer.length) {
-      buffer = Arrays.copyOf(buffer, Math.max(capacity, 2 * buffer.length));
+      buffer = Arrays.copyOf(buffer, Math.max(Math.max(capacity, 64), 2 * buffer.length));
     }
   }
 
@@ -882,7 +887,6 @@ final class Parser {
       }
       length = blockLine(from, to, length);
     }
-    checkLength(buffer, 0, length, start, ErrorCode.STRING_TOO_LONG);
     return new Value.Text(Scan.utf8(buffer, 0, length));
   }
 
@@ -973,11 +977,6 @@ final class Parser {
       i += 2;
     }
     pos = i + 1;
-    int chars = i - start - 2;
-    if (chars > lim.maxStringLength()) {
-      throw fail(start, ErrorCode.STRING_TOO_LONG,
-          "a byte string of " + chars + " characters, more than the limit of " + lim.maxStringLength());
-    }
     return new Value.Bytes(Arrays.copyOf(buffer, length));
   }
 }

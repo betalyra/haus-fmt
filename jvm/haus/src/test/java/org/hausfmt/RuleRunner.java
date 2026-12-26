@@ -9,18 +9,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.IdentityHashMap;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.hausfmt.SchemaSyntax.Fail;
 import org.hausfmt.SchemaSyntax.TypeDef;
 import org.hausfmt.SchemaTypes.Instance;
-import org.hausfmt.SchemaTypes.Typ;
 
 /**
  * The rules runner of the JVM binding (spec/rules.md Appendix A): {@code RuleRunner DIR N} reads
@@ -94,114 +90,70 @@ public final class RuleRunner {
     try {
       f = SchemaSyntax.parseRules(text);
     } catch (Fail e) {
-      // Every syntax error is schema-syntax in a runner, those of comments and strings too; a number of the rule
-      // language over 1000 characters keeps number-too-long (rules.md §3.2).
-      boolean kept = e.code == ErrorCode.RULE_TOO_LARGE || e.code == ErrorCode.NUMBER_TOO_LONG;
+      // The errors of comments, whitespace and strings are schema-syntax in a runner; those of what nests too deep
+      // and of a number that is too long keep their codes (rules.md §8.1).
+      boolean kept = Set.of(ErrorCode.RULE_TOO_LARGE, ErrorCode.NUMBER_TOO_LONG, ErrorCode.TYPE_TOO_DEEP).contains(e.code);
       throw kept ? e : new Fail(e.pos, ErrorCode.SCHEMA_SYNTAX, e.msg);
     }
-    Map<TypeDef, TypeRule> rules = RuleCheck.check(f, new Closures(text, f));
-    return new Loaded(text, f, rules);
+    undefined(f);
+    while (true) {
+      try {
+        return new Loaded(text, SchemaLoader.alone(text, f));
+      } catch (Fail e) {
+        if (RULES.contains(e.code)) {
+          throw e;
+        }
+        // Another error of core §14 (type R = R): left out, and Any to those that name it.
+        any(f.types.stream().filter(d -> d.pos <= e.pos).reduce((a, b) -> b).orElseThrow());
+      }
+    }
   }
 
-  /** The types a runner resolves: for each type, the types its shape reaches, resolved without imports. */
-  private static final class Closures implements RuleCheck.Shapes {
-    final String text;
-    final Map<String, TypeDef> first = new LinkedHashMap<>();
-    final List<TypeDef> order;
-    final Map<TypeDef, Instance> resolved = new IdentityHashMap<>();
-    final Set<TypeDef> unresolved = new HashSet<>();
-    /** Each type's place in the file. */
-    final Map<TypeDef, Integer> index = new IdentityHashMap<>();
+  /** The errors a runner reports once a file is read; the others of core §14 it leaves out. */
+  private static final Set<ErrorCode> RULES = Set.of(ErrorCode.RULE_INVALID, ErrorCode.RULE_TOO_LARGE, ErrorCode.SCHEMA_TOO_LARGE);
 
-    Closures(String text, SchemaSyntax.File f) {
-      this.text = text;
-      this.order = f.types;
-      for (TypeDef d : f.types) {
-        first.putIfAbsent(d.name, d);
-        index.put(d, index.size());
-      }
-    }
+  private static void any(TypeDef d) {
+    d.ty = new SchemaSyntax.Ty(SchemaSyntax.TyKind.NAME, d.ty.pos);
+    d.ty.name = "Any";
+  }
 
-    Instance instance(TypeDef def) {
-      if (unresolved.contains(def)) {
-        return null;
-      }
-      Instance known = resolved.get(def);
-      if (known != null) {
-        return known;
-      }
-      Instance inst = resolve(def);
-      if (inst == null) {
-        unresolved.add(def);
+  /**
+   * Makes the types that name one the file doesn't define {@code Any}, and the rules of those that
+   * reach one empty, and so {@code rule-invalid} in their first step; that of a type defined twice too.
+   */
+  private static void undefined(SchemaSyntax.File f) {
+    Map<String, TypeDef> first = new HashMap<>();
+    f.types.forEach(d -> first.putIfAbsent(d.name, d));
+    Map<TypeDef, List<TypeDef>> namedBy = new HashMap<>();
+    Set<TypeDef> reach = new LinkedHashSet<>();
+    for (TypeDef d : f.types) {
+      Set<String> names = new LinkedHashSet<>();
+      SchemaSyntax.walkTy(d.ty, t -> {
+        if (t.kind == SchemaSyntax.TyKind.NAME || t.kind == SchemaSyntax.TyKind.PARAM && !d.params.contains(t.name)) {
+          names.add(t.name);
+        }
+        t.spreads.forEach(s -> names.add(s.name()));
+      });
+      names.removeAll(SchemaSyntax.PRELUDE.keySet());
+      if (!first.keySet().containsAll(names)) {
+        any(d);
+        reach.add(d);
       } else {
-        resolved.put(def, inst);
+        names.forEach(n -> namedBy.computeIfAbsent(first.get(n), k -> new ArrayList<>()).add(d));
       }
-      return inst;
     }
-
-    private Instance resolve(TypeDef def) {
-      Set<TypeDef> closure = new HashSet<>();
-      List<TypeDef> work = new ArrayList<>();
-      closure.add(def);
-      work.add(def);
-      while (!work.isEmpty()) {
-        TypeDef d = work.remove(work.size() - 1);
-        List<String> names = new ArrayList<>();
-        SchemaSyntax.walkTy(d.ty, t -> {
-          if (t.kind == SchemaSyntax.TyKind.NAME) {
-            names.add(t.name);
-          }
-          for (SchemaSyntax.SpreadDef s : t.spreads) {
-            names.add(s.name());
-          }
-        });
-        for (String name : names) {
-          if (SchemaSyntax.PRELUDE.containsKey(name)) {
-            continue;
-          }
-          TypeDef next = first.get(name);
-          if (next == null) {
-            return null;
-          }
-          if (closure.add(next)) {
-            work.add(next);
-          }
+    List<TypeDef> work = new ArrayList<>(reach);
+    for (int i = 0; i < work.size(); i++) {
+      for (TypeDef d : namedBy.getOrDefault(work.get(i), List.of())) {
+        if (reach.add(d)) {
+          work.add(d);
         }
       }
-      // The closure's types in source order: sorted by their place, not found by a scan of every type (which made
-      // a file of n types load in n² steps).
-      List<TypeDef> reached = new ArrayList<>();
-      for (TypeDef d : closure) {
-        if (first.get(d.name) == d) {
-          reached.add(d);
-        }
+    }
+    for (TypeDef d : f.types) {
+      if (first.get(d.name) != d || d.rule != null && reach.contains(d)) {
+        d.rule = new RuleAst.Rule(d.pos, "", List.of(), List.of());
       }
-      reached.sort(Comparator.comparingInt(index::get));
-      SchemaSyntax.File g = new SchemaSyntax.File();
-      g.types.addAll(reached);
-      try {
-        return SchemaLoader.resolveLenient(text, g).get(def.name);
-      } catch (Fail | HausException e) {
-        return null;
-      }
-    }
-
-    @Override
-    public Typ body(TypeDef def) {
-      Instance inst = instance(def);
-      return inst == null ? null : inst.body;
-    }
-
-    @Override
-    public String example(TypeDef def, Value v) {
-      Typ ref = new Typ(SchemaTypes.Kind.REF);
-      ref.inst = instance(def);
-      return Decoder.shapeError(ref, v);
-    }
-
-    @Override
-    public boolean runner() {
-      return true;
     }
   }
 
@@ -210,18 +162,14 @@ public final class RuleRunner {
   /** A rules file that loads, and the answers to its case lines. */
   static final class Loaded {
     final String text;
-    final Map<String, TypeDef> types = new HashMap<>();
-    final Map<TypeDef, TypeRule> rules;
+    final Map<String, Instance> types = new HashMap<>();
     /** The schema of the whole file, for {@code =} lines, or the core's error; made when first needed. */
     private Schema schema;
     private HausException schemaError;
 
-    Loaded(String text, SchemaSyntax.File f, Map<TypeDef, TypeRule> rules) {
+    Loaded(String text, SchemaLoader.Loaded rules) {
       this.text = text;
-      this.rules = rules;
-      for (TypeDef d : f.types) {
-        types.putIfAbsent(d.name, d);
-      }
+      rules.templates().forEach(i -> types.put(i.name, i));
     }
 
     String answer(String line) {
@@ -241,17 +189,17 @@ public final class RuleRunner {
       }
       boolean tag = head.startsWith("@");
       String name = tag ? head.substring(1) : head;
-      TypeDef d = types.get(name);
-      if (d == null) {
+      Instance type = types.get(name);
+      if (type == null) {
         return "no " + hex(NOT_A_TYPE);
       }
-      TypeRule rule = rules.get(d);
+      TypeRule rule = type.typeRule;
       if (rule == null) {
         return "ok";
       }
       String why;
       try {
-        why = tag ? rule.checkTagText(s) : rule.checkCaseText(name, s);
+        why = tag ? rule.checkTag(s, new long[1]) : rule.check(new Value.Variant(name, new Value[] {new Value.Text(s)}));
       } catch (RuntimeException e) {
         // A case that doesn't take one String: outside the format (Appendix A), answered somehow.
         return "ok";

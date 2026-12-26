@@ -93,8 +93,7 @@ def Keeps {α : Type} (r r' : Reads α) : Prop := ∀ t a, r t = .ok a → r' t 
 /-- Default limits that are at least as large (§7: they may only grow). -/
 def Limits.Le (L L' : Limits) : Prop :=
   L.maxDepth ≤ L'.maxDepth ∧ L.maxNumberLength ≤ L'.maxNumberLength ∧
-  L.maxExponent ≤ L'.maxExponent ∧ L.maxStringLength ≤ L'.maxStringLength ∧
-  L.maxNodes ≤ L'.maxNodes
+  L.maxExponent ≤ L'.maxExponent ∧ L.maxTextLength ≤ L'.maxTextLength
 
 /-- Two types decode alike and have the same schema-based JSON on what `V` can express, and the new one reads all JSON the old one reads. -/
 def Version.SameType (V : Version) (T T' : TypeV) : Prop :=
@@ -143,11 +142,11 @@ theorem trans {α : Type} {r r' r'' : Reads α} (h : Keeps r r') (h' : Keeps r' 
 end Keeps
 
 theorem Limits.Le.refl (L : Limits) : Limits.Le L L :=
-  ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
+  ⟨Nat.le_refl _, Nat.le_refl _, Nat.le_refl _, Nat.le_refl _⟩
 
 theorem Limits.Le.trans {a b c : Limits} (h : Limits.Le a b) (h' : Limits.Le b c) : Limits.Le a c :=
   ⟨Nat.le_trans h.1 h'.1, Nat.le_trans h.2.1 h'.2.1, Nat.le_trans h.2.2.1 h'.2.2.1,
-   Nat.le_trans h.2.2.2.1 h'.2.2.2.1, Nat.le_trans h.2.2.2.2 h'.2.2.2.2⟩
+   Nat.le_trans h.2.2.2 h'.2.2.2⟩
 
 /-- Widening `maxNumberLength` widens the derived `maxHexDigits` limit (§7). -/
 theorem Limits.Le.maxHexDigits {L L' : Limits} (h : Limits.Le L L') :
@@ -173,19 +172,19 @@ theorem Grammar.NumberLit.monoLimits {L L' : Limits} {t : Text}
 theorem Grammar.BasicString.monoLimits {L L' : Limits} {t : Text} {s : String}
     (hb : Grammar.BasicString L t s) (h : Limits.Le L L') : Grammar.BasicString L' t s := by
   cases hb with
-  | mk raw s' hc hl => exact .mk raw s' hc (Nat.le_trans hl h.2.2.2.1)
+  | mk raw s' hc hl => exact .mk raw s' hc (Nat.le_trans hl h.2.2.2)
 
 /-- Widening limits preserves `BlockString`. -/
 theorem Grammar.BlockString.monoLimits {L L' : Limits} {t : Text} {s : String}
     (hb : Grammar.BlockString L t s) (h : Limits.Le L L') : Grammar.BlockString L' t s := by
   cases hb with
   | mk sp nl content indent ss hsp hnl hind hbl hnq hl =>
-    exact .mk sp nl content indent ss hsp hnl hind hbl hnq (Nat.le_trans hl h.2.2.2.1)
+    exact .mk sp nl content indent ss hsp hnl hind hbl hnq (Nat.le_trans hl h.2.2.2)
 
 /-- Widening limits preserves `Key`. -/
 theorem Grammar.Key.monoLimits {L L' : Limits} :
     ∀ {t : Text} {s : String}, Grammar.Key L t s → Limits.Le L L' → Grammar.Key L' t s
-  | _, _, .ident t hi hl, h => .ident t hi (Nat.le_trans hl h.2.2.2.1)
+  | _, _, .ident t hi hl, h => .ident t hi (Nat.le_trans hl h.2.2.2)
   | _, _, .quoted t s hb, h => .quoted t s (hb.monoLimits h)
 
 mutual
@@ -195,14 +194,14 @@ theorem Grammar.Val.monoLimits {L L' : Limits} {n : Nat} {t : Text} {v : Value} 
   | .number n t hn, h => .number n t (hn.monoLimits h)
   | .string n t s hs, h => .string n t s (hs.monoLimits h)
   | .blockString n t s hs, h => .blockString n t s (hs.monoLimits h)
-  | .bytes n raw bs hb hl, h => .bytes n raw bs hb (Nat.le_trans hl h.2.2.2.1)
+  | .bytes n raw bs hb hl, h => .bytes n raw bs hb (Nat.le_trans hl h.2.2.2)
   | .array n inner xs hi, h => .array n inner xs (hi.monoLimits h)
   | .record n t fs hr, h => .record n t fs (hr.monoLimits h)
-  | .tag n t ht hl, h => .tag n t ht (Nat.le_trans hl h.2.2.2.1)
+  | .tag n t ht hl, h => .tag n t ht (Nat.le_trans hl h.2.2.2)
   | .payload n t sp inner xs ht hl hsp hi hne, h =>
-    .payload n t sp inner xs ht (Nat.le_trans hl h.2.2.2.1) hsp (hi.monoLimits h) hne
+    .payload n t sp inner xs ht (Nat.le_trans hl h.2.2.2) hsp (hi.monoLimits h) hne
   | .recordPayload n t sp r fs ht hl hsp hr, h =>
-    .recordPayload n t sp r fs ht (Nat.le_trans hl h.2.2.2.1) hsp (hr.monoLimits h)
+    .recordPayload n t sp r fs ht (Nat.le_trans hl h.2.2.2) hsp (hr.monoLimits h)
 
 /-- Widening limits preserves `Grammar.Items`. -/
 theorem Grammar.Items.monoLimits {L L' : Limits} {n : Nat} {t : Text} {xs : List Value} :

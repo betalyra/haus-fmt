@@ -9,12 +9,13 @@
 use crate::check::{self, Failure};
 use crate::cli::{Color, PackageCheckArgs};
 use crate::diagnostic::{self, Diagnostic, Severity};
+use crate::input::{read_linked, read_small};
 use crate::json::{self, Members, b, n, s};
 use crate::output::{self, Status, count};
 use haus::ErrorCode;
 use haus::json::Json;
 use haus_schema::packages::{MANIFEST, SCHEMA};
-use haus_schema::{Explicit, Locator, Manifest, Options, Schema, syntax};
+use haus_schema::{Explicit, Locator, MAX_FILE, Manifest, Opened, Options, Schema, syntax};
 use ignore::Match;
 use ignore::gitignore::GitignoreBuilder;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -24,9 +25,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use toml::de::{DeTable, DeValue};
 
-/// The largest wrapper (`package.json`, `Cargo.toml`, `pyproject.toml`)
-/// read, in bytes (1 MiB, spec §13.3's limit for `package.json`).
-const MAX_FILE: u64 = 1024 * 1024;
 /// The most package directories followed through path dependencies, to
 /// find the packages a schema imports.
 const MAX_PACKAGES: usize = 256;
@@ -105,7 +103,7 @@ fn text(reports: &[Report], renderer: &annotate_snippets::Renderer) -> String {
     let mut out = String::new();
     for r in reports {
         if let Some(e) = &r.error {
-            out += &format!("error: cannot read {}: {e}\n\n", r.path);
+            out += &format!("error: cannot read {}: {}\n\n", output::escaped(&r.path), output::escaped(e));
         }
         for d in &r.diagnostics {
             out += &format!("{}\n\n", d.render_alone(renderer));
@@ -192,7 +190,7 @@ struct Package<'a> {
 
 impl Package<'_> {
     fn check(dir: &Path, given: &Explicit) -> Report {
-        let mut report = Report { path: output::shown(dir), manifest: None, error: None, diagnostics: vec![] };
+        let mut report = Report { path: output::name(dir), manifest: None, error: None, diagnostics: vec![] };
         match fs::metadata(dir) {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => return Report { error: Some("not a directory".into()), ..report },
@@ -224,18 +222,14 @@ impl Package<'_> {
         report
     }
 
-    /// How a file of the package is shown: `extensions/money/Cargo.toml`.
-    fn shown(&self, file: &str) -> String {
-        output::shown(self.dir.join(file))
-    }
-
     /// Reports `d` about `file`, at `span` of its `text` if given.
     fn report(&mut self, d: Diagnostic, file: &str, at: Option<(&str, Range<usize>)>) {
         let d = match at {
             Some((text, span)) => d.at(text, span),
             None => d,
         };
-        self.out.push(d.in_file(self.shown(file)));
+        // `extensions/money/Cargo.toml`
+        self.out.push(d.in_file(output::name(self.dir.join(file))));
     }
 
     fn error(&mut self, code: ErrorCode, file: &str, at: Option<(&str, Range<usize>)>, message: String, hint: &str) {
@@ -264,8 +258,8 @@ impl Package<'_> {
                          (spec/rules.md).",
                     );
                 }
-                // Read once more for its other fields; it is a regular file, checked.
-                let text = fs::read_to_string(self.dir.join(MANIFEST)).unwrap_or_default();
+                // Read once more for its other fields.
+                let text = read_small(&self.dir.join(MANIFEST)).ok().flatten().unwrap_or_default();
                 if let Ok([record]) = haus::parse(&text).as_deref()
                     && record.get("schema").is_some()
                 {
@@ -315,8 +309,7 @@ impl Package<'_> {
             Err(e) if manifest.rules_field().is_err_and(|why| why == e.reason()) => (None, String::new()),
             Err(e) => {
                 // Read again for the excerpt and the imports, unless it is too large to be read at all.
-                let small = path.metadata().is_ok_and(|m| m.len() <= MAX_FILE);
-                let text = fs::read(&path).ok().filter(|_| small).map(|b| String::from_utf8_lossy(&b).into_owned());
+                let text = read_small(&path).ok().flatten();
                 self.report(Diagnostic::schema(&e, Severity::Error, text.as_deref()), SCHEMA, None);
                 (None, text.unwrap_or_default())
             }
@@ -456,35 +449,29 @@ impl Package<'_> {
 
     // ── wrappers ────────────────────────────────────────────────
 
-    /// A wrapper's text, if the package has it: a regular file (for
-    /// `package.json`, spec §13.3), at most 1 MiB.
+    /// A wrapper's text, if the package has it: a regular file of at most
+    /// 1 MiB, as spec §13.3 has it for `package.json`. None is read through a
+    /// link: the excerpts would show lines of the file it leads to.
     fn read_wrapper(&mut self, wrapper: Wrapper) -> Option<String> {
         let file = wrapper.file();
         let path = self.dir.join(file);
-        let meta = path.symlink_metadata().ok()?;
-        let refused =
-            |code, why: String| Some(Diagnostic::new(Severity::Error, code, format!("{file} {why}; it is not read")));
-        let problem = match () {
-            _ if meta.file_type().is_symlink() && wrapper == Wrapper::Npm => {
-                refused(ErrorCode::PackagePath, "is a symbolic link".into())
-            }
-            _ if path.is_dir() => refused(ErrorCode::PackagePath, "is not a regular file".into()),
-            _ if path.metadata().is_ok_and(|m| m.len() > MAX_FILE) => {
-                refused(ErrorCode::FileTooLarge, "has more than 1 MiB".into())
-            }
-            _ => None,
+        let unreadable = |why: &str| {
+            Diagnostic::new(Severity::Error, ErrorCode::PackageWrapper, format!("cannot read {file}: {why}"))
+                .with_hint("Fix the file.")
         };
-        if let Some(d) = problem {
-            self.report(d, file, None);
-            return None;
-        }
-        match fs::read_to_string(&path) {
-            Ok(text) => Some(text),
-            Err(e) => {
-                self.error(ErrorCode::PackageWrapper, file, None, format!("cannot read {file}: {e}"), "Fix the file.");
-                None
-            }
-        }
+        let refused = |code, why: &str| Diagnostic::new(Severity::Error, code, format!("{file} {why}; it is not read"));
+        let problem = match haus_schema::read_regular(&path, MAX_FILE) {
+            Opened::Missing => return None,
+            Opened::Read(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(text) => return Some(text.to_owned()),
+                Err(_) => unreadable("it is not UTF-8 text"),
+            },
+            Opened::NotRegular => refused(ErrorCode::PackagePath, "is a symbolic link or not a regular file"),
+            Opened::TooLarge(_) | Opened::TooMany(_) => refused(ErrorCode::FileTooLarge, "has more than 1 MiB"),
+            Opened::Failed(e) => unreadable(&output::escaped(&e)),
+        };
+        self.report(problem, file, None);
+        None
     }
 
     /// The version a wrapper gives the package equals the manifest's (`package-version`).
@@ -615,7 +602,9 @@ impl Package<'_> {
                 // Without files, npm ships what .npmignore (or else .gitignore) doesn't exclude.
                 let ignore = [".npmignore", ".gitignore"].into_iter().find(|f| self.dir.join(f).is_file());
                 if let Some(ignore) = ignore {
-                    let patterns: Vec<String> = fs::read_to_string(self.dir.join(ignore))
+                    let patterns: Vec<String> = read_linked(&self.dir.join(ignore))
+                        .ok()
+                        .flatten()
                         .unwrap_or_default()
                         .lines()
                         .map(str::to_owned)
@@ -889,7 +878,7 @@ impl OnceWorkspace {
             .get_or_init(|| {
                 let dir = dir.canonicalize().ok()?;
                 dir.ancestors().skip(1).find_map(|d| {
-                    let text = fs::read_to_string(d.join("Cargo.toml")).ok()?;
+                    let text = read_linked(&d.join("Cargo.toml")).ok()??;
                     let root = DeValue::Table(DeTable::parse(&text).ok()?.into_inner());
                     get(&root, &["workspace"]).is_some().then(|| Workspace { dir: d.to_owned(), text: text.clone() })
                 })
@@ -1050,7 +1039,7 @@ fn parse_toml(text: &str) -> Option<DeValue<'_>> {
 
 /// The directories of the path dependencies the wrappers in `dir` declare.
 fn path_deps(dir: &Path) -> Vec<PathBuf> {
-    let read = |file: &str| fs::read_to_string(dir.join(file)).ok();
+    let read = |file: &str| read_linked(&dir.join(file)).ok().flatten();
     let mut deps: Vec<Dep> = vec![];
     if let Some(text) = read("Cargo.toml")
         && let Some(root) = parse_toml(&text)

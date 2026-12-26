@@ -2,10 +2,11 @@
 //! and its text with a source excerpt (annotate-snippets).
 
 use crate::json::{Members, n, s};
+use crate::output::{escaped, needs_escape};
 use annotate_snippets::{AnnotationKind, Group, Level, Origin, Renderer, Snippet};
 use haus::json::Json;
 use haus::{ErrorCode, SyntaxError};
-use haus_schema::Issue;
+use haus_schema::{Issue, Visible};
 use std::ops::Range;
 
 /// How bad a diagnostic is. Only errors fail a check.
@@ -48,6 +49,8 @@ pub struct Diagnostic {
     /// For `rule-rejected`: the id of the type whose rule rejected the
     /// value (the member `type`, rules.md §9.5).
     pub type_id: Option<String>,
+    /// What of its line may be shown: less where a secret may be.
+    visible: Visible,
     excerpt: Option<Excerpt>,
 }
 
@@ -71,6 +74,7 @@ impl Diagnostic {
             found: None,
             hint: code.hint().to_owned(),
             type_id: None,
+            visible: Visible::Line,
             excerpt: None,
         }
     }
@@ -92,19 +96,45 @@ impl Diagnostic {
         }
     }
 
+    /// Why `text` isn't formatted: a mistake in it, or its layout would be
+    /// over the text limit.
+    pub fn format(e: &haus::Error, text: Option<&str>) -> Diagnostic {
+        match e {
+            haus::Error::Syntax(e) => Diagnostic::syntax(e, text),
+            haus::Error::Encode(e) => Diagnostic {
+                path: Some(e.place()),
+                hint: e.hint().to_owned(),
+                ..Diagnostic::new(Severity::Error, e.code, &e.reason)
+            },
+            // Formatting text reads and decodes nothing.
+            e => Diagnostic::new(Severity::Error, e.code().unwrap_or(ErrorCode::CannotEncode), e.to_string()),
+        }
+    }
+
+    /// The same diagnostic, for a text that may hold a secret where it is:
+    /// nothing of its line is shown.
+    pub fn hidden(self) -> Diagnostic {
+        Diagnostic { visible: Visible::Nothing, excerpt: None, ..self }
+    }
+
     /// What a schema check found in the data file `text`.
     pub fn issue(i: &Issue, text: &str) -> Diagnostic {
         let severity = match i.severity {
             haus_schema::Severity::Error => Severity::Error,
             haus_schema::Severity::Hint => Severity::Hint,
         };
+        if let Some(e) = i.syntax() {
+            let d = Diagnostic::syntax(e, Some(text));
+            return if i.visible() == Visible::Line { d } else { d.hidden() };
+        }
         Diagnostic {
             position: i.position.map(|p| (p.line, p.column)),
             // Keys cut at 40 characters as shown (spec §14, "Showing issues").
-            path: Some(i.shown_path()),
+            path: Some(i.path_string()),
             hint: i.hint().to_owned(),
             type_id: i.rejection().map(|r| r.type_id().to_owned()),
-            excerpt: i.span.clone().map(|span| Excerpt::new(text, span)),
+            visible: i.visible(),
+            excerpt: i.span.clone().and_then(|span| excerpt(i.visible(), text, span)),
             ..Diagnostic::new(severity, i.code, &i.message)
         }
     }
@@ -126,7 +156,7 @@ impl Diagnostic {
     /// The same diagnostic, at `span` of `text`.
     pub fn at(self, text: &str, span: Range<usize>) -> Diagnostic {
         let (line, column) = position(text, span.start);
-        Diagnostic { position: Some((line, column)), excerpt: Some(Excerpt::new(text, span)), ..self }
+        Diagnostic { position: Some((line, column)), excerpt: excerpt(self.visible, text, span), ..self }
     }
 
     /// The same diagnostic, for text that starts on line `line` of the file
@@ -169,7 +199,7 @@ impl Diagnostic {
     /// The text for people: title, place, source line with a caret, the
     /// place in the value, the hint and the docs. `name` is the file checked.
     pub fn render(&self, name: &str, renderer: &Renderer) -> String {
-        let note = self.file.is_some().then(|| format!("while checking {name} against this schema"));
+        let note = self.file.is_some().then(|| format!("while checking {} against this schema", escaped(name)));
         self.render_at(self.file.as_deref().unwrap_or(name), note, renderer)
     }
 
@@ -179,6 +209,8 @@ impl Diagnostic {
     }
 
     fn render_at(&self, file: &str, note: Option<String>, renderer: &Renderer) -> String {
+        let file = escaped(file);
+        let file = file.as_str();
         let level = match self.severity {
             Severity::Error => Level::ERROR,
             Severity::Warning => Level::WARNING,
@@ -186,9 +218,14 @@ impl Diagnostic {
         };
         let title = level.primary_title(&self.message).id(self.code.as_str());
         let mut group = match (&self.excerpt, self.position) {
-            (Some(x), Some((line, _))) => {
+            (Some(x), Some((line, column))) => {
                 let annotation = AnnotationKind::Primary.span(x.span.clone());
-                title.element(Snippet::source(&x.line).path(file).line_start(line).annotation(annotation))
+                let snippet = Snippet::source(&x.line).line_start(line).annotation(annotation);
+                match self.visible {
+                    // Its column isn't the one in the line, of which `…` stands for the rest.
+                    Visible::Span => title.element(Origin::path(file).line(line).char_column(column)).element(snippet),
+                    _ => title.element(snippet.path(file)),
+                }
             }
             _ if file.is_empty() => Group::with_title(title),
             (None, Some((line, column))) => title.element(Origin::path(file).line(line).char_column(column)),
@@ -206,8 +243,18 @@ impl Diagnostic {
         let group = group
             .element(Level::HELP.with_name("hint").message(&self.hint))
             .element(Level::NOTE.with_name("docs").message(self.code.docs()));
-        renderer.render(&[group])
+        let text = renderer.render(&[group]);
+        match self.visible {
+            // The renderer has a line `:::` before a snippet whose place was given apart.
+            Visible::Span => text.lines().filter(|l| !is_separator(l)).collect::<Vec<_>>().join("\n"),
+            _ => text,
+        }
     }
+}
+
+/// Whether `line` of a diagnostic is ` ::: ` alone, colored or not.
+fn is_separator(line: &str) -> bool {
+    line.starts_with(' ') && line.trim_end_matches("\x1b[0m").trim_end().ends_with(":::")
 }
 
 /// `bytes` as text, or the `invalid-utf8` error, at the first bad byte.
@@ -226,6 +273,15 @@ pub fn utf8(bytes: &[u8]) -> Result<&str, Box<Diagnostic>> {
 const WINDOW: usize = 80;
 /// How many characters an excerpt shows before the issue's column, at most.
 const BEFORE: usize = 30;
+
+/// The excerpt at `span` of `text`, of which `visible` may be shown.
+fn excerpt(visible: Visible, text: &str, span: Range<usize>) -> Option<Excerpt> {
+    match visible {
+        Visible::Line => Some(Excerpt::new(text, span)),
+        Visible::Span => Some(Excerpt::only(text, span)),
+        Visible::Nothing => None,
+    }
+}
 
 impl Excerpt {
     /// The line of `text` where `span` starts, and the part of `span` on it:
@@ -266,6 +322,20 @@ impl Excerpt {
         }
         Excerpt { line: shown_line, span }
     }
+
+    /// The part of `span` on the line where it starts, and `…` for whatever
+    /// is before and after it: how much there is isn't shown either. At most
+    /// [`WINDOW`] characters, as [`Excerpt::new`] shows.
+    fn only(text: &str, span: Range<usize>) -> Excerpt {
+        let (start, end) = (floor(text, span.start), floor(text, span.end));
+        let part = text[start..end].lines().next().unwrap_or_default();
+        let cut = part.char_indices().nth(WINDOW - 2).map_or(part, |(i, _)| &part[..i]);
+        let (part, _) = shown(cut, 0..0);
+        let before = if text[..start].ends_with('\n') || start == 0 { "" } else { "…" };
+        let rest = &text[start + cut.len()..];
+        let after = if rest.is_empty() || rest.starts_with(['\n', '\r']) { "" } else { "…" };
+        Excerpt { span: before.len()..before.len() + part.len(), line: format!("{before}{part}{after}") }
+    }
 }
 
 /// `line` with its control, bidirectional and line-separator characters
@@ -280,8 +350,7 @@ fn shown(line: &str, span: Range<usize>) -> (String, Range<usize>) {
         if i == span.end {
             moved.end = out.len();
         }
-        let bidi = matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        match c.is_control() || bidi || matches!(c, '\u{2028}' | '\u{2029}') {
+        match needs_escape(c) {
             true => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
             false => out.push(c),
         }

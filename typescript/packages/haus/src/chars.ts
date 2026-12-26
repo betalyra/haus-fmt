@@ -79,6 +79,23 @@ export const highSurrogates = (s: string, from = 0): number => {
 /** The number of code points (characters, as the limits and widths count them): a surrogate pair counts once. */
 export const codePoints = (s: string): number => s.length - highSurrogates(s)
 
+// ── strings as haus writes them ──────────────────────────────
+
+/** A character that a `"…"` string escapes: `"`, `\`, control characters (C0, DEL, C1), separators, bidirectional controls. */
+export const NEEDS_ESCAPE = /["\\\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]/
+
+/** The characters of `s` as a `"…"` string with the minimal escapes (format.ts `escaped`). */
+export const quotedLength = (s: string): number => {
+  let n = codePoints(s) + 2
+  if (!NEEDS_ESCAPE.test(s)) return n
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i)
+    if (c === QUOTE || c === BACKSLASH || c === LF || c === CR || c === TAB) n++
+    else if (isControl(c) || isBidiControl(c) || isLineSeparator(c)) n += 3 + c.toString(16).length // \u{…} for one
+  }
+  return n
+}
+
 // ── unpaired surrogates ──────────────────────────────────────
 
 /** An unpaired surrogate: a high one without a low one after it, or a low one without a high one before it. */
@@ -132,10 +149,27 @@ export function quoteText(text: string, max = 40): string {
   return pieces.join("")
 }
 
+/** Names from the input as a message lists them: each quoted, at most `max` of them, the rest as `…`. */
+export const quoteNames = (names: readonly string[], separator = ", ", max = 10): string =>
+  [...names.slice(0, max).map((n) => quoteText(n)), ...(names.length > max ? ["…"] : [])].join(separator)
+
+/** How much of a type a message shows, in characters: a type can be written far longer than its schema (`P a a` inside `P a a` …). */
+export const MAX_TYPE_SHOWN = 200
+
+/** An escape cut off at the end of a text, or half a character. */
+const CUT_OFF = /(?:\\(?:u(?:\{[0-9A-F]*)?)?|[\uD800-\uDBFF])$/
+
+/** The description of a type (its names quoted already), at most `max` characters: a longer one is cut, never inside an escape, and marked with `…`. */
+export const cutType = (text: string, max = MAX_TYPE_SHOWN): string =>
+  text.length <= max ? text : `${text.slice(0, max - 1).replace(CUT_OFF, "")}…`
+
 // ── names ────────────────────────────────────────────────────
 
 /** A record key written bare (spec §3): an identifier starting with a lowercase letter or `_`. Any other key is quoted. */
 export const BARE_KEY = /^[a-z_][A-Za-z0-9_]*$/
+
+/** A key in a message (spec §9.2: escaped, at most 40 characters), as the data would write it: bare, or quoted. */
+export const quoteKey = (key: string): string => (BARE_KEY.test(key.length > 40 ? key.slice(0, 40) : key) ? quoteText(key) : `"${quoteText(key)}"`)
 
 /** A tag: an identifier starting with an uppercase letter. */
 export const TAG = /^[A-Z][A-Za-z0-9_]*$/

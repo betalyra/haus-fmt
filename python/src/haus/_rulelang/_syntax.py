@@ -12,12 +12,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal, Never, Protocol, TypeAlias
 
 from .._error_codes import ErrorCode
 from .._errors import HausSyntaxError
 from .._parser import Parser
-from .._scan import escape_for_message
+from .._scan import quote_for_message as quote
 from .._value import String, Value
 from ._trampoline import Step, run
 
@@ -59,7 +60,7 @@ RULE_DEFINITIONS = frozenset(("chars", "pattern", "fn"))
 
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _LOWER = re.compile(r"[a-z_][A-Za-z0-9_]*")
-_NAT = re.compile(r"[1-9](?:_?[0-9])*")
+_NUMBER = re.compile(r"(0|[1-9](?:_?[0-9])*)(?:\.([0-9](?:_?[0-9])*))?")
 
 
 def is_name(s: str) -> bool:
@@ -72,24 +73,53 @@ def is_pname(s: str) -> bool:
     return _LOWER.fullmatch(s) is not None and s != "_" and s != "import" and s not in WORDS
 
 
+# ── texts (§4.1) ───────────────────────────────────────────────
+
+MAX_TEXT = 512
+"""The characters of a text a schema's author wrote to be shown (`by`, `otherwise`, `@deprecated`), after escapes."""
+_NOT_IN_TEXT = re.compile(
+    "["
+    + "".join(f"{chr(lo)}-{chr(hi)}" for lo, hi in ((0, 0x1F), (0x7F, 0x9F), (0x202A, 0x202E), (0x2066, 0x2069)))
+    + f"{chr(0x2028)}{chr(0x2029)}]"
+)
+"""What a text may not hold: controls (C0, DEL, C1), bidirectional controls, U+2028 and U+2029."""
+
+
+def character_problem(text: str) -> str | None:
+    """Why a text can't be shown as it is, or None."""
+    bad = _NOT_IN_TEXT.search(text)
+    return None if bad is None else f"holds U+{ord(bad[0]):04X}, a control character"
+
+
+def text_problem(text: str) -> str | None:
+    """Why a text can't be shown whole and as it is, or None."""
+    if len(text) > MAX_TEXT:
+        return f"has {len(text)} characters, over {MAX_TEXT}"
+    return character_problem(text)
+
+
 # ── the tree ───────────────────────────────────────────────────
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class Num:
-    """A number literal: `5`."""
+    """A number literal: `5`, `0.25`."""
 
-    value: int
+    value: int | Decimal
+    """An `int` when it is whole, however it is written (§7.2)."""
     pos: int
+    fraction: bool = False
+    """Written with a fraction, also `1.0`: compared with a `Decimal` only (§6.6)."""
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class NegLit:
     """A negative literal: a unary minus whose operand is a number literal (`-5`, `- 5`), §6.2."""
 
-    value: int
+    value: int | Decimal
     """The literal after the minus (positive)."""
     pos: int
+    fraction: bool = False
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -411,11 +441,18 @@ class Token:
     """The token as written; for a string, its value."""
     pos: int
     end: int
-    number: int = 0
+    number: int | Decimal = 0
+    fraction: bool = False
 
 
 class Fail(Protocol):
     def __call__(self, code: ErrorCode, reason: str, pos: int) -> Never: ...
+
+
+def _value_of(whole: str, fraction: str | None) -> int | Decimal:
+    digits = (fraction or "").replace("_", "").rstrip("0")
+    n = int(whole.replace("_", ""))
+    return Decimal(f"{n}.{digits}") if digits else n
 
 
 class _Lexer:
@@ -437,6 +474,21 @@ class _Lexer:
         except HausSyntaxError as e:
             self.raise_(e)
 
+    def number(self, m: re.Match[str]) -> Token:
+        s, pos, end = self.text, m.start(), m.end()
+        nxt = s[end : end + 1]
+        if (nxt.isdigit() and nxt.isascii()) or nxt == "_" or (nxt == "." and s[end + 1 : end + 2] != "."):
+            self.fail(
+                "schema-syntax",
+                f"{quote(s[pos:end] + nxt)}: a number of the rule language is decimal, without leading zeros, with"
+                " single _ between digits, and in a fraction a digit after the '.'",
+                pos,
+            )
+        # Checked before the number is made (Python's int() refuses more than 4300 digits).
+        if end - pos > _MAX_NUMBER:
+            self.fail("number-too-long", f"a number of more than {_MAX_NUMBER} characters", pos)
+        return Token("nat", m[0], pos, end, _value_of(m[1], m[2]), m[2] is not None)
+
     def token(self, at: int) -> Token:
         """The token after the blanks at `at`."""
         s = self.text
@@ -447,21 +499,8 @@ class _Lexer:
         if m := _IDENT.match(s, pos):
             word = m[0]
             return Token("tag" if word[0].isupper() else "word", word, pos, m.end())
-        if c.isdigit() and c.isascii():
-            end = pos + 1 if c == "0" else _NAT.match(s, pos).end()  # type: ignore[union-attr]
-            nxt = s[end : end + 1]
-            if (nxt.isdigit() and nxt.isascii()) or nxt == "_" or (nxt == "." and s[end + 1 : end + 2] != "."):
-                self.fail(
-                    "schema-syntax",
-                    f"{s[pos:end]}{nxt}: a number of the rule language is a decimal integer without leading zeros,"
-                    " with single _ between digits",
-                    pos,
-                )
-            # At most 1000 characters, `_` counted, as a number literal of the core (§3.2); checked before the
-            # number is made (Python's int() refuses more than 4300 digits).
-            if end - pos > _MAX_NUMBER:
-                self.fail("number-too-long", f"a number of more than {_MAX_NUMBER} characters", pos)
-            return Token("nat", s[pos:end], pos, end, int(s[pos:end].replace("_", "")))
+        if m := _NUMBER.match(s, pos):
+            return self.number(m)
         if c == '"':
             if s.startswith('""', pos):  # a string ends at its first unescaped quote: `"""a"` is "" and "a" (§3.2)
                 return Token("str", "", pos, pos + 2)
@@ -476,11 +515,13 @@ class _Lexer:
                 return Token("op", op, pos, pos + len(op))
         if c == "/":
             self.fail("stray-slash", "unexpected '/' (comments are // or /* */)", pos)
-        self.fail("schema-syntax", f"unexpected character {escape_for_message(c)!r} in a rule", pos)
+        self.fail("schema-syntax", f"unexpected character '{quote(c)}' in a rule", pos)
 
 
 # ── the parser ─────────────────────────────────────────────────
 
+MAX_DEPTH = 128
+"""How deep a pattern, an expression or a binder nests, as written (§7.6)."""
 _CMP_OPS = frozenset(("==", "!=", "<=", ">=", "<", ">"))
 _CLAUSE_END = frozenset(("where", "ok", "bad"))
 _DEF_END = frozenset(("type", "fn", "pattern", "chars", "import"))
@@ -489,15 +530,25 @@ _DEF_END = frozenset(("type", "fn", "pattern", "chars", "import"))
 class RuleParser:
     """Reads the rule language from a position of a schema file."""
 
-    __slots__ = ("data", "fail", "lexer", "prev_end", "text", "tok")
+    __slots__ = ("data", "depth", "fail", "lexer", "prev_end", "strings", "text", "tok")
 
-    def __init__(self, text: str, pos: int, data: Parser, fail: Fail) -> None:
+    def __init__(self, text: str, pos: int, data: Parser, fail: Fail, strings: dict[str, str]) -> None:
         self.text = text
         self.fail = fail
         self.data = data
         self.lexer = _Lexer(text, data, fail)
         self.tok = self.lexer.token(pos)
         self.prev_end = pos
+        self.depth = 0
+        """The levels around the current token (§7.6)."""
+        self.strings: dict[str, str] = strings
+        """The file's string literals: equal ones are one object, so comparing two takes no time (§7.2)."""
+
+    def nest(self, levels: int, pos: int) -> None:
+        """Goes `levels` deeper (§7.6), or back out."""
+        self.depth += levels
+        if self.depth > MAX_DEPTH:
+            self.fail("rule-too-large", f"nested deeper than {MAX_DEPTH} levels", pos)
 
     # ── tokens ──
 
@@ -527,7 +578,7 @@ class RuleParser:
 
     def unexpected(self, what: str) -> Never:
         t = self.tok
-        found = "the end of the file" if t.kind == "eof" else f"{escape_for_message(t.text)!r}"
+        found = "the end of the file" if t.kind == "eof" else f"'{quote(t.text)}'"
         if t.kind == "str":
             found = "a string"
         self.fail("schema-syntax", f"expected {what}, found {found}", t.pos)
@@ -560,7 +611,7 @@ class RuleParser:
                 if t.text in BUILTIN_SETS
                 else "not a name"
             )
-            self.fail("schema-syntax", f"{t.text} can't be {what}: it is {why}", t.pos)
+            self.fail("schema-syntax", f"{quote(t.text)} can't be {what}: it is {why}", t.pos)
         return self.advance()
 
     def otherwise(self) -> str | None:
@@ -689,6 +740,7 @@ class RuleParser:
             if t.kind == "tag":
                 self.advance()
                 if self.is_op("("):
+                    self.nest(1, t.pos)
                     self.advance()
                     stack.append((t, []))
                     continue
@@ -712,6 +764,7 @@ class RuleParser:
                 if not stack:
                     root.append(done_binder)
                     break
+                self.nest(-1, tag_t.pos)
                 stack[-1][1].append(done_binder)
             if not stack:
                 result = root[0]
@@ -740,7 +793,7 @@ class RuleParser:
         try:
             value, end = self.data.value_at(start)
         except HausSyntaxError as e:
-            code: ErrorCode = e.code if e.code in TEXT_CODES else "schema-syntax"
+            code: ErrorCode = e.code if e.code in EXAMPLE_CODES else "schema-syntax"
             self.fail(code, f"an example that is no haus value: {e.reason}", e.offset)
         self.prev_end = end
         self.tok = self.lexer.token(end)
@@ -790,19 +843,27 @@ class RuleParser:
             return p
         if not self.adjacent():
             self.fail(
-                "schema-syntax", f"a suffix {self.tok.text} follows its part directly, with no blank", self.tok.pos
+                "schema-syntax",
+                f"a suffix {quote(self.tok.text)} follows its part directly, with no blank",
+                self.tok.pos,
             )
         if self.advance().text == "?":
             return PRep(p, "?", 0, 1, pos)
         if self.tok.kind != "nat" or not self.adjacent():
             return PRep(p, "*", 0, None, pos)
-        n = self.advance().number
+        n = self.count()
         if not (self.is_op("..") and self.adjacent()):
             return PRep(p, "count", n, n, pos)
         self.advance()
         if self.tok.kind != "nat" or not self.adjacent():
             return PRep(p, "count", n, None, pos)
-        return PRep(p, "count", n, self.advance().number, pos)
+        return PRep(p, "count", n, self.count(), pos)
+
+    def count(self) -> int:
+        t = self.advance()
+        if t.fraction or not isinstance(t.number, int):
+            self.fail("schema-syntax", f"{quote(t.text)}: a count takes no fraction", t.pos)
+        return t.number
 
     def patom(self) -> Pattern | None:
         """A string, a range or a name; None (nothing read) at anything else."""
@@ -824,11 +885,14 @@ class RuleParser:
         """A group or a capture (strings, ranges and names: `patom`)."""
         t = self.tok
         if self.is_op("("):
+            self.nest(1, t.pos)
             self.advance()
             inner = yield self.pattern()
             self.expect_op(")")
+            self.nest(-1, t.pos)
             return PGroup(inner, t.pos)
         if self.is_op("{"):
+            self.nest(1, t.pos)
             self.advance()
             name = self.name("a capture's name").text
             self.expect_op(":")
@@ -840,6 +904,7 @@ class RuleParser:
                 self.expect_op("..")
                 hi = yield self.sum()
             self.expect_op("}")
+            self.nest(-1, t.pos)
             return PCapture(name, inner, lo, hi, t.pos)
         self.unexpected('a pattern: a string, "a".."f", a name, ( … ) or { … }')
 
@@ -848,11 +913,13 @@ class RuleParser:
     def expr(self) -> Step[Expr]:
         if self.is_word("if"):
             pos = self.advance().pos
+            self.nest(1, pos)
             c = yield self.expr()
             self.expect_word("then")
             a = yield self.expr()
             self.expect_word("else")
             b = yield self.expr()
+            self.nest(-1, pos)
             return If(c, a, b, pos)
         return (yield self.logic("or"))
 
@@ -869,9 +936,11 @@ class RuleParser:
         nots: list[int] = []
         while self.is_word("not"):
             nots.append(self.advance().pos)
+            self.nest(1, nots[-1])
         e = yield self.cmp()
         for pos in reversed(nots):
             e = Not(e, pos)
+            self.nest(-1, pos)
         return e
 
     def cmp(self) -> Step[Expr]:
@@ -923,27 +992,36 @@ class RuleParser:
             minuses: list[int] = []
             while self.is_op("-"):
                 minuses.append(self.advance().pos)
+                if self.tok.kind != "nat":
+                    self.nest(1, minuses[-1])
             e = yield self.unary()
             if isinstance(e, Num):
-                e = NegLit(e.value, minuses.pop())
+                e = NegLit(e.value, minuses.pop(), e.fraction)
             for pos in reversed(minuses):
                 e = Neg(e, pos)
+                self.nest(-1, pos)
             return e
         if t.kind == "nat":
             self.advance()
-            return Num(t.number, t.pos)
+            return Num(t.number, t.pos, t.fraction)
         if t.kind == "str":
             self.advance()
-            return Str(t.text, t.pos)
+            return Str(self.strings.setdefault(t.text, t.text), t.pos)
         if self.is_op("("):
+            self.nest(1, t.pos)
             self.advance()
             inner = yield self.expr()
             self.expect_op(")")
+            self.nest(-1, t.pos)
             return Paren(inner, t.pos)
         if t.kind == "word" and t.text in ("len", "has"):
             self.advance()
             if not self.is_op("("):
-                self.fail("schema-syntax", f"{t.text} stands only as a call: {t.text}(x)", t.pos)
+                self.fail(
+                    "schema-syntax",
+                    f"{quote(t.text)} stands only as a call: {quote(t.text)}(x)",
+                    t.pos,
+                )
             args = yield self.args()
             return Call(t.text, args, t.pos)
         if t.kind == "word":
@@ -958,6 +1036,7 @@ class RuleParser:
         self.unexpected("an expression")
 
     def args(self) -> Step[tuple[Expr, ...]]:
+        self.nest(1, self.tok.pos)
         self.expect_op("(")
         out: list[Expr] = []
         if not self.is_op(")"):
@@ -965,7 +1044,7 @@ class RuleParser:
             while self.is_op(","):
                 self.advance()
                 out.append((yield self.expr()))
-        self.expect_op(")")
+        self.nest(-1, self.expect_op(")").pos)
         return tuple(out)
 
     def literal(self) -> Literal_:
@@ -973,19 +1052,20 @@ class RuleParser:
         t = self.tok
         if t.kind == "str":
             self.advance()
-            return Str(t.text, t.pos)
+            return Str(self.strings.setdefault(t.text, t.text), t.pos)
         if t.kind == "nat":
             self.advance()
-            return Num(t.number, t.pos)
+            return Num(t.number, t.pos, t.fraction)
         if self.is_op("-"):
             self.advance()
             if self.tok.kind != "nat" or not self.adjacent():
                 self.unexpected("a number right after '-' (a negative literal has no blank inside)")
-            return NegLit(self.advance().number, t.pos)
+            n = self.advance()
+            return NegLit(n.number, t.pos, n.fraction)
         self.unexpected("a literal: a number, -number or a string")
 
 
-TEXT_CODES: frozenset[ErrorCode] = frozenset(
+EXAMPLE_CODES: frozenset[ErrorCode] = frozenset(
     (
         "invalid-utf8",
         "unterminated-string",
@@ -1001,6 +1081,9 @@ TEXT_CODES: frozenset[ErrorCode] = frozenset(
         "block-string-closing",
         "block-string-indent",
         "unterminated-block-string",
+        "number-too-long",
+        "exponent-too-large",
+        "nesting-too-deep",
     )
 )
-"""The codes of comments, whitespace and strings (core §14): kept inside a rule and its examples (§8.1)."""
+"""The codes of comments, whitespace, strings and limits, which an example keeps (§8.1)."""

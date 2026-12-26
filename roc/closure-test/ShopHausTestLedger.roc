@@ -46,7 +46,7 @@ ShopHausTestLedger := [].{
 
 	read_value_move : Value -> Try(Move, Decode.Error)
 	read_value_move = |v| match v.view() {
-		Tag("Credit", [p]) => Ok(Credit(Decode.record_arg("Credit", p, |x3| Decode.codec(x3, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))?))
+		Tag("Credit", [p]) => Decode.record_arg("Credit", p, |x3| Decode.codec(x3, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode)).map_ok(|r| Credit(r))
 		Tag("Debit", [p]) => Decode.payload(
 			"Debit",
 			p,
@@ -54,8 +54,8 @@ ShopHausTestLedger := [].{
 				Ok(Debit({ amount: Decode.field(fs, "amount", |x5| Decode.codec(x5, "@haus-test/money@1#Money", HausTestMoney.read_value_money, Cents.decode))? }))
 			},
 		)
-		Tag("Fee", [p]) => Ok(Fee(Decode.record_arg("Fee", p, HausTestMoney.read_value_rate)?))
-		Tag("Memo", [p]) => Ok(Memo(Decode.record_arg("Memo", p, HausTestLedger.read_value_note)?))
+		Tag("Fee", [p]) => Decode.record_arg("Fee", p, HausTestMoney.read_value_rate).map_ok(|r| Fee(r))
+		Tag("Memo", [p]) => Decode.record_arg("Memo", p, HausTestLedger.read_value_note).map_ok(|r| Memo(r))
 		Tag("Credit", _) => Decode.arity("Credit", 1)
 		Tag("Debit", _) => Decode.arity("Debit", 1)
 		Tag("Fee", _) => Decode.arity("Fee", 1)
@@ -66,10 +66,10 @@ ShopHausTestLedger := [].{
 
 	encode_move : Move, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_move = |v, e| match v {
-		Credit(a0) => Encode.tagged("Credit", e, |e4| HausTestMoney.encode_money(Cents.encode(a0), e4))
+		Credit(a0) => Encode.record_case("Credit", e, |e4| HausTestMoney.encode_money(Cents.encode(a0), e4))
 		Debit(r) => Encode.tagged_record("Debit", e, [("amount", Present(|e6| HausTestMoney.encode_money(Cents.encode(r.amount), e6)))])
-		Fee(a0) => Encode.tagged("Fee", e, |e7| HausTestMoney.encode_rate(a0, e7))
-		Memo(a0) => Encode.tagged("Memo", e, |e8| HausTestLedger.encode_note(a0, e8))
+		Fee(a0) => Encode.record_case("Fee", e, |e7| HausTestMoney.encode_rate(a0, e7))
+		Memo(a0) => Encode.record_case("Memo", e, |e8| HausTestLedger.encode_note(a0, e8))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

@@ -87,12 +87,9 @@ fn by_and_examples() {
         Code::Invalid,
         "not a value",
     );
-    let many = (0..65).map(|_| "ok T(\"a\")").collect::<Vec<_>>().join(" ");
-    fails(
-        &format!("type T = closed < T String > by \"t\" where T(s): s is \"a\" {many} bad T(\"b\")"),
-        Code::TooLarge,
-        "64",
-    );
+    // Any number of examples.
+    let many = "ok T(\"a\") ".repeat(65);
+    loads(&format!("type T = closed < T String > by \"t\" where T(s): s is \"a\" {many} bad T(\"b\")"));
     loads("type T = closed < T String >");
 }
 
@@ -259,48 +256,85 @@ fn unused_functions() {
     loads(&format!("fn c() = 5\n{}", clause("s is {d: digit in 0..c()}")));
 }
 
+/// The table of rules.md §7.1, on both sides of each limit.
 #[test]
-fn size_limits() {
-    // Positions: 1024, or 256 with captures or named-pattern conditions inside.
-    loads(&clause("s is digit*255 digit*255 digit*255 digit*255 digit*4"));
-    fails(&clause("s is digit*255 digit*255 digit*255 digit*255 digit*5"), Code::TooLarge, "1025 positions");
-    loads(&clause("s is {x: alpha} alpha*255"));
-    fails(&clause("s is {x: alpha} alpha*255 alpha"), Code::TooLarge, "257 positions");
-    fails(
-        &format!("pattern p = alpha*255 alpha alpha where 1 == 1\n{}", clause("s == \"a\"")),
-        Code::TooLarge,
-        "257 positions",
-    );
-    // A clause's own conditions don't make its pattern one "with conditions".
-    loads(&clause("s is alpha*255 alpha*255, len(s) > 1"));
-    // Counted without expanding: a count of counts.
-    fails(&clause("s is ((digit*255)*255)*255"), Code::TooLarge, "positions");
-    // A repetition's count.
-    fails(&clause("s is digit*256"), Code::TooLarge, "count above 255");
-    fails(&clause("s is digit*0..256"), Code::TooLarge, "count above 255");
-    fails(&clause("s is digit*3..2"), Code::Invalid, "below its lower end");
-    loads(&clause("s is \"a\"*255"));
-    // Captures of one `is`: 32, inner captures and one marker per named pattern with conditions included.
-    let caps = |n: usize| (0..n).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
-    loads(&clause(&format!("s is {}", caps(32))));
-    fails(&clause(&format!("s is {}", caps(33))), Code::TooLarge, "captures");
-    let named = "pattern p = {a: \"a\"} {b: \"b\"} where a == \"a\"\n"; // 2 captures + 1 marker
-    loads(&format!("{named}{}", clause(&format!("s is {} p", caps(29)))));
-    fails(&format!("{named}{}", clause(&format!("s is {} p", caps(30)))), Code::TooLarge, "captures");
-    let plain = "pattern q = {a: \"a\"} {b: \"b\"}\n"; // 2 captures, no marker
-    loads(&format!("{plain}{}", clause(&format!("s is {} q", caps(30)))));
-    // Per `is`, not per clause.
-    loads(&clause(&format!("s is {}, s is {}", caps(20), caps(20).replace("{c", "{d"))));
-    // Nesting: 128 levels (groups, captures, parentheses, call arguments, not, unary -, if).
-    let nest = |n: usize| format!("{}\"a\"{}", "(".repeat(n), ")".repeat(n));
-    loads(&clause(&format!("s is {}", nest(128))));
-    fails(&clause(&format!("s is {}", nest(129))), Code::TooLarge, "128");
-    let nots = |n: usize| format!("{}s == \"a\"", "not ".repeat(n));
-    loads(&clause(&nots(128)));
-    fails(&clause(&nots(129)), Code::TooLarge, "128");
-    let caps_nest =
-        |n: usize| format!("{}\"a\"{}", (0..n).map(|i| format!("{{n{i}: ")).collect::<String>(), "}".repeat(n));
-    fails(&clause(&format!("s is {}", caps_nest(129))), Code::TooLarge, "128");
+fn the_limits() {
+    // Operations of a case clause for one value: 96.
+    let terms = |n: usize| clause(&format!("len(s){} > 0", " + 1".repeat(n)));
+    loads(&terms(94));
+    fails(&terms(95), Code::TooLarge, "a case clause takes more than 96 operations");
+    // Steps for each character: 64.
+    let from_the_end = |n: usize| format!("chars c = \"a\" | \"b\"\n{}", clause(&format!("s is c* \"a\" c*{n}")));
+    loads(&from_the_end(30));
+    fails(&from_the_end(31), Code::TooLarge, "steps");
+    loads(&clause(&["s is lower*"; 32].join(", ")));
+    fails(&clause(&["s is lower*"; 33].join(", ")), Code::TooLarge, "steps");
+    // The load cost: 7 uses of 1024 literal characters, the definition included.
+    let uses = |n: usize| {
+        let big = "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n";
+        format!("{big}{}", clause(&vec!["s is big"; n].join(", ")))
+    };
+    loads(&uses(6));
+    fails(&uses(7), Code::SchemaTooLarge, "the load cost");
+    // One use of 1024 positions of one set, of 14 and of 15 runs.
+    let runs = |n: u32| {
+        let items: Vec<String> = (0..n).map(|i| format!("\"{}\"", char::from_u32(0x4E00 + 2 * i).unwrap())).collect();
+        format!("chars c = {}\npattern p = c*255 c*255 c*255 c*255 c*4", items.join(" | "))
+    };
+    loads(&runs(14));
+    fails(&runs(15), Code::SchemaTooLarge, "the load cost");
+    // Digits of an integer capture: 18.
+    loads(&clause("s is {d: digit*18 in 0..999999999999999999}"));
+    fails(&clause("s is {d: digit*19 in 0..9}"), Code::TooLarge, "18 digits");
+    fails(&clause("s is {d: digit*1.. in 0..9}"), Code::TooLarge, "18 digits");
+    // Characters of a text: 512, after escapes.
+    let text = |n: usize| clause(&format!("s is \"a\" otherwise \"{}\\u{{e9}}\"", "x".repeat(n - 1)));
+    loads(&text(512));
+    fails(&text(513), Code::TooLarge, "512 characters");
+}
+
+/// Nesting as it is written (§7.6): 128 levels, in a pattern, an expression
+/// and a binder, found while the file is read.
+#[test]
+fn nesting() {
+    let nested = |open: &str, inner: &str, close: &str, n: usize| {
+        clause(&format!("{}{inner}{}", open.repeat(n), close.repeat(n)))
+    };
+    let captures = |n: usize| {
+        let open: String = (0..n).map(|i| format!("{{n{i}: ")).collect();
+        format!("pattern p = {open}\"a\"{}", "}".repeat(n))
+    };
+    // As patterns nobody uses: operations count at a use.
+    loads(&captures(128));
+    fails(&captures(129), Code::TooLarge, "128 levels");
+    loads(&clause(&format!("s is {}\"a\"{}", "(".repeat(128), ")".repeat(128))));
+    fails(&clause(&format!("s is {}\"a\"{}", "(".repeat(129), ")".repeat(129))), Code::TooLarge, "128 levels");
+    loads(&clause(&format!("len(s) > {}5{}", "(".repeat(128), ")".repeat(128))));
+    fails(&clause(&format!("len(s) > {}5{}", "(".repeat(129), ")".repeat(129))), Code::TooLarge, "128 levels");
+    // In an argument that isn't needed, so that they are no operations.
+    let unread = |n: usize| {
+        let not = "not ".repeat(n);
+        format!("fn yes(c) = 1 == 1\n{}", clause(&format!("yes({not}s == \"a\")")))
+    };
+    loads(&unread(127));
+    fails(&unread(128), Code::TooLarge, "128 levels");
+    loads(&nested("not ", "s == \"a\"", "", 95));
+    fails(&nested("not ", "s == \"a\"", "", 96), Code::TooLarge, "operations");
+    // `len(…)`, `has(…)` and a call are a level each, with or without arguments.
+    loads(&nested("(", "len(s) > 0", ")", 127));
+    fails(&nested("(", "len(s) > 0", ")", 128), Code::TooLarge, "128 levels");
+    let has = |n: usize| clause(&format!("s is {{x: \"a\"}}?, {}has(x){}", "(".repeat(n), ")".repeat(n)));
+    loads(&has(127));
+    fails(&has(128), Code::TooLarge, "128 levels");
+    let call = |n: usize| format!("fn one() = 1\n{}", clause(&format!("{}one(){} > 0", "(".repeat(n), ")".repeat(n))));
+    loads(&call(127));
+    fails(&call(128), Code::TooLarge, "128 levels");
+    // Sequences, alternatives, suffixes and binary operators are no level.
+    loads(&clause(&format!("s is \"a\"{}", " \"b\"".repeat(200))));
+    // Found while the file is read, in source order with the syntax errors.
+    let deep = format!("pattern e = {}\"a\"{}", "(".repeat(129), ")".repeat(129));
+    fails(&format!("{deep}\nfn tag() = 1"), Code::TooLarge, "128 levels");
+    fails(&format!("fn tag() = 1\n{deep}"), Code::Syntax, "reserved");
 }
 
 #[test]
@@ -322,118 +356,94 @@ fn kinds_are_linear_in_the_rules() {
     assert!(start.elapsed() < std::time::Duration::from_millis(500), "took {:?}", start.elapsed());
 }
 
+/// A reference is no level (§7.6): chains of named patterns and of functions
+/// may be as long as the load cost allows.
 #[test]
-fn references_and_calls_nest() {
-    // Each reference to a named pattern and each call counts one level.
-    let chain = |n: usize| {
-        let mut src = String::from("pattern p0 = \"a\"\n");
-        for i in 1..=n {
-            src += &format!("pattern p{i} = p{}\n", i - 1);
-        }
-        src
-    };
-    loads(&chain(128));
-    fails(&chain(129), Code::TooLarge, "nested more than 128 levels deep");
-    let calls = |n: usize| {
-        let mut src = String::from("fn f0(x) = x\n");
-        for i in 1..=n {
-            src += &format!("fn f{i}(x) = f{}(x)\n", i - 1);
-        }
-        format!("{src}{}", clause(&format!("f{n}(s) == \"a\"")))
-    };
-    loads(&calls(127)); // the clause's call is one more level: 128
-    fails(&calls(128), Code::TooLarge, "nested more than 128 levels deep");
-    // Source nesting and references add up: 127 groups around a reference to a pattern nested 1 deep.
-    let deep =
-        |groups: usize| format!("pattern a = (\"a\")\npattern b = {}a{}", "(".repeat(groups), ")".repeat(groups));
-    loads(&deep(126)); // 126 + 1 + 1 = 128
-    fails(&deep(127), Code::TooLarge, "nested more than 128 levels deep");
-    // Reported in source order, as a step-4 error of the definition that exceeds it.
-    fails(&format!("pattern q = digit* digit*\n{}", chain(129)), Code::Invalid, "ambiguous");
+fn references_are_no_level() {
+    let patterns: String = (1..=2000).map(|i| format!("pattern p{i} = p{}\n", i - 1)).collect();
+    loads(&format!("pattern p0 = \"a\"\n{patterns}{}", clause("s is p2000")));
+    let functions: String = (1..=2000).map(|i| format!("fn f{i}(x) = f{}(x)\n", i - 1)).collect();
+    loads(&format!("fn f0(x) = x\n{functions}{}", clause("f2000(s) == \"a\"")));
 }
 
-/// `(((e)))`: `n` parentheses around `e`.
-fn parens(n: usize, e: &str) -> String {
-    format!("{}{e}{}", "(".repeat(n), ")".repeat(n))
-}
-
+/// An argument whose parameter the body doesn't use is checked, and adds no
+/// operation (§7.2), also through a function that passes it on.
 #[test]
-fn arguments_nest_at_their_parameter() {
-    // fn f1(x) = x, fn f_i(x) = f_(i-1)(x): f_n(a) has n + depth(a) levels.
-    let chain = |n: usize, arg: &str| {
-        let fns: String = (2..=n).map(|i| format!("fn f{i}(x) = f{}(x)\n", i - 1)).collect();
-        format!("fn f1(x) = x\n{fns}{}", clause(&format!("f{n}({arg}) > 0")))
-    };
-    let deep = "nested more than 128 levels deep";
-    loads(&chain(128, "1"));
-    fails(&chain(129, "1"), Code::TooLarge, deep);
-    loads(&chain(127, "len(s)"));
-    fails(&chain(128, "len(s)"), Code::TooLarge, deep); // 129
-    fails(&chain(128, "(len(s))"), Code::TooLarge, deep); // 130
-    fails(&chain(127, "(len(s))"), Code::TooLarge, deep); // 129
-    fails(&chain(127, "((len(s)))"), Code::TooLarge, deep); // 130
-    // No extra level for the argument list: 1 + 126 + 1.
-    loads(&chain(1, &parens(126, "len(s)")));
-    fails(&chain(1, &parens(127, "len(s)")), Code::TooLarge, deep);
-    // At the parameter's place, not where written: 60 levels around x, 67 in the argument.
-    let used = |n: usize| format!("fn f(x) = {}\n{}", parens(60, "x"), clause(&format!("f({}) > 0", parens(n, "1"))));
-    loads(&used(67)); // 1 + 60 + 67 = 128
-    fails(&used(68), Code::TooLarge, deep);
-}
-
-#[test]
-fn unused_arguments_count_once_as_written() {
+fn unused_arguments_are_no_operations() {
     let nots = |n: usize| format!("{}s == \"a\"", "not ".repeat(n));
-    let deep = "nested more than 128 levels deep";
-    // Nesting: at the call, the call's level plus the argument's own depth.
-    let unused = |arg: &str| format!("fn f(a) = 1 > 0\n{}", clause(&format!("f({arg})")));
-    loads(&unused(&nots(127)));
-    fails(&unused(&nots(128)), Code::TooLarge, deep);
-    let negs = |n: usize| format!("{}1{}", "-(".repeat(n), ")".repeat(n));
-    fails(&unused(&negs(150)), Code::TooLarge, deep); // 300 levels
-    // Passed on to a function that doesn't use it: counted at that call, inside the body.
-    let passed = |n: usize| {
-        let f = format!("fn g(a) = 1 > 0\nfn f(x) = {}g(x)\n", "not ".repeat(10));
-        format!("{f}{}", clause(&format!("f({})", nots(n))))
-    };
-    loads(&passed(116)); // 1 + 10 + 1 + 116 = 128
-    fails(&passed(117), Code::TooLarge, deep);
-    // Nodes: `1 > 0` is 3, the argument `len(s) in { … }` 3 + its literals.
-    let set = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-    for prefix in ["fn f(a) = 1 > 0\n", "fn g(a) = 1 > 0\nfn f(x) = g(x)\n"] {
-        let src = |n: usize| format!("{prefix}{}", clause(&format!("f(len(s) in {{ {} }})", set(n))));
-        loads(&src(4090)); // 3 + 3 + 4090 = 4096
-        fails(&src(4091), Code::TooLarge, "4096 nodes");
+    for functions in ["fn f(a) = 1 > 0\n", "fn g(a) = 1 > 0\nfn f(x) = g(x)\n"] {
+        loads(&format!("{functions}{}", clause(&vec![format!("f({})", nots(127)); 3].join(", "))));
+        fails(&format!("{functions}{}", clause("f(len(s) == \"a\")")), Code::Invalid, "two kinds");
+        fails(&format!("{functions}{}", clause("f(len(s) * 9007199254740992 > 0)")), Code::Invalid, "64 bits");
     }
 }
 
+/// A program has each distinct operation once (§7.2), whatever writing the
+/// functions' bodies out would give.
 #[test]
-fn condition_nodes_without_inlining() {
-    // Each level doubles the inlined size; 40 levels inline to 2^40 nodes but are
-    // counted arithmetically, so the error comes at once.
-    let mut src = String::from("fn f0(x) = x + x\n");
-    for i in 1..40 {
-        src += &format!("fn f{i}(x) = f{}(x) + f{}(x)\n", i - 1, i - 1);
+fn equal_calls_are_one() {
+    let doubling = |n: usize| -> String {
+        (2..=n).map(|i| format!("fn f{i}(x) = f{}(x) + f{}(x)\n", i - 1, i - 1)).collect::<String>()
+    };
+    let start = std::time::Instant::now();
+    // f_i(len(s)) is up to 2^(i-1) times 2^24: from f40 on beyond 64 bits.
+    loads(&format!("fn f1(x) = x\n{}{}", doubling(39), clause("f39(len(s)) == 1")));
+    fails(&format!("fn f1(x) = x\n{}{}", doubling(41), clause("f41(len(s)) == 1")), Code::Invalid, "64 bits");
+    // In the end of a range, too.
+    let range = |n: usize| clause(&format!("s is {{d: digit in 0..f{n}(1)}}"));
+    loads(&format!("fn f1(x) = x\n{}{}", doubling(60), range(60)));
+    assert!(start.elapsed().as_millis() < 500, "took {:?}", start.elapsed());
+    // Each term is an operation of its own, and each comparison; the length is one.
+    let sum = |n: i64| (1..=n).map(|i| format!("len(s) + {i} > 0")).collect::<Vec<_>>().join(", ");
+    loads(&clause(&sum(47)));
+    fails(&clause(&sum(48)), Code::TooLarge, "operations");
+    // A set of 20,000: 16 operations, and the length.
+    let set: Vec<String> = (0..20_000).map(|i| i.to_string()).collect();
+    loads(&clause(&format!("len(s) in {{ {} }}", set.join(", "))));
+}
+
+/// Number literals of one value are one literal (§7.2), and each keeps the
+/// kind it is written with (§6.1, §6.6), whichever comes first.
+#[test]
+fn a_literal_with_a_fraction_and_the_same_without() {
+    let rule = |second: &str, conds: [&str; 2], example: &str| {
+        [conds, [conds[1], conds[0]]].map(|c| {
+            format!(
+                "type P = closed < P Decimal {second} > by \"t\" where P(d, x): {} ok {example} bad {example}",
+                c.join(", ")
+            )
+        })
+    };
+    for src in rule("String", ["d > 1.0", "len(x) > 1"], "P(2, \"ab\")") {
+        let schema = haus_schema::Schema::parse(&src).unwrap();
+        let ok = |text: &str| schema.decode("P", &haus::parse_one(text).unwrap()).is_ok();
+        assert!(ok("P(2, \"ab\")") && !ok("P(2, \"a\")") && !ok("P(1, \"ab\")"), "{src}");
     }
-    let t = std::time::Instant::now();
-    fails(&format!("{src}{}", clause("f39(len(s)) == 1")), Code::TooLarge, "4096 nodes");
-    assert!(t.elapsed().as_millis() < 500, "took {:?}", t.elapsed());
-    // At the limit: f9(x) is 2^10 x's and 2^10 − 1 additions, so f9(len(s)) == 1
-    // is 1 + (2^10 × 2 − 1) + 1 = 2049 nodes; twice that is 4098.
-    let mut src = String::from("fn f0(x) = x + x\n");
-    for i in 1..10 {
-        src += &format!("fn f{i}(x) = f{}(x) + f{}(x)\n", i - 1, i - 1);
+    // x + 1 may not fit 64 bits, whatever d is compared with.
+    for literal in ["d > 1.0", "d > 1"] {
+        for src in rule("Int64", [literal, "x + 1 > x"], "P(2, 1)") {
+            fails(&src, Code::Invalid, "64 bits");
+        }
     }
-    loads(&format!("{src}{}", clause("f9(len(s)) == 1")));
-    fails(&format!("{src}{}", clause("f9(len(s)) == 1, f9(len(s)) == 1")), Code::TooLarge, "4096 nodes");
-    // Every literal of a set counts 1.
-    let set = |n: usize| (0..n).map(|i| i.to_string()).collect::<Vec<_>>().join(", ");
-    loads(&clause(&format!("len(s) in {{ {} }}", set(4093)))); // 1 + 2 + 4093 = 4096
-    fails(&clause(&format!("len(s) in {{ {} }}", set(4094))), Code::TooLarge, "4096 nodes");
-    // A named pattern's conditions and capture ranges count at each use (§7.4).
-    let p = format!("pattern p = {{d: digit in 0..9}} where d in {{ {} }}\n", set(2043)); // 1 + 1 + 2043 + 2 = 2047
-    loads(&format!("{p}{}", clause("s is p p")));
-    fails(&format!("{p}{}", clause("s is p p p")), Code::TooLarge, "4096 nodes");
+    for src in rule("Int64", ["d > 1.0", "d > 1"], "P(2, 1)") {
+        let report = haus_schema::Schema::parse(&src).unwrap().report();
+        assert!(report.contains(&"type ./schema#P 4 1".to_owned()), "{report:?}");
+    }
+}
+
+/// The captures of a pattern, their ranges and its uses of named patterns
+/// with conditions are operations at each use, named or not (§7.2, §7.4).
+#[test]
+fn captures_are_operations() {
+    let captures = |n: usize| (0..n).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
+    loads(&clause(&format!("s is {}", captures(95))));
+    fails(&clause(&format!("s is {}", captures(96))), Code::TooLarge, "operations");
+    // A named pattern nobody uses may have any number.
+    loads(&format!("pattern p = {}", captures(500)));
+    // Its captures, its use, its condition: 4 for each use of p.
+    let p = "pattern p = {a: \"a\"} {b: \"b\"} where a == \"a\"\n";
+    loads(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 23].join(" ")))));
+    fails(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 24].join(" ")))), Code::TooLarge, "operations");
 }
 
 #[test]
@@ -479,11 +489,18 @@ fn intervals() {
 
 #[test]
 fn expanded_size_is_bounded() {
-    // `""` has no positions; counts of it still count as nodes (65,536).
+    // `""` has no positions; copies of it still count as nodes, 32 each: at
+    // most 524,288 for a schema.
     let src = "pattern e = (\"\" \"\")*255\npattern e2 = e*255\npattern e3 = e2*255\n";
     let t = std::time::Instant::now();
-    fails(src, Code::TooLarge, "expands");
+    fails(src, Code::SchemaTooLarge, "the load cost");
+    fails(&clause("s is ((digit*255)*255)*255"), Code::SchemaTooLarge, "the load cost");
+    fails(&clause("s is \"a\"*99999999999999999999999"), Code::SchemaTooLarge, "the load cost");
+    fails(&clause("s is \"a\"*99999999999999999999999..99999999999999999999998"), Code::Invalid, "reversed");
     assert!(t.elapsed().as_millis() < 500);
+    // Counts have no limit of their own.
+    loads(&clause("s is \"a\"*0..1000 \"b\"*300.."));
+    loads(&clause("s is digit*255 digit*255 digit*255 digit*255 digit*5"));
 }
 
 #[test]
@@ -502,7 +519,11 @@ fn the_shape_is_parsed_by_the_schema_grammar() {
         fails(&with(bad), Code::Syntax, "");
     }
     loads(&with("closed < T0 String >"));
-    loads(&with("< | T0 String | U { a: Int, b?: Array (Maybe String), ...Base } | @deprecated V >"));
+    let base = "type Base = { c: Int }\n";
+    let shape = "< | T0 String | U { a: Int, b?: Array (Maybe String), ...Base } | @deprecated V >";
+    loads(&format!("{base}{}", with(shape)));
+    // A type it spreads that the file doesn't define (Appendix A).
+    fails(&with(shape), Code::Invalid, "undefined");
     loads("type R = closed { a: String, \"b c\" ?: Int, }\ntype A = Map String (Array Int)");
 }
 
@@ -554,23 +575,21 @@ fn examples_are_haus_values() {
 
 #[test]
 fn which_error_comes_first() {
-    let deep = format!("pattern e = {}\"a\"{}", "(".repeat(129), ")".repeat(129));
-    // The whole file is parsed first: a syntax error anywhere wins.
-    fails(&format!("{deep}\nfn tag() = 1"), Code::Syntax, "reserved");
-    // Then definitions in source order: an earlier ambiguity before a later nesting error.
-    fails(&format!("pattern p0 = ({{x1: digit}} | \"0\")\n{deep}"), Code::Invalid, "ambiguous");
-    fails(&format!("{deep}\npattern p0 = ({{x1: digit}} | \"0\")"), Code::TooLarge, "128");
-    // Within one definition, the earlier step: a kind error (3) before 19 digits (4).
+    // The whole file is read first: a syntax error anywhere wins.
+    fails("pattern p = ({x1: digit} | \"0\")\nfn tag() = 1", Code::Syntax, "reserved");
+    // Then definitions in source order: an earlier ambiguity before a later size.
+    let digits = "pattern e = {x: digit*19 in 0..1}";
+    fails(&format!("pattern p0 = ({{x1: digit}} | \"0\")\n{digits}"), Code::Invalid, "ambiguous");
+    fails(&format!("{digits}\npattern p0 = ({{x1: digit}} | \"0\")"), Code::TooLarge, "18 digits");
+    // Within one definition, the earlier step: a kind error (2) before 19 digits (3).
     fails(&clause("s is {x: digit*19 in 0..1}, s + 1 == 1"), Code::Invalid, "arithmetic");
     fails(&clause("s is {x: digit*19 in 0..1}, len(s) == 1"), Code::TooLarge, "18 digits");
-    // Limits apply where a named pattern is defined, used or not.
-    let caps = (0..33).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
-    fails(&format!("pattern big = {caps}"), Code::TooLarge, "captures");
-    // Counted as if used alone: its own marker counts when it has conditions.
-    let caps32 = (0..32).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
-    loads(&format!("pattern ok32 = {caps32}"));
-    fails(&format!("pattern big = {caps32} where 1 == 1"), Code::TooLarge, "captures");
-    fails("pattern n = {x: digit*19 in 0..1}", Code::TooLarge, "18 digits");
+    // The operations (3) before an interval (4), the interval before an ambiguity
+    // (5), the ambiguity before the steps for each character.
+    let many = format!("len(s){} > 0", " + 1".repeat(127));
+    fails(&clause(&format!("len(s) * 9007199254740992 > 0, {many}")), Code::TooLarge, "operations");
+    fails(&clause("s is digit* digit*, len(s) * 9007199254740992 > 0"), Code::Invalid, "64 bits");
+    fails(&clause(&format!("{}, s is digit* digit*", ["s is lower*"; 33].join(", "))), Code::Invalid, "ambiguous");
 }
 
 #[test]
@@ -593,16 +612,6 @@ fn binder_parentheses_hold_a_sub() {
         Code::Syntax,
         "",
     );
-}
-
-#[test]
-fn has_counts_no_nesting_level_and_len_one() {
-    // 128 `not`s around `has(x)`: 128 levels, at the limit; 129 if `has` counted. It must load.
-    let nots = |n: usize, inner: &str| format!("s is {{x: \"a\"}}?, {}{inner}", "not ".repeat(n));
-    loads(&clause(&nots(128, "has(x)")));
-    // `len(…)` counts one level with its argument: 128 `not`s around it are 129.
-    loads(&clause(&nots(127, "len(s) == 1")));
-    fails(&clause(&nots(128, "len(s) == 1")), Code::TooLarge, "128");
 }
 
 #[test]
@@ -722,15 +731,6 @@ fn named_pattern_markers_are_tags_for_ambiguity() {
 fn counts_expand_to_nested_options() {
     loads(&clause("s is \"a\"*0..2"));
     loads(&clause("s is \"a\"*1..3 \"b\""));
-}
-
-#[test]
-fn pattern_nodes_by_the_table() {
-    // ("" "") is a sequence (1) of two literals (1 each): 3; *255 is a sequence (1) of 255 copies: 766;
-    // e*85 is 1 + 85 × 766 = 65,111, e*86 is 65,877.
-    let e = "pattern e = (\"\" \"\")*255\n";
-    loads(&format!("{e}pattern f = e*85"));
-    fails(&format!("{e}pattern f = e*86"), Code::TooLarge, "expands");
 }
 
 #[test]

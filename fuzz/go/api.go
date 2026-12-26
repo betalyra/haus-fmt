@@ -38,7 +38,11 @@ func buildLine(line string) string {
 	}
 	canon := hex.EncodeToString([]byte(haus.Canonical(v)))
 	// The value without the line break FormatValue ends it with, as the other writers write it.
-	written := hex.EncodeToString(bytes.TrimSuffix(haus.FormatValue(v, haus.Compact.Options()), []byte("\n")))
+	text, err := haus.FormatValue(v, haus.Compact.Options())
+	if err != nil {
+		return "crash: " + err.Error()
+	}
+	written := hex.EncodeToString(bytes.TrimSuffix(text, []byte("\n")))
 	return fmt.Sprintf("ok %s %s %s", canon, haus.Hash(v), written)
 }
 

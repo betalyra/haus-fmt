@@ -170,7 +170,7 @@ func TestWriteIsLinear(t *testing.T) {
 }
 
 func mustFormat(t *testing.T, v Value, opts FormatOptions) {
-	if len(FormatValue(v, opts)) == 0 {
-		t.Fatal("nothing written")
+	if _, err := FormatValue(v, opts); err != nil {
+		t.Fatal(err)
 	}
 }

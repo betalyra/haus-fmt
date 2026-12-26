@@ -184,7 +184,7 @@ describe("rules: load checks", () => {
     rejects(`fn f(x, k) = x * k\n${T(`s is {n: digit ${N18}}, f(n, 3) > 1`)}`, "rule-invalid", "literal on one side")
     rejects(`fn f(x) = has(x)\n${T("s is {n: digit}?, f(n)")}`, "rule-invalid", "has takes a capture")
     rejects(`fn f(x) = (x ?? 0) > 1\n${T("s is {n: digit in 0..9}?, f(n)")}`, "rule-invalid", "?? takes a capture")
-    rejects(`fn f(x) = len(x) > 1\n${T("s is {n: digit}?, f(n)")}`, "rule-invalid", "may be absent and is passed to f")
+    rejects(`fn f(x) = len(x) > 1\n${T("s is {n: digit}?, f(n)")}`, "rule-invalid", "n may be absent")
     accepts(`fn f() = 3\nfn g(x) = x > f()\n${T("s is {n: digit in 0..9}?, g(n ?? -1)", "5", "1")}`)
   })
   it("captures: not inside a repetition (*1 included), not twice, absent ones only through has and ??", () => {
@@ -232,47 +232,48 @@ describe("rules: load checks", () => {
     // A bounded capture or named pattern can't stand in a repetition, so a bound never meets a star around it.
     rejects(`pattern w = {v: alpha*} where len(v) <= 2\npattern p = ("-" w)*`, "rule-invalid", "inside a repetition")
   })
-  it("binders: a name binds a String, Bytes or a prelude number; arrays, records, Maybe only _ or a binder", () => {
-    for (const t of ["(Array String)", "(Maybe String)", "{ a: Int32 }", "Bool"]) {
+  it("binders: a name binds a String, Bytes, a prelude number, an array or a map; records, Maybe only _ or a binder", () => {
+    for (const t of ["(Maybe String)", "{ a: Int32 }", "Bool"]) {
       rejects(`type B = closed < B ${t} > by "t" where B(x): len(x) > 1 ok B(1) bad B(2)`, "rule-invalid", "can only be skipped")
     }
+    accepts(`type B = closed < B (Array String) (Map Any) > by "t" where B(x, y): len(x) > 1, len(y) == 1 ok B(["a", "b"], { a: 1 }) bad B(["a", "b"], {}), B(["a"], { a: 1 })`)
+    rejects(`type B = closed < B (Array String) > by "t" where B(x): x == x ok B([]) bad B([])`, "rule-invalid", "can't be compared")
+  })
+  it("literals with a fraction compare with a Decimal, by value", () => {
+    accepts(`type R = closed < R Decimal > by "t" where R(d): d in 0..0.25 or d in {1.50, 2} ok R(0.250), R(1.5), R(2.0) bad R(0.2500001), R(-0.1), R(3)`)
+    rejects(`type R = closed < R Float64 > by "t" where R(d): d < 0.5 ok R(0) bad R(1)`, "rule-invalid", "fraction")
+    rejects(T("len(s) < 1.0"), "rule-invalid", "can't be compared")
+    for (const bad of ["1.", "1.5.2", "01", "1_", "0x1"]) rejects(T(`len(s) < ${bad}`), "schema-syntax", "")
   })
   it("limits, and their order: size before intervals before patterns", () => {
-    rejects(`pattern p = digit*256`, "rule-too-large", "count above 255")
-    rejects(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*5`, "rule-too-large", "more than 1024 positions")
-    accepts(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*4`)
-    rejects(`pattern p = {c: digit*255 "x"} digit`, "rule-too-large", "with captures or conditions of more than 256 positions")
-    accepts(`pattern p = {c: digit*255 "x"}`)
-    rejects(`pattern p = ((("" "")*255)*255)*255`, "rule-too-large", "65536 nodes")
+    // Positions, nodes, counts and captures have no limit of their own: only their cost (rules.md §7.1).
+    accepts(`pattern p = digit*256`)
+    accepts(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*5`)
+    accepts(`pattern p = {c: digit*255 "x"} digit`)
+    rejects(`pattern p = digit*2889`, "schema-too-large", "16777216")
+    rejects(`pattern p = ((("" "")*255)*255)*255`, "schema-too-large", "16777216")
     const caps = (n: number) => Array.from({ length: n }, (_, i) => `{c${i}: "x"}`).join(" ")
-    accepts(`pattern p = ${caps(32)}`)
-    rejects(`pattern p = ${caps(33)}`, "rule-too-large", "more than 32 captures")
-    rejects(`pattern q = {a: "x"} where len(a) == 1\npattern p = ${caps(31)} q`, "rule-too-large", "more than 32 captures")
+    accepts(`pattern p = ${caps(100)}`)
+    // `is` and 95 captures are 96 operations.
+    accepts(T(`s is ${caps(95)}`, "x".repeat(95), "x"))
+    rejects(T(`s is ${caps(96)}`), "rule-too-large", "97 operations")
+    // Nesting is that of the text: a reference or a call is no level more, whatever is inside.
     rejects(`pattern p = ${"(".repeat(129)}"x"${")".repeat(129)}`, "rule-too-large", "nesting")
     accepts(`pattern p = ${"(".repeat(128)}"x"${")".repeat(128)}`)
-    // Each reference to a named pattern and each call of a function is a level too.
     const chain = (n: number) => ['pattern p0 = "x"', ...Array.from({ length: n }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n")
-    accepts(chain(128))
-    rejects(chain(129), "rule-too-large", "nesting")
-    // A call is one level with its arguments; an argument stands at its parameter's place: f_n(a) is n levels plus a's.
+    accepts(chain(5000))
     const calls = (n: number) => ["fn f1(x) = x", ...Array.from({ length: n - 1 }, (_, i) => `fn f${i + 2}(x) = f${i + 1}(x)`)].join("\n")
     const chained = (n: number, arg: string) => `${calls(n)}\n${T(`s is "a", f${n}(${arg}) > 0`, "a", "b")}`
-    accepts(chained(64, "len(s)"))
-    accepts(chained(127, "len(s)"))
-    accepts(chained(128, "1"))
-    rejects(chained(128, "len(s)"), "rule-too-large", "nesting")
-    rejects(chained(127, "(len(s))"), "rule-too-large", "nesting")
-    rejects(chained(129, "1"), "rule-too-large", "nesting")
+    accepts(chained(5000, "len(s)"))
     const parens = (n: number) => `${"(".repeat(n)}len(s)${")".repeat(n)}`
     accepts(chained(1, parens(126)))
     rejects(chained(1, parens(127)), "rule-too-large", "nesting")
-    // A named pattern's limits are counted as if it were used alone: its marker counts, used or not.
-    rejects(`pattern q = ${caps(32)} where len(c0) == 1`, "rule-too-large", "more than 32 captures")
-    const doubling = Array.from({ length: 13 }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")
-    rejects(`fn f0(x) = x\n${doubling}\n${T("f13(len(s)) > 1")}`, "rule-too-large", "4096 nodes")
-    accepts(`fn f0(x) = x\n${doubling.split("\n").slice(0, 9).join("\n")}\n${T("f9(len(s) mod 10) > 1", "a", "")}`)
+    // A doubling chain is one operation for each function: `len`, `*`, f1 to f94 and `>` are 97.
+    const doubling = (n: number) => `fn f0(x) = x\n${Array.from({ length: n }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")}`
+    accepts(`${doubling(9)}\n${T("f9(len(s) mod 10) > 1", "a", "")}`)
+    rejects(`${doubling(94)}\n${T("f94(0 * len(s)) > 1")}`, "rule-too-large", "97 operations")
     // A size error comes before an ambiguity in the same definition.
-    rejects(`pattern p = {a: digit*} digit* digit*256`, "rule-too-large", "count above 255")
+    rejects(`pattern p = {a: digit*19 in 0..9} digit* digit*`, "rule-too-large", "more than 18 digits")
   })
 })
 
@@ -287,10 +288,8 @@ describe("rules: the Lean clean room's decisions (phase 1)", () => {
   it("no blank needed before a keyword", () => {
     accepts(T('s is {n: digit in 0..5}otherwise "m1", n in 0..5otherwise "m2", 2in 1..3', "3", "7"))
   })
-  it("a named pattern 128 levels deep loads; its use is one level more", () => {
-    const deep = `pattern e = ${"(".repeat(128)}"x"${")".repeat(128)}`
-    accepts(deep)
-    rejects(`${deep}\n${T("s is e")}`, "rule-too-large", "nesting")
+  it("a named pattern 128 levels deep loads, and so does its use", () => {
+    accepts(`pattern e = ${"(".repeat(128)}"x"${")".repeat(128)}\n${T("s is e", "x", "y")}`)
   })
   it("names: defined twice, chars items, capture and parameter names, closed < > with a rule", () => {
     rejects(`pattern p = "a"\npattern p = "b"`, "rule-invalid", "defined twice")
@@ -338,7 +337,7 @@ type T0 = closed < T0 String >
   bad T0("bad")
 `, "rule-invalid", "x2 may be absent")
     const unused = "fn f(a) = 1 > 0"
-    rejects(`${unused}\n${T("s is {x: digit in 0..9}?, f(x)")}`, "rule-invalid", "x may be absent and is passed to f")
+    rejects(`${unused}\n${T("s is {x: digit in 0..9}?, f(x)")}`, "rule-invalid", "x may be absent")
     rejects(`${unused}\n${T('f(len(s) + "a")')}`, "rule-invalid", "expected an integer")
     rejects(`${unused}\n${T("f(y)")}`, "rule-invalid", "y is not defined here")
     // Through another function: the argument as substituted, in the caller's scope.
@@ -350,139 +349,62 @@ type T0 = closed < T0 String >
 })
 
 describe("rules: the Lean clean room's proofs (phase 2)", () => {
-  // The body doesn't use its parameter, so inlining drops the argument; it counts once, as written.
+  // The body doesn't use its parameter: the argument is checked where it is written, and is no operation.
   const unused = "fn f(a) = 1 > 0"
   const call = (arg: string) => `${unused}\n${T(`s is "a", f(${arg})`, "a", "b")}`
-  it("an unused parameter's argument counts toward the 4096 condition nodes", () => {
-    // `1 > 0` is 3 nodes; `0 in {1, …, n}` is n + 2, flat.
-    const set = (n: number) => `0 in {${Array.from({ length: n }, (_, i) => i + 1).join(", ")}}`
-    accepts(call(set(4091)))
-    rejects(call(set(4092)), "rule-too-large", "4096 nodes")
-    // Through another function whose body passes it on: still once.
-    const through = (n: number) => `${unused}\nfn g(b) = f(b)\n${T(`s is "a", g(${set(n)})`, "a", "b")}`
-    accepts(through(4091))
-    rejects(through(4092), "rule-too-large", "4096 nodes")
+  it("an argument that no result needs is no operation", () => {
+    accepts(call(`len(s)${" + 1".repeat(200)}`))
+    accepts(`${unused}\nfn g(b) = f(b)\n${T(`s is "a", g(len(s)${" + 1".repeat(200)})`, "a", "b")}`)
+    // Its calls are checked at load, and count in the load cost.
+    const wide = `fn w(a) = 1${" + 1".repeat(200_000)} + a`
+    accepts(`${wide}\n${unused}\n${T(`s is "a", f(w(1))`, "a", "b")}`)
+    rejects(`${wide}\n${unused}\n${T(`s is "a", f(w(1)), f(w(2))`, "a", "b")}`, "schema-too-large", "16777216")
   })
-  it("an unused parameter's argument counts at the call toward 128 levels: the call's level and the argument's depth", () => {
-    const parens = (n: number) => `${"(".repeat(n)}1${")".repeat(n)}`
+  it("nesting as written: a call and its argument, `-(` two levels, a negative literal none", () => {
+    const parens = (n: number, x = "1") => `${"(".repeat(n)}${x}${")".repeat(n)}`
     accepts(call(parens(127)))
     rejects(call(parens(128)), "rule-too-large", "nesting")
-    // The proofs' example: 300 levels of `-(…)` loaded before.
-    rejects(call(`${"-(".repeat(300)}1${")".repeat(300)}`), "rule-too-large", "nesting")
-    // `-(` is two levels: 63 of them and one more group is 127, the call 128.
     accepts(call(`${"-(".repeat(63)}(1)${")".repeat(63)}`))
     rejects(call(`${"-(".repeat(63)}((1))${")".repeat(63)}`), "rule-too-large", "nesting")
+    const greater = (x: string) => T(`s is "a", len(s) > ${x}`, "a", "b")
+    accepts(greater(parens(128, "-5")))
+    rejects(greater(parens(129, "-5")), "rule-too-large", "nesting")
+    accepts(greater(parens(126, "-(5)")))
+    rejects(greater(parens(127, "-(5)")), "rule-too-large", "nesting")
+    rejects(greater(parens(128, "-len(s)")), "rule-too-large", "nesting")
   })
-  it("a negative literal -5 is one node and no level; -x and -(5) are a unary minus, two nodes and a level", () => {
-    const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
-    // `len(s) + -1 + … + -1 < 0` with n terms: 2 + 2n + 2 nodes.
-    const minusOnes = (n: number) => rule(`len(s)${" + -1".repeat(n)} < 0`)
-    accepts(minusOnes(2046))
-    rejects(minusOnes(2047), "rule-too-large", "4096 nodes")
-    // `len(s) + -len(s) + … < 1`: 2 + 4n + 2 nodes; 1023 terms make 4096.
-    const minusLens = (n: number) => rule(`len(s)${" + -len(s)".repeat(n)} < 1`)
-    accepts(minusLens(1023))
-    rejects(minusLens(1024), "rule-too-large", "4096 nodes")
-    // `len(s) > ((…(X)…))`: the parentheses, and X's own levels.
-    const parens = (n: number, x: string) => rule(`len(s) > ${"(".repeat(n)}${x}${")".repeat(n)}`)
-    accepts(parens(128, "-5"))
-    rejects(parens(129, "-5"), "rule-too-large", "nesting")
-    accepts(parens(126, "-(5)"))
-    rejects(parens(127, "-(5)"), "rule-too-large", "nesting")
-    rejects(parens(128, "-len(s)"), "rule-too-large", "nesting")
-    // In a set, and `has(x)` and `x ?? d`: one node each. `0 in {…}` with n literals is n + 2.
-    const set = (n: number) => `0 in {0${Array.from({ length: n - 1 }, (_, i) => `, -${i + 1}`).join("")}}`
-    accepts(rule(set(4094)))
-    rejects(rule(set(4095)), "rule-too-large", "4096 nodes")
-    // The capture range's ends `0` and `9` count as conditions too (§7.4): 2 nodes.
-    const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
-    accepts(optional(`has(x) or ${set(4090)}`))
-    rejects(optional(`has(x) or ${set(4091)}`), "rule-too-large", "4096 nodes")
-    accepts(optional(`(x ?? -5) > -6 or ${set(4088)}`))
-    rejects(optional(`(x ?? -5) > -6 or ${set(4089)}`), "rule-too-large", "4096 nodes")
+  it("operations: a unary minus is one, a negative literal none, a set a logarithm", () => {
+    const rule = (cond: string) => T(cond, "a", "")
+    // `len`, n sums and the comparison.
+    const ones = (n: number, one: string) => rule(`len(s)${Array.from({ length: n }, () => ` + ${one}`).join("")} > -${n}`)
+    accepts(ones(94, "-1"))
+    rejects(ones(95, "-1"), "rule-too-large", "97 operations")
+    accepts(ones(93, "-(1)"))
+    rejects(ones(94, "-(1)"), "rule-too-large", "97 operations")
+    const set = (n: number) => `len(s) in {${Array.from({ length: n }, (_, i) => i + 1).join(", ")}}`
+    // `len`, 11 for a set of 1024, and one for each sum and the comparison.
+    accepts(rule(`${set(1024)}, len(s)${" + 1".repeat(83)} > 1`))
+    rejects(rule(`${set(1025)}, len(s)${" + 1".repeat(83)} > 1`), "rule-too-large", "97 operations")
   })
-  it("parsing stops beyond 2000 levels; up to 2000, every pass reaches the 128-level check with the default stack", () => {
-    // n levels of parentheses, of `-(…)` (two levels each), of `not`, of pattern groups.
-    const parens = (n: number) => `${"(".repeat(n)}1${")".repeat(n)}`
-    const negs = (n: number) => `${"-(".repeat(Math.floor(n / 2))}${n % 2 === 1 ? "(1)" : "1"}${")".repeat(Math.floor(n / 2))}`
-    const nots = (n: number) => `${"not ".repeat(n)}1 > 0`
-    const groups = (n: number) => `pattern p = ${"(".repeat(n)}"x"${")".repeat(n)}`
-    const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
-    for (const [n, text] of [[2000, /nesting deeper than 128/], [2001, /nesting deeper than 2000/], [5000, /nesting deeper than 2000/]] as const) {
-      rejects(rule(`len(s) > ${parens(n)}`), "rule-too-large", text)
-      rejects(rule(`len(s) > ${negs(n)}`), "rule-too-large", text)
-      rejects(rule(nots(n)), "rule-too-large", text)
-      rejects(groups(n), "rule-too-large", text)
-    }
-    // Up to 2000 levels the whole file is parsed first: a later syntax error wins.
-    rejects(`${rule(`len(s) > ${negs(2000)}`)}\npattern = "x"`, "schema-syntax", "expected a name")
-    // A kind error at 2000 levels comes before the nesting (step 3 before step 4).
-    rejects(rule(`len(s) > ${negs(1998)} + "a"`), "rule-invalid", "expected an integer")
-  })
-  it("every nesting shape up to 2000 levels reaches its error without a RangeError", () => {
-    const rule = (cond: string, before = 's is "a"') => T(`${before}, ${cond}`, "a", "b")
+  it("every nesting shape beyond 128 levels is found while the file is read, in source order with the syntax errors", () => {
     const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
-    // Each shape loads at depth 1 or 2 (it is grammatical), then is nested to 2000 levels and one more.
-    // Calls of a function: each a level, and `len(s)` one more; the body just its argument, or more.
-    const calls = (body: string, n: number) => `fn f(x) = ${body}\n${rule(`${around(n, "f(", "len(s)", ")")} != 0`)}`
-    for (const body of ["x", "x + 1", "1 + x", "-x", "x + x"]) {
-      accepts(calls(body, 1))
-      rejects(calls(body, 1999), "rule-too-large", /nesting deeper than 128/)
-      rejects(calls(body, 2000), "rule-too-large", /nesting deeper than 2000/)
+    const rule = (cond: string) => T(`s is "a", ${cond}`, "a", "b")
+    for (const n of [130, 5000, 100_000]) {
+      for (const cond of [
+        `len(s) > ${around(n, "(", "1", ")")}`, `len(s) > ${around(n, "-(", "1", ")")}`, `${"not ".repeat(n)}1 > 0`, `f(${around(n, "f(", "1", ")")}) > 0`,
+        `len(s) >= ${around(n, "(if 1 > 0 then ", "1", " else 0)")}`, `len(s) >= (${"if 1 > 0 then 0 else ".repeat(n)}1)`, `${around(n, "len(", "s", ")")} > 0`,
+      ]) rejects(`fn f(x) = x\n${rule(cond)}`, "rule-too-large", "nesting deeper than 128")
+      rejects(`pattern p = ${around(n, "(", '"x"', ")")}`, "rule-too-large", "nesting deeper than 128")
+      rejects(`pattern p = ${around(n, "(", '"x"', ")?")}`, "rule-too-large", "nesting deeper than 128")
+      rejects(`pattern p = ${Array.from({ length: n }, (_, i) => `{c${i}: `).join("")}"x"${"}".repeat(n)}`, "rule-too-large", "nesting deeper than 128")
     }
-    // A chain of function definitions, 2000 deep: each call a level after inlining.
-    const fnChain = ["fn f1(x) = x", ...Array.from({ length: 1999 }, (_, i) => `fn f${i + 2}(x) = f${i + 1}(x)`)].join("\n")
-    rejects(`${fnChain}\n${rule("f2000(len(s)) > 0")}`, "rule-too-large", /nesting deeper than 128/)
-    // Captures nested 2000 deep (also more than 32 of them).
-    const captures = (n: number) => rule("len(s) > 0", `s is ${Array.from({ length: n }, (_, i) => `{c${i}: `).join("")}"a"${"}".repeat(n)}`)
-    accepts(captures(1))
-    rejects(captures(2000), "rule-too-large", /than 32 captures|nesting deeper than 128/)
-    rejects(captures(2001), "rule-too-large", /nesting deeper than 2000/)
-    // An `if` is no comparison's operand without parentheses. `(if 1 > 0 then (if …) else 0)`: two levels per `(if`.
-    const ifs = (n: number) => `len(s) >= ${around(n / 2, "(if 1 > 0 then ", "1", " else 0)")}`
-    accepts(rule(ifs(2)))
-    rejects(rule(ifs(2000)), "rule-too-large", /nesting deeper than 128/)
-    rejects(rule(ifs(2002)), "rule-too-large", /nesting deeper than 2000/)
-    // `(if … else if … else 1)`: the parentheses and one level per `if`.
-    const elseIfs = (n: number) => `len(s) >= (${"if 1 > 0 then 0 else ".repeat(n - 1)}1)`
-    accepts(rule(elseIfs(2)))
-    rejects(rule(elseIfs(2000)), "rule-too-large", /nesting deeper than 128/)
-    rejects(rule(elseIfs(2001)), "rule-too-large", /nesting deeper than 2000/)
-    // len(len(…)): a kind error, which comes before the nesting; beyond 2000 the parser stops first.
-    rejects(rule(`${around(2000, "len(", "s", ")")} > 0`), "rule-invalid", "len takes a text or bytes")
-    rejects(rule(`${around(2001, "len(", "s", ")")} > 0`), "rule-too-large", /nesting deeper than 2000/)
-    // has and ?? deep inside parentheses: has(…) is a level for the parser, none after it.
-    const optional = (cond: string) => T(`s is {x: digit in 0..9}?, ${cond}`, "1", "a")
-    accepts(optional("(has(x))"))
-    rejects(optional(around(1999, "(", "has(x)", ")")), "rule-too-large", /nesting deeper than 128/)
-    rejects(optional(around(2000, "(", "has(x)", ")")), "rule-too-large", /nesting deeper than 2000/)
-    accepts(optional("len(s) >= (x ?? 0)"))
-    rejects(optional(`len(s) >= ${around(2000, "(", "x ?? 0", ")")}`), "rule-too-large", /nesting deeper than 128/)
-    rejects(optional(`len(s) >= ${around(2001, "(", "x ?? 0", ")")}`), "rule-too-large", /nesting deeper than 2000/)
-    // A chain of named-pattern references, with or without conditions: too deep at the 129th, wherever the chain ends.
-    const refs = (first: string) => [`pattern p0 = ${first}`, ...Array.from({ length: 2000 }, (_, i) => `pattern p${i + 1} = p${i}`)].join("\n")
-    rejects(refs('"x"'), "rule-too-large", /nesting deeper than 128/)
-    rejects(refs('{c: "x"} where len(c) == 1'), "rule-too-large", /nesting deeper than 128/)
+    rejects(`pattern = "x"\n${rule(`len(s) > ${around(130, "(", "1", ")")}`)}`, "schema-syntax", "expected a name")
   })
-  it("a flat chain of operators at 4096 nodes loads and evaluates with the default stack, for +, and, or", () => {
-    // `s is {x: "a"}? "b"?`: "", "a", "b" and "ab". Each chain is 2n + 4 nodes; n = 2046 makes 4096.
-    const chained = (cond: string, ok: string, bad: string) => T(`s is {x: "a"}? "b"?, ${cond}`, ok, bad)
-    const verdicts = (cond: string, ok: string, bad: string) => {
-      const r = accepts(chained(cond, ok, bad))
-      return ["", "a", "b", "ab"].map((s) => checkRule(r, "T", s) === undefined)
-    }
-    // len(s) + 1 + … + 1 == 2047: only a text of one character.
-    const sum = (n: number) => `len(s)${" + 1".repeat(n)} == 2047`
-    expect(verdicts(sum(2046), "a", "ab")).toEqual([false, true, true, false])
-    rejects(chained(sum(2047), "a", "ab"), "rule-too-large", "4096 nodes")
-    // has(x) and … and len(s) == 1: the last operand decides "ab".
-    const and = (n: number) => `${"has(x) and ".repeat(n)}len(s) == 1`
-    expect(verdicts(and(2046), "a", "ab")).toEqual([false, true, false, false])
-    rejects(chained(and(2047), "a", "ab"), "rule-too-large", "4096 nodes")
-    // has(x) or … or len(s) == 0: the last operand decides "".
-    const or = (n: number) => `${"has(x) or ".repeat(n)}len(s) == 0`
-    expect(verdicts(or(2046), "", "b")).toEqual([true, true, false, true])
-    rejects(chained(or(2047), "", "b"), "rule-too-large", "4096 nodes")
+  it("a flat chain of any length evaluates each distinct operation once", () => {
+    const chained = (op: string, n: number, ok: string, bad: string) => T(`s is {x: "a"}? "b"?, ${Array.from({ length: n }, () => "has(x)").join(` ${op} `)}`, ok, bad)
+    accepts(chained("and", 50, "a", "b"))
+    accepts(chained("or", 50, "ab", "b"))
+    rejects(chained("or", 100, "ab", "b"), "rule-too-large", "operations")
   })
 })
 
@@ -496,7 +418,7 @@ describe("rules: numbers, binders, tag patterns, examples", () => {
     const neg = accepts(`type P = closed < P Float64 > by "t" where P(a): not (a > 90) ok P(1) bad P(91)`)
     expect(checkOwn(neg, "P", { _tag: "P", values: [NaN] })).toBeDefined()
     rejects(`type P = closed < P Float64 > by "t" where P(a): a <= 9007199254740993 ok P(1) bad P(2)`, "rule-invalid", "not exactly a Float64")
-    rejects(`type P = closed < P Float32 Float64 > by "t" where P(a, b): a <= b ok P(1, 2) bad P(2, 1)`, "rule-invalid", "a Float32 compares with a Float64")
+    rejects(`type P = closed < P Float32 Float64 > by "t" where P(a, b): a <= b ok P(1, 2) bad P(2, 1)`, "rule-invalid", "a Float32 compares with another Float32")
     rejects(`type P = closed < P Float64 > by "t" where P(a): a + 1 > 2 ok P(1) bad P(2)`, "rule-invalid", "compared only")
     const dec = accepts(`type M = closed < M Decimal > by "t" where M(a): a >= 0 ok M(19.90) bad M(-0.01)`)
     expect(checkOwn(dec, "M", { _tag: "M", values: ["-0"] })).toBeUndefined()
@@ -579,12 +501,11 @@ describe("rules: tag clauses (rules.md §4.3)", () => {
     // A type without a tag clause has nothing to say about a tag.
     expect(checkTag(accepts(T('s is "a"', "a", "b")), "T", "anything")).toBeUndefined()
   })
-  it("count their named patterns' condition nodes toward 4096", () => {
-    const big = `pattern big = {c: upper} where len(c)${" + -1".repeat(2000)} > 0`
-    const set = (n: number) => `pattern lits = {d: upper} where 0 in {0${Array.from({ length: n }, (_, i) => `, ${i + 1}`).join("")}}`
-    // 4 + 2 · 2000 nodes, and 3 + n.
-    expect(loadRules(C(`${big}\n${set(89)}`, "big lits", "AB", "Ab")).ok).toBe(true)
-    rejects(C(`${big}\n${set(90)}`, "big lits", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
-    rejects(C(big, "big big", "AB", "Ab"), "rule-too-large", "conditions of more than 4096 nodes")
+  it("count the operations of their named patterns, at most 32", () => {
+    // `is`, the capture, whether `big` took part, `len`, the sums and the comparison.
+    const big = (n: number) => `pattern big = {c: upper} where len(c)${" + -1".repeat(n)} < 5`
+    expect(loadRules(C(big(27), "big big", "AB", "Ab")).ok).toBe(false)
+    expect(loadRules(C(big(27), "big", "A", "Ab")).ok).toBe(true)
+    rejects(C(big(28), "big", "A", "Ab"), "rule-too-large", "33 operations")
   })
 })

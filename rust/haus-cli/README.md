@@ -29,6 +29,7 @@ installers, are on each [release](https://github.com/betalyra/haus-fmt/releases?
 | `haus canonical [FILE]` | the canonical form (spec §12) of each value, one per line |
 | `haus hash [FILE]` | `hashAll` of the file's values (spec §12); `--each` hashes each value |
 | `haus package check [DIR…]` | a schema package before it is published: its manifest (no `rules` field), its schema with its rules and their examples, and its `package.json`, `Cargo.toml` and `pyproject.toml` (versions, files shipped, dependencies declared: `undeclared-package`); see [docs/cli.md](../../docs/cli.md) |
+| `haus schema report FILE` | what a schema costs to load, against the limit, and its rules to check (spec §14, "The compile report") |
 | `haus completions SHELL` | a completion script for bash, zsh, fish, elvish or PowerShell |
 
 A `PATH` is a file, a directory or `-` (standard input). `check` and `fmt`
@@ -37,6 +38,10 @@ alone is a usage error, so that a forgotten argument never checks or rewrites
 more than meant. A directory is searched for `*.haus` files, in path order,
 skipping what `.gitignore`, `.ignore` and hidden names exclude (in a Git
 repository or not). A file named explicitly is always used, whatever its name.
+A data file named explicitly is read whatever it is, as standard input is:
+`haus check <(cmd)` works, and a FIFO waits for its writer. A file found in a
+directory, a schema file, and one that `haus fmt` rewrites are read only if
+they are regular files (or, if named, links to one).
 
 ### `haus check`
 
@@ -111,9 +116,12 @@ package's `package.haus` and `schema.haus` are regular files, not links
 (`package-path`), spelled exactly so; a relative import spells each name as
 its directory lists it (a directory that can't be listed lists nothing) and
 reaches a regular `.schema.haus` file (`import-not-found`), opened without
-following a link and without blocking. A schema file and a `package.json`
+following a link and without blocking. `haus package check` reads the
+wrappers (`package.json`, `Cargo.toml`, `pyproject.toml`) by the same rules:
+one that is a link is `package-path`. A schema file and a `package.json`
 are at most 1 MiB (`file-too-large`), and a schema reaches at most 256 schema
-files (`too-many-files`).
+files, its files have at most 16 MiB together, and the directories it looks
+names up in at most 1,048,576 entries (`too-many-files`).
 
 A **schema file** (`*.schema.haus`) is loaded with its imports and checked
 (spec §14): its errors, and its warnings (attributes this version doesn't
@@ -155,6 +163,12 @@ Checked 1 file: 1 error, 1 hint.
 
 Lines and columns are 1-based, columns in Unicode code points (spec §8).
 Everything goes to standard output, the summary line last.
+
+When the type a file is checked with has a `Secret` in it, the excerpt of an
+error is only its own text, `…` standing for the rest of the line, and there
+is none if a secret may be in that text: at the secret, at a syntax error, at
+a value of the wrong kind. The messages of these errors, in `--json` too, say
+what kind of value was found, not the value.
 
 Standard input (`-`) is checked as a stream, value by value: each
 diagnostic is printed as soon as its value is complete, with its line and
@@ -332,6 +346,39 @@ hash, whatever their comments, key order, spelling or whitespace.
 haus fmt --layout minimised - < order.haus | haus hash   # the same as `haus hash order.haus`
 ```
 
+### `haus schema report`
+
+```sh
+haus schema report order.schema.haus
+```
+
+What a schema costs to load, and its rules to check, one line for each
+number, sorted: for finding out how close a large schema is to the limit, and
+for comparing two implementations. A schema loads if its cost is at most
+16,777,216 (spec §14, "The load cost"); the format is that of
+[spec/rules.md](https://github.com/betalyra/haus-fmt/blob/main/spec/rules.md),
+Appendix B.
+
+```
+argument ./order#Code Code $[0] 2
+cost 530 16 18
+type ./order#Code 3 1
+type ./order#Order 8 0
+use ./order#Code 0 4 3 3 1
+```
+
+- `cost TOTAL ENTRIES PAIRS`: 32 for each entry of the compiled schema, and
+  what its patterns add.
+- `type ID ENTRIES OPERATIONS`: a type's own entries, and the operations its
+  rule takes.
+- `argument ID CASE PATH STEPS`: the steps for each character of a text that
+  a rule reads.
+- `use ID K NODES POSITIONS RUNS WIDTH`: a pattern of a rule.
+
+For a schema that doesn't load, the output is `error CODE`, the error is on
+standard error, and the exit code is 1. Packages are given as for `haus
+check` (`--package`, `--packages`).
+
 ### Streams and `tail -f`
 
 `haus check -`, `haus canonical`, `haus hash --each` and `haus fmt --layout
@@ -351,7 +398,7 @@ the end; `haus fmt` in the pretty layout reads all of standard input first.
 `--max-depth N` (at most 256, the deepest this binding supports),
 `--max-number-length N` (which also sets the most hex digits in a hex
 literal: 829 for the default 1000), `--max-exponent N` and
-`--max-string-length N`.
+`--max-text-length N` (the characters of a file, or of one value of a stream).
 
 ## Exit codes
 

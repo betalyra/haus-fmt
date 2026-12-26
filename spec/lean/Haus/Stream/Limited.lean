@@ -5,7 +5,7 @@ import Haus.Stream.Correct
 
 Two things a stream reader adds to `read` (`Haus.Stream`):
 
-* **The value limit** (§7, default 64 Mi). A stream reader holds one value
+* **The value limit** (§7, the text limit: 16 Mi). A stream reader holds one value
   at a time, and counts its characters from the previous top-level comma (or
   the start of the stream, after a byte order mark) up to the next one:
   whitespace and comments before the value count, the commas don't. The
@@ -28,10 +28,10 @@ Proven:
 * `readWith_chunks`: any split gives the same values and error.
 * `readWith_cases`: for any text, the reader gives what `read` gives (so, by
   `read_correct`, the values of the whole-text parse), or stops with
-  `value-too-long` or, in strict mode, `stream-truncated`, after some of
+  `text-too-long` or, in strict mode, `stream-truncated`, after some of
   `read`'s values.
 * `readWith_valid`: for a text `parse` accepts, the error is
-  `value-too-long` exactly when some value's characters exceed the limit
+  `text-too-long` exactly when some value's characters exceed the limit
   (`Fits`), else `stream-truncated` exactly when in strict mode the text
   after the last top-level comma holds a value (`Terminated`), else none;
   the values returned are the first values of the whole text, all of them
@@ -48,7 +48,7 @@ open Haus Parser
 /-- What a stream reader adds to the parser's limits (§6, §7). -/
 structure Options where
   /-- Characters in one top-level value (§7). -/
-  maxValueLength : Nat := 64 * 1024 * 1024
+  maxValueLength : Nat := ({} : Limits).maxTextLength
   /-- Require a comma after the last value (§6). -/
   strict : Bool := false
   deriving Repr, Inhabited
@@ -70,12 +70,12 @@ def restOf : Res → Text
 def after (ps : List Text) (res : Res) : Nat := (ps.map (·.length + 1)).sum + (restOf res).length
 
 /--
-`value-too-long` at the start of the value's text (§7, errors.md): the character
+`text-too-long` at the start of the value's text (§7, errors.md): the character
 after the previous top-level comma, or the start of the stream after a byte order
 mark. `n` is the number of characters of the whole text from there to the end.
 -/
 def tooLongError (o : Options) (n : Nat) : Error :=
-  ⟨.valueTooLong, s!"value longer than {o.maxValueLength} characters", n⟩
+  ⟨.textTooLong, s!"value longer than {o.maxValueLength} characters", n⟩
 
 /-- At the end of the input. -/
 def truncatedError : Error := ⟨.streamTruncated, "stream ended without ',' after the last value (truncated?)", 0⟩
@@ -137,7 +137,7 @@ theorem readWith_chunks (o : Options) (L : Limits) (cs : List Text) : readWith o
 theorem decodeWith_cases (o : Options) (L : Limits) : ∀ (first : Bool) (ps : List Text) (res : Res),
     decodeWith o L first ps res = decode L first ps res ∨
     ∃ e vs, decodeWith o L first ps res = (vs, some e) ∧
-      (e.code = .valueTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (decode L first ps res).1
+      (e.code = .textTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (decode L first ps res).1
   | first, [], res => by
     simp only [decodeWith]
     split
@@ -181,7 +181,7 @@ theorem decodeWith_of_ok (o : Options) (L : Limits) : ∀ (first : Bool) (ps : L
     (decodeWith o L first ps res).2.map Error.code =
       if (lengths first ps res).all (· ≤ o.maxValueLength) then
         (if o.strict && !(restValues L first ps res).isEmpty then some .streamTruncated else none)
-      else some .valueTooLong
+      else some .textTooLong
   | first, [], res, vs, h => by
     simp only [decodeWith, lengths, restValues, List.all_cons, List.all_nil, Bool.and_true, h]
     by_cases hl : o.maxValueLength < valueChars first (restOf res)
@@ -207,13 +207,13 @@ theorem decodeWith_values {o : Options} {L : Limits} {first : Bool} {ps : List T
 /--
 **Any text**: the reader gives what `read` gives (by `read_correct`, the
 values of the whole-text parse when it accepts), or stops with
-`value-too-long`, or in strict mode `stream-truncated`, after some of the
+`text-too-long`, or in strict mode `stream-truncated`, after some of the
 values `read` gives.
 -/
 theorem readWith_cases (o : Options) (L : Limits) (cs : List Text) :
     readWith o L cs = read L cs ∨
     ∃ e vs, readWith o L cs = (vs, some e) ∧
-      (e.code = .valueTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (read L cs).1 :=
+      (e.code = .textTooLong ∨ (e.code = .streamTruncated ∧ o.strict = true)) ∧ vs <+: (read L cs).1 :=
   decodeWith_cases o L true _ _
 
 /-- **Within the limit and not strict, it is `read`.** -/
@@ -232,7 +232,7 @@ theorem isEmpty_iff_terminated (L : Limits) (t : Text) :
 open Classical in
 /--
 **A text `parse` accepts, read as a stream.** The reader fails with
-`value-too-long` exactly when some value's characters exceed the limit;
+`text-too-long` exactly when some value's characters exceed the limit;
 otherwise with `stream-truncated` exactly when in strict mode a value
 follows the last top-level comma; otherwise not at all. The values it
 returns are the first values of the whole text, and all of them when there
@@ -243,7 +243,7 @@ theorem readWith_valid (o : Options) (L : Limits) (cs : List Text) {vs : List Va
     (readWith o L cs).2.map Error.code =
       (if Fits o.maxValueLength cs.flatten then
         (if o.strict = true ∧ ¬Terminated L cs.flatten then some .streamTruncated else none)
-      else some .valueTooLong) ∧
+      else some .textTooLong) ∧
     (readWith o L cs).1 <+: vs ∧ ((readWith o L cs).2 = none → (readWith o L cs).1 = vs) := by
   have hr := (read_correct L [cs.flatten] vs).mpr (by simpa using h)
   rw [readWith_chunks]
@@ -315,13 +315,13 @@ private def countOf (o : Options) (chunks : List String) : Nat :=
 -- A value of exactly the limit is accepted; the comma doesn't count, nor a byte order mark at the start.
 #guard codeOf { maxValueLength := 3 } ["123,45"] == none
 #guard codeOf { maxValueLength := 3 } ["﻿123,", "456"] == none
-#guard codeOf { maxValueLength := 3 } ["1,1234"] == some "value-too-long" && countOf { maxValueLength := 3 } ["1,1234"] == 1
+#guard codeOf { maxValueLength := 3 } ["1,1234"] == some "text-too-long" && countOf { maxValueLength := 3 } ["1,1234"] == 1
 -- Whitespace and comments before a value count; the whole-text parse doesn't apply the limit.
-#guard codeOf { maxValueLength := 3 } ["1,   2"] == some "value-too-long"
+#guard codeOf { maxValueLength := 3 } ["1,   2"] == some "text-too-long"
 #guard (parse {} "1,   2".toList).toOption.isSome
 -- The first error in the stream wins.
 #guard codeOf { maxValueLength := 3 } ["1,,1234"] == some "expected-value"
-#guard codeOf { maxValueLength := 3 } ["1234,,"] == some "value-too-long"
+#guard codeOf { maxValueLength := 3 } ["1234,,"] == some "text-too-long"
 -- Strict mode: a comma after the last value, whitespace and comments may follow; no values is fine.
 #guard codeOf { strict := true } ["1, 2"] == some "stream-truncated" && countOf { strict := true } ["1, 2"] == 1
 #guard codeOf { strict := true } ["1, 2, // end", "\n"] == none

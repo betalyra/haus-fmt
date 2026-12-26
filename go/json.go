@@ -3,6 +3,7 @@ package haus
 import (
 	"encoding/hex"
 	"fmt"
+	"io"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,11 +24,10 @@ import (
 type jsonMode uint8
 
 const (
-	// jsonImport is the import (§16.1): nesting up to d, and the string
-	// limits of §7 checked on every string and member name.
+	// jsonImport is the import (§16.1): nesting up to d.
 	jsonImport jsonMode = iota
 	// jsonSchema is schema-based JSON (§16.3): nesting up to 4·d+1; the
-	// limits are checked on the value read with the type.
+	// depth limit is checked on the value read with the type.
 	jsonSchema
 	// jsonSelfDescribing is self-describing JSON (§16.2): nesting up to
 	// 4·d+2 (the envelope), and raw DEL, C1 and bidi controls rejected.
@@ -66,8 +66,11 @@ type jsonReader struct {
 
 // parseJSON reads one JSON text (RFC 8259, restricted to I-JSON, RFC 7493)
 // for mode, within lim (already resolved). A leading byte order mark is
-// skipped if bom.
+// skipped if skipBOM.
 func parseJSON(src string, lim Limits, mode jsonMode, skipBOM bool) (Value, error) {
+	if err := checkTextLength(src, lim.MaxTextLength, skipBOM); err != nil {
+		return nil, err
+	}
 	r := jsonReader{src: src, lim: lim, mode: mode, maxDepth: jsonDepth(mode, lim)}
 	if !utf8.ValidString(src) {
 		return nil, r.fail(invalidUTF8(src), CodeInvalidUTF8, "invalid UTF-8")
@@ -123,7 +126,7 @@ func (r *jsonReader) value() (Value, error) {
 	case c == '[':
 		return r.array()
 	case c == '"':
-		s, err := r.str(CodeStringTooLong)
+		s, err := r.str()
 		if err != nil {
 			return nil, err
 		}
@@ -170,7 +173,7 @@ func (r *jsonReader) object() (Value, error) {
 			return nil, r.syntax("a member name", "expected a member name (a string)")
 		}
 		at := r.pos
-		key, err := r.str(CodeKeyTooLong)
+		key, err := r.str()
 		if err != nil {
 			return nil, err
 		}
@@ -298,10 +301,8 @@ func (r *jsonReader) number() (Value, error) {
 	return Number{lit: norm}, nil
 }
 
-// str reads a string token at r.pos (a '"'). Its length is checked only by
-// the import: the other forms count the haus value (§16, "Limits"), and a
-// JSON string can be a member name of the form, a number or base64.
-func (r *jsonReader) str(tooLong ErrorCode) (string, error) {
+// str reads a string token at r.pos (a '"').
+func (r *jsonReader) str() (string, error) {
 	start := r.pos
 	s := r.src
 	i := start + 1
@@ -352,13 +353,6 @@ func (r *jsonReader) str(tooLong ErrorCode) (string, error) {
 		out = string(b)
 	}
 	r.pos = i
-	if r.mode == jsonImport && len(out) > r.lim.MaxStringLength && utf8.RuneCountInString(out) > r.lim.MaxStringLength {
-		what := "string"
-		if tooLong == CodeKeyTooLong {
-			what = "member name"
-		}
-		return "", r.fail(start, tooLong, "a %s longer than the limit of %d characters", what, r.lim.MaxStringLength)
-	}
 	return out, nil
 }
 
@@ -454,7 +448,12 @@ const lowerHex = "0123456789abcdef"
 // escapes what writers must (§16): every character below U+0020, DEL, C1
 // controls, bidi controls and U+2028 and U+2029. s must be valid UTF-8.
 func appendJSONString(b []byte, s string) []byte {
-	b = append(b, '"')
+	return append(appendJSONEscaped(append(b, '"'), s), '"')
+}
+
+// appendJSONEscaped appends s as it is written between the quotes of a JSON
+// string.
+func appendJSONEscaped(b []byte, s string) []byte {
 	start := 0
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -490,8 +489,7 @@ func appendJSONString(b []byte, s string) []byte {
 		}
 		i += size
 	}
-	b = append(b, s[start:]...)
-	return append(b, '"')
+	return append(b, s[start:]...)
 }
 
 func appendU4(b []byte, r rune) []byte {
@@ -501,51 +499,83 @@ func appendU4(b []byte, r rune) []byte {
 // appendSelfDescribing appends the self-describing form of v (§16.2),
 // without the envelope.
 func appendSelfDescribing(b []byte, v Value) []byte {
-	switch v := v.(type) {
-	case String:
-		return appendJSONString(b, v.s)
-	case Number:
-		b = append(b, `{"_num":"`...)
-		b = append(b, v.String()...)
-		return append(b, `"}`...)
-	case Bytes:
-		b = append(b, `{"_bytes":"`...)
-		b = appendHex(b, v.s)
-		return append(b, `"}`...)
-	case Array:
-		return appendSelfDescribingItems(b, v.items)
-	case Record:
-		b = append(b, `{"_rec":{`...)
-		for i, f := range v.fields {
-			if i > 0 {
-				b = append(b, ',')
-			}
-			b = appendJSONString(b, f.Key)
-			b = append(b, ':')
-			b = appendSelfDescribing(b, f.Value)
-		}
-		return append(b, "}}"...)
-	case Variant:
-		b = append(b, `{"_tag":`...)
-		b = appendJSONString(b, v.tag.name)
-		if len(v.args) > 0 {
-			b = append(b, `,"_args":`...)
-			b = appendSelfDescribingItems(b, v.args)
-		}
-		return append(b, '}')
-	}
-	return b
+	w := jsonWriter{output{b: b}}
+	w.value(v)
+	return w.b
 }
 
-func appendSelfDescribingItems(b []byte, items []Value) []byte {
-	b = append(b, '[')
+// jsonWriter writes values as self-describing JSON (§16.2).
+type jsonWriter struct{ output }
+
+// envelope writes the form of a value in its envelope.
+func (w *jsonWriter) envelope(v Value) {
+	mustBeValue(v)
+	w.b = append(w.b, `{"_haus":1,"_value":`...)
+	w.value(v)
+	w.b = append(w.b, '}')
+}
+
+func (w *jsonWriter) value(v Value) {
+	if !w.sync() {
+		return
+	}
+	switch v := v.(type) {
+	case String:
+		w.str(v.s)
+	case Number:
+		w.b = append(w.b, `{"_num":"`...)
+		w.b = append(w.b, v.String()...)
+		w.b = append(w.b, `"}`...)
+	case Bytes:
+		w.b = append(w.b, `{"_bytes":"`...)
+		w.hex(v.s)
+		w.b = append(w.b, `"}`...)
+	case Array:
+		w.items(v.items)
+	case Record:
+		w.b = append(w.b, `{"_rec":{`...)
+		for i, f := range v.fields {
+			if i > 0 {
+				w.b = append(w.b, ',')
+			}
+			w.str(f.Key)
+			w.b = append(w.b, ':')
+			w.value(f.Value)
+		}
+		w.b = append(w.b, "}}"...)
+	case Variant:
+		w.b = append(w.b, `{"_tag":`...)
+		w.str(v.tag.name)
+		if len(v.args) > 0 {
+			w.b = append(w.b, `,"_args":`...)
+			w.items(v.args)
+		}
+		w.b = append(w.b, '}')
+	}
+}
+
+func (w *jsonWriter) items(items []Value) {
+	w.b = append(w.b, '[')
 	for i, x := range items {
 		if i > 0 {
-			b = append(b, ',')
+			w.b = append(w.b, ',')
 		}
-		b = appendSelfDescribing(b, x)
+		w.value(x)
 	}
-	return append(b, ']')
+	w.b = append(w.b, ']')
+}
+
+// str writes s as a JSON string.
+func (w *jsonWriter) str(s string) {
+	w.b = append(w.b, '"')
+	for len(s) > pieceSize && w.err == nil {
+		n := pieceEnd(s)
+		w.b = appendJSONEscaped(w.b, s[:n])
+		w.sync()
+		s = s[n:]
+	}
+	w.b = appendJSONEscaped(w.b, s)
+	w.b = append(w.b, '"')
 }
 
 // ── self-describing JSON (§16.2) ─────────────────────────────
@@ -601,9 +631,6 @@ func (s *selfDescribing) deeper(depth int) (int, error) {
 func (s *selfDescribing) value(j Value, depth int) (Value, error) {
 	switch j := j.(type) {
 	case String:
-		if len(j.s) > s.lim.MaxStringLength && utf8.RuneCountInString(j.s) > s.lim.MaxStringLength {
-			return nil, s.fail(CodeStringTooLong, "a string longer than the limit of %d characters", s.lim.MaxStringLength)
-		}
 		return j, nil
 	case Array:
 		d, err := s.deeper(depth)
@@ -660,9 +687,6 @@ func (s *selfDescribing) object(r Record, depth int) (Value, error) {
 			return (c < '0' || c > '9') && (c < 'a' || c > 'f')
 		}) >= 0 {
 			return nil, s.fail(CodeHausJSONBytes, "expected two lowercase hex digits per byte in '_bytes'")
-		}
-		if len(digits.s) > s.lim.MaxStringLength {
-			return nil, s.fail(CodeStringTooLong, "a byte string longer than the limit of %d characters", s.lim.MaxStringLength)
 		}
 		b, _ := hex.DecodeString(digits.s)
 		s.pop()
@@ -730,9 +754,6 @@ func (s *selfDescribing) record(fields Value, depth int) (Value, error) {
 	}
 	out := make([]Field, len(r.fields))
 	for i, f := range r.fields {
-		if len(f.Key) > s.lim.MaxStringLength && utf8.RuneCountInString(f.Key) > s.lim.MaxStringLength {
-			return nil, s.fail(CodeKeyTooLong, "a key longer than the limit of %d characters", s.lim.MaxStringLength)
-		}
 		s.push(key(f.Key))
 		v, err := s.value(f.Value, d)
 		if err != nil {
@@ -750,9 +771,6 @@ func (s *selfDescribing) tag(j Value) (string, error) {
 	t, ok := j.(String)
 	if !ok || !isTag(t.s) {
 		return "", s.fail(CodeInvalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found %s", describeJSON(j))
-	}
-	if len(t.s) > s.lim.MaxStringLength {
-		return "", s.fail(CodeTagTooLong, "a tag longer than the limit of %d characters", s.lim.MaxStringLength)
 	}
 	return t.s, nil
 }
@@ -870,9 +888,8 @@ func describeJSON(j Value) string {
 // the position in the JSON text.
 func ImportJSON(data []byte) (Value, error) { return ImportJSONWith(data, Limits{}) }
 
-// ImportJSONWith is [ImportJSON] with limits (spec §7): the depth limit is
-// the JSON nesting, and strings and member names count their characters
-// after escapes are read.
+// ImportJSONWith is [ImportJSON] with limits (spec §7): the text limit is
+// that of the JSON text, and the depth limit its nesting.
 func ImportJSONWith(data []byte, limits Limits) (Value, error) {
 	lim, err := limits.resolve()
 	if err != nil {
@@ -890,10 +907,19 @@ func ToHausJSON(v Value) []byte { return AppendHausJSON(nil, v) }
 // AppendHausJSON appends the self-describing JSON of v in its envelope to
 // dst. See [ToHausJSON].
 func AppendHausJSON(dst []byte, v Value) []byte {
-	mustBeValue(v)
-	dst = append(dst, `{"_haus":1,"_value":`...)
-	dst = appendSelfDescribing(dst, v)
-	return append(dst, '}')
+	w := jsonWriter{output{b: dst}}
+	w.envelope(v)
+	return w.b
+}
+
+// WriteHausJSON writes the self-describing JSON of v to w, in pieces: besides
+// the value, it holds memory only for the open brackets. It fails only with
+// w's error. See [ToHausJSON].
+func WriteHausJSON(w io.Writer, v Value) error {
+	j := jsonWriter{output{sink: w}}
+	j.envelope(v)
+	_, err := j.end()
+	return err
 }
 
 // FromHausJSON reads self-describing JSON (spec §16.2) with the default
@@ -904,9 +930,10 @@ func AppendHausJSON(dst []byte, v Value) []byte {
 // such as $._value._rec.price._num.
 func FromHausJSON(data []byte) (Value, error) { return FromHausJSONWith(data, Limits{}) }
 
-// FromHausJSONWith is [FromHausJSON] with limits (spec §7), counted on the
-// haus value read. The JSON nesting is limited to 4·d+2 for the depth
-// limit d (spec §16, "Limits").
+// FromHausJSONWith is [FromHausJSON] with limits (spec §7): the text limit
+// is that of the JSON text, and the others those of the haus value read. The
+// JSON nesting is limited to 4·d+2 for the depth limit d (spec §16,
+// "Limits").
 func FromHausJSONWith(data []byte, limits Limits) (Value, error) {
 	lim, err := limits.resolve()
 	if err != nil {

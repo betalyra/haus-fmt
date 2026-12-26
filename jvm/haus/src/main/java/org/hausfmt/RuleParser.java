@@ -12,16 +12,19 @@ import org.hausfmt.RuleAst.Cond;
 import org.hausfmt.RuleAst.Example;
 import org.hausfmt.RuleAst.Expr;
 import org.hausfmt.RuleAst.Literal;
+import org.hausfmt.RuleAst.Node;
 import org.hausfmt.RuleAst.Op;
+import org.hausfmt.RuleAst.P;
 import org.hausfmt.RuleAst.Pat;
+import org.hausfmt.RuleAst.PatNode;
 import org.hausfmt.RuleAst.Sub;
 import org.hausfmt.SchemaSyntax.Fail;
 
 /**
  * The parser of the rule language (spec/rules.md §3, grammar.ebnf), on the cursor of the schema
  * file it is part of. Patterns, expressions and binders are read with stacks of their own, never
- * by recursion, so text of any depth is read to its end (§7.7) and operator chains of any length
- * are one node each.
+ * by recursion, and nest at most 128 levels deep (§7.6); a chain of operators or parts may have any
+ * length.
  */
 final class RuleParser {
   /** The words of the rule language (§3.1). */
@@ -30,6 +33,12 @@ final class RuleParser {
 
   /** The built-in character sets (§5.1). */
   static final Set<String> BUILTIN_SETS = Set.of("digit", "upper", "lower", "alpha", "alnum");
+
+  /** The deepest nesting of a pattern, an expression or a binder, as written (§7.6). */
+  private static final int NESTING = 128;
+
+  /** The characters of a number of the rule language, {@code _} and {@code .} counted (§3.2). */
+  private static final int MAX_NUMBER = 1000;
 
   private final SchemaSyntax.Cursor c;
   private final String s;
@@ -146,35 +155,44 @@ final class RuleParser {
     return v instanceof Value.Text t ? t.value() : "";
   }
 
-  /** Reads a number of the rule language (§3.2): a natural number, of any size. */
-  private BigInteger nat() {
-    int start = c.pos;
-    if (!SchemaSyntax.isDigit(ch(start))) {
-      throw expected("a number");
-    }
-    int i = start + 1;
-    if (ch(start) != '0') {
-      while (true) {
-        if (SchemaSyntax.isDigit(ch(i))) {
-          i++;
-        } else if (ch(i) == '_' && SchemaSyntax.isDigit(ch(i + 1))) {
-          i += 2;
-        } else {
-          break;
-        }
+  /** The end of the digits, with single {@code _} between them, from {@code i} on. */
+  private int digits(int i) {
+    while (true) {
+      if (SchemaSyntax.isDigit(ch(i))) {
+        i++;
+      } else if (ch(i) == '_' && SchemaSyntax.isDigit(ch(i + 1)) && SchemaSyntax.isDigit(ch(i - 1))) {
+        i += 2;
+      } else {
+        return i;
       }
+    }
+  }
+
+  /**
+   * Reads a number of the rule language (§3.2), a digit being at the cursor, and gives its text
+   * without {@code _}; the blanks after it are left. {@code fraction}: it may have one.
+   */
+  private String number(boolean fraction) {
+    int start = c.pos;
+    int i = ch(start) == '0' ? start + 1 : digits(start);
+    if (fraction && ch(i) == '.' && SchemaSyntax.isDigit(ch(i + 1))) {
+      i = digits(i + 1);
     }
     char next = ch(i);
     if (SchemaSyntax.isDigit(next) || next == '_' || next == '.' && ch(i + 1) != '.') {
-      throw new Fail(start, ErrorCode.SCHEMA_SYNTAX,
-          "a number of the rule language is 0 or a digit 1-9 followed by digits, with single _ between them");
+      throw new Fail(start, ErrorCode.SCHEMA_SYNTAX, "a number of the rule language is 0 or a digit 1-9 followed by digits,"
+          + " with single _ between them" + (fraction ? ", and perhaps a fraction (0.25)" : ""));
     }
-    checkLength(start, i);
-    BigInteger n = new BigInteger(s.substring(start, i).replace("_", ""));
+    if (i - start > MAX_NUMBER) {
+      throw new Fail(start, ErrorCode.NUMBER_TOO_LONG, "a number of more than " + MAX_NUMBER + " characters");
+    }
     c.pos = i;
     lastEnd = i;
-    c.ws();
-    return n;
+    return s.substring(start, i).replace("_", "");
+  }
+
+  private static Fail tooDeep(int pos, String what) {
+    return new Fail(pos, ErrorCode.RULE_TOO_LARGE, what + " nests at most " + NESTING + " levels");
   }
 
   private String otherwise() {
@@ -244,7 +262,7 @@ final class RuleParser {
       need(")");
     }
     need("=");
-    Expr body = expr(false);
+    Expr body = expr(false, 0);
     return new RuleAst.FnDef(at, name, namePos, params, paramPos, body);
   }
 
@@ -323,7 +341,7 @@ final class RuleParser {
     return new Clause(at, b, conds, null, null);
   }
 
-  /** A binder, read with a stack: {@code Tag} or {@code Tag(sub, …)}, nested to any depth. */
+  /** A binder, read with a stack: {@code Tag} or {@code Tag(sub, …)}. */
   private Binder binder() {
     final class Open {
       final int pos;
@@ -339,13 +357,16 @@ final class RuleParser {
     heads:
     while (true) {
       int at = c.pos;
+      if (stack.size() > NESTING) {
+        throw tooDeep(at, "a binder");
+      }
       String tag = c.upper("a tag").name();
       Binder done = null;
       if (ch(c.pos) == '(') {
         skip(1);
         stack.add(new Open(at, tag));
       } else {
-        done = new Binder(at, tag, null);
+        done = new Binder(at, tag, List.of());
       }
       while (true) {
         if (done != null) {
@@ -398,59 +419,65 @@ final class RuleParser {
       int comma = c.pos;
       skip(1);
       String w = word();
-      if (c.pos >= s.length() || (!w.isEmpty() && Character.isLowerCase(w.charAt(0)))) {
+      boolean bytes = w.equals("x") && ch(c.pos + 1) == '"';
+      if (c.pos >= s.length() || !bytes && !w.isEmpty() && SchemaSyntax.isLower(w.charAt(0))) {
         throw new Fail(comma, ErrorCode.SCHEMA_SYNTAX, "a comma after an example's last value");
       }
       out.add(example(at, ok));
     }
   }
 
-  /** One example's value at the cursor. */
+  /**
+   * One example's value at the cursor. Most are short, so a piece of the text is read first, then a
+   * larger one where the value isn't known to end in it: each is read a few times at most.
+   */
   private Example example(int at, boolean ok) {
     int start = c.pos;
-    String rest = s.substring(start);
-    // Most values are short: read a piece first, and the whole rest only if the piece wasn't enough.
-    int piece = Math.min(rest.length(), 4096);
-    try {
-      return readExample(at, ok, start, rest.substring(0, piece));
-    } catch (Fail f) {
-      if (piece == rest.length()) {
-        throw f;
+    for (long piece = 64; ; piece *= 4) {
+      int end = (int) Math.min(start + piece, s.length());
+      try {
+        c.pos = start + value(start, s.substring(start, end));
+        lastEnd = c.pos;
+        c.ws();
+      } catch (Fail f) {
+        if (end == s.length()) {
+          throw f;
+        }
+        continue;
       }
-      return readExample(at, ok, start, rest);
+      if (c.pos < end || end == s.length()) {
+        return new Example(at, ok, read);
+      }
     }
   }
 
-  private Example readExample(int at, boolean ok, int start, String text) {
+  /** The value of the last example read. */
+  private Value read;
+
+  /** Reads the value that {@code text}, from {@code start} on, starts with: how many chars it has. */
+  private int value(int start, String text) {
     byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
     Parser p = new Parser(new Source(bytes), Limits.DEFAULT, false, false);
-    Value v;
     try {
-      v = p.one();
+      read = p.one();
     } catch (SyntaxError e) {
       throw new Fail(start + chars(bytes, e.pos), exampleCode(e.code), "in an example: " + e.reason);
     } catch (HausException e) {
       throw new Fail(start, exampleCode(e.code()), "in an example: " + e.reason());
     }
-    int end = start + chars(bytes, p.position());
-    if (end == start + text.length() && text.length() < s.length() - start) {
-      // The value ran to the end of the piece read: read it again from the whole rest.
-      throw new Fail(start, ErrorCode.SCHEMA_SYNTAX, "an example longer than the piece read");
-    }
-    c.pos = end;
-    lastEnd = end;
-    c.ws();
-    return new Example(at, ok, v);
+    return chars(bytes, p.position());
   }
 
   /**
-   * The code of a data error in an example: those of comments, whitespace and strings as in data
-   * (§3.3, §8.1), any other mistake {@code schema-syntax} (an example that is no haus value).
+   * The code of a data error in an example: those of comments, whitespace, strings and limits as in
+   * data (§8.1), any other mistake {@code schema-syntax} (an example that is no haus value).
    */
   private static ErrorCode exampleCode(ErrorCode code) {
     return switch (code) {
-      case LONE_CARRIAGE_RETURN, CONTROL_CHARACTER, BIDI_CONTROL, INVALID_UTF8, UNTERMINATED_STRING,
-          STRING_LINE_BREAK, UNTERMINATED_COMMENT, INVALID_ESCAPE, STRAY_SLASH -> code;
+      case LONE_CARRIAGE_RETURN, CONTROL_CHARACTER, BIDI_CONTROL, STRAY_SLASH, UNTERMINATED_COMMENT, INVALID_UTF8,
+          UNTERMINATED_STRING, STRING_LINE_BREAK, INVALID_ESCAPE, INVALID_UNICODE_ESCAPE, BLOCK_STRING_OPENING,
+          BLOCK_STRING_CLOSING, BLOCK_STRING_INDENT, UNTERMINATED_BLOCK_STRING, NUMBER_TOO_LONG, EXPONENT_TOO_LARGE,
+          NESTING_TOO_DEEP -> code;
       default -> ErrorCode.SCHEMA_SYNTAX;
     };
   }
@@ -483,23 +510,24 @@ final class RuleParser {
       c.pos = save;
       lastEnd = saveEnd;
     }
-    Expr e = expr(false);
+    Expr e = expr(false, 0);
     return new Cond(at, null, null, e, otherwise());
   }
 
   // ── Patterns (§5) ──
 
-  /** A pattern being read: a group, a capture, or the whole. */
+  /** A pattern being read: the whole, a group, or a capture. */
   private static final class PFrame {
-    final int kind; // 0 the whole, 1 a group, 2 a capture
+    final P kind; // null for the whole, SEQ for a group, CAPTURE
     final int pos;
     final String name;
-    final List<Pat> alts = new ArrayList<>();
-    List<Pat> seq = new ArrayList<>();
+    final List<Integer> alts = new ArrayList<>();
+    final List<Integer> seq = new ArrayList<>();
+    /** Where the sequence being read starts, and the first one. */
     int seqPos;
-    int altPos;
+    final int altPos;
 
-    PFrame(int kind, int pos, String name, int start) {
+    PFrame(P kind, int pos, String name, int start) {
       this.kind = kind;
       this.pos = pos;
       this.name = name;
@@ -514,50 +542,58 @@ final class RuleParser {
     return x == '"' || x == '(' || x == '{' || isPname(word());
   }
 
+  private static int add(List<PatNode> nodes, PatNode n) {
+    nodes.add(n);
+    return nodes.size() - 1;
+  }
+
+  private static int[] ints(List<Integer> list) {
+    return list.stream().mapToInt(Integer::intValue).toArray();
+  }
+
   /** Reads a pattern, with a stack of its own. */
   Pat pattern() {
+    int start = c.pos;
+    List<PatNode> nodes = new ArrayList<>();
     List<PFrame> stack = new ArrayList<>();
-    stack.add(new PFrame(0, c.pos, null, c.pos));
+    stack.add(new PFrame(null, start, null, start));
     while (true) {
       PFrame top = stack.get(stack.size() - 1);
       int at = c.pos;
       char x = ch(at);
       if (x == '"') {
         String a = string();
-        Pat part;
-        if (c.pos == lastEnd && s.startsWith("..", c.pos)) {
-          part = new RuleAst.Range(at, a, rangeEnd());
-        } else {
-          part = new RuleAst.Lit(at, a.codePoints().toArray());
+        boolean range = c.pos == lastEnd && s.startsWith("..", c.pos);
+        top.seq.add(suffix(nodes, add(nodes, range ? PatNode.range(at, a, rangeEnd()) : PatNode.literal(at, a))));
+        continue;
+      }
+      if (x == '(' || x == '{') {
+        if (stack.size() > NESTING) {
+          throw tooDeep(at, "a pattern");
         }
-        addPart(top, suffix(part));
-        continue;
-      }
-      if (x == '(') {
         skip(1);
-        stack.add(new PFrame(1, at, null, c.pos));
-        continue;
-      }
-      if (x == '{') {
-        skip(1);
-        String name = name("a capture name");
-        need(":");
-        stack.add(new PFrame(2, at, name, c.pos));
+        String name = null;
+        if (x == '{') {
+          name = name("a capture name");
+          need(":");
+        }
+        stack.add(new PFrame(x == '(' ? P.SEQ : P.CAPTURE, at, name, c.pos));
         continue;
       }
       String w = word();
       if (isPname(w)) {
         skip(w.length());
-        addPart(top, suffix(new RuleAst.Ref(at, w)));
+        top.seq.add(suffix(nodes, add(nodes, PatNode.ref(at, w))));
         continue;
       }
+      if (top.seq.isEmpty()) {
+        throw expected(x == '|' ? "a part of a pattern before '|'" : "a pattern");
+      }
+      // A sequence ends here.
+      top.alts.add(top.seq.size() == 1 ? top.seq.get(0) : add(nodes, PatNode.of(P.SEQ, top.seqPos, ints(top.seq))));
       if (x == '|') {
-        if (top.seq.isEmpty()) {
-          throw expected("a part of a pattern before '|'");
-        }
-        top.alts.add(seqOf(top.seqPos, top.seq));
         skip(1);
-        top.seq = new ArrayList<>();
+        top.seq.clear();
         top.seqPos = c.pos;
         if (!atPart()) {
           throw expected("a part of a pattern after '|'");
@@ -565,112 +601,61 @@ final class RuleParser {
         continue;
       }
       // The pattern of this frame ends here.
-      if (top.seq.isEmpty()) {
-        throw expected("a pattern");
-      }
-      top.alts.add(seqOf(top.seqPos, top.seq));
-      Pat p = top.alts.size() == 1 ? top.alts.get(0) : new RuleAst.Alt(top.altPos, List.copyOf(top.alts));
+      int p = top.alts.size() == 1 ? top.alts.get(0) : add(nodes, PatNode.of(P.ALT, top.altPos, ints(top.alts)));
       stack.remove(stack.size() - 1);
-      if (top.kind == 0) {
-        return p;
+      if (top.kind == null) {
+        return new Pat(start, nodes);
       }
-      Pat part;
-      if (top.kind == 1) {
+      if (top.kind == P.SEQ) {
         need(")");
-        part = new RuleAst.Group(top.pos, p);
+        nodes.get(p).parens = true;
       } else {
         Expr lo = null;
         Expr hi = null;
         if (isWord("in")) {
           skip(2);
-          lo = expr(true);
+          lo = expr(true, stack.size());
           need("..");
-          hi = expr(true);
+          hi = expr(true, stack.size());
         }
         need("}");
-        part = new RuleAst.Cap(top.pos, top.name, p, lo, hi);
+        p = add(nodes, PatNode.capture(top.pos, top.name, p, lo, hi));
       }
-      addPart(stack.get(stack.size() - 1), suffix(part));
+      stack.get(stack.size() - 1).seq.add(suffix(nodes, p));
     }
   }
 
-  private static void addPart(PFrame f, Pat p) {
-    f.seq.add(p);
-  }
-
-  private static Pat seqOf(int pos, List<Pat> parts) {
-    return parts.size() == 1 ? parts.get(0) : new RuleAst.Seq(pos, List.copyOf(parts));
-  }
-
-  /** A part's suffix {@code ?} or {@code *…}, directly after it (§3.2). */
-  private Pat suffix(Pat p) {
+  /** The part {@code p} with its suffix {@code ?} or {@code *…}, directly after it (§3.2). */
+  private int suffix(List<PatNode> nodes, int p) {
+    int pos = nodes.get(p).pos;
     if (c.pos != lastEnd) {
       return p;
     }
     char x = ch(c.pos);
     if (x == '?') {
       skip(1);
-      return new RuleAst.Opt(p.pos(), p);
+      return add(nodes, PatNode.of(P.OPT, pos, p));
     }
     if (x != '*') {
       return p;
     }
     c.pos++;
     lastEnd = c.pos;
+    PatNode n;
     if (!SchemaSyntax.isDigit(ch(c.pos))) {
-      c.ws();
-      return new RuleAst.Star(p.pos(), p);
-    }
-    BigInteger n = countNat();
-    if (!s.startsWith("..", c.pos)) {
-      c.ws();
-      return new RuleAst.Count(p.pos(), p, n, n);
-    }
-    c.pos += 2;
-    lastEnd = c.pos;
-    if (!SchemaSyntax.isDigit(ch(c.pos))) {
-      c.ws();
-      return new RuleAst.Count(p.pos(), p, n, null);
-    }
-    BigInteger m = countNat();
-    c.ws();
-    return new RuleAst.Count(p.pos(), p, n, m);
-  }
-
-  /** A number inside a count token, with nothing after it but what may end the token (§3.2). */
-  private BigInteger countNat() {
-    int start = c.pos;
-    int i = start + 1;
-    if (ch(start) != '0') {
-      while (true) {
-        if (SchemaSyntax.isDigit(ch(i))) {
-          i++;
-        } else if (ch(i) == '_' && SchemaSyntax.isDigit(ch(i + 1))) {
-          i += 2;
-        } else {
-          break;
-        }
+      n = PatNode.of(P.STAR, pos, p);
+    } else {
+      BigInteger least = new BigInteger(number(false));
+      BigInteger most = least;
+      if (s.startsWith("..", c.pos)) {
+        c.pos += 2;
+        lastEnd = c.pos;
+        most = SchemaSyntax.isDigit(ch(c.pos)) ? new BigInteger(number(false)) : null;
       }
+      n = PatNode.count(pos, p, least, most);
     }
-    char next = ch(i);
-    if (SchemaSyntax.isDigit(next) || next == '_' || next == '.' && ch(i + 1) != '.') {
-      throw new Fail(start, ErrorCode.SCHEMA_SYNTAX,
-          "a count is 0 or a digit 1-9 followed by digits, with single _ between them");
-    }
-    checkLength(start, i);
-    c.pos = i;
-    lastEnd = i;
-    return new BigInteger(s.substring(start, i).replace("_", ""));
-  }
-
-  /** The characters of a number of the rule language, {@code _} counted (§3.2), as a number literal of the core. */
-  private static final int MAX_NUMBER = 1000;
-
-  /** A number of more than 1000 characters is {@code number-too-long}, read with the syntax (§3.2, §8.1). */
-  private static void checkLength(int start, int end) {
-    if (end - start > MAX_NUMBER) {
-      throw new Fail(start, ErrorCode.NUMBER_TOO_LONG, "a number of more than " + MAX_NUMBER + " characters");
-    }
+    c.ws();
+    return add(nodes, n);
   }
 
   // ── Expressions (§6) ──
@@ -689,13 +674,12 @@ final class RuleParser {
   private static final int E_NEG = 1; // not, -, a primary
   private static final int E_UNARY = 2; // -, a primary
 
-  /** An operator waiting on the stack of a context. */
-  private record OpTok(int kind, Op op, int prec, int pos) {
+  /** An operator waiting on the stack of a context; {@code level}: a level of nesting (§7.6). */
+  private record OpTok(int kind, Op op, int prec, int pos, boolean level) {
     static final int BINARY = 0;
-    static final int NOT = 1;
-    static final int NEG = 2;
-    static final int IN = 3; // a in, waiting for its range's '..'
-    static final int RANGE = 4; // a in x.., waiting for its upper end
+    static final int PREFIX = 1; // not, or a minus
+    static final int IN = 2; // a in, waiting for its range's '..'
+    static final int RANGE = 3; // a in x.., waiting for its upper end
   }
 
   /** One expression being read: the whole, a group, an argument, a part of an if. */
@@ -710,52 +694,52 @@ final class RuleParser {
     final int kind;
     final int pos;
     final boolean sumOnly;
-    final List<Expr> vals = new ArrayList<>();
+    /** The levels around it, and those of the operators waiting in it. */
+    final int depth;
+    int levels;
+    /** Its operands, by their places in the expression's list. */
+    final List<Integer> vals = new ArrayList<>();
     final List<OpTok> ops = new ArrayList<>();
     int expect;
     boolean done; // an operand was read last
-    boolean closed; // after a comparison with a set only and, or or the end may follow; after an if, the end
-    Expr lastCmp; // the comparison reduced last, which no comparison may follow
-    // An argument's call; an if's parts.
-    Call call;
-    IfParts parts;
+    boolean closed; // after a comparison with a set only and, or or the end may follow
+    boolean isIf; // it is an if, which nothing may follow
+    int lastCmp = -1; // the comparison reduced last, which no comparison may follow
+    /** What it is a part of: a call, or an if, with the parts read. */
+    Parts parts;
 
-    Ctx(int kind, int pos, boolean sumOnly) {
+    Ctx(int kind, int pos, boolean sumOnly, int depth) {
       this.kind = kind;
       this.pos = pos;
       this.sumOnly = sumOnly;
+      this.depth = depth;
       this.expect = sumOnly ? E_UNARY : E_EXPR;
     }
   }
 
-  private static final class Call {
+  /** A call (its function, or len or has) or an if ({@code name} null) being read. */
+  private static final class Parts {
     final int pos;
-    final String name; // a function, or len, has
-    final List<Expr> args = new ArrayList<>();
+    final String name;
+    final List<Integer> all = new ArrayList<>();
 
-    Call(int pos, String name) {
+    Parts(int pos, String name) {
       this.pos = pos;
       this.name = name;
     }
   }
 
-  private static final class IfParts {
-    final int pos;
-    Expr cond;
-    Expr then;
-
-    IfParts(int pos) {
-      this.pos = pos;
-    }
-  }
+  /** The nodes of the expression being read, each after its operands. */
+  private List<Node> nodes;
 
   /**
    * Reads an expression ({@code expr} of the grammar), or a {@code sum} when {@code sumOnly} (the
-   * ends of a capture's range), with a stack of its own.
+   * ends of a capture's range), with a stack of its own; it is {@code depth} levels deep.
    */
-  Expr expr(boolean sumOnly) {
+  Expr expr(boolean sumOnly, int depth) {
+    nodes = new ArrayList<>();
     List<Ctx> stack = new ArrayList<>();
-    stack.add(new Ctx(Ctx.TOP, c.pos, sumOnly));
+    stack.add(new Ctx(Ctx.TOP, c.pos, sumOnly, depth));
     while (true) {
       Ctx x = stack.get(stack.size() - 1);
       if (!x.done) {
@@ -769,59 +753,72 @@ final class RuleParser {
         continue;
       }
       // The context ends here.
-      Expr e = finish(x);
+      reduce(x, 0);
+      int e = x.vals.get(0);
       stack.remove(stack.size() - 1);
-      Ctx parent = stack.isEmpty() ? null : stack.get(stack.size() - 1);
-      switch (x.kind) {
-        case Ctx.TOP -> {
-          return e;
+      if (x.kind == Ctx.TOP) {
+        return new Expr(x.pos, nodes);
+      }
+      Ctx parent = stack.get(stack.size() - 1);
+      if (x.kind == Ctx.PAREN) {
+        need(")");
+        nodes.get(e).parens = true;
+        operand(parent, e);
+        continue;
+      }
+      x.parts.all.add(e);
+      if (x.kind == Ctx.ARG ? symbol(",") : x.kind != Ctx.IF_ELSE) {
+        if (x.kind != Ctx.ARG) {
+          needWord(x.kind == Ctx.IF_COND ? "then" : "else");
         }
-        case Ctx.PAREN -> {
-          need(")");
-          push(parent, new RuleAst.Paren(x.pos, e));
-        }
-        case Ctx.ARG -> {
-          Call call = x.call;
-          call.args.add(e);
-          if (symbol(",")) {
-            Ctx next = new Ctx(Ctx.ARG, c.pos, false);
-            next.call = call;
-            stack.add(next);
-          } else {
-            need(")");
-            push(parent, callOf(call));
-          }
-        }
-        case Ctx.IF_COND -> {
-          needWord("then");
-          x.parts.cond = e;
-          Ctx next = new Ctx(Ctx.IF_THEN, c.pos, false);
-          next.parts = x.parts;
-          stack.add(next);
-        }
-        case Ctx.IF_THEN -> {
-          needWord("else");
-          x.parts.then = e;
-          Ctx next = new Ctx(Ctx.IF_ELSE, c.pos, false);
-          next.parts = x.parts;
-          stack.add(next);
-        }
-        default -> push(parent, new RuleAst.If(x.parts.pos, x.parts.cond, x.parts.then, e));
+        Ctx next = new Ctx(x.kind == Ctx.ARG ? Ctx.ARG : x.kind + 1, c.pos, false, x.depth);
+        next.parts = x.parts;
+        stack.add(next);
+      } else if (x.kind == Ctx.ARG) {
+        need(")");
+        call(parent, x.parts);
+      } else {
+        push(parent, new Node(Op.IF, x.parts.pos, null, List.of(), ints(x.parts.all)));
       }
     }
   }
 
-  private static void push(Ctx x, Expr e) {
+  /** Adds a node, which is an operand of {@code x}. */
+  private void push(Ctx x, Node n) {
+    nodes.add(n);
+    operand(x, nodes.size() - 1);
+  }
+
+  private static void operand(Ctx x, int e) {
     x.vals.add(e);
     x.done = true;
   }
 
-  private static Expr callOf(Call call) {
-    return switch (call.name) {
-      case "len" -> new RuleAst.Len(call.pos, List.copyOf(call.args));
-      case "has" -> new RuleAst.Has(call.pos, List.copyOf(call.args));
-      default -> new RuleAst.Call(call.pos, call.name, List.copyOf(call.args));
-    };
+  private void call(Ctx x, Parts call) {
+    int[] args = ints(call.all);
+    if (call.name.equals("len")) {
+      push(x, new Node(Op.LEN, call.pos, null, List.of(), args));
+    } else if (call.name.equals("has")) {
+      // Its argument is no operand: the name of a capture, or a mistake.
+      Node of = args.length == 1 ? nodes.get(args[0]) : null;
+      if (of == null || of.op != Op.NAME || of.parens) {
+        push(x, new Node(Op.HAS, call.pos, null, List.of(), args));
+      } else {
+        nodes.remove(nodes.size() - 1);
+        push(x, new Node(Op.HAS, call.pos, of.name, List.of()));
+      }
+    } else {
+      push(x, new Node(Op.CALL, call.pos, call.name, List.of(), args));
+    }
+  }
+
+  /** The depth of what a level that {@code x} opens at {@code pos} holds (§7.6). */
+  private static int deeper(Ctx x, int pos) {
+    int depth = x.depth + x.levels + 1;
+    if (depth > NESTING) {
+      throw tooDeep(pos, "an expression");
+    }
+    return depth;
   }
 
   /** Reads what starts an operand of {@code x}; returns a context to read first, or null. */
@@ -829,20 +826,27 @@ final class RuleParser {
     int at = c.pos;
     char ch = ch(at);
     if (SchemaSyntax.isDigit(ch)) {
-      push(x, new RuleAst.Num(at, nat()));
+      push(x, new Node(Op.NUMBER, at, null, List.of(literal())));
       return null;
     }
     if (ch == '"') {
-      push(x, new RuleAst.Str(at, string()));
+      push(x, new Node(Op.TEXT, at, null, List.of(literal())));
       return null;
     }
     if (ch == '(') {
       skip(1);
-      return new Ctx(Ctx.PAREN, at, false);
+      return new Ctx(Ctx.PAREN, at, false, deeper(x, at));
     }
     if (ch == '-') {
       skip(1);
-      x.ops.add(new OpTok(OpTok.NEG, null, P_NEG, at));
+      if (SchemaSyntax.isDigit(ch(c.pos))) {
+        // A negative literal: blanks may stand after its minus (§6.2).
+        push(x, new Node(Op.NUMBER, at, null, List.of(literal().negated(at))));
+        return null;
+      }
+      deeper(x, at);
+      x.levels++;
+      x.ops.add(new OpTok(OpTok.PREFIX, Op.NEG, P_NEG, at, true));
       x.expect = E_UNARY;
       return null;
     }
@@ -854,9 +858,9 @@ final class RuleParser {
         }
         skip(2);
         // The if is the whole of x: x ends with it, at the end of its else part.
-        Ctx cond = new Ctx(Ctx.IF_COND, at, false);
-        cond.parts = new IfParts(at);
-        x.closed = true;
+        x.isIf = true;
+        Ctx cond = new Ctx(Ctx.IF_COND, at, false, deeper(x, at));
+        cond.parts = new Parts(at, null);
         return cond;
       }
       case "not" -> {
@@ -864,7 +868,9 @@ final class RuleParser {
           throw expected("a value (not is written in parentheses here)");
         }
         skip(3);
-        x.ops.add(new OpTok(OpTok.NOT, null, P_NOT, at));
+        deeper(x, at);
+        x.levels++;
+        x.ops.add(new OpTok(OpTok.PREFIX, Op.NOT, P_NOT, at, true));
         x.expect = E_NEG;
         return null;
       }
@@ -875,7 +881,7 @@ final class RuleParser {
         }
         return callStart(x, at, w);
       }
-      default -> {}
+      default -> { }
     }
     if (!isName(w)) {
       throw expected("a value");
@@ -886,41 +892,78 @@ final class RuleParser {
     }
     if (s.startsWith("??", c.pos)) {
       skip(2);
-      push(x, new RuleAst.Default(at, w, literal()));
+      push(x, new Node(Op.DEFAULT, at, w, List.of(signedLiteral())));
       return null;
     }
-    push(x, new RuleAst.Name(at, w));
+    push(x, new Node(Op.NAME, at, w, List.of()));
     return null;
   }
 
   private Ctx callStart(Ctx x, int at, String name) {
+    int depth = deeper(x, at);
     skip(1);
-    Call call = new Call(at, name);
+    Parts call = new Parts(at, name);
     if (symbol(")")) {
-      push(x, callOf(call));
+      call(x, call);
       return null;
     }
-    Ctx arg = new Ctx(Ctx.ARG, c.pos, false);
-    arg.call = call;
+    Ctx arg = new Ctx(Ctx.ARG, c.pos, false, depth);
+    arg.parts = call;
     return arg;
   }
 
-  /** A literal of a set or after {@code ??}: {@code -}? nat, with no blank after the minus, or a string. */
+  /** A number, a digit being at the cursor, or a string. */
   private Literal literal() {
     int at = c.pos;
     if (ch(at) == '"') {
-      return new Literal(at, null, string());
+      return new Literal(at, null, false, false, string());
     }
-    boolean minus = ch(at) == '-';
-    if (minus) {
-      c.pos++;
-      if (!SchemaSyntax.isDigit(ch(c.pos))) {
-        c.pos = at;
-        throw expected("a number right after '-' (a negative literal is one token)");
-      }
+    if (!SchemaSyntax.isDigit(ch(at))) {
+      throw expected("a number or a string");
     }
-    BigInteger n = nat();
-    return new Literal(at, minus ? n.negate() : n, null);
+    String n = number(true);
+    c.ws();
+    return new Literal(at, ExactNumber.of(n), false, n.indexOf('.') >= 0, null);
+  }
+
+  /** A literal of a set or after {@code ??}: {@code -}? decnum, with no blank after the minus, or a string. */
+  private Literal signedLiteral() {
+    int at = c.pos;
+    if (ch(at) != '-') {
+      return literal();
+    }
+    c.pos++;
+    if (!SchemaSyntax.isDigit(ch(c.pos))) {
+      c.pos = at;
+      throw expected("a number right after '-' (a negative literal is one token)");
+    }
+    return literal().negated(at);
+  }
+
+  /** The binary operator at the cursor, which may follow an operand of {@code x}; null if none is there. */
+  private Op binary(Ctx x) {
+    String w = word();
+    char ch = ch(c.pos);
+    if (!w.isEmpty()) {
+      return switch (w) {
+        case "or" -> x.sumOnly ? null : Op.OR;
+        case "and" -> x.sumOnly ? null : Op.AND;
+        case "div" -> Op.DIV;
+        case "mod" -> Op.MOD;
+        default -> null;
+      };
+    }
+    boolean equals = ch(c.pos + 1) == '=';
+    return switch (ch) {
+      case '+' -> Op.ADD;
+      case '-' -> Op.SUB;
+      case '*' -> Op.MUL;
+      case '=' -> equals && !x.sumOnly ? Op.EQ : null;
+      case '!' -> equals && !x.sumOnly ? Op.NE : null;
+      case '<' -> x.sumOnly ? null : equals ? Op.LE : Op.LT;
+      case '>' -> x.sumOnly ? null : equals ? Op.GE : Op.GT;
+      default -> null;
+    };
   }
 
   /**
@@ -929,118 +972,65 @@ final class RuleParser {
    */
   private boolean operator(Ctx x) {
     int at = c.pos;
-    if (x.closed) {
-      // After a comparison with a set only and, or or the end; after an if, the end.
-      if (x.vals.size() == 1 && x.vals.get(0) instanceof RuleAst.If) {
-        return false;
-      }
-    }
-    String w = word();
-    Op op = null;
-    int prec = 0;
-    int len = 0;
-    if (!x.sumOnly && w.equals("or")) {
-      op = Op.OR;
-      prec = P_OR;
-      len = 2;
-    } else if (!x.sumOnly && w.equals("and")) {
-      op = Op.AND;
-      prec = P_AND;
-      len = 3;
-    } else if (w.equals("div") || w.equals("mod")) {
-      if (x.closed) {
-        return false;
-      }
-      op = w.equals("div") ? Op.DIV : Op.MOD;
-      prec = P_MUL;
-      len = 3;
-    } else if (!x.sumOnly && w.equals("in")) {
-      if (x.closed) {
-        return false;
-      }
-      return in(x, at);
-    } else if (w.isEmpty()) {
-      char ch = ch(at);
-      String two = at + 1 < s.length() ? s.substring(at, at + 2) : "";
-      if (!x.sumOnly && (two.equals("==") || two.equals("!=") || two.equals("<=") || two.equals(">="))) {
-        op = switch (two) {
-          case "==" -> Op.EQ;
-          case "!=" -> Op.NE;
-          case "<=" -> Op.LE;
-          default -> Op.GE;
-        };
-        prec = P_CMP;
-        len = 2;
-      } else if (!x.sumOnly && (ch == '<' || ch == '>')) {
-        op = ch == '<' ? Op.LT : Op.GT;
-        prec = P_CMP;
-        len = 1;
-      } else if (ch == '+' || ch == '-') {
-        op = ch == '+' ? Op.ADD : Op.SUB;
-        prec = P_ADD;
-        len = 1;
-      } else if (ch == '*') {
-        op = Op.MUL;
-        prec = P_MUL;
-        len = 1;
-      } else if (two.equals("..") && !x.sumOnly) {
-        return rangeDots(x, at);
-      }
-    }
-    if (op == null) {
+    if (x.isIf) {
       return false;
     }
-    if (x.closed && prec != P_OR && prec != P_AND) {
+    if (!x.sumOnly && !x.closed && isWord("in")) {
+      return in(x, at);
+    }
+    if (!x.sumOnly && s.startsWith("..", at)) {
+      return rangeDots(x);
+    }
+    Op op = binary(x);
+    int prec = op == null ? 0 : precedence(op);
+    if (op == null || x.closed && prec > P_AND) {
       return false;
     }
     reduce(x, prec);
-    if (prec == P_CMP && lastWasComparison(x)) {
-      throw new Fail(at, ErrorCode.SCHEMA_SYNTAX, "comparisons are not chained: write a < b and b < c");
+    if (prec == P_CMP) {
+      notChained(x, at);
     }
     if (prec <= P_AND) {
       x.closed = false;
     }
-    skip(len);
-    x.ops.add(new OpTok(OpTok.BINARY, op, prec, at));
+    skip(op.text.length());
+    x.ops.add(new OpTok(OpTok.BINARY, op, prec, at, false));
     x.done = false;
     x.expect = prec <= P_AND ? E_NEG : E_UNARY;
     return true;
   }
 
-  /** Whether the operand on top of {@code x} is a comparison of this level (not in parentheses). */
-  private static boolean lastWasComparison(Ctx x) {
-    return !x.vals.isEmpty() && x.vals.get(x.vals.size() - 1) == x.lastCmp;
+  /** Checks that the operand on top of {@code x} is no comparison of this level (not in parentheses). */
+  private void notChained(Ctx x, int at) {
+    if (x.vals.get(x.vals.size() - 1) == x.lastCmp) {
+      throw new Fail(at, ErrorCode.SCHEMA_SYNTAX, "comparisons are not chained: write a < b and b < c");
+    }
   }
 
   /** {@code a in {…}} or the start of {@code a in x..y}. */
   private boolean in(Ctx x, int at) {
     reduce(x, P_CMP);
-    if (lastWasComparison(x)) {
-      throw new Fail(at, ErrorCode.SCHEMA_SYNTAX, "comparisons are not chained: write a < b and b < c");
-    }
+    notChained(x, at);
     skip(2);
     if (ch(c.pos) == '{') {
       skip(1);
       List<Literal> items = new ArrayList<>();
       do {
-        items.add(literal());
+        items.add(signedLiteral());
       } while (symbol(","));
       need("}");
-      Expr a = x.vals.remove(x.vals.size() - 1);
-      Expr set = new RuleAst.InSet(at, a, List.copyOf(items));
-      x.vals.add(set);
-      x.lastCmp = set;
+      comparison(x, new Node(Op.IN_SET, at, null, items, pop(x)));
       x.closed = true;
       return true;
     }
-    x.ops.add(new OpTok(OpTok.IN, null, P_CMP, at));
+    x.ops.add(new OpTok(OpTok.IN, Op.IN_RANGE, P_CMP, at, false));
     x.done = false;
     x.expect = E_UNARY;
     return true;
   }
 
   /** The {@code ..} of {@code a in x..y}, if an {@code in} waits for it; else {@code x} ends. */
-  private boolean rangeDots(Ctx x, int at) {
+  private boolean rangeDots(Ctx x) {
     int i = x.ops.size() - 1;
     while (i >= 0 && x.ops.get(i).prec() > P_CMP) {
       i--;
@@ -1050,56 +1040,48 @@ final class RuleParser {
     }
     reduce(x, P_CMP + 1);
     OpTok in = x.ops.remove(x.ops.size() - 1);
-    x.ops.add(new OpTok(OpTok.RANGE, null, P_CMP, in.pos()));
+    x.ops.add(new OpTok(OpTok.RANGE, Op.IN_RANGE, P_CMP, in.pos(), false));
     skip(2);
     x.done = false;
     x.expect = E_UNARY;
     return true;
   }
 
+  private static int pop(Ctx x) {
+    return x.vals.remove(x.vals.size() - 1);
+  }
+
+  private void comparison(Ctx x, Node n) {
+    push(x, n);
+    x.lastCmp = nodes.size() - 1;
+  }
+
   /** Reduces the operators of {@code x} that bind at least as tightly as {@code prec}. */
   private void reduce(Ctx x, int prec) {
     while (!x.ops.isEmpty() && x.ops.get(x.ops.size() - 1).prec() >= prec) {
       OpTok t = x.ops.remove(x.ops.size() - 1);
+      x.levels -= t.level() ? 1 : 0;
+      int b = pop(x);
       switch (t.kind()) {
-        case OpTok.NEG -> x.vals.add(new RuleAst.Neg(t.pos(), x.vals.remove(x.vals.size() - 1)));
-        case OpTok.NOT -> x.vals.add(new RuleAst.Not(t.pos(), x.vals.remove(x.vals.size() - 1)));
+        case OpTok.PREFIX -> push(x, new Node(t.op(), t.pos(), null, List.of(), b));
         case OpTok.IN -> throw new Fail(c.pos, ErrorCode.SCHEMA_SYNTAX, "expected '..' in the range of in");
         case OpTok.RANGE -> {
-          Expr hi = x.vals.remove(x.vals.size() - 1);
-          Expr lo = x.vals.remove(x.vals.size() - 1);
-          Expr a = x.vals.remove(x.vals.size() - 1);
-          Expr r = new RuleAst.InRange(t.pos(), a, lo, hi);
-          x.vals.add(r);
-          x.lastCmp = r;
+          int lo = pop(x);
+          comparison(x, new Node(Op.IN_RANGE, t.pos(), null, List.of(), pop(x), lo, b));
         }
         default -> {
-          Expr b = x.vals.remove(x.vals.size() - 1);
-          Expr a = x.vals.remove(x.vals.size() - 1);
-          Expr r;
-          if (t.prec() == P_CMP) {
-            r = new RuleAst.Cmp(t.pos(), t.op(), a, b);
-            x.lastCmp = r;
-          } else if (a instanceof RuleAst.Chain ch && level(ch.ops().get(0)) == t.prec()) {
-            // A chain read in this context (one in parentheses is a Paren): it grows to the left.
-            ch.operands().add(b);
-            ch.ops().add(t.op());
-            r = ch;
+          Node n = new Node(t.op(), t.pos(), null, List.of(), pop(x), b);
+          if (t.op().compares()) {
+            comparison(x, n);
           } else {
-            List<Expr> operands = new ArrayList<>();
-            operands.add(a);
-            operands.add(b);
-            List<Op> ops = new ArrayList<>();
-            ops.add(t.op());
-            r = new RuleAst.Chain(a.pos(), operands, ops);
+            push(x, n);
           }
-          x.vals.add(r);
         }
       }
     }
   }
 
-  private static int level(Op op) {
+  private static int precedence(Op op) {
     return switch (op) {
       case OR -> P_OR;
       case AND -> P_AND;
@@ -1107,11 +1089,5 @@ final class RuleParser {
       case MUL, DIV, MOD -> P_MUL;
       default -> P_CMP;
     };
-  }
-
-  /** The expression of a context that ends. */
-  private Expr finish(Ctx x) {
-    reduce(x, 0);
-    return x.vals.get(0);
   }
 }

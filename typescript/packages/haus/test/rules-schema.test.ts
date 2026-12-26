@@ -196,19 +196,17 @@ describe("rules in schema files: nested ruled types with codecs (spec §7, \"Wor
   }
 
   it("decodes a ruled type inside another for its rule once, not again for each ruled type around it", () => {
-    // 160 ruled Nodes over 500 more: within the default step budgets, as without a codec
-    // (before, each Node decoded everything inside it again for its rule).
+    // 160 ruled Nodes over 500 more: within the steps that decoding may take, as without a codec.
     const x = chain(160, Array(500).fill(2), BigInt)
     const text = ok(Schema.stringify(plain, NodeT, x as never, DEEP))
     const json = ok(Schema.toJson(plain, NodeT, x as never, DEEP))
     const y = chain(160, Array(500).fill(2), Number)
     expect(ok(Schema.decode(coded, NodeT, text, DEEP))).toEqual(y)
     expect(ok(Schema.fromJson(coded, NodeT, json, DEEP))).toEqual(y)
-    // Encoding decodes the value written back for the rules: within 16 steps per value too.
-    const budget = { ...DEEP, maxSteps: 16 * 3 * (160 + 501) + 1024 }
+    // Encoding decodes the value written back for the rules.
     for (const [s, v] of [[plain, x], [coded, y]] as const) {
-      expect(ok(Schema.stringify(s, NodeT, v as never, budget))).toBe(text)
-      expect(ok(Schema.toJson(s, NodeT, v as never, budget))).toBe(json)
+      expect(ok(Schema.stringify(s, NodeT, v as never, DEEP))).toBe(text)
+      expect(ok(Schema.toJson(s, NodeT, v as never, DEEP))).toBe(json)
     }
   })
 

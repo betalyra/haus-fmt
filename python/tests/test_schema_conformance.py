@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 
 import haus
-from haus import Record, String, Value, Variant
+from haus import Array, Record, String, Value, Variant
 from haus.schema import (
     HausDecodeError,
+    HausEncodeError,
     HausSchemaFileError,
     Schema,
     compile_schema,
@@ -34,14 +35,22 @@ class Case:
     """`Err`: the error code (spec §17) decoding must fail with."""
     path: str | None
     """`Err`: the place of the error (spec §15) as text, `$.items[2].price`."""
+    hides: tuple[str, ...]
+    """`Err`: what no part of the error may show."""
+    secrets: tuple[str, ...]
+    """`Ok`: the places of the secrets in the decoded value."""
 
     @property
     def name(self) -> str:
         return f"{'Ok' if self.ok else 'Err'} {self.type} {haus.canonical(self.input)}"[:120]
 
 
+def strings(v: Value | None) -> tuple[str, ...]:
+    return tuple(x.value for x in v.items if isinstance(x, String)) if isinstance(v, Array) else ()
+
+
 def schema_cases(text: str) -> list[Case]:
-    """`Ok { type, input, output? }` and `Err { type, input, code, path }`."""
+    """`Ok { type, input, output?, secrets? }` and `Err { type, input, code, path, hides? }`."""
     out: list[Case] = []
     for v in haus.parse_all(text):
         match v:
@@ -53,7 +62,10 @@ def schema_cases(text: str) -> list[Case]:
                 path_text = path.value if isinstance(path, String) else None
                 assert (tag == "Err") == (code_text is not None), f"an Err case has a code: {haus.canonical(v)}"
                 assert (tag == "Err") == (path_text is not None), f"an Err case has a path: {haus.canonical(v)}"
-                out.append(Case(tag == "Ok", t.value, value, fields.get("output", value), code_text, path_text))
+                output, hides, secrets = fields.get("output", value), fields.get("hides"), fields.get("secrets")
+                out.append(
+                    Case(tag == "Ok", t.value, value, output, code_text, path_text, strings(hides), strings(secrets))
+                )
             case _:
                 raise ValueError(f"not a case: {haus.canonical(v)}")
     return out
@@ -62,12 +74,22 @@ def schema_cases(text: str) -> list[Case]:
 def run(schema: Schema, case: Case) -> None:
     t = schema[case.type]
     if case.ok:
-        assert haus.canonical(t.encode(t.decode(case.input), reveal_secrets=True)) == haus.canonical(case.output)
+        decoded = t.decode(case.input)
+        assert haus.canonical(t.encode(decoded, reveal_secrets=True)) == haus.canonical(case.output)
+        if case.secrets:
+            with pytest.raises(HausEncodeError) as refused:
+                t.encode(decoded)
+            assert refused.value.code == "cannot-encode"
+            assert format_path(refused.value.path) in case.secrets
+        else:
+            assert haus.canonical(t.encode(decoded)) == haus.canonical(case.output)
     else:
         with pytest.raises(HausDecodeError) as e:
             t.decode(case.input)
         assert e.value.code == case.code, e.value.reason
         assert format_path(e.value.path) == case.path, e.value.reason
+        for shown in (str(e.value), repr(e.value), *map(str, e.value.to_json().values())):
+            assert not any(s in shown for s in case.hides), shown
 
 
 CASES = [
@@ -131,7 +153,7 @@ INVALID = {
     "duplicate-import": "Date is imported twice",
     "duplicate-tag-spread": "tag X appears twice (from ...B)",
     "duplicate-type": "type A is defined twice",
-    "expanded-depth-too-deep": "type expands deeper than 256 levels",
+    "expanded-depth-too-deep": "Secrets nested directly deeper than 4 levels",
     "growing-array": "L passes its parameter a to itself inside a bigger type: instances could grow",
     "growing-mutual-recursion": "A passes its parameter a to B inside a bigger type, and it comes back (A → B → A)",
     "growing-self-recursion": "T passes its parameter a to itself inside a bigger type: instances could grow",
@@ -214,6 +236,37 @@ INVALID = {
     "version-directive": "this file starts with a #haus version directive: it needs a newer version of haus",
     "version-directive-bom": "this file starts with a #haus version directive: it needs a newer version of haus",
     "wrong-arity-generic": "P needs 1 argument (P a), got 2",
+    "deprecated-text-bidi": "the text of @deprecated holds U+202E, a control character",
+    "deprecated-text-control": "the text of @deprecated holds U+001B, a control character",
+    "deprecated-text-too-long": "the text of @deprecated has 513 characters, over 512",
+    "duplicate-field-control": "field a\\u{1B}[2Jb appears twice",
+    "rule-example-bidi-in-comment": "raw bidirectional control character U+202E in comment",
+    "rule-example-block-closing": 'closing """ must be on its own line',
+    "rule-example-block-indent": 'line is indented less than the closing """',
+    "rule-example-block-opening": 'opening """ must be followed by a line break',
+    "rule-example-block-unterminated": "unterminated block string",
+    "rule-example-bytes-not-hex": "an example that is no haus value: invalid character 'z' in byte string",
+    "rule-example-control-in-string": "raw control character U+001B in string",
+    "rule-example-duplicate-key": "an example that is no haus value: duplicate key 'a'",
+    "rule-example-exponent-too-large": "exponent larger than 6144",
+    "rule-example-invalid-escape": "invalid escape '\\q'",
+    "rule-example-invalid-unicode-escape": "is not a Unicode scalar value",
+    "rule-example-lone-carriage-return": "carriage return without a line feed",
+    "rule-example-nesting-too-deep": "nesting deeper than 256 levels",
+    "rule-example-no-value": "an example that is no haus value: unexpected identifier 'abc'",
+    "rule-example-number-too-long": "number literal longer than 1000 characters",
+    "rule-example-stray-slash": "unexpected '/'",
+    "rule-example-string-line-break": "line break in string",
+    "rule-example-unterminated-comment": "unterminated block comment",
+    "rule-example-unterminated-string": "unterminated string",
+    "rule-operations": "the clause takes 97 operations for a value, over 96",
+    "rule-steps": "the clause takes 66 steps for each character of s, over 64",
+    "rule-text-too-long": "a text of a rule (by, otherwise) of 513 characters, over 512",
+    "schema-too-large-instances": "the schema costs too much to load: D2 brings it above the budget",
+    "schema-too-large": "the schema costs too much to load: R brings it above the budget",
+    "secrets-too-deep-in-instance": "Secrets nested directly deeper than 4 levels",
+    "secrets-too-deep-argument": "Secrets nested directly deeper than 4 levels",
+    "secrets-too-deep-written": "Secrets nested directly deeper than 4 levels",
 }
 
 

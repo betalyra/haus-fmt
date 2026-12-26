@@ -36,8 +36,10 @@ For each input:
 `options.cases.haus` checks the options of the pretty layout themselves:
 each case is `input`, `indent`, `width` and `stream` where given (unset
 otherwise, so the default applies), and `result`: `Ok(text)`, the pretty
-result, or `Rejected` for options a formatter must refuse (a negative
-number, spec §11). Its inputs have no comments and only normalized spellings, so a binding also checks its
+result, `Rejected` for options a formatter must refuse (a negative
+number, spec §11), or `TooLong` for the error `text-too-long`. `maxTextLength`,
+where given, is the limit of the text that is written (spec §11, "Sizes"), and
+of the input, which is never longer. Its inputs have no comments and only normalized spellings, so a binding also checks its
 writer of values that takes a list (`stringifyAll`, spec §11) with them.
 Rejecting is an API error, with no code of §17; a binding whose option types
 can't hold a negative number rejects it by its types and passes the case.

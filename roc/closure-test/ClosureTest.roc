@@ -59,7 +59,7 @@ expect {
 	match Decode.one(ClosureTest.shop, Shop.decode_shop) {
 		Ok(s) =>
 			match (Encode.value(s, Shop.encode_shop).map_ok(Encode.to_str), ToJson.to_str(s, Shop.to_json_shop)) {
-				(Ok(Ok(text)), Ok(json)) =>
+				(Ok(text), Ok(json)) =>
 					text == ClosureTest.shop
 						and match FromJson.one(json, Shop.from_json_shop) {
 							Ok(again) => ToJson.to_str(again, Shop.to_json_shop) == Ok(json)
@@ -80,4 +80,4 @@ expect {
 }
 
 # A copied type decodes on its own too.
-expect ShopHausTestLedger.decode_entry(Value.text("x")).is_err()
+expect ShopHausTestLedger.decode_entry(Value.bool(True)).is_err()

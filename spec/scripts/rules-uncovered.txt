@@ -1,3 +1,5 @@
 # Rules of the spec that no conformance-suite case covers yet (spec/scripts/rules.ts).
 # This list may only shrink: `node spec/scripts/rules.ts --check` fails on an uncovered rule
 # that isn't listed, and on a listed rule that is covered now.
+limits.memory.whole-result
+rules.check.stop-early

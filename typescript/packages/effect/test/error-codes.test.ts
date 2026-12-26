@@ -50,6 +50,25 @@ describe("the errors' codes, hints, docs and JSON form", () => {
       })
     }))
 
+  it.effect("messages quote the names of a schema and the keys of a path, at most 40 characters of each (spec §9.2)", () =>
+    Effect.gen(function* () {
+      const long = "x".repeat(100)
+      const { schemas } = compileText(`type Root = closed < T${long} { ${long}: Int } | P${long} Int Int | E >\ntype M = Map (Map Int)`)
+      const root = (text: string) => Effect.flip(Haus.decode(schemas.Root!)(text))
+      for (const text of ["1", "Nope", `T${long}(1)`, `P${long}(1)`, `T${long} { ${long}: "a" }`]) {
+        const e = yield* root(text)
+        expect(e.message + e.hint, text.slice(0, 5)).not.toContain("x".repeat(40))
+      }
+      const e = yield* Effect.flip(Haus.decode(schemas.M!)(`{ ${long}: { "a\\u{202E}b": "x" } }`))
+      expect(e.message).toBe(`expected a whole number, got a string "x"\n  at ["${"x".repeat(39)}…"]["a\\u{202E}b"]`)
+      // The path and the place whole; the JSON form's message without them.
+      expect(e._tag === "HausSchemaError" && [e.path, e.place]).toEqual([[long, "a\u202eb"], `$.${long}["a\\u{202E}b"]`])
+      expect(Haus.errorJson(e)).toMatchObject({ message: 'expected a whole number, got a string "x"' })
+      const encoded = yield* Effect.flip(Haus.encode(schemas.M!)({ [long]: { a: "x" } } as never))
+      expect(encoded.message).not.toContain("x".repeat(40))
+      expect(Haus.errorJson(encoded)?.message).not.toContain(" at ")
+    }))
+
   it.effect("a HausLimitsError is unsupported-depth", () =>
     Effect.gen(function* () {
       const e = yield* Effect.flip(Haus.decode(Schema.Finite)("1", { maxDepth: 100_000 }))

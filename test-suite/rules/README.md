@@ -93,39 +93,49 @@ in a comment how they are built.
 | `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
 | `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
-| `limits-positions.batch` | 22 | 10 / 12 | 20 | 1024 and 256 positions (§7.3) |
-| `limits-pattern-nodes.batch` | 20 | 10 / 10 | 14 | 65,536 nodes of a pattern (§7.2) |
-| `limits-condition-nodes.batch` | 27 | 14 / 13 | 29 | 4096 nodes of a clause's conditions (§7.4) |
-| `limits-nesting.batch` | 35 | 17 / 18 | 24 | 128 levels (§7.5, §7.6) |
-| `limits-deep-text.batch` | 13 | 0 / 13 | 0 | text 2000 levels deep (2000 calls `f(` included, one level each), chains of 20,000 terms (§7.7) |
-| `limits-captures.batch` | 11 | 5 / 6 | 6 | 32 captures, markers included (§7.3) |
+| `limits-operations.batch` | 63 | 38 / 25 | 97 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
+| `limits-steps.batch` | 44 | 26 / 18 | 41 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
+| `limits-load-cost.batch` | 41 | 19 / 22 | 33 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
+| `no-limit.batch` | 26 | 22 / 4 | 20 | what has no limit of its own (§7.1): positions, counts, nodes, captures, examples, runs, parameters |
+| `limits-nesting.batch` | 43 | 23 / 20 | 26 | 128 levels as written (§7.6): what a level is, references, which are none |
+| `limits-positions.batch` | 22 | 22 / 0 | 20 | 257 and 1025 positions, with and without captures (§7.3): they load |
+| `limits-pattern-nodes.batch` | 20 | 20 / 0 | 14 | 65,536 and 65,537 nodes of a pattern (§7.3): they load |
+| `limits-condition-nodes.batch` | 27 | 8 / 19 | 6 | conditions of thousands of nodes (§7.2, §7.4): too many operations, or few when they are shared or not needed |
+| `limits-deep-text.batch` | 13 | 0 / 13 | 0 | text 2000 levels deep, an error where the nesting passes 128, and chains of 20,000 terms (§7.6, §8.1) |
+| `limits-captures.batch` | 41 | 17 / 24 | 6 | 32 and 33 captures (§7.4): they load; 56 to 200 captures, whose late ones alone tell two readings apart (§5.5) |
 | `limits-integer-captures.batch` | 10 | 3 / 7 | 12 | 18 digits of an integer capture (§5.4) |
-| `limits-counts.batch` | 11 | 4 / 7 | 7 | counts up to 255 (§5.1) |
-| `limits-examples.batch` | 10 | 5 / 5 | 5 | 64 examples of each kind, counting values (§4.4) |
-| `limits-load-cost.batch` | 21 | 10 / 11 | 23 | the load cost of a schema, 2²⁴ for all its files together (§7.8; a batch is one file), each use `N + P × (P + R)`: uses counted each, definitions included, nodes (uses without positions, nested stars), the runs of character sets and built-in sets, the budget across definitions, kinds before size; empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`, ambiguous) |
+| `limits-counts.batch` | 12 | 8 / 4 | 7 | counts of 255 and 256, reversed counts, a count and a load cost beyond 64 bits (§5.1, §7.1) |
+| `limits-examples.batch` | 10 | 10 / 0 | 5 | 64 and 65 examples of each kind (§4.4): they load |
 | `limits-numbers.batch` | 12 | 2 / 10 | 4 | numbers of at most 1000 characters, `_` counted (§3.2): in a set, a range, a count, a capture's range; read with the syntax (`number-too-long`) |
 | `texts.batch` | 22 | 4 / 18 | 5 | `by` and `otherwise` texts (§4.1): no control, bidirectional control, U+2028 or U+2029 after escapes; at most 512 characters |
-| `syntax.batch` | 71 | 22 / 49 | 33 | words, names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
-| `meaning.batch` | 108 | 33 / 75 | 67 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
+| `syntax.batch` | 108 | 26 / 82 | 41 | words (each of them), names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
+| `meaning.batch` | 163 | 52 / 111 | 147 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
-| `error-order.batch` | 29 | 0 / 29 | 0 | the order of load errors (§8) |
+| `error-order.batch` | 38 | 0 / 38 | 0 | the order of load errors (§8) |
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
-| `batch-format.batch` | 5 | 3 / 2 | 18 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
-| `values.batch` | 16 | 16 / 0 | 180 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
-| `clean-rooms.batch` | 44 | 18 / 26 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
-| **Total** | **540** | **223 / 317** | **1316** (375 `=`) | |
+| `batch-format.batch` | 11 | 5 / 6 | 25 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
+| `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
+| `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
+| `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
+| **Total** | **853** | **398 / 455** | **1599** (496 `=`) | |
 
 ## Where the expected output comes from
 
 The hand-written files were written from `spec/rules.md` first, and only then
 run: where a runner disagreed, the case was checked against the text again,
 and either the case was wrong (a few slips: `len` adds a level under `not`,
-an example that didn't fit its shape; fixed) or the runner is
-(below, "Known failures"). Each limit is tested at the edge the text names and
-one over, mostly with the text's own examples (`(""*255)*255 ""*253`,
-`f128(len(s))`, `len(s) + -1 + …` with 2046 terms), and through each way of
-reaching it that counts differently (a reference, `p*n..`, `p*n..m`, an option,
-a capture, an unused argument, a negative literal, `has`, `??`).
+an example that didn't fit its shape; fixed) or the runner was
+fixed. Each limit is tested at its edge and one over,
+mostly with the text's own examples (`len(s) + 1 + …` with 94 and 95 terms,
+`c* "a" c*30`), and through each way of reaching it that counts differently (a
+set, a capture, a nested binder, an unused argument, an instance, a spread).
+
+The cost files (`limits-operations`, `limits-steps`, `limits-load-cost`,
+`limits-nesting`, `no-limit`) are generated. An independent model of the cost
+(§7, written from the text) gave the verdict of each section, and two
+implementations the messages and, where their counting is the same, the
+verdict too. One section, "steps summed through a nested binder come after the
+errors of all definitions" (`error-order`), follows the text alone.
 
 The official schemas' verdicts are those of A3 (below). Their messages are
 the runners' (Lean and Rust agree on every line, and agree with the A3
@@ -150,27 +160,10 @@ checks first is fixed (§9.1) and tested.
 
 The order of errors within one step of one definition (§8.1) is not tested:
 every step but size reports `rule-invalid`, so the batch format can't see it.
-Nor are files deeper than 2000 levels whose first error comes earlier (§7.7
-leaves them open).
 
 ## Known failures
 
-The three runners were built and run on every file (`cargo build --release
---manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner`, `cd spec/lean && lake build
-haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
-tsconfig.build.json`).
-
-`limits-load-cost.batch`, `limits-numbers.batch` and `texts.batch` (security
-round 2, 2026-12-13) were written from the spec before any engine implemented
-their rules: until one does, its runner fails their error sections (30 of 46
-in TypeScript, which gives every loading section exactly).
-`limits-load-cost.batch` was regenerated for the cost `N + P × (P + R)`
-(D11, 2026-12-13): until an engine counts the nodes, its runner loads the 7
-sections that are just over the budget (TypeScript gives the other 13
-exactly).
-
-**Lean (`haus-rulelang`)**, **TypeScript**, **Rust**, **Go**, **Python**, **Zig**, **Swift**, **JVM**, **OCaml**, and **Roc**:
-none. All sections (including `=` whole-value lines) pass in CI.
+None: every binding and the Lean model pass every section.
 
 ## Regressions
 
@@ -182,10 +175,10 @@ the findings fixed since. Titles are section titles of the files.
 |---|---|
 | Cross-fuzz 1: a syntax error in an example value | syntax: "an example that is no haus value: T(007)", "an example with an unterminated string" |
 | Cross-fuzz 1, 2: a syntax error in the type's shape | syntax: "a broken shape: < T St\|ring >" |
-| Cross-fuzz 1: an unused named pattern with 33 captures | limits-captures: "an unused named pattern with 33 captures" |
+| Cross-fuzz 1: an unused named pattern with 33 captures | no-limit: "32 captures and conditions in an unused named pattern" |
 | Cross-fuzz 1: rule-invalid, then nesting over 128 | error-order: "rule-invalid, then nesting over 128" |
 | Cross-fuzz 1: a word as a capture name | syntax: "a built-in character set as a capture name" |
-| Cross-fuzz 1: nesting over 128, then a word as a name | error-order: "nesting over 128, then a word as a name: schema-syntax" |
+| Cross-fuzz 1: nesting over 128, then a word as a name | error-order: "nesting over 128, then a word as a name: rule-too-large, the first in source order" |
 | Cross-fuzz 1: length first with stars and `p*0` in a capture, the smallest N | messages: "length first: whatever the capture holds", "the longest text is exact: p*0", "length first: the smallest bound", "length first: the pattern's bound is smaller" |
 | Cross-fuzz 2: a comma between examples; a leading bar; empty binder parentheses; `len()` | syntax: sections so named |
 | Cross-fuzz 2: an unknown character set in an integer capture (the Rust panic) | meaning: "an unknown character set inside an integer capture" |
@@ -193,7 +186,7 @@ the findings fixed since. Titles are section titles of the files.
 | Cross-fuzz 3: `18 in {}`; a trailing comma in a payload; a bare `len` | syntax: "an empty set", "a trailing comma in an example's payload", "a bare len" |
 | Known gaps: a comment between a tag and its payload; spreads | syntax: "a comment between a tag and its payload in an example"; meaning: "a clause for a case copied by a spread", "a spread beside a case with a clause" |
 | Lean phase 1: a keyword with no blank before it | syntax: "a word right after a number: 0..5otherwise", "… 2in", "a word right after a count" |
-| Lean phase 1: a named pattern 128 levels deep | limits-nesting: "s is p128 has 128 levels; p129 defined, unused", "s is p129 …", "p130, unused …" |
+| Lean phase 1: a named pattern 128 levels deep | limits-nesting: "a reference is no level: a chain of 1000 named patterns", "a named pattern of 128 groups, unused" |
 | Decision: `p*n..m` as nested options | meaning: "p*n..m is nested options"; limits-pattern-nodes and limits-positions: "p*n..m counts …" |
 | Decision: the fixed texts | messages: "does not match", "a capture is out of its range", "a condition does not hold" |
 | Decision: kinds (step 2) before size (step 3) | error-order: "a type: step 2 (a kind) after a step-3 error" and the other step cases |
@@ -209,9 +202,9 @@ the findings fixed since. Titles are section titles of the files.
 | Decision: a named pattern's marker is a tag, for ambiguity too | meaning: "ambiguous: (e \| "") …", "unambiguous: (e \| "")" |
 | Decision: a batch line for a type with no rule | batch-format: the first section (`U`, `V`); tag-clauses: "a type without a tag clause accepts every @ line" |
 | Decision: an unused parameter's argument is checked where written | meaning: "an argument of an unused parameter is checked where it is written" |
-| Phase 2: an unused argument escaped the counts | limits-condition-nodes: "an unused argument counts once"; limits-nesting: "an unused argument counts at the call", "passed on to an unused parameter" |
-| Phase 2: call nesting counted three ways | limits-nesting: "f128(1) …", "f128(len(s)) …", "f127((len(s))) …", "f1 with 126/127 parentheses …" |
-| Counting fixes: `-5`, `has`, `??` one node; chains flat, read without recursion | limits-condition-nodes: "4096 nodes: len(s) and 2046 terms -1", "a set of 4093 negative literals", "has(c) is one node", "c ?? d is one node", "a flat or/and chain …"; limits-nesting: "-5 in 128 parentheses", "-(5) …"; limits-deep-text: "an operator chain of 20,000 terms" |
+| Phase 2: an unused argument escaped the counts | limits-operations: "an argument that isn't used takes no operation"; limits-nesting: "an argument that no result needs nests as written" |
+| Phase 2: call nesting counted three ways | limits-nesting: "a call with its arguments is one", "… of 1000 functions" |
+| Counting fixes: `-5`, `has`, `??` one node; chains flat, read without recursion | limits-nesting: "a negative literal is no level", "a unary minus is one", "has(...) is one", "x ?? d is none"; limits-deep-text: "an operator chain of 20,000 terms" |
 | `import` ends a pattern | syntax: "import ends a named pattern", "import ends a named pattern's conditions and a type's examples", "import ends a pattern; a clause then needs its examples" |
 | `import` and `_` are no names | syntax: "import as a pattern name", "… capture name", "… parameter name", "_ as a pattern name" |
 | Tag clauses with captures and conditions, checked as an `is` without length first; judged on the pattern alone | tag-clauses: every section |
@@ -223,7 +216,7 @@ the findings fixed since. Titles are section titles of the files.
 | Spreads count for nested binders (§4.2): fixed in the TypeScript batch loader and the Lean model with the `=` lines | values: "a nested binder into a case copied by a spread" |
 | `=TYPE` lines (Appendix A, "Whole values") | values; geo; the second sections of std-time, std-uuid, money |
 | Zig clean room: `("" \| "")` is one reading, also before a position (§5.5, §9.6) | clean-rooms: "two empty readings with the same tags are one …", "the same inside a capture …" |
-| Zig clean room: a call `f(` is one level of deep text (§7.7) | limits-deep-text: "2000 calls f( : 2000 levels …", "… then a syntax error" |
+| Zig clean room: a call `f(` is one level of deep text (§7.6) | limits-deep-text: "2000 calls f( : 2000 levels …", "… then a syntax error: the nesting comes first in source order" |
 
 Attributes inside a rule type's shape (the TypeScript spike's known gap) have
 no case: a batch runner leaves core §14 out, and which attributes it accepts
@@ -332,5 +325,5 @@ spellings of one code.
 
 The rule doesn't need the ISO list. If a package ever checks the list, it fits
 the limits of §7 as a flat pattern of alternatives: the 179 codes of the
-current list (`"AED" | "AFN" | … | "ZWG"`) take 537 positions (the limit is
-1024, since a tag clause has no capture) and 717 nodes. Both runners load it.
+current list (`"AED" | "AFN" | … | "ZWG"`) take 537 positions and 717 nodes, a small part of the load budget, and one
+operation for a value. As a set of texts it would take 9 operations (§7.4).

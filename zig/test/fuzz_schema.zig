@@ -113,10 +113,11 @@ const std_time_import = "import std/time (Date, Time, DateTime, Instant, ZonedDa
 /// string, checked as decoding checks it (the rule language's engine).
 fn timeCase(arena: Allocator, times: *const haus.schema.Schema, out: *std.Io.Writer, line: []const u8) !void {
     var parts = std.mem.splitScalar(u8, line, ' ');
-    const ref = times.scope.get(parts.next().?);
+    const ref = times.lookup(parts.next().?);
     const text = try hexDecode(arena, parts.next() orelse "");
+    var steps: u64 = 0;
     const ok = if (ref) |r| switch (r) {
-        .time => |t| std.unicode.utf8ValidateSlice(text) and try haus.decoding.timeRule(arena, t, text) == .ok,
+        .time => |t| std.unicode.utf8ValidateSlice(text) and try haus.decoding.timeRule(arena, t, text, &steps) == .ok,
         else => false,
     } else false;
     try out.writeAll(if (ok) "ok\n" else "no\n");

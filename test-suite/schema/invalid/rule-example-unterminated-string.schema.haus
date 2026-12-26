@@ -1,0 +1,6 @@
+// An example with a mistake (rules.md §8.1): a string that is never closed.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  bad T("")
+  ok  T("a

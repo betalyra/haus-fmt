@@ -33,9 +33,11 @@
  */
 import { groupSchemas } from "./codegen.js"
 import { unusedCodecs, type CodecWarning } from "./codec-ids.js"
+import { HausConfigError, HausRuleRejectedError } from "./errors.js"
 import * as h from "./schema.js"
-import { builder, isEnum, type Codec, type RuleCheck } from "./schema-build.js"
-import { deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type SchemaFile, type Type } from "./schema-file.js"
+import { builder, isEnum, type Builder, type Codec, type RuleCheck } from "./schema-build.js"
+import { buildingCost, deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type Payload, type SchemaFile, type Type } from "./schema-file.js"
+import { writtenTypes } from "./shared-types.js"
 import { UUID_ID } from "./uuid.js"
 import type { Value } from "./value.js"
 
@@ -64,8 +66,11 @@ export interface CompiledSchemaFile {
    * is a HausDecodeError. For libraries built on this one (Effect), whose
    * rules see this decoding.
    */
-  readonly ruleOf: (inst: Instance) => ((value: Value, limits?: h.Limits) => string | undefined) | undefined
+  readonly ruleOf: (inst: Instance) => RuleOfValue | undefined
 }
+
+/** @internal Why a type's rule rejects a value, or undefined. The checks of one value and its parts share a `session`, in which each part is decoded once. */
+export type RuleOfValue = (value: Value, session?: h.RuleSession) => string | undefined
 
 export interface FromSchemaFileOptions {
   /**
@@ -102,18 +107,25 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   const byId = codecsById(options.codecs ?? [])
   // Rules and codecs target named types without arguments, by id.
   const ruleFor = (inst: Instance): RuleCheck | undefined => (inst.args.length === 0 ? inst.definition.rule : undefined)
+  const cost = buildingCost(file)
   // The schemas without codecs or host unwraps: what every rule is handed (rules.md §2.3).
-  const plain = builder(new Map(), ruleFor, undefined, false, false)
-  const engine = byId.size === 0 && !file.typeIds.has(UUID_ID) ? plain : builder(byId, ruleFor, plain, false, true)
+  const plain = builder(new Map(), ruleFor, undefined, cost, false, false)
+  const engine = byId.size === 0 && !file.typeIds.has(UUID_ID) ? plain : builder(byId, ruleFor, plain, cost, false, true)
 
-  const ruleChecks = new Map<Instance, ((value: Value, limits?: h.Limits) => string | undefined) | undefined>()
-  const ruleOf = (inst: Instance): ((value: Value, limits?: h.Limits) => string | undefined) | undefined => {
-    if (ruleChecks.has(inst)) return ruleChecks.get(inst)
-    const rule = ruleFor(inst)
-    const body = rule === undefined ? undefined : plain.build(inst.body)
-    const check = rule === undefined || body === undefined ? undefined : (value: Value, limits?: h.Limits): string | undefined => rule(h.decode(body, value, limits))
-    ruleChecks.set(inst, check)
-    return check
+  // As `plain`, but a part decoded for its own rule is kept for the rules around it (`RuleSession`).
+  let remembering: Builder | undefined
+  const ruleOf = (inst: Instance): RuleOfValue | undefined => {
+    if (ruleFor(inst) === undefined) return undefined
+    const schema = (remembering ??= builder(new Map(), ruleFor, undefined, cost, true)).ref(inst)
+    return (value, session = h.ruleSession()) => {
+      try {
+        schema.decode(value, h.At.nested(session, 0))
+        return undefined
+      } catch (e) {
+        if (e instanceof HausRuleRejectedError && e.type === inst.definition.id && e.path.length === 0) return e.reason
+        throw e
+      }
+    }
   }
 
   const schemas: Record<string, h.Schema<unknown>> = {}
@@ -153,27 +165,19 @@ export const definitionDoc = (d: Definition, extra = ""): string => {
   return comment(`${extra}${"```haus-schema\n"}${d.source}\n${"```"}${tag ? `\n${tag}` : ""}`)
 }
 
-/** The definitions a type refers to. */
-const referenced = (t: Type, onRef: (d: Definition) => void): void => {
-  switch (t.kind) {
-    case "array":
-    case "maybe":
-    case "secret":
-      return referenced(t.item, onRef)
-    case "map":
-      return referenced(t.value, onRef)
-    case "record":
-      return t.fields.forEach((f) => referenced(f.type, onRef))
-    case "variant":
-      return t.cases.forEach((c) =>
-        c.payload.kind === "record" ? referenced(c.payload.record, onRef)
-        : c.payload.kind === "positional" ? c.payload.items.forEach((x) => referenced(x, onRef))
-        : undefined)
-    case "ref":
-      t.instance.args.forEach((a) => referenced(a, onRef))
-      return onRef(t.instance.definition)
-    default:
-      return
+/** The most characters of names that declarations write: long names, copied by many spreads, can be far longer than the schema. */
+const MAX_NAMES_WRITTEN = 64 * 1024 * 1024
+
+/**
+ * Counts the names a generator writes (`extra`: other work, counted with them), and refuses a schema whose code would
+ * be too long: its own limit, not one of haus (spec §14, "Generated code").
+ */
+export const nameCounter = (): ((name: string, extra?: number) => string) => {
+  let written = 0
+  return (name, extra = 0) => {
+    written += name.length + extra
+    if (written > MAX_NAMES_WRITTEN) throw new HausConfigError("the declarations of this schema would be too long: its types repeat too many names")
+    return name
   }
 }
 
@@ -193,18 +197,13 @@ export interface DeclarationOptions {
  * `Schema.decode(schema, Order)` with a codec for `std/time#Instant` gives
  * its host type wherever an `Instant` is. Imported types are declared too
  * (not exported), so the module needs no other schema module. Generic types
- * are generic type aliases, `H$` first. A stream type has a `StreamType`.
+ * are generic type aliases, `H$` first. A stream type has a `StreamType`. A
+ * large record or variant that spreads bring to several places is a type of its
+ * own (`Shared$1`, not exported).
  */
 export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions = {}): string => {
-  const defs: Definition[] = []
-  const seen = new Set<Definition>()
-  const visit = (d: Definition) => {
-    if (seen.has(d)) return
-    seen.add(d)
-    defs.push(d)
-    referenced(d.template.body, visit)
-  }
-  file.definitions.forEach(visit)
+  const { definitions: defs, shared } = writtenTypes(file.definitions)
+  const counted = nameCounter()
 
   // The file's own and imported types keep their names; other files' types get a suffix if needed.
   const names = new Map<Definition, string>()
@@ -218,6 +217,8 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
     names.set(d, n)
     taken.add(n)
   }
+  // `$` stands in no type name of a schema, so these are free.
+  const sharedNames = new Map([...shared].map((t, i) => [t, `Shared$${i + 1}`] as const))
   const paramName = (p: string) => {
     const n = p[0]!.toUpperCase() + p.slice(1)
     return taken.has(n) ? `${n}_` : n
@@ -236,7 +237,19 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       default: return "number"
     }
   }
-  const print = (t: Type): string => {
+  const nameOf = (inst: Instance): string => {
+    const name = names.get(inst.definition) ?? inst.definition.name
+    return inst.args.length > 0 ? `${name}<H$, ${inst.args.map(print).join(", ")}>` : `${name}<H$>`
+  }
+  /** A record case's payload: its fields beside the tag, or, where the record has a name, that (it may be the type itself). */
+  const recordCase = (tag: string, { named, record: r }: Extract<Payload, { kind: "record" }>): string => {
+    const name = named?.kind === "ref" ? nameOf(named.instance) : sharedNames.has(r) ? `${sharedNames.get(r)!}<H$>` : undefined
+    // A payload with a field `_tag` is nested (h.Variant): its fields can't go beside the tag.
+    if (r.fields.some((f) => f.key === "_tag")) return `{ ${tag}; readonly value: ${name ?? record(r.fields)} }`
+    return name === undefined ? `{ ${[tag, ...fieldList(r.fields)].join("; ")} }` : `{ ${tag} } & ${name}`
+  }
+  const print = (t: Type): string => (sharedNames.has(t) ? `${sharedNames.get(t)!}<H$>` : written(t))
+  const written = (t: Type): string => {
     switch (t.kind) {
       case "builtin":
         return host(`prelude#${t.name}`, builtinType(t.name))
@@ -253,15 +266,13 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       case "record":
         return record(t.fields)
       case "variant": {
-        if (isEnum(t.cases) && !t.open) return t.cases.map((c) => deprecatedDoc(c.attributes) + JSON.stringify(c.tag)).join(" | ")
+        if (isEnum(t.cases) && !t.open) return t.cases.map((c) => deprecatedDoc(c.attributes) + JSON.stringify(counted(c.tag))).join(" | ")
         if (t.cases.length === 0) return t.open ? "string | h$.Unknown" : "never"
         const cases = t.cases.map((c) => {
-          const tag = `${deprecatedDoc(c.attributes)}readonly _tag: ${JSON.stringify(c.tag)}`
+          const tag = `${deprecatedDoc(c.attributes)}readonly _tag: ${JSON.stringify(counted(c.tag))}`
           switch (c.payload.kind) {
             case "none": return `{ ${tag} }`
-            // A payload with a field `_tag` is nested (h.Variant): its fields can't go beside the tag.
-            case "record": return c.payload.record.fields.some((f) => f.key === "_tag") ? `{ ${tag}; readonly value: ${record(c.payload.record.fields)} }`
-              : `{ ${[tag, ...fieldList(c.payload.record.fields)].join("; ")} }`
+            case "record": return recordCase(tag, c.payload)
             case "positional": return `{ ${tag}; readonly values: readonly [${c.payload.items.map(print).join(", ")}] }`
           }
         })
@@ -269,16 +280,14 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       }
       case "ref": {
         const d = t.instance.definition
-        const name = names.get(d) ?? d.name
         // A codec applies to a named type without arguments (spec §13.4), not to a stream.
-        if (t.instance.args.length > 0) return `${name}<H$, ${t.instance.args.map(print).join(", ")}>`
-        return d.template.stream ? `${name}<H$>` : host(d.id, `${name}<H$>`)
+        return t.instance.args.length > 0 || d.template.stream ? nameOf(t.instance) : host(d.id, nameOf(t.instance))
       }
       case "param":
         return paramName(t.name)
     }
   }
-  const fieldList = (fs: readonly Field[]) => fs.map((f) => `${deprecatedDoc(f.attributes)}readonly ${prop(f.key)}${f.optional ? "?" : ""}: ${print(f.type)}`)
+  const fieldList = (fs: readonly Field[]) => fs.map((f) => `${deprecatedDoc(f.attributes)}readonly ${prop(counted(f.key))}${f.optional ? "?" : ""}: ${print(f.type)}`)
   const record = (fs: readonly Field[]) => (fs.length === 0 ? "{}" : `{ ${fieldList(fs).join("; ")} }`)
 
   const own = new Set(file.definitions)
@@ -298,5 +307,6 @@ export const schemaDeclarations = (file: SchemaFile, options: DeclarationOptions
       out.push(`${definitionDoc(d, `The handle of ${d.name}${d.template.stream ? ", a stream" : ""}.\n\n`)}export declare const ${name}: h$.${d.template.stream ? "StreamType" : "Type"}<${name}$, ${id}>;\n`)
     }
   }
+  for (const [t, name] of sharedNames) out.push(`type ${name}<H$ = {}> = ${written(t)};\n`)
   return out.join("")
 }

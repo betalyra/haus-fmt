@@ -1,0 +1,6 @@
+// An example with a mistake (rules.md §8.1): a slash that starts no comment.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T(/ "a")
+  bad T("")

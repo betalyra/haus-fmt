@@ -1,6 +1,6 @@
 (* Tests of the rule language (spec/rules.md): the rules conformance suite
    (test-suite/rules/cases/*.batch) run in process through the batch format
-   of Appendix A, text nested to the reading depth (§7.7), rules on every
+   of Appendix A, nesting at its limit (§7.6), rules on every
    decode path of the binding (§9.5), the official schemas' examples (§10),
    and the error codes against spec/errors.haus. *)
 
@@ -77,7 +77,7 @@ let suite () =
         (sections (read (Filename.concat dir f))))
     files
 
-(* ── text nested to the reading depth (§7.7) ── *)
+(* ── nesting (§7.6) ── *)
 
 let rule_with cond = Printf.sprintf "type T = closed < T String >\n  by \"t\"\n  where T(s): %s\n  ok T(\"a\")\n  bad T(\"b\")\n" cond
 
@@ -88,25 +88,25 @@ let nesting () =
   let parens n inner = String.make n '(' ^ inner ^ String.make n ')' in
   ok "128 levels load" (load_code (rule_with ("len(s) > " ^ parens 128 "-5")) = "ok");
   ok "129 levels: rule-too-large" (load_code (rule_with ("len(s) > " ^ parens 129 "-5")) = "rule-too-large");
-  (* the reading depth, 2000 levels, and far beyond it: no stack overflow *)
+  (* far beyond the limit: no stack overflow *)
   List.iter
     (fun n ->
       ok (Printf.sprintf "%d parentheses in an expression" n) (load_code (rule_with ("len(s) > " ^ parens n "1")) = "rule-too-large");
       ok (Printf.sprintf "%d parentheses in a pattern" n) (load_code (rule_with ("s is " ^ parens n "\"a\"")) = "rule-too-large");
       ok (Printf.sprintf "%d unary minus" n) (load_code (rule_with ("len(s) > " ^ String.concat "" (List.init n (fun _ -> "-(")) ^ "1" ^ String.make n ')')) = "rule-too-large");
       ok (Printf.sprintf "%d nots" n) (load_code (rule_with (String.concat "" (List.init n (fun _ -> "not ")) ^ "len(s) > 0")) = "rule-too-large"))
-    [ 1999; 2000; 2001; 100_000 ];
+    [ 129; 2000; 100_000 ];
   (* operator chains of any length, without recursing per operator *)
   let chain n = "len(s)" ^ String.concat "" (List.init n (fun _ -> " + -1")) ^ " > 0" in
-  ok "a chain of 4096 nodes loads" (load_code (rule_with (chain 2046)) = "ok");
-  ok "a chain of 4098 nodes: rule-too-large" (load_code (rule_with (chain 2047)) = "rule-too-large");
+  ok "a chain of 96 operations loads" (load_code (rule_with (chain 94)) = "ok");
+  ok "a chain of 97 operations: rule-too-large" (load_code (rule_with (chain 95)) = "rule-too-large");
   ok "a chain of 200,000 terms: rule-too-large" (load_code (rule_with (chain 200_000)) = "rule-too-large");
-  let schema = Schema.check_text (rule_with (chain 2046)) in
+  let schema = Schema.check_text (rule_with (chain 94)) in
   let d = Option.get (Schema.find schema "T") in
-  let long = String.make 2047 'x' and short = String.make 2046 'x' in
+  let long = String.make 95 'x' and short = String.make 94 'x' in
   let decode s = Decode.decode_value d (Value.variant "T" [ Value.string s ]) in
-  ok "a chain of 4096 nodes evaluates: holds" (Result.is_ok (decode long));
-  ok "a chain of 4096 nodes evaluates: fails" (match decode short with Error e -> e.code = "rule-rejected" | Ok _ -> false)
+  ok "a chain of 96 operations evaluates: holds" (Result.is_ok (decode long));
+  ok "a chain of 96 operations evaluates: fails" (match decode short with Error e -> e.code = "rule-rejected" | Ok _ -> false)
 
 (* ── decode paths (§9.1, §9.5) ── *)
 
@@ -157,7 +157,7 @@ let decode_paths () =
   (* the rule is checked on the value the shape decoded, before the type's codec (§9.1) *)
   let seen = ref [] in
   let codec = { Decode.cdecode = (fun x -> seen := x :: !seen; Ok (Decode.Hosted ("./schema#Pos", x))); cencode = Fun.id } in
-  let cfg = { Decode.codec_of = (fun id -> if id = "./schema#Pos" then Some codec else None) } in
+  let cfg = Decode.config (fun id -> if id = "./schema#Pos" then Some codec else None) in
   ok "a codec runs after the rule: a rejected value never reaches it"
     (match Decode.decode_value ~cfg (def "Pos") (Value.variant "Pos" [ Value.number "0" ]) with
     | Error e -> e.code = "rule-rejected" && !seen = []
@@ -187,7 +187,8 @@ let decode_paths () =
   ok "64-bit: 2^63 - 3 div 2 fails" (match decode_g "9223372036854775805" with Error e -> e.message = "small" | Ok _ -> false);
   ok "a reversed count of huge numbers is rule-invalid (§5.1, before the size)"
     (load_code (rule_with "s is \"a\"*99999999999999999999..99999999999999999998") = "rule-invalid");
-  ok "a count of huge numbers is rule-too-large" (load_code (rule_with "s is \"a\"*99999999999999999998..99999999999999999999") = "rule-too-large");
+  ok "a count of huge numbers is schema-too-large"
+    (load_code (rule_with "s is \"a\"*99999999999999999998..99999999999999999999") = "schema-too-large");
   (* load errors from a schema binding *)
   ok "a rule error from Schema.check_text" (load_code "type T = closed < T String >\n by \"t\"\n where T(s): s is \"a\"* \"a\"*\n ok T(\"a\")\n bad T(\"b\")\n" = "rule-invalid");
   ok "a rule-language word as a type parameter" (load_code "type T in = String\n" = "schema-syntax");

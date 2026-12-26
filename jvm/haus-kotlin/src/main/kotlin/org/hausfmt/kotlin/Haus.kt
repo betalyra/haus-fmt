@@ -16,6 +16,7 @@ import java.math.BigDecimal
 import java.math.BigInteger
 import org.hausfmt.Decimal
 import org.hausfmt.DecodeOptions
+import org.hausfmt.Decoded
 import org.hausfmt.FormatOptions
 import org.hausfmt.Haus
 import org.hausfmt.HausCodec
@@ -63,8 +64,7 @@ private fun options(
     width: Int,
     limits: Limits = Limits.DEFAULT,
     stream: Boolean = false,
-    revealSecrets: Boolean = false,
-) = FormatOptions(layout, indent, width, limits, stream, revealSecrets)
+) = FormatOptions(layout, indent, width, limits, stream)
 
 /**
  * This haus text, reformatted in a standard layout (spec §11); see [Haus.format]. With [stream],
@@ -80,27 +80,27 @@ public fun String.formatHaus(
 
 /**
  * This value as haus text, in the compact layout by default, without the line break that ends a
- * file; see [Haus.write]. Writing applies no limits and can't fail, but for a secret a schema
- * decoded, which is written only with [revealSecrets].
+ * file; see [Haus.write]. Every value can be written; only the pretty layout has a text limit
+ * ([Limits.maxTextLength] of [limits]).
  */
 public fun Value.toHaus(
     layout: Layout = Layout.COMPACT,
     indent: Int = 2,
     width: Int = 80,
-    revealSecrets: Boolean = false,
-): String = Haus.write(this, options(layout, indent, width, revealSecrets = revealSecrets)).removeSuffix("\n")
+    limits: Limits = Limits.DEFAULT,
+): String = Haus.write(this, options(layout, indent, width, limits)).removeSuffix("\n")
 
 /**
  * These values as a haus file: one alone, more as a stream with a comma after each; with [stream],
- * a single value has a comma after it too. See [Haus.writeAll].
+ * a single value has a comma after it too. See [Haus.writeAll], which also writes to an [Appendable].
  */
 public fun Iterable<Value>.toHaus(
     layout: Layout = Layout.COMPACT,
     indent: Int = 2,
     width: Int = 80,
+    limits: Limits = Limits.DEFAULT,
     stream: Boolean = false,
-    revealSecrets: Boolean = false,
-): String = Haus.writeAll(toList(), options(layout, indent, width, stream = stream, revealSecrets = revealSecrets))
+): String = Haus.writeAll(this, options(layout, indent, width, limits, stream))
 
 // The canonical form and the hash of a value are its members: value.canonical(), value.hash().
 
@@ -208,6 +208,6 @@ public val ByteArray.haus: Value.Bytes get() = Value.bytes(this)
 public inline fun <reified T : Any> Schema.codec(name: String, options: DecodeOptions = DecodeOptions.DEFAULT): HausCodec<T> =
     codec(name, T::class.java, options)
 
-/** This haus text decoded with the schema type: the value an encoder writes back; see [SchemaType.decode]. */
-public fun String.decodeHaus(type: SchemaType, options: DecodeOptions = DecodeOptions.DEFAULT): Value =
+/** This haus text decoded with the schema type: the value an encoder writes back, its secrets hidden; see [SchemaType.decode]. */
+public fun String.decodeHaus(type: SchemaType, options: DecodeOptions = DecodeOptions.DEFAULT): Decoded =
     type.decode(Haus.parse(this, options.limits()), options)

@@ -4,10 +4,10 @@ No schema has been applied: numbers keep their exact literal text, and
 variants are generic. Equality follows spec §2: field order doesn't matter,
 `1.0` and `1` are different numbers, and `Tag { … }` equals `Tag({ … })`.
 
-The constructors build only haus values within the default limits (spec §7,
-§11, "Values built in code"): they raise `HausEncodeError` (at the path `$`)
-for anything else, so what they build can always be written, compared and
-hashed, and those never raise.
+The constructors build only haus values within the limits of spec §7 (§11,
+"Values built in code"), the default ones or those given (`limits=`): they
+raise `HausEncodeError` (at the path `$`) for anything else, so what they
+build can always be written, compared and hashed, and those never raise.
 
     >>> Number("1E+05"), Number("0xFF")
     (Number(text='1e5'), Number(text='255'))
@@ -16,11 +16,12 @@ hashed, and those never raise.
     ...
     haus._errors.HausEncodeError: not a number literal: "01" at $
 
-Each container records its depth and its size (spec §7) when it is built,
-so building one costs one step per part, and a value whose parts share each
-other (a DAG) is refused as soon as it would be written as more than
-`DEFAULT_MAX_NODES` values (`too-many-nodes`). Parsed values record them too,
-and aren't held to the node limit.
+Each container built in code records its depth and its length as it is
+written (spec §7.2) when it is built, so building one costs one step per
+part, and a value whose parts share each other (a DAG) is refused as soon as
+it would be written longer than the text limit (`text-too-long`). A parsed
+one records only what they are at most: they are worked out when it becomes
+a part of a value built in code.
 
 Values are immutable (frozen, with tuples and a read-only mapping inside),
 and can't be subclassed. One built or changed past the constructors
@@ -33,35 +34,37 @@ with it is undefined.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Final, Never, TypeAlias, cast, final, overload
 
 from ._error_codes import ErrorCode
-from ._errors import HausEncodeError
-from ._scan import NORMALIZED_NUMBER, TAG, quote_for_message
-
-DEFAULT_MAX_DEPTH: Final = 256
-DEFAULT_MAX_NUMBER_LENGTH: Final = 1000
-DEFAULT_MAX_EXPONENT: Final = 6144
-DEFAULT_MAX_STRING_LENGTH: Final = 16 * 1024 * 1024
-DEFAULT_MAX_NODES: Final = 64 * 1024 * 1024
-"""The default limits of spec §7, which the constructors apply (`Limits` has them as its defaults)."""
+from ._errors import HausEncodeError, PathKey
+from ._limits import DEFAULT_LIMITS, Limits
+from ._scan import TAG, key_length, quote_for_message, quoted_length
 
 _SURROGATE: Final = re.compile(r"[\ud800-\udfff]")
-_EXPONENT: Final = re.compile(r"e-?([0-9]+)$")
 
 
 def _fail(code: ErrorCode, reason: str) -> Never:
     raise HausEncodeError(reason, (), code)
 
 
-def _too_long(s: str, code: ErrorCode, what: str) -> str:
-    if len(s) > DEFAULT_MAX_STRING_LENGTH:
-        _fail(code, f"{what} longer than {DEFAULT_MAX_STRING_LENGTH} characters, the limit")
-    return s
+def _check_length(length: int, limits: Limits, what: str) -> None:
+    """Whether a value of this length, with the comma and the line break after it, is within the text limit (§7.2)."""
+    if length + 2 > limits.max_text_length:
+        _fail("text-too-long", f"{what} longer than {limits.max_text_length} characters when it is written, the limit")
+
+
+def changed(path: tuple[PathKey, ...], operand: str = "") -> HausEncodeError:
+    """`value-changed` (spec §11): the value contains itself, or isn't as long as when it was built."""
+    return HausEncodeError(
+        f"{operand}the value was changed after it was built: it contains itself, or has another length than then",
+        path,
+        "value-changed",
+    )
 
 
 def _sealed(cls: type) -> Never:
@@ -105,9 +108,13 @@ class Number:
 
     text: str
 
-    def __init__(self, text: str) -> None:
-        normalized = text if type(text) is str and NORMALIZED_NUMBER.fullmatch(text) else _normalized(text)
-        _set_text(self, _within_number_limits(normalized))
+    def __init__(self, text: str, *, limits: Limits = DEFAULT_LIMITS) -> None:
+        if type(text) is str and len(text) <= 100 and _SHORT_NUMBER.fullmatch(text) and limits is DEFAULT_LIMITS:
+            _set_text(self, text)
+            return
+        normalized = _normalized(text, limits)
+        _check_length(len(normalized), limits, "a number")
+        _set_text(self, normalized)
 
     def __init_subclass__(cls) -> None:
         _sealed(cls)
@@ -119,7 +126,7 @@ class Number:
     def to_int(self) -> int:
         """The value as an `int`. Raises `ValueError` unless it is written as an integer."""
         if not self.is_integer_literal():
-            raise ValueError(f"not an integer literal: {self.text}")
+            raise ValueError(f"not an integer literal: {quote_for_message(self.text)}")
         return int(self.text)
 
     def to_decimal(self) -> Decimal:
@@ -127,37 +134,37 @@ class Number:
         return Decimal(self.text)
 
 
-def _normalized(text: object) -> str:
-    """The normalized text of a literal in another spelling (`1_000` → `1000`), without limits."""
-    from ._number import UNLIMITED, normalize_number  # the parser's, which imports the values
+_SHORT_NUMBER: Final = re.compile(r"-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?")
+"""A normalized literal without an exponent: a short one is within the default limits."""
+
+
+def _normalized(text: object, limits: Limits) -> str:
+    """The normalized text of a literal in any spelling (`1_000` → `1000`), within the number limits."""
+    from ._number import built_number  # the parser's, which imports the values
 
     literal = _str(text, "a number")
-    if (normalized := normalize_number(literal, UNLIMITED)) is None:
-        _fail("invalid-number", f'not a number literal: "{quote_for_message(literal)}"')
-    return normalized
-
-
-def _within_number_limits(text: str) -> str:
-    """The normalized literal `text`, if it is within the default number limits (the length first, as a parser
-    meets it)."""
-    if len(text) > DEFAULT_MAX_NUMBER_LENGTH:
-        _fail("number-too-long", f"number literal longer than {DEFAULT_MAX_NUMBER_LENGTH} characters, the limit")
-    if (m := _EXPONENT.search(text)) and (len(m[1]) > 15 or int(m[1]) > DEFAULT_MAX_EXPONENT):
-        _fail("exponent-too-large", f"exponent larger than {DEFAULT_MAX_EXPONENT}, the limit")
-    return text
+    match built_number(literal, limits):
+        case None:
+            _fail("invalid-number", f'not a number literal: "{quote_for_message(literal)}"')
+        case str() as normalized:
+            return normalized
+        case code, reason:
+            _fail(code, f"{reason}, the limit")
 
 
 @final
 @dataclass(frozen=True, slots=True, init=False)
 class String:
     """A string: Unicode text. One with a lone surrogate, which has no UTF-8 form, is `cannot-encode`;
-    one of more than 16 Mi characters `string-too-long`."""
+    one longer than the text limit when it is written `text-too-long`."""
 
     value: str
 
-    def __init__(self, value: str) -> None:
+    def __init__(self, value: str, *, limits: Limits = DEFAULT_LIMITS) -> None:
         s = value if type(value) is str and value.isascii() else _str(value, "a string")
-        _set_value(self, _too_long(s, "string-too-long", "a string"))
+        if _MOST_WRITTEN * len(s) + 4 > limits.max_text_length:
+            _check_length(quoted_length(s), limits, "a string")
+        _set_value(self, s)
 
     def __init_subclass__(cls) -> None:
         _sealed(cls)
@@ -167,14 +174,13 @@ class String:
 @dataclass(frozen=True, slots=True, init=False)
 class Bytes:
     """A byte string, written `x"0b34ff"`. A `bytearray` or `memoryview` is copied to `bytes`.
-    One of more than 8 Mi bytes (16 Mi hex digits) is `string-too-long`."""
+    One longer than the text limit when it is written is `text-too-long`."""
 
     data: bytes
 
-    def __init__(self, data: bytes | bytearray | memoryview) -> None:
+    def __init__(self, data: bytes | bytearray | memoryview, *, limits: Limits = DEFAULT_LIMITS) -> None:
         b = data if type(data) is bytes else _bytes(data)
-        if 2 * len(b) > DEFAULT_MAX_STRING_LENGTH:
-            _fail("string-too-long", f"a byte string longer than {DEFAULT_MAX_STRING_LENGTH} hex digits, the limit")
+        _check_length(2 * len(b) + 3, limits, "a byte string")
         _set_data(self, b)
 
     def __init_subclass__(cls) -> None:
@@ -193,13 +199,12 @@ class Array:
     """Values in order, from any iterable of values."""
 
     items: tuple[Value, ...]
-    _depth: int = field(init=False, repr=False, compare=False, hash=False)
-    _size: int = field(init=False, repr=False, compare=False, hash=False)
+    _shape: Shape = field(init=False, repr=False, compare=False, hash=False)
 
-    def __init__(self, items: Iterable[Value] = ()) -> None:
+    def __init__(self, items: Iterable[Value] = (), *, limits: Limits = DEFAULT_LIMITS) -> None:
         values = _values(items, "items")
         _set_items(self, values)
-        _checked(self, *_items_shape(values), "an array")
+        _set_shape[Array](self, _within(_items_shape(values), limits, "an array"))
 
     def __init_subclass__(cls) -> None:
         _sealed(cls)
@@ -225,17 +230,18 @@ class Record:
     """
 
     fields: Mapping[str, Value]
-    _depth: int = field(init=False, repr=False, compare=False, hash=False)
-    _size: int = field(init=False, repr=False, compare=False, hash=False)
+    _shape: Shape = field(init=False, repr=False, compare=False, hash=False)
 
     @overload
-    def __init__(self, fields: Mapping[str, Value] = ..., /) -> None: ...
+    def __init__(self, fields: Mapping[str, Value] = ..., /, *, limits: Limits = ...) -> None: ...
     @overload
-    def __init__(self, fields: Iterable[tuple[str, Value]], /) -> None: ...
-    def __init__(self, fields: Mapping[str, Value] | Iterable[tuple[str, Value]] = (), /) -> None:
+    def __init__(self, fields: Iterable[tuple[str, Value]], /, *, limits: Limits = ...) -> None: ...
+    def __init__(
+        self, fields: Mapping[str, Value] | Iterable[tuple[str, Value]] = (), /, *, limits: Limits = DEFAULT_LIMITS
+    ) -> None:
         own = _fields(fields)
         _set_fields(self, MappingProxyType(own))
-        _checked(self, *_items_shape(own.values()), "a record")
+        _set_shape[Record](self, _within(_fields_shape(own), limits, "a record"))
 
     def __init_subclass__(cls) -> None:
         _sealed(cls)
@@ -260,7 +266,7 @@ def _fields(fields: object) -> dict[str, Value]:
         _fail("cannot-encode", f"fields that aren't a mapping or pairs: {type(fields).__name__}")
     out: dict[str, Value] = {}
     for k, v in pairs:
-        key = _too_long(k if type(k) is str and k.isascii() else _str(k, "a key"), "key-too-long", "a key")
+        key = k if type(k) is str and k.isascii() else _str(k, "a key")
         if type(v) not in _VALUE_TYPES:
             _fail("cannot-encode", f"a field with something that isn't a haus value: {type(v).__name__}")
         if key in out:
@@ -287,18 +293,17 @@ class Variant:
 
     tag: str
     args: tuple[Value, ...]
-    _depth: int = field(init=False, repr=False, compare=False, hash=False)
-    _size: int = field(init=False, repr=False, compare=False, hash=False)
+    _shape: Shape = field(init=False, repr=False, compare=False, hash=False)
 
-    def __init__(self, tag: str, args: Iterable[Value] = ()) -> None:
+    def __init__(self, tag: str, args: Iterable[Value] = (), *, limits: Limits = DEFAULT_LIMITS) -> None:
         if type(tag) is not str or TAG.fullmatch(tag) is None:
             if isinstance(cast("object", tag), str) and TAG.fullmatch(tag) is None:
                 _fail("invalid-tag", f'the tag "{quote_for_message(tag)}" isn\'t [A-Z][A-Za-z0-9_]*')
             tag = _str(tag, "a tag")
-        _set_tag(self, _too_long(tag, "tag-too-long", "a tag"))
+        _set_tag(self, tag)
         values = _values(args, "arguments")
         _set_args(self, values)
-        _checked(self, *_payload_shape(values), "a variant")
+        _set_shape[Variant](self, _within(_variant_shape(tag, values), limits, "a variant"))
 
     def __init_subclass__(cls) -> None:
         _sealed(cls)
@@ -319,57 +324,158 @@ _VALUE_TYPES: Final = frozenset({Number, String, Bytes, Array, Record, Variant})
 _CONTAINER_TYPES: Final = frozenset({Array, Record, Variant})
 
 
-# ── depth and size (spec §7) ──
+# ── depth and length (spec §7) ──
+
+Shape: TypeAlias = tuple[int, int]
+"""What a container records: its depth and its length.
+
+The depth is counted as for values built in code (spec §7.3): 0 for a tag alone, one more than the deepest part for
+a container, 1 for an empty one; a record payload is one level. The length is the number of characters of the
+canonical form (§7.2), each part as often as it is written.
+
+Where nobody has worked them out, for a value just parsed, the depth is `~d` (a negative number), and `d` and the
+length are only the most they can be."""
+
+_MOST_WRITTEN: Final = 8
+"""The most characters that one character of a text can take when its value is written: `\\u{2028}`."""
 
 
-def depth_of(v: Value) -> int:
-    """The depth of a value, counted as for values built in code (spec §7): 0 for a scalar and a tag alone,
-    one more than the deepest part for a container, 1 for an empty one; a record payload is one level."""
-    return cast("Array", v)._depth if type(v) in _CONTAINER_TYPES else 0  # pyright: ignore[reportPrivateUsage]
+def parsed_shape(max_depth: int, text_length: int) -> Shape:
+    """The shape of every container in a text of `text_length` characters, read with `max_depth`: a bound."""
+    return ~max_depth, _MOST_WRITTEN * (text_length + 1)
 
 
-def size_of(v: Value) -> int:
-    """The size of a value (spec §7): the values it is written as, each part as often as it is written."""
-    return cast("Array", v)._size if type(v) in _CONTAINER_TYPES else 1  # pyright: ignore[reportPrivateUsage]
+def recorded(v: Value) -> Shape:
+    """The depth and length a value recorded when it was built, or bounds of them (see `Shape`)."""
+    return cast("Array", v)._shape if type(v) in _CONTAINER_TYPES else (0, _scalar_length(v))  # pyright: ignore[reportPrivateUsage]
 
 
-def _items_shape(values: Iterable[Value]) -> tuple[int, int]:
-    """The depth and size of an array or record of these values, or of a payload of these arguments."""
-    deepest, size = 0, 1
+def depth_at_most(v: Value) -> int:
+    """The depth of a value, or a bound of it: without work."""
+    if type(v) not in _CONTAINER_TYPES:
+        return 0
+    depth = recorded(v)[0]
+    return ~depth if depth < 0 else depth
+
+
+def measured(v: Value) -> Shape:
+    """The depth and length of a value, worked out and recorded if they aren't yet, once for each container in it."""
+    return _measure(v) if _unmeasured(v) else recorded(v)
+
+
+def _unmeasured(v: Value) -> bool:
+    return type(v) in _CONTAINER_TYPES and recorded(v)[0] < 0
+
+
+def _measure(root: Value) -> Shape:
+    todo: list[Value] = [root]
+    entered: set[int] = set()
+    """The containers whose parts are being worked out: those around the next one."""
+    while todo:
+        v = todo[-1]
+        if id(v) in entered:
+            entered.discard(id(v))
+            _set_shape[type(v)](v, _shape_of(v))
+            todo.pop()
+        elif not _unmeasured(v):  # in several places, and worked out in one before
+            todo.pop()
+        else:
+            entered.add(id(v))
+            inside = list(filter(_unmeasured, _parts(v)))
+            if not entered.isdisjoint(map(id, inside)):
+                raise changed(())
+            todo += inside
+    return recorded(root)
+
+
+def _parts(v: Value) -> Iterable[Value]:
+    if type(v) is Array:
+        return v.items
+    if type(v) is Record:
+        return v.fields.values()
+    return v.args if type(v) is Variant else ()
+
+
+def _shape_of(v: Value) -> Shape:
+    if type(v) is Array:
+        return _items_shape(v.items)
+    if type(v) is Record:
+        return _fields_shape(v.fields)
+    assert type(v) is Variant
+    return _variant_shape(v.tag, v.args)
+
+
+def _scalar_length(v: Value) -> int:
+    """The characters a number, string or byte string is written as."""
+    if type(v) is String:
+        return quoted_length(v.value)
+    if type(v) is Number:
+        return len(v.text)
+    assert type(v) is Bytes
+    return 2 * len(v.data) + 3
+
+
+def _items_shape(values: Collection[Value]) -> Shape:
+    """The depth and length of an array of these values, or of a payload of these arguments."""
+    deepest, length = 0, len(values) + 1 if values else 2  # the brackets, and the commas between them
     for v in values:
         if type(v) in _CONTAINER_TYPES:
-            c = cast("Array", v)
-            size += c._size  # pyright: ignore[reportPrivateUsage]
-            deepest = max(deepest, c._depth)  # pyright: ignore[reportPrivateUsage]
+            depth, n = measured(v)
+            length += n
+            if depth > deepest:
+                deepest = depth
         else:
-            size += 1
-    return deepest + 1, size
+            length += _scalar_length(v)
+    return deepest + 1, length
 
 
-def _payload_shape(args: tuple[Value, ...]) -> tuple[int, int]:
-    """A variant's depth and size: a tag alone is no level, `Tag { … }` the record's one."""
+def _fields_shape(fields: Mapping[str, Value]) -> Shape:
+    """The depth and length of a record with these fields."""
+    depth, length = _items_shape(fields.values())
+    return depth, length + len(fields) + sum(map(key_length, fields))
+
+
+def _variant_shape(tag: str, args: tuple[Value, ...]) -> Shape:
+    """A variant's depth and length: a tag alone is no level, `Tag { … }` the record's one."""
     if not args:
-        return 0, 1
-    if len(args) == 1 and isinstance(record := args[0], Record):
-        return record._depth, 1 + record._size  # pyright: ignore[reportPrivateUsage]
-    return _items_shape(args)
+        return 0, len(tag)
+    depth, length = measured(args[0]) if len(args) == 1 and type(args[0]) is Record else _items_shape(args)
+    return depth, len(tag) + length
 
 
-def _checked(v: Array | Record | Variant, depth: int, size: int, what: str) -> None:
-    """Records a container's depth and size, built in code: within the default limits (spec §7)."""
-    if depth > DEFAULT_MAX_DEPTH:
-        _fail("nesting-too-deep", f"{what} nested deeper than the limit of {DEFAULT_MAX_DEPTH} levels")
-    if size > DEFAULT_MAX_NODES:
-        _fail(
-            "too-many-nodes",
-            f"{what} written as more than {DEFAULT_MAX_NODES} values, the node limit: its parts share one another",
-        )
-    _shaped(v, depth, size)
+def check_unchanged(root: Value, path: tuple[PathKey, ...]) -> None:
+    """`value-changed` at `path` for a value that isn't as long as when it was built: for writers that don't count what
+    they write, and could follow a value that contains itself without end (spec §11)."""
+    depth, most = recorded(root)
+    count = 0
+    todo: list[Value] = [root]
+    while todo:
+        v = todo.pop()
+        if type(v) is Array:
+            count += len(v.items) + 1 if v.items else 2
+            todo += v.items
+        elif type(v) is Record:
+            fields = v.fields
+            count += 2 * len(fields) + 1 + sum(map(key_length, fields)) if fields else 2
+            todo += fields.values()
+        elif type(v) is Variant:
+            args = v.args
+            count += len(v.tag) + (0 if not args or (len(args) == 1 and type(args[0]) is Record) else len(args) + 1)
+            todo += args
+        else:
+            count += _scalar_length(v)
+        if count > most:
+            raise changed(path)
+    if depth >= 0 and count != most:
+        raise changed(path)
 
 
-def _shaped(v: Array | Record | Variant, depth: int, size: int) -> None:
-    _set_depth[type(v)](v, depth)
-    _set_size[type(v)](v, size)
+def _within(shape: Shape, limits: Limits, what: str) -> Shape:
+    """`shape`, of a container built in code, if it is within the limits (spec §7)."""
+    if shape[0] > limits.max_depth:
+        _fail("nesting-too-deep", f"{what} nested deeper than the limit of {limits.max_depth} levels")
+    _check_length(shape[1], limits, what)
+    return shape
 
 
 # ── `==` and `hash` without recursion (spec §7: values built in code may be of any depth) ──
@@ -480,14 +586,17 @@ _set_items: Final = _setter(Array, "items")
 _set_fields: Final = _setter(Record, "fields")
 _set_tag: Final = _setter(Variant, "tag")
 _set_args: Final = _setter(Variant, "args")
-_set_depth: Final = {c: _setter(c, "_depth") for c in (Array, Record, Variant)}
-_set_size: Final = {c: _setter(c, "_size") for c in (Array, Record, Variant)}
+_set_shape: Final[dict[type, Callable[[object, object], None]]] = {
+    c: _setter(c, "_shape") for c in (Array, Record, Variant)
+}
+_set_array_shape: Final = _set_shape[Array]
+_set_record_shape: Final = _set_shape[Record]
+_set_variant_shape: Final = _set_shape[Variant]
 _new: Final = object.__new__
 
 
 # ── unchecked: for the parser, the readers and the encoders, whose values are checked already ──
-# They record each container's depth and size, and check no limit: the node limit doesn't apply to
-# parsed values (spec §7), and the encoders check it with their own limits.
+# They check no limit. A caller that knows a container's shape, or a bound of it, gives it.
 
 
 def number_unchecked(text: str) -> Number:
@@ -510,25 +619,30 @@ def bytes_unchecked(data: bytes) -> Bytes:
     return v
 
 
-def array_unchecked(items: tuple[Value, ...]) -> Array:
+def array_unchecked(items: tuple[Value, ...], shape: Shape | None = None) -> Array:
     v = _new(Array)
     _set_items(v, items)
-    _shaped(v, *_items_shape(items))
+    _set_array_shape(v, shape or _items_shape(items))
     return v
 
 
-def record_unchecked(fields: dict[str, Value]) -> Record:
+def record_unchecked(fields: dict[str, Value], shape: Shape | None = None) -> Record:
     """A record from fields with Unicode keys, which it keeps: the caller never changes them again."""
     v = _new(Record)
     _set_fields(v, MappingProxyType(fields))
-    _shaped(v, *_items_shape(fields.values()))
+    _set_record_shape(v, shape or _fields_shape(fields))
     return v
 
 
-def variant_unchecked(tag: str, args: tuple[Value, ...] = ()) -> Variant:
+def tag_unchecked(tag: str) -> Variant:
+    """A variant without a payload, from a tag (`[A-Z][A-Za-z0-9_]*`)."""
+    return variant_unchecked(tag, (), (0, len(tag)))
+
+
+def variant_unchecked(tag: str, args: tuple[Value, ...], shape: Shape | None = None) -> Variant:
     """A variant from a tag (`[A-Z][A-Za-z0-9_]*`)."""
     v = _new(Variant)
     _set_tag(v, tag)
     _set_args(v, args)
-    _shaped(v, *_payload_shape(args))
+    _set_variant_shape(v, shape or _variant_shape(tag, args))
     return v

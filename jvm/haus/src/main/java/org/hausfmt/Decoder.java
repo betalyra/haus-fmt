@@ -26,10 +26,17 @@ import org.hausfmt.SchemaTypes.VariantType;
  * levels, and a few frames per level of JSON.
  */
 final class Decoder {
-  /** The work budget of one decode: steps per value of the input, after a start (spec §9.8). */
-  private static final int STEPS_PER_VALUE = 16;
+  /**
+   * The most steps of a decode for each value and for each character of its strings, numbers and
+   * tags, and hex digit of its bytes (spec §15, "The cost of decoding"). A character is a UTF-16
+   * unit here, in the steps and in what they allow.
+   */
+  private static final int STEPS_PER_VALUE = 101;
 
-  private static final int BUDGET_START = 1024;
+  private static final int STEPS_PER_CHARACTER = 65;
+
+  /** Why encoding refuses a secret (spec §15): nothing of what was given, which may be the secret itself. */
+  static final String SECRET_REFUSED = "a Secret is written only with revealSecrets (spec §15)";
 
   static final Value NONE = Value.Variant.NONE;
   private static final Value NAN = new Value.Variant("NaN", new Value[0]);
@@ -46,11 +53,11 @@ final class Decoder {
   /** Whether the types' rules are checked: not for the examples of a rule, decoded by their shape (spec/rules.md §4.4). */
   private final boolean rules;
   private final Path path;
-  private final String root;
   private int depth;
-  private int nodes;
-  private int steps;
-  private int budget = BUDGET_START;
+  /** The steps taken, to which the rules add theirs (spec §9, item 8). */
+  private final long[] steps = new long[1];
+  /** The most that the values met so far allow. */
+  private long allowed;
   /**
    * The fields of the keys of the records being decoded, the innermost record's last: a record
    * looks up each key's field once, before its values are decoded.
@@ -65,15 +72,24 @@ final class Decoder {
     this.reading = reading;
     this.codecs = codecs;
     this.rules = rules;
-    this.root = root;
     this.path = new Path(root);
   }
 
-  /** Decodes {@code v} with {@code t}, or checks it for encoding; error paths start at {@code root}. */
-  static Value run(Typ t, Codecs codecs, Value v, DecodeOptions opts, boolean encoding, String root) {
-    Decoder d = new Decoder(opts.limits(), encoding, false, codecs, root, true);
+  /** Decodes {@code v} with {@code t}; error paths start at {@code root}. */
+  static Value decode(Typ t, Codecs codecs, Value v, Limits lim, String root) {
+    return new Decoder(lim, false, false, codecs, root, true).first(v, t);
+  }
+
+  /** Checks {@code v} for writing with {@code t}: the value to write, within the text limit (spec §7.2). */
+  static Value encode(Typ t, Codecs codecs, Value v, DecodeOptions opts) {
+    Decoder d = new Decoder(opts.limits(), true, false, codecs, "$", true);
     d.reveal = opts.revealSecrets();
-    return d.value(v, t);
+    Value out = d.first(v, t);
+    HausException e = ValueBuilder.overText(out, opts.limits());
+    if (e != null) {
+      throw e.withPath("$");
+    }
+    return out;
   }
 
   /**
@@ -82,7 +98,7 @@ final class Decoder {
    */
   static String shapeError(Typ t, Value v) {
     try {
-      new Decoder(Limits.DEFAULT, false, false, Codecs.NONE, "$", false).value(v, t);
+      new Decoder(Limits.DEFAULT, false, false, Codecs.NONE, "$", false).first(v, t);
       return null;
     } catch (HausException e) {
       return e.getMessage();
@@ -90,51 +106,74 @@ final class Decoder {
   }
 
   /** Reads JSON {@code j} (as the import reads it) with {@code t}. */
-  static Value readJson(Typ t, Codecs codecs, Value j, DecodeOptions opts, String root) {
-    return new Decoder(opts.limits(), false, true, codecs, root, true).value(j, t);
+  static Value readJson(Typ t, Codecs codecs, Value j, Limits lim) {
+    return new Decoder(lim, false, true, codecs, "$", true).first(j, t);
+  }
+
+  /** Decodes {@code v}, met for the first time, with {@code t}. */
+  private Value first(Value v, Typ t) {
+    count(v);
+    return value(v, t);
+  }
+
+  /** Counts {@code v}, met for the first time: its steps, and what it allows. */
+  private void count(Value v) {
+    long characters = characters(v);
+    allowed += STEPS_PER_VALUE + STEPS_PER_CHARACTER * characters;
+    steps[0] += 1 + characters;
+  }
+
+  /** The characters of {@code v} itself, without its keys, which take one step each, and its parts. */
+  private static long characters(Value v) {
+    return v instanceof Value.Text s ? s.value().length()
+        : v instanceof Value.Number n ? n.literal().length()
+        : v instanceof Value.Bytes b ? 2L * b.size()
+        : v instanceof Value.Variant x ? x.tag().length() : 0;
   }
 
   private HausException fail(ErrorCode code, String reason) {
     return path.error(code, reason);
   }
 
+  // A value of 256 levels takes these at each: they call the next level's value() themselves, to
+  // keep within a small stack (spec §7.3).
+
   private Value childAt(int index, Value v, Typ t) {
     path.index(index);
-    Value out = nest(v, t);
+    enter(v);
+    Value out = value(v, t);
+    depth--;
     path.pop();
     return out;
   }
 
   private Value childAt(String key, Value v, Typ t) {
     path.key(key);
-    Value out = nest(v, t);
+    enter(v);
+    Value out = value(v, t);
+    depth--;
     path.pop();
     return out;
   }
 
-  /** Decodes {@code v} with {@code t} one level deeper. */
-  private Value nest(Value v, Typ t) {
+  /** Starts {@code v}, a value one level deeper. */
+  private void enter(Value v) {
     if (depth >= lim.maxDepth()) {
       throw fail(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than " + lim.maxDepth() + " levels");
     }
-    if (++nodes > lim.maxNodes()) {
-      throw WriteCheck.tooManyNodes(new Path(root), lim);
-    }
-    budget += STEPS_PER_VALUE;
     depth++;
-    Value out = value(v, t);
-    depth--;
-    return out;
+    count(v);
   }
 
   /** Decodes {@code v} with {@code t}; the result is {@code v} itself when nothing changes. */
-  Value value(Value v, Typ t) {
-    if (++steps > budget) {
+  private Value value(Value v, Typ t) {
+    if (steps[0] > allowed) {
       throw fail(ErrorCode.STEP_BUDGET,
-          "decode budget of " + budget + " steps exceeded (a schema doing more work than the input justifies)");
+          "decoding takes more than " + allowed + " steps, more than any schema needs for this value");
     }
     Typ rt = t.resolve();
-    Value out = reading ? readJson(v, rt, t) : resolved(v, rt, t);
+    // A secret first: a value may have one at each level, so it takes no frame more than it needs.
+    Value out = rt.kind == Kind.SECRET ? secret(v, rt.elem) : reading ? readJson(v, rt, t) : resolved(v, rt, t);
     if (depth >= lim.maxDepth() && emptyLevel(out)) {
       // An empty record, array or record payload is a level, as when parsing (spec §7), though
       // it has nothing in it to nest.
@@ -143,25 +182,18 @@ final class Decoder {
     // The type's rule (spec/rules.md §9.1), on the value the schema decoded, after its parts and
     // before any codec: the decoder's values are free of codecs, so an inner codec never changes
     // what a rule sees.
-    if (rules) {
-      for (Typ x = t; x.kind == Kind.REF; x = x.inst.body) {
-        if (x.inst.typeRule != null) {
-          applyTypeRule(x.inst, out);
-        }
-      }
+    // A rule stands only on a type written as a variant, so where the names lead.
+    if (rules && t.kind == Kind.REF && t.inst.head.typeRule != null) {
+      applyTypeRule(t.inst.head, out);
     }
-    if (codecs.isEmpty()) {
-      return out;
-    }
-    // A codec applies wherever its type occurs, also behind other names.
-    for (Typ x = t; ; x = x.inst.body) {
-      Codec<?> codec = codecs.forType(x);
-      if (codec != null) {
-        applyCodec(codec, out);
-      }
-      if (x.kind != Kind.REF) {
-        return out;
-      }
+    applyCodecs(t, out);
+    return out;
+  }
+
+  /** Runs the codecs of {@code t}: one applies wherever its type occurs, also behind other names. */
+  private void applyCodecs(Typ t, Value v) {
+    for (Codecs.Applying a = codecs.applyingTo(t); a != null; a = a.next()) {
+      applyCodec(a.codec(), v);
     }
   }
 
@@ -171,7 +203,7 @@ final class Decoder {
    * {@code cannot-encode} when encoding. Inside a {@code Secret} it becomes {@code invalid-secret}.
    */
   private void applyTypeRule(SchemaTypes.Instance inst, Value v) {
-    String why = inst.typeRule.check(v);
+    String why = inst.typeRule.check(v, steps);
     if (why == null) {
       return;
     }
@@ -257,10 +289,8 @@ final class Decoder {
           }
         }
         throw fail(notCase(v, "None", "Some"),
-            "expected None or Some(…) (" + SchemaTypes.describe(t) + "), found " + found(v));
+            "expected None or Some(…) (" + SchemaTypes.describe(t) + "), found " + found(v, t));
       }
-      case SECRET:
-        return secret(v, rt.elem);
       case RECORD:
         if (!(v instanceof Value.Record)) {
           throw mismatch(v, t);
@@ -276,7 +306,7 @@ final class Decoder {
   }
 
   private HausException mismatch(Value v, Typ t) {
-    return fail(ErrorCode.TYPE_MISMATCH, "expected " + SchemaTypes.describe(t) + ", found " + found(v));
+    return fail(ErrorCode.TYPE_MISMATCH, "expected " + SchemaTypes.describe(t) + ", found " + found(v, t));
   }
 
   /**
@@ -294,27 +324,39 @@ final class Decoder {
   /**
    * Decodes {@code v} as {@code item}, and replaces any error inside by one at the secret itself,
    * with its type only (spec §15): messages quote values, keys and tags of the data, and paths may
-   * name keys. Decoding gives the value hidden in a {@link Value.Secret} (spec §15,
-   * "decode.secret.generic-decoders"); encoding refuses it ({@code cannot-encode}, at the secret,
-   * "decode.secret.encode-refused") unless the program passes {@code revealSecrets}: then it takes
-   * a hidden or a plain value, and gives the plain value, written in full.
+   * name keys. {@link Decoded} hides the value. Encoding refuses it ({@code cannot-encode}, at the
+   * secret, "decode.secret.encode-refused") unless the program passes {@code revealSecrets}.
    */
   private Value secret(Value v, Typ item) {
     if (encoding && !reveal) {
-      // Nothing of what was given: it may be the secret itself.
-      throw fail(ErrorCode.CANNOT_ENCODE, "a Secret is written only with revealSecrets (spec §15)");
+      throw fail(ErrorCode.CANNOT_ENCODE, SECRET_REFUSED);
     }
-    Value input = v instanceof Value.Secret s ? s.reveal() : v;
     int at = path.size();
     int d = depth;
     try {
-      Value out = value(input, item);
-      return encoding ? out : new Value.Secret(out);
+      // Secrets directly around one another, at most 4 (spec §14), don't recurse.
+      List<Typ> around = new ArrayList<>(0);
+      Typ inner = item;
+      for (Typ rt = inner.resolve(); rt.kind == Kind.SECRET; rt = inner.resolve()) {
+        steps[0]++;
+        around.add(inner);
+        inner = rt.elem;
+      }
+      Value out = value(v, inner);
+      for (int i = around.size() - 1; i >= 0; i--) {
+        applyCodecs(around.get(i), out);
+      }
+      return out;
     } catch (HausException e) {
       path.truncate(at);
       depth = d;
-      throw fail(ErrorCode.INVALID_SECRET, "expected " + SchemaTypes.describe(item) + " (a Secret: the value is not shown)");
+      throw fail(ErrorCode.INVALID_SECRET, invalidSecret(item));
     }
+  }
+
+  /** The reason of {@code invalid-secret} for a {@code Secret} of {@code item}: its type, and nothing of the value (spec §15). */
+  static String invalidSecret(Typ item) {
+    return "expected " + SchemaTypes.describe(item) + " (a Secret: the value is not shown)";
   }
 
   private void text(String s) {
@@ -347,9 +389,9 @@ final class Decoder {
           }
           if (known) {
             throw fail(ErrorCode.WRONG_PAYLOAD,
-                "expected " + SchemaTypes.describe(t) + ", found " + found(v) + " with a payload");
+                "expected " + SchemaTypes.describe(t) + ", found " + found(v, t) + " with a payload");
           }
-          throw fail(ErrorCode.UNKNOWN_TAG, "expected " + SchemaTypes.describe(t) + " (True or False), found " + found(v));
+          throw fail(ErrorCode.UNKNOWN_TAG, "expected " + SchemaTypes.describe(t) + " (True or False), found " + found(v, t));
         }
         break;
       case FLOAT32:
@@ -491,14 +533,7 @@ final class Decoder {
 
   /** A value kept as it is (an Any, an unknown tag): one a writer takes, within the limits (§9.8). */
   private Value raw(Value v) {
-    try {
-      ValueCheck.check(v, lim);
-    } catch (HausException e) {
-      ErrorCode code = e.code() == ErrorCode.CANNOT_ENCODE && !encoding ? ErrorCode.TYPE_MISMATCH : e.code();
-      String inner = e.path() == null ? "" : e.path().substring(1);
-      throw HausException.at(path + inner, code, e.reason());
-    }
-    nodes++;
+    ValueCheck.parts(v, lim, path, depth);
     return v;
   }
 
@@ -544,21 +579,19 @@ final class Decoder {
   }
 
   private void missingFields(Value.Record r, RecordType rt) {
-    List<String> missing = null;
+    List<String> missing = new ArrayList<>(0);
     for (FieldType f : rt.required) {
-      if (!r.containsKey(f.key())) {
-        if (missing == null) {
-          missing = new ArrayList<>();
-        }
-        missing.add(SchemaText.quoteKey(f.key()));
+      if (r.containsKey(f.key())) {
+        continue;
       }
-    }
-    if (missing != null) {
-      String s = missing.size() > 1 ? "s" : "";
-      if (missing.size() > 5) {
-        missing = new ArrayList<>(missing.subList(0, 5));
+      if (missing.size() == 5) {
         missing.add("…");
+        break;
       }
+      missing.add(SchemaText.quoteKey(f.key()));
+    }
+    if (!missing.isEmpty()) {
+      String s = missing.size() > 1 ? "s" : "";
       throw fail(ErrorCode.MISSING_FIELD, "missing field" + s + " " + String.join(", ", missing));
     }
   }
@@ -656,8 +689,7 @@ final class Decoder {
       if (vt.open) {
         return raw(v);
       }
-      throw fail(ErrorCode.UNKNOWN_TAG,
-          SchemaText.quote(x.tag()) + " is not allowed here: expected " + SchemaTypes.tags(vt));
+      throw unknownTag(x.tag(), vt, t);
     }
     Value[] args = x.unsafeArgs();
     switch (c.payload) {
@@ -665,28 +697,23 @@ final class Decoder {
         if (args.length == 0) {
           return v;
         }
-        throw fail(ErrorCode.WRONG_PAYLOAD, x.tag() + " takes no payload");
+        throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes no payload");
       case RECORD:
       case NAMED: {
         Value.Record r = x.payload();
         if (r == null) {
-          throw fail(ErrorCode.WRONG_PAYLOAD,
-              x.tag() + " takes one argument, a record; found " + foundArgs(args));
+          throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes one argument, a record; found " + foundArgs(args));
         }
         // Tag { … }: the record is at the variant's level and place.
-        Value y = c.payload == Payload.RECORD ? record(r, c.rec) : value(r, c.named);
+        Value y = c.payload == Payload.RECORD ? record(r, c.rec) : first(r, c.named);
         return y == r ? v : new Value.Variant(x.tag(), new Value[] {y});
       }
       default:
         break;
     }
     if (c.items.length != args.length) {
-      List<String> described = new ArrayList<>();
-      for (Typ it : c.items) {
-        described.add(SchemaTypes.describe(it));
-      }
-      throw fail(ErrorCode.WRONG_PAYLOAD, x.tag() + " takes " + c.items.length + " argument" + (c.items.length == 1 ? "" : "s")
-          + " (" + String.join(", ", described) + "), found " + args.length);
+      throw wrongPayload(t, SchemaText.quote(x.tag()) + " takes " + c.items.length + " argument" + (c.items.length == 1 ? "" : "s")
+          + " (" + SchemaTypes.describe(c.items) + "), found " + args.length);
     }
     Value[] out = null;
     for (int i = 0; i < args.length; i++) {
@@ -701,12 +728,25 @@ final class Decoder {
     return out == null ? v : new Value.Variant(x.tag(), out);
   }
 
+  /** A tag that the closed variant {@code vt}, that of {@code t}, doesn't list. */
+  private HausException unknownTag(String tag, VariantType vt, Typ t) {
+    return fail(ErrorCode.UNKNOWN_TAG, t.holdsSecret()
+        ? "expected " + SchemaTypes.tags(vt) + ", found a variant with another tag"
+        : SchemaText.quote(tag) + " is not allowed here: expected " + SchemaTypes.tags(vt));
+  }
+
+  /** A listed tag with a payload its case doesn't take. */
+  private HausException wrongPayload(Typ t, String reason) {
+    return fail(ErrorCode.WRONG_PAYLOAD, t.holdsSecret()
+        ? "expected " + SchemaTypes.describe(t) + ", found a variant with another payload" : reason);
+  }
+
   private static String foundArgs(Value[] args) {
     switch (args.length) {
       case 0:
         return "no payload";
       case 1:
-        return found(args[0]);
+        return found(args[0], null);
       default:
         return args.length + " arguments";
     }
@@ -717,28 +757,30 @@ final class Decoder {
     return text.codePointCount(0, text.length()) > 30 ? text.substring(0, 30) + "…" : text;
   }
 
-  /** A short description of a value, for messages. */
-  static String found(Value v) {
+  /**
+   * A short description of a value found where {@code t} is expected (null for no type), for
+   * messages: only its kind where the type holds a secret, which the value may be (spec §15).
+   */
+  static String found(Value v, Typ t) {
+    boolean hidden = t != null && t.holdsSecret();
     switch (v.kind()) {
       case STRING: {
         String s = ((Value.Text) v).value();
-        if (s.codePointCount(0, s.length()) > 20 || Quoting.hasLoneSurrogate(s)) {
+        if (hidden || s.length() > 40 || s.codePointCount(0, s.length()) > 20) {
           return "a string";
         }
         return "the string " + SchemaText.quoted(s);
       }
       case NUMBER:
-        return "the number " + shortNumber(((Value.Number) v).literal());
+        return hidden ? "a number" : "the number " + shortNumber(((Value.Number) v).literal());
       case BYTES:
         return "bytes";
       case ARRAY:
         return "an array";
       case RECORD:
         return "a record";
-      case SECRET:
-        return "a Secret";
       default:
-        return "the tag " + SchemaText.quote(((Value.Variant) v).tag());
+        return hidden ? "a variant" : "the tag " + SchemaText.quote(((Value.Variant) v).tag());
     }
   }
 
@@ -750,13 +792,11 @@ final class Decoder {
       if (!(j instanceof Value.Text)) {
         throw jsonMismatch(j, t, "a string");
       }
-      length(((Value.Text) j).value(), ErrorCode.STRING_TOO_LONG, "string");
       return new Value.Variant("Uuid", new Value[] {j});
     }
     switch (rt.kind) {
       case STRING:
         if (j instanceof Value.Text) {
-          length(((Value.Text) j).value(), ErrorCode.STRING_TOO_LONG, "string");
           return j;
         }
         throw jsonMismatch(j, t, "a string");
@@ -777,11 +817,7 @@ final class Decoder {
         }
         byte[] b = fromBase64(((Value.Text) j).value());
         if (b == null) {
-          throw fail(ErrorCode.INVALID_BASE64, "expected base64 with padding (RFC 4648 §4), found " + describeJson(j));
-        }
-        if (2L * b.length > lim.maxStringLength()) {
-          throw fail(ErrorCode.STRING_TOO_LONG, "a byte string of " + b.length + " bytes, more than the limit of "
-              + lim.maxStringLength() + " characters");
+          throw fail(ErrorCode.INVALID_BASE64, "expected base64 with padding (RFC 4648 §4), found " + describeJson(j, t));
         }
         return new Value.Bytes(b);
       }
@@ -831,7 +867,7 @@ final class Decoder {
         }
         throw jsonMismatch(j, t, "a string of a number");
       case ANY:
-        return SelfDescribing.value(j, lim, depth, path.toString());
+        return SelfDescribing.value(j, lim, depth, path);
       case ARRAY: {
         if (!(j instanceof Value.Array)) {
           throw jsonMismatch(j, t, "an array");
@@ -852,17 +888,12 @@ final class Decoder {
         Value[] values = r.unsafeValues();
         Value[] out = new Value[keys.length];
         for (int i = 0; i < keys.length; i++) {
-          path.key(keys[i]);
-          length(keys[i], ErrorCode.KEY_TOO_LONG, "key");
-          out[i] = nest(values[i], rt.elem);
-          path.pop();
+          out[i] = childAt(keys[i], values[i], rt.elem);
         }
         return new Value.Record(keys, out, Keys.of(keys, keys.length));
       }
       case MAYBE:
         return readMaybe(j, rt, t);
-      case SECRET:
-        return secret(j, rt.elem);
       case RECORD:
         if (!(j instanceof Value.Record)) {
           throw jsonMismatch(j, t, "an object");
@@ -878,30 +909,7 @@ final class Decoder {
   }
 
   private HausException jsonMismatch(Value j, Typ t, String form) {
-    return fail(ErrorCode.TYPE_MISMATCH, "expected " + SchemaTypes.describe(t) + " (" + form + "), found " + describeJson(j));
-  }
-
-  /** Checks a string or key of the value read against the string limit, in characters after escapes. */
-  private void length(String s, ErrorCode code, String what) {
-    if (s.length() > lim.maxStringLength() && s.codePointCount(0, s.length()) > lim.maxStringLength()) {
-      throw fail(code, "a " + what + " longer than the limit of " + lim.maxStringLength() + " characters");
-    }
-  }
-
-  /** Checks the name of a member that is a key of the value read (a listed field's), at that member. */
-  private void keyLength(String k) {
-    if (k.length() > lim.maxStringLength()) {
-      path.key(k);
-      length(k, ErrorCode.KEY_TOO_LONG, "key");
-      path.pop();
-    }
-  }
-
-  /** Checks a tag of the value read, a {@code "_tag"} or an enum's string, against the string limit (§16, "Limits"). */
-  private void tagLength(String tag) {
-    if (tag.length() > lim.maxStringLength()) {
-      throw fail(ErrorCode.TAG_TOO_LONG, "a tag longer than the limit of " + lim.maxStringLength() + " characters");
-    }
+    return fail(ErrorCode.TYPE_MISMATCH, "expected " + SchemaTypes.describe(t) + " (" + form + "), found " + describeJson(j, t));
   }
 
   /** Reads Int, Int64 and UInt64, written as a string of a decimal integer: {@code -?(0|[1-9][0-9]*)}. */
@@ -937,13 +945,16 @@ final class Decoder {
         return NONE;
       }
       // Some(x) is one level deeper than the JSON shows.
-      return new Value.Variant("Some", new Value[] {nest(j, rt.elem)});
+      enter(j);
+      Value item = value(j, rt.elem);
+      depth--;
+      return new Value.Variant("Some", new Value[] {item});
     }
     if (!(j instanceof Value.Record)) {
       throw jsonMismatch(j, t, "{\"_tag\": \"None\"} or {\"_tag\": \"Some\", \"value\": …}");
     }
     Value.Record r = (Value.Record) j;
-    String tag = tagMember(r);
+    String tag = tagMember(r, t);
     switch (tag) {
       case "None":
         onlyMembers(r, null);
@@ -951,24 +962,24 @@ final class Decoder {
       case "Some":
         return new Value.Variant("Some", new Value[] {childAt("value", member(r, "value", tag), rt.elem)});
       default:
-        throw fail(ErrorCode.UNKNOWN_TAG, SchemaText.quote(tag) + " is not allowed here: expected None or Some");
+        throw fail(ErrorCode.UNKNOWN_TAG, t.holdsSecret() ? "expected None or Some, found another tag"
+            : SchemaText.quote(tag) + " is not allowed here: expected None or Some");
     }
   }
 
-  /** The {@code "_tag"} of an object: missing-member without one, invalid-tag if it isn't a tag, at the object. */
-  private String tagMember(Value.Record r) {
+  /**
+   * The {@code "_tag"} of an object read with {@code t}: missing-member without one, invalid-tag if
+   * it isn't a tag, at the object.
+   */
+  private String tagMember(Value.Record r, Typ t) {
     Value j = r.get("_tag");
     if (j == null) {
-      throw fail(ErrorCode.MISSING_MEMBER, "expected the member \"_tag\", found " + describeJson(r));
+      throw fail(ErrorCode.MISSING_MEMBER, "expected the member \"_tag\", found " + describeJson(r, t));
     }
-    if (!(j instanceof Value.Text)) {
-      throw fail(ErrorCode.INVALID_TAG, "expected a tag in '_tag', found " + describeJson(j));
+    if (!(j instanceof Value.Text s) || !Scan.isTag(s.value())) {
+      throw fail(ErrorCode.INVALID_TAG, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found " + describeJson(j, t));
     }
-    String s = ((Value.Text) j).value();
-    if (!Scan.isTag(s)) {
-      throw fail(ErrorCode.INVALID_TAG, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found " + SchemaText.quote(s));
-    }
-    return s;
+    return s.value();
   }
 
   /** The member {@code name} of an object with {@code "_tag"} (and no other). */
@@ -1010,7 +1021,6 @@ final class Decoder {
         }
         continue;
       }
-      keyLength(k);
       keys[n] = f.key();
       values[n++] = childAt(k, r.valueAt(i), f.typ());
     }
@@ -1031,22 +1041,20 @@ final class Decoder {
       if (c == null) {
         throw fail(ErrorCode.UNKNOWN_TAG, SchemaText.quote(s) + " is not allowed here: expected " + SchemaTypes.tags(vt));
       }
-      tagLength(c.tag);
       return new Value.Variant(c.tag, new Value[0]);
     }
     if (!(j instanceof Value.Record)) {
       throw jsonMismatch(j, t, "an object with \"_tag\"");
     }
     Value.Record r = (Value.Record) j;
-    String tag = tagMember(r);
+    String tag = tagMember(r, t);
     CaseType c = vt.caseOf(tag);
     if (c == null) {
       if (!vt.open) {
-        throw fail(ErrorCode.UNKNOWN_TAG, SchemaText.quote(tag) + " is not allowed here: expected " + SchemaTypes.tags(vt));
+        throw unknownTag(tag, vt, t);
       }
       return unknownJson(tag, r);
     }
-    tagLength(c.tag);
     switch (c.payload) {
       case NONE:
         onlyMembers(r, null);
@@ -1055,7 +1063,7 @@ final class Decoder {
       case NAMED: {
         reserved(c);
         // The record's fields beside "_tag", at the variant's level and place.
-        Value y = c.payload == Payload.RECORD ? readRecord(r, c.rec, true) : value(withoutTag(r), c.named);
+        Value y = c.payload == Payload.RECORD ? readRecord(r, c.rec, true) : first(withoutTag(r), c.named);
         return new Value.Variant(c.tag, new Value[] {y});
       }
       default:
@@ -1067,12 +1075,12 @@ final class Decoder {
     Value x = member(r, "values", tag);
     // A wrong payload is at the variant (§15), as in haus text.
     if (!(x instanceof Value.Array)) {
-      throw fail(ErrorCode.WRONG_PAYLOAD, tag + " takes " + c.items.length + " arguments, as an array in \"values\"; found "
-          + describeJson(x));
+      throw wrongPayload(t, SchemaText.quote(tag) + " takes " + c.items.length + " arguments, as an array in \"values\"; found "
+          + describeJson(x, t));
     }
     Value[] a = ((Value.Array) x).unsafeItems();
     if (a.length != c.items.length) {
-      throw fail(ErrorCode.WRONG_PAYLOAD, tag + " takes " + c.items.length + " arguments, found " + a.length);
+      throw wrongPayload(t, SchemaText.quote(tag) + " takes " + c.items.length + " arguments, found " + a.length);
     }
     path.key("values");
     Value[] args = new Value[a.length];
@@ -1103,13 +1111,12 @@ final class Decoder {
    * import.
    */
   private Value unknownJson(String tag, Value.Record r) {
-    tagLength(tag);
     if (r.size() == 1) {
       return new Value.Variant(tag, new Value[0]);
     }
     Value args = r.get("_args");
     if (args != null && r.size() == 2) {
-      return SelfDescribing.args(tag, args, lim, depth, path.toString());
+      return SelfDescribing.args(tag, args, lim, depth, path);
     }
     Value.Record payload = withoutTag(r);
     imported(payload, depth);
@@ -1117,14 +1124,11 @@ final class Decoder {
   }
 
   /**
-   * Checks a value the import gave (§16.1) against the limits: its strings and keys, and its
-   * nesting, for a value at {@code d} (a record payload counts as the variant's level).
+   * Checks the nesting of a value the import gave (§16.1), for a value at {@code d} (a record
+   * payload counts as the variant's level).
    */
   private void imported(Value v, int d) {
     switch (v.kind()) {
-      case STRING:
-        length(((Value.Text) v).value(), ErrorCode.STRING_TOO_LONG, "string");
-        break;
       case ARRAY: {
         Value[] a = ((Value.Array) v).unsafeItems();
         if (a.length > 0 && d >= lim.maxDepth()) {
@@ -1144,7 +1148,6 @@ final class Decoder {
         }
         for (int i = 0; i < r.size(); i++) {
           path.key(r.keyAt(i));
-          length(r.keyAt(i), ErrorCode.KEY_TOO_LONG, "key");
           imported(r.valueAt(i), d + 1);
           path.pop();
         }
@@ -1255,13 +1258,17 @@ final class Decoder {
     return Base64.getEncoder().encodeToString(b).equals(s) ? b : null;
   }
 
-  /** A short description of JSON (read as the import reads it), for messages. */
-  static String describeJson(Value j) {
+  /**
+   * A short description of JSON (read as the import reads it) found where {@code t} is expected, for
+   * messages: only its kind where the type holds a secret, which it may be (spec §15).
+   */
+  private static String describeJson(Value j, Typ t) {
+    boolean hidden = t.holdsSecret();
     switch (j.kind()) {
       case STRING:
-        return "the string " + SchemaText.quote(((Value.Text) j).value());
+        return hidden ? "a string" : "the string " + SchemaText.quote(((Value.Text) j).value());
       case NUMBER:
-        return "the number " + shortNumber(((Value.Number) j).literal());
+        return hidden ? "a number" : "the number " + shortNumber(((Value.Number) j).literal());
       case ARRAY:
         return "an array";
       case RECORD:

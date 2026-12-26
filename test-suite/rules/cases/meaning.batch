@@ -488,7 +488,6 @@ type T = closed < T String >
   where T(s): same(len(s), 1) otherwise "m1", same(s, "a") otherwise "m2"
   ok  T("a")
   bad T("b")
-=== cases
 === expected
 00044 load err rule-invalid
 
@@ -1000,14 +999,23 @@ type T = closed < T String | U String String >
 === expected
 00090 load err rule-invalid
 
-=== rules a name for an argument of another type
+=== rules a name for an array: its length can be taken
 type T = closed < T String | U (Array String) >
   by "test"
-  where U(x): 1 == 1
+  where U(x): len(x) in 1..2
   ok  T("a")
-  bad T("b")
+  bad U([])
+=== cases
+=T 55285b2261225d29 U(["a"])
+=T 55285b5d29 U([])
+=T 55285b2261222c202262222c202263225d29 U(["a", "b", "c"])
+=T 55285b2261222c202262225d29 U(["a", "b"])
 === expected
-00091 load err rule-invalid
+00091 load ok
+00091 0 ok
+00091 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+00091 2 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+00091 3 ok
 
 === rules _ skips an argument of any type
 type T = closed < T String | U (Array String) String >
@@ -1183,3 +1191,688 @@ T 62 "b"
 00107 load ok
 00107 0 ok
 00107 1 no 6d
+
+=== rules a name for a record: only the length of an array or a map can be taken
+type T = closed < T String | U { a: Int } >
+  by "test"
+  where U(x): 1 == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00108 load err rule-invalid
+
+=== rules 1.0 and 1 in one clause: each literal has the kind it is written in
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 otherwise "d", len(s) > 1 otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00109 load ok
+00109 0 ok
+00109 1 no 73
+00109 2 no 64
+00109 3 no 64
+
+=== rules ... in the other order
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) > 1 otherwise "s", d > 1.0 otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00110 load ok
+00110 0 ok
+00110 1 no 73
+00110 2 no 64
+00110 3 no 64
+
+=== rules ... in one condition
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 and len(s) > 1 otherwise "m"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00111 load ok
+00111 0 ok
+00111 1 no 6d
+00111 2 no 6d
+00111 3 no 6d
+
+=== rules ... a fraction beside arithmetic with the same number
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d > 1.0 otherwise "d", len(s) + 1 > 2 otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 5428226162222c20312e3529 T("ab", 1.5)
+=T 54282261222c20312e3529 T("a", 1.5)
+=T 5428226162222c20312e3029 T("ab", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=== expected
+00112 load ok
+00112 0 ok
+00112 1 no 73
+00112 2 no 64
+00112 3 no 64
+
+=== rules ... a 1.0 where an integer belongs, after a 1
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) > 1 otherwise "s", len(s) > 1.0
+  ok  T("abc", 2)
+  bad T("", 0)
+=== expected
+00113 load err rule-invalid
+
+=== rules the sets {1.0} and {1} in one clause
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d in {1.0} otherwise "d", len(s) in {1} otherwise "s"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=== expected
+00114 load ok
+00114 0 ok
+00114 1 ok
+00114 2 no 73
+00114 3 no 64
+
+=== rules ... in the other order
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) in {1} otherwise "s", d in {1.0} otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=== expected
+00115 load ok
+00115 0 ok
+00115 1 ok
+00115 2 no 73
+00115 3 no 64
+
+=== rules ... in two types of a file
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d in {1.0} otherwise "d"
+  ok  T("abc", 2)
+  bad T("", 0)
+type U = closed < U String >
+  by "test"
+  where U(s): len(s) in {1} otherwise "s"
+  ok  U("a")
+  bad U("")
+=== cases
+=T 54282261222c203129 T("a", 1)
+=T 54282261222c20312e3029 T("a", 1.0)
+=T 5428226162222c203129 T("ab", 1)
+=T 54282261222c203229 T("a", 2)
+=U 552822612229 U("a")
+=U 55282261622229 U("ab")
+=== expected
+00116 load ok
+00116 0 ok
+00116 1 ok
+00116 2 ok
+00116 3 no 64
+00116 4 ok
+00116 5 no 73
+
+=== rules ... {1.0} for a length
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): len(s) in {1.0}
+  ok  T("abc", 2)
+  bad T("", 0)
+=== expected
+00117 load err rule-invalid
+
+=== rules a literal's spelling doesn't matter: 1000, 1_000 and 1000.0
+type T = closed < T String Decimal >
+  by "test"
+  where T(s, d): d >= 1000 otherwise "a", d <= 1_000 otherwise "b", d == 1000.0 otherwise "c"
+  ok  T("abc", 2)
+  bad T("", 0)
+=== cases
+=T 542822222c2031653329 T("", 1e3)
+=T 542822222c203939392e3929 T("", 999.9)
+=T 542822222c20313030302e3129 T("", 1000.1)
+=== expected
+00118 load ok
+00118 0 ok
+00118 1 no 61
+00118 2 no 62
+
+=== rules a rule on a Stream
+type T = Stream (closed < T String >)
+  by "test"
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00119 load err rule-invalid
+
+=== rules a nested binder into a Maybe
+type T = closed < T (Maybe String) >
+  by "test"
+  where T(Some(s)): s is "a"
+  ok  T(Some("a"))
+  bad T(None)
+=== expected
+00120 load err rule-invalid
+
+=== rules a pattern describes the whole text, not a part of it
+type T = closed < T String >
+  by "test"
+  where T(s): s is "b" digit* otherwise "m"
+  ok  T("b1")
+  bad T("a")
+=== cases
+T 6231  "b1"
+T 616231  "ab1"
+T 623161  "b1a"
+T 62310a  "b1\n"
+T 62  "b"
+=== expected
+00121 load ok
+00121 0 ok
+00121 1 no 6d
+00121 2 no 6d
+00121 3 no 6d
+00121 4 ok
+
+=== rules p?, p*n, p*n.., p* and p*n..m: their texts
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"? "b"*2 "c"*1.. "d"* "e"*1..2 otherwise "m"
+  ok  T("bbce")
+  bad T("")
+=== cases
+T 62626365  "bbce"
+T 616262636364646565  "abbccddee"
+T 616162626365  "aabbce"
+T 626365  "bce"
+T 6262626365  "bbbce"
+T 62626465  "bbde"
+T 62626364  "bbcd"
+T 626263656565  "bbceee"
+=== expected
+00122 load ok
+00122 0 ok
+00122 1 ok
+00122 2 no 6d
+00122 3 no 6d
+00122 4 no 6d
+00122 5 no 6d
+00122 6 no 6d
+00122 7 no 6d
+
+=== rules a character range of ASCII characters that are no letters or digits
+type T = closed < T String >
+  by "test"
+  where T(s): s is "!".."/"
+  ok  T("a")
+  bad T("b")
+=== expected
+00123 load err rule-invalid
+
+=== rules a character range with an end of two characters
+type T = closed < T String >
+  by "test"
+  where T(s): s is "ab".."c"
+  ok  T("a")
+  bad T("b")
+=== expected
+00124 load err rule-invalid
+
+=== rules a pattern as an item of a character set
+pattern p = "a"
+chars c = p
+type T = closed < T String >
+  by "test"
+  where T(s): s is c
+  ok  T("a")
+  bad T("b")
+=== expected
+00125 load err rule-invalid
+
+=== rules items of a character set may overlap: it is one position
+chars c = digit | "5" | "0".."3" | alnum
+type T = closed < T String >
+  by "test"
+  where T(s): s is c* otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 3561  "5a"
+T 355f  "5_"
+=== expected
+00126 load ok
+00126 0 ok
+00126 1 no 6d
+
+=== rules a character set defined twice
+chars c = "a"
+chars c = "b"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00127 load err rule-invalid
+
+=== rules a capture range end with a fraction
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..1.5}
+  ok  T("a")
+  bad T("b")
+=== expected
+00128 load err rule-invalid
+
+=== rules a capture range end beyond 64 bits
+type T = closed < T String >
+  by "test"
+  where T(s): s is {d: digit in 0..9223372036854775807 + 1}
+  ok  T("a")
+  bad T("b")
+=== expected
+00129 load err rule-invalid
+
+=== rules a capture in an alternative may be absent, used bare
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a"} | "b", len(x) == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00130 load err rule-invalid
+
+=== rules a capture in a group in an option may be absent, used bare
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({x: "a"} "b")?, x == "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00131 load err rule-invalid
+
+=== rules a capture around an alternative is always present
+type T = closed < T String >
+  by "test"
+  where T(s): s is {x: "a" | "b"} otherwise "m", x == "a" otherwise "m2"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61  "a"
+T 62  "b"
+=== expected
+00132 load ok
+00132 0 ok
+00132 1 no 6d32
+
+=== rules a capture's text, empty or absent
+type T = closed < T String >
+  by "test"
+  where T(s): s is ({x: digit*} "-")? {y: lower*} otherwise "m", (x ?? "none") != "12" otherwise "x", y != "ab" otherwise "y", has(x) or y != "c" otherwise "has"
+  ok  T("3-c")
+  bad T("ab")
+=== cases
+T 332d63  "3-c"
+T 31322d6162  "12-ab"
+T 2d6162  "-ab"
+T 6162  "ab"
+T 2d63  "-c"
+T 63  "c"
+T 313263  "12c"
+=== expected
+00133 load ok
+00133 0 ok
+00133 1 no 78
+00133 2 no 79
+00133 3 no 79
+00133 4 ok
+00133 5 no 686173
+00133 6 no 6d
+
+=== rules a string as the default of an integer capture
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9}?, (n ?? "1") == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00134 load err rule-invalid
+
+=== rules a number as the default of a text capture
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "a"}?, (c ?? 1) == "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00135 load err rule-invalid
+
+=== rules - before a number literal is a negative literal, a blank between them too
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * - 5 == -5 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61  "a"
+T
+=== expected
+00136 load ok
+00136 0 ok
+00136 1 no 6d
+
+=== rules -(5) is a unary minus, no literal
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * -(5) < 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00137 load err rule-invalid
+
+=== rules - -5 is a unary minus, no literal
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) * - -5 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00138 load err rule-invalid
+
+=== rules div by an expression
+type T = closed < T String >
+  by "test"
+  where T(s): 10 div len(s) > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00139 load err rule-invalid
+
+=== rules an if with branches of two kinds
+type T = closed < T String >
+  by "test"
+  where T(s): if len(s) > 0 then 1 else 1 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00140 load err rule-invalid
+
+=== rules a text looked up in a set of numbers
+type T = closed < T String >
+  by "test"
+  where T(s): s in {1, 2}
+  ok  T("a")
+  bad T("b")
+=== expected
+00141 load err rule-invalid
+
+=== rules len of an integer
+type T = closed < T Int32 >
+  by "test"
+  where T(n): len(n) > 0
+  ok  T(1)
+  bad T(2)
+=== expected
+00142 load err rule-invalid
+
+=== rules two byte strings compared
+type T = closed < T Bytes Bytes >
+  by "test"
+  where T(a, b): a == b
+  ok  T(x"", x"")
+  bad T(x"", x"00")
+=== expected
+00143 load err rule-invalid
+
+=== rules a function with two parameters of one name
+fn f(x, x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): f(1, len(s)) == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00144 load err rule-invalid
+
+=== rules a parameter is no literal of *
+fn f(x, k) = x * k
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s), 3) == 3
+  ok  T("a")
+  bad T("b")
+=== expected
+00145 load err rule-invalid
+
+=== rules a function calling itself
+fn f(x) = f(x)
+type T = closed < T String >
+  by "test"
+  where T(s): f(len(s)) == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00146 load err rule-invalid
+
+=== rules g + 1 for an Int64 may leave 64 bits
+type T = closed < T Int64 >
+  by "test"
+  where T(g): g + 1 > 0
+  ok  T(1)
+  bad T(0)
+=== expected
+00147 load err rule-invalid
+
+=== rules -g for an Int64 may leave 64 bits
+type T = closed < T Int64 >
+  by "test"
+  where T(g): -g > 0
+  ok  T(1)
+  bad T(0)
+=== expected
+00148 load err rule-invalid
+
+=== rules g * 1 for an Int64 stays in them
+type T = closed < T Int64 >
+  by "test"
+  where T(g): g * 1 > 0 otherwise "m"
+  ok  T(1)
+  bad T(0)
+=== cases
+=T 54283932323333373230333638353437373538303729  T(9223372036854775807)
+=T 54282d3932323333373230333638353437373538303829  T(-9223372036854775808)
+=== expected
+00149 load ok
+00149 0 ok
+00149 1 no 6d
+
+=== rules an integer capture's interval is its range: 9 * 1024819115206086200 fits
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9} otherwise "m", n * 1024819115206086200 > 0 otherwise "m2"
+  ok  T("1")
+  bad T("0")
+=== cases
+T 39  "9"
+T 30  "0"
+=== expected
+00150 load ok
+00150 0 ok
+00150 1 no 6d32
+
+=== rules ... 9 * 1024819115206086201 does not
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9}, n * 1024819115206086201 > 0
+  ok  T("1")
+  bad T("0")
+=== expected
+00151 load err rule-invalid
+
+=== rules an if's interval holds both branches, whatever the condition
+type T = closed < T String >
+  by "test"
+  where T(s): (if 1 > 0 then 0 else 9223372036854775807) + 1 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00152 load err rule-invalid
+
+=== rules the interval of ?? holds the default
+type T = closed < T String >
+  by "test"
+  where T(s): s is {n: digit in 0..9}?, (n ?? 9223372036854775807) + 1 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00153 load err rule-invalid
+
+=== rules arithmetic on an Int
+type T = closed < T Int >
+  by "test"
+  where T(n): n + 1 > 0
+  ok  T(1)
+  bad T(-1)
+=== expected
+00154 load err rule-invalid
+
+=== rules an Int compared with a UInt64
+type T = closed < T Int UInt64 >
+  by "test"
+  where T(a, b): a == b
+  ok  T(1, 1)
+  bad T(1, 2)
+=== expected
+00155 load err rule-invalid
+
+=== rules a Float32 compared with a literal beyond 2^24
+type T = closed < T Float32 >
+  by "test"
+  where T(x): x <= 16777217
+  ok  T(1)
+  bad T(2)
+=== expected
+00156 load err rule-invalid
+
+=== rules a range of a Float64 with an end beyond 2^53
+type T = closed < T Float64 >
+  by "test"
+  where T(x): x in 0..9007199254740993
+  ok  T(1)
+  bad T(-1)
+=== expected
+00157 load err rule-invalid
+
+=== rules literals of any size for a UInt64, an Int and a Decimal
+type T = closed < T UInt64 Int Decimal >
+  by "test"
+  where T(u, i, d): 
+    u < 18446744073709551615 otherwise "u",
+    i in -99999999999999999999..99999999999999999999 otherwise "i",
+    not (d in {123456789012345678901234567890, 5}) otherwise "d"
+  ok  T(0, 0, 0)
+  bad T(0, 0, 5)
+=== cases
+=T 542831383434363734343037333730393535313631342c2039393939393939393939393939393939393939392c203129  T(18446744073709551614, 99999999999999999999, 1)
+=T 542831383434363734343037333730393535313631352c20302c203029  T(18446744073709551615, 0, 0)
+=T 5428302c203130303030303030303030303030303030303030302c203029  T(0, 100000000000000000000, 0)
+=T 5428302c202d3130303030303030303030303030303030303030302c203029  T(0, -100000000000000000000, 0)
+=T 5428302c20302c203132333435363738393031323334353637383930313233343536373839302e3029  T(0, 0, 123456789012345678901234567890.0)
+=T 5428302c20302c2031323334353637383930313233343536373839303132333435363738393129  T(0, 0, 123456789012345678901234567891)
+=== expected
+00158 load ok
+00158 0 ok
+00158 1 no 75
+00158 2 no 69
+00158 3 no 69
+00158 4 no 64
+00158 5 ok
+
+=== rules fractions compared with a Decimal: a comparison, a range and a set (rules.md §6.6)
+type T = closed < T Decimal Decimal >
+  by "test"
+  where T(a, b): 
+    a >= -273.15 otherwise "a",
+    b in 0..0.25 otherwise "range",
+    b in {0.05, 0.250, 0} otherwise "set"
+  ok  T(0, 0.05)
+  bad T(0, 0.1)
+=== cases
+=T 54282d3237332e31352c20302e323529  T(-273.15, 0.25)
+=T 54282d3237332e313530303030312c203029  T(-273.1500001, 0)
+=T 5428302c20302e32353030303029  T(0, 0.250000)
+=T 5428302c20302e3235303030303129  T(0, 0.2500001)
+=T 5428302c20302e3129  T(0, 0.1)
+=T 5428302c2035652d3229  T(0, 5e-2)
+=T 5428302c202d302e3029  T(0, -0.0)
+=== expected
+00159 load ok
+00159 0 ok
+00159 1 no 61
+00159 2 ok
+00159 3 no 72616e6765
+00159 4 no 736574
+00159 5 ok
+00159 6 ok
+
+=== rules a fraction compared with a Float64
+type T = closed < T Float64 >
+  by "test"
+  where T(x): x > 0.5
+  ok  T(1)
+  bad T(0)
+=== expected
+00160 load err rule-invalid
+
+=== rules a fraction in arithmetic
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) + 0.5 > 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00161 load err rule-invalid
+
+=== rules a fraction as a function's argument
+fn over(a, b) = a > b
+type T = closed < T Decimal >
+  by "test"
+  where T(d): over(d, 0.5)
+  ok  T(1)
+  bad T(0)
+=== expected
+00162 load err rule-invalid

@@ -5,15 +5,13 @@
    is `schema-syntax`.
 
    Nesting recurses once per level as written, and stops with
-   `rule-too-large` past [max_depth] levels (§7.7); operator chains, sequences
+   `rule-too-large` past [max_depth] levels (§7.6); operator chains, sequences
    and alternatives are read in loops. *)
 
 open Rule_ast
 module P = Parser
 
-(* The deepest text read (§7.7): at least 2000 levels, counted as §7.5
-   counts them before inlining. *)
-let max_depth = 2000
+let max_depth = 128
 
 let syntax st msg = P.fail st "schema-syntax" msg
 let pos (st : P.st) = (st.line, st.col)
@@ -49,7 +47,7 @@ let expect_word st w =
 
 let deeper st depth =
   if depth + 1 > max_depth then
-    P.fail st "rule-too-large" (Printf.sprintf "text nested deeper than %d levels" max_depth);
+    P.fail st "rule-too-large" (Printf.sprintf "nested deeper than %d levels" max_depth);
   depth + 1
 
 (* A name (§3.1): not `_`, a word, `import` or a built-in character set. *)
@@ -63,43 +61,42 @@ let name st =
 (* A basic string at its quote: its code points (never a block string, §3.2). *)
 let str st =
   if not (at st '"') then syntax st ("expected a string, found " ^ P.describe st);
-  fst (P.basic_string st)
+  P.basic_string st
 
-(* A number (§3.2): 0, or 1-9 and digits with single `_` between digits, not
-   followed by a digit, `_` or a `.` that doesn't start `..`. *)
-let nat st : lit =
+(* A number (§3.2): 0, or 1-9 and digits with single `_` between digits, and
+   for a literal ([fraction]) optionally `.` and more digits; not followed by
+   a digit, `_` or a `.` that doesn't start `..`. *)
+let nat ?(fraction = false) st : lit =
   if P.eof st || not (is_digit (P.peek st)) then syntax st ("expected a number, found " ^ P.describe st);
   let l0 = st.P.line and c0 = st.P.col and p0 = st.P.pos in
-  let b = Buffer.create 8 in
-  if P.peek st = '0' then (Buffer.add_char b '0'; P.adv1 st)
-  else begin
-    let continue = ref true in
-    while !continue do
-      if at st '_' && (let c = byte st 1 in c >= 48 && c <= 57) then P.adv1 st;
-      if (not (P.eof st)) && is_digit (P.peek st) then (Buffer.add_char b (P.peek st); P.adv1 st) else continue := false
-    done
-  end;
+  let digit k = let c = byte st k in c >= 48 && c <= 57 in
+  let digits () =
+    let b = Buffer.create 8 in
+    let rec go () =
+      if at st '_' && digit 1 then P.adv1 st;
+      if digit 0 then (Buffer.add_char b (P.peek st); P.adv1 st; go ())
+    in
+    go ();
+    Buffer.contents b
+  in
+  let whole = if P.peek st = '0' then (P.adv1 st; "0") else digits () in
+  let part = if fraction && at st '.' && digit 1 then (P.adv1 st; Some (digits ())) else None in
   (* at most 1000 characters, its `_` counted, as a core number literal (§3.2) *)
   if st.P.pos - p0 > 1000 then Error.raise_at "number-too-long" l0 c0 "a number longer than 1000 characters";
   if (not (P.eof st)) && (is_digit (P.peek st) || P.peek st = '_' || (P.peek st = '.' && byte st 1 <> 46)) then
     syntax st ("a number can't be followed by " ^ P.describe st);
-  let digits = Buffer.contents b in
-  let value =
-    if String.length digits > 19 then None
-    else match Int64.of_string_opt digits with Some v when v >= 0L -> Some v | _ -> None
-  in
-  { digits; value }
+  { digits = whole; fraction = part }
 
-let count_of (l : lit) =
-  match l.value with Some v when Int64.compare v (Int64.of_int count_cap) < 0 -> Int64.to_int v | _ -> count_cap
+let number st = nat ~fraction:true st
+let count_of (l : lit) = if String.length l.digits > 12 then count_cap else int_of_string l.digits
 
 (* ── expressions (§3.3) ── *)
 
 (* A literal of a set or after `??`: "-"? nat | basic_string, no blank after the minus. *)
 let literal st =
   if at st '"' then LStr (str st)
-  else if at st '-' then (P.adv1 st; LNum (true, nat st))
-  else LNum (false, nat st)
+  else if at st '-' then (P.adv1 st; LNum (true, number st))
+  else LNum (false, number st)
 
 let rec expr st depth : expr =
   let p = pos st in
@@ -247,12 +244,12 @@ and unary st depth : expr =
       P.adv1 st;
       ws st;
       if (not (P.eof st)) && is_digit (P.peek st) then
-        (* a negative literal: no level (§7.5) *)
-        { e = ENeg { e = ENum (nat st); epos = pos st }; epos = p }
+        (* a negative literal: no level (§7.6) *)
+        { e = ENeg { e = ENum (number st); epos = p }; epos = p }
       else
         let depth = deeper st depth in
         { e = ENeg (unary st depth); epos = p }
-  | '0' .. '9' -> { e = ENum (nat st); epos = p }
+  | '0' .. '9' -> { e = ENum (number st); epos = p }
   | '"' -> { e = EStr (str st); epos = p }
   | '(' ->
       let depth = deeper st depth in
@@ -486,13 +483,12 @@ let rec binder st depth : binder =
   let save = (st.P.pos, st.line, st.col) in
   ws st;
   if at st '(' then begin
-    let depth = deeper st depth in
     P.adv1 st;
     ws st;
     let rec go acc =
       let s =
         if at st '_' && not (P.is_ident_char (Char.chr (max 0 (byte st 1)))) then (let q = pos st in P.adv1 st; SSkip q)
-        else if (not (P.eof st)) && is_upper (P.peek st) then SBind (binder st depth)
+        else if (not (P.eof st)) && is_upper (P.peek st) then SBind (binder st (deeper st depth))
         else let n, q = name st in SName (n, q)
       in
       ws st;
@@ -507,9 +503,10 @@ let rec binder st depth : binder =
     { btag = t; bpos = p; subs = None }
   end
 
-(* Codes an example keeps (§8.1): those of comments, blanks and strings. *)
+(* Codes an example keeps (§8.1): those of comments, blanks, strings and
+   limits. *)
 let kept_codes =
-  [ "unterminated-string"; "string-line-break"; "control-character"; "bidi-control"; "invalid-escape";
+  [ "number-too-long"; "exponent-too-large"; "nesting-too-deep"; "unterminated-string"; "string-line-break"; "control-character"; "bidi-control"; "invalid-escape";
     "invalid-unicode-escape"; "unterminated-comment"; "stray-slash"; "lone-carriage-return";
     "unterminated-block-string"; "block-string-opening"; "block-string-closing"; "block-string-indent" ]
 

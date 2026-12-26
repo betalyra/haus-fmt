@@ -1,7 +1,7 @@
 //! The schema conformance suite (test-suite/schema, spec §15), run on the
 //! code haus-fmt-build generates for its schemas (see build.rs).
 //!
-//! Each case is `Ok { type, input, output? }` or `Err { type, input, code, path }`.
+//! Each case is `Ok { type, input, output? }` or `Err { type, input, code, path, hides? }`.
 //! Ok: decoding `input` with `type` succeeds, and encoding the result gives a
 //! value equal to `output` (or `input`). Err: decoding fails with the error
 //! code `code` (spec §17) at the place `path` (spec §15, compared as text). Every case runs on each schema twice: as written,
@@ -10,6 +10,11 @@
 //! `invalid/*.schema.haus` must be rejected by haus-fmt-build (spec §14),
 //! with the code in `invalid/NAME.error`.
 
+// The suite has types nested 300 deep, more than rustc follows by default.
+#![recursion_limit = "1024"]
+
+// `Unused` of compiled.schema.haus has no instance: made by itself it would be too many `Secret`s.
+#[allow(dead_code)]
 mod suite {
     include!(concat!(env!("OUT_DIR"), "/schema_suite.rs"));
 }
@@ -31,6 +36,9 @@ struct Case {
     /// For an `Ok`, the places of its secrets: encoding without revealing
     /// secrets fails with `cannot-encode` at one of them (spec §15).
     secrets: Vec<String>,
+    /// For an `Err`, texts that no part of the error may show: a secret, or
+    /// a raw control character.
+    hides: Vec<String>,
 }
 
 impl Case {
@@ -58,6 +66,10 @@ impl Case {
                     Some(Value::String(path)) => path.to_string(),
                     _ if ok => String::new(),
                     _ => return Err(format!("an Err case without a path: {}", canonical(v))),
+                },
+                hides: match fields.get("hides") {
+                    Some(Value::Array(texts)) => texts.iter().filter_map(|t| t.as_str()).map(str::to_owned).collect(),
+                    _ => vec![],
                 },
                 secrets: match fields.get("secrets") {
                     Some(Value::Array(places)) => places.iter().filter_map(|p| p.as_str()).map(str::to_owned).collect(),
@@ -102,12 +114,19 @@ impl Case {
             (false, Err(e)) if e.code.as_str() != self.code => {
                 Some(format!("fails with {} ({e}), expected {}", e.code, self.code))
             }
-            (false, Err(e)) if e.place() != self.path => {
-                Some(format!("fails at {} ({e}), expected {}", e.place(), self.path))
+            (false, Err(e)) if e.whole_place() != self.path => {
+                Some(format!("fails at {} ({e}), expected {}", e.whole_place(), self.path))
             }
-            (false, Err(_)) => None,
+            (false, Err(e)) => shown(&e, &self.hides),
         }
     }
+}
+
+/// What of `hides` a part of the error shows: its message, what it found, its hint or its place.
+fn shown(e: &haus::DecodeError, hides: &[String]) -> Option<String> {
+    let parts = [e.to_string(), e.found().unwrap_or_default().to_owned(), e.hint().to_owned(), e.place()];
+    let shown = hides.iter().find(|h| parts.iter().any(|part| part.contains(h.as_str())))?;
+    Some(format!("{e} shows {shown:?}"))
 }
 
 #[test]

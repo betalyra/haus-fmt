@@ -57,9 +57,10 @@ done
 # haus.Rules (../rule-language-test, `roc test main.roc` there).
 lang=../rule-language-test
 gen roc $lang/ruled.schema.haus --module Ruled --json --out $lang/Ruled.roc
+gen roc $lang/hostile.schema.haus --module Hostile --json --out $lang/Hostile.roc
 gen roc ../../test-suite/rules/schemas/geo.schema.haus --module Geo --json --out $lang/Geo.roc
 gen roc ../../test-suite/rules/schemas/std-time.schema.haus --module StdTime --out $lang/StdTime.roc
-for f in $lang/Ruled.roc $lang/Geo.roc $lang/StdTime.roc; do
+for f in $lang/Ruled.roc $lang/Hostile.roc $lang/Geo.roc $lang/StdTime.roc; do
   roc fmt "$f" >/dev/null
 done
 

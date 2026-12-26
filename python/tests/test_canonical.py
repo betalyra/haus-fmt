@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import subprocess
 import sys
+import tracemalloc
 from collections.abc import Callable
 from functools import cmp_to_key
+from types import MappingProxyType
 from typing import cast
+from uuid import UUID
 
 import pytest
 
 import haus
 from haus import Array, Bytes, HausEncodeError, Limits, Number, Record, String, Value, Variant
 from haus._value import array_unchecked, record_unchecked, string_unchecked, variant_unchecked
-from haus.schema import compile_schema
+from haus.schema import Secret, Some, Tagged, Unknown, compile_schema
 
 
 def c(text: str) -> str:
@@ -312,19 +316,83 @@ def test_a_value_built_in_code_is_at_most_256_deep(wrap: Callable[[Value], Value
     assert Array(()) == haus.parse("[]") and Record({}) == haus.parse("{}")
 
 
-@pytest.mark.parametrize(
-    ("build", "code"),
-    [
-        (lambda: String("x" * (16 * 1024 * 1024 + 1)), "string-too-long"),
-        (lambda: Bytes(bytes(8 * 1024 * 1024 + 1)), "string-too-long"),
-        (lambda: Record({"k" * (16 * 1024 * 1024 + 1): Number("1")}), "key-too-long"),
-        (lambda: Variant("T" * (16 * 1024 * 1024 + 1)), "tag-too-long"),
-    ],
-)
-def test_a_constructor_applies_the_default_string_limit(build: Callable[[], Value], code: str) -> None:
+MANY = haus.DEFAULT_LIMITS.max_text_length
+
+
+OF_LENGTH: list[Callable[[int], Value]] = [
+    lambda n: String("x" * (n - 2)),
+    lambda n: String("\u2028" * (n // 8 - 1) + "x" * 6),  # written `\u{2028}`
+    lambda n: Bytes(bytes(n // 2 - 2)),
+    lambda n: Record({"k" * (n - 4): Number("1")}),
+    lambda n: Record({"K" * (n - 6): Number("1")}),  # quoted
+    lambda n: Variant("T" * n),
+    lambda n: Array((String("x" * (n - 4)),)),
+    lambda n: Variant("T", (String("x" * (n - 5)),)),
+    lambda n: Variant("T", (Record({"a": String("x" * (n - 7))}),)),
+]
+
+
+@pytest.mark.parametrize("build", OF_LENGTH)
+def test_a_value_built_in_code_is_measured_as_it_is_written(build: Callable[[int], Value]) -> None:
+    """Spec §7.2: its length is that of its canonical form plus 2, for the comma and the line break after it."""
+    assert MANY - 10 < len(haus.canonical(build(MANY - 2))) <= MANY - 2
     with pytest.raises(HausEncodeError) as e:
-        build()
-    assert (e.value.code, e.value.path) == (code, ())
+        build(MANY + 6)
+    assert (e.value.code, e.value.path) == ("text-too-long", ())
+
+
+def test_constructors_take_other_limits() -> None:
+    """Spec §7.2: a program can build values for readers with other limits; parts keep those they were built with."""
+    ten = Limits(max_text_length=10)
+    assert haus.canonical(Array((Number("1"), Number("2")), limits=Limits(max_text_length=7))) == "[1,2]"
+    for build in (
+        lambda: Array((Number("1"), Number("2")), limits=Limits(max_text_length=6)),
+        lambda: Number("123456789", limits=ten),
+        lambda: String("1234567", limits=ten),
+        lambda: Bytes(b"123", limits=ten),
+        lambda: Record({"abcd": Number("12")}, limits=ten),
+        lambda: Record([("abcd", Number("12"))], limits=ten),
+        lambda: Variant("Abcdefghi", limits=ten),
+        lambda: Variant("Abc", (Number("1234"),), limits=ten),
+    ):
+        with pytest.raises(HausEncodeError) as e:
+            build()
+        assert e.value.code == "text-too-long"
+    big = String("x" * MANY, limits=Limits(max_text_length=2 * MANY))
+    with pytest.raises(HausEncodeError):
+        Array((big,))
+    assert len(haus.canonical(Array((big,), limits=Limits(max_text_length=2 * MANY)))) == MANY + 4
+    assert Number("1e9000", limits=Limits(max_exponent=9000)).text == "1e9000"
+    assert Number("9" * 1001, limits=Limits(max_number_length=1001)).text == "9" * 1001
+    assert Array((Array(()),), limits=Limits(max_depth=2)) and Array((), limits=Limits(max_depth=1))
+    with pytest.raises(HausEncodeError, match="nested deeper than the limit of 1"):
+        Array((Array(()),), limits=Limits(max_depth=1))
+
+
+def test_a_hex_number_is_refused_by_its_digits() -> None:
+    """Spec §11: before it is converted, where its decimal form is certain to be over the limit."""
+    for text in ("0x" + "f" * (1 << 24), "-0b" + "1" * (1 << 24), "0x" + "f" * 832, "0b1" + "0" * 3322):
+        with pytest.raises(HausEncodeError) as e:
+            Number(text)
+        assert e.value.code == "number-too-long"
+    assert Number("0x" + "0" * 5000 + "ff").text == "255"
+    assert len(Number("0x" + "1" * 830).text) == 999
+
+
+def test_a_parsed_value_is_measured_when_it_becomes_a_part() -> None:
+    """Spec §7.2: with its length as it is written, which can be more than its text had, or less."""
+    parsed = haus.parse('{ a : 0xFF, "b" : [T {}, "\u2028", U( 1 , 2 )], "c d": {} }')
+    text = haus.canonical(parsed)
+    whole = Array((parsed, parsed), limits=Limits(max_text_length=2 * len(text) + 5))
+    assert haus.canonical(whole) == f"[{text},{text}]"
+    with pytest.raises(HausEncodeError) as e:
+        Array((parsed, parsed), limits=Limits(max_text_length=2 * len(text) + 4))
+    assert e.value.code == "text-too-long"
+    deep_ = haus.parse("[" * 300 + "]" * 300, limits=Limits(max_depth=512))
+    with pytest.raises(HausEncodeError) as e:
+        Array((deep_,), limits=Limits(max_depth=300))
+    assert e.value.code == "nesting-too-deep"
+    assert Array((deep_,), limits=Limits(max_depth=301)) is not None
 
 
 def test_writers_apply_no_limits() -> None:
@@ -343,7 +411,7 @@ def test_writers_apply_no_limits() -> None:
 
 
 def shared(levels: int) -> Value:
-    """An array holding the same array twice, `levels` deep: small in memory, 2**(levels + 1) - 1 values written."""
+    """An array holding the same array twice, `levels` deep: small in memory, 5 * 2**levels - 3 characters written."""
     v: Value = Array(())
     for _ in range(levels):
         v = Array((v, v))
@@ -416,6 +484,7 @@ import haus
 from haus import Number
 from haus._value import array_unchecked as array, variant_unchecked as variant
 
+LIMIT = sys.getrecursionlimit()
 MAX = haus.Limits(max_depth=haus.MAX_SUPPORTED_DEPTH)
 done = []
 
@@ -423,7 +492,7 @@ def run():
     text = "[" * 512 + "]" * 512
     haus.stringify(haus.parse(text, limits=MAX))
     haus.format(text, limits=MAX)
-    try:  # read by recursive descent, which raises the recursion limit
+    try:  # read by recursive descent
         haus.parse("[" * 511 + "x" + "]" * 511, limits=MAX)
     except haus.HausSyntaxError:
         pass
@@ -440,14 +509,14 @@ threading.stack_size(512 * 1024)
 t = threading.Thread(target=run)
 t.start()
 t.join()
-assert done and done[0] > 1000, done
+assert done == [LIMIT], done
 """
 
 
 def test_the_supported_depth_on_a_small_stack() -> None:
     """Spec §7: the parser, the writers, the formatter and the JSON mappings at the maximum depth, and `==`, `hash`
-    and `repr` of a deep value built in code, on a thread with a 512 KiB stack, after the recursion limit was raised
-    for the maximum depth. In a process of its own: a stack overflow kills it."""
+    and `repr` of a deep value built in code, on a thread with a 512 KiB stack and with Python's own recursion limit,
+    which haus leaves alone. In a process of its own: a stack overflow kills it."""
     run = subprocess.run([sys.executable, "-c", SMALL_STACK], capture_output=True, text=True, timeout=300)
     assert run.returncode == 0, run.stderr[-2000:]
 
@@ -458,17 +527,12 @@ def node_error(f: Callable[[], object]) -> tuple[str, tuple[str | int, ...]]:
     return e.value.code, e.value.path
 
 
-def test_the_node_limit_counts_each_place_a_shared_part_is_in() -> None:
-    """Spec §7, "Size": a constructor refuses a container written as more than 64 Mi values (`too-many-nodes`)."""
+def test_the_text_limit_counts_each_place_a_shared_part_is_in() -> None:
+    """Spec §7.2: x0 = [] and x(n+1) = [xn, xn] is refused at x22, the first that is longer than 16 Mi characters."""
     assert haus.canonical(shared(2)) == "[[[],[]],[[],[]]]"
-    biggest = shared(25)  # 2**26 - 1 values written: built, as it is within the limit
-    with pytest.raises(HausEncodeError) as e:
-        Array((biggest, biggest))
-    assert (e.value.code, e.value.path) == ("too-many-nodes", ())
-    with pytest.raises(HausEncodeError) as e:  # a record payload is one value, its field values more
-        Variant("T", (Record({"a": biggest, "b": Number("1")}),))
-    assert e.value.code == "too-many-nodes"
-    assert haus.DEFAULT_LIMITS.max_nodes == 64 * 1024 * 1024
+    biggest = shared(21)  # 5 * 2**21 - 3 characters
+    assert node_error(lambda: Array((biggest, biggest))) == ("text-too-long", ())
+    assert node_error(lambda: Variant("T", (Record({"a": biggest, "b": biggest}),))) == ("text-too-long", ())
 
 
 def changed_value() -> Value:
@@ -492,12 +556,121 @@ def test_a_value_changed_after_it_was_built_is_value_changed() -> None:
         haus.compare(v, Number("1"))
 
 
-def test_encoders_with_a_schema_have_the_node_limit_too() -> None:
-    t = compile_schema("type T = Any")["T"]
-    assert t.canonical(shared(2), limits=Limits(max_nodes=7)) == "[[[],[]],[[],[]]]"
-    assert node_error(lambda: t.canonical(shared(2), limits=Limits(max_nodes=6))) == ("too-many-nodes", ())
-    items = t.encode_all([shared(1), shared(2)], limits=Limits(max_nodes=6))
-    assert node_error(lambda: list(items)) == ("too-many-nodes", (1,))
+WRITERS: list[Callable[[Value], object]] = [
+    haus.canonical,
+    haus.stringify,
+    lambda v: haus.stringify(v, style="compact"),
+    haus.to_haus_json,
+    lambda v: haus.write(v, io.StringIO()),
+    lambda v: haus.write_canonical(v, io.StringIO()),
+    lambda v: haus.write_haus_json(v, io.StringIO()),
+]
+
+
+@pytest.mark.parametrize("items", [(), (Number("1"),), (String("123"),), (Number("1"), Array(()), Number("2"))])
+def test_a_value_of_another_length_than_it_had_is_value_changed(items: tuple[Value, ...]) -> None:
+    """Spec §11: also a shorter one, in every writer."""
+    v = Array((Number("1"), Number("2")))
+    object.__setattr__(v, "items", items)
+    outer = Array((Variant("T"),))
+    object.__setattr__(outer, "items", (v,))
+    object.__setattr__(outer, "_shape", (2, 7))
+    for value in (v, outer):
+        for write in WRITERS:
+            assert node_error(lambda write=write, value=value: write(value)) == ("value-changed", ())  # type: ignore[misc]
+
+
+def test_a_parsed_value_that_contains_itself_is_value_changed() -> None:
+    v = haus.parse("T([1, 2])")
+    object.__setattr__(v, "args", (v,))
+    for write in WRITERS:
+        assert node_error(lambda write=write: write(v)) == ("value-changed", ())  # type: ignore[misc]
+    assert node_error(lambda: Array((v,))) == ("value-changed", ())
+
+
+@pytest.mark.parametrize("tagged", [False, True])
+def test_a_wide_record_that_contains_itself_takes_little_memory(tagged: bool) -> None:
+    """The canonical form sorts a record's fields: they are held once, not again at each level it goes down."""
+    v = Record({f"k{i}": Number("1") for i in range(20_000)})
+    inner = Variant("T", (v,)) if tagged else v
+    object.__setattr__(v, "fields", MappingProxyType({**v.fields, "a": inner}))
+    tracemalloc.start()
+    try:
+        assert node_error(lambda: haus.canonical(v)) == ("value-changed", ())
+        assert tracemalloc.get_traced_memory()[1] < 30_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_encoders_with_a_schema_have_the_text_limit_too() -> None:
+    """Spec §7.2, §15: counted as the constructors count, at the value given, for the program's objects too."""
+    schema = compile_schema("type T = Any\ntype L = < N | L { l: L, r: L } >\ntype S = { s: Secret L }")
+    text = "[[[],[]],[[],[]]]"
+    enough, short = Limits(max_text_length=len(text) + 2), Limits(max_text_length=len(text) + 1)
+    t = schema["T"]
+    assert t.canonical(shared(2), limits=enough) == text
+    assert t.to_json(shared(2), limits=enough) == text
+    for write in (t.canonical, t.to_json):
+        assert node_error(lambda write=write: write(shared(2), limits=short)) == ("text-too-long", ())  # type: ignore[misc]
+    assert node_error(lambda: list(t.encode_all([shared(1), shared(2)], limits=short))) == ("text-too-long", (1,))
+    tree = Tagged("N")
+    for _ in range(200):  # 2**200 values written
+        tree = Tagged("L", {"l": tree, "r": tree})
+    some = Limits(max_text_length=10_000)
+    for call in (schema["L"].encode, schema["L"].to_json):
+        assert node_error(lambda call=call: call(tree, limits=some)) == ("text-too-long", ())  # type: ignore[misc]
+    # Of the whole value, so at its place also from inside a secret.
+    secret = {"s": Secret(tree)}
+    assert node_error(lambda: schema["S"].encode(secret, limits=some, reveal_secrets=True)) == ("text-too-long", ())
+
+
+SHAPES = compile_schema("""
+    import std/time (Date)
+    import std/uuid (Uuid)
+    type Date2 = { d: Date, u: Uuid }
+    type T = {
+      i: Int, f: Float64, g: Array Float32, d: Decimal, s: String, b: Bytes, y: Bool, "K 1"?: Maybe (Map Int8),
+      v: Array V, a: Any, k: Secret (Secret String), t?: Date2, m: Map Any,
+    }
+    type V = < A | B Int String | C { x?: Int, y: V } | D R >
+    type R = { x?: Int }
+""")
+SHAPED: dict[str, object] = {
+    "i": -12345678901234567890,
+    "f": 1.5e-7,
+    "g": (float("nan"), float("inf"), -0.0, float("-inf")),
+    "d": "1E+05",
+    "s": 'a"\n\u2028é😀',
+    "b": b"\x00\xff",
+    "y": False,
+    "K 1": Some({"a": 1, "B c": 2, "é": 3}),
+    "v": [
+        Tagged("A"),
+        Tagged("B", (1, "x\t")),
+        Tagged("C", {"x": 1, "y": Tagged("A")}),
+        Tagged("D", {}),
+        Unknown(haus.parse('Z({ a: 1 }, [x"00", "\\n"], Y { "b b": T(1) }, {}, [])')),  # type: ignore[arg-type]
+    ],
+    "a": haus.parse('[{}, Tag { a: "b" }, 0xFF]'),
+    "k": Secret(Secret("sk")),
+    "t": {"d": "2026-12-25", "u": UUID("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")},
+    "m": {},
+}
+
+
+def test_an_encoder_counts_the_characters_it_writes() -> None:
+    """Its count is the length of the canonical form, for every type, when writing JSON too."""
+    t = SHAPES["T"]
+    text = t.canonical(SHAPED, reveal_secrets=True)
+    exactly, less = Limits(max_text_length=len(text) + 2), Limits(max_text_length=len(text) + 1)
+    json = t.to_json(SHAPED, reveal_secrets=True)
+    assert t.canonical(SHAPED, limits=exactly, reveal_secrets=True) == text
+    assert t.to_json(SHAPED, limits=exactly, reveal_secrets=True) == json
+    assert node_error(lambda: t.encode(SHAPED, limits=less, reveal_secrets=True)) == ("text-too-long", ())
+    assert node_error(lambda: t.to_json(SHAPED, limits=less, reveal_secrets=True)) == ("text-too-long", ())
+    # The value made is as good as one of the constructors.
+    whole = Array((t.encode(SHAPED, reveal_secrets=True),), limits=Limits(max_text_length=len(text) + 4))
+    assert haus.canonical(whole) == f"[{text}]"
 
 
 def test_the_json_writer_writes_shared_parts_each_time() -> None:

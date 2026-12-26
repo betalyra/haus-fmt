@@ -12,11 +12,8 @@ const Diagnostic = errors.Diagnostic;
 const Error = errors.Error;
 const schema_mod = @import("schema.zig");
 const Schema = schema_mod.Schema;
-const Expr = schema_mod.Expr;
-const Env = schema_mod.Env;
+const Type = schema_mod.Type;
 const Def = schema_mod.Def;
-const RecordType = schema_mod.RecordType;
-const VariantType = schema_mod.VariantType;
 const canonical = @import("canonical.zig");
 const number = @import("number.zig");
 const StreamReader = @import("stream.zig").StreamReader;
@@ -333,6 +330,9 @@ pub fn Codec(comptime T: type) type {
 /// The codecs of an application, by type id (spec §13.4): one per id.
 pub const Codecs = struct {
     map: std.StringHashMapUnmanaged(*const AnyCodec) = .empty,
+    /// The next definition with a codec among those that the whole type of
+    /// a definition names, itself included, for the schemas of `bind`.
+    hops: std.AutoHashMapUnmanaged(*const Def, ?*const Def) = .empty,
 
     pub const InitError = error{ OutOfMemory, DuplicateCodec };
 
@@ -380,11 +380,11 @@ pub const Codecs = struct {
             }
             for (schemas) |s| for (s.defs) |d| {
                 if (!std.mem.eql(u8, d.id, id)) continue;
-                if (d.params.len > 0) return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a generic type, and codecs are for named types without parameters, so it would never run", .{ id, d.name });
+                if (d.params.len > 0) return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a generic type, and codecs are for named types without parameters, so it would never run", .{ id, d.name.text });
                 if (d.stream) {
-                    const item = streamItem(d).?.strip();
-                    const item_name = if (item.kind == .name) item.kind.name.name else "its items";
-                    return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a Stream: set the codec for {s}", .{ id, d.name, item_name });
+                    const item = d.expr.strip().kind.name.args[0].strip();
+                    const item_name = if (item.kind == .name) item.kind.name.name.text else "its items";
+                    return errors.Configuration.fail(conf, "a codec is set for {s}: {s} is a Stream: set the codec for {s}", .{ id, d.name.text, item_name });
                 }
             };
         }
@@ -392,6 +392,37 @@ pub const Codecs = struct {
 
     pub fn deinit(c: *Codecs, gpa: Allocator) void {
         c.map.deinit(gpa);
+        c.hops.deinit(gpa);
+    }
+
+    /// Finds, for each definition of `schemas` whose whole type is another
+    /// name, the ones on its way that have a codec, so that decoding a
+    /// value doesn't follow the names again. (Without it, decoding follows
+    /// them for each value.) `packages.Build.makeCodecs` calls it.
+    pub fn bind(c: *Codecs, gpa: Allocator, schemas: []const *const Schema) Allocator.Error!void {
+        var chain: std.ArrayList(*const Def) = .empty;
+        defer chain.deinit(gpa);
+        for (schemas) |s| for (s.defs) |first| {
+            if (first.params.len > 0) continue;
+            var next: ?*const Def = first;
+            while (next) |d| : (next = d.names) {
+                if (c.hops.contains(d)) break;
+                try chain.append(gpa, d);
+            }
+            var found: ?*const Def = if (next) |d| c.hops.get(d).? else null;
+            while (chain.pop()) |d| {
+                if (c.get(d.id) != null) found = d;
+                try c.hops.put(gpa, d, found);
+            }
+        };
+    }
+
+    /// The next definition with a codec from `d` on.
+    fn hop(c: *const Codecs, d: *const Def) ?*const Def {
+        if (c.hops.get(d)) |found| return found;
+        var next: ?*const Def = d;
+        while (next) |x| : (next = x.names) if (c.get(x.id) != null) return x;
+        return null;
     }
 
     pub fn get(c: *const Codecs, id: []const u8) ?*const AnyCodec {
@@ -589,8 +620,8 @@ pub const Issue = struct {
     /// For the error: its message, and its line and column when it is an
     /// error in the text (0 otherwise). Hints have none.
     message: []const u8 = "",
-    line: u32 = 0,
-    column: u32 = 0,
+    line: u64 = 0,
+    column: u64 = 0,
     /// For `codec-rejected` and `rule-rejected`: the type id
     /// (`Diagnostic.typeId`).
     type_id: []const u8 = "",
@@ -622,12 +653,29 @@ pub const Path = struct {
     /// `$.items[2].price`, `$.m["pt-BR"]` (a key as a canonical string
     /// unless it is an identifier).
     pub fn write(p: *const Path, gpa: Allocator, out: *std.ArrayList(u8)) Allocator.Error!void {
-        if (p.parent) |q| try q.write(gpa, out);
+        return p.writeKeys(gpa, out, null);
+    }
+
+    /// `write` with each key cut at 40 characters, as an issue of a check
+    /// shows it (spec §14, §15).
+    pub fn toShown(p: *const Path, gpa: Allocator) Allocator.Error![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(gpa);
+        try p.writeKeys(gpa, &out, errors.max_quoted);
+        return out.toOwnedSlice(gpa);
+    }
+
+    fn writeKeys(p: *const Path, gpa: Allocator, out: *std.ArrayList(u8), max: ?usize) Allocator.Error!void {
+        if (p.parent) |q| try q.writeKeys(gpa, out, max);
         switch (p.step) {
             .root => try out.append(gpa, '$'),
             .index => |i| try out.print(gpa, "[{d}]", .{i}),
             .key => |k| {
-                if (v.isBareKey(k)) {
+                if (max != null and k.len > max.? and errors.shownWidth(k, max.?) > max.?) {
+                    try out.appendSlice(gpa, "[\"");
+                    try out.print(gpa, "{f}", .{errors.cutKey(k)});
+                    try out.appendSlice(gpa, "\"]");
+                } else if (v.isBareKey(k)) {
                     try out.append(gpa, '.');
                     try out.appendSlice(gpa, k);
                 } else {
@@ -637,6 +685,17 @@ pub const Path = struct {
                 }
             },
         }
+    }
+
+    /// Puts the path into a diagnostic, in `arena` if it is long, its keys
+    /// cut at `max` characters or whole.
+    pub noinline fn setIn(p: *const Path, d: *Diagnostic, arena: Allocator, max: ?usize) void {
+        var buf: [Diagnostic.path_capacity]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&buf, arena);
+        var out: std.ArrayList(u8) = .empty;
+        p.writeKeys(first.allocator(), &out, max) catch return;
+        if (out.items.len <= buf.len) return d.setPath(out.items);
+        d.keepPath(arena.dupe(u8, out.items) catch return d.setPath(out.items));
     }
 
     pub fn toOwned(p: *const Path, gpa: Allocator) Allocator.Error![]u8 {
@@ -737,6 +796,11 @@ fn CtxOf(comptime all_mode: bool) type {
         rules: bool = true,
         /// `DecodeOptions.refuse_secrets`.
         refuse_secrets: bool = false,
+        /// The steps taken so far, and those the values and characters met
+        /// allow (spec §9 item 8, §15 "The cost of decoding"). No schema
+        /// that loads needs more: more is a mistake of this decoder.
+        steps: u64 = 0,
+        allowed: u64 = 1024,
         /// A check's cap of hints, counted apart from its errors.
         hint_cap: ?*HintCap = null,
 
@@ -758,7 +822,7 @@ fn CtxOf(comptime all_mode: bool) type {
             try c.hints.?.append(c.arena, .{
                 .kind = .err,
                 .code = d.code,
-                .path = try path.toOwned(c.arena),
+                .path = try path.toShown(c.arena),
                 .message = try c.arena.dupe(u8, d.message()),
                 .type_id = try c.arena.dupe(u8, d.typeId()),
             });
@@ -766,27 +830,35 @@ fn CtxOf(comptime all_mode: bool) type {
             if (all.max != 0 and all.count >= all.max) all.stopped = true;
         }
 
-        /// A named type without arguments, decoded, then checked with its
-        /// rule (spec/rules.md §9), then given to its codec, if the
-        /// application has one (spec §13.4).
-        noinline fn named(c: *Self, ref: schema_mod.Ref, val: Value, path: *const Path) Error!Decoded {
-            // Nothing inlined here: this is a step of the recursion.
-            switch (ref) {
-                .builtin => |b| return c.withCodec(schema_mod.builtinId(b), try @call(.never_inline, Self.builtin, .{ c, b, &.{}, null, val, path }), path),
-                .time => |t| return c.withCodec(schema_mod.timeId(t.kind), try @call(.never_inline, Self.timeValue, .{ c, t, val, path }), path),
-                .def => |def| return c.finishDef(def, try @call(.never_inline, Self.decode, .{ c, def.body, null, val, path }), path),
-                .unresolved => unreachable,
-            }
+        /// A definition whose values have a rule to pass or may have a
+        /// codec, a step of its own: the frame of the recursive `decode`
+        /// stays as small as without (spec §7).
+        noinline fn named(c: *Self, def: *const Def, val: Value, path: *const Path) Error!Decoded {
+            return c.finishDef(def, try @call(.never_inline, Self.decode, .{ c, def.end.body, val, path }), path);
         }
 
         /// What a value of the named type `def` (without arguments) goes
-        /// through once its schema decoded it: its rule, on the value free
-        /// of codecs, then its codec, if the application set one.
+        /// through once its schema decoded it: the rule of the type its
+        /// names stand for, on the value free of codecs, then the codecs of
+        /// the names, from the inside out (spec/rules.md §9, §13.4).
         fn finishDef(c: *Self, def: *const Def, d: Decoded, path: *const Path) Error!Decoded {
             if (c.rules) {
-                if (def.lang_rule) |r| try c.checkLangRule(def, r, d, path);
+                if (def.end.lang_rule != null) try c.checkLangRule(def.end, d, path);
             }
-            return c.withCodec(def.id, d, path);
+            return if (c.codecs) |cs| c.runCodecs(cs, def, d, path) else d;
+        }
+
+        noinline fn runCodecs(c: *Self, cs: *const Codecs, def: *const Def, d0: Decoded, path: *const Path) Error!Decoded {
+            var d = d0;
+            var chain: std.ArrayList(*const Def) = .empty;
+            var next: ?*const Def = def;
+            while (next) |from| {
+                const x = cs.hop(from) orelse break;
+                try chain.append(c.arena, x);
+                next = x.names;
+            }
+            while (chain.pop()) |x| d = try c.applyCodec(cs.get(x.id).?, d, path);
+            return d;
         }
 
         /// The type's rule (spec/rules.md §9): a rejection is
@@ -795,8 +867,10 @@ fn CtxOf(comptime all_mode: bool) type {
         /// The rule reads the value free of codecs only where it looks
         /// (`langRule`): no copy of the value, so that nested ruled types
         /// cost no more with codecs than without (spec §7, "Work").
-        noinline fn checkLangRule(c: *Self, def: *const Def, r: *const rulelang.TypeRule, d: Decoded, path: *const Path) Error!void {
-            switch (try langRule(c.arena, r, d)) {
+        noinline fn checkLangRule(c: *Self, def: *const Def, d: Decoded, path: *const Path) Error!void {
+            const verdict = try langRule(c.arena, def, d, &c.steps);
+            if (c.steps > c.allowed) return c.fail(.@"step-budget", path, "decoding took more steps than the input allows", .{});
+            switch (verdict) {
                 .ok => {},
                 .rejected => |m| return c.failRejected(.@"rule-rejected", path, def.id, null, "{f}", .{m}),
             }
@@ -844,12 +918,9 @@ fn CtxOf(comptime all_mode: bool) type {
                 d.line = 0;
                 d.column = 0;
                 d.offset = 0;
-                var buf: [Diagnostic.path_capacity]u8 = undefined;
-                var fba = std.heap.FixedBufferAllocator.init(&buf);
-                const a = fba.allocator();
-                var out: std.ArrayList(u8) = .empty;
-                path.write(a, &out) catch {};
-                d.setPath(out.items);
+                // The path of the error that ends a decode has its keys
+                // whole (spec §17), that of a check's issue is cut (§14).
+                path.setIn(d, c.arena, if (c.hint_cap != null) errors.max_quoted else null);
             }
             if (c.collecting()) c.collect(path) catch return error.OutOfMemory;
             return error.Haus;
@@ -867,7 +938,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 }
                 cap.count += 1;
             }
-            try list.append(c.arena, .{ .kind = .hint, .code = code, .path = try path.toOwned(c.arena) });
+            try list.append(c.arena, .{ .kind = .hint, .code = code, .path = try path.toShown(c.arena) });
         }
 
         fn kindName(val: Value) []const u8 {
@@ -885,75 +956,43 @@ fn CtxOf(comptime all_mode: bool) type {
             return c.fail(.@"type-mismatch", path, "expected " ++ expected ++ ", found {s}", .{kindName(val)});
         }
 
-        fn decode(c: *Self, e: *const Expr, env: ?*const Env, val: Value, path: *const Path) Error!Decoded {
-            switch (e.kind) {
-                .paren => |inner| return c.decode(inner, env, val, path),
-                .param => |p| {
-                    const en = env.?;
-                    return c.decode(en.args[p.index], en.parent, val, path);
-                },
-                .record => |rec| return c.record(rec, env, val, path),
-                .variant => |vt| return c.variant(vt, env, val, path),
-                .name => |n| {
-                    // With codecs, or a type's rule, a step of its own
-                    // (it keeps the frame of this recursive function as
-                    // small as without, spec §7).
-                    if (n.args.len == 0 and (c.codecs != null or (n.ref == .def and hasRule(n.ref.def)))) return c.named(n.ref, val, path);
-                    switch (n.ref) {
-                        .builtin => |b| return c.builtin(b, n.args, env, val, path),
-                        .time => |t| return c.timeValue(t, val, path),
-                        .def => |d| {
-                            const inner_env: ?*const Env = if (n.args.len > 0) blk: {
-                                const en = try c.arena.create(Env);
-                                en.* = .{ .args = n.args, .parent = env };
-                                break :blk en;
-                            } else null;
-                            return c.decode(d.body, inner_env, val, path);
-                        },
-                        .unresolved => unreachable,
-                    }
-                },
-            }
-        }
-
-        /// The rules and codecs of the named types a record case's payload
-        /// is written with (`Shipped Address`, `type Address = Base`),
-        /// applied from the inside out: the payload is a decoded value of
-        /// its own here, so a codec reaches it (never `codec-unreachable`,
-        /// spec §13.4), and a rule checks it (spec/rules.md §9).
-        noinline fn payloadSteps(c: *Self, e0: *const Expr, env0: ?*const Env, slot: *Decoded, path: *const Path) Error!void {
-            var defs: std.ArrayList(*const Def) = .empty;
-            var e = e0;
-            var env = env0;
-            while (true) switch (e.kind) {
-                .paren => |inner| e = inner,
-                .param => |p| {
-                    const en = env.?;
-                    e = en.args[p.index];
-                    env = en.parent;
-                },
-                .name => |n| {
-                    const d = n.ref.def;
-                    if (n.args.len > 0) {
-                        const en = try c.arena.create(Env);
-                        en.* = .{ .args = n.args, .parent = env };
-                        env = en;
-                    } else {
-                        if (hasRule(d) or (c.codecs != null and c.codecs.?.get(d.id) != null)) try defs.append(c.arena, d);
-                        env = null;
-                    }
-                    e = d.body;
-                },
-                else => break,
+        /// Counts a value, and the bytes of its own characters.
+        inline fn meter(c: *Self, val: Value) void {
+            const read = switch (val) {
+                .number, .string => |s| s.len,
+                .bytes => |b| 2 * b.len,
+                .variant => |x| x.tag.len,
+                .array, .record => 0,
             };
-            var i = defs.items.len;
-            while (i > 0) {
-                i -= 1;
-                slot.* = try c.finishDef(defs.items[i], slot.*, path);
+            c.steps += 1 + read;
+            c.allowed += 101 + 65 * @as(u64, read);
+        }
+
+        fn decode(c: *Self, t0: *const Type, val: Value, path: *const Path) Error!Decoded {
+            c.meter(val);
+            var t = t0;
+            if (t.kind == .named) {
+                const def = t.kind.named;
+                if (c.codecs != null or hasRule(def)) return c.named(def, val, path);
+                t = def.end.body;
+            }
+            switch (t.kind) {
+                .record => |rec| return c.record(rec, val, path),
+                .variant => |vt| return c.variant(vt, val, path),
+                .builtin => |b| {
+                    if (c.codecs != null and b.type.arity() == 0) return c.scalarWithCodec(b, val, path);
+                    return c.builtin(b.type, b.arg, val, path);
+                },
+                .time => |x| return c.withCodec(schema_mod.timeId(x.kind), try c.timeValue(x, val, path), path),
+                .named, .link => unreachable,
             }
         }
 
-        fn builtin(c: *Self, b: schema_mod.Builtin, args: []const *Expr, env: ?*const Env, val: Value, path: *const Path) Error!Decoded {
+        noinline fn scalarWithCodec(c: *Self, b: Type.Applied, val: Value, path: *const Path) Error!Decoded {
+            return c.withCodec(schema_mod.builtinId(b.type), try c.builtin(b.type, b.arg, val, path), path);
+        }
+
+        fn builtin(c: *Self, b: schema_mod.Builtin, arg: *const Type, val: Value, path: *const Path) Error!Decoded {
             switch (b) {
                 .String => return if (val == .string) .{ .string = val.string } else c.mismatch(path, "a string", val),
                 .Bytes => return if (val == .bytes) .{ .bytes = val.bytes } else c.mismatch(path, "bytes", val),
@@ -962,13 +1001,14 @@ fn CtxOf(comptime all_mode: bool) type {
                 .Float64 => return c.float(f64, val, path),
                 .Float32 => return c.float(f32, val, path),
                 .Decimal => return if (val == .number) .{ .decimal = val.number } else c.mismatch(path, "a number", val),
+                .Bool => return c.variant(&schema_mod.bool_variant, val, path),
                 .Array => {
                     if (val != .array) return c.mismatch(path, "an array", val);
                     const out = try c.arena.alloc(Decoded, val.array.len);
                     var failed = false;
                     for (val.array, 0..) |item, i| {
                         const p = path.index(i);
-                        out[i] = c.decode(args[0], env, item, &p) catch |e| {
+                        out[i] = c.decode(arg, item, &p) catch |e| {
                             if (!all_mode) return e;
                             try c.goOn(e);
                             failed = true;
@@ -984,7 +1024,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     var failed = false;
                     for (val.record, 0..) |f, i| {
                         const p = path.key(f.key);
-                        const d = c.decode(args[0], env, f.value, &p) catch |e| {
+                        const d = c.decode(arg, f.value, &p) catch |e| {
                             if (!all_mode) return e;
                             try c.goOn(e);
                             failed = true;
@@ -1000,7 +1040,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     // Inside, the first error ends the check (nothing is
                     // collected): it is one `invalid-secret` at the secret.
                     c.secret_depth += 1;
-                    const inner = c.decode(args[0], env, val, path) catch |err| {
+                    const inner = c.decode(arg, val, path) catch |err| {
                         c.secret_depth -= 1;
                         return switch (err) {
                             error.Haus => c.fail(.@"invalid-secret", path, "the value of this Secret is not valid for its type (the value is not shown)", .{}),
@@ -1013,6 +1053,7 @@ fn CtxOf(comptime all_mode: bool) type {
                     return .{ .secret = .of(box) };
                 },
                 .Stream => return c.fail(.@"type-mismatch", path, "a Stream describes a whole file, not one value", .{}),
+                .Maybe, .Result => unreachable, // variants
             }
         }
 
@@ -1020,8 +1061,7 @@ fn CtxOf(comptime all_mode: bool) type {
             if (val != .number) return c.mismatch(path, "an integer", val);
             const lit = val.number;
             if (std.mem.indexOfAny(u8, lit, ".eE") != null) {
-                var buf: [64]u8 = undefined;
-                return c.fail(.@"not-an-integer", path, "expected an integer, found {s} (not a whole number by its spelling)", .{errors.quoteText(&buf, lit)});
+                return c.fail(.@"not-an-integer", path, "expected an integer, found {f} (not a whole number by its spelling)", .{errors.quoted(lit)});
             }
             const text = if (std.mem.eql(u8, lit, "-0")) "0" else lit;
             const range: ?struct { min: i128, max: i128 } = switch (b) {
@@ -1040,8 +1080,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 const digits = if (text[0] == '-') text.len - 1 else text.len;
                 const n: ?i128 = if (digits > 30) null else std.fmt.parseInt(i128, text, 10) catch null;
                 if (n == null or n.? < r.min or n.? > r.max) {
-                    var buf: [64]u8 = undefined;
-                    return c.fail(.@"out-of-range", path, "{s} is outside the range of {s} ({d} to {d})", .{ errors.quoteText(&buf, text), @tagName(b), r.min, r.max });
+                    return c.fail(.@"out-of-range", path, "{f} is outside the range of {s} ({d} to {d})", .{ errors.quoted(text), @tagName(b), r.min, r.max });
                 }
             }
             return .{ .int = text };
@@ -1052,8 +1091,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 .number => |lit| {
                     const x = std.fmt.parseFloat(F, lit) catch return c.fail(.@"type-mismatch", path, "not a number", .{});
                     if (std.math.isInf(x)) {
-                        var buf: [64]u8 = undefined;
-                        return c.fail(.@"out-of-range", path, "{s} is too large for {s}", .{ errors.quoteText(&buf, lit), if (F == f64) "Float64" else "Float32" });
+                        return c.fail(.@"out-of-range", path, "{f} is too large for {s}", .{ errors.quoted(lit), if (F == f64) "Float64" else "Float32" });
                     }
                     return if (F == f64) .{ .float64 = x } else .{ .float32 = x };
                 },
@@ -1077,7 +1115,10 @@ fn CtxOf(comptime all_mode: bool) type {
                 return c.fail(.@"type-mismatch", path, "expected {s}(\"…\"), the tag {s} around one string", .{ name, name });
             }
             const text = val.variant.args[0].string;
-            switch (try timeRule(c.arena, t, text)) {
+            c.meter(val.variant.args[0]);
+            const verdict = try timeRule(c.arena, t, text, &c.steps);
+            if (c.steps > c.allowed) return c.fail(.@"step-budget", path, "decoding took more steps than the input allows", .{});
+            switch (verdict) {
                 .ok => {},
                 .rejected => |m| {
                     const p = path.index(0);
@@ -1087,48 +1128,43 @@ fn CtxOf(comptime all_mode: bool) type {
             return .{ .time = .{ .kind = t.kind, .text = text } };
         }
 
-        fn record(c: *Self, rec: *const RecordType, env: ?*const Env, val: Value, path: *const Path) Error!Decoded {
+        fn record(c: *Self, rec: *const schema_mod.Record, val: Value, path: *const Path) Error!Decoded {
             if (val != .record) return c.mismatch(path, "a record", val);
             const data = val.record;
-            // Which listed fields are present.
-            const present = try c.arena.alloc(i32, rec.fields.len);
-            @memset(present, -1);
-            // Each field's place in the type (-1: not listed), looked up once.
-            const slots = try c.arena.alloc(i32, data.len);
-            for (data, slots, 0..) |f, *slot, i| {
-                slot.* = -1;
-                if (rec.index.get(f.key)) |k| {
-                    present[k] = @intCast(i);
-                    slot.* = @intCast(k);
-                }
+            const shape = rec.shape;
+            // Each field's place in the type, looked up once. A step per
+            // field present, none for those the type lists.
+            const absent = std.math.maxInt(u32);
+            const slots = try c.arena.alloc(u32, data.len);
+            var required: u32 = 0;
+            var guess: usize = 0;
+            for (data, slots) |f, *slot| {
+                slot.* = shape.find(f.key, guess) orelse absent;
+                if (slot.* == absent) continue;
+                guess = slot.* + 1;
+                if (!shape.fields[slot.*].optional) required += 1;
             }
             // Collecting every error, a record checks every field (spec §14):
             // each missing one at the record, the others each at its own place.
             var failed = false;
-            for (rec.fields, 0..) |f, k| {
-                if (!f.optional and present[k] < 0) {
-                    var buf: [64]u8 = undefined;
-                    const e = c.fail(.@"missing-field", path, "missing field {s}", .{errors.quoteText(&buf, f.key)});
-                    if (!all_mode) return e;
-                    try c.goOn(e);
-                    failed = true;
-                }
+            if (required < shape.required) {
+                try c.missing(shape, slots, path);
+                failed = true;
             }
             var out: std.ArrayList(Decoded.Entry) = .empty;
-            try out.ensureTotalCapacity(c.arena, rec.fields.len);
+            try out.ensureTotalCapacity(c.arena, data.len);
             for (data, slots) |f, slot| {
                 const p = path.key(f.key);
-                if (slot >= 0) {
-                    const field = rec.fields[@intCast(slot)];
-                    if (field.deprecated != null) try c.hint(.deprecated, &p);
-                    const d = c.decode(field.type, field.env orelse env, f.value, &p) catch |e| {
+                if (slot != absent) {
+                    if (shape.fields[slot].deprecated != null) try c.hint(.deprecated, &p);
+                    const d = c.decode(rec.types[slot], f.value, &p) catch |e| {
                         if (!all_mode) return e;
                         try c.goOn(e);
                         failed = true;
                         continue;
                     };
                     out.appendAssumeCapacity(.{ .key = f.key, .value = d });
-                } else if (rec.closed) {
+                } else if (shape.closed) {
                     const e = c.fail(.@"unknown-field", &p, "not a field of this closed record", .{});
                     if (!all_mode) return e;
                     try c.goOn(e);
@@ -1141,41 +1177,64 @@ fn CtxOf(comptime all_mode: bool) type {
             return .{ .record = out.items };
         }
 
-        fn variant(c: *Self, vt: *const VariantType, env: ?*const Env, val: Value, path: *const Path) Error!Decoded {
+        /// `missing-field` for the required fields that no slot names: the
+        /// first, or each one when every error is reported.
+        noinline fn missing(c: *Self, shape: *const schema_mod.RecordShape, slots: []const u32, path: *const Path) Error!void {
+            var present = try std.DynamicBitSetUnmanaged.initEmpty(c.arena, shape.fields.len);
+            for (slots) |slot| if (slot < shape.fields.len) present.set(slot);
+            for (shape.fields, 0..) |f, k| {
+                if (f.optional or present.isSet(k)) continue;
+                const e = c.fail(.@"missing-field", path, "missing field {f}", .{errors.quoted(f.name.text)});
+                if (!all_mode) return e;
+                try c.goOn(e);
+            }
+        }
+
+        noinline fn payload(c: *Self, vt: *const schema_mod.Variant, path: *const Path, tag: []const u8, takes: []const u8) Error {
+            if (vt.holds_secret) return c.fail(.@"wrong-payload", path, "the tag takes {s} (the value is not shown)", .{takes});
+            return c.fail(.@"wrong-payload", path, "{f} takes {s}", .{ errors.quoted(tag), takes });
+        }
+
+        fn variant(c: *Self, vt: *const schema_mod.Variant, val: Value, path: *const Path) Error!Decoded {
             if (val != .variant) return c.mismatch(path, "a variant", val);
             const x = val.variant;
-            const k = vt.index.get(x.tag) orelse {
-                if (vt.closed) {
-                    var buf: [64]u8 = undefined;
-                    return c.fail(.@"unknown-tag", path, "{s} is not a tag of this closed variant", .{errors.quoteText(&buf, x.tag)});
+            const k = vt.shape.find(x.tag) orelse {
+                if (vt.shape.closed) {
+                    // It may be the secret, whose `Some` was forgotten.
+                    if (vt.holds_secret) return c.fail(.@"unknown-tag", path, "not a tag of this closed variant (the value is not shown)", .{});
+                    return c.fail(.@"unknown-tag", path, "{f} is not a tag of this closed variant", .{errors.quoted(x.tag)});
                 }
                 // `< >` lists no tags: any tag is meant, so there is nothing to hint.
-                if (vt.cases.len > 0) try c.hint(.@"unlisted-tag", path);
+                if (vt.shape.cases.len > 0) try c.hint(.@"unlisted-tag", path);
                 return .{ .unknown = x };
             };
-            const case = vt.cases[k];
+            const case = &vt.shape.cases[k];
+            const types = vt.payloads[k].args;
             if (case.deprecated != null) try c.hint(.deprecated, path);
-            const case_env = case.env orelse env;
             switch (case.form) {
                 .none => {
-                    if (x.args.len != 0) return c.fail(.@"wrong-payload", path, "{s} takes no payload", .{case.tag});
+                    if (x.args.len != 0) return c.payload(vt, path, x.tag, "no payload");
                     return .{ .variant = .{ .tag = x.tag } };
                 },
                 .record => {
-                    if (x.args.len != 1 or x.args[0] != .record) return c.fail(.@"wrong-payload", path, "{s} takes one record", .{case.tag});
-                    const target = unfoldRecord(c.arena, case.args[0], case_env) catch return error.OutOfMemory;
+                    if (x.args.len != 1 or x.args[0] != .record) return c.payload(vt, path, x.tag, "one record");
                     const args = try c.arena.alloc(Decoded, 1);
-                    args[0] = try c.record(target.rec, target.env, x.args[0], path);
-                    try c.payloadSteps(case.args[0], case_env, &args[0], path);
+                    args[0] = try c.record(types[0].structure().kind.record, x.args[0], path);
+                    // The payload is a decoded value of its own: a codec of
+                    // its type reaches it (never `codec-unreachable`, §13.4).
+                    if (types[0].kind == .named) args[0] = try c.finishDef(types[0].kind.named, args[0], path);
                     return .{ .variant = .{ .tag = x.tag, .args = args } };
                 },
                 .positional => {
-                    if (x.args.len != case.args.len) return c.fail(.@"wrong-payload", path, "{s} takes {d} arguments", .{ case.tag, case.args.len });
+                    if (x.args.len != types.len) {
+                        var buf: [32]u8 = undefined;
+                        return c.payload(vt, path, x.tag, std.fmt.bufPrint(&buf, "{d} argument{s}", .{ types.len, if (types.len == 1) "" else "s" }) catch unreachable);
+                    }
                     const args = try c.arena.alloc(Decoded, x.args.len);
                     var failed = false;
-                    for (x.args, 0..) |a, i| {
+                    for (x.args, types, 0..) |a, t, i| {
                         const p = path.index(i);
-                        args[i] = c.decode(case.args[i], case_env, a, &p) catch |e| {
+                        args[i] = c.decode(t, a, &p) catch |e| {
                             if (!all_mode) return e;
                             try c.goOn(e);
                             failed = true;
@@ -1192,61 +1251,76 @@ fn CtxOf(comptime all_mode: bool) type {
 
 /// Whether values of `def` have a rule to pass (spec/rules.md §9).
 pub fn hasRule(def: *const Def) bool {
-    return def.lang_rule != null;
+    return def.end.lang_rule != null;
 }
 
-/// The verdict of a type's rule (spec/rules.md §9.1) on a value its shape
-/// decoded, free of codecs: its tag clause, then the clause of its case,
-/// with the binder's names bound to the case's arguments. A rule reads
-/// only the tag and the arguments its binders name, so each of these is
-/// taken free of codecs where it is read (`ruleValue`): the same verdict
-/// as on `d0.schemaView(…)`, without copying the value, whose parts may
-/// be checked by their own rules already (spec §7, "Work").
-pub fn langRule(arena: Allocator, rule: *const rulelang.TypeRule, d0: Decoded) Allocator.Error!rulelang.Verdict {
+/// The verdict of the rule of the type `def` (spec/rules.md §9.1) on a
+/// value its shape decoded, free of codecs: its tag clause, then the clause
+/// of its case. A rule reads only the tag and the arguments its conditions
+/// name, so each of these is taken free of codecs where it is read
+/// (`ruleValue`): the same verdict as on `d0.schemaView(…)`, without
+/// copying the value, whose parts may be checked by their own rules already
+/// (spec §7.1). The steps it takes are added to `steps`.
+pub fn langRule(gpa: Allocator, def: *const Def, d0: Decoded, steps: *u64) Allocator.Error!rulelang.Verdict {
     const d = ruleValue(d0);
+    const rule = def.lang_rule.?;
     return switch (d) {
-        .variant => |t| variantRule(arena, rule, t.tag, t.args.len > 0, t.args),
-        .unknown => |u| variantRule(arena, rule, u.tag, u.args.len > 0, null),
+        .variant => |t| {
+            if (rule.tag) |*x| steps.* += x.operations + x.steps * t.tag.len;
+            const verdict = try rulelang.eval.checkTag(rule, gpa, t.tag, t.args.len > 0);
+            if (verdict != .ok) return verdict;
+            const k = def.body.kind.variant.shape.find(t.tag) orelse return .ok;
+            return caseVerdict(gpa, rule, rule.cases[k] orelse return .ok, t.args, steps);
+        },
+        .unknown => |u| {
+            if (rule.tag) |*x| steps.* += x.operations + x.steps * u.tag.len;
+            return rulelang.eval.checkTag(rule, gpa, u.tag, u.args.len > 0);
+        },
         else => .ok,
     };
 }
 
 /// The verdict of std/time's rule for the type `t` (spec/std/time.schema.haus)
 /// on the string `text`: the rule of `T(text)`.
-pub fn timeRule(arena: Allocator, t: *const schema_mod.TimeType, text: []const u8) Allocator.Error!rulelang.Verdict {
-    const args = [_]Decoded{.{ .string = text }};
-    return variantRule(arena, t.rule, t.kind.typeName(), true, &args);
+pub fn timeRule(gpa: Allocator, t: *const schema_mod.TimeType, text: []const u8, steps: *u64) Allocator.Error!rulelang.Verdict {
+    const rule = t.rule();
+    return caseVerdict(gpa, rule, rule.cases[0].?, &.{.{ .string = text }}, steps);
 }
 
-fn variantRule(arena: Allocator, rule: *const rulelang.TypeRule, tag: []const u8, payload: bool, args: ?[]const Decoded) Allocator.Error!rulelang.Verdict {
-    const verdict = try rulelang.eval.checkTag(rule, arena, tag, payload);
-    if (verdict != .ok) return verdict;
-    const case = rule.caseFor(tag) orelse return .ok;
-    const binders = try arena.alloc(rulelang.RVal, case.binders.len);
-    for (case.binders, binders) |slot, *b| b.* = binderValue(args.?, slot);
-    return rulelang.eval.checkCase(case, rule.file, arena, binders);
-}
-
-/// The argument a binder's name stands for (§4.2): its path through
-/// nested binders, its value as its kind reads it (§6.1).
-fn binderValue(args0: []const Decoded, slot: rulelang.eval.BinderSlot) rulelang.RVal {
-    var args = args0;
-    var x: Decoded = undefined;
-    for (slot.path, 0..) |i, k| {
-        x = ruleValue(args[i]);
-        if (k + 1 < slot.path.len) args = x.variant.args;
+/// The clause of a case on its arguments: those it reads, reached through
+/// its nested binders once each (rules.md §7.4).
+noinline fn caseVerdict(gpa: Allocator, rule: *const rulelang.TypeRule, case: *const rulelang.eval.CaseRule, args: []const Decoded, steps: *u64) Allocator.Error!rulelang.Verdict {
+    var lists: rulelang.eval.Room([]const Decoded) = undefined;
+    const reached = try lists.take(gpa, case.nested.len + 1);
+    defer lists.free(gpa);
+    reached[0] = args;
+    for (case.nested, reached[1..]) |n, *o| o.* = ruleValue(reached[n.from][n.arg]).variant.args;
+    steps.* += case.operations;
+    var room: rulelang.eval.Room(rulelang.RVal) = undefined;
+    const values = try room.take(gpa, case.binders.len);
+    defer room.free(gpa);
+    for (case.binders, values) |slot, *o| {
+        const x = ruleValue(reached[slot.from][slot.arg]);
+        o.* = switch (slot.kind) {
+            .text => blk: {
+                steps.* += slot.steps * x.string.len;
+                break :blk .{ .text = x.string };
+            },
+            .bytes => .{ .size = x.bytes.len },
+            .collection => .{ .size = if (x == .array) x.array.len else x.map.len },
+            // Int8 … Int64, UInt8 … UInt32: within 64 bits, by their shape.
+            .int => .{ .int = std.fmt.parseInt(i64, x.int, 10) catch unreachable },
+            .n_int, .n_uint64, .n_decimal => blk: {
+                const literal = if (x == .int) x.int else x.decimal;
+                steps.* += slot.steps * literal.len;
+                break :blk .{ .dec = literal };
+            },
+            .n_f32 => .{ .float = x.float32 },
+            .n_f64 => .{ .float = x.float64 },
+            .cond, .fraction => unreachable,
+        };
     }
-    return switch (slot.kind) {
-        .text => .{ .text = x.string },
-        .bytes => .{ .bytes = x.bytes },
-        // Int8 … Int64, UInt8 … UInt32: within 64 bits, by their shape.
-        .int => .{ .int = std.fmt.parseInt(i64, x.int, 10) catch unreachable },
-        .n_int, .n_uint64 => .{ .num = .{ .dec = x.int } },
-        .n_decimal => .{ .num = .{ .dec = x.decimal } },
-        .n_f32 => .{ .num = .{ .float = x.float32 } },
-        .n_f64 => .{ .num = .{ .float = x.float64 } },
-        .cond => unreachable,
-    };
+    return rulelang.eval.checkCase(case, rule.file, gpa, values);
 }
 
 /// One level of `d.schemaView(…)`: what the schema decoded, through every
@@ -1257,44 +1331,13 @@ fn ruleValue(d: Decoded) Decoded {
     return x;
 }
 
-/// The record type a record case's argument is, with the arguments its
-/// names were applied to.
-pub fn unfoldRecord(arena: Allocator, e0: *const Expr, env0: ?*const Env) Allocator.Error!struct { rec: *const RecordType, env: ?*const Env } {
-    var e = e0;
-    var env = env0;
-    while (true) {
-        switch (e.kind) {
-            .paren => |inner| e = inner,
-            .record => |rec| return .{ .rec = rec, .env = env },
-            .name => |n| {
-                const d = n.ref.def;
-                if (n.args.len > 0) {
-                    const en = try arena.create(Env);
-                    en.* = .{ .args = n.args, .parent = env };
-                    env = en;
-                } else env = null;
-                e = d.body;
-            },
-            .param => |p| {
-                const en = env.?;
-                e = en.args[p.index];
-                env = en.parent;
-            },
-            .variant => unreachable,
-        }
-    }
-}
-
 /// Decodes `val` with the definition `def` of its schema (spec §15).
 /// `def` must have no parameters. The result is allocated with `arena`.
 pub fn decode(arena: Allocator, def: *const Def, val: Value, options: DecodeOptions) Error!Decoded {
     var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .rules = options.rules, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
-    const d = try c.decode(def.body, null, val, base);
-    // The definition's own rule and codec (spec/rules.md §9, §13.4), as
-    // where its name is used.
-    return if (def.params.len == 0 and !def.stream) c.finishDef(def, d, base) else d;
+    return c.decode(whole(def), val, base);
 }
 
 /// `decode` of a value already known to be within the depth limit, which
@@ -1303,17 +1346,21 @@ fn decodeWithin(arena: Allocator, def: *const Def, val: Value, options: DecodeOp
     std.debug.assert(options.limits.max_depth <= v.Limits.supported_depth);
     var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
-    const d = try c.decode(def.body, null, val, base);
-    return if (def.params.len == 0 and !def.stream) c.finishDef(def, d, base) else d;
+    return c.decode(whole(def), val, base);
 }
 
-/// Decodes `val` with a type expression read in `env` (for bindings that
-/// build types of their own from a schema's).
-pub fn decodeExpr(arena: Allocator, e: *const Expr, env: ?*const Env, val: Value, options: DecodeOptions) Error!Decoded {
+/// The type of a value decoded with `def`: its name, whose rule and codec
+/// apply as where it is used (spec/rules.md §9, §13.4).
+fn whole(def: *const Def) *const Type {
+    return if (def.stream) def.body else &def.node;
+}
+
+/// Decodes `val` with a type of a loaded schema.
+pub fn decodeType(arena: Allocator, t: *const Type, val: Value, options: DecodeOptions) Error!Decoded {
     var c: Ctx = .{ .arena = arena, .diag = options.diagnostic, .hints = options.hints, .codecs = options.codecs, .refuse_secrets = options.refuse_secrets };
     const base = options.base orelse &Path.root;
     try checkDepth(&c, val, options.limits, base);
-    return c.decode(e, env, val, base);
+    return c.decode(t, val, base);
 }
 
 // ── encoding ─────────────────────────────────────────────────
@@ -1382,13 +1429,13 @@ fn floatValue(arena: Allocator, comptime F: type, x: F) Allocator.Error!Value {
 /// spec §15 "Hiding"): `encode` writes it with its schema, and
 /// `toValueRevealed` is the explicit call that gives it out too.
 pub fn toValue(arena: Allocator, d: Decoded, diag: ?*Diagnostic) Error!Value {
-    return valueAt(arena, d, diag, &Path.root, .refuse);
+    return plainValue(arena, d, diag, .refuse);
 }
 
 /// `toValue` with every `Secret`'s value written in full: an explicit
 /// call, like `Decoded.reveal`.
 pub fn toValueRevealed(arena: Allocator, d: Decoded, diag: ?*Diagnostic) Error!Value {
-    return valueAt(arena, d, diag, &Path.root, .write);
+    return plainValue(arena, d, diag, .write);
 }
 
 /// How the walks below treat a `Secret`: refuse it (a writer without the
@@ -1423,7 +1470,50 @@ noinline fn refuseSecret(arena: Allocator, diag: ?*Diagnostic, path: *const Path
 /// secret").
 const secret_refused = "a Secret is not written unless the encoder is told to reveal secrets (reveal_secrets); the value is not shown";
 
-fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, mode: SecretMode) Error!Value {
+/// A walk over a decoded result that makes the value it is written as. The
+/// result is the program's: its parts can be shared, or contain themselves,
+/// so an encoder bounds the parts (each is written as a character at least)
+/// and how deep they are, which bounds the recursion.
+const Values = struct {
+    arena: Allocator,
+    diag: ?*Diagnostic,
+    /// The parts that may still come, for an encoder with the limits.
+    left: u64 = std.math.maxInt(u64),
+    limits: ?v.Limits = null,
+    /// Where the walk started, for an error about the whole value.
+    root: *const Path = &Path.root,
+
+    inline fn enter(w: *Values, depth: u32) Error!void {
+        const limits = w.limits orelse return;
+        if (w.left == 0 or depth > partsDeep(limits)) return w.over(depth);
+        w.left -= 1;
+    }
+
+    /// The most levels of parts of a value within the depth limit: a level
+    /// of the value has two at most, a variant and its record, and between
+    /// them stand hosts and secrets.
+    fn partsDeep(limits: v.Limits) u32 {
+        return 2 * limits.max_depth + 1 + limits.max_depth + 128;
+    }
+
+    noinline fn over(w: *Values, depth: u32) Error {
+        var c: Ctx = .{ .arena = w.arena, .diag = w.diag, .hints = null };
+        const limits = w.limits.?;
+        if (depth > partsDeep(limits)) return c.fail(.@"nesting-too-deep", w.root, "nesting deeper than {d} levels", .{limits.max_depth});
+        return c.fail(.@"text-too-long", w.root, "the value is written as more than {d} characters", .{limits.max_text_length});
+    }
+};
+
+/// The value `d` is written as, without limits.
+fn plainValue(arena: Allocator, d: Decoded, diag: ?*Diagnostic, mode: SecretMode) Error!Value {
+    var w: Values = .{ .arena = arena, .diag = diag };
+    return valueAt(&w, d, &Path.root, mode, 0);
+}
+
+fn valueAt(w: *Values, d: Decoded, path: *const Path, mode: SecretMode, depth: u32) Error!Value {
+    const arena = w.arena;
+    const diag = w.diag;
+    try w.enter(depth);
     return switch (d) {
         .int, .decimal => |s| .{ .number = s },
         .float64 => |x| floatValue(arena, f64, x),
@@ -1435,7 +1525,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             const out = try arena.alloc(Value, items.len);
             for (items, 0..) |x, i| {
                 const p = path.index(i);
-                out[i] = try valueAt(arena, x, diag, if (mode == .inside) path else &p, mode);
+                out[i] = try valueAt(w, x, if (mode == .inside) path else &p, mode, depth + 1);
             }
             break :blk .{ .array = out };
         },
@@ -1443,7 +1533,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             const out = try arena.alloc(v.Field, entries.len);
             for (entries, 0..) |e, i| {
                 const p = path.key(e.key);
-                out[i] = .{ .key = e.key, .value = try valueAt(arena, e.value, diag, if (mode == .inside) path else &p, mode) };
+                out[i] = .{ .key = e.key, .value = try valueAt(w, e.value, if (mode == .inside) path else &p, mode, depth + 1) };
             }
             break :blk .{ .record = out };
         },
@@ -1452,20 +1542,97 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             for (t.args, 0..) |x, i| {
                 // A record payload is at the variant's place (§15).
                 const p = path.index(i);
-                out[i] = try valueAt(arena, x, diag, if ((t.args.len == 1 and x == .record) or mode == .inside) path else &p, mode);
+                out[i] = try valueAt(w, x, if ((t.args.len == 1 and x == .record) or mode == .inside) path else &p, mode, depth + 1);
             }
             break :blk .{ .variant = .{ .tag = t.tag, .args = out } };
         },
         .unknown => |u| .{ .variant = u },
         .any => |x| x,
-        .secret => |s| if (mode == .refuse or mode == .refuse_encode) refuseSecret(arena, diag, path, mode) else valueAt(arena, s.reveal(), diag, path, .inside),
+        .secret => |s| switch (mode) {
+            .refuse, .refuse_encode => refuseSecret(arena, diag, path, mode),
+            .write => revealed(w, s, path, depth),
+            .inside => valueAt(w, s.reveal(), path, .inside, depth + 1),
+        },
         .time => |t| blk: {
             const args = try arena.alloc(Value, 1);
             args[0] = .{ .string = t.text };
             break :blk .{ .variant = .{ .tag = t.kind.typeName(), .args = args } };
         },
-        .host => |h| valueAt(arena, try encodeHost(arena, h, diag, path, mode), diag, path, mode),
+        .host => |h| valueAt(w, try encodeHost(arena, h, diag, path, mode), path, mode, depth + 1),
     };
+}
+
+/// Refuses the first secret of `d`, a value of the type `t` where that is
+/// known: what is held in a `Secret`, and whatever stands where the type has
+/// one (spec §15, "Encoding a secret"). It is at the outermost `Secret`: a
+/// path into it could show a key of it.
+fn refuseSecrets(arena: Allocator, t: ?*const Type, d: Decoded, diag: ?*Diagnostic, path: *const Path) Error!void {
+    if (d == .secret or (t != null and t.?.isSecret())) return refuseSecret(arena, diag, path, .refuse_encode);
+    switch (d) {
+        .array => |items| for (items, 0..) |x, i| {
+            try refuseSecrets(arena, partType(t, .item), x, diag, &path.index(i));
+        },
+        .map, .record => |entries| for (entries) |e| {
+            try refuseSecrets(arena, partType(t, .{ .key = e.key }), e.value, diag, &path.key(e.key));
+        },
+        .variant => |x| for (x.args, 0..) |y, i| {
+            const at = path.index(i);
+            // A record payload is at the variant's place (§15).
+            const same = x.args.len == 1 and y == .record;
+            try refuseSecrets(arena, partType(t, .{ .argument = .{ .tag = x.tag, .index = i } }), y, diag, if (same) path else &at);
+        },
+        .host => |h| {
+            const x = encodeHost(arena, h, null, path, .inside) catch |e| return if (e == error.OutOfMemory) e;
+            try refuseSecrets(arena, t, x, diag, path);
+        },
+        else => {},
+    }
+}
+
+fn partType(t: ?*const Type, part: Type.Part) ?*const Type {
+    return if (t) |x| x.ofPart(part) else null;
+}
+
+/// The value `d`, of the type `t`, is written as: within the limits, and
+/// without a secret unless `options` reveals them.
+fn valueToWrite(arena: Allocator, t: *const Type, d: Decoded, options: EncodeOptions, path: *const Path, index: ?usize) Error!Value {
+    return writable(arena, d, options, path, index) catch |e| {
+        // What is wrong may be in a secret that isn't held in one. A value
+        // that is too large may have no end, and its error shows nothing of it.
+        if (options.diagnostic) |dg| if (e == error.Haus and !options.reveal_secrets) switch (dg.code) {
+            .@"text-too-long", .@"nesting-too-deep" => {},
+            else => try refuseSecrets(arena, t, d, dg, path),
+        };
+        return e;
+    };
+}
+
+fn writable(arena: Allocator, d: Decoded, options: EncodeOptions, path: *const Path, index: ?usize) Error!Value {
+    var w: Values = .{ .arena = arena, .diag = options.diagnostic, .left = options.limits.max_text_length, .limits = options.limits, .root = path };
+    const val = try valueAt(&w, d, path, if (options.reveal_secrets) .write else .refuse_encode, 0);
+    // The limits of values built in code (§9 item 8): checked as written.
+    const write: canonical.WriteOptions = .{ .limits = options.limits, .diagnostic = options.diagnostic };
+    if (index) |i| try canonical.checkWritableAt(arena, val, write, i) else try canonical.checkWritable(arena, val, write);
+    return val;
+}
+
+/// The value a `Secret` holds. One built in code that is no haus value (a
+/// tag that isn't one) is `invalid-secret` here: the writer's own check
+/// would show it.
+noinline fn revealed(w: *Values, s: Decoded.Hidden, path: *const Path, depth: u32) Error!Value {
+    const arena = w.arena;
+    const diag = w.diag;
+    const val = try valueAt(w, s.reveal(), path, .inside, depth + 1);
+    const max = std.math.maxInt(u32);
+    const limits: v.Limits = .{ .max_number_length = max, .max_exponent = max, .max_text_length = max };
+    canonical.checkWritable(arena, val, .{ .limits = limits }) catch |e| switch (e) {
+        error.OutOfMemory => return e,
+        error.Haus => {
+            var c: Ctx = .{ .arena = arena, .diag = diag, .hints = null };
+            return c.fail(.@"invalid-secret", path, "the value of this Secret can't be written for its type (the value is not shown)", .{});
+        },
+    };
+    return val;
 }
 
 /// `d` with every host value encoded by its codec (spec §13.4): what the
@@ -1534,20 +1701,15 @@ pub const EncodeOptions = struct {
 /// `invalid-secret`. A `Secret` is refused (`cannot-encode` at the
 /// secret) unless `options.reveal_secrets` is set.
 pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
-    const val = try valueAt(arena, d, options.diagnostic, &Path.root, if (options.reveal_secrets) .write else .refuse_encode);
-    // The limits of values built in code (§9 item 8): checked as written.
-    try canonical.checkWritable(arena, val, .{ .limits = options.limits, .diagnostic = options.diagnostic });
+    try @import("root.zig").checkLimits(options.limits, options.diagnostic);
+    const val = try valueToWrite(arena, whole(def), d, options, &Path.root, null);
     var inner: Diagnostic = .{};
     // A value at a `Secret`'s place that isn't held in one (built in code)
     // is refused there too.
     const decode_options: DecodeOptions = .{ .diagnostic = &inner, .limits = options.limits, .codecs = options.codecs, .refuse_secrets = !options.reveal_secrets };
-    // `checkWritable` has checked the depth limit as `decode` does: within
-    // the supported depth, `decode` needn't walk the value for it again.
-    const decoded = if (options.limits.max_depth <= v.Limits.supported_depth)
-        decodeWithin(arena, def, val, decode_options)
-    else
-        decode(arena, def, val, decode_options);
-    _ = decoded catch |e| switch (e) {
+    // `checkWritable` has checked the depth limit as `decode` does: it
+    // needn't walk the value for it again.
+    _ = decodeWithin(arena, def, val, decode_options) catch |e| switch (e) {
         error.Haus => {
             if (options.diagnostic) |dg| {
                 if (inner.code == .@"invalid-secret") {
@@ -1555,7 +1717,7 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
                 } else {
                     dg.set(.@"cannot-encode", "the value can't be written with this type: {s}", .{inner.message()});
                 }
-                dg.setPath(inner.path());
+                if (inner.long_path) |p| dg.keepPath(p) else dg.setPath(inner.path());
             }
             return error.Haus;
         },
@@ -1567,34 +1729,32 @@ pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOpti
 /// Whether decoding a value of `def` can run a type's rule: `def` or
 /// a type it names, directly or through other types, has one.
 pub fn reachesRule(arena: Allocator, def: *const Def) Allocator.Error!bool {
-    var seen: std.AutoHashMapUnmanaged(*const Def, void) = .empty;
-    var work: std.ArrayList(*const Def) = .empty;
-    try work.append(arena, def);
-    try seen.put(arena, def, {});
-    while (work.pop()) |d| {
-        if (hasRule(d)) return true;
-        try namedDefs(arena, &seen, &work, d.body);
+    var seen: std.AutoHashMapUnmanaged(*const anyopaque, void) = .empty;
+    var work: std.ArrayList(*const Type) = .empty;
+    try work.append(arena, def.body);
+    if (hasRule(def)) return true;
+    while (work.pop()) |t| {
+        if ((try seen.fetchPut(arena, t, {})) != null) continue;
+        switch (t.kind) {
+            .named => |d| {
+                if (hasRule(d)) return true;
+                try work.append(arena, d.end.body);
+            },
+            .record => |r| try work.appendSlice(arena, r.types),
+            .variant => |x| for (x.payloads) |p| {
+                if ((try seen.fetchPut(arena, p, {})) == null) try work.appendSlice(arena, p.args);
+            },
+            .builtin => |b| if (b.type.arity() > 0) try work.append(arena, b.arg),
+            .time, .link => {},
+        }
     }
     return false;
-}
-
-fn namedDefs(arena: Allocator, seen: *std.AutoHashMapUnmanaged(*const Def, void), work: *std.ArrayList(*const Def), e: *const Expr) Allocator.Error!void {
-    switch (e.kind) {
-        .paren => |inner| try namedDefs(arena, seen, work, inner),
-        .param => {},
-        .name => |n| {
-            if (n.ref == .def and !(try seen.getOrPut(arena, n.ref.def)).found_existing) try work.append(arena, n.ref.def);
-            for (n.args) |a| try namedDefs(arena, seen, work, a);
-        },
-        .record => |rec| for (rec.fields) |f| try namedDefs(arena, seen, work, f.type),
-        .variant => |vt| for (vt.cases) |c| for (c.args) |a| try namedDefs(arena, seen, work, a),
-    }
 }
 
 /// Runs the codecs of `options` on a result decoded without them, such as
 /// `json.fromJson`'s: the result `decode` would have given with them.
 pub fn applyCodecs(arena: Allocator, def: *const Def, d: Decoded, options: DecodeOptions) Error!Decoded {
-    return decode(arena, def, try valueAt(arena, d, options.diagnostic, &Path.root, .write), options);
+    return decode(arena, def, try plainValue(arena, d, options.diagnostic, .write), options);
 }
 
 // ── texts and streams ────────────────────────────────────────
@@ -1604,12 +1764,15 @@ pub const TextOptions = struct {
     hints: ?*std.ArrayList(Issue) = null,
     limits: v.Limits = .{},
     codecs: ?*const Codecs = null,
+    /// For a `Stream` type: a comma after the last item too, else
+    /// `stream-truncated` (spec §6).
+    strict: bool = false,
 };
 
 /// The item type of a `Stream a` definition, or null for another type.
-pub fn streamItem(def: *const Def) ?*const Expr {
+pub fn streamItem(def: *const Def) ?*const Type {
     if (!def.stream) return null;
-    return def.body.strip().kind.name.args[0];
+    return def.body.kind.builtin.arg;
 }
 
 /// Reads a stream with a `Stream a` type (spec §15, "Streams"): each
@@ -1619,7 +1782,7 @@ pub fn streamItem(def: *const Def) ?*const Expr {
 /// in the same chunk.
 pub const TypedStreamReader = struct {
     reader: StreamReader,
-    item: *const Expr,
+    item: *const Type,
     index: usize = 0,
     diag: ?*Diagnostic,
     hints: ?*std.ArrayList(Issue),
@@ -1632,7 +1795,7 @@ pub const TypedStreamReader = struct {
         return .{
             // Item by item: an item's error comes before a syntax error in
             // a later item (spec §15, "Streams").
-            .reader = try StreamReader.init(gpa, .{ .limits = options.limits, .diagnostic = options.diagnostic, .item_by_item = true }),
+            .reader = try StreamReader.init(gpa, .{ .limits = options.limits, .strict = options.strict, .diagnostic = options.diagnostic }),
             .item = item,
             .diag = options.diagnostic,
             .hints = options.hints,
@@ -1645,25 +1808,41 @@ pub const TypedStreamReader = struct {
         r.reader.deinit();
     }
 
+    /// Decodes values the reader gave. At one that fails, those before it
+    /// are returned and the error comes from the next call.
     fn items(r: *TypedStreamReader, arena: Allocator, vals: []const Value) Error![]const Decoded {
         const out = try arena.alloc(Decoded, vals.len);
         for (vals, 0..) |val, i| {
             const p = Path.root.index(r.index);
-            out[i] = try decodeExpr(arena, r.item, null, val, .{ .diagnostic = r.diag, .hints = r.hints, .base = &p, .limits = r.limits, .codecs = r.codecs });
+            out[i] = decodeType(arena, r.item, val, .{ .diagnostic = r.diag, .hints = r.hints, .base = &p, .limits = r.limits, .codecs = r.codecs }) catch |e| {
+                if (e != error.Haus) return e;
+                try r.reader.failLater(i > 0);
+                return if (i > 0) out[0..i] else e;
+            };
             r.index += 1;
         }
         return out;
     }
 
-    /// The next chunk of bytes; returns the items it completed.
+    /// The next chunk of bytes; returns the items it completed. An error
+    /// after some of them comes from the next call.
     pub fn push(r: *TypedStreamReader, arena: Allocator, chunk: []const u8) Error![]const Decoded {
-        return r.items(arena, try r.reader.push(arena, chunk));
+        return r.read(arena, try r.reader.push(arena, chunk));
+    }
+
+    /// `items`; a reader that memory runs out for has lost values, and
+    /// can't go on.
+    fn read(r: *TypedStreamReader, arena: Allocator, vals: []const Value) Error![]const Decoded {
+        return r.items(arena, vals) catch |e| {
+            if (e == error.OutOfMemory) r.reader.stop();
+            return e;
+        };
     }
 
     /// The end of the stream; returns the last item, if any.
     pub fn end(r: *TypedStreamReader, arena: Allocator) Error!?Decoded {
         const last = try r.reader.end(arena) orelse return null;
-        const out = try r.items(arena, &.{last});
+        const out = try r.read(arena, &.{last});
         return out[0];
     }
 };
@@ -1699,14 +1878,17 @@ pub fn decodeText(gpa: Allocator, arena: Allocator, def: *const Def, text: []con
 /// Encodes what `decodeText` gave: an array of the items' values for a
 /// stream, the value otherwise.
 pub fn encodeText(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
+    try @import("root.zig").checkLimits(options.limits, options.diagnostic);
     const item = streamItem(def) orelse return encode(arena, def, d, options);
     const out = try arena.alloc(Value, d.array.len);
     for (d.array, 0..) |x, i| {
         const p = Path.root.index(i);
-        out[i] = try valueAt(arena, x, options.diagnostic, &p, if (options.reveal_secrets) .write else .refuse_encode);
-        _ = decodeExpr(arena, item, null, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p, .refuse_secrets = !options.reveal_secrets }) catch |e| switch (e) {
+        out[i] = try valueToWrite(arena, item, x, options, &p, i);
+        _ = decodeType(arena, item, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p, .refuse_secrets = !options.reveal_secrets }) catch |e| switch (e) {
             error.Haus => {
-                if (options.diagnostic) |dg| dg.code = .@"cannot-encode";
+                if (options.diagnostic) |dg| if (dg.code != .@"invalid-secret") {
+                    dg.code = .@"cannot-encode";
+                };
                 return e;
             },
             else => return e,
@@ -1833,7 +2015,7 @@ pub fn checkReport(gpa: Allocator, arena: Allocator, def: *const Def, text: []co
 noinline fn checkStream(gpa: Allocator, arena: Allocator, def: *const Def, text: []const u8, options: CheckOptions, all: *AllErrors, issues: *std.ArrayList(Issue)) Error!void {
     var pd: Diagnostic = .{};
     var d: Diagnostic = .{};
-    var r = try StreamReader.init(gpa, .{ .limits = options.limits, .diagnostic = &pd, .item_by_item = true });
+    var r = try StreamReader.init(gpa, .{ .limits = options.limits, .diagnostic = &pd });
     defer r.deinit();
     var index: usize = 0;
     // The reader gives the items before an error, and the error after them.
@@ -1893,12 +2075,11 @@ fn appendDiag(arena: Allocator, issues: *std.ArrayList(Issue), d: *const Diagnos
 fn checkOne(c: anytype, def: *const Def, val: Value, path: *const Path, limits: v.Limits) Error!void {
     if (streamItem(def)) |item| {
         try checkDepth(c, val, limits, path);
-        _ = try c.decode(item, null, val, path);
+        _ = try c.decode(item, val, path);
         return;
     }
     // The parser has checked the depth limit, as for `decodeText`.
-    const d = try c.decode(def.body, null, val, path);
-    if (def.params.len == 0) _ = try c.finishDef(def, d, path);
+    _ = try c.decode(&def.node, val, path);
 }
 
 /// The issues of a check as `Error code path; Hint code path; `.
@@ -2055,12 +2236,126 @@ test "a secret is hidden: printing, inspecting, std.json and writers without the
     // With `reveal_secrets` it is written in full.
     const written = try encode(a, s.get("T").?, d, .{ .reveal_secrets = true });
     try t.expectEqualStrings("{key:\"hunter2\",n:1}", try canonical.canonical(a, written, .{}));
+    // Content that is no haus value is `invalid-secret`, and not shown.
+    const as = try schema_mod.load(a, "type T = { key: Secret Any }", .{});
+    for ([_]Decoded{ .{ .any = .{ .variant = .{ .tag = "hunter2" } } }, .{ .any = .{ .number = "hunter2" } }, .{ .any = .{ .string = "hunter2\xff" } } }) |x| {
+        const bad: Decoded = .{ .record = &.{.{ .key = "key", .value = .{ .secret = .of(&x) } }} };
+        try t.expectError(error.Haus, encode(a, as.get("T").?, bad, .{ .diagnostic = &diag, .reveal_secrets = true }));
+        try t.expectEqual(Code.@"invalid-secret", diag.code);
+        try t.expectEqualStrings("$.key", diag.path());
+        try t.expect(std.mem.indexOf(u8, diag.message(), "hunter2") == null);
+    }
     // A stream's items too.
     const ls = try schema_mod.load(a, "type L = Stream (Secret String)", .{});
     const items = try decodeText(t.allocator, a, ls.get("L").?, "\"a\",\n\"b\"", .{});
     try t.expectError(error.Haus, encodeText(a, ls.get("L").?, items, .{ .diagnostic = &diag }));
     try t.expectEqualStrings("$[0]", diag.path());
     _ = try encodeText(a, ls.get("L").?, items, .{ .reveal_secrets = true });
+}
+
+test "a plain value where the type has a Secret is refused" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a,
+        \\type Field = { n: Int, k: Secret String }
+        \\type List = Array (Secret String)
+        \\type Keys = Map (Secret String)
+        \\type Perhaps = Maybe (Secret String)
+        \\type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+        \\type Box a = { value: a }
+        \\type Generic = Box (Secret String)
+        \\type Tree = { k?: Secret String, kids: Array Tree }
+        \\type Name = Secret String
+        \\type Named = { k: Name }
+        \\type Twice = Secret Name
+        \\type Inner = { i: Secret (Map (Secret String)) }
+        \\type Raw = { k: Secret Any }
+        \\type Items = Stream Name
+    , .{});
+    const plain: Decoded = .{ .string = "hunter2" };
+    const hidden: Decoded = .{ .secret = .of(&plain) };
+    const k: Decoded = .{ .record = &.{.{ .key = "k", .value = plain }} };
+    const kids: Decoded = .{ .array = &.{ .{ .record = &.{.{ .key = "kids", .value = .{ .array = &.{} } }} }, .{ .record = &.{ .{ .key = "k", .value = plain }, .{ .key = "kids", .value = .{ .array = &.{} } } } } } };
+    const cases = [_]struct { []const u8, Decoded, []const u8 }{
+        .{ "Field", .{ .record = &.{ .{ .key = "n", .value = .{ .int = "1" } }, .{ .key = "k", .value = plain } } }, "$.k" },
+        .{ "List", .{ .array = &.{plain} }, "$[0]" },
+        .{ "Keys", .{ .map = &.{.{ .key = "a", .value = plain }} }, "$.a" },
+        .{ "Perhaps", .{ .variant = .{ .tag = "Some", .args = &.{plain} } }, "$[0]" },
+        .{ "Args", .{ .variant = .{ .tag = "Pair", .args = &.{ .{ .int = "1" }, plain } } }, "$[1]" },
+        .{ "Args", .{ .variant = .{ .tag = "Login", .args = &.{k} } }, "$.k" },
+        .{ "Generic", .{ .record = &.{.{ .key = "value", .value = plain }} }, "$.value" },
+        .{ "Tree", .{ .record = &.{.{ .key = "kids", .value = kids }} }, "$.kids[1].k" },
+        .{ "Named", k, "$.k" },
+        .{ "Twice", plain, "$" },
+        .{ "Twice", hidden, "$" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{.{ .key = "hunter2", .value = plain }} } }} }, "$.i" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{.{ .key = "hunter2", .value = hidden }} } }} }, "$.i" },
+        // Values that couldn't be written either: not said, as it would show them.
+        .{ "Named", .{ .record = &.{.{ .key = "k", .value = .{ .int = "hunter2" } }} }, "$.k" },
+        .{ "Raw", .{ .record = &.{.{ .key = "k", .value = .{ .any = .{ .variant = .{ .tag = "hunter2" } } } }} }, "$.k" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{ .{ .key = "hunter2", .value = plain }, .{ .key = "hunter2", .value = plain } } } }} }, "$.i" },
+        // Hidden where the type has no `Secret`.
+        .{ "Field", .{ .record = &.{ .{ .key = "n", .value = hidden }, .{ .key = "k", .value = plain } } }, "$.n" },
+    };
+    const json = @import("json.zig");
+    for (cases) |c| {
+        const def = s.get(c[0]).?;
+        var diag: Diagnostic = .{};
+        for (0..3) |how| {
+            diag = .{};
+            switch (how) {
+                0 => try t.expectError(error.Haus, encode(a, def, c[1], .{ .diagnostic = &diag })),
+                1 => try t.expectError(error.Haus, encodeText(a, def, c[1], .{ .diagnostic = &diag })),
+                else => try t.expectError(error.Haus, json.toJson(a, def, c[1], .{ .diagnostic = &diag })),
+            }
+            try t.expectEqual(Code.@"cannot-encode", diag.code);
+            try t.expectEqualStrings(c[2], diag.path());
+            const shown = try std.fmt.allocPrint(a, "{f}", .{&diag});
+            try t.expect(std.mem.indexOf(u8, shown, "hunter2") == null);
+        }
+    }
+    var diag: Diagnostic = .{};
+    try t.expectError(error.Haus, encodeText(a, s.get("Items").?, .{ .array = &.{plain} }, .{ .diagnostic = &diag }));
+    try t.expectEqualStrings("$[0]", diag.path());
+}
+
+test "a result with shared parts, or one that contains itself, is encoded within the limits" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a, "type T = { k: Any }\ntype L = Stream Any", .{});
+    // Written out, 2^59 numbers.
+    var parts: [60]Decoded = undefined;
+    var pairs: [60][2]Decoded = undefined;
+    parts[0] = .{ .int = "1" };
+    for (1..60) |i| {
+        pairs[i] = .{ parts[i - 1], parts[i - 1] };
+        parts[i] = .{ .array = &pairs[i] };
+    }
+    var itself = [_]Decoded{ .{ .int = "1" }, undefined };
+    itself[1] = .{ .array = &itself };
+    var secret: Decoded = undefined;
+    secret = .{ .secret = .of(&secret) };
+    const limits: v.Limits = .{ .max_text_length = 10_000 };
+    var diag: Diagnostic = .{};
+    for ([_]struct { Decoded, Code }{
+        .{ parts[59], .@"text-too-long" },
+        .{ itself[1], .@"nesting-too-deep" },
+        .{ secret, .@"nesting-too-deep" },
+    }) |c| for ([_]bool{ false, true }) |reveal| {
+        if (c[0] == .secret and !reveal) continue; // refused before it is looked into
+        const options: EncodeOptions = .{ .diagnostic = &diag, .limits = limits, .reveal_secrets = reveal };
+        const whole_value: Decoded = .{ .record = &.{.{ .key = "k", .value = c[0] }} };
+        try t.expectError(error.Haus, encode(a, s.get("T").?, whole_value, options));
+        try t.expectEqual(c[1], diag.code);
+        try t.expectEqualStrings("$", diag.path());
+        try t.expectError(error.Haus, encodeText(a, s.get("L").?, .{ .array = &.{ .{ .int = "1" }, c[0] } }, options));
+        try t.expectEqual(c[1], diag.code);
+        try t.expectEqualStrings("$[1]", diag.path());
+    };
 }
 
 test "float spelling" {

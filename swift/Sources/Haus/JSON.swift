@@ -23,9 +23,8 @@
 ///
 /// The JSON must be I-JSON (RFC 7493): no duplicate member names
 /// (`duplicate-key`), no unpaired surrogates (`unpaired-surrogate`). A
-/// leading byte order mark is ignored. The depth limit is the JSON nesting,
-/// and strings and member names count their characters after escapes are
-/// read. Errors have the position in the JSON text.
+/// leading byte order mark is ignored. The text limit is that of the JSON
+/// text, and the depth limit its nesting. Errors have the position in it.
 public func importJSON(_ text: String, limits: Limits = Limits()) throws(HausError) -> HausValue {
     try withUTF8(text) { (b) throws(HausError) in
         try readJSON(b, limits: limits.checked(), mode: .import, skipBOM: true)
@@ -41,14 +40,18 @@ public func importJSON(bytes: some Collection<UInt8>, limits: Limits = Limits())
 }
 
 /// Writes a value as self-describing JSON (spec §16.2), in its envelope,
-/// on one line without spaces: `{"_haus":1,"_value":{"_num":"19.90"}}`. The
-/// value is checked first, as ``checkValue(_:limits:)`` does. Strings are
-/// written as UTF-8, with controls, DEL, C1 and bidi controls and U+2028
-/// and U+2029 escaped.
-public func toHausJSON(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> String {
-    var out: [UInt8] = []
-    try appendHausJSON(value, limits: limits, to: &out)
-    return String(decoding: out, as: UTF8.self)
+/// on one line without spaces: `{"_haus":1,"_value":{"_num":"19.90"}}`.
+/// Strings are written as UTF-8, with controls, DEL, C1 and bidi controls and
+/// U+2028 and U+2029 escaped. No limit applies, so a long value can have a
+/// JSON text that only a reader with a larger text limit reads.
+public func toHausJSON(_ value: HausValue) -> String {
+    Output.text { writeHausJSON(value, to: &$0) }
+}
+
+/// Gives `sink` the text that ``toHausJSON(_:)`` returns, in pieces of UTF-8.
+/// It fails only with the sink's error.
+public func toHausJSON(_ value: HausValue, to sink: ([UInt8]) throws -> Void) throws {
+    try Output.pieces(to: sink) { writeHausJSON(value, to: &$0) }
 }
 
 /// Reads self-describing JSON (spec §16.2). The text must be an envelope
@@ -58,8 +61,9 @@ public func toHausJSON(_ value: HausValue, limits: Limits = Limits()) throws(Hau
 /// the form have the path of the JSON member, such as
 /// `$._value._rec.price._num`.
 ///
-/// The limits are counted on the haus value read; the JSON nesting is
-/// limited to 4·d + 2 for the depth limit d (spec §16, "Limits").
+/// The text limit is that of the JSON text. The depth limit d is that of the
+/// haus value read; the JSON nesting is limited to 4·d + 2 (spec §16,
+/// "Limits").
 public func fromHausJSON(_ text: String, limits: Limits = Limits()) throws(HausError) -> HausValue {
     try withUTF8(text) { (b) throws(HausError) in try readHausJSON(b, limits: limits.checked(), skipBOM: true) }
 }
@@ -69,18 +73,16 @@ public func fromHausJSON(bytes: some Collection<UInt8>, limits: Limits = Limits(
     try withBytes(bytes) { (b) throws(HausError) in try readHausJSON(b, limits: limits.checked(), skipBOM: true) }
 }
 
-/// Appends the self-describing JSON of `value` in its envelope, after
-/// checking it against `limits`.
-func appendHausJSON(_ value: HausValue, limits: Limits, to out: inout [UInt8]) throws(HausError) {
+/// Writes the self-describing JSON of `value` in its envelope.
+func writeHausJSON(_ value: HausValue, to out: inout Output) {
     out += #"{"_haus":1,"_value":"#.utf8
-    var walk = Walk(SelfDescribingSpelling(), checks: .writer(limits))
-    try walk.write(value, to: &out)
+    write(value, SelfDescribingSpelling(), to: &out)
     out.append(ASCII.closeBrace)
 }
 
 /// Reads one self-describing JSON text, in its envelope.
-func readHausJSON(_ b: Bytes, limits: Limits, skipBOM: Bool) throws(HausError) -> HausValue {
-    let j = try readJSON(b, limits: limits, mode: .selfDescribing, skipBOM: skipBOM)
+func readHausJSON(_ b: Bytes, limits: Limits, skipBOM: Bool, isChecked: Bool = false) throws(HausError) -> HausValue {
+    let j = try readJSON(b, limits: limits, mode: .selfDescribing, skipBOM: skipBOM, isChecked: isChecked)
     var form = SelfDescribing(limits: limits)
     return try form.envelope(j)
 }
@@ -90,10 +92,9 @@ func readHausJSON(_ b: Bytes, limits: Limits, skipBOM: Bool) throws(HausError) -
 /// What a JSON text is read for: it sets the nesting limit and which checks
 /// happen while reading.
 enum JSONMode {
-    /// The import (§16.1): nesting up to d, and the string limits of §7
-    /// checked on every string and member name.
+    /// The import (§16.1): nesting up to d.
     case `import`
-    /// Schema-based JSON (§16.3): nesting up to 4·d + 1; the limits are
+    /// Schema-based JSON (§16.3): nesting up to 4·d + 1; the depth limit is
     /// checked on the value read with the type.
     case schema
     /// Self-describing JSON (§16.2): nesting up to 4·d + 2 (the envelope),
@@ -105,20 +106,26 @@ enum JSONMode {
     /// `{"_tag": …, "_args": [{"_rec": {…}}]}`), one more for a number
     /// (`{"_num": …}`), and one more for the envelope.
     func maxDepth(_ limits: Limits) -> Int {
-        switch self {
-        case .import: limits.maxDepth
-        case .schema: 4 * limits.maxDepth + 1
-        case .selfDescribing: 4 * limits.maxDepth + 2
+        let depth = max(limits.maxDepth, 0)  // at most ``Limits/maxSupportedDepth``
+        return switch self {
+        case .import: depth
+        case .schema: 4 * depth + 1
+        case .selfDescribing: 4 * depth + 2
         }
     }
 }
 
 /// Reads one JSON text (RFC 8259, restricted to I-JSON, RFC 7493) for
 /// `mode`, as the haus value the import gives. A leading byte order mark is
-/// skipped if `skipBOM`.
-func readJSON(_ b: Bytes, limits: Limits, mode: JSONMode, skipBOM: Bool) throws(HausError) -> HausValue {
+/// skipped if `skipBOM`. `isChecked` if the text is known to be UTF-8 within
+/// the text limit.
+func readJSON(_ b: Bytes, limits: Limits, mode: JSONMode, skipBOM: Bool, isChecked: Bool = false) throws(HausError)
+    -> HausValue
+{
+    let mark = skipBOM && b.starts(with: byteOrderMark) ? byteOrderMark.count : 0
+    if !isChecked { try checkText(b, limits: limits, skipping: mark) }
     var reader = JSONReader(b, limits: limits, mode: mode)
-    return try reader.text(skipBOM: skipBOM)
+    return try reader.text(from: mark)
 }
 
 /// A JSON reader over bytes. It doesn't recurse: the containers being read
@@ -140,7 +147,7 @@ struct JSONReader {
     /// An object or array being read.
     struct Open {
         let isObject: Bool
-        var items: [HausValue] = []
+        var items = ItemsBuilder()
         var fields = RecordBuilder()
         /// The member name of the value being read, in an object.
         var key = ""
@@ -152,17 +159,16 @@ struct JSONReader {
         }
 
         consuming func close() -> HausValue {
-            isObject ? .record(fields.record) : .array(items)
+            isObject ? .record(fields.record) : items.array
         }
     }
 
     @inline(__always)
     func byte(_ i: Int) -> UInt8? { i < b.count ? b[i] : nil }
 
-    /// The whole text: one value, with whitespace around it.
-    mutating func text(skipBOM: Bool) throws(HausError) -> HausValue {
-        if let bad = firstInvalidUTF8(b) { throw fail(bad, .invalidUtf8, "invalid UTF-8") }
-        if skipBOM && b.starts(with: byteOrderMark) { pos = byteOrderMark.count }
+    /// The text from `start`: one value, with whitespace around it.
+    mutating func text(from start: Int) throws(HausError) -> HausValue {
+        pos = start
         skipWhitespace()
         let v = try value()
         skipWhitespace()
@@ -224,7 +230,7 @@ struct JSONReader {
             try enter(depth: open.count)
             if byte(pos) == ASCII.closeBracket {
                 pos += 1
-                return .array([])
+                return .unchecked([])
             }
             open.append(Open(isObject: false))
             return nil
@@ -269,7 +275,7 @@ struct JSONReader {
             throw syntax(expected: "a member name", "expected a member name (a string)")
         }
         let at = pos
-        let key = try string(tooLong: .keyTooLong)
+        let key = try string()
         guard object.fields.isNew(key) else {
             throw fail(at, .duplicateKey, "duplicate member name \(quoteForMessage(key))")
         }
@@ -290,7 +296,7 @@ struct JSONReader {
     mutating func leaf() throws(HausError) -> HausValue {
         switch byte(pos) {
         case ASCII.quote:
-            return .string(try string(tooLong: .stringTooLong))
+            return .string(try string())
         case let c? where c == ASCII.minus || isDigit(c):
             return try number()
         case nil:
@@ -354,15 +360,13 @@ struct JSONReader {
         }
     }
 
-    /// A string token at `pos` (a `"`). Its length is checked only by the
-    /// import: the other forms count the haus value (§16, "Limits"), and a
-    /// JSON string can be a member name of the form, a number or base64.
+    /// The string token at `pos` (a `"`).
     @inline(never)
-    mutating func string(tooLong: HausError.Code) throws(HausError) -> String {
+    mutating func string() throws(HausError) -> String {
         let start = pos
         let strict = mode == .selfDescribing
         var i = start + 1
-        var decoded: [UInt8]?  // the value, once an escape needs decoding
+        var decoded: [UInt8] = []  // the value up to the last escape
         var plain = i  // the start of the current run of plain characters
         while true {
             guard let (at, special) = nextSpecial(b, from: i, to: b.count) else {
@@ -372,14 +376,14 @@ struct JSONReader {
             switch special {
             case .quote:
                 pos = i
-                let value =
-                    decoded.map { String(decoding: $0 + b[plain..<at], as: UTF8.self) }
-                    ?? String(decoding: Bytes(rebasing: b[plain..<at]), as: UTF8.self)
-                try checkLength(value, start, tooLong)
-                return value
+                guard !decoded.isEmpty else {
+                    return String(decoding: Bytes(rebasing: b[plain..<at]), as: UTF8.self)
+                }
+                decoded += b[plain..<at]
+                return String(decoding: decoded, as: UTF8.self)
             case .backslash:
-                decoded = (decoded ?? []) + b[plain..<at]
-                i = try escape(at: at, into: &decoded!)
+                decoded += b[plain..<at]
+                i = try escape(at: at, into: &decoded)
                 plain = i
             case .control(let c) where c < 0x20:
                 throw rawControl(at, .controlCharacter, "raw control character")
@@ -396,13 +400,6 @@ struct JSONReader {
     @inline(never)
     func rawControl(_ i: Int, _ code: HausError.Code, _ what: String) -> HausError {
         fail(i, code, "\(what) \(codePointName(scalar(at: i, in: b))) in a string (write it as an escape)")
-    }
-
-    /// Fails with `code` if the import reads a string longer than the limit.
-    func checkLength(_ value: String, _ start: Int, _ code: HausError.Code) throws(HausError) {
-        guard mode == .import, longerThan(value, limits.maxStringLength) != nil else { return }
-        let what = code == .keyTooLong ? "member name" : "string"
-        throw fail(start, code, "a \(what) longer than the limit of \(limits.maxStringLength) characters")
     }
 
     /// Decodes the escape whose backslash is at `i`, appends its character
@@ -426,22 +423,23 @@ struct JSONReader {
         guard c == ASCII.u else {
             throw fail(i, .invalidEscape, "invalid escape \\\(describeCharacter(at: i + 1, in: b))")
         }
-        let unpaired = fail(i, .unpairedSurrogate, #"an unpaired surrogate in a \u escape"#)
         let unit = try hex4(at: i + 2)
-        switch unit {
-        case 0xDC00...0xDFFF:
-            throw unpaired
-        case 0xD800...0xDBFF:
-            // A \u after a high surrogate is an escape like any other: four hex digits first.
-            guard byte(i + 6) == ASCII.backslash && byte(i + 7) == ASCII.u else { throw unpaired }
-            let low = try hex4(at: i + 8)
-            guard (0xDC00...0xDFFF).contains(low) else { throw unpaired }
-            out += UTF8.encode(Unicode.Scalar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))!)!
-            return i + 12
-        default:
-            out += UTF8.encode(Unicode.Scalar(unit)!)!
+        if let c = Unicode.Scalar(unit) {
+            appendUTF8(c, to: &out)
             return i + 6
         }
+        // A surrogate: a high one, and a low one after it. A \u there is an
+        // escape like any other: four hex digits first.
+        if unit < 0xDC00, byte(i + 6) == ASCII.backslash, byte(i + 7) == ASCII.u {
+            let low = try hex4(at: i + 8)
+            if (0xDC00...0xDFFF).contains(low),
+                let c = Unicode.Scalar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+            {
+                appendUTF8(c, to: &out)
+                return i + 12
+            }
+        }
+        throw fail(i, .unpairedSurrogate, #"an unpaired surrogate in a \u escape"#)
     }
 
     /// The four hex digits at `i`, of a `\u` escape.
@@ -459,31 +457,19 @@ struct JSONReader {
 
 // ── writing JSON ────────────────────────────────────────────────
 
-/// Appends `s` as a JSON string. Besides `"` and `\`, it escapes what
-/// writers must (§16): every character below U+0020, DEL, C1 controls, bidi
-/// controls and U+2028 and U+2029.
-func appendJSONString(_ s: String, to out: inout [UInt8]) {
-    appendQuoted(s, to: &out) { special, i, b, out in
-        switch special {
-        case .quote: out += #"\""#.utf8
-        case .backslash: out += #"\\"#.utf8
-        case .control(ASCII.lf): out += #"\n"#.utf8
-        case .control(ASCII.cr): out += #"\r"#.utf8
-        case .control(ASCII.tab): out += #"\t"#.utf8
-        case .control, .c1, .bidi, .lineSeparator:
-            // \u and four lowercase hex digits: every such character is below U+10000.
-            let c = scalar(at: i, in: b)
-            out += #"\u"#.utf8
-            appendHex([UInt8(c >> 8), UInt8(c & 0xFF)], to: &out)
-        }
+/// The escape of a special character in a JSON string: besides `"` and `\`,
+/// what writers must escape (§16), every character below U+0020, DEL, C1
+/// controls, bidi controls and U+2028 and U+2029.
+func escapeJSON(_ special: Special, at i: Int, in b: Bytes, to out: inout [UInt8]) {
+    switch special {
+    case .quote, .backslash, .control(ASCII.lf), .control(ASCII.cr), .control(ASCII.tab):
+        escape(special, at: i, in: b, to: &out)
+    case .control, .c1, .bidi, .lineSeparator:
+        // \u and four lowercase hex digits: every such character is below U+10000.
+        let c = scalar(at: i, in: b)
+        out += #"\u"#.utf8
+        appendHex([UInt8(truncatingIfNeeded: c >> 8), UInt8(truncatingIfNeeded: c)], to: &out)
     }
-}
-
-/// Appends the self-describing form of `v` (§16.2), without the envelope,
-/// for a value checked already.
-func appendSelfDescribing(_ v: HausValue, to out: inout [UInt8]) throws(HausError) {
-    var walk = Walk(SelfDescribingSpelling(), checks: .none)
-    try walk.write(v, to: &out)
 }
 
 // ── self-describing JSON (§16.2) ────────────────────────────────
@@ -556,7 +542,7 @@ struct SelfDescribing {
 
         let kind: Kind
         let items: [HausValue]
-        var values: [HausValue] = []
+        var values = ItemsBuilder()
         /// The steps from the container's form to its items on the path.
         let steps: Int
         /// The depth of its items.
@@ -564,10 +550,11 @@ struct SelfDescribing {
 
         var value: HausValue {
             switch kind {
-            case .array: .array(values)
-            case .record(let r): .record(HausRecord(keysOf: r, values: values))
-            case .arguments(let tag): .variant(tag, values)
-            case .recordPayload(let tag, let r): .variant(tag, [.record(HausRecord(keysOf: r, values: values))])
+            case .array: values.array
+            case .record(let r): .record(HausRecord(keysOf: r, values: values.items))
+            case .arguments(let tag): values.variant(tag)
+            case .recordPayload(let tag, let r):
+                .unchecked(tag, [.record(HausRecord(keysOf: r, values: values.items))])
             }
         }
 
@@ -597,9 +584,9 @@ struct SelfDescribing {
             while let top = stack.indices.last {
                 path.removeLast()
                 stack[top].values.append(read)
-                let i = stack[top].values.count
+                let i = stack[top].values.items.count
                 guard i == stack[top].items.count else {
-                    try enter(i, of: stack[top])
+                    path.append(stack[top].step(i))
                     (next, depth) = (.form(stack[top].items[i]), stack[top].depth)
                     break
                 }
@@ -616,7 +603,7 @@ struct SelfDescribing {
     mutating func begin(_ next: Next, depth: Int, _ stack: inout [Frame]) throws(HausError) -> HausValue? {
         switch next {
         case .form(.array(let items)):
-            return try open(.array, items, steps: 0, depth: deeper(depth), &stack)
+            return try open(.array, items.elements, steps: 0, depth: deeper(depth), &stack)
         case .form(.record(let r)):
             switch try form(of: r) {
             case .value(let v): return v
@@ -649,29 +636,22 @@ struct SelfDescribing {
             guard case .record(let r) = p.fields[0].value else { throw notFields(p.fields[0].value) }
             return try open(.recordPayload(tag, r), r.fields.map(\.value), steps: 3, depth: deeper(depth), &stack)
         }
-        return try open(.arguments(tag), items, steps: 1, depth: deeper(depth), &stack)
+        return try open(.arguments(tag), items.elements, steps: 1, depth: deeper(depth), &stack)
     }
 
     /// Opens a container whose items are `depth` levels deep, with its first
     /// item's step on the path; or its value if it has no items.
     mutating func open(_ kind: Frame.Kind, _ items: [HausValue], steps: Int, depth: Int, _ stack: inout [Frame])
-        throws(HausError) -> HausValue?
+        -> HausValue?
     {
         let frame = Frame(kind: kind, items: items, steps: steps, depth: depth)
         guard !items.isEmpty else {
             path.removeLast(steps)
             return frame.value
         }
-        try enter(0, of: frame)
+        path.append(frame.step(0))
         stack.append(frame)
         return nil
-    }
-
-    /// Puts the step to item `i` of `frame` on the path, after checking its key.
-    mutating func enter(_ i: Int, of frame: Frame) throws(HausError) {
-        let step = frame.step(i)
-        if case .key(let key) = step { try checkKey(key) }
-        path.append(step)
     }
 
     /// What an object stands for.
@@ -693,7 +673,7 @@ struct SelfDescribing {
         if only("_rec") { return .record(f[0].value) }
         if only("_num") { return .value(try number(f[0].value)) }
         if only("_bytes") { return .value(try bytes(f[0].value)) }
-        if only("_tag") { return .value(.variant(try tag(f[0].value), [])) }
+        if only("_tag") { return .value(.tag(try tag(f[0].value))) }
         if f.count == 2, let tag = r["_tag"], let args = r["_args"] { return .variant(try self.tag(tag), args) }
         throw notAForm(.record(r))
     }
@@ -701,10 +681,7 @@ struct SelfDescribing {
     /// A string, or the error for a JSON literal or number.
     @inline(never)
     func leaf(_ j: HausValue) throws(HausError) -> HausValue {
-        guard case .string(let s) = j else { throw notAForm(j) }
-        if longerThan(s, limits.maxStringLength) != nil {
-            throw fail(.stringTooLong, "a string longer than the limit of \(limits.maxStringLength) characters")
-        }
+        guard case .string = j else { throw notAForm(j) }
         return j
     }
 
@@ -725,16 +702,25 @@ struct SelfDescribing {
 
     mutating func bytes(_ j: HausValue) throws(HausError) -> HausValue {
         path.append(.key("_bytes"))
-        let isLowerHex = { (c: UInt8) in isDigit(c) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains(c) }
-        guard case .string(let digits) = j, digits.utf8.count % 2 == 0, digits.utf8.allSatisfy(isLowerHex) else {
+        guard case .string(let digits) = j, let data = withUTF8(digits, lowercaseHex) else {
             throw fail(.hausJsonBytes, "expected two lowercase hex digits per byte in '_bytes'")
         }
-        if digits.utf8.count > limits.maxStringLength {
-            throw fail(.stringTooLong, "a byte string longer than the limit of \(limits.maxStringLength) characters")
-        }
-        let hex = Array(digits.utf8)
         path.removeLast()
-        return .bytes(stride(from: 0, to: hex.count, by: 2).map { hexValue(hex[$0])! << 4 | hexValue(hex[$0 + 1])! })
+        return .bytes(data)
+    }
+
+    /// The bytes of two lowercase hex digits each, or nil if `digits` are something else.
+    private func lowercaseHex(_ digits: Bytes) -> [UInt8]? {
+        guard digits.count % 2 == 0 else { return nil }
+        var data: [UInt8] = []
+        data.reserveCapacity(digits.count / 2)
+        for i in stride(from: 0, to: digits.count, by: 2) {
+            guard !isUpper(digits[i]), !isUpper(digits[i + 1]),
+                let high = hexValue(digits[i]), let low = hexValue(digits[i + 1])
+            else { return nil }
+            data.append(high << 4 | low)
+        }
+        return data
     }
 
     @inline(never)
@@ -747,21 +733,11 @@ struct SelfDescribing {
         fail(.hausJsonForm, "expected the fields of a record (an object), found \(describeJSON(j))")
     }
 
-    @inline(never)
-    func checkKey(_ key: String) throws(HausError) {
-        if longerThan(key, limits.maxStringLength) != nil {
-            throw fail(.keyTooLong, "a key longer than the limit of \(limits.maxStringLength) characters")
-        }
-    }
-
     /// A `_tag`; its errors are at the variant, the object that holds it.
     @inline(never)
     func tag(_ j: HausValue) throws(HausError) -> HausTag {
         guard case .string(let t) = j, isTag(t) else {
             throw fail(.invalidTag, "expected a tag ([A-Z][A-Za-z0-9_]*) in '_tag', found \(describeJSON(j))")
-        }
-        if t.utf8.count > limits.maxStringLength {
-            throw fail(.tagTooLong, "a tag longer than the limit of \(limits.maxStringLength) characters")
         }
         return HausTag(valid: t)
     }
@@ -816,7 +792,6 @@ func describeJSON(_ j: HausValue) -> String {
     case .variant("True", _): "true"
     case .variant("False", _): "false"
     case .variant, .bytes: "null"
-    case .secret: "a Secret"
     }
 }
 

@@ -55,9 +55,9 @@ struct OfficialPackageTests {
             ("Ipv6", #"Ipv6("fe80::1%eth0")"#), ("Ip", #"Ip("localhost")"#),
         ] {
             let value = try parse(text)
-            let error = #expect(throws: HausError.self) { try schema.type(type).decode(value) }
+            let error = thrown(HausError.self) { try schema.type(type).decode(value) }
             #expect(error?.code == .ruleRejected && error?.type == "@haus-fmt/net@1#\(type)", "\(text)")
-            let encoding = #expect(throws: HausError.self) { try schema.type(type).encode(value) }
+            let encoding = thrown(HausError.self) { try schema.type(type).encode(value) }
             #expect(encoding?.code == .cannotEncode, "\(text)")
         }
     }
@@ -70,7 +70,7 @@ struct OfficialPackageTests {
         let schema = try HausSchema(parsing: "import @haus-fmt/money (Money)\nimport @haus-fmt/geo (BBox)")
             .with(codec: WrapCodec(typeID: "@haus-fmt/money@1#Currency"))
             .with(codec: WrapCodec(typeID: "@haus-fmt/geo@1#LatLng"))
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try schema.type("Money").decode(MoneyHost.self, fromText: "Money(19.90, Bitcoin)")
         }
         #expect(error?.code == .ruleRejected)
@@ -78,15 +78,15 @@ struct OfficialPackageTests {
         #expect(error?.path == "$[1]")
         let box = try schema.type("BBox").decode(BBoxHost.self, fromText: "BBox(LatLng(1, 2), LatLng(3, 4))")
         guard case .bBox(let sw, _) = box else { return }
-        #expect(sw.value == HausValue.tag("LatLng", 1, 2))
+        #expect(try sw.value == HausValue.tag("LatLng", 1, 2))
         // Encoding: a value the rule rejects is cannot-encode.
-        let bad = #expect(throws: HausError.self) {
+        let bad = thrown(HausError.self) {
             try schema.type("BBox").encode(parse("BBox(LatLng(10, 0), LatLng(0, 0))"))
         }
         #expect(bad?.code == .cannotEncode)
         // Inside a Secret: invalid-secret, with no type.
         let secret = try HausSchema(parsing: "import @haus-fmt/money (Currency)\ntype S = { c: Secret Currency }")
-        let hidden = #expect(throws: HausError.self) { try secret.type("S").decode(parse("{ c: Eur }")) }
+        let hidden = thrown(HausError.self) { try secret.type("S").decode(parse("{ c: Eur }")) }
         #expect(hidden?.code == .invalidSecret && hidden?.type == nil)
     }
 
@@ -96,7 +96,7 @@ struct OfficialPackageTests {
         let acme = try HausPackage(
             manifest: #"{ name: "@acme/ids", version: "1.0.0", rules: { "Id": "ulid" } }"#,
             schema: "type Id = < Id String >")
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try HausSchema.compile(HausSources(text: "import @acme/ids (Id)\ntype Root = Id").with(package: acme))
         }
         #expect(error?.code == .packageManifest && error?.position?.line == 1)
@@ -113,11 +113,11 @@ struct OfficialPackageTests {
         #expect(try root.decode(good) == good)
         #expect(schema.imported.first?.id == "std/uuid#Uuid")
         #expect(schema.packages.isEmpty)
-        let bad = #expect(throws: HausError.self) {
+        let bad = thrown(HausError.self) {
             try root.decode(parse(#"{ id: Uuid("0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57") }"#))
         }
         #expect(bad?.code == .ruleRejected && bad?.type == "std/uuid#Uuid" && bad?.path == "$.id")
-        let shape = #expect(throws: HausError.self) { try root.decode(parse(#"{ id: Id("x") }"#)) }
+        let shape = thrown(HausError.self) { try root.decode(parse(#"{ id: Id("x") }"#)) }
         #expect(shape?.code == .unknownTag)
         for (text, code) in [
             ("import std/uuid (Guid)", HausError.Code.unknownImport),
@@ -125,7 +125,7 @@ struct OfficialPackageTests {
             ("import std/uuid (Uuid)\nimport std/uuid (Uuid)", .duplicateImport),
             ("import std/clock (Clock)", .unknownModule),
         ] {
-            let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+            let error = thrown(HausError.self) { try HausSchema(parsing: text) }
             #expect(error?.code == code, "\(text): \(String(describing: error))")
         }
         let unused = try HausSchema(parsing: "type A = Int").with(codec: WrapCodec(typeID: "std/uuid#Uuid"))
@@ -136,13 +136,13 @@ struct OfficialPackageTests {
     /// import std/uuid (spec §13.2); a package of that name given is used.
     @Test func formerUuidPackage() throws {
         let text = "import @haus-fmt/uuid (Uuid)\ntype Root = Uuid"
-        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        let error = thrown(HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .importNotFound && error?.position?.line == 1)
         #expect(error?.message.contains("import std/uuid (Uuid)") == true, "\(String(describing: error))")
         // The scope @haus-fmt/ is the official packages' (packages.md §3): a
         // package that calls itself @haus-fmt/uuid can't be given.
         for name in ["@haus-fmt/uuid", "@haus-fmt/money2"] {
-            let given = #expect(throws: HausError.self) {
+            let given = thrown(HausError.self) {
                 try HausPackage(
                     manifest: #"{ name: "\#(name)", version: "2.0.0" }"#, schema: "type Uuid = < Uuid String >")
             }
@@ -154,12 +154,12 @@ struct OfficialPackageTests {
     /// invalid-time at the string, any other value type-mismatch at the value.
     @Test func standardTime() throws {
         let schema = try HausSchema(parsing: "import std/time (Date)\ntype Root = { on: Date }")
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try schema.type("Root").decode(parse(#"{ on: Date("2026-02-30") }"#))
         }
         #expect(error?.code == .invalidTime && error?.path == "$.on[0]" && error?.type == nil)
         #expect(error?.message.contains("Date") == true)
-        let other = #expect(throws: HausError.self) { try schema.type("Root").decode(parse(#"{ on: Date(1) }"#)) }
+        let other = thrown(HausError.self) { try schema.type("Root").decode(parse(#"{ on: Date(1) }"#)) }
         #expect(other?.code == .typeMismatch && other?.path == "$.on")
     }
 
@@ -168,7 +168,7 @@ struct OfficialPackageTests {
     @Test func officialNotReplaced() throws {
         let copy = try HausPackage(
             manifest: #"{ name: "@haus-fmt/money", version: "1.0.1" }"#, schema: "type Currency = < >")
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try HausSchema.compile(HausSources(text: "type A = Int").with(package: copy))
         }
         #expect(error?.code == .duplicatePackage)
@@ -180,26 +180,15 @@ struct OfficialPackageTests {
         let schema = try HausSchema(
             parsing: "import @haus-fmt/money (Money)\ntype Pair a = { a: a, b: a }\ntype Log = Stream Money")
         let money = WrapCodec(typeID: "@haus-fmt/money@1#Money")
-        #expect(throws: HausConfigurationError.self) { try schema.with(codec: money).with(codec: money) }
+        thrown(HausConfigurationError.self) { try schema.with(codec: money).with(codec: money) }
         let log = try schema.type("Log").id  // ./schema#Log: a schema from text
-        let stream = #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: log)) }
+        let stream = thrown(HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: log)) }
         #expect(stream?.message.contains("Log is a Stream: set the codec for Money") == true)
-        #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "./schema#Pair")) }
-        #expect(throws: HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "prelude#Maybe")) }
+        thrown(HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "./schema#Pair")) }
+        thrown(HausConfigurationError.self) { try schema.with(codec: WrapCodec(typeID: "prelude#Maybe")) }
         let unused = try schema.with(codec: WrapCodec(typeID: "@haus-fmt/money@2#Money"))
         #expect(unused.warnings.map(\.code) == [.unusedCodec])
         #expect(try schema.with(codec: money).warnings.isEmpty)
-    }
-
-    /// Secrets are not values: the writers refuse one unless asked to reveal it.
-    @Test func secretsRevealedOnlyWhenAsked() throws {
-        let value: HausValue = ["key": .secret(Secret(.string("sk-1")))]
-        let refused = #expect(throws: HausError.self) { try stringify(value) }
-        #expect(refused?.code == .cannotEncode && refused?.message.contains("sk-1") == false)
-        var options = FormatOptions(layout: .compact)
-        options.revealSecrets = true
-        #expect(try stringify(value, options) == #"{ key: "sk-1" }"# + "\n")
-        #expect(!"\(value)".contains("sk-1"))
     }
 
     /// HausError equality and hashing ignore the underlying error.

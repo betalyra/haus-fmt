@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it } from "vitest"
 import { fileURLToPath } from "node:url"
-import { checkData, checkText, compileSchemaFile, formatPath, MAX_ERRORS, MAX_HINTS, parseSchemaFile, parseWithLocations, schemaFileAt, shownPath } from "../src/index.js"
+import { checkData, checkText, compileSchemaFile, MAX_ERRORS, MAX_HINTS, parseSchemaFile, parseWithLocations, schemaFileAt } from "../src/index.js"
 import * as h from "../src/schema.js"
 import { nodeFiles } from "../src/node.js"
 
@@ -68,6 +68,52 @@ describe("checkData", () => {
     for (const m of found) expect(m).not.toMatch(/[\u0080-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/)
   })
 
+  it("quotes names of the schema and the tag alike: messages and hints, whatever the case takes (spec §9.2)", () => {
+    const long = "T" + "a".repeat(60)
+    const shown = `T${"a".repeat(38)}…`
+    const schema = `
+      type Root = closed < ${long} | R${long} { "a\\u{202E}b": Int } | P${long} Int Int >`
+    const found = (data: string) => checkData(parseSchemaFile(schema), "Root", parseWithLocations(data)).flatMap((i) => [i.message, ...(i.hint === undefined ? [] : [i.hint])])
+    expect(found(`${long}(1)`)).toEqual([`${shown} takes no payload`, `${shown} takes no payload: write \`${shown}\`.`])
+    expect(found(`R${long}(1)`)[1]).toContain(`a record { "a\\u{202E}b": Int }: write`)
+    expect(found(`P${long}(1)`)[0]).toBe(`PT${"a".repeat(37)}… takes 2 arguments (Int, Int), found 1`)
+    expect(issues("type Root = Int", `X${long}`)).toEqual([`error X${long}: expected Int, found the tag XT${"a".repeat(37)}…`])
+  })
+
+  it("shows at most 200 characters of a type, whose text can be exponentially longer than its schema", () => {
+    const levels = Array.from({ length: 18 }, (_, i) => `type F${i + 1} a = F${i} (P a a)`).join("\n")
+    const file = parseSchemaFile(`type P a b = { l: a, r: b }\ntype F0 a = { v: Array a }\n${levels}\ntype Root = Array (F18 Int)`)
+    const start = performance.now()
+    const found = checkData(file, "Root", parseWithLocations(`[${"{ v: 5 }, ".repeat(MAX_ERRORS)}]`))
+    // Written out, each message had 2 million characters.
+    expect(performance.now() - start).toBeLessThan(1000)
+    expect(found).toHaveLength(MAX_ERRORS)
+    expect(found[0]!.message).toMatch(/^expected Array \(P \(P \(P .*…, found the number 5$/)
+    expect(found[0]!.message.length).toBeLessThan(240)
+    // A type within that is shown whole.
+    expect(issues("type P a b = { l: a, r: b }\ntype Root = Map (P (Maybe Int) (Array < A | B >))", "1")).toEqual(["error 1: expected a record, found the number 1"].map((m) => m.replace("a record", "Map (P (Maybe Int) (Array (one of A, B)))")))
+    // Many arguments, many fields: the first ones.
+    const many = parseSchemaFile(`type Root = closed < T ${"Int ".repeat(500)} >`)
+    const [wrong] = checkData(many, "Root", parseWithLocations("T(1)"))
+    expect(wrong!.message).toBe(`T takes 500 arguments (${"Int, ".repeat(10)}…), found 1`)
+    expect(wrong!.hint!.length).toBeLessThan(150)
+  })
+
+  it("suggests a name only among 100 or fewer, and none for a long one, without looking through it", () => {
+    const fields = (n: number) => `closed { ${Array.from({ length: n }, (_, i) => `field${i}?: Int`).join(", ")} }`
+    expect(issues(`type Root = ${fields(100)}`, "{ fielt7: 1 }")).toEqual(["error fielt7: fielt7 is not a field of this closed record. Did you mean field7?"])
+    expect(issues(`type Root = ${fields(101)}`, "{ fielt7: 1 }")).toEqual(["error fielt7: fielt7 is not a field of this closed record."])
+    const tags = (n: number) => `closed < ${Array.from({ length: n }, (_, i) => `Tag${i}`).join(" | ")} >`
+    expect(issues(`type Root = ${tags(100)}`, "Tug7")[0]).toContain("Did you mean Tag7?")
+    expect(issues(`type Root = ${tags(101)}`, "Tug7")[0]).not.toContain("Did you mean")
+    // A key of 4 Mi characters was lowered once per field.
+    const file = parseSchemaFile(`type Root = ${fields(1000)}`)
+    const data = parseWithLocations(`{ ${"K".repeat(4 * 1024 * 1024).toLowerCase()}: 1 }`)
+    const start = performance.now()
+    expect(checkData(file, "Root", data).map((i) => i.code)).toEqual(["unknown-field"])
+    expect(performance.now() - start).toBeLessThan(1000)
+  })
+
   it("places: the path of every issue (spec §15)", () => {
     const schema = `
       import std/time (Date)
@@ -125,15 +171,33 @@ describe("checkText", () => {
     expect(secret.moreHints).toBe(0)
   })
 
-  it("gives each issue's path whole, and shows long keys cut at 40 (spec §14, schema.check.shown-paths)", () => {
+  it("counts nothing inside a Secret toward the caps, and checks on after it", () => {
+    const bad = (n: number) => `"x", `.repeat(n)
+    const file = parseSchemaFile("type Root = { k: Secret (Array Int), a: Array Int, b?: Int }")
+    // More errors than the cap in the secret: one error, and the errors after it are found.
+    const inside = checkText(file, "Root", `{ k: [${bad(MAX_ERRORS + 50)}], a: [${bad(3)}], b: "y" }`)
+    expect(inside.issues.map((i) => `${i.code} ${i.path}`)).toEqual(["invalid-secret $.k", "type-mismatch $.a[0]", "type-mismatch $.a[1]", "type-mismatch $.a[2]", "type-mismatch $.b"])
+    expect(inside.stopped).toBe(false)
+    // At the cap with the secret's error: every error is reported, so the check didn't stop.
+    const last = checkText(file, "Root", `{ a: [${bad(MAX_ERRORS - 1)}], k: [${bad(5)}] }`)
+    expect(last.issues).toHaveLength(MAX_ERRORS)
+    expect(last.issues.at(-1)!.code).toBe("invalid-secret")
+    expect(last.stopped).toBe(false)
+    // A secret in a secret, and the first error only.
+    const nested = parseSchemaFile("type Root = { k: Secret { p: Secret Int, q: Int }, n: Int }")
+    expect(checkText(nested, "Root", `{ k: { p: "a", q: "b" }, n: "c" }`).issues.map((i) => i.path)).toEqual(["$.k", "$.n"])
+    expect(checkText(nested, "Root", `{ k: { p: "a", q: "b" }, n: "c" }`, { first: true }).issues.map((i) => i.path)).toEqual(["$.k"])
+  })
+
+  it("gives each issue's path with long keys cut at 40, and its steps whole (spec §14, schema.check.shown-paths)", () => {
     const key = "k".repeat(41)
     const deep = "x\u202Ey".repeat(30)
     const report = checkText(parseSchemaFile("type Root = Map (Map Int)"), "Root", `{ ${key}: { "${"x\\u{202E}y".repeat(30)}": "no" } }`)
     const [issue] = report.issues
-    expect(issue!.path).toBe(formatPath([key, deep]))
-    expect(shownPath(issue!)).toBe(`$["${"k".repeat(39)}…"]["${"x\\u{202E}y".repeat(3)}x\\u{202E}…"]`)
+    expect(issue!.steps).toEqual([key, deep])
+    expect(issue!.path).toBe(`$["${"k".repeat(39)}…"]["${"x\\u{202E}y".repeat(3)}x\\u{202E}…"]`)
     // A syntax error has no path.
-    expect(shownPath(checkText(parseSchemaFile("type Root = Int"), "Root", "{").issues[0]!)).toBeUndefined()
+    expect(checkText(parseSchemaFile("type Root = Int"), "Root", "{").issues[0]!.path).toBeUndefined()
   })
 
   it("open types: unknown fields and tags are hints; closed ones are errors", () => {

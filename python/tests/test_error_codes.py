@@ -276,10 +276,19 @@ def test_schema_file_errors_and_warnings_have_codes() -> None:
 
 
 def test_limits_that_cant_be_used_have_a_code() -> None:
-    with pytest.raises(haus.HausLimitsError) as info:
-        haus.Limits(max_depth=100_000)
-    assert info.value.code == "unsupported-depth"
-    assert "line" not in info.value.to_json()
+    for depth in (100_000, -1):
+        with pytest.raises(haus.HausLimitsError) as info:
+            haus.Limits(max_depth=depth)
+        assert info.value.code == "unsupported-depth"
+        assert "line" not in info.value.to_json()
+
+
+def test_a_depth_limit_of_0_is_for_values_without_nesting() -> None:
+    flat = haus.Limits(max_depth=0)
+    assert haus.parse("1", limits=flat) == haus.Number("1")
+    with pytest.raises(haus.HausSyntaxError) as info:
+        haus.parse("[]", limits=flat)
+    assert info.value.code == "nesting-too-deep"
 
 
 def test_codes_of_the_catalogue_examples() -> None:
@@ -344,7 +353,7 @@ def test_stream_codes() -> None:
     assert code("1, ]") == "expected-value"
     assert code("1 ]") == "unexpected-closer"
     assert code("1, 2", haus.StreamReader(require_terminator=True)) == "stream-truncated"
-    assert code("[1, 2, 3]", haus.StreamReader(max_value_length=4)) == "value-too-long"
+    assert code("[1, 2, 3]", haus.StreamReader(limits=haus.Limits(max_text_length=4))) == "text-too-long"
     assert code("#haus 2\n1,") == "version-directive"
     assert code("1,#haus 2") == "expected-value"  # a directive only starts the input
     assert code("1,\ufeff2") == "expected-value"

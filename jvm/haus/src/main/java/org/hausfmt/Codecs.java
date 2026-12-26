@@ -1,11 +1,15 @@
 package org.hausfmt;
 
+import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 /** A set of {@link Codec}s, at most one per type id (spec/packages.md §7), as a {@link Schema} holds them. Immutable. */
 final class Codecs {
@@ -57,7 +61,7 @@ final class Codecs {
     if (byId.isEmpty()) {
       return null;
     }
-    if (t.kind == SchemaTypes.Kind.REF && t.inst.args.isEmpty()) {
+    if (t.kind == SchemaTypes.Kind.REF && t.inst.args.length == 0) {
       return byId.get(t.inst.id);
     }
     if (t.kind == SchemaTypes.Kind.TIME) {
@@ -65,6 +69,41 @@ final class Codecs {
     }
     String prelude = PRELUDE_IDS.get(t.kind);
     return prelude == null ? null : byId.get(prelude);
+  }
+
+  /** A codec that applies to a type, and those of the types its names lead to; null for none. */
+  record Applying(Codec<?> codec, Applying next) {}
+
+  /** What applies to the named types asked for so far: a chain of names is followed once. */
+  private final Map<SchemaTypes.Instance, Optional<Applying>> applying = new ConcurrentHashMap<>();
+
+  /** The codecs that apply to a value of {@code t}: its own, and those of the types its names lead to. */
+  Applying applyingTo(SchemaTypes.Typ t) {
+    if (byId.isEmpty()) {
+      return null;
+    }
+    if (t.kind != SchemaTypes.Kind.REF) {
+      Codec<?> own = forType(t);
+      return own == null ? null : new Applying(own, null);
+    }
+    Optional<Applying> known = applying.get(t.inst);
+    if (known != null) {
+      return known.orElse(null);
+    }
+    Deque<SchemaTypes.Typ> names = new ArrayDeque<>();
+    SchemaTypes.Typ x = t;
+    while (x.kind == SchemaTypes.Kind.REF && !applying.containsKey(x.inst)) {
+      names.push(x);
+      x = x.inst.body;
+    }
+    Applying out = applyingTo(x); // known, or no name
+    while (!names.isEmpty()) {
+      x = names.pop();
+      Codec<?> own = forType(x);
+      out = own == null ? out : new Applying(own, out);
+      applying.put(x.inst, Optional.ofNullable(out));
+    }
+    return out;
   }
 
   /** The ids of the prelude's types without parameters, by kind: {@code prelude#Decimal}. */

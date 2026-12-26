@@ -105,7 +105,7 @@ struct RuleSchemaTests {
               ok  T("a")
               bad T("b")
             """
-        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        let error = thrown(HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .ruleInvalid)
         #expect(error?.position?.line == 3)
     }
@@ -116,13 +116,13 @@ struct RuleSchemaTests {
         let through =
             "type U = closed < U tring >\ntype T = closed < T U >\n  by \"x\"\n  where T(_): 1 > 0\n  ok T(U(\"a\"))\n  bad T(U(\"\"))\n"
         for text in [direct, through] {
-            let error = #expect(throws: HausError.self) { try RuleBatchFile.load(Array(text.utf8)) }
+            let error = thrown(HausError.self) { try RuleBatchFile.load(Array(text.utf8)) }
             #expect(error?.code == .ruleInvalid)
         }
     }
 
     @Test func aRuleWithoutByIsASyntaxError() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try HausSchema(parsing: "type T = closed < T String >\n  where T(s): s is \"a\"\n  ok T(\"a\")\n")
         }
         #expect(error?.code == .schemaSyntax)
@@ -130,7 +130,7 @@ struct RuleSchemaTests {
 
     @Test(arguments: ["type T in = < >", "type T digit = < >", "type T by = < >"])
     func wordsAreNoParameters(_ text: String) {
-        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        let error = thrown(HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .schemaSyntax)
     }
 }
@@ -154,16 +154,16 @@ struct RuleDecodeTests {
     }
 
     @Test func decodingText() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try Self.trip.decode(parse("{ at: LatLng(91, 0), box: None, hidden: None }"))
         }
         Self.expectLatitude(error, at: "$.at")
-        let inBox = #expect(throws: HausError.self) {
+        let inBox = thrown(HausError.self) {
             try Self.trip.decode(
                 parse("{ at: LatLng(0, 0), box: Some(BBox(LatLng(0, 0), LatLng(91, 1))), hidden: None }"))
         }
         Self.expectLatitude(inBox, at: "$.box[0][1]")
-        let order = #expect(throws: HausError.self) {
+        let order = thrown(HausError.self) {
             try Self.trip.decode(
                 parse("{ at: LatLng(0, 0), box: Some(BBox(LatLng(10, 0), LatLng(0, 1))), hidden: None }"))
         }
@@ -175,7 +175,7 @@ struct RuleDecodeTests {
     }
 
     @Test func checkOnly() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try Self.trip.check(parse("{ at: LatLng(NaN, 0), box: None, hidden: None }"))
         }
         Self.expectLatitude(error, at: "$.at")
@@ -185,12 +185,12 @@ struct RuleDecodeTests {
         let json = try Self.trip.toJSON(parse("{ at: LatLng(1, 0), box: None, hidden: None }"))
         let bad = json.replacingOccurrences(of: "[1,", with: "[91,")
         #expect(bad != json)
-        let error = #expect(throws: HausError.self) { try Self.trip.fromJSON(bad) }
+        let error = thrown(HausError.self) { try Self.trip.fromJSON(bad) }
         Self.expectLatitude(error, at: "$.at")
     }
 
     @Test func encoding() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try Self.trip.encode(parse("{ at: LatLng(91, 0), box: None, hidden: None }"))
         }
         #expect(error?.code == .cannotEncode)
@@ -198,7 +198,7 @@ struct RuleDecodeTests {
     }
 
     @Test func insideASecret() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try Self.trip.decode(parse("{ at: LatLng(0, 0), box: None, hidden: Some(LatLng(91, 0)) }"))
         }
         #expect(error?.code == .invalidSecret)
@@ -218,14 +218,14 @@ struct RuleDecodeTests {
         let ok = try schema.decode(Point.self, from: "{ at: LatLng(1, 2) }")
         guard case .latLng(let lat, _) = ok.at else { return }
         #expect(lat == 1)
-        let error = #expect(throws: HausError.self) { try schema.decode(Point.self, from: "{ at: LatLng(1, 200) }") }
+        let error = thrown(HausError.self) { try schema.decode(Point.self, from: "{ at: LatLng(1, 200) }") }
         #expect(error?.code == .ruleRejected)
         #expect(error?.message == "the longitude is not between -180 and 180")
     }
 
     @Test func aRuleOfAnImportedFile() throws {
         // std/time has its own built-in checks; a package's or a file's rules apply wherever its types are used.
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try HausSchema(parsing: readText(suite.appendingPathComponent("rules/schemas/std-time.schema.haus")))
                 .decode("Date", parse(#"Date("2025-02-29")"#))
         }
@@ -235,7 +235,7 @@ struct RuleDecodeTests {
     }
 }
 
-/// Text nested far deeper than the limits (spec/rules.md §7.7) is read,
+/// Text nested far deeper than the limits (spec/rules.md §7.6) is read,
 /// checked and released without recursing per level, on a stack of 512 KiB.
 struct RuleDepthTests {
     static let levels = 100_000
@@ -279,8 +279,8 @@ struct RuleDepthTests {
                 Self.rule("s is " + (0..<n).map { "{c\($0): " }.joined() + "\"a\"" + String(repeating: "}", count: n)),
                 .ruleTooLarge
             ),
-            (Self.rule(String(repeating: "(", count: n) + "len(s) > 0"), .schemaSyntax),
-            // A binder nested as deep: its tags are no cases.
+            // The nesting is found before the brackets that are missing.
+            (Self.rule(String(repeating: "(", count: n) + "len(s) > 0"), .ruleTooLarge),
             (
                 """
                 type T = closed < T String >
@@ -288,7 +288,7 @@ struct RuleDepthTests {
                   where T(\(String(repeating: "A(", count: n))x\(String(repeating: ")", count: n))): 1 == 1
                   ok  T("a")
                   bad T("b")
-                """, .ruleInvalid
+                """, .ruleTooLarge
             ),
         ]
         try onStack(kibibytes: 512) { () throws in
@@ -297,14 +297,98 @@ struct RuleDepthTests {
     }
 
     @Test func longOperatorChains() throws {
-        // A chain of 4096 nodes loads and evaluates; a much longer one is too large.
-        let loads = Self.rule("len(s) " + String(repeating: "+ -1 ", count: 2046) + "> -2046 otherwise \"m\"")
-        let tooLarge = Self.rule("len(s) " + String(repeating: "+ 1 ", count: 200_000) + "> 0")
+        // len, 94 additions and a comparison are the 96 operations of a clause.
+        let loads = Self.rule("len(s) " + String(repeating: "+ -1 ", count: 94) + "> -94 otherwise \"m\"")
+        let tooLarge = Self.rule("len(s) " + String(repeating: "+ -1 ", count: 200_000) + "> 0")
+        // Operations on literals only, which no value takes.
+        let long = Self.rule("s != \"\" or 0 < 1 " + String(repeating: "+ 1 - 1 ", count: 20))
         try onStack(kibibytes: 512) { () throws in
             let t = try HausSchema(parsing: loads).type("T")
             _ = try t.decode(parse(#"T("a")"#))
             #expect(Self.code(tooLarge) == .ruleTooLarge)
+            #expect(Self.code(long) == nil)
         }
+    }
+}
+
+/// What a check takes, and lengths beyond the default text limit.
+struct RuleCostTests {
+    /// Integers of any size agree with 64-bit ones, and with each other
+    /// beyond them.
+    @Test func wideIntegers() {
+        var random = SeededGenerator(state: 11)
+        let edges: [Int64] = [0, 1, -1, 2, .max, .min, 1 << 32, -(1 << 32), 4_294_967_295]
+        for _ in 0..<3000 {
+            let numbers = (0..<3).map { _ -> Int64 in
+                Bool.random(using: &random)
+                    ? edges.randomElement(using: &random) ?? 0
+                    : .random(in: .min ... .max, using: &random) >> Int64.random(in: 0..<64, using: &random)
+            }
+            let (a, b, c) = (numbers[0], numbers[1], numbers[2])
+            let (x, y, z) = (WideInteger(a), WideInteger(b), WideInteger(c))
+            #expect(x.int64 == a && x.compare(y) == (a < b ? -1 : a == b ? 0 : 1))
+            for (exact, small) in [
+                (x + y, a.addingReportingOverflow(b)), (x - y, a.subtractingReportingOverflow(b)),
+                (x * y, a.multipliedReportingOverflow(by: b)),
+            ] {
+                #expect(exact.int64 == (small.overflow ? nil : small.partialValue), "\(a) \(b)")
+            }
+            // Beyond 64 bits: the laws of arithmetic.
+            #expect((x + y) * z == x * z + y * z && (x * y) * z == x * (y * z) && x - x == WideInteger(0))
+            let k = max(1, c.magnitude > UInt64(Int64.max) ? .max : abs(c))
+            for n in [x, x * y, -(x * y)] {
+                let (quotient, rest) = n.divided(by: k)
+                #expect(quotient * WideInteger(k) + rest == n)
+                #expect(rest.compare(WideInteger(0)) >= 0 && rest.compare(WideInteger(k)) < 0)
+            }
+        }
+    }
+
+    /// `len` of something longer than the default text limit, which a larger
+    /// one lets in, counts exactly (spec/rules.md §6.5): 17,825,792 characters
+    /// times 549,755,813,887 is more than 64 bits hold.
+    @Test(arguments: [
+        ("len(s) * 549755813887 > 0", true), ("(len(s) * 549755813887) mod 1000 == 504", true),
+        ("-(len(s) * 549755813887) mod 1000 == 496", true),
+        ("-(len(s) * 549755813887) div 7 == -1399976112734339072", true),
+        ("(len(s) * 549755813887) div 549755813887 in {17825792}", true), ("len(s) * 549755813887 in {1, 5}", false),
+        ("(if len(s) > 5 then len(s) * 549755813887 else 0) in 1..9223372036854775807", false),
+        ("len(s) < 16777217", false),
+    ])
+    func lengthsBeyondTheDefaultLimit(_ condition: String, _ holds: Bool) throws {
+        let type = try HausSchema(
+            parsing:
+                "type T = closed < T String >\n  by \"t\"\n  where T(s): \(condition) otherwise \"no\"\n  ok T(\"a\")\n  bad T(\"b\")"
+        ).type("T")
+        let long = HausValue.unchecked("T", [.string(String(repeating: "x", count: 17 << 20))])
+        let error = Result { () throws(HausError) in try type.check(long) }.failure
+        #expect(error?.code == (holds ? nil : .ruleRejected), "\(String(describing: error))")
+    }
+
+    /// The meter (core §15, "The cost of decoding"): the dearest value for
+    /// what it allows is within it, and the allowance is as in the text.
+    @Test func theMeter() throws {
+        #expect(Meter.allowed(1) == 1024 + 101 + 65)
+        // T, its record, the bytes, the array, Some and the string.
+        let sixValues = try Meter.allowed(parse(#"T { ab: x"00ff", c: [Some("é")] }"#))
+        #expect(sixValues == 1024 + 6 * 101 + 65 * (1 + 2 + 4 + 1 + 4 + 2))
+        var meter = Meter("abc")
+        let most: Int64 = 1024 + 101 + 3 * 65
+        let (within, over) = (meter.count(most), meter.count(1))
+        #expect(within == nil && over == most)
+        // 4 Secrets around each item, and a rule of 96 operations on it.
+        let secrets = (0..<4).reduce("T") { t, _ in "Secret (\(t))" }
+        let schema = try HausSchema(
+            parsing: """
+                type T = closed < T String >
+                  by "t"
+                  where T(s): len(s) \(String(repeating: "+ 1 ", count: 94))> 0
+                  ok T("a")
+                  bad T("b")
+                type L = Array (\(secrets))
+                """)
+        let many = try HausValue.array([HausValue](repeating: .tag("T", ""), count: 10_000))
+        #expect(throws: Never.self) { try schema.type("L").decode(many) }
     }
 }
 
@@ -390,7 +474,7 @@ struct RuleMeaningTests {
             """
         let clock = ContinuousClock()
         let start = clock.now
-        let error = #expect(throws: HausError.self) { try HausSchema(parsing: text) }
+        let error = thrown(HausError.self) { try HausSchema(parsing: text) }
         #expect(error?.code == .ruleInvalid)
         #expect(clock.now - start < .milliseconds(500))
     }
@@ -403,14 +487,12 @@ struct RuleMeaningTests {
     }
 }
 
-/// The load cost of a schema (spec/rules.md §7.8, §9.6; security round 2,
-/// D11 and D12): `N + P × (P + R)` per use, one budget of 2²⁴ for every file
-/// a schema loads, and loading within it fast.
+/// The load cost of a schema's patterns (spec/rules.md §7.3, §9.6): 32 for
+/// each node and `P × (P + R)` per use, one budget of 2²⁴ for every file a
+/// schema loads, and loading within it fast.
 struct RuleLoadCostTests {
-    static let budget = 1 << 24
-    /// 1024 literal characters: 2054 nodes, each use costs 2054 + 1024 × 2048.
+    /// 1024 literal characters: 2054 nodes, each use costs 32 × 2054 + 1024 × 2048 = 2,162,880.
     static let big = "pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n"
-    static let bigUse = 2_099_206
 
     static func typed(_ name: String, _ conditions: [String]) -> String {
         "type \(name) = closed < \(name) String >\n  by \"t\"\n  where \(name)(s): "
@@ -420,15 +502,6 @@ struct RuleLoadCostTests {
     /// A type whose clause uses `big` `uses` times (the definition of `big` is one more use).
     static func usesOfBig(_ name: String, _ uses: Int) -> String {
         typed(name, Array(repeating: "s is big", count: uses))
-    }
-
-    /// A type whose uses have no positions and cost `cost` together: `(""*255)*a ""*b` has 3 + 256a + b nodes.
-    static func filler(_ cost: Int) -> String {
-        var (whole, rest) = cost.quotientAndRemainder(dividingBy: 65_536)
-        if rest > 0 && rest < 3 { (whole, rest) = (whole - 1, rest + 65_536) }
-        let (a, b) = (rest - 3).quotientAndRemainder(dividingBy: 256)
-        let uses = Array(repeating: "s is (\"\"*255)*255 \"\"*253", count: whole)
-        return typed("F", uses + (rest > 0 ? ["s is (\"\"*255)*\(a) \"\"*\(b)"] : []))
     }
 
     static func package(_ name: String, _ schema: String) throws -> HausPackage {
@@ -445,17 +518,17 @@ struct RuleLoadCostTests {
         #expect(throws: Never.self) { try HausSchema(parsing: codes) }
         let acme = try Self.package("@acme/codes", codes)
         let other = try Self.package("@acme/other", "import @acme/codes (Code)\ntype Other = { code: Code }")
-        let over = #expect(throws: HausError.self) {
+        let over = thrown(HausError.self) {
             try Self.compile("import @acme/codes (Code)\n" + Self.big + Self.usesOfBig("Tag", 4), [acme])
         }
-        #expect(over?.code == .ruleTooLarge)
+        #expect(over?.code == .schemaTooLarge)
         // 3 uses here and 5 in @acme/codes: 8, over.
-        let eight = #expect(throws: HausError.self) {
+        let eight = thrown(HausError.self) {
             try Self.compile(
                 "import @acme/codes (Code)\nimport @acme/other (Other)\n" + Self.big + Self.usesOfBig("Tag", 2),
                 [acme, other])
         }
-        #expect(eight?.code == .ruleTooLarge)
+        #expect(eight?.code == .schemaTooLarge)
         // 2 uses here and 5 there: 7, under: @acme/codes counts once, though two files import it.
         #expect(throws: Never.self) {
             try Self.compile(
@@ -464,29 +537,12 @@ struct RuleLoadCostTests {
         }
     }
 
-    @Test func stdTimeAndStdUuidCountOnce() throws {
-        #expect(standardTimeCost == 75_543)
+    @Test func theStandardModulesDontCount() throws {
         let own = Self.big + Self.usesOfBig("Tag", 6)  // 7 uses
-        let text = own + Self.filler(Self.budget - 7 * Self.bigUse - 75_543)
-        #expect(throws: Never.self) { try HausSchema(parsing: text) }
-        #expect(throws: Never.self) { try HausSchema(parsing: "import std/time (Date)\n" + text) }  // exactly 2^24
-        let over = own + Self.filler(Self.budget - 7 * Self.bigUse - 75_543 + 1)
-        #expect(throws: Never.self) { try HausSchema(parsing: over) }
-        // std/time is counted at the file that imports it, before its own uses: the last of them passes the budget.
-        let time = #expect(throws: HausError.self) { try HausSchema(parsing: "import std/time (Date)\n" + over) }
-        #expect(time?.code == .ruleTooLarge)
-        // A file compiled before fills the budget to 1000 below it: std/uuid's use, or std/time in a package
-        // compiled after it, passes the budget, reported at the import.
-        let full = Self.big + Self.usesOfBig("Tag", 6) + Self.filler(Self.budget - 7 * Self.bigUse - 1000)
-        let uuid = #expect(throws: HausError.self) {
-            try HausSchema(parsing: "import std/uuid (Uuid)\n" + full)
-        }
-        #expect(uuid?.code == .ruleTooLarge && uuid?.position?.line == 1)
-        #expect(uuid?.message.hasPrefix("std/uuid (") == true)
-        let dates = try Self.package("@acme/dates", "import std/time (Date)\ntype D = { d: Date }")
-        let late = #expect(throws: HausError.self) { try Self.compile("import @acme/dates (D)\n" + full, [dates]) }
-        #expect(late?.code == .ruleTooLarge && late?.position?.line == 1)
-        #expect(late?.message.hasPrefix("@acme/dates (1:1): std/time") == true)
+        let alone = try HausSchema.compileReport(HausSources(text: own))
+        #expect(alone.first { $0.hasPrefix("cost ") } == "cost 15140448 14387 14680064")
+        let imports = "import std/time (Date)\nimport std/uuid (Uuid)\n"
+        #expect(try HausSchema.compileReport(HausSources(text: imports + own)) == alone)
     }
 
     static func grid(_ k: Int) -> String {
@@ -547,12 +603,16 @@ struct RuleLoadCostTests {
         let (name, text) = Self.families[i]
         let clock = ContinuousClock()
         let start = clock.now
-        do {
-            _ = try RuleBatchFile.load(Array(text.utf8))
-            #expect(name != "empty readings")
-        } catch {
-            // Two readings of the empty text of a part: found at once, never a set of 2^31 of them.
-            #expect(name == "empty readings" && error.code == .ruleInvalid, "\(name): \(error.code)")
+        var code: HausError.Code?
+        do { _ = try RuleBatchFile.load(Array(text.utf8)) } catch { code = error.code }
+        switch name {
+        // Two readings of the empty text of a part: found at once, never a set of 2^31 of them.
+        case "empty readings": #expect(code == .ruleInvalid)
+        // Over the budget at the 8th use.
+        case "node-heavy uses": #expect(code == .schemaTooLarge)
+        // Unambiguous, and far wider than 32: known only after the whole search.
+        case "grid", "tries": #expect(code == .ruleTooLarge)
+        default: #expect(code == nil, "\(name)")
         }
         #expect(clock.now - start < .seconds(10), "\(name)")
     }
@@ -568,6 +628,6 @@ struct RuleLoadCostTests {
             #expect(RuleMeaningTests.loadCode("", unambiguous) == nil, "\(unambiguous)")
         }
         let deep = Self.grid(20).replacingOccurrences(of: "\"!\"", with: "\"!\" (\"z\" | \"z\")")
-        #expect(throws: HausError.self) { try RuleBatchFile.load(Array(deep.utf8)) }
+        thrown(HausError.self) { try RuleBatchFile.load(Array(deep.utf8)) }
     }
 }

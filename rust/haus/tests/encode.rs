@@ -163,9 +163,9 @@ fn leaky(bad: Value) -> Value {
     Value::record([("hunter2", bad)]).unwrap()
 }
 
-/// Limits a few values exceed: 4 characters, 5 digits, 3 levels.
+/// Limits a few values exceed: 60 characters, 5 digits, 3 levels.
 fn small() -> Limits {
-    Limits { max_string_length: 4, max_number_length: 5, max_depth: 3, ..Limits::default() }
+    Limits { max_text_length: 60, max_number_length: 5, max_depth: 3, ..Limits::default() }
 }
 
 #[test]
@@ -211,59 +211,131 @@ fn errors_inside_a_secret_name_only_the_secret() {
     let hidden = "not a valid Secret (the value is hidden)";
     let revealing = Encoder::new(&small()).reveal_secrets();
     hidden_inside(haus::Int::from(123456i64));
-    hidden_inside("abcde".to_owned());
+    hidden_inside("abcde".repeat(12));
     // A raw value keeps the lengths it was built with; its depth counts where it is put.
     hidden_inside(leaky(Value::array(vec![Value::array(vec![Value::array(vec![]).unwrap()]).unwrap()]).unwrap()));
 
     // Native values inside a secret, too: a map key in the path would reveal it.
-    let keys: Secret<BTreeMap<String, String>> = Secret::new([("hunter2".to_owned(), "abcde".to_owned())].into());
+    let keys: Secret<BTreeMap<String, u32>> = Secret::new([("hunter2".to_owned(), 123_456)].into());
     let e = haus::to_string_with(&keys, revealing).unwrap_err();
     assert_eq!(e.to_string(), hidden);
     assert!(e.path.is_empty());
     // Outside a secret, the error says where.
     let e = haus::to_string_with(keys.expose(), revealing).unwrap_err();
-    assert_eq!(e.to_string(), ".hunter2: key longer than 4 characters");
+    assert_eq!(e.to_string(), ".hunter2: number literal longer than 5 characters");
+}
+
+/// An encoder with a text limit of `max` characters.
+fn within(max: usize) -> Encoder {
+    Encoder::new(&Limits { max_text_length: max, ..Limits::default() })
 }
 
 #[test]
-fn shared_parts_expand_only_within_the_node_limit() {
-    // 2^41 − 1 values written out, from 41 in memory: the encoders stop at
-    // the node limit (spec §7, §9.8), one per value made, at `$`.
+fn shared_parts_expand_only_within_the_text_limit() {
+    // 2^41 − 1 arrays written out, from 41 in memory: the encoders stop at
+    // the text limit (spec §7.2, §9.8), at `$`.
     let dag = Dag::new(40);
-    let budget = |max: usize| Encoder::new(&Limits { max_nodes: max, ..Limits::default() });
-    let reason = "more than 100000 values written for one value (a value whose parts are shared expands when written)";
-    for e in [dag.encode_with(budget(100_000)).unwrap_err(), dag.to_json_with(budget(100_000)).unwrap_err()] {
-        assert_eq!((e.code, e.reason.as_str(), e.place()), (ErrorCode::TooManyNodes, reason, "$".to_owned()));
+    let reason = "a value written with more than 100000 characters";
+    for e in [dag.encode_with(within(100_000)).unwrap_err(), dag.to_json_with(within(100_000)).unwrap_err()] {
+        assert_eq!((e.code, e.reason.as_str(), e.place()), (ErrorCode::TextTooLong, reason, "$".to_owned()));
     }
-    assert_eq!(Limits::default().max_nodes, 64 * 1024 * 1024);
 
-    // Exactly as many as values: 2^4 − 1 for three levels.
-    assert_eq!(dag_text(3).matches('[').count(), 15);
-    assert!(Dag::new(3).encode_with(budget(15)).is_ok() && Dag::new(3).to_json_with(budget(15)).is_ok());
-    assert_eq!(Dag::new(3).encode_with(budget(14)).unwrap_err().code, ErrorCode::TooManyNodes);
-    assert_eq!(Dag::new(3).to_json_with(budget(14)).unwrap_err().code, ErrorCode::TooManyNodes);
-    // Leaves and raw values count too: an array of nine numbers is ten values.
-    assert!(vec![1u8; 9].encode_with(budget(10)).is_ok() && vec![1u8; 9].to_json_with(budget(10)).is_ok());
-    assert!(vec![1u8; 10].encode_with(budget(10)).is_err() && vec![1u8; 10].to_json_with(budget(10)).is_err());
-    let raw = Value::array(vec![Value::from(1); 9]).unwrap();
-    assert!(raw.encode_with(budget(10)).is_ok() && raw.to_json_with(budget(10)).is_ok());
-    assert_eq!(raw.encode_with(budget(9)).unwrap_err().code, ErrorCode::TooManyNodes);
-    assert_eq!(raw.to_json_with(budget(9)).unwrap_err().code, ErrorCode::TooManyNodes);
-    // Each encoding has its own count.
+    // Exactly as many as the canonical form has, and two.
+    let length = |levels: usize| Dag::new(levels).encode().unwrap().length() as usize;
+    let three = length(3);
+    assert_eq!(three, haus::canonical(&haus::parse_one(&dag_text(3)).unwrap()).len() + 2);
     for _ in 0..3 {
-        assert!(Dag::new(3).encode_with(budget(15)).is_ok());
+        // Each encoding has its own count.
+        assert!(Dag::new(3).encode_with(within(three)).is_ok() && Dag::new(3).to_json_with(within(three)).is_ok());
     }
+    assert_eq!(Dag::new(3).encode_with(within(three - 1)).unwrap_err().code, ErrorCode::TextTooLong);
+    assert_eq!(Dag::new(3).to_json_with(within(three - 1)).unwrap_err().code, ErrorCode::TextTooLong);
     // The encoders apply the limit set for them, each top-level value on its own.
-    let fifteen = budget(15);
+    let e = within(three);
     for _ in 0..3 {
-        assert!(haus::to_string_with(&Dag::new(3), fifteen).is_ok());
+        assert!(haus::to_string_with(&Dag::new(3), e).is_ok());
     }
-    let e = haus::to_string_with(&Dag::new(4), fifteen).unwrap_err();
-    assert_eq!((e.code, e.place()), (ErrorCode::TooManyNodes, "$".to_owned()));
-    assert_eq!(json::to_string_with(&Dag::new(4), fifteen).unwrap_err().code, ErrorCode::TooManyNodes);
+    let error = haus::to_string_with(&Dag::new(4), e).unwrap_err();
+    assert_eq!((error.code, error.place()), (ErrorCode::TextTooLong, "$".to_owned()));
+    assert_eq!(json::to_string_with(&Dag::new(4), e).unwrap_err().code, ErrorCode::TextTooLong);
 }
 
 /// The compact text of [`Dag::new`]`(levels)`.
 fn dag_text(levels: usize) -> String {
     haus::to_string(&Dag::new(levels)).unwrap()
+}
+
+/// A value of a type with a rule is encoded to check the rule, then written
+/// as JSON: only what is written counts, once.
+#[test]
+fn a_value_checked_by_its_rule_counts_once() {
+    struct Short;
+    impl haus::Ruled for Short {
+        const ID: &'static str = "./test#Short";
+        fn check(value: &Value, _: &mut u64) -> Result<(), String> {
+            (value.length() <= 9).then_some(()).ok_or_else(|| "too long".to_owned())
+        }
+    }
+    struct Shorts(Vec<Vec<u8>>);
+    impl ToJson for Shorts {
+        fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
+            json::ser::array(&self.0, e, json::ser::ruled::<Short, _>)
+        }
+    }
+    /// The same, its rules checked before any of it is written.
+    struct Checked(Vec<u8>);
+    impl ToJson for Checked {
+        fn to_json_with(&self, e: Encoder) -> Result<Json, EncodeError> {
+            self.0.to_json_with(json::ser::rules_checked(&self.0, e)?)
+        }
+    }
+    // The length of the haus value, here as long as its JSON, and two.
+    let (value, text) = (Shorts(vec![vec![1, 2, 3]; 3]), "[[1,2,3],[1,2,3],[1,2,3]]");
+    assert_eq!(json::to_string_with(&value, within(text.len() + 2)).unwrap(), text);
+    assert_eq!(json::to_string_with(&value, within(text.len() + 1)).unwrap_err().code, ErrorCode::TextTooLong);
+    assert!(json::to_string_with(&Checked(vec![1, 2, 3]), within(9)).is_ok());
+    assert_eq!(json::to_string_with(&Checked(vec![1, 2, 3]), within(8)).unwrap_err().code, ErrorCode::TextTooLong);
+}
+
+/// A codec whose code encodes values of its own doesn't start the count of
+/// the encoding around it again: a value whose parts are shared still ends
+/// at the text limit (spec §7.2, §9.8).
+#[test]
+fn an_encoding_inside_a_codec_leaves_the_count_around_it() {
+    struct Text;
+    impl haus::Codec for Text {
+        const ID: &'static str = "./test#Text";
+        type Base = String;
+        type Target = u8;
+        type Error = String;
+        fn decode(base: String) -> Result<u8, String> {
+            haus::from_str(&base).map_err(|e| e.to_string())
+        }
+        fn encode(value: &u8) -> String {
+            // By each way to encode: with a text written, and without.
+            assert_eq!(haus::canonical(&value.encode().unwrap()), json::to_string(value).unwrap());
+            haus::to_string(value).unwrap()
+        }
+    }
+    /// Encodes by hand, with an encoding of its own inside.
+    struct ByHand(u8);
+    impl Encode for ByHand {
+        fn encode_with(&self, e: Encoder) -> Result<Value, EncodeError> {
+            e.string(&haus::to_string(&self.0)?)
+        }
+    }
+    // An array of nine strings of one character: 9 · 3, the commas and the brackets, and two.
+    let coded: Vec<haus::Coded<Text>> = (0..9).map(haus::Coded).collect();
+    let by_hand: Vec<ByHand> = (0..9).map(ByHand).collect();
+    let results = |max: usize| {
+        [
+            haus::to_string_with(&coded, within(max)),
+            json::to_string_with(&coded, within(max)),
+            haus::to_string_with(&by_hand, within(max)),
+        ]
+    };
+    assert!(results(39).iter().all(Result::is_ok), "{:?}", results(39));
+    for result in results(38) {
+        assert_eq!(result.unwrap_err().code, ErrorCode::TextTooLong);
+    }
 }

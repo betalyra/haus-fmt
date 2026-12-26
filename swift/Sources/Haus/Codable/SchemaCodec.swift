@@ -18,10 +18,12 @@
 ///
 /// A codec is handed the value the schema decoded, free of codecs: the
 /// schema's rules have checked it, and a codec of a type inside it doesn't
-/// change it. A codec chooses a host type and carries no rules. It may reject more values than the rules, never fewer: an
-/// error it throws is `codec-rejected` at the value's place, with the
-/// message `type <id>: <the error>`, the id as the error's `type` and the
-/// error as its `underlyingError`; when encoding, `cannot-encode`. Codecs
+/// change it; the value has its secrets in full. A codec chooses a host type
+/// and carries no rules. It may reject more values than the rules, never
+/// fewer: an error it throws is `codec-rejected` at the value's place, with
+/// the message `type <id>: <the error>` (which leaves out the error if the
+/// type holds a secret), the id as the error's `type` and the error as its
+/// `underlyingError`; when encoding, `cannot-encode`. Codecs
 /// whose `Host` is a type the coders read themselves (`String`, `Int`,
 /// `Double`, `Bool`) don't run: Swift's synthesized conformances read those
 /// without a codec's say.
@@ -53,28 +55,22 @@ extension SchemaCodec {
 /// one of the types it is defined as), if one decodes to `T`.
 @inline(never)
 func decodeWithCodec<T>(_ type: T.Type, _ d: SchemaDecoder, _ node: SchemaNode) throws -> T? {
-    for id in typeIDs(node) {
-        guard let codec = d.state.codecs[id], codec.decodes(T.self) else { continue }
-        do {
-            return try codec.decodeAny(d.value, as: T.self)
-        } catch {
-            throw d.rejection(id, error)
-        }
+    guard let codec = d.state.codecs(for: node).first(where: { $0.decodes(T.self) }) else { return nil }
+    do {
+        return try codec.decodeAny(d.value, as: T.self)
+    } catch {
+        throw d.rejection(codec.typeID, error)
     }
-    return nil
 }
 
 /// The value the schema's codec for the type at `e` writes for `x`, if one
 /// takes `x`'s Swift type.
 @inline(never)
 func encodeWithCodec<T>(_ x: T, _ e: SchemaEncoder, _ node: SchemaNode) throws -> HausValue? {
-    for id in typeIDs(node) {
-        guard let codec = e.state.codecs[id], codec.decodes(T.self) else { continue }
-        do {
-            return try codec.encodeAny(x)
-        } catch {
-            throw e.place.fail(.cannotEncode, "type \(id): \(error)")
-        }
+    guard let codec = e.state.codecs(for: node).first(where: { $0.decodes(T.self) }) else { return nil }
+    do {
+        return try codec.encodeAny(x)
+    } catch {
+        throw e.place.fail(.cannotEncode, "type \(cutID(codec.typeID)): \(e.state.shown(error, node))")
     }
-    return nil
 }

@@ -24,16 +24,17 @@
  * after it was built is a programming error, `value-changed`).
  */
 import { quoteText } from "./chars.js"
-import { checkWellFormed, decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, START, type ErrorCode, type HausError } from "./errors.js"
-import type { FormatOptions } from "./format.js"
+import { decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, type ErrorCode, type HausError } from "./errors.js"
+import { wholeOptionIssue, type FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
-import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage } from "./package.js"
-import { Parser, withDefaults } from "./parser.js"
+import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage, utf8Length } from "./package.js"
+import { withDefaults } from "./parser.js"
+import { wholeItems } from "./stream.js"
 import { BUILT_IN_TYPE_IDS, type CodecWarning } from "./codec-ids.js"
 import { attempt, Result } from "./result.js"
 import * as h from "./schema.js"
 import { fromSchemaFile, type CompiledSchemaFile } from "./schema-compile.js"
-import { ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
+import { BuildTooLargeError, MAX_BUILD_BYTES, ModuleError, parseSchemaFile, PRELUDE_ARITY, type Definition, type Instance, type ModuleResolver, type ParseSchemaOptions, type ResolvedModule, type SchemaFile, type SchemaWarning, type Type as SchemaType } from "./schema-file.js"
 import { checkEntryNames, readSources, readSourcesSync, type ReadSourcesOptions } from "./read.js"
 import type { FilesSync } from "./files.js"
 import type { StandardSchemaV1 } from "./standard.js"
@@ -223,7 +224,7 @@ export interface Schema<H = {}, E = never> {
   readonly streams: Readonly<Record<string, StreamType>>
   /** The packages the schema reaches, by name, with the version used: built-in ones too. */
   readonly packages: ReadonlyMap<string, Package>
-  /** Warnings: the schema file's own (`deprecated`, `unknown-attribute`, `no-json-form`) and `unused-codec`. */
+  /** Warnings: the entry file's own (`deprecated`, `unknown-attribute`, `no-json-form`, …) and `unused-codec`. Those of every file: `file.files`. */
   readonly warnings: readonly (SchemaWarning | CodecWarning)[]
   /** Type-level only: the codecs' host types. */
   readonly "~hosts"?: H
@@ -247,10 +248,27 @@ const isSchema = (u: unknown): u is Schema<unknown, unknown> => typeof u === "ob
  */
 const fileIdOf = (path: string): string => `./${path.replace(/\.schema\.haus$/, "")}`
 
-/** The packages of a compile, by name, and the subdirectories of folders skipped (packages.md §2, §3). */
+/** The packages of a compile, by name, the subdirectories of folders skipped (packages.md §2, §3), and the count of its texts. */
 interface Collected {
   readonly byName: ReadonlyMap<string, Package>
   readonly skipped: readonly string[]
+  readonly count: (key: string | Package, ...texts: readonly string[]) => void
+}
+
+/**
+ * Counts the texts of a build, those of each key once: a file by its path,
+ * a package by its value. More than `MAX_BUILD_BYTES` together is
+ * `too-many-files` (spec §13.3).
+ */
+const textCounter = (): Collected["count"] => {
+  let left = MAX_BUILD_BYTES
+  const counted = new Set<string | Package>()
+  return (key, ...texts) => {
+    if (counted.has(key)) return
+    counted.add(key)
+    for (const text of texts) left -= utf8Length(text)
+    if (left < 0) throw new BuildTooLargeError("bytes")
+  }
 }
 
 /**
@@ -260,8 +278,29 @@ interface Collected {
  * built-in one byte for byte, and two different packages with one name are
  * `duplicate-package`: both checked when the compile starts, whether a
  * schema imports the name or not (packages.md §3, packages.duplicates.eager).
+ * The entry file and every package given count among the build's texts, the
+ * other files when an import reaches them.
  */
 const collect = (sources: Sources): Collected => {
+  const count = textCounter()
+  try {
+    const entry = sources.files.get(sources.entry)!
+    // An entry file that is a package's schema is among the packages.
+    if (!sources.packages.some((p) => p.schema === entry)) count(sources.entry, entry)
+    const counted = new Set<Package>()
+    const countAll = (packages: readonly Package[]): void => {
+      for (const p of packages) {
+        if (counted.has(p)) continue
+        counted.add(p)
+        if (p !== OFFICIAL.get(p.name)) count(p, p.manifest, p.schema)
+        countAll(p.dependencies)
+      }
+    }
+    countAll(sources.packages)
+    for (const folder of sources.folders) countAll(folder.packages)
+  } catch (e) {
+    throw e instanceof BuildTooLargeError ? new HausPackageError(e.message, e.code) : e
+  }
   const byName = new Map<string, Package>(OFFICIAL)
   const fromDirectory = new Set<string>()
   const official = (p: Package): boolean => {
@@ -300,7 +339,7 @@ const collect = (sources: Sources): Collected => {
       add(p)
     }
   }
-  return { byName, skipped }
+  return { byName, skipped, count }
 }
 
 /** The id of a package's schema: `@org/name@N`. */
@@ -350,12 +389,13 @@ const resolverOf = (sources: Sources, collected: Collected, reached: Map<string,
       const path = [...dir.slice(0, dir.length - up), ...names.slice(names[0] === "." ? 1 : up)].join("/") + ".schema.haus"
       const text = sources.files.get(path)
       if (text === undefined) throw new Error(`file not found: ${quoteText(path, Infinity)}`)
+      collected.count(path, text)
       return { key: path, id: fileIdOf(path), text, path }
     }
     const p = collected.byName.get(module)
     if (p === undefined) {
       const skipped = collected.skipped.length === 0 ? "" : `; these packages could not be read: ${collected.skipped.join(", ")}`
-      throw new Error(`package not found: ${module} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
+      throw new Error(`package not found: ${quoteText(module)} is not among the packages given (give it as a value with Sources.withPackage, or its directory to Sources.read)${skipped}`)
     }
     const problem = rulesFieldProblem(p)
     if (problem !== undefined) throw new ModuleError("package-manifest", problem)
@@ -374,6 +414,8 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
   const definitions = new Map<string, Definition>()
   const seenInstances = new Set<Instance>()
   const seenTypes = new Set<SchemaType>()
+  // The arguments of a case: its copies share them.
+  const seenLists = new Set<readonly SchemaType[]>()
   // An explicit stack: types nest as deep as schema files allow, and instances form cycles.
   const stack: SchemaType[] = []
   const visit = (inst: Instance): void => {
@@ -405,8 +447,11 @@ const reach = (file: SchemaFile): { readonly instances: Map<string, Instance>; r
         break
       case "variant":
         for (const c of t.cases) {
-          if (c.payload.kind === "positional") stack.push(...c.payload.items)
-          else if (c.payload.kind === "record") stack.push(c.payload.named ?? c.payload.record)
+          if (c.payload.kind === "record") stack.push(c.payload.named ?? c.payload.record)
+          else if (c.payload.kind === "positional" && !seenLists.has(c.payload.items)) {
+            seenLists.add(c.payload.items)
+            for (const item of c.payload.items) stack.push(item)
+          }
         }
         break
       default:
@@ -542,8 +587,7 @@ const run = <A>(f: () => A): Result<A, HausError> => attempt(f, isDecodeError)
 /** The decoded value of a whole text: one value, or for a stream type every item. */
 const decodeText = (s: h.AnySchema, stream: boolean, text: string, options: DecodeOptions): unknown => {
   if (!stream) return h.parse(s, text, options)
-  checkWellFormed(text)
-  return Object.freeze(new Parser(text, START, withDefaults(options)).parseSequence().map((v, i) => decodeItem(s, v, options, i)))
+  return Object.freeze(wholeItems(text, withDefaults(options), (v, i) => decodeItem(s, v, options, i)))
 }
 
 /** Item `i` of a stream, its errors at `$[i]`. */
@@ -618,7 +662,10 @@ const stringify: {
 } = dual3((schema: Schema<unknown, unknown>, type: Type | StreamType, value: unknown, options?: WriteSchemaOptions) =>
   run(() => {
     const o = options ?? {}
-    for (const k of ["indent", "width"] as const) if (o[k] !== undefined && !(Number.isSafeInteger(o[k]) && o[k]! >= 0)) throw new HausConfigError(`${k} must be a whole number of at least 0, not ${String(o[k])}`)
+    for (const k of ["indent", "width"] as const) {
+      const issue = o[k] === undefined ? undefined : wholeOptionIssue(k, o[k])
+      if (issue !== undefined) throw new HausConfigError(issue)
+    }
     const s = engineSchema(schema, type)
     if (type._tag === "StreamType") return h.formatAll(s, value as Iterable<unknown>, { ...o, stream: true })
     return h.stringify(s, value, o)
@@ -716,11 +763,12 @@ export const engineSchemaOf = (schema: Schema<unknown, unknown>, type: Type | St
 /**
  * A type's rule as a check-only run checks it (packages.md §6): the type's
  * id, and why its rule rejects the value at the type's place (decoded
- * without codecs, as decoding hands it), or undefined.
+ * without codecs, as decoding hands it), or undefined. The checks of a value
+ * and its parts share a `session` (`ruleSession`), so that each is decoded once.
  */
 export interface CheckRule {
   readonly type: string
-  readonly check: (value: Value) => string | undefined
+  readonly check: (value: Value, session?: h.RuleSession) => string | undefined
 }
 
 /** The rules to check by instance: each named type's, or undefined. */
@@ -730,7 +778,7 @@ export type CheckRules = (inst: Instance) => CheckRule | undefined
 const checkRulesOf = (engine: () => CompiledSchemaFile): CheckRules => (inst) => {
   if (inst.args.length > 0 || inst.definition.rule === undefined) return undefined
   const check = engine().ruleOf(inst)
-  return check === undefined ? undefined : { type: inst.definition.id, check: (value) => check(value) }
+  return check === undefined ? undefined : { type: inst.definition.id, check }
 }
 
 /**

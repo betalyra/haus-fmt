@@ -41,15 +41,12 @@ pub(crate) struct Model {
     pub(crate) string_value: Obj,
     pub(crate) bytes_data: Obj,
     pub(crate) array_items: Obj,
-    pub(crate) array_depth: Obj,
-    pub(crate) array_size: Obj,
+    pub(crate) array_shape: Obj,
     pub(crate) record_fields: Obj,
-    pub(crate) record_depth: Obj,
-    pub(crate) record_size: Obj,
+    pub(crate) record_shape: Obj,
     pub(crate) variant_tag: Obj,
     pub(crate) variant_args: Obj,
-    pub(crate) variant_depth: Obj,
-    pub(crate) variant_size: Obj,
+    pub(crate) variant_shape: Obj,
     get: ffi::descrgetfunc,
     set: ffi::descrsetfunc,
     /// The type of the slots' member descriptors.
@@ -88,30 +85,24 @@ pub(crate) fn setup(classes: [&Bound<'_, PyType>; 6]) -> PyResult<()> {
     let string_value = descr(string, "value")?;
     let bytes_data = descr(bytes, "data")?;
     let array_items = descr(array, "items")?;
-    let array_depth = descr(array, "_depth")?;
-    let array_size = descr(array, "_size")?;
+    let array_shape = descr(array, "_shape")?;
     let record_fields = descr(record, "fields")?;
-    let record_depth = descr(record, "_depth")?;
-    let record_size = descr(record, "_size")?;
+    let record_shape = descr(record, "_shape")?;
     let variant_tag = descr(variant, "tag")?;
     let variant_args = descr(variant, "args")?;
-    let variant_depth = descr(variant, "_depth")?;
-    let variant_size = descr(variant, "_size")?;
+    let variant_shape = descr(variant, "_shape")?;
     // Every slot's descriptor is a member descriptor: one type, one get and set.
     let member = unsafe { ffi::Py_TYPE(number_text) };
     for d in [
         string_value,
         bytes_data,
         array_items,
-        array_depth,
-        array_size,
+        array_shape,
         record_fields,
-        record_depth,
-        record_size,
+        record_shape,
         variant_tag,
         variant_args,
-        variant_depth,
-        variant_size,
+        variant_shape,
     ] {
         if unsafe { ffi::Py_TYPE(d) } != member {
             return Err(PyTypeError::new_err("haus._native: a value class's slots aren't member descriptors"));
@@ -138,15 +129,12 @@ pub(crate) fn setup(classes: [&Bound<'_, PyType>; 6]) -> PyResult<()> {
         string_value,
         bytes_data,
         array_items,
-        array_depth,
-        array_size,
+        array_shape,
         record_fields,
-        record_depth,
-        record_size,
+        record_shape,
         variant_tag,
         variant_args,
-        variant_depth,
-        variant_size,
+        variant_shape,
         get: unsafe { std::mem::transmute::<*mut c_void, ffi::descrgetfunc>(get) },
         set: unsafe { std::mem::transmute::<*mut c_void, ffi::descrsetfunc>(set) },
         member,
@@ -260,40 +248,32 @@ impl Model {
         unsafe { ffi::Py_TYPE(v) == self.record.ty }
     }
 
-    /// The size a container recorded when it was built (spec §7), 1 for a scalar; None if it isn't a value.
-    pub(crate) unsafe fn size_of(&self, v: Obj) -> Option<u64> {
-        unsafe { self.shape(v, true) }
-    }
-
-    /// The depth a container recorded when it was built, 0 for a scalar.
-    pub(crate) unsafe fn depth_of(&self, v: Obj) -> Option<u64> {
-        unsafe { self.shape(v, false) }
-    }
-
-    unsafe fn shape(&self, v: Obj, size: bool) -> Option<u64> {
+    /// The shape a container recorded when it was built (`Shape` in haus/_value.py): its depth and the
+    /// length of its canonical form, or bounds of them; a depth of 0 and any length for a scalar; None if
+    /// it isn't a value.
+    pub(crate) unsafe fn shape(&self, v: Obj) -> Option<(Depth, u64)> {
         unsafe {
             let ty = ffi::Py_TYPE(v);
             let d = if ty == self.array.ty {
-                if size { self.array_size } else { self.array_depth }
+                self.array_shape
             } else if ty == self.record.ty {
-                if size { self.record_size } else { self.record_depth }
+                self.record_shape
             } else if ty == self.variant.ty {
-                if size { self.variant_size } else { self.variant_depth }
+                self.variant_shape
             } else if ty == self.number.ty || ty == self.string.ty || ty == self.bytes.ty {
-                return Some(if size { 1 } else { 0 });
+                return Some((Depth::AtMost(0), u64::MAX));
             } else {
                 return None;
             };
-            let n = self.slot(v, d);
-            if n.is_null() || ffi::PyLong_CheckExact(n) == 0 {
+            let shape = tuple(self.slot(v, d))?;
+            if tuple_len(shape) != 2 {
                 return None;
             }
-            let x = ffi::PyLong_AsUnsignedLongLong(n);
-            if x == u64::MAX && !ffi::PyErr_Occurred().is_null() {
-                ffi::PyErr_Clear();
-                return None;
-            }
-            Some(x)
+            let depth = integer(tuple_item(shape, 0))?;
+            let length = integer(tuple_item(shape, 1))?;
+            // `~d`: at most `d`.
+            let depth = if depth < 0 { Depth::AtMost(!depth as u64) } else { Depth::Exactly(depth as u64) };
+            Some((depth, u64::try_from(length).ok()?))
         }
     }
 
@@ -307,6 +287,36 @@ impl Model {
             (self.proxy_traverse)(proxy, first_referent, (&mut found as *mut Obj).cast());
             (!found.is_null() && ffi::PyDict_CheckExact(found) != 0).then_some(found)
         }
+    }
+}
+
+/// The depth a value recorded. With `Exactly`, the length beside it is exact too.
+#[derive(Clone, Copy)]
+pub(crate) enum Depth {
+    Exactly(u64),
+    AtMost(u64),
+}
+
+impl Depth {
+    pub(crate) fn most(self) -> u64 {
+        match self {
+            Depth::Exactly(n) | Depth::AtMost(n) => n,
+        }
+    }
+}
+
+/// An exact `int` of 64 bits; None for anything else.
+unsafe fn integer(n: Obj) -> Option<i64> {
+    unsafe {
+        if n.is_null() || ffi::PyLong_CheckExact(n) == 0 {
+            return None;
+        }
+        let x = ffi::PyLong_AsLongLong(n);
+        if x == -1 && !ffi::PyErr_Occurred().is_null() {
+            ffi::PyErr_Clear();
+            return None;
+        }
+        Some(x)
     }
 }
 
@@ -347,11 +357,17 @@ pub(crate) unsafe fn tuple_item(t: Obj, i: usize) -> Obj {
     unsafe { ffi::PyTuple_GetItem(t, i as ffi::Py_ssize_t) }
 }
 
+/// The number of entries of a dict.
+#[inline]
+pub(crate) unsafe fn dict_len(d: Obj) -> usize {
+    unsafe { ffi::PyDict_Size(d).max(0) as usize }
+}
+
 /// The fields of a dict in order, borrowed: (key, value), the keys exact
 /// `str`s; None if a key isn't one.
 pub(crate) unsafe fn dict_fields<'a>(d: Obj) -> Option<Vec<(&'a str, Obj)>> {
     unsafe {
-        let mut out = Vec::with_capacity(ffi::PyDict_Size(d).max(0) as usize);
+        let mut out = Vec::with_capacity(dict_len(d));
         let mut pos: ffi::Py_ssize_t = 0;
         let mut k: Obj = ptr::null_mut();
         let mut v: Obj = ptr::null_mut();

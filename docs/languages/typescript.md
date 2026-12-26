@@ -28,6 +28,8 @@ It never decides anything about haus itself: parsing, schema files, packages, ru
 npm install @haus-fmt/haus
 ```
 
+In Node it needs version 24 or later.
+
 ## Read and write
 
 ```ts
@@ -39,7 +41,7 @@ parsePlain(text)
 // Success: { id: 7n, total: "44.40", status: { _tag: "Shipped", tracking: "DE-4711" }, note: { _tag: "None" } }
 
 const value = parse(text)                                     // Result<Value, HausSyntaxError>
-Result.map(value, (v) => stringify(v, { style: "compact" }))  // Success: "{ id: 7, total: 44.40, … }"
+Result.flatMap(value, (v) => stringify(v, { style: "compact" }))  // Success: "{ id: 7, total: 44.40, … }"
 ```
 
 Integers are `bigint` of any size, so a field's type never depends on its values. `None` is `{ _tag: "None" }`, not `null`, so `Some(None)` and `None` stay apart. `parse` takes one value; `parseAll` reads a file of several (a stream).
@@ -62,7 +64,7 @@ if (Result.isSuccess(order)) {
 }
 ```
 
-Constructors check tags, numbers, Unicode, duplicate keys and every limit of the spec (16 Mi characters per string, 1000 per number, 256 levels, 64 Mi values written out); each container records its size and depth. Values are read-only: changing one after it was built (a cast, a `Map`'s `set`) is a programming error, which the writers report as `value-changed` rather than hang. Writer options are checked when made: `WriteOptions.make({ indent: 4 })`.
+Constructors check tags, numbers, Unicode, duplicate keys and every limit of the spec (1000 characters per number, 256 levels, 16 Mi characters for the whole value written out, where a part used twice counts twice). Values are read-only: changing one after it was built (a cast, a `Map`'s `set`) is a programming error, which the writers report as `value-changed` rather than hang. Writer options are checked when made: `WriteOptions.make({ indent: 4 })`.
 
 ## With a schema
 
@@ -95,7 +97,7 @@ const remote: Files = {
 const fetched = await Sources.read("order.schema.haus", remote)
 ```
 
-Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked. `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. The compiled schema has a handle for each type of the entry file by name (`schema.types.Root`, `schema.streams.Log`), each with its id (`schema.types.Root.id`, `./order#Root`). The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` given as the entry file is that package: its types have the package's ids (`@acme/orders@1#Order`) and it is among `schema.packages`. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
+Whatever the file access, the read is the same (spec §13.3): relative imports stay inside the build's root, each name is listed by its directory with that spelling, a file inside a package is imported by the package's name, and sizes are checked: at most 256 schema files, 16 MiB of all files together, 4096 entries in a folder of packages and 1,048,576 in the other directories it lists, where reading stops ([`too-many-files`](/docs/errors#too-many-files)). `Sources.make(entry, { "order.schema.haus": text, … })` makes sources from texts you already have. The compiled schema has a handle for each type of the entry file by name (`schema.types.Root`, `schema.streams.Log`), each with its id (`schema.types.Root.id`, `./order#Root`). The entry file's name and the directories from the root to it must be names an import could spell (letters, digits, `_`, `-`, `.`): `My Schema.schema.haus` is [`import-not-found`](/docs/errors#import-not-found). A package's `schema.haus` given as the entry file is that package: its types have the package's ids (`@acme/orders@1#Order`) and it is among `schema.packages`. With [`@haus-fmt/import`](https://github.com/betalyra/haus-fmt/tree/main/typescript/packages/import), a schema file is a module that exports its compiled `schema` and a handle per type, and a data file is a module, typed and checked by the schema next to it. It works with Node, tsx, Vite and `tsc` 7.1.
 
 A value that doesn't fit is a `Failure` with its place and a code:
 
@@ -186,7 +188,7 @@ A value a rule rejects is the rule's (`rule-rejected`), never a codec's. Inside 
 - **Streams.** `parseStream(source)` and `Schema.decodeStream(schema, Log, source)` yield a Result per value as it arrives. `format(values, { stream: true })` writes a comma after a single value too, so the next can be appended. [Logs and streams](/docs/tours/streams)
 - **JSON.** `Schema.toJson(schema, Root)(order)` gives the JSON a JSON consumer expects; `importJson` reads any JSON as haus; `toHausJson` and `fromHausJson` carry any value through JSON. [Coming from JSON](/docs/from-json)
 - **Secrets.** `Secret a` decodes to a `Secret<A>`: it prints `<redacted>`, and `expose()` gives the value. A `Value` can't hold one, and encoding refuses one (`cannot-encode`) unless you pass `revealSecrets: true`. [Config and secrets](/docs/tours/secrets)
-- **Limits.** Every reader takes the limits of the spec: `parse(text, { maxDepth: 64 })`. The depth is at most 512.
+- **Limits.** Every reader takes the limits of the spec: `parse(text, { maxDepth: 64 })`. The depth is at most 512. `maxTextLength` (16 Mi) counts the characters of a text, or of each value of a stream; it is checked before anything is parsed.
 - **Errors.** Each has a `code` and a `hint`; `errorJson(e)` gives the JSON form for tools and agents. [Error codes](/docs/errors)
 
 ## More

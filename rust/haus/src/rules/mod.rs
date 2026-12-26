@@ -5,69 +5,208 @@
 //! haus-fmt-build carries the program ([`Program::to_bytes`]) and checks
 //! its types with it ([`crate::Ruled`]).
 //!
-//! A program is plain data: the automaton of each pattern, proven
-//! unambiguous when it was compiled, and each condition as a flat list of
-//! operations with its calls inlined. Checking a value is linear in its
-//! length (§9.6): no recursion, no backtracking, no operation that can fail.
+//! # What a program is
+//!
+//! Plain data: no recursion, no backtracking and no operation that can fail
+//! is left in it, so checking a value takes the steps its [`Clause`]s are
+//! certified for, and adds those it took to the caller's count
+//! ([`Program::check`]).
+//!
+//! - [`Program`]: the file's [`Literals`], and the [`TypeRule`] of each type
+//!   with a rule, by its index: at most one [`Clause`] for the tag and one
+//!   [`CaseClause`] for each case.
+//! - [`Clause`]: its [`Condition`]s in source order, the [`Op`]s they share
+//!   (§7.2), the [`Capture`]s they read, and the operations it is certified
+//!   for (§7.4). A tag clause is one with a single [`Test::Is`] of the bind
+//!   0, the tag, whose [`Matcher`] has no bound (§4.3).
+//! - [`Matcher`]: the [`Automaton`] of an `is`, proven unambiguous, and the
+//!   [`Check`]s after its match in post-order (§9.2): the ranges of integer
+//!   captures, and the conditions of each use of a named pattern. The
+//!   conditions of a use are part of the clause's program: their operations
+//!   are among the clause's, and read the captures of that use.
+//!
+//! # Building one
+//!
+//! One [`Builder`] for a file, which keeps its literals, and one
+//! [`Operations`] for each clause:
+//!
+//! ```
+//! use haus::rules::{ArgKind, Bind, Builder, CaseClause, CmpOp, Condition, Op, Operand, Operations, TypeRule};
+//!
+//! // type Even = closed < Even Int32 > where Even(n): n mod 2 == 0 otherwise "odd"
+//! let builder = Builder::default();
+//! let mut ops = Operations::default();
+//! let rest = ops.add(Op::Mod(Operand::Arg(0), 2));
+//! let even = ops.add(Op::Compare(CmpOp::Eq, rest, Operand::Int(0)));
+//! let conditions = vec![Condition::holds(even, Some("odd".into()), vec![])];
+//! let clause = builder.clause(ops, vec![], conditions, 0);
+//! assert_eq!(clause.operations, 2);
+//! let binds = [Bind { of: 0, index: 0, kind: ArgKind::Int }];
+//! let case = CaseClause::new("Even".to_owned(), vec![], &binds, clause);
+//! let program = builder.finish(vec![TypeRule { tag: None, cases: vec![case] }]);
+//!
+//! let value = |n: i64| haus::parse_one(&format!("Even({n})")).unwrap();
+//! let mut steps = 0;
+//! assert_eq!(program.check(0, &value(4), &mut steps), Ok(()));
+//! assert_eq!(program.check(0, &value(5), &mut steps), Err("odd".to_owned()));
+//! ```
+//!
+//! - [`Operations::add`] gives equal expressions one operation, as §7.2
+//!   counts them, literals not computed: `1 + 2` is one. An expression is
+//!   added with its operands' results as operands; a call is its body with
+//!   the arguments' operands for the parameters, so a call seen before (the
+//!   same function on the same operands) gives the operand it gave then.
+//! - [`Builder::clause`] counts the operations the conditions reach, a set
+//!   as [`set_operations`], and leaves only those that read the value: an operation on literals alone is
+//!   computed there, once, so that it takes no time when a value is checked
+//!   (§7.2, "Literals of the schema"), and one that only one side of an `if`,
+//!   `and` or `or` needs is skipped where that side isn't. The count is
+//!   before that, and the limits, 32 for a tag clause and 96 for a case
+//!   clause, are the caller's to check.
+//! - An operand of an operation is a literal, an argument, a capture or an
+//!   operation added before; those of one operation are of the kinds §6.2
+//!   allows. An integer beyond 64 bits is an element of no set (it equals no
+//!   integer), and a number literal compared with an `Int`, a `UInt64`, a
+//!   `Decimal` or a float is a [`Builder::number`], of any size and with or
+//!   without a fraction.
+//! - A [`Capture`] is named by the `is` it is in, counted over the clause's
+//!   conditions, and by its slot in that automaton; in the clause built it is
+//!   [`Located`] among the slots of all its matches. An integer capture's
+//!   range is a [`Check::Range`], which also reads its value: each one has one.
 
 mod automaton;
+mod builder;
 mod code;
+mod literals;
+mod skip;
+#[cfg(test)]
+mod tests;
 mod wire;
 
-pub use automaton::{ABSENT, Automaton, Class, Tag};
-pub use code::{CapLoc, CmpOp, Code, Literal, Number, Op};
+pub use automaton::{Alphabet, Automaton, Class, Follow, Sequences, Tag};
+pub use builder::{Builder, Operations};
+pub use code::{Capture, CmpOp, Located, Op, Operand, Place};
+pub use literals::{Literals, set_operations};
 
 use crate::Value;
-use code::{Env, Room, Runs, V, eval};
+use code::{Arg, Env, Exact, State, digits};
 use std::cell::RefCell;
+use std::ops::Range;
+use std::sync::Arc;
 
 /// The fixed texts of a failure without `otherwise` (§9.3).
 pub const NO_MATCH: &str = "does not match";
 pub const OUT_OF_RANGE: &str = "a capture is out of its range";
 pub const NOT_HOLDING: &str = "a condition does not hold";
 
-/// The rules of one schema file, compiled.
+/// The rules of one schema file, compiled ([`Builder::finish`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Program {
-    /// The rule of each type, by its index.
-    pub types: Vec<TypeRule>,
-    /// The conditions of each named pattern with conditions, by index:
-    /// checked where a use of it took part in a match ([`Check::Conditions`]).
-    pub patterns: Vec<Vec<Condition>>,
+    literals: Literals,
+    types: Vec<TypeRule>,
 }
 
 /// A type's rule: its tag clause and its case clauses (§4.2, §4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TypeRule {
-    pub tag: Option<TagClause>,
-    pub clauses: Vec<CaseClause>,
+    /// `where tag is PATTERN [otherwise "…"]`.
+    pub tag: Option<Clause>,
+    /// By their tags, in order: a value's is looked up.
+    pub cases: Vec<CaseClause>,
 }
 
-/// `where tag is PATTERN [otherwise "…"]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TagClause {
-    pub matcher: Matcher,
-    pub otherwise: Option<String>,
-}
-
-/// `where Tag(…): conditions`.
+/// `where Tag(…): conditions` ([`CaseClause::new`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaseClause {
     /// The case's tag.
     pub tag: String,
-    /// What each binder name is bound to, by its index.
+    /// The binders nested in its binder, each after the one it is in: each is
+    /// reached once for a value, an operation of the clause (§7.4).
+    pub nested: Vec<Nested>,
+    /// What each binder name that the clause reads is bound to, by its index.
     pub binds: Vec<Bind>,
-    pub conditions: Vec<Condition>,
-    /// The captures its conditions read, by index.
-    pub captures: Vec<CapLoc>,
+    pub clause: Clause,
 }
 
-/// A binder name: the path of its argument in the case's payload (the
-/// argument's index, then the index inside each nested binder, §4.2) and
-/// the kind of value it is.
+impl CaseClause {
+    /// The clause of the case `tag`, whose operands name `binds` by their
+    /// index. A name that `clause` never reads is left out: it takes no time
+    /// when a value is checked, so that the operations of the clause cover
+    /// what reading the others takes.
+    ///
+    /// # Panics
+    ///
+    /// If `clause` names a bind that isn't there.
+    pub fn new(tag: String, nested: Vec<Nested>, binds: &[Bind], mut clause: Clause) -> CaseClause {
+        let mut places = vec![None; binds.len()];
+        let mut read = vec![];
+        clause.rename(&mut |i| {
+            *places[i as usize].get_or_insert_with(|| {
+                read.push(binds[i as usize]);
+                read.len() as u32 - 1
+            })
+        });
+        CaseClause { tag, nested, binds: read, clause }
+    }
+}
+
+/// The conditions of a clause, and the program they compile to (§7.2),
+/// made by [`Builder::clause`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Clause {
+    /// In source order.
+    pub conditions: Vec<Condition>,
+    /// Those of the conditions, and of the named patterns their `is` use:
+    /// each condition runs the ones that no condition before it did.
+    pub ops: Vec<Op>,
+    /// Where the captures its operations read are, by index.
+    pub captures: Vec<Located>,
+    /// How many operations it is, as §7.4 counts them.
+    pub operations: u32,
+}
+
+impl Clause {
+    /// Gives each binder name the number `f` gives it.
+    fn rename(&mut self, f: &mut impl FnMut(u32) -> u32) {
+        fn condition(c: &mut Condition, f: &mut impl FnMut(u32) -> u32) {
+            c.nan.iter_mut().for_each(|i| *i = f(*i));
+            match &mut c.test {
+                Test::Is { bind, matcher } => {
+                    *bind = f(*bind);
+                    for check in &mut matcher.checks {
+                        if let Check::Conditions { conditions, .. } = check {
+                            conditions.iter_mut().for_each(|c| condition(c, f));
+                        }
+                    }
+                }
+                Test::Holds { .. } => {}
+            }
+        }
+        self.conditions.iter_mut().for_each(|c| condition(c, f));
+        self.captures.iter_mut().for_each(|c| c.bind = f(c.bind));
+        for op in &mut self.ops {
+            *op = op.map(|x| match x {
+                Operand::Arg(i) => Operand::Arg(f(i)),
+                x => x,
+            });
+        }
+    }
+}
+
+/// A nested binder (§4.2): it takes apart the argument at `index` of the
+/// payload `of`, 0 the case's own, and `i + 1` that of the `i`-th nested binder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Nested {
+    pub of: u32,
+    pub index: u32,
+}
+
+/// A binder name: which argument it is, at `index` of the payload `of`
+/// (see [`Nested`]), and the kind of value that is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bind {
-    pub path: Vec<u32>,
+    pub of: u32,
+    pub index: u32,
     pub kind: ArgKind,
 }
 
@@ -80,28 +219,48 @@ pub enum ArgKind {
     Bytes,
     /// `Int8` … `Int64`, `UInt8` … `UInt32`: an integer.
     Int,
-    /// `Int`, `UInt64`, `Decimal`: compared by value only.
+    /// `Int`, `Decimal`: compared by value only.
     Exact,
+    /// `UInt64`: compared by value only, its at most 20 digits read as part
+    /// of the operation (§7.5).
+    UInt64,
     /// `Float32`, `Float64`: compared by value only; a NaN fails every
     /// condition its name is written in (§6.6).
     Float,
+    /// `Array a`, `Map a`: measured only.
+    Collection,
 }
 
 /// A condition of a clause or of a named pattern, with its message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Condition {
     pub test: Test,
-    pub otherwise: Option<String>,
+    /// Shared by the conditions of every use of a named pattern.
+    pub otherwise: Option<Arc<str>>,
     /// The binder names of floats written in it: a NaN among them fails it (§6.6).
     pub nan: Vec<u32>,
+}
+
+impl Condition {
+    /// `s is p`, `s` the binder name at `bind`.
+    pub fn is(bind: u32, matcher: Matcher, otherwise: Option<Arc<str>>) -> Condition {
+        Condition { test: Test::Is { bind, matcher }, otherwise, nan: vec![] }
+    }
+
+    /// An expression of kind condition, `result` its result; `nan` the
+    /// binder names of floats written in it, those in the arguments of calls included.
+    pub fn holds(result: Operand, otherwise: Option<Arc<str>>, nan: Vec<u32>) -> Condition {
+        Condition { test: Test::Holds { ops: 0..0, result }, otherwise, nan }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Test {
     /// `s is p`: the bound text, and the pattern.
     Is { bind: u32, matcher: Matcher },
-    /// An expression of kind condition.
-    Expr(Code),
+    /// An expression of kind condition: the clause's operations to run for
+    /// it, and its result.
+    Holds { ops: Range<u32>, result: Operand },
 }
 
 /// A pattern as an `is` checks it (§9.2): length first, the match, then
@@ -111,35 +270,41 @@ pub struct Matcher {
     pub automaton: Automaton,
     /// In post-order: innermost first, left to right.
     pub checks: Vec<Check>,
-    /// The bound N of length first, if the pattern has one.
+    /// The bound N of length first, if the `is` has one.
     pub bound: Option<u64>,
 }
 
-/// A check after a match.
+/// A check after a match, of the capture or the use of a named pattern at a
+/// slot, where it took part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
     /// An integer capture's range.
     Range { slot: u32, lo: i64, hi: i64 },
-    /// A named pattern's conditions, where its use (at `slot`) took part;
-    /// `captures` locates its captures in this match.
-    Conditions { slot: u32, pattern: u32, captures: Vec<CapLoc> },
+    /// A named pattern's conditions, for this use of it.
+    Conditions { slot: u32, conditions: Vec<Condition> },
 }
 
-/// Why a check failed: a capture's range, or a named pattern's condition with its message.
-enum Failed<'a> {
-    Range,
-    Condition(&'a Option<String>),
-}
-
-fn message(otherwise: &Option<String>, fixed: &str) -> String {
-    otherwise.clone().unwrap_or_else(|| fixed.to_owned())
+fn message(otherwise: &Option<Arc<str>>, fixed: &str) -> String {
+    otherwise.as_deref().unwrap_or(fixed).to_owned()
 }
 
 impl Program {
+    /// The rule of each type, by its index.
+    pub fn types(&self) -> &[TypeRule] {
+        &self.types
+    }
+
+    pub fn literals(&self) -> &Literals {
+        &self.literals
+    }
+
     /// Checks the rule of the type at `index` on `value`, the value its
     /// shape decoded (§9.1): its tag clause, then the clause of its case.
-    /// The message of the first failure (§9.3), if any.
-    pub fn check(&self, index: usize, value: &Value) -> Result<(), String> {
+    /// The message of the first failure (§9.3), if any. The steps it takes
+    /// (spec §15, "The cost of decoding") are added to `steps`: the operations
+    /// of the clauses it checks, and those for the characters it reads, a
+    /// byte of UTF-8 of a compared text counted as one.
+    pub fn check(&self, index: usize, value: &Value, steps: &mut u64) -> Result<(), String> {
         let Some(rule) = self.types.get(index) else { return Ok(()) };
         let (tag, args) = match value {
             Value::Variant { tag, args } => (tag.as_str(), args.as_slice()),
@@ -148,13 +313,14 @@ impl Program {
         if let Some(clause) = &rule.tag {
             // A value with a payload is no tag (§4.3), even `T {}`.
             if !args.is_empty() {
-                return Err(message(&clause.otherwise, NO_MATCH));
+                return Err(clause.conditions.first().map_or(NO_MATCH.to_owned(), |c| message(&c.otherwise, NO_MATCH)));
             }
-            self.check_tag_clause(clause, tag)?;
+            *steps += u64::from(clause.operations);
+            self.check_clause(clause, &[Arg::Text(tag)], steps)?;
         }
-        match rule.clauses.iter().find(|c| c.tag == tag) {
-            Some(clause) => self.check_clause(clause, args),
-            None => Ok(()),
+        match rule.cases.binary_search_by(|c| c.tag.as_str().cmp(tag)) {
+            Ok(i) => self.check_case(&rule.cases[i], args, steps),
+            Err(_) => Ok(()),
         }
     }
 
@@ -163,132 +329,129 @@ impl Program {
     /// lines); a type without one accepts it.
     pub fn check_tag(&self, index: usize, tag: &str) -> Result<(), String> {
         match self.types.get(index).and_then(|r| r.tag.as_ref()) {
-            Some(clause) => self.check_tag_clause(clause, tag),
+            Some(clause) => self.check_clause(clause, &[Arg::Text(tag)], &mut 0),
             None => Ok(()),
         }
     }
 
-    /// The tag checked as `s is p` checks a string, without length first (§4.3).
-    fn check_tag_clause(&self, clause: &TagClause, tag: &str) -> Result<(), String> {
-        let binds = [V::Text(tag)];
-        RUNS.with_borrow_mut(|runs| {
-            runs.clear();
-            self.check_is(&clause.matcher, 0, &clause.otherwise, &binds, runs, &mut Room::new(), false)
-        })
-    }
-
-    fn check_clause(&self, clause: &CaseClause, args: &[Value]) -> Result<(), String> {
-        // The binder names' values, on the stack when there are few.
+    fn check_case(&self, case: &CaseClause, payload: &[Value], steps: &mut u64) -> Result<(), String> {
+        // The payloads and the names' values, on the stack when there are few.
         const FEW: usize = 4;
-        match clause.binds.len() {
+        let (mut few, mut many);
+        let payloads: &mut [&[Value]] = match case.nested.len() {
+            n if n < FEW => {
+                few = [payload; FEW];
+                &mut few[..=n]
+            }
+            n => {
+                many = vec![payload; n + 1];
+                &mut many
+            }
+        };
+        // A clause that reads nothing of the value was worked out when it was built (§7.4).
+        if !case.binds.is_empty() || !case.nested.is_empty() {
+            *steps += u64::from(case.clause.operations);
+        }
+        for (i, n) in case.nested.iter().enumerate() {
+            match payloads[n.of as usize].get(n.index as usize) {
+                Some(Value::Variant { args, .. }) => payloads[i + 1] = args.as_slice(),
+                _ => return Err(NO_MATCH.to_owned()),
+            }
+        }
+        let value = |b: &Bind| bound(b.kind, payloads[b.of as usize].get(b.index as usize)?);
+        let (mut few, mut many);
+        let args: &mut [Arg] = match case.binds.len() {
             n if n <= FEW => {
-                let mut binds = [V::Bool(false); FEW];
-                for (slot, b) in binds.iter_mut().zip(&clause.binds) {
-                    *slot = bind(b, args).ok_or_else(|| NO_MATCH.to_owned())?;
-                }
-                self.check_conditions(clause, &binds[..n])
+                few = [Arg::Count(0); FEW];
+                &mut few[..n]
             }
-            _ => {
-                let binds = clause.binds.iter().map(|b| bind(b, args)).collect::<Option<Vec<V>>>();
-                self.check_conditions(clause, &binds.ok_or_else(|| NO_MATCH.to_owned())?)
+            n => {
+                many = vec![Arg::Count(0); n];
+                &mut many
             }
+        };
+        for (arg, b) in args.iter_mut().zip(&case.binds) {
+            *arg = value(b).ok_or(NO_MATCH)?;
         }
+        self.check_clause(&case.clause, args, steps)
     }
 
-    fn check_conditions(&self, clause: &CaseClause, binds: &[V]) -> Result<(), String> {
-        RUNS.with_borrow_mut(|runs| {
-            runs.clear();
-            let mut room = Room::new();
-            for c in &clause.conditions {
-                if c.nan.iter().any(|&i| matches!(binds[i as usize], V::Float(x) if x.is_nan())) {
-                    return Err(message(&c.otherwise, NOT_HOLDING));
-                }
-                match &c.test {
-                    Test::Is { bind, matcher } => {
-                        self.check_is(matcher, *bind, &c.otherwise, binds, runs, &mut room, true)?;
-                    }
-                    Test::Expr(code) => {
-                        let env = Env::new(binds, runs, &clause.captures);
-                        if !eval(code, &env, &mut room) {
-                            return Err(message(&c.otherwise, NOT_HOLDING));
-                        }
-                    }
-                }
-            }
-            Ok(())
+    fn check_clause(&self, clause: &Clause, args: &[Arg], steps: &mut u64) -> Result<(), String> {
+        let env = Env { literals: &self.literals, args, captures: &clause.captures };
+        STATE.with_borrow_mut(|state| {
+            state.clear(clause.ops.len());
+            clause.conditions.iter().try_for_each(|c| match &c.test {
+                Test::Is { bind, matcher } => check_is(&env, &clause.ops, matcher, *bind, &c.otherwise, state, steps),
+                Test::Holds { .. } => match holds(&env, &clause.ops, c, state, steps) {
+                    true => Ok(()),
+                    false => Err(message(&c.otherwise, NOT_HOLDING)),
+                },
+            })
         })
-    }
-
-    /// `s is p` (§9.2), `s` the text of the binder name at `bind`: length
-    /// first (unless `length_first` is false, for a tag), the match, then
-    /// the checks after it. The match is added to `runs`.
-    #[allow(clippy::too_many_arguments)]
-    fn check_is<'a>(
-        &'a self,
-        m: &'a Matcher,
-        bind: u32,
-        otherwise: &Option<String>,
-        binds: &[V<'a>],
-        runs: &mut Runs,
-        room: &mut Room<'a>,
-        length_first: bool,
-    ) -> Result<(), String> {
-        let V::Text(s) = binds[bind as usize] else { return Err(NO_MATCH.to_owned()) };
-        if let Some(n) = m.bound.filter(|&n| length_first && too_long(s, n)) {
-            return Err(format!("longer than {n} characters"));
-        }
-        if !runs.push(bind, |out| m.automaton.run_append(s, out)) {
-            return Err(message(otherwise, NO_MATCH));
-        }
-        self.post_order(m, binds, runs, room).map_err(|failed| match failed {
-            // Without a message of its own, the `is` condition's, else the fixed text.
-            Failed::Range => message(otherwise, OUT_OF_RANGE),
-            Failed::Condition(Some(own)) => own.clone(),
-            Failed::Condition(None) => message(otherwise, NOT_HOLDING),
-        })
-    }
-
-    /// The checks of the last match, innermost first.
-    fn post_order<'a>(
-        &'a self,
-        m: &'a Matcher,
-        binds: &[V<'a>],
-        runs: &Runs,
-        room: &mut Room<'a>,
-    ) -> Result<(), Failed<'a>> {
-        let Some(index) = runs.len().checked_sub(1) else { return Ok(()) };
-        let Some(last) = runs.get(binds, index) else { return Ok(()) };
-        for check in &m.checks {
-            match check {
-                Check::Range { slot, lo, hi } => {
-                    if let Some(n) = last.int(*slot)
-                        && !(*lo..=*hi).contains(&n)
-                    {
-                        return Err(Failed::Range);
-                    }
-                }
-                Check::Conditions { slot, pattern, captures } if last.bounds(*slot).is_some() => {
-                    let env = Env::at(binds, runs, captures, index, last);
-                    for c in &self.patterns[*pattern as usize] {
-                        let holds = match &c.test {
-                            Test::Expr(code) => eval(code, &env, room),
-                            Test::Is { .. } => true,
-                        };
-                        if !holds {
-                            return Err(Failed::Condition(&c.otherwise));
-                        }
-                    }
-                }
-                Check::Conditions { .. } => {}
-            }
-        }
-        Ok(())
     }
 }
 
+/// Whether a condition that is no `is` holds.
+fn holds(env: &Env, ops: &[Op], c: &Condition, state: &mut State, steps: &mut u64) -> bool {
+    if c.nan.iter().any(|&i| matches!(env.args[i as usize], Arg::Float(x) if x.is_nan())) {
+        return false;
+    }
+    match &c.test {
+        Test::Holds { ops: Range { start, end }, result } => {
+            env.run(ops, *start as usize..*end as usize, state, steps);
+            env.holds(*result, state)
+        }
+        // A named pattern's condition is never one (spec/rules.md §3.3).
+        Test::Is { .. } => true,
+    }
+}
+
+/// `s is p` (§9.2), `s` the text of the binder name at `bind`: length
+/// first, the match, then the checks after it.
+fn check_is(
+    env: &Env,
+    ops: &[Op],
+    m: &Matcher,
+    bind: u32,
+    otherwise: &Option<Arc<str>>,
+    state: &mut State,
+    steps: &mut u64,
+) -> Result<(), String> {
+    let Arg::Text(s) = env.args[bind as usize] else { return Err(NO_MATCH.to_owned()) };
+    if let Some(n) = m.bound.filter(|&n| too_long(s, n)) {
+        // Read up to there.
+        *steps += n + 1;
+        return Err(format!("longer than {n} characters"));
+    }
+    if !state.matched(m.automaton.slots, |places| m.automaton.run_into(s, places, steps)) {
+        return Err(message(otherwise, NO_MATCH));
+    }
+    for check in &m.checks {
+        match check {
+            Check::Range { slot, lo, hi } => {
+                if let Some([start, end]) = state.last(*slot) {
+                    let n = digits(&s[start.byte..end.byte]);
+                    if !(*lo..=*hi).contains(&n) {
+                        return Err(message(otherwise, OUT_OF_RANGE));
+                    }
+                    state.keep(*slot, n);
+                }
+            }
+            Check::Conditions { slot, conditions } if state.last(*slot).is_some() => {
+                if let Some(c) = conditions.iter().find(|c| !holds(env, ops, c, state, steps)) {
+                    // Without a message of its own, the `is` condition's, else the fixed text.
+                    return Err(message(if c.otherwise.is_some() { &c.otherwise } else { otherwise }, NOT_HOLDING));
+                }
+            }
+            Check::Conditions { .. } => {}
+        }
+    }
+    Ok(())
+}
+
 thread_local! {
-    /// The matches of the clause being checked, kept between checks for their buffers.
-    static RUNS: RefCell<Runs> = RefCell::default();
+    /// The state of the clause being checked, kept between checks for its buffers.
+    static STATE: RefCell<State> = RefCell::default();
 }
 
 /// Whether `s` has more than `n` code points, counting at most `n + 1`.
@@ -296,28 +459,22 @@ fn too_long(s: &str, n: u64) -> bool {
     s.len() as u64 > n && s.chars().take(n.saturating_add(1) as usize).count() as u64 > n
 }
 
-/// The value a binder name is bound to: its argument, found by its path in
-/// the case's payload, as a value of its kind; None if the payload doesn't
-/// have the case's shape there.
-fn bind<'a>(b: &Bind, args: &'a [Value]) -> Option<V<'a>> {
-    let (first, rest) = b.path.split_first()?;
-    let mut v = args.get(*first as usize)?;
-    for &i in rest {
-        match v {
-            Value::Variant { args, .. } => v = args.get(i as usize)?,
-            _ => return None,
-        }
-    }
-    match (b.kind, v) {
-        (ArgKind::Text, Value::String(s)) => Some(V::Text(s.as_str())),
-        (ArgKind::Bytes, Value::Bytes(b)) => Some(V::Bytes(b.as_slice())),
-        (ArgKind::Int, Value::Number(n)) => n.as_str().parse().ok().map(V::Int),
-        (ArgKind::Exact, Value::Number(n)) => Some(V::Exact(n.as_str())),
-        (ArgKind::Float, Value::Number(n)) => n.as_str().parse().ok().map(V::Float),
+/// The value of a binder name, bound to the argument `v`, as a value of its
+/// kind; None if it isn't of the case's shape.
+fn bound(kind: ArgKind, v: &Value) -> Option<Arg<'_>> {
+    match (kind, v) {
+        (ArgKind::Text, Value::String(s)) => Some(Arg::Text(s.as_str())),
+        (ArgKind::Bytes, Value::Bytes(b)) => Some(Arg::Count(b.len())),
+        (ArgKind::Collection, Value::Array(items)) => Some(Arg::Count(items.len())),
+        (ArgKind::Collection, Value::Record(entries)) => Some(Arg::Count(entries.len())),
+        (ArgKind::Int, Value::Number(n)) => n.as_str().parse().ok().map(Arg::Int),
+        (ArgKind::Exact, Value::Number(n)) => Some(Arg::Exact(Exact::new(n.as_str(), true))),
+        (ArgKind::UInt64, Value::Number(n)) => Some(Arg::Exact(Exact::new(n.as_str(), false))),
+        (ArgKind::Float, Value::Number(n)) => n.as_str().parse().ok().map(Arg::Float),
         (ArgKind::Float, Value::Variant { tag, args }) if args.is_empty() => match tag.as_str() {
-            "NaN" => Some(V::Float(f64::NAN)),
-            "Infinity" => Some(V::Float(f64::INFINITY)),
-            "NegInfinity" => Some(V::Float(f64::NEG_INFINITY)),
+            "NaN" => Some(Arg::Float(f64::NAN)),
+            "Infinity" => Some(Arg::Float(f64::INFINITY)),
+            "NegInfinity" => Some(Arg::Float(f64::NEG_INFINITY)),
             _ => None,
         },
         _ => None,

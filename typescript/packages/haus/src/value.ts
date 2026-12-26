@@ -12,9 +12,9 @@
  *
  * Each container records its *size* (itself and every value inside it, each
  * counted as often as it is written: a part shared by two places counts
- * twice) and its *depth* (spec §7), when it is built. A value whose parts
- * share each other too much (x(n+1) = [x(n), x(n)]) is refused where it is
- * built (`too-many-nodes`), so every value that exists is writable.
+ * twice) and its *depth* (spec §7), when it is built. A value that would be
+ * longer than the text limit written out (x(n+1) = [x(n), x(n)]) is refused
+ * where it is built (`text-too-long`), so every value that exists is writable.
  *
  * Values are read-only (spec §11, "Values don't change"): their types are
  * readonly, the arrays inside them frozen. Changing one anyway (a cast, a
@@ -22,10 +22,10 @@
  * recorded sizes and throw `value-changed` instead of hanging or writing
  * something else.
  */
-import { quoteText, TAG, unpairedSurrogate } from "./chars.js"
+import { BARE_KEY, quotedLength, quoteText, TAG, unpairedSurrogate } from "./chars.js"
 import { HausEncodeError, type ErrorCode } from "./errors.js"
-import { canonicalNumber, numberLimitIssue } from "./number.js"
-import { DEFAULT_LIMITS, longerThan } from "./reader.js"
+import { canonicalNumber, literalLimitIssue, numberLimitIssue } from "./number.js"
+import { DEFAULT_LIMITS } from "./reader.js"
 import { attempt, Result } from "./result.js"
 
 /** The mark of a value the constructors built: an object literal is not a `Value`. Type-level only. */
@@ -54,6 +54,8 @@ interface Built extends Located {
   readonly size: number
   /** The levels it needs, as values built in code count them (spec §7): 0 for a scalar, one more than its deepest part for a container. */
   readonly depth: number
+  /** Its length (spec §7.2): the characters of its canonical form, and 2 for the comma and line break that may follow it. */
+  readonly textLength: number
 }
 
 export interface HNumber extends Built {
@@ -101,7 +103,24 @@ export interface HVariant extends Built {
 // Plain data with a prototype: what `isValue` recognizes. Not exported from
 // the package, so only the constructors and the readers make one.
 
+/**
+ * Whether a value's length (`textLength`) is over `max`. Most values are far below: a bound that each container keeps
+ * says so without reading a string.
+ */
+export const longerWritten = (v: Value, max: number): boolean => (v as unknown as Node).atMost > max && v.textLength > max
+
+/** The most characters that a character of a string takes when it is escaped: `\u{202E}`. */
+const ESCAPED = 8
+
 abstract class Node {
+  /** At least `textLength`. */
+  abstract readonly atMost: number
+  /** The characters of the canonical form, worked out when first asked for: a value shared by several is read once. */
+  #canonical: number | undefined
+  protected abstract canonicalLength(): number
+  get textLength(): number {
+    return (this.#canonical ??= this.canonicalLength()) + 2
+  }
   declare readonly [built]: true
   declare start?: number
   declare end?: number
@@ -124,6 +143,12 @@ class NumberNode extends Scalar implements HNumber {
     this.kind = "number"
     this.text = text
   }
+  get atMost(): number {
+    return this.text.length + 2
+  }
+  protected canonicalLength(): number {
+    return this.text.length
+  }
 }
 
 class StringNode extends Scalar implements HString {
@@ -133,6 +158,12 @@ class StringNode extends Scalar implements HString {
     super()
     this.kind = "string"
     this.value = value
+  }
+  get atMost(): number {
+    return ESCAPED * this.value.length + 4
+  }
+  protected canonicalLength(): number {
+    return quotedLength(this.value)
   }
 }
 
@@ -144,70 +175,87 @@ class BytesNode extends Scalar implements HBytes {
     this.kind = "bytes"
     this.bytes = bytes
   }
-}
-
-/** The size and depth of a container of `parts` (spec §7): one more than the deepest part, one plus their sizes. */
-const measure = (parts: Iterable<Value>): { size: number; depth: number } => {
-  let size = 1
-  let deepest = 0
-  for (const p of parts) {
-    size += p.size
-    if (p.depth > deepest) deepest = p.depth
+  get atMost(): number {
+    return 2 * this.bytes.length + 5
   }
-  return { size, depth: deepest + 1 }
+  protected canonicalLength(): number {
+    return 3 + 2 * this.bytes.length // x"…"
+  }
 }
 
-class ArrayNode extends Node implements HArray {
+/** An array, a record or a variant: its size is one plus those of its parts, its depth one more than the deepest part's (spec §7). */
+abstract class Container extends Node {
+  size = 1
+  depth = 1
+  atMost = 4
+  /** Counts a part, when it is built. */
+  protected hold(part: Value): void {
+    this.size += part.size
+    this.atMost += (part as unknown as Node).atMost
+    if (part.depth >= this.depth) this.depth = part.depth + 1
+  }
+}
+
+/** The characters of `parts` with a bracket on each side and commas between them. */
+const listLength = (parts: Iterable<Value>, count: number): number => {
+  let length = 1 + Math.max(count, 1)
+  for (const p of parts) length += p.textLength - 2
+  return length
+}
+
+class ArrayNode extends Container implements HArray {
   declare readonly kind: "array"
   declare readonly items: readonly Value[]
-  declare readonly size: number
-  declare readonly depth: number
   constructor(items: readonly Value[]) {
     super()
     this.kind = "array"
     this.items = items
-    const { size, depth } = measure(items)
-    this.size = size
-    this.depth = depth
+    for (let i = 0; i < items.length; i++) this.hold(items[i]!)
+  }
+  protected canonicalLength(): number {
+    return listLength(this.items, this.items.length)
   }
 }
 
-class RecordNode extends Node implements HRecord {
+class RecordNode extends Container implements HRecord {
   declare readonly kind: "record"
   declare readonly fields: ReadonlyMap<string, Value>
   declare readonly keySpans?: ReadonlyMap<string, readonly [start: number, end: number]>
-  declare readonly size: number
-  declare readonly depth: number
   constructor(fields: ReadonlyMap<string, Value>) {
     super()
     this.kind = "record"
     this.fields = fields
-    const { size, depth } = measure(fields.values())
-    this.size = size
-    this.depth = depth
+    for (const [key, value] of fields) {
+      this.hold(value)
+      this.atMost += ESCAPED * key.length + 3
+    }
+  }
+  protected canonicalLength(): number {
+    let length = listLength(this.fields.values(), this.fields.size)
+    for (const key of this.fields.keys()) length += 1 + (BARE_KEY.test(key) ? key.length : quotedLength(key))
+    return length
   }
 }
 
-class VariantNode extends Node implements HVariant {
+class VariantNode extends Container implements HVariant {
   declare readonly kind: "variant"
   declare readonly tag: string
   declare readonly args: readonly Value[]
-  declare readonly size: number
-  declare readonly depth: number
   constructor(tag: string, args: readonly Value[]) {
     super()
     this.kind = "variant"
     this.tag = tag
     this.args = args
-    if (args.length === 0) {
-      this.size = 1
-      this.depth = 0
-    } else {
-      const { size, depth } = measure(args)
-      this.size = size
-      // `Tag { … }` is one level, the record's: the shorter spelling (spec §7).
-      this.depth = args.length === 1 && args[0]!.kind === "record" ? args[0]!.depth : depth
-    }
+    this.atMost += tag.length
+    for (let i = 0; i < args.length; i++) this.hold(args[i]!)
+    // No payload is no level, and `Tag { … }` is one, the record's: the shorter spelling (spec §7).
+    if (args.length === 0) this.depth = 0
+    else if (args.length === 1 && args[0]!.kind === "record") this.depth = args[0]!.depth
+  }
+  protected canonicalLength(): number {
+    const { tag, args } = this
+    const [first] = args
+    return tag.length + (first === undefined ? 0 : args.length === 1 && first.kind === "record" ? first.textLength - 2 : listLength(args, args.length))
   }
 }
 
@@ -226,20 +274,22 @@ export const isContainer = (v: Value): v is HArray | HRecord | HVariant =>
 // These throw HausEncodeError; the `Value` namespace below gives Results.
 
 const NO_ARGS: readonly Value[] = Object.freeze([])
-const { maxDepth: MAX_DEPTH, maxNodes: MAX_NODES, maxStringLength: MAX_STRING } = DEFAULT_LIMITS
+const { maxDepth: MAX_DEPTH, maxTextLength: MAX_TEXT } = DEFAULT_LIMITS
 
 const rejected = (reason: string, code: ErrorCode): never => {
   throw new HausEncodeError(reason, [], code)
 }
 
-/** A value built here: frozen, so that plain assignment can't change it. */
-const sealed = <V extends Value>(v: V): V => Object.freeze(v)
+/** A value built here, within the text limit (spec §7.2, "Length"), and frozen, so that plain assignment can't change it. */
+const sealed = <V extends Value>(v: V): V => {
+  if (longerWritten(v, MAX_TEXT)) rejected(`the value is longer than ${MAX_TEXT} characters written out`, "text-too-long")
+  return Object.freeze(v)
+}
 
-/** Text with a UTF-8 form: a string without an unpaired surrogate (spec §4), else `cannot-encode`; within the string limit (spec §7). */
+/** Text with a UTF-8 form: a string without an unpaired surrogate (spec §4), else `cannot-encode`. */
 const text = (s: unknown, what: "string" | "key"): string => {
   if (typeof s !== "string") return rejected(`a ${what} must be a string, not ${typeof s}`, "cannot-encode")
   if (unpairedSurrogate(s) >= 0) return rejected(`a ${what} with an unpaired surrogate, which has no UTF-8 form`, "cannot-encode")
-  if (longerThan(s, MAX_STRING)) rejected(`${what} longer than ${MAX_STRING} characters`, what === "key" ? "key-too-long" : "string-too-long")
   return s
 }
 
@@ -265,10 +315,9 @@ const values = (items: Iterable<Part>, what: "item" | "argument"): readonly Valu
   return Object.freeze(Array.from(items, (x, i) => partValue(x, `${what} ${i}`)))
 }
 
-/** A container built here, within the depth and node limits (spec §7). */
+/** A container built here, within the depth and text limits (spec §7). */
 const within = <V extends HArray | HRecord | HVariant>(v: V): V => {
   if (v.depth > MAX_DEPTH) rejected(`value nested deeper than ${MAX_DEPTH} levels`, "nesting-too-deep")
-  if (v.size > MAX_NODES) rejected(`value of more than ${MAX_NODES} nodes (its parts share each other: written out, it would be larger than the node limit)`, "too-many-nodes")
   return sealed(v)
 }
 
@@ -284,6 +333,8 @@ const within = <V extends HArray | HRecord | HVariant>(v: V): V => {
 export const num = (literal: string | number | bigint): HNumber => {
   const source = typeof literal === "number" || typeof literal === "bigint" ? String(literal) : literal
   if (typeof source !== "string") return rejected(`the text of a number must be a string, not ${typeof literal}`, "cannot-encode")
+  const certain = literalLimitIssue(source, DEFAULT_LIMITS)
+  if (certain !== undefined) rejected(certain.reason, certain.code)
   const normalized = canonicalNumber(source) ?? rejected(`'${quoteText(source)}' is not a number literal`, "invalid-number")
   const issue = numberLimitIssue(normalized, DEFAULT_LIMITS)
   if (issue !== undefined) rejected(issue.reason, issue.code)
@@ -300,7 +351,6 @@ export const str = (s: string): HString => sealed(new StringNode(text(s, "string
  */
 export const bytes = (data: Uint8Array): HBytes => {
   if (!(data instanceof Uint8Array)) return rejected("a byte string must be a Uint8Array", "cannot-encode")
-  if (data.length * 2 > MAX_STRING) rejected(`byte string longer than ${MAX_STRING} hex digits`, "string-too-long")
   return sealed(new BytesNode(new Uint8Array(data)))
 }
 
@@ -337,14 +387,11 @@ export const rec = (fields: Iterable<readonly [string, Part]> | Readonly<Record<
  * written `Circle { r: 1 }`) or positional arguments (`variant("Point",
  * [num("1"), num("2")])`). The arguments are copied (and frozen). A tag that
  * isn't one is `invalid-tag` (one with an unpaired surrogate too: the tag is
- * checked before it is encoded, spec §11), one longer than the string limit
- * `tag-too-long`; a tag that isn't a string, or an argument that isn't a
+ * checked before it is encoded, spec §11); a tag that isn't a string, or an argument that isn't a
  * value, is `cannot-encode`. Throws HausEncodeError.
  */
 export const variant = (tag: string, args: Iterable<Part> = NO_ARGS): HVariant => {
   if (typeof tag !== "string") rejected(`a tag must be a string, not ${typeof tag}`, "cannot-encode")
-  // Tags are ASCII: their length is their number of characters.
-  if (tag.length > MAX_STRING && TAG.test(tag)) rejected(`tag longer than ${MAX_STRING} characters`, "tag-too-long")
   if (!TAG.test(tag)) rejected(`the tag '${quoteText(tag)}' is not [A-Z][A-Za-z0-9_]*`, "invalid-tag")
   const parts = args === NO_ARGS ? NO_ARGS : values(args, "argument")
   return parts.length === 0 ? sealed(new VariantNode(tag, NO_ARGS)) : within(new VariantNode(tag, parts))

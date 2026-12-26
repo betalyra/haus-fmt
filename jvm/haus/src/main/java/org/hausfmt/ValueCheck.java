@@ -1,62 +1,67 @@
 package org.hausfmt;
 
-/**
- * Checks that a value built in code can be written within the limits (spec §7, §9.8), as {@link
- * Haus#check} documents.
- */
-final class ValueCheck extends WriteCheck {
-  private ValueCheck(Limits lim) {
-    super(lim, true, true, false);
+/** Checks that a value is within limits (spec §7, §9.8), as {@link Haus#check} documents. */
+final class ValueCheck {
+  private final Limits lim;
+  private final Path path;
+
+  private ValueCheck(Limits lim, Path path) {
+    this.lim = lim;
+    this.path = path;
   }
 
   static void check(Value v, Limits lim) {
-    ValueCheck c = new ValueCheck(lim);
-    c.start(0, false);
-    c.value(v, 0);
+    HausException e = ValueBuilder.overText(v, lim);
+    if (e != null) {
+      throw e.withPath("$");
+    }
+    parts(v, lim, new Path(), 0);
+  }
+
+  /**
+   * Checks the numbers and the nesting of {@code v}, which stands at {@code path} in {@code depth}
+   * containers.
+   */
+  static void parts(Value v, Limits lim, Path path, int depth) {
+    new ValueCheck(lim, path).value(v, depth);
   }
 
   private void value(Value v, int depth) {
-    node();
     switch (v.kind()) {
-      case NUMBER:
+      case NUMBER -> {
         HausException e = Numbers.overLimits(((Value.Number) v).literal(), lim);
         if (e != null) {
-          throw e.withPath(path.toString());
+          throw path.error(e.code(), e.reason());
         }
-        break;
-      case STRING:
-        String s = ((Value.Text) v).value();
-        checkString(s);
-        checkLength(s, ErrorCode.STRING_TOO_LONG, "string");
-        break;
-      case BYTES:
-        checkBytes((Value.Bytes) v);
-        break;
-      case ARRAY:
+      }
+      case ARRAY -> {
         enter(depth);
         items(((Value.Array) v).unsafeItems(), depth);
-        break;
-      case RECORD:
+      }
+      case RECORD -> {
         enter(depth);
         fields((Value.Record) v, depth);
-        break;
-      case VARIANT:
-        Value.Variant variant = (Value.Variant) v;
-        checkTag(variant.tag());
-        if (variant.size() == 0) {
-          break;
+      }
+      case VARIANT -> {
+        Value.Variant x = (Value.Variant) v;
+        if (x.size() == 0) {
+          return;
         }
         enter(depth);
-        if (variant.payload() != null) {
-          // Tag { … }: the record is the payload's one level.
-          node();
-          fields(variant.payload(), depth);
+        if (x.payload() != null) {
+          fields(x.payload(), depth); // Tag { … }: the record is the payload's one level
         } else {
-          items(variant.unsafeArgs(), depth);
+          items(x.unsafeArgs(), depth);
         }
-        break;
-      case SECRET:
-        throw secretRefused(path);
+      }
+      default -> { }
+    }
+  }
+
+  /** Starts a container at {@code depth} (its parent's), one level deeper. */
+  private void enter(int depth) {
+    if (depth + 1 > lim.maxDepth()) {
+      throw path.error(ErrorCode.NESTING_TOO_DEEP, "nesting deeper than the limit of " + lim.maxDepth());
     }
   }
 
@@ -70,10 +75,7 @@ final class ValueCheck extends WriteCheck {
 
   private void fields(Value.Record r, int depth) {
     for (int i = 0; i < r.size(); i++) {
-      String key = r.keyAt(i);
-      path.key(key);
-      checkKey(key);
-      checkLength(key, ErrorCode.KEY_TOO_LONG, "key");
+      path.key(r.keyAt(i));
       value(r.valueAt(i), depth + 1);
       path.pop();
     }

@@ -73,12 +73,35 @@ public struct HausSchema: Sendable {
     public let imported: [Definition]
     /// Every schema package the schema reaches, by name.
     public let packages: [Package]
-    /// What to point out in the file (not in the files it imports), in source
-    /// order: attributes this version doesn't define (`unknown-attribute`),
-    /// uses of deprecated types (`deprecated`), and record cases with no
-    /// schema-based JSON form (`no-json-form`, spec §16.3); then a codec
-    /// set for an id no type has (`unused-codec`).
+    /// What to point out in the file (not in the files it imports, see
+    /// ``files``), in source order: attributes this version doesn't define
+    /// (`unknown-attribute`), uses of deprecated types (`deprecated`),
+    /// spreads that drop a rule (`spread-drops-rule`), types without a value
+    /// (`uninhabited-type`), and record cases with no schema-based JSON form
+    /// (`no-json-form`, spec §16.3); then a codec set for an id no type has
+    /// (`unused-codec`).
     public private(set) var warnings: [HausError]
+    /// The files the schema is made of, the entry file first, each with its
+    /// own warnings.
+    public let files: [File]
+    /// How many warnings there are besides those given: at most 200 are, for
+    /// all files together (spec §14).
+    public let warningsLeftOut: Int
+
+    /// A schema file that a schema is made of: its entry file, or a file or
+    /// package it imports, directly or not.
+    public struct File: Sendable {
+        /// What the ids of its types start with (spec §13.3): `./order`, or
+        /// `@haus-fmt/money@1`.
+        public let id: String
+        /// What to point out in it, in source order, with places in this file.
+        public let warnings: [HausError]
+    }
+
+    /// The types, which the definitions refer to.
+    let types: SchemaTypes
+    /// Every definition of ``definitions`` and ``imported``, by name.
+    private let byName: [String: Definition]
     /// The codecs set with ``with(codec:)``, by type id.
     var codecs: [String: any SchemaCodec] = [:]
     /// The ids of the schema's types, its packages' and its imports'.
@@ -105,7 +128,15 @@ public struct HausSchema: Sendable {
         try self.init(sources: HausSources(bytes: bytes), options: options)
     }
 
-    private init(sources: HausSources, options: Options) throws(HausError) {
+    /// The lines of a schema's compile report, sorted: what it costs to load
+    /// and its rules to check. A testing interface (spec/rules.md Appendix B),
+    /// to compare two implementations; its format follows the specification.
+    public static func compileReport(_ sources: HausSources) throws(HausError) -> [String] {
+        try load(sources, Options()).compileReport()
+    }
+
+    /// Loads the files of `sources`, their types and their rules.
+    private static func load(_ sources: HausSources, _ options: Options) throws(HausError) -> SchemaLoader {
         // A package's schema.haus as the entry file is that package, one of the
         // compile's (spec §13.3, packages.identity.entry-package): a package
         // given with its name and other files is a second one, `duplicate-package`.
@@ -119,25 +150,33 @@ public struct HausSchema: Sendable {
             given: (entry.map { [$0] } ?? []) + sources.packages, files: SchemaFiles(root: sources.root))
         let loader = SchemaLoader(options: options, sources: sources, registry: registry)
         try loader.run(sources.text, path: sources.path)
+        return loader
+    }
+
+    private init(sources: HausSources, options: Options) throws(HausError) {
+        let loader = try Self.load(sources, options)
         let root = loader.units[0]
         let definition = { (name: String, ref: SchemaLoader.DefRef) in
-            let def = loader.definition(ref)
+            let def = loader.units[ref.unit].file.types[ref.def]
+            let template = loader.template(ref)
             return Definition(
-                name: name, id: loader.id(ref), params: def.params, doc: def.doc,
-                deprecated: isDeprecated(def.attrs) ? deprecation(def.attrs) ?? "" : nil,
-                template: loader.instances[loader.byKey[loader.templateKey(ref)]!])
+                name: name, id: template.id, params: def.params, doc: def.doc, deprecated: def.deprecated?.why,
+                template: template)
         }
+        types = loader.types
         definitions = root.file.types.indices.map { definition(root.file.types[$0].name, .init(unit: 0, def: $0)) }
         imported = root.scope.filter { $0.value.unit != 0 }.sorted { precedes($0.key, $1.key) }.map(definition)
+        byName = Dictionary((definitions + imported).map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
         packages = loader.reached.values.map {
             Package(
                 name: $0.package.manifest.name, version: $0.package.manifest.version,
                 directory: $0.package.dir.isEmpty ? nil : $0.package.dir)
         }.sorted { precedes($0.name, $1.name) }
-        warnings = (root.file.warnings + loader.noJSONForms()).sorted { $0.pos < $1.pos }.map {
-            loader.fail(0, $0.pos, $0.code, $0.message)
-        }
-        typeIDs = Set(loader.instances.map(\.id))
+        let notices = loader.graph.notices
+        files = loader.units.enumerated().map { File(id: $1.id, warnings: notices.about($0, text: $1.text)) }
+        warnings = files[0].warnings
+        warningsLeftOut = notices.leftOut
+        typeIDs = Set(loader.graph.defs.map(\.id))
         noCodec = loader.noCodecIDs()
     }
 
@@ -170,17 +209,17 @@ public struct HausSchema: Sendable {
     /// parameters: `unknown-type` if there is none, `wrong-arity` if it has
     /// parameters. It decodes with the schema's codecs.
     public func type(_ name: String) throws(HausError) -> SchemaType {
-        guard let d = (definitions + imported).first(where: { $0.name == name }) else {
+        guard let d = byName[name] else {
             throw HausError(.unknownType, "the schema has no type \(quoteForMessage(name))")
         }
         guard d.params.isEmpty else {
             throw HausError(.wrongArity, "\(name) needs arguments, so it can't describe a whole file")
         }
-        return SchemaType(node: SchemaNode(.ref(d.template)), name: name, isStream: d.template.stream, codecs: codecs)
+        return SchemaType(d.template, of: types, codecs: codecs)
     }
 
     /// Decodes `value` with the type called `name`. See ``SchemaType/decode(_:limits:)``.
-    public func decode(_ name: String, _ value: HausValue) throws(HausError) -> HausValue {
+    public func decode(_ name: String, _ value: HausValue) throws(HausError) -> DecodedValue {
         try type(name).decode(value)
     }
 
@@ -212,6 +251,17 @@ public struct SchemaType: Sendable {
     public let isStream: Bool
     /// The schema's codecs, by type id.
     let codecs: [String: any SchemaCodec]
+    /// The schema's types, which `node` refers to.
+    let types: SchemaTypes
+
+    /// The type of the instance `inst`, one of `types`.
+    init(_ inst: Instance, of types: SchemaTypes, codecs: [String: any SchemaCodec] = [:]) {
+        node = inst.reference
+        name = inst.name
+        isStream = inst.stream
+        self.codecs = codecs
+        self.types = types
+    }
 
     /// Its id (spec §13.3): `@haus-fmt/money@1#Money`, `./order#Order`,
     /// `./schema#Order` in a schema read from text. What a codec for one of
@@ -224,20 +274,24 @@ public struct SchemaType: Sendable {
     /// Decodes `value` with the type and returns the value an encoder writes
     /// back (spec §15): integers in decimal (`-0` as `0`), floats in their one
     /// spelling, the fields an open record doesn't list left out, and
-    /// everything else as it was. Every type's rule is checked on its
+    /// everything else as it was; every value of a `Secret` type in it is
+    /// hidden (``DecodedValue``). Every type's rule is checked on its
     /// values (`rule-rejected`, spec/rules.md §9). An error
     /// has the code and the path of the failing value (`$.items[2].price`);
     /// an error inside a `Secret` is `invalid-secret`, at the secret. For a
     /// `Stream` definition, `value` is one value of the stream.
-    public func decode(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> HausValue {
-        try run(value, limits: limits, encoding: false, path: [])
+    public func decode(_ value: HausValue, limits: Limits = Limits()) throws(HausError) -> DecodedValue {
+        decoded(try run(value, limits: limits, encoding: false, path: []))
     }
 
     /// Decodes value `index` of a stream: an error's path starts with the
     /// index, `$[3].total` (spec §15, "Streams").
-    public func decode(_ value: HausValue, index: Int, limits: Limits = Limits()) throws(HausError) -> HausValue {
-        try run(value, limits: limits, encoding: false, path: [.index(index)])
+    public func decode(_ value: HausValue, index: Int, limits: Limits = Limits()) throws(HausError) -> DecodedValue {
+        decoded(try run(value, limits: limits, encoding: false, path: [.index(index)]))
     }
+
+    /// A value the type decoded.
+    func decoded(_ value: HausValue) -> DecodedValue { DecodedValue(held: value, node: node, types: types) }
 
     /// Checks a value against the type without decoding it to Swift values
     /// (the check-only mode of spec/packages.md §6): the schema and its
@@ -245,29 +299,42 @@ public struct SchemaType: Sendable {
     /// decoding accept the same values and fail with the same error, at the
     /// same place.
     public func check(_ value: HausValue, limits: Limits = Limits()) throws(HausError) {
-        _ = try decode(value, limits: limits)
+        _ = try run(value, limits: limits, encoding: false, path: [])
     }
 
     /// Checks a value built in code against the type and returns the value
-    /// to write (spec §15): what ``decode(_:limits:)`` gives for it, with the
-    /// numbers also checked against the number limits. A value a type's
-    /// rule rejects is `cannot-encode`. A value where the type has a
-    /// `Secret` is `cannot-encode` too, at the secret (spec §15, "Encoding a
-    /// secret"), unless `revealSecrets` is set: then it is written in full,
-    /// as a program that saves a document with a secret in it again does.
+    /// to write (spec §15): what ``decode(_:limits:)`` gives for it, with
+    /// every secret in full. It is checked against all the limits: its numbers,
+    /// its depth, and its length written out (`text-too-long`, at `$`). A
+    /// value a type's rule rejects is `cannot-encode`. A value where the type
+    /// has a `Secret` is `cannot-encode` too, at the secret (spec §15,
+    /// "Encoding a secret"), unless `revealSecrets` is set: then it is written
+    /// in full, as a program that saves a document with a secret in it again
+    /// does.
     public func encode(
         _ value: HausValue, limits: Limits = Limits(), revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
-        try run(value, limits: limits, encoding: true, path: [], revealSecrets: revealSecrets)
+        let encoded = try run(value, limits: limits, encoding: true, path: [], revealSecrets: revealSecrets)
+        try encoded.extent.checkLength(limits, path: "$")
+        return encoded
+    }
+
+    /// Checks a decoded value against the type and returns the value to
+    /// write: one with secrets only with `revealSecrets`, `cannot-encode`
+    /// otherwise.
+    public func encode(
+        _ value: DecodedValue, limits: Limits = Limits(), revealSecrets: Bool = false
+    ) throws(HausError) -> HausValue {
+        try encode(value.held, limits: limits, revealSecrets: revealSecrets)
     }
 
     /// Decodes the values of a file: each one on its own with the type a
     /// `Stream` definition holds (an error's path starts with the value's
     /// index: `$[3].total`); any other type expects exactly one value
     /// (`not-one-value`, at the path `$`).
-    public func decodeAll(_ values: [HausValue], limits: Limits = Limits()) throws(HausError) -> [HausValue] {
+    public func decodeAll(_ values: [HausValue], limits: Limits = Limits()) throws(HausError) -> [DecodedValue] {
         guard isStream else { return [try decode(one(values), limits: limits)] }
-        var out: [HausValue] = []
+        var out: [DecodedValue] = []
         out.reserveCapacity(values.count)
         for (i, v) in values.enumerated() { out.append(try decode(v, index: i, limits: limits)) }
         return out
@@ -287,7 +354,7 @@ public struct SchemaType: Sendable {
         _ value: HausValue, limits: Limits, encoding: Bool, path: [PathStep], rules: Bool = true,
         revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
-        var walker = SchemaWalker(limits: try limits.checked(), encoding: encoding, path: path)
+        var walker = SchemaWalker(value, limits: try limits.checked(), encoding: encoding, path: path)
         walker.rules = rules
         walker.revealSecrets = revealSecrets
         return try walker.value(value, node) ?? value

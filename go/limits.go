@@ -14,14 +14,18 @@ import (
 // unsupported-depth.
 const MaxSupportedDepth = 10000
 
-// Limits are the resource limits of spec §7, enforced while parsing and by
-// encoders with a schema; the constructors of values apply the defaults. A
+// Limits are the resource limits of spec §7, enforced while parsing, by
+// encoders with a schema and by the constructors of values: the functions of
+// this package that build one apply the defaults, a [Builder] its own. A
 // field that is zero (or negative) takes its default, so Limits{MaxDepth:
-// 64} only lowers the depth limit. [DefaultLimits] returns the defaults.
+// 64} only lowers the depth limit. A negative MaxDepth is rejected with the
+// code unsupported-depth, as one above [MaxSupportedDepth] is.
+// [DefaultLimits] returns the defaults.
 type Limits struct {
 	// MaxDepth is the deepest nesting of records, arrays and payloads, counted
 	// on the text as written (spec §7). Default 256; at most
-	// [MaxSupportedDepth].
+	// [MaxSupportedDepth]. A limit of 0, for values without nesting only, can't
+	// be set.
 	MaxDepth int
 	// MaxNumberLength is the most characters in one number literal, sign,
 	// separators and exponent included. Default 1000. It also limits hex
@@ -30,26 +34,17 @@ type Limits struct {
 	MaxNumberLength int
 	// MaxExponent is the largest absolute exponent of a number. Default 6144.
 	MaxExponent int
-	// MaxStringLength is the most characters (code points) in one string,
-	// record key or tag, or between the quotes of a byte string.
-	// Default 16 Mi.
-	MaxStringLength int
-	// MaxValueLength is the most characters in one top-level value of a
-	// stream, counted from the previous top-level comma (or the start, after a
-	// byte order mark) up to the next one. Default 64 Mi. Only a
-	// [StreamReader] applies it, as it bounds the reader's memory; [ParseAll]
-	// and the other functions given the whole text don't (spec §7).
-	MaxValueLength int
-	// MaxNodes is the largest size of one top-level value built in code: the
-	// values it is written as, itself and every element, field value and
-	// argument inside it, each as often as it is written (spec §7, "Size").
-	// A value whose arrays or records share one another (a DAG) is small in
-	// memory and can be exponentially larger written out, so it is counted
-	// when it is built: the constructors refuse a container over the default
-	// limit with too-many-nodes, and encoding with a schema and
-	// [CheckValue] take this limit. Parsing doesn't apply it: a parsed value
-	// is smaller than its text. Default 64 Mi.
-	MaxNodes int
+	// MaxTextLength is the text limit: the most characters (code points) of a
+	// text given whole, of one value of a stream (counted from the previous
+	// top-level comma up to the next one) and of a line of JSON Lines, and the
+	// most a value built in code has when it is written out (spec §7.2: the
+	// characters of its canonical form, and two for the comma and the line
+	// break after it). Formatted text has it too (spec §11, "Sizes"). Strings,
+	// keys, tags and byte strings have no limit of their own. Default 16 Mi.
+	//
+	// A value built in code has at most 4 Gi characters, also with a larger
+	// limit.
+	MaxTextLength int
 }
 
 // The default limits of spec §7.
@@ -57,9 +52,7 @@ const (
 	DefaultMaxDepth        = 256
 	DefaultMaxNumberLength = 1000
 	DefaultMaxExponent     = 6144
-	DefaultMaxStringLength = 16 << 20
-	DefaultMaxValueLength  = 64 << 20
-	DefaultMaxNodes        = 64 << 20
+	DefaultMaxTextLength   = 16 << 20
 )
 
 // DefaultLimits returns the default limits of spec §7.
@@ -68,9 +61,7 @@ func DefaultLimits() Limits {
 		MaxDepth:        DefaultMaxDepth,
 		MaxNumberLength: DefaultMaxNumberLength,
 		MaxExponent:     DefaultMaxExponent,
-		MaxStringLength: DefaultMaxStringLength,
-		MaxValueLength:  DefaultMaxValueLength,
-		MaxNodes:        DefaultMaxNodes,
+		MaxTextLength:   DefaultMaxTextLength,
 	}
 }
 
@@ -87,13 +78,11 @@ func (l Limits) resolve() (Limits, error) {
 		MaxDepth:        pick(l.MaxDepth, d.MaxDepth),
 		MaxNumberLength: pick(l.MaxNumberLength, d.MaxNumberLength),
 		MaxExponent:     pick(l.MaxExponent, d.MaxExponent),
-		MaxStringLength: pick(l.MaxStringLength, d.MaxStringLength),
-		MaxValueLength:  pick(l.MaxValueLength, d.MaxValueLength),
-		MaxNodes:        pick(l.MaxNodes, d.MaxNodes),
+		MaxTextLength:   pick(l.MaxTextLength, d.MaxTextLength),
 	}
-	if r.MaxDepth > MaxSupportedDepth {
+	if l.MaxDepth < 0 || r.MaxDepth > MaxSupportedDepth {
 		return r, newError(CodeUnsupportedDepth,
-			fmt.Sprintf("MaxDepth %d is more than the supported maximum, %d", r.MaxDepth, MaxSupportedDepth))
+			fmt.Sprintf("MaxDepth %d is outside the supported range, 0 (the default) to %d", l.MaxDepth, MaxSupportedDepth))
 	}
 	return r, nil
 }

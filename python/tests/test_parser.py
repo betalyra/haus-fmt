@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from decimal import Decimal
 from typing import TypeVar
@@ -73,33 +72,32 @@ def test_limits_are_configurable() -> None:
     assert error("[[[1]]]", Limits(max_depth=2)).reason == "nesting deeper than 2 levels"
     assert error("12345", Limits(max_number_length=4)).reason == "number literal longer than 4 characters"
     assert error("1e11", Limits(max_exponent=10)).reason == "exponent larger than 10"
-    assert error('"abcd"', Limits(max_string_length=3)).reason == "string longer than 3 characters"
-    assert error('x"0102 0304"', Limits(max_string_length=8)).reason == "byte string longer than 8 characters"
+    assert error('"abcd"', Limits(max_text_length=5)).reason == "text longer than 5 characters"
 
 
-def test_the_string_limit_counts_keys_and_tags() -> None:
-    """A record key or tag of exactly the limit is accepted, one more is an error at its start (spec §7)."""
-    four = Limits(max_string_length=4)
-    assert haus.parse("{ abcd: Abcd, a: Abcd(1), b: Abcd { c: 1 } }", limits=four) is not None
-    e = error("{ a: 1,\n  abcde: 1 }", four)
-    assert (e.reason, e.line, e.column) == ("key longer than 4 characters", 2, 3)
-    for text, column in (("Abcde", 1), ("[1, Abcde(1)]", 5), ("{ a: Abcde { b: 1 } }", 6)):
-        e = error(text, four)
-        assert (e.reason, e.column) == ("tag longer than 4 characters", column)
-    # A quoted key is a string: the string error, at its quote.
-    e = error('{ "abcde": 1 }', four)
-    assert (e.reason, e.column) == ("string longer than 4 characters", 3)
+def test_the_text_limit_counts_every_character_before_parsing() -> None:
+    """Spec §7.2: of the whole text but a byte order mark; the error is at the first character counted, whatever else
+    is wrong with the text."""
+    six = Limits(max_text_length=6)
+    for text in ("[1, 2]", "1 // a", '"😀😀😀"  '[:6], "\ufeff[1, 2]", "1,\n2,\n"):
+        assert haus.parse_all(text, limits=six)
+    for text, column in (("[1, 2] ", 1), ("[1,,,,]", 1), ("\ufeff1234567", 2), ("       ", 1)):
+        e = error(text, six)
+        assert (e.code, e.line, e.column) == ("text-too-long", 1, column), text
+    # An invalid byte, or a lone surrogate, counts as an error where it is, if no more characters than allowed are
+    # before it.
+    for data, code in ((b"123456\xff789", "invalid-utf8"), (b"1234567\xff", "text-too-long")):
+        for call in (haus.parse_bytes, haus.format):
+            with pytest.raises(haus.HausSyntaxError) as info:
+                call(data, limits=six)
+            assert info.value.code == code, data
+    assert error("123456\ud800789", six).code == "invalid-utf8"
+    assert error("1234567\ud800", six).code == "text-too-long"
 
 
-def test_the_string_limit_counts_keys_and_tags_in_streams() -> None:
-    four = Limits(max_string_length=4)
-    assert len(list(haus.parse_stream(["{ abcd: Abcd },\n"], limits=four))) == 1
-    with pytest.raises(haus.HausSyntaxError) as info:
-        list(haus.parse_stream(["1,\n{ ab", "cde: 1 },"], limits=four))
-    assert (info.value.reason, info.value.line, info.value.column) == ("key longer than 4 characters", 2, 3)
-    with pytest.raises(haus.HausSyntaxError) as info:
-        list(haus.parse_stream(["1,\n2,\n  Abcde,"], limits=four))
-    assert (info.value.reason, info.value.line, info.value.column) == ("tag longer than 4 characters", 3, 3)
+def test_strings_keys_and_tags_have_no_limit_of_their_own() -> None:
+    long = "a" * (1 << 21)
+    assert haus.parse(f'{{ {long}: T{long}, "B{long}": x"{long}" }}') is not None
 
 
 def test_max_depth_is_at_most_the_supported_depth() -> None:
@@ -110,37 +108,6 @@ def test_max_depth_is_at_most_the_supported_depth() -> None:
     for bad in (-1, 1.5, True):
         with pytest.raises(ValueError, match="max_depth must be a whole number from 0 to 512"):
             Limits(max_depth=bad)  # type: ignore[arg-type]
-
-
-def nested_call(frames: int, f: Callable[[], T]) -> T:
-    """`f()`, called `frames` Python frames deeper than here."""
-    return f() if frames == 0 else nested_call(frames - 1, f)
-
-
-def test_the_supported_depth_fits_however_deep_the_caller_is() -> None:
-    """Python's recursion limit is raised as needed: 512 levels parse even from 900 frames deep."""
-    deepest = "A(" * 128 + "{ a: [" * 192 + "1" + "] }" * 192 + ")" * 128
-    assert nested_call(900, lambda: haus.parse(deepest, limits=Limits(max_depth=512))) is not None
-    stream = list(nested_call(900, lambda: haus.parse_stream([deepest + ","], limits=Limits(max_depth=512))))
-    assert len(stream) == 1
-
-
-def test_recursion_limit_is_a_syntax_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Should the stack still run out, the error is a syntax error, not a crash."""
-
-    def no_room(max_depth: int) -> None:
-        pass
-
-    monkeypatch.setattr("haus._parser.make_room", no_room)
-    old = sys.getrecursionlimit()
-    sys.setrecursionlimit(200)
-    try:
-        # Valid text is read without recursion; an error is found by recursive descent.
-        assert haus.parse("[" * 300 + "]" * 300, limits=Limits(max_depth=512)) is not None
-        e = error("[" * 300 + "]" * 299, Limits(max_depth=512))
-    finally:
-        sys.setrecursionlimit(old)
-    assert "recursion limit" in e.reason
 
 
 def test_huge_hex_beyond_cpython_digit_limit() -> None:

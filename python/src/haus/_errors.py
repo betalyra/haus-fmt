@@ -4,10 +4,12 @@ a message (`reason`), a hint, and a JSON form for tools and agents (`to_json`).
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import wraps
+from typing import ParamSpec, TypeVar
 
 from ._error_codes import ERROR_CODES, ErrorCode
-from ._scan import BARE_KEY, quote
+from ._scan import BARE_KEY, MAX_QUOTED, cut, quote
 
 PathKey = str | int
 """A step of a path to a value: a record key or an index."""
@@ -19,6 +21,50 @@ def format_path(path: Iterable[PathKey]) -> str:
     """`$.items[2].price`, `$["x-y"]`: a key that isn't an identifier as a canonical haus string (spec §12, §15)."""
     parts = (f"[{p}]" if isinstance(p, int) else f".{p}" if BARE_KEY.fullmatch(p) else f"[{quote(p)}]" for p in path)
     return "$" + "".join(parts)
+
+
+def _shown_path(path: Iterable[PathKey]) -> str:
+    """The path as a message shows it: a key longer than 40 characters is cut, its end a `…` (spec §9.2, §15)."""
+    return "".join(("$", *map(_shown_step, path)))
+
+
+def _shown_step(p: PathKey) -> str:
+    # No key is shown shorter than it is: only the start of a long one is looked at.
+    if isinstance(p, str) and (len(p) > MAX_QUOTED or len(quote(p)) - 2 > MAX_QUOTED):
+        return f'["{cut(p)}"]'
+    return format_path((p,))[1:]
+
+
+NO_ROOM = "Python's recursion limit is reached: the program's own calls leave no room for this one"
+"""The reason of a `nesting-too-deep` raised for the depth of the caller, not of the data."""
+
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def needs_room(error: HausError) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """A function that takes a bounded part of Python's stack, whatever its input: where the program's own calls leave
+    less, it raises a copy of `error`, not a `RecursionError`. (But for a caller right at the limit, where the function
+    can't even be called.)
+
+    The copy is made here without calling a Python function, such as the errors' own constructors: there may be no
+    frame left for one."""
+    kind, args, members = type(error), error.args, vars(error)
+
+    def decorate(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        @wraps(f)
+        def call(*a: _P.args, **kw: _P.kwargs) -> _R:
+            try:
+                return f(*a, **kw)
+            except RecursionError:
+                pass
+            e = kind.__new__(kind, *args)
+            e.__dict__.update(members)
+            raise e
+
+        return call
+
+    return decorate
 
 
 UNPAIRED_SURROGATE = "an unpaired surrogate, which has no UTF-8 form"
@@ -196,7 +242,7 @@ class HausJsonError(HausError):
         expected: str | None = None,
         found: str | None = None,
     ) -> None:
-        where = f"{line}:{column}" if line is not None else format_path(path)
+        where = f"{line}:{column}" if line is not None else _shown_path(path)
         super().__init__(f"{reason} at {where}", code=code, reason=reason, hint=hint, expected=expected, found=found)
         self.line = line
         self.column = column
@@ -250,7 +296,8 @@ class ErrorAtPath(HausError):
     """An error at a place in a value: its `path`."""
 
     path: tuple[PathKey, ...]
-    """Where the error is: `("items", 2, "price")`, written `$.items[2].price`."""
+    """Where the error is: `("items", 2, "price")`, written `$.items[2].price`. Its keys are whole, also here where the
+    message cuts a long one."""
 
     def __init__(
         self,
@@ -263,7 +310,7 @@ class ErrorAtPath(HausError):
         found: str | None = None,
     ) -> None:
         super().__init__(
-            f"{reason} at {format_path(path)}", code=code, reason=reason, hint=hint, expected=expected, found=found
+            f"{reason} at {_shown_path(path)}", code=code, reason=reason, hint=hint, expected=expected, found=found
         )
         self.path = path
 
@@ -281,3 +328,10 @@ class HausEncodeError(ErrorAtPath):
     Raised by the value constructors for what isn't a haus value (`Number("01")`, at `$`), by the
     writers for a value outside their limits, and by the encoders for a Python value that doesn't fit its type.
     """
+
+
+NO_ROOM_TO_PARSE = HausSyntaxError(NO_ROOM, 0, 1, 1, "nesting-too-deep")
+NO_ROOM_FOR_JSON = HausJsonError(NO_ROOM, code="nesting-too-deep", line=1, column=1)
+NO_ROOM_TO_DECODE = HausDecodeError(NO_ROOM, (), "nesting-too-deep")
+NO_ROOM_TO_WRITE = HausEncodeError(NO_ROOM, (), "nesting-too-deep")
+"""What each kind of function raises (`needs_room`)."""

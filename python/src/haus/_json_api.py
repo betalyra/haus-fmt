@@ -8,25 +8,17 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
 
-from ._canonical import unchanged
-from ._json import (
-    Json,
-    envelope,
-    from_envelope,
-    haus_json_depth,
-    imported,
-    read_json,
-    read_lines,
-    self_describing,
-    write_json,
-)
-from ._parser import DEFAULT_LIMITS, Limits, make_room
+from ._canonical import Writable
+from ._errors import NO_ROOM_FOR_JSON, NO_ROOM_TO_WRITE, PathKey, needs_room
+from ._json import Json, from_envelope, haus_json_depth, imported, read_json, read_lines, write_haus_json_to
+from ._limits import DEFAULT_LIMITS, Limits
 from ._stream import Readable
-from ._value import Value, depth_of
+from ._value import Value, check_unchanged
 
 # ── the JSON import (§16.1) ──────────────────────────────────
 
 
+@needs_room(NO_ROOM_FOR_JSON)
 def import_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     """Any JSON text as a haus value (spec §16.1), read strictly as I-JSON within `limits`.
 
@@ -37,10 +29,9 @@ def import_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
         >>> import_json('{"price": 19.90, "ok": true}')
         Record(fields={'price': Number(text='19.90'), 'ok': Variant(tag='True', args=())})
 
-    Raises `HausJsonError`: with a line and column for text that isn't I-JSON, with a path for a
-    string or key beyond the string limit (counted on the haus value: after escapes are read).
+    Raises `HausJsonError`, with a line and column, for text that isn't I-JSON or longer than
+    `limits.max_text_length` characters.
     """
-    make_room(limits.max_depth)
     return imported(read_json(text, limits), limits)
 
 
@@ -49,10 +40,10 @@ def import_json_lines(
     *,
     limits: Limits = DEFAULT_LIMITS,
 ) -> Iterator[Value]:
-    """Each line of JSON Lines as a haus value (spec §16.1), from a text, a file or chunks split anywhere."""
+    """Each line of JSON Lines as a haus value (spec §16.1), from a text, a file or chunks split anywhere. The text
+    limit is that of each line."""
 
     def convert(j: Json, i: int) -> Value:
-        make_room(limits.max_depth)
         return imported(j, limits, path=(i,))
 
     return read_lines(source, limits, limits.max_depth, convert)
@@ -71,10 +62,25 @@ def to_haus_json(value: Value) -> str:
     Total, as the other writers (spec §11): it applies no limits, and raises only `haus.HausEncodeError`
     `value-changed` for a value changed after it was built.
     """
-    make_room(depth_of(value))
-    return write_json(envelope(self_describing(unchanged(value, ()))))
+    return _written(value, ())
 
 
+@needs_room(NO_ROOM_TO_WRITE)
+def write_haus_json(value: Value, file: Writable) -> None:
+    """`to_haus_json`, written to a file (or anything with a `write` of text) in pieces: it is never held whole."""
+    check_unchanged(value, ())
+    write_haus_json_to(value, file.write)
+
+
+@needs_room(NO_ROOM_TO_WRITE)
+def _written(value: Value, path: tuple[PathKey, ...]) -> str:
+    check_unchanged(value, path)
+    pieces: list[str] = []
+    write_haus_json_to(value, pieces.append)
+    return "".join(pieces)
+
+
+@needs_room(NO_ROOM_FOR_JSON)
 def from_haus_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Value:
     """The haus value of a self-describing JSON text (spec §16.2). Every other JSON is rejected.
 
@@ -82,7 +88,6 @@ def from_haus_json(text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Val
     line and column for text that isn't I-JSON (or holds raw DEL, C1 or bidi controls), with a
     path for JSON that isn't a self-describing form (no envelope, a bare number, `{"_num": "01"}`).
     """
-    make_room(limits.max_depth)
     return from_envelope(read_json(text, limits, haus_json_depth(limits), strict=True), limits)
 
 
@@ -90,8 +95,7 @@ def to_haus_json_lines(values: Iterable[Value]) -> Iterator[str]:
     """Each value's self-describing JSON (its own envelope) followed by a line feed: JSON Lines. Total, as
     `to_haus_json` (`value-changed` at the value's index)."""
     for i, v in enumerate(values):
-        make_room(depth_of(v))
-        yield write_json(envelope(self_describing(unchanged(v, (i,))))) + "\n"
+        yield _written(v, (i,)) + "\n"
 
 
 def from_haus_json_lines(
@@ -99,13 +103,13 @@ def from_haus_json_lines(
     *,
     limits: Limits = DEFAULT_LIMITS,
 ) -> Iterator[Value]:
-    """Each line of self-describing JSON Lines (an envelope each) as a haus value.
+    """Each line of self-describing JSON Lines (an envelope each) as a haus value. The text limit is that of
+    each line.
 
     Errors in a line's form carry its index first in their path.
     """
 
     def convert(j: Json, i: int) -> Value:
-        make_room(limits.max_depth)
         return from_envelope(j, limits, (i,))
 
     return read_lines(source, limits, haus_json_depth(limits), convert, strict=True)

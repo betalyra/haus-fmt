@@ -13,12 +13,15 @@
  * Values of a `Secret` type are never shown (spec §15): a problem inside one
  * is reported as one error at the secret, with its type and not its value.
  */
-import { BARE_KEY, quoteText } from "./chars.js"
-import { deprecationNote, type Case, type Field, type Instance, type RecordType, type SchemaFile, type StdType, type Type, type VariantType } from "./schema-file.js"
-import { checkWellFormed, formatPath, formatShownPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode } from "./errors.js"
+import { cutType, MAX_TYPE_SHOWN, quoteKey, quoteNames, quoteText } from "./chars.js"
+import { deprecationNote, nodesOf, type Instance, type Case, type Field, type RecordType, type SchemaFile, type StdType, type Type, type TypeNode, type VariantType } from "./schema-file.js"
+import { argsOf, checkWellFormed, formatShownPath, HausSyntaxError, isValueDecodeError, payloadHint, type CasePayload, type ErrorCode, type Path } from "./errors.js"
 import { checkRules, fileCheckRules, Schema, type CheckRules } from "./compile.js"
-import { Parser, withDefaults, type Limits } from "./parser.js"
+import { Parser, checkText as checkTextLimit, withDefaults, type Limits } from "./parser.js"
 import { toFloat } from "./float.js"
+import { reaching } from "./reach.js"
+import { kindOf, ruleSession, type RuleSession } from "./schema.js"
+import { overlongItem } from "./stream.js"
 import { checkStdTime } from "./std-time.js"
 import type { HRecord, HVariant, Value } from "./value.js"
 
@@ -31,8 +34,13 @@ export interface CheckIssue {
   readonly hint?: string
   /** `rule-rejected`: the id of the type whose rule rejected the value (spec/rules.md §9.5). */
   readonly type?: string
-  /** The place of a problem with the data (spec §15): `$.items[2].price`. None for a syntax or limit error of the text. */
+  /**
+   * The place of a problem with the data (spec §15): `$.items[2].price`, each key cut at 40 characters (spec §14).
+   * None for a syntax or limit error of the text.
+   */
   readonly path?: string
+  /** The steps of `path`, its keys whole. */
+  readonly steps?: Path
   /** For a syntax or limit error of the text (`checkText`): its line and column (spec §8). */
   readonly line?: number
   readonly column?: number
@@ -49,32 +57,8 @@ export const MAX_ERRORS = 200
  */
 export const MAX_HINTS = 200
 
-/** The steps of each issue's path, for `shownPath`: an issue's `path` is formatted only when read. */
-const pathSteps = new WeakMap<CheckIssue, readonly (string | number)[]>()
-
-/** An issue at the place `steps` (copied): its `path` formatted when first read, then kept. */
-const placed = (issue: Omit<CheckIssue, "path">, steps: readonly (string | number)[]): CheckIssue => {
-  let path: string | undefined
-  const out: CheckIssue = {
-    ...issue,
-    get path() {
-      return (path ??= formatPath(steps))
-    },
-  }
-  pathSteps.set(out, steps)
-  return out
-}
-
-/**
- * The path of an issue as a tool shows it to a person (spec §14, schema.check.shown-paths): each key escaped and
- * cut at 40 characters, marked with `…`; `path` itself is the place whole. Undefined for an issue without a path
- * (a syntax error of the text).
- */
-export const shownPath = (issue: CheckIssue): string | undefined => {
-  const steps = pathSteps.get(issue)
-  return steps === undefined ? issue.path : formatShownPath(steps)
-}
-
+/** An issue at the place `steps` (copied). */
+const placed = (issue: Omit<CheckIssue, "path" | "steps">, steps: Path): CheckIssue => ({ ...issue, path: formatShownPath(steps), steps })
 
 const RANGES: Record<string, readonly [bigint, bigint]> = {
   Int8: [-(2n ** 7n), 2n ** 7n - 1n],
@@ -97,9 +81,8 @@ function integer(text: string): bigint | undefined {
   return negative ? -n : n
 }
 
-/** Edit distance, for "did you mean". Short strings only. */
+/** Edit distance, for "did you mean". Short strings only (MAX_WORD). */
 function distance(a: string, b: string): number {
-  if (Math.abs(a.length - b.length) > 2 || a.length > 64 || b.length > 64) return 3
   let prev = Array.from({ length: b.length + 1 }, (_, i) => i)
   for (let i = 1; i <= a.length; i++) {
     const cur = [i]
@@ -109,18 +92,42 @@ function distance(a: string, b: string): number {
   return prev[b.length]!
 }
 
-const suggest = (word: string, candidates: Iterable<string>, show: (candidate: string) => string = (c) => c): string => {
+/** A type that lists more names than this gets no suggestions: comparing a name with each of them costs too much for a hint. */
+const MAX_COMPARED = 100
+/** A longer name gets no suggestion: checked before anything is made of it (a key can be 16 Mi characters). */
+const MAX_WORD = 64
+
+/** The closest of the type's `names` to `word`, within two edits: ` Did you mean quantity?`, or nothing. */
+const suggest = (word: string, names: readonly string[], show: (candidate: string) => string): string => {
+  if (word.length > MAX_WORD || names.length > MAX_COMPARED) return ""
+  const lower = word.toLowerCase()
   let best: string | undefined
   let bestDistance = 3
-  for (const c of candidates) {
-    const d = distance(word.toLowerCase(), c.toLowerCase())
+  for (const c of names) {
+    if (Math.abs(c.length - word.length) > 2) continue
+    const d = distance(lower, c.toLowerCase())
     if (d < bestDistance) (best = c), (bestDistance = d)
   }
   return best === undefined ? "" : ` Did you mean ${show(best)}?`
 }
 
-/** A key in a message as spec §9.2 shows text (escaped, at most 40 characters): bare, or quoted. */
-const quoteKey = (k: string) => (BARE_KEY.test(k) ? quoteText(k) : `"${quoteText(k)}"`)
+/** Whether a `Secret` stands in a type, at any depth and through names. */
+const holdsSecret = reaching<TypeNode>((t) => "kind" in t && t.kind === "secret", nodesOf)
+
+/** The cases of a variant by tag, and the fields of a record by key: made once for each type, whatever a value has of them. */
+const casesByTag = new WeakMap<VariantType, ReadonlyMap<string, Case>>()
+const casesOf = (t: VariantType): ReadonlyMap<string, Case> => {
+  let cases = casesByTag.get(t)
+  if (cases === undefined) casesByTag.set(t, (cases = new Map(t.cases.map((c) => [c.tag, c]))))
+  return cases
+}
+interface Fields { readonly known: ReadonlyMap<string, Field>; readonly required: readonly Field[] }
+const fieldsByKey = new WeakMap<RecordType, Fields>()
+const fieldsOf = (t: RecordType): Fields => {
+  let fields = fieldsByKey.get(t)
+  if (fields === undefined) fieldsByKey.set(t, (fields = { known: new Map(t.fields.map((f) => [f.key, f])), required: t.fields.filter((f) => !f.optional) }))
+  return fields
+}
 
 /** A short description of a value, for messages. */
 function found(v: Value): string {
@@ -136,52 +143,77 @@ function found(v: Value): string {
     case "record":
       return "a record"
     case "variant":
-      return `the tag ${v.tag}`
+      return `the tag ${quoteText(v.tag)}`
   }
 }
 
-/** A short description of a type, for messages. */
-function describe(t: Type): string {
+/**
+ * The parts of a type's description, in order. A generator, so that a caller
+ * stops where it has shown enough: written out, a type can be exponentially
+ * larger than its schema (`P a a` applied to itself again and again).
+ */
+function* typeParts(t: Type): Generator<string> {
   switch (t.kind) {
     case "builtin":
     case "std":
-      return t.name
+      return yield t.name
     case "array":
-      return `Array ${atom(t.item)}`
+      yield "Array "
+      return yield* atomParts(t.item)
     case "map":
-      return `Map ${atom(t.value)}`
+      yield "Map "
+      return yield* atomParts(t.value)
     case "maybe":
-      return `Maybe ${atom(t.item)}`
+      yield "Maybe "
+      return yield* atomParts(t.item)
     case "secret":
-      return `Secret ${atom(t.item)}`
+      yield "Secret "
+      return yield* atomParts(t.item)
     case "record":
-      return "a record"
+      return yield "a record"
     case "variant":
-      return tags(t)
+      return yield tags(t)
     case "ref":
-      return t.instance.args.length === 0 ? t.instance.name : `${t.instance.name} ${t.instance.args.map(atom).join(" ")}`
+      yield quoteText(t.instance.name)
+      for (const arg of t.instance.args) {
+        yield " "
+        yield* atomParts(arg)
+      }
+      return
     case "param":
-      return t.name
+      return yield quoteText(t.name)
   }
 }
+
+/** A type as an argument: in parentheses, unless it is one word. */
+function* atomParts(t: Type): Generator<string> {
+  const word = t.kind === "builtin" || t.kind === "std" || t.kind === "param" || (t.kind === "ref" && t.instance.args.length === 0)
+  if (word) return yield* typeParts(t)
+  yield "("
+  yield* typeParts(t)
+  yield ")"
+}
+
+/** A short description of a type, for messages: at most MAX_TYPE_SHOWN characters, a longer one cut with `…`. */
+function describe(t: Type): string {
+  let out = ""
+  for (const part of typeParts(t)) {
+    out += part
+    if (out.length > MAX_TYPE_SHOWN) return cutType(out)
+  }
+  return out
+}
+
 /** A record type's fields, as in the schema: `{ r: Float64, label?: String }` (long ones shortened). */
 const recordFields = (r: RecordType): string => {
-  const fields = r.fields.map((f) => `${quoteKey(f.key)}${f.optional ? "?" : ""}: ${describe(f.type)}`)
-  const shown = fields.length > 6 ? [...fields.slice(0, 6), "…"] : fields
-  return shown.length === 0 ? "{}" : `{ ${shown.join(", ")} }`
+  const shown = r.fields.slice(0, 6).map((f) => `${quoteKey(f.key)}${f.optional ? "?" : ""}: ${describe(f.type)}`)
+  return shown.length === 0 ? "{}" : `{ ${[...shown, ...(r.fields.length > 6 ? ["…"] : [])].join(", ")} }`
 }
 
-/** A short description of a type, as in the schema: `Array Line`, `Maybe Int`, `one of A, B`. */
+/** A short description of a type, as in the schema: `Array Line`, `Maybe Int`, `one of A, B` (at most MAX_TYPE_SHOWN characters). */
 export const describeType = (t: Type): string => describe(t)
 
-const atom = (t: Type) => {
-  const d = describe(t)
-  return d.includes(" ") && !d.startsWith("<") ? `(${d})` : d
-}
-const tags = (v: VariantType) => {
-  const names = v.cases.map((c) => c.tag)
-  return names.length === 0 ? "any tag" : `one of ${names.slice(0, 6).join(", ")}${names.length > 6 ? ", …" : ""}`
-}
+const tags = (v: VariantType) => (v.cases.length === 0 ? "any tag" : `one of ${quoteNames(v.cases.slice(0, 7).map((c) => c.tag), ", ", 6)}`)
 
 /** How to check (`checkData`, `checkText`). */
 export interface CheckOptions {
@@ -223,7 +255,7 @@ const checkedWith = <O extends CheckOptions>(schema: CheckSchema, options: O): {
 /**
  * What a check found: the issues, as a set (their order is not specified, spec §14), whether it stopped at
  * MAX_ERRORS with more to check, and how many hints it found past MAX_HINTS and left out. A tool says both
- * (`4900 more hints not shown`, spec §14), and shows each issue's path with `shownPath`.
+ * (`4900 more hints not shown`, spec §14).
  */
 export interface CheckReport {
   readonly issues: readonly CheckIssue[]
@@ -261,21 +293,26 @@ export function checkText(schema: CheckSchema, typeName: string, text: string, c
   const { file, options } = checkedWith(schema, checkOptions)
   const walk = walker(file, typeName, options)
   if (walk === undefined) return { issues: rootIssues(file, typeName), stopped: false, moreHints: 0 }
-  const parser = new Parser(text, undefined, withDefaults(options.limits ?? {}), true)
+  const limits = withDefaults(options.limits ?? {})
+  const parser = new Parser(text, undefined, limits, true)
   // An unpaired surrogate has no UTF-8 form: a syntax error at its place (the items before it are read and checked).
   const surrogate = wellFormedError(text)
   try {
     if (!walk.stream) {
-      if (surrogate !== undefined) throw surrogate
+      checkTextLimit(text, limits)
       walk.document(parser.parseSequence())
     } else {
       let i = 0
+      // The text limit is each item's (spec §7.2): an item over it is found before it is parsed.
+      const overlong = overlongItem(text, limits)
+      if (overlong !== undefined && overlong.offset <= parser.pos + (text.charCodeAt(0) === 0xfeff ? 1 : 0)) throw overlong
       for (const item of parser.sequence()) {
         // There is more: at the cap, the check says it stopped.
         if (walk.halt()) break
         if (surrogate !== undefined && parser.pos > surrogate.offset) throw surrogate
         walk.item(item, i++)
         if (options.first && walk.halt()) break
+        if (overlong !== undefined && overlong.offset <= parser.pos) throw overlong
       }
       if (surrogate !== undefined && !(options.first && walk.halt())) throw surrogate
     }
@@ -299,8 +336,8 @@ const wellFormedError = (text: string): HausSyntaxError | undefined => {
 /** The issue of a type that can't describe a whole file: none in the schema, or one with parameters. */
 const rootIssues = (file: SchemaFile, typeName: string): CheckIssue[] => [
   file.definition(typeName) === undefined
-    ? { severity: "error", code: "unknown-type", message: `the schema has no type ${typeName}`, path: "$", start: 0, end: 1 }
-    : { severity: "error", code: "wrong-arity", message: `${typeName} needs arguments, so it can't describe a whole file`, path: "$", start: 0, end: 1 },
+    ? { severity: "error", code: "unknown-type", message: `the schema has no type ${quoteText(typeName)}`, path: "$", start: 0, end: 1 }
+    : { severity: "error", code: "wrong-arity", message: `${quoteText(typeName)} needs arguments, so it can't describe a whole file`, path: "$", start: 0, end: 1 },
 ]
 
 interface Walk {
@@ -333,6 +370,12 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   let hints = 0
   let moreHints = 0
   let capped = false
+  /** How many `Secret`s the value being checked is inside. */
+  let hidden = 0
+  /** Every problem met, also those inside a `Secret`, which are counted here only: whether a value is right so far. */
+  let problems = 0
+  /** What the rules of the document, or of the stream's item, decoded so far: each part once (spec §15). */
+  let session: RuleSession | undefined
 
   const done = (): boolean => errors >= MAX_ERRORS || (options.first === true && errors > 0)
   /** Whether nothing more is checked; at the cap, the check says it stopped. */
@@ -342,6 +385,9 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   }
   const report = (severity: CheckIssue["severity"], code: ErrorCode, message: string | (() => string), start = 0, end = start + 1, hint?: string) => {
     if (halt()) return
+    if (severity === "error") problems++
+    // Inside a Secret, nothing is made or counted toward a cap: the secret reports one error for all of it.
+    if (hidden > 0) return
     if (severity === "error") errors++
     // Past the cap of hints, a hint is counted, not made (its message neither).
     else if (hints >= MAX_HINTS) return void moreHints++
@@ -356,111 +402,104 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
     path.pop()
   }
   /** A known tag with another payload than its case takes: the hint names the case. */
-  const wrongPayload = (v: HVariant, message: string, takes: CasePayload) => report("error", "wrong-payload", message, ...at(v), payloadHint(v.tag, takes))
+  const wrongPayload = (v: HVariant, message: string, takes: CasePayload): void => report("error", "wrong-payload", message, ...at(v), payloadHint(v.tag, takes))
   const at = (v: Value) => [v.start ?? 0, v.end ?? (v.start ?? 0) + 1] as const
-  const mismatch = (v: Value, t: Type, code: ErrorCode = "type-mismatch", hint?: string) => report("error", code, `expected ${describe(t)}, found ${found(v)}`, ...at(v), hint)
+  const mismatch = (v: Value, t: Type, code: ErrorCode = "type-mismatch", hint?: string) => report("error", code, () => `expected ${describe(t)}, found ${found(v)}`, ...at(v), hint)
+  /** Where `t` holds a secret, an error about `v` names only its kind: it may be the secret, without what is around it (spec §15). Whether that was reported. */
+  const concealed = (v: Value, t: Type, code: ErrorCode): boolean => {
+    if (!holdsSecret(t)) return false
+    report("error", code, () => `expected ${describe(t)}, found ${kindOf(v)} (the type holds a Secret: the value is not shown)`, v.start ?? 0)
+    return true
+  }
+  const mismatchOf = (v: Value, t: Type): void => {
+    if (!concealed(v, t, "type-mismatch")) mismatch(v, t)
+  }
   /** For a closed variant with these tags (`Bool`, `Maybe`): an unknown tag, a known one with the wrong payload, or another kind of value. */
   const notCase = (v: Value, tags: readonly string[]): ErrorCode =>
     v.kind !== "variant" ? "type-mismatch" : tags.includes(v.tag) ? "wrong-payload" : "unknown-tag"
   const tagSpan = (v: HVariant) => [v.start ?? 0, (v.start ?? 0) + v.tag.length] as const
 
   const resolve = (t: Type): Type => {
-    for (let i = 0; t.kind === "ref" && i < 10_000; i++) t = t.instance.body
-    return t
+    return t.kind === "ref" ? t.instance.target : t
   }
-
-  /** How many `Secret`s the value being checked is inside. */
-  let hidden = 0
 
   /**
-   * A value whose shape is right, checked by the rules of the named types it
-   * is (an alias's target too), the innermost first: the first rejection is
-   * `rule-rejected` at its place, with the type's id (rules.md §9.5); inside
-   * a `Secret`, `invalid-secret`.
+   * A value whose shape is right, checked by the rule of the type it is, `inst`, which is no other name: a rule
+   * stands only where a variant is written (rules.md §2.2). A rejection is `rule-rejected` at its place, with the
+   * type's id (rules.md §9.5); inside a `Secret`, `invalid-secret`.
    */
-  const rules = (v: Value, instances: readonly Instance[]): void => {
-    for (const inst of instances) {
-      const rule = options.rules?.(inst)
-      if (rule === undefined) continue
-      let why: string | undefined
-      try {
-        why = rule.check(v)
-      } catch (e) {
-        if (isValueDecodeError(e)) return // not of the shape: reported already
-        throw e
-      }
-      if (why === undefined) continue
-      // Inside a Secret, replaced by `invalid-secret` at the secret (below).
-      if (halt()) return
-      errors++
-      const [start, end] = at(v)
-      return void issues.push(placed({ severity: "error", code: "rule-rejected", message: why, type: rule.type, start, end: Math.max(end, start + 1) }, [...path]))
+  const rules = (v: Value, inst: Instance): void => {
+    const rule = options.rules?.(inst)
+    if (rule === undefined) return
+    let why: string | undefined
+    try {
+      why = rule.check(v, (session ??= ruleSession()))
+    } catch (e) {
+      if (isValueDecodeError(e)) return // not of the shape: reported already
+      throw e
     }
-  }
-
-  /** The named types `type` is, the innermost first: `L` of `type L = LatLng` is LatLng, then L. */
-  const namedChain = (type: Type): Instance[] => {
-    const chain: Instance[] = []
-    for (let t = type, i = 0; t.kind === "ref" && i < 10_000; t = t.instance.body, i++) chain.unshift(t.instance)
-    return chain
+    if (why === undefined || halt()) return
+    problems++
+    // Inside a Secret, `invalid-secret` at the secret (below).
+    if (hidden > 0) return
+    errors++
+    const [start, end] = at(v)
+    issues.push(placed({ severity: "error", code: "rule-rejected", message: why, type: rule.type, start, end: Math.max(end, start + 1) }, [...path]))
   }
 
   const check = (v: Value, type: Type): void => {
-    const before = errors
+    const before = problems
     checkShape(v, type)
-    if (options.rules !== undefined && type.kind === "ref" && errors === before && !halt()) rules(v, namedChain(type))
+    if (options.rules !== undefined && type.kind === "ref" && problems === before && !halt()) rules(v, type.instance.named)
   }
 
   /** A value of the type checked: its body, then the type's own rule. */
   const checkRoot = (v: Value): void => {
-    const before = errors
+    const before = problems
     check(v, root.body)
-    if (options.rules !== undefined && errors === before && !halt()) rules(v, [root])
+    if (options.rules !== undefined && problems === before && !halt()) rules(v, root.named)
   }
 
   const checkShape = (v: Value, type: Type): void => {
     const t = resolve(type)
     options.onValue?.(v, type, hidden > 0 || t.kind === "secret")
-    if (halt()) return
+    // A caller told about each value hears of all of them, past the errors reported too: which ones are secret, above all (hover.ts).
+    if (options.onValue === undefined && halt()) return
     switch (t.kind) {
       case "builtin":
         return builtin(v, t.name, type)
       case "std":
         return std(v, t.name, type)
       case "array":
-        if (v.kind !== "array") return mismatch(v, type)
+        if (v.kind !== "array") return mismatchOf(v, type)
         v.items.forEach((item, i) => inside(i, () => check(item, t.item)))
         return
       case "map":
-        if (v.kind !== "record") return mismatch(v, type)
+        if (v.kind !== "record") return mismatchOf(v, type)
         for (const [key, x] of v.fields) inside(key, () => check(x, t.value))
         return
       case "maybe":
         if (v.kind === "variant" && v.tag === "None" && v.args.length === 0) return
         if (v.kind === "variant" && v.tag === "Some" && v.args.length === 1) return inside(0, () => check(v.args[0]!, t.item))
+        if (concealed(v, type, notCase(v, ["None", "Some"]))) return
         return v.kind === "variant" && (v.tag === "None" || v.tag === "Some")
-          ? wrongPayload(v, `expected None or Some(…) (${describe(type)}), found ${found(v)}`, v.tag === "None" ? { kind: "none" } : { kind: "args", types: [describe(t.item)] })
+          ? wrongPayload(v, `expected None or Some(…) (${describe(type)}), found ${found(v)}`, v.tag === "None" ? { kind: "none" } : argsOf([t.item], describe))
           : report("error", notCase(v, ["None", "Some"]), `expected None or Some(…) (${describe(type)}), found ${found(v)}`, ...at(v))
       case "secret": {
-        // Check what's inside, then replace whatever was found there (messages
-        // quote values, keys and tags of the data) by one error without them.
-        const before = issues.length
-        // No hint inside a Secret counts toward the cap of hints, nor as one left out.
-        const [hintsBefore, moreBefore] = [hints, moreHints]
+        // Anything wrong inside is one error here, without the value (messages quote values, keys and tags of the
+        // data): no hint, no error of its own, and none of them counts toward the caps.
+        const before = problems
         hidden++
         try {
           check(v, t.item)
         } finally {
           hidden--
         }
-        ;[hints, moreHints] = [hintsBefore, moreBefore]
-        const within = issues.splice(before).filter((i) => i.severity === "error").length
-        errors -= within
-        if (within > 0) report("error", "invalid-secret", `expected ${describe(t.item)} (a Secret: the value is not shown)`, ...at(v))
+        if (problems > before) report("error", "invalid-secret", () => `expected ${describe(t.item)} (a Secret: the value is not shown)`, ...at(v))
         return
       }
       case "record":
-        if (v.kind !== "record") return mismatch(v, type)
+        if (v.kind !== "record") return mismatchOf(v, type)
         return record(v, t)
       case "variant":
         return variant(v, t, type)
@@ -514,10 +553,14 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   }
 
   const record = (v: HRecord, t: RecordType): void => {
-    const known = new Map<string, Field>(t.fields.map((f) => [f.key, f]))
+    const { known, required } = fieldsOf(t)
     // Each missing field is an error of its own, at the record (spec §14, "Every error").
     const start = v.start ?? 0
-    for (const f of t.fields) if (!f.optional && !v.fields.has(f.key)) report("error", "missing-field", `missing field ${quoteKey(f.key)}`, start, start + 1)
+    for (const f of required) {
+      if (v.fields.has(f.key)) continue
+      report("error", "missing-field", () => `missing field ${quoteKey(f.key)}`, start, start + 1)
+      if (hidden > 0 || done()) break // no more of them is reported, and a type can list a great many
+    }
     for (const [key, x] of v.fields) {
       const f = known.get(key)
       if (f) {
@@ -530,7 +573,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       }
       const [keyStart, keyEnd] = v.keySpans?.get(key) ?? at(x)
       // Made only for an issue reported (past the caps, none is).
-      const hint = () => suggest(key, [...known.keys()].filter((k) => !v.fields.has(k)), quoteKey)
+      const hint = () => suggest(key, known.size > MAX_COMPARED ? [] : [...known.keys()].filter((k) => !v.fields.has(k)), quoteKey)
       inside(key, () =>
         t.closed
           ? report("error", "unknown-field", () => `${quoteKey(key)} is not a field of this closed record.${hint()}`, keyStart, keyEnd)
@@ -540,39 +583,48 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
   }
 
   const variant = (v: Value, t: VariantType, type: Type): void => {
-    if (v.kind !== "variant") return mismatch(v, type)
-    const c: Case | undefined = t.cases.find((x) => x.tag === v.tag)
+    if (v.kind !== "variant") return mismatchOf(v, type)
+    const c = casesOf(t).get(v.tag)
     if (!c) {
-      const hint = () => suggest(v.tag, t.cases.map((x) => x.tag))
+      const hint = () => suggest(v.tag, t.cases.length > MAX_COMPARED ? [] : t.cases.map((x) => x.tag), quoteText)
       // `< >` lists no tags: any tag is meant, so there is nothing to hint.
       if (t.open) {
-        if (t.cases.length > 0) report("hint", "unlisted-tag", () => `${quoteText(v.tag)} is not in the schema; a reader keeps it as an unknown value.${hint()}`, ...tagSpan(v))
+        if (t.cases.length === 0) return
+        // Where the type holds a secret, the tag may be it, written without its case (`Hunter2` for `Key("Hunter2")`).
+        if (holdsSecret(type)) report("hint", "unlisted-tag", "this tag is not in the schema; a reader keeps it as an unknown value.", v.start ?? 0)
+        else report("hint", "unlisted-tag", () => `${quoteText(v.tag)} is not in the schema; a reader keeps it as an unknown value.${hint()}`, ...tagSpan(v))
       }
-      else report("error", "unknown-tag", () => `${quoteText(v.tag)} is not allowed here: expected ${tags(t)}.${hint()}`, ...tagSpan(v))
+      else if (!concealed(v, type, "unknown-tag")) report("error", "unknown-tag", () => `${quoteText(v.tag)} is not allowed here: expected ${tags(t)}.${hint()}`, ...tagSpan(v))
       return
     }
-    const note = deprecationNote(v.tag, c.attributes)
+    const note = deprecationNote(quoteText(v.tag), c.attributes)
     if (note !== undefined) report("hint", "deprecated", note, ...tagSpan(v))
     const [first] = v.args
     switch (c.payload.kind) {
       case "none":
-        if (v.args.length > 0) wrongPayload(v, `${v.tag} takes no payload`, { kind: "none" })
+        if (v.args.length > 0 && !concealed(v, type, "wrong-payload")) wrongPayload(v, `${quoteText(v.tag)} takes no payload`, { kind: "none" })
         return
       case "record":
         // One argument that is a record: `Circle(1.5)` is the wrong payload, at the variant (spec §15).
-        if (v.args.length !== 1 || first!.kind !== "record") return wrongPayload(v, `${v.tag} takes one argument, a record`, { kind: "record", type: recordFields(c.payload.record) })
+        if ((v.args.length !== 1 || first!.kind !== "record") && concealed(v, type, "wrong-payload")) return
+        if (v.args.length !== 1 || first!.kind !== "record") return wrongPayload(v, `${quoteText(v.tag)} takes one argument, a record`, { kind: "record", type: recordFields(c.payload.record) })
         return record(first!, c.payload.record)
       case "positional": {
         const items = c.payload.items
         if (v.args.length !== items.length) {
-          return wrongPayload(v, `${v.tag} takes ${items.length} argument${items.length === 1 ? "" : "s"} (${items.map(describe).join(", ")}), found ${v.args.length}`, { kind: "args", types: items.map(describe) })
+          if (concealed(v, type, "wrong-payload")) return
+          const takes = argsOf(items, describe)
+          return wrongPayload(v, `${quoteText(v.tag)} takes ${items.length} argument${items.length === 1 ? "" : "s"} (${takes.types}), found ${v.args.length}`, takes)
         }
         v.args.forEach((arg, i) => inside(i, () => check(arg, items[i]!)))
       }
     }
   }
 
-  const item = (v: Value, index: number): void => inside(index, () => check(v, root.body))
+  const item = (v: Value, index: number): void => {
+    session = undefined
+    inside(index, () => check(v, root.body))
+  }
   return {
     issues,
     stream: root.stream,
@@ -581,7 +633,7 @@ function walker(file: SchemaFile, typeName: string, options: CheckOptions): Walk
       if (root.stream) values.forEach(item)
       else if (values.length !== 1) {
         const extra = values[1]
-        report("error", "not-one-value", `expected one value (${typeName} is not a Stream), found ${values.length}`, ...(extra ? at(extra) : [0, 1] as const))
+        report("error", "not-one-value", `expected one value (${quoteText(typeName)} is not a Stream), found ${values.length}`, ...(extra ? at(extra) : [0, 1] as const))
       } else checkRoot(values[0]!)
     },
     syntax: (e) => {

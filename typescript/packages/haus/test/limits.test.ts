@@ -194,68 +194,7 @@ describe("a maxDepth above MAX_SUPPORTED_DEPTH", () => {
   })
 })
 
-describe("the string limit counts record keys and tags too (spec §7)", () => {
-  const four = { maxStringLength: 4 }
-  const syntaxError = (f: () => unknown) => {
-    try {
-      f()
-    } catch (e) {
-      return e as HausSyntaxError
-    }
-    throw new Error("expected an error")
-  }
-
-  it("in text: a key or tag of exactly the limit is accepted, one more is an error at its start", () => {
-    expect(parse("{ abcd: Abcd, a: Abcd(1), b: Abcd { c: 1 } }", four).kind).toBe("record")
-    const key = syntaxError(() => parse("{ a: 1,\n  abcde: 1 }", four))
-    expect([key.reason, key.line, key.column]).toEqual(["key longer than 4 characters", 2, 3])
-    for (const [text, column] of [["Abcde", 1], ["[1, Abcde(1)]", 5], ["{ a: Abcde { b: 1 } }", 6]] as const) {
-      const tag = syntaxError(() => parse(text, four))
-      expect([tag.reason, tag.column]).toEqual(["tag longer than 4 characters", column])
-    }
-    // A quoted key is a string: the string error, at its quote.
-    const quoted = syntaxError(() => parse('{ "abcde": 1 }', four))
-    expect([quoted.reason, quoted.column]).toEqual(["string longer than 4 characters", 3])
-  })
-
-  it("in streams, at the key's or tag's place in the stream", async () => {
-    expect(await collect(parseStream(["{ abcd: Abcd },\n"], { limits: four }))).toHaveLength(1)
-    const key = (await errorOf(() => collect(parseStream(["1,\n{ ab", "cde: 1 },"], { limits: four })))) as HausSyntaxError
-    expect([key.reason, key.line, key.column]).toEqual(["key longer than 4 characters", 2, 3])
-    const tag = (await errorOf(() => new StreamReader({ limits: four }).push("1,\n2,\n  Abcde,"))) as HausSyntaxError
-    expect([tag.reason, tag.line, tag.column]).toEqual(["tag longer than 4 characters", 3, 3])
-  })
-
-  it("in values built in code encoded raw (Any): the encoder's limits; self-describing JSON writes any value (spec §11)", () => {
-    const keyed = (k: string) => rec(new Map([[k, arr([])]]))
-    expect(h.encode(h.Any, variant("Abcd", [keyed("abcd")]), four).kind).toBe("variant")
-    expect(toHausJson(variant("Abcd", [keyed("abcd")]))).toBe('{"_haus":1,"_value":{"_tag":"Abcd","_args":[{"_rec":{"abcd":[]}}]}}')
-    expect(toHausJson(keyed("abcde"))).toBe('{"_haus":1,"_value":{"_rec":{"abcde":[]}}}')
-    const write = (v: Value) => h.encode(h.Any, v, four)
-    expect(() => write(keyed("abcde"))).toThrow("key longer than 4 characters")
-    expect(() => write(arr([variant("Abcde")]))).toThrow("tag longer than 4 characters")
-    expect(() => write(variant("Abcde", [keyed("a")]))).toThrow("tag longer than 4 characters")
-  })
-
-  it("in JSON: member names and tags read from JSON values are keys and tags; in JSON text, they are strings first", () => {
-    expect(() => importJsonValue({ abcde: [] } as Json, four)).toThrow("key longer than 4 characters")
-    expect(canonical(importJsonValue({ abcd: [] } as Json, four))).toBe("{abcd:[]}")
-    const envelope = (value: Json): Json => jsonObject([["_haus", new JsonNumber("1")], ["_value", value]])
-    expect(() => fromHausJsonValue(envelope({ _rec: { abcde: [] } }), four)).toThrow("key longer than 4 characters")
-    expect(() => fromHausJsonValue(envelope({ _tag: "Abcde" }), four)).toThrow("tag longer than 4 characters")
-    expect(canonical(fromHausJsonValue(envelope({ _tag: "Abcd", _args: [{ _rec: { abcd: [] } }] }), four))).toBe("Abcd{abcd:[]}")
-    const Open = h.OpenVariant({ Known: h.Unit })
-    expect(() => h.fromJsonValue(Open, { _tag: "Abcde" } as Json, four)).toThrow("tag longer than 4 characters")
-    expect(() => h.fromJsonValue(Open, { _tag: "Abcd", abcde: 1 } as unknown as Json, four)).toThrow("key longer than 4 characters")
-    expect(h.fromJsonValue(Open, { _tag: "Abcd" } as Json, four)).toMatchObject({ tag: "Abcd" })
-    // JSON text: the same, counted on the value (spec §16, Limits), not as JSON strings.
-    expect(() => importJson('{"abcde": []}', four)).toThrow("key longer than 4 characters")
-    expect(() => fromHausJson('{"_haus": 1, "_value": {"_tag": "Abcde"}}', four)).toThrow("tag longer than 4 characters")
-  })
-})
-
-describe("JSON lengths count on the resulting haus value, not the JSON text (spec §16, Limits)", () => {
-  const four = { maxStringLength: 4 }
+describe("the text limit is the only limit of length (spec §7.2, §16)", () => {
   const codeOf = (f: () => unknown): string | undefined => {
     try {
       f()
@@ -264,88 +203,49 @@ describe("JSON lengths count on the resulting haus value, not the JSON text (spe
     }
     return undefined
   }
-  /** `n` times é, each written as the escape é (six JSON characters, one haus character). */
-  const escaped = (n: number) => `"${"\\u00e9".repeat(n)}"`
   const lines = (text: string) => [`${text}\n`]
 
-  it("a string's characters after its escapes are read: exactly the limit is accepted, one more is an error", async () => {
-    const readers: [string, (json: string) => unknown][] = [
-      ["import", (j) => importJson(j, four)],
-      ["self-describing", (j) => fromHausJson(`{"_haus": 1, "_value": ${j}}`, four)],
-      ["schema-based", (j) => h.fromJson(h.String, j, four)],
+  it("of JSON text it counts the characters as written, escapes included", async () => {
+    const text = `"${"\\u00e9".repeat(4)}"`
+    const envelope = `{"_haus": 1, "_value": ${text}}`
+    const readers: [string, string, (json: string, limits: { maxTextLength: number }) => unknown][] = [
+      ["parseJson", text, parseJson],
+      ["import", text, importJson],
+      ["self-describing", envelope, fromHausJson],
+      ["schema-based", text, (j, limits) => h.fromJson(h.String, j, limits)],
     ]
-    for (const [name, read] of readers) {
-      expect([name, codeOf(() => read(escaped(4)))]).toEqual([name, undefined])
-      expect([name, codeOf(() => read(escaped(5)))]).toEqual([name, "string-too-long"])
+    for (const [name, json, read] of readers) {
+      expect([name, codeOf(() => read(json, { maxTextLength: json.length }))]).toEqual([name, undefined])
+      expect([name, codeOf(() => read(json, { maxTextLength: json.length - 1 }))]).toEqual([name, "text-too-long"])
     }
-    expect(importJson(escaped(4), four)).toEqual({ kind: "string", value: "éééé" })
-    expect(await collect(importJsonLines(lines(escaped(4)), { limits: four }))).toHaveLength(1)
-    expect((await errorOf(() => collect(importJsonLines(lines(escaped(5)), { limits: four })))) as unknown as { code: string }).toMatchObject({ code: "string-too-long" })
-    expect(await collect(h.decodeJsonLines(h.String, lines(escaped(4)), four))).toEqual(["éééé"])
-    expect((await errorOf(() => collect(h.decodeJsonLines(h.String, lines(escaped(5)), four)))) as unknown as { code: string }).toMatchObject({ code: "string-too-long" })
+    expect(await collect(importJsonLines(lines(text), { limits: { maxTextLength: text.length } }))).toHaveLength(1)
+    const over = { maxTextLength: text.length - 1 }
+    expect(await errorOf(() => collect(importJsonLines(lines(text), { limits: over })))).toMatchObject({ code: "text-too-long", line: 1, column: 1 })
+    expect(await errorOf(() => collect(h.decodeJsonLines(h.String, lines(text), over)))).toMatchObject({ code: "text-too-long" })
   })
 
-  it("keys and tags count as haus keys and tags, escapes read", () => {
-    expect(canonical(importJson(`{"\\u0061bcd": []}`, four))).toBe("{abcd:[]}")
-    expect(codeOf(() => importJson(`{"\\u0061bcde": []}`, four))).toBe("key-too-long")
-    expect(canonical(fromHausJson(`{"_haus": 1, "_value": {"_tag": "\\u0041bcd"}}`, four))).toBe("Abcd")
-    expect(codeOf(() => fromHausJson(`{"_haus": 1, "_value": {"_tag": "\\u0041bcde"}}`, four))).toBe("tag-too-long")
+  it("an open line of JSON Lines is refused as soon as it is over the limit", async () => {
+    let given = 0
+    const source = (function* () {
+      for (; given < 1000; given++) yield "1".repeat(10)
+    })()
+    expect(await errorOf(() => collect(parseJsonLines(source, { limits: { maxTextLength: 25 } })))).toMatchObject({ code: "text-too-long", line: 1, column: 1 })
+    expect(given).toBeLessThan(5)
   })
 
-  it("bytes count two characters per byte, in base64 (schema-based) and in hex (_bytes)", () => {
-    // 4 characters: 2 bytes. Base64 "AAE=" is 4 JSON characters either way; 3 bytes, "AAEC", are 6.
-    expect(h.fromJson(h.Bytes, '"AAE="', four)).toEqual(new Uint8Array([0, 1]))
-    expect(codeOf(() => h.fromJson(h.Bytes, '"AAEC"', four))).toBe("string-too-long")
-    // With 8: 4 bytes are accepted, 5 (base64 "AAECAwQ=", only 8 JSON characters) are not.
-    const eight = { maxStringLength: 8 }
-    expect(h.fromJson(h.Bytes, '"AAECAw=="', eight)).toEqual(new Uint8Array([0, 1, 2, 3]))
-    expect(codeOf(() => h.fromJson(h.Bytes, '"AAECAwQ="', eight))).toBe("string-too-long")
-    const hex = (digits: string) => `{"_haus": 1, "_value": {"_bytes": "${digits}"}}`
-    expect(fromHausJson(hex("00010203"), eight)).toEqual({ kind: "bytes", bytes: new Uint8Array([0, 1, 2, 3]) })
-    expect(codeOf(() => fromHausJson(hex("0001020304"), eight))).toBe("string-too-long")
+  it("strings, keys, tags and byte strings have none of their own", () => {
+    const long = "k".repeat(1000)
+    const limits = { maxTextLength: 6000 }
+    const text = `{ ${long}: T${long}, b: x"${"00".repeat(1000)}", s: "${long}" }`
+    expect(canonical(parse(text, limits))).toBe(canonical(parse(text)))
   })
 
-  it("a JSON string that is a number is limited as a number, not as a string", () => {
+  it("a JSON string that is a number is limited as a number", () => {
     const long = "123456789"
-    expect(h.fromJson(h.Decimal, `"${long}"`, four)).toBe(long)
-    expect(canonical(fromHausJson(`{"_haus": 1, "_value": {"_num": "${long}"}}`, four))).toBe(long)
+    expect(h.fromJson(h.Decimal, `"${long}"`)).toBe(long)
+    expect(canonical(fromHausJson(`{"_haus": 1, "_value": {"_num": "${long}"}}`))).toBe(long)
     expect(codeOf(() => h.fromJson(h.Decimal, `"${long}"`, { maxNumberLength: 8 }))).toBe("number-too-long")
-    expect(h.fromJson(h.Int64, `"${long}"`, four)).toBe(123456789n)
-  })
-
-  it("structural member names are no haus strings: a tiny string limit doesn't reject them", () => {
-    const one = { maxStringLength: 1 }
-    // "_haus", "_value", "_bytes", "_num", "_rec", "_tag", "_args" are longer than 1.
-    expect(canonical(fromHausJson(`{"_haus": 1, "_value": [{"_bytes": ""}, {"_num": "12"}, {"_rec": {"a": "b"}}, {"_tag": "A", "_args": ["c"]}]}`, one))).toBe('[x"",12,{a:"b"},A("c")]')
-    const Shape = h.Variant({ C: h.Record({ r: h.Int32 }), P: h.Tuple(h.Int32, h.Int32) })
-    expect(h.fromJson(h.Array(Shape), `[{"_tag": "C", "r": 1}, {"_tag": "P", "values": [1, 2]}]`, one)).toEqual([{ _tag: "C", r: 1 }, { _tag: "P", values: [1, 2] }])
-  })
-
-  it("a map's member names are keys", () => {
-    expect(h.fromJson(h.Map(h.Int32), `{"\\u0061bcd": 1}`, four)).toEqual(new Map([["abcd", 1]]))
-    expect(codeOf(() => h.fromJson(h.Map(h.Int32), `{"abcde": 1}`, four))).toBe("key-too-long")
-  })
-
-  it("schema-based: a variant's \"_tag\" and an enum's string are tags, a record's listed member names keys; ignored members don't count", () => {
-    const six = { maxStringLength: 6 }
-    const Open = h.OpenVariant({ A: h.Unit })
-    expect(codeOf(() => h.fromJson(Open, `{"_tag": "Abcdefg"}`, six))).toBe("tag-too-long")
-    expect(codeOf(() => h.fromJson(Open, `{"_tag": "Abcdef"}`, six))).toBe(undefined)
-    const Known = h.OpenVariant({ Abcdefg: h.Unit, Abcdef: h.Unit })
-    expect(codeOf(() => h.fromJson(Known, `{"_tag": "Abcdefg"}`, six))).toBe("tag-too-long")
-    expect(h.fromJson(Known, `{"_tag": "Abcdef"}`, six)).toEqual({ _tag: "Abcdef" })
-    const Enum = h.Enum("A", "Abcdefg", "Abcdef")
-    expect(codeOf(() => h.fromJson(Enum, `"Abcdefg"`, six))).toBe("tag-too-long")
-    expect(h.fromJson(Enum, `"Abcdef"`, six)).toBe("Abcdef")
-    expect(codeOf(() => h.fromJson(h.Record({ abcdefg: h.Int32 }), `{"abcdefg": 1}`, six))).toBe("key-too-long")
-    const R = h.Record({ a: h.String })
-    expect(h.fromJson(R, `{"a": "x", "abcdefg": 1}`, six)).toEqual({ a: "x" })
-    expect(h.fromJson(R, `{"a": "x", "b": "abcdefg"}`, six)).toEqual({ a: "x" })
-  })
-
-  it("raw JSON (parseJson) still limits its strings as JSON strings", () => {
-    expect(codeOf(() => parseJson(escaped(5), four))).toBe("string-too-long")
-    expect(parseJson(escaped(4), four)).toBe("éééé")
+    expect(h.fromJson(h.Int64, `"${long}"`)).toBe(123456789n)
   })
 })
 

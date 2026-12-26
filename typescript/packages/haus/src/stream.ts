@@ -1,14 +1,19 @@
-import { checkWellFormed, HausSyntaxError, locate, START, type Origin } from "./errors.js"
-import { Parser, withDefaults, type Limits } from "./parser.js"
+import { quoteText, unpairedSurrogate } from "./chars.js"
+import { checkWellFormed, errorCode, HausSyntaxError, locate, START, type Origin } from "./errors.js"
+import { Parser, textTooLong, withDefaults, type Limits } from "./parser.js"
 import type { Value } from "./value.js"
 
-type Mode = "normal" | "string" | "block" | "line" | "comment"
+type Mode = "normal" | "string" | "bytes" | "opening" | "block" | "line" | "comment"
+
+/** The opening bracket of each closing one. */
+const OPENING = { "}": "{", "]": "[", ")": "(" } as const
 
 export interface StreamOptions {
-  /** Parser limits; unspecified fields use DEFAULT_LIMITS. A `maxDepth` above MAX_SUPPORTED_DEPTH (512) is a RangeError. */
+  /**
+   * Parser limits; unspecified fields use DEFAULT_LIMITS. A `maxDepth` above MAX_SUPPORTED_DEPTH (512) is a RangeError.
+   * `maxTextLength` is that of each value, from the comma before it to the next (spec §7.2), and bounds the memory.
+   */
   readonly limits?: Partial<Limits>
-  /** Largest single value in characters (default 64 Mi). Bounds memory per value. */
-  readonly maxValueLength?: number
   /**
    * Require a comma after every value, including the last. A stream that ends
    * without one is reported as truncated instead of yielding a possibly cut-off
@@ -52,13 +57,17 @@ export class ItemStreamReader<T> {
   private buf = ""
   private i = 0
   private mode: Mode = "normal"
-  private depth = 0
+  /** The brackets open in the current value. */
+  private brackets: string[] = []
+  /** The start of the word just before the place of the scan. */
+  private word = ""
   private commentDepth = 0
   private origin: Origin = START
   private started = false
   private ended = false
+  /** The error that ended the stream, once there is one: thrown by every call after it. */
+  private failure: { readonly error: unknown } | undefined
   private readonly limits: Limits
-  private readonly maxValueLength: number
   private readonly requireTerminator: boolean
 
   constructor(
@@ -67,12 +76,12 @@ export class ItemStreamReader<T> {
     private readonly items: ItemReader<T>,
   ) {
     this.limits = withDefaults(options.limits ?? {})
-    this.maxValueLength = options.maxValueLength ?? 64 * 1024 * 1024
     this.requireTerminator = options.requireTerminator ?? false
   }
 
   push(chunk: string): T[] {
     if (this.ended) throw new Error("StreamReader: push() after end()")
+    this.throwFailure()
     this.buf += chunk
     if (!this.started && this.buf.length > 0) {
       this.started = true
@@ -85,14 +94,24 @@ export class ItemStreamReader<T> {
     return this.scan(false)
   }
 
+  /**
+   * Throws the error found after the values of the last `push`, if there is
+   * one (the next `push` or `end` throws it too).
+   */
+  throwFailure(): void {
+    if (this.failure !== undefined) throw this.failure.error
+  }
+
+  /** Scans what is left as if no character followed, and throws the error of an item that ends there. */
+  scanRest(): void {
+    if (this.failure === undefined) this.scan(true)
+    this.throwFailure()
+  }
+
   end(): T[] {
     this.ended = true
+    this.throwFailure()
     const out = this.scan(true)
-    // The scan checks a value's length before each character it reads, so the
-    // last value is checked here, after its last character (§7).
-    if (this.chars(this.buf.length) > this.maxValueLength) {
-      throw new HausSyntaxError(`value longer than ${this.maxValueLength} characters`, this.origin.offset, this.origin.line, this.origin.column, "value-too-long")
-    }
     // Whatever is left has no top-level comma: zero or one value.
     const text = this.done.join("") + this.buf
     checkWellFormed(text, this.origin)
@@ -111,10 +130,18 @@ export class ItemStreamReader<T> {
   /**
    * Finds top-level commas. Tracks only what is needed for that: bracket
    * depth, strings and comments. Everything else is checked by the Parser
-   * when it parses the piece.
+   * when it parses the piece. An error after values completed in the same
+   * text is kept for the next call, so that they come before it.
    */
   private scan(final: boolean): T[] {
-    const out = this.scanBuffer(final)
+    const out: T[] = []
+    try {
+      this.scanBuffer(final, out)
+    } catch (error) {
+      this.failure = { error }
+      if (out.length === 0) throw error
+      return out
+    }
     // Move the scanned prefix out of `buf`, so the next chunk is appended to a short string.
     if (this.i > 0) {
       this.done.push(this.buf.slice(0, this.i))
@@ -127,20 +154,22 @@ export class ItemStreamReader<T> {
     return out
   }
 
-  private scanBuffer(final: boolean): T[] {
-    const out: T[] = []
+  /**
+   * Adds the values completed in the buffer to `out`. The scan passes over what may hold a comma or a bracket that
+   * means nothing (strings, comments), and stops where it can't go on: a line break in a string, text after an
+   * opening `"""`, a bracket that doesn't close the open one (spec §6, "Items"). The item ends there, with an error.
+   */
+  private scanBuffer(final: boolean, out: T[]): void {
     // Is the character `n` positions ahead available (or will it never come)?
     const has = (n: number) => final || this.i + n < this.buf.length
 
     while (this.i < this.buf.length) {
-      if (this.chars(this.i) > this.maxValueLength) {
-        throw new HausSyntaxError(`value longer than ${this.maxValueLength} characters`, this.origin.offset, this.origin.line, this.origin.column, "value-too-long")
-      }
-      const c = this.buf[this.i]
+      this.checkLength(this.i)
+      const c = this.buf[this.i]!
       switch (this.mode) {
         case "normal":
           if (c === "/") {
-            if (!has(1)) return out
+            if (!has(1)) return
             const d = this.buf[this.i + 1]
             if (d === "/") this.mode = "line"
             else if (d === "*") {
@@ -148,22 +177,32 @@ export class ItemStreamReader<T> {
               this.commentDepth = 1
             }
             this.i += d === "/" || d === "*" ? 2 : 1
+            this.word = ""
             continue
           }
           if (c === '"') {
-            if (!has(2)) return out
-            const block = this.buf.startsWith('"""', this.i)
-            this.mode = block ? "block" : "string"
-            this.i += block ? 3 : 1
+            // `x"…"`, where the x is a word of its own: no escapes, and never a block string.
+            if (this.word === "x") this.mode = "bytes"
+            else {
+              if (!has(1) || (this.buf[this.i + 1] === '"' && !has(2))) return
+              const block = this.buf.startsWith('"""', this.i)
+              this.mode = block ? "opening" : "string"
+              if (block) this.i += 2
+            }
+            this.i++
+            this.word = ""
             continue
           }
-          if (c === "{" || c === "[" || c === "(") this.depth++
+          if (c === "{" || c === "[" || c === "(") this.brackets.push(c)
           else if (c === "}" || c === "]" || c === ")") {
-            if (--this.depth < 0) this.failUnbalanced()
-          } else if (c === "," && this.depth === 0) {
+            if (this.brackets.pop() !== OPENING[c]) this.endEarly()
+          } else if (c === "," && this.brackets.length === 0) {
+            this.word = ""
             out.push(this.cut())
             continue
           }
+          // Only whether the word before a quote is `x` matters: two characters of it are enough.
+          this.word = /[A-Za-z0-9_]/.test(c) ? (this.word + c).slice(0, 2) : ""
           this.i++
           continue
 
@@ -174,7 +213,7 @@ export class ItemStreamReader<T> {
 
         case "comment":
           if (c === "/" || c === "*") {
-            if (!has(1)) return out
+            if (!has(1)) return
             if (this.buf.startsWith("/*", this.i)) {
               this.commentDepth++
               this.i += 2
@@ -190,25 +229,39 @@ export class ItemStreamReader<T> {
           continue
 
         case "string":
-          if (c === "\\") {
-            if (!has(1)) return out
-            this.i += 2
+        case "bytes":
+          if (c === "\\" && this.mode === "string") {
+            if (!has(1)) return
+            // The backslash takes the next character with it, but for a line break.
+            this.i += this.buf[this.i + 1] === "\n" ? 1 : 2
             continue
           }
-          // A line break can't be in a basic string: stop treating the rest as
-          // string content so the Parser reports the error at the next cut.
-          if (c === '"' || c === "\n") this.mode = "normal"
+          if (c === "\n") this.endEarly()
+          if (c === '"') this.mode = "normal"
+          this.i++
+          continue
+
+        case "opening":
+          // The rest of the line of an opening `"""`: spaces and tabs.
+          if (c === "\r") {
+            if (!has(1)) return
+            if (this.buf[this.i + 1] !== "\n") this.endEarly()
+          } else if (c === "\n") this.mode = "block"
+          else if (c !== " " && c !== "\t") {
+            if (c >= "\ud800" && c <= "\udbff" && !has(1)) return // the other half of the character is to come
+            this.endEarly()
+          }
           this.i++
           continue
 
         case "block":
           if (c === "\\") {
-            if (!has(1)) return out
+            if (!has(1)) return
             this.i += 2
             continue
           }
           if (c === '"') {
-            if (!has(2)) return out
+            if (!has(1) || (this.buf[this.i + 1] === '"' && !has(2))) return
             if (this.buf.startsWith('"""', this.i)) {
               this.mode = "normal"
               this.i += 3
@@ -219,7 +272,13 @@ export class ItemStreamReader<T> {
           continue
       }
     }
-    return out
+    // What was read belongs to the item, whatever comes: an invalid byte after more than the limit comes too late.
+    this.checkLength(this.buf.length)
+  }
+
+  /** Fails when the item has more characters before `buf[end]` than the limit. */
+  private checkLength(end: number): void {
+    if (this.chars(end) > this.limits.maxTextLength) throw textTooLong(this.limits.maxTextLength, this.origin)
   }
 
   /** Parse the piece before the comma at `i` and drop it from the buffer. */
@@ -254,13 +313,13 @@ export class ItemStreamReader<T> {
     return this.done.join("") + this.buf.slice(0, end)
   }
 
-  private failUnbalanced(): never {
-    // Let the Parser produce the precise message.
-    const text = this.scanned(this.i + 1)
+  /** The scan stops at the character at `i`: the item ends there, and has an error, which the parser words. */
+  private endEarly(): never {
+    const text = this.scanned(this.i + (this.buf.codePointAt(this.i)! > 0xffff ? 2 : 1))
     checkWellFormed(text, this.origin)
     new Parser(text, this.origin, this.limits).parseSingle()
     const p = locate(text, text.length - 1, this.origin)
-    throw new HausSyntaxError(`unexpected '${this.buf[this.i]}'`, p.offset, p.line, p.column, "unexpected-closer", { found: `'${this.buf[this.i]}'` })
+    throw new HausSyntaxError(`unexpected '${quoteText(this.buf[this.i]!)}'`, p.offset, p.line, p.column, "unexpected-closer", { found: `'${quoteText(this.buf[this.i]!)}'` })
   }
 }
 
@@ -271,12 +330,44 @@ export class ItemStreamReader<T> {
  *
  * Chunks can be split anywhere: inside strings, escapes, comments or `"""`.
  * Memory use is bounded by the largest single value, not the whole stream.
- * After a HausSyntaxError the reader is unusable.
+ *
+ * Values come before the error of a later one, however the text is cut: when
+ * a chunk completes values and then has an error, `push` returns the values,
+ * and the next call throws the error (`throwFailure` throws it at once). After
+ * an error the reader only throws it again.
  */
 export class StreamReader extends ItemStreamReader<Value> {
   constructor(options: StreamOptions = {}) {
     super(options, VALUES)
   }
+}
+
+/**
+ * The first item of a whole text that is longer than the text limit, as the
+ * error that a stream reader gives for it (spec §7.2, "A text given whole");
+ * undefined where the scan finds none before it stops at an error.
+ */
+export const overlongItem = (text: string, limits: Limits): HausSyntaxError | undefined => {
+  if (text.length <= limits.maxTextLength) return undefined
+  try {
+    const reader = new ItemStreamReader<void>({ limits }, { text: () => undefined, value: () => undefined })
+    reader.push(text)
+    reader.throwFailure()
+    reader.end()
+  } catch (e) {
+    if (e instanceof HausSyntaxError && e.code === "text-too-long") return e
+  }
+  return undefined
+}
+
+/** The items of a whole text, each made by `read` (item `i`) before the next is parsed: an error of one comes before those of later ones (spec §6). */
+export const wholeItems = <T>(text: string, limits: Limits, read: (value: Value, i: number) => T): T[] => {
+  let i = 0
+  if (text.length <= limits.maxTextLength && unpairedSurrogate(text) < 0) return Array.from(new Parser(text, START, limits).sequence(), (v) => read(v, i++))
+  const reader = new ItemStreamReader<T>({ limits }, { text: (item, origin) => read(new Parser(item, origin, limits).parseSingle(), i++), value: (v) => read(v, i++) })
+  const out = reader.push(text)
+  reader.throwFailure()
+  return [...out, ...reader.end()]
 }
 
 export type ChunkSource =
@@ -297,13 +388,85 @@ export async function* parseStream(source: ChunkSource, options: StreamOptions =
 /** `parseStream`, each item made by `items` (see `ItemReader`). */
 export async function* readStream<T>(source: ChunkSource, options: StreamOptions, items: ItemReader<T>): AsyncGenerator<T, void, undefined> {
   const reader = new ItemStreamReader(options, items)
+  try {
+    for await (const text of texts(source)) {
+      yield* reader.push(text)
+      // Before waiting for more input, which may never come.
+      reader.throwFailure()
+    }
+  } catch (e) {
+    // What waited for the next character sees that an invalid byte is none: an item may end there with an error of its own (spec §6).
+    if (errorCode(e) === "invalid-utf8") reader.scanRest()
+    throw e
+  }
+  yield* reader.end()
+}
+
+const NO_BYTES = new Uint8Array(0)
+
+/**
+ * The chunks of a source as text, UTF-8 decoded as they arrive. For bytes
+ * that aren't UTF-8 the text before them is given first, then the decoder's
+ * error: what that text completes comes before the error, however the bytes
+ * are cut into chunks.
+ */
+export async function* texts(source: ChunkSource): AsyncGenerator<string, void, undefined> {
   // ignoreBOM: the reader skips a byte order mark at the start; the decoder must not remove one too.
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+  /** The first bytes of a character whose last ones are in the next chunk: the decoder has them. */
+  let held: Uint8Array = NO_BYTES
   for await (const chunk of chunks(source)) {
-    yield* reader.push(typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true }))
+    if (typeof chunk === "string") {
+      yield chunk
+      continue
+    }
+    let text: string
+    try {
+      text = decoder.decode(chunk, { stream: true })
+    } catch (error) {
+      yield textBeforeError(concat(held, chunk))
+      throw error
+    }
+    held = unfinished(concat(held, chunk.subarray(-3)))
+    yield text
   }
-  yield* reader.push(decoder.decode())
-  yield* reader.end()
+  yield decoder.decode()
+}
+
+const concat = (a: Uint8Array, b: Uint8Array): Uint8Array => {
+  if (a.length === 0) return b
+  const out = new Uint8Array(a.length + b.length)
+  out.set(a)
+  out.set(b, a.length)
+  return out
+}
+
+/** The start of a character at the end of `bytes`, its last bytes missing: at most three bytes, copied. */
+const unfinished = (bytes: Uint8Array): Uint8Array => {
+  for (let n = 1; n <= 3 && n <= bytes.length; n++) {
+    const b = bytes[bytes.length - n]!
+    if (b < 0x80) return NO_BYTES
+    if (b >= 0xc0) return (b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2) > n ? bytes.slice(-n) : NO_BYTES
+  }
+  return NO_BYTES
+}
+
+/** The text of `bytes`, which aren't UTF-8, before the first ones that aren't: the longest part the decoder takes. */
+const textBeforeError = (bytes: Uint8Array): string => {
+  const decoded = (length: number): string | undefined => {
+    try {
+      return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, length), { stream: true })
+    } catch {
+      return undefined
+    }
+  }
+  let [fits, tooLong] = [0, bytes.length]
+  while (tooLong - fits > 1) {
+    const middle = (fits + tooLong) >> 1
+    if (decoded(middle) === undefined) tooLong = middle
+    else fits = middle
+  }
+  return decoded(fits)!
 }
 
 /** The chunks of a source, whatever its kind. */

@@ -1,7 +1,7 @@
 //! The schema conformance suite (test-suite/schema, spec §14, §15), run on
 //! the runtime checker.
 //!
-//! Each case is `Ok { type, input, output? }` or `Err { type, input, code, path }`.
+//! Each case is `Ok { type, input, output? }` or `Err { type, input, code, path, hides? }`.
 //! Ok: decoding `input` with `type` succeeds, giving a value equal to `output`
 //! (or `input`) that the writer takes; checking it finds no error. Err:
 //! decoding fails with the error code `code` (spec §17) at the place `path`
@@ -13,7 +13,7 @@
 //! `invalid/NAME.error`.
 
 use haus::{Value, canonical};
-use haus_schema::{EncodeOptions, NoImports, Options, Schema, Severity};
+use haus_schema::{EncodeOptions, Issue, NoImports, Options, Schema, Severity};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +30,9 @@ struct Case {
     /// For an `Ok`, the places of the secrets in the decoded value: encoding
     /// without revealing secrets fails with `cannot-encode` at one of them.
     secrets: Vec<String>,
+    /// For an `Err`, texts that no part of the error may show: a secret, or
+    /// a raw control character.
+    hides: Vec<String>,
 }
 
 impl Case {
@@ -58,6 +61,10 @@ impl Case {
                     Some(Value::String(path)) => path.to_string(),
                     _ if ok => String::new(),
                     _ => return Err(format!("an Err case without a path: {}", canonical(v))),
+                },
+                hides: match fields.get("hides") {
+                    Some(Value::Array(texts)) => texts.iter().filter_map(|t| t.as_str()).map(str::to_owned).collect(),
+                    _ => vec![],
                 },
                 secrets: match fields.get("secrets") {
                     Some(Value::Array(places)) => places.iter().filter_map(|p| p.as_str()).map(str::to_owned).collect(),
@@ -90,11 +97,15 @@ impl Case {
                 (Ok(_), None) if self.secrets.is_empty() => None,
                 (Ok(_), None) => Some(format!("encoded without revealing its secrets at {:?}", self.secrets)),
                 (Err(e), None) if self.secrets.is_empty() => Some(format!("can't be encoded: {e}")),
-                (Err(e), None) if e.code.as_str() == "cannot-encode" && self.secrets.contains(&e.path_string()) => None,
+                (Err(e), None)
+                    if e.code.as_str() == "cannot-encode" && self.secrets.contains(&e.whole_path_string()) =>
+                {
+                    None
+                }
                 (Err(e), None) => Some(format!(
                     "refused with {} at {}, expected a secret at {:?}",
                     e.code,
-                    e.path_string(),
+                    e.whole_path_string(),
                     self.secrets
                 )),
             },
@@ -104,14 +115,21 @@ impl Case {
             (false, Err(e)) if e.code.as_str() != self.code => {
                 Some(format!("fails with {} ({e}), expected {}", e.code, self.code))
             }
-            (false, Err(e)) if e.path_string() != self.path => {
-                Some(format!("fails at {} ({e}), expected {}", e.path_string(), self.path))
+            (false, Err(e)) if e.whole_path_string() != self.path => {
+                Some(format!("fails at {} ({e}), expected {}", e.whole_path_string(), self.path))
             }
             (false, Err(_)) if errors.iter().all(|i| i.code.as_str() != self.code || i.path_string() != self.path) => {
                 Some(format!("the check reports {}, expected {} at {}", errors[0], self.code, self.path))
             }
-            (false, Err(_)) => None,
+            (false, Err(e)) => errors.iter().copied().chain([e]).find_map(|e| self.shown(e)),
         }
+    }
+
+    /// What the issue shows and must hide.
+    fn shown(&self, e: &Issue) -> Option<String> {
+        let parts = [e.to_string(), e.hint().to_owned(), e.path_string()];
+        let shown = self.hides.iter().find(|h| parts.iter().any(|part| part.contains(h.as_str())))?;
+        Some(format!("{e} shows {shown:?}"))
     }
 }
 

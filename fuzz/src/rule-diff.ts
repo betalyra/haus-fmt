@@ -37,7 +37,10 @@
  * Worst-case files (rule-hostile.ts) are a share of every run
  * (`--hostile-share`) and the whole of a `--hostile` run, one category per
  * batch (`--categories` picks some), so that each runner's batch times are
- * printed by category at the end.
+ * printed by category at the end. A runner that is known to fail on a category
+ * (KNOWN_RULES in known.ts) gets its files one by one: a disagreement or a
+ * crash there is counted, not a failure, and a runner that has none left is named.
+ * So is a disagreement about a limit, for a runner listed with `limits`.
  */
 import { spawnSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
@@ -46,9 +49,11 @@ import { parseArgs } from "node:util"
 import { loadRules } from "../../typescript/packages/haus/dist/rules/batch.js"
 import { generateFile, rng, type GenFile } from "./rule-gen.ts"
 import { HOSTILE, generateHostile, type Category } from "./rule-hostile.ts"
+import { KNOWN_RULES } from "./known.ts"
 import { hasTwoReadings } from "./rule-ref.ts"
 import { RULE_RUNNERS } from "./rule-runners.ts"
 import { runProgram } from "./spawn.ts"
+import { saysStepBudget } from "./step-budget.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -107,6 +112,19 @@ const report = (d: Found, finish: (d: Found) => Found = (x) => x) => {
   total++
   if (found.length < 200) found.push(finish(d))
 }
+
+/** Whether a runner is known to fail on files of this kind (known.ts). */
+const isKnown = (runner: string, f: GenFile) => f.hostile !== undefined && KNOWN_RULES.some((k) => k.category === f.hostile && k.runners.includes(runner))
+/** By runner and category: how many files it got, and on how many it failed as known. */
+const knownHits = new Map<string, { files: number; failed: number }>()
+function hit(runner: string, f: GenFile, failed: boolean): void {
+  const id = `${runner} ${f.hostile}`, h = knownHits.get(id) ?? { files: 0, failed: 0 }
+  knownHits.set(id, { files: h.files + 1, failed: h.failed + (failed ? 1 : 0) })
+}
+/** Disagreements about a limit, by runner, for those known to have other limits. */
+const limitHits = new Map<string, number>()
+const otherLimits = new Set(KNOWN_RULES.flatMap((k) => (k.limits ? k.runners : [])))
+const saysLimit = (lines: readonly string[] | undefined) => / load err (?:rule|schema)-too-large$/.test(lines?.[0] ?? "")
 
 // ── running ──────────────────────────────────────────────────
 
@@ -179,6 +197,27 @@ interface BatchLines { readonly lines: Map<string, string[]>; readonly unknown: 
  * (`narrow`) to answer the others and to find those that fail alone.
  */
 function runBatch(r: Runner, dir: string, files: readonly GenFile[], category: string): BatchLines {
+  const apart = files.flatMap((f, n) => (isKnown(r.name, f) ? [n] : []))
+  if (apart.length > 0) {
+    // The files it may crash on, one by one; the others as a batch of their own.
+    const alone = join(out, `known-${r.name}`)
+    const others = files.flatMap((f, n) => (isKnown(r.name, f) ? [] : [n]))
+    const lines = new Map<string, string[]>(), unknown = new Set<string>()
+    if (others.length > 0) {
+      const mine = others.map((n) => files[n]!)
+      writeBatch(join(alone, "others"), mine)
+      const rest = runBatch(r, join(alone, "others"), mine, category)
+      take(others, rest.lines, lines)
+      others.forEach((n, i) => rest.unknown.has(key(i)) && unknown.add(key(n)))
+    }
+    for (const n of apart) {
+      writeBatch(alone, [files[n]!])
+      const x = run(r, alone, [files[n]!])
+      take([n], x.failure === undefined ? x.lines : new Map(), lines)
+      if (!lines.has(key(n))) lines.set(key(n), [])
+    }
+    return { lines, unknown }
+  }
   const first = run(r, dir, files)
   timed(r.name, category, first.ms)
   const lines = new Map<string, string[]>()
@@ -264,6 +303,9 @@ function compare(o: Runner, mine: readonly string[] | undefined, theirs: readonl
     const diff = theirs.findIndex((l, i) => !l.endsWith(" skip") && l !== mine[i])
     return diff < 0 ? undefined : `case ${diff - 1}: ${o.name} "${theirs[diff]!.slice(6)}", ${primary.name} "${mine[diff]?.slice(6)}"`
   }
+  // A type error (core §14) is outside the format: some runners say `schema-syntax`.
+  const verdicts = [mine?.[0]?.slice(6), theirs?.[0]?.slice(6)]
+  if (verdicts.includes("load err schema-syntax") && verdicts.includes("load err type-too-deep")) return undefined
   if (mine === undefined || theirs === undefined) return mine === theirs ? undefined : `${mine === undefined ? primary.name : o.name} crashed`
   if (mine[0] !== theirs[0]) return `load: ${o.name} ${theirs[0]!.slice(6)}, ${primary.name} ${mine[0]!.slice(6)}`
   const diff = Array.from({ length: Math.max(mine.length, theirs.length) }, (_, i) => i).find((i) => mine[i] !== theirs[i])
@@ -344,6 +386,10 @@ for (let done = 0, b = 0; done < count && stopped === undefined; done += batch, 
     if (lines === undefined) report({ runner: primary.name, why: `${primary.name} crashed (no output, alone too)`, files: [f] })
     cases += Math.max(0, (lines?.length ?? 1) - 1)
     runners.forEach((o, i) => {
+      const line = results[i]!.lines.get(k)?.find(saysStepBudget)
+      if (line !== undefined) report({ runner: o.name, why: `step-budget: a mistake in the binding, whatever the others say: ${line}`, files: [f] })
+    })
+    runners.forEach((o, i) => {
       if (o === primary || results[i]!.unknown.has(k)) return
       const theirs = linesOf(results[i]!, k)
       if (o.name === "ref" && theirs !== undefined && !theirs[0]!.endsWith(" skip")) {
@@ -351,7 +397,9 @@ for (let done = 0, b = 0; done < count && stopped === undefined; done += batch, 
         refCases += theirs.filter((l, j) => j > 0 && !l.endsWith(" skip")).length
       }
       const why = compare(o, lines, theirs)
+      if (isKnown(o.name, f)) return hit(o.name, f, why !== undefined)
       if (why === undefined) return
+      if (otherLimits.has(o.name) && lines !== undefined && theirs !== undefined && (saysLimit(lines) || saysLimit(theirs))) return void limitHits.set(o.name, (limitHits.get(o.name) ?? 0) + 1)
       if (why === "unconfirmed") return void unconfirmed.push(f)
       report({ runner: o.name, why, files: [f] }, (d) => ({ ...d, files: [shrink(f, o, scratch, why.split(":")[0]!)] }))
     })
@@ -392,6 +440,11 @@ console.log("batch times in ms, the slowest / the median (batches):")
 for (const [name, byCategory] of times) console.log(`  ${name}: ${[...byCategory].map(([c, ms]) => `${c} ${Math.max(...ms)} / ${median(ms)} (${ms.length})`).join(", ")}`)
 mkdirSync(out, { recursive: true })
 stillUnconfirmed.slice(0, 20).forEach((f, n) => writeFileSync(join(out, `unconfirmed-${seed}-${n}.rules`), f.text))
+for (const [name, n] of limitHits) console.log(`known (fuzz/src/known.ts): ${name}, other limits on ${n} files`)
+for (const [name, { files, failed }] of knownHits) {
+  if (failed > 0) console.log(`known (fuzz/src/known.ts): ${name}, ${failed} of ${files} files`)
+  else if (files >= 50) console.log(`now agreeing on all ${files} files: take ${name} out of KNOWN_RULES in fuzz/src/known.ts`)
+}
 console.log(total === 0 ? "no disagreements, no failed batches" : `${total} disagreements and failed batches${total > found.length ? `, the first ${found.length} written out` : ""}`)
 /** A rules file in the log: worst-case files run to megabytes, so only their start. */
 const shown = (text: string) => (text.length > 4000 ? `${text.slice(0, 4000)}\n… (${text.length} characters in all)` : text).replace(/^/gm, "    ")

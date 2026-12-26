@@ -5,6 +5,7 @@
  */
 import { HausSyntaxError, START, type Problem } from "./errors.js"
 import { DEFAULT_LIMITS, Parser, type Limits } from "./parser.js"
+import { radixBits } from "./reader.js"
 
 /** A normalized literal that is a whole number: digits with an optional `-` (`-0` included). */
 export const INTEGER = /^-?\d+$/
@@ -44,6 +45,20 @@ const UNLIMITED: Limits = { ...DEFAULT_LIMITS, maxNumberLength: Infinity, maxExp
 export const canonicalNumber = (text: string): string | undefined => normalizeNumber(text, UNLIMITED)
 
 /**
+ * Why a number built in code from the literal `text` is outside `limits`,
+ * where that is certain before it is converted (spec §7: a limit is checked
+ * before the work it guards): a hex or binary literal with more bits than any
+ * number of `maxNumberLength` digits, and a digit to spare. Undefined for any
+ * other text: `numberLimitIssue` decides on the normalized one.
+ */
+export const literalLimitIssue = (text: string, limits: Pick<Limits, "maxNumberLength">): Problem | undefined => {
+  const bits = text.length > limits.maxNumberLength / 4 ? radixBits(text) : undefined
+  return bits !== undefined && (bits - 1) * Math.log10(2) > limits.maxNumberLength + 1 ? numberTooLong(limits) : undefined
+}
+
+const numberTooLong = (limits: Pick<Limits, "maxNumberLength">): Problem => ({ code: "number-too-long", reason: `number literal longer than ${limits.maxNumberLength} characters` })
+
+/**
  * Why the normalized number `text` is outside `limits` (spec §9.8), or
  * undefined: a literal longer than `maxNumberLength` (always decimal, so an
  * integer within the limit has at most that many characters, sign included),
@@ -52,7 +67,7 @@ export const canonicalNumber = (text: string): string | undefined => normalizeNu
  */
 export const numberLimitIssue = (text: string, limits: Pick<Limits, "maxNumberLength" | "maxExponent">): Problem | undefined => {
   // The length first, as a parser meets it (spec §7): a literal too long with an exponent too large is too long.
-  if (text.length > limits.maxNumberLength) return { code: "number-too-long", reason: `number literal longer than ${limits.maxNumberLength} characters` }
+  if (text.length > limits.maxNumberLength) return numberTooLong(limits)
   const exponent = /e-?(\d+)$/.exec(text)?.[1]
   if (exponent !== undefined && (exponent.length > 15 || Number(exponent) > limits.maxExponent)) return { code: "exponent-too-large", reason: `exponent larger than ${limits.maxExponent}` }
   return undefined

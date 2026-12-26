@@ -42,7 +42,7 @@ theorem byteChars_complete {raw : Text} {bs : List UInt8} (h : ByteChars raw bs)
     · rename_i heq; simp at heq
 
 theorem bytes_complete {L : Limits} {raw : Text} {bs : List UInt8} (h : ByteChars raw bs)
-    (hlen : raw.length ≤ L.maxStringLength) (r : Text) :
+    (hlen : raw.length ≤ L.maxTextLength) (r : Text) :
     (bytes L).run (['x', '"'] ++ raw ++ ['"'] ++ r) = .ok (.bytes bs, r) := by
   have hb := byteChars_complete h r
   have e : (raw.length + (r.length + 1) + 1 + 1 - r.length - 3) = raw.length := by omega
@@ -248,7 +248,7 @@ theorem blockLines_last {indent content : Text} {ss : List Text} (h : BlockLines
 
 theorem blockBody_complete (L : Limits) (start : Text) {indent content : Text} {ss : List Text}
     (hl : BlockLines indent content ss) (hi : ∀ c ∈ indent, isBlank c = true)
-    (hq : noTripleQuote (content ++ indent) = true) (hlen : (blockText ss).length ≤ L.maxStringLength) (r : Text) :
+    (hq : noTripleQuote (content ++ indent) = true) (hlen : (blockText ss).length ≤ L.maxTextLength) (r : Text) :
     (blockBody L start).run (content ++ indent ++ ['"', '"', '"'] ++ r) = .ok (blockText ss, r) := by
   have hlast : ∀ c, (content ++ indent).getLast? = some c → c ≠ '\\' ∧ c ≠ '"' := by
     intro c hc
@@ -269,7 +269,7 @@ theorem blockBody_complete (L : Limits) (start : Text) {indent content : Text} {
   have hall : indent.all isBlank = true := List.all_eq_true.mpr hi
   simp only [blockBody, run_bind, run_get, hf, hsplit, List.getLast?_concat, Option.getD_some, hall,
     Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.dropLast_concat, hm, run_set]
-  have hlen' : ¬ (List.intercalate ['\n'] ss).length > L.maxStringLength := by
+  have hlen' : ¬ (List.intercalate ['\n'] ss).length > L.maxTextLength := by
     simp only [blockText, String.length_ofList] at hlen; omega
   simp only [run_pure, checkLength, hlen', ↓reduceIte]
   rfl

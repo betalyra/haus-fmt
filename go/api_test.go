@@ -84,16 +84,13 @@ func TestLimits(t *testing.T) {
 		{deep(4, "A(", ")"), Limits{MaxDepth: 3}, CodeNestingTooDeep},
 		{"Some { a: 1 }", Limits{MaxDepth: 1}, ""},
 		{"Some({ a: 1 })", Limits{MaxDepth: 1}, CodeNestingTooDeep},
-		{`"ééé"`, Limits{MaxStringLength: 3}, ""},
-		{`"éééé"`, Limits{MaxStringLength: 3}, CodeStringTooLong},
-		{`"a\u{41}\n"`, Limits{MaxStringLength: 3}, ""},
-		{"\"\"\"\n    abc\n    \"\"\"", Limits{MaxStringLength: 3}, ""},
-		{"\"\"\"\n    abcd\n    \"\"\"", Limits{MaxStringLength: 3}, CodeStringTooLong},
-		{`{ abcd: 1 }`, Limits{MaxStringLength: 3}, CodeKeyTooLong},
-		{`{ "abcd": 1 }`, Limits{MaxStringLength: 3}, CodeKeyTooLong},
-		{`Abcd`, Limits{MaxStringLength: 3}, CodeTagTooLong},
-		{`x"00 11"`, Limits{MaxStringLength: 5}, ""},
-		{`x"00  11"`, Limits{MaxStringLength: 5}, CodeStringTooLong},
+		{`"ééé"`, Limits{MaxTextLength: 5}, ""},
+		{`"éééé"`, Limits{MaxTextLength: 5}, CodeTextTooLong},
+		{"\uFEFF12345", Limits{MaxTextLength: 5}, ""},
+		{"1,2,3,", Limits{MaxTextLength: 5}, CodeTextTooLong},
+		{"[1,,2,3,4]", Limits{MaxTextLength: 5}, CodeTextTooLong}, // before parsing
+		{"12345\xff", Limits{MaxTextLength: 5}, CodeInvalidUTF8},
+		{"123456\xff", Limits{MaxTextLength: 5}, CodeTextTooLong},
 		{"12345", Limits{MaxNumberLength: 5}, ""},
 		{"-12345", Limits{MaxNumberLength: 5}, CodeNumberTooLong},
 		{"1_000", Limits{MaxNumberLength: 5}, ""},
@@ -102,8 +99,8 @@ func TestLimits(t *testing.T) {
 		{"1e10", Limits{MaxExponent: 10}, ""},
 		{"1e-11", Limits{MaxExponent: 10}, CodeExponentTooLarge},
 		{"1e0000000000000000000010", Limits{MaxExponent: 10}, ""},
-		// Parsing doesn't apply the node limit (spec §7, limits.nodes.parsed).
-		{"[[1, 2], [3, 4]]", Limits{MaxNodes: 2}, ""},
+		// Parsing measures the text, not its values.
+		{"[-0x10]", Limits{MaxTextLength: 7}, ""},
 	}
 	for _, c := range cases {
 		_, err := ParseAllWith([]byte(c.src), c.lim)
@@ -111,8 +108,10 @@ func TestLimits(t *testing.T) {
 			t.Errorf("%.40q %+v: %v, want %q", c.src, c.lim, err, c.code)
 		}
 	}
-	if _, err := ParseAllWith([]byte("1"), Limits{MaxDepth: MaxSupportedDepth + 1}); codeOf(err) != CodeUnsupportedDepth {
-		t.Errorf("unsupported depth: %v", err)
+	for _, depth := range []int{MaxSupportedDepth + 1, -1} {
+		if _, err := ParseAllWith([]byte("1"), Limits{MaxDepth: depth}); codeOf(err) != CodeUnsupportedDepth {
+			t.Errorf("unsupported depth %d: %v", depth, err)
+		}
 	}
 	if _, err := ParseAllWith([]byte(deep(MaxSupportedDepth, "[", "]")), Limits{MaxDepth: MaxSupportedDepth}); err != nil {
 		t.Errorf("the supported depth: %v", err)
@@ -200,7 +199,7 @@ func shared(n int) (Value, error) {
 // in code").
 func TestConstructors(t *testing.T) {
 	one := NumberFromInt(1)
-	longKey := strings.Repeat("k", DefaultMaxStringLength+1)
+	const most = DefaultMaxTextLength - 2 // and the comma and the line break after a value
 	deepest := Value(one)
 	for range DefaultMaxDepth {
 		deepest = arr(deepest)
@@ -211,7 +210,7 @@ func TestConstructors(t *testing.T) {
 	}{
 		"a lowercase tag":        {func() error { _, err := NewTag("lower"); return err }, CodeInvalidTag},
 		"a tag that isn't UTF-8": {func() error { _, err := NewTag("A\xff"); return err }, CodeInvalidTag},
-		"a tag too long":         {func() error { _, err := NewTag("T" + strings.Repeat("a", DefaultMaxStringLength)); return err }, CodeTagTooLong},
+		"a tag too long":         {func() error { _, err := NewTag("T" + strings.Repeat("a", most)); return err }, CodeTextTooLong},
 		"01":                     {func() error { _, err := ParseNumber("01"); return err }, CodeInvalidNumber},
 		"NaN":                    {func() error { _, err := ParseNumber("NaN"); return err }, CodeInvalidNumber},
 		"a key twice": {func() error {
@@ -229,11 +228,11 @@ func TestConstructors(t *testing.T) {
 		"the zero Variant": {func() error { _, err := NewVariant(MustTag("A"), Variant{}); return err }, CodeCannotEncode},
 		"the zero Tag":     {func() error { _, err := NewVariant(Tag{}); return err }, CodeCannotEncode},
 		"a string too long": {func() error {
-			_, err := NewString(strings.Repeat("é", DefaultMaxStringLength+1))
+			_, err := NewString(strings.Repeat("é", most-1))
 			return err
-		}, CodeStringTooLong},
-		"bytes too long": {func() error { _, err := NewBytes(make([]byte, DefaultMaxStringLength/2+1)); return err }, CodeStringTooLong},
-		"a key too long": {func() error { _, err := NewRecord(Field{longKey, one}); return err }, CodeKeyTooLong},
+		}, CodeTextTooLong},
+		"bytes too long": {func() error { _, err := NewBytes(make([]byte, most/2)); return err }, CodeTextTooLong},
+		"a key too long": {func() error { _, err := NewRecord(Field{strings.Repeat("k", most-3), one}); return err }, CodeTextTooLong},
 		"1001 digits":    {func() error { _, err := ParseNumber("1" + strings.Repeat("0", 1000)); return err }, CodeNumberTooLong},
 		"840 hex digits": {func() error { _, err := ParseNumber("0x" + strings.Repeat("f", 840)); return err }, CodeNumberTooLong},
 		"a big int": {func() error {
@@ -250,8 +249,8 @@ func TestConstructors(t *testing.T) {
 			_, err := NewVariant(MustTag("T"), Must(NewRecord(Field{"a", deepest.(Array).At(0)})), NumberFromInt(1))
 			return err
 		}, CodeNestingTooDeep},
-		// x(n+1) = [xn, xn]: the first array over 64 Mi is refused where it is built.
-		"shared parts": {func() error { _, err := shared(27); return err }, CodeTooManyNodes},
+		// x(n+1) = [xn, xn]: the first array over the limit is refused where it is built.
+		"shared parts": {func() error { _, err := shared(23); return err }, CodeTextTooLong},
 	}
 	for name, c := range cases {
 		if err := c.build(); codeOf(err) != c.code {
@@ -267,17 +266,13 @@ func TestConstructors(t *testing.T) {
 		Must(ParseNumber(strings.Repeat("1_", 600) + "1")), // more than 1000 characters, 601 digits
 		Must(NewVariant(MustTag("T"), Must(NewRecord(Field{"a", Must(shared(12))})))),
 	}
-	// A record of size 64 Mi, the node limit, is built; a variant around it is one more.
-	atLimit := Must(NewRecord(Field{"a", Must(shared(25))}))
-	if sizeOf(atLimit) != DefaultMaxNodes {
-		t.Errorf("size %d", sizeOf(atLimit))
-	}
-	if _, err := NewVariant(MustTag("T"), atLimit); codeOf(err) != CodeTooManyNodes {
-		t.Errorf("over the node limit: %v", err)
+	// The longest string, and one character more.
+	if _, err := NewString(strings.Repeat("é", most-2)); err != nil {
+		t.Errorf("the longest string: %v", err)
 	}
 	for i, v := range fine {
 		for _, l := range []Layout{Pretty, Compact, Minimised} {
-			back, err := Parse(FormatValue(v, l.Options()))
+			back, err := Parse(Must(FormatValue(v, l.Options())))
 			if err != nil || !Equals(back, v) {
 				t.Errorf("%d %s: %v", i, l, err)
 			}
@@ -286,13 +281,10 @@ func TestConstructors(t *testing.T) {
 			t.Errorf("%d: %v", i, err)
 		}
 	}
-	if Must(shared(25)).(Array).size != 1<<26-1 {
-		t.Error("the size of x25")
-	}
 }
 
 // TestBuiltFromParsed: a container built from parsed parts counts their
-// size and depth, which parsing recorded (spec §7, limits.nodes.parsed).
+// length and depth, which parsing recorded (spec §7.2, limits.built.parsed).
 func TestBuiltFromParsed(t *testing.T) {
 	deep := strings.Repeat("[", 300) + strings.Repeat("]", 300)
 	v, err := ParseWith([]byte(deep), Limits{MaxDepth: 300})
@@ -303,18 +295,18 @@ func TestBuiltFromParsed(t *testing.T) {
 		t.Errorf("built on a deep parsed part: %v", err)
 	}
 	small, _ := Parse([]byte("[[1, 2], [3, 4]]"))
-	if sizeOf(small) != 7 || depthOf(small) != 2 {
-		t.Errorf("size %d, depth %d", sizeOf(small), depthOf(small))
+	if lengthOf(small) != 13 || depthOf(small) != 2 {
+		t.Errorf("length %d, depth %d", lengthOf(small), depthOf(small))
 	}
-	if err := CheckValue(small, Limits{MaxNodes: 6}); codeOf(err) != CodeTooManyNodes {
+	if err := CheckValue(small, Limits{MaxTextLength: 14}); codeOf(err) != CodeTextTooLong {
 		t.Errorf("CheckValue: %v", err)
 	}
-	if a := arr(small, small); sizeOf(a) != 15 || depthOf(a) != 3 {
-		t.Errorf("size %d, depth %d", sizeOf(a), depthOf(a))
+	if a := arr(small, small); lengthOf(a) != 29 || depthOf(a) != 3 {
+		t.Errorf("length %d, depth %d", lengthOf(a), depthOf(a))
 	}
 	payload, _ := Parse([]byte("T { a: 1 }"))
-	if sizeOf(payload) != 3 || depthOf(payload) != 1 {
-		t.Errorf("T { a: 1 }: size %d, depth %d", sizeOf(payload), depthOf(payload))
+	if lengthOf(payload) != 6 || depthOf(payload) != 1 {
+		t.Errorf("T { a: 1 }: length %d, depth %d", lengthOf(payload), depthOf(payload))
 	}
 }
 
@@ -410,7 +402,7 @@ func TestCanonical(t *testing.T) {
 	if Hash(v) != HashAll([]Value{v}) {
 		t.Error("hash(v) != hashAll([v])")
 	}
-	// A value whose parts share one another, within the node limit: its
+	// A value whose parts share one another, within the text limit: its
 	// canonical form writes each part as often as it occurs.
 	dag := Must(shared(3))
 	if got := Canonical(dag); got != "[[[1,1],[1,1]],[[1,1],[1,1]]]" {
@@ -424,7 +416,7 @@ func TestNotAValue(t *testing.T) {
 	for name, f := range map[string]func(){
 		"Canonical nil":       func() { Canonical(nil) },
 		"Hash zero Variant":   func() { Hash(Variant{}) },
-		"FormatValue nil":     func() { FormatValue(nil, DefaultFormatOptions()) },
+		"FormatValue nil":     func() { Must(FormatValue(nil, DefaultFormatOptions())) },
 		"Equals zero Variant": func() { Equals(Variant{}, Variant{}) },
 		"ToHausJSON nil":      func() { ToHausJSON(nil) },
 	} {
@@ -508,8 +500,11 @@ func TestAnyDepth(t *testing.T) {
 	if Compare(a, b) != 0 || Compare(a, c) != -1 || Compare(c, a) != 1 {
 		t.Error("Compare")
 	}
+	deepest := func(l Layout) FormatOptions { // pretty indents 10,000 levels
+		return l.Options().WithLimits(Limits{MaxDepth: MaxSupportedDepth, MaxTextLength: 1 << 30})
+	}
 	for _, l := range []Layout{Pretty, Compact, Minimised} {
-		if back, err := ParseWith(FormatValue(a, l.Options()), Limits{MaxDepth: MaxSupportedDepth}); err != nil || !Equals(back, a) {
+		if back, err := ParseWith(Must(FormatValue(a, deepest(l))), deepest(l).Limits()); err != nil || !Equals(back, a) {
 			t.Errorf("%s: %v", l, err)
 		}
 	}
@@ -527,16 +522,12 @@ func TestCheckValue(t *testing.T) {
 		{str("ok"), Limits{}, "", ""},
 		{huge, Limits{MaxExponent: 99}, CodeExponentTooLarge, "$"},
 		{mustNumber(t, "123"), Limits{MaxNumberLength: 2}, CodeNumberTooLong, "$"},
-		{str("abc"), Limits{MaxStringLength: 2}, CodeStringTooLong, "$"},
-		{str("éé"), Limits{MaxStringLength: 2}, "", ""},
-		{Must(NewBytes([]byte{1, 2})), Limits{MaxStringLength: 3}, CodeStringTooLong, "$"},
-		{Must(NewRecord(Field{"abc", NumberFromInt(1)})), Limits{MaxStringLength: 2}, CodeKeyTooLong, "$.abc"},
-		{vrt("Abc"), Limits{MaxStringLength: 2}, CodeTagTooLong, "$"},
+		{str("abc"), Limits{MaxTextLength: 6}, CodeTextTooLong, "$"},
+		{str("éé"), Limits{MaxTextLength: 6}, "", ""},
 		{rec, Limits{}, "", ""},
 		{vrt("T", arr(arr())), Limits{MaxDepth: 1}, CodeNestingTooDeep, "$[0]"},
-		{arr(str("a"), arr(str("abc"))), Limits{MaxStringLength: 2}, CodeStringTooLong, "$[1][0]"},
-		{Must(shared(3)), Limits{MaxNodes: 14}, CodeTooManyNodes, "$"},
-		{Must(shared(3)), Limits{MaxNodes: 15}, "", ""},
+		{arr(str("a"), arr(str("abc"))), Limits{MaxTextLength: 14}, CodeTextTooLong, "$"},
+		{arr(str("a"), arr(str("abc"))), Limits{MaxTextLength: 15}, "", ""},
 	}
 	for i, c := range cases {
 		err := CheckValue(c.v, c.lim)
@@ -629,20 +620,20 @@ func TestFormatStream(t *testing.T) {
 	want := map[Layout]string{Pretty: "Paged {\n  n: 1,\n},\n", Compact: "Paged { n: 1 },\n", Minimised: "Paged{n:1},\n"}
 	for l, w := range want {
 		o := inLayout(l).WithStream(true)
-		if got := FormatValues([]Value{v}, o); string(got) != w {
+		if got := Must(FormatValues([]Value{v}, o)); string(got) != w {
 			t.Errorf("%s FormatValues: %q", l, got)
 		}
 		if got, err := Format([]byte("Paged { n: 1 }"), o); err != nil || string(got) != w {
 			t.Errorf("%s Format: %q %v", l, got, err)
 		}
-		if got := FormatValue(v, o); strings.HasSuffix(strings.TrimSuffix(string(got), "\n"), ",") {
+		if got := Must(FormatValue(v, o)); strings.HasSuffix(strings.TrimSuffix(string(got), "\n"), ",") {
 			t.Errorf("%s FormatValue: %q", l, got)
 		}
 		// Two values, or none: as without it.
-		if two, plain := FormatValues([]Value{v, v}, o), FormatValues([]Value{v, v}, inLayout(l)); string(two) != string(plain) {
+		if two, plain := Must(FormatValues([]Value{v, v}, o)), Must(FormatValues([]Value{v, v}, inLayout(l))); string(two) != string(plain) {
 			t.Errorf("%s: two values %q, %q", l, two, plain)
 		}
-		if none := FormatValues(nil, o); len(none) != 0 {
+		if none := Must(FormatValues(nil, o)); len(none) != 0 {
 			t.Errorf("%s: no values %q", l, none)
 		}
 	}
@@ -703,17 +694,17 @@ func TestFormatValue(t *testing.T) {
   list: [],
 }
 `
-	if got := FormatValue(r, DefaultFormatOptions()); string(got) != want {
+	if got := Must(FormatValue(r, DefaultFormatOptions())); string(got) != want {
 		t.Errorf("pretty:\n%s", got)
 	}
-	got := FormatValues([]Value{r, str("s")}, Minimised.Options())
+	got := Must(FormatValues([]Value{r, str("s")}, Minimised.Options()))
 	wantMin := `{n:255,text:"a\nb ",bytes:x"0b34","content-type":"x",shape:Circle{r:1},pair:Pair(1,"two"),none:None,list:[]},` + "\n" + `"s",` + "\n"
 	if string(got) != wantMin {
 		t.Errorf("minimised:\n%s", got)
 	}
 	// Formatting the output again changes nothing, and it parses back.
 	for _, l := range []Layout{Pretty, Compact, Minimised} {
-		out := FormatValue(r, inLayout(l))
+		out := Must(FormatValue(r, inLayout(l)))
 		again, err := Format(out, inLayout(l))
 		if err != nil || string(again) != string(out) {
 			t.Errorf("%s: %s %v", l, again, err)
@@ -724,7 +715,7 @@ func TestFormatValue(t *testing.T) {
 		}
 	}
 	// A number built from another spelling is written normalized.
-	if got := FormatValue(arr(mustNumber(t, "1E+05"), mustNumber(t, "0b11")), Compact.Options()); string(got) != "[1e5, 3]\n" {
+	if got := Must(FormatValue(arr(mustNumber(t, "1E+05"), mustNumber(t, "0b11")), Compact.Options())); string(got) != "[1e5, 3]\n" {
 		t.Errorf("numbers: %q", got)
 	}
 }

@@ -10,26 +10,29 @@
 
 use crate::keys::{FEW, Keys, first_repeated};
 use crate::parser::MAX_SUPPORTED_DEPTH;
-use crate::scan::{is_ident, plain_decimal, shown};
+use crate::scan::{is_ident, plain_decimal, quoted_length, shown};
 use crate::{ErrorCode, Limits, ValueError};
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A haus value.
 ///
 /// Its parts check what they are given when they are built, with the
 /// default limits of spec §7, so that the value is a haus value a reader
-/// with the default limits reads back: a [`Text`] or [`ByteString`] within
-/// the string limit, a [`Number`] (a number literal, normalized, within the
-/// number limits), a [`Tag`] (a tag name), a [`Record`] (each key once) and
-/// a [`List`] (the elements of an array or the arguments of a variant), the
-/// containers no deeper than the depth limit. Building is the one step that
-/// fails ([`ValueError`], with the code of the mistake): a value that exists
-/// is written, and has a canonical form, a hash, equality and order, without
-/// any error (spec §11, §12).
+/// with the default limits reads back: a [`Text`], a [`ByteString`], a
+/// [`Number`] (a number literal, normalized, within the number limits), a
+/// [`Tag`] (a tag name), a [`Record`] (each key once) and a [`List`] (the
+/// elements of an array or the arguments of a variant), the containers no
+/// deeper than the depth limit, and all of them no longer, as they are
+/// written out, than the text limit ([`Value::length`]). Building is the one
+/// step that fails ([`ValueError`], with the code of the mistake): a value
+/// that exists is written, and has a canonical form, a hash, equality and
+/// order, without any error (spec §11, §12). The `…_with` constructors take
+/// other limits than the default ones.
 ///
 /// ```
 /// use haus::{Record, Value};
@@ -43,7 +46,7 @@ use std::str::FromStr;
 ///
 /// Values don't change once they are built (spec §11): the parts of a
 /// value are reached through shared references only, so a container's
-/// recorded depth always matches its parts, and the safety net of spec §11
+/// recorded depth and length always match its parts, and the safety net of spec §11
 /// (`value-changed`, for a value changed after it was built) never fires in
 /// Rust. A value built in code nests at most the depth limit (256 by
 /// default); one parsed at most the parser's limit, which is at most
@@ -75,24 +78,45 @@ impl Value {
         Number::new(literal).map(Value::Number)
     }
 
-    /// A string, within the string limit: see [`Text::new`].
+    /// A number within the limits of `limits`: see [`Number::with_limits`].
+    pub fn number_with(literal: &str, limits: &Limits) -> Result<Value, ValueError> {
+        Number::with_limits(literal, limits).map(Value::Number)
+    }
+
+    /// A string, within the text limit: see [`Text::new`].
     pub fn string(text: impl Into<String>) -> Result<Value, ValueError> {
         Text::new(text).map(Value::String)
     }
 
-    /// A byte string, within the string limit: see [`ByteString::new`].
+    /// A string within the text limit of `limits`.
+    pub fn string_with(text: impl Into<String>, limits: &Limits) -> Result<Value, ValueError> {
+        Text::with_limits(text, limits).map(Value::String)
+    }
+
+    /// A byte string, within the text limit: see [`ByteString::new`].
     pub fn bytes(bytes: impl Into<Vec<u8>>) -> Result<Value, ValueError> {
         ByteString::new(bytes).map(Value::Bytes)
     }
 
-    /// An array of `items`, within the depth limit: see [`List::new`].
+    /// A byte string within the text limit of `limits`.
+    pub fn bytes_with(bytes: impl Into<Vec<u8>>, limits: &Limits) -> Result<Value, ValueError> {
+        ByteString::with_limits(bytes, limits).map(Value::Bytes)
+    }
+
+    /// An array of `items`, within the depth and text limits: see [`List::new`].
     pub fn array(items: Vec<Value>) -> Result<Value, ValueError> {
         List::new(items).map(Value::Array)
     }
 
+    /// An array of `items` within `limits`: see [`List::with_limits`].
+    pub fn array_with(items: Vec<Value>, limits: &Limits) -> Result<Value, ValueError> {
+        List::with_limits(items, limits).map(Value::Array)
+    }
+
     /// A variant: `tag` with `args`, none for a bare tag. Fails if `tag`
-    /// isn't a tag name (`invalid-tag`) or the payload is nested deeper than
-    /// the depth limit (`nesting-too-deep`).
+    /// isn't a tag name (`invalid-tag`), the payload is nested deeper than
+    /// the depth limit (`nesting-too-deep`) or the variant is longer than
+    /// the text limit (`text-too-long`).
     ///
     /// ```
     /// let some = haus::Value::variant("Some", vec![1.into()]).unwrap();
@@ -100,17 +124,33 @@ impl Value {
     /// assert!(haus::Value::variant("some", vec![]).is_err());
     /// ```
     pub fn variant(tag: &str, args: Vec<Value>) -> Result<Value, ValueError> {
-        let (tag, limits) = (Tag::new(tag)?, Limits::default());
+        Value::variant_with(tag, args, &Limits::default())
+    }
+
+    /// [`Value::variant`], within `limits`.
+    pub fn variant_with(tag: &str, args: Vec<Value>, limits: &Limits) -> Result<Value, ValueError> {
+        supported(limits)?;
+        let tag = Tag::with_limits(tag, limits)?;
         // `Tag { … }` is as deep as its record, `Tag(…)` one more than its arguments.
-        match args_depth(&args) > limits.max_depth {
-            true => Err(too_deep(&limits)),
-            false => Ok(Value::Variant { tag, args: List::from_checked(args) }),
+        if args_depth(&args) > limits.max_depth {
+            return Err(too_deep(limits));
         }
+        let value = Value::Variant { tag, args: List::from_checked(args) };
+        check_length(value.written(), limits)?;
+        Ok(value)
     }
 
     /// A record of `fields`, in order: see [`Record::from_fields`].
     pub fn record<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Result<Value, ValueError> {
         Record::from_fields(fields).map(Value::Record)
+    }
+
+    /// A record of `fields` within `limits`: see [`Record::from_fields_with`].
+    pub fn record_with<K: Into<String>>(
+        fields: impl IntoIterator<Item = (K, Value)>,
+        limits: &Limits,
+    ) -> Result<Value, ValueError> {
+        Record::from_fields_with(fields, limits).map(Value::Record)
     }
 
     /// A field of a record.
@@ -185,20 +225,47 @@ impl Value {
         }
     }
 
-    /// The number of values it is written as (spec §7, "Size"): itself and
-    /// every element, field value and argument inside it. Walks the value.
-    pub fn size(&self) -> u64 {
-        let mut todo = vec![self];
-        let mut n = 0u64;
-        while let Some(v) = todo.pop() {
-            n += 1;
-            match v {
-                Value::Array(items) | Value::Variant { args: items, .. } => todo.extend(items.iter()),
-                Value::Record(r) => todo.extend(r.values()),
-                _ => {}
-            }
+    /// Its length (spec §7.2): the characters of its canonical form, and 2
+    /// for the comma and the line break that may follow it in a file. The
+    /// constructors check it against the text limit. A container built in
+    /// code records it; a parsed value is measured when it is first asked
+    /// for, or first put into a container.
+    ///
+    /// ```
+    /// let length = |text: &str| haus::parse_one(text).unwrap().length();
+    /// assert_eq!((length("[1, 2]"), length("None"), length("Tag({ a: \"\\n\" })")), (7, 6, 13));
+    /// ```
+    pub fn length(&self) -> u64 {
+        self.written().saturating_add(AFTER)
+    }
+
+    /// The characters of its canonical form.
+    pub(crate) fn written(&self) -> u64 {
+        match self.measured() {
+            Ok(n) => n,
+            Err((tag, container)) => tag + measure(container),
         }
-        n
+    }
+
+    /// The characters of its canonical form, if no container has to be
+    /// measured for it; else those of its tag, and the container.
+    fn measured(&self) -> Result<u64, (u64, Container<'_>)> {
+        let (tag, container) = match self {
+            Value::Number(n) => return Ok(n.len() as u64),
+            Value::String(s) => return Ok(quoted_length(s)),
+            Value::Bytes(b) => return Ok(hex_length(b)),
+            Value::Array(items) => (0, Container::List(items)),
+            Value::Record(r) => (0, Container::Record(r)),
+            Value::Variant { tag, args } => match args.as_slice() {
+                [] => return Ok(tag.len() as u64),
+                [Value::Record(r)] => (tag.len() as u64, Container::Record(r)),
+                _ => (tag.len() as u64, Container::List(args)),
+            },
+        };
+        match container.extent().written() {
+            Some(n) => Ok(tag + n),
+            None => Err((tag, container)),
+        }
     }
 
     /// Whether this is an array, record or variant with at least one part.
@@ -268,7 +335,7 @@ impl From<bool> for Value {
     }
 }
 
-/// A string, within the string limit ([`Text::new`]).
+/// A string, within the text limit ([`Text::new`]).
 #[allow(unknown_lints, clippy::try_from_instead_of_from_str)]
 impl TryFrom<&str> for Value {
     type Error = ValueError;
@@ -277,7 +344,7 @@ impl TryFrom<&str> for Value {
     }
 }
 
-/// A string, within the string limit ([`Text::new`]).
+/// A string, within the text limit ([`Text::new`]).
 impl TryFrom<String> for Value {
     type Error = ValueError;
     fn try_from(s: String) -> Result<Value, ValueError> {
@@ -285,7 +352,7 @@ impl TryFrom<String> for Value {
     }
 }
 
-/// A byte string, within the string limit ([`ByteString::new`]).
+/// A byte string, within the text limit ([`ByteString::new`]).
 impl TryFrom<Vec<u8>> for Value {
     type Error = ValueError;
     fn try_from(b: Vec<u8>) -> Result<Value, ValueError> {
@@ -293,7 +360,7 @@ impl TryFrom<Vec<u8>> for Value {
     }
 }
 
-/// An array, within the depth limit ([`List::new`]).
+/// An array, within the depth and text limits ([`List::new`]).
 impl TryFrom<Vec<Value>> for Value {
     type Error = ValueError;
     fn try_from(items: Vec<Value>) -> Result<Value, ValueError> {
@@ -457,11 +524,11 @@ impl Eq for Value {}
 /// being copied, each finished when its last part is.
 impl Clone for Value {
     fn clone(&self) -> Value {
-        /// A container being copied: its depth, its parts so far, and the ones left.
+        /// A container being copied: what it records, its parts so far, and the ones left.
         enum Frame<'a> {
-            Array(u32, Vec<Value>, std::slice::Iter<'a, Value>),
-            Variant(&'a Tag, u32, Vec<Value>, std::slice::Iter<'a, Value>),
-            Record(u32, Vec<(String, Value)>, std::slice::Iter<'a, (String, Value)>),
+            Array(Extent, Vec<Value>, std::slice::Iter<'a, Value>),
+            Variant(&'a Tag, Extent, Vec<Value>, std::slice::Iter<'a, Value>),
+            Record(Extent, Vec<(String, Value)>, std::slice::Iter<'a, (String, Value)>),
         }
         /// A copy of a value without parts, or the frame that copies its parts.
         fn start(v: &Value) -> Result<Value, Frame<'_>> {
@@ -469,11 +536,13 @@ impl Clone for Value {
                 Value::Number(n) => Ok(Value::Number(n.clone())),
                 Value::String(s) => Ok(Value::String(s.clone())),
                 Value::Bytes(b) => Ok(Value::Bytes(b.clone())),
-                Value::Array(items) => Err(Frame::Array(items.depth, Vec::with_capacity(items.len()), items.iter())),
-                Value::Variant { tag, args } => {
-                    Err(Frame::Variant(tag, args.depth, Vec::with_capacity(args.len()), args.iter()))
+                Value::Array(items) => {
+                    Err(Frame::Array(items.extent.clone(), Vec::with_capacity(items.len()), items.iter()))
                 }
-                Value::Record(r) => Err(Frame::Record(r.depth, Vec::with_capacity(r.len()), r.iter())),
+                Value::Variant { tag, args } => {
+                    Err(Frame::Variant(tag, args.extent.clone(), Vec::with_capacity(args.len()), args.iter()))
+                }
+                Value::Record(r) => Err(Frame::Record(r.extent.clone(), Vec::with_capacity(r.len()), r.iter())),
             }
         }
         let mut stack = match start(self) {
@@ -498,11 +567,11 @@ impl Clone for Value {
                     }
                 },
                 None => match stack.pop().expect("a frame is open") {
-                    Frame::Array(depth, done, _) => Value::Array(List { items: done, depth }),
-                    Frame::Variant(tag, depth, done, _) => {
-                        Value::Variant { tag: tag.clone(), args: List { items: done, depth } }
+                    Frame::Array(extent, done, _) => Value::Array(List { items: done, extent }),
+                    Frame::Variant(tag, extent, done, _) => {
+                        Value::Variant { tag: tag.clone(), args: List { items: done, extent } }
                     }
-                    Frame::Record(depth, done, _) => Value::Record(Record { fields: done, keys: None, depth }),
+                    Frame::Record(extent, done, _) => Value::Record(Record { fields: done, keys: None, extent }),
                 },
             };
             // A finished part: the next part of the container below, or the copy.
@@ -537,28 +606,131 @@ fn supported(limits: &Limits) -> Result<(), ValueError> {
     limits.unsupported().map_or(Ok(()), |reason| Err(ValueError::new(ErrorCode::UnsupportedDepth, reason)))
 }
 
-/// Whether a string, key or tag (`code` says which) is within the string limit.
-pub(crate) fn check_text(s: &str, code: ErrorCode, limits: &Limits) -> Result<(), ValueError> {
-    let max = limits.max_string_length;
-    if s.len() > max && s.chars().count() > max {
-        let what = match code {
-            ErrorCode::KeyTooLong => "key",
-            ErrorCode::TagTooLong => "tag",
-            _ => "string",
-        };
-        return Err(ValueError::new(code, format!("{what} longer than {max} characters")));
+/// What may follow a value in a file, a comma and a line break, which its length counts (spec §7.2).
+const AFTER: u64 = 2;
+
+/// Whether a value whose canonical form has `written` characters is within the text limit (spec §7.2).
+pub(crate) fn check_length(written: u64, limits: &Limits) -> Result<(), ValueError> {
+    match written.saturating_add(AFTER) > limits.max_text_length as u64 {
+        true => Err(too_long(limits)),
+        false => Ok(()),
     }
-    Ok(())
 }
 
-/// Whether a byte string's hex is within the string limit: two characters
-/// per byte, also where JSON spells them in base64 (spec §16).
-pub(crate) fn check_bytes(b: &[u8], limits: &Limits) -> Result<(), ValueError> {
-    if b.len() > limits.max_string_length / 2 {
-        let reason = format!("byte string longer than {} characters", limits.max_string_length);
-        return Err(ValueError::new(ErrorCode::StringTooLong, reason));
+/// `text-too-long` for a value longer than `limits` allow.
+#[cold]
+pub(crate) fn too_long(limits: &Limits) -> ValueError {
+    let reason = format!("a value written with more than {} characters", limits.max_text_length);
+    ValueError::new(ErrorCode::TextTooLong, reason)
+}
+
+/// The characters of a byte string: `x"…"`, two for each byte.
+pub(crate) fn hex_length(b: &[u8]) -> u64 {
+    3 + 2 * b.len() as u64
+}
+
+/// The characters of a key: bare, or as a string (spec §12).
+pub(crate) fn key_length(k: &str) -> u64 {
+    if crate::ser::is_bare_key(k) { k.len() as u64 } else { quoted_length(k) }
+}
+
+/// What a container records of itself when it is built: how deep it nests
+/// (the upper 16 bits), and the characters it is written with (the lower 48),
+/// 0 until they are first needed: a parsed container is not measured. Both
+/// stop at the most their bits hold.
+#[derive(Debug)]
+struct Extent(AtomicU64);
+
+impl Extent {
+    const LENGTH: u64 = (1 << 48) - 1;
+
+    const fn new(depth: usize) -> Extent {
+        let depth = if depth > 0xFFFF { 0xFFFF } else { depth as u64 };
+        Extent(AtomicU64::new(depth << 48))
     }
-    Ok(())
+
+    fn depth(&self) -> usize {
+        (self.0.load(Ordering::Relaxed) >> 48) as usize
+    }
+
+    fn written(&self) -> Option<u64> {
+        Some(self.0.load(Ordering::Relaxed) & Extent::LENGTH).filter(|&n| n > 0)
+    }
+
+    fn record(&self, written: u64) {
+        let depth = self.0.load(Ordering::Relaxed) & !Extent::LENGTH;
+        self.0.store(depth | written.min(Extent::LENGTH), Ordering::Relaxed);
+    }
+}
+
+impl Clone for Extent {
+    fn clone(&self) -> Extent {
+        Extent(AtomicU64::new(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+/// A container to measure.
+#[derive(Clone, Copy)]
+enum Container<'a> {
+    List(&'a List),
+    Record(&'a Record),
+}
+
+impl<'a> Container<'a> {
+    fn extent(self) -> &'a Extent {
+        match self {
+            Container::List(list) => &list.extent,
+            Container::Record(record) => &record.extent,
+        }
+    }
+
+    /// Its brackets, commas and keys: all but its parts.
+    fn own_length(self) -> u64 {
+        let commas = |n: usize| n.saturating_sub(1) as u64;
+        match self {
+            Container::List(list) => 2 + commas(list.len()),
+            Container::Record(r) => 2 + commas(r.len()) + r.keys().map(|k| key_length(k) + 1).sum::<u64>(),
+        }
+    }
+
+    fn written(self) -> u64 {
+        self.extent().written().unwrap_or_else(|| measure(self))
+    }
+
+    fn part(self, i: usize) -> Option<&'a Value> {
+        match self {
+            Container::List(list) => list.items.get(i),
+            Container::Record(record) => record.fields.get(i).map(|(_, v)| v),
+        }
+    }
+}
+
+/// The characters `root` is written with, recorded in it and in every
+/// container inside it that wasn't measured yet: a stack rather than recursion.
+fn measure(root: Container) -> u64 {
+    // The containers being measured: the next part of each, and the characters so far.
+    let mut open = vec![(root, 0, root.own_length())];
+    loop {
+        let (container, next, sum) = open.last_mut().expect("a container is open");
+        if let Some(part) = container.part(*next) {
+            *next += 1;
+            match part.measured() {
+                Ok(n) => *sum += n,
+                Err((tag, inner)) => {
+                    *sum += tag;
+                    open.push((inner, 0, inner.own_length()));
+                }
+            }
+            continue;
+        }
+        let written = *sum;
+        container.extent().record(written);
+        open.pop();
+        match open.last_mut() {
+            Some((_, _, sum)) => *sum += written,
+            None => return written,
+        }
+    }
 }
 
 /// Whether a number's normalized literal is within the number limits
@@ -566,8 +738,7 @@ pub(crate) fn check_bytes(b: &[u8], limits: &Limits) -> Result<(), ValueError> {
 /// (`exponent-too-large`).
 pub(crate) fn check_number(n: &str, limits: &Limits) -> Result<(), ValueError> {
     if n.len() > limits.max_number_length {
-        let reason = format!("number literal longer than {} characters", limits.max_number_length);
-        return Err(ValueError::new(ErrorCode::NumberTooLong, reason));
+        return Err(number_too_long(limits));
     }
     if let Some((_, exp)) = n.split_once('e')
         && limits.exponent_exceeds(exp.trim_start_matches('-'))
@@ -578,6 +749,11 @@ pub(crate) fn check_number(n: &str, limits: &Limits) -> Result<(), ValueError> {
     Ok(())
 }
 
+fn number_too_long(limits: &Limits) -> ValueError {
+    let reason = format!("number literal longer than {} characters", limits.max_number_length);
+    ValueError::new(ErrorCode::NumberTooLong, reason)
+}
+
 /// The limits under which every value that exists was built: the deepest
 /// any can be is [`MAX_SUPPORTED_DEPTH`], and no other limit is checked
 /// again. For containers built from the parts of an existing value.
@@ -586,36 +762,40 @@ pub(crate) fn any() -> Limits {
         max_depth: MAX_SUPPORTED_DEPTH,
         max_number_length: usize::MAX,
         max_exponent: u64::MAX,
-        max_string_length: usize::MAX,
-        ..Limits::default()
+        max_text_length: usize::MAX,
     }
 }
 
 // ── strings ───────────────────────────────────────────────────
 
-/// The text of a string: at most the string limit's characters (spec §7).
-/// It derefs to its `str`, and compares with one: `text == "Ada"`.
+/// The text of a string: written as a value, no longer than the text limit
+/// (spec §7.2). It derefs to its `str`, and compares with one: `text == "Ada"`.
 ///
 /// ```
 /// use haus::Text;
 /// let t = Text::new("Ada").unwrap();
 /// assert!(t == "Ada" && t.len() == 3);
-/// let limits = haus::Limits { max_string_length: 2, ..haus::Limits::default() };
-/// assert_eq!(Text::with_limits("Ada", &limits).unwrap_err().code, haus::ErrorCode::StringTooLong);
+/// let limits = haus::Limits { max_text_length: 6, ..haus::Limits::default() };
+/// assert_eq!(Text::with_limits("Ada", &limits).unwrap_err().code, haus::ErrorCode::TextTooLong);
 /// ```
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Text(String);
 
 impl Text {
-    /// The text `s`, if it has at most 16 Mi characters (`string-too-long`).
+    /// The text `s`, if the string is written with at most 16 Mi − 2 characters (`text-too-long`).
     pub fn new(s: impl Into<String>) -> Result<Text, ValueError> {
         Text::with_limits(s, &Limits::default())
     }
 
-    /// The text `s`, within the string limit of `limits`.
+    /// The text `s`, within the text limit of `limits`.
     pub fn with_limits(s: impl Into<String>, limits: &Limits) -> Result<Text, ValueError> {
+        /// The most characters a byte of a string is written with: `\u{7F}`.
+        const WIDEST: usize = 6;
         let s = s.into();
-        check_text(&s, ErrorCode::StringTooLong, limits)?;
+        // Measured only where its bytes could be too long.
+        if s.len() >= limits.max_text_length / WIDEST {
+            check_length(quoted_length(&s), limits)?;
+        }
         Ok(Text(s))
     }
 
@@ -704,21 +884,21 @@ impl From<Text> for String {
     }
 }
 
-/// The bytes of a byte string: at most half the string limit, since each
-/// byte is written as two hex digits (spec §7). It derefs to its `[u8]`.
+/// The bytes of a byte string: about half the text limit at most, since each
+/// byte is written as two hex digits (spec §7.2). It derefs to its `[u8]`.
 #[derive(Clone, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ByteString(Vec<u8>);
 
 impl ByteString {
-    /// The bytes `b`, if their hex has at most 16 Mi characters (`string-too-long`).
+    /// The bytes `b`, if they are written with at most 16 Mi − 2 characters (`text-too-long`).
     pub fn new(b: impl Into<Vec<u8>>) -> Result<ByteString, ValueError> {
         ByteString::with_limits(b, &Limits::default())
     }
 
-    /// The bytes `b`, within the string limit of `limits`.
+    /// The bytes `b`, within the text limit of `limits`.
     pub fn with_limits(b: impl Into<Vec<u8>>, limits: &Limits) -> Result<ByteString, ValueError> {
         let b = b.into();
-        check_bytes(&b, limits)?;
+        check_length(hex_length(&b), limits)?;
         Ok(ByteString(b))
     }
 
@@ -779,9 +959,10 @@ impl TryFrom<&[u8]> for ByteString {
 // ── lists ─────────────────────────────────────────────────────
 
 /// The elements of an array, or the arguments of a variant: values in
-/// order, nested at most the depth limit (spec §7). It records its depth,
-/// one more than its deepest part's (see [`Value::depth`]), when it is
-/// built, and derefs to `[Value]`.
+/// order, nested at most the depth limit and written no longer than the text
+/// limit (spec §7). It records its depth, one more than its deepest part's
+/// (see [`Value::depth`]), and its length ([`Value::length`]), and derefs to
+/// `[Value]`.
 ///
 /// ```
 /// use haus::{List, Value};
@@ -792,46 +973,65 @@ impl TryFrom<&[u8]> for ByteString {
 /// assert_eq!(deep.depth(), 256);
 /// assert_eq!(List::new(vec![deep]).unwrap_err().code, haus::ErrorCode::NestingTooDeep);
 /// ```
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct List {
     items: Vec<Value>,
-    depth: u32,
+    extent: Extent,
 }
+
+/// The same values in the same order.
+impl PartialEq for List {
+    fn eq(&self, other: &List) -> bool {
+        self.items == other.items
+    }
+}
+
+impl Eq for List {}
 
 impl List {
     /// The values `items`, if, as an array, they nest at most 256 levels
-    /// (`nesting-too-deep`).
+    /// (`nesting-too-deep`) and are written with at most 16 Mi − 2
+    /// characters (`text-too-long`).
     pub fn new(items: Vec<Value>) -> Result<List, ValueError> {
         List::with_limits(items, &Limits::default())
     }
 
-    /// The values `items`, nested within the depth limit of `limits`. Only
-    /// the depth is checked: each part was checked when it was built, and
-    /// keeps the limits it was built with (spec §7).
+    /// The values `items`, nested within the depth limit and written within
+    /// the text limit of `limits`. Only the depth and the length are checked:
+    /// each part was checked when it was built, and keeps the limits it was
+    /// built with (spec §7).
     pub fn with_limits(items: Vec<Value>, limits: &Limits) -> Result<List, ValueError> {
         supported(limits)?;
         let list = List::from_checked(items);
-        match list.depth() > limits.max_depth {
-            true => Err(too_deep(limits)),
-            false => Ok(list),
+        if list.depth() > limits.max_depth {
+            return Err(too_deep(limits));
         }
+        check_length(Container::List(&list).written(), limits)?;
+        Ok(list)
     }
 
     /// No values: `[]`, or a bare tag's payload.
     pub const fn empty() -> List {
-        List { items: Vec::new(), depth: 1 }
+        List { items: Vec::new(), extent: Extent::new(1) }
     }
 
     /// Values whose depth was checked already (by the parser, or against an
-    /// encoder's limits): the depth is recorded.
+    /// encoder's limits): the depth is recorded, the length when it is needed.
     pub(crate) fn from_checked(items: Vec<Value>) -> List {
         let deepest = items.iter().map(Value::depth).max().unwrap_or(0);
-        List { items, depth: u32::try_from(deepest + 1).unwrap_or(u32::MAX) }
+        List { items, extent: Extent::new(deepest + 1) }
+    }
+
+    /// Parts of a value that was decoded, no deeper than it: decoding checks
+    /// no limit of a value that exists (spec §7.2).
+    #[doc(hidden)]
+    pub fn of_decoded(items: Vec<Value>) -> List {
+        List::from_checked(items)
     }
 
     /// How deep the values nest as an array: one more than the deepest.
     pub fn depth(&self) -> usize {
-        self.depth as usize
+        self.extent.depth()
     }
 
     pub fn as_slice(&self) -> &[Value] {
@@ -896,7 +1096,7 @@ impl<'a> IntoIterator for &'a List {
 // ── numbers ───────────────────────────────────────────────────
 
 /// A number: a number literal, normalized as the parser reads it (spec §2),
-/// within the number limits on that form (spec §7). Digit separators are
+/// within the number and text limits on that form (spec §7). Digit separators are
 /// removed, the exponent is written `e` with no `+` or leading zeros, and
 /// hex and binary literals are decimal integers; the scale stays (`19.90`
 /// is not `19.9`).
@@ -925,25 +1125,27 @@ impl Number {
         Number::with_limits(literal, &Limits::default())
     }
 
-    /// [`Number::new`], within the number limits of `limits`.
+    /// [`Number::new`], within the number and text limits of `limits`.
     pub fn with_limits(literal: &str, limits: &Limits) -> Result<Number, ValueError> {
-        let n = Number::parse(literal)?;
+        let n = Number::parse(literal, limits)?;
         check_number(&n.0, limits)?;
+        check_length(n.len() as u64, limits)?;
         Ok(n)
     }
 
-    /// The number of a literal, normalized, whatever its length.
-    fn parse(literal: &str) -> Result<Number, ValueError> {
+    /// The number of a literal, normalized; [`check_number`] checks it.
+    fn parse(literal: &str, limits: &Limits) -> Result<Number, ValueError> {
         if plain_decimal(literal.as_bytes()) == Some(literal.len()) || is_normalized(literal) {
             return Ok(Number(literal.to_owned()));
         }
-        let any = Limits { max_number_length: usize::MAX, max_exponent: u64::MAX, ..Limits::default() };
-        crate::parser::number_literal(literal, &any).ok_or_else(|| {
-            ValueError::new(
+        match crate::parser::number_literal(literal, limits) {
+            Some(Ok(n)) => Ok(n),
+            Some(Err(crate::parser::TooLong)) => Err(number_too_long(limits)),
+            None => Err(ValueError::new(
                 ErrorCode::InvalidNumber,
                 format!("invalid number '{}': not a number literal", shown(literal)),
-            )
-        })
+            )),
+        }
     }
 
     /// A literal the parser normalized, or one made normalized.
@@ -1049,7 +1251,7 @@ pub(crate) fn is_normalized(text: &str) -> bool {
 
 // ── tags ──────────────────────────────────────────────────────
 
-/// A tag name: `[A-Z][A-Za-z0-9_]*` (spec §4), within the string limit. It
+/// A tag name: `[A-Z][A-Za-z0-9_]*` (spec §4), within the text limit. It
 /// derefs to its `str`, and compares with one: `tag == "None"`.
 ///
 /// ```
@@ -1063,17 +1265,17 @@ pub struct Tag(String);
 
 impl Tag {
     /// The tag `name`. Fails if it isn't a tag name (`invalid-tag`, checked
-    /// first), or is longer than 16 Mi characters (`tag-too-long`).
+    /// first), or is longer than 16 Mi − 2 characters (`text-too-long`).
     pub fn new(name: &str) -> Result<Tag, ValueError> {
         Tag::with_limits(name, &Limits::default())
     }
 
-    /// [`Tag::new`], within the string limit of `limits`.
+    /// [`Tag::new`], within the text limit of `limits`.
     pub fn with_limits(name: &str, limits: &Limits) -> Result<Tag, ValueError> {
         if !is_tag(name) {
             return Err(invalid_tag(name));
         }
-        check_text(name, ErrorCode::TagTooLong, limits)?;
+        check_length(name.len() as u64, limits)?;
         Ok(Tag(name.to_owned()))
     }
 
@@ -1181,8 +1383,8 @@ impl PartialEq<Tag> for &str {
 
 // ── records ───────────────────────────────────────────────────
 
-/// A record: fields in order, each key once (spec §1), each key within the
-/// string limit, the record nested at most the depth limit (spec §7).
+/// A record: fields in order, each key once (spec §1), nested at most the
+/// depth limit and written no longer than the text limit (spec §7).
 ///
 /// ```
 /// use haus::{Record, Value};
@@ -1199,62 +1401,86 @@ pub struct Record {
     /// The keys, chained, once [`Record::insert`] grew the record beyond a
     /// few: each insert then compares its key with a few others only.
     keys: Option<Box<Keys>>,
-    /// One more than its deepest field's depth.
-    depth: u32,
+    extent: Extent,
 }
 
 impl Record {
     /// A record without fields.
     pub fn new() -> Record {
-        Record { fields: Vec::new(), keys: None, depth: 1 }
+        Record { fields: Vec::new(), keys: None, extent: Extent::new(1) }
     }
 
     /// A record of `fields`, in order. Fails if a key is there twice
-    /// (`duplicate-key`; finding that takes time linear in the keys), is
-    /// longer than the string limit (`key-too-long`), or the record nests
-    /// deeper than 256 levels (`nesting-too-deep`).
+    /// (`duplicate-key`; finding that takes time linear in the keys), or the
+    /// record nests deeper than 256 levels (`nesting-too-deep`) or is
+    /// written with more than 16 Mi − 2 characters (`text-too-long`).
     pub fn from_fields<K: Into<String>>(fields: impl IntoIterator<Item = (K, Value)>) -> Result<Record, ValueError> {
         Record::from_fields_with(fields, &Limits::default())
     }
 
-    /// [`Record::from_fields`], within `limits`: the length of each key and
-    /// the depth. The values were checked when they were built.
+    /// [`Record::from_fields`], within `limits`: the record's depth and
+    /// length. The values were checked when they were built.
     pub fn from_fields_with<K: Into<String>>(
         fields: impl IntoIterator<Item = (K, Value)>,
         limits: &Limits,
     ) -> Result<Record, ValueError> {
         supported(limits)?;
-        let fields: Vec<(String, Value)> = fields.into_iter().map(|(k, v)| (k.into(), v)).collect();
-        if let Some(i) = first_repeated(&fields) {
-            return Err(duplicate_key(&fields[i].0));
+        let record = Record::distinct(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())?;
+        if record.depth() > limits.max_depth {
+            return Err(too_deep(limits));
         }
-        fields.iter().try_for_each(|(k, _)| check_text(k, ErrorCode::KeyTooLong, limits))?;
-        let record = Record::from_unique(fields);
-        match record.depth() > limits.max_depth {
-            true => Err(too_deep(limits)),
-            false => Ok(record),
+        check_length(Container::Record(&record).written(), limits)?;
+        Ok(record)
+    }
+
+    /// Fields whose depth was checked, if no key is there twice.
+    pub(crate) fn distinct(fields: Vec<(String, Value)>) -> Result<Record, ValueError> {
+        match first_repeated(&fields) {
+            Some(i) => Err(duplicate_key(&fields[i].0)),
+            None => Ok(Record::from_unique(fields)),
         }
     }
 
-    /// Fields whose keys are known to be unique and within the limits, and
-    /// whose depth was checked (the parser, an encoder): the depth is recorded.
+    /// Fields whose keys are known to be unique, and whose depth was checked
+    /// (the parser, an encoder): the depth is recorded, the length when it
+    /// is needed.
     pub(crate) fn from_unique(fields: Vec<(String, Value)>) -> Record {
         let deepest = fields.iter().map(|(_, v)| v.depth()).max().unwrap_or(0);
-        Record { fields, keys: None, depth: u32::try_from(deepest + 1).unwrap_or(u32::MAX) }
+        Record { fields, keys: None, extent: Extent::new(deepest + 1) }
+    }
+
+    /// Fields of a record that was decoded: their keys are unique, and it is
+    /// no deeper than it (see [`List::of_decoded`]).
+    #[doc(hidden)]
+    pub fn of_decoded(fields: Vec<(String, Value)>) -> Record {
+        Record::from_unique(fields)
     }
 
     /// Adds a field after the others. Fails if the record has the key
-    /// already (`duplicate-key`), if the key is longer than the string limit
-    /// (`key-too-long`), if the value isn't one ([`IntoValue`]), or if the
-    /// record would nest deeper than 256 levels (`nesting-too-deep`),
-    /// leaving it as it was. It never replaces a field's value. Takes time
-    /// linear in the key, not in the record.
+    /// already (`duplicate-key`), if the value isn't one ([`IntoValue`]), or
+    /// if the record would nest deeper than 256 levels (`nesting-too-deep`)
+    /// or be longer than the text limit (`text-too-long`), leaving it as it
+    /// was. It never replaces a field's value. Takes time linear in the
+    /// field, not in the record.
     pub fn insert(&mut self, key: impl Into<String>, value: impl IntoValue) -> Result<(), ValueError> {
-        let (key, value, limits) = (key.into(), value.into_value()?, Limits::default());
-        check_text(&key, ErrorCode::KeyTooLong, &limits)?;
+        self.insert_with(key, value, &Limits::default())
+    }
+
+    /// [`Record::insert`], within the depth and text limits of `limits`.
+    pub fn insert_with(
+        &mut self,
+        key: impl Into<String>,
+        value: impl IntoValue,
+        limits: &Limits,
+    ) -> Result<(), ValueError> {
+        supported(limits)?;
+        let (key, value) = (key.into(), value.into_value()?);
         if value.depth() + 1 > limits.max_depth {
-            return Err(too_deep(&limits));
+            return Err(too_deep(limits));
         }
+        let comma = u64::from(!self.fields.is_empty());
+        let written = Container::Record(self).written() + comma + key_length(&key) + 1 + value.written();
+        check_length(written, limits)?;
         let new = match &mut self.keys {
             Some(keys) => keys.insert(&self.fields, &key),
             None if self.fields.len() < FEW => !self.fields.iter().any(|(k, _)| *k == key),
@@ -1268,14 +1494,15 @@ impl Record {
         if !new {
             return Err(duplicate_key(&key));
         }
-        self.depth = self.depth.max(u32::try_from(value.depth() + 1).unwrap_or(u32::MAX));
+        self.extent = Extent::new(self.depth().max(value.depth() + 1));
+        self.extent.record(written);
         self.fields.push((key, value));
         Ok(())
     }
 
     /// How deep the record nests: one more than its deepest field.
     pub fn depth(&self) -> usize {
-        self.depth as usize
+        self.extent.depth()
     }
 
     /// The value of field `key`.
@@ -1334,7 +1561,7 @@ fn duplicate_key(key: &str) -> ValueError {
 /// A copy of the fields (the chained keys are made again if needed).
 impl Clone for Record {
     fn clone(&self) -> Record {
-        Record { fields: self.fields.clone(), keys: None, depth: self.depth }
+        Record { fields: self.fields.clone(), keys: None, extent: self.extent.clone() }
     }
 }
 

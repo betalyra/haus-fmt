@@ -20,7 +20,14 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
     init(normalized literal: String) { self.literal = literal }
 
     /// The integer `value`.
-    public init(_ value: some BinaryInteger) { self.literal = String(value) }
+    public init(_ value: some FixedWidthInteger) { self.literal = String(value) }
+
+    /// The integer `value`, of a type of any size. It fails with
+    /// `number-too-long` over the number limit.
+    public init(_ value: some BinaryInteger, limits: Limits = Limits()) throws(HausError) {
+        self.literal = String(value)
+        try check(limits)
+    }
 
     /// Strict validating constructor (`RawRepresentable`): accepts only an
     /// already-normalized haus number spelling (`19.90`, `-0`, `1e5`, `255`),
@@ -47,11 +54,11 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
 
     /// Reads a number literal (spec §3), such as `19.90`, `-1e10`, `0xFF` or
     /// `1_000`, normalized as the parser does: `1E+05` is `1e5`, `0xFF` is
-    /// `255`. It fails with `invalid-number` if `literal` is not one. It
-    /// applies no limit (spec §11): a literal of any length, with any
-    /// exponent, is a number, and a writer rejects one over its limits
-    /// (`number-too-long`, `exponent-too-large`).
-    public init(_ literal: String) throws(HausError) {
+    /// `255`. It fails with `invalid-number` if `literal` is not one, and over
+    /// the limits with `number-too-long`, `exponent-too-large` or
+    /// `text-too-long`. They are measured on the normalized literal (spec
+    /// §11): digit separators and leading zeros of a hex literal don't count.
+    public init(_ literal: String, limits: Limits = Limits()) throws(HausError) {
         self = try withUTF8(literal) { (b) throws(HausError) -> HausNumber in
             let notANumber = HausError(.invalidNumber, "not a number literal: \(quoteForMessage(literal))")
             guard let first = b.first, isDigit(first) || [ASCII.minus, ASCII.plus, ASCII.dot].contains(first) else {
@@ -59,13 +66,21 @@ public struct HausNumber: RawRepresentable, Sendable, Hashable, CustomStringConv
             }
             let scanned: (end: Int, normalized: String)
             do throws(NumberError) {
-                scanned = try scanNumber(b, at: 0, limits: nil)
+                scanned = try scanNumber(b, at: 0, constructing: limits)
             } catch {
                 throw HausError(error.code, error.message)
             }
             guard scanned.end == b.count else { throw notANumber }
-            return HausNumber(normalized: scanned.normalized)
+            let number = HausNumber(normalized: scanned.normalized)
+            try number.check(limits)
+            return number
         }
+    }
+
+    /// Fails if the literal is over the limits.
+    private func check(_ limits: Limits) throws(HausError) {
+        if let (code, message) = numberLimitError(literal, limits) { throw HausError(code, message) }
+        try HausValue.number(self).extent.check(limits)
     }
 
     public var description: String { literal }
@@ -96,9 +111,24 @@ struct NumberError: Error {
 /// Reads the number literal that starts at `b[pos]` (a `-` or a digit, or a
 /// `+` or `.` to report). Returns the end of the literal and its normalized
 /// text (spec §2). With `limits` it fails for a literal over the number
-/// limits (spec §7); without, it applies none, as a constructor (spec §11).
+/// limits (spec §7). A constructor, whose limits are on the normalized text
+/// (spec §11), gives `constructing` instead: with it, only a hex or binary
+/// literal certain to be over the limit is refused, before it is converted.
 /// Every error is at the literal's first character (spec §8).
-func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) -> (end: Int, normalized: String) {
+func scanNumber(_ b: Bytes, at pos: Int, limits: Limits) throws(NumberError) -> (end: Int, normalized: String) {
+    try scanNumber(b, at: pos, limits: limits, built: limits)
+}
+
+/// See ``scanNumber(_:at:limits:)``.
+func scanNumber(_ b: Bytes, at pos: Int, constructing limits: Limits) throws(NumberError) -> (
+    end: Int, normalized: String
+) {
+    try scanNumber(b, at: pos, limits: nil, built: limits)
+}
+
+private func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?, built: Limits) throws(NumberError) -> (
+    end: Int, normalized: String
+) {
     let start = pos
     func invalid(_ message: String) -> NumberError {
         NumberError(code: .invalidNumber, message: message, at: start)
@@ -161,15 +191,25 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
             }
             let end = try digits(from: from, isDigitOfBase)
             try checkEnd(end)
-            let values = withoutSeparators(from, end).map { hexValue($0)! }
-            if let limits, base == 16 && values.count > limits.maxHexDigits {
-                throw NumberError(
-                    code: .numberTooLong,
-                    message:
-                        "a hex literal with \(values.count) hex digits, more than the limit of \(limits.maxHexDigits)",
-                    at: start)
+            let values = withoutSeparators(from, end).compactMap(hexValue)
+            if let limits {
+                if base == 16 && values.count > limits.maxHexDigits {
+                    throw NumberError(
+                        code: .numberTooLong,
+                        message:
+                            "a hex literal with \(values.count) hex digits, more than the limit of \(limits.maxHexDigits)",
+                        at: start)
+                }
+                return (end, (negative ? "-" : "") + decimal(digits: values, base: base))
             }
-            return (end, (negative ? "-" : "") + decimal(digits: values, base: base))
+            let significant = Array(values.drop { $0 == 0 })
+            // The number is at least base^(digits − 1), and one of 10^limit has a digit too many.
+            let limit = max(built.maxNumberLength, 0)
+            if Double((significant.count - 1) * base.trailingZeroBitCount) >= Double(limit) * log2Of10 {
+                throw NumberError(
+                    code: .numberTooLong, message: "a number of more characters than the limit of \(limit)", at: start)
+            }
+            return (end, (negative ? "-" : "") + decimal(digits: significant, base: base))
         case ASCII.X, ASCII.B:
             throw invalid("the prefix is lowercase: '0\(Character(Unicode.Scalar(prefix | 0x20)))'")
         case _ where isDigit(prefix) || prefix == ASCII.underscore:
@@ -204,9 +244,7 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
 
     // The exponent normalized: no `+`, no leading zeros, no `-` on zero.
     let significant = withoutSeparators(exponentDigits, i).drop { $0 == ASCII.zero }
-    if let limits,
-        significant.count > 9 || significant.reduce(0, { $0 * 10 + Int($1 - ASCII.zero) }) > limits.maxExponent
-    {
+    if let limits, !isWithin(significant, limits.maxExponent) {
         throw NumberError(
             code: .exponentTooLarge, message: "the exponent is larger than the limit of \(limits.maxExponent)",
             at: start)
@@ -219,6 +257,9 @@ func scanNumber(_ b: Bytes, at pos: Int, limits: Limits?) throws(NumberError) ->
     if normalized.elementsEqual(b[start..<i]) { return (i, text(start, i)) }
     return (i, String(decoding: normalized, as: UTF8.self))
 }
+
+/// The base-2 logarithm of 10.
+private let log2Of10 = 3.321928094887362
 
 /// The decimal form of a non-negative integer from its digits in `base`,
 /// most significant first (`base` 2 or 16). Quadratic in the number of
@@ -248,7 +289,7 @@ func decimal(digits: [UInt8], base: Int) -> String {
         }
     }
     // The most significant limb as is, the others padded to nine digits.
-    var text = Array(String(limbs.last!).utf8)
+    var text = Array(String(limbs[limbs.count - 1]).utf8)  // at least one limb
     text.reserveCapacity(text.count + 9 * (limbs.count - 1))
     for limb in limbs.dropLast().reversed() {
         var rest = limb

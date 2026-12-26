@@ -10,13 +10,14 @@
 ## `ErrorCode`), a `reason` for people, and the `line` and `column` where it is.
 ##
 ## In code, values are built with the constructors, which build only haus
-## values (spec §11, "Values built in code"): `num`, `rec` and `tag` fail
-## with a `ValueError` for a number text that isn't a number literal
-## (`invalid-number`), a record with a key twice (`duplicate-key`) or a tag
-## that isn't a tag name (`invalid-tag`); `text`, `bytes`, `arr` and `bool`
-## can't fail. A number is normalized as the parser reads it. Constructors
-## check only that a value is valid, never a limit (spec §7): limits are the
-## writer's (`Encode`), which checks every limit a value can break.
+## values within the limits (spec §7.2, §11 "Values built in code"), and fail
+## with a `ValueError` for anything else: a number text that isn't a number
+## literal (`invalid-number`), a record with a key twice (`duplicate-key`), a
+## tag that isn't a tag name (`invalid-tag`), a value that nests too deep
+## (`nesting-too-deep`) or is too long written out (`text-too-long`). A number
+## is normalized as the parser reads it. So a value that exists can always be
+## written (`Encode`). Each has a form that takes your own limits, `num_with`,
+## `text_with` and so on.
 ##
 ## `==` on values is structural: the same kinds, texts and tags, a record's
 ## keys in the same order, numbers as their normalized literal. Haus
@@ -24,7 +25,7 @@
 ## is `Encode.equals`.
 ##
 ##     point = Value.tag("Point", [Value.num("1E+05")?, Value.num("0xFF")?])?
-##     Encode.canonical(point)   # Ok("Point(1e5,255)")
+##     Encode.canonical(point)   # "Point(1e5,255)"
 ##
 ## `view` shows the outermost level of a value, to match on:
 ##
@@ -36,11 +37,12 @@ import ErrorCode
 
 Value :: [
 	Num(Str),
-	Text(Str),
+	# With its length as written, quotes and escapes included.
+	Text(Str, U64),
 	Bytes(List(U8)),
-	Arr(List(Value)),
-	Rec(List((Str, Value))),
-	Tag(Str, List(Value)),
+	Arr(List(Value), { depth : U64, length : U64 }),
+	Rec(List((Str, Value)), { depth : U64, length : U64 }),
+	Tag(Str, List(Value), { depth : U64, length : U64 }),
 ].{
 
 	# ── building and viewing values ─────────────────────────
@@ -49,40 +51,75 @@ Value :: [
 	## the parser reads it: `num("1E+05")` is the number `1e5`, `num("0xFF")`
 	## `255`, `num("1_000")` `1000`; the scale stays (`19.90`). A text that
 	## isn't one number literal (`01`, `NaN`, `1.`, ` 1`, the empty text) is
-	## `invalid-number`. There is no limit on its length or exponent: limits
-	## are a writer's (spec §7).
+	## `invalid-number`. The number limits apply to the normalized literal
+	## (spec §7, "Values built in code"): one of more than 1000 characters is
+	## `number-too-long`, an exponent beyond ±6144 `exponent-too-large`.
 	num : Str -> Try(Value, ValueError)
-	num = |literal| {
+	num = |literal| num_with(literal, default_limits)
+
+	## `num` with your own number limits (`max_number_length`, `max_exponent`).
+	num_with : Str, Limits -> Try(Value, ValueError)
+	num_with = |literal, limits| {
 		src = literal.to_utf8()
 		match number_end(src, 0) {
-			Ok((end, radix)) if end == src.len() => Ok(Num(number_text(src, 0, end, radix)))
+			Ok((end, radix)) if end == src.len() => {
+				too_long = Err({ code: ErrorCode.number_too_long, reason: too_long_reason(limits) })
+				# Before the conversion, whose work grows with the square of the digits.
+				if radix != 10 and radix_too_long(src, radix, limits.max_number_length) {
+					return too_long
+				}
+				normalized = number_text(src, 0, end, radix)
+				if normalized.count_utf8_bytes() > limits.max_number_length {
+					too_long
+				} else if radix == 10 and exponent_larger(src, limits.max_exponent) {
+					Err({ code: ErrorCode.exponent_too_large, reason: exponent_reason(limits) })
+				} else {
+					within(Num(normalized), limits)
+				}
+			}
 			_ => Err({ code: ErrorCode.invalid_number, reason: "invalid number '${ErrorCode.shown(literal)}': not a number literal" })
 		}
 	}
 
 	## A string.
-	text : Str -> Value
-	text = |s| Text(s)
+	text : Str -> Try(Value, ValueError)
+	text = |s| text_with(s, default_limits)
+
+	## `text` with your own limits.
+	text_with : Str, Limits -> Try(Value, ValueError)
+	text_with = |s, limits| within(text_of(s), limits)
 
 	## A byte string: `x"0b34"` is `bytes([0x0B, 0x34])`.
-	bytes : List(U8) -> Value
-	bytes = |b| Bytes(b)
+	bytes : List(U8) -> Try(Value, ValueError)
+	bytes = |b| bytes_with(b, default_limits)
+
+	## `bytes` with your own limits.
+	bytes_with : List(U8), Limits -> Try(Value, ValueError)
+	bytes_with = |b, limits| within(Bytes(b), limits)
 
 	## An array.
-	arr : List(Value) -> Value
-	arr = |items| Arr(items)
+	arr : List(Value) -> Try(Value, ValueError)
+	arr = |items| arr_with(items, default_limits)
+
+	## `arr` with your own limits.
+	arr_with : List(Value), Limits -> Try(Value, ValueError)
+	arr_with = |items, limits| within(arr_of(items), limits)
 
 	## A record, its fields in order. A key used twice is `duplicate-key`
 	## (spec §1: keys are unique).
 	rec : List((Str, Value)) -> Try(Value, ValueError)
-	rec = |fields| {
+	rec = |fields| rec_with(fields, default_limits)
+
+	## `rec` with your own limits.
+	rec_with : List((Str, Value)), Limits -> Try(Value, ValueError)
+	rec_with = |fields, limits| {
 		var $keys = List.with_capacity(fields.len())
 		for (k, _) in fields {
 			$keys = $keys.append((k, $keys.len()))
 		}
 		match Value.first_repeated($keys) {
 			Ok((k, _)) => Err({ code: ErrorCode.duplicate_key, reason: "duplicate key '${ErrorCode.shown(k)}'" })
-			Err(_) => Ok(Rec(fields))
+			Err(_) => within(rec_of(fields), limits)
 		}
 	}
 
@@ -90,10 +127,14 @@ Value :: [
 	## arguments: `tag("None", [])`, `tag("Some", [x])`, and
 	## `tag("Circle", [r])` for `Circle { … }` when `r` is a record.
 	tag : Str, List(Value) -> Try(Value, ValueError)
-	tag = |name, args| {
+	tag = |name, args| tag_with(name, args, default_limits)
+
+	## `tag` with your own limits.
+	tag_with : Str, List(Value), Limits -> Try(Value, ValueError)
+	tag_with = |name, args, limits| {
 		b = name.to_utf8()
 		if is_upper(at(b, 0)) and b.all(is_ident_char) {
-			Ok(Tag(name, args))
+			within(tag_of(name, args), limits)
 		} else {
 			Err({ code: ErrorCode.invalid_tag, reason: "invalid tag '${ErrorCode.shown(name)}': a tag is A to Z, then letters, digits and _" })
 		}
@@ -101,7 +142,30 @@ Value :: [
 
 	## `True` or `False` (spec §1: booleans are tags).
 	bool : Bool -> Value
-	bool = |b| Tag(if (b) "True" else "False", [])
+	bool = |b| tag_of(if (b) "True" else "False", [])
+
+	## How many levels of arrays, records and payloads `v` nests, as the depth
+	## limit counts them (spec §7.3): 0 for `1`, 1 for `[1]` and `Some { a: 1 }`.
+	depth : Value -> U64
+	depth = |v| match v {
+		Arr(_, size) | Rec(_, size) | Tag(_, _, size) => size.depth
+		_ => 0
+	}
+
+	## The characters of `v` in its canonical form, which the minimised layout
+	## has too. The text limit counts two more, for the comma and the line
+	## break that may follow it in a file (spec §7.2). Counted up to 2^62.
+	length : Value -> U64
+	length = |v| match v {
+		Num(literal) => literal.count_utf8_bytes()
+		Text(_, n) => n
+		Bytes(b) => 2 * b.len() + 3
+		Arr(_, size) | Rec(_, size) | Tag(_, _, size) => size.length
+	}
+
+	## The characters of the record key `k` as written, bare or quoted.
+	key_length : Str -> U64
+	key_length = |k| code_points(ErrorCode.haus_key(k).to_utf8())
 
 	## The outermost level of a value, to match on: its kind and its parts,
 	## which are values again. A record that is a tag's only argument is
@@ -115,11 +179,11 @@ Value :: [
 	view : Value -> View
 	view = |v| match v {
 		Num(literal) => Num(literal)
-		Text(s) => Text(s)
+		Text(s, _) => Text(s)
 		Bytes(b) => Bytes(b)
-		Arr(items) => Arr(items)
-		Rec(fields) => Rec(fields)
-		Tag(name, args) => Tag(name, args)
+		Arr(items, _) => Arr(items)
+		Rec(fields, _) => Rec(fields)
+		Tag(name, args, _) => Tag(name, args)
 	}
 
 	## What `view` gives: one level of a value.
@@ -142,11 +206,11 @@ Value :: [
 				Ok((x, y)) => {
 					(same, parts) = match (x, y) {
 						(Num(p), Num(q)) => (p == q, [])
-						(Text(p), Text(q)) => (p == q, [])
+						(Text(p, _), Text(q, _)) => (p == q, [])
 						(Bytes(p), Bytes(q)) => (p == q, [])
-						(Arr(p), Arr(q)) => (p.len() == q.len(), p.map2(q, |i, j| (i, j)))
-						(Rec(p), Rec(q)) => (p.len() == q.len() and p.map2(q, |(k, _), (l, _)| k == l).all(|same_key| same_key), p.map2(q, |(_, i), (_, j)| (i, j)))
-						(Tag(s, p), Tag(t, q)) => (s == t and p.len() == q.len(), p.map2(q, |i, j| (i, j)))
+						(Arr(p, m), Arr(q, n)) => (m == n and p.len() == q.len(), p.map2(q, |i, j| (i, j)))
+						(Rec(p, m), Rec(q, n)) => (m == n and p.len() == q.len() and p.map2(q, |(k, _), (l, _)| k == l).all(|same_key| same_key), p.map2(q, |(_, i), (_, j)| (i, j)))
+						(Tag(s, p, m), Tag(t, q, n)) => (m == n and s == t and p.len() == q.len(), p.map2(q, |i, j| (i, j)))
 						_ => (False, [])
 					}
 					if !same {
@@ -169,7 +233,8 @@ Value :: [
 	parse_all_with = |input, limits| {
 		check_limits(limits).map_err(unsupported)?
 		src = input.to_utf8()
-		start = if (src.starts_with([0xEF, 0xBB, 0xBF])) 3 else 0
+		start = after_mark(src)
+		text_within(src, start, limits).map_err(|f| locate(src, f))?
 		# Reserved for a version directive (spec §10): `#haus 2`.
 		if starts_at(src, start, "#haus") {
 			return Err(locate(src, { code: ErrorCode.version_directive, reason: newer_version_reason, pos: start }))
@@ -188,6 +253,7 @@ Value :: [
 	parse_rest_with = |input, limits| {
 		check_limits(limits).map_err(unsupported)?
 		src = input.to_utf8()
+		text_within(src, 0, limits).map_err(|f| locate(src, f))?
 		parse_sequence(src, 0, limits).map_err(|f| locate(src, f))
 	}
 
@@ -201,7 +267,7 @@ Value :: [
 	newer_version_reason = "the file starts with a version directive (#haus): it needs a newer version of haus"
 
 	## Parse raw bytes, which must be valid UTF-8 (`invalid-utf8` where they
-	## aren't).
+	## aren't, unless more characters than the text limit stand before).
 	parse_bytes : List(U8) -> Try(List(Value), ParseError)
 	parse_bytes = |input| parse_bytes_with(input, default_limits)
 
@@ -209,7 +275,12 @@ Value :: [
 	parse_bytes_with : List(U8), Limits -> Try(List(Value), ParseError)
 	parse_bytes_with = |input, limits| match Str.from_utf8(input) {
 		Ok(decoded) => parse_all_with(decoded, limits)
-		Err(BadUtf8({ index, .. })) => Err(locate(input, { code: ErrorCode.invalid_utf8, reason: "invalid UTF-8", pos: index }))
+		Err(BadUtf8({ index, .. })) => {
+			check_limits(limits).map_err(unsupported)?
+			valid = input.take_first(index)
+			text_within(valid, after_mark(valid), limits).map_err(|f| locate(input, f))?
+			Err(locate(input, { code: ErrorCode.invalid_utf8, reason: "invalid UTF-8", pos: index }))
+		}
 	}
 
 	## Parse a text that must contain exactly one value: a single document
@@ -236,30 +307,23 @@ Value :: [
 	error_json : ParseError -> Str
 	error_json = |e| ErrorCode.json({ code: e.code, message: e.reason, at: Position(e.line, e.column) })
 
-	## Resource limits (spec §7), enforced while parsing: nesting depth (records,
-	## arrays and payloads, at most `max_supported_depth`), characters in one
-	## number literal, the largest absolute exponent (6144 allows `1e6144`, not
-	## `1e6145`), and characters (code points) in one decoded string, record
-	## key or tag, or between the quotes of a byte string. A value of exactly
-	## a limit is accepted. Writers check a value against the same limits.
+	## Resource limits (spec §7), enforced while parsing, when a value is built
+	## and when a native value is encoded: nesting depth (records, arrays and
+	## payloads, at most `max_supported_depth`), characters in one number
+	## literal, the largest absolute exponent (6144 allows `1e6144`, not
+	## `1e6145`), and the text limit, `max_text_length` (§7.2): the characters
+	## (code points) of a text given whole, of each value of a stream, and of
+	## a value built in code as it is written out, the comma and the line
+	## break after it included (`length` plus 2). What is exactly a limit is
+	## accepted.
 	##
-	## `max_nodes` is the node limit (spec §7, "Values written"): the values
-	## written for one value, the value itself and every element, field value
-	## and argument in it, a part that is shared (`Value.arr([w, w])`)
-	## counted each time it is written. Writers, the canonical form, hashing,
-	## equality and order fail with `too-many-nodes` above it, for each
-	## top-level value; so does decoding a `Value` built in code. Parsing
-	## doesn't use it: a parsed value has fewer values than its text has
-	## characters.
-	##
-	## `max_steps` bounds the work of encoding one native value with a
-	## generated `encode_<name>` (spec §9.8): the values it makes, a step
-	## each, so that a native value whose parts are shared (a DAG) fails with
-	## `step-budget` instead of expanding without bound; parsing, decoding and
-	## the writers of values don't use it.
+	## A `Value` may share its parts (`Value.arr([w, w])` holds `w` twice, not
+	## a copy), and a shared part counts each time it is written: of values
+	## that each hold the one before twice, the first over the text limit is
+	## refused where it is built.
 	##
 	##     Value.parse_all_with(text, { ..Value.default_limits, max_depth: 64 })
-	Limits : { max_depth : U64, max_number_length : U64, max_exponent : U64, max_string_length : U64, max_nodes : U64, max_steps : U64 }
+	Limits : { max_depth : U64, max_number_length : U64, max_exponent : U64, max_text_length : U64 }
 
 	## The largest `max_depth` this binding supports (spec §7): 1024. The
 	## parser, decoding, encoding and the JSON mappings recurse once per level
@@ -283,116 +347,37 @@ Value :: [
 		}
 
 	## The spec's defaults: depth 256, number literals of 1000 characters,
-	## exponents up to 6144, strings of 16 Mi characters, 64 Mi values written
-	## for one value (`max_nodes`). Every reader must take what is within
-	## them. Encoding one native value takes at most 16 Mi steps, as in
-	## TypeScript and Rust.
+	## exponents up to 6144, texts of 16 Mi (16,777,216) characters. Every
+	## reader must take what is within them.
 	default_limits : Limits
-	default_limits = { max_depth: 256, max_number_length: 1000, max_exponent: 6144, max_string_length: 16 * 1024 * 1024, max_nodes: 64 * 1024 * 1024, max_steps: 16 * 1024 * 1024 }
+	default_limits = { max_depth: 256, max_number_length: 1000, max_exponent: 6144, max_text_length: 16 * 1024 * 1024 }
 
-	## The default node limit (spec §7, "Values written"), `max_nodes` of
-	## `default_limits`: 64 Mi (67,108,864) values written for one value. A
-	## `Value` built in code may share its parts (`Value.arr([w, w])` holds `w`
-	## twice, not a copy), and a shared part counts each time it is written:
-	## 40 levels that each hold the one below twice are 2^41 − 1 values, which
-	## fail with `too-many-nodes` instead of taking days. A parsed value is a
-	## tree, no larger than its text.
-	max_nodes : U64
-	max_nodes = 64 * 1024 * 1024
+	## The largest limits this binding supports, for data that has been checked
+	## already: only the depth is bounded, by `max_supported_depth`.
+	unlimited : Limits
+	unlimited = { max_depth: max_supported_depth, max_number_length: U64.highest, max_exponent: U64.highest, max_text_length: U64.highest }
 
-	## `Ok(n)`: `v` writes `n` values, at most `limit` (spec §7, "Values
-	## written"): itself and every element, field value and argument in it,
-	## a shared part counted each time it is written, so `Tag { … }` is two
-	## (the tag and its record). `Err(TooManyNodes)` above the limit, found
-	## after at most `limit` steps however much `v` shares. Walked with a list
-	## rather than recursion, so any depth is counted.
+	## `Ok({})` if `v` nests at most `levels` deep, as `depth` counts them;
+	## otherwise `nesting-too-deep` at the first container too deep
+	## (`[0].items[2]`).
 	##
-	##     Value.count_nodes(Value.arr([Value.text("a"), Value.text("b")]), 3)   # Ok(3)
-	count_nodes : Value, U64 -> Try(U64, [TooManyNodes])
-	count_nodes = |v, limit| {
-		var $todo = [v]
-		var $nodes = 0.U64
-		while True {
-			match $todo.last() {
-				Err(_) => return Ok($nodes)
-				Ok(x) => {
-					$nodes = $nodes + 1
-					if $nodes > limit {
-						return Err(TooManyNodes)
-					}
-					$todo = match x {
-						Arr(items) => $todo.drop_last(1).concat(items)
-						Rec(fields) => $todo.drop_last(1).concat(fields.map(|(_, f)| f))
-						Tag(_, args) => $todo.drop_last(1).concat(args)
-						_ => $todo.drop_last(1)
-					}
-				}
-			}
-		}
-	}
-
-	## `Ok({})` if `v` nests at most `max_depth` levels, counted as the parser
-	## counts them (each array, record and tag with arguments is a level, and
-	## a tag's only argument, a record, shares the tag's: `Tag { … }`), and
-	## has at most `max_nodes` values, a shared part counted each time it is
-	## reached (see `Value.max_nodes`). Otherwise `nesting-too-deep` at the
-	## first container too deep, or `too-many-nodes` at the first value
-	## beyond, with its place (`[0].items[2]`). Walked with a list rather than
-	## recursion, so that a value built in code, however deep, is checked
-	## without overflowing the stack, a step per value counted, so that it
-	## stops after at most `max_nodes` steps however much it shares.
-	##
-	##     Value.within_bounds(Value.arr([Value.text("a")]), 256, Value.max_nodes)   # Ok({})
-	within_bounds : Value, U64, U64 -> Try({}, { code : Str, reason : Str, path : Str })
-	within_bounds = |v, depth_limit, node_limit| {
-		too_many = |path| Err({ code: ErrorCode.too_many_nodes, reason: "value has more than ${node_limit.to_str()} nodes", path })
-		too_deep = |path| Err({ code: ErrorCode.nesting_too_deep, reason: "nesting deeper than ${depth_limit.to_str()} levels", path })
-		# `Tag { … }`: its record is a value too, at the tag's level.
-		root_nodes = if (has_payload(v)) 2 else 1
-		if root_nodes > node_limit {
-			return too_many("")
-		}
-		if !opens(v) {
+	##     Value.nests_within(Value.parse("[[1]]")?, 256)   # Ok({})
+	nests_within : Value, U64 -> Try({}, { code : Str, reason : Str, path : Str })
+	nests_within = |v, levels| {
+		if depth(v) <= levels {
 			return Ok({})
 		}
-		if depth_limit == 0 {
-			return too_deep("")
+		# Down to the container that is one level too deep.
+		var $path = ""
+		var $v = v
+		var $left = levels
+		while $left > 0 {
+			$left = $left - 1
+			(place, x) = parts_of($v).find_first(|(_, part)| depth(part) > $left) ?? ("", v)
+			$path = "${$path}${place}"
+			$v = x
 		}
-		# The containers from `v` down to the one being walked, and the next item of each.
-		var $containers = [v]
-		var $next = [0.U64]
-		var $nodes = root_nodes
-		while True {
-			match $containers.last() {
-				Ok(container) => {
-					top = $containers.len() - 1
-					i = $next.get(top) ?? 0
-					match child(container, i) {
-						Ok(x) => {
-							$next = $next.set(top, i + 1) ?? $next
-							$nodes = $nodes + (if (has_payload(x)) 2 else 1)
-							if $nodes > node_limit {
-								return too_many(path_of($containers, $next))
-							}
-							if opens(x) {
-								if $containers.len().to_u64() >= depth_limit {
-									return too_deep(path_of($containers, $next))
-								}
-								$containers = $containers.append(x)
-								$next = $next.append(0)
-							}
-						}
-						Err(_) => {
-							$containers = $containers.drop_last(1)
-							$next = $next.drop_last(1)
-						}
-					}
-				}
-				Err(_) => {
-					return Ok({})
-				}
-			}
-		}
+		Err({ code: ErrorCode.nesting_too_deep, reason: "nesting deeper than ${levels.to_str()} levels", path: $path })
 	}
 
 	## The first of `keys` (each with where it is: an offset or an index)
@@ -402,6 +387,9 @@ Value :: [
 	## seed attackers can't predict, which Roc's `Dict` doesn't promise.
 	first_repeated : List((Str, U64)) -> Try((Str, U64), [NoneRepeated])
 	first_repeated = |keys| {
+		if keys.len() < 2 {
+			return Err(NoneRepeated)
+		}
 		sorted = keys.map(|(k, pos)| (k.to_utf8(), k, pos)).sort_with(
 			|(a, _, i), (b, _, j)| match compare_bytes(a, b) {
 				Same => if (i < j) Before else if (i > j) After else Same
@@ -429,15 +417,15 @@ Value :: [
 	to_test_json : Value -> Str
 	to_test_json = |value| match value {
 		Num(t) => "{\"num\":${json_str(t)}}"
-		Text(s) => json_str(s)
+		Text(s, _) => json_str(s)
 		Bytes(b) => "{\"bytes\":\"${hex_lower(b)}\"}"
-		Arr(items) => "[${Str.join_with(items.map(to_test_json), ",")}]"
-		Rec(fields) => {
+		Arr(items, _) => "[${Str.join_with(items.map(to_test_json), ",")}]"
+		Rec(fields, _) => {
 			parts = fields.map(|(k, v)| "${json_str(k)}:${to_test_json(v)}")
 			"{\"rec\":{${Str.join_with(parts, ",")}}}"
 		}
-		Tag(name, []) => "{\"tag\":${json_str(name)}}"
-		Tag(name, args) => "{\"tag\":${json_str(name)},\"args\":[${Str.join_with(args.map(to_test_json), ",")}]}"
+		Tag(name, [], _) => "{\"tag\":${json_str(name)}}"
+		Tag(name, args, _) => "{\"tag\":${json_str(name)},\"args\":[${Str.join_with(args.map(to_test_json), ",")}]}"
 	}
 
 	## A syntax error: its code (spec §17, `ErrorCode`), what is wrong, and where
@@ -445,7 +433,9 @@ Value :: [
 	ParseError : { code : Str, reason : Str, line : U64, column : U64 }
 
 	## Why a constructor didn't build a value: its code (spec §17, `ErrorCode`:
-	## `invalid-number`, `invalid-tag` or `duplicate-key`) and what is wrong.
+	## `invalid-number`, `number-too-long`, `exponent-too-large`,
+	## `invalid-tag`, `duplicate-key`, `nesting-too-deep`, `text-too-long` or
+	## `unsupported-depth`) and what is wrong.
 	ValueError : { code : Str, reason : Str }
 }
 
@@ -455,47 +445,115 @@ Fail : { code : Str, reason : Str, pos : U64 }
 unsupported : Str -> ParseError
 unsupported = |reason| { code: ErrorCode.unsupported_depth, reason, line: 1, column: 1 }
 
-# ── the shape of a value (`within_bounds`) ───────────────────
+# ── the size of a value ──────────────────────────────────────
 
-## An array, a record or a tag with arguments: a level.
-opens : Value -> Bool
-opens = |v| match v {
-	Arr(_) | Rec(_) => True
-	Tag(_, args) => !args.is_empty()
-	_ => False
+# Every value has its depth and its length as written, so a container's take
+# one addition for each part. The parser builds with these functions, without
+# a limit: it measures the text it reads.
+
+text_of : Str -> Value
+text_of = |s| Text(s, quoted_length(s))
+
+arr_of : List(Value) -> Value
+arr_of = |items| Arr(items, size_of(items))
+
+rec_of : List((Str, Value)) -> Value
+rec_of = |fields| Rec(
+	fields,
+	container(
+		fields.len(),
+		fields.fold({ depth: 0, length: 0 }, |size, (k, x)| with_part({ ..size, length: longer(size.length, Value.key_length(k) + 1) }, x)),
+	),
+)
+
+tag_of : Str, List(Value) -> Value
+tag_of = |name, args| {
+	size = match args {
+		[] => { depth: 0, length: 0 }
+		# `Tag{…}`: the record shares the tag's level and takes no parentheses.
+		[Rec(_, record)] => record
+		_ => size_of(args)
+	}
+	Tag(name, args, { ..size, length: longer(size.length, name.count_utf8_bytes()) })
 }
 
-## `Tag { … }`: a tag whose only argument, a record, is at the tag's level.
-has_payload : Value -> Bool
-has_payload = |v| match v {
-	Tag(_, [Rec(_)]) => True
-	_ => False
+Size : { depth : U64, length : U64 }
+
+## The size of an array of `parts`, or of a tag's arguments in parentheses.
+size_of : List(Value) -> Size
+size_of = |parts| container(parts.len(), parts.fold({ depth: 0, length: 0 }, with_part))
+
+## The size of the parts so far, `size`, and of one more.
+with_part : Size, Value -> Size
+with_part = |size, x| {
+	depth = Value.depth(x)
+	{ depth: if (depth > size.depth) depth else size.depth, length: longer(size.length, Value.length(x)) }
 }
 
-## Item `i` of a container: of an array, a record's field, a tag's
-## argument; of `Tag { … }`, a field of its record.
-child : Value, U64 -> Try(Value, [OutOfBounds])
-child = |v, i| match v {
-	Arr(items) => items.get(i)
-	Rec(fields) | Tag(_, [Rec(fields)]) => fields.get(i).map_ok(|(_, x)| x)
-	Tag(_, args) => args.get(i)
-	_ => Err(OutOfBounds)
+## The size of a container whose `count` parts have the size `parts` with
+## their keys: one level more, a pair of brackets, and commas between them.
+container : U64, Size -> Size
+container = |count, parts| { depth: parts.depth + 1, length: longer(parts.length, if (count == 0) 2 else count + 1) }
+
+## `a + b`, counted up to 2^62: a value whose parts are shared can be
+## longer than any number holds.
+longer : U64, U64 -> U64
+longer = |a, b| {
+	most = 0x4000_0000_0000_0000
+	if (a >= most or b >= most - a) most else a + b
 }
 
-## The place of the item last taken from each of `containers`, given the
-## index of the next item of each, as an error path says it: `[0].a(Some)[0]`.
-path_of : List(Value), List(U64) -> Str
-path_of = |containers, next| Str.join_with(containers.map2(next, |c, n| place_of(c, n - 1)), "")
+## The characters of `s` as a string in canonical form, quotes included.
+quoted_length : Str -> U64
+quoted_length = |s| {
+	b = s.to_utf8()
+	plain = b.all(|c| c >= 0x20 and c < 0x7F and c != '"' and c != '\\')
+	if (plain) b.len() + 2 else code_points(ErrorCode.haus_string(s).to_utf8())
+}
 
-## Where item `i` of a container is, as an error path says it: `[0]`, `.a`,
-## `(Some)[0]`, `(Circle).r`.
-place_of : Value, U64 -> Str
-place_of = |v, i| match v {
-	Arr(_) => "[${i.to_str()}]"
-	Rec(fields) => fields.get(i).map_ok(|(k, _)| ErrorCode.path_key(k)) ?? ""
-	Tag(name, [Rec(fields)]) => "(${name})${fields.get(i).map_ok(|(k, _)| ErrorCode.path_key(k)) ?? ""}"
-	Tag(name, _) => "(${name})[${i.to_str()}]"
-	_ => ""
+## `v`, if it is within the depth and the text limit.
+within : Value, Value.Limits -> Try(Value, Value.ValueError)
+within = |v, limits| {
+	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason })?
+	if Value.depth(v) > limits.max_depth {
+		Err({ code: ErrorCode.nesting_too_deep, reason: "nesting deeper than ${limits.max_depth.to_str()} levels" })
+	} else if Value.length(v) + 2 > limits.max_text_length {
+		Err({ code: ErrorCode.text_too_long, reason: "a value written with more than ${limits.max_text_length.to_str()} characters" })
+	} else {
+		Ok(v)
+	}
+}
+
+## The parts of a container, each with where it is, as an error path says
+## it: `[0]`, `.a`, `(Some)[0]`, `(Circle).r`.
+parts_of : Value -> List((Str, Value))
+parts_of = |v| {
+	keyed = |before, fields| fields.map(|(k, x)| ("${before}${ErrorCode.path_key(k)}", x))
+	match v {
+		Arr(items, _) => items.map_with_index(|x, i| ("[${i.to_str()}]", x))
+		Rec(fields, _) => keyed("", fields)
+		Tag(name, [Rec(fields, _)], _) => keyed("(${name})", fields)
+		Tag(name, args, _) => args.map_with_index(|x, i| ("(${name})[${i.to_str()}]", x))
+		_ => []
+	}
+}
+
+code_points : List(U8) -> U64
+code_points = |b| b.count_if(|c| c < 0x80 or c >= 0xC0)
+
+## Where the text begins: after a byte order mark.
+after_mark : List(U8) -> U64
+after_mark = |src| if (src.starts_with([0xEF, 0xBB, 0xBF])) 3 else 0
+
+## `text-too-long`, at `start`, if more characters than the text limit
+## follow there (spec §7.2).
+text_within : List(U8), U64, Value.Limits -> Try({}, Fail)
+text_within = |src, start, limits| {
+	if src.len() - start > limits.max_text_length and code_points(src.drop_first(start)) > limits.max_text_length {
+		Err({ code: ErrorCode.text_too_long, reason: "text longer than ${limits.max_text_length.to_str()} characters", pos: start })
+	} else {
+		Ok({})
+	}
 }
 
 # ── structure ────────────────────────────────────────────────
@@ -529,7 +587,7 @@ separator : List(U8), U64, Value, Str -> Fail
 separator = |src, pos, previous, expected| {
 	c = at(src, pos)
 	bare = match previous {
-		Tag(_, []) => True
+		Tag(_, [], _) => True
 		_ => False
 	}
 	code =
@@ -548,15 +606,15 @@ parse_value = |src, pos, depth, limits| {
 	c = at(src, pos)
 	if c == '{' {
 		(fields, after) = parse_record(src, pos, depth, limits)?
-		Ok((Rec(fields), after))
+		Ok((rec_of(fields), after))
 	} else if c == '[' {
 		(items, after) = parse_list(src, pos, depth, ']', limits)?
-		Ok((Arr(items), after))
+		Ok((arr_of(items), after))
 	} else if c == '"' {
-		(s, after) = (if (starts_at(src, pos, "\"\"\"")) parse_block_string(src, pos, limits) else parse_basic_string(src, pos, limits))?
-		Ok((Text(s), after))
+		(s, after) = (if (starts_at(src, pos, "\"\"\"")) parse_block_string(src, pos) else parse_basic_string(src, pos))?
+		Ok((text_of(s), after))
 	} else if c == 'x' and at(src, pos + 1) == '"' {
-		(content, after) = parse_bytes_literal(src, pos, limits)?
+		(content, after) = parse_bytes_literal(src, pos)?
 		Ok((Bytes(content), after))
 	} else if c == '-' or is_digit(c) {
 		parse_number(src, pos, limits)
@@ -604,7 +662,7 @@ parse_record = |src, open, depth, limits| {
 			return Err(repeated_first($keys, unclosed(src, open)))
 		}
 		key_pos = $pos
-		(key, after_key) = match parse_key(src, $pos, limits) {
+		(key, after_key) = match parse_key(src, $pos) {
 			Ok(read) => read
 			Err(e) => return Err(repeated_first($keys, e))
 		}
@@ -661,17 +719,17 @@ repeated_first = |keys, e| match Value.first_repeated(keys) {
 duplicate_key : Str, U64 -> Fail
 duplicate_key = |key, pos| { code: ErrorCode.duplicate_key, reason: "duplicate key '${ErrorCode.shown(key)}'", pos }
 
-parse_key : List(U8), U64, Value.Limits -> Try((Str, U64), Fail)
-parse_key = |src, pos, limits| {
+parse_key : List(U8), U64 -> Try((Str, U64), Fail)
+parse_key = |src, pos| {
 	c = at(src, pos)
 	if c == '"' {
 		if starts_at(src, pos, "\"\"\"") {
 			Err({ code: ErrorCode.block_string_key, reason: "block strings can't be record keys", pos })
 		} else {
-			parse_basic_string(src, pos, limits)
+			parse_basic_string(src, pos)
 		}
 	} else if is_lower_start(c) {
-		name(src, pos, "key", limits)
+		Ok(read_ident(src, pos))
 	} else if is_upper(c) {
 		(word, _) = read_ident(src, pos)
 		Err({ code: ErrorCode.uppercase_key, reason: "record keys must start with a lowercase letter or '_'; quote it: \"${ErrorCode.shown(word)}\"", pos })
@@ -710,7 +768,7 @@ parse_list = |src, open, depth, close, limits| {
 
 parse_variant : List(U8), U64, U64, Value.Limits -> Try((Value, U64), Fail)
 parse_variant = |src, pos, depth, limits| {
-	(tag_name, after_tag) = name(src, pos, "tag", limits)?
+	(tag_name, after_tag) = read_ident(src, pos)
 	# The payload must follow on the same line: only spaces and tabs in between.
 	var $p = after_tag
 	while at(src, $p) == ' ' or at(src, $p) == '\t' {
@@ -722,13 +780,13 @@ parse_variant = |src, pos, depth, limits| {
 		if args.is_empty() {
 			Err({ code: ErrorCode.empty_payload, reason: "empty payload: write '${ErrorCode.shown(tag_name)}' without parentheses", pos: p })
 		} else {
-			Ok((Tag(tag_name, args), after))
+			Ok((tag_of(tag_name, args), after))
 		}
 	} else if at(src, p) == '{' {
 		(fields, after) = parse_record(src, p, depth, limits)?
-		Ok((Tag(tag_name, [Rec(fields)]), after))
+		Ok((tag_of(tag_name, [rec_of(fields)]), after))
 	} else {
-		Ok((Tag(tag_name, []), after_tag))
+		Ok((tag_of(tag_name, []), after_tag))
 	}
 }
 
@@ -741,20 +799,49 @@ parse_number = |src, start, limits| {
 	# literals stay cheap.
 	(end, radix) = number_end(src, start)?
 	if end - start > limits.max_number_length {
-		return Err({ code: ErrorCode.number_too_long, reason: "number literal longer than ${limits.max_number_length.to_str()} characters", pos: start })
+		return Err({ code: ErrorCode.number_too_long, reason: too_long_reason(limits), pos: start })
 	}
 	# More hex digits would make an integer longer than the limit in decimal (spec §7).
 	if radix == 16 {
-		most = max_hex_digits(limits.max_number_length)
 		digits_start = (if (at(src, start) == '-') start + 1 else start) + 2
-		if src.sublist({ start: digits_start, len: end - digits_start }).count_if(|b| b != '_') > most {
-			return Err({ code: ErrorCode.number_too_long, reason: "hex literal with more than ${most.to_str()} hex digits", pos: start })
+		digits = src.sublist({ start: digits_start, len: end - digits_start }).count_if(|b| b != '_')
+		# Every limit n allows (n − 1) · 4/5 digits: only above that is the exact limit
+		# worked out, which takes long for a very large n. n isn't 0 here.
+		if digits > (limits.max_number_length - 1) // 5 * 4 {
+			most = max_hex_digits(limits.max_number_length)
+			if digits > most {
+				return Err({ code: ErrorCode.number_too_long, reason: "hex literal with more than ${most.to_str()} hex digits", pos: start })
+			}
 		}
 	}
 	if radix == 10 and exponent_larger(src.sublist({ start, len: end - start }), limits.max_exponent) {
-		return Err({ code: ErrorCode.exponent_too_large, reason: "exponent larger than ${limits.max_exponent.to_str()}", pos: start })
+		return Err({ code: ErrorCode.exponent_too_large, reason: exponent_reason(limits), pos: start })
 	}
 	Ok((Num(number_text(src, start, end, radix)), end))
+}
+
+too_long_reason : Value.Limits -> Str
+too_long_reason = |limits| "number literal longer than ${limits.max_number_length.to_str()} characters"
+
+exponent_reason : Value.Limits -> Str
+exponent_reason = |limits| "exponent larger than ${limits.max_exponent.to_str()}"
+
+## Whether the hex or binary literal `src` is certain to have more than `max`
+## characters in decimal, sign included, by its number of digits alone. With
+## its first digit that isn't 0 it is at least radix^(digits − 1), which has
+## more than (digits − 1) · log₁₀ radix digits; log₁₀ 2 = 0.30102999…, rounded
+## down. False near the limit, where the decimal form decides.
+radix_too_long : List(U8), U64, U64 -> Bool
+radix_too_long = |src, radix, max| {
+	neg = src.first() == Ok('-')
+	digits = src.drop_first(if (neg) 3 else 2).drop_if(|b| b == '_')
+	match digits.find_first_index(|b| b != '0') {
+		Ok(first) => {
+			bits = (digits.len() - first - 1).to_u128() * (if (radix == 16) 4 else 1)
+			bits * 30102 // 100000 + (if (neg) 2 else 1) > max.to_u128()
+		}
+		Err(_) => False
+	}
 }
 
 ## Where the number literal at `start` ends, and its radix (10, 16 or 2):
@@ -893,10 +980,12 @@ exponent_larger = |literal, max| match literal.find_first_index(|b| b == 'e' or 
 		var $exp = 0
 		for b in literal.drop_first(i + 1) {
 			if is_digit(b) {
-				$exp = $exp * 10 + (b - '0').to_u64()
-				if $exp > max {
+				digit = (b - '0').to_u64()
+				# Compared before the step, which could overflow for a large `max`.
+				if digit > max or $exp > (max - digit) // 10 {
 					return True
 				}
+				$exp = $exp * 10 + digit
 			}
 		}
 		False
@@ -1038,19 +1127,8 @@ lone_cr = |pos| { code: ErrorCode.lone_carriage_return, reason: "carriage return
 bidi_error : U64 -> Fail
 bidi_error = |pos| { code: ErrorCode.bidi_control, reason: "raw bidirectional control character (write it as an escape, e.g. \\u{202E})", pos }
 
-check_string_length : List(U8), U64, Value.Limits -> Try({}, Fail)
-check_string_length = |decoded, open, limits| {
-	# Count code points: every byte that isn't a UTF-8 continuation byte.
-	chars = decoded.keep_if(|b| b < 0x80 or b >= 0xC0).len()
-	if chars > limits.max_string_length {
-		Err({ code: ErrorCode.string_too_long, reason: "string longer than ${limits.max_string_length.to_str()} characters", pos: open })
-	} else {
-		Ok({})
-	}
-}
-
-parse_basic_string : List(U8), U64, Value.Limits -> Try((Str, U64), Fail)
-parse_basic_string = |src, open, limits| {
+parse_basic_string : List(U8), U64 -> Try((Str, U64), Fail)
+parse_basic_string = |src, open| {
 	var $out = []
 	var $pos = open + 1
 	while at(src, $pos) != '"' {
@@ -1075,7 +1153,6 @@ parse_basic_string = |src, open, limits| {
 			$pos = $pos + 1
 		}
 	}
-	check_string_length($out, open, limits)?
 	Ok((bytes_to_str($out), $pos + 1))
 }
 
@@ -1117,8 +1194,8 @@ read_escape = |src, start| {
 	}
 }
 
-parse_block_string : List(U8), U64, Value.Limits -> Try((Str, U64), Fail)
-parse_block_string = |src, open, limits| {
+parse_block_string : List(U8), U64 -> Try((Str, U64), Fail)
+parse_block_string = |src, open| {
 	var $p = open + 3
 	while at(src, $p) == ' ' or at(src, $p) == '\t' {
 		$p = $p + 1
@@ -1182,7 +1259,6 @@ parse_block_string = |src, open, limits| {
 		$out = if ($first) $out.concat(decoded) else $out.append('\n').concat(decoded)
 		$first = False
 	}
-	check_string_length($out, open, limits)?
 	Ok((bytes_to_str($out), $close + 3))
 }
 
@@ -1211,8 +1287,8 @@ decode_block_line = |src, start, end| {
 # ── byte strings ─────────────────────────────────────────
 
 ## `x"9f86 d081"`: two hex digits per byte, spaces and tabs between bytes.
-parse_bytes_literal : List(U8), U64, Value.Limits -> Try((List(U8), U64), Fail)
-parse_bytes_literal = |src, start, limits| {
+parse_bytes_literal : List(U8), U64 -> Try((List(U8), U64), Fail)
+parse_bytes_literal = |src, start| {
 	open = start + 1
 	var $out = []
 	var $pos = open + 1
@@ -1237,10 +1313,6 @@ parse_bytes_literal = |src, start, limits| {
 		} else {
 			return Err({ code: ErrorCode.bytes_not_hex, reason: "invalid character ${describe(src, $pos)} in byte string (only hex digits, spaces and tabs)", pos: $pos })
 		}
-	}
-	# Same limit as strings, counted over the literal's characters (all ASCII).
-	if $pos - (open + 1) > limits.max_string_length {
-		return Err({ code: ErrorCode.string_too_long, reason: "byte string longer than ${limits.max_string_length.to_str()} characters", pos: start })
 	}
 	Ok(($out, $pos + 1))
 }
@@ -1328,19 +1400,6 @@ starts_at : List(U8), U64, Str -> Bool
 starts_at = |src, pos, prefix| {
 	expected = prefix.to_utf8()
 	src.sublist({ start: pos, len: expected.len() }) == expected
-}
-
-## An identifier key or a tag (`what`) at `start`, within the string limit
-## (spec §7). Identifiers are ASCII: one byte is one character.
-name : List(U8), U64, Str, Value.Limits -> Try((Str, U64), Fail)
-name = |src, start, what, limits| {
-	(word, end) = read_ident(src, start)
-	if end - start > limits.max_string_length {
-		code = if (what == "key") ErrorCode.key_too_long else ErrorCode.tag_too_long
-		Err({ code, reason: "${what} longer than ${limits.max_string_length.to_str()} characters", pos: start })
-	} else {
-		Ok((word, end))
-	}
 }
 
 read_ident : List(U8), U64 -> (Str, U64)
@@ -1492,7 +1551,7 @@ expect Value.parse_all(" #haus 2").map_ok(|vs| vs.len()).map_err(|e| e.reason) =
 
 # Your own limits (`parse_all_with`): each at the limit, and just past it.
 small : Value.Limits
-small = { ..Value.default_limits, max_depth: 3, max_number_length: 8, max_exponent: 99, max_string_length: 4 }
+small = { ..Value.default_limits, max_depth: 3, max_number_length: 8, max_exponent: 99 }
 
 within_small : Str -> Try(U64, Str)
 within_small = |input| Value.parse_all_with(input, small).map_ok(|vs| vs.len()).map_err(|e| "${e.code}: ${e.reason} at ${e.line.to_str()}:${e.column.to_str()}")
@@ -1562,23 +1621,21 @@ expect [0, 1, 2, 3, 12, 1000, 2000, 1000000].map(max_hex_digits) == [0, 0, 0, 1,
 expect Value.parse_all_with("0x${"f".repeat(9)}", { ..small, max_number_length: 12 }).is_ok() and Value.parse_all_with("0x${"f".repeat(10)}", { ..small, max_number_length: 12 }).map_ok(|_| {}).map_err(|e| e.reason) == Err("hex literal with more than 9 hex digits")
 expect within_small("1e99, 1e-99") == Ok(2)
 expect within_small("1e100") == Err("exponent-too-large: exponent larger than 99 at 1:1")
-expect within_small("\"abcd\", \"éééé\", \"a\\u{1F600}cd\", x\"abcd\", x\"ab\"") == Ok(5)
-expect within_small("\"abcde\"") == Err("string-too-long: string longer than 4 characters at 1:1")
-expect within_small("\"\"\"\n  abcde\n  \"\"\"") == Err("string-too-long: string longer than 4 characters at 1:1")
-# A byte string counts the characters between its quotes, spaces too.
-expect within_small("x\"abcdef\"") == Err("string-too-long: byte string longer than 4 characters at 1:1")
-expect within_small("x\"ab cd\"") == Err("string-too-long: byte string longer than 4 characters at 1:1")
 expect Value.parse_with("[[[1]]]", small).is_ok() and Value.parse_with("[[[[1]]]]", small).is_err()
 expect Value.parse_bytes_with("12345678".to_utf8(), small).is_ok() and Value.parse_bytes_with("123456789".to_utf8(), small).is_err()
-# Record keys and tags count against the string limit: an identifier key or a
-# tag where it starts; a quoted key is a string.
-expect within_small("{ abcd: 1 }, { \"abcd\": 1 }, Abcd, Abcd(1), Abcd { a: 1 }") == Ok(5)
-expect within_small("{ abcde: 1 }") == Err("key-too-long: key longer than 4 characters at 1:3")
-expect within_small("{ a: 1, abcde: 1 }") == Err("key-too-long: key longer than 4 characters at 1:9")
-expect within_small("{ \"abcde\": 1 }") == Err("string-too-long: string longer than 4 characters at 1:3")
-expect within_small("[Abcde]") == Err("tag-too-long: tag longer than 4 characters at 1:2")
-expect within_small("[1, Abcde(1)]") == Err("tag-too-long: tag longer than 4 characters at 1:5")
-expect within_small("Abcde { a: 1 }") == Err("tag-too-long: tag longer than 4 characters at 1:1")
+
+# The text limit (spec §7.2) counts every character of a text but a byte order
+# mark, before it is parsed, and before an invalid byte in it.
+five : List(U8) -> Str
+five = |input| match Value.parse_bytes_with(input, { ..Value.default_limits, max_text_length: 5 }) {
+	Ok(values) => "ok ${values.len().to_str()}"
+	Err(e) => "${e.code}: ${e.reason} at ${e.line.to_str()}:${e.column.to_str()}"
+}
+
+expect ["\"éé\" ", "\n1, 2", "\u(FEFF)12345", "// 😀"].map(|text| five(text.to_utf8())) == ["ok 1", "ok 2", "ok 1", "ok 0"]
+expect ["1    2", "[1,,2,3,4]", "#haus 2"].all(|text| five(text.to_utf8()) == "text-too-long: text longer than 5 characters at 1:1")
+expect five("\u(FEFF)123456".to_utf8()) == "text-too-long: text longer than 5 characters at 1:2"
+expect five("12345".to_utf8().append(0xFF)) == "invalid-utf8: invalid UTF-8 at 1:6" and five("123456".to_utf8().append(0xFF)) == "text-too-long: text longer than 5 characters at 1:1"
 # Larger limits than the defaults, up to the supported depth.
 expect Value.parse_all_with("${"[".repeat(300)}${"]".repeat(300)}, 1e7000", { ..Value.default_limits, max_depth: 300, max_exponent: 7000 }).is_ok()
 deepest : Value.Limits
@@ -1647,7 +1704,7 @@ expect Value.first_repeated([]) == Err(NoneRepeated) and Value.first_repeated([(
 expect {
 	n = 100000
 	match Value.parse_all(many_keys(n, "")) {
-		Ok([Rec(fields)]) => fields.len() == n
+		Ok([Rec(fields, _)]) => fields.len() == n
 		_ => Bool.False
 	}
 }
@@ -1678,41 +1735,110 @@ many_keys = |n, more| {
 	"{ ${Str.join_with($parts, ", ")}${more} }"
 }
 
-# `count_nodes` (spec §7, "Values written"): the value and every element,
-# field value and argument, `Tag { … }` two, a shared part each time.
-expect Value.count_nodes(Arr([Num("1"), Rec([("a", Text("x"))]), Tag("A", [Rec([("b", Num("1"))])])]), 7) == Ok(7) and Value.count_nodes(Arr([Arr([]), Arr([])]), 2) == Err(TooManyNodes)
-expect Value.count_nodes(Num("1"), 1) == Ok(1) and Value.count_nodes(Num("1"), 0) == Err(TooManyNodes) and Value.count_nodes(Tag("None", []), 1) == Ok(1)
+# Each value's length is that of its canonical form, and its depth the parser's.
+expect ["1", "-1.50e-7", "\"é\\u{1B}\\n\"", "x\"\"", "x\"0b34\"", "[]", "[1,[2],[]]", "{}", "{a:1,\"B\":{c:[]}}", "None", "Some(1)", "P{x:1,y:[2]}", "P(1,{a:2})", "P{}"].all(
+	|text| match Value.parse(text) {
+		Ok(v) => Value.length(v) == code_points(text.to_utf8())
+		Err(_) => False
+	},
+)
+expect ["1", "None", "[]", "Some(1)", "P{x:1}", "P({a:[]})", "[[{a:P(1,[])}]]"].map(|text| Value.parse(text).map_ok(Value.depth) ?? 99) == [0, 0, 1, 1, 1, 2, 5]
+# What is over a limit isn't built (spec §7.2): the length counts a comma and a line break too.
 expect {
-	# 40 levels that each hold the one below twice: 2^41 − 1 values, stopped at the limit.
-	var $v = Arr([])
+	limits = { ..Value.default_limits, max_text_length: 7, max_depth: 2 }
+	code = |built| built.map_ok(|_| {}).map_err(|e| e.code)
+	one = Num("1")
+	deep = arr_of([arr_of([])])
+	[
+		code(Value.arr_with([one, one], limits)),
+		code(Value.arr_with([one, one, one], limits)),
+		code(Value.text_with("abc", limits)),
+		code(Value.text_with("a\n\n", limits)),
+		code(Value.bytes_with([1], limits)),
+		code(Value.bytes_with([1, 2], limits)),
+		code(Value.num_with("123456", limits)),
+		code(Value.tag_with("Abcdef", [], limits)),
+		code(Value.rec_with([("a", deep)], limits)),
+		code(Value.arr_with([deep], limits)),
+	] == [Ok({}), Err("text-too-long"), Ok({}), Err("text-too-long"), Ok({}), Err("text-too-long"), Err("text-too-long"), Err("text-too-long"), Err("nesting-too-deep"), Err("nesting-too-deep")]
+}
+expect Value.arr_with([], too_deep).map_ok(|_| {}).map_err(|e| e.code) == Err("unsupported-depth")
+# Arrays that each hold the one before twice: the first one over the limit is refused where it is built.
+doubled : U64 -> Try(Value, Value.ValueError)
+doubled = |times| {
+	var $v = Value.arr([])?
 	var $i = 0
-	while $i < 40 {
-		$v = Arr([$v, $v])
+	while $i < times {
+		$v = Value.arr([$v, $v])?
 		$i = $i + 1
 	}
-	Value.count_nodes($v, 100_000) == Err(TooManyNodes)
+	Ok($v)
 }
 
-# `within_bounds` (spec §9.8): `Tag { … }` is two values, and the place of the first one beyond.
-expect Value.within_bounds(Arr([Num("1")]), 256, Value.max_nodes) == Ok({})
-expect Value.within_bounds(Tag("A", [Rec([("b", Num("1"))])]), 1, 3) == Ok({}) and Value.within_bounds(Tag("A", [Rec([("b", Num("1"))])]), 1, 2) == Err({ code: "too-many-nodes", reason: "value has more than 2 nodes", path: "(A).b" })
-expect Value.within_bounds(Arr([Rec([("pt-BR", Arr([]))])]), 2, 9) == Err({ code: "nesting-too-deep", reason: "nesting deeper than 2 levels", path: "[0][\"pt-BR\"]" })
+expect doubled(21).map_ok(Value.length) == Ok(5 * 2097152 - 3) and [22, 100].all(|n| doubled(n).map_ok(|_| {}).map_err(|e| e.code) == Err("text-too-long"))
+# Without a limit the length stops at 2^62, whatever is shared.
+expect {
+	var $v = arr_of([])
+	var $i = 0
+	while $i < 100 {
+		$v = arr_of([$v, $v])
+		$i = $i + 1
+	}
+	Value.length($v) == 0x4000_0000_0000_0000 and Value.depth($v) == 101
+}
+
+# The place of the first container that nests too deep.
+expect Value.nests_within(arr_of([Num("1")]), 1) == Ok({}) and Value.nests_within(arr_of([]), 0).is_err()
+expect match Value.parse("[1, { b: [], \"pt-BR\": A([], [A { c: [] }]) }]") {
+	Ok(v) => [6, 5, 4, 1].map(|n| Value.nests_within(v, n).map_err(|e| e.path)) == [Ok({}), Err("[1][\"pt-BR\"](A)[1][0](A).c"), Err("[1][\"pt-BR\"](A)[1][0]"), Err("[1]")]
+	Err(_) => False
+}
 
 # Values built in code (spec §11): the constructors build only haus values, a
-# number normalized as the parser reads it, without limits.
+# number normalized as the parser reads it, within the number limits.
 expect ["1E+05", "0xFF", "1_000", "-0x0", "1e-0", "19.90", "0b101", "1e+0005", "-1.5E-07"].map(|n| Value.num(n).map_ok(Value.view)) == ["1e5", "255", "1000", "-0", "1e0", "19.90", "5", "1e5", "-1.5e-7"].map(|n| Ok(Num(n)))
 expect ["01", "NaN", "", "1.", " 1", "1 ", "1 // c", "+1", ".5", "-", "0x", "1e", "1e5.5", "abc", "--1", "1,", "1e5x"].all(|n| Value.num(n).map_ok(|_| {}).map_err(|e| e.code) == Err("invalid-number"))
 expect Value.num("01").map_ok(|_| {}) == Err({ code: "invalid-number", reason: "invalid number '01': not a number literal" })
-expect {
-	long = "9".repeat(2000)
-	huge_exponent = "1e99999999999999999999999"
-	Value.num(long).map_ok(Value.view) == Ok(Num(long)) and Value.num(huge_exponent).map_ok(Value.view) == Ok(Num(huge_exponent)) and Value.num("0x${"F".repeat(1200)}").is_ok()
+# The limits are on the normalized literal (spec §7), whatever its spelling.
+num_code : Str -> Str
+num_code = |literal| match Value.num(literal) {
+	Ok(_) => "ok"
+	Err(e) => e.code
 }
+expect ["9".repeat(1000), "-${"9".repeat(999)}", "1${"_0".repeat(999)}", "0x${"0".repeat(5000)}1", "0x${"f".repeat(829)}", "-0b${"1".repeat(3318)}", "1e6144", "1e-6144", "1e${"0".repeat(2000)}5"].all(|n| num_code(n) == "ok")
+expect ["9".repeat(1001), "-${"9".repeat(1000)}", "0x${"f".repeat(831)}", "-0x${"f".repeat(830)}", "0b${"1".repeat(3322)}"].all(|n| num_code(n) == "number-too-long")
+expect ["1e6145", "1e-6145", "1e99999999999999999999999"].all(|n| num_code(n) == "exponent-too-large")
+expect Value.num("9".repeat(1001)).map_ok(|_| {}) == Err({ code: "number-too-long", reason: "number literal longer than 1000 characters" }) and Value.num("1e7000").map_ok(|_| {}) == Err({ code: "exponent-too-large", reason: "exponent larger than 6144" })
+expect Value.num_with("9".repeat(2000), { ..Value.default_limits, max_number_length: 2000 }).is_ok() and Value.num_with("1e99", { ..Value.default_limits, max_exponent: 98 }).map_ok(|_| {}).map_err(|e| e.code) == Err("exponent-too-large")
+# A hex or binary literal far over the limit is refused by its length, before the
+# conversion: that took 16 seconds for 800,000 hex digits, and grows with their square.
+expect [("0x", "f", 1_000_000), ("-0x", "1_f", 300_000), ("0b", "10", 500_000)].all(|(prefix, digits, n)| num_code("${prefix}${digits.repeat(n)}") == "number-too-long")
+# Refused early only if the decimal form is too long: at every length around the limit
+# both ways agree, for the smallest and the largest literal of that length.
+expect {
+	lengths = |radix| if (radix == 16) [1, 2, 7, 8, 9, 10, 11, 12] else [1, 28, 29, 30, 31, 32, 33, 34, 40]
+	limits = { ..Value.default_limits, max_number_length: 10 }
+	[(16, "0x", "f"), (2, "0b", "1")].all(
+		|(radix, prefix, highest)| lengths(radix).all(
+			|n| ["", "-"].all(
+				|sign| ["${sign}${prefix}1${"0".repeat(n - 1)}", "${sign}${prefix}${highest.repeat(n)}"].all(
+					|literal| {
+						b = literal.to_utf8()
+						decimal = number_text(b, 0, b.len(), radix).count_utf8_bytes()
+						Value.num_with(literal, limits).is_ok() == (decimal <= 10) and (decimal > 10 or !radix_too_long(b, radix, 10))
+					},
+				),
+			),
+		),
+	)
+}
+# The largest limits: nothing overflows, and a short hex literal costs nothing.
+expect Value.parse_all_with("0xFF, 1e99999999999999999999999", { ..Value.default_limits, max_number_length: U64.highest, max_exponent: U64.highest }).map_ok(|_| {}).map_err(|e| (e.code, e.column)) == Err(("exponent-too-large", 7))
 expect ["A", "Z9", "Some_thing", "NaN"].all(|t| Value.tag(t, []).map_ok(Value.view) == Ok(Tag(t, [])))
 expect ["lower", "", "_A", "9A", "A-B", "Ä", "A b"].all(|t| Value.tag(t, []).map_ok(|_| {}).map_err(|e| e.code) == Err("invalid-tag"))
 expect Value.tag("lower", []).map_ok(|_| {}) == Err({ code: "invalid-tag", reason: "invalid tag 'lower': a tag is A to Z, then letters, digits and _" })
-expect Value.rec([("a", Value.text("x")), ("b", Value.bool(True)), ("a", Value.arr([]))]).map_ok(|_| {}) == Err({ code: "duplicate-key", reason: "duplicate key 'a'" })
-expect match Value.rec([("b", Value.text("x")), ("a", Value.bytes([0x0B]))]).map_ok(Value.view) {
+expect Value.rec([("a", text_of("x")), ("b", Value.bool(True)), ("a", arr_of([]))]).map_ok(|_| {}) == Err({ code: "duplicate-key", reason: "duplicate key 'a'" })
+expect match Value.rec([("b", text_of("x")), ("a", Bytes([0x0B]))]).map_ok(Value.view) {
 	Ok(Rec([("b", x), ("a", y)])) => Value.to_test_json(x) == "\"x\"" and Value.to_test_json(y) == "{\"bytes\":\"0b\"}"
 	_ => False
 }
@@ -1720,8 +1846,8 @@ expect [Value.bool(True), Value.bool(False)].map(Value.to_test_json) == ["{\"tag
 # A value built in code is the same value parsed.
 expect match (Value.num("0x10"), Value.parse("[Point(16, \"a\"), x\"ff\"]")) {
 	(Ok(n), Ok(parsed)) =>
-		match Value.tag("Point", [n, Value.text("a")]) {
-			Ok(point) => Value.arr([point, Value.bytes([0xFF])]) == parsed
+		match Value.tag("Point", [n, text_of("a")]) {
+			Ok(point) => Value.arr([point, Bytes([0xFF])]).map_ok(|v| v == parsed) == Ok(True)
 			Err(_) => False
 		}
 	_ => False
@@ -1729,7 +1855,7 @@ expect match (Value.num("0x10"), Value.parse("[Point(16, \"a\"), x\"ff\"]")) {
 # `==` is structural: keys in the same order (haus equality is `Encode.equals`), and any depth.
 expect Value.parse("{ a: 1E5, b: [Some(x\"FF\")] }") == Value.parse("{a:1e5,b:[Some(x\"ff\")]}") and Value.parse("{ a: 1, b: 2 }") != Value.parse("{ b: 2, a: 1 }")
 expect Value.parse("[1.0, A(1)]") != Value.parse("[1, A(1)]") and Value.parse("A(1)") != Value.parse("A(1, 2)") and Value.parse("\"a\"") != Value.parse("x\"61\"")
-expect nest_arrays(100_000, Text("a")) == nest_arrays(100_000, Text("a")) and nest_arrays(100_000, Text("a")) != nest_arrays(100_000, Text("b"))
+expect nest_arrays(100_000, text_of("a")) == nest_arrays(100_000, text_of("a")) and nest_arrays(100_000, text_of("a")) != nest_arrays(100_000, text_of("b"))
 
 ## `leaf` in `n` arrays.
 nest_arrays : U64, Value -> Value
@@ -1737,7 +1863,7 @@ nest_arrays = |n, leaf| {
 	var $v = leaf
 	var $i = 0
 	while $i < n {
-		$v = Arr([$v])
+		$v = arr_of([$v])
 		$i = $i + 1
 	}
 	$v

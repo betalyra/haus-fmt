@@ -44,6 +44,9 @@ func ParseAllWith(src []byte, limits Limits) ([]Value, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkTextLength(src, lim.MaxTextLength, true); err != nil {
+		return nil, err
+	}
 	p := newParser(string(src), lim, false)
 	defer p.release()
 	vs, _, err := p.file()
@@ -144,19 +147,44 @@ func position(s string, pos int) (line, col int) {
 
 // invalidUTF8 returns the offset of the first byte of s that isn't part of
 // a valid UTF-8 sequence.
-func invalidUTF8(s string) int {
+func invalidUTF8[T string | []byte](s T) int {
 	for i := 0; i < len(s); {
 		if s[i] < utf8.RuneSelf {
 			i++
 			continue
 		}
-		r, n := utf8.DecodeRuneInString(s[i:])
+		r, n := utf8.DecodeRuneInString(string(s[i:min(i+utf8.UTFMax, len(s))]))
 		if r == utf8.RuneError && n == 1 {
 			return i
 		}
 		i += n
 	}
 	return len(s)
+}
+
+// checkTextLength counts the characters of a text given whole, before it is
+// parsed (spec §7.2): text-too-long at its first character if there are more
+// than limit before the first byte that isn't UTF-8. A byte order mark at the
+// start isn't counted if skipBOM.
+func checkTextLength[T string | []byte](src T, limit int, skipBOM bool) error {
+	if len(src) <= limit {
+		return nil
+	}
+	col := 1
+	if skipBOM && len(src) >= len(bom) && string(src[:len(bom)]) == bom {
+		src, col = src[len(bom):], 2
+	}
+	n := 0
+	for i := range len(src) {
+		if src[i]&0xC0 != 0x80 {
+			n++
+		}
+	}
+	if n <= limit || utf8.RuneCountInString(string(src[:invalidUTF8(src)])) <= limit {
+		return nil
+	}
+	return &Error{Code: CodeTextTooLong, Line: 1, Column: col,
+		Message: fmt.Sprintf("a text of more than %d characters, the text limit", limit)}
 }
 
 const bom = "\uFEFF"
@@ -415,7 +443,7 @@ func (p *parser) value() (Value, *node, error) {
 			return p.blockString()
 		}
 		start := p.pos
-		str, err := p.basicString(CodeStringTooLong)
+		str, err := p.basicString()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -590,16 +618,12 @@ func (p *parser) key() (string, error) {
 	case c >= 'a' && c <= 'z' || c == '_':
 		end := p.identEnd(i)
 		p.pos = end
-		key := s[i:end]
-		if len(key) > p.lim.MaxStringLength {
-			return "", p.fail(i, CodeKeyTooLong, "a key longer than the limit of %d characters", p.lim.MaxStringLength)
-		}
-		return key, nil
+		return s[i:end], nil
 	case c == '"':
 		if strings.HasPrefix(s[i:], `"""`) {
 			return "", p.fail(i, CodeBlockStringKey, `a block string (""") can't be a key`)
 		}
-		return p.basicString(CodeKeyTooLong)
+		return p.basicString()
 	case c >= 'A' && c <= 'Z':
 		word := s[i:p.identEnd(i)]
 		return "", p.fail(i, CodeUppercaseKey,
@@ -696,9 +720,6 @@ func (p *parser) variant() (Value, *node, error) {
 	start := p.pos
 	end := p.identEnd(start)
 	tag := s[start:end]
-	if len(tag) > p.lim.MaxStringLength {
-		return nil, nil, p.fail(start, CodeTagTooLong, "a tag longer than the limit of %d characters", p.lim.MaxStringLength)
-	}
 	j := end
 	for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
 		j++
@@ -739,9 +760,8 @@ func (p *parser) variant() (Value, *node, error) {
 	return v, syn, nil
 }
 
-// basicString parses a "…" string at p.pos and returns its value. code is
-// the error for a string over the length limit.
-func (p *parser) basicString(tooLong ErrorCode) (string, error) {
+// basicString parses a "…" string at p.pos and returns its value.
+func (p *parser) basicString() (string, error) {
 	s := p.src
 	start := p.pos
 	i := start + 1
@@ -761,11 +781,6 @@ func (p *parser) basicString(tooLong ErrorCode) (string, error) {
 				v = string(append(b, s[plain:i]...))
 			}
 			p.pos = i + 1
-			if len(v) > p.lim.MaxStringLength {
-				if n := utf8.RuneCountInString(v); n > p.lim.MaxStringLength {
-					return "", p.fail(start, tooLong, "a string of %d characters, more than the limit of %d", n, p.lim.MaxStringLength)
-				}
-			}
 			return v, nil
 		case '\\':
 			if b == nil {
@@ -955,11 +970,6 @@ func (p *parser) blockString() (Value, *node, error) {
 		}
 	}
 	v := string(b)
-	if len(v) > p.lim.MaxStringLength {
-		if n := utf8.RuneCountInString(v); n > p.lim.MaxStringLength {
-			return nil, nil, p.fail(start, CodeStringTooLong, "a string of %d characters, more than the limit of %d", n, p.lim.MaxStringLength)
-		}
-	}
 	if p.keep {
 		return String{v}, &node{val: String{v}}, nil
 	}
@@ -999,9 +1009,6 @@ func (p *parser) bytes() (Value, *node, error) {
 		}
 	}
 	p.pos = i + 1
-	if n := i - start - 2; n > p.lim.MaxStringLength {
-		return nil, nil, p.fail(start, CodeStringTooLong, "a byte string of %d characters, more than the limit of %d", n, p.lim.MaxStringLength)
-	}
 	v := Bytes{string(b)}
 	if p.keep {
 		return v, &node{val: v, text: s[start:p.pos]}, nil

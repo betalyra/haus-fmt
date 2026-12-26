@@ -49,16 +49,11 @@ export interface Limits {
   readonly maxNumberLength: number
   /** Largest absolute exponent, e.g. 6144 allows `1e6144` but not `1e6145`. */
   readonly maxExponent: number
-  /** Characters in one decoded string, record key or tag (or between the quotes of a byte string). */
-  readonly maxStringLength: number
   /**
-   * Values written for one value built in code (spec §7, "Values written"):
-   * the value and every element, field value and argument, each as often as
-   * it is written. Writers, the canonical form and hashing fail beyond it
-   * with `too-many-nodes`; parsing doesn't use it (a parsed value has fewer
-   * values than its text has characters).
+   * The text limit (spec §7.2): characters of a text given whole, of one value of a stream, and of a value built in
+   * code as its canonical form writes it.
    */
-  readonly maxNodes: number
+  readonly maxTextLength: number
 }
 
 /** The default nesting depth (spec §7). */
@@ -68,8 +63,7 @@ export const DEFAULT_LIMITS: Limits = {
   maxDepth: MAX_DEPTH,
   maxNumberLength: 1000,
   maxExponent: 6144,
-  maxStringLength: 16 * 1024 * 1024,
-  maxNodes: 64 * 1024 * 1024,
+  maxTextLength: 16 * 1024 * 1024,
 }
 
 // What `next` finds: the kind of the value that starts here.
@@ -135,9 +129,54 @@ export const longerThan = (s: string, max: number): boolean => s.length > max &&
 /** Whether a number literal that ends before `c` runs on into it (a letter, digit, `_` or `.`), which makes it invalid. Not past the end (NaN). */
 const continuesNumber = (c: number) => isIdentChar(c) || c === DOT
 
-const HEX = /-?0x([0-9A-Fa-f](?:_?[0-9A-Fa-f])*)/y
-const BIN = /-?0b([01](?:_?[01])*)/y
-const DEC = /-?(?:0|[1-9](?:_?[0-9])*)(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?/y
+/**
+ * Runs of digits and `_`. No group is repeated: a regular expression that
+ * repeats one keeps an entry per digit on the engine's stack, which a long
+ * literal overflows.
+ */
+const HEX_RUN = /[0-9A-Fa-f_]*/y
+const BINARY_RUN = /[01_]*/y
+const DIGIT_RUN = /[0-9_]*/y
+
+/** The end of the digits at `start` (of the kind of `runs`), a `_` allowed between two of them; `start` when there are none. */
+const digitsEnd = (src: string, start: number, runs: RegExp): number => {
+  runs.lastIndex = start
+  runs.test(src)
+  const run = src.slice(start, runs.lastIndex)
+  if (!run.includes("_")) return runs.lastIndex
+  const double = run.indexOf("__")
+  return run.startsWith("_") ? start : double >= 0 ? start + double : run.endsWith("_") ? runs.lastIndex - 1 : runs.lastIndex
+}
+
+/** The bits a hex or binary literal needs at least, leading zeros aside; undefined when `text` isn't exactly one. Converts nothing. */
+export const radixBits = (text: string): number | undefined => {
+  const digits = text.startsWith("-") ? 3 : 2
+  const hex = text.startsWith("0x", digits - 2)
+  if (!hex && !text.startsWith("0b", digits - 2)) return undefined
+  if (text.length === digits || digitsEnd(text, digits, hex ? HEX_RUN : BINARY_RUN) !== text.length) return undefined
+  const significant = text.slice(digits).replaceAll("_", "").replace(/^0+/, "").length
+  // The first digit has at least one.
+  return significant === 0 ? 0 : (significant - 1) * (hex ? 4 : 1) + 1
+}
+
+/**
+ * The end of the decimal literal whose first digit is at `start`, and of its
+ * mantissa (the `e` or `E` of its exponent, if it has one): `start` for both
+ * when no literal is there. A `.` or an `e` without digits after it is no part of it.
+ */
+const decimalEnd = (src: string, start: number): { readonly mantissaEnd: number; readonly end: number } => {
+  const whole = src.charCodeAt(start) === DIGIT_0 ? start + 1 : digitsEnd(src, start, DIGIT_RUN)
+  if (whole === start) return { mantissaEnd: start, end: start }
+  const fraction = src.charCodeAt(whole) === DOT ? digitsEnd(src, whole + 1, DIGIT_RUN) : whole
+  const mantissaEnd = fraction > whole + 1 ? fraction : whole
+  const e = src[mantissaEnd]
+  if (e !== "e" && e !== "E") return { mantissaEnd, end: mantissaEnd }
+  const sign = src[mantissaEnd + 1]
+  const first = sign === "+" || sign === "-" ? mantissaEnd + 2 : mantissaEnd + 1
+  const end = digitsEnd(src, first, DIGIT_RUN)
+  return end > first ? { mantissaEnd, end } : { mantissaEnd, end: mantissaEnd }
+}
+
 const BLANK = /^[ \t]*$/
 /** A run of identifier characters (see `isIdentChar`). */
 const IDENT_RUN = /[0-9A-Za-z_]*/y
@@ -310,7 +349,7 @@ export class Reader {
 
   /** At a tag: its name. Then `payload`. */
   tag(): string {
-    return this.checkWordLength(this.readIdent(), "tag")
+    return this.readIdent()
   }
 
   /**
@@ -392,7 +431,7 @@ export class Reader {
     const src = this.src
     const start = this.pos
     const end = start + name.length
-    if (!src.startsWith(name, start) || isIdentChar(src.charCodeAt(end)) || name.length > this.limits.maxStringLength) return false
+    if (!src.startsWith(name, start) || isIdentChar(src.charCodeAt(end))) return false
     this.keyStart = start
     this.keyEnd = end
     this.pos = end
@@ -469,7 +508,7 @@ export class Reader {
       if (this.src.startsWith('"""', this.pos)) this.fail("block-string-key", "block strings can't be record keys")
       return this.basicString()
     }
-    if (isLowerStart(c)) return this.checkWordLength(this.readIdent(), "key")
+    if (isLowerStart(c)) return this.readIdent()
     if (isUpper(c)) {
       const word = this.readIdent()
       this.fail("uppercase-key", `record keys must start with a lowercase letter or '_'; quote it: "${quoteText(word)}"`, this.pos - word.length, { hint: `Quote the key: "${quoteText(word)}".` })
@@ -586,55 +625,48 @@ export class Reader {
   }
 
   private anyNumber(): string {
+    const src = this.src
     const start = this.pos
     // The literal (a linear scan), then what follows it, then the limits, as
     // the reference does: a literal that runs into a letter is invalid however
     // long it is. Converted only within the limits, so huge ones stay cheap.
-    let radix: "0x" | "0b" | undefined
-    let digits: string | undefined
-    let end = -1
-    for (const [re, r] of [[HEX, "0x"], [BIN, "0b"]] as const) {
-      re.lastIndex = start
-      const m = re.exec(this.src)
-      if (m) {
-        radix = r
-        digits = m[1]!
-        end = re.lastIndex
-        break
-      }
+    const digits = src.charCodeAt(start) === MINUS ? start + 1 : start
+    const radix = src.startsWith("0x", digits) ? "0x" : src.startsWith("0b", digits) ? "0b" : undefined
+    const radixEnd = radix === undefined ? digits : digitsEnd(src, digits + 2, radix === "0x" ? HEX_RUN : BINARY_RUN)
+    if (radix !== undefined && radixEnd > digits + 2) return this.radixNumber(start, digits, radixEnd, radix)
+    const { mantissaEnd, end } = decimalEnd(src, digits)
+    if (end === digits) this.fail("invalid-number", "invalid number", start)
+    this.checkNumberEnd(start, end)
+    this.pos = end
+    const mantissa = src.slice(start, mantissaEnd).replaceAll("_", "")
+    if (mantissaEnd === end) return mantissa
+    const exponent = src.slice(mantissaEnd + 1, end).replaceAll("_", "")
+    if (Math.abs(Number(exponent)) > this.limits.maxExponent) this.fail("exponent-too-large", `exponent larger than ${this.limits.maxExponent}`, start)
+    return `${mantissa}e${normalizeExponent(exponent)}`
+  }
+
+  /** The hex or binary literal from `start` to `end`, its digits after the `0x` or `0b` at `prefix`: in decimal. */
+  private radixNumber(start: number, prefix: number, end: number, radix: "0x" | "0b"): string {
+    this.checkNumberEnd(start, end)
+    const digits = this.src.slice(prefix + 2, end).replaceAll("_", "")
+    if (radix === "0x") {
+      // So that its decimal form fits the number limit too (spec §7). `_` doesn't count; leading zeros do.
+      const max = maxHexDigits(this.limits.maxNumberLength)
+      if (digits.length > max) this.fail("number-too-long", `hex literal with more than ${max} hex digits (the number limit is ${this.limits.maxNumberLength} characters in decimal)`, start)
     }
-    if (radix === undefined) {
-      DEC.lastIndex = start
-      if (!DEC.exec(this.src)) this.fail("invalid-number", "invalid number", start)
-      end = DEC.lastIndex
-    }
+    this.pos = end
+    // The sign is kept, also on zero: `-0x0` is `-0`, as `-0` is (spec §2).
+    return (prefix > start ? "-" : "") + BigInt(radix + digits).toString()
+  }
+
+  /** The number literal from `start` to `end` ends there, and is within the length limit. */
+  private checkNumberEnd(start: number, end: number): void {
     if (continuesNumber(this.src.charCodeAt(end))) {
       let to = end
       while (continuesNumber(this.src.charCodeAt(to))) to++
       this.fail("invalid-number", `invalid number '${quoteText(this.src.slice(start, to))}'`, start)
     }
-    const literal = this.src.slice(start, end)
-    if (literal.length > this.limits.maxNumberLength) {
-      this.fail("number-too-long", `number literal longer than ${this.limits.maxNumberLength} characters`, start)
-    }
-    if (radix === "0x") {
-      // So that its decimal form fits the number limit too (spec §7). `_` doesn't count; leading zeros do.
-      const max = maxHexDigits(this.limits.maxNumberLength)
-      if (digits!.length - (digits!.split("_").length - 1) > max) {
-        this.fail("number-too-long", `hex literal with more than ${max} hex digits (the number limit is ${this.limits.maxNumberLength} characters in decimal)`, start)
-      }
-    }
-    this.pos = end
-    if (radix !== undefined) {
-      const n = BigInt(radix + digits!.replaceAll("_", ""))
-      // The sign is kept, also on zero: `-0x0` is `-0`, as `-0` is (spec §2).
-      return (literal.startsWith("-") ? "-" : "") + n.toString()
-    }
-    const exp = /[eE]([+-]?)([0-9_]+)$/.exec(literal)
-    if (exp && Number(exp[2]!.replaceAll("_", "")) > this.limits.maxExponent) {
-      this.fail("exponent-too-large", `exponent larger than ${this.limits.maxExponent}`, start)
-    }
-    return normalizeExponent(literal.replaceAll("_", "").replace("E", "e"))
+    if (end - start > this.limits.maxNumberLength) this.fail("number-too-long", `number literal longer than ${this.limits.maxNumberLength} characters`, start)
   }
 
   // ── bytes ──────────────────────────────────────────────────
@@ -666,7 +698,6 @@ export class Reader {
       if (lo < 0) this.fail("bytes-odd-digits", "a byte needs two hex digits (an odd number of digits, or a space inside a byte)", this.pos)
       out.push(hi * 16 + lo)
       this.pos += 2
-      if (this.pos - open - 2 > this.limits.maxStringLength) this.fail("string-too-long", `byte string longer than ${this.limits.maxStringLength} characters`, open)
     }
     this.pos++ // "
     return Uint8Array.from(out)
@@ -714,7 +745,7 @@ export class Reader {
     }
     out += this.src.slice(chunk, this.pos)
     this.pos++ // "
-    return this.checkStringLength(out, open)
+    return out
   }
 
   /** At a backslash. Consumes the escape and returns its text. */
@@ -789,24 +820,7 @@ export class Reader {
       else this.fail("block-string-indent", 'line is indented less than the closing """', line.at)
     }
     this.pos = close + 3
-    return this.checkStringLength(out.join("\n"), open)
-  }
-
-  /** The limit counts characters (code points), not UTF-16 units: an emoji is one character, but two units. */
-  private checkStringLength(s: string, open: number): string {
-    if (longerThan(s, this.limits.maxStringLength)) {
-      this.fail("string-too-long", `string longer than ${this.limits.maxStringLength} characters`, open)
-    }
-    return s
-  }
-
-  /**
-   * A record key or tag (spec §7: the string limit counts them too), just read:
-   * the error is at its start. Identifiers are ASCII, so characters are units.
-   */
-  private checkWordLength(word: string, what: "key" | "tag"): string {
-    if (word.length > this.limits.maxStringLength) this.fail(what === "key" ? "key-too-long" : "tag-too-long", `${what} longer than ${this.limits.maxStringLength} characters`, this.pos - word.length)
-    return word
+    return out.join("\n")
   }
 
   /** Process escapes in one block-string line, starting at `at` in the source. */
@@ -956,7 +970,7 @@ export class Reader {
     const found = describe(this.src, this.pos)
     const reason = `${message}, found ${found}`
     if ((c === "(" || c === "{") && this.afterBareTag()) {
-      this.fail("payload-newline", reason, this.pos, { expected: "','", found, hint: `Put the payload on the same line as ${this.bareTag}, or add a comma if they are two values.` })
+      this.fail("payload-newline", reason, this.pos, { expected: "','", found, hint: `Put the payload on the same line as ${quoteText(this.bareTag)}, or add a comma if they are two values.` })
     }
     if (c === "}" || c === "]" || c === ")") {
       this.fail("unexpected-closer", reason, this.pos, { expected: close === undefined ? "','" : `',' or '${close}'`, found })
@@ -980,15 +994,12 @@ export class Reader {
    * where the reader got to (spec §7), not as a RangeError.
    */
   guarded<T>(read: () => T): T {
-    return guardStack(read, (reason) => this.error("nesting-too-deep", reason))
+    return guardStack(read, (reason) => this.error("nesting-too-deep", reason), () => this.depth > 0)
   }
 }
 
-/** The exponent of a decimal literal as its value (§2): `1e+05` is `1e5`, `1e-0` is `1e0`. */
-function normalizeExponent(text: string): string {
-  const at = text.indexOf("e")
-  if (at < 0) return text
-  const negative = text[at + 1] === "-"
-  const digits = text.slice(at + 1).replace(/^[+-]/, "").replace(/^0+(?=.)/, "")
-  return text.slice(0, at + 1) + (negative && digits !== "0" ? "-" : "") + digits
+/** The exponent of a decimal literal (its sign and digits) as its value (§2): `+05` is `5`, `-0` is `0`. */
+const normalizeExponent = (exponent: string): string => {
+  const digits = exponent.replace(/^[+-]/, "").replace(/^0+(?=.)/, "")
+  return exponent.startsWith("-") && digits !== "0" ? `-${digits}` : digits
 }

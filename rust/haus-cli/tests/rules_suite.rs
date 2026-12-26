@@ -153,6 +153,7 @@ fn rules_suite() {
         failures.extend(failure.map(|why| format!("{name}: {why}")));
     }
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), cases.len(), failures.join("\n"));
-    assert_eq!(cases.len(), 20, "the suite's cases");
+    // A lower bound, so that a new shared case needs no change here.
+    assert!(cases.len() >= 20, "only {} cases", cases.len());
     println!("rules suite: {} cases passed", cases.len());
 }

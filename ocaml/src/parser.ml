@@ -1,7 +1,6 @@
 (* The parser of haus text (grammar.ebnf, spec §1–§8). *)
 
 open Cst
-module SSet = Set.Make (String)
 
 type st = {
   s : string;
@@ -11,12 +10,16 @@ type st = {
   mutable col : int;
   lim : Limits.t;
   hex_limit : int;
-  keep : bool;  (** keep comments and line breaks (for the formatter) *)
+  keep : bool;  (** keep comments and line breaks (for the pretty layout) *)
+  spell : bool;  (** keep the spelling of scalars (for the formatter) *)
 }
 
-let make ?(keep = false) ?(line = 1) ?(col = 1) ?(pos = 0) ?stop lim s =
+let make ?(keep = false) ?(spell = false) ?(line = 1) ?(col = 1) ?(pos = 0) ?stop lim s =
   let stop = match stop with Some e -> e | None -> String.length s in
-  { s; pos; stop; line; col; lim; hex_limit = Limits.hex_digits lim; keep }
+  { s; pos; stop; line; col; lim; hex_limit = Limits.hex_digits lim; keep; spell }
+
+(* The spelling of a scalar whose text started at [from]. *)
+let source st from = if st.spell then Source (String.sub st.s from (st.pos - from)) else Generated
 
 let fail_at code line col msg = Error.raise_at code line col msg
 let fail st code msg = fail_at code st.line st.col msg
@@ -59,7 +62,7 @@ let is_ident_char c =
 (* ── whitespace and comments ── *)
 
 let comment_text st p =
-  let raw = String.sub st.s p (st.pos - p) in
+  let raw = if st.keep then String.sub st.s p (st.pos - p) else "" in
   if String.contains raw '\r' then begin
     let b = Buffer.create (String.length raw) in
     String.iteri
@@ -201,43 +204,58 @@ let escape st b line_end =
         Utf8.add b !v
     | _ -> fail_at "invalid-escape" l c "an unknown escape"
 
-let check_length st what code l c count =
-  if count > st.lim.Limits.max_string_length then
-    fail_at code l c (Printf.sprintf "%s longer than %d characters" what st.lim.max_string_length)
+(* Goes past the characters before [stop] that no string looks at closer:
+   those that [Escape.stops] doesn't have. *)
+let plain_run st stop =
+  let from = st.pos in
+  let upto = Escape.run_end Escape.stops st.s from stop in
+  st.pos <- upto;
+  st.col <- st.col + Utf8.count st.s from upto;
+  from
 
-(* A "…" string at its opening quote: its value and its spelling. *)
-let basic_string ?(key = false) st =
-  let l = st.line and c = st.col and p = st.pos in
+(* A character in a [what] that [Escape.stops] has, other than quotes,
+   backslashes and line feeds: refused if it is a control or bidi character. *)
+let checked_char st b what =
+  let x = cp st in
+  if Utf8.is_control x then
+    fail st "control-character" (Printf.sprintf "raw control character U+%04X in %s" x what)
+  else if Utf8.is_bidi x then
+    fail st "bidi-control" (Printf.sprintf "raw bidirectional control U+%04X in %s" x what);
+  Buffer.add_substring b st.s st.pos (Utf8.length_of_lead (Char.code (peek st)));
+  adv st
+
+(* A "…" string at its opening quote. *)
+let basic_string st =
+  let l = st.line and c = st.col in
   adv1 st;
-  let b = Buffer.create 16 in
-  let count = ref 0 in
-  let what, code = if key then ("a key", "key-too-long") else ("a string", "string-too-long") in
-  let rec go () =
-    if eof st then fail_at "unterminated-string" l c "a string with no closing quote"
-    else
-      match peek st with
-      | '"' -> adv1 st
-      | '\\' ->
-          escape st b st.stop;
-          incr count;
-          check_length st what code l c !count;
-          go ()
-      | '\n' -> fail st "string-line-break" "a raw line break in a string: write \\n, or use a block string"
-      | _ ->
-          let x = cp st in
-          if Utf8.is_control x then
-            fail st "control-character" (Printf.sprintf "raw control character U+%04X in a string" x)
-          else if Utf8.is_bidi x then
-            fail st "bidi-control" (Printf.sprintf "raw bidirectional control U+%04X in a string" x);
-          let n = Utf8.length_of_lead (Char.code (peek st)) in
-          Buffer.add_string b (String.sub st.s st.pos n);
-          adv st;
-          incr count;
-          check_length st what code l c !count;
-          go ()
-  in
-  go ();
-  (Buffer.contents b, String.sub st.s p (st.pos - p))
+  let from = plain_run st st.stop in
+  if (not (eof st)) && peek st = '"' then begin
+    adv1 st;
+    String.sub st.s from (st.pos - 1 - from)
+  end
+  else begin
+    let b = Buffer.create (2 * (st.pos - from + 8)) in
+    Buffer.add_substring b st.s from (st.pos - from);
+    let rec go () =
+      if eof st then fail_at "unterminated-string" l c "a string with no closing quote"
+      else
+        match peek st with
+        | '"' -> adv1 st
+        | '\\' ->
+            escape st b st.stop;
+            run ()
+        | '\n' -> fail st "string-line-break" "a raw line break in a string: write \\n, or use a block string"
+        | _ ->
+            checked_char st b "a string";
+            run ()
+    and run () =
+      let from = plain_run st st.stop in
+      Buffer.add_substring b st.s from (st.pos - from);
+      go ()
+    in
+    go ();
+    Buffer.contents b
+  end
 
 let is_triple st = byte_at st (st.pos + 1) = 34 && byte_at st (st.pos + 2) = 34
 
@@ -270,13 +288,12 @@ let block_string st =
   end;
   (* 2. the content lines, [content, line_start) *)
   let b = Buffer.create 64 in
-  let count = ref 0 in
   let first = ref true in
   let ilen = String.length indent in
   while st.pos < line_start do
     let eol = String.index_from st.s st.pos '\n' in
     let line_end = if eol > st.pos && st.s.[eol - 1] = '\r' then eol - 1 else eol in
-    if not !first then (Buffer.add_char b '\n'; incr count);
+    if not !first then Buffer.add_char b '\n';
     first := false;
     let starts = line_end - st.pos >= ilen && String.sub st.s st.pos ilen = indent in
     if starts then for _ = 1 to ilen do adv1 st done
@@ -286,26 +303,18 @@ let block_string st =
       else fail st "block-string-indent" "a block string line indented less than its closing quotes"
     end;
     while st.pos < line_end do
-      (match peek st with
-      | '\\' -> escape st b line_end
-      | '\t' -> Buffer.add_char b '\t'; adv1 st
-      | _ ->
-          let x = cp st in
-          if Utf8.is_control x then
-            fail st "control-character" (Printf.sprintf "raw control character U+%04X in a block string" x)
-          else if Utf8.is_bidi x then
-            fail st "bidi-control" (Printf.sprintf "raw bidirectional control U+%04X in a block string" x);
-          let n = Utf8.length_of_lead (Char.code (peek st)) in
-          Buffer.add_string b (String.sub st.s st.pos n);
-          adv st);
-      incr count;
-      check_length st "a string" "string-too-long" l c !count
+      let from = plain_run st line_end in
+      Buffer.add_substring b st.s from (st.pos - from);
+      if st.pos < line_end then
+        match peek st with
+        | '\\' -> escape st b line_end
+        | ('\t' | '"') as ch -> Buffer.add_char b ch; adv1 st
+        | _ -> checked_char st b "a block string"
     done;
     (* the line break *)
     if line_end < eol then adv1 st;
     adv st
   done;
-  check_length st "a string" "string-too-long" l c !count;
   (* the closing line *)
   while st.pos < close do adv1 st done;
   adv1 st; adv1 st; adv1 st;
@@ -314,13 +323,12 @@ let block_string st =
 (* ── byte strings ── *)
 
 let bytes st =
-  let l = st.line and c = st.col and p = st.pos in
+  let l = st.line and c = st.col in
   adv1 st;
   adv1 st;
   let b = Buffer.create 16 in
-  let count = ref 0 in
   let rec go () =
-    while (not (eof st)) && (peek st = ' ' || peek st = '\t') do adv1 st; incr count done;
+    while (not (eof st)) && (peek st = ' ' || peek st = '\t') do adv1 st done;
     if eof st then fail_at "unterminated-bytes" l c "a byte string with no closing quote"
     else
       match peek st with
@@ -333,15 +341,12 @@ let bytes st =
           else begin
             Buffer.add_char b (Char.chr ((hex_value ch * 16) + hex_value (peek st)));
             adv1 st;
-            count := !count + 2;
-            check_length st "a byte string" "string-too-long" l c !count;
             go ()
           end
       | _ -> fail st "bytes-not-hex" ("a byte string holds " ^ describe st ^ ": only hex digits, spaces and tabs")
   in
   go ();
-  check_length st "a byte string" "string-too-long" l c !count;
-  (Buffer.contents b, String.sub st.s p (st.pos - p))
+  Buffer.contents b
 
 (* ── numbers, words ── *)
 
@@ -360,7 +365,7 @@ let number st =
       st.pos <- lit.stop;
       st.col <- st.col + len;
       (* converted (a hex or binary literal) only now, within its limits *)
-      Scalar (Value.Unsafe.number (Lazy.force lit.normalized), Source (String.sub st.s p len))
+      Scalar (Value.Unsafe.number (Lazy.force lit.normalized), source st p)
 
 let word st =
   let p = st.pos in
@@ -392,11 +397,13 @@ let rec value st depth : node =
         let v = block_string st in
         Scalar (Value.Unsafe.string v, Block)
       else
-        let v, src = basic_string st in
-        Scalar (Value.Unsafe.string v, Source src)
+        let from = st.pos in
+        let v = basic_string st in
+        Scalar (Value.Unsafe.string v, source st from)
   | 'x' when byte_at st (st.pos + 1) = 34 ->
-      let v, src = bytes st in
-      Scalar (Value.Unsafe.bytes v, Source src)
+      let from = st.pos in
+      let v = bytes st in
+      Scalar (Value.Unsafe.bytes v, source st from)
   | '-' | '0' .. '9' -> number st
   | '+' | '.' -> fail st "invalid-number" "a number starts with a digit or '-'"
   | 'A' .. 'Z' -> variant st depth
@@ -443,16 +450,13 @@ and key st seen =
     match peek st with
     | '"' ->
         if is_triple st then fail st "block-string-key" "a block string can't be a record key";
-        fst (basic_string ~key:true st)
-    | 'a' .. 'z' | '_' ->
-        let w = word st in
-        check_length st "a key" "key-too-long" l c (String.length w);
-        w
+        basic_string st
+    | 'a' .. 'z' | '_' -> word st
     | 'A' .. 'Z' -> fail st "uppercase-key" "a key starts with a lowercase letter or '_': quote it, or it's a tag"
     | _ -> fail st "expected-key" ("expected a key, found " ^ describe st)
   in
-  if SSet.mem k !seen then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
-  seen := SSet.add k !seen;
+  if Keys.mem k !seen then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
+  seen := Keys.add k !seen;
   k
 
 and record st depth =
@@ -460,10 +464,7 @@ and record st depth =
   open_level st depth;
   adv1 st;
   let flead = ws st in
-  (* duplicate keys are found with a sorted set, O(n log n) whatever the
-     keys (spec §7: never a hash table whose collisions an attacker can
-     choose, and OCaml's hash has collisions whatever its seed) *)
-  let seen = ref SSet.empty in
+  let seen = ref Keys.empty in
   let rec go acc =
     if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
     else if peek st = '}' then (adv1 st; List.rev acc)
@@ -491,9 +492,7 @@ and record st depth =
   { flead; fields }
 
 and variant st depth =
-  let l = st.line and c = st.col in
   let t = word st in
-  check_length st "a tag" "tag-too-long" l c (String.length t);
   let save_pos = st.pos and save_col = st.col in
   while (not (eof st)) && (peek st = ' ' || peek st = '\t') do adv1 st done;
   if (not (eof st)) && peek st = '(' then begin
@@ -516,7 +515,7 @@ and variant st depth =
 
 (* The start of a file: a byte order mark, and the version directive (spec §10). *)
 let start ?(bom = true) st =
-  if bom && byte_at st st.pos = 0xEF && byte_at st (st.pos + 1) = 0xBB && byte_at st (st.pos + 2) = 0xBF then begin
+  if bom && Utf8.has_bom st.s st.pos st.stop then begin
     st.pos <- st.pos + 3;
     st.col <- st.col + 1
   end;
@@ -536,17 +535,31 @@ let item st =
     else after_value st v
   end
 
-let check_utf8 s =
-  match Utf8.first_invalid s with
-  | None -> ()
-  | Some i ->
-      let l, c = Utf8.position s i in
-      fail_at "invalid-utf8" l c "the input is not valid UTF-8"
+let invalid_utf8 s i =
+  let l, c = Utf8.position s i in
+  fail_at "invalid-utf8" l c "the input is not valid UTF-8"
 
-(* The whole text as a file: its syntax tree. *)
-let document ?(limits = Limits.default) ?(keep = true) (s : string) : items =
-  check_utf8 s;
-  let st = make ~keep limits s in
+let check_utf8 s = Option.iter (invalid_utf8 s) (Utf8.first_invalid s)
+
+let too_long line column (limits : Limits.t) what =
+  fail_at "text-too-long" line column (Printf.sprintf "%s of more than %d characters, the text limit" what limits.max_text_length)
+
+(* Checks a text given whole before it is parsed (spec §4, §7.2): its
+   characters up to the first byte that isn't UTF-8 are counted, without a
+   byte order mark, and then that byte is an error. *)
+let check_text (limits : Limits.t) s =
+  let bad = Utf8.first_invalid s in
+  let upto = Option.value bad ~default:(String.length s) in
+  let from = if Utf8.has_bom s 0 upto then 3 else 0 in
+  if upto - from > limits.max_text_length && Utf8.count s from upto > limits.max_text_length then
+    too_long 1 (if from > 0 then 2 else 1) limits "a text";
+  Option.iter (invalid_utf8 s) bad
+
+(* The whole text as a file: its syntax tree. [checked]: the caller has
+   checked its length and its bytes. *)
+let document ?(limits = Limits.default) ?(keep = true) ?(spell = true) ?(checked = false) (s : string) : items =
+  if not checked then check_text limits s;
+  let st = make ~keep ~spell limits s in
   start st;
   let lead = ws st in
   let rec go acc =
@@ -567,7 +580,7 @@ let document ?(limits = Limits.default) ?(keep = true) (s : string) : items =
   { lead; items }
 
 (* Every value of the text (as `parseAll`). *)
-let parse_all ?limits s = List.map (fun (n, _) -> Cst.value n) (document ?limits ~keep:false s).items
+let parse_all ?limits s = List.map (fun (n, _) -> Cst.value n) (document ?limits ~keep:false ~spell:false s).items
 
 (* The one value of a single document (as `parse`, spec §6). *)
 let parse ?limits s =

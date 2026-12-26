@@ -7,6 +7,7 @@ import haus.Int
 import Attributes
 import AttributesBare
 import Builtins
+import Compiled
 import Numbers
 import Records
 import Spreads
@@ -16,6 +17,7 @@ import Variants
 import StreamTyped
 import "../../test-suite/schema/attributes.cases.haus" as attributes_cases : Str
 import "../../test-suite/schema/builtins.cases.haus" as builtins_cases : Str
+import "../../test-suite/schema/compiled.cases.haus" as compiled_cases : Str
 import "../../test-suite/schema/numbers.cases.haus" as numbers_cases : Str
 import "../../test-suite/schema/records.cases.haus" as records_cases : Str
 import "../../test-suite/schema/spreads.cases.haus" as spreads_cases : Str
@@ -26,20 +28,31 @@ import "../../test-suite/stream/typed.cases.haus" as typed_cases : Str
 
 SchemaTest := [].{
 
-	## The result of decoding a value with a type of a schema, encoded again.
-	Codec : [Decoded(Try(Value, Decode.Error)), NoType]
+	## The result of decoding a value with a type of a schema, encoded again:
+	## revealing its secrets (spec §15, "Encoding a secret"), and not.
+	Codec : [Decoded(Try(Encodings, Decode.Error)), NoType]
 
-	## How many cases a cases file has.
-	count : Str -> U64
-	count = |cases| match Value.parse_all(cases) {
-		Ok(values) => values.len()
-		Err(_) => 0
+	Encodings : { revealed : Value, refusing : Try(Value, Encode.Error) }
+
+	## A cases file has at least `known` cases, and those after them pass `check`.
+	check_after : Str, U64, (Str, Value -> Codec) -> Bool
+	check_after = |cases, known, codec| {
+		n = Value.parse_all(cases).map_ok(|values| values.len()) ?? 0
+		var $ok = known > 0 and n >= known
+		var $i = known
+		while $i < n {
+			$ok = check(cases, $i, codec) and $ok
+			$i = $i + 1
+		}
+		$ok
 	}
 
 	## Case `i` of a cases file (see test-suite/schema/numbers.cases.haus):
-	## `Ok { type, input, output? }` decodes `input` with `type`, and encoding
-	## the result gives the canonical form of `output` (or of `input`), which
-	## the writer takes; `Err { type, input, code, path }` doesn't decode, and
+	## `Ok { type, input, output?, secrets? }` decodes `input` with `type`, and
+	## encoding the result, its secrets revealed, gives the canonical form of
+	## `output` (or of `input`), which the writer takes; without revealing them
+	## it fails at one of `secrets`, or gives the same if there are none;
+	## `Err { type, input, code, path }` doesn't decode, and
 	## fails with the error code `code` (spec §17) at the place `path`
 	## (spec §15, as `ErrorCode.place` writes it), compared as text.
 	check : Str, U64, (Str, Value -> Codec) -> Bool
@@ -50,9 +63,8 @@ SchemaTest := [].{
 					(Ok(ty), Ok(input)) => {
 						want = field(fields, "output") ?? input
 						match codec(ty, input) {
-							# The writer takes it too (it checks what it writes).
-							Decoded(Ok(got)) if Encode.equals(got, want) == Ok(True) => Encode.to_str(got).map_ok(|_| {}).map_err(|e| "can't be written: ${Encode.message(e)}")
-							Decoded(Ok(got)) => Err("wrote ${form(got)}, expected ${form(want)}")
+							Decoded(Ok(got)) if Encode.equals(got.revealed, want) => secrets_refused(got, fields)
+							Decoded(Ok(got)) => Err("wrote ${form(got.revealed)}, expected ${form(want)}")
 							Decoded(Err(e)) => Err("didn't decode: ${Decode.message(e)}")
 							NoType => Err("the schema has no type ${ty}")
 						}
@@ -63,7 +75,7 @@ SchemaTest := [].{
 					(Ok(ty), Ok(input), Ok(code), Ok(path)) => match codec(ty, input) {
 						Decoded(Err(e)) if e.code == code and ErrorCode.place(e.path) == path => Ok({})
 						Decoded(Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected ${code} at ${path}: ${Decode.message(e)}")
-						Decoded(Ok(got)) => Err("decoded, and wrote ${form(got)}")
+						Decoded(Ok(got)) => Err("decoded, and wrote ${form(got.revealed)}")
 						NoType => Err("the schema has no type ${ty}")
 					}
 					_ => Err("a case without a type, an input, a code or a path")
@@ -116,10 +128,389 @@ SchemaTest := [].{
 		"Span" => Decoded(encoded(Builtins.decode_span(v), Builtins.encode_span))
 		"Payload" => Decoded(encoded(Builtins.decode_payload(v), Builtins.encode_payload))
 		"Key" => Decoded(encoded(Builtins.decode_key(v), Builtins.encode_key))
+		"MaybeKey" => Decoded(encoded(Builtins.decode_maybe_key(v), Builtins.encode_maybe_key))
+		"Keys" => Decoded(encoded(Builtins.decode_keys(v), Builtins.encode_keys))
+		"KeyMap" => Decoded(encoded(Builtins.decode_key_map(v), Builtins.encode_key_map))
+		"KeyResult" => Decoded(encoded(Builtins.decode_key_result(v), Builtins.encode_key_result))
+		"Login" => Decoded(encoded(Builtins.decode_login(v), Builtins.encode_login))
+		"Session" => Decoded(encoded(Builtins.decode_session(v), Builtins.encode_session))
 		"Config" => Decoded(encoded(Builtins.decode_config(v), Builtins.encode_config))
 		"Vault" => Decoded(encoded(Builtins.decode_vault(v), Builtins.encode_vault))
 		"Id" => Decoded(encoded(Builtins.decode_id(v), Builtins.encode_id))
 		"SecretId" => Decoded(encoded(Builtins.decode_secret_id(v), Builtins.encode_secret_id))
+		_ => NoType
+	}
+
+	## Decode a value with a type of compiled.schema.haus, and encode the result.
+	compiled : Str, Value -> Codec
+	compiled = |ty, v| match ty {
+		"Deep" => Decoded(encoded(Compiled.decode_deep(v), Compiled.encode_deep))
+		"S1" => Decoded(encoded(Compiled.decode_s1(v), Compiled.encode_s1))
+		"S2" => Decoded(encoded(Compiled.decode_s2(v), Compiled.encode_s2))
+		"S3" => Decoded(encoded(Compiled.decode_s3(v), Compiled.encode_s3))
+		"S4" => Decoded(encoded(Compiled.decode_s4(v), Compiled.encode_s4))
+		"Written" => Decoded(encoded(Compiled.decode_written(v), Compiled.encode_written))
+		"ApiKey" => Decoded(encoded(Compiled.decode_api_key(v), Compiled.encode_api_key))
+		"Login" => Decoded(encoded(Compiled.decode_login(v), Compiled.encode_login))
+		"Field" => Decoded(encoded(Compiled.decode_field(v), Compiled.encode_field))
+		"Element" => Decoded(encoded(Compiled.decode_element(v), Compiled.encode_element))
+		"Payload" => Decoded(encoded(Compiled.decode_payload(v), Compiled.encode_payload))
+		"Fields" => Decoded(encoded(Compiled.decode_fields(v), Compiled.encode_fields))
+		"A0" => Decoded(encoded(Compiled.decode_a0(v), Compiled.encode_a0))
+		"A1" => Decoded(encoded(Compiled.decode_a1(v), Compiled.encode_a1))
+		"A2" => Decoded(encoded(Compiled.decode_a2(v), Compiled.encode_a2))
+		"A3" => Decoded(encoded(Compiled.decode_a3(v), Compiled.encode_a3))
+		"A4" => Decoded(encoded(Compiled.decode_a4(v), Compiled.encode_a4))
+		"A5" => Decoded(encoded(Compiled.decode_a5(v), Compiled.encode_a5))
+		"A6" => Decoded(encoded(Compiled.decode_a6(v), Compiled.encode_a6))
+		"A7" => Decoded(encoded(Compiled.decode_a7(v), Compiled.encode_a7))
+		"A8" => Decoded(encoded(Compiled.decode_a8(v), Compiled.encode_a8))
+		"A9" => Decoded(encoded(Compiled.decode_a9(v), Compiled.encode_a9))
+		"A10" => Decoded(encoded(Compiled.decode_a10(v), Compiled.encode_a10))
+		"A11" => Decoded(encoded(Compiled.decode_a11(v), Compiled.encode_a11))
+		"A12" => Decoded(encoded(Compiled.decode_a12(v), Compiled.encode_a12))
+		"A13" => Decoded(encoded(Compiled.decode_a13(v), Compiled.encode_a13))
+		"A14" => Decoded(encoded(Compiled.decode_a14(v), Compiled.encode_a14))
+		"A15" => Decoded(encoded(Compiled.decode_a15(v), Compiled.encode_a15))
+		"A16" => Decoded(encoded(Compiled.decode_a16(v), Compiled.encode_a16))
+		"A17" => Decoded(encoded(Compiled.decode_a17(v), Compiled.encode_a17))
+		"A18" => Decoded(encoded(Compiled.decode_a18(v), Compiled.encode_a18))
+		"A19" => Decoded(encoded(Compiled.decode_a19(v), Compiled.encode_a19))
+		"A20" => Decoded(encoded(Compiled.decode_a20(v), Compiled.encode_a20))
+		"A21" => Decoded(encoded(Compiled.decode_a21(v), Compiled.encode_a21))
+		"A22" => Decoded(encoded(Compiled.decode_a22(v), Compiled.encode_a22))
+		"A23" => Decoded(encoded(Compiled.decode_a23(v), Compiled.encode_a23))
+		"A24" => Decoded(encoded(Compiled.decode_a24(v), Compiled.encode_a24))
+		"A25" => Decoded(encoded(Compiled.decode_a25(v), Compiled.encode_a25))
+		"A26" => Decoded(encoded(Compiled.decode_a26(v), Compiled.encode_a26))
+		"A27" => Decoded(encoded(Compiled.decode_a27(v), Compiled.encode_a27))
+		"A28" => Decoded(encoded(Compiled.decode_a28(v), Compiled.encode_a28))
+		"A29" => Decoded(encoded(Compiled.decode_a29(v), Compiled.encode_a29))
+		"A30" => Decoded(encoded(Compiled.decode_a30(v), Compiled.encode_a30))
+		"A31" => Decoded(encoded(Compiled.decode_a31(v), Compiled.encode_a31))
+		"A32" => Decoded(encoded(Compiled.decode_a32(v), Compiled.encode_a32))
+		"A33" => Decoded(encoded(Compiled.decode_a33(v), Compiled.encode_a33))
+		"A34" => Decoded(encoded(Compiled.decode_a34(v), Compiled.encode_a34))
+		"A35" => Decoded(encoded(Compiled.decode_a35(v), Compiled.encode_a35))
+		"A36" => Decoded(encoded(Compiled.decode_a36(v), Compiled.encode_a36))
+		"A37" => Decoded(encoded(Compiled.decode_a37(v), Compiled.encode_a37))
+		"A38" => Decoded(encoded(Compiled.decode_a38(v), Compiled.encode_a38))
+		"A39" => Decoded(encoded(Compiled.decode_a39(v), Compiled.encode_a39))
+		"A40" => Decoded(encoded(Compiled.decode_a40(v), Compiled.encode_a40))
+		"A41" => Decoded(encoded(Compiled.decode_a41(v), Compiled.encode_a41))
+		"A42" => Decoded(encoded(Compiled.decode_a42(v), Compiled.encode_a42))
+		"A43" => Decoded(encoded(Compiled.decode_a43(v), Compiled.encode_a43))
+		"A44" => Decoded(encoded(Compiled.decode_a44(v), Compiled.encode_a44))
+		"A45" => Decoded(encoded(Compiled.decode_a45(v), Compiled.encode_a45))
+		"A46" => Decoded(encoded(Compiled.decode_a46(v), Compiled.encode_a46))
+		"A47" => Decoded(encoded(Compiled.decode_a47(v), Compiled.encode_a47))
+		"A48" => Decoded(encoded(Compiled.decode_a48(v), Compiled.encode_a48))
+		"A49" => Decoded(encoded(Compiled.decode_a49(v), Compiled.encode_a49))
+		"A50" => Decoded(encoded(Compiled.decode_a50(v), Compiled.encode_a50))
+		"A51" => Decoded(encoded(Compiled.decode_a51(v), Compiled.encode_a51))
+		"A52" => Decoded(encoded(Compiled.decode_a52(v), Compiled.encode_a52))
+		"A53" => Decoded(encoded(Compiled.decode_a53(v), Compiled.encode_a53))
+		"A54" => Decoded(encoded(Compiled.decode_a54(v), Compiled.encode_a54))
+		"A55" => Decoded(encoded(Compiled.decode_a55(v), Compiled.encode_a55))
+		"A56" => Decoded(encoded(Compiled.decode_a56(v), Compiled.encode_a56))
+		"A57" => Decoded(encoded(Compiled.decode_a57(v), Compiled.encode_a57))
+		"A58" => Decoded(encoded(Compiled.decode_a58(v), Compiled.encode_a58))
+		"A59" => Decoded(encoded(Compiled.decode_a59(v), Compiled.encode_a59))
+		"A60" => Decoded(encoded(Compiled.decode_a60(v), Compiled.encode_a60))
+		"A61" => Decoded(encoded(Compiled.decode_a61(v), Compiled.encode_a61))
+		"A62" => Decoded(encoded(Compiled.decode_a62(v), Compiled.encode_a62))
+		"A63" => Decoded(encoded(Compiled.decode_a63(v), Compiled.encode_a63))
+		"A64" => Decoded(encoded(Compiled.decode_a64(v), Compiled.encode_a64))
+		"A65" => Decoded(encoded(Compiled.decode_a65(v), Compiled.encode_a65))
+		"A66" => Decoded(encoded(Compiled.decode_a66(v), Compiled.encode_a66))
+		"A67" => Decoded(encoded(Compiled.decode_a67(v), Compiled.encode_a67))
+		"A68" => Decoded(encoded(Compiled.decode_a68(v), Compiled.encode_a68))
+		"A69" => Decoded(encoded(Compiled.decode_a69(v), Compiled.encode_a69))
+		"A70" => Decoded(encoded(Compiled.decode_a70(v), Compiled.encode_a70))
+		"A71" => Decoded(encoded(Compiled.decode_a71(v), Compiled.encode_a71))
+		"A72" => Decoded(encoded(Compiled.decode_a72(v), Compiled.encode_a72))
+		"A73" => Decoded(encoded(Compiled.decode_a73(v), Compiled.encode_a73))
+		"A74" => Decoded(encoded(Compiled.decode_a74(v), Compiled.encode_a74))
+		"A75" => Decoded(encoded(Compiled.decode_a75(v), Compiled.encode_a75))
+		"A76" => Decoded(encoded(Compiled.decode_a76(v), Compiled.encode_a76))
+		"A77" => Decoded(encoded(Compiled.decode_a77(v), Compiled.encode_a77))
+		"A78" => Decoded(encoded(Compiled.decode_a78(v), Compiled.encode_a78))
+		"A79" => Decoded(encoded(Compiled.decode_a79(v), Compiled.encode_a79))
+		"A80" => Decoded(encoded(Compiled.decode_a80(v), Compiled.encode_a80))
+		"A81" => Decoded(encoded(Compiled.decode_a81(v), Compiled.encode_a81))
+		"A82" => Decoded(encoded(Compiled.decode_a82(v), Compiled.encode_a82))
+		"A83" => Decoded(encoded(Compiled.decode_a83(v), Compiled.encode_a83))
+		"A84" => Decoded(encoded(Compiled.decode_a84(v), Compiled.encode_a84))
+		"A85" => Decoded(encoded(Compiled.decode_a85(v), Compiled.encode_a85))
+		"A86" => Decoded(encoded(Compiled.decode_a86(v), Compiled.encode_a86))
+		"A87" => Decoded(encoded(Compiled.decode_a87(v), Compiled.encode_a87))
+		"A88" => Decoded(encoded(Compiled.decode_a88(v), Compiled.encode_a88))
+		"A89" => Decoded(encoded(Compiled.decode_a89(v), Compiled.encode_a89))
+		"A90" => Decoded(encoded(Compiled.decode_a90(v), Compiled.encode_a90))
+		"A91" => Decoded(encoded(Compiled.decode_a91(v), Compiled.encode_a91))
+		"A92" => Decoded(encoded(Compiled.decode_a92(v), Compiled.encode_a92))
+		"A93" => Decoded(encoded(Compiled.decode_a93(v), Compiled.encode_a93))
+		"A94" => Decoded(encoded(Compiled.decode_a94(v), Compiled.encode_a94))
+		"A95" => Decoded(encoded(Compiled.decode_a95(v), Compiled.encode_a95))
+		"A96" => Decoded(encoded(Compiled.decode_a96(v), Compiled.encode_a96))
+		"A97" => Decoded(encoded(Compiled.decode_a97(v), Compiled.encode_a97))
+		"A98" => Decoded(encoded(Compiled.decode_a98(v), Compiled.encode_a98))
+		"A99" => Decoded(encoded(Compiled.decode_a99(v), Compiled.encode_a99))
+		"A100" => Decoded(encoded(Compiled.decode_a100(v), Compiled.encode_a100))
+		"A101" => Decoded(encoded(Compiled.decode_a101(v), Compiled.encode_a101))
+		"A102" => Decoded(encoded(Compiled.decode_a102(v), Compiled.encode_a102))
+		"A103" => Decoded(encoded(Compiled.decode_a103(v), Compiled.encode_a103))
+		"A104" => Decoded(encoded(Compiled.decode_a104(v), Compiled.encode_a104))
+		"A105" => Decoded(encoded(Compiled.decode_a105(v), Compiled.encode_a105))
+		"A106" => Decoded(encoded(Compiled.decode_a106(v), Compiled.encode_a106))
+		"A107" => Decoded(encoded(Compiled.decode_a107(v), Compiled.encode_a107))
+		"A108" => Decoded(encoded(Compiled.decode_a108(v), Compiled.encode_a108))
+		"A109" => Decoded(encoded(Compiled.decode_a109(v), Compiled.encode_a109))
+		"A110" => Decoded(encoded(Compiled.decode_a110(v), Compiled.encode_a110))
+		"A111" => Decoded(encoded(Compiled.decode_a111(v), Compiled.encode_a111))
+		"A112" => Decoded(encoded(Compiled.decode_a112(v), Compiled.encode_a112))
+		"A113" => Decoded(encoded(Compiled.decode_a113(v), Compiled.encode_a113))
+		"A114" => Decoded(encoded(Compiled.decode_a114(v), Compiled.encode_a114))
+		"A115" => Decoded(encoded(Compiled.decode_a115(v), Compiled.encode_a115))
+		"A116" => Decoded(encoded(Compiled.decode_a116(v), Compiled.encode_a116))
+		"A117" => Decoded(encoded(Compiled.decode_a117(v), Compiled.encode_a117))
+		"A118" => Decoded(encoded(Compiled.decode_a118(v), Compiled.encode_a118))
+		"A119" => Decoded(encoded(Compiled.decode_a119(v), Compiled.encode_a119))
+		"A120" => Decoded(encoded(Compiled.decode_a120(v), Compiled.encode_a120))
+		"A121" => Decoded(encoded(Compiled.decode_a121(v), Compiled.encode_a121))
+		"A122" => Decoded(encoded(Compiled.decode_a122(v), Compiled.encode_a122))
+		"A123" => Decoded(encoded(Compiled.decode_a123(v), Compiled.encode_a123))
+		"A124" => Decoded(encoded(Compiled.decode_a124(v), Compiled.encode_a124))
+		"A125" => Decoded(encoded(Compiled.decode_a125(v), Compiled.encode_a125))
+		"A126" => Decoded(encoded(Compiled.decode_a126(v), Compiled.encode_a126))
+		"A127" => Decoded(encoded(Compiled.decode_a127(v), Compiled.encode_a127))
+		"A128" => Decoded(encoded(Compiled.decode_a128(v), Compiled.encode_a128))
+		"A129" => Decoded(encoded(Compiled.decode_a129(v), Compiled.encode_a129))
+		"A130" => Decoded(encoded(Compiled.decode_a130(v), Compiled.encode_a130))
+		"A131" => Decoded(encoded(Compiled.decode_a131(v), Compiled.encode_a131))
+		"A132" => Decoded(encoded(Compiled.decode_a132(v), Compiled.encode_a132))
+		"A133" => Decoded(encoded(Compiled.decode_a133(v), Compiled.encode_a133))
+		"A134" => Decoded(encoded(Compiled.decode_a134(v), Compiled.encode_a134))
+		"A135" => Decoded(encoded(Compiled.decode_a135(v), Compiled.encode_a135))
+		"A136" => Decoded(encoded(Compiled.decode_a136(v), Compiled.encode_a136))
+		"A137" => Decoded(encoded(Compiled.decode_a137(v), Compiled.encode_a137))
+		"A138" => Decoded(encoded(Compiled.decode_a138(v), Compiled.encode_a138))
+		"A139" => Decoded(encoded(Compiled.decode_a139(v), Compiled.encode_a139))
+		"A140" => Decoded(encoded(Compiled.decode_a140(v), Compiled.encode_a140))
+		"A141" => Decoded(encoded(Compiled.decode_a141(v), Compiled.encode_a141))
+		"A142" => Decoded(encoded(Compiled.decode_a142(v), Compiled.encode_a142))
+		"A143" => Decoded(encoded(Compiled.decode_a143(v), Compiled.encode_a143))
+		"A144" => Decoded(encoded(Compiled.decode_a144(v), Compiled.encode_a144))
+		"A145" => Decoded(encoded(Compiled.decode_a145(v), Compiled.encode_a145))
+		"A146" => Decoded(encoded(Compiled.decode_a146(v), Compiled.encode_a146))
+		"A147" => Decoded(encoded(Compiled.decode_a147(v), Compiled.encode_a147))
+		"A148" => Decoded(encoded(Compiled.decode_a148(v), Compiled.encode_a148))
+		"A149" => Decoded(encoded(Compiled.decode_a149(v), Compiled.encode_a149))
+		"A150" => Decoded(encoded(Compiled.decode_a150(v), Compiled.encode_a150))
+		"A151" => Decoded(encoded(Compiled.decode_a151(v), Compiled.encode_a151))
+		"A152" => Decoded(encoded(Compiled.decode_a152(v), Compiled.encode_a152))
+		"A153" => Decoded(encoded(Compiled.decode_a153(v), Compiled.encode_a153))
+		"A154" => Decoded(encoded(Compiled.decode_a154(v), Compiled.encode_a154))
+		"A155" => Decoded(encoded(Compiled.decode_a155(v), Compiled.encode_a155))
+		"A156" => Decoded(encoded(Compiled.decode_a156(v), Compiled.encode_a156))
+		"A157" => Decoded(encoded(Compiled.decode_a157(v), Compiled.encode_a157))
+		"A158" => Decoded(encoded(Compiled.decode_a158(v), Compiled.encode_a158))
+		"A159" => Decoded(encoded(Compiled.decode_a159(v), Compiled.encode_a159))
+		"A160" => Decoded(encoded(Compiled.decode_a160(v), Compiled.encode_a160))
+		"A161" => Decoded(encoded(Compiled.decode_a161(v), Compiled.encode_a161))
+		"A162" => Decoded(encoded(Compiled.decode_a162(v), Compiled.encode_a162))
+		"A163" => Decoded(encoded(Compiled.decode_a163(v), Compiled.encode_a163))
+		"A164" => Decoded(encoded(Compiled.decode_a164(v), Compiled.encode_a164))
+		"A165" => Decoded(encoded(Compiled.decode_a165(v), Compiled.encode_a165))
+		"A166" => Decoded(encoded(Compiled.decode_a166(v), Compiled.encode_a166))
+		"A167" => Decoded(encoded(Compiled.decode_a167(v), Compiled.encode_a167))
+		"A168" => Decoded(encoded(Compiled.decode_a168(v), Compiled.encode_a168))
+		"A169" => Decoded(encoded(Compiled.decode_a169(v), Compiled.encode_a169))
+		"A170" => Decoded(encoded(Compiled.decode_a170(v), Compiled.encode_a170))
+		"A171" => Decoded(encoded(Compiled.decode_a171(v), Compiled.encode_a171))
+		"A172" => Decoded(encoded(Compiled.decode_a172(v), Compiled.encode_a172))
+		"A173" => Decoded(encoded(Compiled.decode_a173(v), Compiled.encode_a173))
+		"A174" => Decoded(encoded(Compiled.decode_a174(v), Compiled.encode_a174))
+		"A175" => Decoded(encoded(Compiled.decode_a175(v), Compiled.encode_a175))
+		"A176" => Decoded(encoded(Compiled.decode_a176(v), Compiled.encode_a176))
+		"A177" => Decoded(encoded(Compiled.decode_a177(v), Compiled.encode_a177))
+		"A178" => Decoded(encoded(Compiled.decode_a178(v), Compiled.encode_a178))
+		"A179" => Decoded(encoded(Compiled.decode_a179(v), Compiled.encode_a179))
+		"A180" => Decoded(encoded(Compiled.decode_a180(v), Compiled.encode_a180))
+		"A181" => Decoded(encoded(Compiled.decode_a181(v), Compiled.encode_a181))
+		"A182" => Decoded(encoded(Compiled.decode_a182(v), Compiled.encode_a182))
+		"A183" => Decoded(encoded(Compiled.decode_a183(v), Compiled.encode_a183))
+		"A184" => Decoded(encoded(Compiled.decode_a184(v), Compiled.encode_a184))
+		"A185" => Decoded(encoded(Compiled.decode_a185(v), Compiled.encode_a185))
+		"A186" => Decoded(encoded(Compiled.decode_a186(v), Compiled.encode_a186))
+		"A187" => Decoded(encoded(Compiled.decode_a187(v), Compiled.encode_a187))
+		"A188" => Decoded(encoded(Compiled.decode_a188(v), Compiled.encode_a188))
+		"A189" => Decoded(encoded(Compiled.decode_a189(v), Compiled.encode_a189))
+		"A190" => Decoded(encoded(Compiled.decode_a190(v), Compiled.encode_a190))
+		"A191" => Decoded(encoded(Compiled.decode_a191(v), Compiled.encode_a191))
+		"A192" => Decoded(encoded(Compiled.decode_a192(v), Compiled.encode_a192))
+		"A193" => Decoded(encoded(Compiled.decode_a193(v), Compiled.encode_a193))
+		"A194" => Decoded(encoded(Compiled.decode_a194(v), Compiled.encode_a194))
+		"A195" => Decoded(encoded(Compiled.decode_a195(v), Compiled.encode_a195))
+		"A196" => Decoded(encoded(Compiled.decode_a196(v), Compiled.encode_a196))
+		"A197" => Decoded(encoded(Compiled.decode_a197(v), Compiled.encode_a197))
+		"A198" => Decoded(encoded(Compiled.decode_a198(v), Compiled.encode_a198))
+		"A199" => Decoded(encoded(Compiled.decode_a199(v), Compiled.encode_a199))
+		"A200" => Decoded(encoded(Compiled.decode_a200(v), Compiled.encode_a200))
+		"A201" => Decoded(encoded(Compiled.decode_a201(v), Compiled.encode_a201))
+		"A202" => Decoded(encoded(Compiled.decode_a202(v), Compiled.encode_a202))
+		"A203" => Decoded(encoded(Compiled.decode_a203(v), Compiled.encode_a203))
+		"A204" => Decoded(encoded(Compiled.decode_a204(v), Compiled.encode_a204))
+		"A205" => Decoded(encoded(Compiled.decode_a205(v), Compiled.encode_a205))
+		"A206" => Decoded(encoded(Compiled.decode_a206(v), Compiled.encode_a206))
+		"A207" => Decoded(encoded(Compiled.decode_a207(v), Compiled.encode_a207))
+		"A208" => Decoded(encoded(Compiled.decode_a208(v), Compiled.encode_a208))
+		"A209" => Decoded(encoded(Compiled.decode_a209(v), Compiled.encode_a209))
+		"A210" => Decoded(encoded(Compiled.decode_a210(v), Compiled.encode_a210))
+		"A211" => Decoded(encoded(Compiled.decode_a211(v), Compiled.encode_a211))
+		"A212" => Decoded(encoded(Compiled.decode_a212(v), Compiled.encode_a212))
+		"A213" => Decoded(encoded(Compiled.decode_a213(v), Compiled.encode_a213))
+		"A214" => Decoded(encoded(Compiled.decode_a214(v), Compiled.encode_a214))
+		"A215" => Decoded(encoded(Compiled.decode_a215(v), Compiled.encode_a215))
+		"A216" => Decoded(encoded(Compiled.decode_a216(v), Compiled.encode_a216))
+		"A217" => Decoded(encoded(Compiled.decode_a217(v), Compiled.encode_a217))
+		"A218" => Decoded(encoded(Compiled.decode_a218(v), Compiled.encode_a218))
+		"A219" => Decoded(encoded(Compiled.decode_a219(v), Compiled.encode_a219))
+		"A220" => Decoded(encoded(Compiled.decode_a220(v), Compiled.encode_a220))
+		"A221" => Decoded(encoded(Compiled.decode_a221(v), Compiled.encode_a221))
+		"A222" => Decoded(encoded(Compiled.decode_a222(v), Compiled.encode_a222))
+		"A223" => Decoded(encoded(Compiled.decode_a223(v), Compiled.encode_a223))
+		"A224" => Decoded(encoded(Compiled.decode_a224(v), Compiled.encode_a224))
+		"A225" => Decoded(encoded(Compiled.decode_a225(v), Compiled.encode_a225))
+		"A226" => Decoded(encoded(Compiled.decode_a226(v), Compiled.encode_a226))
+		"A227" => Decoded(encoded(Compiled.decode_a227(v), Compiled.encode_a227))
+		"A228" => Decoded(encoded(Compiled.decode_a228(v), Compiled.encode_a228))
+		"A229" => Decoded(encoded(Compiled.decode_a229(v), Compiled.encode_a229))
+		"A230" => Decoded(encoded(Compiled.decode_a230(v), Compiled.encode_a230))
+		"A231" => Decoded(encoded(Compiled.decode_a231(v), Compiled.encode_a231))
+		"A232" => Decoded(encoded(Compiled.decode_a232(v), Compiled.encode_a232))
+		"A233" => Decoded(encoded(Compiled.decode_a233(v), Compiled.encode_a233))
+		"A234" => Decoded(encoded(Compiled.decode_a234(v), Compiled.encode_a234))
+		"A235" => Decoded(encoded(Compiled.decode_a235(v), Compiled.encode_a235))
+		"A236" => Decoded(encoded(Compiled.decode_a236(v), Compiled.encode_a236))
+		"A237" => Decoded(encoded(Compiled.decode_a237(v), Compiled.encode_a237))
+		"A238" => Decoded(encoded(Compiled.decode_a238(v), Compiled.encode_a238))
+		"A239" => Decoded(encoded(Compiled.decode_a239(v), Compiled.encode_a239))
+		"A240" => Decoded(encoded(Compiled.decode_a240(v), Compiled.encode_a240))
+		"A241" => Decoded(encoded(Compiled.decode_a241(v), Compiled.encode_a241))
+		"A242" => Decoded(encoded(Compiled.decode_a242(v), Compiled.encode_a242))
+		"A243" => Decoded(encoded(Compiled.decode_a243(v), Compiled.encode_a243))
+		"A244" => Decoded(encoded(Compiled.decode_a244(v), Compiled.encode_a244))
+		"A245" => Decoded(encoded(Compiled.decode_a245(v), Compiled.encode_a245))
+		"A246" => Decoded(encoded(Compiled.decode_a246(v), Compiled.encode_a246))
+		"A247" => Decoded(encoded(Compiled.decode_a247(v), Compiled.encode_a247))
+		"A248" => Decoded(encoded(Compiled.decode_a248(v), Compiled.encode_a248))
+		"A249" => Decoded(encoded(Compiled.decode_a249(v), Compiled.encode_a249))
+		"A250" => Decoded(encoded(Compiled.decode_a250(v), Compiled.encode_a250))
+		"A251" => Decoded(encoded(Compiled.decode_a251(v), Compiled.encode_a251))
+		"A252" => Decoded(encoded(Compiled.decode_a252(v), Compiled.encode_a252))
+		"A253" => Decoded(encoded(Compiled.decode_a253(v), Compiled.encode_a253))
+		"A254" => Decoded(encoded(Compiled.decode_a254(v), Compiled.encode_a254))
+		"A255" => Decoded(encoded(Compiled.decode_a255(v), Compiled.encode_a255))
+		"A256" => Decoded(encoded(Compiled.decode_a256(v), Compiled.encode_a256))
+		"A257" => Decoded(encoded(Compiled.decode_a257(v), Compiled.encode_a257))
+		"A258" => Decoded(encoded(Compiled.decode_a258(v), Compiled.encode_a258))
+		"A259" => Decoded(encoded(Compiled.decode_a259(v), Compiled.encode_a259))
+		"A260" => Decoded(encoded(Compiled.decode_a260(v), Compiled.encode_a260))
+		"A261" => Decoded(encoded(Compiled.decode_a261(v), Compiled.encode_a261))
+		"A262" => Decoded(encoded(Compiled.decode_a262(v), Compiled.encode_a262))
+		"A263" => Decoded(encoded(Compiled.decode_a263(v), Compiled.encode_a263))
+		"A264" => Decoded(encoded(Compiled.decode_a264(v), Compiled.encode_a264))
+		"A265" => Decoded(encoded(Compiled.decode_a265(v), Compiled.encode_a265))
+		"A266" => Decoded(encoded(Compiled.decode_a266(v), Compiled.encode_a266))
+		"A267" => Decoded(encoded(Compiled.decode_a267(v), Compiled.encode_a267))
+		"A268" => Decoded(encoded(Compiled.decode_a268(v), Compiled.encode_a268))
+		"A269" => Decoded(encoded(Compiled.decode_a269(v), Compiled.encode_a269))
+		"A270" => Decoded(encoded(Compiled.decode_a270(v), Compiled.encode_a270))
+		"A271" => Decoded(encoded(Compiled.decode_a271(v), Compiled.encode_a271))
+		"A272" => Decoded(encoded(Compiled.decode_a272(v), Compiled.encode_a272))
+		"A273" => Decoded(encoded(Compiled.decode_a273(v), Compiled.encode_a273))
+		"A274" => Decoded(encoded(Compiled.decode_a274(v), Compiled.encode_a274))
+		"A275" => Decoded(encoded(Compiled.decode_a275(v), Compiled.encode_a275))
+		"A276" => Decoded(encoded(Compiled.decode_a276(v), Compiled.encode_a276))
+		"A277" => Decoded(encoded(Compiled.decode_a277(v), Compiled.encode_a277))
+		"A278" => Decoded(encoded(Compiled.decode_a278(v), Compiled.encode_a278))
+		"A279" => Decoded(encoded(Compiled.decode_a279(v), Compiled.encode_a279))
+		"A280" => Decoded(encoded(Compiled.decode_a280(v), Compiled.encode_a280))
+		"A281" => Decoded(encoded(Compiled.decode_a281(v), Compiled.encode_a281))
+		"A282" => Decoded(encoded(Compiled.decode_a282(v), Compiled.encode_a282))
+		"A283" => Decoded(encoded(Compiled.decode_a283(v), Compiled.encode_a283))
+		"A284" => Decoded(encoded(Compiled.decode_a284(v), Compiled.encode_a284))
+		"A285" => Decoded(encoded(Compiled.decode_a285(v), Compiled.encode_a285))
+		"A286" => Decoded(encoded(Compiled.decode_a286(v), Compiled.encode_a286))
+		"A287" => Decoded(encoded(Compiled.decode_a287(v), Compiled.encode_a287))
+		"A288" => Decoded(encoded(Compiled.decode_a288(v), Compiled.encode_a288))
+		"A289" => Decoded(encoded(Compiled.decode_a289(v), Compiled.encode_a289))
+		"A290" => Decoded(encoded(Compiled.decode_a290(v), Compiled.encode_a290))
+		"A291" => Decoded(encoded(Compiled.decode_a291(v), Compiled.encode_a291))
+		"A292" => Decoded(encoded(Compiled.decode_a292(v), Compiled.encode_a292))
+		"A293" => Decoded(encoded(Compiled.decode_a293(v), Compiled.encode_a293))
+		"A294" => Decoded(encoded(Compiled.decode_a294(v), Compiled.encode_a294))
+		"A295" => Decoded(encoded(Compiled.decode_a295(v), Compiled.encode_a295))
+		"A296" => Decoded(encoded(Compiled.decode_a296(v), Compiled.encode_a296))
+		"A297" => Decoded(encoded(Compiled.decode_a297(v), Compiled.encode_a297))
+		"A298" => Decoded(encoded(Compiled.decode_a298(v), Compiled.encode_a298))
+		"A299" => Decoded(encoded(Compiled.decode_a299(v), Compiled.encode_a299))
+		"A300" => Decoded(encoded(Compiled.decode_a300(v), Compiled.encode_a300))
+		"Instance" => Decoded(encoded(Compiled.decode_instance(v), Compiled.encode_instance))
+		"D0" => Decoded(encoded(Compiled.decode_d0(v), Compiled.encode_d0))
+		"D1" => Decoded(encoded(Compiled.decode_d1(v), Compiled.encode_d1))
+		"D2" => Decoded(encoded(Compiled.decode_d2(v), Compiled.encode_d2))
+		"D3" => Decoded(encoded(Compiled.decode_d3(v), Compiled.encode_d3))
+		"D4" => Decoded(encoded(Compiled.decode_d4(v), Compiled.encode_d4))
+		"D5" => Decoded(encoded(Compiled.decode_d5(v), Compiled.encode_d5))
+		"D6" => Decoded(encoded(Compiled.decode_d6(v), Compiled.encode_d6))
+		"D7" => Decoded(encoded(Compiled.decode_d7(v), Compiled.encode_d7))
+		"D8" => Decoded(encoded(Compiled.decode_d8(v), Compiled.encode_d8))
+		"C0" => Decoded(encoded(Compiled.decode_c0(v), Compiled.encode_c0))
+		"C1" => Decoded(encoded(Compiled.decode_c1(v), Compiled.encode_c1))
+		"C2" => Decoded(encoded(Compiled.decode_c2(v), Compiled.encode_c2))
+		"C3" => Decoded(encoded(Compiled.decode_c3(v), Compiled.encode_c3))
+		"C4" => Decoded(encoded(Compiled.decode_c4(v), Compiled.encode_c4))
+		"C5" => Decoded(encoded(Compiled.decode_c5(v), Compiled.encode_c5))
+		"C6" => Decoded(encoded(Compiled.decode_c6(v), Compiled.encode_c6))
+		"C7" => Decoded(encoded(Compiled.decode_c7(v), Compiled.encode_c7))
+		"C8" => Decoded(encoded(Compiled.decode_c8(v), Compiled.encode_c8))
+		"C9" => Decoded(encoded(Compiled.decode_c9(v), Compiled.encode_c9))
+		"C10" => Decoded(encoded(Compiled.decode_c10(v), Compiled.encode_c10))
+		"C11" => Decoded(encoded(Compiled.decode_c11(v), Compiled.encode_c11))
+		"C12" => Decoded(encoded(Compiled.decode_c12(v), Compiled.encode_c12))
+		"C13" => Decoded(encoded(Compiled.decode_c13(v), Compiled.encode_c13))
+		"C14" => Decoded(encoded(Compiled.decode_c14(v), Compiled.encode_c14))
+		"C15" => Decoded(encoded(Compiled.decode_c15(v), Compiled.encode_c15))
+		"C16" => Decoded(encoded(Compiled.decode_c16(v), Compiled.encode_c16))
+		"C17" => Decoded(encoded(Compiled.decode_c17(v), Compiled.encode_c17))
+		"C18" => Decoded(encoded(Compiled.decode_c18(v), Compiled.encode_c18))
+		"C19" => Decoded(encoded(Compiled.decode_c19(v), Compiled.encode_c19))
+		"C20" => Decoded(encoded(Compiled.decode_c20(v), Compiled.encode_c20))
+		"C21" => Decoded(encoded(Compiled.decode_c21(v), Compiled.encode_c21))
+		"C22" => Decoded(encoded(Compiled.decode_c22(v), Compiled.encode_c22))
+		"C23" => Decoded(encoded(Compiled.decode_c23(v), Compiled.encode_c23))
+		"C24" => Decoded(encoded(Compiled.decode_c24(v), Compiled.encode_c24))
+		"C25" => Decoded(encoded(Compiled.decode_c25(v), Compiled.encode_c25))
+		"C26" => Decoded(encoded(Compiled.decode_c26(v), Compiled.encode_c26))
+		"C27" => Decoded(encoded(Compiled.decode_c27(v), Compiled.encode_c27))
+		"C28" => Decoded(encoded(Compiled.decode_c28(v), Compiled.encode_c28))
+		"C29" => Decoded(encoded(Compiled.decode_c29(v), Compiled.encode_c29))
+		"C30" => Decoded(encoded(Compiled.decode_c30(v), Compiled.encode_c30))
+		"C31" => Decoded(encoded(Compiled.decode_c31(v), Compiled.encode_c31))
+		"C32" => Decoded(encoded(Compiled.decode_c32(v), Compiled.encode_c32))
+		"C33" => Decoded(encoded(Compiled.decode_c33(v), Compiled.encode_c33))
+		"C34" => Decoded(encoded(Compiled.decode_c34(v), Compiled.encode_c34))
+		"C35" => Decoded(encoded(Compiled.decode_c35(v), Compiled.encode_c35))
+		"C36" => Decoded(encoded(Compiled.decode_c36(v), Compiled.encode_c36))
+		"C37" => Decoded(encoded(Compiled.decode_c37(v), Compiled.encode_c37))
+		"C38" => Decoded(encoded(Compiled.decode_c38(v), Compiled.encode_c38))
+		"C39" => Decoded(encoded(Compiled.decode_c39(v), Compiled.encode_c39))
+		"C40" => Decoded(encoded(Compiled.decode_c40(v), Compiled.encode_c40))
+		"List" => Decoded(encoded(Compiled.decode_list(v), Compiled.encode_list))
+		"B" => Decoded(encoded(Compiled.decode_b(v), Compiled.encode_b))
+		"Listing" => Decoded(encoded(Compiled.decode_listing(v), Compiled.encode_listing))
 		_ => NoType
 	}
 
@@ -146,6 +537,7 @@ SchemaTest := [].{
 		"Empty" => Decoded(encoded(Records.decode_empty(v), Records.encode_empty))
 		"Profile" => Decoded(encoded(Records.decode_profile(v), Records.encode_profile))
 		"Quoted" => Decoded(encoded(Records.decode_quoted(v), Records.encode_quoted))
+		"OddName" => Decoded(encoded(Records.decode_odd_name(v), Records.encode_odd_name))
 		_ => NoType
 	}
 
@@ -240,8 +632,27 @@ SchemaTest := [].{
 }
 
 ## The decoded value, encoded again.
-encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |decoded, encode| Encode.value(decoded?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(SchemaTest.Encodings, Decode.Error)
+encoded = |decoded, encode| {
+	x = decoded?
+	revealed = Encode.value(x, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })?
+	Ok({ revealed, refusing: Encode.value(x, encode) })
+}
+
+## Encoding without revealing secrets: `cannot-encode` at one of the case's
+## `secrets`, or, if the value holds none, the same value.
+secrets_refused : SchemaTest.Encodings, List((Str, Value)) -> Try({}, Str)
+secrets_refused = |got, fields| {
+	secrets = field(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
+	match (secrets, got.refusing) {
+		(Ok([]), Ok(v)) if Encode.equals(v, got.revealed) => Ok({})
+		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
+		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
+		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
+		(Ok(_), Ok(v)) => Err("wrote ${form(v)} without revealing its secrets")
+		(Err(_), _) => Err("a case whose secrets aren't a list of places")
+	}
+}
 
 field : List((Str, Value)), Str -> Try(Value, [Missing])
 field = |fields, key| match fields.find_first(|(k, _)| k == key) {
@@ -256,6 +667,14 @@ text_field = |fields, key| match field(fields, key).map_ok(Value.view) {
 	_ => Err(Missing)
 }
 
+## A text as bytes: a string, or a byte string where it isn't UTF-8.
+bytes_field : List((Str, Value)), Str -> Try(List(U8), [Missing])
+bytes_field = |fields, key| match field(fields, key).map_ok(Value.view) {
+	Ok(Text(s)) => Ok(s.to_utf8())
+	Ok(Bytes(b)) => Ok(b)
+	_ => Err(Missing)
+}
+
 ## A case, `Ok { … }` or `Err { … }`: its tag and its fields.
 case_of : Value -> Try((Str, List((Str, Value))), [NotACase])
 case_of = |c| match c.view() {
@@ -266,12 +685,11 @@ case_of = |c| match c.view() {
 	_ => Err(NotACase)
 }
 
-## The canonical form of a value that has one: every parsed or decoded value.
 form : Value -> Str
-form = |v| Encode.canonical(v) ?? "(no canonical form)"
+form = Encode.canonical
 
-# attributes.cases.haus
-expect SchemaTest.count(attributes_cases) == 10
+# attributes.cases.haus: at least 10 cases
+expect SchemaTest.check_after(attributes_cases, 10, SchemaTest.attributes)
 
 # Ok { type: "Client", input: { id: 1, mail: "a@example.com" } },
 expect SchemaTest.check(attributes_cases, 0, SchemaTest.attributes)
@@ -333,8 +751,8 @@ expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes)
 # Without attributes: Ok { type: "Uses", input: { client: { id: 1 }, shape: Dot } },
 expect SchemaTest.check(attributes_cases, 9, SchemaTest.attributes_bare)
 
-# builtins.cases.haus
-expect SchemaTest.count(builtins_cases) == 99
+# builtins.cases.haus: at least 113 cases
+expect SchemaTest.check_after(builtins_cases, 113, SchemaTest.builtins)
 
 # Ok { type: "S", input: "" },
 expect SchemaTest.check(builtins_cases, 0, SchemaTest.builtins)
@@ -633,8 +1051,143 @@ expect SchemaTest.check(builtins_cases, 97, SchemaTest.builtins)
 # Err { type: "SecretId", input: 123, code: "invalid-secret", path: "$" },
 expect SchemaTest.check(builtins_cases, 98, SchemaTest.builtins)
 
-# numbers.cases.haus
-expect SchemaTest.count(numbers_cases) == 91
+# Ok { type: "MaybeKey", input: Some("sk-1"), secrets: ["$[0]"] },
+expect SchemaTest.check(builtins_cases, 99, SchemaTest.builtins)
+
+# Ok { type: "MaybeKey", input: None },
+expect SchemaTest.check(builtins_cases, 100, SchemaTest.builtins)
+
+# Ok { type: "Keys", input: ["sk-1", "sk-2"], secrets: ["$[0]", "$[1]"] },
+expect SchemaTest.check(builtins_cases, 101, SchemaTest.builtins)
+
+# Ok { type: "Session", input: { login: Token("sk-1"), pin: Some(1234) }, secrets: ["$.login[0]", "$.pin[0]"] },
+expect SchemaTest.check(builtins_cases, 102, SchemaTest.builtins)
+
+# Err { type: "MaybeKey", input: "sk-live-1", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 103, SchemaTest.builtins)
+
+# Err { type: "Keys", input: "sk-live-1", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 104, SchemaTest.builtins)
+
+# Err { type: "KeyMap", input: "sk-live-1", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 105, SchemaTest.builtins)
+
+# Err { type: "KeyResult", input: "sk-live-1", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 106, SchemaTest.builtins)
+
+# Err { type: "Session", input: "sk-live-1", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 107, SchemaTest.builtins)
+
+# Err { type: "Session", input: { login: "sk-live-1" }, code: "type-mismatch", path: "$.login", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 108, SchemaTest.builtins)
+
+# Err { type: "Session", input: { login: Guest, pin: 123456 }, code: "type-mismatch", path: "$.pin", hides: ["123456"] },
+expect SchemaTest.check(builtins_cases, 109, SchemaTest.builtins)
+
+# Err { type: "Session", input: { login: SkLive1 }, code: "unknown-tag", path: "$.login", hides: ["SkLive1"] },
+expect SchemaTest.check(builtins_cases, 110, SchemaTest.builtins)
+
+# Err { type: "Session", input: { login: Token("a", "sk-live-1") }, code: "wrong-payload", path: "$.login", hides: ["sk-live-1"] },
+expect SchemaTest.check(builtins_cases, 111, SchemaTest.builtins)
+
+# Err { type: "MaybeKey", input: Some(123456), code: "invalid-secret", path: "$[0]", hides: ["123456"] },
+expect SchemaTest.check(builtins_cases, 112, SchemaTest.builtins)
+
+# compiled.cases.haus: at least 30 cases
+expect SchemaTest.check_after(compiled_cases, 30, SchemaTest.compiled)
+
+# Ok { type: "Deep", input: [] },
+expect SchemaTest.check(compiled_cases, 0, SchemaTest.compiled)
+
+# Ok { type: "Deep", input: [[], [[[]]]] },
+expect SchemaTest.check(compiled_cases, 1, SchemaTest.compiled)
+
+# Err { type: "Deep", input: [[1]], code: "type-mismatch", path: "$[0][0]" },
+expect SchemaTest.check(compiled_cases, 2, SchemaTest.compiled)
+
+# Ok { type: "S4", input: "sk-1", secrets: ["$"] },
+expect SchemaTest.check(compiled_cases, 3, SchemaTest.compiled)
+
+# Err { type: "S4", input: 1, code: "invalid-secret", path: "$" },
+expect SchemaTest.check(compiled_cases, 4, SchemaTest.compiled)
+
+# Ok { type: "Written", input: "sk-1", secrets: ["$"] },
+expect SchemaTest.check(compiled_cases, 5, SchemaTest.compiled)
+
+# Err { type: "Written", input: 1, code: "invalid-secret", path: "$" },
+expect SchemaTest.check(compiled_cases, 6, SchemaTest.compiled)
+
+# Ok { type: "Login", input: { value: "sk-1" }, secrets: ["$.value"] },
+expect SchemaTest.check(compiled_cases, 7, SchemaTest.compiled)
+
+# Err { type: "Login", input: { value: 1 }, code: "invalid-secret", path: "$.value" },
+expect SchemaTest.check(compiled_cases, 8, SchemaTest.compiled)
+
+# Ok { type: "Field", input: { x: "sk-1" }, secrets: ["$"] },
+expect SchemaTest.check(compiled_cases, 9, SchemaTest.compiled)
+
+# Err { type: "Field", input: { x: 1 }, code: "invalid-secret", path: "$" },
+expect SchemaTest.check(compiled_cases, 10, SchemaTest.compiled)
+
+# Ok { type: "Element", input: ["sk-1", "sk-2"], secrets: ["$"] },
+expect SchemaTest.check(compiled_cases, 11, SchemaTest.compiled)
+
+# Err { type: "Element", input: [1], code: "invalid-secret", path: "$" },
+expect SchemaTest.check(compiled_cases, 12, SchemaTest.compiled)
+
+# Ok { type: "Payload", input: P("sk-1"), secrets: ["$"] },
+expect SchemaTest.check(compiled_cases, 13, SchemaTest.compiled)
+
+# Err { type: "Payload", input: P(1), code: "invalid-secret", path: "$" },
+expect SchemaTest.check(compiled_cases, 14, SchemaTest.compiled)
+
+# Ok { type: "Fields", input: { value: { value: { value: { value: { value: 1 } } } } }, secrets: ["$.value"] },
+expect SchemaTest.check(compiled_cases, 15, SchemaTest.compiled)
+
+# Err { type: "Fields", input: { value: { value: { value: { value: { value: "a" } } } } }, code: "invalid-secret", path: "$.value" },
+expect SchemaTest.check(compiled_cases, 16, SchemaTest.compiled)
+
+# Ok { type: "A300", input: 5 },
+expect SchemaTest.check(compiled_cases, 17, SchemaTest.compiled)
+
+# Err { type: "A300", input: 1.5, code: "not-an-integer", path: "$" },
+expect SchemaTest.check(compiled_cases, 18, SchemaTest.compiled)
+
+# Ok { type: "Instance", input: { x: 5 } },
+expect SchemaTest.check(compiled_cases, 19, SchemaTest.compiled)
+
+# Err { type: "Instance", input: { x: "a" }, code: "type-mismatch", path: "$.x" },
+expect SchemaTest.check(compiled_cases, 20, SchemaTest.compiled)
+
+# Ok { type: "D8", input: { a: { a: { a: { a: { a: { a: { a: { a: { x: 1 } } } } } } } } } },
+expect SchemaTest.check(compiled_cases, 21, SchemaTest.compiled)
+
+# Err { type: "D8", input: { a: { a: { a: { a: { a: { a: { a: { a: { x: "a" } } } } } } } } }, code: "type-mismatch", path: "$.a.a.a.a.a.a.a.a.x" },
+expect SchemaTest.check(compiled_cases, 22, SchemaTest.compiled)
+
+# Ok { type: "D8", input: { a: { b: {} }, b: { a: { a: {} } } } },
+expect SchemaTest.check(compiled_cases, 23, SchemaTest.compiled)
+
+# Ok { type: "C40", input: { f0: 1, f20: 2, f40: 3 } },
+expect SchemaTest.check(compiled_cases, 24, SchemaTest.compiled)
+
+# Err { type: "C40", input: { f0: "a" }, code: "type-mismatch", path: "$.f0" },
+expect SchemaTest.check(compiled_cases, 25, SchemaTest.compiled)
+
+# Ok { type: "List", input: C(1, C({ y: 2 }, C({ y: 3 }, N))) },
+expect SchemaTest.check(compiled_cases, 26, SchemaTest.compiled)
+
+# Err { type: "List", input: C(1, C(2, N)), code: "type-mismatch", path: "$[1][0]" },
+expect SchemaTest.check(compiled_cases, 27, SchemaTest.compiled)
+
+# Ok { type: "Listing", input: { items: [1, 2], next: { items: [] }, total: 2 } },
+expect SchemaTest.check(compiled_cases, 28, SchemaTest.compiled)
+
+# Err { type: "Listing", input: { items: ["a"], total: 1 }, code: "type-mismatch", path: "$.items[0]" },
+expect SchemaTest.check(compiled_cases, 29, SchemaTest.compiled)
+
+# numbers.cases.haus: at least 91 cases
+expect SchemaTest.check_after(numbers_cases, 91, SchemaTest.numbers)
 
 # Ok { type: "I", input: 0 },
 expect SchemaTest.check(numbers_cases, 0, SchemaTest.numbers)
@@ -909,8 +1462,8 @@ expect SchemaTest.check(numbers_cases, 89, SchemaTest.numbers)
 # Ok { type: "F32", input: 2097152.75, output: 2097152.8 },
 expect SchemaTest.check(numbers_cases, 90, SchemaTest.numbers)
 
-# records.cases.haus
-expect SchemaTest.count(records_cases) == 28
+# records.cases.haus: at least 31 cases
+expect SchemaTest.check_after(records_cases, 31, SchemaTest.records)
 
 # Ok { type: "User", input: { id: 1, name: "Ada" } },
 expect SchemaTest.check(records_cases, 0, SchemaTest.records)
@@ -996,8 +1549,17 @@ expect SchemaTest.check(records_cases, 26, SchemaTest.records)
 # Err { type: "Quoted", input: { "content-type": "a", "tab\there": 1, "line\nbreak": 2, "q\"\\": 3 }, code: "missing-field", path: "$" },
 expect SchemaTest.check(records_cases, 27, SchemaTest.records)
 
-# spreads.cases.haus
-expect SchemaTest.count(spreads_cases) == 26
+# Ok { type: "OddName", input: { "a\u{1B}[2Jb": 1 } },
+expect SchemaTest.check(records_cases, 28, SchemaTest.records)
+
+# Err { type: "OddName", input: {}, code: "missing-field", path: "$", hides: ["\u{1B}"] },
+expect SchemaTest.check(records_cases, 29, SchemaTest.records)
+
+# Err { type: "OddName", input: { "a\u{1B}[2Jb": 1, "c\u{1B}d": 2 }, code: "unknown-field", path: "$[\"c\\u{1B}d\"]", hides: ["\u{1B}"] },
+expect SchemaTest.check(records_cases, 30, SchemaTest.records)
+
+# spreads.cases.haus: at least 26 cases
+expect SchemaTest.check_after(spreads_cases, 26, SchemaTest.spreads)
 
 # Ok { type: "AppEvent", input: UserCreated { id: 1 } },
 expect SchemaTest.check(spreads_cases, 0, SchemaTest.spreads)
@@ -1077,8 +1639,8 @@ expect SchemaTest.check(spreads_cases, 24, SchemaTest.spreads)
 # Err { type: "ClosedNoTags", input: A, code: "unknown-tag", path: "$" },
 expect SchemaTest.check(spreads_cases, 25, SchemaTest.spreads)
 
-# time.cases.haus
-expect SchemaTest.count(time_cases) == 139
+# time.cases.haus: at least 139 cases
+expect SchemaTest.check_after(time_cases, 139, SchemaTest.time)
 
 # Ok { type: "Day", input: Date("2026-11-09") },
 expect SchemaTest.check(time_cases, 0, SchemaTest.time)
@@ -1497,8 +2059,8 @@ expect SchemaTest.check(time_cases, 137, SchemaTest.time)
 # Ok { type: "Zoned", input: ZonedDateTime("0000-01-01T00:00:00+01:00[Europe/Lisbon]") },
 expect SchemaTest.check(time_cases, 138, SchemaTest.time)
 
-# types.cases.haus
-expect SchemaTest.count(types_cases) == 30
+# types.cases.haus: at least 30 cases
+expect SchemaTest.check_after(types_cases, 30, SchemaTest.types)
 
 # Ok { type: "IntPair", input: { first: 1, second: 2 } },
 expect SchemaTest.check(types_cases, 0, SchemaTest.types)
@@ -1590,8 +2152,8 @@ expect SchemaTest.check(types_cases, 28, SchemaTest.types)
 # Ok { type: "Aliased20", input: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566, 567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598, 599, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615, 616, 617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 659, 660, 661, 662, 663, 664, 665, 666, 667, 668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688, 689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850, 851, 852, 853, 854, 855, 856, 857, 858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 870, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 971, 972, 973, 974, 975, 976, 977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999] },
 expect SchemaTest.check(types_cases, 29, SchemaTest.types)
 
-# variants.cases.haus
-expect SchemaTest.count(variants_cases) == 59
+# variants.cases.haus: at least 59 cases
+expect SchemaTest.check_after(variants_cases, 59, SchemaTest.variants)
 
 # Ok { type: "Shape", input: Circle { r: 1.5 } },
 expect SchemaTest.check(variants_cases, 0, SchemaTest.variants)
@@ -1806,11 +2368,11 @@ Typed : [Decoded(Try(Value, (Str, Str, Str))), NoType]
 
 typed_case : Value -> Try({}, Str)
 typed_case = |c| match case_of(c) {
-	Ok((tag, fields)) => match (tag, text_field(fields, "type"), text_field(fields, "text")) {
+	Ok((tag, fields)) => match (tag, text_field(fields, "type"), bytes_field(fields, "text")) {
 		("Ok", Ok(ty), Ok(text)) => {
-			want = field(fields, "output") ?? Value.text("(no output)")
+			want = field(fields, "output").map_err(|_| "a case without an output")?
 			match stream_typed(ty, text) {
-				Decoded(Ok(got)) if Encode.equals(got, want) == Ok(True) => Ok({})
+				Decoded(Ok(got)) if Encode.equals(got, want) => Ok({})
 				Decoded(Ok(got)) => Err("wrote ${form(got)}")
 				Decoded(Err((code, place, message))) => Err("failed with ${code} at ${place}: ${message}")
 				NoType => Err("the schema has no type ${ty}")
@@ -1831,14 +2393,14 @@ typed_case = |c| match case_of(c) {
 }
 
 ## Decode `text` with a type of stream/typed.schema.haus, and encode the result.
-stream_typed : Str, Str -> Typed
+stream_typed : Str, List(U8) -> Typed
 stream_typed = |ty, text| match ty {
-	"Entry" => Decoded(encoded_one(Decode.one(text, StreamTyped.decode_entry), StreamTyped.encode_entry))
-	"Level" => Decoded(encoded_one(Decode.one(text, StreamTyped.decode_level), StreamTyped.encode_level))
-	"Log" => Decoded(encoded_items(Decode.all(text, StreamTyped.decode_entry), StreamTyped.encode_entry))
-	"Point" => Decoded(encoded_one(Decode.one(text, StreamTyped.decode_point), StreamTyped.encode_point))
-	"Points" => Decoded(encoded_items(Decode.all(text, StreamTyped.decode_point), StreamTyped.encode_point))
-	"Names" => Decoded(encoded_items(Decode.all(text, Decode.str), Encode.str))
+	"Entry" => Decoded(encoded_one(Decode.one_bytes_with(text, Value.default_limits, StreamTyped.decode_entry), StreamTyped.encode_entry))
+	"Level" => Decoded(encoded_one(Decode.one_bytes_with(text, Value.default_limits, StreamTyped.decode_level), StreamTyped.encode_level))
+	"Log" => Decoded(encoded_items(Decode.all_bytes_with(text, Value.default_limits, StreamTyped.decode_entry), StreamTyped.encode_entry))
+	"Point" => Decoded(encoded_one(Decode.one_bytes_with(text, Value.default_limits, StreamTyped.decode_point), StreamTyped.encode_point))
+	"Points" => Decoded(encoded_items(Decode.all_bytes_with(text, Value.default_limits, StreamTyped.decode_point), StreamTyped.encode_point))
+	"Names" => Decoded(encoded_items(Decode.all_bytes_with(text, Value.default_limits, Decode.str), Encode.str))
 	_ => NoType
 }
 
@@ -1857,7 +2419,7 @@ encoded_items = |decoded, encode| {
 	for x in items {
 		$out = $out.append(Encode.value(x, encode).map_err(|e| (e.code, "(encoding)", Encode.message(e)))?)
 	}
-	Ok(Value.arr($out))
+	Value.arr($out).map_err(|e| (e.code, "(encoding)", e.reason))
 }
 
 ## The decoded value, encoded again.
@@ -1867,20 +2429,19 @@ encoded_one = |decoded, encode| {
 	Encode.value(x, encode).map_err(|e| (e.code, "(encoding)", Encode.message(e)))
 }
 
-# A value built far deeper than the parser takes (50,000 levels; `roc test`
-# can't drop much deeper ones of this shape): the decoder stops at the depth limit.
+# A value built with a larger depth limit: the decoder stops at the default one.
 expect {
-	var $v = Value.tag("Num", [Value.num("1") ?? Value.text("")]) ?? Value.text("")
+	var $v = Value.parse("Num(1)") ?? Value.bool(False)
 	var $i = 0
-	while $i < 50_000 {
-		$v = Value.tag("Neg", [Value.rec([("of", $v)]) ?? $v]) ?? $v
+	while $i < 1000 {
+		$v = Value.rec_with([("of", $v)], Value.unlimited).map_ok(|r| Value.tag_with("Neg", [r], Value.unlimited) ?? r) ?? $v
 		$i = $i + 1
 	}
 	Types.decode_expr($v).map_ok(|_| {}).map_err(|e| (e.code, e.path == "(Neg).of".repeat(256))) == Err(("nesting-too-deep", True))
 }
 
 # A value whose parts are shared: 2^41 − 1 values written out. The encoder
-# stops at the budget, a step per value.
+# stops at the text limit.
 expect {
 	var $x = Types.Expr.Num(Int.from_i128(1))
 	var $i = 0
@@ -1888,9 +2449,9 @@ expect {
 		$x = Types.Expr.Add($x, $x)
 		$i = $i + 1
 	}
-	budget = |max| { ..Value.default_limits, max_steps: max }
+	at_most = |n| { ..Value.default_limits, max_text_length: n }
 	small = Types.Expr.Add(Types.Expr.Num(Int.from_i128(1)), Types.Expr.Num(Int.from_i128(2)))
-	shared = Encode.value_with($x, Types.encode_expr, budget(100_000)).map_err(|e| e.code).map_ok(|_| {}) == Err("step-budget")
-	# `Add(Num(1), Num(2))`: five values.
-	shared and Encode.value_with(small, Types.encode_expr, budget(5)).map_ok(form) == Ok("Add(Num(1),Num(2))") and Encode.value_with(small, Types.encode_expr, budget(4)).is_err()
+	shared = Encode.value_with($x, Types.encode_expr, at_most(100_000)).map_err(|e| (e.code, e.path)).map_ok(|_| {}) == Err(("text-too-long", ""))
+	# `Add(Num(1),Num(2))`, a comma and a line break: 20 characters.
+	shared and Encode.value_with(small, Types.encode_expr, at_most(20)).map_ok(form) == Ok("Add(Num(1),Num(2))") and Encode.value_with(small, Types.encode_expr, at_most(19)).is_err()
 }

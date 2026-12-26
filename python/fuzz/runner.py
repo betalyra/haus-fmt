@@ -65,6 +65,10 @@ def syntax_error(e: haus.HausSyntaxError) -> str:
     return f"err {e.line} {e.column} {e.code} {e.reason.replace(chr(10), ' ')}"
 
 
+def encode_error(e: HausEncodeError) -> str:
+    return f"err 0 0 {e.code} {e.reason.replace(chr(10), ' ')}"
+
+
 def line(read: Callable[[], list[Value]], encode: Callable[[Value], object] = suite_json) -> str:
     try:
         values = read()
@@ -78,6 +82,8 @@ def formatted(data: bytes, options: dict[str, Any], stream: bool) -> str:
         return "ok " + json.dumps(haus.format(data, stream=stream, **options))
     except haus.HausSyntaxError as e:
         return syntax_error(e)
+    except HausEncodeError as e:  # the formatted text is over the text limit
+        return encode_error(e)
 
 
 def written(data: bytes, options: dict[str, Any], stream: bool) -> str:
@@ -89,7 +95,7 @@ def written(data: bytes, options: dict[str, Any], stream: bool) -> str:
         each = [haus.stringify(v, **options) for v in values]
         file = haus.stringify_all(values, stream=stream, **options)
     except HausEncodeError as e:
-        return f"err 0 0 {e.code} {e.reason.replace(chr(10), ' ')}"
+        return encode_error(e)
     return "ok " + json.dumps({"values": each, "file": file})
 
 

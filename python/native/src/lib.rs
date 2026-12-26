@@ -15,6 +15,7 @@ mod model;
 mod schema;
 mod write;
 
+use build::Builder;
 use model::{Obj, model};
 use pyo3::ffi;
 use pyo3::prelude::*;
@@ -22,6 +23,19 @@ use pyo3::types::{PyBytes, PyList, PyString, PyTuple, PyType};
 
 /// Texts at least this long are parsed without holding the GIL.
 const DETACH_AT: usize = 16 * 1024;
+
+/// The limits of the Rust parser for those of a `haus.Limits`: the same, but
+/// a depth of at most the Rust parser's maximum, 256 (deeper text falls back
+/// to the pure code, which reads up to 512 levels).
+fn limits(max_depth: usize, max_number_length: usize, max_exponent: u64, max_text_length: usize) -> haus::Limits {
+    haus::Limits {
+        max_depth: max_depth.min(haus::MAX_SUPPORTED_DEPTH),
+        max_number_length,
+        // u64::MAX is no limit in Rust: one less is the largest that is one.
+        max_exponent: max_exponent.min(u64::MAX - 1),
+        max_text_length,
+    }
+}
 
 /// Hands the six value classes (haus/_value.py) to the native core, once.
 #[pyfunction]
@@ -66,20 +80,6 @@ impl<'py> Source<'py> {
     }
 }
 
-/// The limits of the Rust parser for those of a `haus.Limits`: the same, but
-/// a depth of at most the Rust parser's maximum, 256 (deeper text falls back
-/// to the pure code, which reads up to 512 levels).
-fn limits(max_depth: usize, max_number_length: usize, max_exponent: u64, max_string_length: usize) -> haus::Limits {
-    haus::Limits {
-        max_depth: max_depth.min(haus::MAX_SUPPORTED_DEPTH),
-        max_number_length,
-        // u64::MAX is no limit in Rust: one less is the largest that is one.
-        max_exponent: max_exponent.min(u64::MAX - 1),
-        max_string_length,
-        ..haus::Limits::default()
-    }
-}
-
 /// Runs `f` on the text, without the GIL if the text is long.
 fn on_text<T: Send>(py: Python<'_>, text: &str, f: impl FnOnce(&str) -> T + Send) -> T {
     if text.len() >= DETACH_AT { py.detach(|| f(text)) } else { f(text) }
@@ -93,22 +93,28 @@ fn parse<'py>(
     max_depth: usize,
     max_number_length: usize,
     max_exponent: u64,
-    max_string_length: usize,
+    max_text_length: usize,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
-    let Some(source) = Source::of(text) else { return Ok(None) };
-    let Some(src) = source.text() else { return Ok(None) };
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
-    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else { return Ok(None) };
-    build::Builder::new(py, m).list(&values).map(Some)
+    let Some(source) = Source::of(text) else {
+        return Ok(None);
+    };
+    let Some(src) = source.text() else {
+        return Ok(None);
+    };
+    let limits = limits(max_depth, max_number_length, max_exponent, max_text_length);
+    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else {
+        return Ok(None);
+    };
+    Builder::new(py, m, max_depth, src.len())?.list(&values).map(Some)
 }
 
-/// `haus.format`, or None.
+/// `haus.format`, or None. `indent` is at most 16, as the caller checked.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn format(
-    py: Python<'_>,
-    text: &Bound<'_, PyAny>,
+fn format<'py>(
+    py: Python<'py>,
+    text: &Bound<'py, PyAny>,
     style: &str,
     indent: usize,
     width: usize,
@@ -116,24 +122,31 @@ fn format(
     max_depth: usize,
     max_number_length: usize,
     max_exponent: u64,
-    max_string_length: usize,
-) -> Option<String> {
+    max_text_length: usize,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let style = match style {
         "pretty" => haus::Style::Pretty,
         "compact" => haus::Style::Compact,
         "minimised" => haus::Style::Minimised,
-        _ => return None,
+        _ => return Ok(None),
     };
-    let source = Source::of(text)?;
-    let src = source.text()?;
+    let Some(source) = Source::of(text) else {
+        return Ok(None);
+    };
+    let Some(src) = source.text() else {
+        return Ok(None);
+    };
     let options = haus::FormatOptions {
         style,
         indent,
         width,
         stream,
-        limits: limits(max_depth, max_number_length, max_exponent, max_string_length),
+        limits: limits(max_depth, max_number_length, max_exponent, max_text_length),
     };
-    on_text(py, src, |src| haus::format(src, &options).ok())
+    if options.check().is_err() {
+        return Ok(None);
+    }
+    on_text(py, src, |src| haus::format(src, &options).ok()).map(|out| build::string(py, &out)).transpose()
 }
 
 /// `haus.has_comments`, or None.
@@ -144,31 +157,35 @@ fn has_comments(
     max_depth: usize,
     max_number_length: usize,
     max_exponent: u64,
-    max_string_length: usize,
+    max_text_length: usize,
 ) -> Option<bool> {
     let source = Source::of(text)?;
     let src = source.text()?;
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
+    let limits = limits(max_depth, max_number_length, max_exponent, max_text_length);
     on_text(py, src, |src| haus::has_comments(src, &limits).ok())
 }
 
 /// `haus.canonical`, or None.
 #[pyfunction]
-fn canonical(py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+fn canonical<'py>(py: Python<'py>, value: &Bound<'py, PyAny>) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
-    Ok(unsafe { write::canonical(m, value.as_ptr() as Obj) })
+    unsafe { write::canonical(m, value.as_ptr() as Obj) }.map(|out| build::string(py, &out)).transpose()
 }
 
-/// `stringify_all` of a tuple of values, or None.
+/// `stringify_all` of a tuple of values, or, without `file`, `stringify` of
+/// the one in it; or None.
 #[pyfunction]
-fn stringify(
-    py: Python<'_>,
-    values: &Bound<'_, PyTuple>,
+#[allow(clippy::too_many_arguments)]
+fn stringify<'py>(
+    py: Python<'py>,
+    values: &Bound<'py, PyTuple>,
     style: &str,
     indent: usize,
     width: i64,
     stream: bool,
-) -> PyResult<Option<String>> {
+    max_text_length: usize,
+    file: bool,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
     let (pretty, minimised) = match style {
         "pretty" => (true, false),
@@ -176,8 +193,8 @@ fn stringify(
         "minimised" => (false, true),
         _ => return Ok(None),
     };
-    let options = write::Options { pretty, minimised, indent, width, stream };
-    Ok(unsafe { write::stringify(m, values.as_ptr(), &options) })
+    let options = write::Options { pretty, minimised, indent, width, stream, max_text_length, file };
+    unsafe { write::stringify(m, values.as_ptr(), &options) }.map(|out| build::string(py, &out)).transpose()
 }
 
 /// Hands the host classes (haus/_host.py) to the native core, once, after `setup`.
@@ -201,9 +218,8 @@ fn schema_plan(nodes: &Bound<'_, PyList>) -> PyResult<Option<schema::Plan>> {
 }
 
 /// `SchemaType.parse`: the text's one value decoded with the plan, or None (the pure code then parses
-/// and decodes, and raises its error). `max_steps` None: 16 per value, as the pure code.
+/// and decodes, and raises its error).
 #[pyfunction]
-#[allow(clippy::too_many_arguments)]
 fn schema_parse<'py>(
     py: Python<'py>,
     plan: &Bound<'py, schema::Plan>,
@@ -211,17 +227,23 @@ fn schema_parse<'py>(
     max_depth: usize,
     max_number_length: usize,
     max_exponent: u64,
-    max_string_length: usize,
-    max_nodes: u64,
-    max_steps: Option<u64>,
+    max_text_length: usize,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
-    let Some(source) = Source::of(text) else { return Ok(None) };
-    let Some(src) = source.text() else { return Ok(None) };
-    let limits = limits(max_depth, max_number_length, max_exponent, max_string_length);
-    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else { return Ok(None) };
-    let [root] = values.as_slice() else { return Ok(None) };
-    schema::run(py, m, plan.get(), schema::Val::R(root), limits.max_depth as u64, max_nodes, max_steps)
+    let Some(source) = Source::of(text) else {
+        return Ok(None);
+    };
+    let Some(src) = source.text() else {
+        return Ok(None);
+    };
+    let limits = limits(max_depth, max_number_length, max_exponent, max_text_length);
+    let Ok(values) = on_text(py, src, |src| haus::parse_with(src, &limits)) else {
+        return Ok(None);
+    };
+    let [root] = values.as_slice() else {
+        return Ok(None);
+    };
+    schema::run(py, m, plan.get(), schema::Val::R(root), limits.max_depth, src.len())
 }
 
 /// `SchemaType.decode` of a value object, or None.
@@ -231,14 +253,16 @@ fn schema_decode<'py>(
     plan: &Bound<'py, schema::Plan>,
     value: &Bound<'py, PyAny>,
     max_depth: usize,
-    max_nodes: u64,
-    max_steps: Option<u64>,
 ) -> PyResult<Option<Bound<'py, PyAny>>> {
     let m = model(py)?;
-    if max_depth > haus::MAX_SUPPORTED_DEPTH {
+    // A value may be deeper than these limits allow: the pure code says so, or works out how deep it is.
+    let Some((depth, _)) = (unsafe { m.shape(value.as_ptr()) }) else {
+        return Ok(None);
+    };
+    if max_depth > haus::MAX_SUPPORTED_DEPTH || depth.most() > max_depth as u64 {
         return Ok(None);
     }
-    schema::run(py, m, plan.get(), schema::Val::P(value.as_ptr()), max_depth as u64, max_nodes, max_steps)
+    schema::run(py, m, plan.get(), schema::Val::P(value.as_ptr()), max_depth, 0)
 }
 
 #[pymodule]

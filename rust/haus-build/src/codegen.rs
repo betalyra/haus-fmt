@@ -7,10 +7,15 @@
 //! | `{ a: T, b?: U }`            | `struct { a: T, b: Option<U> }`          |
 //! | `< A \| B T \| C { … } >`    | `enum { A, B(T), C { … }, Unknown(…) }`  |
 //! | `closed < Tag T U >`         | `struct Tag(T, U)`                       |
-//! | `< >`                        | `haus::AnyTag`                           |
+//! | `< >`                        | `struct T(haus::AnyTag)`                 |
 //! | `Maybe a`, `Result e a`      | `Option<A>`, `Result<A, E>`              |
 //! | `Array a`, `Map v`           | `Vec<A>`, `BTreeMap<String, V>`          |
 //! | `Any`, `Secret a`            | `haus::Value`, `haus::Secret<A>`         |
+//!
+//! A definition that writes out a shape (`{ … }`, `< … >`, `< >`) is a Rust
+//! type of its own, with or without a rule; one that only names another type
+//! (`type UserId = String`, `type Tags = Array String`) is an alias. A `< >`
+//! written inline is a `haus::AnyTag`: it has no name and can't have a rule.
 //!
 //! `@deprecated` types, fields and tags get `#[deprecated]`. The generated
 //! code itself allows their use, so only code that touches them is warned.
@@ -20,16 +25,24 @@
 //! values `…Value`, `Result`'s `…Err` and `…Ok`, an argument of a generic
 //! type `…1`, `…2`. `Maybe` and `Secret` add nothing, except as the whole
 //! type of a definition, whose name that is: `type InPlace = Maybe < … >`
-//! names the variant `InPlaceValue`. The code is built as tokens with
-//! `quote!` and printed with `prettyplease`.
+//! names the variant `InPlaceValue`. A type is written inline once: a field or
+//! tag that a spread copies has the type generated where it is written
+//! (`{ ...Order }` has a `status: OrderStatus`). The record that a tag takes
+//! is written out in the enum, unless it has more than 32 fields: then it is
+//! a struct of its own, `Placed(EventPlaced)`. The code is built as tokens
+//! with `quote!` and printed with `prettyplease`.
 
-use crate::graph::Shape;
+use crate::graph::{Naming, Own, Shape, WIDE, can_hold_secret, groups};
 use crate::schema::{Attribute, Case, Error, Field, File, PRELUDE, Ty, TypeDef, deprecation, error};
 use proc_macro2::{Ident, Literal, Span, TokenStream};
 use quote::{ToTokens, format_ident, quote};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
-/// A type imported from std/time or a schema package.
+/// How the types written inline are named.
+pub(crate) const NAMING: Naming = Naming { map: "Value", maybe: None, tag: pascal, key: pascal };
+
+/// A type that a file doesn't define by name: imported, or written inline in
+/// a member that a spread copied.
 #[derive(Debug, Clone)]
 pub struct Imported {
     /// `std/time#Date`, `@haus-fmt/money@1#Money`.
@@ -43,9 +56,15 @@ pub struct Imported {
     /// closure). For a type with a codec, the copy runs the codecs inside it
     /// first (spec §13.4: from the inside out).
     pub copy: bool,
-    /// Whether it is a struct or an enum, whose own `Decode` checks its
-    /// rule; an alias can't, so its uses do.
+    /// Whether the base of a codec for it checks its rule (see
+    /// [`crate::graph::Origin`]).
     pub nominal: bool,
+    /// Whether it has a `Secret` in it, at any depth.
+    pub secret: bool,
+    /// For a type written inline: how messages show it (`{ … }`).
+    pub inline: Option<String>,
+    /// For one written inline in this file: the type of the file it is in.
+    pub within: Option<String>,
 }
 
 /// A codec: the Rust type (implementing `haus::Codec`) used for the type with this id.
@@ -63,6 +82,8 @@ pub struct Input<'a> {
     pub id: &'a str,
     /// Imported types by name.
     pub imports: &'a HashMap<String, Imported>,
+    /// What is known of each of the file's own types.
+    pub own: &'a HashMap<String, Own>,
     pub codecs: &'a [Codec],
     /// The checks of rules (types implementing `haus::Ruled`), by the id of
     /// the type they are the rule of: checked on the value the schema
@@ -106,7 +127,7 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
     let defs: HashMap<&str, &TypeDef> = file.types.iter().map(|d| (d.name.as_str(), d)).collect();
     let mut g = Gen {
         input,
-        reach: reach(&defs),
+        recursion: recursion(&defs, input.imports),
         cyclic: cyclic_aliases(&defs),
         tagged_maybes: tagged_maybes(&defs),
         defs,
@@ -114,8 +135,19 @@ pub fn generate(file: &File, input: &Input) -> Result<TokenStream, Error> {
         codecs,
         rules,
         items: vec![],
+        inline: VecDeque::new(),
     };
-    file.types.iter().try_for_each(|def| g.define_named(def))?;
+    for def in &file.types {
+        let first = g.items.len();
+        g.define_named(def)?;
+        while let Some((item, ty)) = g.inline.pop_front() {
+            g.define(&item, ty, None)?;
+        }
+        // The types written inline in it come before the type they are in,
+        // the innermost first: rustc looks at them in this order, and finds
+        // what it needs of the parts known, not one inside another.
+        g.items[first..].reverse();
+    }
 
     let checks = g.codecs.iter().filter(|_| input.check_codecs).map(|(id, path)| {
         let message = format!("{path} is a codec for another type than {id}");
@@ -143,8 +175,8 @@ pub fn rule_checks(program: &[u8], types: &[(&str, &str, u32)]) -> TokenStream {
             pub struct #ty;
             impl ::haus::Ruled for #ty {
                 const ID: &'static str = #id;
-                fn check(value: &::haus::Value) -> ::std::result::Result<(), ::std::string::String> {
-                    PROGRAM.check(#index, value)
+                fn check(value: &::haus::Value, steps: &mut u64) -> ::std::result::Result<(), ::std::string::String> {
+                    PROGRAM.check(#index, value, steps)
                 }
             }
         }
@@ -213,64 +245,35 @@ fn coded_ruled(codec: &TokenStream, rule: &TokenStream) -> Rs {
     }
 }
 
-/// `rs` with the rule at `rule` checked on the values it decodes
-/// and encodes (packages.md §6): `rule-rejected` and `cannot-encode`. It
-/// is checked on the value the schema decoded, built as it decodes.
-fn ruled(rs: Rs, rule: &TokenStream) -> Rs {
-    let (de, en, from) = (rs.de_value.call(quote!(x)), rs.en.encode(quote!(x)), rs.from_json_value.read(quote!(x)));
-    let (de, from) = (
-        quote!(::haus::de::ruled_value::<#rule, _>(#de, __d)),
-        quote!(::haus::de::ruled_value::<#rule, _>(#from, __d)),
-    );
-    Rs {
-        de: Fun::Expr(quote!(#de.map(|(x, _)| x))),
-        de_value: Fun::Expr(de),
-        en: Fun::Expr(quote!(#en.and_then(|__v| ::haus::ser::ruled::<#rule>(__v, __e)))),
-        from_json: Fun::Expr(quote!(#from.map(|(x, _)| x))),
-        from_json_value: Fun::Expr(from),
-        to_json: Fun::Expr(quote!(::haus::json::ser::ruled::<#rule, _>(x, __e))),
-        ..rs
-    }
-}
-
 // ── recursion ────────────────────────────────────────────────
 
-/// The types each type contains directly (not behind an array or map), transitively.
-/// A reference from `a` to `b` needs a `Box` if `b` reaches `a`.
-fn reach<'a>(defs: &HashMap<&'a str, &'a TypeDef>) -> HashMap<&'a str, HashSet<&'a str>> {
-    fn direct<'a>(ty: &'a Ty, out: &mut HashSet<&'a str>) {
+/// The number of each type's group: two types of the file are in one if each
+/// contains the other directly (not behind an array or map). A reference
+/// between two of a group needs a `Box`.
+fn recursion<'a>(defs: &HashMap<&'a str, &'a TypeDef>, imports: &HashMap<String, Imported>) -> HashMap<&'a str, u32> {
+    fn direct<'a>(ty: &'a Ty, out: &mut Vec<&'a str>) {
         match ty {
             Ty::Name { name, .. } if matches!(name.as_str(), "Array" | "Map") => {}
             Ty::Name { name, args, .. } => {
-                out.insert(name);
-                for a in args {
-                    direct(a, out);
-                }
+                out.push(name);
+                args.iter().for_each(|a| direct(a, out));
             }
             Ty::Param { .. } => {}
             Ty::Record { fields, .. } => fields.iter().for_each(|f| direct(&f.ty, out)),
             Ty::Variant { cases, .. } => cases.iter().flat_map(|c| &c.payload).for_each(|t| direct(t, out)),
         }
     }
-    let edges: HashMap<&str, HashSet<&str>> = defs
-        .iter()
-        .map(|(&name, def)| {
-            let mut out = HashSet::new();
-            direct(&def.ty, &mut out);
-            (name, out.into_iter().filter(|n| defs.contains_key(n)).collect())
-        })
-        .collect();
-    let reachable = |start: &str| {
-        let mut seen = HashSet::new();
-        let mut stack: Vec<&str> = edges[start].iter().copied().collect();
-        while let Some(n) = stack.pop() {
-            if seen.insert(n) {
-                stack.extend(&edges[n]);
-            }
-        }
-        seen
+    let leads = |def: &'a TypeDef| {
+        let mut out = vec![];
+        direct(&def.ty, &mut out);
+        // What a type written inline contains is among what the type it is in does.
+        let within = |name: &'a str| match imports.get(name) {
+            Some(import) => defs.get(import.within.as_deref()?).map(|d| d.name.as_str()),
+            None => Some(name),
+        };
+        out.into_iter().filter_map(within).collect()
     };
-    edges.keys().map(|&start| (start, reachable(start))).collect()
+    groups(defs, leads).0
 }
 
 /// The named types a type expression refers to without passing through a
@@ -285,41 +288,42 @@ fn aliased<'a>(ty: &'a Ty, out: &mut Vec<&'a str>) {
 /// Aliases (definitions that aren't a record or variant) that refer to
 /// themselves through other aliases: `type Loop = Maybe Loop`, `type N = Array N`.
 fn cyclic_aliases<'a>(defs: &HashMap<&'a str, &'a TypeDef>) -> HashSet<&'a str> {
-    let is_alias = |name: &str| defs.get(name).is_some_and(|d| matches!(d.ty, Ty::Name { .. }));
-    let refers = |name: &'a str| {
+    let refers = |def: &'a TypeDef| {
         let mut out = vec![];
-        aliased(&defs[name].ty, &mut out);
-        out.into_iter().filter(|n| defs.contains_key(n)).collect::<Vec<_>>()
+        aliased(&def.ty, &mut out);
+        out.retain(|name| defs.get(name).is_some_and(|d| matches!(d.ty, Ty::Name { .. })));
+        out
     };
-    defs.keys()
-        .copied()
-        .filter(|&start| is_alias(start))
-        .filter(|&start| {
-            let (mut seen, mut todo) = (HashSet::new(), refers(start));
-            while let Some(n) = todo.pop() {
-                if n == start {
-                    return true;
-                }
-                if is_alias(n) && seen.insert(n) {
-                    todo.extend(refers(n));
-                }
-            }
-            false
-        })
-        .collect()
+    groups(defs, refers).1
 }
 
 /// The positions of the `Maybe`s that reach themselves only through `Maybe`,
 /// `Secret` and names (`type T = Maybe T`): they always use the tagged form
 /// in JSON (spec §16.3), so the form never depends on where one starts.
 pub(crate) fn tagged_maybes(defs: &HashMap<&str, &TypeDef>) -> HashSet<usize> {
-    fn maybes(ty: &Ty, out: &mut Vec<(usize, Ty)>) {
+    /// A `Maybe`, by its position, or a definition: each leads to one type at most.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    enum Step<'a> {
+        Maybe(usize),
+        Name(&'a str),
+    }
+    /// The first `Maybe` or name in `ty`, inside `Secret`s.
+    fn first<'a>(mut ty: &'a Ty, defs: &HashMap<&'a str, &'a TypeDef>) -> Option<Step<'a>> {
+        // Only names lead anywhere: records, variants and parameters end the search.
+        while let Ty::Name { name, args, pos } = ty {
+            match (name.as_str(), args.as_slice()) {
+                ("Maybe", [_]) => return Some(Step::Maybe(*pos)),
+                ("Secret", [inner]) => ty = inner,
+                (name, _) => return defs.get(name).map(|d| Step::Name(&d.name)),
+            }
+        }
+        None
+    }
+    fn maybes<'a>(ty: &'a Ty, out: &mut Vec<(usize, &'a Ty)>) {
         match ty {
             Ty::Name { name, args, pos } => {
-                if name == "Maybe"
-                    && let [arg] = args.as_slice()
-                {
-                    out.push((*pos, arg.clone()));
+                if let ("Maybe", [arg]) = (name.as_str(), args.as_slice()) {
+                    out.push((*pos, arg));
                 }
                 args.iter().for_each(|a| maybes(a, out));
             }
@@ -330,27 +334,30 @@ pub(crate) fn tagged_maybes(defs: &HashMap<&str, &TypeDef>) -> HashSet<usize> {
     }
     let mut all = vec![];
     defs.values().for_each(|d| maybes(&d.ty, &mut all));
-    all.into_iter()
-        .filter(|(target, arg)| {
-            let (mut seen, mut todo) = (HashSet::new(), vec![arg.clone()]);
-            // Only names lead anywhere: records, variants and parameters end the search.
-            while let Some(Ty::Name { name, args, pos }) = todo.pop() {
-                match (name.as_str(), args.as_slice()) {
-                    ("Maybe", _) if pos == *target => return true,
-                    ("Maybe" | "Secret", [inner]) => todo.push(inner.clone()),
-                    (name, _) => {
-                        if let Some(def) = defs.get(name)
-                            && seen.insert(name.to_owned())
-                        {
-                            todo.push(def.ty.clone());
-                        }
-                    }
-                }
+    let names = defs.values().map(|d| (Step::Name(&d.name), first(&d.ty, defs)));
+    let leads: HashMap<Step, Option<Step>> =
+        names.chain(all.iter().map(|&(pos, arg)| (Step::Maybe(pos), first(arg, defs)))).collect();
+    // Each step is taken once: a walk that meets itself has found a circle.
+    let (mut walked, mut tagged): (HashMap<Step, usize>, HashSet<usize>) = Default::default();
+    for (walk, &start) in leads.keys().enumerate() {
+        let mut at = Some(start);
+        while let Some(step) = at.filter(|step| !walked.contains_key(step)) {
+            walked.insert(step, walk);
+            at = leads.get(&step).copied().flatten();
+        }
+        let Some(circle) = at.filter(|step| walked[step] == walk) else { continue };
+        let mut step = circle;
+        loop {
+            if let Step::Maybe(pos) = step {
+                tagged.insert(pos);
             }
-            false
-        })
-        .map(|(pos, _)| pos)
-        .collect()
+            match leads[&step] {
+                Some(next) if next != circle => step = next,
+                _ => break,
+            }
+        }
+    }
+    tagged
 }
 
 // ── Rust types and their (de)coding ──────────────────────────
@@ -576,7 +583,8 @@ enum Payload<'a> {
 struct Gen<'a> {
     input: &'a Input<'a>,
     defs: HashMap<&'a str, &'a TypeDef>,
-    reach: HashMap<&'a str, HashSet<&'a str>>,
+    /// The group of each type among those that contain each other.
+    recursion: HashMap<&'a str, u32>,
     /// Aliases that refer to themselves (`type Loop = Maybe Loop`): Rust
     /// type aliases can't, so they are newtypes.
     cyclic: HashSet<&'a str>,
@@ -589,6 +597,8 @@ struct Gen<'a> {
     /// Names of generated types, so names for inline types don't clash.
     names: HashSet<String>,
     items: Vec<TokenStream>,
+    /// The types written inline in the type defined, to define after it.
+    inline: VecDeque<(Item<'a>, &'a Ty)>,
 }
 
 /// Where a type expression is: in which definition, and what an inline type there is called.
@@ -601,19 +611,18 @@ struct At<'a> {
 }
 
 impl<'a> At<'a> {
-    fn inner(&self, suffix: &str) -> At<'a> {
-        At { hint: format!("{}{}", self.hint, pascal(suffix)), ..self.clone() }
+    /// A place in this one, where a type written inline is called `hint`.
+    fn inside(&self, hint: String) -> At<'a> {
+        At { hint, ..self.clone() }
+    }
+
+    /// The `i`-th argument of `name`, a type applied here.
+    fn argument(&self, name: &str, i: usize) -> At<'a> {
+        self.inside(NAMING.argument(name, i, &self.hint, &self.owner.name))
     }
 
     fn contained(&self) -> At<'a> {
         At { contained: true, ..self.clone() }
-    }
-
-    /// Inside `Maybe` or `Secret`, which add nothing to the name: this
-    /// place's name, except at the top of a definition, whose own name that
-    /// is: `type InPlace = Maybe < … >` names the variant `InPlaceValue`.
-    fn wrapped(&self) -> At<'a> {
-        if self.hint == self.owner.name { self.inner("Value") } else { self.clone() }
     }
 }
 
@@ -914,12 +923,14 @@ impl<'a> Gen<'a> {
             Some(_) => format!("haus type `{id}` without its codec: [`{}`] decodes with the codec.", def.name),
             None => format!("haus type `{id}`."),
         };
-        // A struct or enum checks its rule itself (an alias's uses do).
+        // The schema's comment is text, not links to Rust items.
+        let own: Vec<String> = def.doc.lines().map(plain_text).collect();
+        // The type checks its rule itself: a rule stands on a variant (rules.md §2.2), never an alias.
         let rule = self.rules.get(id.as_str()).filter(|_| def.params.is_empty());
         let item = Item {
             name: format_ident!("{base}"),
             params: def.params.iter().map(|p| param(p)).collect(),
-            doc: docs(def.doc.lines().chain(["", &note]).skip_while(|l| l.is_empty())),
+            doc: docs(own.iter().map(String::as_str).chain(["", &note]).skip_while(|l| l.is_empty())),
             attrs: &def.attrs,
             at: At { owner: def, hint: def.name.clone(), contained: false },
             rule: rule.map(|(rule, _)| rule.clone()),
@@ -929,7 +940,7 @@ impl<'a> Gen<'a> {
             let name = format_ident!("{}", def.name);
             let note = format!("haus type `{id}`, decoded and encoded with its codec `{codec}` (spec §13.4).");
             let without = format!("Without the codec it is [`{base}`].");
-            let lines = def.doc.lines().chain(["", &note, "", &without]);
+            let lines = own.iter().map(String::as_str).chain(["", &note, "", &without]);
             let (doc, deprecated) = (docs(lines.skip_while(|l| l.is_empty())), deprecated([def.attrs.as_slice()]));
             self.items.push(quote! { #doc #deprecated pub type #name = ::haus::Coded<#codec>; });
         }
@@ -972,7 +983,20 @@ impl<'a> Gen<'a> {
             };
             return self.fail(def.pos, Code::InvalidParameter, reason);
         }
-        Ok(())
+        // An alias may leave one out, a struct or an enum may not.
+        let mut used = HashSet::new();
+        params_in(&def.ty, &mut used);
+        let alias = matches!(def.ty, Ty::Name { .. }) && !self.cyclic.contains(def.name.as_str());
+        match def.params.iter().find(|p| !alias && !used.contains(p.as_str())) {
+            Some(p) => {
+                let reason = format!(
+                    "in {}, the type parameter `{p}` is not used, which Rust doesn't allow: remove it",
+                    def.name
+                );
+                self.fail(def.pos, Code::InvalidParameter, reason)
+            }
+            None => Ok(()),
+        }
     }
 
     /// A type parameter of the definition at `at` whose Rust name is `name`,
@@ -997,6 +1021,21 @@ impl<'a> Gen<'a> {
         let (header, name, g) = (item.header(&[]), &item.name, item.generics());
         let (code, nominal) = match ty {
             Ty::Record { closed, fields, .. } => (self.record(item, *closed, fields)?, true),
+            Ty::Variant { closed: false, cases, .. } if cases.is_empty() && id.is_some() => {
+                // With and without a rule, so that a rule changes no Rust type.
+                let code = self.wrapper(item, Rs::plain(quote!(::haus::AnyTag)), None);
+                let display = quote! {
+                    #[allow(deprecated)]
+                    impl ::std::fmt::Display for #name {
+                        /// The tag, as [`haus::AnyTag`] shows it.
+                        fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                            ::std::fmt::Display::fmt(&self.0, f)
+                        }
+                    }
+                };
+                (quote! { #code #display }, true)
+            }
+            // Written inline: it has no name of its own in the schema.
             Ty::Variant { closed: false, cases, .. } if cases.is_empty() => {
                 (quote! { #header pub type #name #g = ::haus::AnyTag; }, false)
             }
@@ -1077,7 +1116,9 @@ impl<'a> Gen<'a> {
         if self.defs.contains_key(name) {
             self.hidden_by_param(name, "the type", pos, at)?;
         }
-        // The rule, where the type doesn't check it itself (packages.md §6).
+        // The rule, where the codec's base may be a type that doesn't check
+        // it itself: `haus::AnyTag` instead of the struct for a `< >`
+        // (packages.md §6).
         let rule = self.rules.get(id.as_str()).filter(|_| args.is_empty() && !checks_itself).map(|(r, _)| r.clone());
         if let Some(codec) = self.codecs.get(id.as_str()).filter(|_| args.is_empty()) {
             // A package's type that contains other codecs' types is copied: the
@@ -1091,15 +1132,16 @@ impl<'a> Gen<'a> {
         let args = args
             .iter()
             .enumerate()
-            .map(|(i, a)| self.lower(a, &at.inner(&(i + 1).to_string())))
+            .map(|(i, a)| self.lower(a, &at.argument(name, i)))
             .collect::<Result<Vec<_>, _>>()?;
         let (tys, shadows) = (args.iter().map(|r| &r.ty), args.iter().map(|r| &r.shadow));
-        let rs = match (args.is_empty(), rule) {
-            (true, Some(rule)) => ruled(Rs::plain(path), &rule),
-            (true, None) => Rs::plain(path),
-            (false, _) => Rs::named(quote!(#path<#(#tys),*>), quote!(#path<#(#shadows),*>)),
+        let rs = match args.is_empty() {
+            true => Rs::plain(path),
+            false => Rs::named(quote!(#path<#(#tys),*>), quote!(#path<#(#shadows),*>)),
         };
-        let recursive = self.reach.get(name).is_some_and(|r| r.contains(at.owner.name.as_str()));
+        let within = self.input.imports.get(name).and_then(|i| i.within.as_deref()).unwrap_or(name);
+        let group = |name: &str| self.recursion.get(name);
+        let recursive = group(within).is_some_and(|g| group(&at.owner.name) == Some(g));
         Ok(if recursive && !at.contained { rs.boxed() } else { rs })
     }
 
@@ -1116,11 +1158,11 @@ impl<'a> Gen<'a> {
             "Float32" | "Float64" => scalar(format_ident!("f{}", &name[5..]).into_token_stream()),
             "Any" => scalar(quote!(::haus::Value)),
             "Secret" => {
-                let inner = self.lower(&args[0], &at.wrapped())?;
+                let inner = self.lower(&args[0], &at.argument(name, 0))?;
                 let (ty, shadow, de, en) = (&inner.ty, &inner.shadow, inner.de.value(), inner.en.encoder());
                 let (from, to) = (inner.from_json.reader(), inner.to_json.encoder());
                 let (de_value, from_value) = (inner.de_value.value(), inner.from_json_value.reader());
-                let what = format!("Secret {}", args[0]);
+                let what = format!("Secret {}", written(&args[0], self.input.imports));
                 Ok(Rs {
                     ty: quote!(::haus::Secret<#ty>),
                     de: Fun::Expr(quote!(::haus::de::secret(x, __d, #what, #de))),
@@ -1138,12 +1180,12 @@ impl<'a> Gen<'a> {
                 })
             }
             "Array" => {
-                let item = self.lower(&args[0], &at.inner("Item").contained())?;
+                let item = self.lower(&args[0], &at.argument(name, 0).contained())?;
                 let (ty, shadow) = (&item.ty, &item.shadow);
                 Ok(Rs::container(quote!(::std::vec::Vec<#ty>), quote!(::std::vec::Vec<#shadow>), "array", &[&item]))
             }
             "Map" => {
-                let value = self.lower(&args[0], &at.inner("Value").contained())?;
+                let value = self.lower(&args[0], &at.argument(name, 0).contained())?;
                 let (ty, shadow) = (&value.ty, &value.shadow);
                 Ok(Rs::container(
                     quote!(::std::collections::BTreeMap<::std::string::String, #ty>),
@@ -1153,7 +1195,7 @@ impl<'a> Gen<'a> {
                 ))
             }
             "Maybe" => {
-                let some = self.lower(&args[0], &at.wrapped())?;
+                let some = self.lower(&args[0], &at.argument(name, 0))?;
                 let (ty, shadow) = (&some.ty, &some.shadow);
                 let (from, to) = (some.from_json.reader(), some.to_json.encoder());
                 let from_value = some.from_json_value.reader();
@@ -1178,7 +1220,8 @@ impl<'a> Gen<'a> {
                 })
             }
             "Result" => {
-                let (err, ok) = (self.lower(&args[0], &at.inner("Err"))?, self.lower(&args[1], &at.inner("Ok"))?);
+                let (err, ok) =
+                    (self.lower(&args[0], &at.argument(name, 0))?, self.lower(&args[1], &at.argument(name, 1))?);
                 let (e, a, e_shadow, a_shadow) = (&err.ty, &ok.ty, &err.shadow, &ok.shadow);
                 Ok(Rs::container(
                     quote!(::std::result::Result<#a, #e>),
@@ -1216,9 +1259,10 @@ impl<'a> Gen<'a> {
             at: At { hint: name, ..at.clone() },
             rule: None,
         };
-        self.define(&item, ty, None)?;
         let (ident, g) = (&item.name, item.generics());
-        Ok(Rs::plain(quote!(#ident #g)))
+        let rs = Rs::plain(quote!(#ident #g));
+        self.inline.push_back((item, ty));
+        Ok(rs)
     }
 
     /// The fields of the record `place` (`Reactions`, `tag Circle of Shape`):
@@ -1230,7 +1274,7 @@ impl<'a> Gen<'a> {
         fields
             .iter()
             .map(|f| {
-                let rs = self.lower(&f.ty, &at.inner(&f.key))?;
+                let rs = self.lower(&f.ty, &at.inside(NAMING.field(&f.key, &at.hint)))?;
                 Ok(FieldRs {
                     name: field_ident(&f.key),
                     key: f.key.clone(),
@@ -1244,28 +1288,30 @@ impl<'a> Gen<'a> {
 
     fn payload(&mut self, case: &'a Case, at: &At<'a>) -> Result<Payload<'a>, Error> {
         let place = format!("tag {} of {}", case.tag, at.hint);
-        let at = at.inner(&case.tag);
+        let n = case.payload.len();
+        let inside = |i: usize| at.inside(NAMING.payload(&case.tag, i, n, &at.hint));
         Ok(match case.payload.as_slice() {
             [] => Payload::None,
-            [Ty::Record { closed, fields, .. }] => {
-                Payload::Record { closed: *closed, fields, rs: self.fields(fields, &at, &place)? }
+            [Ty::Record { closed, fields, .. }] if fields.len() <= WIDE => {
+                Payload::Record { closed: *closed, fields, rs: self.fields(fields, &inside(0), &place)? }
             }
             [one] => {
-                let imports = self.input.imports;
-                let imported = |name: &str| imports.get(name).map(|i| i.shape.clone());
-                match crate::graph::record_case(one, &self.defs, &imported) {
+                let Input { imports, own, .. } = self.input;
+                let shape =
+                    |name: &str| own.get(name).map(|o| &o.shape).or(imports.get(name).map(|i| &i.shape)).cloned();
+                match crate::graph::record_case(one, shape) {
                     Some(reserved) => {
-                        Payload::Named { rs: Box::new(self.lower(one, &at)?), shown: written(one), reserved }
+                        let shown = match one {
+                            Ty::Record { fields, .. } => record_shown(fields, imports),
+                            _ => written(one, imports),
+                        };
+                        Payload::Named { rs: Box::new(self.lower(one, &inside(0))?), shown, reserved }
                     }
-                    None => Payload::Tuple(vec![self.lower(one, &at)?]),
+                    None => Payload::Tuple(vec![self.lower(one, &inside(0))?]),
                 }
             }
             items => Payload::Tuple(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(i, t)| self.lower(t, &at.inner(&i.to_string())))
-                    .collect::<Result<_, _>>()?,
+                items.iter().enumerate().map(|(i, t)| self.lower(t, &inside(i))).collect::<Result<_, _>>()?,
             ),
         })
     }
@@ -1308,7 +1354,6 @@ impl<'a> Gen<'a> {
     /// An alias that refers to itself: a struct around the aliased type.
     fn newtype(&mut self, item: &Item<'a>, ty: &'a Ty) -> Result<TokenStream, Error> {
         let inner = self.lower(ty, &item.at)?;
-        let (name, g, inner_ty) = (&item.name, item.generics(), &inner.ty);
         // Its JSON can be null only through a `Maybe` that doesn't reach itself.
         let mut body = ty;
         while let Ty::Name { name, args, .. } = body
@@ -1320,6 +1365,12 @@ impl<'a> Gen<'a> {
             Ty::Name { name, pos, .. } if name == "Maybe" && self.tagged_maybes.contains(pos) => None,
             _ => Some((inner.nullable("FromJson"), inner.nullable("ToJson"))),
         };
+        Ok(self.wrapper(item, inner, nullable))
+    }
+
+    /// `pub struct Name(pub T)`, decoded and encoded as `inner` is.
+    fn wrapper(&self, item: &Item<'a>, inner: Rs, nullable: Option<(TokenStream, TokenStream)>) -> TokenStream {
+        let (name, g, inner_ty) = (&item.name, item.generics(), &inner.ty);
         let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
             let read = reading.of(&inner).call(if reading.json { quote!(j) } else { quote!(v) });
             match reading.seen {
@@ -1327,7 +1378,7 @@ impl<'a> Gen<'a> {
                 true => quote!(#read.map(|(x, value)| (Self(x), value))),
             }
         });
-        Ok(item.implement(
+        item.implement(
             item.header(&[]),
             quote!(pub struct #name #g (pub #inner_ty);),
             Bodies {
@@ -1339,19 +1390,33 @@ impl<'a> Gen<'a> {
                 to: inner.to_json.encode(quote!(&self.0)),
                 nullable,
             },
-        ))
+        )
+    }
+
+    /// The error for `tag`, which none of `cases` has: it shows the tag,
+    /// unless a case has a secret in it.
+    fn unknown_tag(&self, cases: &[Case]) -> TokenStream {
+        let Input { own, imports, .. } = self.input;
+        let secret =
+            |name: &str| own.get(name).map(|o| o.secret).or(imports.get(name).map(|i| i.secret)).unwrap_or_default();
+        let tags = cases.iter().map(|c| &c.tag);
+        match cases.iter().flat_map(|c| &c.payload).any(|t| can_hold_secret(t, &secret)) {
+            true => quote!(::haus::de::hidden_tag(&[#(#tags),*])),
+            false => quote!(::haus::de::unknown_tag(tag, &[#(#tags),*])),
+        }
     }
 
     /// `closed < Tag … >`: a struct, checked for its tag.
     fn single(&mut self, item: &Item<'a>, case: &'a Case) -> Result<TokenStream, Error> {
         let (name, g, label, tag) = (&item.name, item.generics(), item.name.to_string(), &case.tag);
         // Checks the tag a value, a JSON object or a string holds.
+        let unknown_tag = self.unknown_tag(std::slice::from_ref(case));
         let check = quote! {
             if tag != #tag {
-                return ::std::result::Result::Err(::haus::de::unknown_tag(tag, &[#tag]));
+                return ::std::result::Result::Err(#unknown_tag);
             }
         };
-        let variant = quote!(let (tag, args) = ::haus::de::variant(v, #label)?; #check);
+        let variant = quote!(let (tag, args, __d) = ::haus::de::variant(v, __d, #label)?; #check);
         let tagged = quote!(let (tag, r) = ::haus::json::de::variant(j, __d, #label)?; #check);
         // The bodies of the decoders: after the tag, `haus` reads the payload
         // and `json` reads it from the tag's object.
@@ -1375,7 +1440,7 @@ impl<'a> Gen<'a> {
                     match reading.json {
                         false => quote! { #variant ::haus::de::args::<0>(tag, args)?; #made },
                         // A closed variant whose tags have no payload: a string.
-                        true => quote! { let tag = ::haus::json::de::tag_name(j, #label)?; #check #made },
+                        true => quote! { let tag = ::haus::json::de::tag_name(j, __d, #label)?; #check #made },
                     }
                 }),
                 quote!(__e.tag(#tag)),
@@ -1383,7 +1448,8 @@ impl<'a> Gen<'a> {
             ),
             Payload::Tuple(items) => {
                 let tys = items.iter().map(|r| &r.ty);
-                let (bind, json_bind) = (tuple_bind(&items, &case.payload), tuple_json_bind(items.len()));
+                let (bind, json_bind) =
+                    (tuple_bind(&items, &case.payload, self.input.imports), tuple_json_bind(items.len()));
                 let vars = vars(items.len());
                 let encoded = tuple_en(&items);
                 let written = tuple_to_json(&items);
@@ -1446,7 +1512,7 @@ impl<'a> Gen<'a> {
                     let n = &f.name;
                     f.en(quote!(self.#n), false)
                 });
-                let bind = bind_record(record_payload(fields), closed, fields);
+                let bind = bind_record(record_payload(fields, self.input.imports), closed, fields);
                 let json_bind = bind_payload(closed, fields);
                 let reserved = reserved_field(fields);
                 let read = |reading: Reading| {
@@ -1551,7 +1617,7 @@ impl<'a> Gen<'a> {
                     },
                     Payload::Tuple(items) => {
                         let tys = items.iter().map(|r| &r.ty);
-                        let (bind, json_bind) = (tuple_bind(&items, &case.payload), tuple_json_bind(items.len()));
+                        let (bind, json_bind) = (tuple_bind(&items, &case.payload, self.input.imports), tuple_json_bind(items.len()));
                         let vars = vars(items.len());
                         let encoded = tuple_en(&items);
                         let written = tuple_to_json(&items);
@@ -1594,7 +1660,7 @@ impl<'a> Gen<'a> {
                             let n = &f.name;
                             f.en(quote!(#n), true)
                         });
-                        let bind = bind_record(record_payload(fields), closed, fields);
+                        let bind = bind_record(record_payload(fields, self.input.imports), closed, fields);
                         let json_bind = bind_payload(closed, fields);
                         let reserved = reserved_field(fields);
                         Arm {
@@ -1629,8 +1695,7 @@ impl<'a> Gen<'a> {
             .collect::<Result<Vec<_>, Error>>()?;
         let decls = arms.iter().map(|a| &a.decl);
         let (encode, to_json) = (arms.iter().map(|a| &a.en), arms.iter().map(|a| &a.to_json));
-        let tags = cases.iter().map(|c| &c.tag);
-        let unknown_tag = quote!(::haus::de::unknown_tag(tag, &[#(#tags),*]));
+        let unknown_tag = self.unknown_tag(cases);
         let (other_decl, other_en, other_to_json) = match closed {
             true => (quote!(), quote!(), quote!()),
             false => (
@@ -1644,8 +1709,8 @@ impl<'a> Gen<'a> {
         };
         // The tag, from the value, or from the JSON: a string, or an object's `"_tag"`.
         let read_tag = |reading: Reading| match (reading.json, names_only) {
-            (false, _) => quote!(let (tag, args) = ::haus::de::variant(v, #label)?;),
-            (true, true) => quote!(let tag = ::haus::json::de::tag_name(j, #label)?;),
+            (false, _) => quote!(let (tag, args, __d) = ::haus::de::variant(v, __d, #label)?;),
+            (true, true) => quote!(let tag = ::haus::json::de::tag_name(j, __d, #label)?;),
             (true, false) => quote!(let (tag, r) = ::haus::json::de::variant(j, __d, #label)?;),
         };
         if closed && arms.is_empty() {
@@ -1653,7 +1718,7 @@ impl<'a> Gen<'a> {
             // §14): a type with no values, which decoding never makes.
             let [decode, decode_value, from, from_value] = Reading::bodies(|reading| {
                 let read = match (reading.json, names_only) {
-                    (false, _) => quote!(let (tag, _) = ::haus::de::variant(v, #label)?;),
+                    (false, _) => quote!(let (tag, _, _) = ::haus::de::variant(v, __d, #label)?;),
                     (true, true) => read_tag(reading),
                     (true, false) => quote!(let (tag, _) = ::haus::json::de::variant(j, __d, #label)?;),
                 };
@@ -1729,21 +1794,9 @@ struct Arm {
 
 // ── helpers ──────────────────────────────────────────────────
 
-/// `ty` as the schema writes it, for hints: `Array Money`, also where a
-/// spread copied it from another file and names its types by their ids
-/// (see [`crate::graph::type_name`]).
-fn written(ty: &Ty) -> String {
-    fn names(ty: &Ty) -> Ty {
-        match ty {
-            Ty::Name { name, args, pos } => Ty::Name {
-                name: crate::graph::type_name(name).to_owned(),
-                args: args.iter().map(names).collect(),
-                pos: *pos,
-            },
-            other => other.clone(),
-        }
-    }
-    names(ty).to_string()
+/// `ty` as the schema writes it, for messages and hints (see [`crate::graph::written`]).
+fn written(ty: &Ty, imports: &HashMap<String, Imported>) -> String {
+    crate::graph::written(ty, &|name| imports.get(name)?.inline.clone())
 }
 
 /// `a0, a1, …`: the payload values, bound by a pattern.
@@ -1758,15 +1811,21 @@ fn numbered(prefix: &str, n: usize) -> Vec<Ident> {
 
 /// `let [a0, a1] = typed_args::<2>(tag, args, &["Float64", "Float64"])?;`:
 /// the payload values of a case with `items`, whose types `types` the hint names.
-fn tuple_bind(items: &[Rs], types: &[Ty]) -> TokenStream {
+fn tuple_bind(items: &[Rs], types: &[Ty], imports: &HashMap<String, Imported>) -> TokenStream {
     let (vars, n) = (vars(items.len()), Literal::usize_unsuffixed(items.len()));
-    let types = types.iter().map(written);
+    let types = types.iter().map(|t| written(t, imports));
     quote!(let [#(#vars),*] = ::haus::de::typed_args::<#n>(tag, args, &[#(#types),*])?;)
 }
 
 /// `record_payload(tag, args, "{ r: Float64 }")`: the record payload of a
 /// case, with its type as the schema writes it for the hint.
-fn record_payload(fields: &[Field]) -> TokenStream {
+fn record_payload(fields: &[Field], imports: &HashMap<String, Imported>) -> TokenStream {
+    let record = record_shown(fields, imports);
+    quote!(::haus::de::record_payload(tag, args, __d, #record))
+}
+
+/// `{ r: Float64 }`: a record type with `fields`, the first few of them.
+fn record_shown(fields: &[Field], imports: &HashMap<String, Imported>) -> String {
     let shown: Vec<String> = fields
         .iter()
         .take(6)
@@ -1774,15 +1833,14 @@ fn record_payload(fields: &[Field]) -> TokenStream {
             let word = f.key.chars().next().is_some_and(|c| c.is_ascii_lowercase() || c == '_')
                 && f.key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
             let key = if word { f.key.clone() } else { format!("{:?}", f.key) };
-            format!("{key}{}: {}", if f.optional { "?" } else { "" }, written(&f.ty))
+            format!("{key}{}: {}", if f.optional { "?" } else { "" }, written(&f.ty, imports))
         })
         .collect();
     let more = if fields.len() > 6 { ", …" } else { "" };
-    let record = match shown.is_empty() {
+    match shown.is_empty() {
         true => "{}".to_owned(),
         false => format!("{{ {}{more} }}", shown.join(", ")),
-    };
-    quote!(::haus::de::record_payload(tag, args, __d, #record))
+    }
 }
 
 /// The encoded payload values `a0`, `a1`, ….
@@ -1829,6 +1887,17 @@ fn bind_record(record: TokenStream, closed: bool, fields: &[Field]) -> TokenStre
     }
 }
 
+/// A line of a schema's comment for rustdoc, which reads Markdown: brackets,
+/// `<` and addresses as they are, not as links and tags. Code in backticks
+/// is left alone.
+fn plain_text(line: &str) -> String {
+    let parts = line.split('`').enumerate().map(|(i, part)| match i % 2 {
+        0 => part.replace('[', "\\[").replace(']', "\\]").replace('<', "\\<").replace("://", "\\://"),
+        _ => part.to_owned(),
+    });
+    parts.collect::<Vec<_>>().join("`")
+}
+
 /// `///` lines.
 fn docs<'s>(lines: impl Iterator<Item = &'s str>) -> TokenStream {
     let lines = lines.map(|l| if l.is_empty() { String::new() } else { format!(" {l}") });
@@ -1851,7 +1920,7 @@ fn deprecated<'a>(lists: impl IntoIterator<Item = &'a [Attribute]>) -> TokenStre
 }
 
 /// The parameters a type expression uses.
-fn params_in<'a>(ty: &'a Ty, out: &mut HashSet<&'a str>) {
+pub(crate) fn params_in<'a>(ty: &'a Ty, out: &mut HashSet<&'a str>) {
     match ty {
         Ty::Param { name, .. } => {
             out.insert(name);

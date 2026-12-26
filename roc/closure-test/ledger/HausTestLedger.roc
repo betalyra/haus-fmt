@@ -71,7 +71,7 @@ HausTestLedger := [].{
 
 	read_value_move : Value -> Try(Move, Decode.Error)
 	read_value_move = |v| match v.view() {
-		Tag("Credit", [p]) => Ok(Credit(Decode.record_arg("Credit", p, HausTestMoney.read_value_money)?))
+		Tag("Credit", [p]) => Decode.record_arg("Credit", p, HausTestMoney.read_value_money).map_ok(|r| Credit(r))
 		Tag("Debit", [p]) => Decode.payload(
 			"Debit",
 			p,
@@ -79,8 +79,8 @@ HausTestLedger := [].{
 				Ok(Debit({ amount: Decode.field(fs, "amount", HausTestMoney.read_value_money)? }))
 			},
 		)
-		Tag("Fee", [p]) => Ok(Fee(Decode.record_arg("Fee", p, HausTestMoney.read_value_rate)?))
-		Tag("Memo", [p]) => Ok(Memo(Decode.record_arg("Memo", p, read_value_note)?))
+		Tag("Fee", [p]) => Decode.record_arg("Fee", p, HausTestMoney.read_value_rate).map_ok(|r| Fee(r))
+		Tag("Memo", [p]) => Decode.record_arg("Memo", p, read_value_note).map_ok(|r| Memo(r))
 		Tag("Credit", _) => Decode.arity("Credit", 1)
 		Tag("Debit", _) => Decode.arity("Debit", 1)
 		Tag("Fee", _) => Decode.arity("Fee", 1)
@@ -91,10 +91,10 @@ HausTestLedger := [].{
 
 	encode_move : Move, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_move = |v, e| match v {
-		Credit(a0) => Encode.tagged("Credit", e, |e1| HausTestMoney.encode_money(a0, e1))
+		Credit(a0) => Encode.record_case("Credit", e, |e1| HausTestMoney.encode_money(a0, e1))
 		Debit(r) => Encode.tagged_record("Debit", e, [("amount", Encode.required(r.amount, HausTestMoney.encode_money))])
-		Fee(a0) => Encode.tagged("Fee", e, |e2| HausTestMoney.encode_rate(a0, e2))
-		Memo(a0) => Encode.tagged("Memo", e, |e3| encode_note(a0, e3))
+		Fee(a0) => Encode.record_case("Fee", e, |e2| HausTestMoney.encode_rate(a0, e2))
+		Memo(a0) => Encode.record_case("Memo", e, |e3| encode_note(a0, e3))
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
 

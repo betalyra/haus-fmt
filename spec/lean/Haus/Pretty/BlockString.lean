@@ -353,7 +353,7 @@ the grammar (spec §4) with the value `s`, for every string within the
 string limit and every indent of spaces and tabs.
 -/
 theorem blockString_parses {ind : Text} (hind : ∀ c ∈ ind, isBlank c = true) {s : String}
-    (hs : s.length ≤ L.maxStringLength) : BlockString L (blockString ind s) s := by
+    (hs : s.length ≤ L.maxTextLength) : BlockString L (blockString ind s) s := by
   have htext : blockText (splitLF s.toList) = s := by
     simp [blockText, intercalate_splitLF]
   have := BlockString.mk (L := L) [] ['\n'] _ ind (splitLF s.toList) (by simp) .lf hind
@@ -362,12 +362,12 @@ theorem blockString_parses {ind : Text} (hind : ∀ c ∈ ind, isBlank c = true)
   simpa [blockString, tripleQuote] using this
 
 theorem blockString_val {ind : Text} (hind : ∀ c ∈ ind, isBlank c = true) {s : String}
-    (hs : s.length ≤ L.maxStringLength) (n : Nat) : Val L n (blockString ind s) (.str s) :=
+    (hs : s.length ≤ L.maxTextLength) (n : Nat) : Val L n (blockString ind s) (.str s) :=
   .blockString n _ s (blockString_parses hind hs)
 
 /-- The reference parser reads the block string as the string `s`. -/
 theorem parse_blockString {ind : Text} (hind : ∀ c ∈ ind, isBlank c = true) {s : String}
-    (hs : s.length ≤ L.maxStringLength) : Parser.parse L (blockString ind s) = .ok [.str s] := by
+    (hs : s.length ≤ L.maxTextLength) : Parser.parse L (blockString ind s) = .ok [.str s] := by
   apply (parse_correct L _ _).mpr
   have := File.values (L := L) [] [] _ _ (.inl rfl) .nil
     (FileItems.last _ [] _ (blockString_val hind hs L.maxDepth) (.ws [] .nil))
@@ -570,7 +570,7 @@ theorem trimLines_blockString {ind : Text} (hind : ∀ c ∈ ind, isBlank c = tr
 
 /-- So the block string, trimmed, still parses to `s`. -/
 theorem parse_trimLines_blockString {ind : Text} (hind : ∀ c ∈ ind, isBlank c = true) {s : String}
-    (hs : s.length ≤ L.maxStringLength) : Parser.parse L (trimLines (blockString ind s)) = .ok [.str s] := by
+    (hs : s.length ≤ L.maxTextLength) : Parser.parse L (trimLines (blockString ind s)) = .ok [.str s] := by
   rw [trimLines_blockString hind]; exact parse_blockString hind hs
 
 end Haus.Pretty

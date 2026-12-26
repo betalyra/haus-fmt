@@ -44,7 +44,7 @@ theorem key_sound (L : Limits) (t r : Text) (k : String) (h : (key L).run t = .o
     split at h
     · rename_i hc
       simp only [run_bind, run_takeWhile] at h
-      by_cases hl : ((c :: t0).takeWhile isIdentChar).length ≤ L.maxStringLength
+      by_cases hl : ((c :: t0).takeWhile isIdentChar).length ≤ L.maxTextLength
       · simp only [checkName_ok hl, Except.ok.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         refine ⟨(c :: t0).takeWhile isIdentChar, by simp [List.takeWhile_append_dropWhile], .ident _ ?_ hl⟩
@@ -287,7 +287,7 @@ theorem variant_step (L : Limits) (fuel : Nat) (hi : ItemsOk L fuel) (hr : Recor
   intro budget c t0 v rest hc h
   simp only [variant, run_bind, run_takeWhile, run_get] at h
   have htag := tag_takeWhile (t0 := t0) hc
-  have hl : ((c :: t0).takeWhile isIdentChar).length ≤ L.maxStringLength :=
+  have hl : ((c :: t0).takeWhile isIdentChar).length ≤ L.maxTextLength :=
     Classical.byContradiction fun hl => by simp [checkName_long hl] at h
   simp only [checkName_ok hl] at h
   have hsplit := List.takeWhile_append_dropWhile (p := isIdentChar) (l := c :: t0)

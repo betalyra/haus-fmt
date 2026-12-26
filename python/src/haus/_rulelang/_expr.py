@@ -1,24 +1,22 @@
 # mypy: disable-error-code="no-any-return"
 # (A trampolined step gets its sub-steps' results as Any: `_trampoline`.)
-"""Expressions of the rule language (rules.md §6, §7.4, §7.5, §9.4): kinds, intervals, sizes, and code.
+"""Expressions of the rule language (rules.md §6, §7.2, §9.4): their kinds, and the programs they compile to.
 
-Every pass recurses through `_trampoline`. A function is never inlined to be checked: its parameters
-take their kinds at its first call, where its body is checked for kinds once (§6.4); its intervals
-are checked once per combination of its arguments' intervals, and its sizes are forms in
-its parameters (`NodeForm`, `DepthForm`), so `f_i(x) = f_(i-1)(x) + f_(i-1)(x)` costs one step per
-function. Only `compile` inlines, after the limits of §7 have bounded the result to 4096 nodes;
-the code it gives is postfix, run by a loop (`evaluate`).
+A function is never written out in place of its calls: its parameters take their kinds at its first call, where its
+body is checked for kinds once (§6.4), and `Operations` compiles each distinct call once. Every pass recurses through
+`_trampoline`.
 """
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+import operator
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
-from functools import partial
-from typing import Any, Never, TypeAlias
+from math import ceil, log2
+from typing import Any, Literal, Never, TypeAlias, cast
 
+from .._scan import quote_for_message as quote
 from ._syntax import (
     Call,
     Chain,
@@ -37,12 +35,12 @@ from ._syntax import (
     Paren,
     Str,
 )
-from ._trampoline import Step, done, run
+from ._trampoline import Step, run
 
 INT64_MIN = -(2**63)
 INT64_MAX = 2**63 - 1
 LEN_MAX = 16_777_216
-"""The string limit of core §7: the interval of `len(x)` is 0..LEN_MAX (§6.5)."""
+"""The default text limit of core §7: the interval of `len(x)` is 0..LEN_MAX (§6.5)."""
 
 Interval: TypeAlias = tuple[int, int]
 
@@ -61,8 +59,8 @@ COMPARED_ONLY = frozenset(("Int", "UInt64", "Decimal", "Float32", "Float64"))
 FLOAT_LIMITS: Mapping[str, int] = {"Float64": 2**53, "Float32": 2**24}
 
 Kind: TypeAlias = str
-"""`int`, `text`, `bytes`, `cond`, or `num:<Type>` for a compared-only number of a type."""
-INT, TEXT, BYTES, COND = "int", "text", "bytes", "cond"
+"""`int`, `text`, `bytes`, `collection`, `fraction`, `cond`, or `num:<Type>` for a compared-only number of a type."""
+INT, TEXT, BYTES, COLLECTION, FRACTION, COND = "int", "text", "bytes", "collection", "fraction", "cond"
 
 
 def binder_kind(type_name: str) -> Kind | None:
@@ -71,13 +69,20 @@ def binder_kind(type_name: str) -> Kind | None:
         return INT
     if type_name in COMPARED_ONLY:
         return f"num:{type_name}"
-    return {"String": TEXT, "Bytes": BYTES}.get(type_name)
+    return {"String": TEXT, "Bytes": BYTES, "Array": COLLECTION, "Map": COLLECTION}.get(type_name)
 
 
 def describe(kind: Kind) -> str:
     if kind.startswith("num:"):
         return f"a {kind[4:]} (compared only)"
-    return {INT: "an integer", TEXT: "a text", BYTES: "bytes", COND: "a condition"}[kind]
+    return {
+        INT: "an integer",
+        TEXT: "a text",
+        BYTES: "bytes",
+        COLLECTION: "an array or a map",
+        FRACTION: "a number with a fraction (compared with a Decimal only)",
+        COND: "a condition",
+    }[kind]
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,14 +93,6 @@ class Var:
     capture: bool = False
     absent: bool = False
     """A capture that may be absent (§5.4): used only in `has` and `??`."""
-    interval: Interval | None = None
-    """For an integer: its interval (§6.5), once known."""
-
-
-NodeForm: TypeAlias = tuple[int, tuple[int, ...]]
-"""Nodes as a form in a function's parameters: `c + Σ cⱼ · nodes(argⱼ)` (§7.4)."""
-DepthForm: TypeAlias = tuple[int, tuple[int | None, ...]]
-"""Depth as a form in a function's parameters: `max(D, max over j of dⱼ + depth(argⱼ))` (§7.5)."""
 
 
 @dataclass(slots=True, eq=False)
@@ -106,19 +103,57 @@ class Function:
     params: tuple[str, ...]
     body: Expr
     pos: int
-    nodes: NodeForm = (0, ())
-    depth: DepthForm = (0, ())
+    nodes: int
+    """The nodes of its body, as written (§7.2)."""
     used: bool = False
     param_kinds: tuple[Kind, ...] | None = None
     kind: Kind | None = None
-    intervals: dict[tuple[Interval | None, ...], Interval | None] = field(
-        default_factory=dict[tuple[Interval | None, ...], Interval | None]
-    )
 
 
 def _literal(e: Expr) -> bool:
     """A number literal, possibly negated: `3`, `-3` (not `(3)`, §6.2)."""
     return isinstance(e, Num | NegLit)
+
+
+def _whole(e: Expr) -> bool:
+    return isinstance(e, Num | NegLit) and not e.fraction
+
+
+def nodes(e: Expr) -> int:
+    """The nodes of an expression, as it is written (§7.2)."""
+    total = 0
+    stack = [e]
+    while stack:
+        x = stack.pop()
+        match x:
+            case Paren(inner):
+                stack.append(inner)
+                continue
+            case Chain(rest=rest):
+                total += len(rest)
+            case Logic(items=items):
+                total += len(items) - 1
+            case InSet(items=items):
+                total += 1 + len(items)
+            case Call("has"):
+                total += 1
+                continue
+            case _:
+                total += 1
+        stack.extend(children(x))
+    return total
+
+
+def names(e: Expr) -> set[str]:
+    """The names written in `e` (not inside function bodies)."""
+    out: set[str] = set()
+    stack = [e]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, Name):
+            out.add(x.name)
+        stack.extend(children(x))
+    return out
 
 
 # ── definition-time checks of a function body (§6.4) ──────────
@@ -133,7 +168,11 @@ def check_body(fn: Function, functions: Mapping[str, Function], invalid: Callabl
         match e:
             case Name(name, pos):
                 if name not in params:
-                    invalid(f"{name} is not a parameter of {fn.name}: a function's body sees only its parameters", pos)
+                    invalid(
+                        f"{quote(name)} is not a parameter of {quote(fn.name)}:"
+                        " a function's body sees only its parameters",
+                        pos,
+                    )
             case Default(pos=pos):
                 invalid("?? applies to captures only, never in a function's body", pos)
             case Call("has", _, pos):
@@ -142,7 +181,10 @@ def check_body(fn: Function, functions: Mapping[str, Function], invalid: Callabl
                 if name != "len":
                     callee = functions.get(name)
                     if callee is None:
-                        invalid(f"{name} is not a function defined before {fn.name}", pos)
+                        invalid(
+                            f"{quote(name)} is not a function defined before {quote(fn.name)}",
+                            pos,
+                        )
                     callee.used = True
                 for a in args:
                     yield walk(a)
@@ -184,7 +226,7 @@ def children(e: Expr) -> tuple[Expr, ...]:
 def arity(e: Call, functions: Mapping[str, Function], invalid: Callable[[str, int], Never]) -> None:
     want = 1 if e.name in ("len", "has") else len(functions[e.name].params)
     if len(e.args) != want:
-        invalid(f"{e.name} takes {want} argument{'' if want == 1 else 's'}, not {len(e.args)}", e.pos)
+        invalid(f"{quote(e.name)} takes {want} argument{'' if want == 1 else 's'}, not {len(e.args)}", e.pos)
 
 
 def literals(e: Chain, invalid: Callable[[str, int], Never]) -> None:
@@ -193,7 +235,7 @@ def literals(e: Chain, invalid: Callable[[str, int], Never]) -> None:
         if op == "*":
             if not (_literal(x) or (i == 0 and _literal(e.first))):
                 invalid("* needs a number literal as one of its operands (3 or -3; (3) is no literal)", x.pos)
-        elif op in ("div", "mod") and not (isinstance(x, Num) and x.value > 0):
+        elif op in ("div", "mod") and not (isinstance(x, Num) and not x.fraction and x.value > 0):
             invalid(f"{op} takes a positive number literal on its right", x.pos)
 
 
@@ -203,37 +245,46 @@ def literals(e: Chain, invalid: Callable[[str, int], Never]) -> None:
 class Kinds:
     """Checks the kinds of expressions in a scope; `rule-invalid` at the first error, in source order."""
 
-    def __init__(self, functions: Mapping[str, Function], invalid: Callable[[str, int], Never]) -> None:
+    def __init__(
+        self, functions: Mapping[str, Function], invalid: Callable[[str, int], Never], step: Callable[[int], object]
+    ) -> None:
         self.functions = functions
         self.invalid = invalid
+        self.step = step
+        """Counts the work (core §14, "A meter for loading")."""
 
     def check_cond(self, e: Expr, env: Mapping[str, Var]) -> None:
-        k = run(self.kind(e, env))
+        k = self.kind_of(e, env)
         if k != COND:
             self.invalid(f"a condition is needed here, and this is {describe(k)}", e.pos)
 
     def kind_of(self, e: Expr, env: Mapping[str, Var]) -> Kind:
+        self.step(nodes(e))
         return run(self.kind(e, env))
 
     def capture(self, name: str, pos: int, env: Mapping[str, Var], what: str) -> Var:
         v = env.get(name)
         if v is None or not v.capture:
-            self.invalid(f"{what} applies to a capture, and {name} is none", pos)
+            self.invalid(f"{what} applies to a capture, and {quote(name)} is none", pos)
         return v
 
     def kind(self, e: Expr, env: Mapping[str, Var]) -> Step[Kind]:
         bad = self.invalid
         match e:
             case Num() | NegLit():
-                return INT
+                return FRACTION if e.fraction else INT
             case Str():
                 return TEXT
             case Name(name, pos):
                 v = env.get(name)
                 if v is None:
-                    bad(f"{name} is not defined here (names are defined before their use)", pos)
+                    bad(f"{quote(name)} is not defined here (names are defined before their use)", pos)
                 if v.absent:
-                    bad(f"the capture {name} may be absent: use it as has({name}) or {name} ?? default", pos)
+                    bad(
+                        f"the capture {quote(name)} may be absent:"
+                        f" use it as has({quote(name)}) or {quote(name)} ?? default",
+                        pos,
+                    )
                 return v.kind
             case Paren(inner):
                 return (yield self.kind(inner, env))
@@ -247,8 +298,11 @@ class Kinds:
                 return COND
             case Default(name, d, pos):
                 v = self.capture(name, pos, env, "??")
-                if (v.kind == INT) != _literal(d):
-                    bad(f"the default of {name} ?? is {'a number' if v.kind == INT else 'a string'} literal", d.pos)
+                if (INT if _whole(d) else TEXT if isinstance(d, Str) else None) != v.kind:
+                    bad(
+                        f"the default of {quote(name)} ?? is {'a number' if v.kind == INT else 'a string'} literal",
+                        d.pos,
+                    )
                 return v.kind
             case Call("has", args, pos):
                 if len(args) != 1:
@@ -260,26 +314,29 @@ class Kinds:
             case Call("len", args, pos):
                 if len(args) != 1:
                     bad(f"len takes 1 argument, not {len(args)}", pos)
-                if (k := (yield self.kind(args[0], env))) not in (TEXT, BYTES):
-                    bad(f"len takes a text or bytes, not {describe(k)}", args[0].pos)
+                if (k := (yield self.kind(args[0], env))) not in (TEXT, BYTES, COLLECTION):
+                    bad(f"len takes a text, bytes, an array or a map, not {describe(k)}", args[0].pos)
                 return INT
             case Call(name, args, pos):
                 fn = self.functions.get(name)
                 if fn is None:
-                    bad(f"{name} is not a function defined before its use", pos)
+                    bad(f"{quote(name)} is not a function defined before its use", pos)
                 fn.used = True
                 arity(e, self.functions, bad)
                 kinds: list[Kind] = []
                 for a in args:
                     kinds.append((yield self.kind(a, env)))
+                    if kinds[-1] == FRACTION:
+                        bad(f"an argument is not {describe(FRACTION)}", a.pos)
                 given = tuple(kinds)
                 if fn.param_kinds is not None:
                     if given != fn.param_kinds:
                         expected = ", ".join(describe(k) for k in fn.param_kinds)
-                        bad(f"{name} takes {expected}, the kinds of its first call (§6.4)", pos)
+                        bad(f"{quote(name)} takes {expected}, the kinds of its first call (§6.4)", pos)
                     assert fn.kind is not None
                     return fn.kind
                 fn.param_kinds = given
+                self.step(fn.nodes)
                 params = {p: Var(k) for p, k in zip(fn.params, given, strict=True)}
                 result: Kind = yield self.kind(fn.body, params)
                 fn.kind = result
@@ -301,7 +358,7 @@ class Kinds:
                     for end in (lo, hi):
                         if not _literal(end):
                             bad(f"the ends of a range on {describe(xk)} are number literals", end.pos)
-                        self.float_literal(xk, end)
+                        self.number_literal(xk, end)
                     return COND
                 if xk != INT:
                     bad(f"in a..b takes an integer or a compared-only number, not {describe(xk)}", pos)
@@ -318,7 +375,7 @@ class Kinds:
                     for i in items:
                         if not _literal(i):
                             bad("a set for a number holds number literals", i.pos)
-                        self.float_literal(xk, i)
+                        self.number_literal(xk, i)
                 else:
                     bad(f"in {{…}} takes an integer, a text or a compared-only number, not {describe(xk)}", pos)
                 return COND
@@ -336,10 +393,15 @@ class Kinds:
                     bad("the branches of if are two integers or two conditions", pos)
                 return ak
 
-    def float_literal(self, kind: Kind, e: Expr) -> None:
-        """A literal compared with a float fits it exactly: at most 2^53 (Float64) or 2^24 (Float32) (§6.6)."""
+    def number_literal(self, kind: Kind, e: Expr) -> None:
+        """A number literal beside a number of the kind `kind` (§6.6): one with a fraction only beside a `Decimal`,
+        and beside a float one that it holds exactly, at most 2^53 (Float64) or 2^24 (Float32)."""
+        if not isinstance(e, Num | NegLit):
+            return
+        if e.fraction and kind != "num:Decimal":
+            self.invalid(f"a number with a fraction is compared with a Decimal only, not with {describe(kind)}", e.pos)
         limit = FLOAT_LIMITS.get(kind[4:]) if kind.startswith("num:") else None
-        if limit is not None and isinstance(e, Num | NegLit) and e.value > limit:
+        if limit is not None and e.value > limit:
             self.invalid(f"a literal compared with a {kind[4:]} is at most {limit} in magnitude", e.pos)
 
     def compared(self, op: str, left: Expr, lk: Kind, right: Expr, rk: Kind, pos: int) -> None:
@@ -348,214 +410,88 @@ class Kinds:
                 self.invalid(f"texts compare only with == and !=, not {op}", pos)
             return
         if lk.startswith("num:") and _literal(right):
-            self.float_literal(lk, right)
+            self.number_literal(lk, right)
             return
         if rk.startswith("num:") and _literal(left):
-            self.float_literal(rk, left)
+            self.number_literal(rk, left)
             return
         self.invalid(f"{op} compares {describe(lk)} with {describe(rk)}", pos)
 
 
-# ── intervals (§6.5) ───────────────────────────────────────────
+# ── programs (§7.2) ────────────────────────────────────────────
+
+Reads: TypeAlias = Literal["argument", "capture", "number", "uint64"]
+"""What an operand is read from, where an operation on it takes steps for each character (§7.5): a `String` itself, a
+text capture, an `Int` or a `Decimal`, a `UInt64`."""
 
 
-class Intervals:
-    """Gives every integer expression its interval, and checks that each fits 64 bits (`rule-invalid`)."""
+@dataclass(frozen=True, slots=True, eq=False)
+class Input:
+    """An argument or a capture that a program reads."""
 
-    def __init__(self, functions: Mapping[str, Function], invalid: Callable[[str, int], Never]) -> None:
-        self.functions = functions
-        self.invalid = invalid
-
-    def fit(self, iv: Interval, pos: int) -> Interval:
-        if iv[0] < INT64_MIN or iv[1] > INT64_MAX:
-            self.invalid(f"an integer expression may not fit 64 bits: its interval is {iv[0]}..{iv[1]}", pos)
-        return iv
-
-    def literal(self, value: int, pos: int) -> None:
-        if value > INT64_MAX:
-            self.invalid(f"the literal {value} doesn't fit 64 bits", pos)
-
-    def check(self, e: Expr, env: Mapping[str, Var]) -> Interval | None:
-        return run(self.walk(e, env))
-
-    def walk(self, e: Expr, env: Mapping[str, Var]) -> Step[Interval | None]:
-        match e:
-            case Num(value, pos):
-                self.literal(value, pos)
-                return (value, value)
-            case NegLit(value, pos):
-                self.literal(value, pos)
-                return (-value, -value)
-            case Str():
-                return None
-            case Name(name):
-                v = env[name]
-                return v.interval if v.kind == INT else None
-            case Paren(inner):
-                return (yield self.walk(inner, env))
-            case Neg(inner, pos):
-                iv = yield self.walk(inner, env)
-                assert iv is not None
-                return self.fit((-iv[1], -iv[0]), pos)
-            case Default(name, d, pos):
-                v = env[name]
-                if v.kind != INT:
-                    return None
-                assert isinstance(d, Num | NegLit) and v.interval is not None
-                self.literal(d.value, d.pos)
-                dv = d.value if isinstance(d, Num) else -d.value
-                return self.fit((min(v.interval[0], dv), max(v.interval[1], dv)), pos)
-            case Call("len", args):
-                yield self.walk(args[0], env)
-                return (0, LEN_MAX)
-            case Call("has"):
-                return None
-            case Call():
-                return (yield self.call(e, env))
-            case Chain(first, rest, pos):
-                acc = yield self.walk(first, env)
-                assert acc is not None
-                for op, x in rest:
-                    iv = yield self.walk(x, env)
-                    assert iv is not None
-                    match op:
-                        case "+":
-                            acc = (acc[0] + iv[0], acc[1] + iv[1])
-                        case "-":
-                            acc = (acc[0] - iv[1], acc[1] - iv[0])
-                        case "*":
-                            k = iv[0] if _literal(x) else acc[0]
-                            other = acc if _literal(x) else iv
-                            a, b = other[0] * k, other[1] * k
-                            acc = (min(a, b), max(a, b))
-                        case "div":
-                            acc = (acc[0] // iv[0], acc[1] // iv[0])
-                        case _:
-                            acc = (0, iv[0] - 1)
-                    acc = self.fit(acc, pos)
-                return acc
-            case If(c, a, b, pos):
-                yield self.walk(c, env)
-                ia = yield self.walk(a, env)
-                ib = yield self.walk(b, env)
-                if ia is None or ib is None:
-                    return None
-                return self.fit((min(ia[0], ib[0]), max(ia[1], ib[1])), pos)
-            case InSet(x=x):
-                yield self.walk(x, env)
-                return None
-            case _:
-                for x in children(e):
-                    yield self.walk(x, env)
-                return None
-
-    def call(self, e: Call, env: Mapping[str, Var]) -> Step[Interval | None]:
-        fn = self.functions[e.name]
-        args: list[Interval | None] = []
-        for a in e.args:
-            args.append((yield self.walk(a, env)))
-        key = tuple(args)
-        if key in fn.intervals:
-            return fn.intervals[key]
-        inner = {p: Var(INT if iv is not None else TEXT, interval=iv) for p, iv in zip(fn.params, key, strict=True)}
-        result = yield self.walk(fn.body, inner)
-        fn.intervals[key] = result
-        return result
+    argument: int
+    """The clause's argument it is, or is a capture of."""
+    reads: Reads | None = None
 
 
-# ── sizes (§7.4, §7.5) ─────────────────────────────────────────
+_UNKNOWN = object()
 
 
-def node_form(e: Expr, params: Sequence[str], functions: Mapping[str, Function]) -> NodeForm:
-    """The nodes of `e` after inlining functions, as a form in `params` (§7.4)."""
-    index = {p: i for i, p in enumerate(params)}
-    zero = (0,) * len(params)
+@dataclass(slots=True, eq=False)
+class Op:
+    """An operand of a program: an input, a literal, or an operation on others. One object for the same operator on the
+    same operands (§7.2)."""
 
-    def add(*forms: NodeForm) -> NodeForm:
-        return (sum(f[0] for f in forms), tuple(map(sum, zip(*(f[1] for f in forms), strict=True))) or zero)
+    code: str
+    args: tuple[Op, ...]
+    extra: Any = None
+    """The `Input`, a comparison's operator, a set's elements, the default of `??`."""
+    interval: Interval | None = None
+    """Of an integer (§6.5)."""
+    source: Input | None = None
+    """What its value is read from, character by character."""
+    constant: Any = _UNKNOWN
+    """Its value, if it depends on literals only: worked out once, when the schema is loaded."""
 
-    def walk(e: Expr) -> Step[NodeForm]:
-        match e:
-            case Name(name) if name in index:
-                return (0, tuple(1 if i == index[name] else 0 for i in range(len(params))))
-            case Num() | NegLit() | Str() | Name() | Default() | Call("has"):
-                return (1, zero)
-            case Paren(inner):
-                return (yield walk(inner))
-            case Neg(inner) | Not(inner):
-                return add((1, zero), (yield walk(inner)))
-            case Call("len", args):
-                return add((1, zero), (yield walk(args[0])))
-            case Call(name, args):
-                fn = functions[name]
-                base, weights = fn.nodes
-                out: NodeForm = (base, zero)
-                for w, a in zip(weights, args, strict=True):
-                    f = yield walk(a)
-                    w = w or 1
-                    out = add(out, (w * f[0], tuple(w * c for c in f[1])))
-                return out
-            case InSet(x, items):
-                return add((1 + len(items), zero), (yield walk(x)))
-            case _:
-                parts: list[NodeForm] = []
-                for x in children(e):
-                    parts.append((yield walk(x)))
-                own = len(parts) - 1 if isinstance(e, Chain | Logic) else 1
-                return add((own, zero), *parts)
+    @property
+    def known(self) -> bool:
+        return self.constant is not _UNKNOWN
 
-    return run(walk(e))
+    @property
+    def operations(self) -> int:
+        """What it counts of the operations for one value (§7.4)."""
+        if self.code in ("input", "literal"):
+            return 0
+        return set_cost(len(self.extra[0])) if self.code == "set" else 1
 
-
-def depth_form(e: Expr, params: Sequence[str], functions: Mapping[str, Function]) -> DepthForm:
-    """The depth of `e` after inlining functions, as a form in `params` (§7.5)."""
-    index = {p: i for i, p in enumerate(params)}
-    none: tuple[int | None, ...] = (None,) * len(params)
-
-    def shift(f: DepthForm, k: int) -> DepthForm:
-        return (f[0] + k, tuple(None if d is None else d + k for d in f[1]))
-
-    def most(*forms: DepthForm) -> DepthForm:
-        ds = tuple(
-            max((d for d in col if d is not None), default=None) for col in zip(*(f[1] for f in forms), strict=True)
-        )
-        return (max(f[0] for f in forms), ds or none)
-
-    def walk(e: Expr) -> Step[DepthForm]:
-        match e:
-            case Name(name) if name in index:
-                return (0, tuple(0 if i == index[name] else None for i in range(len(params))))
-            case Num() | NegLit() | Str() | Name() | Default() | Call("has"):
-                return (0, none)
-            case Paren(inner) | Neg(inner) | Not(inner):
-                return shift((yield walk(inner)), 1)
-            case Call("len", args):
-                return shift((yield walk(args[0])), 1)
-            case Call(name, args):
-                fn = functions[name]
-                d_body, ds = fn.depth
-                parts: list[DepthForm] = [(d_body, none)]
-                for d, a in zip(ds, args, strict=True):
-                    parts.append(shift((yield walk(a)), d or 0))
-                return shift(most(*parts), 1)
-            case InSet(x=x):
-                return (yield walk(x))
-            case _:
-                forms: list[DepthForm] = [(0, none)]
-                for x in children(e):
-                    forms.append((yield walk(x)))
-                return shift(most(*forms), 1) if isinstance(e, If) else most(*forms)
-
-    return run(walk(e))
+    def steps(self) -> dict[int, int]:
+        """The steps it takes for each character of an argument (§7.5), by the argument."""
+        out: dict[int, int] = {}
+        for x in self.args:
+            if x.source is None:
+                continue
+            n = 0
+            reads = x.source.reads
+            if self.code == "set":
+                n = set_cost(len(self.extra[0]))
+            elif self.code == "len":
+                n = 1 if reads == "argument" else 0
+            elif self.code in ("compare", "range"):
+                n = 0 if reads == "uint64" else 1
+            if n:
+                out[x.source.argument] = n
+        return out
 
 
-# ── code (§9.4) ────────────────────────────────────────────────
+def _literal_value(e: Num | NegLit | Str) -> int | Decimal | str:
+    if isinstance(e, NegLit):
+        return e.value.copy_negate() if isinstance(e.value, Decimal) else -e.value
+    return e.value
 
-# Postfix code: a list of (opcode, argument). Every operation is total, so both sides of `and`, `or`
-# and `if` are evaluated (§9.4 allows it), and the code has no jumps.
-PUSH, VAR, HAS, DEFAULT, LEN, NEG, ADD, SUB, MUL, DIV, MOD, CMP, RANGE, SET, NOT, AND, OR, IF = range(18)
 
-Code: TypeAlias = list[tuple[int, Any]]
+def set_cost(k: int) -> int:
+    """The operations of a lookup in a set of `k` elements, and its steps for each character: 1 + ⌈log₂ k⌉."""
+    return 1 + ceil(log2(k))
 
 
 class Absent:
@@ -569,201 +505,331 @@ class Absent:
 
 ABSENT = Absent()
 
-
-def compile_expr(e: Expr, functions: Mapping[str, Function]) -> Code:
-    """Postfix code for `e`, with functions inlined (bounded by §7.4's 4096 nodes)."""
-
-    def walk(e: Expr, args: Mapping[str, Code]) -> Step[Code]:
-        match e:
-            case Num(v):
-                return [(PUSH, v)]
-            case NegLit(v):
-                return [(PUSH, -v)]
-            case Str(v):
-                return [(PUSH, v)]
-            case Name(name):
-                return list(args[name]) if name in args else [(VAR, name)]
-            case Paren(inner):
-                return (yield walk(inner, args))
-            case Neg(inner):
-                return [*(yield walk(inner, args)), (NEG, None)]
-            case Not(inner):
-                return [*(yield walk(inner, args)), (NOT, None)]
-            case Default(name, d):
-                return [(DEFAULT, (name, d.value if not isinstance(d, NegLit) else -d.value))]
-            case Call("has", (Name(name),)):
-                return [(HAS, name)]
-            case Call("len", (arg,)):
-                return [*(yield walk(arg, args)), (LEN, None)]
-            case Call(name, call_args):
-                fn = functions[name]
-                bound: dict[str, Code] = {}
-                for p, a in zip(fn.params, call_args, strict=True):
-                    bound[p] = yield walk(a, args)
-                return (yield walk(fn.body, bound))
-            case Chain(first, rest):
-                code = yield walk(first, args)
-                for op, x in rest:
-                    code += yield walk(x, args)
-                    code.append(({"+": ADD, "-": SUB, "*": MUL, "div": DIV, "mod": MOD}[op], None))
-                return code
-            case Cmp(op, left, right):
-                return [*(yield walk(left, args)), *(yield walk(right, args)), (CMP, op)]
-            case InRange(x, lo, hi):
-                return [*(yield walk(x, args)), *(yield walk(lo, args)), *(yield walk(hi, args)), (RANGE, None)]
-            case InSet(x, items):
-                values = frozenset(i.value if not isinstance(i, NegLit) else -i.value for i in items)
-                return [*(yield walk(x, args)), (SET, values)]
-            case Logic(op, items):
-                code = []
-                for x in items:
-                    code += yield walk(x, args)
-                return [*code, (AND if op == "and" else OR, len(items))]
-            case If(c, a, b):
-                return [*(yield walk(c, args)), *(yield walk(a, args)), *(yield walk(b, args)), (IF, None)]
-            case _:  # pragma: no cover - the checks leave no other form
-                return (yield done([]))
-
-    return run(walk(e, {}))
-
-
-_CMP: Mapping[str, Callable[[Any, Any], bool]] = {
-    "==": lambda a, b: a == b,
-    "!=": lambda a, b: a != b,
-    "<": lambda a, b: a < b,
-    "<=": lambda a, b: a <= b,
-    ">": lambda a, b: a > b,
-    ">=": lambda a, b: a >= b,
+_untyped = cast(Any, operator)
+"""`operator`, for its functions without full types."""
+_COMPARE: Mapping[str, Callable[[Any, Any], bool]] = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    "<": operator.lt,
+    "<=": operator.le,
+    ">": operator.gt,
+    ">=": operator.ge,
+}
+_INFIX: Mapping[str, Callable[[Any, Any], Any]] = {
+    "+": operator.add,
+    "-": operator.sub,
+    "*": operator.mul,
+    "div": _untyped.floordiv,
+    "mod": operator.mod,
+    "and": _untyped.and_,
+    "or": _untyped.or_,
 }
 
 
-def evaluate(code: Code, env: Mapping[str, object]) -> Any:
-    """Runs postfix code. Integers are exact; floats, `Decimal`s and ints compare by value."""
-    stack: list[Any] = []
-    push, pop = stack.append, stack.pop
-    for op, arg in code:
-        if op == PUSH:
-            push(arg)
-        elif op == VAR:
-            push(env[arg])
-        elif op == HAS:
-            push(env[arg] is not ABSENT)
-        elif op == DEFAULT:
-            v = env[arg[0]]
-            push(arg[1] if v is ABSENT else v)
-        elif op == LEN:
-            push(len(pop()))
-        elif op == NEG:
-            push(-pop())
-        elif op == NOT:
-            push(not pop())
-        elif op == CMP:
-            b = pop()
-            push(_CMP[arg](pop(), b))
-        elif op == RANGE:
-            hi, lo = pop(), pop()
-            push(lo <= pop() <= hi)
-        elif op == SET:
-            push(pop() in arg)
-        elif op in (AND, OR):
-            vals = stack[-arg:]
-            del stack[-arg:]
-            push(all(vals) if op == AND else any(vals))
-        elif op == IF:
-            b, a = pop(), pop()
-            push(a if pop() else b)
-        else:
-            b, a = pop(), pop()
-            if op == ADD:
-                push(a + b)
-            elif op == SUB:
-                push(a - b)
-            elif op == MUL:
-                push(a * b)
-            elif op == DIV:
-                push(a // b)
+def _result(code: str, extra: Any, x: Sequence[Any]) -> Any:
+    """What an operation gives, from its `extra` and its operands. Every one is total (§9.4)."""
+    match code:
+        case "neg":
+            return -x[0]
+        case "not":
+            return not x[0]
+        case "if":
+            return x[1] if x[0] else x[2]
+        case "len":
+            return len(x[0])
+        case "compare":
+            return _COMPARE[extra](x[0], x[1])
+        case "range":
+            return x[1] <= x[0] <= x[2]
+        case "set":
+            return x[0] in extra[1]
+        case _:
+            return _INFIX[code](x[0], x[1])
+
+
+class Operations:
+    """The operations of a file's rules, each compiled once. An expression that doesn't fit 64 bits (§6.5) is an error
+    of a later step than the size of the rule: it is kept in `problems`, in source order."""
+
+    def __init__(
+        self, functions: Mapping[str, Function], pay: Callable[[int, int], object], step: Callable[[int], object]
+    ) -> None:
+        self.functions = functions
+        self.pay = pay
+        """Counts a function's nodes towards the load cost before its body is compiled for a call, at a place."""
+        self.step = step
+        """Counts the work (core §14, "A meter for loading")."""
+        self.made: dict[tuple[object, ...], Op] = {}
+        self.sets: dict[int, tuple[int, tuple[Any, ...], frozenset[Any]]] = {}
+        """Of each set written, by its id, the number of its elements' tuple, the tuple and the elements to look up."""
+        self.set_numbers: dict[tuple[Any, ...], int] = {}
+        self.problems: list[tuple[str, int]] = []
+
+    # ── operands ──
+
+    def op(self, code: str, args: tuple[Op, ...], extra: Any = None, key: object = None) -> Op:
+        at = (code, key, *args)
+        if (made := self.made.get(at)) is None:
+            made = self.made[at] = Op(code, args, extra)
+            if all(a.known for a in args):
+                made.constant = _result(code, extra, [a.constant for a in args])
+        return made
+
+    def literal(self, value: int | Decimal | str) -> Op:
+        """A literal; numbers of equal value are one, whole ones with their interval (§7.2)."""
+        key = ("literal", isinstance(value, str), value)
+        if (known := self.made.get(key)) is None:
+            interval = (value, value) if isinstance(value, int) else None
+            known = self.made[key] = Op("literal", (), value, interval, constant=value)
+        return known
+
+    def problem(self, reason: str, pos: int) -> None:
+        self.problems.append((reason, pos))
+
+    def fit(self, value: int, pos: int) -> None:
+        """A literal that takes part in arithmetic fits 64 bits, before a minus (§6.5)."""
+        if value > INT64_MAX:
+            self.problem(f"the literal {value} doesn't fit 64 bits", pos)
+
+    def integer(self, code: str, args: tuple[Op, ...], interval: Interval, pos: int) -> Op:
+        """An operation that gives an integer: one that may not fit 64 bits is a problem, and is not worked out."""
+        if (made := self.made.get((code, None, *args))) is not None:
+            return made
+        fits = interval[0] >= INT64_MIN and interval[1] <= INT64_MAX
+        if not fits:
+            self.problem(
+                f"an integer expression may not fit 64 bits: its interval is {interval[0]}..{interval[1]}", pos
+            )
+            interval = max(interval[0], INT64_MIN), min(interval[1], INT64_MAX)
+            interval = min(interval), max(interval)
+        made = self.made[(code, None, *args)] = Op(code, args, None, interval)
+        if fits and all(a.known for a in args):
+            made.constant = _result(code, None, [a.constant for a in args])
+        return made
+
+    def set_of(self, e: InSet) -> tuple[int, tuple[Any, ...], frozenset[Any]]:
+        if (known := self.sets.get(id(e))) is None:
+            elements = tuple(map(_literal_value, e.items))
+            number = self.set_numbers.setdefault(elements, len(self.set_numbers))
+            known = self.sets[id(e)] = number, elements, frozenset(elements)
+        return known
+
+    # ── expressions ──
+
+    def compile(self, e: Expr, env: Mapping[str, Op], calls: dict[tuple[object, ...], Op]) -> Op:
+        """The operand `e` is, with the names of `env`; `calls` are the distinct calls of its program so far."""
+        return run(self.walk(e, env, calls))
+
+    def walk(self, e: Expr, env: Mapping[str, Op], calls: dict[tuple[object, ...], Op], free: bool = False) -> Step[Op]:
+        """`free`: beside a compared-only number, where a literal may have any size (§6.5)."""
+        match e:
+            case Num(value, pos=pos):
+                if not free and isinstance(value, int):
+                    self.fit(value, pos)
+                return self.literal(value)
+            case NegLit(value, pos=pos):
+                if not free and isinstance(value, int):
+                    self.fit(value, pos)
+                return self.literal(_literal_value(e))
+            case Str(value):
+                return self.literal(value)
+            case Name(name):
+                return env[name]
+            case Paren(inner):
+                return (yield self.walk(inner, env, calls))
+            case Neg(inner, pos):
+                x: Op = yield self.walk(inner, env, calls)
+                lo, hi = _interval(x)
+                return self.integer("neg", (x,), (-hi, -lo), pos)
+            case Not(inner):
+                return self.op("not", ((yield self.walk(inner, env, calls)),))
+            case Default(name, d):
+                return self.default(env[name], d)
+            case Call("has", (Name(name),)):
+                return self.op("has", (env[name],))
+            case Call("len", (arg,)):
+                x = yield self.walk(arg, env, calls)
+                return self.length(x)
+            case Call(name, args, pos):
+                given: list[Op] = []
+                for a in args:
+                    given.append((yield self.walk(a, env, calls)))
+                key = (name, *given)
+                if (known := calls.get(key)) is None:
+                    fn = self.functions[name]
+                    self.pay(fn.nodes, pos)
+                    self.step(fn.nodes)
+                    known = calls[key] = yield self.walk(fn.body, dict(zip(fn.params, given, strict=True)), calls)
+                return known
+            case Chain(first, rest, pos):
+                acc: Op = yield self.walk(first, env, calls)
+                for op, x_ in rest:
+                    x = yield self.walk(x_, env, calls)
+                    acc = self.integer(op, (acc, x), _combined(op, _interval(acc), _interval(x), _whole(x_)), pos)
+                return acc
+            case Cmp(op, left, right):
+                l_op: Op = yield self.walk(left, env, calls, True)
+                r_op: Op = yield self.walk(right, env, calls, True)
+                if l_op.interval is not None and r_op.interval is not None:
+                    for side in (left, right):
+                        if isinstance(side, Num | NegLit) and isinstance(side.value, int):
+                            self.fit(side.value, side.pos)
+                return self.op("compare", (l_op, r_op), op, op)
+            case InRange(x_, lo_, hi_):
+                x = yield self.walk(x_, env, calls)
+                lo_op: Op = yield self.walk(lo_, env, calls, x.interval is None)
+                hi_op: Op = yield self.walk(hi_, env, calls, x.interval is None)
+                return self.op("range", (x, lo_op, hi_op))
+            case InSet(x_):
+                x = yield self.walk(x_, env, calls)
+                number, elements, lookup = self.set_of(e)
+                return self.op("set", (x,), (elements, lookup), number)
+            case Logic(op, items):
+                acc = yield self.walk(items[0], env, calls)
+                for x_ in items[1:]:
+                    acc = self.op(op, (acc, (yield self.walk(x_, env, calls))))
+                return acc
+            case If(c, then, else_, pos):
+                cond: Op = yield self.walk(c, env, calls)
+                yes: Op = yield self.walk(then, env, calls)
+                no: Op = yield self.walk(else_, env, calls)
+                if yes.interval is None or no.interval is None:
+                    return self.op("if", (cond, yes, no))
+                hull = min(yes.interval[0], no.interval[0]), max(yes.interval[1], no.interval[1])
+                return self.integer("if", (cond, yes, no), hull, pos)
+            case _:
+                raise AssertionError(f"an expression the kinds refuse: {type(e).__name__}")
+
+    def length(self, x: Op) -> Op:
+        if (made := self.made.get(("len", None, x))) is None:
+            made = self.made[("len", None, x)] = Op("len", (x,), None, (0, LEN_MAX))
+            if x.known:
+                made.constant = len(x.constant)
+        return made
+
+    def default(self, x: Op, d: Expr) -> Op:
+        assert isinstance(d, Num | NegLit | Str)
+        value = _literal_value(d)
+        interval = None
+        if x.interval is not None and isinstance(value, int):
+            self.fit(abs(value), d.pos)
+            interval = min(x.interval[0], value), max(x.interval[1], value)
+        key = ("??", value, x)
+        if (made := self.made.get(key)) is None:
+            made = self.made[key] = Op("??", (x,), value, interval, x.source)
+        return made
+
+
+def _interval(x: Op) -> Interval:
+    assert x.interval is not None
+    return x.interval
+
+
+def _combined(op: str, a: Interval, b: Interval, right_literal: bool) -> Interval:
+    """The interval of `a op b` (§6.5); one operand of `*` is a literal, so its interval is one number."""
+    match op:
+        case "+":
+            return a[0] + b[0], a[1] + b[1]
+        case "-":
+            return a[0] - b[1], a[1] - b[0]
+        case "*":
+            k, other = (b[0], a) if right_literal else (a[0], b)
+            ends = other[0] * k, other[1] * k
+            return min(ends), max(ends)
+        case "div":
+            return a[0] // b[0], a[1] // b[0]
+        case _:
+            return 0, b[0] - 1
+
+
+def needed(roots: Iterable[Op], found: dict[Op, None], most: int) -> None:
+    """Adds to `found` the operations that `roots` take their results from (§7.2), stopping above `most`."""
+    stack = list(roots)
+    while stack and len(found) <= most:
+        x = stack.pop()
+        if x not in found and x.code != "literal":
+            found[x] = None
+            stack.extend(x.args)
+
+
+# ── running a program (§9.4) ───────────────────────────────────
+
+Values: TypeAlias = list[Any]
+"""The values of a clause's programs, each at its place: the inputs, the constants, and the operations' results."""
+Instruction: TypeAlias = tuple[Callable[[Any, Any], Any] | None, int, int, int, int]
+"""`(function, place, a, b, c)`: puts `function` of the values at `a` and `b` at `place`; without a function, the value
+at `b` if the one at `a` is true, and else the one at `c`."""
+Program: TypeAlias = tuple[Sequence[Instruction], int]
+"""Instructions in the order to run them, and the place of the result."""
+
+
+class Compiler:
+    """Compiles the conditions of a clause, in order, to programs on the same values: an operation that several take is
+    worked out by the first one that needs it. Both sides of `and`, `or` and `if` are worked out, which can't fail."""
+
+    def __init__(self, inputs: Mapping[Op, int]) -> None:
+        self.places = dict(inputs)
+        self.values: Values = [None] * len(inputs)
+        """What a check starts from: the constants at their places, None at the others."""
+
+    def program(self, root: Op) -> Program:
+        """The instructions that `root` needs and that no program before did, and the place of its result."""
+        code: list[Instruction] = []
+        stack = [root]
+        while stack:
+            x = stack[-1]
+            if x in self.places:
+                stack.pop()
+            elif x.known:
+                self.places[x] = self.constant(x.constant)
+            elif waiting := [a for a in x.args if a not in self.places]:
+                stack.extend(reversed(waiting))
             else:
-                push(a % b)
-    return stack[-1]
+                self.places[x] = self.operation(x, [self.places[a] for a in x.args], code)
+        return tuple(code), self.places[root]
+
+    def constant(self, value: object) -> int:
+        self.values.append(value)
+        return len(self.values) - 1
+
+    def operation(self, x: Op, args: Sequence[int], code: list[Instruction]) -> int:
+        """Adds the instructions of an operation on the values at `args`; the place of its result."""
+
+        def put(function: Callable[[Any, Any], Any] | None, a: int, b: int, c: int = 0) -> int:
+            code.append((function, place := self.constant(None), a, b, c))
+            return place
+
+        match x.code:
+            case "has":
+                return put(operator.is_not, args[0], self.constant(ABSENT))
+            case "??":
+                there = put(operator.is_not, args[0], self.constant(ABSENT))
+                return put(None, there, args[0], self.constant(x.extra))
+            case "if":
+                return put(None, *args)
+            case "neg":
+                return put(operator.sub, self.constant(0), args[0])
+            case "not":
+                return put(operator.is_, args[0], self.constant(False))
+            case "len":
+                return put(_untyped.call, self.constant(len), args[0])
+            case "compare":
+                return put(_COMPARE[x.extra], *args)
+            case "range":
+                above, below = put(operator.le, args[1], args[0]), put(operator.le, args[0], args[2])
+                return put(_untyped.and_, above, below)
+            case "set":
+                return put(operator.contains, self.constant(x.extra[1]), args[0])
+            case infix:
+                return put(_INFIX[infix], *args)
 
 
-Program: TypeAlias = Callable[[Mapping[str, object]], Any]
-"""Compiled code: the value of an expression in an environment."""
-
-_NESTING = 40
-"""The deepest expression made a Python function; deeper ones are run by `evaluate`, which needs no stack."""
-
-_INFIX = {ADD: "+", SUB: "-", MUL: "*", DIV: "//", MOD: "%"}
-_SOURCE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-"""The names `program` writes into generated source (§3.1's names; binder names of tags too)."""
-
-
-def program(code: Code) -> Program:
-    """`code` as a Python function, compiled once from the postfix code, for speed: the same operations in
-    the same order as `evaluate`, but `and`, `or` and `if` evaluate only what decides them, which changes
-    no result, as every operation is total (§9.4). Constants are passed by name, never written into the
-    source; names are written as string literals (`repr`). Code nested too deep for Python's parser is
-    run by `evaluate`."""
-    consts: dict[str, object] = {"A": ABSENT}
-    stack: list[tuple[str, int]] = []  # each operand's source and its nesting
-
-    def var(name: object) -> str:
-        # Defence in depth: only a name of the rule language (§3.1) is written into the source, as a literal.
-        if not isinstance(name, str) or _SOURCE_NAME.fullmatch(name) is None:
-            raise ValueError(f"not a name of the rule language: {name!r}")
-        return repr(name)
-
-    def const(v: object) -> str:
-        if type(v) is int:
-            return f"({int.__repr__(v)})"
-        name = f"K{len(consts)}"
-        consts[name] = v
-        return name
-
-    def take(n: int) -> tuple[list[str], int]:
-        items = stack[-n:]
-        del stack[-n:]
-        return [s for s, _ in items], max(d for _, d in items) + 1
-
-    for op, arg in code:
-        if op == PUSH:
-            stack.append((const(arg), 0))
-        elif op == VAR:
-            stack.append((f"e[{var(arg)}]", 0))
-        elif op == HAS:
-            stack.append((f"(e[{var(arg)}] is not A)", 0))
-        elif op == DEFAULT:
-            stack.append((f"(_ if (_ := e[{var(arg[0])}]) is not A else {const(arg[1])})", 0))
+def result(program: Program, v: Values) -> Any:
+    """Runs a program on its clause's values, which it changes, and gives its result."""
+    code, root = program
+    for function, place, a, b, c in code:
+        if function is not None:
+            v[place] = function(v[a], v[b])
         else:
-            arity = {LEN: 1, NEG: 1, NOT: 1, SET: 1, RANGE: 3, IF: 3, AND: arg, OR: arg}.get(op, 2)
-            (xs, depth) = take(arity)
-            if op == LEN:
-                src = f"len({xs[0]})"
-            elif op == NEG:
-                src = f"(-{xs[0]})"
-            elif op == NOT:
-                src = f"(not {xs[0]})"
-            elif op == SET:
-                src = f"({xs[0]} in {const(arg)})"
-            elif op == RANGE:
-                src = f"({xs[1]} <= {xs[0]} <= {xs[2]})"
-            elif op == IF:
-                src = f"({xs[1]} if {xs[0]} else {xs[2]})"
-            elif op in (AND, OR):
-                src = "(" + f" {'and' if op == AND else 'or'} ".join(xs) + ")"
-            elif op == CMP:
-                assert arg in _CMP
-                src = f"({xs[0]} {arg} {xs[1]})"
-            else:
-                src = f"({xs[0]} {_INFIX[op]} {xs[1]})"
-            if depth > _NESTING:
-                return partial(evaluate, code)
-            stack.append((src, depth))
-    namespace: dict[str, object] = {"__builtins__": {"len": len}, **consts}
-    return eval(compile(f"lambda e: {stack[-1][0]}", "<rule>", "eval"), namespace)
-
-
-def number_value(x: object) -> int | float | Decimal:
-    """A compared-only number as Python compares it: exactly."""
-    assert isinstance(x, int | float | Decimal)
-    return x
+            v[place] = v[b] if v[a] else v[c]
+    return v[root]

@@ -54,10 +54,7 @@ const SEMANTIC_DATA_CODES = new Set([
   'nesting-too-deep',
   'number-too-long',
   'exponent-too-large',
-  'string-too-long',
-  'key-too-long',
-  'tag-too-long',
-  'value-too-long',
+  'text-too-long',
   'unsupported-depth',
 ]);
 
@@ -78,7 +75,13 @@ const SYNTAX_SCHEMA_CODES = new Set([
   'bidi-control',
   'invalid-utf8',
   'invalid-escape',
+  'invalid-unicode-escape',
   'string-line-break',
+  // Block strings, in the examples of a rule.
+  'block-string-opening',
+  'block-string-indent',
+  'block-string-closing',
+  'unterminated-block-string',
   'stray-slash',
   // `@deprecated("x"`: an attribute's arguments without their `)`.
   'missing-comma',
@@ -347,6 +350,8 @@ async function checkSchema(file, code) {
   if (!tree) return { problem: `tree-sitter printed no tree (exit ${out.status}): ${show(out.stderr.trim())}` };
   const error = broken(out, tree);
   if (code === undefined) return error ? { problem: 'the tree has an error' } : {};
+  // The key written twice in a rule's example, so that it is no haus value: `schema-syntax` that a grammar can't see.
+  if (file.endsWith('rule-example-duplicate-key.schema.haus')) return error ? { problem: 'the tree has an error' } : { note: 'parses; a duplicate key is a check beyond the syntax' };
   if (SYNTAX_SCHEMA_CODES.has(code)) return error ? {} : { problem: `parses, but it has a syntax error: ${code}` };
   if (EITHER_SCHEMA_CODES.has(code)) return error ? {} : { note: `parses; ${code} is a check beyond the syntax` };
   return error ? { problem: `the tree has an error, but ${code} is not a syntax error` } : { note: `parses; ${code} is a check beyond the syntax` };

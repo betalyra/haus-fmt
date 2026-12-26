@@ -2,8 +2,7 @@
 //! nested [`MAX_SUPPORTED_DEPTH`] levels deep in a thread with a 2 MiB stack
 //! (the default of spawned and test threads), in a debug build too, and every
 //! function that takes limits rejects a larger depth limit with an error that
-//! names the maximum. Record keys and tags count against the string limit,
-//! like strings.
+//! names the maximum. The text limit has tests of its own (text_limit.rs).
 
 use haus::json::{self, Json};
 use haus::stream::{Options, Reader};
@@ -163,61 +162,6 @@ fn json_too_deep_for_a_type_fails_without_overflowing_the_stack() {
 /// `n` empty arrays, one inside the other.
 fn deep_arrays(n: usize) -> Value {
     (1..n).fold(Value::array(vec![]).unwrap(), |v, _| Value::array(vec![v]).unwrap())
-}
-
-#[test]
-fn keys_and_tags_count_against_the_string_limit() {
-    let limits = Limits { max_string_length: 4, ..Limits::default() };
-    let error = |text: &str| haus::parse_with(text, &limits).unwrap_err().to_string();
-    // At the limit.
-    for text in ["{ abcd: 1 }", r#"{ "abcd": 1 }"#, r#"{ "äöüß": 1 }"#, "Abcd", "Abcd(1)", "Abcd { a: 1 }"] {
-        assert!(haus::parse_with(text, &limits).is_ok(), "{text}");
-    }
-    // One over, reported where the key or tag starts.
-    assert_eq!(error("{ abcde: 1 }"), "key longer than 4 characters at 1:3");
-    // A quoted key is a string.
-    assert_eq!(error(r#"{ "abcde": 1 }"#), "string longer than 4 characters at 1:3");
-    assert_eq!(error(r#"{ "äöüßa": 1 }"#), "string longer than 4 characters at 1:3");
-    assert_eq!(error("{ a: 1, abcde: 1 }"), "key longer than 4 characters at 1:9");
-    assert_eq!(error("[Abcde]"), "tag longer than 4 characters at 1:2");
-    assert_eq!(error("[1, Abcde(1)]"), "tag longer than 4 characters at 1:5");
-    assert_eq!(error("Abcde { a: 1 }"), "tag longer than 4 characters at 1:1");
-    // In a stream, at the position in the whole stream.
-    let options = Options { limits, ..Options::default() };
-    let mut reader = Reader::new(options);
-    assert_eq!(reader.push(b"Abcd,\n{ abcd: 1 },\n").unwrap().len(), 2);
-    assert_eq!(reader.push(b"{ abcde: 1 },").unwrap_err().to_string(), "key longer than 4 characters at 3:3");
-    let mut reader = Reader::new(options);
-    assert_eq!(reader.push(b"1,\nAbcde,").unwrap_err().to_string(), "tag longer than 4 characters at 2:1");
-
-    // Values built in code with such limits: keys and tags checked where they are built.
-    let record = |k: &str| haus::Record::from_fields_with([(k, Value::from(1))], &limits);
-    assert!(record("abcd").is_ok() && record("äöüß").is_ok() && haus::Tag::with_limits("Abcd", &limits).is_ok());
-    assert_eq!(record("abcde").unwrap_err().to_string(), "key longer than 4 characters");
-    assert_eq!(haus::Tag::with_limits("Abcde", &limits).unwrap_err().to_string(), "tag longer than 4 characters");
-    // Native values encoded for such a reader: a tag such as `True` or `None`, and map keys.
-    let tiny = Encoder::new(&Limits { max_string_length: 3, ..Limits::default() });
-    assert_eq!(haus::to_string_with(&true, tiny).unwrap_err().to_string(), "tag longer than 3 characters");
-    assert_eq!(haus::to_string_with(&None::<u8>, tiny).unwrap_err().to_string(), "tag longer than 3 characters");
-    let map: std::collections::BTreeMap<String, u8> = [("abcd".to_owned(), 1)].into();
-    assert_eq!(haus::to_string_with(&map, tiny).unwrap_err().to_string(), ".abcd: key longer than 3 characters");
-
-    // JSON read into haus: member names become keys, "_tag" values tags.
-    let obj = |members: Vec<(String, Json)>| Json::object(members).unwrap();
-    let envelope = |j: Json| obj(vec![("_haus".into(), Json::Number(1.into())), ("_value".into(), j)]);
-    let read = |j: Json| json::from_self_describing(&envelope(j), &limits);
-    let rec = |k: &str| obj(vec![("_rec".into(), obj(vec![(k.into(), Json::String("x".into()))]))]);
-    let tag_json = |t: &str| obj(vec![("_tag".into(), Json::String(t.into()))]);
-    assert!(read(rec("abcd")).is_ok() && read(tag_json("Abcd")).is_ok());
-    assert_eq!(read(rec("abcde")).unwrap_err().to_string(), "._value._rec.abcde: key longer than 4 characters");
-    assert_eq!(read(tag_json("Abcde")).unwrap_err().to_string(), "._value: tag longer than 4 characters");
-    let imported = obj(vec![("abcde".into(), Json::Null)]);
-    assert_eq!(json::import(&imported, &limits).unwrap_err().to_string(), ".abcde: key longer than 4 characters");
-    // The JSON text reader leaves lengths to the forms, which count them on the
-    // haus value (spec §16): a member name is a key only where it becomes one.
-    assert!(json::parse_with(r#"{"abcde": 1}"#, &limits).is_ok());
-    let e = json::import_json_with(r#"{"abcde": 1}"#, &limits).unwrap_err().to_string();
-    assert_eq!(e, ".abcde: key longer than 4 characters");
 }
 
 #[test]

@@ -16,84 +16,64 @@ import java.util.List;
  * stack of their own, not the thread's, so the depth is bounded only by memory.
  */
 final class Canonical {
-  private final StringBuilder b = new StringBuilder();
-  /** Whether to fail for a string or key without a UTF-8 form; without, it is written as U+FFFD. */
-  private final boolean check;
-  /** The node limit (spec §7), the one limit of the canonical form (spec §12). */
-  private final Limits lim;
-  /** The values written for the current top-level value. */
-  private int nodes;
-  /** Where the current top-level value is: {@code $}, or {@code $[i]} for value i of {@code hashAll}. */
-  private String place = "$";
+  private final Output out;
+  private final StringBuilder b;
 
-  private Canonical(boolean check, Limits lim) {
-    this.check = check;
-    this.lim = lim;
+  private Canonical(Output out) {
+    this.out = out;
+    this.b = out.b;
   }
 
-  static String of(Value v, Limits lim) {
-    Canonical c = new Canonical(true, lim);
-    c.top(v);
-    return c.b.toString();
+  static void write(Output out, Value v) {
+    new Canonical(out).value(v);
   }
 
-  /** The values' canonical forms joined by {@code ,} (spec §12, {@code hashAll}). */
-  static String ofAll(List<Value> values, Limits lim) {
-    Canonical c = new Canonical(true, lim);
-    for (int i = 0; i < values.size(); i++) {
-      if (i > 0) {
-        c.b.append(',');
-      }
-      c.place = "$[" + i + "]";
-      c.top(values.get(i));
-    }
-    return c.b.toString();
-  }
-
-  /** The SHA-256 digest of the text's UTF-8 bytes, as 64 lowercase hex digits. */
-  static String sha256(String text) {
+  /** The SHA-256 digest of the values' canonical forms joined by {@code ,} (spec §12, {@code hashAll}), as 64 lowercase hex digits. */
+  static String hash(List<Value> values) {
+    MessageDigest digest;
     try {
-      byte[] digest = MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
-      StringBuilder hex = new StringBuilder(64);
-      WriteCheck.appendHex(hex, digest);
-      return hex.toString();
+      digest = MessageDigest.getInstance("SHA-256");
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException("every Java platform has SHA-256", e);
+    }
+    Output out = new Output(new DigestSink(digest));
+    for (int i = 0; i < values.size(); i++) {
+      if (i > 0) {
+        out.b.append(',');
+      }
+      write(out, values.get(i));
+    }
+    out.end();
+    StringBuilder hex = new StringBuilder(64);
+    WriteCheck.appendHex(hex, digest.digest(), 0, digest.getDigestLength());
+    return hex.toString();
+  }
+
+  /** A sink that adds the UTF-8 bytes of the text to a digest. */
+  private record DigestSink(MessageDigest digest) implements Appendable {
+    @Override
+    public Appendable append(CharSequence text) {
+      digest.update(text.toString().getBytes(StandardCharsets.UTF_8));
+      return this;
+    }
+
+    @Override
+    public Appendable append(CharSequence text, int start, int end) {
+      return append(text.subSequence(start, end));
+    }
+
+    @Override
+    public Appendable append(char c) {
+      return append(String.valueOf(c));
     }
   }
 
   /**
    * Orders values by the UTF-8 bytes of their canonical forms, shorter first when one is a prefix
-   * of the other (spec §12). A string without a UTF-8 form sorts as if it held U+FFFD there. The
-   * node limit applies to each value; its error is at {@code $}, and its message says which value.
+   * of the other (spec §12).
    */
-  static int compare(Value x, Value y, Limits lim) {
-    return Scan.compareCodePoints(operand(x, lim, "first"), operand(y, lim, "second"));
-  }
-
-  /** The canonical form of an operand of {@link #compare}; an error's message names the operand. */
-  private static String operand(Value v, Limits lim, String which) {
-    Canonical c = new Canonical(false, lim);
-    try {
-      c.top(v);
-    } catch (HausException e) {
-      throw e.withReason("the " + which + " value: " + e.reason());
-    }
-    return c.b.toString();
-  }
-
-  /** Writes one top-level value, which has the node limit to itself. */
-  private void top(Value v) {
-    nodes = 0;
-    value(v);
-  }
-
-  /**
-   * Counts one more value written. No limit applies (spec §12: the canonical form is total): a
-   * value is within the node limit it was built with.
-   */
-  private void node() {
-    nodes++;
+  static int compare(Value x, Value y) {
+    return Scan.compareCodePoints(Output.text(out -> write(out, x)), Output.text(out -> write(out, y)));
   }
 
   /**
@@ -134,17 +114,17 @@ final class Canonical {
     ArrayDeque<Frame> stack = new ArrayDeque<>();
     Value v = root;
     while (true) {
-      node();
+      out.sync();
       Frame opened = null;
       switch (v.kind()) {
         case NUMBER:
           b.append(((Value.Number) v).literal());
           break;
         case STRING:
-          string(((Value.Text) v).value(), "string");
+          out.quoted(((Value.Text) v).value());
           break;
         case BYTES:
-          WriteCheck.appendBytes(b, (Value.Bytes) v);
+          out.bytes((Value.Bytes) v);
           break;
         case ARRAY:
           b.append('[');
@@ -156,9 +136,8 @@ final class Canonical {
           break;
         case VARIANT:
           Value.Variant variant = (Value.Variant) v;
-          b.append(variant.tag());
+          out.text(variant.tag());
           if (variant.payload() != null) {
-            node(); // Tag { … }: the record is one value written
             b.append('{');
             opened = new Frame(variant.payload());
           } else if (variant.size() > 0) {
@@ -166,8 +145,6 @@ final class Canonical {
             opened = new Frame(variant.unsafeArgs(), ')');
           }
           break;
-        case SECRET:
-          throw WriteCheck.secretRefused(new Path(place));
       }
       if (opened != null) {
         if (opened.size() == 0) {
@@ -204,19 +181,13 @@ final class Canonical {
   /** Writes the key of field i of a record and its colon, and returns the field's value. */
   private Value field(Value.Record r, int i) {
     String key = r.unsafeKeys()[i];
-    if (r.bareKeys() || Scan.isIdent(key)) {
-      b.append(key);
+    if (r.bareKeys()) {
+      out.text(key);
     } else {
-      string(key, "key");
+      out.key(key);
     }
     b.append(':');
     return r.valueAt(i);
-  }
-
-  private void string(String s, String what) {
-    if (!Quoting.appendQuoted(b, s) && check) {
-      throw HausException.of(ErrorCode.CANNOT_ENCODE, "a " + what + " with an unpaired surrogate, which has no UTF-8 form");
-    }
   }
 
   /** A pair of containers being compared by {@link #equal}, and the next item to compare. */
@@ -277,8 +248,6 @@ final class Canonical {
             }
             opened = new Pair(vx.unsafeArgs(), vy.unsafeArgs(), null, null);
             break;
-          case SECRET:
-            return false; // a secret is equal to itself only (x == y above)
         }
         if (opened != null) {
           if (opened.xs != null && opened.xs.length != opened.ys.length) {

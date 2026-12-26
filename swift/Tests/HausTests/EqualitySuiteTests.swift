@@ -12,13 +12,15 @@ struct EqualitySuiteTests {
         let a: HausValue
         let b: HausValue
         let equal: Bool
-        var testDescription: String { "\((try? canonical(a)) ?? "?") \((try? canonical(b)) ?? "?")" }
+        var testDescription: String { "\(canonical(a)) \(canonical(b))" }
     }
 
     static let cases: [Case] = {
         let values = try! parseAll(readText(suite.appendingPathComponent("equality/cases.haus")))
         return values.map { v in
-            guard let a = v["a"], let b = v["b"], case .variant(let equal, [])? = v["equal"], v["order"] != nil else {
+            guard let a = v["a"], let b = v["b"], case .variant(let equal, let args)? = v["equal"], args.isEmpty,
+                v["order"] != nil
+            else {
                 fatalError("not a case: \(v)")
             }
             return Case(a: a, b: b, equal: equal == "True")

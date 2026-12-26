@@ -39,7 +39,7 @@ class NativeCore(Protocol):
     ) -> None: ...
 
     def parse(
-        self, text: str, max_depth: int, max_number_length: int, max_exponent: int, max_string_length: int, /
+        self, text: str, max_depth: int, max_number_length: int, max_exponent: int, max_text_length: int, /
     ) -> list[Value] | None: ...
 
     def format(
@@ -52,7 +52,7 @@ class NativeCore(Protocol):
         max_depth: int,
         max_number_length: int,
         max_exponent: int,
-        max_string_length: int,
+        max_text_length: int,
         /,
     ) -> str | None: ...
 
@@ -62,7 +62,7 @@ class NativeCore(Protocol):
         max_depth: int,
         max_number_length: int,
         max_exponent: int,
-        max_string_length: int,
+        max_text_length: int,
         /,
     ) -> bool | None: ...
 
@@ -89,19 +89,25 @@ class NativeCore(Protocol):
         max_depth: int,
         max_number_length: int,
         max_exponent: int,
-        max_string_length: int,
-        max_nodes: int,
-        max_steps: int | None,
+        max_text_length: int,
         /,
     ) -> object | None: ...
 
-    def schema_decode(
-        self, plan: object, value: Value, max_depth: int, max_nodes: int, max_steps: int | None, /
-    ) -> object | None: ...
+    def schema_decode(self, plan: object, value: Value, max_depth: int, /) -> object | None: ...
 
     def stringify(
-        self, values: tuple[Value, ...], style: str, indent: int, width: int, stream: bool, /
-    ) -> str | None: ...
+        self,
+        values: tuple[Value, ...],
+        style: str,
+        indent: int,
+        width: int,
+        stream: bool,
+        max_text_length: int,
+        file: bool,
+        /,
+    ) -> str | None:
+        """`stringify_all`, or with `file` false one value without the line break after it."""
+        ...
 
 
 def _load() -> NativeCore | None:

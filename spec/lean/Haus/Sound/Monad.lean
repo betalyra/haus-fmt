@@ -59,14 +59,14 @@ open Haus Parser
 @[simp] theorem run_throw {α : Type} (e : Error) (t : Text) : (throw e : P α).run t = .error e := rfl
 
 /-- A key or tag within the limit: `checkName` returns it and reads nothing. -/
-theorem checkName_ok {L : Limits} {what : String} {s : Text} (h : s.length ≤ L.maxStringLength) (start t : Text) :
+theorem checkName_ok {L : Limits} {what : String} {s : Text} (h : s.length ≤ L.maxTextLength) (start t : Text) :
     (checkName L what s start).run t = .ok (String.ofList s, t) := by
   simp [checkName, Nat.not_lt.mpr h]
 
 /-- A key or tag over the limit: `checkName` fails. -/
-theorem checkName_long {L : Limits} {what : String} {s : Text} (h : ¬ s.length ≤ L.maxStringLength) (start t : Text) :
+theorem checkName_long {L : Limits} {what : String} {s : Text} (h : ¬ s.length ≤ L.maxTextLength) (start t : Text) :
     (checkName L what s start).run t =
-      .error (.at (if what == "key" then .keyTooLong else .tagTooLong) s!"{what} longer than {L.maxStringLength} characters" start) := by
+      .error (.at (if what == "key" then .textTooLong else .textTooLong) s!"{what} longer than {L.maxTextLength} characters" start) := by
   simp [checkName, Nat.lt_of_not_le h]
 
 /-- Relabelling errors (`Parser.parse` names a version directive) changes no success. -/

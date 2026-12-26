@@ -136,9 +136,9 @@ a haus `Value` (spec §16.1). The caller says which form it reads: only
 
 Decoders take limits (spec §7) with their input, encoders with their value.
 They are the core's: `maxDepth` (256 by default), `maxNumberLength`,
-`maxExponent`, `maxStringLength`, `maxNodes` (the values written for one
-value, 64 Mi by default: `too-many-nodes` beyond it), and `maxSteps` for the
-conversion (and for the walk over a value before encoding, below).
+`maxExponent`, and `maxTextLength`, the characters of a text, of one value of a
+stream, and of an encoded value written out (16 Mi by default: `text-too-long`
+beyond it).
 
 ```ts
 const order = yield* Haus.decode(Order)(text, { maxDepth: 64 })
@@ -147,8 +147,8 @@ const back = yield* Haus.fromJson(Order)(json, { maxDepth: 64 })    // JSON may 
 const text = yield* Haus.encode(Order)(order, { style: "compact", limits: { maxDepth: 64 } })
 ```
 
-Encoders hold the value to `maxDepth` too, so what they write reads again
-with the same limits. `maxDepth` is at most `Haus.MAX_SUPPORTED_DEPTH`, 512:
+Encoders hold the value to `maxDepth` and `maxTextLength` too, so what they
+write reads again with the same limits. `maxDepth` is at most `Haus.MAX_SUPPORTED_DEPTH`, 512:
 the parser, the converters and Effect's own schema decoder recurse, and 512
 levels fit Node's default stack with room to spare (Effect's decoder, the
 shallowest path, overflows near 800). A larger `maxDepth` fails with a
@@ -162,7 +162,7 @@ encoders (and `Haus.convert`) first walk the value along the schema, as
 Effect's encoder will, visiting each object once, and fail with a
 `HausSchemaError` before Effect's encoder starts:
 
-- `step-budget`: more than `maxSteps` values (16 Mi by default), counting a
+- `text-too-long`: more values than the text limit has characters, counting a
   shared object each time it is reached, as Effect's encoder would;
 - `cyclic-value`: an object that contains itself along the schema;
 - `nesting-too-deep`: more than 2 × `maxDepth` + 16 levels of objects (room

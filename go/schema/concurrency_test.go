@@ -69,7 +69,7 @@ func concurrentRun(s, withCodecs *schema.Schema) []string {
 	for _, layout := range concurrentLayouts {
 		opts := haus.Must(haus.NewFormatOptions(layout, 2, 40))
 		addText(fmt.Sprintf("format %d", layout))(haus.Format(src, opts))
-		add(fmt.Sprintf("format values %d", layout), string(haus.FormatValues(vs, opts)), nil)
+		add(fmt.Sprintf("format values %d", layout), string(haus.Must(haus.FormatValues(vs, opts))), nil)
 	}
 	hasComments, err := haus.HasComments(src)
 	add("has comments", hasComments, err)

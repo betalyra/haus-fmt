@@ -40,12 +40,6 @@ final class TypeExpr {
     /// The type expressions directly inside: arguments, field types, payloads.
     var children: [TypeExpr] { args + fields.map(\.type) + cases.flatMap(\.payload) }
 
-    /// Calls `body` on this expression and every one inside it, outermost first.
-    func walk(_ body: (TypeExpr) -> Void) {
-        body(self)
-        for child in children { child.walk(body) }
-    }
-
     /// Drops the attributes of the expression and those inside it, as if none were written.
     func dropAttributes() {
         fields = fields.map { FieldDef(key: $0.key, optional: $0.optional, type: $0.type, pos: $0.pos, attrs: []) }
@@ -60,6 +54,16 @@ struct FieldDef {
     let type: TypeExpr
     let pos: Int
     let attrs: [Attribute]
+    let deprecated: Deprecation?
+
+    init(key: String, optional: Bool, type: TypeExpr, pos: Int, attrs: [Attribute]) {
+        self.key = key
+        self.optional = optional
+        self.type = type
+        self.pos = pos
+        self.attrs = attrs
+        deprecated = deprecation(attrs)
+    }
 }
 
 struct CaseDef {
@@ -68,6 +72,15 @@ struct CaseDef {
     let payload: [TypeExpr]
     let pos: Int
     let attrs: [Attribute]
+    let deprecated: Deprecation?
+
+    init(tag: String, payload: [TypeExpr], pos: Int, attrs: [Attribute]) {
+        self.tag = tag
+        self.payload = payload
+        self.pos = pos
+        self.attrs = attrs
+        deprecated = deprecation(attrs)
+    }
 }
 
 struct SpreadDef {
@@ -93,11 +106,24 @@ struct TypeDef {
     let pos: Int
     /// The `//` lines directly above.
     var doc = ""
-    var attrs: [Attribute]
+    var attrs: [Attribute] { didSet { deprecated = deprecation(attrs) } }
+    private(set) var deprecated: Deprecation?
     /// Its rule (spec/rules.md §4), if it has one.
     var rule: RuleText? = nil
     /// Whether its type is written in parentheses: `type T = (closed < … >)`.
     var parenthesized = false
+
+    init(name: String, params: [String], type: TypeExpr, pos: Int, attrs: [Attribute]) {
+        self.name = name
+        self.params = params
+        self.type = type
+        self.pos = pos
+        self.attrs = attrs
+        deprecated = deprecation(attrs)
+    }
+
+    /// Whether it is a `Stream` definition: `type Events = Stream Event`.
+    var isStream: Bool { type.name == "Stream" }
 }
 
 struct NameAt {
@@ -114,7 +140,8 @@ struct ImportDecl {
 struct SchemaFile {
     var imports: [ImportDecl] = []
     var types: [TypeDef] = []
-    var warnings: [SchemaFailure] = []
+    /// The attributes this version doesn't define.
+    var unknown: [Attribute] = []
     /// The rule language of the file (spec/rules.md): character sets, named
     /// patterns, functions, and the order of every definition.
     var rules = RuleFile()
@@ -128,7 +155,7 @@ struct SchemaFile {
             d.type.dropAttributes()
             return d
         }
-        f.warnings = []
+        f.unknown = []
         return f
     }
 }
@@ -173,11 +200,10 @@ func parseSchemaFile(_ text: [UInt8]) throws(SchemaFailure) -> SchemaFile {
     }
     var file = try p.file()
     try checkRuleNames(file)
-    file.warnings = try checkSchemaFile(file) + deprecatedUses(file)
-    file.types = file.types.map { d in
-        var d = d
-        d.doc = docComment(text, d.attrs.first?.pos ?? d.pos)
-        return d
+    file.unknown = try checkSchemaFile(file)
+    var docs = DocComments(text)
+    for d in file.types.indices {
+        file.types[d].doc = docs.above(file.types[d].attrs.first?.pos ?? file.types[d].pos)
     }
     return file
 }
@@ -185,7 +211,10 @@ func parseSchemaFile(_ text: [UInt8]) throws(SchemaFailure) -> SchemaFile {
 struct SchemaParser {
     let s: [UInt8]
     var pos = 0
+    /// How deep types nest here.
     var depth = 0
+    /// How deep patterns, expressions and binders do (spec/rules.md §7.6).
+    var ruleDepth = 0
 
     init(_ s: [UInt8]) { self.s = s }
 
@@ -740,7 +769,7 @@ struct SchemaParser {
 /// Parses the arguments of an attribute: values within the file, where a
 /// byte order mark is a mistake and `#haus` no version directive.
 func parseValues(_ text: [UInt8]) throws(HausError) -> [HausValue] {
-    try text.withUnsafeBufferPointer { (b) throws(HausError) in
+    try withBytes(text) { (b) throws(HausError) in
         var p = Parser(b, limits: Limits(), keep: false)
         p.fileStart = false
         return try p.file().values
@@ -797,17 +826,39 @@ func closingParen(_ s: [UInt8], _ i: Int) -> Int? {
     return nil
 }
 
-/// The `//` lines directly above the line of `pos`.
-func docComment(_ s: [UInt8], _ pos: Int) -> String {
-    guard let lineStart = s[..<pos].lastIndex(of: ASCII.lf) else { return "" }
-    let lines = s[..<lineStart].split(separator: ASCII.lf, omittingEmptySubsequences: false).reversed()
-        .map(trimmingBlanks)
-        .prefix { $0.starts(with: "//".utf8) }
-        .map { line in
-            let text = line.dropFirst(2)
-            return text.first == ASCII.space ? text.dropFirst() : text
+/// The `//` lines directly above the definitions of a file, asked for in
+/// source order: the text is read once, and definitions on one line share
+/// what is above it.
+struct DocComments {
+    private let s: [UInt8]
+    /// How far the text is read, and the start of the line there.
+    private var pos = 0
+    private var lineStart = 0
+    /// Where the `//` lines directly above that line start.
+    private var commentStart = 0
+    /// The comment above the line `docLine` starts.
+    private var doc = ""
+    private var docLine = 0
+
+    init(_ s: [UInt8]) { self.s = s }
+
+    /// The `//` lines directly above the line of `pos`, without their slashes.
+    mutating func above(_ pos: Int) -> String {
+        while self.pos < pos {
+            if s[self.pos] == ASCII.lf {
+                if !trimmingBlanks(s[lineStart..<self.pos]).starts(with: "//".utf8) { commentStart = self.pos + 1 }
+                lineStart = self.pos + 1
+            }
+            self.pos += 1
         }
-    return lines.reversed().map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
+        guard docLine != lineStart else { return doc }
+        docLine = lineStart
+        doc = s[commentStart..<lineStart].split(separator: ASCII.lf).map { line in
+            let text = trimmingBlanks(line).dropFirst(2)
+            return String(decoding: text.first == ASCII.space ? text.dropFirst() : text, as: UTF8.self)
+        }.joined(separator: "\n")
+        return doc
+    }
 }
 
 /// The bytes without spaces, tabs and carriage returns at either end.

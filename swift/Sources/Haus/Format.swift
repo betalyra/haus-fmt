@@ -13,13 +13,17 @@ public enum Layout: String, Sendable, Hashable, CaseIterable {
 /// and line width.
 ///
 /// `indent` and `width` are whole numbers of zero or more, taken literally
-/// (spec §11): 0 is 0. Options with a negative one can't be made: the
-/// initializer that takes them throws ``FormatOptionsError``.
+/// (spec §11): 0 is 0. Options with a negative one, or an indent above
+/// ``maxIndent``, can't be made: the initializer that takes them throws
+/// ``FormatOptionsError``.
 ///
 /// ```swift
 /// let options = try FormatOptions(indent: 4, width: 100)
 /// ```
 public struct FormatOptions: Sendable, Hashable {
+    /// The largest indent: 16 (spec §11).
+    public static let maxIndent = 16
+
     public var layout: Layout
     /// The number of spaces per level in the pretty layout. Default 2.
     public private(set) var indent: Int
@@ -30,19 +34,17 @@ public struct FormatOptions: Sendable, Hashable {
     /// Whether the file is a stream (spec §11), in every layout: then every
     /// top-level item is followed by a comma, a single one too, so a log with
     /// one entry so far keeps the comma the next one is appended after (in
-    /// pretty, the comma counts toward the width). Without it a single item
-    /// has no comma; a file of several items, or of none, is written the same
-    /// either way. Read by ``format(_:_:)`` and ``stringifyAll(_:_:)``;
-    /// ``stringify(_:_:)`` writes one value and ignores it. Default `false`.
+    /// pretty, the comma counts toward the width), and the text limit is that
+    /// of each item. Without it a single item has no comma; a file of several
+    /// items, or of none, is written the same either way. Read by
+    /// ``format(_:_:)`` and ``stringifyAll(_:_:)``; ``stringify(_:_:)`` writes
+    /// one value and ignores it. Default `false`.
     public var stream: Bool
-    /// The limits of the text read (``format(_:_:)``), or of the reader the
-    /// text is written for (``stringify(_:_:)``, ``stringifyAll(_:_:)``).
+    /// The limits of the text read (``format(_:_:)``). The text written has
+    /// their ``Limits/maxTextLength`` too: in every layout when text is
+    /// formatted, in the pretty one when values are written (spec §11,
+    /// "Sizes").
     public var limits: Limits
-    /// Whether ``stringify(_:_:)`` and ``stringifyAll(_:_:)`` write a
-    /// ``HausValue/secret(_:)`` as the value it hides. Secrets are not values
-    /// (spec §15): without it, a writer refuses one (`cannot-encode`), so
-    /// that a log or a file never shows it by accident. Default `false`.
-    public var revealSecrets = false
 
     /// Options with the default indent (2) and width (80).
     public init(layout: Layout = .pretty, stream: Bool = false, limits: Limits = Limits()) {
@@ -53,13 +55,16 @@ public struct FormatOptions: Sendable, Hashable {
         self.limits = limits
     }
 
-    /// Options with an indent and a width: whole numbers of zero or more. A
-    /// negative one is a misuse of the API and throws ``FormatOptionsError``
-    /// (it has no error code of spec §17).
+    /// Options with an indent of at most ``maxIndent`` and a width: whole
+    /// numbers of zero or more. Others are a misuse of the API and throw
+    /// ``FormatOptionsError`` (it has no error code of spec §17).
     public init(
         layout: Layout = .pretty, indent: Int = 2, width: Int = 80, stream: Bool = false, limits: Limits = Limits()
     ) throws(FormatOptionsError) {
         guard indent >= 0 else { throw FormatOptionsError("indent must be 0 or more, not \(indent)") }
+        guard indent <= Self.maxIndent else {
+            throw FormatOptionsError("indent must be \(Self.maxIndent) or less, not \(indent)")
+        }
         guard width >= 0 else { throw FormatOptionsError("width must be 0 or more, not \(width)") }
         self.layout = layout
         self.indent = indent
@@ -69,9 +74,9 @@ public struct FormatOptions: Sendable, Hashable {
     }
 }
 
-/// Format options that can't be used: a negative indent or width (spec §11).
-/// A misuse of the API, not a mistake in text, so it is no ``HausError`` and
-/// has no error code.
+/// Format options that can't be used: a negative indent or width, or an
+/// indent above ``FormatOptions/maxIndent`` (spec §11). A misuse of the API,
+/// not a mistake in text, so it is no ``HausError`` and has no error code.
 public struct FormatOptionsError: Error, Sendable, Hashable, CustomStringConvertible {
     /// What is wrong: `indent must be 0 or more, not -1`.
     public let message: String
@@ -85,16 +90,50 @@ public struct FormatOptionsError: Error, Sendable, Hashable, CustomStringConvert
 /// strings and `"…"` strings keep their spelling. The pretty layout keeps
 /// comments and blank lines; compact and minimised drop them (see
 /// ``hasComments(_:limits:)`` for tools that rewrite files in place).
+///
+/// It fails with `text-too-long` when the result would be longer than the
+/// text limit of the options, as no reader with that limit reads it back:
+/// indentation can make text many times longer. With
+/// ``FormatOptions/stream`` the limit is that of each item, in the text read
+/// and the text written.
 public func format(_ text: String, _ options: FormatOptions = FormatOptions()) throws(HausError) -> String {
-    let file = try parseFile(text, limits: options.limits, keep: true).syntax!
-    return Printer(options).file(file)
+    let file = try formatterTree(text, options)
+    return try Output.text(limit: options.limits.maxTextLength, perItem: options.stream) { out in
+        Printer(options).file(file, to: &out)
+    }
+}
+
+/// Gives `sink` the text that ``format(_:_:)`` returns, in pieces of UTF-8:
+/// it is never held whole. It fails as ``format(_:_:)`` does (over the text
+/// limit, the sink has the text up to there), and with the sink's error.
+public func format(
+    _ text: String, _ options: FormatOptions = FormatOptions(), to sink: ([UInt8]) throws -> Void
+) throws {
+    let file = try formatterTree(text, options)
+    try Output.pieces(to: sink, limit: options.limits.maxTextLength, perItem: options.stream) { out in
+        Printer(options).file(file, to: &out)
+    }
+}
+
+/// The syntax tree of text to format. As a stream it can be longer than the
+/// text limit, which is then that of each item.
+private func formatterTree(_ text: String, _ options: FormatOptions) throws(HausError) -> FileNode {
+    var limits = options.limits
+    if options.stream && text.utf8.count > limits.maxTextLength {
+        var reader = StreamReader(limits: limits)
+        reader.push(text)
+        reader.finish()
+        while try reader.next() != nil {}
+        limits.maxTextLength = .max
+    }
+    return try parseTree(text, limits: limits)
 }
 
 /// Whether haus text has comments, which the compact and minimised layouts
 /// drop (spec §11: a tool that rewrites a file in place in those layouts
 /// refuses when it has comments, unless asked to drop them).
 public func hasComments(_ text: String, limits: Limits = Limits()) throws(HausError) -> Bool {
-    try parseFile(text, limits: limits, keep: true).syntax!.hasComments
+    try parseTree(text, limits: limits).hasComments
 }
 
 /// Writes one value in a layout, as a file holding it alone, with a line
@@ -103,94 +142,85 @@ public func hasComments(_ text: String, limits: Limits = Limits()) throws(HausEr
 /// the fewest escapes.
 ///
 /// ```swift
-/// try stringify(["a": 1], FormatOptions(layout: .compact)) // "{ a: 1 }\n"
+/// try stringify(.record(["a": 1]), FormatOptions(layout: .compact)) // "{ a: 1 }\n"
 /// ```
 ///
-/// It checks every limit of the options' ``FormatOptions/limits`` (spec §7,
-/// §11), so that a reader with those limits reads the text back: a number
-/// longer than the number limit (`number-too-long`) or with an exponent over
-/// the exponent limit (`exponent-too-large`), a string, byte string (two
-/// characters a byte), key or tag longer than the string limit
-/// (`string-too-long`, `key-too-long`, `tag-too-long`), nesting deeper than
-/// the depth limit (`nesting-too-deep`, a record payload counting one level
-/// and an empty container a level), and more values written than
-/// ``Limits/maxNodes`` (`too-many-nodes`, at `$`, for a value whose arrays
-/// share each other).
+/// A value that exists is written, whatever limits it was built with (spec
+/// §11). It fails only in the pretty layout, when the text would be longer
+/// than ``Limits/maxTextLength`` of the options (`text-too-long`):
+/// indentation can make it many times longer than the value.
 public func stringify(_ value: HausValue, _ options: FormatOptions = FormatOptions()) throws(HausError) -> String {
-    var one = options
-    one.stream = false
-    return try write([value], one, indexed: false)
+    let file = ValueFile(value, options)
+    return try Output.text(limit: file.limit) { file.write(to: &$0) }
+}
+
+/// Gives `sink` the text that ``stringify(_:_:)`` returns, in pieces of
+/// UTF-8: besides the value, it holds memory only for the open brackets and
+/// a line. It fails as ``stringify(_:_:)`` does, and with the sink's error.
+public func stringify(
+    _ value: HausValue, _ options: FormatOptions = FormatOptions(), to sink: ([UInt8]) throws -> Void
+) throws {
+    let file = ValueFile(value, options)
+    try Output.pieces(to: sink, limit: file.limit) { file.write(to: &$0) }
 }
 
 /// Writes values as a file (spec §6): one value alone, two or more as a
 /// stream with a comma after each; with ``FormatOptions/stream``, a single
-/// value has a comma after it too. See ``stringify(_:_:)``. Each value has
-/// its own node count, and an error in the i-th value is at its index
-/// (`$[3]`), also when there is one value (`$[0]`, spec §11).
+/// value has a comma after it too, and the text limit of the pretty layout is
+/// that of each value (its error is at the value's index, `$[3]`). See
+/// ``stringify(_:_:)``.
 ///
 /// ```swift
 /// try stringifyAll([.variant("Ping", [])], FormatOptions(layout: .compact, stream: true)) // "Ping,\n"
 /// ```
 public func stringifyAll(_ values: [HausValue], _ options: FormatOptions = FormatOptions()) throws(HausError) -> String
 {
-    try write(values, options, indexed: true)
+    let file = ValueFile(all: values, options)
+    return try Output.text(limit: file.limit, perItem: options.stream) { file.write(to: &$0) }
 }
 
-/// `value` with each secret replaced by the value it hides, for
-/// ``FormatOptions/revealSecrets``. Past the depth and node limits, where
-/// writing fails anyway, the rest is left as it is.
-func revealingSecrets(_ value: HausValue, _ limits: Limits) -> HausValue {
-    var budget = limits.maxNodes + 1
-    func reveal(_ v: HausValue, _ depth: Int) -> HausValue {
-        budget -= 1
-        guard budget > 0, depth <= limits.maxDepth + 1 else { return v }
-        switch v {
-        case .secret(let s): return reveal(s.reveal(), depth)
-        case .array(let items): return .array(items.map { reveal($0, depth + 1) })
-        case .variant(let tag, let args) where !args.isEmpty: return .variant(tag, args.map { reveal($0, depth + 1) })
-        case .record(let r): return .record(HausRecord(keysOf: r, values: r.fields.map { reveal($0.value, depth + 1) }))
-        default: return v
+/// Gives `sink` the text that ``stringifyAll(_:_:)`` returns, in pieces. See
+/// ``stringify(_:_:to:)``.
+public func stringifyAll(
+    _ values: [HausValue], _ options: FormatOptions = FormatOptions(), to sink: ([UInt8]) throws -> Void
+) throws {
+    let file = ValueFile(all: values, options)
+    try Output.pieces(to: sink, limit: file.limit, perItem: options.stream) { file.write(to: &$0) }
+}
+
+/// Values to write as a file.
+private struct ValueFile {
+    let values: [HausValue]
+    let options: FormatOptions
+    /// A comma follows each value.
+    let stream: Bool
+
+    init(_ value: HausValue, _ options: FormatOptions) {
+        (values, self.options, stream) = ([value], options, false)
+    }
+
+    init(all values: [HausValue], _ options: FormatOptions) {
+        (self.values, self.options) = (values, options)
+        stream = options.stream || values.count > 1
+    }
+
+    /// The text limit: only the pretty layout has one.
+    var limit: Int? { options.layout == .pretty ? options.limits.maxTextLength : nil }
+
+    func write(to out: inout Output) {
+        guard options.layout != .pretty else {
+            return PrettyWriter(options).file(values, stream: stream, to: &out)
+        }
+        let spelling = options.layout == .compact ? HausSpelling.compact : .minimised
+        for value in values {
+            Haus.write(value, spelling, to: &out)
+            if stream { out.append(ASCII.comma) }
+            out.append(ASCII.lf)
         }
     }
-    return reveal(value, 0)
 }
 
-/// Writes values as a file; with `indexed`, an error's path starts with the
-/// index of its value.
-private func write(_ values: [HausValue], _ options: FormatOptions, indexed: Bool) throws(HausError) -> String {
-    let limits = try options.limits.checked()
-    let values = options.revealSecrets ? values.map { revealingSecrets($0, limits) } : values
-    guard options.layout == .pretty else {
-        return try writeLines(values, options.layout, limits, stream: options.stream, indexed: indexed)
-    }
-    var file = FileNode()
-    for (i, value) in values.enumerated() {
-        var walk = Walk(TreeSpelling(), checks: .writer(limits), prefix: indexed ? [.index(i)] : [])
-        var nothing: [UInt8] = []
-        try walk.write(value, to: &nothing)
-        file.items.append(Item(node: walk.spelling.root!))
-    }
-    return Printer(options).file(file)
-}
-
-/// Writes values in the compact or minimised layout, directly: one line per
-/// value, with a comma after each in a stream (more than one value, or told so).
-private func writeLines(
-    _ values: [HausValue], _ layout: Layout, _ limits: Limits, stream told: Bool, indexed: Bool
-) throws(HausError) -> String {
-    let spelling = layout == .compact ? HausSpelling.compact : .minimised
-    let stream = told || values.count > 1
-    var out: [UInt8] = []
-    for (i, value) in values.enumerated() {
-        var walk = Walk(spelling, checks: .writer(limits), prefix: indexed ? [.index(i)] : [])
-        try walk.write(value, to: &out)
-        if stream { out.append(ASCII.comma) }
-        out.append(ASCII.lf)
-    }
-    return String(decoding: out, as: UTF8.self)
-}
-
-// ── values to syntax nodes ──────────────────────────────────────
+// ── paths ───────────────────────────────────────────────────────
 
 /// One step of a path (spec §15): a key or an index.
 enum PathStep {
@@ -213,69 +243,10 @@ func pathString(_ steps: [PathStep]) -> String {
     }
 }
 
-/// Builds the syntax tree of a value written by a ``Walk``, which checks it,
-/// for the pretty layout. A container's node stands for its kind (and tag);
-/// its items are the nodes of its items.
-struct TreeSpelling: Spelling {
-    var sortsKeys: Bool { false }
-    /// The containers being built, the outermost first, with their items so far.
-    private var open: [(node: Node, items: [Item])] = []
-    /// The key of the next field.
-    private var pending: String?
-    /// The value's node, once it is built.
-    private(set) var root: Node?
-
-    mutating func leaf(_ v: HausValue, to out: inout [UInt8]) {
-        switch v {
-        case .number(let n):
-            add(Node(v, text: Array(n.literal.utf8)))
-        case .bytes(let bytes):
-            var text = Array(#"x""#.utf8)
-            appendHex(bytes, to: &text)
-            text.append(ASCII.quote)
-            add(Node(v, text: text))
-        default:
-            add(Node(v))
-        }
-    }
-
-    mutating func open(_ c: Opening, to out: inout [UInt8]) {
-        let node =
-            switch c {
-            case .array: Node(.array([]))
-            case .record: Node(.record(HausRecord()))
-            case .payload(let tag): Node(.variant(tag, []), form: .parens)
-            case .recordPayload(let tag, _): Node(.variant(tag, []), form: .braces)
-            }
-        add(node)
-        open.append((node, []))
-    }
-
-    mutating func close(_ c: Opening, to out: inout [UInt8]) {
-        let (node, items) = open.removeLast()
-        node.items = items
-    }
-
-    mutating func separator(to out: inout [UInt8]) {}
-
-    mutating func key(_ key: String, to out: inout [UInt8]) { pending = key }
-
-    /// Adds a node to the container being built, or makes it the root.
-    private mutating func add(_ node: Node) {
-        guard !open.isEmpty else {
-            root = node
-            return
-        }
-        open[open.count - 1].items.append(Item(key: pending, node: node))
-        pending = nil
-    }
-}
-
 // ── syntax nodes to text ────────────────────────────────────────
 
 /// Writes a syntax tree in a layout.
 struct Printer {
-    var out: [UInt8] = []
     let indent: Int
     let width: Int
     let layout: Layout
@@ -289,131 +260,142 @@ struct Printer {
         stream = options.stream
     }
 
-    consuming func file(_ file: FileNode) -> String {
+    func file(_ file: FileNode, to out: inout Output) {
         let stream = stream || file.items.count > 1
         if layout == .pretty {
             var first = true
             var multiline = false
             for (i, item) in file.items.enumerated() {
-                leading(item, level: 0, first: &first, forceBlank: i > 0 && multiline)
-                multiline = entry(item, level: 0, comma: stream)
+                guard out.goesOn() else { return }
+                leading(item, level: 0, first: &first, forceBlank: i > 0 && multiline, to: &out)
+                multiline = entry(item, level: 0, comma: stream, to: &out)
             }
-            comments(file.dangling, level: 0, first: &first)
+            comments(file.dangling, level: 0, first: &first, to: &out)
         } else {
             for item in file.items {
-                compact(item.node)
-                if stream { out.append(ASCII.comma) }
+                guard out.goesOn() else { return }
+                compact(item.node, to: &out)
+                if stream { out.itemComma() }
                 out.append(ASCII.lf)
             }
         }
-        return String(decoding: out, as: UTF8.self)
     }
 
     // ── pretty ──────────────────────────────────────────────────
 
     /// A blank line if one is wanted and this isn't the first thing in its container.
-    mutating func blankLine(_ blank: Bool, first: inout Bool) {
+    func blankLine(_ blank: Bool, first: inout Bool, to out: inout Output) {
         if blank && !first { out.append(ASCII.lf) }
         first = false
     }
 
-    mutating func writeIndent(_ level: Int) {
-        out += repeatElement(ASCII.space, count: level * indent)
-    }
-
     /// Comments on lines of their own. `forceBlank` asks for a blank line
     /// before the first.
-    mutating func comments(_ comments: [Comment], level: Int, first: inout Bool, forceBlank: Bool = false) {
+    func comments(
+        _ comments: [Comment], level: Int, first: inout Bool, forceBlank: Bool = false, to out: inout Output
+    ) {
         for (i, comment) in comments.enumerated() {
-            blankLine(comment.blank || forceBlank && i == 0, first: &first)
-            writeIndent(level)
+            blankLine(comment.blank || forceBlank && i == 0, first: &first, to: &out)
+            out.spaces(level * indent)
             out += comment.text
             out.append(ASCII.lf)
+            guard out.goesOn() else { return }
         }
     }
 
     /// The comments above an item and the blank line before it. `forceBlank`
     /// asks for a blank line before whatever comes first.
-    mutating func leading(_ item: Item, level: Int, first: inout Bool, forceBlank: Bool) {
-        comments(item.leading, level: level, first: &first, forceBlank: forceBlank)
-        blankLine(item.blank || forceBlank && item.leading.isEmpty, first: &first)
+    func leading(_ item: Item, level: Int, first: inout Bool, forceBlank: Bool, to out: inout Output) {
+        comments(item.leading, level: level, first: &first, forceBlank: forceBlank, to: &out)
+        blankLine(item.blank || forceBlank && item.leading.isEmpty, first: &first, to: &out)
     }
 
     /// An item on its line(s), and whether its value took more than one line.
-    /// The pretty layout recurses through here, `value(_:level:column:suffix:)`
-    /// and `container(_:level:)`, which keep small frames (also in a debug
-    /// build, which inlines nothing): their work is done by functions that
-    /// return before the recursion goes on.
-    mutating func entry(_ item: Item, level: Int, comma: Bool) -> Bool {
-        let column = startEntry(item, level: level)
-        let start = out.count
-        value(item.node, level: level, column: column, suffix: comma ? 1 : 0)
-        return endEntry(item, from: start, comma: comma)
+    /// The pretty layout recurses through here,
+    /// `value(_:level:column:suffix:to:)` and `container(_:level:to:)`, which
+    /// keep small frames (also in a debug build, which inlines nothing): their
+    /// work is done by functions that return before the recursion goes on.
+    func entry(_ item: Item, level: Int, comma: Bool, to out: inout Output) -> Bool {
+        let column = startEntry(item, level: level, to: &out)
+        let multiline = value(item.node, level: level, column: column, suffix: comma ? 1 : 0, to: &out)
+        endEntry(item, level: level, comma: comma, to: &out)
+        return multiline
     }
 
     /// Writes the indent and key of an entry: the column its value starts at.
-    mutating func startEntry(_ item: Item, level: Int) -> Int {
-        writeIndent(level)
+    func startEntry(_ item: Item, level: Int, to out: inout Output) -> Int {
+        out.spaces(level * indent)
         guard let key = item.key else { return level * indent }
-        let start = out.count
-        appendKey(key, to: &out)
+        out.key(key)
         out += ": ".utf8
-        return level * indent + codePoints(in: out[start...])
+        return level * indent + keyLength(key) + 2
     }
 
-    /// Ends an entry whose value starts at `start`: whether it took more
-    /// than one line.
-    mutating func endEntry(_ item: Item, from start: Int, comma: Bool) -> Bool {
-        let multiline = out[start...].contains(ASCII.lf)
-        if comma { out.append(ASCII.comma) }
+    /// Ends an entry: its comma, and the comments on its last line.
+    func endEntry(_ item: Item, level: Int, comma: Bool, to out: inout Output) {
+        if comma && level == 0 {
+            out.itemComma()
+        } else if comma {
+            out.append(ASCII.comma)
+        }
         for comment in item.trailing {
             out.append(ASCII.space)
             out += comment.text
         }
         out.append(ASCII.lf)
-        return multiline
     }
 
     /// A value in the pretty layout, starting at `column` (in code points),
-    /// with `suffix` characters to follow it on its last line.
-    mutating func value(_ node: Node, level: Int, column: Int, suffix: Int) {
-        if startValue(node, level: level, column: column, suffix: suffix) { container(node, level: level) }
+    /// with `suffix` characters to follow it on its last line: whether it took
+    /// more than one line.
+    func value(_ node: Node, level: Int, column: Int, suffix: Int, to out: inout Output) -> Bool {
+        switch start(node, level: level, column: column, suffix: suffix, to: &out) {
+        case .line: false
+        case .lines: true
+        case .container: container(node, level: level, to: &out)
+        }
     }
 
-    /// Writes a value that has no entries of its own lines, or the start of
-    /// one that has: whether its container comes next.
-    mutating func startValue(_ node: Node, level: Int, column: Int, suffix: Int) -> Bool {
+    /// How a value was written, if it was.
+    enum Written {
+        case line, lines
+        /// Its container comes next.
+        case container
+    }
+
+    /// Writes a value that has no entries on lines of their own, or the start
+    /// of one that has.
+    func start(_ node: Node, level: Int, column: Int, suffix: Int, to out: inout Output) -> Written {
         switch node.value {
         case .string(let s) where s.utf8.contains(ASCII.lf):
-            blockString(s, level: level)
+            out.blockString(s, indent: (level + 1) * indent)
+            return .lines
         case .record:
-            return true
+            return .container
         case .array:
-            if !node.items.isEmpty, let w = inlineWidth(node), column + w + suffix <= width {
-                compact(node)
-            } else {
-                return true
+            guard !node.items.isEmpty, let w = inlineWidth(node), column + w + suffix <= width else {
+                return .container
             }
+            compact(node, to: &out)
         case .variant(let tag, _):
             switch node.form {
             case .bare:
-                out += tag.name.utf8
+                out.text(tag.name)
             case .braces:
-                out += tag.name.utf8
+                out.text(tag.name)
                 out.append(ASCII.space)
-                return true
+                return .container
             case .parens:
-                if let w = inlineWidth(node), column + w + suffix <= width {
-                    compact(node)
-                } else {
-                    out += tag.name.utf8
-                    return true
+                guard let w = inlineWidth(node), column + w + suffix <= width else {
+                    out.text(tag.name)
+                    return .container
                 }
+                compact(node, to: &out)
             }
         default:
-            scalar(node)
+            scalar(node, to: &out)
         }
-        return false
+        return .line
     }
 
     /// The brackets of a record, array or payload.
@@ -425,22 +407,25 @@ struct Printer {
         }
     }
 
-    /// A record, array or payload, one entry per line.
-    mutating func container(_ node: Node, level: Int) {
-        guard openContainer(node) else { return }
+    /// A record, array or payload, one entry per line: whether it has any.
+    func container(_ node: Node, level: Int, to out: inout Output) -> Bool {
+        guard openContainer(node, to: &out) else { return false }
         var first = true
         var i = 0
-        while i < node.items.count {
-            leading(node.items[i], level: level + 1, first: &first, forceBlank: false)
-            _ = entry(node.items[i], level: level + 1, comma: true)
+        while i < node.items.count && out.goesOn() {
+            leading(node.items[i], level: level + 1, first: &first, forceBlank: false, to: &out)
+            _ = entry(node.items[i], level: level + 1, comma: true, to: &out)
             i += 1
         }
-        closeContainer(node, level: level, first: &first)
+        comments(node.dangling, level: level + 1, first: &first, to: &out)
+        out.spaces(level * indent)
+        out.append(brackets(node).close)
+        return true
     }
 
     /// Writes the opening bracket and line break of a container: false if it
     /// is empty, written whole.
-    mutating func openContainer(_ node: Node) -> Bool {
+    func openContainer(_ node: Node, to out: inout Output) -> Bool {
         let (open, close) = brackets(node)
         guard !node.items.isEmpty || !node.dangling.isEmpty else {
             out += [open, close]
@@ -448,13 +433,6 @@ struct Printer {
         }
         out += [open, ASCII.lf]
         return true
-    }
-
-    /// Writes the comments at the end of a container and its closer.
-    mutating func closeContainer(_ node: Node, level: Int, first: inout Bool) {
-        comments(node.dangling, level: level + 1, first: &first)
-        writeIndent(level)
-        out.append(brackets(node).close)
     }
 
     /// The width of a value written on one line in the compact layout, or nil
@@ -483,9 +461,7 @@ struct Printer {
         switch node.value {
         case .string(let s):
             if s.utf8.contains(ASCII.lf) { return nil }
-            var text: [UInt8] = []
-            if let spelling = node.text { appendSpelling(spelling, to: &text) } else { appendQuoted(s, to: &text) }
-            return codePoints(in: text[...])
+            return node.text.isEmpty ? quotedLength(s) : spellingLength(node.text)
         case .record:
             return !scalar && empty ? 2 : nil
         case .array:
@@ -517,96 +493,78 @@ struct Printer {
                 return w
             }
         case .number, .bytes:
-            return codePoints(in: node.text![...])
-        case .secret:
-            return nil  // never written: the writers refuse it
+            return spellingLength(node.text)
         }
     }
 
     /// A number, byte string or single-line string.
-    mutating func scalar(_ node: Node) {
-        if let text = node.text {
-            appendSpelling(text, to: &out)
-        } else if case .string(let s) = node.value {
-            appendQuoted(s, to: &out)
+    func scalar(_ node: Node, to out: inout Output) {
+        if case .string(let s) = node.value, node.text.isEmpty {
+            out.quoted(s)  // a block string
+        } else {
+            out.spelling(node.text)
         }
-    }
-
-    /// A string with line feeds as a `"""` block string, its content one level
-    /// deeper than the entry (spec §11).
-    mutating func blockString(_ s: String, level: Int) {
-        out += #"""""#.utf8
-        out.append(ASCII.lf)
-        for line in Array(s.utf8).split(separator: ASCII.lf, omittingEmptySubsequences: false) {
-            if !line.isEmpty {
-                writeIndent(level + 1)
-                appendBlockLine(line, to: &out)
-            }
-            out.append(ASCII.lf)
-        }
-        writeIndent(level + 1)
-        out += #"""""#.utf8
     }
 
     // ── compact and minimised ───────────────────────────────────
 
     /// A value on one line, in the compact or minimised layout.
-    mutating func compact(_ node: Node) {
+    func compact(_ node: Node, to out: inout Output) {
         switch (node.value, node.form) {
         case (.record, _):
-            fields(node)
+            fields(node, to: &out)
         case (.array, _):
-            items(node)
+            items(node, to: &out)
         case (.variant(let tag, _), let form):
-            out += tag.name.utf8
+            out.text(tag.name)
             switch form {
             case .bare: break
             case .braces:
-                space()
-                fields(node)
-            case .parens: items(node)
+                space(to: &out)
+                fields(node, to: &out)
+            case .parens: items(node, to: &out)
             }
         default:
-            scalar(node)
+            scalar(node, to: &out)
         }
     }
 
     /// A space, except in the minimised layout.
-    mutating func space() {
+    func space(to out: inout Output) {
         if layout != .minimised { out.append(ASCII.space) }
     }
 
     /// A comma between items, and a space after it except in the minimised layout.
-    mutating func separator() {
+    func separator(to out: inout Output) {
         out.append(ASCII.comma)
-        space()
+        space(to: &out)
     }
 
-    mutating func items(_ node: Node) {
+    func items(_ node: Node, to out: inout Output) {
         let (open, close) = brackets(node)
         out.append(open)
-        for (i, item) in node.items.enumerated() {
-            if i > 0 { separator() }
-            compact(item.node)
+        var i = 0
+        while i < node.items.count && out.goesOn() {
+            if i > 0 { separator(to: &out) }
+            compact(node.items[i].node, to: &out)
+            i += 1
         }
         out.append(close)
     }
 
-    mutating func fields(_ node: Node) {
-        guard !node.items.isEmpty else {
-            out += [ASCII.openBrace, ASCII.closeBrace]
-            return
-        }
+    func fields(_ node: Node, to out: inout Output) {
         out.append(ASCII.openBrace)
-        space()
-        for (i, item) in node.items.enumerated() {
-            if i > 0 { separator() }
-            appendKey(item.key!, to: &out)
+        if !node.items.isEmpty { space(to: &out) }
+        var i = 0
+        while i < node.items.count && out.goesOn() {
+            if i > 0 { separator(to: &out) }
+            if let key = node.items[i].key { out.key(key) }
             out.append(ASCII.colon)
-            space()
-            compact(item.node)
+            space(to: &out)
+            compact(node.items[i].node, to: &out)
+            i += 1
         }
-        space()
+        if !node.items.isEmpty { space(to: &out) }
         out.append(ASCII.closeBrace)
     }
 }

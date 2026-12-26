@@ -58,7 +58,9 @@ func Root(dir string) ReadOption { return func(o *readOptions) { o.root = dir } 
 // real path, a regular file) and the files its relative imports reach,
 // inside the root, under the rules of spec §13.3: names spelled as their
 // directories list them, no symbolic links on the way, regular files within
-// their limits, no file in a package's directory, at most [MaxFiles] files.
+// their limits, no file in a package's directory, at most [MaxFiles] files
+// and [MaxTexts] bytes of them together, in directories of at most
+// [MaxEntries] entries together.
 // Errors in an imported file are reported at the import, with their place
 // in that file; messages show paths relative to the root. The imports of
 // packages are not looked at: [Compile] resolves them with the packages it
@@ -97,7 +99,7 @@ func ReadSources(file string, opts ...ReadOption) (Sources, error) {
 		}
 	}
 	files := newFileCache(root)
-	files.recording = &replayed{rel: map[string]relResult{}}
+	files.recording = &replayed{rel: map[relKey]relResult{}}
 	text, err := files.entryText(resolved)
 	if err != nil {
 		return Sources{}, inFile(err, files.show(resolved))
@@ -162,6 +164,7 @@ type config struct {
 	packages          []Package
 	codecs            []Codec
 	withoutAttributes bool
+	steps             int64 // to load, for each byte and each unit of the cost
 }
 
 // WithPackage gives the compile a package, or several; it may be given more
@@ -231,11 +234,14 @@ func Load(file string, opts ...Option) (*Schema, error) {
 }
 
 func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema, error) {
-	cfg := &config{}
+	cfg := &config{steps: stepsToLoad}
 	for _, opt := range opts {
 		opt(cfg)
 	}
-	reg, err := newRegistry(cfg.packages)
+	if err := files.left.take(len(text)); err != nil {
+		return nil, err
+	}
+	reg, err := newRegistry(cfg.packages, &files.left)
 	if err != nil {
 		return nil, err
 	}
@@ -254,7 +260,7 @@ func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema
 // without reading: the entry's package, if it is a package's schema.haus,
 // and the result of each relative import; or the files of plain data.
 type replayed struct {
-	rel      map[string]relResult
+	rel      map[relKey]relResult
 	entryPkg *foundPackage
 	virtual  map[string]string
 }
@@ -264,8 +270,8 @@ type relResult struct {
 	err error
 }
 
-// relKey is the key of the relative import module of the file at from.
-func relKey(from, module string) string { return from + "\x00" + module }
+// relKey is the relative import module of the files in the directory dir.
+type relKey struct{ dir, module string }
 
 // virtualRelative resolves a relative import among the files of plain data.
 func (c *fileCache) virtualRelative(module, from string) (*source, error) {

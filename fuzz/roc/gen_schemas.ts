@@ -31,7 +31,8 @@ const roc = (s: string) => JSON.stringify(s).replace(/\$/g, "\\$")
 mkdirSync(out, { recursive: true })
 // many-types (10,001 types, spec §14 "Instances") is left out: Roc takes too long
 // to compile it, and its own suite run covers it.
-const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && f !== "many-types.schema.haus").map((f) => join(d, f))).sort()
+const LEFT_OUT = ["many-types.schema.haus", "compiled.schema.haus"]
+const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && !LEFT_OUT.includes(f)).map((f) => join(d, f))).sort()
 const modules: string[] = []
 const suites: string[] = []
 const codecs: string[] = []
@@ -72,7 +73,7 @@ ${codecs.join("\n")}}
 
 ## The decoded value, encoded again.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |decoded, encode| Encode.value(decoded?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |decoded, encode| Encode.value(decoded?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 `,
 )
 console.log(`wrote ${out}: ${modules.join(", ")}`)

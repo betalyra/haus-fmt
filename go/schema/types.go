@@ -1,6 +1,8 @@
 package schema
 
 import (
+	"cmp"
+	"slices"
 	"strings"
 )
 
@@ -65,39 +67,70 @@ type typ struct {
 	rec  *recordType
 	vrt  *variantType
 	inst *instance // kRef
+	id   int32     // its number, for the types that the schema makes (see maker)
 	// jsonNull is set for a kMaybe whose schema-based JSON writes None as
 	// null (spec §16.3); see markJSONNull.
 	jsonNull bool
+	// private is set for a type that is a Secret or has one below it, at any
+	// depth and through names (spec §15, "Secrets"): a value it doesn't
+	// accept may be that secret.
+	private bool
 }
 
 // recordType is { … } or closed { … }.
 type recordType struct {
 	closed   bool
 	fields   []fieldType
-	index    map[string]int // for records with many fields; nil for small ones
-	required int            // the fields that aren't optional
+	lookup   lookup
+	required []int32 // the indexes of the fields that aren't optional
 }
 
-// indexFrom is the number of fields or cases from which lookups use a map.
+// lookup finds a field or case among many by its name: the schema's names
+// have numbers, so that a type that lists a name again, copied by a spread or
+// an instance, reads and hashes nothing again.
+type lookup struct {
+	names  *names
+	sorted []numbered // by number; nil for few names, which are compared in turn
+}
+
+// numbered is the number of a name, and its place among a type's.
+type numbered struct{ name, at int32 }
+
+// indexFrom is the number of fields or cases from which lookups go by number.
 const indexFrom = 9
 
-func newRecord(closed bool, fields []fieldType) *recordType {
-	r := &recordType{closed: closed, fields: fields}
-	if len(fields) >= indexFrom {
-		r.index = make(map[string]int, len(fields))
-		for i, f := range fields {
-			r.index[f.key] = i
-		}
+func newLookup(n int, names *names, name func(i int) int32) lookup {
+	if n < indexFrom {
+		return lookup{}
 	}
+	sorted := make([]numbered, n)
+	for i := range sorted {
+		sorted[i] = numbered{name(i), int32(i)}
+	}
+	slices.SortFunc(sorted, func(a, b numbered) int { return cmp.Compare(a.name, b.name) })
+	return lookup{names, sorted}
+}
+
+// find is the place of name, or -1.
+func (l *lookup) find(name string) int {
+	number, ok := l.names.number[name]
+	if !ok {
+		return -1
+	}
+	i, ok := slices.BinarySearchFunc(l.sorted, number, func(x numbered, n int32) int { return cmp.Compare(x.name, n) })
+	if !ok {
+		return -1
+	}
+	return int(l.sorted[i].at)
+}
+
+// newRecord is a record whose fields' names are among names.
+func newRecord(closed bool, fields []fieldType, names *names) *recordType {
+	r := &recordType{closed: closed, fields: fields,
+		lookup: newLookup(len(fields), names, func(i int) int32 { return fields[i].name })}
 	for i := range fields {
-		f := &fields[i]
-		if !f.optional {
-			r.required++
-		}
-		if isIdent(f.key) {
-			f.written = f.key
-		} else {
-			f.written = string(appendQuoted(nil, f.key))
+		if !fields[i].optional {
+			r.required = append(r.required, int32(i))
 		}
 	}
 	return r
@@ -117,8 +150,8 @@ func (r *recordType) fieldAt(key string, next *int) *fieldType {
 		*next = i + 1
 		return &r.fields[i]
 	}
-	if r.index != nil {
-		if i, ok := r.index[key]; ok {
+	if r.lookup.sorted != nil {
+		if i := r.lookup.find(key); i >= 0 {
 			*next = i + 1
 			return &r.fields[i]
 		}
@@ -135,10 +168,11 @@ func (r *recordType) fieldAt(key string, next *int) *fieldType {
 
 type fieldType struct {
 	key        string
-	optional   bool
+	written    string // the key as the writers write it: bare, or quoted
 	typ        *typ
 	deprecated *deprecated
-	written    string // the key as the writers write it: bare, or quoted
+	name       int32 // the key's number among the schema's names
+	optional   bool
 }
 
 // deprecated is @deprecated or @deprecated("why") (spec §14).
@@ -148,25 +182,21 @@ type deprecated struct {
 
 // variantType is < … > or closed < … >.
 type variantType struct {
-	open  bool
-	cases []caseType
-	index map[string]int
+	open   bool
+	cases  []caseType
+	lookup lookup
 	// enum is set for a closed variant whose tags have no payload: its
 	// schema-based JSON is the tag as a string (spec §16.3).
 	enum bool
 }
 
-func newVariant(open bool, cases []caseType) *variantType {
-	v := &variantType{open: open, cases: cases, enum: !open}
+// newVariant is a variant whose cases' tags are among names.
+func newVariant(open bool, cases []caseType, names *names) *variantType {
+	v := &variantType{open: open, cases: cases, enum: !open,
+		lookup: newLookup(len(cases), names, func(i int) int32 { return cases[i].name })}
 	for _, c := range cases {
 		if c.payload != payloadNone {
 			v.enum = false
-		}
-	}
-	if len(cases) >= indexFrom {
-		v.index = make(map[string]int, len(cases))
-		for i, c := range cases {
-			v.index[c.tag] = i
 		}
 	}
 	return v
@@ -174,8 +204,8 @@ func newVariant(open bool, cases []caseType) *variantType {
 
 // caseOf returns the case of tag, or nil: dispatch is one lookup (§9.8).
 func (v *variantType) caseOf(tag string) *caseType {
-	if v.index != nil {
-		if i, ok := v.index[tag]; ok {
+	if v.lookup.sorted != nil {
+		if i := v.lookup.find(tag); i >= 0 {
 			return &v.cases[i]
 		}
 		return nil
@@ -200,6 +230,7 @@ const (
 
 type caseType struct {
 	tag        string
+	name       int32 // the tag's number among the schema's names
 	payload    payloadKind
 	rec        *recordType // payloadRecord
 	named      *typ        // payloadNamed
@@ -214,14 +245,29 @@ type instance struct {
 	id   string // the type's id (spec §13.3): @haus-fmt/money@1#Money
 	args []*typ
 	body *typ
-	// resolved is body with references followed: never a kRef.
+	// resolved is where the names from body lead: never a kRef. last is the
+	// instance whose body it is.
 	resolved *typ
+	last     *instance
 	// stream is set for `type Events = Stream Event`: a file of bodies.
 	stream bool
 	idx    int // its index among the schema's instances
 	// lang is the type's rule written in the rule language
 	// (spec/rules.md), compiled; nil if it has none.
 	lang *typeRule
+	// codec is the application's codec for the type, and coded the next
+	// instance with one among those that body leads to; nil if there is none.
+	codec Codec
+	coded *instance
+}
+
+// ruled is the instance among those that t leads to that has a rule, or nil.
+// A rule is written with a variant, so only the last name can have one.
+func ruled(t *typ) *instance {
+	if t.kind == kRef && t.inst.last.lang != nil {
+		return t.inst.last
+	}
+	return nil
 }
 
 // resolve follows references to the type they stand for.
@@ -241,7 +287,7 @@ func describe(t *typ) string { return describeAt(t, 0) }
 func describeAt(t *typ, depth int) string {
 	switch t.kind {
 	case kTime, kParam:
-		return t.name
+		return quote(t.name)
 	case kArray:
 		return "Array " + atom(t.elem, depth)
 	case kMap:
@@ -255,8 +301,12 @@ func describeAt(t *typ, depth int) string {
 	case kVariant:
 		return tags(t.vrt)
 	case kRef:
+		name := quote(t.inst.name)
 		if len(t.inst.args) == 0 {
-			return t.inst.name
+			return name
+		}
+		if depth > 2 {
+			return name + " …"
 		}
 		args := make([]string, len(t.inst.args))
 		for i, a := range t.inst.args {
@@ -265,9 +315,9 @@ func describeAt(t *typ, depth int) string {
 				args[i] = atom(a, depth+1)
 			}
 		}
-		s := t.inst.name + " " + strings.Join(args, " ")
+		s := name + " " + strings.Join(args, " ")
 		if len(s) > 80 {
-			return t.inst.name + " …"
+			return name + " …"
 		}
 		return s
 	}
@@ -290,7 +340,7 @@ func tags(v *variantType) string {
 		if i == 6 {
 			return "one of " + strings.Join(names, ", ") + ", …"
 		}
-		names = append(names, c.tag)
+		names = append(names, quote(c.tag))
 	}
 	if len(names) == 0 {
 		return "any tag"

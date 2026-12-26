@@ -1,12 +1,12 @@
 //! The canonical form (haus/_canonical.py) and the value writers
-//! (haus/_format.py, `stringify`), of the package's Value objects, read where
+//! (haus/_writers.py), of the package's Value objects, read where
 //! they are. Each is a port of the pure code, which stays the reference:
 //! every function here returns None where the pure code raises (a value
 //! changed after it was built, `value-changed`), or where it meets anything
 //! but a value as the constructors build it; the caller then runs the pure
 //! code, which says what is wrong.
 
-use crate::model::{Model, Obj, View, dict_fields, tuple_item, tuple_len};
+use crate::model::{Depth, Model, Obj, View, dict_fields, dict_len, tuple_item, tuple_len};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -27,7 +27,9 @@ fn next_escaped(s: &str, from: usize) -> Option<(usize, u32, usize)> {
     while i < b.len() {
         match b[i] {
             c @ (b'"' | b'\\' | 0x00..=0x1f | 0x7f) => return Some((i, u32::from(c), 1)),
-            0xC2 if matches!(b.get(i + 1), Some(0x80..=0x9f)) => return Some((i, u32::from(b[i + 1]), 2)),
+            0xC2 if matches!(b.get(i + 1), Some(0x80..=0x9f)) => {
+                return Some((i, u32::from(b[i + 1]), 2));
+            }
             0xE2 => {
                 if let (Some(&b1), Some(&b2)) = (b.get(i + 1), b.get(i + 2))
                     && ((b1 == 0x80 && (0xA8..=0xAE).contains(&b2)) || (b1 == 0x81 && (0xA6..=0xA9).contains(&b2)))
@@ -80,7 +82,10 @@ pub(crate) fn quote(s: &str, out: &mut String) {
 
 /// The number of characters (code points) in a text.
 #[inline]
-fn chars(s: &str) -> i64 {
+pub(crate) fn chars(s: &str) -> i64 {
+    if s.is_ascii() {
+        return s.len() as i64;
+    }
     s.bytes().filter(|&b| (b as i8) >= -0x40).count() as i64
 }
 
@@ -95,18 +100,20 @@ fn quoted_width(s: &str) -> i64 {
     w
 }
 
-/// A key bare if it can be (`[a-z_][A-Za-z0-9_]*`), else quoted (`key_text` in haus/_scan.py).
-fn key_text(k: &str, out: &mut String) {
+/// Whether a key is written bare: `[a-z_][A-Za-z0-9_]*`.
+fn is_bare(k: &str) -> bool {
     let b = k.as_bytes();
-    let bare =
-        matches!(b.first(), Some(b'a'..=b'z' | b'_')) && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
-    if bare { out.push_str(k) } else { quote(k, out) }
+    matches!(b.first(), Some(b'a'..=b'z' | b'_')) && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
+/// A key bare if it can be, else quoted (`key_text` in haus/_scan.py).
+fn key_text(k: &str, out: &mut String) {
+    if is_bare(k) { out.push_str(k) } else { quote(k, out) }
+}
+
+/// Its length in characters.
 fn key_width(k: &str) -> i64 {
-    let mut s = String::new();
-    key_text(k, &mut s);
-    chars(&s)
+    if is_bare(k) { k.len() as i64 } else { quoted_width(k) }
 }
 
 /// Bytes as `x"…"`, two lowercase hex digits each.
@@ -131,12 +138,16 @@ enum Open<'a> {
 
 /// The canonical form of a value (spec §12), as `canonical_at` in
 /// haus/_canonical.py writes it: with a stack of the open containers, so any
-/// depth works, and None where it raises `value-changed` (the values counted
-/// a container's children at a time, beyond the size recorded when it was built).
+/// depth works, and None where it raises `value-changed`, for a value that has
+/// another length than when it was built.
 pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
     unsafe {
-        let max_nodes = m.size_of(root)?;
-        let mut nodes: u64 = 1;
+        let (depth, length) = m.shape(root)?;
+        // A character takes at most 4 bytes. One that contains itself writes more and more.
+        let most = usize::try_from(length).unwrap_or(usize::MAX).saturating_mul(4);
+        // The fields it can have, each a character at least: one that contains itself would hold its sorted fields
+        // again at each level.
+        let mut room = usize::try_from(length).unwrap_or(usize::MAX);
         let mut out = String::new();
         let mut stack: Vec<Open<'_>> = Vec::new();
         let mut next = Some(root);
@@ -147,47 +158,35 @@ pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
                     View::Number(t) => out.push_str(t),
                     View::Bytes(b) => hex(b, &mut out),
                     View::Array(t) => {
-                        let n = tuple_len(t);
-                        nodes += n as u64;
-                        if nodes > max_nodes {
-                            return None;
-                        }
                         out.push('[');
-                        stack.push(Open::Items { t, i: 0, n, close: ']' });
+                        stack.push(Open::Items { t, i: 0, n: tuple_len(t), close: ']' });
                     }
                     View::Record(d) => {
-                        let f = sorted_fields(d)?;
-                        nodes += f.len() as u64;
-                        if nodes > max_nodes {
-                            return None;
-                        }
                         out.push('{');
-                        stack.push(Open::Fields { f, i: 0, close: '}' });
+                        stack.push(Open::Fields { f: sorted_fields(d, &mut room)?, i: 0, close: '}' });
                     }
                     View::Variant(tag, args) => {
                         out.push_str(tag);
                         let n = tuple_len(args);
                         if n == 1 && m.is_record(tuple_item(args, 0)) {
-                            let View::Record(d) = m.view(tuple_item(args, 0))? else { return None };
-                            let f = sorted_fields(d)?;
-                            nodes += 1 + f.len() as u64; // the record, and its field values
-                            if nodes > max_nodes {
+                            let View::Record(d) = m.view(tuple_item(args, 0))? else {
                                 return None;
-                            }
+                            };
                             out.push('{');
-                            stack.push(Open::Fields { f, i: 0, close: '}' });
+                            stack.push(Open::Fields { f: sorted_fields(d, &mut room)?, i: 0, close: '}' });
                         } else if n > 0 {
-                            nodes += n as u64;
-                            if nodes > max_nodes {
-                                return None;
-                            }
                             out.push('(');
                             stack.push(Open::Items { t: args, i: 0, n, close: ')' });
                         }
                     }
                 }
             }
-            let Some(top) = stack.last_mut() else { return Some(out) };
+            if out.len() > most {
+                return None;
+            }
+            let Some(top) = stack.last_mut() else {
+                return as_built(depth, length, chars(&out) as u64).then_some(out);
+            };
             match top {
                 Open::Items { t, i, n, close } => {
                     if *i < *n {
@@ -220,14 +219,24 @@ pub(crate) unsafe fn canonical(m: &Model, root: Obj) -> Option<String> {
     }
 }
 
-/// The fields of a dict in key order: code point order, which is the order of the UTF-8 bytes.
-unsafe fn sorted_fields<'a>(d: Obj) -> Option<Vec<(&'a str, Obj)>> {
+/// Whether a value whose canonical form has `now` characters has the length it recorded.
+fn as_built(depth: Depth, length: u64, now: u64) -> bool {
+    match depth {
+        Depth::Exactly(_) => now == length,
+        Depth::AtMost(_) => now <= length,
+    }
+}
+
+/// The fields of a dict in key order: code point order, which is the order of the UTF-8 bytes. They are
+/// taken from `room`; None if it hasn't so many.
+unsafe fn sorted_fields<'a>(d: Obj, room: &mut usize) -> Option<Vec<(&'a str, Obj)>> {
+    *room = room.checked_sub(unsafe { dict_len(d) })?;
     let mut f = unsafe { dict_fields(d)? };
     f.sort_unstable_by(|a, b| a.0.cmp(b.0));
     Some(f)
 }
 
-// ── the value writers: a tree, then a printer (haus/_format.py) ──
+// ── the value writers: a tree, then a printer (haus/_writers.py) ──
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -267,20 +276,21 @@ impl<'a> Node<'a> {
     }
 }
 
-/// The tree of one top-level value (`_Builder` in haus/_format.py): it
-/// checks nothing but the safety net, the values and levels the value had
-/// when it was built.
+/// The tree of one top-level value: it checks nothing but the safety net,
+/// the length and the levels the value had when it was built.
 struct Tree<'m> {
     m: &'m Model,
-    nodes: u64,
-    max_nodes: u64,
+    /// The characters of the canonical form of what is in the tree.
+    count: u64,
+    /// Those the value may have.
+    length: u64,
     max_depth: u64,
 }
 
 impl<'m> Tree<'m> {
-    fn count(&mut self, n: usize) -> Option<()> {
-        self.nodes += n as u64;
-        (self.nodes <= self.max_nodes).then_some(())
+    fn count(&mut self, characters: i64) -> Option<()> {
+        self.count += characters as u64;
+        (self.count <= self.length).then_some(())
     }
 
     fn enter(&self, depth: u64) -> Option<()> {
@@ -290,9 +300,16 @@ impl<'m> Tree<'m> {
     unsafe fn node<'a>(&mut self, v: Obj, depth: u64) -> Option<Node<'a>> {
         unsafe {
             Some(match self.m.view(v)? {
-                View::String(s) => Node::new(Kind::String(s), Vec::new()),
-                View::Number(t) => Node::new(Kind::Text(Cow::Borrowed(t)), Vec::new()),
+                View::String(s) => {
+                    self.count(quoted_width(s))?;
+                    Node::new(Kind::String(s), Vec::new())
+                }
+                View::Number(t) => {
+                    self.count(chars(t))?;
+                    Node::new(Kind::Text(Cow::Borrowed(t)), Vec::new())
+                }
                 View::Bytes(b) => {
+                    self.count(2 * b.len() as i64 + 3)?;
                     let mut s = String::new();
                     hex(b, &mut s);
                     Node::new(Kind::Text(Cow::Owned(s)), Vec::new())
@@ -306,6 +323,7 @@ impl<'m> Tree<'m> {
                     Node::new(Kind::Record, self.fields(d, depth)?)
                 }
                 View::Variant(tag, args) => {
+                    self.count(chars(tag))?;
                     let n = tuple_len(args);
                     if n == 0 {
                         return Some(Node::new(Kind::Variant(tag, Form::Bare), Vec::new()));
@@ -313,9 +331,10 @@ impl<'m> Tree<'m> {
                     self.enter(depth)?;
                     let first = tuple_item(args, 0);
                     if n == 1 && self.m.is_record(first) {
-                        // `Tag { … }`: the record is the payload's one level, and one value written.
-                        self.count(1)?;
-                        let View::Record(d) = self.m.view(first)? else { return None };
+                        // `Tag { … }`: the record is the payload's one level.
+                        let View::Record(d) = self.m.view(first)? else {
+                            return None;
+                        };
                         Node::new(Kind::Variant(tag, Form::Braces), self.fields(d, depth)?)
                     } else {
                         Node::new(Kind::Variant(tag, Form::Parens), self.sequence(args, depth)?)
@@ -328,7 +347,7 @@ impl<'m> Tree<'m> {
     unsafe fn sequence<'a>(&mut self, t: Obj, depth: u64) -> Option<Vec<Item<'a>>> {
         unsafe {
             let n = tuple_len(t);
-            self.count(n)?;
+            self.count(n.max(1) as i64 + 1)?;
             (0..n).map(|i| Some(Item { key: None, node: self.node(tuple_item(t, i), depth + 1)? })).collect()
         }
     }
@@ -336,13 +355,14 @@ impl<'m> Tree<'m> {
     unsafe fn fields<'a>(&mut self, d: Obj, depth: u64) -> Option<Vec<Item<'a>>> {
         unsafe {
             let f = dict_fields(d)?;
-            self.count(f.len())?;
+            let keys: i64 = f.iter().map(|(k, _)| key_width(k) + 1).sum();
+            self.count(f.len().max(1) as i64 + 1 + keys)?;
             f.into_iter().map(|(k, v)| Some(Item { key: Some(k), node: self.node(v, depth + 1)? })).collect()
         }
     }
 }
 
-/// The layout and options of `stringify_all` (haus/_format.py).
+/// The layout and options of `stringify_all` (haus/_writers.py).
 pub(crate) struct Options {
     /// Pretty, else compact or minimised.
     pub(crate) pretty: bool,
@@ -350,22 +370,29 @@ pub(crate) struct Options {
     pub(crate) indent: usize,
     pub(crate) width: i64,
     pub(crate) stream: bool,
+    /// The limit of pretty text (spec §11, "Sizes").
+    pub(crate) max_text_length: usize,
+    /// Line breaks and commas after the values; without them, it is one value.
+    pub(crate) file: bool,
 }
 
-/// Values written as a file in a layout (`stringify_all`, through `_written`), or None where the pure
-/// code raises (`value-changed`) or meets anything but a value.
+/// Values written in a layout (`stringify_all`, `stringify`), or None where the pure
+/// code raises (`value-changed`, `text-too-long`) or meets anything but a value.
 pub(crate) unsafe fn stringify(m: &Model, values: Obj, o: &Options) -> Option<String> {
     unsafe {
         let n = tuple_len(values);
         let mut items = Vec::with_capacity(n);
         for i in 0..n {
             let v = tuple_item(values, i);
-            let mut tree = Tree { m, nodes: 0, max_nodes: m.size_of(v)?, max_depth: m.depth_of(v)? };
+            let (depth, length) = m.shape(v)?;
+            let mut tree = Tree { m, count: 0, length, max_depth: depth.most() };
             if tree.max_depth > MAX_DEPTH {
                 return None;
             }
-            tree.count(1)?;
             items.push(Item { key: None, node: tree.node(v, 0)? });
+            if !as_built(depth, length, tree.count) {
+                return None;
+            }
         }
         let mut p = Printer {
             out: String::new(),
@@ -374,17 +401,24 @@ pub(crate) unsafe fn stringify(m: &Model, values: Obj, o: &Options) -> Option<St
             stream: o.stream,
             minimised: o.minimised,
             indents: Vec::new(),
+            limit: if o.pretty { o.max_text_length } else { usize::MAX },
+            start: 0,
         };
-        if o.pretty {
+        if !o.file {
+            let [item] = items.as_slice() else {
+                return None;
+            };
+            if o.pretty { p.value(&item.node, 0, 0, 0) } else { p.compact(&item.node) }
+        } else if o.pretty {
             p.pretty(&items)
         } else {
             p.lines(&items)
         }
-        Some(p.out)
+        p.fits().then_some(p.out)
     }
 }
 
-/// Writes a tree in a layout (`_Printer` in haus/_format.py, for trees without comments).
+/// Writes a tree in a layout (`_Writer` in haus/_writers.py).
 struct Printer {
     out: String,
     indent: usize,
@@ -392,6 +426,10 @@ struct Printer {
     stream: bool,
     minimised: bool,
     indents: Vec<String>,
+    /// The most characters from `start` on.
+    limit: usize,
+    /// Where in `out` the text begins that the limit is for: that of all, or of one item of a stream.
+    start: usize,
 }
 
 impl Printer {
@@ -412,8 +450,31 @@ impl Printer {
             if i > 0 && multiline {
                 self.out.push('\n');
             }
-            multiline = self.entry(item, 0, stream, stream);
+            let from = self.out.len();
+            self.value(&item.node, 0, 0, i64::from(stream));
+            multiline = stream && self.out[from..].contains('\n');
+            if self.stream && !self.fits() {
+                return;
+            }
+            if stream {
+                self.out.push(',');
+            }
+            if self.stream {
+                self.start = self.out.len();
+            }
+            self.out.push('\n');
         }
+    }
+
+    /// Whether the text from `start` on is within the limit.
+    fn fits(&self) -> bool {
+        let text = &self.out[self.start..];
+        text.len() <= self.limit || chars(text) as usize <= self.limit
+    }
+
+    /// Whether it is over it whatever is in it, as a character takes at most 4 bytes: nothing more is written then.
+    fn is_over(&self) -> bool {
+        (self.out.len() - self.start) / 4 > self.limit
     }
 
     /// The indentation of `level`.
@@ -432,22 +493,19 @@ impl Printer {
         pad.len() as i64
     }
 
-    /// An item on its line(s); with `measure`, whether its value took more than one line.
-    fn entry(&mut self, item: &Item<'_>, level: usize, comma: bool, measure: bool) -> bool {
+    /// An entry of a container on its line(s).
+    fn entry(&mut self, item: &Item<'_>, level: usize) {
+        if self.is_over() {
+            return;
+        }
         let mut col = self.push_pad(level);
         if let Some(k) = item.key {
             key_text(k, &mut self.out);
             self.out.push_str(": ");
             col += key_width(k) + 2;
         }
-        let start = self.out.len();
-        self.value(&item.node, level, col, i64::from(comma));
-        let multiline = measure && self.out[start..].contains('\n');
-        if comma {
-            self.out.push(',');
-        }
-        self.out.push('\n');
-        multiline
+        self.value(&item.node, level, col, 1);
+        self.out.push_str(",\n");
     }
 
     /// A value in the pretty layout, at column `col`, with `suffix` characters after it on its last line.
@@ -493,7 +551,7 @@ impl Printer {
         }
         self.out.push('\n');
         for item in &n.items {
-            self.entry(item, level + 1, true, false);
+            self.entry(item, level + 1);
         }
         self.push_pad(level);
         self.out.push(close);
@@ -563,6 +621,9 @@ impl Printer {
     fn block_string(&mut self, s: &str, level: usize) {
         self.out.push_str("\"\"\"\n");
         for line in s.split('\n') {
+            if self.is_over() {
+                return;
+            }
             if !line.is_empty() {
                 self.push_pad(level + 1);
                 block_line(line, &mut self.out);

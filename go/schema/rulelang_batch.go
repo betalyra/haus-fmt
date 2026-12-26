@@ -67,36 +67,40 @@ func loadRuleBatch(src string) (bf *batchFile, code string) {
 		}
 		return nil, string(c)
 	}
-	l := newLoader(&config{}, nil, nil)
+	l := newLoader(&config{steps: stepsToLoad}, nil, nil)
 	u := &unit{text: src, file: f, own: map[string]int{}, scope: map[string]defRef{}, std: map[string]string{}}
 	l.units = []*unit{u}
+	leave := unresolved{out: map[int]bool{}, any: map[int]bool{}}
 	for d, def := range f.types {
-		if _, ok := u.own[def.name]; !ok {
-			u.own[def.name] = d
-			u.scope[def.name] = defRef{0, d}
+		if _, twice := u.own[def.name]; twice {
+			leave.out[d] = true
+			continue
 		}
+		u.own[def.name] = d
+		u.scope[def.name] = defRef{0, d}
 	}
 	bf = &batchFile{l: l, f: f}
-	if _, err := check(f); err != nil {
+	if err := check(f); err != nil {
 		bf.core = &fail{pos: err.pos, code: err.code, msg: err.msg}
 	}
-	if g := l.growth(0); g != nil && bf.core == nil {
-		bf.core = g
+	core, end := l.makeLeaving(leave)
+	if end != nil {
+		return nil, string(end.code)
 	}
-	if e := l.evaluateLenient(); e != nil && bf.core == nil {
-		bf.core = e
+	if bf.core == nil {
+		bf.core = core
 	}
-	env := unitRules{l, 0}
-	c := newRuleChecker(0, f, env, new(int64))
+	c := newRuleChecker(0, f, unitRules{l, 0, &leave}, l.budget, false)
 	if fl := c.run(); fl != nil {
 		return nil, string(fl.code)
 	}
-	bf.rules = c.rules
 	for d, r := range c.rules {
-		if inst := env.template(d); inst != nil {
-			inst.lang = r
-		}
+		l.template(0, d).lang = r
 	}
+	if fl := l.sumSteps([]fileRules{{c.certs, c.uses}}); fl != nil {
+		return nil, string(fl.code)
+	}
+	bf.rules = c.rules
 	return bf, ""
 }
 
@@ -115,13 +119,7 @@ func (bf *batchFile) line(typeField, hexField string) string {
 	if !utf8.Valid(b) {
 		return "err invalid-utf8"
 	}
-	d := -1
-	for i, def := range bf.f.types {
-		if def.name == name {
-			d = i
-			break
-		}
-	}
+	d := bf.f.typeNamed(name)
 	if d < 0 {
 		return "no " + notAType
 	}
@@ -138,7 +136,8 @@ func (bf *batchFile) line(typeField, hexField string) string {
 	if r == nil {
 		return "ok"
 	}
-	return verdict(r.check(variantOwned(name, []haus.Value{stringOf(string(b))})))
+	msg, bad, _ := r.check(variantOwned(name, []haus.Value{stringOf(string(b))}))
+	return verdict(msg, bad)
 }
 
 func verdict(msg string, bad bool) string {
@@ -154,10 +153,10 @@ func (bf *batchFile) whole(d int, text []byte) string {
 	if bf.core != nil {
 		return "err " + string(bf.core.code)
 	}
-	inst := unitRules{bf.l, 0}.template(d)
-	if inst == nil || len(bf.f.types[d].params) > 0 {
+	if len(bf.f.types[d].params) > 0 {
 		return "err unknown-type"
 	}
+	inst := bf.l.template(0, d)
 	values, err := haus.ParseAll(text)
 	if err != nil {
 		return "err " + string(codeOf(err))

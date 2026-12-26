@@ -5,7 +5,11 @@
 // given is left unset, so its default applies), and the result of formatting
 // `input` in the pretty layout: `Ok(text)`, the formatted text, or
 // `Rejected`, a formatter that refuses the options (a misuse of its API, so
-// no error code is compared).
+// no error code is compared), or `TooLong`, the error `text-too-long`.
+// `maxTextLength`, where given, is the limit of the text that is written (spec
+// §11, "Sizes"), and of the input, which is never longer: the characters of the
+// whole result, or, with `stream: True`, of each item between the top-level
+// commas.
 // A binding whose API can't express an option set (a negative number in an
 // unsigned type) rejects it by its types, and passes the case.
 
@@ -49,3 +53,27 @@
 { input: "{ a: Point(1, 2) }", indent: -2, width: 40, result: Rejected },
 { input: "{ a: Point(1, 2) }", indent: 4, width: -1, result: Rejected },
 { input: "{ a: Point(1, 2) }", indent: -1, width: -1, result: Rejected },
+
+// ── the indent is at most 16; the width has no upper bound ──
+{ input: "{ a: 1 }", indent: 16, result: Ok("{\n                a: 1,\n}\n") },
+{ input: "{ a: 1 }", indent: 17, result: Rejected },
+{ input: "{ a: 1 }", indent: 1000, width: 40, result: Rejected },
+{ input: "[1, 2]", width: 1000, result: Ok("[1, 2]\n") },
+
+// ── the text limit of the result (spec §11, "Sizes"): at the limit, and one over ──
+{ input: "[[[[1]]]]", maxTextLength: 37, result: Ok("[\n  [\n    [\n      [1],\n    ],\n  ],\n]\n") },
+{ input: "[[[[1]]]]", maxTextLength: 36, result: TooLong },
+{ input: "[[[[1]]]]", indent: 0, maxTextLength: 19, result: Ok("[\n[\n[\n[1],\n],\n],\n]\n") },
+{ input: "[[[[1]]]]", indent: 0, maxTextLength: 18, result: TooLong },
+{ input: "[1,2]", maxTextLength: 7, result: Ok("[1, 2]\n") },
+{ input: "[1,2]", maxTextLength: 6, result: TooLong },
+{ input: "{a:1},{b:2}", maxTextLength: 27, result: Ok("{\n  a: 1,\n},\n\n{\n  b: 2,\n},\n") },
+{ input: "{a:1},{b:2}", maxTextLength: 26, result: TooLong },
+// in a stream, each item is counted by itself, with the line break after the comma before it
+{ input: "{a:1},{b:2},{c:3}", stream: True, maxTextLength: 13, result: Ok("{\n  a: 1,\n},\n\n{\n  b: 2,\n},\n\n{\n  c: 3,\n},\n") },
+{ input: "{a:1},{b:2},{c:3}", stream: True, maxTextLength: 12, result: TooLong },
+{ input: "[1,2,3,4]", stream: True, maxTextLength: 12, result: Ok("[1, 2, 3, 4],\n") },
+{ input: "[1,2,3,4]", stream: True, maxTextLength: 11, result: TooLong },
+// characters are counted, not bytes
+{ input: "[\"é\",\"€\"]", maxTextLength: 11, result: Ok("[\"é\", \"€\"]\n") },
+{ input: "[\"é\",\"€\"]", maxTextLength: 10, result: TooLong },

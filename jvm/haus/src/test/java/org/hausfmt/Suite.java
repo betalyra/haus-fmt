@@ -60,25 +60,21 @@ final class Suite {
     return Haus.parseAll(bytes(p)).stream().map(v -> (Value.Variant) v).collect(Collectors.toList());
   }
 
-  /** {@code v} with every secret a decoder hid in it revealed, for comparing decoded values. */
-  static Value revealed(Value v) {
-    if (v instanceof Value.Secret s) {
-      return revealed(s.reveal());
+  /** The bytes of a text given as a string, or as a byte string where it isn't UTF-8. */
+  static byte[] textBytes(Value v) {
+    return v instanceof Value.Bytes b ? b.toByteArray()
+        : ((Value.Text) v).value().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  /** The texts of {@code hides} in an {@code Err} case that {@code e} shows somewhere: there should be none. */
+  static List<String> shown(Value.Variant c, HausException e) {
+    Value hides = c.payload().get("hides");
+    if (hides == null) {
+      return List.of();
     }
-    if (v instanceof Value.Array a) {
-      return Value.array(a.items().stream().map(Suite::revealed).toList());
-    }
-    if (v instanceof Value.Variant x) {
-      return Value.variant(x.tag(), x.args().stream().map(Suite::revealed).toList());
-    }
-    if (v instanceof Value.Record r) {
-      List<Value.Field> fields = new java.util.ArrayList<>();
-      for (int i = 0; i < r.size(); i++) {
-        fields.add(Value.field(r.keyAt(i), revealed(r.valueAt(i))));
-      }
-      return Value.record(fields);
-    }
-    return v;
+    // The JSON form has every part of the error; the message has the path as it is shown.
+    String all = e.getMessage() + "\n" + e.toJson() + "\n" + e;
+    return ((Value.Array) hides).items().stream().map(h -> ((Value.Text) h).value()).filter(all::contains).toList();
   }
 
   /** A string field of a case. */

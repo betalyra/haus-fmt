@@ -8,11 +8,11 @@
  * given the code the core would report for the same value (see `issueError`).
  */
 import {
-  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, parseAll, type ErrorCode, type ErrorJson,
+  causeMessage, ERROR_CODES, errorDocs, errorHint, errorJson as coreErrorJson, formatPath, HausConfigError as CoreConfigError, HausSyntaxError, messageKey, messagePath, parseAll, type ErrorCode, type ErrorJson,
   type HausError as CoreHausError, type Path, type Value,
 } from "@haus-fmt/haus/internal"
 import { Data, Option, Schema, SchemaAST } from "effect"
-import { ConversionError, isRedacted, secretMessage } from "./convert.js"
+import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, SECRET_REFUSED, secretMessage } from "./convert.js"
 
 /** The error codes of spec §17. */
 const Code = Schema.Literals(Object.keys(ERROR_CODES) as ReadonlyArray<ErrorCode>)
@@ -315,7 +315,7 @@ export const atIndex = <X extends ValueError>(e: X, index: number): X => {
 
 /** A place in the host object given to an encoder, as a place (`$.order.note.value`), in the stream element `index`. */
 const hostPlace = (path: ReadonlyArray<Key>, index: number | undefined): string => {
-  const place = formatPath(path)
+  const place = messagePath(path)
   return index === undefined ? place : `$[${index}]${place.slice(1)}`
 }
 
@@ -374,8 +374,8 @@ const fieldsOf = (e: HausSchemaError) => ({
 
 type Key = string | number
 
-/** A path as Effect writes it in messages: `["items"][2]`. */
-const effectPath = (path: ReadonlyArray<Key>) => path.map((k) => `[${JSON.stringify(k)}]`).join("")
+/** A path as Effect writes it in messages: `["items"][2]`, its keys as haus shows them (spec §9.2: escaped, at most 40 characters). */
+const effectPath = (path: ReadonlyArray<Key>) => path.map((k) => (typeof k === "number" ? `[${k}]` : messageKey(k))).join("")
 
 /**
  * Encoding: the place in the haus value written of a place in the host object
@@ -411,7 +411,7 @@ const located = (message: string, code: ErrorCode, path: ReadonlyArray<Key>, sou
   const encoding = isEncoding(source)
   const place = source === undefined ? path : encoding ? source.hausPlace(path) : hausPath(source, path, code)
   return new HausSchemaError({
-    message: path.length === 0 ? message : `${message}\n  at ${encoding ? formatPath(path) : effectPath(path)}`,
+    message: path.length === 0 ? message : `${message}\n  at ${encoding ? messagePath(path) : effectPath(path)}`,
     ...(path.length === 0 ? {} : { path: [...path] }),
     place: formatPath(place),
     ...withCode(code, d),
@@ -587,13 +587,27 @@ const secretIssue = (issue: unknown): Option.Option<{ readonly path: ReadonlyArr
 }
 
 /**
+ * Whether the first issue is of a schema that holds a secret (spec §15): the value may be that secret, its wrapper
+ * forgotten, and Effect's message shows it.
+ */
+const aroundSecret = (issue: unknown): boolean => {
+  let of: SchemaAST.AST | undefined
+  for (const node of firstIssues(issue)) of = node.ast ?? of
+  return of !== undefined && holdsSecret(of)
+}
+
+/** Effect's message up to the value: `Expected { … }, got `. */
+const EXPECTED = /^Expected [^\n]*?(?=, got )/
+
+/**
  * An Effect schema error as a HausSchemaError, with the code the core gives
  * the same value (spec §17): decoding `input`, or encoding (`cannot-encode`).
- * Anything inside a Secret is `invalid-secret`, at the secret's place.
+ * Anything inside a Secret is `invalid-secret`, at the secret's place; when
+ * `refusing`, an encoder without `revealSecrets`, `cannot-encode`.
  */
-export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode"): HausSchemaError | HausCodecRejected =>
+export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode", refusing = false): HausSchemaError | HausCodecRejected =>
   Option.match(secretIssue(e.issue), {
-    onSome: ({ path, message }) => located(message, "invalid-secret", path, source),
+    onSome: ({ path, message }) => (refusing ? located(SECRET_REFUSED, "cannot-encode", path, source) : located(message, "invalid-secret", path, source)),
     onNone: () => {
       const rejected = mode === "decode" ? codecRejection(e.issue) : undefined
       if (rejected !== undefined) {
@@ -602,8 +616,9 @@ export const issueError = (e: { readonly message: string; readonly issue: unknow
         return new HausCodecRejected({ message, type, path: [...path], place: formatPath(input === undefined ? path : hausPath(input, path, "codec-rejected")), cause, code: "codec-rejected", hint: errorHint("codec-rejected") })
       }
       const { code, path } = classify(e.issue)
-      const message = e.message
-      const at = path.length === 0 ? "" : `\n  at ${effectPath(path)}`
+      const message = code !== "missing-field" && aroundSecret(e.issue) ? `${EXPECTED.exec(e.message)?.[0] ?? "Unexpected value"} ${NOT_SHOWN}` : e.message
+      // As Effect wrote it, the keys whole.
+      const at = path.length === 0 ? "" : `\n  at ${path.map((k) => `[${JSON.stringify(k)}]`).join("")}`
       const reason = at !== "" && message.endsWith(at) ? message.slice(0, -at.length) : message
       return located(reason, mode === "encode" ? "cannot-encode" : code, path, source)
     },

@@ -238,6 +238,24 @@ func codePoints(in text: some Sequence<UInt8>) -> Int {
     text.reduce(0) { n, c in isContinuation(c) ? n : n + 1 }
 }
 
+/// The number of characters in the valid UTF-8 from `i` to `end`: its bytes
+/// but those that continue a character, eight at a time.
+func codePoints(_ b: Bytes, from i: Int, to end: Int) -> Int {
+    var i = i
+    var n = 0
+    while i + 8 <= end {
+        let x = word(b, at: i)
+        // The high bit of each byte 10xxxxxx.
+        n += 8 - (x & ~(x << 1) & high).nonzeroBitCount
+        i += 8
+    }
+    while i < end {
+        if !isContinuation(b[i]) { n += 1 }
+        i += 1
+    }
+    return n
+}
+
 /// The special character that starts at `i` in valid UTF-8, if it is one.
 func special(at i: Int, in b: Bytes) -> Special? {
     Special(scalar(at: i, in: b))
@@ -312,7 +330,12 @@ private func skipASCII(_ b: Bytes, from i: Int) -> Int {
 /// The offset of the first byte that isn't part of a valid UTF-8 sequence:
 /// a byte that starts no character, a character cut short, an overlong form,
 /// a surrogate or a code point above U+10FFFF. Nil if all of `b` is valid.
-func firstInvalidUTF8(_ b: Bytes) -> Int? {
+func firstInvalidUTF8(_ b: Bytes) -> Int? { firstUTF8Fault(b)?.at }
+
+/// Where the valid UTF-8 at the start of `b` ends, nil if all of it is
+/// valid, and whether what follows is only cut short: the first one to three
+/// bytes of a character, which more input could complete.
+func firstUTF8Fault(_ b: Bytes) -> (at: Int, cutShort: Bool)? {
     var i = 0
     while i < b.count {
         i = skipASCII(b, from: i)
@@ -336,9 +359,11 @@ func firstInvalidUTF8(_ b: Bytes) -> Int? {
             case 0xF4: (4, 0x80...0x8F)
             default: (0, 0...0)
             }
-        guard length > 0, i + length <= b.count, second.contains(b[i + 1]),
-            (2..<length).allSatisfy({ isContinuation(b[i + $0]) })
-        else { return i }
+        let end = min(i + length, b.count)
+        guard length > 0, i + 1 >= end || second.contains(b[i + 1]),
+            (min(i + 2, end)..<end).allSatisfy({ isContinuation(b[$0]) })
+        else { return (i, false) }
+        guard i + length <= b.count else { return (i, true) }
         i += length
     }
     return nil

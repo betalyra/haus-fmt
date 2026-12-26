@@ -183,7 +183,8 @@ fn load(root: &Path, case: &Value) -> Result<Loaded, Error> {
     let schema = Schema::load_with(&path, &options)?;
     let mut reached: Vec<String> = schema.packages().iter().map(|p| format!("{}@{}", p.name, p.version)).collect();
     reached.sort();
-    let ids = schema.definitions().iter().chain(schema.imported()).map(|d| (d.name.clone(), d.id.clone())).collect();
+    let ids =
+        schema.definitions().iter().chain(schema.imported()).map(|d| (d.name.to_string(), d.id.to_string())).collect();
     Ok(Loaded { reached, ids })
 }
 
@@ -316,7 +317,8 @@ fn package_suite() {
         skipped.len(),
         if unix { "Mode cases as root" } else { "os: unix" }
     );
-    assert_eq!((cases.len(), core.len(), npm), (104, 104, 0), "the suite's cases: all, core, npm");
+    // A lower bound, so that a new shared case needs no change here; a suite that runs nothing still fails.
+    assert!(core.len() >= 104, "only {} core cases", core.len());
     assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), run.len(), failures.join("\n"));
 }
 

@@ -1,9 +1,9 @@
 /** `Secret a`, `Any` and attributes (spec §14, §15), and the `#haus` directive (§10). */
-import { inspect } from "node:util"
+import { format, inspect } from "node:util"
 import { describe, expect, it } from "vitest"
 import {
-  canonical, checkData, compileSchemaFile, deprecation, equals, hoverAt, hoverContext, hoverMarkdown, hoverText, parse, parseAll,
-  arr, num, parseSchemaFile, parseWithLocations, rec, schemaDeclarations, Secret, str, StreamReader, variant, withoutAttributes, type RecordType, type Value, type VariantType,
+  canonical, checkData, compileSchemaFile, deprecation, equals, hoverAt, hoverContext, hoverMarkdown, hoverText, MAX_ERRORS, parse, parseAll,
+  arr, num, parseSchemaFile, parseWithLocations, rec, schemaDeclarations, Secret, str, StreamReader, variant, withoutAttributes, type HausSchemaFileError, type RecordType, type Value, type VariantType,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
 
@@ -36,6 +36,38 @@ describe("Secret", () => {
     expect(Object.keys(s)).toEqual([])
     expect({ ...s }).toEqual({})
     expect(Object.prototype.toString.call(s)).toBe("[object Secret]")
+  })
+
+  it("hides its value wherever it is held, from every way the host shows or copies a value", () => {
+    const text = "sk-ZQXJ9WVK"
+    const secret = h.Secret.make(text)
+    class Holder {
+      readonly #hidden: unknown
+      constructor(readonly shown: unknown) {
+        this.#hidden = shown
+      }
+      same = () => this.#hidden === this.shown
+    }
+    const held: readonly unknown[] = [
+      secret, [[secret]], { a: { b: { c: { d: secret } } } }, new Map([[secret, secret]]), new Set([secret]), new Holder(secret),
+      new Error("failed", { cause: secret }), Object.create(secret), Promise.resolve(secret), h.Secret.make({ deep: [text] }),
+    ]
+    const shown: ReadonlyArray<(v: unknown) => unknown> = [
+      (v) => v, (v) => String(v), (v) => `${v as string}`, (v) => JSON.stringify(v), (v) => ({ ...(v as object) }), (v) => Object.assign({}, v), (v) => structuredClone(v),
+      (v) => format("%s %o %O %j", v, v, v, v), (v) => Reflect.ownKeys(v as object), (v) => Object.getOwnPropertyDescriptors(v),
+    ]
+    for (const v of held) {
+      for (const show of shown) {
+        let out: unknown
+        try {
+          out = show(v)
+        } catch (e) {
+          out = e
+        }
+        for (const customInspect of [true, false]) expect(inspect(out, { depth: 12, showHidden: true, customInspect })).not.toContain("ZQXJ")
+        if (typeof out === "string") expect(out).not.toContain("ZQXJ")
+      }
+    }
   })
 
   it("gives the value out only through expose()", () => {
@@ -174,7 +206,7 @@ describe("Any", () => {
     expect(h.stringify(h.Any, big)).toBe((16n ** 829n - 1n).toString())
     expect(h.encode(h.Any, parse("-0x" + "f".repeat(829)))).toEqual(parse("-0x" + "F".repeat(829)))
     // Raised limits: parsed with them, encoded with them.
-    const limits = { maxNumberLength: 3000, maxExponent: 9000, maxStringLength: 10 }
+    const limits = { maxNumberLength: 3000, maxExponent: 9000 }
     for (const text of ["1".repeat(2500), "0x" + "f".repeat(2000), "1e9000", '"0123456789"']) {
       const value = parse(text, limits)
       expect(h.encode(h.Any, value, limits)).toBe(value)
@@ -182,7 +214,7 @@ describe("Any", () => {
     }
     expect(() => h.encode(h.Any, parse("1e9000", limits))).toThrow(/exponent larger than 6144/)
     expect(() => h.encode(h.Any, parse("1".repeat(2500), limits))).toThrow(/number literal longer than 1000/)
-    expect(() => h.encode(h.Any, parse('"0123456789"'), { maxStringLength: 9 })).toThrow(/string longer than 9/)
+    expect(() => h.encode(h.Any, parse('"0123456789"'), { maxTextLength: 13 })).toThrow(/longer than 13 characters/)
     expect(() => h.parse(h.Any, "1e9000")).toThrow(/exponent larger/)
     // Lowered limits: a hex literal has at most as many hex digits as fit in decimal.
     const small = { maxNumberLength: 20 }
@@ -200,25 +232,12 @@ describe("Any", () => {
     expect(() => h.encode(h.Decimal, "1".repeat(2500) as h.Infer<typeof h.Decimal>)).toThrow(/longer than 1000/)
   })
 
-  // A DAG of depth 64 would expand to 2^64 nodes: the node limit (spec §7)
-  // ends it before any work, its shared parts counted once each.
-  const shared = (depth: number): Value => {
+  it("a value whose parts share each other is measured as it is written out, its parts looked at once", () => {
     let v: Value = num("1")
-    for (let i = 0; i < depth; i++) v = arr([v, v])
-    return v
-  }
-
-  it("bounds the work for values that share parts: the node limit", () => {
-    expect(() => h.encode(h.Any, shared(64))).toThrow(expect.objectContaining({ code: "too-many-nodes", path: [] }))
-    // 2^11 - 1 nodes: within a limit of that many, and not one fewer.
-    expect(h.encode(h.Any, shared(10), { maxNodes: 2047 }).kind).toBe("array")
-    expect(() => h.encode(h.Any, shared(10), { maxNodes: 2046 })).toThrow(expect.objectContaining({ code: "too-many-nodes" }))
-    expect(() => h.stringify(h.Any, shared(10), { maxNodes: 2046 })).toThrow(expect.objectContaining({ code: "too-many-nodes" }))
-  })
-
-  it("bounds the work for values that share parts: the step budget", () => {
-    expect(() => h.encode(h.Any, shared(10), { maxSteps: 1000 })).toThrow(/encode budget of 1000 steps exceeded/)
-    expect(h.encode(h.Any, shared(10), { maxSteps: 4096 }).kind).toBe("array")
+    for (let i = 0; i < 20; i++) v = arr([v, v])
+    expect(h.encode(h.Any, v)).toBe(v)
+    expect(() => h.encode(h.Any, v, { maxTextLength: v.textLength - 1 })).toThrow(expect.objectContaining({ code: "text-too-long", path: [] }))
+    expect(h.encode(h.Any, v, { maxTextLength: v.textLength })).toBe(v)
   })
 })
 
@@ -257,6 +276,52 @@ describe("attributes", () => {
       ["unknown attribute @example", '@example(1, [True], { a: "b" })', 9],
     ])
     expect(parseSchemaFile(`@deprecated type A = Int`).warnings).toEqual([])
+  })
+
+  it("warnings are placed in one pass over the file: in order, by code points, after line breaks of each kind", () => {
+    const text = `\ufeff@a type A = Int // 😀\r\n/* 😀 */ @b type B = { @c x: Int, "😀": A, @d y: Int }\n\n@e type C = Int`
+    expect(parseSchemaFile(text).warnings.map((w) => [w.message.slice(18, 20), w.offset, w.line, w.column])).toEqual([
+      ["@a", text.indexOf("@a"), 1, 2],
+      ["@b", text.indexOf("@b"), 2, 9],
+      ["@c", text.indexOf("@c"), 2, 23],
+      ["@d", text.indexOf("@d"), 2, 42],
+      ["@e", text.indexOf("@e"), 4, 1],
+    ])
+    // Counting lines from the start for each warning took 12 s.
+    const many = Array.from({ length: 20_000 }, (_, i) => `@since("1") type T${i} = Int`).join("\n")
+    const start = performance.now()
+    const { warnings, warningCount } = parseSchemaFile(many)
+    expect(performance.now() - start).toBeLessThan(3000)
+    // The first 200 are kept, the others counted (spec §14).
+    expect([warnings.length, warnings.at(-1)!.line, warnings.at(-1)!.column, warningCount]).toEqual([200, 200, 1, 20_000])
+  })
+
+  it("texts of a schema file in its errors and warnings are escaped and cut at 40 characters (spec §9.2)", () => {
+    const messageOf = (text: string): string => {
+      try {
+        return parseSchemaFile(text).warnings.map((w) => w.message).join("\n")
+      } catch (e) {
+        return (e as HausSchemaFileError).reason
+      }
+    }
+    const long = "x".repeat(100)
+    const hostile = "a\\u{1B}[2J\\u{202E}\\u{2028}\\u{9B}"
+    expect(messageOf(`type A = { "${hostile}": Int, "${hostile}": Int }`)).toBe(`field "${hostile}" appears twice`)
+    // The advice of @deprecated is a text of its own kind: at most 512 characters, none to escape, shown whole (spec §14).
+    expect(messageOf(`@deprecated("${hostile}") type Old = Int\ntype A = Old`)).toBe("the text of @deprecated holds U+001B, a control character")
+    expect(messageOf(`@deprecated("${"x".repeat(512)}") type Old = Int\ntype A = Old`)).toBe(`Old is deprecated: ${"x".repeat(512)}`)
+    expect(messageOf(`@deprecated("${"x".repeat(513)}") type Old = Int`)).toBe("the text of @deprecated has more than 512 characters")
+    for (const text of [
+      `type A = { ${long}: Int, ${long}: Int }`, `type A = < T${long} | T${long} >`, `type A = B${long}`, `type A = { a: ${long} }`, `type A${long} = Int\ntype A${long} = Int`, `type A${long} a = Array a\ntype B = A${long}`,
+      `type A ${long} ${long} = Int`, `type A = { ...B${long} }`, `type B${long} = Int\ntype A = { ...B${long} }`, `type A${long} = { ...A${long} }`, `type A${long} = A${long}`, `@${long} type A = Int`, `@deprecated type D${long} = Int\ntype A = D${long}`,
+      `import std/${long} (A)`, `import ./${long} (A)`, `import std/time (A${long})`, `import std/uuid (A${long})`, `import @a/${long}@1.2 (A)`, `type T${long} a = < X (T${long} (Array a)) >`, `type S${long} = Stream Int\ntype A = { s: S${long} }`,
+      `type A = < T${long} { _tag: Int } >`, `type A = { ...${long} }`, `type A${long} ${Array.from({ length: 50 }, (_, i) => `p${i}`).join(" ")} = Int\ntype B = A${long}`,
+    ]) {
+      const message = messageOf(text)
+      expect(message, text.slice(0, 60)).not.toBe("")
+      expect(message).not.toContain("x".repeat(40))
+      expect(message.length).toBeLessThan(320)
+    }
   })
 
   it("accept an attribute this version doesn't define as it is, even twice", () => {
@@ -406,6 +471,14 @@ describe("Secret and Any in tools", () => {
       `error { "${SECRET.slice(0, 5)}: expected Map Int (a Secret: the value is not shown)`,
     ])
     for (const i of issues) expectNoPartOf(SECRET, i.message), expectNoPartOf("98765432", i.message)
+  })
+
+  it("hover masks values inside a Secret also after more errors than a check reports", () => {
+    const file = parseSchemaFile("type Root = { a: Array Int, k: { deep: Secret { pin: Int } } }")
+    const data = `{ a: [${`"x", `.repeat(MAX_ERRORS + 1)}], k: { deep: { pin: 1234 } } }`
+    const info = hoverAt(hoverContext(data, { file, type: "Root" }), data.indexOf("1234"))!
+    expect(info.secret).toBe(true)
+    expect(hoverText(info) + hoverMarkdown(info)).not.toContain("1234")
   })
 
   it("hover masks values inside a Secret", () => {

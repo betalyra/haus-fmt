@@ -31,6 +31,7 @@ import {
 } from "./json-runners.ts"
 import { shrinkCase } from "./schema.ts"
 import { Generator, type Env, type Type } from "./schema-gen.ts"
+import { noStepBudget } from "./step-budget.ts"
 import { schemaTexts, unfuzzed, type Outcome } from "./schema-runners.ts"
 
 const root = new URL("../..", import.meta.url).pathname
@@ -104,7 +105,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   /** Every runner's outcome for each case: written JSON is compared as data. */
   const runAll = (mode: Mode, cases: readonly JsonCase[]): Outcome[][] => {
     const file = join(out, "cases.txt")
-    const byRunner = runnersFor(mode).map((r) => r.run(mode, file, cases))
+    const byRunner = runnersFor(mode).map((r) => r.run(mode, file, cases).map(noStepBudget))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
 
@@ -121,7 +122,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const sameCode = (ref: Outcome, o: Outcome) => !codesAt(ref, o) || (ref.kind === "err" && o.kind === "err" && ref.code === o.code)
   const pattern = (mode: Mode, rs: readonly Outcome[]): string => {
     const ref = result(mode, rs[0]!)
-    return rs.map((o, i) => (i === 0 ? rs[0]!.kind : ref !== "crash" && result(mode, o) === ref && sameCode(rs[0]!, o) ? "=" : o.kind)).join(" ")
+    return rs.map((o, i) => (i === 0 ? rs[0]!.kind : o.kind === "skip" ? "=" : ref !== "crash" && result(mode, o) === ref && sameCode(rs[0]!, o) ? "=" : o.kind)).join(" ")
   }
   const disagrees = (p: string) => p.startsWith("crash") || p.split(" ").slice(1).some((x) => x !== "=")
   /** The pattern of each case; an empty case without a type can't be given to the runners (an empty line), so it is skipped. */

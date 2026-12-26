@@ -37,7 +37,7 @@
  * `Haus.zonedDateTimeAsDateTime` for schema files (`Schema.BigDecimal`,
  * `Schema.DateTimeUtc` and `Schema.DateTimeZoned` work as well, with the same losses).
  */
-import { errorCode, HausSyntaxError, parseAll, parseStream, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
+import { errorCode, HausSyntaxError, isContainer, parseAll, parseStream, quoteText, stringify, type ChunkSource, type FormatOptions, type Path, type Value } from "@haus-fmt/haus/internal"
 import {
   checkStdTime, globalTemporal, isNormalizedNumber, plainDateToHaus, plainYearMonthToHaus, type PlainDate, type PlainYearMonth, type StdTimeType, type TemporalPlainDate,
   type TemporalPlainYearMonth,
@@ -69,9 +69,9 @@ export type { Json, Value }
 /**
  * Limits for one call (spec §7), as in the core's `h.decode`: the parser's
  * `maxDepth` (256 by default, at most `MAX_SUPPORTED_DEPTH`, 512),
- * `maxNumberLength`, `maxExponent` and `maxStringLength`, and `maxSteps` for
- * the conversion (and for the walk over a value to encode, `encodeValue`).
- * Unset ones keep their defaults. Every decoder takes them with its input,
+ * `maxNumberLength`, `maxExponent`, and `maxTextLength`, the characters of a
+ * text, of one value of a stream and of an encoded value written out (16 Mi by
+ * default, `text-too-long` beyond it). Unset ones keep their defaults. Every decoder takes them with its input,
  * every encoder with its value (`Haus.encode` and
  * `Haus.encodeStream` as `limits` in their options):
  * `Haus.decode(Root)(text, { maxDepth: 512 })`. Encode with the limits you
@@ -190,14 +190,17 @@ const fromSync = <A, E>(f: () => A, expected: (e: unknown) => Option.Option<E>):
 /**
  * Effect's own decoder or encoder, which recurses per level: the engine's
  * stack overflow (a small stack: JavaScript can't choose its own) fails with
- * `nesting-too-deep` (spec §7) instead of being a defect.
+ * `nesting-too-deep` (spec §7) instead of being a defect. Only for a value
+ * that is `nested`: on any other, a codec that recurses without end is a bug.
  */
-const withinStack = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | HausSchemaError, R> =>
+const withinStack = <A, E, R>(effect: Effect.Effect<A, E, R>, nested: boolean): Effect.Effect<A, E | HausSchemaError, R> =>
   effect.pipe(
     Effect.catchDefect((defect) =>
-      isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep")) as HausSchemaError) : Effect.die(defect),
+      nested && isStackOverflow(defect) ? Effect.fail(conversionError(new ConversionError("value nested too deep for the stack it runs on", "nesting-too-deep")) as HausSchemaError) : Effect.die(defect),
     ),
   )
+
+const isObject = (value: unknown): boolean => typeof value === "object" && value !== null
 
 // ── open unions ──────────────────────────────────────────────
 
@@ -398,7 +401,7 @@ const asDateTimeUtc = <S extends Schema.Codec<string, string>>(base: S) =>
       SchemaTransformation.transformEffect({
         decode: (s: string) =>
           Option.match(EffectDateTime.make(s), {
-            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${s} is not a DateTime.Utc`, ...CODEC_REJECTED })),
+            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${quoteText(s)} is not a DateTime.Utc`, ...CODEC_REJECTED })),
             onSome: (d) => Effect.succeed(EffectDateTime.toUtc(d)),
           }),
         encode: writeDateTime,
@@ -413,7 +416,7 @@ const asDateTimeZoned = <S extends Schema.Codec<string, string>>(base: S) =>
       SchemaTransformation.transformEffect({
         decode: (s: string) =>
           Option.match(EffectDateTime.makeZonedFromString(s), {
-            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${s}: a zone that Intl doesn't know`, ...CODEC_REJECTED })),
+            onNone: () => Effect.fail(new SchemaIssue.InvalidValue({ message: `${quoteText(/\[(.*)\]$/.exec(s)?.[1] ?? s)}: a zone that Intl doesn't know`, ...CODEC_REJECTED })),
             onSome: Effect.succeed,
           }),
         encode: writeDateTime,
@@ -477,7 +480,7 @@ export const decodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       limits,
       // Conversion work is bounded by the size of the input (see convert.ts).
       fromSync(() => decoding(value, limits, convert), conversionErrorOf(value)).pipe(
-        Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions))),
+        Effect.flatMap((encoded) => withinStack(decode(encoded, decodeOptions), isContainer(value))),
         Effect.mapError((e) => (isValueError(e) ? e : issueError(e, value, "decode"))),
       ),
     ) as Effect.Effect<Decoded<S, C>, DecodeError<C>, S["DecodingServices"]>
@@ -526,7 +529,7 @@ export const convert = <S extends Schema.Top, const C extends ReadonlyArray<AnyC
   return (value: S["Type"]): Effect.Effect<Decoded<S, C>, HausSchemaError | HausRuleRejected | CodecRejectedOf<C>> =>
     // Bounded before Effect's encoder walks the value (see `checkEncodable`).
     fromSync(() => checkEncodable(value, schema.ast, {}), conversionErrorOf(inHost(ast, value))).pipe(
-      Effect.flatMap(() => withinStack(encode(value))),
+      Effect.flatMap(() => withinStack(encode(value), isObject(value))),
       Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
       // The haus value, secrets included (it is never written), its rules left to the decoding, which checks them (and reports rule-rejected).
       Effect.flatMap((encoded) => fromSync(() => encoding({}, () => toValue(encoded), true, false), encodeErrorOf(inHost(ast, encoded)))),
@@ -600,10 +603,11 @@ export const decodeStream = <S extends Schema.Top, const C extends ReadonlyArray
 /**
  * Encode a typed value into a haus `Value` (Effect's encoder runs first:
  * transformations, filters…), within the limits: the value nests at most
- * `maxDepth` levels, so that the parser reads it again. Before Effect's
- * encoder sees it, the value is walked once along the schema, within
- * `maxSteps` (counting an object shared in it each time it is reached) and
- * without cycles, since Effect's encoder has no budget of its own (spec §9.8).
+ * `maxDepth` levels and is at most `maxTextLength` characters long written
+ * out, so that the parser reads it again. Before Effect's encoder sees it, the
+ * value is walked once along the schema, for cycles and for objects shared so
+ * often that it is over the text limit, since Effect's encoder visits them each
+ * time and has no budget of its own (spec §9.8).
  */
 export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<AnyCodec> = []>(schema: S, ...codecs: C & Checked<S, C>) => {
   const s = target(schema, codecs)
@@ -618,8 +622,8 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       // Effect's encoder has no budget: the value is checked first (see `checkEncodable`).
       // Errors are at their place in `value`, the host object (a conversion's, in the value Effect encoded from it).
       fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf(inHost(ast, value))).pipe(
-        Effect.flatMap(() => withinStack(encode(value, { errors: "first" }))),
-        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
+        Effect.flatMap(() => withinStack(encode(value, { errors: "first" }), isObject(value))),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode", revealSecrets !== true))),
         Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf(inHost(ast, encoded)))),
       ),
     ) as Effect.Effect<Value, HausSchemaError | HausLimitsError, S["EncodingServices"]>
@@ -733,12 +737,10 @@ const jsonForm = (schema: Schema.Top, codecs: ReadonlyArray<AnyCodec>): JsonType
 /**
  * The limits for reading the schema-based JSON of values within `limits`: JSON may nest
  * `jsonDepth(maxDepth)` levels, enough for every haus value within `maxDepth`
- * (spec §16); the value is then held to `maxDepth` itself. Lengths count on
- * the value, not on the JSON text (spec §16, Limits): a JSON string may be a
- * number (`"19.90"`) or bytes in base64, so the reader doesn't count strings;
- * `fromSchemaBasedJson` counts strings, keys, tags and bytes as haus values.
+ * (spec §16); the value is then held to `maxDepth` itself. The text limit is
+ * that of the JSON text, or of each line.
  */
-const jsonLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: jsonDepth(limits.maxDepth ?? MAX_DEPTH), maxStringLength: Infinity })
+const jsonLimits = (limits: Limits): Limits => ({ ...limits, maxDepth: jsonDepth(limits.maxDepth ?? MAX_DEPTH) })
 
 /**
  * Encode a typed value as schema-based JSON (spec §16.3), a JSON value

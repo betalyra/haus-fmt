@@ -167,7 +167,7 @@ fn values_built_in_code_have_a_canonical_form() {
         assert_eq!(haus::hash(&v), haus::hash(&parsed));
         assert_eq!(
             haus::hash_all([&v, &num("1")]),
-            haus::hash_all(&haus::parse("{ a: Box { y: 1e5 }, b: [True, \"s\"], z: 1 }, 1").unwrap())
+            haus::hash_all(haus::parse("{ a: Box { y: 1e5 }, b: [True, \"s\"], z: 1 }, 1").unwrap())
         );
     }
 }

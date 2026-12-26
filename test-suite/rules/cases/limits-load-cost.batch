@@ -1,108 +1,89 @@
-The load cost of a file (rules.md §7.8, §7.1): each `is`, tag clause and named
-pattern's definition costs N + P x (P + R), N its nodes, P its positions and
-R the runs of their sets; a file loads at most 2^24. Sections at 2^24 exactly
-fill the rest of the budget with patterns whose cost their comments give, and
-patterns without positions (`(""*255)*a ""*b`, 3 + 256a + b nodes). Long
-rules are generated: their comments say how they are built.
+The load cost of a schema (core §14, rules.md §7.1-§7.3): 32 for each entry (a
+node of a pattern or a condition, a run of a character set, a type node, a
+member) and P x (P + R) for each use of a pattern, its definition included, at
+most 2^24. A batch file is one schema. The pairs are at the budget and one entry
+over it: `pattern z = ""*n` has n + 1 nodes and no position, and fills it.
 
-=== rules 7 uses load: a 1024-position pattern, its definition and 6 uses (14,694,442)
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
+=== rules 7 uses load: a pattern of 1024 characters, its definition and 6 uses (rules.md §7.3)
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
 pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is p otherwise "m1", s is p otherwise "m2", s is p otherwise "m3", s is p otherwise "m4", s is p otherwise "m5", s is p otherwise "m6"
   ok  T("a")
   bad T("b")
 === cases
-T 61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616162626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626263636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636364646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646465656565 "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
+T 61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616162626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626263636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636364646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646465656565
 T 62 "b"
 === expected
 00000 load ok
 00000 0 ok
 00000 1 no 6d31
 
-=== rules its definition and 7 uses: over 2^24 (16,793,648)
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
+=== rules its definition and 7 uses
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
 pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6",
-    s is p otherwise "m7"
+  where T(s): s is p otherwise "m1", s is p otherwise "m2", s is p otherwise "m3", s is p otherwise "m4", s is p otherwise "m5", s is p otherwise "m6", s is p otherwise "m7"
   ok  T("a")
   bad T("b")
 === expected
-00001 load err rule-too-large
+00001 load err schema-too-large
 
-=== rules the budget is the file's: a later type's tag clause passes it
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
+=== rules the budget is the schema's: 3 types with 2 uses each, and the definition
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
 pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// T: p's definition and 6 uses, 14,694,442; then "a"*255 "b"*255 "c"*255 "d"*254: N 2043, P = R = 1019, cost 2,078,765; and (""*255)*15 ""*166: no positions, 4,009 nodes: 2^24 in all
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6",
-    s is "a"*255 "b"*255 "c"*255 "d"*254 otherwise "f1",
-    s is (""*255)*15 ""*166 otherwise "f2"
+  where T(s): s is p, s is p
   ok  T("a")
   bad T("b")
-// upper: N 1, P = R = 1, cost 3
-type U = < >
+type U = closed < U String >
   by "test"
-  where tag is upper otherwise "m"
-  ok  A
-  bad Ab
-=== expected
-00002 load err rule-too-large
-
-=== rules a tag clause within the budget
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// T: p's definition and 6 uses, 14,694,442; then "a"*255 "b"*255 "c"*255 "d"*254: N 2043, P = R = 1019, cost 2,078,765; and (""*255)*15 ""*163: no positions, 4,006 nodes: 2^24 - 3, then upper costs 3
-type T = closed < T String >
+  where U(s): s is p, s is p
+  ok  U("a")
+  bad U("b")
+type V = closed < V String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6",
-    s is "a"*255 "b"*255 "c"*255 "d"*254 otherwise "f1",
-    s is (""*255)*15 ""*163 otherwise "f2"
-  ok  T("a")
-  bad T("b")
-type U = < >
-  by "test"
-  where tag is upper otherwise "m"
-  ok  A
-  bad Ab
+  where V(s): s is p, s is p
+  ok  V("a")
+  bad V("b")
 === cases
-@U 41 A
-@U 4142 AB
+V 61616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616162626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626262626263636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636363636364646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646464646465656565
 === expected
-00003 load ok
-00003 0 ok
-00003 1 no 6d
+00002 load ok
+00002 0 ok
 
-=== rules unused named patterns count: 9 definitions and a small use, 2^24
-// p1 … p7: 1024 literal characters each, 2,099,206 each
+=== rules ... and a tag clause's use
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
+pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
+type T = closed < T String >
+  by "test"
+  where T(s): s is p, s is p
+  ok  T("a")
+  bad T("b")
+type U = closed < U String >
+  by "test"
+  where U(s): s is p, s is p
+  ok  U("a")
+  bad U("b")
+type V = closed < V String >
+  by "test"
+  where V(s): s is p, s is p
+  ok  V("a")
+  bad V("b")
+type W = < A >
+  by "test"
+  where tag is "A" p
+  ok  A
+  bad B
+=== expected
+00003 load err schema-too-large
+
+=== rules unused named patterns count: 8 definitions
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
+pattern p0 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p1 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p2 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p3 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
@@ -110,418 +91,394 @@ pattern p4 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p5 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p6 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p7 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// f1: N 2043, P = R = 1019, cost 2,078,765; f2: no positions, 4,005 nodes
-pattern f1 = "a"*255 "b"*255 "c"*255 "d"*254
-pattern f2 = (""*255)*15 ""*162
-// "a": N 2, P = R = 1, cost 4: 2^24 in all
-type T = closed < T String >
-  by "test"
-  where T(s):
-    s is "a" otherwise "m"
-  ok  T("a")
-  bad T("b")
-=== cases
-T 61 "a"
-T 62 "b"
 === expected
-00004 load ok
-00004 0 ok
-00004 1 no 6d
+00004 load err schema-too-large
 
-=== rules one node more in an unused definition: over 2^24
-// p1 … p7: 1024 literal characters each, 2,099,206 each
+=== rules ... 7
+// p: 1024 literal characters, 2054 nodes: 32 x 2054 + 1024 x (1024 + 1024) = 2,162,880 for each use
+pattern p0 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p1 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p2 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p3 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p4 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p5 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
 pattern p6 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-pattern p7 = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// f1: N 2043, P = R = 1019, cost 2,078,765; f2: no positions, 4,006 nodes
-pattern f1 = "a"*255 "b"*255 "c"*255 "d"*254
-pattern f2 = (""*255)*15 ""*163
-// "a": N 2, P = R = 1, cost 4: 2^24 + 1
-type T = closed < T String >
-  by "test"
-  where T(s):
-    s is "a" otherwise "m"
-  ok  T("a")
-  bad T("b")
 === expected
-00005 load err rule-too-large
+00005 load ok
 
-=== rules built-in sets count their runs: alnum is 3, 2^24 loads
-// q: 1024 positions of alnum, 1030 nodes: cost 1030 + 1024 x (1024 + 3 x 1024) = 4,195,334; its definition and 2 uses
-pattern q = alnum*255 alnum*255 alnum*255 alnum*255 alnum*4
-// then 1023 positions of alnum, 1029 nodes: 4,187,145; and (""*255)*15 ""*226: no positions, 4,069 nodes: 2^24 in all
+=== rules the nodes of a pattern without positions, 32 each
+// the use has 1001 nodes: 32,160; z fills the rest of the budget
+pattern z = ""*523282
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is q otherwise "m1",
-    s is q otherwise "m2",
-    s is alnum*255 alnum*255 alnum*255 alnum*255 alnum*3 otherwise "f1",
-    s is (""*255)*15 ""*226 otherwise "f2"
-  ok  T("a")
+  where T(s): s is ""*1000
+  ok  T("")
   bad T("b")
 === cases
-T 61 "a"
+T
+T 61
 === expected
 00006 load ok
-00006 0 no 6d31
+00006 0 ok
+00006 1 no 6c6f6e676572207468616e20302063686172616374657273
 
-=== rules alnum is 3: one node more, over 2^24
-// q: 1024 positions of alnum, 1030 nodes: cost 1030 + 1024 x (1024 + 3 x 1024) = 4,195,334; its definition and 2 uses
-pattern q = alnum*255 alnum*255 alnum*255 alnum*255 alnum*4
-// then 1023 positions of alnum, 1029 nodes: 4,187,145; and (""*255)*15 ""*227: no positions, 4,070 nodes: 2^24 + 1
+=== rules ... one entry more
+// the use has 1001 nodes: 32,160; z fills the rest of the budget
+pattern z = ""*523283
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is q otherwise "m1",
-    s is q otherwise "m2",
-    s is alnum*255 alnum*255 alnum*255 alnum*255 alnum*3 otherwise "f1",
-    s is (""*255)*15 ""*227 otherwise "f2"
-  ok  T("a")
+  where T(s): s is ""*1000
+  ok  T("")
   bad T("b")
 === expected
-00007 load err rule-too-large
+00007 load err schema-too-large
 
-=== rules a character set counts its runs: 255 runs, 2^24 loads
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// c: 255 items, every second code point from U+0100: 255 runs
-chars c = "\u{100}" | "\u{102}" | "\u{104}" | "\u{106}" | "\u{108}" | "\u{10a}" | "\u{10c}" | "\u{10e}" | "\u{110}" | "\u{112}" | "\u{114}" | "\u{116}" | "\u{118}" | "\u{11a}" | "\u{11c}" | "\u{11e}" | "\u{120}" | "\u{122}" | "\u{124}" | "\u{126}" | "\u{128}" | "\u{12a}" | "\u{12c}" | "\u{12e}" | "\u{130}" | "\u{132}" | "\u{134}" | "\u{136}" | "\u{138}" | "\u{13a}" | "\u{13c}" | "\u{13e}" | "\u{140}" | "\u{142}" | "\u{144}" | "\u{146}" | "\u{148}" | "\u{14a}" | "\u{14c}" | "\u{14e}" | "\u{150}" | "\u{152}" | "\u{154}" | "\u{156}" | "\u{158}" | "\u{15a}" | "\u{15c}" | "\u{15e}" | "\u{160}" | "\u{162}" | "\u{164}" | "\u{166}" | "\u{168}" | "\u{16a}" | "\u{16c}" | "\u{16e}" | "\u{170}" | "\u{172}" | "\u{174}" | "\u{176}" | "\u{178}" | "\u{17a}" | "\u{17c}" | "\u{17e}" | "\u{180}" | "\u{182}" | "\u{184}" | "\u{186}" | "\u{188}" | "\u{18a}" | "\u{18c}" | "\u{18e}" | "\u{190}" | "\u{192}" | "\u{194}" | "\u{196}" | "\u{198}" | "\u{19a}" | "\u{19c}" | "\u{19e}" | "\u{1a0}" | "\u{1a2}" | "\u{1a4}" | "\u{1a6}" | "\u{1a8}" | "\u{1aa}" | "\u{1ac}" | "\u{1ae}" | "\u{1b0}" | "\u{1b2}" | "\u{1b4}" | "\u{1b6}" | "\u{1b8}" | "\u{1ba}" | "\u{1bc}" | "\u{1be}" | "\u{1c0}" | "\u{1c2}" | "\u{1c4}" | "\u{1c6}" | "\u{1c8}" | "\u{1ca}" | "\u{1cc}" | "\u{1ce}" | "\u{1d0}" | "\u{1d2}" | "\u{1d4}" | "\u{1d6}" | "\u{1d8}" | "\u{1da}" | "\u{1dc}" | "\u{1de}" | "\u{1e0}" | "\u{1e2}" | "\u{1e4}" | "\u{1e6}" | "\u{1e8}" | "\u{1ea}" | "\u{1ec}" | "\u{1ee}" | "\u{1f0}" | "\u{1f2}" | "\u{1f4}" | "\u{1f6}" | "\u{1f8}" | "\u{1fa}" | "\u{1fc}" | "\u{1fe}" | "\u{200}" | "\u{202}" | "\u{204}" | "\u{206}" | "\u{208}" | "\u{20a}" | "\u{20c}" | "\u{20e}" | "\u{210}" | "\u{212}" | "\u{214}" | "\u{216}" | "\u{218}" | "\u{21a}" | "\u{21c}" | "\u{21e}" | "\u{220}" | "\u{222}" | "\u{224}" | "\u{226}" | "\u{228}" | "\u{22a}" | "\u{22c}" | "\u{22e}" | "\u{230}" | "\u{232}" | "\u{234}" | "\u{236}" | "\u{238}" | "\u{23a}" | "\u{23c}" | "\u{23e}" | "\u{240}" | "\u{242}" | "\u{244}" | "\u{246}" | "\u{248}" | "\u{24a}" | "\u{24c}" | "\u{24e}" | "\u{250}" | "\u{252}" | "\u{254}" | "\u{256}" | "\u{258}" | "\u{25a}" | "\u{25c}" | "\u{25e}" | "\u{260}" | "\u{262}" | "\u{264}" | "\u{266}" | "\u{268}" | "\u{26a}" | "\u{26c}" | "\u{26e}" | "\u{270}" | "\u{272}" | "\u{274}" | "\u{276}" | "\u{278}" | "\u{27a}" | "\u{27c}" | "\u{27e}" | "\u{280}" | "\u{282}" | "\u{284}" | "\u{286}" | "\u{288}" | "\u{28a}" | "\u{28c}" | "\u{28e}" | "\u{290}" | "\u{292}" | "\u{294}" | "\u{296}" | "\u{298}" | "\u{29a}" | "\u{29c}" | "\u{29e}" | "\u{2a0}" | "\u{2a2}" | "\u{2a4}" | "\u{2a6}" | "\u{2a8}" | "\u{2aa}" | "\u{2ac}" | "\u{2ae}" | "\u{2b0}" | "\u{2b2}" | "\u{2b4}" | "\u{2b6}" | "\u{2b8}" | "\u{2ba}" | "\u{2bc}" | "\u{2be}" | "\u{2c0}" | "\u{2c2}" | "\u{2c4}" | "\u{2c6}" | "\u{2c8}" | "\u{2ca}" | "\u{2cc}" | "\u{2ce}" | "\u{2d0}" | "\u{2d2}" | "\u{2d4}" | "\u{2d6}" | "\u{2d8}" | "\u{2da}" | "\u{2dc}" | "\u{2de}" | "\u{2e0}" | "\u{2e2}" | "\u{2e4}" | "\u{2e6}" | "\u{2e8}" | "\u{2ea}" | "\u{2ec}" | "\u{2ee}" | "\u{2f0}" | "\u{2f2}" | "\u{2f4}" | "\u{2f6}" | "\u{2f8}" | "\u{2fa}" | "\u{2fc}"
+=== rules built-in sets count their runs: alnum has 3
+// P 600, R 1800: 1,459,360; z fills the rest of the budget
+pattern z = ""*478682
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is alnum*600
   ok  T("a")
   bad T("b")
-// F: "a"*255 "b"*255 "c"*255 "d"*188, N 1911, P = R = 953, cost 1,818,329; and (""*255)*8 ""*217: no positions, 2,268 nodes
-type F = closed < F String >
-  by "test"
-  where F(s):
-    s is "a"*255 "b"*255 "c"*255 "d"*188 otherwise "f1",
-    s is (""*255)*8 ""*217 otherwise "f2"
-  ok  F("a")
-  bad F("b")
-// c*32: 33 nodes, 32 positions of c, cost 33 + 32 x (32 + 32 x runs of c); 255 runs: 262,177, the rest of 2^24
-type C = closed < C String >
-  by "test"
-  where C(s):
-    s is c*32 otherwise "m"
-  ok  C("a")
-  bad C("b")
 === cases
-C c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480 U+0100 x 32
-C 61 "a"
+T 616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161
+T 61
 === expected
 00008 load ok
 00008 0 ok
-00008 1 no 6d
+00008 1 no 646f6573206e6f74206d61746368
 
-=== rules 256 runs: over 2^24
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// c: 256 items, every second code point from U+0100: 256 runs
-chars c = "\u{100}" | "\u{102}" | "\u{104}" | "\u{106}" | "\u{108}" | "\u{10a}" | "\u{10c}" | "\u{10e}" | "\u{110}" | "\u{112}" | "\u{114}" | "\u{116}" | "\u{118}" | "\u{11a}" | "\u{11c}" | "\u{11e}" | "\u{120}" | "\u{122}" | "\u{124}" | "\u{126}" | "\u{128}" | "\u{12a}" | "\u{12c}" | "\u{12e}" | "\u{130}" | "\u{132}" | "\u{134}" | "\u{136}" | "\u{138}" | "\u{13a}" | "\u{13c}" | "\u{13e}" | "\u{140}" | "\u{142}" | "\u{144}" | "\u{146}" | "\u{148}" | "\u{14a}" | "\u{14c}" | "\u{14e}" | "\u{150}" | "\u{152}" | "\u{154}" | "\u{156}" | "\u{158}" | "\u{15a}" | "\u{15c}" | "\u{15e}" | "\u{160}" | "\u{162}" | "\u{164}" | "\u{166}" | "\u{168}" | "\u{16a}" | "\u{16c}" | "\u{16e}" | "\u{170}" | "\u{172}" | "\u{174}" | "\u{176}" | "\u{178}" | "\u{17a}" | "\u{17c}" | "\u{17e}" | "\u{180}" | "\u{182}" | "\u{184}" | "\u{186}" | "\u{188}" | "\u{18a}" | "\u{18c}" | "\u{18e}" | "\u{190}" | "\u{192}" | "\u{194}" | "\u{196}" | "\u{198}" | "\u{19a}" | "\u{19c}" | "\u{19e}" | "\u{1a0}" | "\u{1a2}" | "\u{1a4}" | "\u{1a6}" | "\u{1a8}" | "\u{1aa}" | "\u{1ac}" | "\u{1ae}" | "\u{1b0}" | "\u{1b2}" | "\u{1b4}" | "\u{1b6}" | "\u{1b8}" | "\u{1ba}" | "\u{1bc}" | "\u{1be}" | "\u{1c0}" | "\u{1c2}" | "\u{1c4}" | "\u{1c6}" | "\u{1c8}" | "\u{1ca}" | "\u{1cc}" | "\u{1ce}" | "\u{1d0}" | "\u{1d2}" | "\u{1d4}" | "\u{1d6}" | "\u{1d8}" | "\u{1da}" | "\u{1dc}" | "\u{1de}" | "\u{1e0}" | "\u{1e2}" | "\u{1e4}" | "\u{1e6}" | "\u{1e8}" | "\u{1ea}" | "\u{1ec}" | "\u{1ee}" | "\u{1f0}" | "\u{1f2}" | "\u{1f4}" | "\u{1f6}" | "\u{1f8}" | "\u{1fa}" | "\u{1fc}" | "\u{1fe}" | "\u{200}" | "\u{202}" | "\u{204}" | "\u{206}" | "\u{208}" | "\u{20a}" | "\u{20c}" | "\u{20e}" | "\u{210}" | "\u{212}" | "\u{214}" | "\u{216}" | "\u{218}" | "\u{21a}" | "\u{21c}" | "\u{21e}" | "\u{220}" | "\u{222}" | "\u{224}" | "\u{226}" | "\u{228}" | "\u{22a}" | "\u{22c}" | "\u{22e}" | "\u{230}" | "\u{232}" | "\u{234}" | "\u{236}" | "\u{238}" | "\u{23a}" | "\u{23c}" | "\u{23e}" | "\u{240}" | "\u{242}" | "\u{244}" | "\u{246}" | "\u{248}" | "\u{24a}" | "\u{24c}" | "\u{24e}" | "\u{250}" | "\u{252}" | "\u{254}" | "\u{256}" | "\u{258}" | "\u{25a}" | "\u{25c}" | "\u{25e}" | "\u{260}" | "\u{262}" | "\u{264}" | "\u{266}" | "\u{268}" | "\u{26a}" | "\u{26c}" | "\u{26e}" | "\u{270}" | "\u{272}" | "\u{274}" | "\u{276}" | "\u{278}" | "\u{27a}" | "\u{27c}" | "\u{27e}" | "\u{280}" | "\u{282}" | "\u{284}" | "\u{286}" | "\u{288}" | "\u{28a}" | "\u{28c}" | "\u{28e}" | "\u{290}" | "\u{292}" | "\u{294}" | "\u{296}" | "\u{298}" | "\u{29a}" | "\u{29c}" | "\u{29e}" | "\u{2a0}" | "\u{2a2}" | "\u{2a4}" | "\u{2a6}" | "\u{2a8}" | "\u{2aa}" | "\u{2ac}" | "\u{2ae}" | "\u{2b0}" | "\u{2b2}" | "\u{2b4}" | "\u{2b6}" | "\u{2b8}" | "\u{2ba}" | "\u{2bc}" | "\u{2be}" | "\u{2c0}" | "\u{2c2}" | "\u{2c4}" | "\u{2c6}" | "\u{2c8}" | "\u{2ca}" | "\u{2cc}" | "\u{2ce}" | "\u{2d0}" | "\u{2d2}" | "\u{2d4}" | "\u{2d6}" | "\u{2d8}" | "\u{2da}" | "\u{2dc}" | "\u{2de}" | "\u{2e0}" | "\u{2e2}" | "\u{2e4}" | "\u{2e6}" | "\u{2e8}" | "\u{2ea}" | "\u{2ec}" | "\u{2ee}" | "\u{2f0}" | "\u{2f2}" | "\u{2f4}" | "\u{2f6}" | "\u{2f8}" | "\u{2fa}" | "\u{2fc}" | "\u{2fe}"
+=== rules ... one entry more
+// P 600, R 1800: 1,459,360; z fills the rest of the budget
+pattern z = ""*478683
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is alnum*600
   ok  T("a")
   bad T("b")
-// F: "a"*255 "b"*255 "c"*255 "d"*188, N 1911, P = R = 953, cost 1,818,329; and (""*255)*8 ""*217: no positions, 2,268 nodes
-type F = closed < F String >
-  by "test"
-  where F(s):
-    s is "a"*255 "b"*255 "c"*255 "d"*188 otherwise "f1",
-    s is (""*255)*8 ""*217 otherwise "f2"
-  ok  F("a")
-  bad F("b")
-// c*32: 33 nodes, 32 positions of c, cost 33 + 32 x (32 + 32 x runs of c); 255 runs: 262,177, the rest of 2^24
-type C = closed < C String >
-  by "test"
-  where C(s):
-    s is c*32 otherwise "m"
-  ok  C("a")
-  bad C("b")
 === expected
-00009 load err rule-too-large
+00009 load err schema-too-large
 
-=== rules items merged: 257 items, one twice and one next to another, 255 runs
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// c: 255 runs, then U+0100 again and U+02FD, next to U+02FC: still 255 runs
-chars c = "\u{100}" | "\u{102}" | "\u{104}" | "\u{106}" | "\u{108}" | "\u{10a}" | "\u{10c}" | "\u{10e}" | "\u{110}" | "\u{112}" | "\u{114}" | "\u{116}" | "\u{118}" | "\u{11a}" | "\u{11c}" | "\u{11e}" | "\u{120}" | "\u{122}" | "\u{124}" | "\u{126}" | "\u{128}" | "\u{12a}" | "\u{12c}" | "\u{12e}" | "\u{130}" | "\u{132}" | "\u{134}" | "\u{136}" | "\u{138}" | "\u{13a}" | "\u{13c}" | "\u{13e}" | "\u{140}" | "\u{142}" | "\u{144}" | "\u{146}" | "\u{148}" | "\u{14a}" | "\u{14c}" | "\u{14e}" | "\u{150}" | "\u{152}" | "\u{154}" | "\u{156}" | "\u{158}" | "\u{15a}" | "\u{15c}" | "\u{15e}" | "\u{160}" | "\u{162}" | "\u{164}" | "\u{166}" | "\u{168}" | "\u{16a}" | "\u{16c}" | "\u{16e}" | "\u{170}" | "\u{172}" | "\u{174}" | "\u{176}" | "\u{178}" | "\u{17a}" | "\u{17c}" | "\u{17e}" | "\u{180}" | "\u{182}" | "\u{184}" | "\u{186}" | "\u{188}" | "\u{18a}" | "\u{18c}" | "\u{18e}" | "\u{190}" | "\u{192}" | "\u{194}" | "\u{196}" | "\u{198}" | "\u{19a}" | "\u{19c}" | "\u{19e}" | "\u{1a0}" | "\u{1a2}" | "\u{1a4}" | "\u{1a6}" | "\u{1a8}" | "\u{1aa}" | "\u{1ac}" | "\u{1ae}" | "\u{1b0}" | "\u{1b2}" | "\u{1b4}" | "\u{1b6}" | "\u{1b8}" | "\u{1ba}" | "\u{1bc}" | "\u{1be}" | "\u{1c0}" | "\u{1c2}" | "\u{1c4}" | "\u{1c6}" | "\u{1c8}" | "\u{1ca}" | "\u{1cc}" | "\u{1ce}" | "\u{1d0}" | "\u{1d2}" | "\u{1d4}" | "\u{1d6}" | "\u{1d8}" | "\u{1da}" | "\u{1dc}" | "\u{1de}" | "\u{1e0}" | "\u{1e2}" | "\u{1e4}" | "\u{1e6}" | "\u{1e8}" | "\u{1ea}" | "\u{1ec}" | "\u{1ee}" | "\u{1f0}" | "\u{1f2}" | "\u{1f4}" | "\u{1f6}" | "\u{1f8}" | "\u{1fa}" | "\u{1fc}" | "\u{1fe}" | "\u{200}" | "\u{202}" | "\u{204}" | "\u{206}" | "\u{208}" | "\u{20a}" | "\u{20c}" | "\u{20e}" | "\u{210}" | "\u{212}" | "\u{214}" | "\u{216}" | "\u{218}" | "\u{21a}" | "\u{21c}" | "\u{21e}" | "\u{220}" | "\u{222}" | "\u{224}" | "\u{226}" | "\u{228}" | "\u{22a}" | "\u{22c}" | "\u{22e}" | "\u{230}" | "\u{232}" | "\u{234}" | "\u{236}" | "\u{238}" | "\u{23a}" | "\u{23c}" | "\u{23e}" | "\u{240}" | "\u{242}" | "\u{244}" | "\u{246}" | "\u{248}" | "\u{24a}" | "\u{24c}" | "\u{24e}" | "\u{250}" | "\u{252}" | "\u{254}" | "\u{256}" | "\u{258}" | "\u{25a}" | "\u{25c}" | "\u{25e}" | "\u{260}" | "\u{262}" | "\u{264}" | "\u{266}" | "\u{268}" | "\u{26a}" | "\u{26c}" | "\u{26e}" | "\u{270}" | "\u{272}" | "\u{274}" | "\u{276}" | "\u{278}" | "\u{27a}" | "\u{27c}" | "\u{27e}" | "\u{280}" | "\u{282}" | "\u{284}" | "\u{286}" | "\u{288}" | "\u{28a}" | "\u{28c}" | "\u{28e}" | "\u{290}" | "\u{292}" | "\u{294}" | "\u{296}" | "\u{298}" | "\u{29a}" | "\u{29c}" | "\u{29e}" | "\u{2a0}" | "\u{2a2}" | "\u{2a4}" | "\u{2a6}" | "\u{2a8}" | "\u{2aa}" | "\u{2ac}" | "\u{2ae}" | "\u{2b0}" | "\u{2b2}" | "\u{2b4}" | "\u{2b6}" | "\u{2b8}" | "\u{2ba}" | "\u{2bc}" | "\u{2be}" | "\u{2c0}" | "\u{2c2}" | "\u{2c4}" | "\u{2c6}" | "\u{2c8}" | "\u{2ca}" | "\u{2cc}" | "\u{2ce}" | "\u{2d0}" | "\u{2d2}" | "\u{2d4}" | "\u{2d6}" | "\u{2d8}" | "\u{2da}" | "\u{2dc}" | "\u{2de}" | "\u{2e0}" | "\u{2e2}" | "\u{2e4}" | "\u{2e6}" | "\u{2e8}" | "\u{2ea}" | "\u{2ec}" | "\u{2ee}" | "\u{2f0}" | "\u{2f2}" | "\u{2f4}" | "\u{2f6}" | "\u{2f8}" | "\u{2fa}" | "\u{2fc}" | "\u{100}" | "\u{2fd}"
+=== rules a character set counts its runs, 200 here, at each position
+// P 200, R 40,000: 8,052,960; z fills the rest of the budget
+pattern z = ""*272632
+chars c = "一" | "丂" | "丄" | "丆" | "丈" | "上" | "丌" | "与" | "丐" | "丒" | "且" | "世" | "丘" | "业" | "东" | "丞" | "丠" | "丢" | "两" | "並" | "丨" | "个" | "丬" | "丮" | "丰" | "串" | "临" | "丶" | "丸" | "为" | "丼" | "举" | "乀" | "乂" | "乄" | "乆" | "么" | "乊" | "乌" | "乎" | "乐" | "乒" | "乔" | "乖" | "乘" | "乚" | "乜" | "乞" | "习" | "乢" | "乤" | "书" | "乨" | "乪" | "乬" | "乮" | "买" | "乲" | "乴" | "乶" | "乸" | "乺" | "乼" | "乾" | "亀" | "亂" | "亄" | "了" | "予" | "亊" | "二" | "于" | "亐" | "互" | "五" | "亖" | "亘" | "亚" | "亜" | "亞" | "亠" | "亢" | "交" | "亦" | "亨" | "亪" | "京" | "亮" | "亰" | "亲" | "亴" | "亶" | "亸" | "人" | "亼" | "亾" | "什" | "仂" | "仄" | "仆" | "仈" | "今" | "仌" | "从" | "仐" | "仒" | "仔" | "他" | "付" | "仚" | "仜" | "仞" | "仠" | "仢" | "令" | "仦" | "仨" | "仪" | "们" | "仮" | "仰" | "仲" | "仴" | "件" | "仸" | "仺" | "仼" | "仾" | "伀" | "伂" | "伄" | "伆" | "伈" | "伊" | "伌" | "伎" | "伐" | "伒" | "伔" | "伖" | "优" | "会" | "伜" | "伞" | "传" | "伢" | "伤" | "伦" | "伨" | "伪" | "伬" | "伮" | "估" | "伲" | "伴" | "伶" | "伸" | "伺" | "似" | "伾" | "佀" | "佂" | "佄" | "但" | "佈" | "佊" | "佌" | "低" | "佐" | "佒" | "佔" | "佖" | "佘" | "佚" | "作" | "佞" | "你" | "佢" | "佤" | "佦" | "佨" | "佪" | "佬" | "佮" | "佰" | "佲" | "佴" | "佶" | "佸" | "佺" | "佼" | "佾" | "侀" | "侂" | "侄" | "來" | "侈" | "侊" | "侌" | "侎"
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
-  ok  T("a")
+  where T(s): s is c*200
+  ok  T("一")
   bad T("b")
-// F: "a"*255 "b"*255 "c"*255 "d"*188, N 1911, P = R = 953, cost 1,818,329; and (""*255)*8 ""*217: no positions, 2,268 nodes
-type F = closed < F String >
-  by "test"
-  where F(s):
-    s is "a"*255 "b"*255 "c"*255 "d"*188 otherwise "f1",
-    s is (""*255)*8 ""*217 otherwise "f2"
-  ok  F("a")
-  bad F("b")
-// c*32: 33 nodes, 32 positions of c, cost 33 + 32 x (32 + 32 x runs of c); 255 runs: 262,177, the rest of 2^24
-type C = closed < C String >
-  by "test"
-  where C(s):
-    s is c*32 otherwise "m"
-  ok  C("a")
-  bad C("b")
 === cases
-C c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480c480 U+0100 x 32
-C 61 "a"
+T e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880e4b880
 === expected
 00010 load ok
 00010 0 ok
-00010 1 no 6d
 
-=== rules the definition that passes the budget has a kind error first: rule-invalid
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// T: p's definition and 6 uses, 14,694,442; then "a"*255 "b"*255 "c"*255 "d"*254: N 2043, P = R = 1019, cost 2,078,765; and (""*255)*15 ""*166: no positions, 4,009 nodes: 2^24 in all
+=== rules ... one entry more
+// P 200, R 40,000: 8,052,960; z fills the rest of the budget
+pattern z = ""*272633
+chars c = "一" | "丂" | "丄" | "丆" | "丈" | "上" | "丌" | "与" | "丐" | "丒" | "且" | "世" | "丘" | "业" | "东" | "丞" | "丠" | "丢" | "两" | "並" | "丨" | "个" | "丬" | "丮" | "丰" | "串" | "临" | "丶" | "丸" | "为" | "丼" | "举" | "乀" | "乂" | "乄" | "乆" | "么" | "乊" | "乌" | "乎" | "乐" | "乒" | "乔" | "乖" | "乘" | "乚" | "乜" | "乞" | "习" | "乢" | "乤" | "书" | "乨" | "乪" | "乬" | "乮" | "买" | "乲" | "乴" | "乶" | "乸" | "乺" | "乼" | "乾" | "亀" | "亂" | "亄" | "了" | "予" | "亊" | "二" | "于" | "亐" | "互" | "五" | "亖" | "亘" | "亚" | "亜" | "亞" | "亠" | "亢" | "交" | "亦" | "亨" | "亪" | "京" | "亮" | "亰" | "亲" | "亴" | "亶" | "亸" | "人" | "亼" | "亾" | "什" | "仂" | "仄" | "仆" | "仈" | "今" | "仌" | "从" | "仐" | "仒" | "仔" | "他" | "付" | "仚" | "仜" | "仞" | "仠" | "仢" | "令" | "仦" | "仨" | "仪" | "们" | "仮" | "仰" | "仲" | "仴" | "件" | "仸" | "仺" | "仼" | "仾" | "伀" | "伂" | "伄" | "伆" | "伈" | "伊" | "伌" | "伎" | "伐" | "伒" | "伔" | "伖" | "优" | "会" | "伜" | "伞" | "传" | "伢" | "伤" | "伦" | "伨" | "伪" | "伬" | "伮" | "估" | "伲" | "伴" | "伶" | "伸" | "伺" | "似" | "伾" | "佀" | "佂" | "佄" | "但" | "佈" | "佊" | "佌" | "低" | "佐" | "佒" | "佔" | "佖" | "佘" | "佚" | "作" | "佞" | "你" | "佢" | "佤" | "佦" | "佨" | "佪" | "佬" | "佮" | "佰" | "佲" | "佴" | "佶" | "佸" | "佺" | "佼" | "佾" | "侀" | "侂" | "侄" | "來" | "侈" | "侊" | "侌" | "侎"
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6",
-    s is "a"*255 "b"*255 "c"*255 "d"*254 otherwise "f1",
-    s is (""*255)*15 ""*166 otherwise "f2"
-  ok  T("a")
+  where T(s): s is c*200
+  ok  T("一")
   bad T("b")
-// U's "a" would pass the budget (step 3), but s == 1 is a kind error (step 2)
-type U = closed < U String >
-  by "test"
-  where U(s):
-    s is "a" otherwise "m",
-    s == 1 otherwise "m2"
-  ok  U("a")
-  bad U("b")
 === expected
-00011 load err rule-invalid
+00011 load err schema-too-large
 
-=== rules uses without positions count their nodes: 2^24 loads
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// z: no positions, 1 + (1 + 255 x 256) + 254 = 65,536 nodes: cost 2^16
-pattern z = (""*255)*255 ""*253
+=== rules the runs of a set's items count before they are merged
+// e: 4 + 3 + 1 runs, merged to 3: 452; z fills the rest of the budget
+pattern z = ""*524272
+chars e = "a" | "b" | "c" | "d" | alnum | "a".."z"
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is e*
   ok  T("a")
   bad T("b")
-// Z: 30 uses of z, then (""*255)*199 ""*208 and 3 "": 1 + 50,945 + 209 + 3 = 51,158 nodes
-// p: 7 x 2,099,206; z: 31 x 65,536; then 51,158: 2^24 in all
-type Z = closed < Z String >
-  by "test"
-  where Z(s):
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is (""*255)*199 ""*208 "" "" "" otherwise "m2"
-  ok  Z("")
-  bad Z("a")
 === cases
-Z
-Z 61 "a"
+T 6162
+T 2d
 === expected
 00012 load ok
 00012 0 ok
-00012 1 no 6c6f6e676572207468616e20302063686172616374657273
+00012 1 no 646f6573206e6f74206d61746368
 
-=== rules one "" more: over 2^24
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// z: no positions, 1 + (1 + 255 x 256) + 254 = 65,536 nodes: cost 2^16
-pattern z = (""*255)*255 ""*253
+=== rules ... one entry more
+// e: 4 + 3 + 1 runs, merged to 3: 452; z fills the rest of the budget
+pattern z = ""*524273
+chars e = "a" | "b" | "c" | "d" | alnum | "a".."z"
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is e*
   ok  T("a")
   bad T("b")
-// Z: 30 uses of z, then (""*255)*199 ""*208 and 4 "": 1 + 50,945 + 209 + 4 = 51,159 nodes
-// p: 7 x 2,099,206; z: 31 x 65,536; then 51,159: 2^24 + 1
-type Z = closed < Z String >
-  by "test"
-  where Z(s):
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is z otherwise "m",
-    s is (""*255)*199 ""*208 "" "" "" "" otherwise "m2"
-  ok  Z("")
-  bad Z("a")
 === expected
-00013 load err rule-too-large
+00013 load err schema-too-large
 
-=== rules nested stars count a node each: 126 levels, 2^24 loads
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// q: 126 nested stars (...)* around 256 one-character alternatives, U+4E00 to U+4EFF:
-// N 1 + 2 x 256 + 126 = 639, P = R = 256: cost 131,711; its definition and one use
-// (s is q is 127 levels deep: within 128)
-pattern q = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("一"|"丁"|"丂"|"七"|"丄"|"丅"|"丆"|"万"|"丈"|"三"|"上"|"下"|"丌"|"不"|"与"|"丏"|"丐"|"丑"|"丒"|"专"|"且"|"丕"|"世"|"丗"|"丘"|"丙"|"业"|"丛"|"东"|"丝"|"丞"|"丟"|"丠"|"両"|"丢"|"丣"|"两"|"严"|"並"|"丧"|"丨"|"丩"|"个"|"丫"|"丬"|"中"|"丮"|"丯"|"丰"|"丱"|"串"|"丳"|"临"|"丵"|"丶"|"丷"|"丸"|"丹"|"为"|"主"|"丼"|"丽"|"举"|"丿"|"乀"|"乁"|"乂"|"乃"|"乄"|"久"|"乆"|"乇"|"么"|"义"|"乊"|"之"|"乌"|"乍"|"乎"|"乏"|"乐"|"乑"|"乒"|"乓"|"乔"|"乕"|"乖"|"乗"|"乘"|"乙"|"乚"|"乛"|"乜"|"九"|"乞"|"也"|"习"|"乡"|"乢"|"乣"|"乤"|"乥"|"书"|"乧"|"乨"|"乩"|"乪"|"乫"|"乬"|"乭"|"乮"|"乯"|"买"|"乱"|"乲"|"乳"|"乴"|"乵"|"乶"|"乷"|"乸"|"乹"|"乺"|"乻"|"乼"|"乽"|"乾"|"乿"|"亀"|"亁"|"亂"|"亃"|"亄"|"亅"|"了"|"亇"|"予"|"争"|"亊"|"事"|"二"|"亍"|"于"|"亏"|"亐"|"云"|"互"|"亓"|"五"|"井"|"亖"|"亗"|"亘"|"亙"|"亚"|"些"|"亜"|"亝"|"亞"|"亟"|"亠"|"亡"|"亢"|"亣"|"交"|"亥"|"亦"|"产"|"亨"|"亩"|"亪"|"享"|"京"|"亭"|"亮"|"亯"|"亰"|"亱"|"亲"|"亳"|"亴"|"亵"|"亶"|"亷"|"亸"|"亹"|"人"|"亻"|"亼"|"亽"|"亾"|"亿"|"什"|"仁"|"仂"|"仃"|"仄"|"仅"|"仆"|"仇"|"仈"|"仉"|"今"|"介"|"仌"|"仍"|"从"|"仏"|"仐"|"仑"|"仒"|"仓"|"仔"|"仕"|"他"|"仗"|"付"|"仙"|"仚"|"仛"|"仜"|"仝"|"仞"|"仟"|"仠"|"仡"|"仢"|"代"|"令"|"以"|"仦"|"仧"|"仨"|"仩"|"仪"|"仫"|"们"|"仭"|"仮"|"仯"|"仰"|"仱"|"仲"|"仳"|"仴"|"仵"|"件"|"价"|"仸"|"仹"|"仺"|"任"|"仼"|"份"|"仾"|"仿")*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*
+=== rules nested stars count a node each
+// 126 stars: 4,226; z fills the rest of the budget
+pattern z = ""*524154
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a")*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*
   ok  T("a")
   bad T("b")
-// F: "a"*255 "b"*255 "c"*255 "d"*188, N 1911, P = R = 953, cost 1,818,329; and (""*255)*3 ""*252: no positions, 1,023 nodes
-// p: 7 x 2,099,206; q: 2 x 131,711; F: 1,819,352: 2^24 in all
-type F = closed < F String >
-  by "test"
-  where F(s):
-    s is "a"*255 "b"*255 "c"*255 "d"*188 otherwise "f1",
-    s is (""*255)*3 ""*252 otherwise "f2"
-  ok  F("a")
-  bad F("b")
-type Q = closed < Q String >
-  by "test"
-  where Q(s):
-    s is q otherwise "m"
-  ok  Q("一")
-  bad Q("a")
 === cases
-Q e4b880e4b881 "一丁"
-Q
-Q 61 "a"
+T 6161
+T 62
 === expected
 00014 load ok
 00014 0 ok
-00014 1 ok
-00014 2 no 6d
+00014 1 no 646f6573206e6f74206d61746368
 
-=== rules nested stars: 127 levels, over 2^24
-// p: 1024 literal characters, 2054 nodes: cost 2054 + 1024 x (1024 + 1024) = 2,099,206
-pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4
-// q: 127 nested stars (...)* around 256 one-character alternatives, U+4E00 to U+4EFF:
-// N 1 + 2 x 256 + 127 = 640, P = R = 256: cost 131,712; its definition and one use
-// (s is q is 128 levels deep: within 128)
-pattern q = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("一"|"丁"|"丂"|"七"|"丄"|"丅"|"丆"|"万"|"丈"|"三"|"上"|"下"|"丌"|"不"|"与"|"丏"|"丐"|"丑"|"丒"|"专"|"且"|"丕"|"世"|"丗"|"丘"|"丙"|"业"|"丛"|"东"|"丝"|"丞"|"丟"|"丠"|"両"|"丢"|"丣"|"两"|"严"|"並"|"丧"|"丨"|"丩"|"个"|"丫"|"丬"|"中"|"丮"|"丯"|"丰"|"丱"|"串"|"丳"|"临"|"丵"|"丶"|"丷"|"丸"|"丹"|"为"|"主"|"丼"|"丽"|"举"|"丿"|"乀"|"乁"|"乂"|"乃"|"乄"|"久"|"乆"|"乇"|"么"|"义"|"乊"|"之"|"乌"|"乍"|"乎"|"乏"|"乐"|"乑"|"乒"|"乓"|"乔"|"乕"|"乖"|"乗"|"乘"|"乙"|"乚"|"乛"|"乜"|"九"|"乞"|"也"|"习"|"乡"|"乢"|"乣"|"乤"|"乥"|"书"|"乧"|"乨"|"乩"|"乪"|"乫"|"乬"|"乭"|"乮"|"乯"|"买"|"乱"|"乲"|"乳"|"乴"|"乵"|"乶"|"乷"|"乸"|"乹"|"乺"|"乻"|"乼"|"乽"|"乾"|"乿"|"亀"|"亁"|"亂"|"亃"|"亄"|"亅"|"了"|"亇"|"予"|"争"|"亊"|"事"|"二"|"亍"|"于"|"亏"|"亐"|"云"|"互"|"亓"|"五"|"井"|"亖"|"亗"|"亘"|"亙"|"亚"|"些"|"亜"|"亝"|"亞"|"亟"|"亠"|"亡"|"亢"|"亣"|"交"|"亥"|"亦"|"产"|"亨"|"亩"|"亪"|"享"|"京"|"亭"|"亮"|"亯"|"亰"|"亱"|"亲"|"亳"|"亴"|"亵"|"亶"|"亷"|"亸"|"亹"|"人"|"亻"|"亼"|"亽"|"亾"|"亿"|"什"|"仁"|"仂"|"仃"|"仄"|"仅"|"仆"|"仇"|"仈"|"仉"|"今"|"介"|"仌"|"仍"|"从"|"仏"|"仐"|"仑"|"仒"|"仓"|"仔"|"仕"|"他"|"仗"|"付"|"仙"|"仚"|"仛"|"仜"|"仝"|"仞"|"仟"|"仠"|"仡"|"仢"|"代"|"令"|"以"|"仦"|"仧"|"仨"|"仩"|"仪"|"仫"|"们"|"仭"|"仮"|"仯"|"仰"|"仱"|"仲"|"仳"|"仴"|"仵"|"件"|"价"|"仸"|"仹"|"仺"|"任"|"仼"|"份"|"仾"|"仿")*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*
+=== rules ... one entry more
+// 126 stars: 4,226; z fills the rest of the budget
+pattern z = ""*524155
 type T = closed < T String >
   by "test"
-  where T(s):
-    s is p otherwise "m1",
-    s is p otherwise "m2",
-    s is p otherwise "m3",
-    s is p otherwise "m4",
-    s is p otherwise "m5",
-    s is p otherwise "m6"
+  where T(s): s is (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((("a")*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*)*
   ok  T("a")
   bad T("b")
-// F: "a"*255 "b"*255 "c"*255 "d"*188, N 1911, P = R = 953, cost 1,818,329; and (""*255)*3 ""*252: no positions, 1,023 nodes
-// p: 7 x 2,099,206; q: 2 x 131,712; F: 1,819,352: 2^24 + 2
-type F = closed < F String >
-  by "test"
-  where F(s):
-    s is "a"*255 "b"*255 "c"*255 "d"*188 otherwise "f1",
-    s is (""*255)*3 ""*252 otherwise "f2"
-  ok  F("a")
-  bad F("b")
-type Q = closed < Q String >
-  by "test"
-  where Q(s):
-    s is q otherwise "m"
-  ok  Q("一")
-  bad Q("a")
 === expected
-00015 load err rule-too-large
+00015 load err schema-too-large
+
+=== rules the nodes of conditions, 32 each
+// 500 conditions of 5 nodes, 3 operations: 96,096; z fills the rest of the budget
+pattern z = ""*521284
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61
+=== expected
+00016 load ok
+00016 0 ok
+
+=== rules ... one entry more
+// 500 conditions of 5 nodes, 3 operations: 96,096; z fills the rest of the budget
+pattern z = ""*521285
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0, len(s) + 1 > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00017 load err schema-too-large
+
+=== rules a set has a node for each literal
+// 1 + 2 + 1000 nodes: 32,192; z fills the rest of the budget
+pattern z = ""*523281
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566, 567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598, 599, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615, 616, 617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 659, 660, 661, 662, 663, 664, 665, 666, 667, 668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688, 689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850, 851, 852, 853, 854, 855, 856, 857, 858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 870, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 971, 972, 973, 974, 975, 976, 977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999}
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61
+=== expected
+00018 load ok
+00018 0 ok
+
+=== rules ... one entry more
+// 1 + 2 + 1000 nodes: 32,192; z fills the rest of the budget
+pattern z = ""*523282
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331, 332, 333, 334, 335, 336, 337, 338, 339, 340, 341, 342, 343, 344, 345, 346, 347, 348, 349, 350, 351, 352, 353, 354, 355, 356, 357, 358, 359, 360, 361, 362, 363, 364, 365, 366, 367, 368, 369, 370, 371, 372, 373, 374, 375, 376, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 388, 389, 390, 391, 392, 393, 394, 395, 396, 397, 398, 399, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418, 419, 420, 421, 422, 423, 424, 425, 426, 427, 428, 429, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455, 456, 457, 458, 459, 460, 461, 462, 463, 464, 465, 466, 467, 468, 469, 470, 471, 472, 473, 474, 475, 476, 477, 478, 479, 480, 481, 482, 483, 484, 485, 486, 487, 488, 489, 490, 491, 492, 493, 494, 495, 496, 497, 498, 499, 500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512, 513, 514, 515, 516, 517, 518, 519, 520, 521, 522, 523, 524, 525, 526, 527, 528, 529, 530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547, 548, 549, 550, 551, 552, 553, 554, 555, 556, 557, 558, 559, 560, 561, 562, 563, 564, 565, 566, 567, 568, 569, 570, 571, 572, 573, 574, 575, 576, 577, 578, 579, 580, 581, 582, 583, 584, 585, 586, 587, 588, 589, 590, 591, 592, 593, 594, 595, 596, 597, 598, 599, 600, 601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615, 616, 617, 618, 619, 620, 621, 622, 623, 624, 625, 626, 627, 628, 629, 630, 631, 632, 633, 634, 635, 636, 637, 638, 639, 640, 641, 642, 643, 644, 645, 646, 647, 648, 649, 650, 651, 652, 653, 654, 655, 656, 657, 658, 659, 660, 661, 662, 663, 664, 665, 666, 667, 668, 669, 670, 671, 672, 673, 674, 675, 676, 677, 678, 679, 680, 681, 682, 683, 684, 685, 686, 687, 688, 689, 690, 691, 692, 693, 694, 695, 696, 697, 698, 699, 700, 701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712, 713, 714, 715, 716, 717, 718, 719, 720, 721, 722, 723, 724, 725, 726, 727, 728, 729, 730, 731, 732, 733, 734, 735, 736, 737, 738, 739, 740, 741, 742, 743, 744, 745, 746, 747, 748, 749, 750, 751, 752, 753, 754, 755, 756, 757, 758, 759, 760, 761, 762, 763, 764, 765, 766, 767, 768, 769, 770, 771, 772, 773, 774, 775, 776, 777, 778, 779, 780, 781, 782, 783, 784, 785, 786, 787, 788, 789, 790, 791, 792, 793, 794, 795, 796, 797, 798, 799, 800, 801, 802, 803, 804, 805, 806, 807, 808, 809, 810, 811, 812, 813, 814, 815, 816, 817, 818, 819, 820, 821, 822, 823, 824, 825, 826, 827, 828, 829, 830, 831, 832, 833, 834, 835, 836, 837, 838, 839, 840, 841, 842, 843, 844, 845, 846, 847, 848, 849, 850, 851, 852, 853, 854, 855, 856, 857, 858, 859, 860, 861, 862, 863, 864, 865, 866, 867, 868, 869, 870, 871, 872, 873, 874, 875, 876, 877, 878, 879, 880, 881, 882, 883, 884, 885, 886, 887, 888, 889, 890, 891, 892, 893, 894, 895, 896, 897, 898, 899, 900, 901, 902, 903, 904, 905, 906, 907, 908, 909, 910, 911, 912, 913, 914, 915, 916, 917, 918, 919, 920, 921, 922, 923, 924, 925, 926, 927, 928, 929, 930, 931, 932, 933, 934, 935, 936, 937, 938, 939, 940, 941, 942, 943, 944, 945, 946, 947, 948, 949, 950, 951, 952, 953, 954, 955, 956, 957, 958, 959, 960, 961, 962, 963, 964, 965, 966, 967, 968, 969, 970, 971, 972, 973, 974, 975, 976, 977, 978, 979, 980, 981, 982, 983, 984, 985, 986, 987, 988, 989, 990, 991, 992, 993, 994, 995, 996, 997, 998, 999}
+  ok  T("a")
+  bad T("b")
+=== expected
+00019 load err schema-too-large
+
+=== rules each distinct call counts its body once
+// 11 calls: 3 + 10 x 7 nodes: 2,752; z fills the rest of the budget
+pattern z = ""*524201
+fn f1(x) = x + 1
+fn f2(x) = f1(x) + f1(x) - x
+fn f3(x) = f2(x) + f2(x) - x
+fn f4(x) = f3(x) + f3(x) - x
+fn f5(x) = f4(x) + f4(x) - x
+fn f6(x) = f5(x) + f5(x) - x
+fn f7(x) = f6(x) + f6(x) - x
+fn f8(x) = f7(x) + f7(x) - x
+fn f9(x) = f8(x) + f8(x) - x
+fn f10(x) = f9(x) + f9(x) - x
+fn f11(x) = f10(x) + f10(x) - x
+type T = closed < T String >
+  by "test"
+  where T(s): f11(len(s)) > 0, f11(len(s)) > 1
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61
+=== expected
+00020 load ok
+00020 0 ok
+
+=== rules ... one entry more
+// 11 calls: 3 + 10 x 7 nodes: 2,752; z fills the rest of the budget
+pattern z = ""*524202
+fn f1(x) = x + 1
+fn f2(x) = f1(x) + f1(x) - x
+fn f3(x) = f2(x) + f2(x) - x
+fn f4(x) = f3(x) + f3(x) - x
+fn f5(x) = f4(x) + f4(x) - x
+fn f6(x) = f5(x) + f5(x) - x
+fn f7(x) = f6(x) + f6(x) - x
+fn f8(x) = f7(x) + f7(x) - x
+fn f9(x) = f8(x) + f8(x) - x
+fn f10(x) = f9(x) + f9(x) - x
+fn f11(x) = f10(x) + f10(x) - x
+type T = closed < T String >
+  by "test"
+  where T(s): f11(len(s)) > 0, f11(len(s)) > 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00021 load err schema-too-large
+
+=== rules ... a call in an argument that no result needs too
+// k's body and the 11 calls: 2,656; z fills the rest of the budget
+pattern z = ""*524204
+fn f1(x) = x + 1
+fn f2(x) = f1(x) + f1(x) - x
+fn f3(x) = f2(x) + f2(x) - x
+fn f4(x) = f3(x) + f3(x) - x
+fn f5(x) = f4(x) + f4(x) - x
+fn f6(x) = f5(x) + f5(x) - x
+fn f7(x) = f6(x) + f6(x) - x
+fn f8(x) = f7(x) + f7(x) - x
+fn f9(x) = f8(x) + f8(x) - x
+fn f10(x) = f9(x) + f9(x) - x
+fn f11(x) = f10(x) + f10(x) - x
+fn k(x) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): k(f11(len(s)))
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61
+=== expected
+00022 load ok
+00022 0 ok
+
+=== rules ... one entry more
+// k's body and the 11 calls: 2,656; z fills the rest of the budget
+pattern z = ""*524205
+fn f1(x) = x + 1
+fn f2(x) = f1(x) + f1(x) - x
+fn f3(x) = f2(x) + f2(x) - x
+fn f4(x) = f3(x) + f3(x) - x
+fn f5(x) = f4(x) + f4(x) - x
+fn f6(x) = f5(x) + f5(x) - x
+fn f7(x) = f6(x) + f6(x) - x
+fn f8(x) = f7(x) + f7(x) - x
+fn f9(x) = f8(x) + f8(x) - x
+fn f10(x) = f9(x) + f9(x) - x
+fn f11(x) = f10(x) + f10(x) - x
+fn k(x) = 1 > 0
+type T = closed < T String >
+  by "test"
+  where T(s): k(f11(len(s)))
+  ok  T("a")
+  bad T("b")
+=== expected
+00023 load err schema-too-large
+
+=== rules a range's ends count, at the pattern's definition and at each use
+// q's ends have 5 and 4 nodes, three times: 1,530; z fills the rest of the budget
+pattern z = ""*524239
+pattern q = {n: digit*2 in 1 + 1 - 1..len("abc") * 7}
+type T = closed < T String >
+  by "test"
+  where T(s): s is q "-" q
+  ok  T("01-02")
+  bad T("b")
+=== cases
+T 30312d3231 "01-21"
+T 30312d3232 "01-22"
+=== expected
+00024 load ok
+00024 0 ok
+00024 1 no 612063617074757265206973206f7574206f66206974732072616e6765
+
+=== rules ... one entry more
+// q's ends have 5 and 4 nodes, three times: 1,530; z fills the rest of the budget
+pattern z = ""*524240
+pattern q = {n: digit*2 in 1 + 1 - 1..len("abc") * 7}
+type T = closed < T String >
+  by "test"
+  where T(s): s is q "-" q
+  ok  T("01-02")
+  bad T("b")
+=== expected
+00025 load err schema-too-large
+
+=== rules a named pattern's conditions count at its definition and at each use
+// q alone, twice in qq, twice in the use of qq: 1,958; z fills the rest of the budget
+pattern z = ""*524225
+pattern q = {n: digit in 0..9} where n > 0, n < 9
+pattern qq = q "-" q
+type T = closed < T String >
+  by "test"
+  where T(s): s is qq
+  ok  T("1-2")
+  bad T("b")
+=== cases
+T 312d38 "1-8"
+T 312d39 "1-9"
+=== expected
+00026 load ok
+00026 0 ok
+00026 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... one entry more
+// q alone, twice in qq, twice in the use of qq: 1,958; z fills the rest of the budget
+pattern z = ""*524226
+pattern q = {n: digit in 0..9} where n > 0, n < 9
+pattern qq = q "-" q
+type T = closed < T String >
+  by "test"
+  where T(s): s is qq
+  ok  T("1-2")
+  bad T("b")
+=== expected
+00027 load err schema-too-large
+
+=== rules type nodes, members, copies of spreads and instances count in the same budget
+// P 5 entries, its 2 instances 10, B 9, C 6: 1,216; z fills the rest of the budget
+pattern z = ""*524249
+type P a = { x: a, y: a }
+type B = { a: Int, b: P Int, c: P String }
+type C = { ...B, d: P Int }
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61
+=== expected
+00028 load ok
+00028 0 ok
+
+=== rules ... one entry more
+// P 5 entries, its 2 instances 10, B 9, C 6: 1,216; z fills the rest of the budget
+pattern z = ""*524250
+type P a = { x: a, y: a }
+type B = { a: Int, b: P Int, c: P String }
+type C = { ...B, d: P Int }
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("a")
+  bad T("b")
+=== expected
+00029 load err schema-too-large
 
 === rules empty readings: ({c1: ""} | "") … ({c31: ""} | "") "a" is ambiguous
 // each group reads the empty text with its tag and without: "a" has 2^31 readings.
@@ -533,7 +490,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00016 load err rule-invalid
+00030 load err rule-invalid
 
 === rules empty readings after the position: "a" ({c1: ""} | "") … ({c31: ""} | "")
 // two final tag sequences of "a" at the first group
@@ -544,7 +501,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00017 load err rule-invalid
+00031 load err rule-invalid
 
 === rules empty readings in an unused named pattern: ambiguous where it is defined
 pattern e = ({c1: ""} | "") ({c2: ""} | "") ({c3: ""} | "") ({c4: ""} | "") ({c5: ""} | "") ({c6: ""} | "") ({c7: ""} | "") ({c8: ""} | "") ({c9: ""} | "") ({c10: ""} | "") ({c11: ""} | "") ({c12: ""} | "") ({c13: ""} | "") ({c14: ""} | "") ({c15: ""} | "") ({c16: ""} | "") ({c17: ""} | "") ({c18: ""} | "") ({c19: ""} | "") ({c20: ""} | "") ({c21: ""} | "") ({c22: ""} | "") ({c23: ""} | "") ({c24: ""} | "") ({c25: ""} | "") ({c26: ""} | "") ({c27: ""} | "") ({c28: ""} | "") ({c29: ""} | "") ({c30: ""} | "") ({c31: ""} | "") "a"
@@ -555,7 +512,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00018 load err rule-invalid
+00032 load err rule-invalid
 
 === rules one empty reading each: ({c1: "b"} | "") … ({c31: "F"} | "") "a" loads
 // group i reads its own letter with its tag, or the empty text without it: one reading of each text
@@ -572,12 +529,12 @@ T 62636465666768696a6b6c6d6e6f707172737475767778797a41424344454661 "bcdefghijklm
 T 636261 "cba"
 T
 === expected
-00019 load ok
-00019 0 ok
-00019 1 ok
-00019 2 ok
-00019 3 no 6d
-00019 4 no 6d
+00033 load ok
+00033 0 ok
+00033 1 ok
+00033 2 ok
+00033 3 no 6d
+00033 4 no 6d
 
 === rules a chain of 60 chars definitions each the union of the last twice: merged where defined, 2 runs
 chars c0 = "a" | "c"
@@ -650,6 +607,80 @@ type T = closed < T String >
 T 6163 "ac"
 T 62 "b"
 === expected
-00020 load ok
-00020 0 ok
-00020 1 no 6d
+00034 load ok
+00034 0 ok
+00034 1 no 6d
+
+=== rules what p*0 is written with counts, though it reads nothing: a huge count in it
+// p*0 counts like p*1 (rules.md §7.3): nothing of it may be built before that
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*0..99999999999)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== expected
+00035 load err schema-too-large
+
+=== rules ... a small one loads
+// 605 nodes, 201 positions, 201 runs, width 1: 32 x (605 + 1 + 3) + 201 x 402 = 100,290
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*0..200)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== cases
+T 78
+T 61
+T 6178
+=== expected
+00036 load ok
+00036 0 ok
+00036 1 no 646f6573206e6f74206d61746368
+00036 2 no 6c6f6e676572207468616e20312063686172616374657273
+
+=== rules ... at the budget
+// the use: 2002 nodes, 1000 positions, 1000 runs: 64,064 + 2,000,000; z fills the rest of the budget
+pattern z = ""*459781
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*1000)*0
+  ok  T("")
+  bad T("b")
+=== cases
+T
+T 61
+=== expected
+00037 load ok
+00037 0 ok
+00037 1 no 6c6f6e676572207468616e20302063686172616374657273
+
+=== rules ... one entry more
+// the use: 2002 nodes, 1000 positions, 1000 runs: 64,064 + 2,000,000; z fills the rest of the budget
+pattern z = ""*459782
+type T = closed < T String >
+  by "test"
+  where T(s): s is ("a"*1000)*0
+  ok  T("")
+  bad T("b")
+=== expected
+00038 load err schema-too-large
+
+=== rules ... a named pattern in it counts at each use
+// p: 5601 nodes, 2800 positions: 15,859,232 for its definition, and again for p*0
+pattern p = "a"*2800
+type T = closed < T String >
+  by "test"
+  where T(s): s is {c: "x"} p*0
+  ok  T("x")
+  bad T("y")
+=== expected
+00039 load err schema-too-large
+
+=== rules ... a count beyond 64 bits in it, of a pattern without positions
+type T = closed < T String >
+  by "test"
+  where T(s): s is (""*99999999999999999999)*0 "x"
+  ok  T("x")
+  bad T("y")
+=== expected
+00040 load err schema-too-large

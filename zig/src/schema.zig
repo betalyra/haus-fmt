@@ -1,6 +1,7 @@
 //! Schema files (spec §14, grammar.ebnf "Schema files"), the prelude and the
-//! standard modules std/time and std/uuid (spec §13): reading a schema file,
-//! resolving its types and checking it, with the error codes of spec §17.
+//! standard modules std/time and std/uuid (spec §13): the types of a loaded
+//! schema, the reader of a schema file, and loading one. compile.zig checks
+//! what is read and makes the compiled schema of it.
 //!
 //! A schema file has the comments, whitespace and quoted strings of data
 //! files, so its lexical mistakes have the data codes; it is read with the
@@ -18,14 +19,22 @@ const Error = errors.Error;
 const Parser = @import("parser.zig").Parser;
 const rulelang = @import("rulelang.zig");
 const official = @import("official.zig");
+const compile = @import("compile.zig");
+const Steps = @import("steps.zig").Steps;
+const names_mod = @import("names.zig");
+pub const Name = names_mod.Name;
+const Names = names_mod.Names;
 
 /// Type expressions nest at most this deep (spec §14): each parenthesized
 /// type, record and variant is a level.
 pub const max_type_depth = 128;
 
-/// The prelude's built-in types (spec §13, prelude.schema.haus) other than
-/// its three variants (`Bool`, `Maybe`, `Result`, which are definitions).
-pub const Builtin = enum {
+/// `Secret`s directly around each other, through names too, nest at most
+/// this deep (spec §14).
+pub const max_secrets = 4;
+
+/// The prelude's types (spec §13, prelude.schema.haus).
+pub const Builtin = enum(u8) {
     String,
     Bytes,
     Int,
@@ -41,28 +50,22 @@ pub const Builtin = enum {
     Float64,
     Decimal,
     Any,
+    Bool,
     Array,
     Map,
     Secret,
     Stream,
+    Maybe,
+    Result,
 
     pub fn arity(b: Builtin) usize {
         return switch (b) {
-            .Array, .Map, .Secret, .Stream => 1,
+            .Array, .Map, .Secret, .Stream, .Maybe => 1,
+            .Result => 2,
             else => 0,
         };
     }
 };
-
-/// The prelude's variants, written as definitions.
-pub const Prelude = enum { none, Bool, Maybe, Result };
-
-/// The prelude's definitions (prelude.schema.haus, "Core variants").
-pub const prelude_text =
-    \\type Bool       = closed < False | True >
-    \\type Maybe a    = closed < None | Some a >
-    \\type Result e a = closed < Err e | Ok a >
-;
 
 /// The types of std/time (spec §13.2, spec/std/time.schema.haus). They are
 /// built in (spec §15): a value is the type's own tag around one string,
@@ -87,11 +90,15 @@ pub const TimeKind = enum {
     }
 };
 
-/// A std/time type a schema imports: its kind, and its rule, compiled from
-/// the module's schema (`official.std_time`) when the schema was loaded.
+/// A std/time type a schema imports: its kind, and its definition in the
+/// module's schema (`official.std_time`), which has its rule.
 pub const TimeType = struct {
     kind: TimeKind,
-    rule: *const rulelang.TypeRule,
+    def: *const Def,
+
+    pub fn rule(t: *const TimeType) *const rulelang.TypeRule {
+        return t.def.lang_rule.?;
+    }
 };
 
 /// `@org/name`: npm's rules for scoped names, in lowercase (spec §13.3).
@@ -112,11 +119,225 @@ pub fn isPathName(name: []const u8) bool {
 
 /// Whether `name` is a prelude type (spec §14: schemas can't redefine one).
 pub fn isPreludeName(name: []const u8) bool {
-    if (std.meta.stringToEnum(Builtin, name) != null) return true;
-    return std.mem.eql(u8, name, "Bool") or std.mem.eql(u8, name, "Maybe") or std.mem.eql(u8, name, "Result");
+    return std.meta.stringToEnum(Builtin, name) != null;
 }
 
-// ── the types of a schema ────────────────────────────────────
+// ── the compiled schema (spec §14) ───────────────────────────
+
+/// A type of the compiled schema: a node of a graph. A definition has one
+/// node, which every use of its name refers to; a generic definition has
+/// one for each instance.
+pub const Type = struct {
+    kind: Kind,
+    /// Its number among the nodes of the schema; 0 for the prelude's.
+    index: u32 = 0,
+
+    pub const Kind = union(enum) {
+        builtin: Applied,
+        time: *const TimeType,
+        record: *const Record,
+        variant: *const Variant,
+        /// A definition without parameters.
+        named: *const Def,
+        /// Another type under this node's number, while a schema is
+        /// compiled only: an instance of `type Id a = a`.
+        link: *const Type,
+    };
+
+    pub const Applied = struct {
+        type: Builtin,
+        /// The argument of `Array`, `Map`, `Secret` and `Stream`.
+        arg: *const Type = &any_type,
+    };
+
+    /// The type its names stand for: a definition whose whole type is
+    /// another name, however many are chained, is that type (codecs and
+    /// rules aside).
+    pub fn structure(t: *const Type) *const Type {
+        return if (t.kind == .named) t.kind.named.end.body else t;
+    }
+
+    /// Whether it is a `Secret`, through names.
+    pub fn isSecret(t: *const Type) bool {
+        const s = t.structure();
+        return s.kind == .builtin and s.kind.builtin.type == .Secret;
+    }
+
+    /// Which part of a value: an array's item, the entry `key` of a record
+    /// or map, or the `index`-th argument of the variant `tag`.
+    pub const Part = union(enum) {
+        item,
+        key: []const u8,
+        argument: struct { tag: []const u8, index: usize },
+    };
+
+    /// The type of a part of a value of this type; null where it has none.
+    pub fn ofPart(t: *const Type, part: Part) ?*const Type {
+        switch (t.structure().kind) {
+            .builtin => |b| if (b.type == .Array and part == .item or b.type == .Map and part == .key) return b.arg,
+            .record => |r| if (part == .key) if (r.shape.find(part.key, 0)) |i| return r.types[i],
+            .variant => |x| if (part == .argument) if (x.shape.find(part.argument.tag)) |i| {
+                const args = x.payloads[i].args;
+                if (part.argument.index < args.len) return args[part.argument.index];
+            },
+            else => {},
+        }
+        return null;
+    }
+};
+
+/// The prelude's types without parameters, by `Builtin`.
+pub const scalars: [@backingInt(Builtin.Bool) + 1]Type = blk: {
+    var out: [@backingInt(Builtin.Bool) + 1]Type = undefined;
+    for (&out, 0..) |*t, i| t.* = .{ .kind = .{ .builtin = .{ .type = @fromBackingInt(@as(u8, i)) } } };
+    break :blk out;
+};
+const any_type: Type = .{ .kind = .{ .builtin = .{ .type = .Any, .arg = undefined } } };
+
+pub const Deprecation = struct {
+    message: ?[]const u8 = null,
+};
+
+/// A field of a record type.
+pub const Field = struct {
+    name: *const Name,
+    /// Where it is written; for a field copied by a spread, the spread.
+    at: u32,
+    optional: bool,
+    copied: bool,
+    deprecated: ?*const Deprecation,
+
+    pub fn key(f: *const Field) []const u8 {
+        return f.name.text;
+    }
+};
+
+/// What the instances of a record type have in common: its fields, those
+/// copied by its spreads included.
+pub const RecordShape = struct {
+    closed: bool,
+    fields: []const Field = &.{},
+    /// The fields' numbers, sorted by name (`names.order`).
+    by_name: []const u32 = &.{},
+    required: u32 = 0,
+    /// Whether it has a field `_tag` or `_args` (spec §16.3).
+    json_names: bool = false,
+
+    /// The number of the field `name`. `guess` is looked at first: data
+    /// usually has its fields in the order of the type.
+    pub fn find(s: *const RecordShape, name: []const u8, guess: usize) ?u32 {
+        if (guess < s.fields.len and std.mem.eql(u8, s.fields[guess].name.text, name)) return @intCast(guess);
+        return search(s, name);
+    }
+
+    fn textAt(s: *const RecordShape, i: u32) []const u8 {
+        return s.fields[i].name.text;
+    }
+};
+
+pub const Record = struct {
+    shape: *const RecordShape,
+    /// The type of each field.
+    types: []const *const Type,
+};
+
+/// How a case takes its payload (spec §15, "Variants").
+pub const Form = enum { none, record, positional };
+
+pub const Case = struct {
+    name: *const Name,
+    at: u32,
+    form: Form,
+    copied: bool,
+    deprecated: ?*const Deprecation,
+    /// Its payload as written.
+    args: []const *const Expr = &.{},
+
+    pub fn tag(c: *const Case) []const u8 {
+        return c.name.text;
+    }
+};
+
+pub const VariantShape = struct {
+    closed: bool,
+    cases: []const Case = &.{},
+    by_name: []const u32 = &.{},
+    prelude: enum { none, Bool, Maybe, Result } = .none,
+    /// Closed, and no tag takes a payload: a string in JSON (spec §16.3).
+    is_enum: bool = false,
+
+    pub fn find(s: *const VariantShape, name: []const u8) ?u32 {
+        return search(s, name);
+    }
+
+    fn textAt(s: *const VariantShape, i: u32) []const u8 {
+        return s.cases[i].name.text;
+    }
+};
+
+/// The arguments of a case, shared by the variants that copy it.
+pub const Payload = struct {
+    args: []const *const Type = &.{},
+    index: u32 = 0,
+};
+
+pub const Variant = struct {
+    shape: *const VariantShape,
+    /// The payload of each case.
+    payloads: []const *const Payload,
+    /// For a `Maybe`: `None` is `null` in JSON (spec §16.3).
+    uses_null: bool = false,
+    /// A `Secret` stands in it at some depth: what is found in its place
+    /// isn't shown (spec §15, "Secrets").
+    holds_secret: bool = false,
+};
+
+/// A member by its name: a binary search, which compares a name with at
+/// most log₂ n others, of its own length only.
+fn search(shape: anytype, name: []const u8) ?u32 {
+    var lo: usize = 0;
+    var hi: usize = shape.by_name.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        const i = shape.by_name[mid];
+        switch (names_mod.order(name, shape.textAt(i))) {
+            .eq => return i,
+            .lt => hi = mid,
+            .gt => lo = mid + 1,
+        }
+    }
+    return null;
+}
+
+fn preludeShape(comptime which: @FieldType(VariantShape, "prelude"), comptime cases: []const struct { []const u8, Form }) VariantShape {
+    const S = struct {
+        const name_list = blk: {
+            var out: [cases.len]Name = undefined;
+            for (cases, &out) |c, *n| n.* = .{ .text = c[0] };
+            break :blk out;
+        };
+        const list = blk: {
+            var out: [cases.len]Case = undefined;
+            for (cases, &out, 0..) |c, *o, i| o.* = .{ .name = &name_list[i], .at = 0, .form = c[1], .copied = false, .deprecated = null };
+            break :blk out;
+        };
+        const sorted = blk: {
+            var out: [cases.len]u32 = undefined;
+            for (&out, 0..) |*o, i| o.* = i;
+            if (names_mod.order(cases[1][0], cases[0][0]) == .lt) std.mem.reverse(u32, &out);
+            break :blk out;
+        };
+    };
+    return .{ .closed = true, .cases = &S.list, .by_name = &S.sorted, .prelude = which };
+}
+
+pub const bool_shape: VariantShape = preludeShape(.Bool, &.{ .{ "False", .none }, .{ "True", .none } });
+pub const maybe_shape: VariantShape = preludeShape(.Maybe, &.{ .{ "None", .none }, .{ "Some", .positional } });
+pub const result_shape: VariantShape = preludeShape(.Result, &.{ .{ "Err", .positional }, .{ "Ok", .positional } });
+pub const no_payload: Payload = .{};
+pub const bool_variant: Variant = .{ .shape = &bool_shape, .payloads = &.{ &no_payload, &no_payload } };
+
+// ── a schema as it is written ────────────────────────────────
 
 /// What a type name refers to.
 pub const Ref = union(enum) {
@@ -135,12 +356,12 @@ pub const Expr = struct {
 
     pub const Kind = union(enum) {
         /// A type name, applied to its arguments (`Array Int`, `Pair a`).
-        name: Name,
+        name: NameExpr,
         /// A parameter of the definition: its index once resolved.
         param: Param,
         paren: *Expr,
-        record: *RecordType,
-        variant: *VariantType,
+        record: *RecordExpr,
+        variant: *VariantExpr,
     };
 
     /// The expression without the parentheses around it.
@@ -151,27 +372,16 @@ pub const Expr = struct {
     }
 };
 
-pub const Name = struct {
-    name: []const u8,
+pub const NameExpr = struct {
+    name: *Name,
     args: []const *Expr,
     ref: Ref = .unresolved,
 };
 
 pub const Param = struct {
-    name: []const u8,
+    name: *Name,
     at: u32 = 0,
-    index: u16 = 0,
-};
-
-/// The arguments of a generic definition's instance: parameter i of the
-/// definition stands for `args[i]`, read in `parent`.
-pub const Env = struct {
-    args: []const *Expr,
-    parent: ?*const Env,
-};
-
-pub const Deprecation = struct {
-    message: ?[]const u8 = null,
+    index: u32 = 0,
 };
 
 pub const Member = union(enum) {
@@ -180,7 +390,7 @@ pub const Member = union(enum) {
 };
 
 pub const FieldDecl = struct {
-    key: []const u8,
+    name: *Name,
     at: u32,
     optional: bool,
     type: *Expr,
@@ -188,35 +398,31 @@ pub const FieldDecl = struct {
 };
 
 pub const Spread = struct {
-    name: []const u8,
+    name: *Name,
     at: u32,
     ref: Ref = .unresolved,
 };
 
-/// A field of a record type, spreads expanded. A field copied from another
-/// definition's instance reads its type in `env`; otherwise `env` is null
-/// and the type is read where the record is.
-pub const Field = struct {
-    key: []const u8,
-    at: u32,
-    optional: bool,
-    type: *Expr,
-    env: ?*const Env,
-    copied: bool,
-    deprecated: ?Deprecation,
+/// Where a record or variant is written.
+pub const Place = struct {
+    /// Its number, for instances whose argument it is; the parameters that
+    /// occur in it.
+    id: u32 = 0,
+    params: []const u32 = &.{},
+    /// Its place in the order in which spreads are copied.
+    order: u32 = 0,
+    spreads: bool = false,
 };
 
-pub const RecordType = struct {
+pub const RecordExpr = struct {
     closed: bool,
     members: []Member,
-    /// After the checks: the fields, spreads expanded, and an index by key.
-    fields: []const Field = &.{},
-    index: std.StringHashMapUnmanaged(u32) = .empty,
-    expanded: Expansion = .no,
-    required: u32 = 0,
+    /// How many of them bring a member or more: these stand first, and the
+    /// spreads of types without members after them.
+    filled: usize = 0,
+    place: Place = .{},
+    shape: RecordShape,
 };
-
-pub const Expansion = enum { no, busy, yes };
 
 pub const Alt = union(enum) {
     case: CaseDecl,
@@ -224,54 +430,63 @@ pub const Alt = union(enum) {
 };
 
 pub const CaseDecl = struct {
-    tag: []const u8,
+    name: *Name,
     at: u32,
     args: []const *Expr,
     deprecated: ?Deprecation,
 };
 
-/// How a case takes its payload (spec §15, "Variants").
-pub const Form = enum { none, record, positional };
-
-pub const Case = struct {
-    tag: []const u8,
-    at: u32,
-    args: []const *Expr,
-    env: ?*const Env,
-    copied: bool,
-    deprecated: ?Deprecation,
-    form: Form = .none,
-};
-
-pub const VariantType = struct {
+pub const VariantExpr = struct {
     closed: bool,
     alts: []Alt,
-    cases: []const Case = &.{},
-    index: std.StringHashMapUnmanaged(u32) = .empty,
-    expanded: Expansion = .no,
+    /// As for a record.
+    filled: usize = 0,
+    place: Place = .{},
+    shape: VariantShape,
 };
 
 pub const Def = struct {
-    name: []const u8,
+    name: *Name,
     at: u32,
     params: []const Param,
-    body: *Expr,
+    /// Its type as written.
+    expr: *Expr,
+    /// The type nodes and members of the definition, those its spreads
+    /// copy included (spec §14, "The load cost").
+    entries: u64,
     deprecated: ?Deprecation,
-    prelude: Prelude = .none,
+    /// The schema whose file defines it.
+    schema: *Schema = undefined,
     /// The body is `Stream a` (spec §14: only the whole type of a definition).
     stream: bool = false,
-    head: Visit = .unvisited,
-    head_result: Head = .guarded,
     /// The type's id (spec §13.3, "Identity"): `@haus-fmt/money@1#Money`
-    /// for a package's type, `prelude#Bool` for the prelude's, and the
-    /// schema's `module` and the name otherwise (`./schema#Order`). Codecs
-    /// (§13.4) are selected by it.
+    /// for a package's type, and the schema's `module` and the name
+    /// otherwise (`./schema#Order`). Codecs (§13.4) are selected by it.
     id: []const u8 = "",
+    uuid: bool = false,
+    /// Its type's number, for the instances it is an argument of.
+    number: u32 = 0,
+    /// Where its outermost names lead.
+    head: compile.Head = .{},
+    /// For a definition without parameters: the node its name refers to,
+    /// and its type, compiled.
+    node: Type = undefined,
+    body: *const Type = undefined,
+    /// The next definition, when its whole type is a name: a codec set for
+    /// that one applies too (§13.4). `end` is the last of them, or the
+    /// definition itself.
+    names: ?*const Def = null,
+    /// In the batch runner: it names a type the file doesn't define,
+    /// itself or through others (spec/rules.md, Appendix A).
+    unknown: bool = false,
+    end: *const Def = undefined,
     /// The rule written after the type's definition (spec/rules.md), as
     /// read, and once the schema is loaded, checked and compiled: checked
     /// on every value of the type decoded, encoded or checked (§9).
     lang_syntax: ?*const rulelang.syntax.Rule = null,
     lang_rule: ?*const rulelang.TypeRule = null,
+    /// What the rule costs (spec/rules.md §7).
+    rule_cost: ?*const rulelang.check.RuleCost = null,
 
     /// Whether this definition belongs to a standard module (`std/…`).
     pub fn isStd(d: *const Def) bool {
@@ -280,40 +495,74 @@ pub const Def = struct {
 
     /// Whether this definition is `std/uuid`'s `Uuid` (`std/uuid#Uuid`).
     pub fn isStdUuid(d: *const Def) bool {
-        return std.mem.eql(u8, d.id, "std/uuid#Uuid");
+        return d.uuid;
     }
-};
-
-pub const Visit = enum { unvisited, visiting, done };
-
-/// Where a type's value is read when its outermost names are unfolded
-/// (spec §9 item 9): inside a record, array or payload (guarded), or a
-/// parameter of the definition.
-pub const Head = union(enum) {
-    guarded,
-    param: u16,
 };
 
 pub const Warning = struct {
     code: Code,
-    line: u32,
-    column: u32,
+    line: u64,
+    column: u64,
     offset: u32,
+};
+
+/// The warnings about one file: the first `max` in source order are kept,
+/// the rest only counted (spec §14).
+pub const Warnings = struct {
+    list: std.ArrayList(Item) = .empty,
+    count: u64 = 0,
+
+    pub const max = 200;
+    const Item = struct { offset: u32, code: Code };
+
+    fn less(_: void, a: Item, b: Item) bool {
+        return a.offset < b.offset;
+    }
+
+    pub fn add(w: *Warnings, gpa: Allocator, code: Code, offset: u32) Allocator.Error!void {
+        w.count += 1;
+        try w.list.append(gpa, .{ .offset = offset, .code = code });
+        if (w.list.items.len == 2 * max) w.cut();
+    }
+
+    fn cut(w: *Warnings) void {
+        std.mem.sort(Item, w.list.items, {}, less);
+        w.list.shrinkRetainingCapacity(@min(w.list.items.len, max));
+    }
+
+    /// The first `room` warnings, with their places, found in one pass
+    /// over the text.
+    fn finish(w: *Warnings, arena: Allocator, p: *const Parser, room: usize) Allocator.Error![]const Warning {
+        w.cut();
+        const kept = w.list.items[0..@min(w.list.items.len, room)];
+        const out = try arena.alloc(Warning, kept.len);
+        var at: Parser.Place = .{};
+        for (kept, out) |item, *o| {
+            p.advance(&at, item.offset);
+            o.* = .{ .code = item.code, .line = at.line, .column = at.column, .offset = item.offset };
+        }
+        return out;
+    }
 };
 
 /// A schema file, read and checked. Its types are found with `get`. It
 /// doesn't change once loaded, and may be used from several threads at once
 /// (spec §9 item 12).
 pub const Schema = struct {
-    arena: std.heap.ArenaAllocator,
+    build: *Build,
+    /// Whether `deinit` frees everything: a schema loaded by `load`. The
+    /// schemas of a build (`packages.build`) are freed with it.
+    owner: bool = false,
     text: []const u8,
     defs: []const *Def,
     /// Every name in scope: the file's definitions, its imports, the prelude.
-    scope: std.StringHashMapUnmanaged(Ref) = .empty,
+    scope: std.AutoHashMapUnmanaged(*const Name, Ref) = .empty,
+    /// The first 200 warnings of the schema, all its files together, are
+    /// kept; `warnings_left_out` is how many more this file has.
     warnings: []const Warning = &.{},
-    prelude_defs: [3]*Def = undefined,
+    warnings_left_out: u64 = 0,
     /// The names the file imports.
-    imported: std.StringHashMapUnmanaged(void) = .empty,
+    imported: std.AutoHashMapUnmanaged(*const Name, void) = .empty,
     /// What its types' ids start with (`LoadOptions.module`).
     module: []const u8 = "./schema",
     /// The rule language's definitions of the file that its rules use when
@@ -323,75 +572,234 @@ pub const Schema = struct {
     /// (an unknown type), which the runner's batch format reports when
     /// decoding instead of when loading (spec/rules.md, Appendix A).
     deferred: ?Code = null,
-    /// The standard modules the file imports, loaded from their schemas
-    /// (`official.std_modules`, in that order), owned by this schema.
-    std_loaded: [official.std_modules.len]?*Schema = @splat(null),
-    /// The load cost of the file's own uses (spec/rules.md §7.8).
-    load_cost: u64 = 0,
+    /// What the named patterns cost, each as a use of its own.
+    pattern_uses: std.ArrayList(struct { name: *const Name, cost: rulelang.check.UseCost }) = .empty,
+    rule_runner: bool = false,
+    /// What was read of the file, until the schema is loaded.
+    reader: *Reader,
 
     pub fn deinit(s: *Schema) void {
-        for (s.std_loaded) |m| if (m) |x| x.deinit();
-        const gpa = s.arena.child_allocator;
-        s.arena.deinit();
-        gpa.destroy(s);
+        std.debug.assert(s.owner);
+        s.build.destroy();
     }
 
-    /// A definition of the file by name.
     /// A definition of the file by name: not a prelude type, and not an
     /// imported one (a file can't re-export what it imports, §13.3).
     pub fn get(s: *const Schema, name: []const u8) ?*Def {
-        if (s.imported.contains(name)) return null;
-        const r = s.scope.get(name) orelse return null;
-        return switch (r) {
-            .def => |d| if (d.prelude == .none) d else null,
+        const n = s.build.names.find(name) orelse return null;
+        if (s.imported.contains(n)) return null;
+        return switch (s.scope.get(n) orelse return null) {
+            .def => |d| d,
             else => null,
         };
     }
+
+    /// What a name in the file refers to, an imported or prelude type
+    /// included.
+    pub fn lookup(s: *const Schema, name: []const u8) ?Ref {
+        return s.scope.get(s.build.names.find(name) orelse return null);
+    }
+
+    pub fn fail(s: *Schema, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
+        return s.reader.p.fail(code, at, fmt, args);
+    }
 };
 
-/// Finds the modules a schema imports: packages and files (spec §13.3).
-/// Without one, only the standard modules can be imported
-/// (`import-unavailable`).
-pub const Resolver = struct {
-    context: *anyopaque,
-    /// Resolves `module` (as written: `@org/name`, `@org/name@1`, `./x`)
-    /// imported by the file `from` (null for the root) to a loaded schema,
-    /// or fails with a diagnostic.
-    resolve: *const fn (context: *anyopaque, from: ?*const Schema, module: Module, diag: ?*Diagnostic) Error!*const Schema,
+/// The files of one schema, loaded together: they share their memory, their
+/// names, the instances of their generic types and one load cost.
+///
+/// `read` each file, set the `target` of its imports, and `load` them all.
+pub const Build = struct {
+    gpa: Allocator,
+    arena_state: std.heap.ArenaAllocator,
+    names: Names,
+    cost: Cost = .{},
+    steps: Steps = .{},
+    compiler: ?compile.Compiler = null,
+    /// The standard modules imported (`official.std_modules`, in that order).
+    std_loaded: [official.std_modules.len]?*Schema = @splat(null),
+    /// The files read, for freeing what reading them needed.
+    readers: std.ArrayList(*Reader) = .empty,
+    /// The file being loaded, for a message about its package.
+    current: ?*Schema = null,
+
+    pub fn create(gpa: Allocator) Allocator.Error!*Build {
+        const b = try gpa.create(Build);
+        errdefer gpa.destroy(b);
+        b.* = .{ .gpa = gpa, .arena_state = .init(gpa), .names = undefined };
+        errdefer b.arena_state.deinit();
+        b.names = try .init(b.arena());
+        b.compiler = try .init(gpa, &b.names);
+        return b;
+    }
+
+    pub fn arena(b: *Build) Allocator {
+        return b.arena_state.allocator();
+    }
+
+    pub fn destroy(b: *Build) void {
+        b.freeReaders();
+        if (b.compiler) |*c| c.deinit();
+        b.arena_state.deinit();
+        b.gpa.destroy(b);
+    }
+
+    /// What reading and compiling needed.
+    fn freeReaders(b: *Build) void {
+        for (b.readers.items) |r| {
+            r.p.deinit();
+            r.warnings.list.deinit(b.gpa);
+        }
+        b.readers.deinit(b.gpa);
+        b.readers = .empty;
+    }
+
+    /// Reads a file: its syntax, with nothing checked that goes beyond it.
+    pub fn read(b: *Build, text: []const u8, options: LoadOptions) Error!*Schema {
+        // Places in a schema, and the numbers of its parts, are of 32 bits.
+        if (text.len > max_text) return noPlace(options.diagnostic, .@"file-too-large", "a schema of more than 4 GiB, the largest this binding reads");
+        if (!std.unicode.utf8ValidateSlice(text)) return noPlace(options.diagnostic, .@"invalid-utf8", "invalid UTF-8");
+        const a = b.arena();
+        const s = try a.create(Schema);
+        const r = try a.create(Reader);
+        const copy = try a.dupe(u8, text);
+        r.* = .{ .p = .init(a, b.gpa, copy, .{}, options.diagnostic), .arena = a, .gpa = b.gpa, .names = &b.names };
+        s.* = .{ .build = b, .text = copy, .defs = &.{}, .module = try a.dupe(u8, options.module), .rule_runner = options.rule_runner, .reader = r };
+        b.readers.append(b.gpa, r) catch |e| {
+            r.p.deinit();
+            return e;
+        };
+        try r.file();
+        // The last syntax errors: names of the rule language (spec/rules.md §3.1).
+        try rulelang.check.checkNames(&b.names, &r.p, r.items.items);
+        s.defs = r.defs.items;
+        for (r.imports.items) |imp| if (imp.module == .std and !options.rule_runner) try b.readStd(imp.module.std);
+        return s;
+    }
+
+    /// The module `std/<name>`, whose text this binding ships: it loads.
+    fn readStd(b: *Build, name: []const u8) Error!void {
+        for (official.std_modules, &b.std_loaded) |m, *slot| {
+            if (!std.mem.eql(u8, m.name, name) or slot.* != null) continue;
+            var id_buf: [16]u8 = undefined;
+            const id = std.fmt.bufPrint(&id_buf, "std/{s}", .{m.name}) catch unreachable;
+            slot.* = b.read(m.schema, .{ .module = id }) catch |e| return shipped(e);
+        }
+    }
+
+    /// Checks and compiles the files read, each after those it imports.
+    pub fn load(b: *Build, files: []const *Schema) Error!void {
+        try b.names.rankAll();
+        for (b.readers.items) |r| b.steps.allow(r.p.text.len);
+        // The standard modules, which cost nothing (spec §14).
+        for (b.std_loaded) |m| if (m) |s| b.loadFile(s) catch |e| return shipped(e);
+        b.cost = .{};
+        for (files) |s| {
+            b.current = s;
+            try b.loadFile(s);
+        }
+        // What needs every file: a rule's steps on what nested binders
+        // reach (spec/rules.md §8.1), the types without a value.
+        for (files) |s| {
+            b.current = s;
+            try rulelang.check.nestedSteps(b, s);
+        }
+        try b.compiler.?.uninhabited(b);
+        try b.compiler.?.secrets(b);
+        var room: usize = Warnings.max;
+        for (files) |s| {
+            const w = &s.reader.warnings;
+            s.warnings = try w.finish(b.arena(), &s.reader.p, room);
+            s.warnings_left_out = w.count - s.warnings.len;
+            room -= s.warnings.len;
+        }
+        b.freeReaders();
+        b.compiler.?.deinit();
+        b.compiler = null;
+    }
+
+    fn loadFile(b: *Build, s: *Schema) Error!void {
+        try compile.file(b, s);
+        const r = s.reader;
+        const has_rules = for (r.items.items) |item| {
+            switch (item) {
+                .type => |d| if (d.lang_syntax != null) break true,
+                else => break true,
+            }
+        } else s.rule_runner;
+        if (has_rules) s.lang = try rulelang.check.load(b, s, r.items.items);
+    }
+
+    /// Counts `entries` and the pairs of positions of a pattern in the load
+    /// cost, before the work they stand for; false when it is now above
+    /// the budget.
+    pub fn charge(b: *Build, entries: u64, pairs: u64) bool {
+        const before = b.cost.total();
+        b.cost.entries +|= entries;
+        b.cost.pairs +|= pairs;
+        b.steps.allow(b.cost.total() - before);
+        return b.cost.total() <= Cost.max;
+    }
+
+    /// Counts `n` steps of loading what is at `at` in the file `s`, before
+    /// they are taken (steps.zig).
+    pub fn step(b: *Build, s: *Schema, at: usize, n: usize) Error!void {
+        b.steps.take(n) catch return tooManySteps(s, at);
+    }
+};
+
+pub fn tooManySteps(s: *Schema, at: usize) Error {
+    return s.fail(.@"step-budget", at, "loading takes more steps than any schema needs (spec §14): a mistake in this binding, please report it", .{});
+}
+
+fn noPlace(diagnostic: ?*Diagnostic, code: Code, comptime text: []const u8) Error {
+    if (diagnostic) |d| {
+        d.set(code, text, .{});
+        d.line = 0;
+        d.column = 0;
+        d.offset = 0;
+    }
+    return error.Haus;
+}
+
+fn shipped(e: Error) Allocator.Error {
+    return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.Haus => unreachable,
+    };
+}
+
+/// The load cost of a schema (spec §14, "The load cost"), all its files
+/// together.
+pub const Cost = struct {
+    entries: u64 = 0,
+    /// `P × (P + R)` of every use of a pattern.
+    pairs: u64 = 0,
+
+    pub const max: u64 = 1 << 24;
+    pub const weight = 32;
+
+    pub fn total(c: Cost) u64 {
+        return c.entries *| weight +| c.pairs;
+    }
 };
 
 pub const Module = union(enum) {
     std: []const u8,
     package: struct { name: []const u8, major: ?[]const u8, text: []const u8 },
     file: []const u8,
-};
 
-/// The load cost of a schema (spec/rules.md §7.8): one budget of 2²⁴ for
-/// the uses of every file the schema loads, the entry file, its imports,
-/// the standard modules and the packages it reaches, each file once.
-/// `packages.build` shares one among the files of a build; `load` makes
-/// its own when given none.
-pub const LoadBudget = struct {
-    /// The sum so far, saturating.
-    used: u64 = 0,
-    /// The standard modules counted already (each once per schema).
-    std_counted: [official.std_modules.len]bool = @splat(false),
-
-    pub const max: u64 = 1 << 24;
-
-    /// Adds `cost`; false when the sum is now above the budget.
-    pub fn charge(b: *LoadBudget, cost: u64) bool {
-        b.used +|= cost;
-        return b.used <= max;
+    /// As it is written.
+    pub fn written(m: Module) []const u8 {
+        return switch (m) {
+            .std, .file => |t| t,
+            .package => |p| p.text,
+        };
     }
 };
 
 pub const LoadOptions = struct {
     diagnostic: ?*Diagnostic = null,
-    /// The load cost budget the file's uses are counted in (spec/rules.md
-    /// §7.8), shared by the files of one schema; null: a budget of its own.
-    budget: ?*LoadBudget = null,
-    resolver: ?Resolver = null,
     /// What the ids of the file's types start with (spec §13.3,
     /// "Identity"): `@org/name@N` for a package's `schema.haus` (set by
     /// `packages.build`), and for a file outside a package `./` and its
@@ -431,28 +839,33 @@ pub fn timeId(k: TimeKind) []const u8 {
     };
 }
 
-const Import = struct {
+pub const Import = struct {
     module: Module,
     at: u32,
     module_at: u32,
-    names: []const struct { name: []const u8, at: u32 },
+    names: []const struct { name: *Name, at: u32 },
+    /// The file or package it names, found by `packages.build`.
+    target: ?*const Schema = null,
 };
 
 // ── reading ──────────────────────────────────────────────────
 
-const Reader = struct {
+pub const Reader = struct {
     p: Parser,
     arena: Allocator,
+    gpa: Allocator,
+    names: *Names,
     level: u32 = 0,
     defs: std.ArrayList(*Def) = .empty,
     imports: std.ArrayList(Import) = .empty,
-    warnings: *std.ArrayList(Warning),
-    gpa: std.mem.Allocator,
+    warnings: Warnings = .{},
+    /// The type nodes and the members read so far, spreads not counted.
+    entries: u64 = 0,
     /// The definitions of the rule language and the types, in source order.
     items: std.ArrayList(rulelang.Item) = .empty,
 
     fn lang(r: *Reader) rulelang.syntax.Reader {
-        return .{ .p = &r.p, .arena = r.arena, .gpa = r.gpa };
+        return .{ .p = &r.p, .arena = r.arena, .gpa = r.gpa, .names = r.names };
     }
 
     fn fail(r: *Reader, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
@@ -467,14 +880,14 @@ const Reader = struct {
     }
 
     /// What is at `at`, for a message: a word, a character or the end.
-    fn found(r: *const Reader, at: usize, buf: []u8) []const u8 {
+    fn found(r: *const Reader, at: usize, buf: *[errors.quote_size]u8) []const u8 {
         const w = r.wordAt(at);
         if (w.len > 0) return errors.quoteText(buf, w);
         return r.p.found(at, buf);
     }
 
     fn syntax(r: *Reader, comptime what: []const u8) Error {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         return r.fail(.@"schema-syntax", r.p.pos, "expected " ++ what ++ ", found {s}", .{r.found(r.p.pos, &buf)});
     }
 
@@ -497,6 +910,7 @@ const Reader = struct {
     fn newExpr(r: *Reader, offset: u32, kind: Expr.Kind) Error!*Expr {
         const e = try r.arena.create(Expr);
         e.* = .{ .at = offset, .kind = kind };
+        if (kind != .paren) r.entries += 1;
         return e;
     }
 
@@ -508,7 +922,7 @@ const Reader = struct {
         while (!r.eof()) {
             const w = r.wordAt(r.p.pos);
             if (r.peek() == '@') {
-                const attrs = try r.attributes(.definition);
+                const attrs = try r.attributes();
                 if (!std.mem.eql(u8, r.wordAt(r.p.pos), "type")) {
                     return r.syntax("a type definition after the attribute (attributes go before a type, a field or a tag)");
                 }
@@ -539,8 +953,6 @@ const Reader = struct {
 
     // ── attributes ───────────────────────────────────────────
 
-    const Place = enum { definition, member };
-
     const Attrs = struct {
         deprecated: ?Deprecation = null,
         first: u32,
@@ -548,7 +960,7 @@ const Reader = struct {
 
     /// `@name` or `@name(values)`, any number of them, each followed by
     /// whitespace. Returns null when there is none.
-    fn attributes(r: *Reader, _: Place) Error!?Attrs {
+    fn attributes(r: *Reader) Error!?Attrs {
         if (r.eof() or r.peek() != '@') return null;
         var attrs: Attrs = .{ .first = r.here() };
         while (!r.eof() and r.peek() == '@') {
@@ -584,21 +996,20 @@ const Reader = struct {
                     if (a.len != 1 or a[0] != .string) {
                         return r.fail(.@"attribute-arguments", start, "@deprecated takes nothing or one string", .{});
                     }
+                    // Shown whole in messages, as a rule's texts are.
+                    if (rulelang.syntax.textProblem(a[0].string)) |problem| {
+                        return r.fail(.@"attribute-arguments", start, "the text of @deprecated has {s}", .{problem});
+                    }
                     dep.message = a[0].string;
                 }
                 attrs.deprecated = dep;
             } else {
                 // An attribute this version doesn't define: accepted, with a warning (spec §14).
-                try r.warn(.@"unknown-attribute", start);
+                try r.warnings.add(r.gpa, .@"unknown-attribute", @intCast(start));
             }
             try r.ws();
         }
         return attrs;
-    }
-
-    fn warn(r: *Reader, code: Code, offset: usize) Error!void {
-        const pos = r.p.position(offset);
-        try r.warnings.append(r.arena, .{ .code = code, .line = pos.line, .column = pos.column, .offset = @intCast(offset) });
     }
 
     // ── imports ──────────────────────────────────────────────
@@ -651,7 +1062,7 @@ const Reader = struct {
         r.p.pos += "import".len;
         try r.ws();
         const module_at = r.here();
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         const module: Module = blk: {
             if (r.p.startsWith(r.p.pos, "std/")) {
                 const name = if (r.p.pos + 4 < r.p.end and v.isKeyStart(r.p.text[r.p.pos + 4])) r.wordAt(r.p.pos + 4) else "";
@@ -704,7 +1115,7 @@ const Reader = struct {
             if (r.peek() == ')') break;
             if (!v.isTagStart(r.peek())) return r.syntax("a type name");
             const n = r.wordAt(r.p.pos);
-            try names.append(r.arena, .{ .name = n, .at = r.here() });
+            try names.append(r.arena, .{ .name = try r.names.intern(n), .at = r.here() });
             r.p.pos += n.len;
             try r.ws();
             if (r.eof()) return r.syntax("',' or ')'");
@@ -723,8 +1134,6 @@ const Reader = struct {
     // ── definitions ──────────────────────────────────────────
 
     fn typedef(r: *Reader, attrs: ?Attrs) Error!void {
-        const start = if (attrs) |a| a.first else r.here();
-        _ = start;
         r.p.pos += "type".len;
         try r.ws();
         if (r.eof() or !v.isTagStart(r.peek())) return r.syntax("a type name");
@@ -744,7 +1153,7 @@ const Reader = struct {
                 r.p.pos = save;
                 break;
             }
-            try params.append(r.arena, .{ .name = w, .at = r.here() });
+            try params.append(r.arena, .{ .name = try r.names.intern(w), .at = r.here() });
             r.p.pos += w.len;
         }
         try r.ws();
@@ -753,13 +1162,15 @@ const Reader = struct {
         try r.ws();
         if (r.eof()) return r.syntax("a type");
         r.level = 0;
+        const before = r.entries;
         const body = try r.typeExpr();
         const def = try r.arena.create(Def);
         def.* = .{
-            .name = name,
+            .name = try r.names.intern(name),
             .at = name_at,
             .params = params.items,
-            .body = body,
+            .expr = body,
+            .entries = r.entries - before,
             .deprecated = if (attrs) |a| a.deprecated else null,
         };
         // A rule after the type (spec/rules.md §3.3).
@@ -802,7 +1213,7 @@ const Reader = struct {
             r.p.pos += name.len;
             var args: std.ArrayList(*Expr) = .empty;
             try r.atoms(&args);
-            return r.newExpr(start, .{ .name = .{ .name = name, .args = args.items } });
+            return r.newExpr(start, .{ .name = .{ .name = try r.names.intern(name), .args = args.items } });
         }
         return r.atom();
     }
@@ -850,7 +1261,7 @@ const Reader = struct {
         if (v.isTagStart(c)) {
             const name = r.wordAt(r.p.pos);
             r.p.pos += name.len;
-            return r.newExpr(start, .{ .name = .{ .name = name, .args = &.{} } });
+            return r.newExpr(start, .{ .name = .{ .name = try r.names.intern(name), .args = &.{} } });
         }
         if (v.isKeyStart(c)) {
             const w = r.wordAt(r.p.pos);
@@ -866,7 +1277,7 @@ const Reader = struct {
             }
             if (std.mem.eql(u8, w, "type") or std.mem.eql(u8, w, "import")) return r.syntax("a type");
             r.p.pos += w.len;
-            return r.newExpr(start, .{ .param = .{ .name = w } });
+            return r.newExpr(start, .{ .param = .{ .name = try r.names.intern(w) } });
         }
         return r.syntax("a type");
     }
@@ -879,7 +1290,7 @@ const Reader = struct {
             const name = r.wordAt(r.p.pos);
             const name_at = r.here();
             r.p.pos += name.len;
-            return .{ .name = name, .at = name_at };
+            return .{ .name = try r.names.intern(name), .at = name_at };
         }
         if (!r.eof() and v.isKeyStart(r.peek())) {
             return r.fail(.@"row-parameter", start, "row parameters (...r) aren't supported; spread a named type instead: ...UserEvent", .{});
@@ -895,14 +1306,14 @@ const Reader = struct {
         while (true) {
             if (r.eof()) return r.syntax("a field name, ...Name or '}}'");
             if (r.peek() == '}') break;
-            const attrs = try r.attributes(.member);
+            const attrs = try r.attributes();
             if (r.p.startsWith(r.p.pos, "...")) {
                 try members.append(r.arena, .{ .spread = try r.spread(attrs) });
             } else {
                 if (r.eof()) return r.syntax("a field name, ...Name or '}}'");
                 const key_at = r.here();
                 const key: []const u8 = if (r.peek() == '"')
-                    try r.p.basicString(.key)
+                    try r.p.basicString()
                 else if (v.isKeyStart(r.peek())) blk: {
                     const w = r.wordAt(r.p.pos);
                     r.p.pos += w.len;
@@ -921,12 +1332,13 @@ const Reader = struct {
                 if (r.eof()) return r.syntax("a type");
                 const t = try r.typeExpr();
                 try members.append(r.arena, .{ .field = .{
-                    .key = key,
+                    .name = try r.names.intern(key),
                     .at = key_at,
                     .optional = optional,
                     .type = t,
                     .deprecated = if (attrs) |a| a.deprecated else null,
                 } });
+                r.entries += 1;
             }
             try r.ws();
             if (r.eof()) return r.syntax("',' or '}}'");
@@ -940,8 +1352,8 @@ const Reader = struct {
         }
         r.p.pos += 1;
         r.level -= 1;
-        const rec = try r.arena.create(RecordType);
-        rec.* = .{ .closed = closed, .members = members.items };
+        const rec = try r.arena.create(RecordExpr);
+        rec.* = .{ .closed = closed, .members = members.items, .shape = .{ .closed = closed } };
         return r.newExpr(start, .{ .record = rec });
     }
 
@@ -956,7 +1368,7 @@ const Reader = struct {
         var alts: std.ArrayList(Alt) = .empty;
         if (r.eof() or r.peek() != '>') {
             while (true) {
-                const attrs = try r.attributes(.member);
+                const attrs = try r.attributes();
                 if (r.p.startsWith(r.p.pos, "...")) {
                     try alts.append(r.arena, .{ .spread = try r.spread(attrs) });
                 } else {
@@ -967,11 +1379,12 @@ const Reader = struct {
                     var args: std.ArrayList(*Expr) = .empty;
                     try r.atoms(&args);
                     try alts.append(r.arena, .{ .case = .{
-                        .tag = tag,
+                        .name = try r.names.intern(tag),
                         .at = tag_at,
                         .args = args.items,
                         .deprecated = if (attrs) |a| a.deprecated else null,
                     } });
+                    r.entries += 1;
                 }
                 try r.ws();
                 if (r.eof()) return r.syntax("'|' or '>'");
@@ -986,941 +1399,33 @@ const Reader = struct {
         }
         r.p.pos += 1;
         r.level -= 1;
-        const vt = try r.arena.create(VariantType);
-        vt.* = .{ .closed = closed, .alts = alts.items };
+        const vt = try r.arena.create(VariantExpr);
+        vt.* = .{ .closed = closed, .alts = alts.items, .shape = .{ .closed = closed } };
         return r.newExpr(start, .{ .variant = vt });
     }
 };
 
-// ── checking ─────────────────────────────────────────────────
+/// The bytes of the largest schema text `load` reads.
+pub const max_text = std.math.maxInt(u32);
 
-const Checker = struct {
-    arena: Allocator,
-    gpa: Allocator,
-    schema: *Schema,
-    p: *Parser,
-    warnings: *std.ArrayList(Warning),
-    rule_runner: bool = false,
-
-    fn fail(c: *Checker, code: Code, at: usize, comptime fmt: []const u8, args: anytype) Error {
-        return c.p.fail(code, at, fmt, args);
-    }
-
-    fn warn(c: *Checker, code: Code, offset: usize) Error!void {
-        const pos = c.p.position(offset);
-        try c.warnings.append(c.arena, .{ .code = code, .line = pos.line, .column = pos.column, .offset = @intCast(offset) });
-    }
-
-    /// The batch runner loads a file whose types don't resolve (spec/rules.md,
-    /// Appendix A): the error's code is kept for decoding. Elsewhere `e`.
-    fn deferError(c: *Checker, e: Error) Error!void {
-        if (!c.rule_runner or e != error.Haus) return e;
-        const d = c.p.diag orelse return e;
-        if (c.schema.deferred == null) c.schema.deferred = d.code;
-    }
-
-    // ── names ────────────────────────────────────────────────
-
-    fn lookup(c: *Checker, name: []const u8) ?Ref {
-        if (c.schema.scope.get(name)) |r| return r;
-        if (std.meta.stringToEnum(Builtin, name)) |b| return .{ .builtin = b };
-        return null;
-    }
-
-    fn resolveDef(c: *Checker, def: *Def) Error!void {
-        // Parameters: each once, none starting with `_` (spec §14).
-        for (def.params, 0..) |p, i| {
-            if (p.name[0] == '_') return c.fail(.@"invalid-parameter", p.at, "type parameter {s} starts with '_'", .{p.name});
-            for (def.params[0..i]) |q| if (std.mem.eql(u8, p.name, q.name)) {
-                return c.fail(.@"invalid-parameter", p.at, "type parameter {s} declared twice", .{p.name});
-            };
-        }
-        try c.resolve(def, def.body, true);
-    }
-
-    fn resolve(c: *Checker, def: *Def, e: *Expr, whole: bool) Error!void {
-        switch (e.kind) {
-            .paren => |inner| try c.resolve(def, inner, whole),
-            .param => |*p| {
-                for (def.params, 0..) |q, i| if (std.mem.eql(u8, p.name, q.name)) {
-                    p.index = @intCast(i);
-                    return;
-                };
-                var buf: [64]u8 = undefined;
-                if (!c.rule_runner) return c.fail(.@"unknown-parameter", e.at, "unknown type parameter {s}", .{errors.quoteText(&buf, p.name)});
-                // The batch runner loads the file: a parameter the type
-                // doesn't have counts as a type the file doesn't define,
-                // left unresolved, and decoding gives this code (Appendix A).
-                if (c.schema.deferred == null) c.schema.deferred = .@"unknown-parameter";
-                const name = p.name; // `p` is `e.kind`'s, which this overwrites
-                e.kind = .{ .name = .{ .name = name, .args = &.{} } };
-                return;
-            },
-            .name => |*n| {
-                var buf: [64]u8 = undefined;
-                const ref = c.lookup(n.name) orelse {
-                    if (!c.rule_runner) return c.fail(.@"unknown-type", e.at, "unknown type {s}", .{errors.quoteText(&buf, n.name)});
-                    // The batch runner loads the file: the name stays
-                    // unresolved, and decoding gives this code (Appendix A).
-                    if (c.schema.deferred == null) c.schema.deferred = .@"unknown-type";
-                    for (n.args) |a| try c.resolve(def, a, false);
-                    return;
-                };
-                if (ref == .unresolved) {
-                    // An imported name in the batch runner, which resolves
-                    // no import: no error of its own (Appendix A).
-                    for (n.args) |a| try c.resolve(def, a, false);
-                    return;
-                }
-                n.ref = ref;
-                const want: usize = switch (ref) {
-                    .builtin => |b| b.arity(),
-                    .def => |d| d.params.len,
-                    .time => 0,
-                    .unresolved => unreachable,
-                };
-                if (n.args.len != want) {
-                    return c.fail(.@"wrong-arity", e.at, "{s} needs {d} argument{s}, got {d}", .{ n.name, want, if (want == 1) "" else "s", n.args.len });
-                }
-                switch (ref) {
-                    .builtin => |b| if (b == .Stream and !whole) {
-                        return c.fail(.@"misplaced-stream", e.at, "Stream is only the whole type of a definition: use Array inside types", .{});
-                    },
-                    .def => |d| {
-                        if (d.stream) return c.fail(.@"misplaced-stream", e.at, "{s} is a Stream, which is a whole file: it can't be used inside a type", .{d.name});
-                        if (d.deprecated != null) try c.warn(.deprecated, e.at);
-                    },
-                    else => {},
-                }
-                for (n.args) |a| try c.resolve(def, a, false);
-            },
-            .record => |rec| {
-                for (rec.members) |*m| switch (m.*) {
-                    .field => |f| try c.resolve(def, f.type, false),
-                    .spread => |*s| try c.resolveSpread(s),
-                };
-            },
-            .variant => |vt| {
-                if (vt.closed and vt.alts.len == 0 and !c.rule_runner) return c.fail(.@"closed-empty-variant", e.at, "closed < > accepts nothing: list its tags, or write < >", .{});
-                for (vt.alts) |*a| switch (a.*) {
-                    .case => |cd| for (cd.args) |x| try c.resolve(def, x, false),
-                    .spread => |*s| try c.resolveSpread(s),
-                };
-            },
-        }
-    }
-
-    fn resolveSpread(c: *Checker, s: *Spread) Error!void {
-        var buf: [64]u8 = undefined;
-        const ref = c.lookup(s.name) orelse return c.fail(.@"unknown-type", s.at, "unknown type {s}", .{errors.quoteText(&buf, s.name)});
-        s.ref = ref;
-        switch (ref) {
-            .def => |d| {
-                if (d.prelude != .none or d.isStd()) return c.fail(.@"invalid-spread", s.at, "{s} is a prelude or standard module type, which can't be spread", .{s.name});
-                if (d.params.len > 0) return c.fail(.@"invalid-spread", s.at, "{s} has parameters: only a named type without parameters can be spread", .{s.name});
-                if (d.stream) return c.fail(.@"invalid-spread", s.at, "{s} is a Stream, which can't be spread", .{s.name});
-                if (d.deprecated != null) try c.warn(.deprecated, s.at);
-            },
-            else => return c.fail(.@"invalid-spread", s.at, "{s} is not a named record or variant of this schema, so it can't be spread", .{s.name}),
-        }
-    }
-
-    // ── spreads ──────────────────────────────────────────────
-
-    /// The definitions a definition spreads, anywhere in its body: the
-    /// spread's definition and every definition its name unfolds to (a
-    /// spread of an alias copies the aliased type).
-    fn spreadsOf(e: *const Expr, out: *std.ArrayList(*Def), gpa: Allocator, limit: usize) Allocator.Error!void {
-        switch (e.kind) {
-            .paren => |inner| try spreadsOf(inner, out, gpa, limit),
-            .param => {},
-            .name => |n| for (n.args) |a| try spreadsOf(a, out, gpa, limit),
-            .record => |rec| for (rec.members) |m| switch (m) {
-                .field => |f| try spreadsOf(f.type, out, gpa, limit),
-                .spread => |s| try aliasChain(s.ref.def, out, gpa, limit),
-            },
-            .variant => |vt| for (vt.alts) |a| switch (a) {
-                .case => |cd| for (cd.args) |x| try spreadsOf(x, out, gpa, limit),
-                .spread => |s| try aliasChain(s.ref.def, out, gpa, limit),
-            },
-        }
-    }
-
-    fn aliasChain(d0: *Def, out: *std.ArrayList(*Def), gpa: Allocator, limit: usize) Allocator.Error!void {
-        var d = d0;
-        var steps: usize = 0;
-        while (steps <= limit) : (steps += 1) {
-            try out.append(gpa, d);
-            const body = d.body.strip();
-            if (body.kind != .name or body.kind.name.ref != .def) return;
-            d = body.kind.name.ref.def;
-            if (d.prelude != .none or d.isStd()) return;
-        }
-    }
-
-    /// `spread-cycle`: a definition that spreads itself, directly or not,
-    /// however deep the spreads are written (spec §14).
-    fn checkSpreadCycles(c: *Checker) Error!void {
-        const defs = c.schema.defs;
-        var state = try c.gpa.alloc(u8, defs.len);
-        defer c.gpa.free(state);
-        @memset(state, 0);
-        var index: std.AutoHashMapUnmanaged(*Def, usize) = .empty;
-        defer index.deinit(c.gpa);
-        for (defs, 0..) |d, i| try index.put(c.gpa, d, i);
-        var edges = try c.gpa.alloc(std.ArrayList(*Def), defs.len);
-        defer {
-            for (edges) |*l| l.deinit(c.gpa);
-            c.gpa.free(edges);
-        }
-        for (defs, 0..) |d, i| {
-            edges[i] = .empty;
-            try spreadsOf(d.body, &edges[i], c.gpa, defs.len);
-        }
-        // Iterative DFS: 0 new, 1 on the stack, 2 done.
-        const Frame = struct { node: usize, next: usize };
-        var stack: std.ArrayList(Frame) = .empty;
-        defer stack.deinit(c.gpa);
-        for (0..defs.len) |root| {
-            if (state[root] != 0) continue;
-            state[root] = 1;
-            try stack.append(c.gpa, .{ .node = root, .next = 0 });
-            while (stack.items.len > 0) {
-                const top = &stack.items[stack.items.len - 1];
-                if (top.next >= edges[top.node].items.len) {
-                    state[top.node] = 2;
-                    _ = stack.pop();
-                    continue;
-                }
-                const target = edges[top.node].items[top.next];
-                top.next += 1;
-                const t = index.get(target) orelse continue;
-                if (state[t] == 1) {
-                    return c.fail(.@"spread-cycle", defs[t].at, "{s} spreads itself, directly or through other types", .{defs[t].name});
-                }
-                if (state[t] == 0) {
-                    state[t] = 1;
-                    try stack.append(c.gpa, .{ .node = t, .next = 0 });
-                }
-            }
-        }
-    }
-
-    /// The record or variant a spread's definition is, its names unfolded.
-    fn spreadTarget(c: *Checker, def: *Def) Error!struct { e: *Expr, env: ?*const Env } {
-        var e: *Expr = def.body;
-        var env: ?*const Env = null;
-        var steps: usize = 0;
-        while (true) : (steps += 1) {
-            if (steps > c.schema.defs.len + 64) return .{ .e = e, .env = env };
-            switch (e.kind) {
-                .paren => |inner| e = inner,
-                .param => |p| {
-                    const en = env orelse return .{ .e = e, .env = env };
-                    e = en.args[p.index];
-                    env = en.parent;
-                },
-                .name => |n| switch (n.ref) {
-                    .def => |d| {
-                        if (d.prelude != .none or d.isStd() or d.stream) return .{ .e = e, .env = env };
-                        if (n.args.len > 0) {
-                            const en = try c.arena.create(Env);
-                            en.* = .{ .args = n.args, .parent = env };
-                            env = en;
-                        } else env = null;
-                        e = d.body;
-                    },
-                    else => return .{ .e = e, .env = env },
-                },
-                .record, .variant => return .{ .e = e, .env = env },
-            }
-        }
-    }
-
-    fn expandRecord(c: *Checker, rec: *RecordType) Error!void {
-        if (rec.expanded == .yes) return;
-        rec.expanded = .busy;
-        var fields: std.ArrayList(Field) = .empty;
-        for (rec.members) |m| switch (m) {
-            .field => |f| try fields.append(c.arena, .{
-                .key = f.key,
-                .at = f.at,
-                .optional = f.optional,
-                .type = f.type,
-                .env = null,
-                .copied = false,
-                .deprecated = f.deprecated,
-            }),
-            .spread => |s| {
-                const d = s.ref.def;
-                const target = try c.spreadTarget(d);
-                if (target.e.kind != .record) {
-                    return c.fail(.@"invalid-spread", s.at, "{s} is not a record, so it can't be spread here", .{s.name});
-                }
-                const inner = target.e.kind.record;
-                if (inner.expanded == .busy) return c.fail(.@"spread-cycle", s.at, "{s} spreads itself", .{s.name});
-                try c.expandRecord(inner);
-                for (inner.fields) |f| {
-                    var copy = f;
-                    if (!f.copied) copy.env = target.env;
-                    copy.copied = true;
-                    copy.at = s.at;
-                    try fields.append(c.arena, copy);
-                }
-            },
-        };
-        rec.fields = fields.items;
-        rec.index = .empty;
-        var required: u32 = 0;
-        for (rec.fields, 0..) |f, i| {
-            const gop = try rec.index.getOrPut(c.arena, f.key);
-            if (gop.found_existing) {
-                var buf: [64]u8 = undefined;
-                return c.fail(.@"duplicate-field", f.at, "field {s} listed twice", .{errors.quoteText(&buf, f.key)});
-            }
-            gop.value_ptr.* = @intCast(i);
-            if (!f.optional) required += 1;
-        }
-        rec.required = required;
-        rec.expanded = .yes;
-    }
-
-    fn expandVariant(c: *Checker, vt: *VariantType) Error!void {
-        if (vt.expanded == .yes) return;
-        vt.expanded = .busy;
-        var cases: std.ArrayList(Case) = .empty;
-        for (vt.alts) |a| switch (a) {
-            .case => |cd| try cases.append(c.arena, .{
-                .tag = cd.tag,
-                .at = cd.at,
-                .args = cd.args,
-                .env = null,
-                .copied = false,
-                .deprecated = cd.deprecated,
-            }),
-            .spread => |s| {
-                const d = s.ref.def;
-                const target = try c.spreadTarget(d);
-                if (target.e.kind != .variant) {
-                    return c.fail(.@"invalid-spread", s.at, "{s} is not a variant, so it can't be spread here", .{s.name});
-                }
-                const inner = target.e.kind.variant;
-                if (inner.expanded == .busy) return c.fail(.@"spread-cycle", s.at, "{s} spreads itself", .{s.name});
-                try c.expandVariant(inner);
-                for (inner.cases) |cs| {
-                    var copy = cs;
-                    if (!cs.copied) copy.env = target.env;
-                    copy.copied = true;
-                    copy.at = s.at;
-                    try cases.append(c.arena, copy);
-                }
-            },
-        };
-        vt.cases = cases.items;
-        vt.index = .empty;
-        for (vt.cases, 0..) |cs, i| {
-            const gop = try vt.index.getOrPut(c.arena, cs.tag);
-            if (gop.found_existing) return c.fail(.@"duplicate-tag", cs.at, "tag {s} listed twice", .{cs.tag});
-            gop.value_ptr.* = @intCast(i);
-        }
-        vt.expanded = .yes;
-    }
-
-    fn expandAll(c: *Checker, e: *Expr) Error!void {
-        switch (e.kind) {
-            .paren => |inner| try c.expandAll(inner),
-            .param => {},
-            .name => |n| for (n.args) |a| try c.expandAll(a),
-            .record => |rec| {
-                try c.expandRecord(rec);
-                for (rec.members) |m| switch (m) {
-                    .field => |f| try c.expandAll(f.type),
-                    .spread => {},
-                };
-            },
-            .variant => |vt| {
-                try c.expandVariant(vt);
-                for (vt.alts) |a| switch (a) {
-                    .case => |cd| for (cd.args) |x| try c.expandAll(x),
-                    .spread => {},
-                };
-            },
-        }
-    }
-
-    fn checkExpandedType(c: *Checker, root_def: *const Def, root: *const Expr, at: u32) Error!void {
-        const Bind = struct { def: *const Def, args: []const *Expr, parent: ?*const @This() };
-        const Frame = struct { e: *const Expr, depth: u32, env: ?*const Bind };
-        var stack: std.ArrayList(Frame) = .empty;
-        defer stack.deinit(c.gpa);
-        var binds: std.ArrayList(*Bind) = .empty;
-        defer {
-            for (binds.items) |b| c.gpa.destroy(b);
-            binds.deinit(c.gpa);
-        }
-        var seen_rec: std.AutoHashMapUnmanaged(*const RecordType, u32) = .empty;
-        defer seen_rec.deinit(c.gpa);
-        var seen_vrt: std.AutoHashMapUnmanaged(*const VariantType, u32) = .empty;
-        defer seen_vrt.deinit(c.gpa);
-        try stack.append(c.gpa, .{ .e = root, .depth = 0, .env = null });
-        var nodes: u32 = 0;
-        while (stack.pop()) |cur| {
-            const e = cur.e.strip();
-            if (cur.depth > 256) return c.fail(.@"type-too-deep", at, "type expands deeper than 256 levels", .{});
-            switch (e.kind) {
-                .paren => unreachable,
-                .param => |p| {
-                    if (cur.env) |en| {
-                        if (p.index < en.args.len) {
-                            try stack.append(c.gpa, .{ .e = en.args[p.index], .depth = cur.depth, .env = en.parent });
-                        }
-                    }
-                },
-                .name => |n| {
-                    switch (n.ref) {
-                        .builtin => {
-                            nodes += 1;
-                            if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                            for (n.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
-                        },
-                        .def => |d| {
-                            if (d.prelude != .none) {
-                                nodes += 1;
-                                if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                                for (n.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
-                            } else if (d.params.len > 0 and n.args.len == d.params.len and binds.items.len < 512) {
-                                // Follow non-recursive generic alias wrappers (e.g. W0 (Array^100 a));
-                                // stop if `d` is already active on this chain (recursive generic).
-                                var active = d == root_def;
-                                var cur_b = cur.env;
-                                while (!active and cur_b != null) : (cur_b = cur_b.?.parent) {
-                                    if (cur_b.?.def == d) active = true;
-                                }
-                                const body = d.body.strip();
-                                if (!active and (body.kind == .name or body.kind == .param)) {
-                                    const b = try c.gpa.create(Bind);
-                                    b.* = .{ .def = d, .args = n.args, .parent = cur.env };
-                                    try binds.append(c.gpa, b);
-                                    try stack.append(c.gpa, .{ .e = body, .depth = cur.depth, .env = b });
-                                } else {
-                                    nodes += 1;
-                                    if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                                }
-                            } else {
-                                nodes += 1;
-                                if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                            }
-                        },
-                        else => {
-                            nodes += 1;
-                            if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                        },
-                    }
-                },
-                .record => |rec| {
-                    if (seen_rec.get(rec)) |prev| {
-                        if (prev >= cur.depth) continue;
-                    } else {
-                        nodes += 1;
-                        if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                    }
-                    try seen_rec.put(c.gpa, rec, cur.depth);
-                    for (rec.fields) |f| try stack.append(c.gpa, .{ .e = f.type, .depth = cur.depth + 1, .env = cur.env });
-                },
-                .variant => |vt| {
-                    if (seen_vrt.get(vt)) |prev| {
-                        if (prev >= cur.depth) continue;
-                    } else {
-                        nodes += 1;
-                        if (nodes > 65536) return c.fail(.@"type-too-deep", at, "type expands to more than 65536 nodes", .{});
-                    }
-                    try seen_vrt.put(c.gpa, vt, cur.depth);
-                    for (vt.cases) |cs| {
-                        for (cs.args) |a| try stack.append(c.gpa, .{ .e = a, .depth = cur.depth + 1, .env = cur.env });
-                    }
-                },
-            }
-        }
-    }
-
-    // ── record cases ─────────────────────────────────────────
-
-    /// Whether a case's one argument is a record type, written in place or
-    /// by name (spec §15): a parameter, `Secret R`, `Map v` or `Maybe R`
-    /// is not.
-    pub fn isRecordType(e0: *const Expr, limit: usize) bool {
-        var e = e0;
-        var steps: usize = 0;
-        while (steps <= limit) : (steps += 1) {
-            switch (e.kind) {
-                .paren => |inner| e = inner,
-                .record => return true,
-                .name => |n| switch (n.ref) {
-                    .def => |d| {
-                        if (d.prelude != .none or d.stream) return false;
-                        e = d.body;
-                    },
-                    else => return false,
-                },
-                else => return false,
-            }
-        }
-        return false;
-    }
-
-    fn classifyCases(c: *Checker, e: *Expr) void {
-        switch (e.kind) {
-            .paren => |inner| c.classifyCases(inner),
-            .param => {},
-            .name => |n| for (n.args) |a| c.classifyCases(a),
-            .record => |rec| for (rec.members) |m| switch (m) {
-                .field => |f| c.classifyCases(f.type),
-                .spread => {},
-            },
-            .variant => |vt| {
-                for (vt.cases) |*cs| {
-                    const mut: *Case = @constCast(cs);
-                    mut.form = if (cs.args.len == 0) .none else if (cs.args.len == 1 and isRecordType(cs.args[0], c.schema.defs.len + 1)) .record else .positional;
-                }
-                for (vt.alts) |a| switch (a) {
-                    .case => |cd| for (cd.args) |x| c.classifyCases(x),
-                    .spread => {},
-                };
-            },
-        }
-    }
-
-    // ── recursion ────────────────────────────────────────────
-
-    /// `unguarded-recursion` (spec §9 item 9, §14): the head of every
-    /// definition, its outermost names unfolded, must not reach the
-    /// definition itself before a record, array or payload. `Secret` and
-    /// names are no step.
-    fn defHead(c: *Checker, d: *Def) Error!Head {
-        switch (d.head) {
-            .done => return d.head_result,
-            .visiting => return c.fail(.@"unguarded-recursion", d.at, "{s} refers to itself without a record field, array element or variant payload in between", .{d.name}),
-            .unvisited => {},
-        }
-        d.head = .visiting;
-        const h = try c.exprHead(d.body);
-        d.head = .done;
-        d.head_result = h;
-        return h;
-    }
-
-    fn exprHead(c: *Checker, e: *const Expr) Error!Head {
-        switch (e.kind) {
-            .paren => |inner| return c.exprHead(inner),
-            .param => |p| return .{ .param = p.index },
-            .record, .variant => return .guarded,
-            .name => |n| switch (n.ref) {
-                .builtin => |b| return if (b == .Secret) c.exprHead(n.args[0]) else .guarded,
-                .time => return .guarded,
-                .def => |d| {
-                    if (d.prelude != .none) return .guarded;
-                    const h = try c.defHead(d);
-                    return switch (h) {
-                        .guarded => .guarded,
-                        .param => |i| c.exprHead(n.args[i]),
-                    };
-                },
-                // An unknown type in the batch runner (see `resolve`).
-                .unresolved => return .guarded,
-            },
-        }
-    }
-
-    /// Whether parameter `p` occurs in `e`.
-    fn occurs(e: *const Expr, p: u16) bool {
-        switch (e.kind) {
-            .paren => |inner| return occurs(inner, p),
-            .param => |q| return q.index == p,
-            .name => |n| {
-                for (n.args) |a| if (occurs(a, p)) return true;
-                return false;
-            },
-            .record => |rec| {
-                for (rec.members) |m| switch (m) {
-                    .field => |f| if (occurs(f.type, p)) return true,
-                    .spread => {},
-                };
-                return false;
-            },
-            .variant => |vt| {
-                for (vt.alts) |a| switch (a) {
-                    .case => |cd| for (cd.args) |x| {
-                        if (occurs(x, p)) return true;
-                    },
-                    .spread => {},
-                };
-                return false;
-            },
-        }
-    }
-
-    const Edge = struct { to: u32, expanding: bool };
-
-    fn paramEdges(c: *Checker, e: *const Expr, owner: *const Def, base: []const u32, index: *const std.AutoHashMapUnmanaged(*Def, usize), out: []std.ArrayList(Edge)) Error!void {
-        switch (e.kind) {
-            .paren => |inner| try c.paramEdges(inner, owner, base, index, out),
-            .param => {},
-            .name => |n| {
-                if (n.ref == .def and n.ref.def.prelude == .none) {
-                    const target = index.get(n.ref.def).?;
-                    for (n.args, 0..) |arg, i| {
-                        for (owner.params, 0..) |_, a| {
-                            if (!occurs(arg, @intCast(a))) continue;
-                            const s = arg.strip();
-                            const same = s.kind == .param and s.kind.param.index == a;
-                            const from = base[index.get(@constCast(owner)).?] + @as(u32, @intCast(a));
-                            try out[from].append(c.gpa, .{ .to = base[target] + @as(u32, @intCast(i)), .expanding = !same });
-                        }
-                    }
-                }
-                for (n.args) |a| try c.paramEdges(a, owner, base, index, out);
-            },
-            .record => |rec| for (rec.members) |m| switch (m) {
-                .field => |f| try c.paramEdges(f.type, owner, base, index, out),
-                .spread => {},
-            },
-            .variant => |vt| for (vt.alts) |a| switch (a) {
-                .case => |cd| for (cd.args) |x| try c.paramEdges(x, owner, base, index, out),
-                .spread => {},
-            },
-        }
-    }
-
-    /// `growing-recursion` (spec §9 item 10): an expanding edge of the
-    /// parameter graph on a cycle.
-    fn checkGrowing(c: *Checker) Error!void {
-        const defs = c.schema.defs;
-        var index: std.AutoHashMapUnmanaged(*Def, usize) = .empty;
-        defer index.deinit(c.gpa);
-        const base = try c.gpa.alloc(u32, defs.len);
-        defer c.gpa.free(base);
-        var n: u32 = 0;
-        for (defs, 0..) |d, i| {
-            try index.put(c.gpa, d, i);
-            base[i] = n;
-            n += @intCast(d.params.len);
-        }
-        if (n == 0) return;
-        const out = try c.gpa.alloc(std.ArrayList(Edge), n);
-        defer {
-            for (out) |*l| l.deinit(c.gpa);
-            c.gpa.free(out);
-        }
-        for (out) |*l| l.* = .empty;
-        for (defs) |d| if (d.params.len > 0) try c.paramEdges(d.body, d, base, &index, out);
-        // Tarjan's strongly connected components, iteratively.
-        const comp = try c.gpa.alloc(u32, n);
-        defer c.gpa.free(comp);
-        try sccs(c.gpa, out, comp);
-        for (out, 0..) |edges, from| for (edges.items) |edge| {
-            if (edge.expanding and comp[from] == comp[edge.to]) {
-                // The definition the edge starts in: the last with a node at or before it.
-                var owner: usize = 0;
-                for (defs, 0..) |d, i| {
-                    if (d.params.len > 0 and base[i] <= from) owner = i;
-                }
-                const d = defs[owner];
-                return c.fail(.@"growing-recursion", d.at, "{s}'s instances grow without bound: a parameter passes, inside a bigger type, along a cycle back to itself", .{d.name});
-            }
-        };
-    }
-
-    fn sccs(gpa: Allocator, out: []const std.ArrayList(Edge), comp: []u32) Allocator.Error!void {
-        const n = out.len;
-        const undef = std.math.maxInt(u32);
-        const idx = try gpa.alloc(u32, n);
-        defer gpa.free(idx);
-        const low = try gpa.alloc(u32, n);
-        defer gpa.free(low);
-        const on = try gpa.alloc(bool, n);
-        defer gpa.free(on);
-        @memset(idx, undef);
-        @memset(on, false);
-        var stack: std.ArrayList(u32) = .empty;
-        defer stack.deinit(gpa);
-        const Frame = struct { node: u32, next: usize };
-        var calls: std.ArrayList(Frame) = .empty;
-        defer calls.deinit(gpa);
-        var counter: u32 = 0;
-        var comps: u32 = 0;
-        for (0..n) |root| {
-            if (idx[root] != undef) continue;
-            try calls.append(gpa, .{ .node = @intCast(root), .next = 0 });
-            idx[root] = counter;
-            low[root] = counter;
-            counter += 1;
-            try stack.append(gpa, @intCast(root));
-            on[root] = true;
-            while (calls.items.len > 0) {
-                const f = &calls.items[calls.items.len - 1];
-                const u = f.node;
-                if (f.next < out[u].items.len) {
-                    const w = out[u].items[f.next].to;
-                    f.next += 1;
-                    if (idx[w] == undef) {
-                        idx[w] = counter;
-                        low[w] = counter;
-                        counter += 1;
-                        try stack.append(gpa, w);
-                        on[w] = true;
-                        try calls.append(gpa, .{ .node = w, .next = 0 });
-                    } else if (on[w]) {
-                        low[u] = @min(low[u], idx[w]);
-                    }
-                    continue;
-                }
-                if (low[u] == idx[u]) {
-                    while (true) {
-                        const w = stack.pop().?;
-                        on[w] = false;
-                        comp[w] = comps;
-                        if (w == u) break;
-                    }
-                    comps += 1;
-                }
-                _ = calls.pop();
-                if (calls.items.len > 0) {
-                    const parent = calls.items[calls.items.len - 1].node;
-                    low[parent] = @min(low[parent], low[u]);
-                }
-            }
-        }
-    }
-
-    // ── warnings ─────────────────────────────────────────────
-
-    /// `no-json-form` (spec §16.3): a record case with a field named
-    /// `_tag` or `_args`, once per case where it is written.
-    fn jsonFormWarnings(c: *Checker, e: *const Expr) Error!void {
-        switch (e.kind) {
-            .paren => |inner| try c.jsonFormWarnings(inner),
-            .param => {},
-            .name => |n| for (n.args) |a| try c.jsonFormWarnings(a),
-            .record => |rec| for (rec.members) |m| switch (m) {
-                .field => |f| try c.jsonFormWarnings(f.type),
-                .spread => {},
-            },
-            .variant => |vt| {
-                for (vt.cases) |cs| {
-                    if (cs.copied or cs.form != .record) continue;
-                    if (recordOf(cs.args[0])) |rec| {
-                        if (rec.index.contains("_tag") or rec.index.contains("_args")) try c.warn(.@"no-json-form", cs.at);
-                    }
-                }
-                for (vt.alts) |a| switch (a) {
-                    .case => |cd| for (cd.args) |x| try c.jsonFormWarnings(x),
-                    .spread => {},
-                };
-            },
-        }
-    }
-};
-
-/// The record type a record case's argument is (its names unfolded).
-pub fn recordOf(e0: *const Expr) ?*RecordType {
-    var e = e0;
-    var steps: usize = 0;
-    while (steps < 1 << 16) : (steps += 1) {
-        switch (e.kind) {
-            .paren => |inner| e = inner,
-            .record => |rec| return rec,
-            .name => |n| switch (n.ref) {
-                .def => |d| e = d.body,
-                else => return null,
-            },
-            else => return null,
-        }
-    }
-    return null;
-}
-
-fn lessWarning(_: void, a: Warning, b: Warning) bool {
-    return a.offset < b.offset;
-}
-
-/// Reads and checks a schema file. Fails with the error code of spec §17
-/// and its position (spec §8) in the diagnostic.
+/// Reads and checks a schema of one file, which can import the standard
+/// modules only (`packages.build` finds files and packages). Fails with
+/// the error code of spec §17 and its position (spec §8) in the diagnostic.
 pub fn load(gpa: Allocator, text: []const u8, options: LoadOptions) Error!*Schema {
-    if (!std.unicode.utf8ValidateSlice(text)) {
-        if (options.diagnostic) |d| {
-            d.set(.@"invalid-utf8", "invalid UTF-8", .{});
-            d.line = 0;
-            d.column = 0;
-            d.offset = 0;
-        }
-        return error.Haus;
-    }
-    const s = try gpa.create(Schema);
-    s.* = .{ .arena = .init(gpa), .text = text, .defs = &.{} };
-    errdefer s.deinit();
-    const arena = s.arena.allocator();
-    var own_budget: LoadBudget = .{};
-    const budget = options.budget orelse &own_budget;
-    var warnings: std.ArrayList(Warning) = .empty;
-
-    // The prelude's variants, as definitions of their own.
-    {
-        var pr: Reader = .{ .p = Parser.init(arena, gpa, prelude_text, .{}, null), .arena = arena, .warnings = &warnings, .gpa = gpa };
-        defer pr.p.deinit();
-        pr.file() catch unreachable;
-        const kinds = [_]Prelude{ .Bool, .Maybe, .Result };
-        for (pr.defs.items, 0..) |d, i| {
-            d.prelude = kinds[i];
-            d.id = try typeId(arena, "prelude", d.name);
-            s.prelude_defs[i] = d;
-            try s.scope.put(arena, d.name, .{ .def = d });
-        }
-        var pc: Checker = .{ .arena = arena, .gpa = gpa, .schema = s, .p = &pr.p, .warnings = &warnings };
-        for (pr.defs.items) |d| pc.resolveDef(d) catch unreachable;
-        for (pr.defs.items) |d| pc.expandAll(d.body) catch unreachable;
-        for (pr.defs.items) |d| pc.classifyCases(d.body);
-    }
-
-    const text_copy = try arena.dupe(u8, text);
-    s.text = text_copy;
-    var r: Reader = .{ .p = Parser.init(arena, gpa, text_copy, .{}, options.diagnostic), .arena = arena, .warnings = &warnings, .gpa = gpa };
-    defer r.p.deinit();
-    try r.file();
-    // The last syntax errors: names of the rule language (spec/rules.md §3.1).
-    try rulelang.check.checkNames(gpa, &r.p, r.items.items);
-
-    var c: Checker = .{ .arena = arena, .gpa = gpa, .schema = s, .p = &r.p, .warnings = &warnings, .rule_runner = options.rule_runner };
-
-    // Imports (spec §13.3).
-    const imported = &s.imported;
-    for (r.imports.items) |imp| {
-        var buf: [64]u8 = undefined;
-        if (imp.names.len == 0) return c.fail(.@"unknown-import", imp.at, "an import names at least one type", .{});
-        if (options.rule_runner) {
-            // Read for its syntax only: the names stand for any value.
-            for (imp.names) |n| {
-                if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
-                try s.scope.put(arena, n.name, .unresolved);
-            }
-            continue;
-        }
-        switch (imp.module) {
-            .std => |name| {
-                const module = try stdModule(s, gpa, name) orelse {
-                    if (std.mem.eql(u8, name, "money")) {
-                        return c.fail(.@"unknown-module", imp.module_at, "unknown module std/money: money is the package @haus-fmt/money now (import @haus-fmt/money (Money))", .{});
-                    }
-                    return c.fail(.@"unknown-module", imp.module_at, "unknown module std/{s}: the standard modules are std/time and std/uuid", .{errors.quoteText(&buf, name)});
-                };
-                // Its uses count in the schema's budget, once (spec/rules.md
-                // §7.8); it loads with a budget of its own, so the error is
-                // at the import.
-                for (official.std_modules, &budget.std_counted) |m, *counted| {
-                    if (!std.mem.eql(u8, m.name, name) or counted.*) continue;
-                    counted.* = true;
-                    if (!budget.charge(module.load_cost)) return c.fail(.@"rule-too-large", imp.module_at, "the patterns of std/{s} bring the schema's load cost above 2^24 (spec/rules.md §7.8)", .{name});
-                }
-                for (imp.names) |n| {
-                    const d = module.get(n.name) orelse {
-                        const types = try std.mem.join(arena, ", ", official.stdModule(name).?.types);
-                        return c.fail(.@"unknown-import", n.at, "std/{s} has no type {s} (it has {s})", .{ name, errors.quoteText(&buf, n.name), types });
-                    };
-                    if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
-                    // std/time's types are built in (spec §15), checked
-                    // with the rules of the module's schema.
-                    const ref: Ref = if (std.mem.eql(u8, name, official.std_time.name)) blk: {
-                        const t = try arena.create(TimeType);
-                        t.* = .{ .kind = TimeKind.fromName(d.name).?, .rule = d.lang_rule.? };
-                        break :blk .{ .time = t };
-                    } else .{ .def = d };
-                    try s.scope.put(arena, n.name, ref);
-                }
-            },
-            .package, .file => {
-                const resolver = options.resolver orelse return c.fail(.@"import-unavailable", imp.module_at, "can't import {s}: no module resolver (only std modules are found here)", .{errors.quoteText(&buf, switch (imp.module) {
-                    .package => |p| p.text,
-                    .file => |f| f,
-                    else => unreachable,
-                })});
-                const module = try resolver.resolve(resolver.context, s, imp.module, options.diagnostic);
-                for (imp.names) |n| {
-                    const d = module.get(n.name) orelse return c.fail(.@"unknown-import", n.at, "the module has no type {s}", .{errors.quoteText(&buf, n.name)});
-                    if ((try imported.fetchPut(arena, n.name, {})) != null) return c.fail(.@"duplicate-import", n.at, "{s} imported twice", .{n.name});
-                    try s.scope.put(arena, n.name, .{ .def = d });
-                }
-            },
-        }
-    }
-
-    // Definitions: unique, not the prelude's. Their ids (§13.3).
-    const module = try arena.dupe(u8, options.module);
-    s.module = module;
-    for (r.defs.items) |d| {
-        if (isPreludeName(d.name)) return c.fail(.@"redefine-prelude", d.at, "{s} is a prelude type: give your type another name", .{d.name});
-        const gop = try s.scope.getOrPut(arena, d.name);
-        if (gop.found_existing and options.rule_runner and !imported.contains(d.name)) {
-            // `rule-invalid` at its place among the rules (Appendix A).
-            d.id = try typeId(arena, module, d.name);
-            continue;
-        }
-        if (gop.found_existing) {
-            return c.fail(.@"duplicate-type", d.at, "{s} is {s}", .{ d.name, if (imported.contains(d.name)) "imported, and also defined" else "defined twice" });
-        }
-        gop.value_ptr.* = .{ .def = d };
-        d.id = try typeId(arena, module, d.name);
-        const body = d.body.strip();
-        d.stream = body.kind == .name and std.mem.eql(u8, body.kind.name.name, "Stream");
-    }
-    s.defs = r.defs.items;
-
-    for (s.defs) |d| try c.resolveDef(d);
-    try c.checkSpreadCycles();
-    for (s.defs) |d| try c.expandAll(d.body);
-    for (s.defs) |d| _ = c.defHead(d) catch |e| try c.deferError(e);
-    for (s.defs) |d| c.classifyCases(d.body);
-    c.checkGrowing() catch |e| try c.deferError(e);
-    for (s.defs) |d| try c.checkExpandedType(d, d.body, d.at);
-    for (s.defs) |d| try c.jsonFormWarnings(d.body);
-
-    // The rules (spec/rules.md §8), once the types are resolved.
-    const has_rules = for (r.items.items) |item| {
-        switch (item) {
-            .type => |d| if (d.lang_syntax != null) break true,
-            else => break true,
-        }
-    } else options.rule_runner;
-    if (has_rules) s.lang = try rulelang.check.load(arena, gpa, &r.p, r.items.items, .{ .runner = options.rule_runner, .budget = budget, .cost = &s.load_cost });
-
-    std.sort.insertion(Warning, warnings.items, {}, lessWarning);
-    s.warnings = warnings.items;
+    const b = try Build.create(gpa);
+    errdefer b.destroy();
+    const s = try b.read(text, options);
+    try b.load(&.{s});
+    s.owner = true;
     return s;
-}
-
-/// The standard module `std/<name>` for `s`, loaded from its schema once
-/// per file that imports it; null if there is no such module.
-fn stdModule(s: *Schema, gpa: Allocator, name: []const u8) Error!?*const Schema {
-    for (official.std_modules, &s.std_loaded) |m, *slot| {
-        if (!std.mem.eql(u8, m.name, name)) continue;
-        if (slot.* == null) {
-            var id_buf: [16]u8 = undefined;
-            const id = std.fmt.bufPrint(&id_buf, "std/{s}", .{m.name}) catch unreachable;
-            // The module's own text, which this binding ships: it loads.
-            slot.* = load(gpa, m.schema, .{ .module = id }) catch |e| switch (e) {
-                error.OutOfMemory => return error.OutOfMemory,
-                error.Haus => unreachable,
-            };
-        }
-        return slot.*.?;
-    }
-    return null;
 }
 
 test "the standard modules: std/time's types built in, std/uuid's a definition with its rule" {
     const gpa = std.testing.allocator;
     const s = try load(gpa, "import std/time (Date, Duration)\nimport std/uuid (Uuid)\ntype T = { on: Date, id: Uuid }", .{});
     defer s.deinit();
-    try std.testing.expectEqual(TimeKind.Duration, s.scope.get("Duration").?.time.kind);
-    const uuid = s.scope.get("Uuid").?.def;
+    try std.testing.expectEqual(TimeKind.Duration, s.lookup("Duration").?.time.kind);
+    const uuid = s.lookup("Uuid").?.def;
     try std.testing.expectEqualStrings("std/uuid#Uuid", uuid.id);
     try std.testing.expect(uuid.lang_rule != null);
     var d: Diagnostic = .{};
@@ -1935,6 +1440,15 @@ test "the standard modules: std/time's types built in, std/uuid's a definition w
     try std.testing.expectEqual(Code.@"invalid-spread", d.code);
     try std.testing.expectError(error.Haus, load(gpa, "import std/uuid (Uuid)\ntype U = Uuid\ntype V = < ...U | Other >", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"invalid-spread", d.code);
+}
+
+test "a schema text of 4 GiB is refused before it is read" {
+    if (@bitSizeOf(usize) < 64) return error.SkipZigTest;
+    // Only its first byte is there.
+    const start: [*]const u8 = "x";
+    var d: Diagnostic = .{};
+    try std.testing.expectError(error.Haus, load(std.testing.allocator, start[0 .. max_text + 1], .{ .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"file-too-large", d.code);
 }
 
 test "prelude names" {
@@ -1953,6 +1467,39 @@ test "load a schema" {
     try std.testing.expectEqual(Code.@"unguarded-recursion", d.code);
     try std.testing.expectError(error.Haus, load(gpa, "type L a = < X (L (Array a)) | E >", .{ .diagnostic = &d }));
     try std.testing.expectEqual(Code.@"growing-recursion", d.code);
+}
+
+test "a parameter in a record argument, and again after it" {
+    const gpa = std.testing.allocator;
+    const s = try load(gpa,
+        \\type L a = { v: a }
+        \\type P a b = { x: L { y: a, w: L { q: b, r: a } }, z: a, k: L b }
+        \\type Root = P Int String
+    , .{});
+    defer s.deinit();
+}
+
+test "growing recursion: an argument is expanding for each parameter it is given for" {
+    const gpa = std.testing.allocator;
+    var d: Diagnostic = .{};
+    // Through the outer application only, and through a record.
+    for ([_][]const u8{
+        "type F a = { x: a }\ntype G a = { g?: G (F a) }",
+        "type F a = { x: a }\ntype G a = { h?: H (F a) }\ntype H b = { g?: G b }",
+        "type G a = { g?: G { y: a } }",
+        "type G a b = { g?: G b (Array a) }",
+    }) |text| {
+        try std.testing.expectError(error.Haus, load(gpa, text, .{ .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"growing-recursion", d.code);
+    }
+    for ([_][]const u8{
+        "type F a = { x: a }\ntype G a = { g?: G a, f: F (F (F a)), l: F { y: a } }",
+        "type G a b = { g?: G b a }",
+        "type G a = { h?: H (Array a) }\ntype H b = { b: b }",
+    }) |text| {
+        const s = try load(gpa, text, .{ .diagnostic = &d });
+        s.deinit();
+    }
 }
 
 test "schema version directive" {

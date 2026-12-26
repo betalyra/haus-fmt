@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import io
+import os
+import queue
+import threading
 import time
+import tracemalloc
+from collections.abc import Callable, Iterable, Iterator
+from itertools import chain, repeat
 from pathlib import Path
+from typing import TypeVar
 
 import pytest
 
 import haus
 from haus import Array, Limits, Number, String, Value, Variant
+
+T = TypeVar("T")
 
 SUITE = Path(__file__).resolve().parents[2] / "test-suite"
 
@@ -122,19 +131,93 @@ def test_require_terminator_reports_a_cut_off_last_value() -> None:
     assert read("1, 2,\n// done\n", haus.StreamReader(require_terminator=True)) == [Number("1"), Number("2")]
 
 
-def test_max_value_length_bounds_memory_for_a_value_that_never_ends() -> None:
-    r = haus.StreamReader(max_value_length=100)
+def test_the_text_limit_bounds_memory_for_a_value_that_never_ends() -> None:
+    hundred = Limits(max_text_length=100)
+    r = haus.StreamReader(limits=hundred)
     with pytest.raises(haus.HausSyntaxError, match="value longer than 100"):
         r.push("[" + "1, " * 100)
     assert (
-        len(read("[" + "1," * 48 + "11],", haus.StreamReader(max_value_length=100))) == 1
+        len(read("[" + "1," * 48 + "11],", haus.StreamReader(limits=hundred))) == 1
     )  # 100 characters before the comma
+    for start, more in (
+        ("", "["),
+        ("", "x"),
+        ('"', "a"),
+        ("//", "a"),
+        ("/*", "/*"),
+        ('"""\n', 'a"'),
+        ('"', "\\"),
+        ("", " "),
+    ):
+        with pytest.raises(haus.HausSyntaxError, match="value longer than 100"):
+            next(haus.parse_stream(chain((start,), repeat(more)), limits=hundred))
+    # Values that each are within the limit: a stream of any length.
+    assert sum(1 for _ in haus.parse_stream(repeat('"a",', 1000), limits=hundred)) == 1000
+
+
+def test_a_reader_holds_little_for_each_character() -> None:
+    """Spec §7.1: at most 4 bytes for each character of the text limit, also when they arrive one by one."""
+    n = 200_000
+    r = haus.StreamReader(limits=Limits(max_text_length=n))
+    tracemalloc.start()
+    try:
+        r.push('"')
+        for _ in range(n - 2):
+            r.push("\U0001f600".encode())
+        held, _ = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert held < 4 * n * 1.3 + 100_000
+    assert r.push('",') == [String("\U0001f600" * (n - 2))]
+
+
+def test_an_error_ends_the_stream() -> None:
+    r = haus.StreamReader()
+    assert r.push("1, ?, 2,") == [Number("1")]
+    for _ in range(2):
+        with pytest.raises(haus.HausSyntaxError, match="found '\\?' at 1:4"):
+            r.push("3,")
+    with pytest.raises(haus.HausSyntaxError, match="found '\\?' at 1:4"):
+        r.finish()
+
+
+def test_values_before_a_source_that_fails_are_given() -> None:
+    """Spec §6: then the source's own error, not `stream-truncated`."""
+
+    def source() -> Iterator[bytes]:
+        yield b"1, 2, 3"
+        raise ConnectionResetError
+
+    got: list[Value] = []
+    with pytest.raises(ConnectionResetError):
+        for v in haus.parse_stream(source(), require_terminator=True):
+            got.append(v)
+    assert got == [Number("1"), Number("2")]
+
+
+@pytest.mark.parametrize("name", ["x", "Tax", "ax", "1x", "_x", "Xx", "/**/x", '"a"x', ")x"])
+def test_a_quote_after_an_x_starts_a_byte_string_unless_the_x_ends_a_word(name: str) -> None:
+    """Spec §6: in a byte string a backslash escapes nothing; `x\"\"\"` is an empty one and a quote."""
+    bytes_ = name in ("x", "/**/x", '"a"x', ")x")
+    text = name + '"\\", 2,'
+    outcomes: set[tuple[object, ...]] = set()
+    for chunks in ([text], list(text), *([text[:i], text[i:]] for i in range(1, len(text)))):
+        r = haus.StreamReader()
+        try:
+            for c in chunks:
+                r.push(c)
+            outcomes.add(("open",))
+        except haus.HausSyntaxError as e:
+            outcomes.add((e.code, e.column))
+    assert len(outcomes) == 1
+    assert (("open",) in outcomes) == (not bytes_)
 
 
 def test_limits_apply_to_each_value() -> None:
     r = haus.StreamReader(limits=Limits(max_number_length=5))
+    assert r.push(b"12345,") == [Number("12345")]
     with pytest.raises(haus.HausSyntaxError, match="number literal longer than 5"):
-        r.push(b"12345, 123456,")
+        r.push(b" 123456,")
 
 
 def test_utf8_split_across_chunks() -> None:
@@ -171,6 +254,95 @@ def test_yields_the_values_before_an_error() -> None:
     assert [next(values), next(values)] == [Number("1"), Number("2")]
     with pytest.raises(haus.HausSyntaxError, match="found ']'"):
         next(values)
+
+
+def events(chunks: Iterable[bytes]) -> list[str]:
+    """What a stream gives, in order: each value's canonical form, then the error's code and place."""
+    out: list[str] = []
+    try:
+        for v in haus.parse_stream(chunks):
+            out.append(haus.canonical(v))
+    except haus.HausSyntaxError as e:
+        out.append(f"{e.code} {e.line}:{e.column}")
+    return out
+
+
+@pytest.mark.parametrize(
+    ("data", "want"),
+    [
+        (b"1, [2 3], \xff", ["1", "missing-comma 1:7"]),
+        (b"1, 2, \xff 3 4,", ["1", "2", "invalid-utf8 1:7"]),
+        (b"1, [2 3] \xff,", ["1", "invalid-utf8 1:10"]),
+        (b"1, 2, ],", ["1", "2", "expected-value 1:7"]),
+        (b'"a,b", ,1', ['"a,b"', "expected-value 1:8"]),
+        (b"[1], T(2), #,", ["[1]", "T(2)", "expected-value 1:12"]),
+        (b'1, "\xc3', ["1", "invalid-utf8 1:5"]),
+    ],
+)
+def test_values_and_errors_come_in_order_however_the_input_is_cut(data: bytes, want: list[str]) -> None:
+    """The values before an error first, and the first item's error, not that of an item after it."""
+    assert events([data]) == want
+    assert events(data[i : i + 1] for i in range(len(data))) == want
+    for i in range(len(data)):
+        assert events([data[:i], data[i:]]) == want, f"cut at {i}"
+
+
+def test_push_returns_the_values_before_an_error_and_raises_it_next() -> None:
+    r = haus.StreamReader()
+    assert r.push(b"1, 2, [3 4], 5,") == [Number("1"), Number("2")]
+    calls: tuple[Callable[[], object], ...] = (lambda: r.push(b"6,"), r.finish)
+    for call in calls:
+        with pytest.raises(haus.HausSyntaxError) as e:
+            call()
+        assert (e.value.code, e.value.column) == ("missing-comma", 10)
+
+
+def test_values_before_a_failing_source() -> None:
+    def source() -> Iterator[bytes]:
+        yield b"1, 2,"
+        raise OSError("connection lost")
+
+    values = haus.parse_stream(source())
+    assert [next(values), next(values)] == [Number("1"), Number("2")]
+    with pytest.raises(OSError, match="connection lost"):
+        next(values)
+
+
+def within(seconds: float, f: Callable[[], T]) -> T:
+    """`f()`, on a thread that is left behind if it blocks."""
+    done: queue.Queue[T] = queue.Queue()
+    threading.Thread(target=lambda: done.put(f()), daemon=True).start()
+    return done.get(timeout=seconds)
+
+
+@pytest.mark.parametrize(("text", "sent"), [(False, b"1,"), (False, b"1,\n"), (True, b"1,\n")])
+def test_a_finished_value_does_not_wait_for_more(text: bool, sent: bytes) -> None:
+    """From a pipe whose writer then waits for an answer: `read(n)` of a buffered file would wait for `n` bytes. In
+    text mode, Python gives what has arrived by the line only."""
+    receive, send = os.pipe()
+    # The writer is closed first, so that a reader still waiting (the test fails) ends.
+    with open(receive, "r" if text else "rb") as reader, open(send, "wb", buffering=0) as writer:
+        values = haus.parse_stream(reader)
+        writer.write(sent)
+        assert within(10, lambda: next(values)) == Number("1")
+        writer.write(b"[2],\n")
+        assert within(10, lambda: next(values)) == Array((Number("2"),))
+        writer.close()
+        assert within(10, lambda: list(values)) == []
+
+
+def test_a_pipe_that_says_it_is_seekable() -> None:
+    """As on Windows, where `seekable()` is true for a pipe."""
+
+    class Pipe(io.TextIOWrapper):
+        def seekable(self) -> bool:
+            return True
+
+    receive, send = os.pipe()
+    with Pipe(open(receive, "rb")) as reader, open(send, "wb", buffering=0) as writer:
+        writer.write(b"1,\n")
+        assert within(10, lambda: next(haus.parse_stream(reader))) == Number("1")
+        writer.close()
 
 
 def test_a_slash_at_the_end_is_an_error() -> None:

@@ -26,7 +26,7 @@ extension SchemaType {
     public func decode<T: Decodable>(_ type: T.Type, from value: HausValue, limits: Limits = Limits())
         throws(HausError) -> T
     {
-        try decodeTyped(type, decode(value, limits: limits), prefix: [])
+        try decodeTyped(type, decode(value, limits: limits).held, prefix: [])
     }
 
     /// Reads haus text holding one value and decodes it as a `T`: none, or
@@ -42,7 +42,7 @@ extension SchemaType {
     public func decode<T: Decodable>(_ type: T.Type, fromJSON text: String, limits: Limits = Limits())
         throws(HausError) -> T
     {
-        try decodeTyped(type, fromJSON(text, limits: limits), prefix: [])
+        try decodeTyped(type, fromJSON(text, limits: limits).held, prefix: [])
     }
 
     /// Decodes the values of a file: each value of a `Stream` definition on
@@ -52,11 +52,11 @@ extension SchemaType {
         throws(HausError) -> [T]
     {
         let decoded = try decodeAll(values, limits: limits)
-        let state = CodingState(codecs: codecs)
+        let state = CodingState(types: types, codecs: codecs)
         var out: [T] = []
         out.reserveCapacity(decoded.count)
         for (i, v) in decoded.enumerated() {
-            out.append(try decodeTyped(type, v, prefix: isStream ? [.index(i)] : [], state: state))
+            out.append(try decodeTyped(type, v.held, prefix: isStream ? [.index(i)] : [], state: state))
         }
         return out
     }
@@ -64,21 +64,26 @@ extension SchemaType {
     /// Encodes a Swift value with the type: the value its `Encodable`
     /// conformance writes, built with the type (`nil` as `None` for a
     /// `Maybe`, a float in its one spelling), and then encoded by the schema
-    /// (spec §15), which checks it. A ``Secret`` is `cannot-encode`, at the
-    /// secret, unless `revealSecrets` is set (spec §15, "Encoding a secret").
+    /// (spec §15), which checks it. Swift values nested deeper than the depth
+    /// limit are `nesting-too-deep`, and ones longer than the text limit
+    /// written out `text-too-long`, both before all of them is visited. A
+    /// ``Secret`` is `cannot-encode`, at the secret, unless `revealSecrets` is
+    /// set (spec §15, "Encoding a secret").
     public func encode(
         _ value: some Encodable, limits: Limits = Limits(), revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
-        try encode(encodeTyped(value), limits: limits, revealSecrets: revealSecrets)
+        try encode(
+            encodeTyped(value, limits: limits, revealSecrets: revealSecrets), limits: limits,
+            revealSecrets: revealSecrets)
     }
 
     /// Writes a Swift value as haus text, encoded with the type as
     /// `encode(_:limits:revealSecrets:)` encodes it; a secret only with
-    /// ``FormatOptions/revealSecrets``.
-    public func stringify(_ value: some Encodable, _ options: FormatOptions = FormatOptions()) throws(HausError)
-        -> String
-    {
-        try Haus.stringify(encode(value, limits: options.limits, revealSecrets: options.revealSecrets), options)
+    /// `revealSecrets`.
+    public func stringify(
+        _ value: some Encodable, _ options: FormatOptions = FormatOptions(), revealSecrets: Bool = false
+    ) throws(HausError) -> String {
+        try Haus.stringify(encode(value, limits: options.limits, revealSecrets: revealSecrets), options)
     }
 
     /// Writes a Swift value as schema-based JSON (spec §16.3); a secret only
@@ -93,12 +98,15 @@ extension SchemaType {
     func decodeTyped<T: Decodable>(
         _ type: T.Type, _ decoded: HausValue, prefix: [PathStep], state: CodingState? = nil
     ) throws(HausError) -> T {
-        let decoder = SchemaDecoder(root: decoded, node, state ?? CodingState(codecs: codecs), prefix: prefix)
+        let state = state ?? CodingState(types: types, codecs: codecs)
+        let decoder = SchemaDecoder(root: decoded, node, state, prefix: prefix)
         return try catching { try decodeValue(type, decoder) }
     }
 
-    func encodeTyped(_ value: some Encodable) throws(HausError) -> HausValue {
-        let encoder = SchemaEncoder(root: node, CodingState(codecs: codecs))
+    func encodeTyped(_ value: some Encodable, limits: Limits, revealSecrets: Bool) throws(HausError) -> HausValue {
+        let state = CodingState(
+            types: types, codecs: codecs, limits: try limits.checked(), revealSecrets: revealSecrets)
+        let encoder = SchemaEncoder(root: node, state)
         return try catching(.cannotEncode) { try encodeValue(value, encoder) }
     }
 }
@@ -154,7 +162,7 @@ public protocol HausCodec: Codable {
 extension HausCodec {
     public init(from decoder: any Decoder) throws {
         let haus = decoder as? SchemaDecoder
-        if let haus { try expectCodec(Self.self, Self.hausTypeID, haus.node, haus.place) }
+        if let haus { try expectCodec(Self.self, Self.hausTypeID, haus.node, haus.state, haus.place) }
         let base = try HausBase(from: decoder)
         do {
             try self.init(hausBase: base)
@@ -165,12 +173,14 @@ extension HausCodec {
 
     public func encode(to encoder: any Encoder) throws {
         let haus = encoder as? SchemaEncoder
-        if let haus { try expectCodec(Self.self, Self.hausTypeID, haus.node, haus.place) }
+        if let haus { try expectCodec(Self.self, Self.hausTypeID, haus.node, haus.state, haus.place) }
         let base: HausBase
         do {
             base = try hausBase
         } catch {
-            throw haus?.place.fail(.cannotEncode, "\(Self.hausTypeID) can't encode the value: \(error)") ?? error
+            guard let haus else { throw error }
+            throw haus.place.fail(
+                .cannotEncode, "\(Self.hausTypeID) can't encode the value: \(haus.state.shown(error, haus.node))")
         }
         try base.encode(to: encoder)
     }
@@ -179,11 +189,12 @@ extension HausCodec {
 // ── the haus types as Swift types ───────────────────────────────
 
 /// `HausValue` decodes as the value itself: `Any`, unknown values, or any
-/// part kept as it is. Other coders read and write its canonical form.
+/// part kept as it is. A type that holds a secret is `type-mismatch`: a
+/// ``DecodedValue`` hides it. Other coders read and write its canonical form.
 extension HausValue: Codable {
     public init(from decoder: any Decoder) throws {
         if let haus = decoder as? SchemaDecoder {
-            self = haus.value
+            self = try haus.plainValue()
         } else {
             self = try parse(decoder.singleValueContainer().decode(String.self))
         }
@@ -197,6 +208,35 @@ extension HausValue: Codable {
             try container.encode(canonical(self))
         }
     }
+}
+
+/// `DecodedValue` decodes any part of a value with its type, which hides the
+/// secrets in it. It decodes only with a schema (``SchemaType``); any other
+/// `Encoder` writes the canonical form of one without a secret, and fails for
+/// one with a secret, as for a ``Secret``.
+extension DecodedValue: Codable {
+    public init(from decoder: any Decoder) throws {
+        guard let haus = decoder as? SchemaDecoder else {
+            throw DecodingError.dataCorrupted(
+                .init(codingPath: decoder.codingPath, debugDescription: "a DecodedValue is decoded with a schema"))
+        }
+        self = haus.decodedValue
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        if let haus = encoder as? SchemaEncoder { return haus.store(held) }
+        guard let value else { throw secretNotWritten(encoder) }
+        try value.encode(to: encoder)
+    }
+}
+
+/// The error for a secret that an encoder without a schema is given.
+private func secretNotWritten(_ encoder: any Encoder) -> EncodingError {
+    EncodingError.invalidValue(
+        redacted,
+        EncodingError.Context(
+            codingPath: encoder.codingPath,
+            debugDescription: "a Secret is written only with its schema (SchemaType.encode): its value is not shown"))
 }
 
 /// `HausNumber` decodes a `Decimal` (or any number) exactly. Other coders
@@ -239,15 +279,7 @@ extension Secret: Decodable where Wrapped: Decodable {
 /// it.
 extension Secret: Encodable where Wrapped: Encodable {
     public func encode(to encoder: any Encoder) throws {
-        guard encoder is SchemaEncoder else {
-            throw EncodingError.invalidValue(
-                "<redacted>",
-                EncodingError.Context(
-                    codingPath: encoder.codingPath,
-                    debugDescription:
-                        "a Secret is written only with its schema (SchemaType.encode): its value is not shown"
-                ))
-        }
+        guard encoder is SchemaEncoder else { throw secretNotWritten(encoder) }
         var container = encoder.singleValueContainer()
         try container.encode(reveal())
     }
@@ -271,31 +303,71 @@ extension Optional: OptionalCoding {
 /// is `shipped`, `URL` `url`, `HTTPError` `httpError`, `NaN` `naN`), as
 /// Swift names cases. A case named as the tag (`Shipped`) is accepted too.
 func caseName(_ tag: String) -> String {
-    let scalars = Array(tag.unicodeScalars)
-    var upper = scalars.prefix { ("A"..."Z").contains($0) }.count
-    if upper > 1 && upper < scalars.count && ("a"..."z").contains(scalars[upper]) { upper -= 1 }
-    var out = String.UnicodeScalarView()
-    out.append(contentsOf: scalars[..<upper].map { Unicode.Scalar($0.value | 0x20)! })
-    out.append(contentsOf: scalars[upper...])
-    return String(out)
+    var bytes = Array(tag.utf8)
+    var upper = bytes.prefix(while: isUpper).count
+    if upper > 1 && upper < bytes.count && isLower(bytes[upper]) { upper -= 1 }
+    for i in 0..<upper { bytes[i] |= 0x20 }
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 /// The tag of an unknown value's case name, for values with no type: the
 /// first letter in uppercase.
 func tagName(_ caseName: String) -> String {
-    guard let first = caseName.unicodeScalars.first, ("a"..."z").contains(first) else { return caseName }
-    return String(Character(Unicode.Scalar(first.value & ~0x20)!)) + caseName.dropFirst()
+    var bytes = Array(caseName.utf8)
+    guard let first = bytes.first, isLower(first) else { return caseName }
+    bytes[0] = first & ~0x20
+    return String(decoding: bytes, as: UTF8.self)
 }
 
-/// What the coders of one value share: case names, computed once each.
+/// What the coders of one value share: case names and the ids and codecs of
+/// types, worked out once each.
 final class CodingState {
     private var names: [String: String] = [:]
     private var tags: [ObjectIdentifier: [String: String]] = [:]
+    private var ids: [Int32: Set<String>] = [:]
+    private var codecsOf: [Int32: [any SchemaCodec]] = [:]
     /// The schema's codecs, by type id.
     let codecs: [String: any SchemaCodec]
 
-    init(codecs: [String: any SchemaCodec] = [:]) {
+    /// The schema's types, which the coders' nodes are of: kept as long as a coder is.
+    let types: SchemaTypes
+
+    /// The limits of an encoder.
+    let limits: Limits
+
+    /// Whether an encoder writes secrets (spec §15, "Encoding a secret").
+    let revealSecrets: Bool
+
+    init(
+        types: SchemaTypes, codecs: [String: any SchemaCodec], limits: Limits = Limits(), revealSecrets: Bool = false
+    ) {
+        self.types = types
         self.codecs = codecs
+        self.limits = limits
+        self.revealSecrets = revealSecrets
+    }
+
+    /// The ids of a type (spec §13.3): a named type's, and those of the types
+    /// it is defined as (`type A = Money`).
+    func ids(of node: SchemaNode) -> Set<String> {
+        if let known = ids[node.id] { return known }
+        let found = Set(typeIDs(node))
+        ids[node.id] = found
+        return found
+    }
+
+    /// The schema's codecs for a type, by its ids in order.
+    func codecs(for node: SchemaNode) -> [any SchemaCodec] {
+        if let known = codecsOf[node.id] { return known }
+        let found = typeIDs(node).compactMap { codecs[$0] }
+        codecsOf[node.id] = found
+        return found
+    }
+
+    /// The text of an error of the application's code about a value of the
+    /// type `node`: it may quote a secret in it, so then it isn't shown.
+    func shown(_ error: any Error, _ node: SchemaNode?) -> String {
+        node?.holdsSecret == true ? "its error is not shown, as the type holds a secret" : "\(error)"
     }
 
     /// The case name of `tag` (``caseName(_:)``).
@@ -329,12 +401,15 @@ class Place {
     let key: (any CodingKey)?
     /// The path from `$` to the root (the index of a stream's value).
     let prefix: [PathStep]
+    /// How many steps lead here from the root: the containers around it.
+    let depth: Int
 
     init(prefix: [PathStep]) {
         parent = nil
         step = nil
         key = nil
         self.prefix = prefix
+        depth = 0
     }
 
     init(_ parent: Place, _ step: PathStep?, _ key: (any CodingKey)?) {
@@ -342,6 +417,7 @@ class Place {
         self.step = step
         self.key = key
         prefix = []
+        depth = parent.depth + (step == nil ? 0 : 1)
     }
 
     var path: [PathStep] {

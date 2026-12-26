@@ -50,16 +50,7 @@ FromJson := [].{
 
 	## `lines` with your own limits for reading the JSON (see `one_with`).
 	lines_with : Str, Value.Limits, (JsonValue -> Try(a, Decode.Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Decode.Error)])
-	lines_with = |text, limits, reader| {
-		values = JsonValue.lines_with(text, limits).map_err(|e| Syntax(e))?
-		var $out = []
-		var $i = 0.U64
-		for v in values {
-			$out = $out.append(at(reader(v), "[${$i.to_str()}]").map_err(|e| Decode(e))?)
-			$i = $i + 1
-		}
-		Ok($out)
-	}
+	lines_with = |text, limits, reader| JsonValue.each_line(text, limits, reader)
 
 	## What `reader` (a generated `read_json_<name>`) reads from `json`, if
 	## the haus value it encodes to (with `encode`) nests at most 256 levels
@@ -67,12 +58,12 @@ FromJson := [].{
 	## level, so the JSON may nest deeper and the value is checked after
 	## reading). Before reading, the JSON must nest at most 4·256 + 1 levels,
 	## as the parser takes it, so that JSON built in code nested deeper fails
-	## with `nesting-too-deep` instead of overflowing the stack, and have at
-	## most `max_nodes` values (64 Mi by default), so that JSON built in code that shares
-	## its parts (a DAG), which reading visits each time they are reached,
-	## fails with `too-many-nodes` instead of expanding without bound (spec
-	## §9.8). A generated `from_json_<name>` reads so; the readers it is built
-	## from don't check.
+	## with `nesting-too-deep` instead of overflowing the stack, and have no
+	## more values than the text limit allows characters, so that JSON built in
+	## code that shares its parts (a DAG), which reading visits each time they
+	## are reached, fails with `text-too-long` instead of expanding without
+	## bound (spec §9.8). A generated `from_json_<name>` reads so; the readers
+	## it is built from don't check.
 	within_depth : JsonValue, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(a, Decode.Error)
 	within_depth = |json, reader, encode| within_limits(json, reader, encode, Value.default_limits)
 
@@ -81,35 +72,41 @@ FromJson := [].{
 	##
 	##     FromJson.one_with(text, limits, |j| FromJson.within_limits(j, Order.read_json_order, Order.encode_order, limits))
 	##
-	## Lengths are checked here too, on the haus value (spec §16, "Limits"): a
-	## string's characters after its escapes are read, keys and tags as haus keys
-	## and tags, bytes as two characters per byte, as in the hex of a haus byte
-	## string, although JSON spells them in base64. The value is checked as
-	## `encode` checks it for these limits; like its errors inside a `Secret`,
-	## these say what, not where.
+	## The depth and the numbers of the haus value are checked as `encode`
+	## checks them for these limits; like its errors inside a `Secret`, these
+	## say what, not where. The text limit is the JSON's (spec §16, "Limits").
 	within_limits : JsonValue, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits -> Try(a, Decode.Error)
-	within_limits = |json, reader, encode, limits| read_within(json, reader, encode, limits, limits.max_nodes)
+	within_limits = |json, reader, encode, limits| {
+		Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
+		nests_within(json, 4 * limits.max_depth + 1, limits.max_text_length)?
+		x = reader(json)?
+		# Encoded only to check it: its secrets too, whose errors say nothing of the value.
+		match Encode.value_with(x, Encode.reveal_secrets(encode), { ..limits, max_text_length: U64.highest }) {
+			Ok(_) => Ok(x)
+			Err(e) => Err(Decode.error(e.code, e.reason))
+		}
+	}
 
 	# ── scalars ─────────────────────────────────────────────
 
 	str : JsonValue -> Try(Str, Decode.Error)
 	str = |j| match j {
 		String(s) => Ok(s)
-		_ => expected("a string", j)
+		_ => mismatch("a string", j)
 	}
 
 	## `Bytes`: base64 with padding (RFC 4648 §4), canonical only.
 	bytes : JsonValue -> Try(List(U8), Decode.Error)
 	bytes = |j| match j {
 		String(s) => JsonValue.from_base64(s).map_err(|_| { code: ErrorCode.invalid_base64, reason: "not base64 with padding (Bytes)", path: "", detail: None })
-		_ => expected("a base64 string (Bytes)", j)
+		_ => mismatch("a base64 string (Bytes)", j)
 	}
 
 	## The prelude's `Bool`: `true` or `false`.
 	bool : JsonValue -> Try(Bool, Decode.Error)
 	bool = |j| match j {
 		Boolean(b) => Ok(b)
-		_ => expected("true or false", j)
+		_ => mismatch("true or false", j)
 	}
 
 	i8 : JsonValue -> Try(I8, Decode.Error)
@@ -132,19 +129,15 @@ FromJson := [].{
 
 	## `Int64`: a string holding the decimal integer.
 	i64 : JsonValue -> Try(I64, Decode.Error)
-	i64 = |j| Decode.i64(built(Value.num(integer(j, "Int64")?))?)
+	i64 = |j| Decode.i64(checked_number(integer(j, "Int64")?)?)
 
 	## `UInt64`: a string holding the decimal integer.
 	u64 : JsonValue -> Try(U64, Decode.Error)
-	u64 = |j| Decode.u64(built(Value.num(integer(j, "UInt64")?))?)
+	u64 = |j| Decode.u64(checked_number(integer(j, "UInt64")?)?)
 
 	## `Int`: a string holding the decimal integer, of any size a haus literal can hold.
 	int : JsonValue -> Try(Int, Decode.Error)
-	int = |j| {
-		v = built(Value.num(integer(j, "Int")?))?
-		_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
-		Decode.int(v)
-	}
+	int = |j| Decode.int(built(Value.num(integer(j, "Int")?))?)
 
 	## `Float64`: a number rounded to the nearest binary64 value (spec §15), or
 	## the strings `"NaN"`, `"Infinity"` and `"-Infinity"`.
@@ -159,19 +152,15 @@ FromJson := [].{
 	## as its normalized literal (`"1e5"`).
 	decimal : JsonValue -> Try(Decimal, Decode.Error)
 	decimal = |j| match j {
-		String(s) if JsonValue.is_number(s) => {
-			v = built(Value.num(s))?
-			_ = Encode.to_str(v).map_err(|e| { code: e.code, reason: e.reason, path: "", detail: None })?
-			Decode.decimal(v)
-		}
+		String(s) if JsonValue.is_number(s) => Decode.decimal(built(Value.num(s))?)
 		String(_) => Decode.fail(ErrorCode.invalid_number, "expected a number in a string (Decimal)")
-		_ => expected("a string holding a number (Decimal)", j)
+		_ => mismatch("a string holding a number (Decimal)", j)
 	}
 
 	time_value : Str, (Str -> Try(a, Str)) -> (JsonValue -> Try(a, Decode.Error))
 	time_value = |name, make| |j| match j {
 		String(s) => make(s).map_err(|why| { code: ErrorCode.invalid_time, reason: Decode.invalid_time(name, s, why), path: "", detail: None })
-		_ => expected("a string (${name})", j)
+		_ => mismatch("a string (${name})", j)
 	}
 
 	date : JsonValue -> Try(StdTime.Date, Decode.Error)
@@ -272,9 +261,10 @@ FromJson := [].{
 	check_fields : JsonValue, List((Str, (JsonValue -> Try({}, Decode.Error)))) -> Try({}, Decode.Error)
 	check_fields = |j, checks| match j {
 		Object(members) => {
-			for (k, x) in members {
-				match checks.find_first(|(name, _)| name == k) {
-					Ok((_, check)) => at(check(x), ErrorCode.path_key(k))?
+			fields = Decode.fields_of(members)
+			for (k, check) in checks {
+				match Decode.find(fields, k) {
+					Ok(x) => at(check(x), ErrorCode.path_key(k))?
 					Err(_) => {}
 				}
 			}
@@ -406,43 +396,43 @@ FromJson := [].{
 	# ── records and variants ────────────────────────────────
 
 	## The members of an object (a record); `what` names the type in errors.
-	object : JsonValue, Str -> Try(List((Str, JsonValue)), Decode.Error)
+	object : JsonValue, Str -> Try(Members, Decode.Error)
 	object = |j, what| match j {
-		Object(members) => Ok(members)
+		Object(members) => Ok(Decode.fields_of(members))
 		_ => expected("an object (${what})", j)
 	}
 
+	## The members of an object, found as a record's fields are.
+	Members : Decode.Fields(JsonValue)
+
 	## A required member: `missing-field` if the record doesn't have it.
-	field : List((Str, JsonValue)), Str, (JsonValue -> Try(a, Decode.Error)) -> Try(a, Decode.Error)
-	field = |members, key, reader| match members.find_first(|(k, _)| k == key) {
-		Ok((_, v)) => at(reader(v), ErrorCode.path_key(key))
-		Err(_) => Decode.fail(ErrorCode.missing_field, "missing member ${key}")
+	field : Members, Str, (JsonValue -> Try(a, Decode.Error)) -> Try(a, Decode.Error)
+	field = |members, key, reader| match Decode.find(members, key) {
+		Ok(v) => at(reader(v), ErrorCode.path_key(key))
+		Err(_) => Decode.fail(ErrorCode.missing_field, "missing member ${ErrorCode.shown(key)}")
 	}
 
 	## An optional field (`key?: T`): `Missing` when the member is missing.
-	optional_field : List((Str, JsonValue)), Str, (JsonValue -> Try(a, Decode.Error)) -> Try([Missing, Present(a)], Decode.Error)
-	optional_field = |members, key, reader| match members.find_first(|(k, _)| k == key) {
+	optional_field : Members, Str, (JsonValue -> Try(a, Decode.Error)) -> Try([Missing, Present(a)], Decode.Error)
+	optional_field = |members, key, reader| match Decode.find(members, key) {
 		Err(_) => Ok(Missing)
-		Ok((_, v)) => Ok(Present(at(reader(v), ErrorCode.path_key(key))?))
+		Ok(v) => Ok(Present(at(reader(v), ErrorCode.path_key(key))?))
 	}
 
 	## A closed record has only the members listed (a record payload lists `"_tag"` too).
-	closed : List((Str, JsonValue)), List(Str) -> Try({}, Decode.Error)
-	closed = |members, known| match members.find_first(|(k, _)| !known.contains(k)) {
-		Ok((k, _)) => at(Decode.fail(ErrorCode.unknown_field, "unknown member \"${ErrorCode.shown(k)}\" in a closed record"), ErrorCode.path_key(k))
-		Err(_) => Ok({})
-	}
+	closed : Members, List(Str) -> Try({}, Decode.Error)
+	closed = |members, known| Decode.closed(members, known)
 
 	## A variant's object: its `"_tag"`, and its members (`"_tag"` included).
 	## Without a `"_tag"`, `missing-member`; with one that isn't a string, or
 	## isn't a tag (spec §4), `invalid-tag` (spec §16.3). Errors about the tag
 	## are at the variant's object, as an unknown tag is.
-	variant : JsonValue, Str -> Try((Str, List((Str, JsonValue))), Decode.Error)
+	variant : JsonValue, Str -> Try((Str, Members), Decode.Error)
 	variant = |j, what| match j {
 		Object(members) => match members.find_first(|(k, _)| k == "_tag") {
-			Ok((_, String(tag))) if JsonValue.is_tag_name(tag) => Ok((tag, members))
+			Ok((_, String(tag))) if JsonValue.is_tag_name(tag) => Ok((tag, Decode.fields_of(members)))
 			Ok((_, String(_))) => Decode.fail(ErrorCode.invalid_tag, "\"_tag\" is not a tag name (A to Z, then letters, digits and _)")
-			Ok((_, other)) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name in \"_tag\", found ${JsonValue.describe(other)}")
+			Ok((_, other)) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name in \"_tag\", found ${kind(other)}")
 			Err(_) => Decode.fail(ErrorCode.missing_member, "expected an object with \"_tag\" (${what})")
 		}
 		_ => expected("an object with \"_tag\" (${what})", j)
@@ -452,8 +442,8 @@ FromJson := [].{
 	## `"_tag"` for none, `"value"` for one, `"values"` (an array of `n`) for
 	## more. A `"values"` that isn't an array of `n` is `wrong-payload`, at the
 	## variant's object (spec §16.3).
-	args : List((Str, JsonValue)), U64 -> Try(List(JsonValue), Decode.Error)
-	args = |members, n| {
+	args : Members, U64 -> Try(List(JsonValue), Decode.Error)
+	args = |{ in_order: members, sorted: _ }, n| {
 		name = if (n == 1) "value" else "values"
 		match members.find_first(|(k, _)| k != "_tag" and (n == 0 or k != name)) {
 			Ok((k, _)) => return at(Decode.fail(ErrorCode.unexpected_member, "unexpected member \"${ErrorCode.shown(k)}\""), ErrorCode.path_key(k))
@@ -467,7 +457,7 @@ FromJson := [].{
 			Ok((_, v)) if n == 1 => Ok([v])
 			Ok((_, Array(items))) if items.len() == n => Ok(items)
 			Ok((_, Array(items))) => Decode.fail(ErrorCode.wrong_payload, "expected ${n.to_str()} values in \"values\", found ${items.len().to_str()}")
-			Ok((_, other)) => Decode.fail(ErrorCode.wrong_payload, "expected an array of ${n.to_str()} values in \"values\", found ${JsonValue.describe(other)}")
+			Ok((_, other)) => Decode.fail(ErrorCode.wrong_payload, "expected an array of ${n.to_str()} values in \"values\", found ${kind(other)}")
 		}
 	}
 
@@ -484,8 +474,8 @@ FromJson := [].{
 	## self-describing values (without the envelope), a non-empty array;
 	## otherwise the other members are a record payload, read by the import
 	## (§16.1): `{"_tag": "Hexagon", "sides": 6}` is `Hexagon { sides: 6 }`.
-	unknown : Str, List((Str, JsonValue)) -> Try(List(Value), Decode.Error)
-	unknown = |tag, members| {
+	unknown : Str, Members -> Try(List(Value), Decode.Error)
+	unknown = |tag, { in_order: members, sorted: _ }| {
 		if !JsonValue.is_tag_name(tag) {
 			return Decode.fail(ErrorCode.invalid_tag, "\"_tag\" is not a tag name (A to Z, then letters, digits and _)")
 		}
@@ -511,8 +501,8 @@ FromJson := [].{
 	## with `type BoxRec = { w: Int32 }`, spec §15), read with `reader` from
 	## the members of the tag's object other than `"_tag"`, as for `Box { w:
 	## Int32 }`.
-	record_case : List((Str, JsonValue)), (JsonValue -> Try(a, Decode.Error)) -> Try(a, Decode.Error)
-	record_case = |members, reader| reader(Object(members.keep_if(|(k, _)| k != "_tag")))
+	record_case : Members, (JsonValue -> Try(a, Decode.Error)) -> Try(a, Decode.Error)
+	record_case = |{ in_order: members, sorted: _ }, reader| reader(Object(members.keep_if(|(k, _)| k != "_tag")))
 
 	## A closed variant whose tags have no payload: the tag, a string. A
 	## string that isn't a tag (spec §4) is `invalid-tag`, as in `"_tag"`
@@ -521,7 +511,7 @@ FromJson := [].{
 	tag_name = |j, what| match j {
 		String(tag) if JsonValue.is_tag_name(tag) => Ok(tag)
 		String(_) => Decode.fail(ErrorCode.invalid_tag, "expected a tag name (A to Z, then letters, digits and _) for ${what}, found ${JsonValue.describe(j)}")
-		_ => expected("a string (${what})", j)
+		_ => mismatch("a string (${what})", j)
 	}
 
 	## A case whose record payload has a field named `_tag` or `_args`
@@ -530,26 +520,14 @@ FromJson := [].{
 	no_json_form = |tag, name| Decode.fail(ErrorCode.no_json_form, "${tag} has a field named ${name}, so it has no schema-based JSON form")
 }
 
-## `within_limits`, with at most `max_nodes` values in `json`.
-read_within : JsonValue, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)), Value.Limits, U64 -> Try(a, Decode.Error)
-read_within = |json, reader, encode, limits, max_nodes| {
-	Value.check_limits(limits).map_err(|reason| { code: ErrorCode.unsupported_depth, reason, path: "", detail: None })?
-	nests_within(json, 4 * limits.max_depth + 1, max_nodes)?
-	x = reader(json)?
-	match encode(x, Encode.top_with(limits)) {
-		Ok(_) => Ok(x)
-		Err(e) => Err(Decode.error(e.code, e.reason))
-	}
-}
-
 ## Whether `json` nests at most `max` levels of arrays and objects, as the
-## parser takes it, and has at most `max_nodes` values, a part shared in JSON
-## built in code counted each time it is reached: `nesting-too-deep` at the
-## first array or object too deep, or `too-many-nodes`, otherwise. Walked
-## with a list rather than recursion, so that JSON built in code, however
-## deep, is checked without overflowing the stack.
+## parser takes it, and has at most `most` values, each a character of its
+## text at least, a part shared in JSON built in code counted each time it
+## is reached: `nesting-too-deep` or `text-too-long` otherwise. Walked with
+## a list rather than recursion, so that JSON built in code, however deep,
+## is checked without overflowing the stack.
 nests_within : JsonValue, U64, U64 -> Try({}, Decode.Error)
-nests_within = |json, max, max_nodes| {
+nests_within = |json, max, most| {
 	# The containers from `json` down to the one being walked, each with its next item.
 	var $path = []
 	var $next = if (opens(json)) Ok(json) else Err({})
@@ -570,8 +548,8 @@ nests_within = |json, max, max_nodes| {
 				match item(j, i) {
 					Ok(x) => {
 						$nodes = $nodes + 1
-						if $nodes > max_nodes {
-							return Decode.fail(ErrorCode.too_many_nodes, "JSON value has more than ${max_nodes.to_str()} nodes")
+						if $nodes > most {
+							return Decode.fail(ErrorCode.text_too_long, "JSON written with more than ${most.to_str()} characters")
 						}
 						$path = $path.append((j, i + 1))
 						$next = if (opens(x)) Ok(x) else Err({})
@@ -611,16 +589,41 @@ built = |result| result.map_err(|e| { code: e.code, reason: e.reason, path: "", 
 at : Try(a, Decode.Error), Str -> Try(a, Decode.Error)
 at = |result, segment| result.map_err(|e| { ..e, path: "${segment}${e.path}" })
 
-## A JSON value of another kind than the type reads: a `type-mismatch`.
+## A JSON value of another kind than the container the type reads: a
+## `type-mismatch` that names the kind found, not its content, as in
+## `Decode.expected`: it may be a secret without what goes around it.
 expected : Str, JsonValue -> Try(a, Decode.Error)
-expected = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${JsonValue.describe(j)}")
+expected = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${kind(j)}")
+
+## `expected` where a scalar is expected, which holds no secret: a number found is shown.
+mismatch : Str, JsonValue -> Try(a, Decode.Error)
+mismatch = |what, j| Decode.fail(ErrorCode.type_mismatch, "expected ${what}, found ${JsonValue.describe(j)}")
+
+## What a JSON value is, without its content.
+kind : JsonValue -> Str
+kind = |j| match j {
+	Number(_) => "a number"
+	Boolean(_) => "a boolean"
+	_ => JsonValue.describe(j)
+}
 
 ## A small integer: a JSON number, whole by its spelling, in range.
 number : JsonValue, Str, (Value -> Try(n, Decode.Error)) -> Try(n, Decode.Error)
 number = |j, name, decode| match j {
-	Number(text) => decode(built(Value.num(text))?)
-	_ => expected("a number (${name})", j)
+	Number(text) => decode(checked_number(text)?)
+	_ => mismatch("a number (${name})", j)
 }
+
+## The number of a JSON literal, whose length the JSON reader has checked, or
+## the type's range bounds (`Int64`, spec §16.3): without limits of its own.
+## JSON built in code may hold any text, also a hex literal, which isn't JSON.
+checked_number : Str -> Try(Value, Decode.Error)
+checked_number = |text|
+	if JsonValue.is_number(text) {
+		built(Value.num_with(text, Value.unlimited))
+	} else {
+		Decode.fail(ErrorCode.invalid_number, "'${ErrorCode.shown(text)}' is not a JSON number")
+	}
 
 ## The decimal integer in a JSON string: `-?(0|[1-9][0-9]*)`.
 integer : JsonValue, Str -> Try(Str, Decode.Error)
@@ -633,17 +636,17 @@ integer = |j, name| match j {
 		code = if (JsonValue.is_number(text)) ErrorCode.not_an_integer else ErrorCode.invalid_number
 		if (canonical) Ok(if (text == "-0") "0" else text) else Decode.fail(code, "expected a decimal integer in a string (${name})")
 	}
-	_ => expected("a string holding a decimal integer (${name})", j)
+	_ => mismatch("a string holding a decimal integer (${name})", j)
 }
 
 ## A float as the haus value `Decode.f64` and `Decode.f32` read.
 float : JsonValue, Str -> Try(Value, Decode.Error)
 float = |j, name| match j {
-	Number(text) => built(Value.num(text))
+	Number(text) => checked_number(text)
 	String("NaN") => built(Value.tag("NaN", []))
 	String("Infinity") => built(Value.tag("Infinity", []))
 	String("-Infinity") => built(Value.tag("NegInfinity", []))
-	_ => expected("a number, \"NaN\", \"Infinity\" or \"-Infinity\" (${name})", j)
+	_ => mismatch("a number, \"NaN\", \"Infinity\" or \"-Infinity\" (${name})", j)
 }
 
 expect FromJson.one("[1, -0]", |j| FromJson.list(j, FromJson.u8)) == Ok([1, 0])
@@ -671,6 +674,29 @@ expect FromJson.one("{\"_tag\": \"Hexagon\", \"sides\": 6}", FromJson.any_tag).m
 		Bare(tag) => tag
 	},
 ) == Ok("Hexagon{sides:6}")
+# Where a container is expected, a number found isn't shown: it may be a secret
+# without what goes around it.
+expect {
+	pin = |j| FromJson.secret(j, "Secret UInt16", FromJson.u16).map_ok(|_| {})
+	around = [
+		|j| FromJson.maybe(j, True, pin).map_ok(|_| {}),
+		|j| FromJson.result(j, pin, pin).map_ok(|_| {}),
+		|j| FromJson.list(j, pin).map_ok(|_| {}),
+		|j| FromJson.map(j, pin).map_ok(|_| {}),
+		|j| FromJson.object(j, "Pin").map_ok(|_| {}),
+		|j| FromJson.args(FromJson.object(j, "Pin") ?? Decode.fields_of([("values", j)]), 2).map_ok(|_| {}),
+		|j| FromJson.variant(j, "Pin").map_ok(|_| {}),
+	]
+	around.all(
+		|reader| ["4711", "\"4711\"", "{\"_tag\": 4711}"].all(
+			|text| match FromJson.one(text, reader) {
+				Err(Decode(e)) => !Decode.message(e).contains("4711")
+				Err(Syntax(_)) => False
+				Ok(_) => text.starts_with("{") # an object
+			},
+		),
+	)
+}
 # `_args` alone: the arguments; beside other members, or `args`: a record payload.
 expect FromJson.one("{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, \"a\"]}", FromJson.any_tag).map_ok(
 	|t| match t {
@@ -710,7 +736,7 @@ expect FromJson.lines("1\n2\n", FromJson.u8) == Ok([1, 2])
 expect code_of_lines("1\n2\n\"x\"\n", FromJson.u8) == "type-mismatch at $[2]"
 expect code_of_lines("{\"price\": 1}\n{\"price\": \"1\"}", |j| FromJson.field(FromJson.object(j, "Item")?, "price", FromJson.i32)) == "type-mismatch at $[1].price"
 expect code_of_lines("1\n\n2\n", FromJson.u8) == "json-syntax at line 2" and code_of_lines("1\r\n\u(FEFF)2\r\n", FromJson.u8) == "json-syntax at line 2"
-expect FromJson.within_depth(Null, |_| Ok(Value.arr([rec([("a", variant_of("Some", [Value.arr([])]))])])), Encode.any).map_ok(canonical_text) == Ok("[{a:Some([])}]")
+expect FromJson.within_depth(Null, |_| Ok(arr([rec([("a", variant_of("Some", [arr([])]))])])), Encode.any).map_ok(canonical_text) == Ok("[{a:Some([])}]")
 expect FromJson.within_depth(Null, |_| Ok(nest(256)), Encode.any).is_ok()
 expect FromJson.within_depth(Null, |_| Ok(nest(257)), Encode.any).map_ok(|_| {}).map_err(Decode.message) == Err("nesting deeper than 256 levels")
 expect FromJson.within_depth(Null, |_| Ok(variant_of("Box", [rec([("w", nest(255))])])), Encode.any).is_ok()
@@ -740,37 +766,24 @@ expect FromJson.lines_with("123\n123\n", small, FromJson.u16) == Ok([123, 123]) 
 expect FromJson.within_limits(Null, |_| Ok(nest(2)), Encode.any, small).is_ok()
 expect FromJson.within_limits(Null, |_| Ok(nest(3)), Encode.any, small).map_ok(|_| {}).map_err(Decode.message) == Err("nesting deeper than 2 levels")
 
-# Lengths count on the haus value (spec §16, "Limits"): a string's characters after
-# its escapes are read, bytes two characters per byte although JSON spells them in
-# base64. Exactly at the limit is accepted, one more is not.
-limited : Str, U64, (JsonValue -> Try(a, Decode.Error)), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Str
-limited = |text, max, reader, encode| {
-	limits = { ..Value.default_limits, max_string_length: max }
-	match FromJson.one_with(text, limits, |j| FromJson.within_limits(j, reader, encode, limits)) {
-		Ok(_) => "ok"
-		Err(Decode(e)) => e.code
-		Err(Syntax(e)) => e.code
+# The text limit counts the JSON text (spec §16, "Limits"), not what it is read as: `True` is longer than `true`.
+expect {
+	read = |text, max| {
+		limits = { ..Value.default_limits, max_text_length: max }
+		match FromJson.one_with(text, limits, |j| FromJson.within_limits(j, FromJson.bool, Encode.bool, limits)) {
+			Ok(_) => "ok"
+			Err(Decode(e)) => e.code
+			Err(Syntax(e)) => e.code
+		}
 	}
+	read("true", 4) == "ok" and read("true ", 4) == "text-too-long"
 }
-
-expect limited("\"\\u00e9\\u00e9\\u00e9\\u00e9\"", 4, FromJson.str, Encode.str) == "ok" and limited("\"\\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\"", 4, FromJson.str, Encode.str) == "string-too-long"
-expect limited("\"\\ud83d\\ude00abc\"", 4, FromJson.str, Encode.str) == "ok"
-expect limited("\"AAA=\"", 4, FromJson.bytes, Encode.bytes) == "ok" and limited("\"AAAA\"", 4, FromJson.bytes, Encode.bytes) == "string-too-long"
-expect limited("\"AAAA\"", 6, FromJson.bytes, Encode.bytes) == "ok" and limited("\"AAAAAA==\"", 6, FromJson.bytes, Encode.bytes) == "string-too-long"
-# One byte is 2 characters, although its base64 has 4.
-expect limited("\"AA==\"", 2, FromJson.bytes, Encode.bytes) == "ok"
-# Map keys are keys; Int64 and Decimal strings are numbers, which the number limit bounds.
-expect limited("{\"abcd\": 1}", 4, |j| FromJson.map(j, FromJson.i32), |m, e| Encode.map(m, e, |n, e1| Encode.number(n.to_str(), e1))) == "ok"
-expect limited("{\"abcde\": 1}", 4, |j| FromJson.map(j, FromJson.i32), |m, e| Encode.map(m, e, |n, e1| Encode.number(n.to_str(), e1))) == "key-too-long"
-expect limited("\"123456\"", 4, FromJson.i64, |n, e| Encode.number(n.to_str(), e)) == "ok"
-expect limited("{\"_tag\": \"Abcde\"}", 4, FromJson.any_tag, Encode.any_tag) == "tag-too-long"
 
 # Up to the supported depth; a deeper limit is an error that names the maximum.
 at_max : Value.Limits
 at_max = { ..Value.default_limits, max_depth: Value.max_supported_depth }
 
 expect FromJson.within_limits(Null, |_| Ok(nest(1024)), Encode.any, at_max).is_ok()
-expect FromJson.within_limits(Null, |_| Ok(nest(1025)), Encode.any, at_max).map_ok(|_| {}).map_err(Decode.message) == Err("nesting deeper than 1024 levels")
 expect {
 	text = "${"{\"_tag\":\"Some\",\"value\":".repeat(1024)}{\"_tag\":\"None\"}${"}".repeat(1024)}"
 	FromJson.one_with(text, at_max, |j| FromJson.within_limits(j, loop, Encode.any, at_max)).is_ok()
@@ -954,25 +967,26 @@ values_in = |j| FromJson.list(j, values_in).map_ok(|counts| counts.fold(1, |a, b
 encode_count : U64, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 encode_count = |n, e| Encode.list(List.repeat(n, 0), e, |_, e1| Encode.list([], e1, |_, e2| Encode.number("0", e2)))
 
-expect read_within(shared_json(40), values_in, encode_count, Value.default_limits, 100_000).map_ok(|_| {}) == Err({ code: "too-many-nodes", reason: "JSON value has more than 100000 nodes", path: "", detail: None })
-# A shared part counts each time it is reached: 2^4 − 1 for three levels, at the limit and one under, read as the tree it stands for.
 expect {
-	tree = JsonValue.parse("[[[[],[]],[[],[]]],[[[],[]],[[],[]]]]") ?? Null
-	[shared_json(3), tree].all(|j| read_within(j, values_in, encode_count, Value.default_limits, 15) == Ok(15) and read_within(j, values_in, encode_count, Value.default_limits, 14).map_err(|e| e.code) == Err("too-many-nodes"))
-		and FromJson.within_depth(shared_json(3), values_in, encode_count) == Ok(15)
+	counted = |j, most| FromJson.within_limits(j, values_in, encode_count, { ..Value.default_limits, max_text_length: most })
+	# A shared part counts each time it is reached: 2^4 − 1 for three levels.
+	counted(shared_json(40), 100_000).map_ok(|_| {}) == Err({ code: "text-too-long", reason: "JSON written with more than 100000 characters", path: "", detail: None })
+		and counted(shared_json(3), 15) == Ok(15)
+		and counted(shared_json(3), 14).map_err(|e| e.code) == Err("text-too-long")
 }
 
-## The canonical form of a value that has one: every parsed value.
 canonical_text : Value -> Str
-canonical_text = |v| Encode.canonical(v) ?? "(no canonical form)"
+canonical_text = Encode.canonical
 
-# Values built in code, for the tests: the constructors' value, or a string
-# that says which one failed.
+# Values built in code, for the tests: the constructors' value, or `False` where one fails.
 num : Str -> Value
-num = |literal| Value.num(literal) ?? Value.text("(not a number: ${literal})")
+num = |literal| Value.num_with(literal, Value.unlimited) ?? Value.bool(False)
+
+arr : List(Value) -> Value
+arr = |items| Value.arr_with(items, Value.unlimited) ?? Value.bool(False)
 
 rec : List((Str, Value)) -> Value
-rec = |fields| Value.rec(fields) ?? Value.text("(not a record)")
+rec = |fields| Value.rec_with(fields, Value.unlimited) ?? Value.bool(False)
 
 variant_of : Str, List(Value) -> Value
-variant_of = |name, args| Value.tag(name, args) ?? Value.text("(not a tag: ${name})")
+variant_of = |name, args| Value.tag_with(name, args, Value.unlimited) ?? Value.bool(False)

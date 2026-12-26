@@ -1,6 +1,6 @@
 use crate::json::escape;
 use std::error::Error as StdError;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::sync::Arc;
 
 pub use crate::error_codes::{ErrorCategory, ErrorCode};
@@ -210,6 +210,29 @@ impl SyntaxError {
         }
     }
 
+    /// The same error, at its place, with nothing of the text in its message,
+    /// what was found or its hint: for a text that may hold a secret where
+    /// the error is (spec §15, "Secrets").
+    ///
+    /// ```
+    /// let e = haus::parse("{ password: hunter2 }").unwrap_err().without_text();
+    /// assert_eq!(e.reason, "bare identifier (the text is not shown: it may hold a Secret)");
+    /// assert_eq!((e.code, e.column, e.found()), (haus::ErrorCode::BareIdentifier, 13, None));
+    /// ```
+    pub fn without_text(self) -> SyntaxError {
+        let reason = format!(
+            "{} (the text is not shown: it may hold a Secret)",
+            self.code.as_str().replace('-', " ").replace("utf8", "UTF-8")
+        );
+        // What was expected is of the grammar, never of the text.
+        let expected = self.expected().map(str::to_owned);
+        let e = SyntaxError { reason, details: Details::default(), ..self };
+        match expected {
+            Some(expected) => e.with_expected(expected),
+            None => e,
+        }
+    }
+
     /// The same error, in a piece of text that starts at `origin` of the whole input.
     pub(crate) fn from(self, origin: Position) -> SyntaxError {
         SyntaxError {
@@ -243,7 +266,9 @@ pub struct ErrorJson<'a> {
     pub message: &'a str,
     /// Line and column, for an error in text.
     pub position: Option<(usize, usize)>,
-    /// The place in the value (`$.items[2].price`), for an error in a value.
+    /// The place in the value (`$.items[2].price`), for an error in a value:
+    /// its keys whole ([`crate::whole_path_step`]) in the one error of a
+    /// decode or an encode, cut ([`crate::path_step`]) in the issues of a check.
     pub path: Option<&'a str>,
     pub expected: Option<&'a str>,
     pub found: Option<&'a str>,
@@ -269,9 +294,14 @@ fn json_form(e: &ErrorJson) -> String {
         if out.len() > 1 {
             out.push(',');
         }
-        escape(name, &mut out);
+        let Ok(()) = escape(name, &mut out);
         out.push(':');
-        if quoted { escape(value, &mut out) } else { out.push_str(value) }
+        match quoted {
+            true => {
+                let Ok(()) = escape(value, &mut out);
+            }
+            false => out.push_str(value),
+        }
     };
     member("code", e.code.as_str(), true);
     member("message", e.message, true);
@@ -312,10 +342,25 @@ impl Position {
 
     /// Where the input is after `text`, starting here.
     pub fn after(self, text: &str) -> Position {
-        text.chars().fold(Position { offset: self.offset + text.len(), ..self }, |p, c| match c {
-            '\n' => Position { line: p.line + 1, column: 1, ..p },
-            _ => Position { column: p.column + 1, ..p },
-        })
+        /// A text this short, as most items of a stream are, is read once
+        /// sooner than searched.
+        const SHORT: usize = 64;
+        let offset = self.offset + text.len();
+        if text.len() <= SHORT {
+            let (line, column) = text.bytes().fold((self.line, self.column), |(line, column), b| match b {
+                b'\n' => (line + 1, 1),
+                // The bytes of a character after its first count nothing.
+                b => (line, column + usize::from(b & 0xC0 != 0x80)),
+            });
+            return Position { offset, line, column };
+        }
+        match text.rfind('\n') {
+            None => Position { offset, column: self.column + text.chars().count(), ..self },
+            Some(at) => {
+                let breaks = text.as_bytes()[..=at].iter().filter(|&&b| b == b'\n').count();
+                Position { offset, line: self.line + breaks, column: 1 + text[at + 1..].chars().count() }
+            }
+        }
     }
 }
 
@@ -426,6 +471,12 @@ impl DecodeError {
         place(&self.path)
     }
 
+    /// The same with every key whole, however long, as the member `path` of
+    /// the JSON form has it (spec §17): for programs, which find the value by it.
+    pub fn whole_place(&self) -> String {
+        whole_place(&self.path)
+    }
+
     /// The JSON form of spec §17: `{ code, message, path, expected?, found?,
     /// hint, type?, docs }`. A codec's cause is no member: the message
     /// is its.
@@ -435,7 +486,7 @@ impl DecodeError {
             code: self.code,
             message: &self.reason,
             position: None,
-            path: Some(&self.place()),
+            path: Some(&self.whole_place()),
             expected: self.expected(),
             found: self.found(),
             hint: self.hint(),
@@ -444,40 +495,72 @@ impl DecodeError {
     }
 }
 
-/// `$.items[2].price`, the place of spec §15: a key that isn't an
-/// identifier as a canonical haus string (spec §12), `$.m["pt-BR"]`.
+/// `$.items[2].price`, the place of spec §15.
 pub(crate) fn place(path: &[Segment]) -> String {
-    let mut out = String::from("$");
-    for s in path {
-        match s {
-            Segment::Field(key) if is_identifier(key) => {
-                out.push('.');
-                out.push_str(key);
-            }
-            Segment::Field(key) => {
-                out.push('[');
-                crate::ser::quote(key, &mut out);
-                out.push(']');
-            }
-            Segment::Index(i) => out.push_str(&format!("[{i}]")),
-            Segment::Tag(_) => {}
-        }
+    let steps = path.iter().filter(|s| !matches!(s, Segment::Tag(_)));
+    steps.fold(String::from("$"), |mut out, s| {
+        let _ = write!(out, "{s}");
+        out
+    })
+}
+
+/// [`place`] with every key whole.
+fn whole_place(path: &[Segment]) -> String {
+    path.iter().fold(String::from("$"), |out, s| match s {
+        Segment::Field(key) => out + &whole_path_step(key),
+        Segment::Index(i) => out + &format!("[{i}]"),
+        Segment::Tag(_) => out,
+    })
+}
+
+/// [`path_step`] with the key whole, however long it is, as the member
+/// `path` of the error of a decode or an encode has it (spec §17).
+///
+/// ```
+/// assert_eq!(haus::whole_path_step(&"k".repeat(41)), format!(".{}", "k".repeat(41)));
+/// assert_eq!(haus::whole_path_step("pt-BR"), r#"["pt-BR"]"#);
+/// ```
+pub fn whole_path_step(key: &str) -> String {
+    if is_identifier(key) {
+        return format!(".{key}");
     }
-    out
+    let mut out = String::from("[");
+    let Ok(()) = crate::ser::quote(key, &mut out);
+    out + "]"
+}
+
+/// A key that a message names: `price`, `"pt-BR"`, cut as in [`path_step`].
+pub(crate) fn shown_key(key: &str) -> String {
+    match is_identifier(key) {
+        true => crate::scan::shown(key),
+        false => format!("\"{}\"", crate::scan::shown_quoted(key).0),
+    }
+}
+
+/// A key as a step of a path (spec §15): `.price` for an identifier, else
+/// as a canonical haus string (spec §12), `["pt-BR"]`. A key longer than 40
+/// characters as shown is cut, marked with `…` (§9, item 2):
+/// `["pneumonoultramicroscopicsilicovolcanoco…"]`.
+///
+/// ```
+/// assert_eq!(haus::path_step("price"), ".price");
+/// assert_eq!(haus::path_step("pt-BR"), r#"["pt-BR"]"#);
+/// assert_eq!(haus::path_step(&"k".repeat(41)), format!(r#"["{}…"]"#, "k".repeat(39)));
+/// ```
+pub fn path_step(key: &str) -> String {
+    let (quoted, cut) = crate::scan::shown_quoted(key);
+    match !cut && is_identifier(key) {
+        true => format!(".{key}"),
+        false => format!("[\"{quoted}\"]"),
+    }
 }
 
 impl fmt::Display for Segment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Segment::Field(key) if is_identifier(key) => write!(f, ".{key}"),
-            // As in `place()`: a canonical haus string (spec §12), not Rust's debug quoting.
-            Segment::Field(key) => {
-                let mut quoted = String::new();
-                crate::ser::quote(key, &mut quoted);
-                write!(f, "[{quoted}]")
-            }
+            Segment::Field(key) => f.write_str(&path_step(key)),
             Segment::Index(i) => write!(f, "[{i}]"),
-            Segment::Tag(tag) => write!(f, "({tag})"),
+            Segment::Tag(tag) => write!(f, "({})", crate::scan::shown(tag)),
         }
     }
 }
@@ -535,10 +618,10 @@ impl EncodeError {
     }
 
     /// The same error, one step further out (errors are built from the
-    /// inside out). `too-many-nodes` stays at the value given to the writer,
-    /// not a place in it (spec §17).
+    /// inside out). `text-too-long` stays at the value given to the encoder,
+    /// not a place in it (spec §15).
     pub fn within(mut self, segment: Segment) -> EncodeError {
-        if self.code != ErrorCode::TooManyNodes {
+        if self.code != ErrorCode::TextTooLong {
             self.path.insert(0, segment);
         }
         self
@@ -546,7 +629,7 @@ impl EncodeError {
 
     /// The same error, about value `i` of a stream or a file of several
     /// values: `$[i]`, followed by its place in the value. Every error
-    /// says which value, `too-many-nodes` too.
+    /// says which value, `text-too-long` too.
     pub fn item(mut self, i: usize) -> EncodeError {
         self.path.insert(0, Segment::Index(i));
         self
@@ -557,13 +640,19 @@ impl EncodeError {
         place(&self.path)
     }
 
+    /// The same with every key whole, however long, as the member `path` of
+    /// the JSON form has it (spec §17): for programs, which find the value by it.
+    pub fn whole_place(&self) -> String {
+        whole_place(&self.path)
+    }
+
     /// The JSON form of spec §17: `{ code, message, path, expected?, found?, hint, docs }`.
     pub fn to_json(&self) -> String {
         json_form(&ErrorJson {
             code: self.code,
             message: &self.reason,
             position: None,
-            path: Some(&self.place()),
+            path: Some(&self.whole_place()),
             expected: self.expected(),
             found: self.found(),
             hint: self.hint(),
@@ -591,8 +680,8 @@ impl std::error::Error for EncodeError {}
 /// number whose text isn't a number literal (`invalid-number`), a tag that
 /// isn't a tag name (`invalid-tag`), a record with a key twice
 /// (`duplicate-key`), and anything beyond the default limits of spec §7
-/// (`string-too-long`, `key-too-long`, `tag-too-long`, `number-too-long`,
-/// `exponent-too-large`, `nesting-too-deep`). Values built so are haus
+/// (`number-too-long`, `exponent-too-large`, `nesting-too-deep`,
+/// `text-too-long`). Values built so are haus
 /// values: writing them, their canonical form, hash, equality and order
 /// can't fail.
 ///

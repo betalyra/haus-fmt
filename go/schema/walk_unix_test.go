@@ -20,20 +20,12 @@ func loadSwapped(t *testing.T, swap func(at string)) error {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, text := range map[string]string{
+	writeFiles(t, dir, map[string]string{
 		"app/sub/x.schema.haus":     "type X = Int",
 		"outside/x.schema.haus":     "type X = String",
 		"outside/sub/x.schema.haus": "type X = String",
 		"app/a.schema.haus":         "import ./sub/x (X)\ntype A = X",
-	} {
-		p := filepath.Join(dir, path)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
+	})
 	walkHook = swap
 	defer func() { walkHook = func(string) {} }()
 	_, err = Load(filepath.Join(dir, "app", "a.schema.haus"))
@@ -108,4 +100,50 @@ func TestWalkByHandleReads(t *testing.T) {
 	if err := loadSwapped(t, func(string) {}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Each module of a directory is resolved once per build, however many imports
+// name it (spec §13.3, packages.files.read-once).
+func TestImportsResolveOnce(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.schema.haus": "import ./x (A)\nimport ./x (B)\nimport ./b (D)\nimport ./x (C)\ntype T = A",
+		"b.schema.haus": "import ./x (A)\ntype D = A",
+		"x.schema.haus": "type A = Int\ntype B = Int\ntype C = Int",
+	})
+	walked := map[string]int{}
+	walkHook = func(at string) { walked[filepath.Base(at)]++ }
+	defer func() { walkHook = func(string) {} }()
+	if _, err := Load(filepath.Join(dir, "a.schema.haus")); err != nil {
+		t.Fatal(err)
+	}
+	if walked["x.schema.haus"] != 1 || walked["b.schema.haus"] != 1 {
+		t.Errorf("walked %v, want each file once", walked)
+	}
+}
+
+// A directory's listing is kept for a build, but not used for another
+// directory put in its place: that one is listed itself, so a name is still
+// spelled as the directory it is opened in lists it.
+func TestWalkListsAReplacedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"a.schema.haus":       "import ./sub/x (X)\nimport ./sub/y (Y)\ntype A = X",
+		"sub/x.schema.haus":   "type X = Int",
+		"sub/y.schema.haus":   "type Y = Int",
+		"other/Y.schema.haus": "type Y = String",
+	})
+	walkHook = func(at string) {
+		if filepath.Base(at) != "x.schema.haus" {
+			return
+		}
+		for _, move := range [][2]string{{"sub", "old"}, {"other", "sub"}} {
+			if err := os.Rename(filepath.Join(dir, move[0]), filepath.Join(dir, move[1])); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	defer func() { walkHook = func(string) {} }()
+	_, err := Load(filepath.Join(dir, "a.schema.haus"))
+	wantNotFound(t, err, "no y.schema.haus in its directory")
 }

@@ -264,6 +264,170 @@ BuiltinsJson := [].{
 	to_json_key : Key, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_key = |v, e| ToJson.secret(v, "Secret String", e, ToJson.str)
 
+	## haus type `./builtins#MaybeKey`.
+	MaybeKey : [None, Some(Secret(Str))]
+
+	decode_maybe_key : Value -> Try(MaybeKey, Decode.Error)
+	decode_maybe_key = |v| Decode.within_depth(v, read_value_maybe_key)
+
+	read_value_maybe_key : Value -> Try(MaybeKey, Decode.Error)
+	read_value_maybe_key = |v| Decode.maybe(v, |x1| Decode.secret(x1, "Secret String", Decode.str))
+
+	encode_maybe_key : MaybeKey, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_maybe_key = |v, e| Encode.maybe(v, e, |x2, e2| Encode.secret(x2, "Secret String", e2, Encode.str))
+
+	from_json_maybe_key : JsonValue -> Try(MaybeKey, Decode.Error)
+	from_json_maybe_key = |j| FromJson.within_depth(j, read_json_maybe_key, encode_maybe_key)
+
+	read_json_maybe_key : JsonValue -> Try(MaybeKey, Decode.Error)
+	read_json_maybe_key = |j| FromJson.maybe(j, False, |y1| FromJson.secret(y1, "Secret String", FromJson.str))
+
+	to_json_maybe_key : MaybeKey, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_maybe_key = |v, e| ToJson.maybe(v, e, False, |y2, e2| ToJson.secret(y2, "Secret String", e2, ToJson.str))
+
+	## haus type `./builtins#Keys`.
+	Keys : List(Secret(Str))
+
+	decode_keys : Value -> Try(Keys, Decode.Error)
+	decode_keys = |v| Decode.within_depth(v, read_value_keys)
+
+	read_value_keys : Value -> Try(Keys, Decode.Error)
+	read_value_keys = |v| Decode.list(v, |x3| Decode.secret(x3, "Secret String", Decode.str))
+
+	encode_keys : Keys, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_keys = |v, e| Encode.list(v, e, |x4, e4| Encode.secret(x4, "Secret String", e4, Encode.str))
+
+	from_json_keys : JsonValue -> Try(Keys, Decode.Error)
+	from_json_keys = |j| FromJson.within_depth(j, read_json_keys, encode_keys)
+
+	read_json_keys : JsonValue -> Try(Keys, Decode.Error)
+	read_json_keys = |j| FromJson.list(j, |y3| FromJson.secret(y3, "Secret String", FromJson.str))
+
+	to_json_keys : Keys, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_keys = |v, e| ToJson.list(v, e, |y4, e4| ToJson.secret(y4, "Secret String", e4, ToJson.str))
+
+	## haus type `./builtins#KeyMap`.
+	KeyMap : List((Str, Secret(Str)))
+
+	decode_key_map : Value -> Try(KeyMap, Decode.Error)
+	decode_key_map = |v| Decode.within_depth(v, read_value_key_map)
+
+	read_value_key_map : Value -> Try(KeyMap, Decode.Error)
+	read_value_key_map = |v| Decode.map(v, |x5| Decode.secret(x5, "Secret String", Decode.str))
+
+	encode_key_map : KeyMap, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_key_map = |v, e| Encode.map(v, e, |x6, e6| Encode.secret(x6, "Secret String", e6, Encode.str))
+
+	from_json_key_map : JsonValue -> Try(KeyMap, Decode.Error)
+	from_json_key_map = |j| FromJson.within_depth(j, read_json_key_map, encode_key_map)
+
+	read_json_key_map : JsonValue -> Try(KeyMap, Decode.Error)
+	read_json_key_map = |j| FromJson.map(j, |y5| FromJson.secret(y5, "Secret String", FromJson.str))
+
+	to_json_key_map : KeyMap, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_key_map = |v, e| ToJson.map(v, e, |y6, e6| ToJson.secret(y6, "Secret String", e6, ToJson.str))
+
+	## haus type `./builtins#KeyResult`.
+	KeyResult : Try(Secret(Str), Str)
+
+	decode_key_result : Value -> Try(KeyResult, Decode.Error)
+	decode_key_result = |v| Decode.within_depth(v, read_value_key_result)
+
+	read_value_key_result : Value -> Try(KeyResult, Decode.Error)
+	read_value_key_result = |v| Decode.result(v, |x7| Decode.secret(x7, "Secret String", Decode.str), Decode.str)
+
+	encode_key_result : KeyResult, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_key_result = |v, e| Encode.result(v, e, |x8, e8| Encode.secret(x8, "Secret String", e8, Encode.str), Encode.str)
+
+	from_json_key_result : JsonValue -> Try(KeyResult, Decode.Error)
+	from_json_key_result = |j| FromJson.within_depth(j, read_json_key_result, encode_key_result)
+
+	read_json_key_result : JsonValue -> Try(KeyResult, Decode.Error)
+	read_json_key_result = |j| FromJson.result(j, |y7| FromJson.secret(y7, "Secret String", FromJson.str), FromJson.str)
+
+	to_json_key_result : KeyResult, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_key_result = |v, e| ToJson.result(v, e, |y8, e8| ToJson.secret(y8, "Secret String", e8, ToJson.str), ToJson.str)
+
+	## haus type `./builtins#Login`.
+	Login := [Token(Secret(Str)), Guest]
+
+	decode_login : Value -> Try(Login, Decode.Error)
+	decode_login = |v| Decode.within_depth(v, read_value_login)
+
+	read_value_login : Value -> Try(Login, Decode.Error)
+	read_value_login = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Token", [a0]) => Ok(Token(Decode.arg("Token", 0, a0, |x9| Decode.secret(x9, "Secret String", Decode.str))?))
+			Tag("Guest", []) => Ok(Guest)
+			Tag("Token", _) => Decode.arity("Token", 1)
+			Tag("Guest", _) => Decode.arity("Guest", 0)
+			Tag(tag, _) => Decode.unknown_tag(tag, ["Token", "Guest"])
+			_ => Decode.expected("a variant (Login)", v)
+		},
+		"Login",
+	)
+
+	encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_login = |v, e| match v {
+		Token(a0) => Encode.tagged("Token", e, |e10| Encode.secret(a0, "Secret String", e10, Encode.str))
+		Guest => Encode.tag("Guest", e)
+	}
+
+	from_json_login : JsonValue -> Try(Login, Decode.Error)
+	from_json_login = |j| FromJson.within_depth(j, read_json_login, encode_login)
+
+	read_json_login : JsonValue -> Try(Login, Decode.Error)
+	read_json_login = |j| {
+		(tag, ms) = FromJson.variant(j, "Login")?
+		Decode.around_secret(
+			match tag {
+				"Token" => match FromJson.args(ms, 1)? {
+					[a0] => Ok(Token(FromJson.arg(1, 0, a0, |y9| FromJson.secret(y9, "Secret String", FromJson.str))?))
+					_ => FromJson.arity("Token", 1)
+				}
+				"Guest" => match FromJson.args(ms, 0)? {
+					[] => Ok(Guest)
+					_ => FromJson.arity("Guest", 0)
+				}
+				_ => Decode.unknown_tag(tag, ["Token", "Guest"])
+			},
+			"Login",
+		)
+	}
+
+	to_json_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_login = |v, e| match v {
+		Token(a0) => ToJson.tagged("Token", e, |e10| ToJson.secret(a0, "Secret String", e10, ToJson.str))
+		Guest => ToJson.tag("Guest", e)
+	}
+
+	## haus type `./builtins#Session`.
+	Session : { login : Login, pin : [Missing, Present([None, Some(Secret(Int))])] }
+
+	decode_session : Value -> Try(Session, Decode.Error)
+	decode_session = |v| Decode.within_depth(v, read_value_session)
+
+	read_value_session : Value -> Try(Session, Decode.Error)
+	read_value_session = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ login: Decode.field(fs, "login", read_value_login)?, pin: Decode.optional_field(fs, "pin", |x13| Decode.maybe(x13, |x11| Decode.secret(x11, "Secret Int", Decode.int)))? })
+	}
+
+	encode_session : Session, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_session = |v, e| Encode.record(e, [("login", Encode.required(v.login, encode_login)), ("pin", Encode.optional(v.pin, |x14, e14| Encode.maybe(x14, e14, |x12, e12| Encode.secret(x12, "Secret Int", e12, Encode.int))))])
+
+	from_json_session : JsonValue -> Try(Session, Decode.Error)
+	from_json_session = |j| FromJson.within_depth(j, read_json_session, encode_session)
+
+	read_json_session : JsonValue -> Try(Session, Decode.Error)
+	read_json_session = |j| {
+		fs = FromJson.object(j, "Session")?
+		Ok({ login: FromJson.field(fs, "login", read_json_login)?, pin: FromJson.optional_field(fs, "pin", |y13| FromJson.maybe(y13, False, |y11| FromJson.secret(y11, "Secret Int", FromJson.int)))? })
+	}
+
+	to_json_session : Session, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_session = |v, e| ToJson.object(e, [("login", ToJson.required(v.login, to_json_login)), ("pin", ToJson.optional(v.pin, |y14, e14| ToJson.maybe(y14, e14, False, |y12, e12| ToJson.secret(y12, "Secret Int", e12, ToJson.int))))])
+
 	## haus type `./builtins#Config`.
 	Config : { name : Str, key : Secret(Str), pin : [Missing, Present(Secret(Int))], extra : Value }
 
@@ -274,11 +438,11 @@ BuiltinsJson := [].{
 	read_value_config = |v| {
 		fs = Decode.strict_record(v)?
 		Decode.closed(fs, ["name", "key", "pin", "extra"])?
-		Ok({ name: Decode.field(fs, "name", Decode.str)?, key: Decode.field(fs, "key", |x1| Decode.secret(x1, "Secret String", Decode.str))?, pin: Decode.optional_field(fs, "pin", |x2| Decode.secret(x2, "Secret Int", Decode.int))?, extra: Decode.field(fs, "extra", Decode.any)? })
+		Ok({ name: Decode.field(fs, "name", Decode.str)?, key: Decode.field(fs, "key", |x15| Decode.secret(x15, "Secret String", Decode.str))?, pin: Decode.optional_field(fs, "pin", |x16| Decode.secret(x16, "Secret Int", Decode.int))?, extra: Decode.field(fs, "extra", Decode.any)? })
 	}
 
 	encode_config : Config, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_config = |v, e| Encode.record(e, [("name", Encode.required(v.name, Encode.str)), ("key", Present(|e3| Encode.secret(v.key, "Secret String", e3, Encode.str))), ("pin", Encode.optional(v.pin, |x4, e4| Encode.secret(x4, "Secret Int", e4, Encode.int))), ("extra", Encode.required(v.extra, Encode.any))])
+	encode_config = |v, e| Encode.record(e, [("name", Encode.required(v.name, Encode.str)), ("key", Present(|e17| Encode.secret(v.key, "Secret String", e17, Encode.str))), ("pin", Encode.optional(v.pin, |x18, e18| Encode.secret(x18, "Secret Int", e18, Encode.int))), ("extra", Encode.required(v.extra, Encode.any))])
 
 	from_json_config : JsonValue -> Try(Config, Decode.Error)
 	from_json_config = |j| FromJson.within_depth(j, read_json_config, encode_config)
@@ -287,32 +451,32 @@ BuiltinsJson := [].{
 	read_json_config = |j| {
 		fs = FromJson.object(j, "Config")?
 		FromJson.closed(fs, ["name", "key", "pin", "extra"])?
-		Ok({ name: FromJson.field(fs, "name", FromJson.str)?, key: FromJson.field(fs, "key", |y1| FromJson.secret(y1, "Secret String", FromJson.str))?, pin: FromJson.optional_field(fs, "pin", |y2| FromJson.secret(y2, "Secret Int", FromJson.int))?, extra: FromJson.field(fs, "extra", FromJson.any)? })
+		Ok({ name: FromJson.field(fs, "name", FromJson.str)?, key: FromJson.field(fs, "key", |y15| FromJson.secret(y15, "Secret String", FromJson.str))?, pin: FromJson.optional_field(fs, "pin", |y16| FromJson.secret(y16, "Secret Int", FromJson.int))?, extra: FromJson.field(fs, "extra", FromJson.any)? })
 	}
 
 	to_json_config : Config, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_config = |v, e| ToJson.object(e, [("name", ToJson.required(v.name, ToJson.str)), ("key", Present(|e3| ToJson.secret(v.key, "Secret String", e3, ToJson.str))), ("pin", ToJson.optional(v.pin, |y4, e4| ToJson.secret(y4, "Secret Int", e4, ToJson.int))), ("extra", ToJson.required(v.extra, ToJson.any))])
+	to_json_config = |v, e| ToJson.object(e, [("name", ToJson.required(v.name, ToJson.str)), ("key", Present(|e17| ToJson.secret(v.key, "Secret String", e17, ToJson.str))), ("pin", ToJson.optional(v.pin, |y18, e18| ToJson.secret(y18, "Secret Int", e18, ToJson.int))), ("extra", ToJson.required(v.extra, ToJson.any))])
 
 	## haus type `./builtins#Vault`.
-	Vault : List((Str, Secret({ id : Int })))
+	Vault : List((Str, Secret(VaultItem)))
 
 	decode_vault : Value -> Try(Vault, Decode.Error)
 	decode_vault = |v| Decode.within_depth(v, read_value_vault)
 
 	read_value_vault : Value -> Try(Vault, Decode.Error)
-	read_value_vault = |v| Decode.map(v, |x5| Decode.secret(x5, "Secret { … }", decode_vault_item))
+	read_value_vault = |v| Decode.map(v, |x19| Decode.secret(x19, "Secret { … }", decode_vault_item))
 
 	encode_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_vault = |v, e| Encode.map(v, e, |x6, e6| Encode.secret(x6, "Secret { … }", e6, encode_vault_item))
+	encode_vault = |v, e| Encode.map(v, e, |x20, e20| Encode.secret(x20, "Secret { … }", e20, encode_vault_item))
 
 	from_json_vault : JsonValue -> Try(Vault, Decode.Error)
 	from_json_vault = |j| FromJson.within_depth(j, read_json_vault, encode_vault)
 
 	read_json_vault : JsonValue -> Try(Vault, Decode.Error)
-	read_json_vault = |j| FromJson.map(j, |y5| FromJson.secret(y5, "Secret { … }", from_json_vault_item))
+	read_json_vault = |j| FromJson.map(j, |y19| FromJson.secret(y19, "Secret { … }", from_json_vault_item))
 
 	to_json_vault : Vault, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_vault = |v, e| ToJson.map(v, e, |y6, e6| ToJson.secret(y6, "Secret { … }", e6, to_json_vault_item))
+	to_json_vault = |v, e| ToJson.map(v, e, |y20, e20| ToJson.secret(y20, "Secret { … }", e20, to_json_vault_item))
 
 	## haus type `./builtins#Id`.
 	Id : StdUuid.Uuid
@@ -356,22 +520,25 @@ BuiltinsJson := [].{
 	to_json_secret_id : SecretId, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_secret_id = |v, e| ToJson.secret(v, "Secret Uuid", e, StdUuid.to_json_uuid)
 
-	decode_vault_item : Value -> Try({ id : Int }, Decode.Error)
+	## `VaultItem`, inline in Vault.
+	VaultItem : { id : Int }
+
+	decode_vault_item : Value -> Try(VaultItem, Decode.Error)
 	decode_vault_item = |v| {
 		fs = Decode.strict_record(v)?
 		Ok({ id: Decode.field(fs, "id", Decode.int)? })
 	}
 
-	encode_vault_item : { id : Int }, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_vault_item : VaultItem, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_vault_item = |v, e| Encode.record(e, [("id", Encode.required(v.id, Encode.int))])
 
-	from_json_vault_item : JsonValue -> Try({ id : Int }, Decode.Error)
+	from_json_vault_item : JsonValue -> Try(VaultItem, Decode.Error)
 	from_json_vault_item = |j| {
 		fs = FromJson.object(j, "VaultItem")?
 		Ok({ id: FromJson.field(fs, "id", FromJson.int)? })
 	}
 
-	to_json_vault_item : { id : Int }, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_vault_item : VaultItem, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_vault_item = |v, e| ToJson.object(e, [("id", ToJson.required(v.id, ToJson.int))])
 
 }

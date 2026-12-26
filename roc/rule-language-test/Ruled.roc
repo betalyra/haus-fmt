@@ -19,22 +19,19 @@ Ruled := [].{
 	decode_pos = |v| Decode.within_depth(v, read_value_pos)
 
 	read_value_pos : Value -> Try(Pos, Decode.Error)
-	read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, "./ruled#Pos", rule_pos, encode_shape_pos)
+	read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, "./ruled#Pos", rule_pos, 1, encode_shape_pos)
 
 	encode_pos : Pos, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), "./ruled#Pos", rule_pos)
+	encode_pos = |v, e| Encode.ruled(e, encode_shape_pos(v, e), "./ruled#Pos", rule_pos)
 
 	from_json_pos : JsonValue -> Try(Pos, Decode.Error)
 	from_json_pos = |j| FromJson.within_depth(j, read_json_pos, encode_pos)
 
 	read_json_pos : JsonValue -> Try(Pos, Decode.Error)
-	read_json_pos = |j| Decode.ruled(read_json_shape_pos(j)?, "./ruled#Pos", rule_pos, encode_shape_pos)
+	read_json_pos = |j| Decode.ruled(read_json_shape_pos(j)?, "./ruled#Pos", rule_pos, 1, encode_shape_pos)
 
 	to_json_pos : Pos, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_pos = |v, e| {
-		_ = encode_pos(v, e)?
-		to_json_shape_pos(v, e)
-	}
+	to_json_pos = |v, e| ToJson.ruled(to_json_shape_pos(v, e), v, "./ruled#Pos", rule_pos, 1, encode_shape_pos)
 
 	## The shape of `Pos` alone, without its rule: what `read_value_pos` decodes before it checks the rule.
 	read_shape_pos : Value -> Try(Pos, Decode.Error)
@@ -68,8 +65,8 @@ Ruled := [].{
 		Pos(a0) => ToJson.tagged("Pos", e, |e1| ToJson.i32(a0, e1))
 	}
 
-	## The rule of `./ruled#Pos` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_pos : Value -> Try({}, Str)
+	## The rule of `./ruled#Pos` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_pos : Value -> Try({}, Rules.Failure)
 	rule_pos = |v| Rules.check(rules, 0, v)
 
 	## A code of three capital letters, with no payload.
@@ -81,22 +78,19 @@ Ruled := [].{
 	decode_code = |v| Decode.within_depth(v, read_value_code)
 
 	read_value_code : Value -> Try(Code, Decode.Error)
-	read_value_code = |v| Decode.ruled(read_shape_code(v)?, "./ruled#Code", rule_code, encode_shape_code)
+	read_value_code = |v| Decode.ruled(read_shape_code(v)?, "./ruled#Code", rule_code, 1, encode_shape_code)
 
 	encode_code : Code, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_code = |v, e| Encode.ruled(encode_shape_code(v, e), "./ruled#Code", rule_code)
+	encode_code = |v, e| Encode.ruled(e, encode_shape_code(v, e), "./ruled#Code", rule_code)
 
 	from_json_code : JsonValue -> Try(Code, Decode.Error)
 	from_json_code = |j| FromJson.within_depth(j, read_json_code, encode_code)
 
 	read_json_code : JsonValue -> Try(Code, Decode.Error)
-	read_json_code = |j| Decode.ruled(read_json_shape_code(j)?, "./ruled#Code", rule_code, encode_shape_code)
+	read_json_code = |j| Decode.ruled(read_json_shape_code(j)?, "./ruled#Code", rule_code, 1, encode_shape_code)
 
 	to_json_code : Code, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_code = |v, e| {
-		_ = encode_code(v, e)?
-		to_json_shape_code(v, e)
-	}
+	to_json_code = |v, e| ToJson.ruled(to_json_shape_code(v, e), v, "./ruled#Code", rule_code, 1, encode_shape_code)
 
 	## The shape of `Code` alone, without its rule: what `read_value_code` decodes before it checks the rule.
 	read_shape_code : Value -> Try(Code, Decode.Error)
@@ -112,8 +106,8 @@ Ruled := [].{
 	to_json_shape_code : Code, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
 	to_json_shape_code = |v, e| ToJson.any_tag(v, e)
 
-	## The rule of `./ruled#Code` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_code : Value -> Try({}, Str)
+	## The rule of `./ruled#Code` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_code : Value -> Try({}, Rules.Failure)
 	rule_code = |v| Rules.check(rules, 1, v)
 
 	## A Float32 is checked as the float its literal rounds to: 16777217 is 2^24.
@@ -125,22 +119,19 @@ Ruled := [].{
 	decode_small = |v| Decode.within_depth(v, read_value_small)
 
 	read_value_small : Value -> Try(Small, Decode.Error)
-	read_value_small = |v| Decode.ruled(read_shape_small(v)?, "./ruled#Small", rule_small, encode_shape_small)
+	read_value_small = |v| Decode.ruled(read_shape_small(v)?, "./ruled#Small", rule_small, 1, encode_shape_small)
 
 	encode_small : Small, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_small = |v, e| Encode.ruled(encode_shape_small(v, e), "./ruled#Small", rule_small)
+	encode_small = |v, e| Encode.ruled(e, encode_shape_small(v, e), "./ruled#Small", rule_small)
 
 	from_json_small : JsonValue -> Try(Small, Decode.Error)
 	from_json_small = |j| FromJson.within_depth(j, read_json_small, encode_small)
 
 	read_json_small : JsonValue -> Try(Small, Decode.Error)
-	read_json_small = |j| Decode.ruled(read_json_shape_small(j)?, "./ruled#Small", rule_small, encode_shape_small)
+	read_json_small = |j| Decode.ruled(read_json_shape_small(j)?, "./ruled#Small", rule_small, 1, encode_shape_small)
 
 	to_json_small : Small, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_small = |v, e| {
-		_ = encode_small(v, e)?
-		to_json_shape_small(v, e)
-	}
+	to_json_small = |v, e| ToJson.ruled(to_json_shape_small(v, e), v, "./ruled#Small", rule_small, 1, encode_shape_small)
 
 	## The shape of `Small` alone, without its rule: what `read_value_small` decodes before it checks the rule.
 	read_shape_small : Value -> Try(Small, Decode.Error)
@@ -174,8 +165,8 @@ Ruled := [].{
 		Small(a0) => ToJson.tagged("Small", e, |e2| ToJson.f32(a0, e2))
 	}
 
-	## The rule of `./ruled#Small` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_small : Value -> Try({}, Str)
+	## The rule of `./ruled#Small` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_small : Value -> Try({}, Rules.Failure)
 	rule_small = |v| Rules.check(rules, 2, v)
 
 	## haus type `./ruled#Item`.
@@ -185,22 +176,19 @@ Ruled := [].{
 	decode_item = |v| Decode.within_depth(v, read_value_item)
 
 	read_value_item : Value -> Try(Item, Decode.Error)
-	read_value_item = |v| Decode.ruled(read_shape_item(v)?, "./ruled#Item", rule_item, encode_shape_item)
+	read_value_item = |v| Decode.ruled(read_shape_item(v)?, "./ruled#Item", rule_item, 1, encode_shape_item)
 
 	encode_item : Item, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_item = |v, e| Encode.ruled(encode_shape_item(v, e), "./ruled#Item", rule_item)
+	encode_item = |v, e| Encode.ruled(e, encode_shape_item(v, e), "./ruled#Item", rule_item)
 
 	from_json_item : JsonValue -> Try(Item, Decode.Error)
 	from_json_item = |j| FromJson.within_depth(j, read_json_item, encode_item)
 
 	read_json_item : JsonValue -> Try(Item, Decode.Error)
-	read_json_item = |j| Decode.ruled(read_json_shape_item(j)?, "./ruled#Item", rule_item, encode_shape_item)
+	read_json_item = |j| Decode.ruled(read_json_shape_item(j)?, "./ruled#Item", rule_item, 1, encode_shape_item)
 
 	to_json_item : Item, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_item = |v, e| {
-		_ = encode_item(v, e)?
-		to_json_shape_item(v, e)
-	}
+	to_json_item = |v, e| ToJson.ruled(to_json_shape_item(v, e), v, "./ruled#Item", rule_item, 1, encode_shape_item)
 
 	## The shape of `Item` alone, without its rule: what `read_value_item` decodes before it checks the rule.
 	read_shape_item : Value -> Try(Item, Decode.Error)
@@ -242,9 +230,231 @@ Ruled := [].{
 		Gift => ToJson.tag("Gift", e)
 	}
 
-	## The rule of `./ruled#Item` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the message of the first failure.
-	rule_item : Value -> Try({}, Str)
+	## The rule of `./ruled#Item` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_item : Value -> Try({}, Rules.Failure)
 	rule_item = |v| Rules.check(rules, 3, v)
+
+	## A rule on a value that holds a secret.
+	##
+	## haus type `./ruled#Login`.
+	Login := [Login(Str, Secret(Str))]
+
+	decode_login : Value -> Try(Login, Decode.Error)
+	decode_login = |v| Decode.within_depth(v, read_value_login)
+
+	read_value_login : Value -> Try(Login, Decode.Error)
+	read_value_login = |v| Decode.ruled(read_shape_login(v)?, "./ruled#Login", rule_login, 1, encode_shape_login)
+
+	encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_login = |v, e| Encode.ruled(e, encode_shape_login(v, e), "./ruled#Login", rule_login)
+
+	from_json_login : JsonValue -> Try(Login, Decode.Error)
+	from_json_login = |j| FromJson.within_depth(j, read_json_login, encode_login)
+
+	read_json_login : JsonValue -> Try(Login, Decode.Error)
+	read_json_login = |j| Decode.ruled(read_json_shape_login(j)?, "./ruled#Login", rule_login, 1, encode_shape_login)
+
+	to_json_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_login = |v, e| ToJson.ruled(to_json_shape_login(v, e), v, "./ruled#Login", rule_login, 1, encode_shape_login)
+
+	## The shape of `Login` alone, without its rule: what `read_value_login` decodes before it checks the rule.
+	read_shape_login : Value -> Try(Login, Decode.Error)
+	read_shape_login = |v| Decode.around_secret(
+		match v.view() {
+			Tag("Login", [a0, a1]) => Ok(Login(Decode.arg("Login", 0, a0, Decode.str)?, Decode.arg("Login", 1, a1, |x5| Decode.secret(x5, "Secret String", Decode.str))?))
+			Tag("Login", _) => Decode.arity("Login", 2)
+			Tag(tag, _) => Decode.unknown_tag(tag, ["Login"])
+			_ => Decode.expected("a variant (Login)", v)
+		},
+		"Login",
+	)
+
+	## `encode_login` without the rule: the value whose shape the rule checks.
+	encode_shape_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_login = |v, e| match v {
+		Login(a0, a1) => Encode.tagged_args("Login", e, [|e6| Encode.str(a0, e6), |e7| Encode.secret(a1, "Secret String", e7, Encode.str)])
+	}
+
+	read_json_shape_login : JsonValue -> Try(Login, Decode.Error)
+	read_json_shape_login = |j| {
+		(tag, ms) = FromJson.variant(j, "Login")?
+		Decode.around_secret(
+			match tag {
+				"Login" => match FromJson.args(ms, 2)? {
+					[a0, a1] => Ok(Login(FromJson.arg(2, 0, a0, FromJson.str)?, FromJson.arg(2, 1, a1, |y5| FromJson.secret(y5, "Secret String", FromJson.str))?))
+					_ => FromJson.arity("Login", 2)
+				}
+				_ => Decode.unknown_tag(tag, ["Login"])
+			},
+			"Login",
+		)
+	}
+
+	to_json_shape_login : Login, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_shape_login = |v, e| match v {
+		Login(a0, a1) => ToJson.tagged_args("Login", e, [|e6| ToJson.str(a0, e6), |e7| ToJson.secret(a1, "Secret String", e7, ToJson.str)])
+	}
+
+	## The rule of `./ruled#Login` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_login : Value -> Try({}, Rules.Failure)
+	rule_login = |v| Rules.check(rules, 4, v)
+
+	## A rule that measures an array and a map, and reads inside its last argument.
+	##
+	## haus type `./ruled#Part`.
+	Part := [Part(Str, Pos)]
+
+	decode_part : Value -> Try(Part, Decode.Error)
+	decode_part = |v| Decode.within_depth(v, read_value_part)
+
+	read_value_part : Value -> Try(Part, Decode.Error)
+	read_value_part = |v| match v.view() {
+		Tag("Part", [a0, a1]) => Ok(Part(Decode.arg("Part", 0, a0, Decode.str)?, Decode.arg("Part", 1, a1, read_value_pos)?))
+		Tag("Part", _) => Decode.arity("Part", 2)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Part"])
+		_ => Decode.expected("a variant (Part)", v)
+	}
+
+	encode_part : Part, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_part = |v, e| match v {
+		Part(a0, a1) => Encode.tagged_args("Part", e, [|e8| Encode.str(a0, e8), |e9| encode_pos(a1, e9)])
+	}
+
+	from_json_part : JsonValue -> Try(Part, Decode.Error)
+	from_json_part = |j| FromJson.within_depth(j, read_json_part, encode_part)
+
+	read_json_part : JsonValue -> Try(Part, Decode.Error)
+	read_json_part = |j| {
+		(tag, ms) = FromJson.variant(j, "Part")?
+		match tag {
+			"Part" => match FromJson.args(ms, 2)? {
+				[a0, a1] => Ok(Part(FromJson.arg(2, 0, a0, FromJson.str)?, FromJson.arg(2, 1, a1, read_json_pos)?))
+				_ => FromJson.arity("Part", 2)
+			}
+			_ => Decode.unknown_tag(tag, ["Part"])
+		}
+	}
+
+	to_json_part : Part, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_part = |v, e| match v {
+		Part(a0, a1) => ToJson.tagged_args("Part", e, [|e8| ToJson.str(a0, e8), |e9| to_json_pos(a1, e9)])
+	}
+
+	## haus type `./ruled#Crate`.
+	Crate := [Crate(List(Item), List((Str, Pos)), Part)]
+
+	decode_crate : Value -> Try(Crate, Decode.Error)
+	decode_crate = |v| Decode.within_depth(v, read_value_crate)
+
+	read_value_crate : Value -> Try(Crate, Decode.Error)
+	read_value_crate = |v| Decode.ruled(read_shape_crate(v)?, "./ruled#Crate", rule_crate, 3, encode_shape_crate)
+
+	encode_crate : Crate, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_crate = |v, e| Encode.ruled(e, encode_shape_crate(v, e), "./ruled#Crate", rule_crate)
+
+	from_json_crate : JsonValue -> Try(Crate, Decode.Error)
+	from_json_crate = |j| FromJson.within_depth(j, read_json_crate, encode_crate)
+
+	read_json_crate : JsonValue -> Try(Crate, Decode.Error)
+	read_json_crate = |j| Decode.ruled(read_json_shape_crate(j)?, "./ruled#Crate", rule_crate, 3, encode_shape_crate)
+
+	to_json_crate : Crate, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_crate = |v, e| ToJson.ruled(to_json_shape_crate(v, e), v, "./ruled#Crate", rule_crate, 3, encode_shape_crate)
+
+	## The shape of `Crate` alone, without its rule: what `read_value_crate` decodes before it checks the rule.
+	read_shape_crate : Value -> Try(Crate, Decode.Error)
+	read_shape_crate = |v| match v.view() {
+		Tag("Crate", [a0, a1, a2]) => Ok(Crate(Decode.arg("Crate", 0, a0, |x10| Decode.list(x10, read_value_item))?, Decode.arg("Crate", 1, a1, |x11| Decode.map(x11, read_value_pos))?, Decode.arg("Crate", 2, a2, read_value_part)?))
+		Tag("Crate", _) => Decode.arity("Crate", 3)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Crate"])
+		_ => Decode.expected("a variant (Crate)", v)
+	}
+
+	## `encode_crate` without the rule: the value whose shape the rule checks.
+	encode_shape_crate : Crate, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_crate = |v, e| match v {
+		Crate(a0, a1, a2) => Encode.tagged_args("Crate", e, [|e12| Encode.list(a0, e12, encode_item), |e13| Encode.map(a1, e13, encode_pos), |e14| encode_part(a2, e14)])
+	}
+
+	read_json_shape_crate : JsonValue -> Try(Crate, Decode.Error)
+	read_json_shape_crate = |j| {
+		(tag, ms) = FromJson.variant(j, "Crate")?
+		match tag {
+			"Crate" => match FromJson.args(ms, 3)? {
+				[a0, a1, a2] => Ok(Crate(FromJson.arg(3, 0, a0, |y10| FromJson.list(y10, read_json_item))?, FromJson.arg(3, 1, a1, |y11| FromJson.map(y11, read_json_pos))?, FromJson.arg(3, 2, a2, read_json_part)?))
+				_ => FromJson.arity("Crate", 3)
+			}
+			_ => Decode.unknown_tag(tag, ["Crate"])
+		}
+	}
+
+	to_json_shape_crate : Crate, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_shape_crate = |v, e| match v {
+		Crate(a0, a1, a2) => ToJson.tagged_args("Crate", e, [|e12| ToJson.list(a0, e12, to_json_item), |e13| ToJson.map(a1, e13, to_json_pos), |e14| to_json_part(a2, e14)])
+	}
+
+	## The rule of `./ruled#Crate` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_crate : Value -> Try({}, Rules.Failure)
+	rule_crate = |v| Rules.check(rules, 5, v)
+
+	## A type with a rule inside itself.
+	##
+	## haus type `./ruled#Tree`.
+	Tree := [Tree(I32, List(Tree))]
+
+	decode_tree : Value -> Try(Tree, Decode.Error)
+	decode_tree = |v| Decode.within_depth(v, read_value_tree)
+
+	read_value_tree : Value -> Try(Tree, Decode.Error)
+	read_value_tree = |v| Decode.ruled(read_shape_tree(v)?, "./ruled#Tree", rule_tree, 1, encode_shape_tree)
+
+	encode_tree : Tree, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_tree = |v, e| Encode.ruled(e, encode_shape_tree(v, e), "./ruled#Tree", rule_tree)
+
+	from_json_tree : JsonValue -> Try(Tree, Decode.Error)
+	from_json_tree = |j| FromJson.within_depth(j, read_json_tree, encode_tree)
+
+	read_json_tree : JsonValue -> Try(Tree, Decode.Error)
+	read_json_tree = |j| Decode.ruled(read_json_shape_tree(j)?, "./ruled#Tree", rule_tree, 1, encode_shape_tree)
+
+	to_json_tree : Tree, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_tree = |v, e| ToJson.ruled(to_json_shape_tree(v, e), v, "./ruled#Tree", rule_tree, 1, encode_shape_tree)
+
+	## The shape of `Tree` alone, without its rule: what `read_value_tree` decodes before it checks the rule.
+	read_shape_tree : Value -> Try(Tree, Decode.Error)
+	read_shape_tree = |v| match v.view() {
+		Tag("Tree", [a0, a1]) => Ok(Tree(Decode.arg("Tree", 0, a0, Decode.i32)?, Decode.arg("Tree", 1, a1, |x15| Decode.list(x15, read_value_tree))?))
+		Tag("Tree", _) => Decode.arity("Tree", 2)
+		Tag(tag, _) => Decode.unknown_tag(tag, ["Tree"])
+		_ => Decode.expected("a variant (Tree)", v)
+	}
+
+	## `encode_tree` without the rule: the value whose shape the rule checks.
+	encode_shape_tree : Tree, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_shape_tree = |v, e| match v {
+		Tree(a0, a1) => Encode.tagged_args("Tree", e, [|e16| Encode.number(a0.to_str(), e16), |e17| Encode.list(a1, e17, encode_tree)])
+	}
+
+	read_json_shape_tree : JsonValue -> Try(Tree, Decode.Error)
+	read_json_shape_tree = |j| {
+		(tag, ms) = FromJson.variant(j, "Tree")?
+		match tag {
+			"Tree" => match FromJson.args(ms, 2)? {
+				[a0, a1] => Ok(Tree(FromJson.arg(2, 0, a0, FromJson.i32)?, FromJson.arg(2, 1, a1, |y15| FromJson.list(y15, read_json_tree))?))
+				_ => FromJson.arity("Tree", 2)
+			}
+			_ => Decode.unknown_tag(tag, ["Tree"])
+		}
+	}
+
+	to_json_shape_tree : Tree, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_shape_tree = |v, e| match v {
+		Tree(a0, a1) => ToJson.tagged_args("Tree", e, [|e16| ToJson.i32(a0, e16), |e17| ToJson.list(a1, e17, to_json_tree)])
+	}
+
+	## The rule of `./ruled#Tree` (spec/rules.md), on the value its shape decoded: `Ok({})`, or the first failure.
+	rule_tree : Value -> Try({}, Rules.Failure)
+	rule_tree = |v| Rules.check(rules, 6, v)
 
 	## haus type `./ruled#Count`.
 	Count : Pos
@@ -276,11 +486,11 @@ Ruled := [].{
 	read_value_order : Value -> Try(Order, Decode.Error)
 	read_value_order = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ items: Decode.field(fs, "items", |x5| Decode.list(x5, read_value_item))?, code: Decode.field(fs, "code", read_value_code)?, total: Decode.field(fs, "total", read_value_count)?, pin: Decode.optional_field(fs, "pin", |x6| Decode.secret(x6, "Secret Pos", read_value_pos))? })
+		Ok({ items: Decode.field(fs, "items", |x18| Decode.list(x18, read_value_item))?, code: Decode.field(fs, "code", read_value_code)?, total: Decode.field(fs, "total", read_value_pos)?, pin: Decode.optional_field(fs, "pin", |x19| Decode.secret(x19, "Secret Pos", read_value_pos))? })
 	}
 
 	encode_order : Order, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_order = |v, e| Encode.record(e, [("items", Present(|e7| Encode.list(v.items, e7, encode_item))), ("code", Encode.required(v.code, encode_code)), ("total", Encode.required(v.total, encode_count)), ("pin", Encode.optional(v.pin, |x8, e8| Encode.secret(x8, "Secret Pos", e8, encode_pos)))])
+	encode_order = |v, e| Encode.record(e, [("items", Present(|e20| Encode.list(v.items, e20, encode_item))), ("code", Encode.required(v.code, encode_code)), ("total", Encode.required(v.total, encode_pos)), ("pin", Encode.optional(v.pin, |x21, e21| Encode.secret(x21, "Secret Pos", e21, encode_pos)))])
 
 	from_json_order : JsonValue -> Try(Order, Decode.Error)
 	from_json_order = |j| FromJson.within_depth(j, read_json_order, encode_order)
@@ -288,17 +498,166 @@ Ruled := [].{
 	read_json_order : JsonValue -> Try(Order, Decode.Error)
 	read_json_order = |j| {
 		fs = FromJson.object(j, "Order")?
-		Ok({ items: FromJson.field(fs, "items", |y5| FromJson.list(y5, read_json_item))?, code: FromJson.field(fs, "code", read_json_code)?, total: FromJson.field(fs, "total", read_json_count)?, pin: FromJson.optional_field(fs, "pin", |y6| FromJson.secret(y6, "Secret Pos", read_json_pos))? })
+		Ok({ items: FromJson.field(fs, "items", |y18| FromJson.list(y18, read_json_item))?, code: FromJson.field(fs, "code", read_json_code)?, total: FromJson.field(fs, "total", read_json_pos)?, pin: FromJson.optional_field(fs, "pin", |y19| FromJson.secret(y19, "Secret Pos", read_json_pos))? })
 	}
 
 	to_json_order : Order, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
-	to_json_order = |v, e| ToJson.object(e, [("items", Present(|e7| ToJson.list(v.items, e7, to_json_item))), ("code", ToJson.required(v.code, to_json_code)), ("total", ToJson.required(v.total, to_json_count)), ("pin", ToJson.optional(v.pin, |y8, e8| ToJson.secret(y8, "Secret Pos", e8, to_json_pos)))])
+	to_json_order = |v, e| ToJson.object(e, [("items", Present(|e20| ToJson.list(v.items, e20, to_json_item))), ("code", ToJson.required(v.code, to_json_code)), ("total", ToJson.required(v.total, to_json_pos)), ("pin", ToJson.optional(v.pin, |y21, e21| ToJson.secret(y21, "Secret Pos", e21, to_json_pos)))])
+
+	## A type with a rule behind an alias, in an array, in a generic type and as a map's value.
+	##
+	## haus type `./ruled#SameCode`.
+	SameCode : Code
+
+	decode_same_code : Value -> Try(SameCode, Decode.Error)
+	decode_same_code = |v| Decode.within_depth(v, read_value_same_code)
+
+	read_value_same_code : Value -> Try(SameCode, Decode.Error)
+	read_value_same_code = |v| read_value_code(v)
+
+	encode_same_code : SameCode, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_same_code = |v, e| encode_code(v, e)
+
+	from_json_same_code : JsonValue -> Try(SameCode, Decode.Error)
+	from_json_same_code = |j| FromJson.within_depth(j, read_json_same_code, encode_same_code)
+
+	read_json_same_code : JsonValue -> Try(SameCode, Decode.Error)
+	read_json_same_code = |j| read_json_code(j)
+
+	to_json_same_code : SameCode, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_same_code = |v, e| to_json_code(v, e)
+
+	## haus type `./ruled#Codes`.
+	Codes : List(Code)
+
+	decode_codes : Value -> Try(Codes, Decode.Error)
+	decode_codes = |v| Decode.within_depth(v, read_value_codes)
+
+	read_value_codes : Value -> Try(Codes, Decode.Error)
+	read_value_codes = |v| Decode.list(v, read_value_code)
+
+	encode_codes : Codes, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_codes = |v, e| Encode.list(v, e, encode_code)
+
+	from_json_codes : JsonValue -> Try(Codes, Decode.Error)
+	from_json_codes = |j| FromJson.within_depth(j, read_json_codes, encode_codes)
+
+	read_json_codes : JsonValue -> Try(Codes, Decode.Error)
+	read_json_codes = |j| FromJson.list(j, read_json_code)
+
+	to_json_codes : Codes, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_codes = |v, e| ToJson.list(v, e, to_json_code)
+
+	## haus type `./ruled#Held`.
+	Held(a) : { item : a }
+
+	decode_held : Value, (Value -> Try(a, Decode.Error)) -> Try(Held(a), Decode.Error)
+	decode_held = |v, decode_a| {
+		fs = Decode.strict_record(v)?
+		Ok({ item: Decode.field(fs, "item", decode_a)? })
+	}
+
+	encode_held : Held(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_held = |v, e, encode_a| Encode.record(e, [("item", Encode.required(v.item, encode_a))])
+
+	from_json_held : JsonValue, (JsonValue -> Try(a, Decode.Error)), Bool -> Try(Held(a), Decode.Error)
+	from_json_held = |j, from_json_a, _nullable_a| {
+		fs = FromJson.object(j, "Held")?
+		Ok({ item: FromJson.field(fs, "item", from_json_a)? })
+	}
+
+	to_json_held : Held(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)), Bool -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_held = |v, e, to_json_a, _nullable_a| ToJson.object(e, [("item", ToJson.required(v.item, to_json_a))])
+
+	## haus type `./ruled#HeldCode`.
+	HeldCode : Held(Code)
+
+	decode_held_code : Value -> Try(HeldCode, Decode.Error)
+	decode_held_code = |v| Decode.within_depth(v, read_value_held_code)
+
+	read_value_held_code : Value -> Try(HeldCode, Decode.Error)
+	read_value_held_code = |v| decode_held(v, read_value_code)
+
+	encode_held_code : HeldCode, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_held_code = |v, e| encode_held(v, e, encode_code)
+
+	from_json_held_code : JsonValue -> Try(HeldCode, Decode.Error)
+	from_json_held_code = |j| FromJson.within_depth(j, read_json_held_code, encode_held_code)
+
+	read_json_held_code : JsonValue -> Try(HeldCode, Decode.Error)
+	read_json_held_code = |j| from_json_held(j, read_json_code, False)
+
+	to_json_held_code : HeldCode, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_held_code = |v, e| to_json_held(v, e, to_json_code, False)
+
+	## haus type `./ruled#CodeByName`.
+	CodeByName : List((Str, Code))
+
+	decode_code_by_name : Value -> Try(CodeByName, Decode.Error)
+	decode_code_by_name = |v| Decode.within_depth(v, read_value_code_by_name)
+
+	read_value_code_by_name : Value -> Try(CodeByName, Decode.Error)
+	read_value_code_by_name = |v| Decode.map(v, read_value_code)
+
+	encode_code_by_name : CodeByName, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_code_by_name = |v, e| Encode.map(v, e, encode_code)
+
+	from_json_code_by_name : JsonValue -> Try(CodeByName, Decode.Error)
+	from_json_code_by_name = |j| FromJson.within_depth(j, read_json_code_by_name, encode_code_by_name)
+
+	read_json_code_by_name : JsonValue -> Try(CodeByName, Decode.Error)
+	read_json_code_by_name = |j| FromJson.map(j, read_json_code)
+
+	to_json_code_by_name : CodeByName, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_code_by_name = |v, e| ToJson.map(v, e, to_json_code)
+
+	## haus type `./ruled#CodeRow`.
+	CodeRow : { code : Code, same : [Missing, Present(SameCode)], all : Codes, held : HeldCode, by : CodeByName, any : CodeRowAny }
+
+	decode_code_row : Value -> Try(CodeRow, Decode.Error)
+	decode_code_row = |v| Decode.within_depth(v, read_value_code_row)
+
+	read_value_code_row : Value -> Try(CodeRow, Decode.Error)
+	read_value_code_row = |v| {
+		fs = Decode.strict_record(v)?
+		Ok({ code: Decode.field(fs, "code", read_value_code)?, same: Decode.optional_field(fs, "same", read_value_code)?, all: Decode.field(fs, "all", read_value_codes)?, held: Decode.field(fs, "held", read_value_held_code)?, by: Decode.field(fs, "by", read_value_code_by_name)?, any: Decode.field(fs, "any", decode_code_row_any)? })
+	}
+
+	encode_code_row : CodeRow, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_code_row = |v, e| Encode.record(e, [("code", Encode.required(v.code, encode_code)), ("same", Encode.optional(v.same, encode_code)), ("all", Encode.required(v.all, encode_codes)), ("held", Encode.required(v.held, encode_held_code)), ("by", Encode.required(v.by, encode_code_by_name)), ("any", Encode.required(v.any, encode_code_row_any))])
+
+	from_json_code_row : JsonValue -> Try(CodeRow, Decode.Error)
+	from_json_code_row = |j| FromJson.within_depth(j, read_json_code_row, encode_code_row)
+
+	read_json_code_row : JsonValue -> Try(CodeRow, Decode.Error)
+	read_json_code_row = |j| {
+		fs = FromJson.object(j, "CodeRow")?
+		Ok({ code: FromJson.field(fs, "code", read_json_code)?, same: FromJson.optional_field(fs, "same", read_json_code)?, all: FromJson.field(fs, "all", read_json_codes)?, held: FromJson.field(fs, "held", read_json_held_code)?, by: FromJson.field(fs, "by", read_json_code_by_name)?, any: FromJson.field(fs, "any", from_json_code_row_any)? })
+	}
+
+	to_json_code_row : CodeRow, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_code_row = |v, e| ToJson.object(e, [("code", ToJson.required(v.code, to_json_code)), ("same", ToJson.optional(v.same, to_json_code)), ("all", ToJson.required(v.all, to_json_codes)), ("held", ToJson.required(v.held, to_json_held_code)), ("by", ToJson.required(v.by, to_json_code_by_name)), ("any", ToJson.required(v.any, to_json_code_row_any))])
 
 	## The rules of `./ruled`'s types in the rule language (spec/rules.md), compiled by haus-gen.
 	rules : Rules.Program
-	rules = match Rules.load_hex("0104000103506f7301010002010103030000000e04010c6e6f7420706f736974697665000001040001415a01415a01415a040101000102000103000004000000010000000001196e6f74207468726565206361706974616c206c65747465727300000105536d616c6c010100040101030300020831363737373231360e03010a61626f766520325e32340100000001044974656d0101000002010403000700180e0300000000070001415a01415a012d2d0130390130390130390701010200020000010200010301010001040100010106000001050007000000000102010101020102010101020102010101020302000102ce0f01020002000000000101010601126e6f7420612070726f6475637420636f646500000101010404010d0400020e00010e616e206576656e206e756d62657200") {
+	rules = match Rules.load_hex("03090c6e6f7420706f736974697665196e6f74207468726565206361706974616c206c6574746572730a61626f766520325e32340e616e206576656e206e756d626572126e6f7420612070726f6475637420636f64651061206c6f6e672075736572206e616d6516616e206974656d20776974686f75742061206e616d6507746f6f2066657708746f6f206d616e79010441422d31010831363737373231360007000103506f730001000002010100010600010000010904040001000001010100000101415a0300000004010100010200010300000004000102030004000000010000000001010000000100000105536d616c6c0001000004010100010600010201000109030400030000020001044974656d0001000000020100020601000000000301415a012d2d01303906000001020202070101010100010200010301030101040104020105000106000000070001020304050603020002000001010001000107000000000102010101020102010101020102010101020302000102ce0f01020101020406030103000106010400040604000903060001180505010409000602010202000000000101090001054c6f67696e000100000001010002060101050002060400090306000110000200010543726174650200020101040000050001050100000200020201000306020106000103060605010700060604000604010903060006010901040202000904040301020e060306040008000104547265650002000105000002010100020601010800020604000905040106000002") {
 		Ok(program) => program
 		Err(_) => crash "rules not written by haus-gen: regenerate this module"
 	}
+
+	## `CodeRowAny`, inline in CodeRow.
+	CodeRowAny : [Bare(Str), Other(Str, List(Value))]
+
+	decode_code_row_any : Value -> Try(CodeRowAny, Decode.Error)
+	decode_code_row_any = |v| Decode.any_tag(v)
+
+	encode_code_row_any : CodeRowAny, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_code_row_any = |v, e| Encode.any_tag(v, e)
+
+	from_json_code_row_any : JsonValue -> Try(CodeRowAny, Decode.Error)
+	from_json_code_row_any = |j| FromJson.any_tag(j)
+
+	to_json_code_row_any : CodeRowAny, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)
+	to_json_code_row_any = |v, e| ToJson.any_tag(v, e)
 
 }

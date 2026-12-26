@@ -4,8 +4,7 @@ import (
 	"embed"
 	"fmt"
 	"sync"
-
-	haus "github.com/betalyra/haus-fmt/go"
+	"unicode/utf8"
 )
 
 // The standard modules (spec §13.2): std/time and std/uuid, whose schemas,
@@ -89,11 +88,10 @@ func CheckTime(typeName, text string) error {
 	if rule == nil {
 		return fmt.Errorf("%s is not a std/time type", typeName)
 	}
-	s, err := haus.NewString(text)
-	if err != nil {
+	if !utf8.ValidString(text) {
 		return fmt.Errorf("the text of a %s is not UTF-8", typeName)
 	}
-	return timeProblem(rule, typeName, s.String())
+	return timeProblem(rule, typeName, text)
 }
 
 // timeProblem checks typeName(text) with the type's rule: nil, or why the
@@ -124,11 +122,10 @@ var uuidRule = sync.OnceValue(func() *typeRule {
 // (spec/std/uuid.schema.haus: 8-4-4-4-12 lowercase hexadecimal digits),
 // and if not, why: nil if it is.
 func CheckUUID(text string) error {
-	s, err := haus.NewString(text)
-	if err != nil {
+	if !utf8.ValidString(text) {
 		return fmt.Errorf("the text of a Uuid is not UTF-8")
 	}
-	return timeProblem(uuidRule(), "Uuid", s.String())
+	return timeProblem(uuidRule(), "Uuid", text)
 }
 
 // stdModules are the standard modules other than std/time, which a schema

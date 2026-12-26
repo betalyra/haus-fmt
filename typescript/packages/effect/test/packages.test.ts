@@ -239,6 +239,23 @@ describe("Sources and Package values; reading and compiling", () => {
       expect(followed).toBe(false)
     }).pipe(Effect.runPromise))
 
+  it("stops at 16 MiB of files together (spec §13.3)", { timeout: 60_000 }, async () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "haus-effect-"))
+      const text = (type: string, size: number) => `type ${type} = Int\n//`.padEnd(size, "x")
+      const imports = Array.from({ length: 15 }, (_, i) => `import ./f${i} (T${i})\n`).join("")
+      const entry = `${imports}import ./last (L)\ntype Root = L`
+      for (let i = 0; i < 15; i++) writeFileSync(join(dir, `f${i}.schema.haus`), text(`T${i}`, 1024 * 1024))
+      writeFileSync(join(dir, "a.schema.haus"), entry)
+      writeFileSync(join(dir, "last.schema.haus"), text("L", 1024 * 1024 - entry.length))
+      expect((yield* Haus.readSources(join(dir, "a.schema.haus"))).files.size).toBe(17)
+      writeFileSync(join(dir, "last.schema.haus"), text("L", 1024 * 1024 - entry.length + 1))
+      const e = yield* Effect.flip(Haus.readSources(join(dir, "a.schema.haus")))
+      expect(e.code).toBe("too-many-files")
+      // The temporary directory stays: not its 16 MiB.
+      for (let i = 0; i < 15; i++) writeFileSync(join(dir, `f${i}.schema.haus`), "")
+    }).pipe(Effect.provide(NodeFileSystem.layer), Effect.runPromise))
+
   it.skipIf(process.platform === "win32")("NodeFileSystem: a FIFO, a link to /dev/zero or to a FIFO is not read and holds nothing up", { timeout: 5000 }, async () =>
     Effect.gen(function* () {
       const dir = mkdtempSync(join(tmpdir(), "haus-effect-special-"))

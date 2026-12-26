@@ -5,7 +5,7 @@
  * Rule IDs are comments before each rule in the spec files:
  *
  *   spec/README.md, spec/packages.md,
- *   spec/std/time.md                   <!-- rule: limits.depth.default -->
+ *   spec/rules.md, spec/std/time.md    <!-- rule: limits.depth.default -->
  *   spec/grammar.ebnf                  (* rule: grammar.lexical.number *)
  *
  * The cases that cover a rule are listed in test-suite/rules.haus, one record
@@ -17,7 +17,10 @@
  * Case paths are relative to test-suite/ and name a case as the suite READMEs
  * do, without extension (`valid/numbers`, `schema/invalid/row-parameter`,
  * `format/cases/width`); `packages/cases#NAME` names one case of the package
- * suite. Schema suite files may also say which rules they cover, with a
+ * suite, and `rules/cases/FILE#TITLE` one section of a file of the rules suite,
+ * by its exact title: the text after `=== rules ` (test-suite/rules/README.md,
+ * "The .batch format"). It is an error if the file has no section of that title,
+ * or two. Schema suite files may also say which rules they cover, with a
  * comment line `// rule: ID` (test-suite/schema/**.haus).
  *
  *   node spec/scripts/rules.ts                    the uncovered rules, by section
@@ -46,6 +49,7 @@ const ALLOWLIST = join(root, "spec/scripts/rules-uncovered.txt")
 const SOURCES = [
   { file: "spec/README.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: null },
   { file: "spec/packages.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: null },
+  { file: "spec/rules.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: "rules" },
   { file: "spec/std/time.md", comment: /<!--\s*rule:\s*(.*?)\s*-->/g, prefix: "time" },
   { file: "spec/grammar.ebnf", comment: /\(\*\s*rule:\s*(.*?)\s*\*\)/g, prefix: "grammar" },
 ] as const
@@ -168,22 +172,37 @@ function caseComments(): { rule: string; casePath: string; where: string }[] {
   return found
 }
 
-const caseNames = new Map<string, Set<string>>()
-/** Whether `path` (relative to test-suite/, without extension, optionally `#name`) names an existing case. */
-function caseExists(path: string): boolean {
-  const [file, name] = path.split("#") as [string, string | undefined]
+/** The names that `#name` can give in a file, each with the number of cases that have it. */
+const caseNames = new Map<string, Map<string, number>>()
+function namesOf(file: string): Map<string, number> {
+  let names = caseNames.get(file)
+  if (names === undefined) {
+    // A section of a .batch file by its title, a case of a haus file by its `name` field.
+    const form = file.endsWith(".batch") ? /^=== rules(?:-hex)? (.*?)\r?$/gm : /^\s*name:\s*"([^"]*)"/gm
+    names = new Map()
+    for (const [, name] of readFileSync(file, "utf8").matchAll(form)) names.set(name!, (names.get(name!) ?? 0) + 1)
+    caseNames.set(file, names)
+  }
+  return names
+}
+
+/** What is wrong with `path` (relative to test-suite/, without extension, optionally `#name`) as the name of a case. */
+function caseProblem(path: string): string | undefined {
+  const hash = path.indexOf("#")
+  const file = hash < 0 ? path : path.slice(0, hash)
+  const none = `no case ${path}`
   const full = resolve(SUITE, file)
   const dir = dirname(full)
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return false
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return none
   const files = readdirSync(dir).filter((f) => f.startsWith(`${basename(full)}.`))
-  if (files.length === 0) return false
-  if (name === undefined) return true
-  const haus = files.find((f) => f.endsWith(".haus"))
-  if (!haus) return false
-  const key = join(dir, haus)
-  if (!caseNames.has(key))
-    caseNames.set(key, new Set([...readFileSync(key, "utf8").matchAll(/^\s*name:\s*"([^"]*)"/gm)].map((m) => m[1]!)))
-  return caseNames.get(key)!.has(name)
+  if (files.length === 0) return none
+  if (hash < 0) return undefined
+  const named = files.find((f) => f.endsWith(".haus") || f.endsWith(".batch"))
+  if (named === undefined) return none
+  const count = namesOf(join(dir, named)).get(path.slice(hash + 1)) ?? 0
+  if (count === 0) return none
+  if (count > 1) return `${count} cases are named ${path}`
+  return undefined
 }
 
 function readAllowlist(): string[] {
@@ -214,7 +233,8 @@ for (const e of entries) {
   if (!known.has(e.rule)) error(`test-suite/rules.haus: rule ${e.rule} is not in the spec`)
   if (e.untestable) untestable.add(e.rule)
   for (const c of e.cases) {
-    if (!caseExists(c)) error(`test-suite/rules.haus: rule ${e.rule}: no case ${c}`)
+    const problem = caseProblem(c)
+    if (problem !== undefined) error(`test-suite/rules.haus: rule ${e.rule}: ${problem}`)
     if (!covered.has(e.rule)) covered.set(e.rule, new Set())
     covered.get(e.rule)!.add(c)
   }

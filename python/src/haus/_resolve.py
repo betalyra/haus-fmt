@@ -57,7 +57,11 @@ checked on the opened file and read from it. A package's `package.haus`,
 `schema.haus` and `package.json` are never links (its directory may be one). A schema file
 and a `package.json` are at most 1 MiB (`file-too-large`), and each file is read
 once, by its real path, also when it is needed in two roles: every use sees the
-same bytes, and the checks of each role still apply to it.
+same bytes, and the checks of each role still apply to it. A build reads at most
+256 schema files: the import of one more is `too-many-files`, before the file is
+opened. So is a text that brings all of them above 16 MiB, and a directory whose
+listing brings those of the build above 1,048,576 entries. Each directory is
+listed once, and each import of a directory's files resolved once.
 """
 
 from __future__ import annotations
@@ -68,8 +72,9 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import partial
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import TypeAlias, TypeGuard, cast
@@ -77,7 +82,7 @@ from typing import TypeAlias, TypeGuard, cast
 from ._error_codes import ErrorCode
 from ._errors import HausError
 from ._parser import Parser
-from ._schema_file import FILE_PATH, PATH_NAME, ModuleError, ResolvedModule, escape, quote
+from ._schema_file import FILE_PATH, MAX_FILES, PATH_NAME, ModuleError, ResolvedModule, escape, quote
 from ._value import Record, String
 
 StrPath: TypeAlias = str | os.PathLike[str]
@@ -102,6 +107,10 @@ MAX_PACKAGE_JSON_SIZE = 1024 * 1024
 """A `package.json` is at most 1 MiB (spec §13.3, `file-too-large`)."""
 MAX_FOLDER_ENTRIES = 4096
 """A folder of packages has at most 4096 entries (spec §13.3, `too-many-files`)."""
+MAX_TOTAL_SIZE = 16 * 1024 * 1024
+"""All the texts of one build together: schema files, manifests and `package.json` files (spec §13.3)."""
+MAX_LISTED_ENTRIES = 1024 * 1024
+"""The entries of all the directories that a build lists to check how names are spelled (spec §13.3)."""
 EXTENSION = ".schema.haus"
 RESERVED_SCOPE = "@haus-fmt/"
 """The scope of the official packages (spec §13.3 `name`, packages.md §3): no other package may have a name in it."""
@@ -132,7 +141,7 @@ _BY_HANDLE = (
     and hasattr(os, "O_DIRECTORY")
     and os.open in os.supports_dir_fd
     and os.stat in os.supports_dir_fd
-    and os.listdir in os.supports_fd
+    and os.scandir in os.supports_fd
 )
 """Whether relative imports are walked by handle (spec §13.3, packages.files.walk-by-handle): on Unix. On Windows
 each name is checked with `lstat` and the file opened by its real path, where a directory swapped for a junction
@@ -163,8 +172,62 @@ def _is_link(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
+class BuildTooLarge(ModuleError):
+    """A build over a limit of all its files or directories together (spec §13.3): no package is skipped for it, as
+    for an error of its own."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__("too-many-files", reason)
+
+
+def total_too_large() -> BuildTooLarge:
+    return BuildTooLarge(f"the build's texts are larger than {MAX_TOTAL_SIZE >> 20} MiB together")
+
+
+class _Budget:
+    """What a build may still read and list."""
+
+    __slots__ = ("entries", "size")
+
+    def __init__(self) -> None:
+        self.size = MAX_TOTAL_SIZE
+        self.entries = MAX_LISTED_ENTRIES
+
+    def read(self, chunks: Callable[[int], bytes], limit: int, too_large: ModuleError) -> bytes:
+        """The bytes that `chunks` gives, asked for at most so many at a time, until there are none: at most `limit`
+        of them, and what is left of the build's."""
+        most = min(limit, self.size)
+        out: list[bytes] = []
+        size = 0
+        while size <= most and (chunk := chunks(most + 1 - size)):
+            out.append(chunk)
+            size += len(chunk)
+        if size > most:
+            raise too_large if most == limit else total_too_large()
+        self.size -= size
+        return b"".join(out)
+
+    def names(self, directory: Path | int) -> frozenset[str]:
+        """The names a directory lists, counted as they are read."""
+        out: list[str] = []
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                self.entries -= 1
+                if self.entries < 0:
+                    raise BuildTooLarge(f"the directories of the build list more than {MAX_LISTED_ENTRIES} entries")
+                out.append(entry.name)
+        return frozenset(out)
+
+
 def _read_file(
-    path: Path, limit: int, what: str, *, irregular: ErrorCode, too_large: ErrorCode, dir_fd: int | None = None
+    path: Path,
+    limit: int,
+    what: str,
+    budget: _Budget,
+    *,
+    irregular: ErrorCode,
+    too_large: ErrorCode,
+    dir_fd: int | None = None,
 ) -> bytes:
     """The bytes of the regular file `path`, which is not a link, at most `limit` of them (spec §13.3).
 
@@ -194,16 +257,12 @@ def _read_file(
             before is not None and (st.st_ino, st.st_dev) != (before.st_ino, before.st_dev)
         ):
             raise refused
+        larger = ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
         if st.st_size > limit:
-            raise ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
-        chunks: list[bytes] = []
-        size = 0
-        while size <= limit and (chunk := os.read(fd, limit + 1 - size)):
-            chunks.append(chunk)
-            size += len(chunk)
-        if size > limit:  # it grew since fstat
-            raise ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
-        return b"".join(chunks)
+            raise larger
+        if st.st_size > budget.size:
+            raise total_too_large()
+        return budget.read(partial(os.read, fd), limit, larger)
     finally:
         os.close(fd)
 
@@ -212,11 +271,12 @@ class _Files:
     """Every file read for one schema, by real path (each is read once), the directories listed, and the root
     that messages show paths from (spec §13.3)."""
 
-    __slots__ = ("_listings", "_read", "root")
+    __slots__ = ("_listings", "_read", "budget", "root")
 
     def __init__(self, root: Path | None = None) -> None:
         self.root = root
         """The build's root (a real path): messages show paths relative to it. None: as given."""
+        self.budget = _Budget()
         self._read: dict[str, bytes] = {}
         self._listings: dict[Path, frozenset[str] | None] = {}
 
@@ -237,7 +297,7 @@ class _Files:
         if (data := self._read.get(real)) is None:
             opened = path if dir_fd is not None else Path(os.path.realpath(path.parent)) / path.name
             data = self._read[real] = _read_file(
-                opened, limit, what, irregular=irregular, too_large=too_large, dir_fd=dir_fd
+                opened, limit, what, self.budget, irregular=irregular, too_large=too_large, dir_fd=dir_fd
             )
             return data
         # Read in another role: this use's checks, on the path it uses and the bytes read.
@@ -248,21 +308,23 @@ class _Files:
             raise ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
         return data
 
-    def listing(self, directory: Path) -> frozenset[str] | None:
-        """The names `directory` lists, or None if it can't be listed (spec §13.3, "Spelling")."""
+    def listing(self, directory: Path, fd: int | None = None) -> frozenset[str] | None:
+        """The names `directory` lists, or None if it can't be listed (spec §13.3, "Spelling"): listed once for a
+        build, through the handle `fd` if one is given. It decides only how a name is spelled; what a name is, is
+        checked on every walk (`_walk`)."""
         if directory in self._listings:
             return self._listings[directory]
         try:
-            names: frozenset[str] | None = frozenset(os.listdir(directory))
+            names: frozenset[str] | None = self.budget.names(directory if fd is None else fd)
         except OSError:
             names = None
         self._listings[directory] = names
         return names
 
-    def listed(self, directory: Path, name: str) -> bool:
+    def listed(self, directory: Path, name: str, fd: int | None = None) -> bool:
         """Whether `directory` lists `name`, spelled so, also where the file system ignores case. A directory that
         can't be listed lists nothing."""
-        return name in (self.listing(directory) or ())
+        return name in (self.listing(directory, fd) or ())
 
     def shown(self, path: StrPath, given: StrPath | None = None) -> str:
         """`path` as a message shows it (`relative`), escaped."""
@@ -280,6 +342,11 @@ class _Files:
             return os.path.relpath(real, self.root).replace(os.sep, "/")
         except ValueError:  # another drive
             return str(given if given is not None else path)
+
+
+def too_many_files() -> ModuleError:
+    """The error of an import that would open one schema file more than a schema may have (spec §13.3)."""
+    return ModuleError("too-many-files", f"more than {MAX_FILES} schema files are imported")
 
 
 def _decode(data: bytes, what: str) -> str:
@@ -515,10 +582,11 @@ class _Tree:
     The same rules as a directory: exact names (as `iterdir` lists them), regular files only (`is_file`; a tree
     that can hold links is expected to follow none), the limits, each file read once."""
 
-    __slots__ = ("_entries", "_read", "tree")
+    __slots__ = ("_budget", "_entries", "_read", "tree")
 
-    def __init__(self, tree: Traversable) -> None:
+    def __init__(self, tree: Traversable, budget: _Budget) -> None:
         self.tree = tree
+        self._budget = budget
         self._entries: dict[str, Traversable] | None = None
         self._read: dict[str, bytes] = {}
 
@@ -556,20 +624,14 @@ class _Tree:
                 # in its real directory without following a link (`is_file` would follow one).
                 path = Path(os.fspath(entry))
                 opened = Path(os.path.realpath(path.parent)) / path.name
-                data = _read_file(opened, limit, what, irregular=irregular, too_large=too_large)
+                data = _read_file(opened, limit, what, self._budget, irregular=irregular, too_large=too_large)
                 self._read[name] = data
                 return data
             if not entry.is_file():
                 raise ModuleError(irregular, f"{what} is not a regular file; it is not read")
-            chunks: list[bytes] = []
-            size = 0
+            larger = ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
             with entry.open("rb") as stream:
-                while size <= limit and (chunk := stream.read(limit + 1 - size)):
-                    chunks.append(chunk)
-                    size += len(chunk)
-            data = b"".join(chunks)
-            if size <= limit:
-                self._read[name] = data
+                data = self._read[name] = self._budget.read(stream.read, limit, larger)
         if len(data) > limit:
             raise ModuleError(too_large, f"{what} is larger than {limit // 1024} KiB; it is not read")
         return data
@@ -687,8 +749,10 @@ class FileResolver:
         "_lock",
         "_modules",
         "_named",
+        "_opened",
         "_package_keys",
         "_real_base",
+        "_resolved",
         "base",
         "entry_package",
         "root",
@@ -734,6 +798,10 @@ class FileResolver:
         """Subdirectories of folders whose manifests are invalid, as `folder/name`."""
         self._modules: dict[str, ResolvedModule] = {}
         """Every module resolved, by real path for files and by name for packages."""
+        self._resolved: dict[tuple[Path, str], ResolvedModule] = {}
+        """The files relative imports reached, by the importing file's directory and the import as written."""
+        self._opened = 0
+        """The schema files opened outside packages: at most `MAX_FILES`, the entry included."""
         self._package_keys: dict[str, str] = {}
         """The key of each package's schema, with the package's name as messages quote it."""
         self.entry_package: str | None = None
@@ -746,7 +814,7 @@ class FileResolver:
 
     def _source(self, source: PackageSource) -> _Source:
         if _is_tree(source):
-            return _Tree(source)
+            return _Tree(source, self._files.budget)
         if isinstance(source, (str, os.PathLike)):
             return _Directory(self._path(source), self._files, source)
         raise TypeError(f"a package is a directory or an importlib.resources Traversable, not {type(source).__name__}")
@@ -776,7 +844,7 @@ class FileResolver:
                         path = Path(os.fspath(entry))
                         if not _is_link(os.lstat(path)) and path.is_dir() and self._files.listed(path, MANIFEST):
                             found.append((label, _Directory(path, self._files, path)))
-                    elif entry.is_dir() and (package := _Tree(entry)).has(MANIFEST):
+                    elif entry.is_dir() and (package := _Tree(entry, self._files.budget)).has(MANIFEST):
                         found.append((label, package))
                 except OSError:  # an entry that can't be read is skipped
                     continue
@@ -811,6 +879,8 @@ class FileResolver:
             for label, source in self._scan(folder):
                 try:
                     manifest = _manifest_of(source)
+                except BuildTooLarge:
+                    raise
                 except (OSError, ModuleError):
                     self._invalid.append(label)
                     continue
@@ -889,6 +959,8 @@ class FileResolver:
                 too_large="file-too-large",
             )
             package = json.loads(data.decode("utf-8"))
+        except BuildTooLarge:
+            raise
         except (OSError, ModuleError, ValueError, RecursionError):  # JSONDecodeError and UnicodeDecodeError too
             return None
         match package:
@@ -972,11 +1044,7 @@ class FileResolver:
         try:
             path = directory
             for i, part in enumerate(names):
-                try:
-                    listed = part in os.listdir(fd)
-                except OSError:
-                    listed = False  # a directory that can't be listed lists nothing
-                if not listed:
+                if not self._files.listed(path, part, fd):
                     wanted = self._files.shown(directory.joinpath(*names))
                     raise FileNotFoundError(
                         f"file not found: {wanted} (no {escape(part)} in {self._files.shown(path)},"
@@ -1036,7 +1104,6 @@ class FileResolver:
                 )
 
     def _file(self, module: str, from_key: str | None) -> ResolvedModule:
-        files = self._files
         # The checks in the order of spec §13.3 ("Resolution"): the path's syntax first.
         if not FILE_PATH.fullmatch(module):
             raise ModuleError("schema-syntax", f"{escape(module)} is not a file path")
@@ -1046,7 +1113,15 @@ class FileResolver:
         if from_key is not None and (name := self._package_keys.get(from_key)) is not None:
             raise ModuleError("package-path", f"the schema of {name} can't import files, only packages by name")
         # `..` only at the start (grammar `path`): up from the importing file's real directory, then down.
-        directory = Path(os.path.realpath(Path(from_key).parent)) if from_key is not None else self._real_base
+        given = Path(from_key).parent if from_key is not None else self._real_base
+        if (known := self._resolved.get((given, module))) is None:
+            known = self._resolved[given, module] = self._reach(module, given)
+        return known
+
+    def _reach(self, module: str, importer: Path) -> ResolvedModule:
+        """The file `module` names from the directory `importer`: the walk, and the file opened if it is new."""
+        files = self._files
+        directory = Path(os.path.realpath(importer))
         parts = module.split("/")
         ups = parts.count("..")
         names = parts[ups:] if ups else parts[1:]
@@ -1067,6 +1142,7 @@ class FileResolver:
             self._in_package(path)
             if (known := self._modules.get(str(path))) is not None:
                 return known
+            self._opening()
             module_ = _read_module(path, self.root, files)
             self._modules[module_.key] = module_
             return module_
@@ -1076,11 +1152,18 @@ class FileResolver:
             self._in_package(path)
             if (known := self._modules.get(str(path))) is not None:
                 return known
+            self._opening()
             module_ = _read_module(path, self.root, files, dir_fd)
         finally:
             os.close(dir_fd)
         self._modules[module_.key] = module_
         return module_
+
+    def _opening(self) -> None:
+        """One more schema file is about to be opened: within the limit, or it is not."""
+        if self._opened >= MAX_FILES:
+            raise too_many_files()
+        self._opened += 1
 
     @classmethod
     def for_root(
@@ -1112,6 +1195,7 @@ class FileResolver:
         resolver = cls(base, packages, folders=folders, root=real_root)
         module = _read_module(entry, real_root, resolver._files)
         resolver._modules[module.key] = module
+        resolver._opened = 1
         # An entry file read as a package's schema (`schema.haus` next to a manifest) is that package: it imports
         # no files, and it is given to the build as the package's directory is (one package per name).
         if (package := _package_of(entry, resolver._files)) is not None:
@@ -1145,6 +1229,8 @@ class FileResolver:
             for g in given:
                 try:
                     found.setdefault(name, []).append(self._read_package(g))
+                except BuildTooLarge:
+                    raise
                 except (OSError, ModuleError, LookupError) as e:
                     found.setdefault(name, []).append(e)
         return direct, found, list(self._invalid)

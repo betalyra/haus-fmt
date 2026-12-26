@@ -55,7 +55,7 @@ let shown_char (s : string) i =
    separator characters escaped, bytes that aren't UTF-8 shown as U+FFFD, at
    most 40 characters as shown, a cut marked with … within those 40. Only the
    characters shown are looked at: the cost is constant whatever the text. *)
-let quote (s : string) =
+let cut_to_quote shown_char (s : string) =
   let n = String.length s in
   (* the pieces that fit in 40, and whether the text goes on after them *)
   let rec take i shown acc =
@@ -77,6 +77,21 @@ let quote (s : string) =
     Buffer.add_string b "…"
   end;
   Buffer.contents b
+
+let quote = cut_to_quote shown_char
+
+(* A key inside the quotes of a path (spec §15), escaped as the canonical form
+   writes it, and cut as [quote] cuts. *)
+let quote_key =
+  cut_to_quote (fun s i ->
+      let escaped e = (e, 2, i + 1) in
+      match s.[i] with
+      | '"' -> escaped "\\\""
+      | '\\' -> escaped "\\\\"
+      | '\n' -> escaped "\\n"
+      | '\r' -> escaped "\\r"
+      | '\t' -> escaped "\\t"
+      | _ -> shown_char s i)
 
 (* Text shown whole in a message, escaped as [quote] escapes it and never
    cut: a path a build computed itself, such as a relative import's path

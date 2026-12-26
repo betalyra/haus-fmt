@@ -22,3 +22,8 @@
 { text: "1, 2", result: Err("not-one-value") },
 { text: "1, 2,", result: Err("not-one-value") },
 { text: "[1], [2], [3]", result: Err("not-one-value") },
+
+// ── a text that isn't UTF-8, written as a byte string: before every other error (§4) ──
+{ text: x"3120ff", result: Err("invalid-utf8") },
+{ text: x"312032ff", result: Err("invalid-utf8") },
+{ text: x"22e282", result: Err("invalid-utf8") },

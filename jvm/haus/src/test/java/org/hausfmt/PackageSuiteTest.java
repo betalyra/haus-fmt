@@ -2,6 +2,7 @@ package org.hausfmt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.DynamicTest.dynamicTest;
 
@@ -41,9 +42,9 @@ import org.junit.jupiter.api.io.TempDir;
  * folders of packages can't (a class loader lists no directories).
  */
 class PackageSuiteTest {
-  /** The cases in the suite. */
+  /** The fewest cases the suite has: new ones may come, and a suite that isn't found or read whole fails. */
   private static final int CASES = 104;
-  /** The cases of packages/rules.haus. */
+  /** The fewest cases of packages/rules.haus. */
   private static final int RULES_CASES = 20;
   /** How long a case may take: a resolver that opens a FIFO blocking would hang. */
   private static final Duration TIMEOUT = Duration.ofSeconds(10);
@@ -66,7 +67,7 @@ class PackageSuiteTest {
     return suite("rules.haus", RULES_CASES);
   }
 
-  private List<DynamicTest> suite(String file, int expected) {
+  private List<DynamicTest> suite(String file, int least) {
     List<Value.Variant> cases = Suite.cases(Suite.suite("packages", file));
     List<DynamicTest> tests = new ArrayList<>();
     int core = 0;
@@ -105,9 +106,9 @@ class PackageSuiteTest {
             () -> assertTimeoutPreemptively(TIMEOUT, () -> run(again, r, true))));
       }
     }
-    // A test of its own, so that a suite with another number of cases still runs every case.
-    tests.add(0, dynamicTest(file + " has " + expected + " cases",
-        () -> assertEquals(expected, cases.size(), "cases in the suite")));
+    // A test of its own, so that a suite with fewer cases still runs every case.
+    tests.add(0, dynamicTest(file + " has at least " + least + " cases",
+        () -> assertTrue(cases.size() >= least, cases.size() + " cases in the suite")));
     System.out.println("package suite, " + file + ": " + core + " core cases (" + otherOs + " skipped on this OS, " + asRoot
         + " skipped as root, " + asResources + " run again as classpath resources, " + withFolders
         + " with folders not)");

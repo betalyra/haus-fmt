@@ -1,0 +1,2 @@
+// The advice of `@deprecated` holds no control character, written as an escape either (spec §14).
+type A = { @deprecated("use \u{1B}[2J y") x: Int }

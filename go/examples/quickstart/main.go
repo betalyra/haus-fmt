@@ -51,9 +51,10 @@ func depth(v haus.Value) int {
 	return 1 + deepest
 }
 
-// oneLine writes a value on one line, in the compact layout.
+// oneLine writes a value on one line, in the compact layout, which can write
+// every value.
 func oneLine(v haus.Value) string {
-	return strings.TrimSuffix(string(haus.FormatValue(v, haus.Compact.Options())), "\n")
+	return strings.TrimSuffix(string(haus.Must(haus.FormatValue(v, haus.Compact.Options()))), "\n")
 }
 
 // value is a decoded value that holds no secret.

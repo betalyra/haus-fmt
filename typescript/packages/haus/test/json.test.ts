@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
-  canonical, compileSchemaFile, equalsJson, fromBase64, fromHausJson, fromHausJsonLines, fromHausJsonValue, HausDecodeError, HausEncodeError, HausSyntaxError,
+  canonical, compileSchemaFile, equalsJson, errorCode, fromBase64, fromHausJson, fromHausJsonLines, fromHausJsonValue, HausDecodeError, HausEncodeError, HausSyntaxError,
   importJson, importJsonLines, JsonNumber, jsonObject, num, parse, parseJson, parseJsonLines, str, stringifyJson, toBase64, toHausJson, toHausJsonLines, type Json,
 } from "../src/index.js"
 import * as h from "../src/schema.js"
@@ -65,8 +65,8 @@ describe("reading JSON (I-JSON)", () => {
     expect(() => parseJson("1e00006144")).not.toThrow()
     expect(() => parseJson("[".repeat(256) + "]".repeat(256))).not.toThrow()
     expect(() => parseJson("[".repeat(257) + "]".repeat(257))).toThrow(/nesting/)
-    expect(() => parseJson(`"${"x".repeat(11)}"`, { maxStringLength: 10 })).toThrow(/longer than 10/)
-    expect(() => parseJson(`"${"😀".repeat(10)}"`, { maxStringLength: 10 })).not.toThrow()
+    expect(() => parseJson(`"${"x".repeat(9)}"`, { maxTextLength: 10 })).toThrow(/longer than 10/)
+    expect(() => parseJson(`"${"😀".repeat(8)}"`, { maxTextLength: 10 })).not.toThrow()
   })
 
   it("keeps __proto__ as data", () => {
@@ -192,6 +192,41 @@ describe("import (spec §16.1)", () => {
       const chunks: Uint8Array[] = []
       for (let i = 0; i < bytes.length; i += size) chunks.push(bytes.subarray(i, i + size))
       expect((await collect(importJsonLines(chunks))).map((v) => canonical(v))).toEqual([`{a:1}`, `[2,"😀"]`, `3`])
+    }
+  })
+
+  it("JSON Lines: each line has the text limit, without its line end and the stream's byte order mark, however the input is cut", async () => {
+    const bytes = (...parts: ReadonlyArray<string | number>) => Uint8Array.from(parts.flatMap((p) => (typeof p === "number" ? [p] : [...new TextEncoder().encode(p)])))
+    const cases: ReadonlyArray<readonly [data: Uint8Array, values: number, code?: string, line?: number, column?: number]> = [
+      [bytes("123\n456\r\n789\r"), 3],
+      [bytes("\ufeff123\n4\n"), 2],
+      [bytes("\ufeff"), 0],
+      [bytes("1\n1234\n?"), 1, "text-too-long", 2, 1],
+      [bytes("1\n123 \r\n"), 1, "text-too-long", 2, 1],
+      [bytes("\ufeff1234\n"), 0, "text-too-long", 1, 2],
+      [bytes("1\n123", 0xff, "\n"), 1, "invalid-utf8"],
+      [bytes("1\n1234", 0xff, "\n"), 1, "text-too-long", 2, 1],
+      [bytes("1\n12345", 0xff, "\n"), 1, "text-too-long", 2, 1],
+      // Before a byte that isn't UTF-8, a carriage return is no line end.
+      [bytes("1\n12\r", 0xff, "\n"), 1, "invalid-utf8"],
+      [bytes("1\n123\r", 0xff, "\n"), 1, "text-too-long", 2, 1],
+      [bytes("\ufeff123", 0xff, "\n"), 0, "invalid-utf8"],
+      [bytes("\ufeff1234", 0xff, "\n"), 0, "text-too-long", 1, 2],
+    ]
+    for (const [data, count, code, line, column] of cases) {
+      const cuts = [[data], Array.from(data, (_, i) => data.subarray(i, i + 1)), ...Array.from(data, (_, i) => [data.subarray(0, i), data.subarray(i)])]
+      for (const chunks of cuts) {
+        let read = 0
+        let error: unknown
+        try {
+          for await (const _ of importJsonLines(chunks, { limits: { maxTextLength: 3 } })) read++
+        } catch (e) {
+          error = e
+        }
+        const what = `${JSON.stringify(new TextDecoder().decode(data))} in ${chunks.length}`
+        expect([read, error === undefined ? undefined : errorCode(error)], what).toEqual([count, code])
+        if (line !== undefined) expect(error, what).toMatchObject({ line, column })
+      }
     }
   })
 

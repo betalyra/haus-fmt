@@ -31,8 +31,10 @@ const roc = (s: string) => JSON.stringify(s).replace(/\$/g, "\\$")
 
 mkdirSync(out, { recursive: true })
 // many-types (10,001 types, spec §14 "Instances") is left out: Roc takes too long
-// to compile it, and its own suite run covers it.
-const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && f !== "many-types.schema.haus").map((f) => join(d, f))).sort()
+// to compile it, and its own suite run covers it. compiled (chains of 300 types) is
+// too, with JSON: Roc 0.1.0 rejects a module of that size (roc/scripts/gen_json_conformance.py).
+const LEFT_OUT = ["many-types.schema.haus", "compiled.schema.haus"]
+const schemas = dirs.flatMap((d) => readdirSync(d).filter((f) => f.endsWith(".schema.haus") && !LEFT_OUT.includes(f)).map((f) => join(d, f))).sort()
 const modules: string[] = []
 const writes: string[] = []
 const reads: string[] = []
@@ -84,12 +86,12 @@ ${reads.join("")}\t\t_ => NoType
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)
 written = |decoded, to_json| match decoded {
-\tOk(x) => match ToJson.value(x, to_json) {
+\tOk(x) => match ToJson.value(x, Encode.reveal_secrets(to_json)) {
 \t\tOk(j) => JsonValue.to_str(j).map_err(failure)
 \t\tErr(e) => Err(failure({ ..e, reason: "can't write it: \${e.reason}" }))
 \t}

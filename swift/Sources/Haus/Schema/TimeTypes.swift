@@ -23,7 +23,7 @@ extension HausTimeCoding {
 
     public func encode(to encoder: any Encoder) throws {
         if let haus = encoder as? SchemaEncoder {
-            haus.store(.tag(HausTag(valid: Self.hausTimeType), .string(rawValue)))
+            haus.store(.unchecked(HausTag(valid: Self.hausTimeType), [.string(rawValue)]))
         } else {
             var container = encoder.singleValueContainer()
             try container.encode(rawValue)

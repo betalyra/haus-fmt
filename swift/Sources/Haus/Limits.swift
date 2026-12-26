@@ -1,7 +1,8 @@
-/// The resource limits of spec §7, enforced while parsing and by the writers
-/// of values (spec §11). The defaults are the spec's; with them, every input
-/// within them is accepted. The canonical form and hashing apply only
-/// ``maxNodes`` (spec §12).
+/// The resource limits of spec §7, enforced while parsing, by encoders with a
+/// schema and when a value is built in code (see ``HausValue``). The defaults
+/// are the spec's; with them, every input within them is accepted. The
+/// writers of values, the canonical form and hashing apply no limit but the
+/// pretty layout's (see ``stringify(_:_:)``): a value that exists is written.
 ///
 /// ```swift
 /// let values = try parseAll(text, limits: Limits(maxDepth: 64))
@@ -27,34 +28,24 @@ public struct Limits: Sendable, Hashable {
     public var maxNumberLength: Int
     /// The largest absolute exponent of a number. Default 6144.
     public var maxExponent: Int
-    /// The most characters (code points) in one string, record key or tag,
-    /// or between the quotes of a byte string. Default 16 Mi.
-    public var maxStringLength: Int
-    /// The most characters in one top-level value of a stream, counted from
-    /// the previous top-level comma (or the start, after a byte order mark)
-    /// up to the next one. Default 64 Mi. Only a ``StreamReader`` applies it,
-    /// as it bounds the reader's memory; ``parseAll(_:limits:)`` and the
-    /// others given the whole text don't.
-    public var maxValueLength: Int
-    /// The most values a writer, the canonical form or a hash writes for one
-    /// top-level value (spec §7, "Values written"): the value and every
-    /// element, field value and argument in it, each as often as it is
-    /// written (`Tag { … }` counts its record too). Default 64 Mi. Swift's
-    /// arrays share their storage, so a value small in memory can hold one
-    /// array in many places and be very large written out; above the limit
-    /// they fail with `too-many-nodes`.
-    public var maxNodes: Int
+    /// The text limit (spec §7.2): the most characters (code points) of a
+    /// text given whole, of one value of a stream (from the previous top-level
+    /// comma up to the next one) and of a line of JSON Lines; and the most a
+    /// value built in code has written out: the characters of its canonical
+    /// form, and two for the comma and line break after it. Formatted text has
+    /// it too (spec §11). Strings, keys, tags and byte strings have no limit
+    /// of their own. Default 16 Mi.
+    ///
+    /// A value built in code has fewer than 4 Gi characters, whatever the limit.
+    public var maxTextLength: Int
 
     public init(
-        maxDepth: Int = 256, maxNumberLength: Int = 1000, maxExponent: Int = 6144,
-        maxStringLength: Int = 16 << 20, maxValueLength: Int = 64 << 20, maxNodes: Int = 64 << 20
+        maxDepth: Int = 256, maxNumberLength: Int = 1000, maxExponent: Int = 6144, maxTextLength: Int = 16 << 20
     ) {
         self.maxDepth = maxDepth
         self.maxNumberLength = maxNumberLength
         self.maxExponent = maxExponent
-        self.maxStringLength = maxStringLength
-        self.maxValueLength = maxValueLength
-        self.maxNodes = maxNodes
+        self.maxTextLength = maxTextLength
     }
 
     /// The most hex digits (leading zeros counted, `_` not) in one hex
@@ -70,11 +61,17 @@ public struct Limits: Sendable, Hashable {
 
     /// The limits, if this binding supports them.
     func checked() throws(HausError) -> Limits {
-        guard maxDepth <= Self.maxSupportedDepth else {
+        guard (0...Self.maxSupportedDepth).contains(maxDepth) else {
             throw HausError(
                 .unsupportedDepth,
-                "maxDepth \(maxDepth) is more than the supported maximum, \(Self.maxSupportedDepth)")
+                "maxDepth \(maxDepth) is outside the supported range, 0 to \(Self.maxSupportedDepth)")
         }
         return self
+    }
+
+    /// The error of a text over the text limit, at `position`: its first character counted.
+    func textTooLong(_ what: String, at position: SourcePosition) -> HausError {
+        HausError(
+            .textTooLong, "\(what) of more than \(maxTextLength) characters, the text limit", position: position)
     }
 }

@@ -22,12 +22,12 @@ struct SuiteTests {
         }
         #expect(values == expected)
 
-        let forms = try values.map { try canonical($0) + "\n" }.joined()
+        let forms = values.map { canonical($0) + "\n" }.joined()
         #expect(forms == readText(file.appendingPathExtension("canonical")))
 
         #if canImport(CryptoKit)
             let hash = readText(file.appendingPathExtension("hash")).trimmingCharacters(in: .whitespacesAndNewlines)
-            #expect(try hashAll(values) == hash)
+            #expect(hashAll(values) == hash)
         #endif
     }
 
@@ -35,7 +35,7 @@ struct SuiteTests {
     func invalid(_ name: String) throws {
         let file = Self.invalidFiles.appendingPathComponent(name)
         let code = readText(file.appendingPathExtension("error")).trimmingCharacters(in: .whitespacesAndNewlines)
-        let error = #expect(throws: HausError.self) { try parseAll(bytes: read(file.appendingPathExtension("haus"))) }
+        let error = thrown(HausError.self) { try parseAll(bytes: read(file.appendingPathExtension("haus"))) }
         #expect(error?.code.rawValue == code)
         #expect((error?.position?.line ?? 0) >= 1 && (error?.position?.column ?? 0) >= 1)
     }
@@ -92,8 +92,8 @@ struct FormatSuiteTests {
     static func streamOption(_ v: HausValue?) -> Bool {
         switch v {
         case nil: false
-        case .variant("True", [])?: true
-        case .variant("False", [])?: false
+        case .variant("True", let args)? where args.isEmpty: true
+        case .variant("False", let args)? where args.isEmpty: false
         default: fatalError("not a stream option: \(v!)")
         }
     }
@@ -105,7 +105,7 @@ struct FormatSuiteTests {
 
     /// The text formatted as pretty with its comments removed.
     static func withoutComments(_ text: String, _ options: FormatOptions) throws -> String {
-        var file = try parseFile(text, limits: Limits(), keep: true).syntax!
+        var file = try parseTree(text, limits: Limits())
         func strip(_ item: Item) {
             item.leading = []
             item.trailing = []
@@ -114,7 +114,7 @@ struct FormatSuiteTests {
         }
         file.items.forEach(strip)
         file.dangling = []
-        return Printer(options).file(file)
+        return Output.text { Printer(options).file(file, to: &$0) }
     }
 
     func withoutBlankLines(_ text: String) -> String {
@@ -147,15 +147,22 @@ struct FormatSuiteTests {
         #expect(try Self.sameValues(trimmed.joined(separator: "\n"), input))
     }
 
-    /// A case of options.cases.haus: the pretty layout's `indent` and `width`, and `stream`.
+    /// A case of options.cases.haus: the pretty layout's `indent` and `width`,
+    /// `stream`, and the text limit.
     struct OptionsCase: CustomTestStringConvertible, Sendable {
+        enum Result: Equatable, Sendable {
+            case text(String)
+            case tooLong
+            case rejected
+        }
+
         let input: String
         /// The options given; nil: not given, the default applies.
         let indent: Int?
         let width: Int?
         let stream: Bool
-        /// The pretty result, or nil for `Rejected`.
-        let result: String?
+        let limits: Limits
+        let result: Result
         var testDescription: String {
             "\(input.debugDescription) indent \(indent.map(String.init) ?? "-") width \(width.map(String.init) ?? "-")"
                 + (stream ? " stream" : "")
@@ -173,15 +180,16 @@ struct FormatSuiteTests {
                 guard case .number(let n) = n, let i = n.integer() else { fatalError("not an option: \(v)") }
                 return i
             }
-            let result: String? =
+            let result: OptionsCase.Result =
                 switch (tag, args.first) {
-                case ("Ok", .string(let text)?): text
-                case ("Rejected", nil): nil
+                case ("Ok", .string(let text)?): .text(text)
+                case ("TooLong", nil): .tooLong
+                case ("Rejected", nil): .rejected
                 default: fatalError("not a result: \(v)")
                 }
             return OptionsCase(
                 input: input, indent: int("indent"), width: int("width"), stream: streamOption(v["stream"]),
-                result: result)
+                limits: int("maxTextLength").map { Limits(maxTextLength: $0) } ?? Limits(), result: result)
         }
     }()
 
@@ -195,13 +203,20 @@ struct FormatSuiteTests {
     @Test(arguments: optionsCases)
     func options(_ c: OptionsCase) async throws {
         let (input, indent, width) = (c.input, c.indent ?? 2, c.width ?? 80)
-        guard c.result == nil else {
-            let options = try FormatOptions(indent: indent, width: width, stream: c.stream)
-            #expect(try Haus.format(input, options) == c.result)
-            #expect(try stringifyAll(parseAll(input), options) == c.result)
+        guard c.result == .rejected else {
+            let options = try FormatOptions(indent: indent, width: width, stream: c.stream, limits: c.limits)
+            let values = try parseAll(input)
+            for write in [{ try Haus.format(input, options) }, { try stringifyAll(values, options) }] {
+                do {
+                    let text = try write()
+                    #expect(.text(text) == c.result)
+                } catch let error as HausError {
+                    #expect(c.result == .tooLong && error.code == .textTooLong)
+                }
+            }
             return
         }
-        #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
+        thrown(FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
         // Rejected: in a process of its own, so that a formatter that traps on
         // the options fails this case and not the whole run. Exit code 0:
         // rejected (thrown); 2: formatted anyway; a signal: it trapped.
@@ -218,7 +233,7 @@ struct FormatSuiteTests {
 }
 
 /// The stream suite (test-suite/README.md, "Stream suite"): each case whole,
-/// one character at a time, and split in two at every byte; the cases with
+/// one byte at a time, and split in two at every byte; the cases with
 /// `whole` parsed whole; single documents (document.cases.haus). Typed
 /// streams are `TypedStreamSuiteTests`, in SchemaTests.swift.
 struct StreamSuiteTests {
@@ -229,36 +244,42 @@ struct StreamSuiteTests {
     }
 
     struct Case: CustomTestStringConvertible, Sendable {
-        let text: String
+        /// A text, or bytes that aren't one.
+        let text: [UInt8]
+        /// The reader's text limit, for each value.
         let maxValueLength: Int
         let strict: Bool
         let result: Outcome
-        /// `whole`: the values of parsing the whole text, which doesn't apply the value limit.
-        let whole: [HausValue]?
+        /// `before`: the values given before the error, when the case gives them.
+        let before: [HausValue]?
+        /// `whole`: what parsing the whole text gives, with the default limits.
+        let whole: Outcome?
         /// `line` and `column`: where the error is, for every split, when the case gives them.
         let place: [Int]?
-        var testDescription: String { "\(text.debugDescription) max \(maxValueLength)\(strict ? " strict" : "")" }
+        var testDescription: String {
+            let text = String(decoding: text, as: UTF8.self).debugDescription
+            return "\(text) max \(maxValueLength)\(strict ? " strict" : "")"
+        }
+    }
+
+    /// `Ok([values])` or `Err("code")`.
+    static func outcome(_ v: HausValue) -> Outcome {
+        switch v {
+        case .variant("Ok", let args) where args.count == 1:
+            if case .array(let values) = args[0] { return .values(values.elements) }
+        case .variant("Err", let args) where args.count == 1:
+            if case .string(let code) = args[0], let code = HausError.Code(rawValue: code) { return .error(code) }
+        default: break
+        }
+        fatalError("not a result: \(v)")
     }
 
     static let cases: [Case] = {
         let values = try! parseAll(readText(suite.appendingPathComponent("stream/limits.cases.haus")))
         return values.map { v in
-            guard case .string(let text)? = v["text"], case .number(let max)? = v["maxValueLength"],
-                case .variant(let tag, let args)? = v["result"]
+            guard case .number(let max)? = v["maxValueLength"], let result = v["result"].map(outcome)
             else { fatalError("not a case: \(v)") }
-            let result: Outcome =
-                switch (tag, args.first) {
-                case ("Ok", .array(let values)?): .values(values)
-                case ("Err", .string(let code)?): .error(HausError.Code(rawValue: code)!)
-                default: fatalError("not a result: \(v)")
-                }
-            let whole: [HausValue]? =
-                switch v["whole"] {
-                case nil: nil
-                case .variant("Ok", let args)? where args.count == 1:
-                    if case .array(let values) = args[0] { values } else { fatalError("not a whole: \(v)") }
-                default: fatalError("not a whole: \(v)")
-                }
+            let before: [HausValue]? = if case .array(let values)? = v["before"] { values.elements } else { nil }
             let place: [Int]? =
                 switch (v["line"], v["column"]) {
                 case (nil, nil): nil
@@ -266,14 +287,15 @@ struct StreamSuiteTests {
                 default: fatalError("not a place: \(v)")
                 }
             return Case(
-                text: text, maxValueLength: max.integer()!, strict: v["strict"] == .tag("True"), result: result,
-                whole: whole, place: place)
+                text: text(v), maxValueLength: max.integer()!, strict: v["strict"] == .tag("True"), result: result,
+                before: before, whole: v["whole"].map(outcome), place: place)
         }
     }()
 
-    /// Reads the pieces as one stream: the values, or the error's code and place.
-    static func read(_ c: Case, _ pieces: [[UInt8]]) -> (Outcome, place: [Int]?) {
-        var reader = StreamReader(limits: Limits(maxValueLength: c.maxValueLength), strict: c.strict)
+    /// Reads the pieces as one stream: the values, or those before the error
+    /// and its code and place.
+    static func read(_ c: Case, _ pieces: [[UInt8]]) -> (Outcome, before: [HausValue], place: [Int]?) {
+        var reader = StreamReader(limits: Limits(maxTextLength: c.maxValueLength), strict: c.strict)
         var values: [HausValue] = []
         do {
             for piece in pieces {
@@ -282,28 +304,27 @@ struct StreamSuiteTests {
             }
             reader.finish()
             while let v = try reader.next() { values.append(v) }
-            return (.values(values), nil)
+            return (.values(values), [], nil)
         } catch {
-            return (.error(error.code), error.position.map { [$0.line, $0.column] })
+            return (.error(error.code), values, error.position.map { [$0.line, $0.column] })
         }
     }
 
     @Test func count() {
-        #expect(Self.cases.count == 32)
-        #expect(Self.cases.contains { $0.place != nil })
+        #expect(Self.cases.count >= 32)
+        #expect(Self.cases.contains { $0.place != nil } && Self.cases.contains { $0.before != nil })
     }
 
+    /// Each case whole, a byte at a time, and split in two at every byte.
     @Test(arguments: cases)
     func stream(_ c: Case) {
-        let bytes = Array(c.text.utf8)
-        var splits: [[[UInt8]]] = [[bytes], c.text.unicodeScalars.map { Array(String($0).utf8) }]
-        splits += (0...bytes.count).map { [Array(bytes[..<$0]), Array(bytes[$0...])] }
+        var splits = [[c.text], c.text.map { [$0] }]
+        splits += (0...c.text.count).map { [Array(c.text[..<$0]), Array(c.text[$0...])] }
         for pieces in splits {
-            let (got, place) = Self.read(c, pieces)
+            let (got, before, place) = Self.read(c, pieces)
             #expect(got == c.result, "\(pieces)")
-            if let want = c.place {
-                #expect(place == want, "\(pieces)")
-            }
+            if let want = c.before { #expect(before == want, "\(pieces)") }
+            if let want = c.place { #expect(place == want, "\(pieces)") }
         }
     }
 
@@ -311,33 +332,42 @@ struct StreamSuiteTests {
         #expect(Self.cases.contains { $0.whole != nil })
     }
 
-    /// `whole`: parsing the whole text (as `parseAll`, default limits) doesn't
-    /// apply the value limit (spec §7).
+    /// `whole`: parsing the whole text, as `parseAll` with the default limits.
     @Test(arguments: cases.filter { $0.whole != nil })
-    func parsedWhole(_ c: Case) throws {
-        #expect(try parseAll(c.text) == c.whole)
+    func parsedWhole(_ c: Case) {
+        switch Result(catching: { () throws(HausError) in try parseAll(bytes: c.text) }) {
+        case .success(let values): #expect(c.whole == .values(values))
+        case .failure(let error): #expect(c.whole == .error(error.code))
+        }
     }
 
     /// A case of document.cases.haus: a text, and what `parse` gives for it.
     struct Document: CustomTestStringConvertible, Sendable {
-        let text: String
+        let text: [UInt8]
         let result: Outcome
-        var testDescription: String { text.debugDescription }
+        var testDescription: String { String(decoding: text, as: UTF8.self).debugDescription }
+    }
+
+    /// The `text` of a case: a string, or bytes that aren't UTF-8.
+    static func text(_ v: HausValue) -> [UInt8] {
+        switch v["text"] {
+        case .string(let s)?: Array(s.utf8)
+        case .bytes(let b)?: b
+        default: fatalError("not a case: \(v)")
+        }
     }
 
     static let documents: [Document] = {
         let values = try! parseAll(readText(suite.appendingPathComponent("stream/document.cases.haus")))
         return values.map { v in
-            guard case .string(let text)? = v["text"], case .variant(let tag, let args)? = v["result"] else {
-                fatalError("not a case: \(v)")
-            }
+            guard case .variant(let tag, let args)? = v["result"] else { fatalError("not a case: \(v)") }
             let result: Outcome =
                 switch (tag, args.first) {
                 case ("Ok", let value?): .values([value])
                 case ("Err", .string(let code)?): .error(HausError.Code(rawValue: code)!)
                 default: fatalError("not a result: \(v)")
                 }
-            return Document(text: text, result: result)
+            return Document(text: text(v), result: result)
         }
     }()
 
@@ -351,7 +381,7 @@ struct StreamSuiteTests {
     func document(_ d: Document) {
         let got: Outcome
         do {
-            got = .values([try parse(d.text)])
+            got = .values([try parse(bytes: d.text)])
         } catch {
             got = .error(error.code)
         }

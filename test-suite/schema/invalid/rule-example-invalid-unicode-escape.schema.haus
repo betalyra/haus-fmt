@@ -1,0 +1,6 @@
+// An example with a mistake (rules.md §8.1): an escape of no character.
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) > 0
+  ok  T("\u{110000}")
+  bad T("")

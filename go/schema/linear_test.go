@@ -2,6 +2,7 @@ package schema_test
 
 import (
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -168,5 +169,84 @@ func TestTypedIsLinear(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// allocated is how many bytes work allocates.
+func allocated(work func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	work()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestSuggestionsForLongKeys: a key too long for a "did you mean" is
+// measured once, not converted for each field of the record.
+func TestSuggestionsForLongKeys(t *testing.T) {
+	var fields strings.Builder
+	for i := range 500 {
+		fmt.Fprintf(&fields, "field%d?: Int, ", i)
+	}
+	s := mustSchema(t, "type Closed = closed { "+fields.String()+" }\ntype Open = { "+fields.String()+" }")
+	const size = 1 << 18
+	v := mustParse(t, "{ "+strings.Repeat("k", size)+": 1 }")
+	for _, name := range []string{"Closed", "Open"} {
+		if got := allocated(func() {
+			if issues := s.Check(name, []haus.Value{v}); len(issues) != 1 {
+				t.Errorf("%s: %d issues, want 1", name, len(issues))
+			}
+		}); got > 16*size {
+			t.Errorf("%s: %d bytes allocated for a key of %d", name, got, size)
+		}
+	}
+}
+
+// TestRepeatedImportsShareTheFile: a schema that imports one file many times,
+// beside many other files, reads and lists once (spec §13.3,
+// packages.files.read-once): the imports after the first cost no more than
+// their own text.
+func TestRepeatedImportsShareTheFile(t *testing.T) {
+	const imports, size = 1000, 1 << 18
+	dir := t.TempDir()
+	var a, x strings.Builder
+	for i := range imports {
+		fmt.Fprintf(&a, "import ./x (T%d)\n", i)
+		fmt.Fprintf(&x, "type T%d = Int\n", i)
+	}
+	write(t, filepath.Join(dir, "a.schema.haus"), a.String()+"type Root = Int")
+	write(t, filepath.Join(dir, "x.schema.haus"), x.String()+"// "+strings.Repeat("p", size))
+	for i := range 200 {
+		write(t, filepath.Join(dir, fmt.Sprintf("other%d", i)), "")
+	}
+	if got := allocated(func() {
+		if _, err := schema.ReadSources(filepath.Join(dir, "a.schema.haus")); err != nil {
+			t.Fatal(err)
+		}
+	}); got > 32*size {
+		t.Errorf("%d bytes allocated for a file of %d imported %d times", got, size, imports)
+	}
+}
+
+// TestRepeatedImportsOfAPackage: a package's manifest is checked once in a
+// compile, not at each import.
+func TestRepeatedImportsOfAPackage(t *testing.T) {
+	const imports = 1000
+	var a, x strings.Builder
+	for i := range imports {
+		fmt.Fprintf(&a, "import @acme/x (T%d)\n", i)
+		fmt.Fprintf(&x, "type T%d = Int\n", i)
+	}
+	manifest := `{ name: "@acme/x", version: "1.0.0", more: [` + strings.Repeat("1,", schema.MaxManifest/2-50) + `] }`
+	p, err := schema.NewPackage([]byte(manifest), []byte(x.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := allocated(func() {
+		if _, err := schema.Parse([]byte(a.String()+"type Root = Int"), schema.WithPackage(p)); err != nil {
+			t.Fatal(err)
+		}
+	}); got > 64<<20 {
+		t.Errorf("%d bytes allocated for a package imported %d times", got, imports)
 	}
 }

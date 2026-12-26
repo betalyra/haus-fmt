@@ -3,10 +3,17 @@ schema file (`_schema_file`) built into a tree of nodes, each with `decode`
 (haus `Value` → Python) and `encode` (Python → `Value`), and the same with the
 type's schema-based JSON (spec §16.3): `read_json` and `write_json`.
 
-Linear whatever the schema (spec §9.8): a variant's case is one dict lookup
-on its tag, the nesting depth is limited (256 by default), and every call has
-a work budget, 16 steps per value of the input when decoding. A secret's
-errors never show its value. The host types are described in `haus.schema`.
+Linear whatever the schema (spec §9.8, §15): a variant's case is one dict
+lookup on its tag, a record takes the fields that are there, and the nesting
+depth is limited (256 by default). Decoding counts its steps (`_At.step`):
+more than any schema can need for the input is `step-budget`. Encoding counts
+the characters it writes against the text limit (`_At.wrote`), since objects
+shared many times are written many times. A secret's errors never show its
+value. The host types are described in `haus.schema`.
+
+A value may be nested deeper than Python's call stack has room for: every `_SEGMENT` levels, a
+container leaves its work to `run` (_steps.py), so what a node returns is the result or a `Later`
+of it. The entry points at the end run it.
 
 With the native core (_accel.py), `decode` and `native_parse` (`SchemaType.parse`) run in Rust
 (python/native/src/schema.rs), from a plan of a type's nodes made once (`_plan_nodes`): the same
@@ -21,22 +28,32 @@ import math
 import re
 import struct
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from functools import cache
-from typing import Any, Final, Generic, Never, TypeVar, cast
+from functools import cache, cached_property, partial
+from itertools import islice
+from typing import Any, Final, Generic, Never, TypeAlias, TypeVar, cast
 from uuid import UUID
 
 from . import _accel
 from ._error_codes import ErrorCode
-from ._errors import HausDecodeError, HausEncodeError, HausJsonError, PathKey
+from ._errors import (
+    NO_ROOM_TO_DECODE,
+    NO_ROOM_TO_WRITE,
+    HausDecodeError,
+    HausEncodeError,
+    HausJsonError,
+    PathKey,
+    needs_room,
+)
 from ._float import FloatKind, float_text, to_float32, to_float64
 from ._host import Nothing, Secret, Some, Tagged, Unknown
 from ._json import (
     Json,
     JsonNumber,
     describe,
+    describe_kind,
     from_base64,
     from_self_describing,
     imported,
@@ -45,17 +62,19 @@ from ._json import (
     self_describing_arguments,
     to_base64,
 )
-from ._number import INTEGER, UNLIMITED, int_text, normalize_number, number_limit_issue, to_int
-from ._parser import Limits, make_room, native_limits
+from ._limits import Limits
+from ._number import INTEGER, built_number, int_text, number_limit_issue, to_int
+from ._parser import native_limits
 from ._rulelang import CompiledRule
-from ._scan import TAG, quote_for_message
+from ._scan import TAG, key_length, quote_for_message, quoted_length
 from ._schema_file import (
     ArrayType,
     BuiltinType,
+    Field,
     MapType,
     MaybeType,
     NoPayload,
-    ParamType,
+    Payload,
     PositionalPayload,
     RecordPayload,
     RecordType,
@@ -64,23 +83,29 @@ from ._schema_file import (
     StdType,
     Type,
     VariantType,
-    parse_schema_file,
+    parse_std_module,
 )
 from ._schema_file import Instance as _Instance
-from ._std import STD_TIME, STD_TIME_TYPES, std_schema
+from ._std import STD_TIME, STD_TIME_TYPES
+from ._steps import Later, Step, call_later, run, then
 from ._value import (
     Array,
     Bytes,
     Number,
     Record,
+    Shape,
     String,
     Value,
     Variant,
     array_unchecked,
     bytes_unchecked,
+    depth_at_most,
+    measured,
     number_unchecked,
     record_unchecked,
+    recorded,
     string_unchecked,
+    tag_unchecked,
     variant_unchecked,
 )
 
@@ -90,8 +115,11 @@ T = TypeVar("T")
 V = TypeVar("V")
 H = TypeVar("H")
 
-STEPS_PER_VALUE: Final = 16
-DEFAULT_ENCODE_STEPS: Final = 16 * 1024 * 1024
+STEPS_PER_VALUE: Final = 101
+STEPS_PER_CHARACTER: Final = 65
+STEPS_ONCE: Final = 1024
+"""The most steps a decode may take (spec §9.8, §15): for each value of the input (itself, 4 `Secret`s and the 96
+operations of a rule), for each character of it (itself and 64 steps of rules), and once."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,21 +147,42 @@ class Codec(Generic[H]):
 
 
 class _Context:
-    __slots__ = ("ancestors", "checked", "decoding", "json", "limits", "max_steps", "nodes", "reveal_secrets", "steps")
+    __slots__ = (
+        "ancestors",
+        "checked",
+        "count",
+        "decoding",
+        "json",
+        "limits",
+        "max_steps",
+        "reveal_secrets",
+        "steps",
+        "written",
+    )
 
     def __init__(
-        self, *, decoding: bool, limits: Limits, max_steps: int, json: bool = False, reveal_secrets: bool = False
+        self,
+        limits: Limits,
+        *,
+        count: Iterator[tuple[int, int]] | None = None,
+        json: bool = False,
+        reveal_secrets: bool = False,
     ) -> None:
-        self.decoding = decoding
+        """`count` gives the values and characters of the input to decode, some at a time; None when encoding."""
+        self.decoding = count is not None
         self.json = json
+        """Reading or writing JSON (spec §16): what has no JSON form is `no-json-form`."""
         self.reveal_secrets = reveal_secrets
         """Encoding: write each secret in full (spec §15, "Encoding a secret"); without it, a secret is refused."""
-        """Reading or writing JSON (spec §16): what has no JSON form is `no-json-form`."""
         self.limits = limits
-        self.max_steps = max_steps
         self.steps = 0
-        self.nodes = 0
-        """Encoding: the values of `Value`s written again so far (an `Any`), for the node limit (spec §7)."""
+        """Decoding: the steps taken so far (spec §15, "The cost of decoding")."""
+        self.max_steps = STEPS_ONCE if count is not None else sys.maxsize
+        self.count = count or iter(())
+        """Read on when the steps allowed so far are used up. Most decoding takes far fewer steps than are allowed for
+        its input, so only a small part of it is counted."""
+        self.written = 0
+        """Encoding: the characters of the canonical form of what is written so far (spec §7.2)."""
         self.ancestors: set[int] = set()
         """Encoding: the ids of the containers on the current path, to detect values that contain themselves."""
         self.checked: dict[tuple[int, int, int], tuple[object, object]] | None = None
@@ -155,6 +204,11 @@ MISS: Final = _MISS
 """What `native_parse` gives where the pure code parses and decodes."""
 
 
+_SEGMENT: Final = 16
+"""The levels decoded or encoded as plain calls before `run` takes over: most take two or three frames each, one
+through a secret, a rule and a codec ten."""
+
+
 class _At:
     """The place a node is applied: the path (linked to its parent, built only for errors) and the depth."""
 
@@ -166,16 +220,30 @@ class _At:
         self.key = key
         self.depth = depth
 
+    def splits(self) -> bool:
+        """Whether a container here leaves its work to `run`: `return at.later(self.decode, v)`."""
+        return self.depth % _SEGMENT == 0
+
+    def later(self, f: Callable[[Any, _At], object], x: object) -> Later:
+        """`f(x, at)`, called by `run`: at the bottom of Python's stack, not on the frames of the levels above."""
+        return call_later(f, x, _Resumed(self.ctx, self.parent, self.key, self.depth))
+
     def child(self, key: PathKey) -> _At:
         if self.depth >= self.ctx.limits.max_depth:
             self.fail(f"nesting deeper than {self.ctx.limits.max_depth} levels", key, code="nesting-too-deep")
         return _At(self.ctx, self, key, self.depth + 1)
 
-    def deeper(self) -> _At:
-        """One level deeper at the same place: `Some(x)` written as `x` in schema-based JSON."""
+    def argument(self, key: PathKey | None) -> _Argument:
+        """The place of a payload's only argument. Without a key it is at the same place: `Some(x)` written as `x` in
+        schema-based JSON."""
         if self.depth >= self.ctx.limits.max_depth:
-            self.fail(f"nesting deeper than {self.ctx.limits.max_depth} levels", code="nesting-too-deep")
-        return _At(self.ctx, self, None, self.depth + 1)
+            place = _NO_KEY if key is None else key
+            self.fail(f"nesting deeper than {self.ctx.limits.max_depth} levels", place, code="nesting-too-deep")
+        return _Argument(self.ctx, self, key, self.depth + 1)
+
+    def record(self) -> _At:
+        """The place of the record that is here."""
+        return self
 
     def member(self, key: str) -> _At:
         """A JSON member at the same level: the `"values"` array of a payload."""
@@ -186,30 +254,47 @@ class _At:
         if self.depth >= self.ctx.limits.max_depth:
             self.fail(f"nesting deeper than {self.ctx.limits.max_depth} levels", code="nesting-too-deep")
 
-    def step(self) -> None:
+    def step(self, characters: int = 0) -> None:
+        """Decoding: a value is read, with this many characters of its own (its text, its tag or its keys)."""
         ctx = self.ctx
-        ctx.steps += 1
+        ctx.steps += 1 + characters
         if ctx.steps > ctx.max_steps:
-            mode = "decode" if ctx.decoding else "encode"
-            self.fail(
-                f"{mode} budget of {ctx.max_steps} steps exceeded (a schema doing more work than the input)",
-                code="step-budget",
-            )
+            self.over_budget()
 
-    def written(self) -> None:
-        """Encoding: one more value of a `Value` written again, at most `max_nodes` for the top-level value
-        (spec §7), each place a shared part is in counted. Above it, `too-many-nodes` at the top-level value."""
+    def took(self, steps: int) -> None:
+        """Decoding: a rule took these steps to accept the value here."""
         ctx = self.ctx
-        ctx.nodes += 1
-        if ctx.nodes > ctx.limits.max_nodes:
+        ctx.steps += steps
+        if ctx.steps > ctx.max_steps:
+            self.over_budget()
+
+    def over_budget(self) -> None:
+        """The steps allowed so far are used up: counts more of the input, and fails if all of it doesn't allow them."""
+        ctx = self.ctx
+        for values, characters in ctx.count:
+            ctx.max_steps += STEPS_PER_VALUE * values + STEPS_PER_CHARACTER * characters
+            if ctx.steps <= ctx.max_steps:
+                return
+        self.fail(
+            f"decoding takes more than {ctx.max_steps} steps, more than any schema needs for this input",
+            code="step-budget",
+        )
+
+    def wrote(self, characters: int) -> None:
+        """Encoding: so many more characters of the canonical form are written, each place that a shared object is in
+        counted. Above the text limit, `text-too-long` at the value given (spec §7.2)."""
+        ctx = self.ctx
+        ctx.written += characters
+        if ctx.written + 2 > ctx.limits.max_text_length:
             top = self
             while top.parent is not None:
                 top = top.parent
-            raise HausEncodeError(
-                f"more than {ctx.limits.max_nodes} values to write (parts that share each other are written each time)",
-                () if top.key is None else (top.key,),
-                "too-many-nodes",
-            )
+            top.fail(f"longer than {ctx.limits.max_text_length} characters when it is written", code="text-too-long")
+
+    def shape(self, start: int) -> Shape:
+        """Encoding: the shape of the container written since `ctx.written` was `start`."""
+        ctx = self.ctx
+        return ~ctx.limits.max_depth, ctx.written - start
 
     def path(self) -> tuple[PathKey, ...]:
         out: list[PathKey] = []
@@ -255,6 +340,35 @@ class _At:
         self.ctx.ancestors.discard(id(obj))
 
 
+class _Resumed(_At):
+    """The same place, for the container whose work `run` has taken over."""
+
+    __slots__ = ()
+
+    def splits(self) -> bool:
+        return False
+
+
+class _Argument(_At):
+    """The place of a payload's only argument. A record there is written `Tag { … }`: it is the payload's one level of
+    nesting, and has no parentheses around it (spec §7.3, §12)."""
+
+    __slots__ = ("is_record",)
+
+    def __init__(self, ctx: _Context, parent: _At, key: PathKey | None, depth: int) -> None:
+        super().__init__(ctx, parent, key, depth)
+        self.is_record = False
+
+    def record(self) -> _At:
+        self.is_record = True
+        return _At(self.ctx, self.parent, self.key, self.depth - 1)
+
+    def written(self) -> None:
+        """Encoding: the argument is written; its parentheses are too, unless it is a record."""
+        if not self.is_record:
+            self.wrote(2)
+
+
 def _path_key(k: object) -> PathKey:
     return k if isinstance(k, str | int) and not isinstance(k, bool) else _describe_py(k)
 
@@ -284,6 +398,23 @@ def _describe(v: Value) -> str:
             return f"variant {_short(tag)}"
 
 
+def _describe_kind(v: Value) -> str:
+    """What `_describe` says without anything of the value itself."""
+    match v:
+        case Number():
+            return "a number"
+        case String():
+            return "a string"
+        case Bytes():
+            return "bytes"
+        case Array():
+            return "array"
+        case Record():
+            return "record"
+        case Variant():
+            return "a variant"
+
+
 def _describe_py(x: object) -> str:
     """A short description of a Python value. Never calls the value's own methods."""
     match x:
@@ -301,23 +432,24 @@ def _describe_py(x: object) -> str:
             return f"a {type(x).__name__}"
 
 
-def _mismatch(expected: str, v: Value, at: _At, code: ErrorCode = "type-mismatch") -> Never:
-    found = _describe(v)
+def _mismatch(expected: str, v: Value, at: _At, code: ErrorCode = "type-mismatch", *, hide: bool = False) -> Never:
+    """`hide`: the type holds a secret, so `v` may be the secret itself, a forgotten wrapper around it (spec §15)."""
+    found = _describe_kind(v) if hide else _describe(v)
     at.fail(f"expected {expected}, found {found}", code=code, expected=expected, found=found)
 
 
-def _not_case(expected: str, v: Value, at: _At, cases: Mapping[str, _CasePayload]) -> Never:
+def _not_case(expected: str, v: Value, at: _At, cases: Mapping[str, _CasePayload], *, hide: bool = False) -> Never:
     """For a closed variant with these cases (`Bool`, `Maybe`): an unknown tag is `unknown-tag`,
-    a known one with the wrong payload `wrong-payload`, anything else a mismatch."""
+    a known one with the wrong payload `wrong-payload`, anything else a mismatch. `hide` as in `_mismatch`."""
     if not isinstance(v, Variant):
-        _mismatch(expected, v, at)
+        _mismatch(expected, v, at, hide=hide)
     if v.tag not in cases:
-        _mismatch(expected, v, at, "unknown-tag")
-    found = _describe(v)
+        _mismatch(expected, v, at, "unknown-tag", hide=hide)
+    found = _describe_kind(v) if hide else _describe(v)
     at.fail(
         f"expected {expected}, found {found}",
         code="wrong-payload",
-        hint=_payload_hint(v.tag, cases[v.tag]),
+        hint=None if hide else _payload_hint(v.tag, cases[v.tag]),
         expected=expected,
         found=found,
     )
@@ -328,13 +460,15 @@ def _not_integer(expected: str, v: Value, at: _At) -> Never:
     _mismatch(expected, v, at, "not-an-integer" if isinstance(v, Number) else "type-mismatch")
 
 
-def _invalid(what: str, x: object, at: _At, code: ErrorCode = "cannot-encode") -> Never:
-    found = _describe_py(x)
+def _invalid(what: str, x: object, at: _At, code: ErrorCode = "cannot-encode", *, hide: bool = False) -> Never:
+    """`hide` as in `_mismatch`."""
+    found = f"a {type(x).__name__}" if hide else _describe_py(x)
     at.fail(f"expected {what}, got {found}", code=code, expected=what, found=found)
 
 
-def _json_mismatch(expected: str, j: Json, at: _At) -> Never:
-    found = describe(j)
+def _json_mismatch(expected: str, j: Json, at: _At, *, hide: bool = False) -> Never:
+    """`hide` as in `_mismatch`."""
+    found = describe_kind(j) if hide else describe(j)
     at.fail(f"expected {expected}, found {found}", code="type-mismatch", expected=expected, found=found)
 
 
@@ -347,21 +481,18 @@ def _read_at(at: _At, read: Callable[[], T]) -> T:
     raise HausDecodeError(error.reason, (*at.path(), *error.path), error.code)
 
 
-def _tag_list(tags: Iterable[str]) -> str:
-    ts = list(tags)
-    return " | ".join(ts) if len(ts) <= 10 else " | ".join(ts[:10]) + f" | … ({len(ts)} tags)"
+def _tag_list(tags: Sequence[str]) -> str:
+    shown = " | ".join(map(quote_for_message, tags[:10]))
+    return shown if len(tags) <= 10 else f"{shown} | … ({len(tags)} tags)"
 
 
 # ── values written from Python: within the limits (spec §9.8) ──
 
 
-def _checked_string(s: object, at: _At, what: str = "a string", kind: str = "string") -> str:
-    """A string, key (`kind`) within the string limit (spec §7), and Unicode text."""
+def _checked_string(s: object, at: _At, what: str = "a string") -> str:
+    """A string or key to write: Unicode text."""
     if not isinstance(s, str):
         _invalid(what, s, at)
-    limit = at.ctx.limits.max_string_length
-    if len(s) > limit:
-        at.fail(f"{kind} longer than {limit} characters", code="key-too-long" if kind == "key" else "string-too-long")
     if not s.isascii() and _SURROGATE.search(s):
         at.fail("string with a lone surrogate (not Unicode text)", code="no-json-form" if at.ctx.json else None)
     return s
@@ -370,44 +501,37 @@ def _checked_string(s: object, at: _At, what: str = "a string", kind: str = "str
 def _checked_bytes(b: object, at: _At) -> bytes:
     if not isinstance(b, bytes | bytearray):
         _invalid("bytes", b, at)
-    if 2 * len(b) > at.ctx.limits.max_string_length:
-        at.fail(f"byte string longer than {at.ctx.limits.max_string_length} characters", code="string-too-long")
+    at.wrote(2 * len(b) + 3)
     return bytes(b)
 
 
-def _checked_number(text: object, at: _At, what: str, code: ErrorCode = "cannot-encode") -> str:
+def _checked_number(text: object, at: _At, what: str) -> str:
     if not isinstance(text, str):
         _invalid(what, text, at)
-    if (normalized := normalize_number(text, UNLIMITED)) is None:
-        _invalid(what, text, at, code)
-    if (issue := number_limit_issue(normalized, at.ctx.limits)) is not None:
-        at.fail(issue[1], code=issue[0])
-    return normalized
+    match built_number(text, at.ctx.limits):
+        case None:
+            _invalid(what, text, at)
+        case str() as normalized:
+            return normalized
+        case code, reason:
+            at.fail(reason, code=code)
 
 
-def _sequence(x: object, at: _At, what: str) -> Sequence[object]:
-    """`x` as a list or tuple of anything (each element is checked where it is used)."""
-    if not isinstance(x, list | tuple):
-        _invalid(what, x, at)
+def _sequence(x: object, at: _At, what: str, *, node: _Node) -> Sequence[object]:
+    """`x` as a list or tuple of anything (each element is checked where it is used), for `node`."""
+    if not isinstance(x, (list, tuple)):
+        _invalid(what, x, at, hide=node.holds_secret)
     return cast("Sequence[object]", x)
 
 
-def _mapping(x: object, at: _At, what: str) -> Mapping[object, object]:
-    if not isinstance(x, Mapping):
-        _invalid(what, x, at)
+def _mapping(x: object, at: _At, what: str, *, node: _Node) -> Mapping[object, object]:
+    if type(x) is not dict and not isinstance(x, Mapping):  # the usual type first: `Mapping` is an ABC
+        _invalid(what, x, at, hide=node.holds_secret)
     return cast("Mapping[object, object]", x)
 
 
-def _checked_tag(tag: object, at: _At) -> str:
-    if not isinstance(tag, str) or not TAG.fullmatch(tag):
-        _invalid("a tag name", tag, at, "invalid-tag")
-    return _tag_within(tag, at)
-
-
-def _tag_within(tag: str, at: _At) -> str:
-    if len(tag) > at.ctx.limits.max_string_length:
-        at.fail(f"tag longer than {at.ctx.limits.max_string_length} characters", code="tag-too-long")
-    return tag
+_Parts = Iterator[tuple[object, _At]]
+"""The values directly inside a container, each with its place, made (its depth checked) in turn."""
 
 
 def checked_value(raw: object, at: _At) -> Value:
@@ -416,63 +540,72 @@ def checked_value(raw: object, at: _At) -> Value:
     A `Value` is a haus value by construction (spec §11), so only the limits are checked,
     and it comes back as it is: the same object.
     """
-    at.step()
-    at.written()
+    open_: list[_Parts] = [iter(((raw, at),))]
+    while open_:
+        for x, place in open_[-1]:
+            if (parts := _checked_parts(x, place)) is not None:
+                open_.append(parts)
+                break
+        else:
+            open_.pop()
+    return cast("Value", raw)
+
+
+def _checked_parts(raw: object, at: _At) -> _Parts | None:
+    """Checks one value of `checked_value`'s, but for what is inside it: that is returned, None for a scalar."""
     match raw:
         case Number(text):
             if (issue := number_limit_issue(text, at.ctx.limits)) is not None:
                 at.fail(issue[1], code=issue[0])
-            return raw
+            at.wrote(len(text))
+            return None
         case String(s):
-            _checked_string(s, at)
-            return raw
+            at.wrote(quoted_length(s))
+            return None
         case Bytes(data):
-            _checked_bytes(data, at)
-            return raw
+            at.wrote(2 * len(data) + 3)
+            return None
         case Array(items):
             at.container()  # an empty array is a level too, as in the parser
-            _checked_items(items, at)
-            return raw
+            return _item_parts(items, at)
         case Record(fields):
-            _checked_fields(fields, at)
-            return raw
-        case Variant(tag, (Record(fields),)):
-            # `Tag { … }` is one level, as in the parser; the record is one value written.
-            _tag_within(tag, at)
-            at.written()
-            _checked_fields(fields, at)
-            return raw
+            at = at.record()
+            at.container()
+            return _field_parts(fields, at)
         case Variant(tag, args):
-            _tag_within(tag, at)
-            _checked_items(args, at)
-            return raw
+            at.wrote(len(tag))
+            if not args:
+                return None
+            at.container()
+            if len(args) == 1 and isinstance(record := args[0], Record):
+                return _field_parts(record.fields, at)  # `Tag { … }` is one level, as in the parser
+            return _item_parts(args, at)
         case _:
             _invalid("a haus value", raw, at)
 
 
-def _checked_items(items: tuple[Value, ...], at: _At) -> None:
-    if items:
-        at.container()
-    for i, x in enumerate(items):
-        checked_value(x, at.child(i))
+def _item_parts(items: tuple[Value, ...], at: _At) -> _Parts:
+    at.wrote(len(items) + 1 if items else 2)
+    return ((x, at.child(i)) for i, x in enumerate(items))
 
 
-def _checked_fields(fields: Mapping[str, Value], at: _At) -> None:
-    at.container()
-    for k, x in fields.items():
-        checked_value(x, at.child(_checked_string(k, at, "a string key", "key")))
+def _field_parts(fields: Mapping[str, Value], at: _At) -> _Parts:
+    at.wrote(2 * len(fields) + 1 + sum(map(key_length, fields)) if fields else 2)
+    return ((x, at.child(k)) for k, x in fields.items())
 
 
 # ── nodes ────────────────────────────────────────────────────
 
 
 class _Node:
-    """One type: `decode` a value at a place, `encode` a Python value. Each application is one step.
+    """One type: `decode` a value at a place, `encode` a Python value.
 
-    `read_json` and `write_json` do the same with the type's schema-based JSON (spec §16.3).
+    `read_json` and `write_json` do the same with the type's schema-based JSON (spec §16.3). Reading it, places are
+    those in the JSON; writing it, those in the value, as for `encode`, which counts the same characters.
+    Each gives its result, or a `Later` of it (deep down, in what is nested).
     """
 
-    __slots__ = ("expected", "native_plan")
+    __slots__ = ("expected", "holds_secret", "native_plan")
 
     has_quick = False
     """Whether `quick` decodes some values: the loops over a container's children call it first."""
@@ -480,37 +613,116 @@ class _Node:
     def __init__(self, expected: str) -> None:
         self.expected = expected
         """What it accepts, for error messages."""
+        self.holds_secret = False
+        """A `Secret` stands in the type, at any depth and through names (`Builder.finish` finds it): a value that
+        doesn't fit may be that secret, with its wrapper forgotten, so an error says only what kind of value it is
+        (spec §15)."""
         self.native_plan: object = _UNPLANNED
         """The native core's plan of the type this node is the root of (`_native_plan`), made on first use."""
 
     def decode(self, v: Value, at: _At) -> object:
         raise NotImplementedError
 
-    def quick(self, v: Value) -> object:
-        """A scalar's usual value decoded without its place (one step, which the caller counts), or
+    def quick(self, v: Value, ctx: _Context) -> object:
+        """A scalar's usual value decoded without its place, its steps counted (the caller checks the budget), or
         `_MISS`: for anything else, and for every error, `decode` with the place is called."""
         return _MISS
 
-    def encode(self, x: object, at: _At) -> Value:
+    def parts(self) -> Iterable[_Node | tuple[_Node, ...]]:
+        """The nodes of the types directly in it; the arguments of a case as the one tuple that its copies share."""
+        return ()
+
+    def encode(self, x: object, at: _At) -> _Encoded:
         raise NotImplementedError
 
     def read_json(self, j: Json, at: _At) -> object:
         raise NotImplementedError
 
-    def write_json(self, x: object, at: _At) -> Json:
+    def write_json(self, x: object, at: _At) -> _Written:
         raise NotImplementedError
+
+
+class _Around(_Node):
+    """The type of one other: `Array a`, `Map a`, `Maybe a`, `Secret a`. Its item is set once every node is made, as
+    a type can lead back to itself."""
+
+    __slots__ = ("item",)
+
+    word: str
+
+    def __init__(self) -> None:
+        self.holds_secret = False
+        self.native_plan = _UNPLANNED
+        self.item: _Node
+
+    def parts(self) -> Iterable[_Node]:
+        return (self.item,)
+
+    @property
+    def expected(self) -> str:  # type: ignore[override]
+        return _expected(self)
+
+
+class _Named(_Node):
+    """What a named type adds to the node it stands for: its rule, or a codec."""
+
+    __slots__ = ("inner",)
+
+    def __init__(self, inner: _Node) -> None:
+        self.holds_secret = False
+        self.native_plan = _UNPLANNED
+        self.inner = inner
+
+    def parts(self) -> Iterable[_Node]:
+        return (self.inner,)
+
+    @property
+    def expected(self) -> str:  # type: ignore[override]
+        return _expected(self)
+
+
+def _expected(node: _Node) -> str:
+    """`Array Maybe record`: what a type takes, as far as a message shows it."""
+    words: list[str] = []
+    while isinstance(node, _Around | _Named):
+        if isinstance(node, _Named):
+            node = node.inner
+        elif len(words) == 10:
+            return " ".join((*words, "…"))
+        else:
+            words.append(node.word)
+            node = node.item
+    return " ".join((*words, _short(node.expected, 40)) if words else (node.expected,))
+
+
+_Encoded: TypeAlias = Value | Later
+_Written: TypeAlias = "Json | Later"
+
+
+def _go_on(part: Later, add: Callable[[Any], object], f: Callable[..., Any], *args: object) -> Later:
+    """The rest of a loop whose `part` is left for `run`: once it is there, `add` it, and `f(*args)` goes on."""
+
+    def step() -> Step[Any]:
+        add((yield part))
+        return f(*args)
+
+    return Later(step())
 
 
 class _String(_Node):
     __slots__ = ()
     has_quick = True
 
-    def quick(self, v: Value) -> object:
-        return v.value if type(v) is String else _MISS
+    def quick(self, v: Value, ctx: _Context) -> object:
+        if type(v) is not String:
+            return _MISS
+        text = v.value
+        ctx.steps += 1 + len(text)
+        return text
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
         if isinstance(v, String):
+            at.step(len(v.value))
             return v.value
         _mismatch("String", v, at)
 
@@ -518,39 +730,38 @@ class _String(_Node):
         return string_unchecked(self.write_json(x, at))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
         if isinstance(j, str):
-            return _checked_string(j, at)
+            at.step(len(j))
+            return j
         _json_mismatch("String (a string)", j, at)
 
     def write_json(self, x: object, at: _At) -> str:
-        at.step()
-        return _checked_string(x, at)
+        s = _checked_string(x, at)
+        at.wrote(quoted_length(s))
+        return s
 
 
 class _Bytes(_Node):
     __slots__ = ()
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
         if isinstance(v, Bytes):
+            at.step(2 * len(v.data))
             return v.data
         _mismatch("Bytes", v, at)
 
     def encode(self, x: object, at: _At) -> Value:
-        at.step()
         return bytes_unchecked(_checked_bytes(x, at))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
         if not isinstance(j, str):
             _json_mismatch("Bytes (a string in base64 with padding)", j, at)
+        at.step(len(j))
         if (data := from_base64(j)) is None:
             at.fail("expected base64 with padding (RFC 4648 §4)", code="invalid-base64")
-        return _checked_bytes(data, at)
+        return data
 
     def write_json(self, x: object, at: _At) -> Json:
-        at.step()
         return to_base64(_checked_bytes(x, at))
 
 
@@ -562,13 +773,14 @@ class _Bool(_Node):
     __slots__ = ()
     has_quick = True
 
-    def quick(self, v: Value) -> object:
+    def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is Variant and not v.args:
+            ctx.steps += 5
             return _BOOLS.get(v.tag, _MISS)
         return _MISS
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
+        at.step(4)
         match v:
             case Variant("True", ()):
                 return True
@@ -587,9 +799,9 @@ class _Bool(_Node):
         _json_mismatch("Bool (true or false)", j, at)
 
     def write_json(self, x: object, at: _At) -> bool:
-        at.step()
         if not isinstance(x, bool):
             _invalid("a bool", x, at)
+        at.wrote(4 if x else 5)
         return x
 
 
@@ -604,9 +816,10 @@ class _Int(_Node):
     __slots__ = ("high", "low")
     has_quick = True
 
-    def quick(self, v: Value) -> object:
+    def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is not Number or not INTEGER.fullmatch(text := v.text):
             return _MISS
+        ctx.steps += 1 + len(text)
         if self.low is None or self.high is None:
             return to_int(text)
         # A literal longer than the bounds' can't be in range.
@@ -641,20 +854,21 @@ class _Int(_Node):
         text = int_text(x)
         if (issue := number_limit_issue(text, at.ctx.limits)) is not None:
             at.fail(issue[1], code=issue[0])
+        at.wrote(len(text))
         return text
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
-        if not isinstance(v, Number) or (n := self._whole(v.text, at)) is None:
-            _not_integer(self.expected, v, at)
-        return n
+        if isinstance(v, Number):
+            at.step(len(v.text))
+            if (n := self._whole(v.text, at)) is not None:
+                return n
+        _not_integer(self.expected, v, at)
 
     def encode(self, x: object, at: _At) -> Value:
-        at.step()
         return number_unchecked(self._text(x, at))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        at.step(json_characters(j))
         if self.expected in _JSON_STRING_INTEGERS:
             expected = f"{self.expected} (a string of a decimal integer)"
             if not isinstance(j, str):
@@ -682,7 +896,6 @@ class _Int(_Node):
         return n
 
     def write_json(self, x: object, at: _At) -> Json:
-        at.step()
         text = self._text(x, at)
         return text if self.expected in _JSON_STRING_INTEGERS else JsonNumber(text)
 
@@ -699,9 +912,10 @@ class _Float(_Node):
     __slots__ = ("kind",)
     has_quick = True
 
-    def quick(self, v: Value) -> object:
+    def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is not Number:
             return _MISS
+        ctx.steps += 1 + len(v.text)
         x = to_float32(v.text) if self.kind == "Float32" else to_float64(v.text)
         return _MISS if x is None else x
 
@@ -729,26 +943,28 @@ class _Float(_Node):
         return f
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
         match v:
             case Number(text):
+                at.step(len(text))
                 return self._from_text(text, at)
             case Variant(tag, ()) if tag in _SPECIAL_FLOATS:
+                at.step(len(tag))
                 return _SPECIAL_FLOATS[tag]
             case _:
                 _mismatch(f"{self.kind} (a number, NaN, Infinity or NegInfinity)", v, at)
 
     def encode(self, x: object, at: _At) -> Value:
-        at.step()
         f = self._rounded(x, at)
-        if math.isnan(f):
-            return _NAN
-        if math.isinf(f):
-            return _INFINITY if f > 0 else _NEG_INFINITY
-        return number_unchecked(float_text(f, self.kind))
+        if math.isfinite(f):
+            text = float_text(f, self.kind)
+            at.wrote(len(text))
+            return number_unchecked(text)
+        special = _NAN if math.isnan(f) else _INFINITY if f > 0 else _NEG_INFINITY
+        at.wrote(len(special.tag))
+        return special
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        at.step(json_characters(j))
         match j:
             case JsonNumber(text):
                 return self._from_text(text, at)
@@ -758,13 +974,10 @@ class _Float(_Node):
                 _json_mismatch(f'{self.kind} (a number, "NaN", "Infinity" or "-Infinity")', j, at)
 
     def write_json(self, x: object, at: _At) -> Json:
-        at.step()
-        f = self._rounded(x, at)
-        if math.isnan(f):
-            return "NaN"
-        if math.isinf(f):
-            return "Infinity" if f > 0 else "-Infinity"
-        return JsonNumber(float_text(f, self.kind))
+        v = self.encode(x, at)
+        if isinstance(v, Number):
+            return JsonNumber(v.text)
+        return "NaN" if v is _NAN else "Infinity" if v is _INFINITY else "-Infinity"
 
 
 class _Decimal(_Node):
@@ -773,12 +986,15 @@ class _Decimal(_Node):
     __slots__ = ()
     has_quick = True
 
-    def quick(self, v: Value) -> object:
-        return v.text if type(v) is Number else _MISS
+    def quick(self, v: Value, ctx: _Context) -> object:
+        if type(v) is not Number:
+            return _MISS
+        ctx.steps += 1 + len(v.text)
+        return v.text
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
         if isinstance(v, Number):
+            at.step(len(v.text))
             return v.text
         _mismatch("Decimal", v, at)
 
@@ -786,7 +1002,7 @@ class _Decimal(_Node):
         return number_unchecked(self.write_json(x, at))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        at.step(json_characters(j))
         expected = "Decimal (a string of a JSON number)"
         if not isinstance(j, str):
             _json_mismatch(expected, j, at)
@@ -798,18 +1014,15 @@ class _Decimal(_Node):
         return text
 
     def write_json(self, x: object, at: _At) -> str:
-        at.step()
-        if isinstance(x, Decimal):
-            x = str(x)
-        if not isinstance(x, str):
-            _invalid('a decimal literal like "19.90"', x, at)
-        return _checked_number(x, at, 'a decimal literal like "19.90"')
+        text = _checked_number(str(x) if isinstance(x, Decimal) else x, at, 'a decimal literal like "19.90"')
+        at.wrote(len(text))
+        return text
 
 
 @cache
 def _time_rules() -> Mapping[str, CompiledRule]:
     """The rules of std/time's types, from the module's schema, by the rule engine (rules.md §9.6)."""
-    rules = parse_schema_file(std_schema(STD_TIME), id=STD_TIME).rules
+    rules = parse_std_module(STD_TIME).rules
     return {name: rules[f"{STD_TIME}#{name}"] for name in STD_TIME_TYPES}
 
 
@@ -825,25 +1038,29 @@ class _StdTime(_Node):
         super().__init__(name)
         self.rule = _time_rules()[name]
 
-    def quick(self, v: Value) -> object:
+    def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is Variant and v.tag == self.expected and len(args := v.args) == 1 and type(args[0]) is String:
             text = args[0].value
-            if self.rule.check(Tagged(self.expected, (text,))) is None:
+            steps = self.rule.run(Tagged(self.expected, (text,)))
+            if type(steps) is int:
+                ctx.steps += 2 + len(self.expected) + len(text) + steps
                 return text
         return _MISS
 
     def _checked(self, text: str, at: _At, child: PathKey | None = None) -> str:
-        if (message := self.rule.check(Tagged(self.expected, (text,)))) is not None:
+        steps = self.rule.run(Tagged(self.expected, (text,)))
+        if isinstance(steps, str):
             # Decoding: text its rule rejects. Encoding: a Python value the type can't write.
             code: ErrorCode = "invalid-time" if at.ctx.decoding else "cannot-encode"
-            reason = f'"{quote_for_message(text)}" is not a valid {self.expected}: {message}'
-            at.fail(_short(reason, 200), _NO_KEY if child is None else child, code=code)
+            reason = f'"{quote_for_message(text)}" is not a valid {self.expected}: {steps}'
+            at.fail(reason, _NO_KEY if child is None else child, code=code)
+        at.step(len(text) + steps)
         return text
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
         match v:
             case Variant(tag, (String(text),)) if tag == self.expected:
+                at.step(len(tag))
                 return self._checked(text, at, 0)
             case _:
                 _mismatch(f'{self.expected}("…")', v, at)
@@ -852,14 +1069,14 @@ class _StdTime(_Node):
         return variant_unchecked(self.expected, (string_unchecked(self.write_json(x, at)),))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
         if isinstance(j, str):
-            return self._checked(_checked_string(j, at), at)
+            return self._checked(j, at)
         _json_mismatch(f"{self.expected} (a string)", j, at)
 
     def write_json(self, x: object, at: _At) -> str:
-        at.step()
-        return self._checked(_checked_string(x, at), at)
+        text = self._checked(_checked_string(x, at), at)
+        at.wrote(len(self.expected) + 2 + quoted_length(text))
+        return text
 
 
 class _Any(_Node):
@@ -871,7 +1088,10 @@ class _Any(_Node):
     __slots__ = ()
     has_quick = True
 
-    def quick(self, v: Value) -> object:
+    # A haus value is given as it is: what is inside it takes no work.
+
+    def quick(self, v: Value, ctx: _Context) -> object:
+        ctx.steps += 1
         return v
 
     def decode(self, v: Value, at: _At) -> object:
@@ -882,206 +1102,316 @@ class _Any(_Node):
         return checked_value(x, at)
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
-        return _read_at(at, lambda: from_self_describing(j, at.ctx.limits, at.depth))
+        at.step(sum(map(sum, _count_json(j))))
+        depth = (at.record() if isinstance(j, dict) and "_rec" in j else at).depth
+        return _read_at(at, lambda: from_self_describing(j, at.ctx.limits, depth))
 
     def write_json(self, x: object, at: _At) -> Json:
         return self_describing(checked_value(x, at))
 
 
-def _each_item(x: object, at: _At, write: Callable[[object, _At], T]) -> list[T]:
-    """`write` applied to each element of a list or tuple."""
-    xs = _sequence(x, at, "a list or tuple")
+_Write = Callable[[object, _At], Any]
+"""A node's `encode` or `write_json`, for one part of a container."""
+
+
+def _each_item(x: object, at: _At, node: _Node, write: _Write) -> list[Any] | Later:
+    """`write` applied to each element of a list or tuple, for `node`."""
+    xs = _sequence(x, at, "a list or tuple", node=node)
     at.container()
+    at.wrote(len(xs) + 1 if xs else 2)
     at.enter(x)
-    out: list[T] = []
-    for i, y in enumerate(xs):
-        out.append(write(y, at.child(i)))
+    return _write_items(enumerate(xs), [], x, at, write)
+
+
+def _write_items(
+    rest: Iterator[tuple[int, object]], out: list[Any], x: object, at: _At, write: _Write
+) -> list[Any] | Later:
+    for i, y in rest:
+        z = write(y, at.child(i))
+        if type(z) is Later:
+            return _go_on(z, out.append, _write_items, rest, out, x, at, write)
+        out.append(z)
     at.leave(x)
     return out
 
 
-class _Array(_Node):
-    __slots__ = ("item",)
-
-    def __init__(self, item: _Node) -> None:
-        super().__init__(f"Array {_short(item.expected, 40)}")
-        self.item = item
+class _Array(_Around):
+    __slots__ = ()
+    word = "Array"
 
     def decode(self, v: Value, at: _At) -> object:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.decode, v)
         at.step()
         if not isinstance(v, Array):
-            _mismatch(self.expected, v, at)
+            _mismatch(self.expected, v, at, hide=self.holds_secret)
+        return self._decode_items(enumerate(v.items), [], at)
+
+    def _decode_items(self, rest: Iterator[tuple[int, Value]], out: list[object], at: _At) -> object:
         item, ctx, child = self.item, at.ctx, at.child
         quick = item.quick if item.has_quick else None
-        out: list[object] = []
-        for i, x in enumerate(v.items):
-            if quick is None or (y := quick(x)) is _MISS or ctx.steps >= ctx.max_steps:
+        for i, x in rest:
+            if quick is None or (y := quick(x, ctx)) is _MISS:
                 y = item.decode(x, child(i))
-            else:
-                ctx.steps += 1
+                if type(y) is Later:
+                    return _go_on(y, out.append, self._decode_items, rest, out, at)
+            out.append(y)
+        if ctx.steps > ctx.max_steps:
+            at.over_budget()
+        return tuple(out)
+
+    def encode(self, x: object, at: _At) -> _Encoded:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.encode, x)
+        start = at.ctx.written
+        items = _each_item(x, at, self, self.item.encode)
+        return then(items, lambda items: array_unchecked(tuple(items), at.shape(start)))
+
+    def read_json(self, j: Json, at: _At) -> object:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.read_json, j)
+        at.step()
+        if not isinstance(j, list):
+            _json_mismatch(f"{self.expected} (an array)", j, at, hide=self.holds_secret)
+        return self._read_items(enumerate(j), [], at)
+
+    def _read_items(self, rest: Iterator[tuple[int, Json]], out: list[object], at: _At) -> object:
+        for i, x in rest:
+            y = self.item.read_json(x, at.child(i))
+            if type(y) is Later:
+                return _go_on(y, out.append, self._read_items, rest, out, at)
             out.append(y)
         return tuple(out)
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
-        return array_unchecked(tuple(_each_item(x, at, self.item.encode)))
-
-    def read_json(self, j: Json, at: _At) -> object:
-        at.step()
-        if not isinstance(j, list):
-            _json_mismatch(f"{self.expected} (an array)", j, at)
-        item = self.item
-        out: list[object] = []
-        for i, x in enumerate(j):
-            out.append(item.read_json(x, at.child(i)))
-        return tuple(out)
-
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
-        return _each_item(x, at, self.item.write_json)
+    def write_json(self, x: object, at: _At) -> _Written:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.write_json, x)
+        return _each_item(x, at, self, self.item.write_json)
 
 
-def _each_entry(x: object, at: _At, write: Callable[[object, _At], T]) -> dict[str, T]:
-    """`write` applied to each value of a mapping with string keys."""
-    entries = _mapping(x, at, "a mapping")
+def _each_entry(x: object, at: _At, node: _Node, write: _Write) -> dict[str, Any] | Later:
+    """`write` applied to each value of a mapping with string keys, for `node`."""
+    entries = _mapping(x, at, "a mapping", node=node)
     at.container()
+    at.wrote(2)
     at.enter(x)
-    out: dict[str, T] = {}
-    for k, y in entries.items():
-        key = _checked_string(k, at, "string keys", "key")
-        out[key] = write(y, at.child(key))
+    return _write_entries(iter(entries.items()), {}, x, at, write)
+
+
+def _write_entries(
+    rest: Iterator[tuple[object, object]], out: dict[str, Any], x: object, at: _At, write: _Write
+) -> dict[str, Any] | Later:
+    for k, y in rest:
+        key = _checked_string(k, at, "string keys")
+        at.wrote(key_length(key) + (2 if out else 1))  # with its colon, and the comma before it
+        z = write(y, at.child(key))
+        if type(z) is Later:
+            return _go_on(z, partial(out.__setitem__, key), _write_entries, rest, out, x, at, write)
+        out[key] = z
     at.leave(x)
     return out
 
 
-class _Map(_Node):
+class _Map(_Around):
     """`Map v` as a dict with any string keys."""
 
-    __slots__ = ("value",)
-
-    def __init__(self, value: _Node) -> None:
-        super().__init__(f"Map {_short(value.expected, 40)}")
-        self.value = value
+    __slots__ = ()
+    word = "Map"
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.decode, v)
         if not isinstance(v, Record):
-            _mismatch(f"{self.expected} (a record)", v, at)
-        value, ctx, child = self.value, at.ctx, at.child
+            _mismatch(f"{self.expected} (a record)", v, at, hide=self.holds_secret)
+        at.step(sum(map(len, v.fields)))
+        return self._decode_entries(iter(v.fields.items()), {}, at)
+
+    def _decode_entries(self, rest: Iterator[tuple[str, Value]], out: dict[str, object], at: _At) -> object:
+        value, ctx, child = self.item, at.ctx, at.child
         quick = value.quick if value.has_quick else None
-        out: dict[str, object] = {}
-        for k, x in v.fields.items():
-            if quick is None or (y := quick(x)) is _MISS or ctx.steps >= ctx.max_steps:
+        for k, x in rest:
+            if quick is None or (y := quick(x, ctx)) is _MISS:
                 y = value.decode(x, child(k))
-            else:
-                ctx.steps += 1
+                if type(y) is Later:
+                    return _go_on(y, partial(out.__setitem__, k), self._decode_entries, rest, out, at)
+            out[k] = y
+        if ctx.steps > ctx.max_steps:
+            at.over_budget()
+        return out
+
+    def encode(self, x: object, at: _At) -> _Encoded:
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.encode, x)
+        start = at.ctx.written
+        entries = _each_entry(x, at, self, self.item.encode)
+        return then(entries, lambda out: record_unchecked(out, at.shape(start)))
+
+    def read_json(self, j: Json, at: _At) -> object:
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.read_json, j)
+        if not isinstance(j, dict):
+            _json_mismatch(f"{self.expected} (an object)", j, at, hide=self.holds_secret)
+        at.step(json_characters(j))
+        return self._read_entries(iter(j.items()), {}, at)
+
+    def _read_entries(self, rest: Iterator[tuple[str, Json]], out: dict[str, object], at: _At) -> object:
+        for k, x in rest:
+            y = self.item.read_json(x, at.child(k))
+            if type(y) is Later:
+                return _go_on(y, partial(out.__setitem__, k), self._read_entries, rest, out, at)
             out[k] = y
         return out
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
-        return record_unchecked(_each_entry(x, at, self.value.encode))
-
-    def read_json(self, j: Json, at: _At) -> object:
-        at.step()
-        if not isinstance(j, dict):
-            _json_mismatch(f"{self.expected} (an object)", j, at)
-        value = self.value
-        out: dict[str, object] = {}
-        for k, x in j.items():
-            _checked_string(k, at, kind="key")
-            out[k] = value.read_json(x, at.child(k))
-        return out
-
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
-        return _each_entry(x, at, self.value.write_json)
+    def write_json(self, x: object, at: _At) -> _Written:
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.write_json, x)
+        return _each_entry(x, at, self, self.item.write_json)
 
 
 _NONE = Variant("None")
 
 
-class _Maybe(_Node):
+class _Maybe(_Around):
     """`Maybe a`: `Nothing()` or `Some(value)`.
 
     In schema-based JSON (spec §16.3) `null` and the value when `a`'s JSON can't be `null`,
     `{"_tag": "None"}` and `{"_tag": "Some", "value": …}` otherwise.
     """
 
-    __slots__ = ("_uses_null", "item")
+    __slots__ = ("_uses_null",)
+    word = "Maybe"
 
-    def __init__(self, item: _Node) -> None:
-        super().__init__(f"Maybe {_short(item.expected, 40)}")
-        self.item = item
+    def __init__(self) -> None:
+        super().__init__()
         self._uses_null: bool | None = None
-        """Computed on first use, once the back references of recursive types are set."""
+        """Worked out on first use, once every node is made."""
 
     def uses_null(self) -> bool:
-        if self._uses_null is None:
-            self._uses_null = not _on_null_cycle(self) and not _json_nullable(self.item)
-        return self._uses_null
+        """Whether its JSON uses `null` (spec §16.3): when its item's can't be `null`, which is so but for a `Maybe`
+        that uses it, directly or through `Secret` and names. One that writes its own JSON in place, through Maybes,
+        Secrets and names only (`type T = Maybe T`), can't decide on that, and uses `_tag`."""
+        # The Maybes that write in each other's place, from this one on.
+        chain: list[_Maybe] = []
+        numbers: dict[int, int] = {}
+        maybe: _Maybe | None = self
+        while maybe is not None and maybe._uses_null is None:
+            if (first := numbers.get(id(maybe))) is not None:  # those from there on lead back to themselves
+                for x in chain[first:]:
+                    x._uses_null = False
+                del chain[first:]
+                break
+            numbers[id(maybe)] = len(chain)
+            chain.append(maybe)
+            node: _Node | None = _null_step(maybe)
+            while node is not None and not isinstance(node, _Maybe):
+                node = _null_step(node)
+            maybe = node
+        nullable = maybe is not None and bool(maybe._uses_null)
+        for x in reversed(chain):
+            nullable = x._uses_null = not nullable
+        return bool(self._uses_null)
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.decode, v)
+        at.step(4)
         match v:
             case Variant("None", ()):
                 return Nothing()
             case Variant("Some", (x,)):
-                return Some(self.item.decode(x, at.child(0)))
+                y = self.item.decode(x, at.argument(0))
+                return Some(y) if type(y) is not Later else then(y, Some)
             case _:
-                _not_case(f"None | Some({_short(self.item.expected, 40)})", v, at, {"None": None, "Some": (self.item,)})
+                expected = f"None | Some({_short(self.item.expected, 40)})"
+                cases = {"None": None, "Some": (self.item,)}
+                _not_case(expected, v, at, cases, hide=self.holds_secret)
 
     def _some(self, x: object, at: _At) -> object:
         match x:
             case Nothing():
+                at.wrote(4)
                 return _NOTHING
             case Some():
-                at.container()
+                at.wrote(4)
                 return cast("Some[object]", x).value
             case _:
-                _invalid("a Maybe (Some(value) or Nothing())", x, at)
+                _invalid("a Maybe (Some(value) or Nothing())", x, at, hide=self.holds_secret)
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
+    def encode(self, x: object, at: _At) -> _Encoded:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.encode, x)
+        start = at.ctx.written
         if (value := self._some(x, at)) is _NOTHING:
             return _NONE
-        return variant_unchecked("Some", (self.item.encode(value, at.child(0)),))
+        place = at.argument(0)
+
+        def some(y: Any) -> Value:
+            place.written()
+            return variant_unchecked("Some", (y,), at.shape(start))
+
+        return then(self.item.encode(value, place), some)
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.read_json, j)
         if self.uses_null():
-            return Nothing() if j is None else Some(self.item.read_json(j, at.deeper()))
+            if j is None:
+                at.step()
+                return Nothing()
+            return then(self.item.read_json(j, at.argument(None)), Some)
+        at.step(json_characters(j))
         if not isinstance(j, dict):
-            _json_mismatch(f'{self.expected} ({{"_tag": "None"}} or {{"_tag": "Some", "value": …}})', j, at)
-        match _read_tag(j, '"None" or "Some"', at):
+            expected = f'{self.expected} ({{"_tag": "None"}} or {{"_tag": "Some", "value": …}})'
+            _json_mismatch(expected, j, at, hide=self.holds_secret)
+        match _read_tag(j, '"None" or "Some"', at, hide=self.holds_secret):
             case "None":
                 _only(j, (), "None", at)
                 return Nothing()
             case "Some":
                 _only(j, ("value",), "Some", at)
-                return Some(self.item.read_json(_member(j, "value", "Some", at), at.child("value")))
+                return then(self.item.read_json(_member(j, "value", "Some", at), at.argument("value")), Some)
             case _:
                 at.fail('expected "_tag": "None" or "Some"', code="unknown-tag")
 
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
+    def write_json(self, x: object, at: _At) -> _Written:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.write_json, x)
         null = self.uses_null()
         if (value := self._some(x, at)) is _NOTHING:
             return None if null else {"_tag": "None"}
-        if null:
-            return self.item.write_json(value, at.deeper())
-        return {"_tag": "Some", "value": self.item.write_json(value, at.child("value"))}
+        place = at.argument(0)
+
+        def some(j: Json) -> Json:
+            place.written()
+            return j if null else {"_tag": "Some", "value": j}
+
+        return then(self.item.write_json(value, place), some)
 
 
-class _Secret(_Node):
-    """`Secret a`: decoded into a `Secret`; errors inside give its place and type, never the value."""
+class _Secret(_Around):
+    """`Secret a`: decoded into a `Secret`; errors inside give its place and type, never the value. Secrets directly
+    inside each other are read and written at once, as they are no levels of nesting."""
 
-    __slots__ = ("item",)
+    __slots__ = ("_layers",)
+    word = "Secret"
 
-    def __init__(self, item: _Node) -> None:
-        super().__init__(f"Secret {_short(item.expected, 40)}")
-        self.item = item
+    def __init__(self) -> None:
+        super().__init__()
+        self._layers: tuple[int, _Node] | None = None
+
+    def layers(self) -> tuple[int, _Node]:
+        """How many secrets are directly inside each other from this one on (at most 4, spec §14), and the node of
+        what the innermost holds."""
+        if self._layers is None:
+            count, node = 1, self.item
+            while isinstance(node, _Secret):
+                count, node = count + 1, node.item
+            self._layers = count, node
+        return self._layers
 
     def _concealed(self, at: _At) -> Never:
         """Any error inside a secret, as `invalid-secret` at its place: its type, never its value (spec §15)."""
@@ -1096,147 +1426,241 @@ class _Secret(_Node):
             at.fail("a secret is written only with reveal_secrets=True (spec §15)", code="cannot-encode")
         return x.expose()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
 
-    def decode(self, v: Value, at: _At) -> object:
-        at.step()
+    def _read(self, read: Callable[[Any, _At], object], x: object, at: _At, wrap: Callable[[Any], object]) -> object:
         try:
-            return Secret(self.item.decode(v, at))
+            y = read(x, at)
         except HausDecodeError:
             pass
+        else:
+            return wrap(y) if type(y) is not Later else self._hidden(y, wrap, at)
         # Raised after the `except`, so the inner error (which may show the value) isn't its context.
         self._concealed(at)
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
-        value = self._exposed(x, at)
+    def _write(self, write: _Write, x: object, at: _At) -> object:
         try:
-            return self.item.encode(value, at)
-        except HausEncodeError:
-            pass
+            y = write(x, at)
+        except HausEncodeError as e:
+            if e.code == "text-too-long":  # of the whole value, at its place
+                raise
+        else:
+            return y if type(y) is not Later else self._hidden(y, _same, at)
         self._concealed(at)
+
+    def _hidden(self, inner: Later, wrap: Callable[[Any], object], at: _At) -> Later:
+        """`inner`'s result in `wrap`, its errors concealed as `_read` and `_write` conceal those raised at once."""
+
+        def step() -> Step[object]:
+            try:
+                y = yield inner
+            except (HausDecodeError, HausEncodeError) as e:
+                if e.code == "text-too-long":
+                    raise
+            else:
+                return wrap(y)
+            self._concealed(at)
+
+        return Later(step())
+
+    def _wrapped(self, layers: int) -> Callable[[object], object]:
+        def wrap(x: object) -> object:
+            for _ in range(layers):
+                x = Secret(x)
+            return x
+
+        return wrap
+
+    def _opened(self, x: object, at: _At, layers: int) -> object:
+        for _ in range(layers):
+            x = self._exposed(x, at)
+        return x
+
+    def decode(self, v: Value, at: _At) -> object:
+        layers, node = self.layers()
+        at.step(layers - 1)
+        return self._read(node.decode, v, at, self._wrapped(layers))
+
+    def encode(self, x: object, at: _At) -> _Encoded:
+        layers, node = self.layers()
+        return cast("_Encoded", self._write(node.encode, self._opened(x, at, layers), at))
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
-        try:
-            return Secret(self.item.read_json(j, at))
-        except HausDecodeError:
-            pass
-        self._concealed(at)
+        layers, node = self.layers()
+        at.step(layers - 1)
+        return self._read(node.read_json, j, at, self._wrapped(layers))
 
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
-        value = self._exposed(x, at)
-        try:
-            return self.item.write_json(value, at)
-        except HausEncodeError:
-            pass
-        self._concealed(at)
+    def write_json(self, x: object, at: _At) -> _Written:
+        layers, node = self.layers()
+        return cast("_Written", self._write(node.write_json, self._opened(x, at, layers), at))
+
+
+def _same(x: object) -> object:
+    return x
 
 
 class _Field:
-    __slots__ = ("key", "node", "optional")
+    __slots__ = ("key", "node", "optional", "written")
 
     def __init__(self, key: str, node: _Node, optional: bool) -> None:
         self.key = key
         self.node = node
         self.optional = optional
+        self.written = key_length(key) + 2
+        """The characters written for the key, its colon and a comma."""
 
 
-_Entries = tuple[tuple[str, Callable[[Any], object] | None, Callable[[Any, "_At"], Any], bool], ...]
-"""A record's fields for one direction: each key, the field's node's `quick` when decoding (else
-None), its method for the direction (both bound), and whether the field is optional."""
+_Reader = tuple[str, bool, Callable[[Any, "_At"], Any], Callable[[Any, _Context], object] | None]
+"""How a record's field is read: its key, whether it is optional, its node's method for the direction, and the node's
+`quick` when decoding (both bound)."""
+_FieldWriter = tuple[str, bool, Callable[[Any, "_At"], Any], int]
+"""How a record's field is written: its key, whether it is optional, its node's method for the direction (bound), and
+`_Field.written`."""
+_E = TypeVar("_E", _Reader, _FieldWriter)
 
 
 class _Record(_Node):
     """`{ … }` as a dict. A missing optional field stays missing: never `None` (spec §1)."""
 
-    __slots__ = ("closed", "decoders", "encoders", "fields", "json_readers", "json_writers", "keys")
+    __slots__ = ("__dict__", "closed", "fields")
 
-    def __init__(self, fields: tuple[_Field, ...], closed: bool) -> None:
+    def __init__(self, closed: bool) -> None:
         super().__init__("closed record" if closed else "record")
-        self.fields = fields
-        self.keys = frozenset(f.key for f in fields)
         self.closed = closed
 
-        def entries(method: str, quick: bool = False) -> _Entries:
-            return tuple(
-                (f.key, f.node.quick if quick and f.node.has_quick else None, getattr(f.node, method), f.optional)
-                for f in fields
-            )
+    def fill(self, fields: tuple[_Field, ...]) -> None:
+        """Sets its fields, once every node is made."""
+        self.fields = fields
 
-        # The loops call the fields' methods directly, bound once here.
-        self.decoders = entries("decode", quick=True)
-        self.encoders = entries("encode")
-        self.json_readers = entries("read_json")
-        self.json_writers = entries("write_json")
+    def parts(self) -> Iterable[_Node]:
+        return (f.node for f in self.fields)
+
+    @cached_property
+    def numbers(self) -> Mapping[str, int]:
+        """The place of each field in the type, by its key."""
+        return {f.key: i for i, f in enumerate(self.fields)}
+
+    @cached_property
+    def required(self) -> int:
+        return sum(not f.optional for f in self.fields)
+
+    # The loops call the fields' methods directly, bound once for each direction when it is first used.
+
+    @cached_property
+    def decoders(self) -> Sequence[_Reader]:
+        return [(f.key, f.optional, f.node.decode, f.node.quick if f.node.has_quick else None) for f in self.fields]
+
+    @cached_property
+    def encoders(self) -> Sequence[_FieldWriter]:
+        return [(f.key, f.optional, f.node.encode, f.written) for f in self.fields]
+
+    @cached_property
+    def json_readers(self) -> Sequence[_Reader]:
+        return [(f.key, f.optional, f.node.read_json, None) for f in self.fields]
+
+    @cached_property
+    def json_writers(self) -> Sequence[_FieldWriter]:
+        return [(f.key, f.optional, f.node.write_json, f.written) for f in self.fields]
+
+    def looked_at(self, given: Mapping[Any, object], fields: Sequence[_E]) -> Sequence[_E]:
+        """The fields of the type to look at for a record with the keys of `given`, in the type's order: all of them,
+        or, where the type lists many more than there are, those that are there. So a record costs what is in it,
+        not what its type lists (spec §15). All too where a required one is missing, for the loop to say which."""
+        if len(fields) <= 2 * len(given) + 16:
+            return fields
+        numbers = self.numbers
+        found = [fields[i] for i in sorted(numbers[k] for k in given if k in numbers)]
+        return found if sum(not f[1] for f in found) == self.required else fields
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.decode, v)
         if not isinstance(v, Record):
-            _mismatch("a record", v, at)
-        return self.read_fields(v.fields, at, self.decoders)
+            _mismatch("a record", v, at, hide=self.holds_secret)
+        fields = v.fields
+        at.step(sum(map(len, fields)))
+        return self.read_fields(fields, at, iter(self.looked_at(fields, self.decoders)), {})
 
-    def read_fields(self, fields: Mapping[str, object], at: _At, readers: _Entries) -> dict[str, object]:
-        """The listed fields of `fields` (haus values or JSON members), each read with its type."""
-        out: dict[str, object] = {}
+    def read_fields(
+        self, fields: Mapping[str, object], at: _At, rest: Iterator[_Reader], out: dict[str, object]
+    ) -> object:
+        """The listed fields of `fields` (haus values or JSON members), each read with its type, into `out`."""
         ctx, child = at.ctx, at.child
-        for key, quick, read, optional in readers:
+        for key, optional, read, quick in rest:
             if key in fields:
-                if ctx.json:
-                    # A listed member's name is a key of the value read (spec §16, "Limits").
-                    _checked_string(key, at, kind="key")
                 x = fields[key]
-                if quick is None or (y := quick(x)) is _MISS or ctx.steps >= ctx.max_steps:
+                if quick is None or (y := quick(x, ctx)) is _MISS:
                     y = read(x, child(key))
-                else:
-                    ctx.steps += 1
+                    if type(y) is Later:
+                        return _go_on(y, partial(out.__setitem__, key), self.read_fields, fields, at, rest, out)
                 out[key] = y
             elif not optional:
-                at.fail(f"missing field '{key}'", code="missing-field", expected=f"the field '{key}'")
-        if self.closed:
+                shown = quote_for_message(key)
+                at.fail(f"missing field '{shown}'", code="missing-field", expected=f"the field '{shown}'")
+        if ctx.steps > ctx.max_steps:
+            at.over_budget()
+        if self.closed and len(out) < len(fields):
             for k in fields:
-                if k not in self.keys:
+                if k not in self.numbers:
                     at.fail(f"unexpected field '{_short(k)}' (the record is closed)", k, code="unknown-field")
         return out
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
-        return record_unchecked(self.write_fields(x, at, self.encoders))
+    def encode(self, x: object, at: _At) -> _Encoded:
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.encode, x)
+        start = at.ctx.written
+        fields = self.write_fields(x, at, self.encoders)
+        return then(fields, lambda out: record_unchecked(out, at.shape(start)))
 
-    def write_fields(self, x: object, at: _At, writers: _Entries) -> dict[str, Any]:
+    def write_fields(self, x: object, at: _At, writers: Sequence[_FieldWriter]) -> dict[str, Any] | Later:
         """The fields of a Python mapping, each written with its type: haus values or JSON."""
-        given = _mapping(x, at, "a mapping of fields")
+        given = _mapping(x, at, "a mapping of fields", node=self)
         at.container()
+        at.wrote(2)
         at.enter(x)
-        out: dict[str, Any] = {}
+        return self._write_fields(x, given, at, iter(self.looked_at(given, writers)), {})
+
+    def _write_fields(
+        self, x: object, given: Mapping[object, object], at: _At, rest: Iterator[_FieldWriter], out: dict[str, Any]
+    ) -> dict[str, Any] | Later:
         child = at.child
-        for key, _, write, optional in writers:
+        for key, optional, write, written in rest:
             if key in given:
-                out[key] = write(given[key], child(key))
+                at.wrote(written if out else written - 1)
+                y = write(given[key], child(key))
+                if type(y) is Later:
+                    return _go_on(y, partial(out.__setitem__, key), self._write_fields, x, given, at, rest, out)
+                out[key] = y
             elif not optional:
-                at.fail(f"missing field '{key}'")
-        if self.closed:
+                at.fail(f"missing field '{quote_for_message(key)}'")
+        if self.closed and len(out) < len(given):
             for k in given:
-                if k not in self.keys:
+                if k not in self.numbers:
                     at.fail("unexpected field (the record is closed)", k)
         at.leave(x)
         return out
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.read_json, j)
         if not isinstance(j, dict):
-            _json_mismatch("a record (an object)", j, at)
-        return self.read_fields(j, at, self.json_readers)
+            _json_mismatch("a record (an object)", j, at, hide=self.holds_secret)
+        at.step(json_characters(j))
+        return self.read_fields(j, at, iter(self.looked_at(j, self.json_readers)), {})
 
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
+    def write_json(self, x: object, at: _At) -> _Written:
+        at = at.record()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.write_json, x)
         return self.write_fields(x, at, self.json_writers)
 
 
 class _RecordCase:
     """The payload of a record case (spec §15): a record, inline or by name.
 
-    By name (`Circle Disc`), `node` is the named type's node: codecs and back references around
-    the record, applied here, so the case's data is that of `Circle { … }` whatever the host type.
+    By name (`Circle Disc`), `node` is the named type's node: the codecs around the record are
+    applied here, so the case's data is that of `Circle { … }` whatever the host type.
     The direction (decoding, JSON, …) is given as the record's entries for it: `_Record.decoders`.
     """
 
@@ -1247,7 +1671,7 @@ class _RecordCase:
         self._chain: tuple[tuple[_Coded, ...], _Record] | None = None
 
     def chain(self) -> tuple[tuple[_Coded, ...], _Record]:
-        """The codecs around the record, outermost first, and the record (once back references are set)."""
+        """The codecs around the record, outermost first, and the record (once every node is made)."""
         if self._chain is None:
             coded: list[_Coded] = []
             node = self.node
@@ -1255,8 +1679,6 @@ class _RecordCase:
                 if isinstance(node, _Coded):
                     coded.append(node)
                     node = node.inner
-                elif isinstance(node, _BackRef):
-                    node = node.resolved()
                 else:
                     raise AssertionError(f"a record case of {node.expected}")
             self._chain = (tuple(coded), node)
@@ -1266,33 +1688,35 @@ class _RecordCase:
     def record(self) -> _Record:
         return self.chain()[1]
 
-    def read_fields(self, fields: Mapping[str, object], at: _At, readers: Callable[[_Record], _Entries]) -> object:
+    def read_fields(
+        self, fields: Mapping[str, object], at: _At, readers: Callable[[_Record], Sequence[_Reader]]
+    ) -> object:
         coded, record = self.chain()
-        x: object = record.read_fields(fields, at, readers(record))
-        for c in reversed(coded):
-            x = c.decoded(x, at)
-        return x
+        x = record.read_fields(fields, at, iter(record.looked_at(fields, readers(record))), {})
+        return then(x, lambda x: _decoded(reversed(coded), x, at)) if coded else x
 
-    def write_fields(self, x: object, at: _At, writers: Callable[[_Record], _Entries]) -> dict[str, Any]:
+    def write_fields(
+        self, x: object, at: _At, writers: Callable[[_Record], Sequence[_FieldWriter]]
+    ) -> dict[str, Any] | Later:
         coded, record = self.chain()
         for c in coded:
             x = c.encoded(x, at)
         return record.write_fields(x, at, writers(record))
 
 
-def _decoders(r: _Record) -> _Entries:
+def _decoders(r: _Record) -> Sequence[_Reader]:
     return r.decoders
 
 
-def _encoders(r: _Record) -> _Entries:
+def _encoders(r: _Record) -> Sequence[_FieldWriter]:
     return r.encoders
 
 
-def _json_readers(r: _Record) -> _Entries:
+def _json_readers(r: _Record) -> Sequence[_Reader]:
     return r.json_readers
 
 
-def _json_writers(r: _Record) -> _Entries:
+def _json_writers(r: _Record) -> Sequence[_FieldWriter]:
     return r.json_writers
 
 
@@ -1308,52 +1732,80 @@ class _Variant(_Node):
 
     __slots__ = ("as_string", "cases", "open", "tags")
 
-    def __init__(self, cases: dict[str, _CasePayload], open: bool) -> None:
-        self.tags = _tag_list(cases)
-        super().__init__(f"< {self.tags}{' | _' if open and cases else ''} >")
+    def __init__(self, tags: Sequence[str], open: bool) -> None:
+        self.tags = _tag_list(tags)
+        super().__init__(f"< {self.tags}{' | _' if open and tags else ''} >")
+        self.open = open
+
+    def fill(self, cases: dict[str, _CasePayload]) -> None:
+        """Sets its cases, once every node is made."""
         # Dispatch is one lookup on the tag: never "try each case" (spec §9.8).
         self.cases = cases
-        self.open = open
-        self.as_string = not open and all(p is None for p in cases.values())
+        self.as_string = not self.open and all(p is None for p in cases.values())
+
+    def parts(self) -> Iterable[_Node | tuple[_Node, ...]]:
+        for payload in self.cases.values():
+            if payload:
+                yield payload.node if isinstance(payload, _RecordCase) else payload
+
+    def _unknown_tag(self, tag: str, at: _At) -> Never:
+        expected = f"one of {self.tags}"
+        if self.holds_secret:
+            at.fail(f"expected {expected}, found a variant", code="unknown-tag", expected=expected, found="a variant")
+        found = _short(tag)
+        at.fail(f"unknown tag '{found}', {expected}", code="unknown-tag", expected=expected, found=found)
+
+    def _wrong_payload(self, tag: str, shape: str, found: str, at: _At) -> Never:
+        """A listed tag with another payload than its case takes. Where the type holds a secret, only that is said: a
+        tag can be a secret whose wrapper is forgotten."""
+        if self.holds_secret:
+            at.fail("a variant with the wrong payload for its tag", code="wrong-payload", found="a variant")
+        at.fail(
+            f"'{quote_for_message(tag)}' takes {shape}, found {found}",
+            code="wrong-payload",
+            hint=_payload_hint(tag, self.cases[tag]),
+            expected=shape,
+            found=found,
+        )
 
     def decode(self, v: Value, at: _At) -> object:
-        at.step()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.decode, v)
         if not isinstance(v, Variant):
-            _mismatch("a variant" if not self.cases else self.expected, v, at)
+            _mismatch("a variant" if not self.cases else self.expected, v, at, hide=self.holds_secret)
         tag, args = v.tag, v.args
+        at.step(len(tag))
         if tag not in self.cases:
             if self.open:
                 return Unknown(v)
-            expected = f"one of {self.tags}"
-            at.fail(
-                f"unknown tag '{_short(tag)}', {expected}", code="unknown-tag", expected=expected, found=_short(tag)
-            )
+            self._unknown_tag(tag, at)
         payload = self.cases[tag]
         if payload is None:
             if args:
-                _wrong_payload(tag, payload, "no payload", f"{len(args)} argument(s)", at)
+                self._wrong_payload(tag, "no payload", f"{len(args)} argument(s)", at)
             return Tagged(tag)
         if isinstance(payload, _RecordCase):
             # One argument that is a record, inline or by name; `Circle(1.5)` and `Wrap(1)` are the
             # wrong payload, at the variant (spec §15).
             if len(args) != 1:
-                _wrong_payload(tag, payload, "one argument, a record", f"{len(args)} argument(s)", at)
+                self._wrong_payload(tag, "one argument, a record", f"{len(args)} argument(s)", at)
             if not isinstance(args[0], Record):
-                _wrong_payload(tag, payload, "one argument, a record", _describe(args[0]), at)
-            return Tagged(tag, cast("Mapping[str, object]", payload.read_fields(args[0].fields, at, _decoders)))
+                self._wrong_payload(tag, "one argument, a record", _describe(args[0]), at)
+            at.step(sum(map(len, args[0].fields)))
+            return _tagged_record(tag, payload.read_fields(args[0].fields, at, _decoders))
         if len(args) != len(payload):
-            _wrong_payload(tag, payload, f"{len(payload)} argument(s)", f"{len(args)} argument(s)", at)
-        out: list[object] = []
-        for i, node in enumerate(payload):
-            out.append(node.decode(args[i], at.child(i)))
-        return Tagged(tag, tuple(out))
+            self._wrong_payload(tag, f"{len(payload)} argument(s)", f"{len(args)} argument(s)", at)
+        if len(args) == 1:
+            return then(payload[0].decode(args[0], at.argument(0)), lambda x: Tagged(tag, (x,)))
+        arguments = zip(range(len(args)), args, [node.decode for node in payload], strict=True)
+        return then(_each_argument(arguments, [], at), partial(_tagged, tag))
 
     def _unknown(self, raw: object, at: _At) -> Variant:
         """The raw value of an `Unknown` to write: a variant this type doesn't list, within the limits."""
         if not self.open:
             at.fail(f"an unknown value, but the variant is closed (one of {self.tags})")
         if not isinstance(raw, Variant):
-            _invalid("a Variant in the Unknown", raw, at)
+            _invalid("a Variant in the Unknown", raw, at, hide=self.holds_secret)
         if raw.tag in self.cases:
             at.fail(f"an Unknown with the listed tag '{_short(raw.tag)}': write it as Tagged")
         checked_value(raw, at)
@@ -1362,45 +1814,69 @@ class _Variant(_Node):
     def _tagged(self, x: object, at: _At) -> tuple[str, object, _CasePayload]:
         """A `Tagged` to write: its tag, payload and case."""
         if not isinstance(x, Tagged):
-            _invalid("a Tagged" + (" or an Unknown" if self.open else ""), x, at)
+            _invalid("a Tagged" + (" or an Unknown" if self.open else ""), x, at, hide=self.holds_secret)
         tag, given = x.tag, cast("object", x.payload)
         if tag not in self.cases:
-            _invalid(f"one of {self.tags}", tag, at)
+            _invalid(f"one of {self.tags}", tag, at, hide=self.holds_secret)
         case = self.cases[tag]
         if case is None and given != ():
-            _invalid(f"no payload for {tag}", given, at)
+            _invalid(f"no payload for {quote_for_message(tag)}", given, at, hide=self.holds_secret)
+        at.wrote(len(tag))
         return tag, given, case
 
     def _arguments(self, tag: str, given: object, case: tuple[_Node, ...], at: _At) -> Sequence[object]:
-        args = _sequence(given, at, f"a tuple of {len(case)} argument(s) for {tag}")
+        expected = f"a tuple of {len(case)} argument(s) for {quote_for_message(tag)}"
+        args = _sequence(given, at, expected, node=self)
         if len(args) != len(case):
-            _invalid(f"a tuple of {len(case)} argument(s) for {tag}", given, at)
+            _invalid(expected, given, at, hide=self.holds_secret)
+        at.container()
+        if len(args) > 1:
+            at.wrote(len(args) + 1)
         return args
 
-    def encode(self, x: object, at: _At) -> Value:
-        at.step()
+    def encode(self, x: object, at: _At) -> _Encoded:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.encode, x)
         if isinstance(x, Unknown):
             return self._unknown(cast("object", x.value), at)
+        start = at.ctx.written
         tag, given, case = self._tagged(x, at)
         if case is None:
-            return variant_unchecked(tag)
+            return tag_unchecked(tag)
         if isinstance(case, _RecordCase):
-            return variant_unchecked(tag, (record_unchecked(case.write_fields(given, at, _encoders)),))
+            fields = case.write_fields(given, at, _encoders)
+
+            def record(out: dict[str, Value]) -> Value:
+                shape = at.shape(start)
+                return variant_unchecked(tag, (record_unchecked(out, shape),), shape)
+
+            return then(fields, record)
         args = self._arguments(tag, given, case, at)
-        at.container()
         at.enter(given)
-        out: list[Value] = []
-        for i, node in enumerate(case):
-            out.append(node.encode(args[i], at.child(i)))
-        at.leave(given)
-        return variant_unchecked(tag, tuple(out))
+
+        def written(out: Iterable[Value]) -> Value:
+            at.leave(given)
+            return variant_unchecked(tag, tuple(out), at.shape(start))
+
+        if len(case) == 1:
+            place = at.argument(0)
+
+            def only(y: Any) -> Value:
+                place.written()
+                return written((y,))
+
+            return then(case[0].encode(args[0], place), only)
+        arguments = zip(range(len(args)), args, [node.encode for node in case], strict=True)
+        return then(_each_argument(arguments, [], at), written)
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.read_json, j)
+        at.step(json_characters(j))
         expected = f"one of {self.tags}"
         if self.as_string:
             if not isinstance(j, str):
-                _json_mismatch(f"one of the strings {self.tags}", j, at)
+                _json_mismatch(f"one of the strings {self.tags}", j, at)  # no payload, so no secret
             if not TAG.fullmatch(j):
                 found = describe(j)
                 reason = f"expected a tag ([A-Z][A-Za-z0-9_]*), {expected}, found {found}"
@@ -1408,16 +1884,14 @@ class _Variant(_Node):
             if j not in self.cases:
                 found = describe(j)
                 at.fail(f"unknown tag {found}, {expected}", code="unknown-tag", expected=expected, found=found)
-            return Tagged(_checked_tag(j, at))
+            return Tagged(j)
         if not isinstance(j, dict):
-            _json_mismatch(f'an object with "_tag" ({self.tags})', j, at)
-        tag = _read_tag(j, self.tags, at)
-        if tag not in self.cases and not self.open:
-            found = _short(tag)
-            at.fail(f"unknown tag '{found}', {expected}", code="unknown-tag", expected=expected, found=found)
-        # A tag of the value read, listed or not (spec §16, "Limits").
-        _checked_tag(tag, at)
+            _json_mismatch(f'an object with "_tag" ({self.tags})', j, at, hide=self.holds_secret)
+        tag = _read_tag(j, self.tags, at, hide=self.holds_secret)
         if tag not in self.cases:
+            if not self.open:
+                self._unknown_tag(tag, at)
+            at.step(sum(map(sum, _count_json(j))))
             return Unknown(self._read_unknown(tag, j, at))
         case = self.cases[tag]
         if case is None:
@@ -1426,19 +1900,18 @@ class _Variant(_Node):
         if isinstance(case, _RecordCase):
             _check_payload_keys(case, at)
             fields = {k: x for k, x in j.items() if k != "_tag"}
-            return Tagged(tag, cast("Mapping[str, object]", case.read_fields(fields, at, _json_readers)))
+            return _tagged_record(tag, case.read_fields(fields, at, _json_readers))
         if len(case) == 1:
             _only(j, ("value",), tag, at)
-            return Tagged(tag, (case[0].read_json(_member(j, "value", tag, at), at.child("value")),))
+            value = case[0].read_json(_member(j, "value", tag, at), at.argument("value"))
+            return then(value, lambda x: Tagged(tag, (x,)))
         _only(j, ("values",), tag, at)
         values = _member(j, "values", tag, at)
         if not isinstance(values, list) or len(values) != len(case):
-            at.fail(f"'{tag}' takes {len(case)} arguments, as \"values\": an array", code="wrong-payload")
-        values_at = at.member("values")
-        out: list[object] = []
-        for i, node in enumerate(case):
-            out.append(node.read_json(values[i], values_at.child(i)))
-        return Tagged(tag, tuple(out))
+            shown = quote_for_message(tag)
+            at.fail(f"'{shown}' takes {len(case)} arguments, as \"values\": an array", code="wrong-payload")
+        arguments = zip(range(len(values)), values, [node.read_json for node in case], strict=True)
+        return then(_each_argument(arguments, [], at.member("values")), partial(_tagged, tag))
 
     def _read_unknown(self, tag: str, j: dict[str, Json], at: _At) -> Variant:
         """A tag this open variant doesn't list (spec §16.3).
@@ -1448,17 +1921,18 @@ class _Variant(_Node):
         `{"_tag": "Hexagon", "sides": 6}` is `Hexagon { sides: 6 }`.
         """
         if len(j) == 1:
-            return variant_unchecked(tag)
+            return tag_unchecked(tag)
         if len(j) == 2 and "_args" in j:
             args = j["_args"]
             return _read_at(at, lambda: self_describing_arguments(tag, args, at.ctx.limits, at.depth))
         members: dict[str, Json] = {k: x for k, x in j.items() if k != "_tag"}
         # `Tag { … }` is one level, as in the parser.
-        payload = _read_at(at, lambda: imported(members, at.ctx.limits, at.ctx.limits.max_depth, at.depth))
+        payload = _read_at(at, lambda: imported(members, at.ctx.limits, at.depth))
         return variant_unchecked(tag, (payload,))
 
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
+    def write_json(self, x: object, at: _At) -> _Written:
+        if at.depth >= _SEGMENT and at.splits():
+            return at.later(self.write_json, x)
         if isinstance(x, Unknown):
             raw = self._unknown(cast("object", x.value), at)
             if not raw.args:
@@ -1469,36 +1943,64 @@ class _Variant(_Node):
             return tag if self.as_string else {"_tag": tag}
         if isinstance(case, _RecordCase):
             _check_payload_keys(case, at)
-            return {"_tag": tag, **case.write_fields(given, at, _json_writers)}
+            return then(case.write_fields(given, at, _json_writers), lambda out: {"_tag": tag, **out})
         args = self._arguments(tag, given, case, at)
-        at.container()
         at.enter(given)
+
+        def written(name: str, j: Json) -> Json:
+            at.leave(given)
+            return {"_tag": tag, name: j}
+
         if len(case) == 1:
-            out: Json = {"_tag": tag, "value": case[0].write_json(args[0], at.child("value"))}
-        else:
-            values_at = at.member("values")
-            values: list[Json] = []
-            for i, node in enumerate(case):
-                values.append(node.write_json(args[i], values_at.child(i)))
-            out = {"_tag": tag, "values": values}
-        at.leave(given)
-        return out
+            place = at.argument(0)
+
+            def only(j: Json) -> Json:
+                place.written()
+                return written("value", j)
+
+            return then(case[0].write_json(args[0], place), only)
+        arguments = zip(range(len(args)), args, [node.write_json for node in case], strict=True)
+        return then(_each_argument(arguments, [], at), partial(written, "values"))
+
+
+_Arguments = Iterator[tuple[int, Any, Callable[[Any, _At], Any]]]
+"""A payload's arguments still to read or write: the index, the argument, and its node's method for the direction."""
+
+
+def _each_argument(rest: _Arguments, out: list[Any], at: _At) -> list[Any] | Later:
+    for i, x, apply in rest:
+        y = apply(x, at.child(i))
+        if type(y) is Later:
+            return _go_on(y, out.append, _each_argument, rest, out, at)
+        out.append(y)
+    return out
+
+
+def _tagged_record(tag: str, fields: Any) -> object:
+    if type(fields) is Later:
+        return then(fields, partial(_tagged_record, tag))
+    return Tagged(tag, fields)
+
+
+def _tagged(tag: str, arguments: list[object]) -> Tagged:
+    return Tagged(tag, tuple(arguments))
 
 
 def _check_payload_keys(case: _RecordCase, at: _At) -> None:
     for key in ("_tag", "_args"):
-        if key in case.record.keys:
+        if key in case.record.numbers:
             reason = f'a record payload with a field named "{key}" has no schema-based JSON form (spec §16.3)'
             at.fail(reason, code="no-json-form")
 
 
-def _read_tag(j: dict[str, Json], expected: str, at: _At) -> str:
-    """The `"_tag"` of a tagged object (spec §16.3): a string that is a tag (§4), else `invalid-tag`, at the object."""
+def _read_tag(j: dict[str, Json], expected: str, at: _At, *, hide: bool = False) -> str:
+    """The `"_tag"` of a tagged object (spec §16.3): a string that is a tag (§4), else `invalid-tag`, at the object.
+    `hide` as in `_mismatch`."""
     if "_tag" not in j:
         at.fail(f'expected a member "_tag" ({expected})', code="missing-member", expected='"_tag"')
     tag = j["_tag"]
     if not isinstance(tag, str) or not TAG.fullmatch(tag):
-        found = describe(tag)
+        found = describe_kind(tag) if hide else describe(tag)
         reason = f'expected a tag ([A-Z][A-Za-z0-9_]*) in "_tag", found {found}'
         at.fail(reason, code="invalid-tag", expected=expected, found=found)
     return tag
@@ -1508,29 +2010,21 @@ def _only(j: dict[str, Json], allowed: tuple[str, ...], tag: str, at: _At) -> No
     """A tagged object (spec §16.3) has `_tag` and the members of its form, no others: an other is an error at it."""
     for k in j:
         if k != "_tag" and k not in allowed:
-            at.member(k).fail(f"unexpected member {describe(k)} for '{tag}'", code="unexpected-member")
+            shown = quote_for_message(tag)
+            at.member(k).fail(f"unexpected member {describe(k)} for '{shown}'", code="unexpected-member")
 
 
 def _member(j: dict[str, Json], name: str, tag: str, at: _At) -> Json:
     if name not in j:
-        at.fail(f"'{tag}' needs a member \"{name}\"", code="missing-member", expected=f'"{name}"')
+        shown = quote_for_message(tag)
+        at.fail(f"'{shown}' needs a member \"{name}\"", code="missing-member", expected=f'"{name}"')
     return j[name]
 
 
-def _wrong_payload(tag: str, payload: _CasePayload, shape: str, found: str, at: _At) -> Never:
-    at.fail(
-        f"'{tag}' takes {shape}, found {found}",
-        code="wrong-payload",
-        hint=_payload_hint(tag, payload),
-        expected=shape,
-        found=found,
-    )
-
-
-def _types(nodes: Iterable[str]) -> str:
-    """Up to ten type descriptions, each shortened (spec §9.8)."""
-    ts = [_short(t, 40) for t in nodes]
-    return ", ".join(ts) if len(ts) <= 10 else ", ".join(ts[:10]) + f", … ({len(ts)})"
+def _types(types: Iterable[str], count: int) -> str:
+    """The first ten of `count` type descriptions, each shortened (spec §9.8)."""
+    shown = ", ".join(map(quote_for_message, islice(types, 10)))
+    return shown if count <= 10 else f"{shown}, … ({count})"
 
 
 def _payload_hint(tag: str, payload: _CasePayload) -> str:
@@ -1539,7 +2033,8 @@ def _payload_hint(tag: str, payload: _CasePayload) -> str:
     if payload is None:
         return f"{t} takes no payload: write `{t}`."
     if isinstance(payload, _RecordCase):
-        fields = _types(f"{f.key}{'?' if f.optional else ''}: {f.node.expected}" for f in payload.record.fields)
+        listed = payload.record.fields
+        fields = _types((f"{f.key}{'?' if f.optional else ''}: {f.node.expected}" for f in listed), len(listed))
         return (
             f"{t} takes one argument, a record {{ {fields} }}: write `{t} {{ … }}`."
             if fields
@@ -1548,44 +2043,18 @@ def _payload_hint(tag: str, payload: _CasePayload) -> str:
     n = len(payload)
     holes = ", ".join("…" for _ in payload) if n <= 10 else "…"
     return (
-        f"{t} takes {n} argument{'' if n == 1 else 's'} ({_types(p.expected for p in payload)}): write `{t}({holes})`."
+        f"{t} takes {n} argument{'' if n == 1 else 's'} ({_types((p.expected for p in payload), n)}):"
+        f" write `{t}({holes})`."
     )
 
 
-class _BackRef(_Node):
-    """A back edge of a recursive type (guarded: the checker made sure), set once its type is built."""
-
-    __slots__ = ("target",)
-
-    def __init__(self, name: str) -> None:
-        super().__init__(name)
-        self.target: _Node | None = None
-
-    def resolved(self) -> _Node:
-        assert self.target is not None
-        return self.target
-
-    def decode(self, v: Value, at: _At) -> object:
-        return self.resolved().decode(v, at)
-
-    def encode(self, x: object, at: _At) -> Value:
-        return self.resolved().encode(x, at)
-
-    def read_json(self, j: Json, at: _At) -> object:
-        return self.resolved().read_json(j, at)
-
-    def write_json(self, x: object, at: _At) -> Json:
-        return self.resolved().write_json(x, at)
-
-
-class _Coded(_Node):
+class _Coded(_Named):
     """A codec around a named type's own node (spec §13.4): after it when decoding, before it when encoding."""
 
-    __slots__ = ("codec", "id", "inner")
+    __slots__ = ("codec", "id")
 
     def __init__(self, inner: _Node, codec: Codec[Any], id: str) -> None:
-        super().__init__(inner.expected)
-        self.inner = inner
+        super().__init__(inner)
         self.codec = codec
         self.id = id
 
@@ -1604,27 +2073,50 @@ class _Coded(_Node):
         )
 
     def encoded(self, x: object, at: _At) -> object:
-        at.step()
         try:
             return self.codec.encode(x)
         except (ValueError, TypeError, OverflowError, ArithmeticError) as e:
             reason = _short(str(e), 100)
         at.fail(f"the codec for {self.id} can't encode it: {reason}")
 
-    def decode(self, v: Value, at: _At) -> object:
-        return self.decoded(self.inner.decode(v, at), at)
+    def coded(self) -> tuple[list[_Coded], _Node]:
+        """The codecs directly around each other from this one on (one for each of a chain of names), and the node
+        inside them all."""
+        chain: list[_Coded] = []
+        node: _Node = self
+        while isinstance(node, _Coded):
+            chain.append(node)
+            node = node.inner
+        return chain, node
 
-    def encode(self, x: object, at: _At) -> Value:
-        return self.inner.encode(self.encoded(x, at), at)
+    def decode(self, v: Value, at: _At) -> object:
+        chain, node = self.coded()
+        return then(node.decode(v, at), lambda x: _decoded(reversed(chain), x, at))
+
+    def encode(self, x: object, at: _At) -> _Encoded:
+        chain, node = self.coded()
+        for c in chain:
+            x = c.encoded(x, at)
+        return node.encode(x, at)
 
     def read_json(self, j: Json, at: _At) -> object:
-        return self.decoded(self.inner.read_json(j, at), at)
+        chain, node = self.coded()
+        return then(node.read_json(j, at), lambda x: _decoded(reversed(chain), x, at))
 
-    def write_json(self, x: object, at: _At) -> Json:
-        return self.inner.write_json(self.encoded(x, at), at)
+    def write_json(self, x: object, at: _At) -> _Written:
+        chain, node = self.coded()
+        for c in chain:
+            x = c.encoded(x, at)
+        return node.write_json(x, at)
 
 
-class _Checked(_Node):
+def _decoded(codecs: Iterable[_Coded], x: object, at: _At) -> object:
+    for c in codecs:
+        x = c.decoded(x, at)
+    return x
+
+
+class _Checked(_Named):
     """A type's rule in the rule language (rules.md §9) on its named type's node, checked on the value the shape
     decoded, after its parts and before the type's codec: `inner`'s own value when no codec is set (`plain`
     None), else what `plain`, the type's node without any codec, decodes, so that no codec inside can change
@@ -1638,40 +2130,43 @@ class _Checked(_Node):
     for a recursive one. So each node without a codec keeps what it decoded and checked (`_Context.checked`),
     and the rules around it take it from there: each value is decoded for the rules once (core §7, "Work")."""
 
-    __slots__ = ("id", "inner", "plain", "rule")
+    __slots__ = ("id", "plain", "rule")
 
     def __init__(self, inner: _Node, id: str, rule: CompiledRule, plain: _Node | None) -> None:
-        super().__init__(inner.expected)
-        self.inner = inner
+        super().__init__(inner)
         self.id = id
         self.rule = rule
         self.plain = plain
 
     def checked(self, x: object, at: _At) -> None:
-        if (message := self.rule.check(x)) is None:
-            return
-        if at.ctx.decoding:
-            at.fail(message, code="rule-rejected", type_id=self.id)
-        at.fail(f"{self.id} rejects it: {message}", code="cannot-encode")
+        result = self.rule.run(x)
+        if isinstance(result, int):
+            at.took(result)
+        elif at.ctx.decoding:
+            at.fail(result, code="rule-rejected", type_id=self.id)
+        else:
+            at.fail(f"{self.id} rejects it: {result}", code="cannot-encode")
 
     def own(self, v: object, at: _At, read: _Read) -> object:
         """What `inner` (no codec inside) reads from `v`, checked by the rule. Kept when a rule around may ask
         for it again (`ctx.checked` is made), and then taken from there: the same node, input and depth read
         the same value, and the rule accepted it."""
         memo = at.ctx.checked
-        if memo is None:
-            x = read(self.inner, v, at)
-            self.checked(x, at)
-            return x
-        key = (id(self), id(v), at.depth)
-        if (hit := memo.get(key)) is not None and hit[0] is v:
+        if memo is not None and (hit := memo.get((id(self), id(v), at.depth))) is not None and hit[0] is v:
             return hit[1]
         x = read(self.inner, v, at)
+        if type(x) is Later:
+            return then(x, partial(self.kept, v, at))
+        return self.kept(v, at, x)
+
+    def kept(self, v: object, at: _At, x: object) -> object:
+        """`x`, what `v` was read as, once the rule accepts it."""
         self.checked(x, at)
-        memo[key] = (v, x)
+        if (memo := at.ctx.checked) is not None:
+            memo[(id(self), id(v), at.depth)] = (v, x)
         return x
 
-    def plain_checked(self, v: object, at: _At, read: _Read) -> None:
+    def plain_checked(self, v: object, at: _At, read: _Read) -> Later | None:
         """With a codec set: `v` read by `plain`, the type's node without any codec, and checked by the rule,
         unless `plain` read and checked it before (inside a ruled type around this one)."""
         assert self.plain is not None
@@ -1680,38 +2175,32 @@ class _Checked(_Node):
             ctx.checked = {}
         hit = ctx.checked.get((id(self.plain), id(v), at.depth))
         if hit is None or hit[0] is not v:
-            self.checked(read(self.plain, v, at), at)
+            return then(read(self.plain, v, at), partial(self.checked, at=at))
+        return None
 
     def decode(self, v: Value, at: _At) -> object:
         if self.plain is None:
             return self.own(v, at, _decode_with)
-        self.plain_checked(v, at, _decode_with)
-        return self.inner.decode(v, at)
+        return then(self.plain_checked(v, at, _decode_with), lambda _: self.inner.decode(v, at))
 
     def read_json(self, j: Json, at: _At) -> object:
         if self.plain is None:
             return self.own(j, at, _read_json_with)
-        self.plain_checked(j, at, _read_json_with)
-        return self.inner.read_json(j, at)
+        return then(self.plain_checked(j, at, _read_json_with), lambda _: self.inner.read_json(j, at))
 
-    def written(self, v: object, at: _At, read: _Read) -> None:
-        """Encoding: the value written (`v`), read back and checked by the rule."""
+    def written(self, at: _At, read: _Read, v: T) -> T | Later:
+        """Encoding: the value written (`v`), once it is read back and checked by the rule."""
         if self.plain is not None:
-            self.plain_checked(v, at, read)
-            return
+            return then(self.plain_checked(v, at, read), lambda _: v)
         if at.ctx.checked is None:
             at.ctx.checked = {}
-        self.own(v, at, read)
+        return then(self.own(v, at, read), lambda _: v)
 
-    def encode(self, x: object, at: _At) -> Value:
-        v = self.inner.encode(x, at)
-        self.written(v, at, _decode_with)
-        return v
+    def encode(self, x: object, at: _At) -> _Encoded:
+        return then(self.inner.encode(x, at), partial(self.written, at, _decode_with))
 
-    def write_json(self, x: object, at: _At) -> Json:
-        j = self.inner.write_json(x, at)
-        self.written(j, at, _read_json_with)
-        return j
+    def write_json(self, x: object, at: _At) -> _Written:
+        return then(self.inner.write_json(x, at), partial(self.written, at, _read_json_with))
 
 
 _Read = Callable[[_Node, Any, _At], object]
@@ -1736,32 +2225,28 @@ class _StdUuidJson(_Checked):
     __slots__ = ()
 
     def read_json(self, j: Json, at: _At) -> object:
-        at.step()
         if not isinstance(j, str):
             _json_mismatch("Uuid (a string)", j, at)
-        tagged = Tagged("Uuid", (_checked_string(j, at),))
+        at.step(len(j))
+        tagged = Tagged("Uuid", (j,))
         self.checked(tagged, at)
         return tagged
 
-    def write_json(self, x: object, at: _At) -> Json:
-        at.step()
+    def write_json(self, x: object, at: _At) -> _Written:
         match x:
             case Tagged("Uuid", (str() as text,)):
                 _checked_string(text, at)
                 self.checked(x, at)
+                at.wrote(6 + quoted_length(text))  # Uuid("…")
                 return text
             case _:
                 _invalid('Tagged("Uuid", (str,))', x, at)
 
 
-class _StdUuid(_Node):
+class _StdUuid(_Named):
     """`std/uuid#Uuid` as stdlib `uuid.UUID` (spec §13.4): lossless, lowercase on encode."""
 
-    __slots__ = ("inner",)
-
-    def __init__(self, inner: _Node) -> None:
-        super().__init__(inner.expected)
-        self.inner = inner
+    __slots__ = ()
 
     @staticmethod
     def _from_tagged(tagged: object) -> UUID:
@@ -1773,20 +2258,19 @@ class _StdUuid(_Node):
     @staticmethod
     def _to_tagged(x: object, at: _At) -> Tagged:
         if not isinstance(x, UUID):
-            at.step()
             _invalid("a uuid.UUID", x, at)
         return Tagged("Uuid", (UUID.__str__(x),))
 
     def decode(self, v: Value, at: _At) -> object:
-        return self._from_tagged(self.inner.decode(v, at))
+        return then(self.inner.decode(v, at), self._from_tagged)
 
-    def encode(self, x: object, at: _At) -> Value:
+    def encode(self, x: object, at: _At) -> _Encoded:
         return self.inner.encode(self._to_tagged(x, at), at)
 
     def read_json(self, j: Json, at: _At) -> object:
-        return self._from_tagged(self.inner.read_json(j, at))
+        return then(self.inner.read_json(j, at), self._from_tagged)
 
-    def write_json(self, x: object, at: _At) -> Json:
+    def write_json(self, x: object, at: _At) -> _Written:
         return self.inner.write_json(self._to_tagged(x, at), at)
 
 
@@ -1795,39 +2279,10 @@ def _null_step(node: _Node) -> _Node | None:
     match node:
         case _Maybe() | _Secret():
             return node.item
-        case _Coded() | _Checked() | _StdUuid():
+        case _Named():
             return node.inner
-        case _BackRef():
-            return node.resolved()
         case _:
             return None
-
-
-def _json_nullable(node: _Node) -> bool:
-    """Whether a type's schema-based JSON can be `null`.
-
-    That is a `Maybe` that uses `null`, directly or through `Secret` or a name.
-    """
-    while not isinstance(node, _Maybe):
-        if (inner := _null_step(node)) is None:
-            return False
-        node = inner
-    return node.uses_null()
-
-
-def _on_null_cycle(maybe: _Maybe) -> bool:
-    """Whether `maybe` writes its own JSON in place, through Maybes, Secrets and names only (`type T = Maybe T`).
-
-    Such a `Maybe` can't decide on `null` from its content (spec §16.3 leaves it open), so it uses `_tag`.
-    """
-    seen: set[int] = set()
-    node: _Node | None = maybe.item
-    while node is not None and id(node) not in seen:
-        if node is maybe:
-            return True
-        seen.add(id(node))
-        node = _null_step(node)
-    return False
 
 
 # ── building nodes from resolved types ───────────────────────
@@ -1858,29 +2313,94 @@ _BUILTINS: Final[Mapping[str, _Node]] = {
 
 
 class Builder:
-    """Builds the nodes of resolved types, once per instance; recursion becomes back references."""
+    """Builds the nodes of resolved types, each once. Every node is made before what is inside it (`todo`), so a type
+    may lead back to itself, and a chain of types of any length takes none of Python's stack."""
 
     def __init__(
         self,
         codecs: Mapping[str, Codec[Any]],
-        rules: Mapping[str, CompiledRule] | None = None,
+        rules: Mapping[str, CompiledRule] | None,
+        step: Callable[[int], object],
         *,
         _for_rules: bool = False,
     ) -> None:
         self.codecs = codecs
         self.rules: Mapping[str, CompiledRule] = rules or {}
         """The rules of the schema's types (rules.md), by type id."""
+        self.step = step
+        """Counts the work (spec §14, "A meter for loading")."""
         self._for_rules = _for_rules
         self._plain: Builder | None = None
-        self.built: dict[_Instance, _Node] = {}
-        self.building: set[_Instance] = set()
-        self.back: dict[_Instance, list[_BackRef]] = {}
+        self.named: dict[_Instance, _Node] = {}
         self.used: set[str] = set()
         """The ids of the codecs applied."""
         self.nodes: dict[int, tuple[Type, _Node]] = {}
-        """The node of each type object, by its id (the object kept, so the id stays its own). Arguments are
-        shared, not copied: a type written once can be reached along exponentially many paths (`P a a` inside
-        `P a a` …) and is built once."""
+        """The node of each type object, by its id (the object kept, so the id stays its own)."""
+        self.fields: dict[int, _Field] = {}
+        """The field of each field of a record type, by its id."""
+        self.arguments: dict[int, tuple[_Node, ...]] = {}
+        """The nodes of each case's arguments, by the id of the payload: the copies of a case share them."""
+        self.todo: list[tuple[Type, _Node]] = []
+        """The nodes whose parts aren't set yet."""
+        self.secrets = False
+        """A `Secret` is among the nodes."""
+
+    def finish(self) -> None:
+        """Once every type is built: finds the types that hold a secret, from the secrets outwards."""
+        if self._plain is not None:
+            self._plain.finish()
+        if not self.secrets:
+            return
+        around: dict[int, list[_Node | tuple[_Node, ...]]] = {}
+        todo: list[_Node | tuple[_Node, ...]] = []
+        every = {id(n): n for n in (*(node for _, node in self.nodes.values()), *self.named.values())}
+        for node in every.values():
+            if isinstance(node, _Secret):
+                todo.append(node)
+            # Between two names there can be nodes that neither table has: a rule in a codec.
+            while True:
+                self.step(1)
+                for part in node.parts():
+                    self.step(1)
+                    # The arguments of a case, which its copies share, are gone through for the first that has them.
+                    if isinstance(part, tuple) and id(part) not in around:
+                        for x in part:
+                            around.setdefault(id(x), []).append(part)
+                    around.setdefault(id(part), []).append(node)
+                if not isinstance(node, _Named) or id(node.inner) in every:
+                    break
+                node = node.inner
+        while todo:
+            part = todo.pop()
+            if not isinstance(part, tuple):
+                part.holds_secret = True
+            todo += around.pop(id(part), ())
+
+    def build(self, inst: _Instance) -> _Node:
+        """The node of a named type, whole."""
+        node = self.ref(inst)
+        while self.todo:
+            self.fill(*self.todo.pop())
+        return node
+
+    def ref(self, inst: _Instance) -> _Node:
+        """The node of a named type: that of the type it stands for, in the rules and codecs of the names on the
+        way."""
+        chain: list[_Instance] = []
+        while (node := self.named.get(inst)) is None:
+            chain.append(inst)
+            if not isinstance(inst.body, RefType):
+                node = self.node(inst.body)
+                break
+            inst = inst.body.instance
+        for x in reversed(chain):
+            if not x.args:
+                node = self.ruled(node, x)
+                if x.definition.id == "std/uuid#Uuid" and x.definition.id in self.rules and not self._for_rules:
+                    node = _StdUuid(node)
+                node = self.coded(node, x.definition.id)
+            self.named[x] = node
+        return node
 
     def coded(self, node: _Node, id: str) -> _Node:
         """`node` with the codec for `id`, if one is set."""
@@ -1894,7 +2414,7 @@ class Builder:
         if not self.codecs and self._for_rules:
             return self
         if self._plain is None:
-            self._plain = Builder({}, self.rules, _for_rules=True)
+            self._plain = Builder({}, self.rules, self.step, _for_rules=True)
         return self._plain
 
     def ruled(self, node: _Node, inst: _Instance) -> _Node:
@@ -1902,104 +2422,95 @@ class Builder:
         id = inst.definition.id
         if (rule := self.rules.get(id)) is None:
             return node
-        plain = None if not self.codecs else self.plain().ref(inst)
+        plain = None if not self.codecs else self.plain().build(inst)
         if id == "std/uuid#Uuid":
             return _StdUuidJson(node, id, rule, plain)
         return _Checked(node, id, rule, plain)
 
-    def ref(self, inst: _Instance) -> _Node:
-        if (done := self.built.get(inst)) is not None:
-            return done
-        if inst in self.building:
-            back = _BackRef(inst.key)
-            self.back.setdefault(inst, []).append(back)
-            return back
-        self.building.add(inst)
-        node = self.build(inst.body)
-        if not inst.args:
-            node = self.ruled(node, inst)
-            if inst.definition.id == "std/uuid#Uuid" and inst.definition.id in self.rules and not self._for_rules:
-                node = _StdUuid(node)
-            node = self.coded(node, inst.definition.id)
-        self.building.discard(inst)
-        self.built[inst] = node
-        for back in self.back.pop(inst, []):
-            back.target = node
-        return node
-
-    def build(self, t: Type) -> _Node:
+    def node(self, t: Type) -> _Node:
+        """The node of a type, its parts set later if it has some."""
         if isinstance(t, RefType):
             return self.ref(t.instance)
-        if (known := self.nodes.get(id(t))) is not None:
-            return known[1]
-        node = self.build_new(t)
-        self.nodes[id(t)] = (t, node)
-        return node
+        if (known := self.nodes.get(id(t))) is None:
+            known = self.nodes[id(t)] = t, self.make(t)
+        return known[1]
 
-    def build_new(self, t: Type) -> _Node:
+    def make(self, t: Type) -> _Node:
+        node: _Node
         match t:
             case BuiltinType(name):
                 return self.coded(_BUILTINS[name], f"prelude#{name}")
             case StdType(name):
                 return self.coded(_StdTime(name), f"{STD_TIME}#{name}")
-            case ArrayType(item):
-                return _Array(self.build(item))
-            case MapType(value):
-                return _Map(self.build(value))
-            case MaybeType(item):
-                return _Maybe(self.build(item))
-            case SecretType(item):
-                return _Secret(self.build(item))
-            case RecordType():
-                return self.record(t)
+            case ArrayType():
+                node = _Array()
+            case MapType():
+                node = _Map()
+            case MaybeType():
+                node = _Maybe()
+            case SecretType():
+                node = _Secret()
+                self.secrets = True
+            case RecordType(closed=closed):
+                node = _Record(closed)
             case VariantType(cases, open_):
-                payloads: dict[str, _CasePayload] = {}
-                for c in cases:
-                    match c.payload:
-                        case NoPayload():
-                            payloads[c.tag] = None
-                        case RecordPayload(record):
-                            payloads[c.tag] = _RecordCase(self.record(record))
-                        case PositionalPayload(items) as p if p.record is not None:
-                            # A record case by name: the named type's node, with its codecs (spec §15).
-                            payloads[c.tag] = _RecordCase(self.build(items[0]))
-                        case PositionalPayload(items):
-                            payloads[c.tag] = tuple(self.build(x) for x in items)
-                return _Variant(payloads, open_)
+                node = _Variant([c.tag for c in cases], open_)
             case RefType(inst):
                 return self.ref(inst)
-            case ParamType(name):
-                raise ValueError(f"type parameter {name} in a concrete type")
+        self.todo.append((t, node))
+        return node
 
-    def record(self, t: RecordType) -> _Record:
-        return _Record(tuple(_Field(f.key, self.build(f.type), f.optional) for f in t.fields), t.closed)
+    def fill(self, t: Type, node: _Node) -> None:
+        self.step(1)
+        match t:
+            case ArrayType(item) | MapType(item) | MaybeType(item) | SecretType(item):
+                assert isinstance(node, _Around)
+                node.item = self.node(item)
+            case RecordType(fields):
+                assert isinstance(node, _Record)
+                self.step(len(fields))
+                node.fill(tuple(map(self.field, fields)))
+            case VariantType(cases):
+                assert isinstance(node, _Variant)
+                self.step(len(cases))
+                node.fill({c.tag: self.payload(c.payload) for c in cases})
+            case _:
+                pass
+
+    def field(self, f: Field) -> _Field:
+        """A field, one for all the records that spreads copy it to."""
+        if (known := self.fields.get(id(f))) is None:
+            known = self.fields[id(f)] = _Field(f.key, self.node(f.type), f.optional)
+        return known
+
+    def payload(self, p: Payload) -> _CasePayload:
+        match p:
+            case NoPayload():
+                return None
+            case RecordPayload(record):
+                return _RecordCase(self.node(record))
+            case PositionalPayload(items):
+                if p.record is not None:  # a record case by name: the named type's node, with its codecs (spec §15)
+                    return _RecordCase(self.node(items[0]))
+                if (known := self.arguments.get(id(p))) is None:
+                    self.step(len(items))
+                    known = self.arguments[id(p)] = tuple(map(self.node, items))
+                return known
 
 
 # ── the native core's plan (python/native/src/schema.rs) ─────
 
 
-def _resolved(n: _Node) -> _Node:
-    """The node a back reference stands for (through back references to back references)."""
-    seen: set[int] = set()
-    while type(n) is _BackRef:
-        if n.target is None:
-            raise _Unplanned(final=False)  # its type is still being built (a rule's examples are checked then)
-        if id(n) in seen:
-            raise _Unplanned(final=True)  # a name that is only itself: the pure code says what is wrong
-        seen.add(id(n))
-        n = n.target
-    return n
-
-
 def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
     """The nodes a type reaches, as the native core takes them: one tuple per node, the root's first,
-    children by index (a back reference is its type's node). Raises `_Unplanned` if one of them is a
+    children by index. Raises `_Unplanned` if one of them is a
     codec (an application's code, which only the pure code runs) or a node the native core doesn't know."""
     index: dict[int, int] = {}
     order: list[_Node] = []
+    # The arguments of a case, one tuple for all its copies: the native core reads it once, too.
+    arguments: dict[int, tuple[int, ...]] = {}
 
     def at(n: _Node) -> int:
-        n = _resolved(n)
         if (i := index.get(id(n))) is None:
             i = index[id(n)] = len(order)
             order.append(n)
@@ -2009,11 +2520,13 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
         if payload is None:
             return (tag, 0, None)
         if isinstance(payload, _RecordCase):
-            node = _resolved(payload.node)
+            node = payload.node
             if type(node) is not _Record:
-                raise _Unplanned(final=True)  # a codec around the record: `chain` applies it
+                raise _Unplanned  # a codec around the record: `chain` applies it
             return (tag, 1, at(node))
-        return (tag, 2, tuple(at(x) for x in payload))
+        if (known := arguments.get(id(payload))) is None:
+            known = arguments[id(payload)] = tuple(at(x) for x in payload)
+        return (tag, 2, known)
 
     out: list[tuple[object, ...]] = []
     at(root)
@@ -2031,12 +2544,12 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
             out.append((n.kind.lower(), special["NaN"], special["Infinity"], special["NegInfinity"]))
         elif kind is _StdTime:
             n = cast("_StdTime", n)
-            out.append(("time", n.expected, n.rule.check))
+            out.append(("time", n.expected, n.rule.run))
         elif kind is _Array or kind is _Maybe or kind is _Secret:
             n = cast("_Array | _Maybe | _Secret", n)
             out.append((kind.__name__[1:].lower(), at(n.item)))
         elif kind is _Map:
-            out.append(("map", at(cast("_Map", n).value)))
+            out.append(("map", at(cast("_Map", n).item)))
         elif kind is _Record:
             n = cast("_Record", n)
             out.append(("record", n.closed, tuple((f.key, at(f.node), f.optional) for f in n.fields)))
@@ -2045,206 +2558,145 @@ def _plan_nodes(root: _Node) -> list[tuple[object, ...]]:
             out.append(("variant", n.open, tuple(case(t, p) for t, p in n.cases.items())))
         elif kind in (_Checked, _StdUuidJson) and cast("_Checked", n).plain is None:
             n = cast("_Checked", n)
-            out.append(("checked", at(n.inner), n.rule.check))
+            out.append(("checked", at(n.inner), n.rule.run))
         elif kind is _StdUuid:
             n = cast("_StdUuid", n)
             out.append(("uuid", at(n.inner)))
         else:
-            raise _Unplanned(final=True)  # a codec (`_Coded`, and a rule's `plain` node beside one)
+            raise _Unplanned  # a codec (`_Coded`, and a rule's `plain` node beside one)
     return out
 
 
 class _Unplanned(Exception):
-    """A type the native core doesn't decode: for good (`final`), or not until all of its types are built."""
-
-    def __init__(self, *, final: bool) -> None:
-        super().__init__()
-        self.final = final
+    """A type the native core doesn't decode."""
 
 
 def _native_plan(node: _Node, core: _accel.NativeCore) -> object | None:
-    """The native core's plan of the type `node` is the root of, made once; None if it has none (yet)."""
+    """The native core's plan of the type `node` is the root of, made once; None if it has none."""
     plan = node.native_plan
     if plan is _UNPLANNED:
         try:
             plan = core.schema_plan(_plan_nodes(node))
-        except _Unplanned as e:
-            if not e.final:
-                return None
+        except _Unplanned:
             plan = None
         node.native_plan = plan
     return plan
 
 
-def _native_budget(limits: Limits, max_steps: int | None) -> tuple[int, int | None] | None:
-    """`max_nodes` and `max_steps` as the native core takes them, or None for ones only the pure code reads."""
-    nodes = limits.max_nodes
-    if type(nodes) is not int or nodes < 0:
-        return None
-    if max_steps is not None and (type(max_steps) is not int or max_steps < 0):
-        return None
-    return min(nodes, _U64), None if max_steps is None else min(max_steps, _U64)
-
-
-_U64: Final = (1 << 64) - 1
-
-
-def native_parse(node: _Node, text: str, limits: Limits, max_steps: int | None) -> object:
+def native_parse(node: _Node, text: str, limits: Limits) -> object:
     """`SchemaType.parse` by the native core: the decoded value, or `_MISS` where the pure code parses and
     decodes (and raises its error)."""
     if (
         (core := _accel.native) is None
         or type(text) is not str
         or (args := native_limits(limits)) is None
-        or (budget := _native_budget(limits, max_steps)) is None
         or (plan := _native_plan(node, core)) is None
     ):
         return _MISS
-    result = core.schema_parse(plan, text, *args, *budget)
+    try:
+        result = core.schema_parse(plan, text, *args)
+    except RecursionError:  # in a rule's check, which is Python: the pure code says what is wrong
+        return _MISS
     return _MISS if result is None else result
 
 
 # ── entry points ─────────────────────────────────────────────
 
 
-def _is_container(v: Value) -> bool:
-    """A record, an array or a variant with a payload: one level of nesting, as the parser counts it."""
-    return isinstance(v, Array | Record) or (isinstance(v, Variant) and bool(v.args))
+_COUNTED: Final = 64
+"""The values that `_count_values` and `_count_json` count at a time."""
 
 
-def _count_values(root: Value, limits: Limits, at: _At) -> int:
-    """The values in a tree, level by level, each place a shared part is in counted: failing beyond
-    `max_depth` (a Value built in code may be deeper than parsed ones) and `max_nodes` (spec §7)."""
-    max_depth, max_nodes = limits.max_depth, limits.max_nodes
-    count = 0
-    level: list[Value] = [root]
-    depth = 0
-    while level:
-        count += len(level)
-        if count > max_nodes:
-            at.fail(f"value has more than {max_nodes} nodes", code="too-many-nodes")
-        # A container here is one level more (empty or not), as the parser counts it.
-        if depth >= max_depth and any(_is_container(v) for v in level):
-            at.fail(f"value nested deeper than {max_depth} levels", code="nesting-too-deep")
-        below: list[Value] = []
-        for v in level:
-            if type(v) is String or type(v) is Number:
-                continue
-            if isinstance(v, Record):
-                below += v.fields.values()
-            elif isinstance(v, Array):
-                below += v.items
-            elif isinstance(v, Variant):
-                match v.args:
-                    case (Record(fields),):
-                        count += 1  # `Tag { … }` is one level, as in the parser
-                        below += fields.values()
-                    case args:
-                        below += args
-        level = below
-        depth += 1
-    return count
+def _count_values(root: Value) -> Iterator[tuple[int, int]]:
+    """The values in a tree, each place a shared part is in counted, and their characters: those of strings, numbers,
+    tags and keys, and the hex digits of bytes (spec §15, "The cost of decoding"). Some at a time, for their sum."""
+    room = recorded(root)[1]
+    """The most parts there can be, as each takes a character at least when it is written: the count of a value that was
+    changed to contain itself ends there."""
+    todo: list[Value] = [root]
+    while todo and room >= 0:
+        block = todo[-_COUNTED:]
+        del todo[-_COUNTED:]
+        before, characters = len(todo), 0
+        for v in block:
+            if type(v) is String:
+                characters += len(v.value)
+            elif type(v) is Number:
+                characters += len(v.text)
+            elif type(v) is Record:
+                characters += sum(map(len, v.fields))
+                todo += v.fields.values()
+            elif type(v) is Array:
+                todo += v.items
+            elif type(v) is Variant:
+                characters += len(v.tag)
+                todo += v.args
+            elif type(v) is Bytes:
+                characters += 2 * len(v.data)
+        room -= len(todo) - before
+        yield len(block), characters
 
 
-def _too_deep(at: _At) -> Never:
-    at.fail(
-        "nesting too deep for Python's recursion limit; lower max_depth or raise sys.setrecursionlimit",
-        code="nesting-too-deep",
-    )
-
-
-def decode(node: _Node, value: Value, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> object:
+@needs_room(NO_ROOM_TO_DECODE)
+def decode(node: _Node, value: Value, limits: Limits, key: PathKey | None = None) -> object:
     if (
         (core := _accel.native) is not None
         and native_limits(limits) is not None
-        and (budget := _native_budget(limits, max_steps)) is not None
         and (plan := _native_plan(node, core)) is not None
-        and (result := core.schema_decode(plan, value, limits.max_depth, *budget)) is not None
+        and (result := core.schema_decode(plan, value, limits.max_depth)) is not None
     ):
         return result
-    make_room(limits.max_depth)
-    probe = _At(_Context(decoding=True, limits=limits, max_steps=limits.max_nodes), None, key, 0)
-    steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_values(value, limits, probe) + 1024
-    at = _At(_Context(decoding=True, limits=limits, max_steps=steps), None, key, 0)
-    try:
-        return node.decode(value, at)
-    except RecursionError:
-        pass
-    _too_deep(at)
+    at = _At(_Context(limits, count=_count_values(value)), None, key, 0)
+    # A value may be deeper than these limits allow: built or read with others.
+    if depth_at_most(value) > limits.max_depth and measured(value)[0] > limits.max_depth:
+        at.fail(f"value nested deeper than {limits.max_depth} levels", code="nesting-too-deep")
+    return run(node.decode(value, at))
 
 
+@needs_room(NO_ROOM_TO_WRITE)
 def encode(
-    node: _Node,
-    x: object,
-    limits: Limits,
-    max_steps: int | None,
-    key: PathKey | None = None,
-    *,
-    json: bool = False,
-    reveal_secrets: bool = False,
+    node: _Node, x: object, limits: Limits, key: PathKey | None = None, *, reveal_secrets: bool = False
 ) -> Value:
-    make_room(limits.max_depth)
-    steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
-    ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=json, reveal_secrets=reveal_secrets)
-    at = _At(ctx, None, key, 0)
-    try:
-        return node.encode(x, at)
-    except RecursionError:
-        pass
-    _too_deep(at)
+    ctx = _Context(limits, reveal_secrets=reveal_secrets)
+    value: Value = run(node.encode(x, _At(ctx, None, key, 0)))
+    return value
 
 
-def _count_json(root: Json) -> int:
-    """The values in a JSON tree (its depth is limited by the reader)."""
-    count = 0
-    stack: list[Json] = [root]
-    while stack:
-        j = stack.pop()
-        count += 1
-        if isinstance(j, list):
-            stack += j
-        elif isinstance(j, dict):
-            stack += j.values()
-    return count
+def json_characters(j: Json) -> int:
+    """The characters of a JSON value's own, without those of its parts: of a string, a number or member names."""
+    if isinstance(j, str):
+        return len(j)
+    if isinstance(j, JsonNumber):
+        return len(j.text)
+    return sum(map(len, j)) if isinstance(j, dict) else 0
 
 
-def from_schema_json(node: _Node, j: Json, limits: Limits, max_steps: int | None, key: PathKey | None = None) -> object:
-    """A type's schema-based JSON (spec §16.3) as its Python value; the budget is 16 steps per JSON value by default."""
-    make_room(limits.max_depth)
-    steps = max_steps if max_steps is not None else STEPS_PER_VALUE * _count_json(j) + 1024
-    at = _At(_Context(decoding=True, limits=limits, max_steps=steps, json=True), None, key, 0)
-    try:
-        return node.read_json(j, at)
-    except RecursionError:
-        pass
-    _too_deep(at)
+def _count_json(root: Json) -> Iterator[tuple[int, int]]:
+    """The values in a JSON tree, and their characters: some at a time, for their sum."""
+    todo: list[Json] = [root]
+    while todo:
+        block = todo[-_COUNTED:]
+        del todo[-_COUNTED:]
+        for j in block:
+            if isinstance(j, list):
+                todo += j
+            elif isinstance(j, dict):
+                todo += j.values()
+        yield len(block), sum(map(json_characters, block))
 
 
+@needs_room(NO_ROOM_TO_DECODE)
+def from_schema_json(node: _Node, j: Json, limits: Limits, key: PathKey | None = None) -> object:
+    """A type's schema-based JSON (spec §16.3) as its Python value."""
+    ctx = _Context(limits, count=_count_json(j), json=True)
+    return run(node.read_json(j, _At(ctx, None, key, 0)))
+
+
+@needs_room(NO_ROOM_TO_WRITE)
 def to_schema_json(
-    node: _Node,
-    x: object,
-    limits: Limits,
-    max_steps: int | None,
-    key: PathKey | None = None,
-    *,
-    reveal_secrets: bool = False,
+    node: _Node, x: object, limits: Limits, key: PathKey | None = None, *, reveal_secrets: bool = False
 ) -> Json:
     """A Python value of a type as its schema-based JSON (spec §16.3)."""
-    make_room(limits.max_depth)
-    steps = DEFAULT_ENCODE_STEPS if max_steps is None else max_steps
-    ctx = _Context(decoding=False, limits=limits, max_steps=steps, json=True, reveal_secrets=reveal_secrets)
-    at = _At(ctx, None, key, 0)
-    try:
-        return node.write_json(x, at)
-    except RecursionError:
-        pass
-    _too_deep(at)
-
-
-def checked(value: object, limits: Limits, key: PathKey | None = None, *, json: bool = False) -> Value:
-    """A `Value`, checked to be within `limits` (as `Any` encodes it); anything else is `cannot-encode`.
-
-    With `json`, for its self-describing JSON: what has no JSON form is `no-json-form`. The work is
-    bounded by the node limit (`too-many-nodes`), not by a step budget: one step per value written.
-    """
-    return encode(_BUILTINS["Any"], value, limits, sys.maxsize, key, json=json)
+    ctx = _Context(limits, json=True, reveal_secrets=reveal_secrets)
+    j: Json = run(node.write_json(x, _At(ctx, None, key, 0)))
+    return j

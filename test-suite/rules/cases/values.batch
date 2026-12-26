@@ -582,3 +582,129 @@ T 61 "a" (a String line in the same file)
 00015 9 ok
 00015 10 ok
 00015 11 no 6d
+
+=== rules extreme-exponent Decimal comparison
+type D = closed < D Decimal Decimal >
+  by "test"
+  where D(a, b):
+    a <= b otherwise "order"
+  ok  D(1, 2)
+  bad D(2, 1)
+=== cases
+=D 442831652d363134342c2031653631343429 D(1e-6144, 1e6144)
+=D 44282d3165363134342c2031652d3631343429 D(-1e6144, 1e-6144)
+=D 44283165363134342c2031653631343429 D(1e6144, 1e6144)
+=D 44283165363134342c2031652d3631343429 D(1e6144, 1e-6144)
+=D 442831652d363134342c202d31653631343429 D(1e-6144, -1e6144)
+=== expected
+00016 load ok
+00016 0 ok
+00016 1 ok
+00016 2 ok
+00016 3 no 6f72646572
+00016 4 no 6f72646572
+
+=== rules a rule on a < > type holds behind an alias, in an array, a generic and a record
+type C = < >
+  by "test"
+  where tag is upper*3 otherwise "code"
+  ok  EUR
+  bad Eur
+type A = C
+type L = Array A
+type Box a = { x: a }
+type R = Box A
+type W a = closed < W a >
+type V = W (Box C)
+type O = { a?: A }
+=== cases
+=C 455552 EUR
+=C 457572 Eur
+=C 455552283129 EUR(1)
+=A 457572 Eur
+=A 455552 EUR
+=L 5b4555522c204575725d [EUR, Eur]
+=L 5b4555525d [EUR]
+=R 7b20783a20457572207d { x: Eur }
+=R 7b20783a20455552207d { x: EUR }
+=V 57287b20783a20457572207d29 W({ x: Eur })
+=V 57287b20783a20455552207d29 W({ x: EUR })
+=O 7b20613a20457572207d { a: Eur }
+=O 7b7d {}
+=== expected
+00017 load ok
+00017 0 ok
+00017 1 no 636f6465
+00017 2 no 636f6465
+00017 3 at $ 636f6465
+00017 4 ok
+00017 5 at $[1] 636f6465
+00017 6 ok
+00017 7 at $.x 636f6465
+00017 8 ok
+00017 9 at $[0].x 636f6465
+00017 10 ok
+00017 11 at $.a 636f6465
+00017 12 ok
+
+=== rules a rule on an open < A | … > type: tags it doesn't list, behind an alias and in a generic
+type D = < A | B String >
+  by "test"
+  where tag is "A" | "Z" digit otherwise "t"
+  ok  A, Z1
+  bad Zz
+type E = D
+type Box a = { x: a }
+type R = Box E
+=== cases
+=E 41 A
+=E 5a31 Z1
+=E 5a7a Zz
+=E 422822782229 B("x")
+=R 7b20783a205a32207d { x: Z2 }
+=R 7b20783a2051207d { x: Q }
+=== expected
+00018 load ok
+00018 0 ok
+00018 1 ok
+00018 2 at $ 74
+00018 3 at $ 74
+00018 4 ok
+00018 5 at $.x 74
+
+=== rules a name with a rule keeps it through an instance of an alias
+type P = closed < P Int32 >
+  by "test"
+  where P(n): n > 0 otherwise "p"
+  ok  P(1)
+  bad P(0)
+type Id a = a
+type Q = Id P
+type M = Map Q
+=== cases
+=Q 50283029 P(0)
+=Q 50283129 P(1)
+=M 7b206b3a2050283029207d { k: P(0) }
+=M 7b206b3a2050283129207d { k: P(1) }
+=== expected
+00019 load ok
+00019 0 at $ 70
+00019 1 ok
+00019 2 at $.k 70
+00019 3 ok
+
+=== rules a recursive type: each node's own rule
+type Tree = closed < Node Int32 (Array Tree) >
+  by "test"
+  where Node(n, _): n > 0 otherwise "n"
+  ok  Node(1, [])
+  bad Node(0, [])
+=== cases
+=Tree 4e6f646528312c205b4e6f646528322c205b5d292c204e6f646528332c205b4e6f646528342c205b5d295d295d29  Node(1, [Node(2, []), Node(3, [Node(4, [])])])
+=Tree 4e6f646528302c205b5d29  Node(0, [])
+=Tree 4e6f646528312c205b4e6f646528322c205b4e6f646528302c205b5d295d295d29  Node(1, [Node(2, [Node(0, [])])])
+=== expected
+00020 load ok
+00020 0 ok
+00020 1 no 6e
+00020 2 at $[1][0][1][0] 6e

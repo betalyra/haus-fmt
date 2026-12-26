@@ -1,32 +1,32 @@
-//! Checking a value against a loaded rule (rules.md §9): the compiled form
-//! of a type's rule, the evaluation of its conditions and patterns, and the
-//! messages of §9.3.
+//! A loaded rule, and checking a value with it (rules.md §9).
 //!
-//! Conditions are compiled with their functions inlined (at most 4096 nodes,
-//! §7.4) and their constants folded into a list of instructions over
-//! registers, in which every operand comes before its use, so evaluating one
-//! is a loop over the list: no recursion, no failure (§9.4). Patterns are
-//! position automata with their states cached (glushkov.zig).
+//! The conditions of a clause are programs of operations over registers:
+//! each operation is computed at most once for a value, and only those a
+//! condition needs are there at all (§7.2). Texts are never computed: a
+//! text is an argument, a capture of one, or a literal of the schema.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const glushkov = @import("glushkov.zig");
 const Automaton = glushkov.Automaton;
 const syntax = @import("syntax.zig");
+const names = @import("../names.zig");
 
-/// The kind of an expression (rules.md §6.1).
+/// The kinds of expressions (rules.md §6.1).
 pub const Kind = enum {
     int,
     text,
     bytes,
+    collection,
     cond,
-    /// Compared-only numbers, one kind per type (§6.6).
+    fraction,
     n_int,
     n_uint64,
     n_decimal,
     n_f32,
     n_f64,
 
+    /// Compared with others of its type and with literals only (§6.6).
     pub fn comparedOnly(k: Kind) bool {
         return switch (k) {
             .n_int, .n_uint64, .n_decimal, .n_f32, .n_f64 => true,
@@ -37,158 +37,170 @@ pub const Kind = enum {
     pub fn float(k: Kind) bool {
         return k == .n_f32 or k == .n_f64;
     }
+
+    /// As a message names it.
+    pub fn shown(k: Kind) []const u8 {
+        return switch (k) {
+            .int => "an integer",
+            .text => "a text",
+            .bytes => "bytes",
+            .collection => "an array or a map",
+            .cond => "a condition",
+            .fraction => "a number with a fraction",
+            .n_int => "an Int",
+            .n_uint64 => "a UInt64",
+            .n_decimal => "a Decimal",
+            .n_f32 => "a Float32",
+            .n_f64 => "a Float64",
+        };
+    }
 };
 
-/// A number literal compared with a compared-only number: its sign and
-/// digits, and its value as a float (exact: §6.6 bounds it for floats).
-pub const NumLit = struct {
-    neg: bool,
-    digits: []const u8,
-    float: f64,
-};
+// ── what a rule reads ────────────────────────────────────────
 
-/// A value while a condition is evaluated.
+/// The value a binder's name stands for.
 pub const RVal = union(enum) {
     int: i64,
-    bool: bool,
     text: []const u8,
-    bytes: []const u8,
-    /// A compared-only number.
-    num: Number,
-};
-
-pub const Number = union(enum) {
+    /// The length of bytes, an array or a map.
+    size: usize,
     float: f64,
     /// `Int`, `UInt64` and `Decimal`: the normalized literal (spec §2).
     dec: []const u8,
 };
 
-/// A text a condition reads. Texts are never computed (§6.2): each is a
-/// literal, a binder's argument or a capture.
-pub const TextRef = union(enum) {
-    lit: []const u8,
-    binder: u32,
-    /// A text capture; with a default (`x ?? "d"`), the default when it
-    /// took no part.
-    capture: struct { slot: u32, default: ?[]const u8 },
+/// A text while a value is checked. A literal of the schema is known by
+/// its number: two are equal when their numbers are.
+pub const Text = struct {
+    bytes: []const u8,
+    /// 1 and up for a literal.
+    literal: u32 = 0,
+    /// Its characters, when they are known.
+    chars: ?usize = null,
+
+    fn eql(a: Text, b: Text) bool {
+        if (a.literal != 0 and b.literal != 0) return a.literal == b.literal;
+        return a.bytes.len == b.bytes.len and std.mem.eql(u8, a.bytes, b.bytes);
+    }
 };
 
-/// A compared-only number (§6.6): a binder's argument or a literal.
+/// Where a text comes from.
+pub const TextRef = union(enum) {
+    literal: Text,
+    binder: u32,
+    /// With a default (`x ?? "d"`), that when it took no part.
+    capture: struct { slot: u32, default: ?Text = null },
+};
+
+/// A compared-only number (§6.6).
 pub const NumRef = union(enum) {
     binder: u32,
-    lit: NumLit,
+    literal: Number,
 };
 
-/// An instruction of a condition. Integers and conditions (0 or 1) are
-/// registers: a program's constants first, then the integer captures it
-/// reads, then one per instruction, written by it from registers before it.
-/// Texts, compared-only numbers and sets are read from the program's
-/// tables.
-pub const Inst = struct {
-    op: Op,
-    /// The comparison of `cmp_text` and `cmp_num`.
-    cmp: syntax.CmpOp = .eq,
-    /// The kind of compared-only numbers.
-    kind: Kind = .int,
-    a: u32 = 0,
-    b: u32 = 0,
-    c: u32 = 0,
+/// A number literal compared with one: as a decimal, and as a float, which
+/// is exact where it is compared with one.
+pub const Number = struct {
+    dec: Dec,
+    float: f64,
 
-    /// What `a`, `b` and `c` are: registers unless said otherwise.
-    pub const Op = enum(u8) {
-        /// `a`: a binder slot.
-        binder,
-        /// `x ?? d` on an integer capture; `a`: its slot, `b`: d.
-        capture_or,
-        /// `a`: a capture slot.
-        has,
-        /// Whether any of the captures took part: `a`, `b` the low and high
-        /// words of a mask of slots.
-        has_any,
-        /// `a`: a text.
-        len,
-        /// `a`: a binder slot.
-        len_bytes,
-        neg,
-        not,
-        add,
-        sub,
-        mul,
-        div,
-        mod,
-        /// `a mod b == c`, `a mod b != c`.
-        mod_eq,
-        mod_ne,
-        @"and",
-        @"or",
-        eq,
-        ne,
-        lt,
-        le,
-        gt,
-        ge,
-        /// `a`, `b`: texts.
-        cmp_text,
-        /// `a`, `b`: numbers.
-        cmp_num,
-        /// `a` in `b`..`c`.
-        in_range,
-        /// `a`, `b`, `c`: numbers.
-        in_range_num,
-        /// `b`: a set of integers.
-        in_set,
-        /// `a`: a text, `b`: a set of texts.
-        in_set_text,
-        /// `a`: a number, `b`: a set of numbers.
-        in_set_num,
-        /// `if a then b else c`.
-        @"if",
-        /// The last instruction of a program.
-        end,
+    pub fn of(neg: bool, n: syntax.Num) Number {
+        // Those compared with a float are at most 2⁵³.
+        const x: f64 = if (n.value != null and n.whole()) @floatFromInt(n.value.?) else 0;
+        return .{ .dec = .of(neg, n.digits), .float = if (neg) -x else x };
+    }
+};
 
-        /// Which of `a`, `b`, `c` are registers.
-        pub fn registers(op: Op) [3]bool {
-            return switch (op) {
-                .binder, .has, .has_any, .len, .len_bytes, .cmp_text, .cmp_num, .in_range_num, .in_set_text, .in_set_num, .end => .{ false, false, false },
-                .capture_or => .{ false, true, false },
-                .neg, .not, .in_set => .{ true, false, false },
-                .add, .sub, .mul, .div, .mod, .@"and", .@"or", .eq, .ne, .lt, .le, .gt, .ge => .{ true, true, false },
-                .in_range, .@"if", .mod_eq, .mod_ne => .{ true, true, true },
-            };
+/// An integer or a condition (0 or 1): a register, an operation's result;
+/// a constant; or an integer argument or capture.
+pub const Ref = struct {
+    kind: enum(u2) { reg, constant, binder, capture },
+    index: u32,
+};
+
+/// An operation; it writes the register of its own number.
+pub const Op = union(enum) {
+    neg: Ref,
+    not: Ref,
+    add: [2]Ref,
+    sub: [2]Ref,
+    mul: [2]Ref,
+    div: [2]Ref,
+    mod: [2]Ref,
+    @"and": [2]Ref,
+    @"or": [2]Ref,
+    @"if": [3]Ref,
+    cmp: struct { op: syntax.CmpOp, a: Ref, b: Ref },
+    cmp_text: struct { ne: bool, a: TextRef, b: TextRef },
+    cmp_num: struct { op: syntax.CmpOp, kind: Kind, a: NumRef, b: NumRef },
+    in_range: [3]Ref,
+    in_range_num: struct { kind: Kind, x: NumRef, lo: NumRef, hi: NumRef },
+    /// Sorted; numbers beyond 64 bits are left out: no integer is one.
+    in_ints: struct { x: Ref, set: []const i64 },
+    in_texts: struct { x: TextRef, set: *const TextSet },
+    in_nums: struct { kind: Kind, x: NumRef, set: []const Number },
+    len_text: TextRef,
+    /// `len` of bytes or a collection.
+    len: u32,
+    has: u32,
+    /// `x ?? d`, for an integer capture.
+    default: struct { slot: u32, d: i64 },
+    /// An operation on literals of the schema only.
+    known: bool,
+};
+
+/// The texts of an `in { … }`, sorted by length and bytes, and by the
+/// numbers of the literals.
+pub const TextSet = struct {
+    texts: []const []const u8,
+    literals: []const u32,
+
+    fn contains(s: *const TextSet, x: Text) bool {
+        if (x.literal != 0) return search(u32, s.literals, x.literal, struct {
+            fn order(a: u32, b: u32) std.math.Order {
+                return std.math.order(a, b);
+            }
+        }.order);
+        return search([]const u8, s.texts, x.bytes, names.order);
+    }
+};
+
+fn search(comptime T: type, sorted: []const T, x: T, comptime order: fn (T, T) std.math.Order) bool {
+    var lo: usize = 0;
+    var hi: usize = sorted.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        switch (order(x, sorted[mid])) {
+            .eq => return true,
+            .lt => hi = mid,
+            .gt => lo = mid + 1,
         }
-    };
+    }
+    return false;
+}
+
+/// A condition of a program: the operations it needs and those before it
+/// don't, up to `end`, and its value.
+pub const Cond = struct {
+    end: u32,
+    value: Ref,
+    otherwise: ?[]const u8,
+    /// The float arguments whose names the condition writes: a NaN in one
+    /// fails it (§6.6).
+    floats: []const u32,
 };
 
-/// Conditions that follow each other, compiled together: they share their
-/// registers and are evaluated at once (nothing is partial, §9.4), then
-/// checked in source order.
 pub const Program = struct {
-    /// The first registers.
-    consts: []const i64,
-    /// The next registers: the values of these integer captures (slots).
-    loads: []const u32,
-    insts: []const Inst,
-    texts: []const TextRef,
-    nums: []const NumRef,
-    int_sets: []const []const i64,
-    text_sets: []const []const []const u8,
-    num_sets: []const []const NumLit,
+    ops: []const Op,
+    constants: []const i64,
     conds: []const Cond,
 };
 
-pub const Cond = struct {
-    /// The register of the condition's value.
-    reg: u32,
-    otherwise: ?[]const u8,
-    /// The binder slots of floats whose names the condition writes: a NaN
-    /// in one fails the condition (§6.6).
-    nan_binders: []const u32,
-};
+// ── rules ────────────────────────────────────────────────────
 
-/// A named pattern with conditions, as its markers run it (§9.2).
+/// A named pattern with conditions, as its uses run it (§9.2): the
+/// captures of its program are its own, by their index.
 pub const NamedPattern = struct {
-    name: []const u8,
-    /// Its conditions, over its own captures by their index.
     conds: Program,
 };
 
@@ -197,39 +209,61 @@ pub const FileRules = struct {
     patterns: []const NamedPattern,
 };
 
-pub const IsCheck = struct {
-    binder: u32,
+/// A pattern as a clause uses it.
+pub const Use = struct {
     automaton: Automaton,
-    /// The bound of length first (§9.2), if any.
-    bound: ?u64,
-    otherwise: ?[]const u8,
-    /// The clause's capture slot of each capture written in the pattern.
-    capture_slots: []const u32,
+    tags: []const glushkov.Tag,
+    /// The clause's capture slot of the pattern's own first capture.
+    first_capture: u32,
 };
 
-pub const CondRule = union(enum) {
-    is: IsCheck,
-    expr: Program,
+pub const Step = union(enum) {
+    /// `s is p`.
+    is: struct {
+        binder: u32,
+        use: Use,
+        /// The bound of length first (§9.2), if any.
+        bound: ?u64,
+        otherwise: ?[]const u8,
+    },
+    /// The next condition of the clause's program.
+    cond,
 };
 
-/// A name a binder binds: the path of argument indices from the case to
-/// its argument (nested binders), and its kind.
+/// A value inside the case that a nested binder reaches.
+pub const Nested = struct {
+    /// The arguments it is among: 0 for the case's own, else a nested
+    /// binder's number before it, plus 1.
+    from: u32,
+    arg: u32,
+};
+
+/// An argument that the clause reads.
 pub const BinderSlot = struct {
-    path: []const u32,
+    from: u32,
+    arg: u32,
     kind: Kind,
+    /// The steps the clause takes for each of its characters (§7.5), and
+    /// below the operations for each value (§7.4): for the decoder's meter.
+    steps: u64 = 0,
 };
 
 pub const CaseRule = struct {
-    tag: []const u8,
+    nested: []const Nested,
     binders: []const BinderSlot,
-    conds: []const CondRule,
-    /// The clause's captures (each `is`'s, in order): whether each is an
-    /// integer one.
-    captures: []const bool,
+    steps: []const Step,
+    program: Program,
+    captures: u32,
+    operations: u64,
+    /// The verdict of a clause for a case without payload, which reads
+    /// nothing of a value: found when the schema is loaded (§7.4).
+    fixed: ?Verdict = null,
 };
 
 pub const TagRule = struct {
-    automaton: Automaton,
+    use: Use,
+    operations: u64,
+    steps: u64,
     otherwise: ?[]const u8,
 };
 
@@ -237,13 +271,9 @@ pub const TagRule = struct {
 pub const TypeRule = struct {
     by: []const u8,
     tag: ?TagRule,
-    cases: []const CaseRule,
+    /// The clause of each case of the type, by the case's number.
+    cases: []const ?*const CaseRule,
     file: *const FileRules,
-
-    pub fn caseFor(r: *const TypeRule, tag: []const u8) ?*const CaseRule {
-        for (r.cases) |*c| if (std.mem.eql(u8, c.tag, tag)) return c;
-        return null;
-    }
 };
 
 /// The message of a failure (§9.3): a fixed or written text, or length first.
@@ -262,475 +292,395 @@ pub const Message = union(enum) {
 pub const Verdict = union(enum) {
     ok,
     rejected: Message,
+
+    fn no(text: []const u8) Verdict {
+        return .{ .rejected = .{ .text = text } };
+    }
 };
 
 pub const does_not_match = "does not match";
 pub const out_of_range = "a capture is out of its range";
 pub const does_not_hold = "a condition does not hold";
 
-fn orElse(a: ?[]const u8, b: []const u8) []const u8 {
-    return a orelse b;
-}
+// ── checking a value ─────────────────────────────────────────
 
-// ── tags and cases ───────────────────────────────────────────
-//
-// What a check needs while it runs (the tags' spans and values, a program's
-// registers, the states read where a reading is followed back) is on the
-// stack up to fixed sizes, and only past them from the allocator it is
-// given, freed in the reverse order before the check ends. `checkCase` and
-// the tag clause's match are never inlined, so these buffers stay out of
-// the frames of the recursive decoder that calls them (spec §7).
+/// The most operations of a clause (§7.4), and so the most registers of
+/// its programs, captures and binder names it reads.
+pub const max_operations = 96;
+
+/// A capture's value in a match.
+const Capture = struct {
+    /// Null when it took no part.
+    text: ?Text = null,
+    int: i64 = 0,
+};
+
+/// What the operations of a program read.
+const Values = struct {
+    binders: []const RVal = &.{},
+    captures: []const Capture = &.{},
+};
 
 /// Step 1 of §9.1: a tag clause accepts a value without payload whose tag
 /// its pattern accepts, checked as `s is p` without length first.
-pub fn checkTag(rule: *const TypeRule, gpa: Allocator, tag: []const u8, has_payload: bool) Allocator.Error!Verdict {
+pub noinline fn checkTag(rule: *const TypeRule, gpa: Allocator, tag: []const u8, has_payload: bool) Allocator.Error!Verdict {
     const tc = &(rule.tag orelse return .ok);
-    if (has_payload) return .{ .rejected = .{ .text = orElse(tc.otherwise, does_not_match) } };
-    return tagVerdict(tc, rule.file, gpa, tag);
-}
-
-noinline fn tagVerdict(tc: *const TagRule, file: *const FileRules, gpa: Allocator, tag: []const u8) Allocator.Error!Verdict {
-    var message: []const u8 = undefined;
-    if (try matchPattern(&tc.automaton, file, gpa, tag, tc.otherwise, &.{}, &.{}, &message)) return .ok;
-    return .{ .rejected = .{ .text = message } };
+    if (has_payload) return .no(tc.otherwise orelse does_not_match);
+    return match(&tc.use, rule.file, gpa, tag, tc.otherwise, &.{});
 }
 
 /// Step 2 of §9.1: the conditions of a case clause, in source order, with
-/// the binder's names bound to `binders` (by slot).
+/// the arguments it reads in `binders`, by slot. Never inlined: its buffers
+/// stay out of the frames of the recursive decoder (spec §7.3).
 pub noinline fn checkCase(case: *const CaseRule, file: *const FileRules, gpa: Allocator, binders: []const RVal) Allocator.Error!Verdict {
-    // Each `is` writes its captures before a condition after it reads them
-    // (§5.4).
-    const count = case.captures.len;
-    var capture_buf: [max_tags]Capture = undefined;
-    const captures = if (count <= max_tags) capture_buf[0..count] else try gpa.alloc(Capture, count);
-    defer if (count > max_tags) gpa.free(captures);
-    for (case.conds) |*c| switch (c.*) {
+    if (case.fixed) |v| return v;
+    var room: Room(Capture) = undefined;
+    const captures = try room.take(gpa, case.captures);
+    defer room.free(gpa);
+    @memset(captures, .{});
+    var regs: Room(i64) = undefined;
+    var run: Run = .{ .program = &case.program, .values = .{ .binders = binders, .captures = captures }, .regs = try regs.take(gpa, case.program.ops.len) };
+    defer regs.free(gpa);
+    defer gpa.free(run.wide);
+    for (case.steps) |*step| switch (step.*) {
         .is => |*is| {
             const s = binders[is.binder].text;
-            if (is.bound) |n| {
-                if (longerThan(s, n)) return .{ .rejected = .{ .longer = n } };
-            }
-            var message: []const u8 = undefined;
-            if (!try matchPattern(&is.automaton, file, gpa, s, is.otherwise, captures, is.capture_slots, &message)) return .{ .rejected = .{ .text = message } };
+            if (is.bound) |n| if (longerThan(s, n)) return .{ .rejected = .{ .longer = n } };
+            const v = try match(&is.use, file, gpa, s, is.otherwise, captures[is.use.first_capture..]);
+            if (v != .ok) return v;
         },
-        .expr => |*prog| {
-            if (try failing(prog, gpa, binders, captures)) |cond| return .{ .rejected = .{ .text = orElse(cond.otherwise, does_not_hold) } };
-        },
+        .cond => if (!try run.next(gpa)) return .no(run.failed().otherwise orelse does_not_hold),
     };
     return .ok;
 }
 
-/// Whether `s` has more than `n` code points; stops counting past n.
+/// Room for some items while a value is checked: on the stack for a few,
+/// else from the allocator. The part on the stack is small, since a safe
+/// build fills it whenever it is made.
+pub fn Room(comptime T: type) type {
+    return struct {
+        few: [8]T,
+        items: []T,
+
+        const Self = @This();
+
+        pub fn take(r: *Self, gpa: Allocator, n: usize) Allocator.Error![]T {
+            r.items = if (n <= r.few.len) r.few[0..n] else try gpa.alloc(T, n);
+            return r.items;
+        }
+
+        pub fn free(r: *Self, gpa: Allocator) void {
+            if (r.items.len > r.few.len) gpa.free(r.items);
+        }
+    };
+}
+
+/// Whether `s` has more than `n` characters; stops counting past n.
 fn longerThan(s: []const u8, n: u64) bool {
     if (s.len <= n) return false;
     var count: u64 = 0;
     for (s) |c| {
-        if ((c & 0xC0) != 0x80) {
-            count += 1;
-            if (count > n) return true;
-        }
+        count += @intFromBool(c & 0xC0 != 0x80);
+        if (count > n) return true;
     }
     return false;
 }
 
-/// A capture's value in a match: the text it read, and the number its
-/// digits spell when it is an integer capture.
-pub const Capture = struct {
-    /// Null when it took no part.
-    text: ?[]const u8,
-    int: i64 = 0,
-
-    pub const none: Capture = .{ .text = null };
-
-    fn took(c: Capture) bool {
-        return c.text != null;
-    }
-};
-
-/// The most tags of an `is` or tag clause's pattern: the captures and
-/// markers of one pattern (rules.md §7.1). More take memory from `gpa`.
-const max_tags = 32;
-
-/// The match of a pattern and the checks after it, in post-order (§9.2):
-/// whether they hold, else the failure's message in `message`. When they
-/// hold, the values of the captures written in the pattern go to `captures`
-/// at their `slots`. (A message, not a `Verdict`: copying unions costs more
-/// than building one where it is returned.)
-fn matchPattern(a: *const Automaton, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []Capture, slots: []const u32, message: *[]const u8) Allocator.Error!bool {
-    const nt = a.tags.len;
-    var span_buf: [max_tags]Automaton.Span = @splat(.none);
-    const spans = if (nt <= max_tags) span_buf[0..nt] else try gpa.alloc(Automaton.Span, nt);
-    defer if (nt > max_tags) gpa.free(spans);
-    if (nt > max_tags) @memset(spans, .none);
-    if (!try a.match(gpa, s, spans)) {
-        message.* = orElse(otherwise, does_not_match);
-        return false;
-    }
-    // Each tag's value, read once (markers have none).
-    var val_buf: [max_tags]Capture = undefined;
-    const vals = if (nt <= max_tags) val_buf[0..nt] else try gpa.alloc(Capture, nt);
-    defer if (nt > max_tags) gpa.free(vals);
-    for (a.tags, spans, vals) |*t, span, *val| {
-        val.* = .none;
-        if (!span.took()) continue;
-        switch (t.*) {
+/// The match of a pattern and the checks after it, in post-order (§9.2).
+/// The texts of the pattern's own captures go to `captures`.
+noinline fn match(use: *const Use, file: *const FileRules, gpa: Allocator, s: []const u8, otherwise: ?[]const u8, captures: []Capture) Allocator.Error!Verdict {
+    var trail: Automaton.Trail = .{};
+    defer trail.deinit(gpa);
+    if (!try use.automaton.match(gpa, s, &trail)) return .no(otherwise orelse does_not_match);
+    if (use.automaton.zone.len == 0) return .ok;
+    // Each needed tag's value, found once.
+    var room: Room(Capture) = undefined;
+    const values = try room.take(gpa, use.tags.len);
+    defer room.free(gpa);
+    for (use.tags, use.automaton.spots, values, 0..) |*tag, spot, *value, t| {
+        value.* = .{};
+        if (spot == null) continue;
+        const span = use.automaton.span(&trail, t) orelse continue;
+        const text = s[span.start..span.end];
+        value.text = .{ .bytes = text, .chars = span.chars };
+        switch (tag.*) {
             .capture => |*c| {
-                const text = s[span.start..span.end];
-                val.* = .{ .text = text };
                 if (c.range) |r| {
-                    const x = digitsValue(text);
-                    if (x < r[0] or x > r[1]) {
-                        message.* = orElse(otherwise, out_of_range);
-                        return false;
-                    }
-                    val.int = x;
+                    value.int = digitsValue(text);
+                    if (value.int < r[0] or value.int > r[1]) return .no(otherwise orelse out_of_range);
                 }
+                if (c.top) |k| if (k < captures.len) {
+                    captures[k] = value.*;
+                };
             },
             .marker => |*m| {
-                var own_buf: [max_tags]Capture = undefined;
-                const own = if (m.captures.len <= max_tags) own_buf[0..m.captures.len] else try gpa.alloc(Capture, m.captures.len);
-                defer if (m.captures.len > max_tags) gpa.free(own);
-                for (m.captures, own) |tag_id, *o| o.* = vals[tag_id];
-                if (try failing(&file.patterns[m.pattern].conds, gpa, &.{}, own)) |cond| {
-                    message.* = cond.otherwise orelse orElse(otherwise, does_not_hold);
-                    return false;
-                }
+                if (try conditions(&file.patterns[m.pattern].conds, gpa, m.captures, values)) |cond| return .no(cond.otherwise orelse otherwise orelse does_not_hold);
             },
         }
     }
-    // A tag clause's captures are seen by nothing (no slots).
-    if (slots.len > 0) for (a.tags, vals) |*t, val| {
-        if (t.* != .capture) continue;
-        const k = t.capture.top orelse continue;
-        captures[slots[k]] = val;
-    };
-    return true;
+    return .ok;
+}
+
+/// The first condition of a named pattern that fails, over the values of
+/// its own captures (the tags `own`).
+fn conditions(program: *const Program, gpa: Allocator, own: []const u32, values: []const Capture) Allocator.Error!?*const Cond {
+    var room: Room(Capture) = undefined;
+    const captures = try room.take(gpa, own.len);
+    defer room.free(gpa);
+    for (own, captures) |i, *o| o.* = values[i];
+    var regs: Room(i64) = undefined;
+    var run: Run = .{ .program = program, .values = .{ .captures = captures }, .regs = try regs.take(gpa, program.ops.len) };
+    defer regs.free(gpa);
+    defer gpa.free(run.wide);
+    for (program.conds) |*cond| if (!try run.next(gpa)) return cond;
+    return null;
 }
 
 /// The number decimal digits spell (an integer capture: at most 18 digits,
 /// §5.4).
 fn digitsValue(text: []const u8) i64 {
-    // Two digits at a time: half the chain of multiplications.
     var x: i64 = 0;
-    var i: usize = text.len % 2;
-    if (i == 1) x = text[0] - '0';
-    while (i < text.len) : (i += 2) x = x * 100 + @as(i64, text[i] - '0') * 10 + (text[i + 1] - '0');
+    for (text) |c| x = x * 10 + (c - '0');
     return x;
 }
 
-// ── conditions ───────────────────────────────────────────────
+// ── programs ─────────────────────────────────────────────────
 
-/// The registers of a program up to this many come from the stack.
-const stack_registers = 64;
+/// A program run condition by condition.
+const Run = struct {
+    program: *const Program,
+    values: Values,
+    cond: u32 = 0,
+    done: u32 = 0,
+    regs: []i64,
+    /// The registers when a length is beyond the default text limit, for
+    /// which the 64-bit check was made (§6.5): 128 bits hold what 64 hold
+    /// for lengths up to 2²⁴, times 2⁴⁰. From the allocator, when needed.
+    wide: []i128 = &.{},
 
-/// The first of a program's conditions that fails, in source order, or
-/// null when all hold. A NaN among the floats a condition names fails it
-/// (§6.6); otherwise its value decides.
-pub fn failing(prog: *const Program, gpa: Allocator, binders: []const RVal, captures: []const Capture) Allocator.Error!?*const Cond {
-    const n = prog.consts.len + prog.loads.len + prog.insts.len;
-    var buf: [stack_registers]i64 = undefined;
-    const regs = if (n <= stack_registers) buf[0..n] else try gpa.alloc(i64, n);
-    defer if (n > stack_registers) gpa.free(regs);
-    run(prog, regs, binders, captures);
-    for (prog.conds) |*cond| {
-        for (cond.nan_binders) |slot| switch (binders[slot]) {
-            .num => |x| if (x == .float and std.math.isNan(x.float)) return cond,
-            else => {},
-        };
-        if (regs[cond.reg] == 0) return cond;
-    }
-    return null;
-}
-
-/// Fills the registers: the constants, then each instruction's value. Each
-/// instruction jumps to the next itself (a labeled switch), so each has its
-/// own prediction of what follows.
-fn run(prog: *const Program, regs: []i64, binders: []const RVal, captures: []const Capture) void {
-    // A loop, not a call: programs have few constants.
-    for (regs[0..prog.consts.len], prog.consts) |*r, x| r.* = x;
-    for (regs[prog.consts.len..][0..prog.loads.len], prog.loads) |*r, slot| r.* = captures[slot].int;
-    const insts = prog.insts;
-    const out = regs[prog.consts.len + prog.loads.len ..];
-    var pc: usize = 0;
-    run: switch (insts[0].op) {
-        .end => {},
-        inline else => |op| {
-            out[pc] = value(op, prog, &insts[pc], regs, binders, captures);
-            pc += 1;
-            continue :run insts[pc].op;
-        },
-    }
-}
-
-/// The value of an instruction of the operation `op`.
-inline fn value(comptime op: Inst.Op, prog: *const Program, inst: *const Inst, regs: []const i64, binders: []const RVal, captures: []const Capture) i64 {
-    const a = inst.a;
-    const b = inst.b;
-    return switch (op) {
-        .binder => binders[a].int,
-        .capture_or => if (captures[a].took()) captures[a].int else regs[b],
-        .has => @intFromBool(captures[a].took()),
-        .has_any => blk: {
-            var mask = @as(u64, b) << 32 | a;
-            while (mask != 0) : (mask &= mask - 1) {
-                if (captures[@ctz(mask)].took()) break :blk 1;
+    /// Whether the next condition holds.
+    fn next(r: *Run, gpa: Allocator) Allocator.Error!bool {
+        const cond = &r.program.conds[r.cond];
+        r.cond += 1;
+        for (cond.floats) |slot| if (std.math.isNan(r.values.binders[slot].float)) return false;
+        if (r.wide.len == 0) {
+            if (r.compute(i64, r.regs, r.done, cond.end)) {
+                r.done = cond.end;
+                return r.get(i64, r.regs, cond.value) != 0;
             }
-            break :blk 0;
-        },
-        .len => @intCast(codePoints(textOf(prog.texts[a], binders, captures))),
-        .len_bytes => @intCast(binders[a].bytes.len),
-        // The 64-bit check (§6.5) proved every result fits, and `k` of
-        // `div` and `mod` is positive.
-        .neg => -regs[a],
-        .not => @intFromBool(regs[a] == 0),
-        .add => regs[a] + regs[b],
-        .sub => regs[a] - regs[b],
-        .mul => regs[a] * regs[b],
-        .div => @divFloor(regs[a], regs[b]),
-        .mod => @mod(regs[a], regs[b]),
-        .mod_eq => @intFromBool(@mod(regs[a], regs[b]) == regs[inst.c]),
-        .mod_ne => @intFromBool(@mod(regs[a], regs[b]) != regs[inst.c]),
-        .@"and" => regs[a] & regs[b],
-        .@"or" => regs[a] | regs[b],
-        .eq => @intFromBool(regs[a] == regs[b]),
-        .ne => @intFromBool(regs[a] != regs[b]),
-        .lt => @intFromBool(regs[a] < regs[b]),
-        .le => @intFromBool(regs[a] <= regs[b]),
-        .gt => @intFromBool(regs[a] > regs[b]),
-        .ge => @intFromBool(regs[a] >= regs[b]),
-        .cmp_text => blk: {
-            const x = textOf(prog.texts[a], binders, captures);
-            const y = textOf(prog.texts[b], binders, captures);
-            break :blk @intFromBool(switch (inst.cmp) {
-                .eq => std.mem.eql(u8, x, y),
-                .ne => !std.mem.eql(u8, x, y),
-                else => compare(inst.cmp, std.mem.order(u8, x, y)),
-            });
-        },
-        .in_range => @intFromBool(regs[b] <= regs[a] and regs[a] <= regs[inst.c]),
-        .in_set => blk: {
-            for (prog.int_sets[b]) |x| if (x == regs[a]) break :blk 1;
-            break :blk 0;
-        },
-        .@"if" => if (regs[a] != 0) regs[b] else regs[inst.c],
-        .cmp_num, .in_range_num, .in_set_text, .in_set_num => readInst(prog, inst, binders, captures),
-        .end => unreachable,
+            r.wide = try gpa.alloc(i128, r.regs.len);
+            r.done = 0;
+        }
+        _ = r.compute(i128, r.wide, r.done, cond.end);
+        r.done = cond.end;
+        return r.get(i128, r.wide, cond.value) != 0;
+    }
+
+    /// The condition that has just failed.
+    fn failed(r: *const Run) *const Cond {
+        return &r.program.conds[r.cond - 1];
+    }
+
+    inline fn get(r: *const Run, comptime I: type, regs: []const I, x: Ref) I {
+        return switch (x.kind) {
+            .reg => regs[x.index],
+            .constant => r.program.constants[x.index],
+            .binder => r.values.binders[x.index].int,
+            .capture => r.values.captures[x.index].int,
+        };
+    }
+
+    /// Computes the operations from `from` up to `to`; false when a length
+    /// is too large for 64 bits. No operation can fail: the 64-bit check
+    /// proved that every result fits, and the literals of `div` and `mod`
+    /// are positive.
+    fn compute(r: *Run, comptime I: type, regs: []I, from: u32, to: u32) bool {
+        for (r.program.ops[from..to], regs[from..to]) |*op, *out| out.* = switch (op.*) {
+            .neg => |a| -r.get(I, regs, a),
+            .not => |a| @intFromBool(r.get(I, regs, a) == 0),
+            .add => |x| r.get(I, regs, x[0]) + r.get(I, regs, x[1]),
+            .sub => |x| r.get(I, regs, x[0]) - r.get(I, regs, x[1]),
+            .mul => |x| r.get(I, regs, x[0]) * r.get(I, regs, x[1]),
+            .div => |x| @divFloor(r.get(I, regs, x[0]), r.get(I, regs, x[1])),
+            .mod => |x| @mod(r.get(I, regs, x[0]), r.get(I, regs, x[1])),
+            .@"and" => |x| r.get(I, regs, x[0]) & r.get(I, regs, x[1]),
+            .@"or" => |x| r.get(I, regs, x[0]) | r.get(I, regs, x[1]),
+            .@"if" => |x| r.get(I, regs, if (r.get(I, regs, x[0]) != 0) x[1] else x[2]),
+            .cmp => |*x| @intFromBool(compare(x.op, std.math.order(r.get(I, regs, x.a), r.get(I, regs, x.b)))),
+            .in_range => |x| blk: {
+                const a = r.get(I, regs, x[0]);
+                break :blk @intFromBool(r.get(I, regs, x[1]) <= a and a <= r.get(I, regs, x[2]));
+            },
+            .in_ints => |*x| blk: {
+                const a = std.math.cast(i64, r.get(I, regs, x.x)) orelse break :blk 0;
+                break :blk @intFromBool(search(i64, x.set, a, struct {
+                    fn order(p: i64, q: i64) std.math.Order {
+                        return std.math.order(p, q);
+                    }
+                }.order));
+            },
+            .len => |slot| blk: {
+                const n = r.values.binders[slot].size;
+                if (I == i64 and n > len_max) return false;
+                break :blk @intCast(n);
+            },
+            .len_text => |x| blk: {
+                const t = r.text(x);
+                const n = t.chars orelse codePoints(t.bytes);
+                if (I == i64 and n > len_max) return false;
+                break :blk @intCast(n);
+            },
+            .has => |slot| @intFromBool(r.values.captures[slot].text != null),
+            .default => |x| if (r.values.captures[x.slot].text != null) r.values.captures[x.slot].int else x.d,
+            .known => |x| @intFromBool(x),
+            .cmp_text => |*x| @intFromBool(r.text(x.a).eql(r.text(x.b)) != x.ne),
+            .in_texts => |*x| @intFromBool(x.set.contains(r.text(x.x))),
+            .cmp_num, .in_range_num, .in_nums => @intFromBool(r.number(op)),
+        };
+        return true;
+    }
+
+    fn text(r: *const Run, t: TextRef) Text {
+        return switch (t) {
+            .literal => |x| x,
+            .binder => |slot| .{ .bytes = r.values.binders[slot].text },
+            .capture => |c| r.values.captures[c.slot].text orelse c.default.?,
+        };
+    }
+
+    noinline fn number(r: *const Run, op: *const Op) bool {
+        return switch (op.*) {
+            .cmp_num => |*x| compare(x.op, r.order(x.kind, x.a, x.b)),
+            .in_range_num => |*x| r.order(x.kind, x.lo, x.x) != .gt and r.order(x.kind, x.x, x.hi) != .gt,
+            .in_nums => |*x| if (x.kind.float())
+                search(Number, x.set, .{ .float = r.values.binders[x.x.binder].float, .dec = undefined }, orderFloats)
+            else
+                search(Number, x.set, .{ .float = 0, .dec = .parse(r.values.binders[x.x.binder].dec) }, orderDecimals),
+            else => unreachable,
+        };
+    }
+
+    fn order(r: *const Run, kind: Kind, a: NumRef, b: NumRef) std.math.Order {
+        if (kind.float()) return std.math.order(r.float(a), r.float(b));
+        return Dec.order(r.dec(a), r.dec(b));
+    }
+
+    fn float(r: *const Run, x: NumRef) f64 {
+        return switch (x) {
+            .literal => |n| n.float,
+            .binder => |slot| r.values.binders[slot].float,
+        };
+    }
+
+    fn dec(r: *const Run, x: NumRef) Dec {
+        return switch (x) {
+            .literal => |n| n.dec,
+            .binder => |slot| .parse(r.values.binders[slot].dec),
+        };
+    }
+};
+
+/// The interval of `len` (§6.5): the default text limit of core §7.
+pub const len_max = 16 * 1024 * 1024;
+
+pub fn orderFloats(a: Number, b: Number) std.math.Order {
+    return std.math.order(a.float, b.float);
+}
+
+pub fn orderDecimals(a: Number, b: Number) std.math.Order {
+    return Dec.order(a.dec, b.dec);
+}
+
+pub fn compare(op: syntax.CmpOp, o: std.math.Order) bool {
+    return switch (op) {
+        .eq => o == .eq,
+        .ne => o != .eq,
+        .lt => o == .lt,
+        .le => o != .gt,
+        .gt => o == .gt,
+        .ge => o != .lt,
     };
 }
 
 /// The code points of a text (valid UTF-8): its bytes but continuations.
-fn codePoints(text: []const u8) usize {
+pub fn codePoints(text: []const u8) usize {
     var n: usize = 0;
     for (text) |c| n += @intFromBool(c & 0xC0 != 0x80);
     return n;
 }
 
-/// The instructions that read compared-only numbers and sets of texts:
-/// out of the loop over registers.
-noinline fn readInst(prog: *const Program, inst: *const Inst, binders: []const RVal, captures: []const Capture) i64 {
-    const a = inst.a;
-    const b = inst.b;
-    return switch (inst.op) {
-        .cmp_num => @intFromBool(compare(inst.cmp, order(inst.kind, numOf(prog.nums[a], binders), numOf(prog.nums[b], binders)))),
-        .in_range_num => blk: {
-            const x = numOf(prog.nums[a], binders);
-            break :blk @intFromBool(order(inst.kind, numOf(prog.nums[b], binders), x) != .gt and order(inst.kind, x, numOf(prog.nums[inst.c], binders)) != .gt);
-        },
-        .in_set_text => blk: {
-            const x = textOf(prog.texts[a], binders, captures);
-            for (prog.text_sets[b]) |t| if (std.mem.eql(u8, t, x)) break :blk 1;
-            break :blk 0;
-        },
-        .in_set_num => blk: {
-            const x = numOf(prog.nums[a], binders);
-            for (prog.num_sets[b]) |l| if (order(inst.kind, x, .{ .lit = l }) == .eq) break :blk 1;
-            break :blk 0;
-        },
-        else => unreachable,
-    };
-}
+// ── decimals ─────────────────────────────────────────────────
 
-fn textOf(t: TextRef, binders: []const RVal, captures: []const Capture) []const u8 {
-    return switch (t) {
-        .lit => |s| s,
-        .binder => |b| binders[b].text,
-        // Without a default, a capture that is always present.
-        .capture => |c| captures[c.slot].text orelse c.default.?,
-    };
-}
+/// An exact decimal number, taken apart so that two are compared digit by
+/// digit, whatever their exponents (§9.6).
+pub const Dec = struct {
+    sign: i2,
+    /// Its digits from the first to the last that isn't 0, with the point
+    /// if it lies between them.
+    digits: []const u8,
+    /// The power of ten of the first digit.
+    top: i64,
 
-const Side = union(enum) { val: RVal, lit: NumLit };
-
-fn numOf(n: NumRef, binders: []const RVal) Side {
-    return switch (n) {
-        .binder => |b| .{ .val = binders[b] },
-        .lit => |l| .{ .lit = l },
-    };
-}
-
-pub fn compare(op: syntax.CmpOp, o: ?std.math.Order) bool {
-    const ord = o orelse return op == .ne;
-    return switch (op) {
-        .eq => ord == .eq,
-        .ne => ord != .eq,
-        .lt => ord == .lt,
-        .le => ord != .gt,
-        .gt => ord == .gt,
-        .ge => ord != .lt,
-    };
-}
-
-/// The order of two operands of one kind; null when a float is NaN (only
-/// reached through a function's body: §6.6 fails the condition first).
-fn order(kind: Kind, a: Side, b: Side) ?std.math.Order {
-    switch (kind) {
-        .int => return std.math.order(a.val.int, b.val.int),
-        .text => return std.mem.order(u8, a.val.text, b.val.text),
-        .n_f32, .n_f64 => {
-            const x = floatOf(a);
-            const y = floatOf(b);
-            if (std.math.isNan(x) or std.math.isNan(y)) return null;
-            return std.math.order(x, y);
-        },
-        .n_int, .n_uint64, .n_decimal => return compareDecimal(decimalOf(a), decimalOf(b)),
-        else => unreachable,
+    /// Of a normalized literal (spec §2: `-`? digits [`.` digits]
+    /// [`e` `-`? digits]).
+    pub fn parse(s: []const u8) Dec {
+        const neg = s[0] == '-';
+        const body = s[@intFromBool(neg)..];
+        const e = std.mem.indexOfScalar(u8, body, 'e') orelse return of(neg, body);
+        var d = of(neg, body[0..e]);
+        if (d.sign != 0) d.top += std.fmt.parseInt(i64, body[e + 1 ..], 10) catch unreachable; // within the exponent limit
+        return d;
     }
-}
 
-fn floatOf(s: Side) f64 {
-    return switch (s) {
-        .lit => |l| l.float,
-        .val => |v| v.num.float,
-    };
-}
-
-const Dec = struct { neg: bool, digits: []const u8, exp: i64 };
-
-fn decimalOf(s: Side) Dec {
-    return switch (s) {
-        .lit => |l| .{ .neg = l.neg, .digits = l.digits, .exp = 0 },
-        .val => |v| parseDecimal(v.num.dec),
-    };
-}
-
-/// A normalized literal (spec §2: `-`? digits [`.` digits] [`e` `-`? digits])
-/// as its digits and a power of ten.
-fn parseDecimal(s: []const u8) Dec {
-    var neg = false;
-    var i: usize = 0;
-    if (i < s.len and s[i] == '-') {
-        neg = true;
-        i += 1;
+    /// Of digits with an optional fraction.
+    pub fn of(neg: bool, digits: []const u8) Dec {
+        const first = std.mem.indexOfNone(u8, digits, "0.") orelse return .{ .sign = 0, .digits = "", .top = 0 };
+        const last = std.mem.lastIndexOfNone(u8, digits, "0.").?;
+        const point: i64 = @intCast(std.mem.indexOfScalar(u8, digits, '.') orelse digits.len);
+        const at: i64 = @intCast(first);
+        return .{ .sign = if (neg) -1 else 1, .digits = digits[first .. last + 1], .top = if (at < point) point - at - 1 else point - at };
     }
-    const start = i;
-    while (i < s.len and s[i] != 'e') i += 1;
-    const mantissa = s[start..i];
-    var exp: i64 = 0;
-    if (i < s.len) {
-        const e = std.fmt.parseInt(i64, s[i + 1 ..], 10) catch 0;
-        exp = e;
-    }
-    // The fraction's digits lower the exponent; the point is dropped by
-    // comparing digit strings with their exponents (below).
-    if (std.mem.indexOfScalar(u8, mantissa, '.')) |dot| {
-        exp -= @intCast(mantissa.len - dot - 1);
-        return .{ .neg = neg, .digits = mantissa, .exp = exp };
-    }
-    return .{ .neg = neg, .digits = mantissa, .exp = exp };
-}
 
-/// The significant digits of a mantissa (the point skipped): leading and
-/// trailing zeros dropped, with the exponent adjusted for the trailing ones.
-const Sig = struct {
-    text: []const u8,
-    exp: i64,
+    pub fn order(a: Dec, b: Dec) std.math.Order {
+        if (a.sign != b.sign) return std.math.order(a.sign, b.sign);
+        const o = if (a.top != b.top) std.math.order(a.top, b.top) else digitOrder(a.digits, b.digits);
+        return if (a.sign < 0) o.invert() else o;
+    }
 
-    fn digitAt(s: Sig, k: usize) u8 {
-        // The k-th significant digit, skipping a point.
-        var seen: usize = 0;
-        for (s.text) |c| {
-            if (c == '.') continue;
-            if (seen == k) return c;
-            seen += 1;
+    fn digitOrder(a: []const u8, b: []const u8) std.math.Order {
+        var i: usize = 0;
+        var j: usize = 0;
+        while (true) : ({
+            i += 1;
+            j += 1;
+        }) {
+            if (i < a.len and a[i] == '.') i += 1;
+            if (j < b.len and b[j] == '.') j += 1;
+            if (i == a.len or j == b.len) return std.math.order(a.len - i, b.len - j);
+            if (a[i] != b[j]) return std.math.order(a[i], b[j]);
         }
-        return '0';
     }
 };
 
-fn significant(d: Dec) ?struct { first: usize, count: usize, exp: i64, text: []const u8 } {
-    // Digits without the point.
-    var count: usize = 0;
-    for (d.digits) |c| {
-        if (c != '.') count += 1;
-    }
-    // Leading zeros.
-    var lead: usize = 0;
-    var k: usize = 0;
-    for (d.digits) |c| {
-        if (c == '.') continue;
-        if (c != '0') break;
-        lead += 1;
-        k += 1;
-    }
-    if (lead == count) return null; // zero
-    var trail: usize = 0;
-    var j = d.digits.len;
-    while (j > 0) {
-        j -= 1;
-        const c = d.digits[j];
-        if (c == '.') continue;
-        if (c != '0') break;
-        trail += 1;
-    }
-    return .{ .first = lead, .count = count - lead - trail, .exp = d.exp + @as(i64, @intCast(trail)), .text = d.digits };
-}
-
-fn nthDigit(text: []const u8, n: usize) u8 {
-    var seen: usize = 0;
-    for (text) |c| {
-        if (c == '.') continue;
-        if (seen == n) return c;
-        seen += 1;
-    }
-    return '0';
-}
-
-/// Compares two exact decimal numbers.
-pub fn compareDecimal(a: Dec, b: Dec) std.math.Order {
-    const sa = significant(a);
-    const sb = significant(b);
-    if (sa == null and sb == null) return .eq;
-    const a_neg = sa != null and a.neg;
-    const b_neg = sb != null and b.neg;
-    if (sa == null) return if (b_neg) .gt else .lt;
-    if (sb == null) return if (a_neg) .lt else .gt;
-    if (a_neg != b_neg) return if (a_neg) .lt else .gt;
-    const mag = compareMagnitude(sa.?, sb.?);
-    return if (a_neg) mag.invert() else mag;
-}
-
-fn compareMagnitude(a: anytype, b: anytype) std.math.Order {
-    // The power of ten of the leading digit.
-    const top_a = @as(i64, @intCast(a.count)) + a.exp;
-    const top_b = @as(i64, @intCast(b.count)) + b.exp;
-    if (top_a != top_b) return std.math.order(top_a, top_b);
-    const n = @max(a.count, b.count);
-    var k: usize = 0;
-    while (k < n) : (k += 1) {
-        const x: u8 = if (k < a.count) nthDigit(a.text, a.first + k) else '0';
-        const y: u8 = if (k < b.count) nthDigit(b.text, b.first + k) else '0';
-        if (x != y) return std.math.order(x, y);
-    }
-    return .eq;
-}
-
 test "decimal comparison" {
     const t = std.testing;
-    try t.expectEqual(std.math.Order.eq, compareDecimal(parseDecimal("19.90"), parseDecimal("19.9")));
-    try t.expectEqual(std.math.Order.eq, compareDecimal(parseDecimal("-0"), parseDecimal("0.00e5")));
-    try t.expectEqual(std.math.Order.lt, compareDecimal(parseDecimal("-1"), parseDecimal("0")));
-    try t.expectEqual(std.math.Order.gt, compareDecimal(parseDecimal("1e3"), parseDecimal("999.9")));
-    try t.expectEqual(std.math.Order.lt, compareDecimal(parseDecimal("-1e3"), parseDecimal("-999.9")));
-    try t.expectEqual(std.math.Order.eq, compareDecimal(parseDecimal("100"), .{ .neg = false, .digits = "100", .exp = 0 }));
-    try t.expectEqual(std.math.Order.lt, compareDecimal(parseDecimal("12345678901234567890"), .{ .neg = false, .digits = "99999999999999999999", .exp = 0 }));
+    const Order = std.math.Order;
+    const cases = [_]struct { []const u8, []const u8, Order }{
+        .{ "19.90", "19.9", .eq },
+        .{ "-0", "0.00e5", .eq },
+        .{ "-1", "0", .lt },
+        .{ "1e3", "999.9", .gt },
+        .{ "-1e3", "-999.9", .lt },
+        .{ "100", "1e2", .eq },
+        .{ "0.05", "0.5", .lt },
+        .{ "0.05", "5e-2", .eq },
+        .{ "1.05", "1.049", .gt },
+        .{ "1234", "12.34e2", .eq },
+        .{ "12", "1.25", .gt },
+        .{ "12345678901234567890", "99999999999999999999", .lt },
+    };
+    for (cases) |c| {
+        try t.expectEqual(c[2], Dec.order(.parse(c[0]), .parse(c[1])));
+        try t.expectEqual(c[2].invert(), Dec.order(.parse(c[1]), .parse(c[0])));
+    }
 }

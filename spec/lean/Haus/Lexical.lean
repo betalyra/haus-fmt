@@ -19,16 +19,19 @@ structure Limits where
   maxNumberLength : Nat := 1000
   /-- Largest absolute exponent of a decimal literal. -/
   maxExponent : Nat := 6144
-  /-- Characters in one decoded string, or between the quotes of a byte string. -/
-  maxStringLength : Nat := 16 * 1024 * 1024
   /--
-  The size of one value built in code, the values it is written as (§7):
-  checked when the value is built, by the constructors (`Built`) and by
-  encoders, so that a value whose parts share each other can't expand
-  beyond it. Writers, the canonical form and hashing never check it, and a
-  parser doesn't apply it: a parsed value has fewer values than characters.
+  The **text limit** (§7.2): characters of a text given whole, of one value
+  of a stream, and of a value built in code as it is written out. The one
+  limit for length: a string, a key or a tag is part of a text and has none
+  of its own. What enforces it is the entry that is given the text
+  (`Parser.parseText`, `Stream.Bytes`, `Built`), before parsing.
+
+  The parser and the grammar (`Parser.parse`, `Grammar.File`) read a text
+  whose length was checked. They still ask of each string, key and tag that
+  it is within the same number, which every part of such a text is: no
+  verdict and no code turns on it.
   -/
-  maxNodes : Nat := 64 * 1024 * 1024
+  maxTextLength : Nat := 16 * 1024 * 1024
   deriving Repr, Inhabited
 
 /--

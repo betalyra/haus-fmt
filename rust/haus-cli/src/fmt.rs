@@ -36,7 +36,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
     };
     let mut status = Status::Ok;
     for target in input::collect(&args.paths, is_data) {
-        let name = target.name();
+        let name = output::escaped(&target.name());
         if target.is_schema() {
             status = status.max(output::fail(format!("{name}: schema files are not formatted, only data files")));
             continue;
@@ -46,7 +46,8 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
             status = status.max(stream(&options, &renderer, colored));
             continue;
         }
-        let bytes = match target.read() {
+        // Written back in place: a regular file. Only looked at, whatever the user names.
+        let bytes = match if args.check { target.read() } else { target.read_regular() } {
             Ok(bytes) => bytes,
             Err(e) => {
                 status = status.max(output::fail(format!("cannot read {name}: {e}")));
@@ -54,7 +55,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
             }
         };
         let formatted = diagnostic::utf8(&bytes).and_then(|text| {
-            let formatted = haus::format(text, &options).map_err(|e| Box::new(Diagnostic::syntax(&e, Some(text))))?;
+            let formatted = haus::format(text, &options).map_err(|e| Box::new(Diagnostic::format(&e, Some(text))))?;
             Ok((text, formatted))
         });
         let (text, formatted) = match formatted {
@@ -72,7 +73,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
                 status = status.max(Status::Invalid);
                 output::print(&format!("{name}\n"))
             }
-            (Target::File(_), false) if drops_comments(text, &options, args.drop_comments) => {
+            (Target::File(_) | Target::Found(_), false) if drops_comments(text, &options, args.drop_comments) => {
                 let layout = if options.style == Style::Compact { "compact" } else { "minimised" };
                 status = status.max(output::fail(format!(
                     "{name}: not rewritten: it has comments, which the {layout} layout drops \
@@ -80,7 +81,7 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
                 )));
                 Ok(())
             }
-            (Target::File(path), false) => {
+            (Target::File(path) | Target::Found(path), false) => {
                 std::fs::write(path, &formatted).and_then(|()| output::print(&format!("{name}\n")))
             }
             (Target::Failed(..), false) => Ok(()),
@@ -95,7 +96,9 @@ pub fn run(args: &FmtArgs, color: Color) -> Status {
 /// Whether rewriting a file in place would drop its comments without the
 /// user asking for it (spec §11, "Comments and layouts").
 fn drops_comments(text: &str, options: &FormatOptions, drop_comments: bool) -> bool {
-    !drop_comments && options.style != Style::Pretty && haus::has_comments(text, &options.limits).unwrap_or(true)
+    // It was read already: as a stream, it can be longer than the text limit.
+    let limits = haus::Limits { max_text_length: usize::MAX, ..options.limits };
+    !drop_comments && options.style != Style::Pretty && haus::has_comments(text, &limits).unwrap_or(true)
 }
 
 /// Standard input in the compact or minimised layout, value by value: each
@@ -131,7 +134,8 @@ fn stream(options: &FormatOptions, renderer: &Renderer, colored: bool) -> Status
             Ok(formatted) => formatted,
             Err(e) => {
                 let _ = out.flush();
-                return syntax_error(piece.place(Diagnostic::syntax(&e, None), e.offset..e.offset));
+                let at = if let haus::Error::Syntax(e) = &e { e.offset } else { 0 };
+                return syntax_error(piece.place(Diagnostic::format(&e, None), at..at));
             }
         };
         let body = formatted.strip_suffix('\n').unwrap_or(&formatted);

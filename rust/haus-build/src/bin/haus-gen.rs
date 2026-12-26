@@ -107,15 +107,12 @@ fn run(args: &[String]) -> Result<(), String> {
         "roc" => {
             let schema = Path::new(input);
             let module = args.module.ok_or("--module is required")?;
-            // Loaded first: the schema file is checked to be a regular file before it is read again here.
-            let loaded = args.config.modules(schema, &module);
-            if loaded.is_ok() && !args.quiet {
-                let text = fs::read_to_string(schema).map_err(|e| format!("{}: {e}", schema.display()))?;
-                for w in haus_build::check(&text).unwrap_or_default() {
-                    eprintln!("haus-gen: warning: {}:{w}", schema.display());
+            args.config.modules_and_warnings(schema, &module).map(|(modules, warnings)| {
+                if !args.quiet {
+                    warnings.iter().for_each(|w| eprintln!("haus-gen: warning: {w}"));
                 }
-            }
-            loaded
+                modules
+            })
         }
         "roc-package" => args.config.generate_package(Path::new(input)).map(|module| vec![module]),
         "roc-std" => haus_build::roc::std_module(input).map(|code| vec![(input.clone(), code)]),

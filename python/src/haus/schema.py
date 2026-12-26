@@ -48,11 +48,20 @@ from types import MappingProxyType
 from typing import Any, cast
 
 from . import _decode
+from ._canonical import Writable, canonical_at
 from ._canonical import canonical as _canonical
-from ._canonical import canonical_at
 from ._codecs import date_as_date, decimal_as_decimal, instant_as_datetime
 from ._decode import Codec
-from ._errors import HausDecodeError, HausEncodeError, HausJsonError, format_path
+from ._errors import (
+    NO_ROOM_FOR_JSON,
+    NO_ROOM_TO_DECODE,
+    NO_ROOM_TO_WRITE,
+    HausDecodeError,
+    HausEncodeError,
+    HausJsonError,
+    format_path,
+    needs_room,
+)
 from ._host import (
     Date,
     DateTime,
@@ -79,9 +88,10 @@ from ._host import (
     make_year_month,
     make_zoned_date_time,
 )
-from ._json import Json, read_json, read_lines, schema_json_depth, write_json
+from ._json import Json, read_json, read_lines, schema_json_depth, write_json, write_json_to
+from ._limits import DEFAULT_LIMITS, Limits
 from ._packages import Package, Resolver, Sources, official_packages, read_package, read_sources
-from ._parser import DEFAULT_LIMITS, Limits, Parser
+from ._parser import Parser
 from ._resolve import (
     MANIFEST,
     MAX_FOLDER_ENTRIES,
@@ -112,7 +122,6 @@ from ._schema_file import (
     ModuleError,
     ModuleResolver,
     NoPayload,
-    ParamType,
     Payload,
     PositionalPayload,
     RecordPayload,
@@ -130,7 +139,7 @@ from ._schema_file import (
     without_attributes,
 )
 from ._std import STD_MODULES
-from ._stream import DEFAULT_MAX_VALUE_LENGTH, Readable, parse_stream
+from ._stream import Readable, parse_stream
 from ._value import Value
 
 __all__ = [
@@ -170,7 +179,6 @@ __all__ = [
     "Package",
     "PackageSource",
     "Packages",
-    "ParamType",
     "Payload",
     "PositionalPayload",
     "RecordPayload",
@@ -228,9 +236,10 @@ __all__ = [
 class SchemaType:
     """A named type of a schema, ready to decode and encode with (spec §15).
 
-    Every call has the parser's limits (`limits`, also used for the nesting depth and
-    for raw values written again) and a work budget: by default 16 steps per value of
-    the input when decoding, 16 Mi steps when encoding (`max_steps`). Encoding refuses a
+    Every call has the parser's limits (`limits`): the text limit is that of a text, and, when
+    encoding, of the value as it is written (`text-too-long` at `$`). Decoding takes a number of
+    steps in proportion to its input, whatever the schema; one that took more would be a mistake
+    in this package, and stop with `step-budget` (spec §9.8, §15). Encoding refuses a
     `Secret` (`cannot-encode`, at the secret) unless `reveal_secrets=True` (spec §15).
     """
 
@@ -243,16 +252,17 @@ class SchemaType:
     """`type Events = Stream Event`: the type describes a whole file; each value decodes as `Event`."""
     _node: _decode._Node = field(repr=False)  # pyright: ignore[reportPrivateUsage]
 
-    def decode(self, value: Value, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
+    def decode(self, value: Value, *, limits: Limits = DEFAULT_LIMITS) -> Any:
         """A parsed value as its Python value. Raises `HausDecodeError` with the place of the failing value."""
-        return _decode.decode(self._node, value, limits, max_steps)
+        return _decode.decode(self._node, value, limits)
 
-    def parse(self, text: str, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
+    @needs_room(NO_ROOM_TO_DECODE)
+    def parse(self, text: str, *, limits: Limits = DEFAULT_LIMITS) -> Any:
         """Parse a text holding exactly one value and decode it.
 
         Raises `HausSyntaxError` for text that isn't haus, `HausDecodeError` for a value the type rejects.
         """
-        if (result := _decode.native_parse(self._node, text, limits, max_steps)) is not _decode.MISS:
+        if (result := _decode.native_parse(self._node, text, limits)) is not _decode.MISS:
             return result
         values = Parser(text, limits).parse_sequence()
         if len(values) != 1:
@@ -260,19 +270,12 @@ class SchemaType:
             raise HausDecodeError(
                 f"expected exactly one value, found {n}", (), "not-one-value", expected="one value", found=f"{n} values"
             )
-        return self.decode(values[0], limits=limits, max_steps=max_steps)
+        return self.decode(values[0], limits=limits)
 
-    def encode(
-        self,
-        value: object,
-        *,
-        limits: Limits = DEFAULT_LIMITS,
-        max_steps: int | None = None,
-        reveal_secrets: bool = False,
-    ) -> Value:
+    def encode(self, value: object, *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False) -> Value:
         """A Python value as a haus value of this type, checked as the constructors check one, with `limits`
         (spec §7, §15). Raises `HausEncodeError`."""
-        return _decode.encode(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets)
+        return _decode.encode(self._node, value, limits, reveal_secrets=reveal_secrets)
 
     def canonical(self, value: object, *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False) -> str:
         """Encode, and write the result in canonical form (spec §12): valid haus text, on one line."""
@@ -281,48 +284,51 @@ class SchemaType:
     def decode_all(self, values: Iterable[Value], *, limits: Limits = DEFAULT_LIMITS) -> Iterator[Any]:
         """Decode each value of a stream on its own; errors carry its index first in their path."""
         for i, v in enumerate(values):
-            yield _decode.decode(self._node, v, limits, None, i)
+            yield _decode.decode(self._node, v, limits, i)
 
     def parse_stream(
         self,
         source: Readable | Iterable[str | bytes],
         *,
         limits: Limits = DEFAULT_LIMITS,
-        max_value_length: int = DEFAULT_MAX_VALUE_LENGTH,
         require_terminator: bool = False,
     ) -> Iterator[Any]:
-        """Read a stream (spec §6) and decode each value as it arrives (spec §15, `Stream a`)."""
-        values = parse_stream(
-            source, limits=limits, max_value_length=max_value_length, require_terminator=require_terminator
+        """Read a stream (spec §6) and decode each value as it arrives (spec §15, `Stream a`). The text limit is
+        that of each value."""
+        return self.decode_all(
+            parse_stream(source, limits=limits, require_terminator=require_terminator), limits=limits
         )
-        return self.decode_all(values, limits=limits)
 
     def encode_all(
         self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False
     ) -> Iterator[str]:
         """Encode values as stream items, each in canonical form followed by `,\\n`."""
         for i, v in enumerate(values):
-            encoded = _decode.encode(self._node, v, limits, None, i, reveal_secrets=reveal_secrets)
+            encoded = _decode.encode(self._node, v, limits, i, reveal_secrets=reveal_secrets)
             yield canonical_at(encoded, (i,)) + ",\n"
 
     # ── JSON (spec §16.3) ──
 
-    def to_json(
-        self,
-        value: object,
-        *,
-        limits: Limits = DEFAULT_LIMITS,
-        max_steps: int | None = None,
-        reveal_secrets: bool = False,
-    ) -> str:
+    @needs_room(NO_ROOM_TO_WRITE)
+    def to_json(self, value: object, *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False) -> str:
         """A Python value as its schema-based JSON (spec §16.3), on one line. Raises `HausEncodeError`.
 
         Integers beyond 32 bits, decimals and `NaN`/`Infinity` are strings, bytes are base64,
         `Maybe` is `null` or the value where that is unambiguous, variants carry `"_tag"`.
+        The text limit is that of the haus value written, not of the JSON (spec §16).
         """
-        return write_json(_decode.to_schema_json(self._node, value, limits, max_steps, reveal_secrets=reveal_secrets))
+        return write_json(_decode.to_schema_json(self._node, value, limits, reveal_secrets=reveal_secrets))
 
-    def from_json(self, text: str | bytes, *, limits: Limits = DEFAULT_LIMITS, max_steps: int | None = None) -> Any:
+    @needs_room(NO_ROOM_TO_WRITE)
+    def write_json(
+        self, value: object, file: Writable, *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False
+    ) -> None:
+        """`to_json`, written to a file (or anything with a `write` of text) in pieces: the text is never held
+        whole."""
+        write_json_to(_decode.to_schema_json(self._node, value, limits, reveal_secrets=reveal_secrets), file.write)
+
+    @needs_room(NO_ROOM_FOR_JSON)
+    def from_json(self, text: str | bytes, *, limits: Limits = DEFAULT_LIMITS) -> Any:
         """Read a JSON text of this type's schema-based JSON (spec §16.3) as its Python value.
 
         Raises `HausJsonError` for text that isn't I-JSON within the limits (duplicate names,
@@ -330,7 +336,7 @@ class SchemaType:
         Numbers are read from their text, never through a float unless the type is one.
         """
         j = read_json(text, limits, schema_json_depth(limits))
-        return _decode.from_schema_json(self._node, j, limits, max_steps)
+        return _decode.from_schema_json(self._node, j, limits)
 
     def to_json_lines(
         self, values: Iterable[object], *, limits: Limits = DEFAULT_LIMITS, reveal_secrets: bool = False
@@ -340,9 +346,7 @@ class SchemaType:
         Errors carry its index first in their path.
         """
         for i, v in enumerate(values):
-            yield (
-                write_json(_decode.to_schema_json(self._node, v, limits, None, i, reveal_secrets=reveal_secrets)) + "\n"
-            )
+            yield write_json(_decode.to_schema_json(self._node, v, limits, i, reveal_secrets=reveal_secrets)) + "\n"
 
     def from_json_lines(
         self,
@@ -356,7 +360,7 @@ class SchemaType:
         """
 
         def convert(j: Json, i: int) -> Any:
-            return _decode.from_schema_json(self._node, j, limits, None, i)
+            return _decode.from_schema_json(self._node, j, limits, i)
 
         return read_lines(source, limits, schema_json_depth(limits), convert)
 
@@ -387,7 +391,8 @@ class Schema:
     @property
     def warnings(self) -> tuple[SchemaWarning, ...]:
         """The schema file's warnings (unknown attributes, uses of deprecated types, cases without a
-        schema-based JSON form), then `unused-codec` for the codecs it was given."""
+        schema-based JSON form), then `unused-codec` for the codecs it was given. Those of the files it imports are in
+        `file.imported_warnings`."""
         return self.file.warnings + self.codec_warnings
 
     def with_codec(self, *codecs: Codec[Any]) -> Schema:
@@ -400,20 +405,13 @@ class Schema:
         """The handle of a type, by name or by a handle of a schema compiled from the same sources."""
         return self[type if isinstance(type, str) else type.name]
 
-    def decode(
-        self,
-        type: str | SchemaType,
-        data: str | Value,
-        *,
-        limits: Limits = DEFAULT_LIMITS,
-        max_steps: int | None = None,
-    ) -> Any:
+    def decode(self, type: str | SchemaType, data: str | Value, *, limits: Limits = DEFAULT_LIMITS) -> Any:
         """Decode haus text holding exactly one value, or a parsed `Value`, as `type` (spec §15). Raises
         `HausSyntaxError` for text that isn't haus, `HausDecodeError` for a value the type rejects."""
         t = self.type(type)
         if isinstance(data, str):
-            return t.parse(data, limits=limits, max_steps=max_steps)
-        return t.decode(data, limits=limits, max_steps=max_steps)
+            return t.parse(data, limits=limits)
+        return t.decode(data, limits=limits)
 
     def encode(
         self,
@@ -421,11 +419,10 @@ class Schema:
         value: object,
         *,
         limits: Limits = DEFAULT_LIMITS,
-        max_steps: int | None = None,
         reveal_secrets: bool = False,
     ) -> Value:
         """A Python value as a haus value of `type`. Raises `HausEncodeError`."""
-        return self.type(type).encode(value, limits=limits, max_steps=max_steps, reveal_secrets=reveal_secrets)
+        return self.type(type).encode(value, limits=limits, reveal_secrets=reveal_secrets)
 
 
 _PRELUDE_GENERIC = ("Array", "Map", "Maybe", "Result", "Secret", "Stream")
@@ -435,9 +432,9 @@ def _codec_table(file: SchemaFile, codecs: Iterable[Codec[Any]]) -> dict[str, Co
     """The codecs by id: one per id, and none for a type that can't have one (packages.md §7)."""
     by_id: dict[str, Codec[Any]] = {}
     given = tuple(codecs)
-    instances: dict[str, Instance] = {}
-    for reached in _instances(file) if given else ():
-        instances.setdefault(reached.definition.id, reached)
+    instances = {i.definition.id: i for i in _instances(file)} if given else {}
+    definitions = {d.id: d for d in (*file.definitions, *file.imported.values())}
+    definitions.update((id, i.definition) for id, i in instances.items())
     for codec in given:
         if not isinstance(cast("object", codec), Codec):
             raise TypeError(f"a codec is a haus.Codec, not {type(codec).__name__}")
@@ -445,13 +442,11 @@ def _codec_table(file: SchemaFile, codecs: Iterable[Codec[Any]]) -> dict[str, Co
             raise ValueError(f"two codecs for {codec.type}: set one codec per type")
         if codec.type.removeprefix("prelude#") in _PRELUDE_GENERIC and codec.type.startswith("prelude#"):
             raise ValueError(f"{codec.type} is a generic type: a codec is for a named type without parameters")
-        if (inst := instances.get(codec.type)) is not None:
-            name = inst.definition.name
-            if inst.stream:
-                item = inst.body.instance.definition.name if isinstance(inst.body, RefType) else "its item type"
-                raise ValueError(f"{name} is a Stream: set the codec for {item}")
-            if inst.definition.params:
-                raise ValueError(f"{name} is a generic type: a codec is for a named type without parameters")
+        if (inst := instances.get(codec.type)) is not None and inst.stream:
+            item = inst.body.instance.definition.name if isinstance(inst.body, RefType) else "its item type"
+            raise ValueError(f"{inst.definition.name} is a Stream: set the codec for {item}")
+        if (d := definitions.get(codec.type)) is not None and d.params:
+            raise ValueError(f"{d.name} is a generic type: a codec is for a named type without parameters")
         by_id[codec.type] = codec
     return by_id
 
@@ -459,7 +454,7 @@ def _codec_table(file: SchemaFile, codecs: Iterable[Codec[Any]]) -> dict[str, Co
 def _instances(file: SchemaFile) -> Iterator[Instance]:
     """Every named type the schema's definitions reach, with or without arguments."""
     seen: set[int] = set()
-    stack: list[Type] = [RefType(inst) for inst in file.instances.values()]
+    stack: list[Type] = [inst.ref for inst in file.instances.values()]
     while stack:  # each type object once: a type is shared along exponentially many paths (`P a a` in `P a a`)
         t = stack.pop()
         if id(t) in seen:
@@ -495,11 +490,11 @@ def from_schema_file(file: SchemaFile, *, codecs: Iterable[Codec[Any]] = ()) -> 
     """The decoders of a checked schema file, with its rules (`file.rules`, by type id) and `codecs`."""
     given = tuple(codecs)
     by_id = _codec_table(file, given)
-    builder = _decode.Builder(by_id, file.rules)
+    builder = _decode.Builder(by_id, file.rules, (lambda _: None) if file.cost is None else file.cost.again().step)
     types: dict[str, SchemaType] = {}
-    for name in file.instances:
-        if (inst := file.instance(name)) is not None:
-            types[name] = SchemaType(name, inst.definition.id, inst.stream, builder.ref(inst))
+    for name, inst in file.instances.items():
+        types[name] = SchemaType(name, inst.definition.id, inst.stream, builder.build(inst))
+    builder.finish()
     unused = sorted(set(by_id) - builder.used)
     warnings = tuple(
         SchemaWarning("unused-codec", f"no type of the schema has the id {i}: its codec never runs", 0, 0, 0, 0)

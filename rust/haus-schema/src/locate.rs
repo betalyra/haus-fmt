@@ -41,21 +41,18 @@ impl Node {
     }
 }
 
-/// The top-level values of `text`, which `haus::parse` accepts.
-pub(crate) fn locate(text: &str) -> Option<Vec<Node>> {
-    let b = text.as_bytes();
-    let mut s = Scan { b, pos: if text.starts_with('\u{FEFF}') { 3 } else { 0 } };
-    let mut out = vec![];
+/// The top-level value at `index` of `text`, which `haus::parse` accepts;
+/// None if there is none. The values before it aren't kept.
+pub(crate) fn locate(text: &str, index: usize) -> Option<Node> {
+    let mut s = Scan { b: text.as_bytes(), pos: if text.starts_with('\u{FEFF}') { 3 } else { 0 } };
     s.trivia();
-    while s.pos < b.len() {
-        out.push(s.value()?);
+    for _ in 0..index {
+        s.value()?;
         s.trivia();
-        if s.pos < b.len() {
-            s.eat(b',')?;
-            s.trivia();
-        }
+        s.eat(b',')?;
+        s.trivia();
     }
-    Some(out)
+    s.value()
 }
 
 struct Scan<'a> {
@@ -224,23 +221,40 @@ impl Scan<'_> {
     }
 }
 
-/// Line and column of byte offsets (1-based; columns in code points, spec §8).
-pub(crate) struct Lines<'a> {
-    text: &'a str,
-    starts: Vec<usize>,
+/// The line and column (1-based; columns in code points, spec §8) of each of
+/// `offsets` in `text`, found in one pass over it that keeps nothing: the
+/// text may be a file of millions of lines.
+pub(crate) fn positions(text: &str, offsets: &[usize]) -> Vec<(usize, usize)> {
+    let mut order: Vec<usize> = (0..offsets.len()).collect();
+    order.sort_unstable_by_key(|&i| offsets[i]);
+    let mut out = vec![(1, 1); offsets.len()];
+    let (mut at, mut line, mut column) = (0, 1, 1);
+    for i in order {
+        let next = offsets[i].clamp(at, text.len());
+        let passed = &text.as_bytes()[at..next];
+        let start = passed.iter().rposition(|&b| b == b'\n').map(|n| n + 1);
+        if let Some(start) = start {
+            line += passed[..start].iter().filter(|&&b| b == b'\n').count();
+            column = 1;
+        }
+        // The bytes that start a character.
+        column += passed[start.unwrap_or(0)..].iter().filter(|&&b| b & 0xC0 != 0x80).count();
+        at = next;
+        out[i] = (line, column);
+    }
+    out
 }
 
-impl<'a> Lines<'a> {
-    pub fn new(text: &'a str) -> Lines<'a> {
-        let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
-        Lines { text, starts }
-    }
+#[cfg(test)]
+mod tests {
+    use super::positions;
 
-    pub fn position(&self, offset: usize) -> (usize, usize) {
-        let offset = offset.min(self.text.len());
-        let line = self.starts.partition_point(|&s| s <= offset) - 1;
-        let start = self.starts[line];
-        let column = self.text.get(start..offset).map_or(offset - start, |s| s.chars().count());
-        (line + 1, column + 1)
+    #[test]
+    fn positions_in_any_order() {
+        let text = "aé\n\n😀b\nc";
+        let at = |s: &str| text.find(s).unwrap();
+        let offsets = [at("c"), 0, at("b"), at("é"), at("b"), text.len(), at("😀"), 4];
+        assert_eq!(positions(text, &offsets), [(4, 1), (1, 1), (3, 2), (1, 2), (3, 2), (4, 2), (3, 1), (2, 1)]);
+        assert_eq!(positions("", &[0, 5]), [(1, 1), (1, 1)]);
     }
 }

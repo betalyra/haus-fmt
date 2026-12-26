@@ -117,7 +117,7 @@ would be false.
 
 **The value limit and strict mode** (design review C4, spec §6, §7), in
 [`Stream/Limited.lean`](Haus/Stream/Limited.lean): `readWith o L chunks`,
-with `Options` `maxValueLength` (default 64 Mi) and `strict`. A value's
+with `Options` `maxValueLength` (the text limit, 16 Mi) and `strict`. A value's
 characters are counted as §7 says, from the previous top-level comma (or
 the start, after a byte order mark) to the next one, the text after the last
 comma included (`valueLengths`); each value is checked before it is parsed,
@@ -480,6 +480,126 @@ in `Haus/Version.lean`: `Limits.Le.maxHexDigits`, `Grammar.Val.monoLimits`,
 `Grammar.File.monoLimits`, `Parser.parse_mono_limits`, `Limits.Le.keeps_parse`;
 the JSON readers' limit monotonicity remains).
 
+## C. The compiled schema
+
+Done: the definitions (`Haus/Compiled`, `Stream/Bytes.lean`), the report, the
+theorems of `README.md`, "The compiled schema". To prove, in this order, each
+about the function that runs:
+
+1. **C1, load work.** There is a number `c` with: for all units `us`, whether
+   `loadUnits std us` succeeds or fails, its final state has
+   `work ≤ c · (Σ text length + cost)`. Per phase: `follow` takes each node at
+   most 3 times; `scc` `2 (n + e)` rounds; `expand` one round for each node of
+   a charged instance; `valueOf` one for each charged node; no loop ends by
+   its fuel (`outOfFuel` is unreachable).
+
+   **Done for the types** ✅ (`buildTypes_runs`, `Proofs/Building.lean`): all
+   of `compileTypes` but its warnings takes at most
+   `6400 · allWeight + 270 · entries + 1` steps, whether it ends or fails, and
+   doesn't end by its fuel. `allWeight` counts the definitions, parameters,
+   nodes, members, arguments and imported names as written. The phases, each
+   a theorem about the function that runs: `declare_takes`, `resolve_takes`,
+   `follow_takes`, `starts_takes`, `checkGrowth_takes`, `spreadOrder_takes`,
+   `scc_takes`, `sizes_takes`, `chargeAll_runs`, `facts_takes`,
+   `instances_runs`, `instHeads_runs`, `members_runs`. The rules they are
+   proven with are in `Proofs/Loop.lean`: `Exec` (one rule for each step),
+   `StepsLe` (a part that builds nothing), `Spends` (one whose answer pays
+   for work to come). Every loop of `Types.lean` and `scc` ticks in each of
+   its rounds; the member lists, inline arguments and components that `work`
+   didn't count are counted.
+
+   **Done too** ✅: the warnings (`compileTypes_runs`, `Proofs/Waiting.lean`;
+   the instances' sizes are all charged, `instances_paid`); what a file holds
+   against its text (`parse_weighs`, `Proofs/Weighing.lean`), and so the types
+   against the text (`compileTypes_text`); and of the rules, the character
+   sets, functions and named patterns of a file (`loadDefs_text`,
+   `Proofs/DefWork.lean`): `resolveExp_costs`, `loadFn_costs`,
+   `kindOf_costs` (a function holds the steps of its body until its first
+   call), `valueOf_costs` (a call is paid by its charge), `sizePat_gains`,
+   `autoOf_costs`, `loadPat_costs`. The rules they are proven with: `Costs`
+   (text pays), `Gains` (a charge that pays for what comes after it).
+
+   **To do**, in this order:
+   - `loadRule`. The hard part is `useConds`: the conditions of a named
+     pattern are compiled again at each use, uncounted, as the use has paid
+     for them with the pattern's `condEntries`. It needs that a use makes as
+     many distinct calls as the definition did: the values of the two
+     programs are the same up to a renaming that is one to one. Then
+     `sizeItem` (`segment_runs` is there: each operation is found once in a
+     clause), `finish`, `patClause`, `bindersOf`.
+   - the examples: decoding takes at most `Met.bound` of what it meets, which
+     `Example.weight` has; then `stepsOk` and `loadUnits`: one theorem.
+   - that `outOfFuel` is unreachable for the rules, `resolveExp`'s check of
+     `bodySteps` included (at most 128 parentheses around a node, a fact of
+     the parser). The bounds above hold whether it is or not.
+   - the steps the parser itself takes: `work` starts after it.
+
+   **Everything written counts** ✅ (`Proofs/Once.lean`,
+   `Proofs/OnceTypes.lean`): each node of a pattern (`written_le`) and of a
+   condition (`resolveExp_count`), each type expression, field and case
+   (`compileTypes_once`); and the core built for a use is at most a constant
+   times what is charged for it (`coreSize_le`).
+
+   Found by going through the loops, and fixed: a pattern under `*0` counted
+   nothing but was built all the same, so `("a"*0..99999999999)*0`, 25
+   characters at next to no cost, didn't end, and `n` uses `big*0` after a
+   capture copied `big` `n` times (`p*0` counts like `p*1` now, `rules.md`
+   §7.3); the length bounds of a clause
+   were looked up in all its conditions for each `is`; the fuel of `kindOf`
+   summed over all functions for each condition; `uninhabited` went through
+   the arguments of every copy of a case, so a variant with one case of `k`
+   arguments, spread or instantiated `m` times, took `k · m` steps, at a cost
+   of `k + m`. The copies share one place now. All took quadratic time in a
+   schema that costs little.
+2. **C2, counts** ✅ (`Compiled/Proofs/Counts.lean`, `Runs.lean`,
+   `FileCounts.lean`, `Expansion.lean`). `loadRules_counts`: every use of a
+   file whose rules load has `N`, `P` and `R` of its expansion; `use_counts`
+   for one use, `buildPat_same` for the readings of the core that is built.
+3. **C3, matching** ✅ (`Compiled/Proofs/Width.lean`, `CoLive.lean`,
+   `Matching.lean`). `run_eq_auto`, `run_live_le`, `run_steps_le`,
+   `patAuto_width`, for every pattern that `patAuto` accepts.
+4. **C4, programs** ✅ (`Compiled/Proofs/Literals.lean`, `Meaning.lean`,
+   `Resolved.lean`, `Kinds.lean`, `Inlined.lean`, `Programs.lean`,
+   `Compile.lean`, `Needs.lean`, `Running.lean`, `Clauses.lean`,
+   `Conditions.lean`, `Clause.lean`, `Written.lean`, `Patterns.lean`,
+   `Kinded.lean`, `RuleMeaning.lean`, `Value.lean`). `loadRules_means`, and
+   `loadRules_decides` on the arguments of a value; `valueOf_ok` for one
+   condition, `clause_ok` for one clause, `condition_intsFit` for the integers.
+   The equality of texts, sets and literals is proven from their characters
+   and values (`textEq_plain`, `set_plain`, `Dec.int?_iff`); the order of two
+   decimals is still `DNum.compare`, not yet that of the numbers. Left out:
+   `constant` (the ends of a capture's range) and the 64-bit check at a named pattern's own definition; its
+   conditions are checked again, and covered, at each use.
+5. **C5, check** ✅ (`Compiled/Proofs/Binding.lean`, `Cost.lean`,
+   `Budget.lean`, `Met.lean`, `Checking.lean`). `Schema.decode_within`: for
+   every schema that `loadUnits` accepts, each type and each value, no
+   `step-budget`, and `steps ≤ 101 · values + 65 · characters` of the input,
+   with no allowance. The parts: `chars_le` (whose characters a value has),
+   `patClause_weigh` and `rootsChars_le` (the steps for each character),
+   `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths
+   are the types that `decode` meets), `decode_safe` (the induction). What it
+   takes from the types, `Types.sound`, was a check at the end of
+   `compileTypes`; it is proven to hold for every schema now, and the check is
+   gone (`Laid.sound`, `buildTypes_runs`, `compileTypes_sound`). The steps:
+   the parser puts the parts of a type before it, in one tree (`parse_parsed`,
+   `Proofs/Reading.lean`); so `resolve` gives ranges, arities and nodes that
+   are there (`Resolved.Good`, `Resolving.lean`); a term's `Secret`s are those
+   of its key, so a term found again has the right number (`TSt.Ok`,
+   `Terms.lean`, `sec_named`, `Making.lean`); every instance is made before
+   the fuel ends (`instances_runs`, `Instances.lean`); every chain of names
+   ends, by the number of the instance and, in it, by `Followed`, as an
+   instance's arguments are terms made before it (`chain_ends`, `Heads.lean`);
+   every member stands in its definition or in the instance it was copied
+   from (`ShapeOk`, `Members.lean`). `decode_within` asks for it that the files
+   are what `parse` gives (`File.Parsed`); `decode_text_within` (one text) and
+   `loadAll_within` (a tree of files with packages,
+   `Packages/Checking.lean`) ask for nothing.
+6. **C6, order.** `load`'s cost is the same for any order of the units and of
+   the definitions of a file that keeps every name defined before its use.
+7. **C7, streams.** `read` gives, for bytes that are UTF-8 and whose items are
+   within the limit, the values and the code of `parse` on the whole text; and
+   the bytes held are at most `4 · (limit + 1) + 3`.
+
 ## Error codes without a counterpart
 
 Every code `Code` has is in the catalogue (`spec/errors.haus`), and
@@ -489,13 +609,12 @@ codes have none, each for a reason:
 | Code | Why the model has none |
 |---|---|
 | `cannot-encode` | Only for a secret encoded without `revealSecrets` (`Schema/Secrets.lean`). A host value the type can't write (a JavaScript `number` for an `Int`) has none: the model's encoder takes typed values (`Typed`), which always encode |
-| `cyclic-value` | Host values that contain themselves: the model's values are trees. (`too-many-nodes` is the constructors' node limit in `Built.lean` and the encoder's in `Json/SchemaBased.lean`; on trees a value's size is its size in memory) |
+| `cyclic-value` | Host values that contain themselves: the model's values are trees. (`text-too-long` is the constructors' length in `Built.lean` and the encoder's in `Json/SchemaBased.lean`; on trees a value's size is its size in memory) |
 | `value-changed` | A value changed after it was built: the model's values are immutable |
-| `step-budget` | The work budget of a binding (§9.8); the model proves decoding linear instead (`Linear/Decode.lean`) |
 | `unsupported-depth` | A binding's call stack (§7); the model has no stack limit |
 | `codec-unreachable`, `unused-codec` | Codecs inside values are not modelled yet (`Codec.decode` applies one at the root; X3) |
 | `rule-example` | A rule's examples are run by a check (rules.md §10), not by a compile; the model has no such check, and runs the examples of the live schemas as tests (`RuleLang/Tests.lean`) |
-| `deprecated`, `unknown-attribute`, `unlisted-field`, `unlisted-tag` | Hints and warnings of checkers (§14): `SchemaFile.Parse` drops attributes, and the model has no checker of data against a schema that reports hints |
+| `unlisted-field`, `unlisted-tag` | Hints of checkers (§14); the warnings about a schema (`deprecated`, `unknown-attribute`, `spread-drops-rule`, `uninhabited-type`) are `Compiled.Schema.warnings`, but `no-json-form` has none. The model has no checker of data against a schema that reports hints |
 | `package-crate`, `package-files`, `package-install-script`, `package-name`, `package-wrapper` | Checks of a package's publishing files (Cargo, npm), outside resolution (§13.3) |
 
 ## Also

@@ -4,13 +4,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.TreeSet;
-import org.hausfmt.SchemaTypes.Instance;
 
 /**
  * A compiled schema (spec §14, spec/packages.md): its files' imports resolved, every rule of §14
@@ -32,37 +32,30 @@ import org.hausfmt.SchemaTypes.Instance;
  * that file.
  */
 public final class Schema {
-  private final List<SchemaDefinition> definitions;
-  private final List<Instance> templates;
-  private final int own;
-  private final List<HausException> warnings;
-  private final List<HausPackage> packages;
-  private final Map<String, Integer> byName = new HashMap<>();
-  /**
-   * The ids of the types of every file compiled (its own, and those of the files and packages it
-   * imports), each with why it can have no codec ("" if it can).
-   */
-  private final Map<String, String> ids;
-
+  private final SchemaLoader.Loaded loaded;
+  private final Map<String, Integer> byName;
   private final Codecs codecs;
+  /** The entry file's warnings, then those about codecs. */
+  private final List<HausException> warnings;
 
-  Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
-      List<HausPackage> packages, Map<String, String> ids) {
-    this(definitions, templates, own, warnings, packages, Map.copyOf(ids), Codecs.NONE);
+  Schema(SchemaLoader.Loaded loaded) {
+    this.loaded = loaded;
+    this.byName = new HashMap<>();
+    this.codecs = Codecs.NONE;
+    this.warnings = loaded.warnings();
+    for (int i = 0; i < loaded.definitions().size(); i++) {
+      byName.put(loaded.definitions().get(i).name(), i);
+    }
   }
 
-  private Schema(List<SchemaDefinition> definitions, List<Instance> templates, int own, List<HausException> warnings,
-      List<HausPackage> packages, Map<String, String> ids, Codecs codecs) {
-    this.definitions = List.copyOf(definitions);
-    this.templates = List.copyOf(templates);
-    this.own = own;
-    this.warnings = List.copyOf(warnings);
-    this.packages = List.copyOf(packages);
-    this.ids = ids;
+  /** {@code s} with other codecs. */
+  private Schema(Schema s, Codecs codecs) {
+    this.loaded = s.loaded;
+    this.byName = s.byName;
     this.codecs = codecs;
-    for (int i = 0; i < definitions.size(); i++) {
-      byName.put(definitions.get(i).name(), i);
-    }
+    List<HausException> all = new ArrayList<>(loaded.warnings());
+    all.addAll(unusedCodecs());
+    this.warnings = Collections.unmodifiableList(all);
   }
 
   /**
@@ -114,21 +107,17 @@ public final class Schema {
     List<Codec<?>> all = new ArrayList<>(codecs.all());
     for (Codec<?> c : more) {
       String id = Objects.requireNonNull(c, "codec").typeId();
-      String why = ids.get(id);
+      String why = loaded.ids().get(id);
       if (why != null && !why.isEmpty()) {
         throw new IllegalArgumentException("a codec for " + id + " never runs: " + why);
       }
-      if (id.startsWith("prelude#") && SchemaLoader.GENERIC.containsKey(id.substring("prelude#".length()))) {
+      if (id.startsWith("prelude#") && SchemaSyntax.PRELUDE.getOrDefault(id.substring("prelude#".length()), 0) > 0) {
         throw new IllegalArgumentException("a codec for " + id + " never runs: " + id.substring("prelude#".length())
             + " is generic: a codec is for a named type without parameters");
       }
       all.add(c);
     }
-    Codecs set = Codecs.of(all);
-    List<HausException> out = new ArrayList<>(warnings);
-    out.removeIf(w -> w.code() == ErrorCode.UNUSED_CODEC);
-    out.addAll(unusedCodecs(set));
-    return new Schema(definitions, templates, own, out, packages, ids, set);
+    return new Schema(this, Codecs.of(all));
   }
 
   /**
@@ -137,10 +126,10 @@ public final class Schema {
    * packages they import, such as a typo or {@code @haus-fmt/money@2#Money} when the schema imports
    * major 1. Sorted by id, at no place.
    */
-  private List<HausException> unusedCodecs(Codecs set) {
+  private List<HausException> unusedCodecs() {
     List<HausException> out = new ArrayList<>();
-    for (String id : new TreeSet<>(set.ids())) {
-      if (!ids.containsKey(id) && !standardId(id)) {
+    for (String id : new TreeSet<>(codecs.ids())) {
+      if (!loaded.ids().containsKey(id) && !standardId(id)) {
         out.add(HausException.of(ErrorCode.UNUSED_CODEC, "a codec is set for " + id
             + ", but no type has that id: it never runs, and its values are checked by the schema only"));
       }
@@ -172,14 +161,14 @@ public final class Schema {
     if (i == null) {
       throw HausException.of(ErrorCode.UNKNOWN_TYPE, "the schema has no type " + SchemaText.quote(name));
     }
-    if (!definitions.get(i).params().isEmpty()) {
-      throw HausException.of(ErrorCode.WRONG_ARITY, name + " needs arguments, so it can't describe a whole file");
+    if (!loaded.definitions().get(i).params().isEmpty()) {
+      throw HausException.of(ErrorCode.WRONG_ARITY, SchemaText.quote(name) + " needs arguments, so it can't describe a whole file");
     }
-    return new SchemaType(templates.get(i), name, codecs);
+    return new SchemaType(loaded.templates().get(i), name, codecs);
   }
 
   /** Decodes {@code v} with the type called {@code name}; see {@link SchemaType#decode}. */
-  public Value decode(String name, Value v) {
+  public Decoded decode(String name, Value v) {
     return type(name).decode(v);
   }
 
@@ -200,27 +189,48 @@ public final class Schema {
 
   /** The file's own definitions, in source order. */
   public List<SchemaDefinition> definitions() {
-    return definitions.subList(0, own);
+    return loaded.definitions().subList(0, loaded.own());
   }
 
   /** The types the file imports from packages, files and std/uuid (not std/time, built in), by the name they have in it. */
   public List<SchemaDefinition> imported() {
-    return definitions.subList(own, definitions.size());
+    return loaded.definitions().subList(loaded.own(), loaded.definitions().size());
   }
 
   /** Every schema package the schema reaches, by name: the values it was given, and the official ones. */
   public List<HausPackage> packages() {
-    return packages;
+    return loaded.packages();
   }
 
   /**
-   * What to point out: in the file (not in the files it imports), in source order, attributes
-   * this version doesn't define ({@code unknown-attribute}), uses of deprecated types ({@code
-   * deprecated}), and record cases with no schema-based JSON form ({@code no-json-form}); then, at
-   * no place and sorted by id, the codecs that match no type ({@code unused-codec}).
+   * What to point out: in the file (not in the files it imports, {@link #importedWarnings}), in
+   * source order, attributes this version doesn't define ({@code unknown-attribute}), uses of
+   * deprecated types ({@code deprecated}), spreads that drop a rule ({@code spread-drops-rule}),
+   * types without a value ({@code uninhabited-type}) and record cases with no schema-based JSON form
+   * ({@code no-json-form}); then, at no place and sorted by id, the codecs that match no type ({@code
+   * unused-codec}). For all the schema's files together, the first 200 warnings are kept (spec §14).
    */
   public List<HausException> warnings() {
     return warnings;
+  }
+
+  /**
+   * What to point out in the files that the schema imports, directly or not, as {@link #warnings}
+   * does for its own: by the file's id, such as {@code ./common} or {@code @acme/orders@1}, the part
+   * of its types' ids before the {@code #}. A file without a warning isn't there.
+   */
+  public Map<String, List<HausException>> importedWarnings() {
+    return loaded.importedWarnings();
+  }
+
+  /** How many warnings about the schema's files, past the first 200, are left out. */
+  public int warningsLeftOut() {
+    return loaded.warningsLeftOut();
+  }
+
+  /** What the schema costs to load, for tests (spec/rules.md Appendix B). */
+  List<String> compileReport() {
+    return loaded.report().lines();
   }
 
   /** The codecs set, by type id. */
@@ -229,6 +239,6 @@ public final class Schema {
     for (Codec<?> c : codecs.all()) {
       out.put(c.typeId(), c);
     }
-    return java.util.Collections.unmodifiableMap(out);
+    return Collections.unmodifiableMap(out);
   }
 }

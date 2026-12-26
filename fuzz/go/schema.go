@@ -47,9 +47,25 @@ func schemas(dirs ...string) (map[string]loaded, error) {
 	return out, nil
 }
 
+// suiteOf is the schema file a line names. A SUITE with a slash is a path
+// from test-suite/schema, read when it is first used (the timing suite's
+// matrix, fuzz/src/matrix.ts).
+func suiteOf(suites map[string]loaded, suite string) (loaded, bool) {
+	if l, ok := suites[suite]; ok || !strings.Contains(suite, "/") {
+		return l, ok
+	}
+	text, err := os.ReadFile(filepath.Join(root, "test-suite/schema", suite+".schema.haus"))
+	if err != nil {
+		return loaded{}, false
+	}
+	s, err := schema.Parse(text)
+	suites[suite] = loaded{s, err}
+	return suites[suite], true
+}
+
 // typeOf is the type a line names, or the line to print instead.
 func typeOf(suites map[string]loaded, suite, name string) (schema.Type, string) {
-	l, ok := suites[suite]
+	l, ok := suiteOf(suites, suite)
 	switch {
 	case !ok:
 		return schema.Type{}, "crash no schema " + suite
@@ -118,7 +134,7 @@ func allErrorsLines() (func(string) string, error) {
 		if len(parts) != 4 {
 			return "crash bad line"
 		}
-		l, ok := suites[parts[0]]
+		l, ok := suiteOf(suites, parts[0])
 		switch {
 		case !ok:
 			return "crash no schema " + parts[0]

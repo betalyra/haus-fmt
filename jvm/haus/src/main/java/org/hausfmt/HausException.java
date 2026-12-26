@@ -116,7 +116,7 @@ public final class HausException extends RuntimeException {
     return column;
   }
 
-  /** The place in a value, such as {@code $.items[2]}, or null. */
+  /** The place in a value, such as {@code $.items[2]}, or null. Its keys are whole; the message cuts long ones. */
   public String path() {
     return path;
   }
@@ -153,7 +153,7 @@ public final class HausException extends RuntimeException {
       b.append(line).append(':').append(column).append(": ");
     }
     if (path != null) {
-      b.append(path).append(": ");
+      b.append(Path.shown(path)).append(": ");
     }
     return b.append(reason).append(" [").append(code.code()).append(']').toString();
   }
@@ -163,30 +163,29 @@ public final class HausException extends RuntimeException {
    * and docs, leaving out members that don't apply.
    */
   public String toJson() {
-    StringBuilder b = new StringBuilder("{");
-    member(b, "code", code.code());
-    member(b, "message", reason);
+    Output out = new Output(null);
+    member(out, "code", code.code());
+    member(out, "message", reason);
     if (line > 0) {
-      b.append(",\"line\":").append(line).append(",\"column\":").append(column);
+      out.b.append(",\"line\":").append(line).append(",\"column\":").append(column);
     }
-    member(b, "path", path);
-    member(b, "expected", expected);
-    member(b, "found", found);
-    member(b, "type", type);
-    member(b, "hint", hint());
-    member(b, "docs", code.docs());
-    return b.append('}').toString();
+    member(out, "path", path);
+    member(out, "expected", expected);
+    member(out, "found", found);
+    member(out, "type", type);
+    member(out, "hint", hint());
+    member(out, "docs", code.docs());
+    out.b.append('}');
+    return out.end();
   }
 
-  private static void member(StringBuilder b, String name, String value) {
+  private static void member(Output out, String name, String value) {
     if (value == null) {
       return;
     }
-    if (b.length() > 1) {
-      b.append(',');
-    }
-    JsonWriter.appendString(b, name);
-    b.append(':');
-    JsonWriter.appendString(b, value);
+    out.b.append(out.b.length() == 0 ? '{' : ',');
+    JsonWriter.string(out, name);
+    out.b.append(':');
+    JsonWriter.string(out, value);
   }
 }

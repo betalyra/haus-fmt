@@ -11,15 +11,16 @@
  *   closed < Debug | Info > → "Debug"                                 other variants → {"_tag": "Circle", "r": 1.5}, "value", "values"
  *   an unknown value → {"_tag": "Hexagon", "_args": [self-describing…]}
  */
-import { quoteText, TAG } from "./chars.js"
+import { quoteNames, quoteText, TAG } from "./chars.js"
 import { decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, type ErrorCode, type ErrorDetails } from "./errors.js"
 import {
-  describeJson, hausJsonOf, importedValue, isJsonNumber, jsonDepth, isJsonObject, jsonObject, JsonNumber, numberOfJson, Place, stringOfJson, tagLengthIssue, valueOfHausJson,
+  describeJson, hausJsonOf, importedValue, isJsonNumber, isNested, jsonDepth, isJsonObject, jsonObject, JsonNumber, numberOfJson, Place, stringOfJson, valueOfHausJson,
   type Json, type JsonObject, type JsonPlaces, normalizeJsonNumber,
 } from "./json.js"
 import { numberLimitIssue } from "./number.js"
-import { longerThan, withDefaults, type Limits } from "./parser.js"
-import { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedVariant, type HVariant, type Value } from "./value.js"
+import { withDefaults, type Limits } from "./parser.js"
+import { reaching } from "./reach.js"
+import { isContainer, uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedVariant, type HVariant, type Value } from "./value.js"
 
 // ── JSON types ───────────────────────────────────────────────
 
@@ -203,7 +204,7 @@ const FLOAT_TAGS: ReadonlyMap<string, string> = new Map([["NaN", "NaN"], ["Infin
 
 const tagList = (tags: Iterable<string>) => {
   const all = [...tags]
-  return all.length > 10 ? `${all.slice(0, 10).join(", ")}, … (${all.length} tags)` : all.join(", ")
+  return all.length > 10 ? `${quoteNames(all.slice(0, 10))}, … (${all.length} tags)` : quoteNames(all)
 }
 
 /** `f`, for a secret: an error inside is replaced by one at the secret's place that names its type only (spec §15). */
@@ -232,7 +233,7 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
     throw new HausEncodeError(reason, at.path(), code, details)
   }
   const describe = (v: Value) =>
-    v.kind === "variant" ? `the tag ${v.tag}${v.args.length ? ` with ${v.args.length} argument(s)` : ""}`
+    v.kind === "variant" ? `the tag ${quoteText(v.tag)}${v.args.length ? ` with ${v.args.length} argument(s)` : ""}`
     : v.kind === "number" ? "a number" : v.kind === "string" ? "a string" : v.kind === "bytes" ? "bytes" : `an ${v.kind}`
   const mismatch = (expected: string, v: Value, at: Place, code: ErrorCode = "type-mismatch"): never =>
     fail(`expected ${expected}, found ${describe(v)}`, at, code, { expected, found: describe(v) })
@@ -306,7 +307,7 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
   const writeVariant = (t: JsonVariantType, v: HVariant, at: Place, depth: number): Json => {
     const c = t.cases.get(v.tag)
     if (c === undefined) {
-      if (!t.open) return fail(`unknown tag ${v.tag}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag")
+      if (!t.open) return fail(`unknown tag ${quoteText(v.tag)}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag")
       // An unknown value: its tag, and its arguments self-describing (without the envelope).
       const args = v.args.map((x, i) => hausJsonOf(x, at.child(i)))
       return jsonObject([["_tag", v.tag], ...(args.length > 0 ? [["_args", args] as const] : [])])
@@ -329,8 +330,28 @@ export const toSchemaBasedJson = (type: JsonType, value: Value, limits: Partial<
   }
 
   // The engine's stack overflow is `nesting-too-deep` at `place` (spec §7).
-  return guardStack(() => write(type, value, place, 0, 0), encodeTooDeep(place.path()))
+  return guardStack(() => write(type, value, place, 0, 0), encodeTooDeep(place.path()), () => isContainer(value))
 }
+
+/** A JSON form, or those of a case's arguments: the copies of a case share that list, which is looked at once. */
+type JsonNode = JsonType | readonly JsonType[]
+const isJsonList = (t: JsonNode): t is readonly JsonType[] => Array.isArray(t)
+/** The types in a JSON form, directly. */
+const partsOf = (t: JsonNode): readonly JsonNode[] => {
+  if (isJsonList(t)) return t
+  switch (t.kind) {
+    case "secret": case "array": case "maybe": return [t.item]
+    case "map": return [t.value]
+    case "tuple": return t.rest === undefined ? t.items : [...t.items, t.rest]
+    case "record": return [...t.fields.values()]
+    case "variant": return [...t.cases.values()].flatMap((c): readonly JsonNode[] => (c.kind === "unit" ? [] : [c.kind === "record" ? c.record : c.items]))
+    case "lazy": return [t.get()]
+    default: return []
+  }
+}
+const holdsSecret = reaching<JsonNode>((t) => !isJsonList(t) && t.kind === "secret", partsOf)
+const kindOfJson = (j: Json): string =>
+  j === null ? "null" : typeof j === "string" ? "a string" : typeof j === "boolean" ? "a boolean" : j instanceof JsonNumber ? "a number" : Array.isArray(j) ? "an array" : "an object"
 
 // ── reading: schema-based JSON → haus value ──────────────────
 
@@ -350,6 +371,10 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
   }
   const mismatch = (expected: string, j: Json, at: Place): never =>
     fail(`expected ${expected}, found ${describeJson(j)}`, at, "type-mismatch", { expected, found: describeJson(j) })
+  /** `f`, an error about `j` where `t` is expected; where `t` holds a secret, one that names only `j`'s kind: it may be the secret (spec §15). */
+  const shown = (t: JsonType, expected: string, j: Json, at: Place, code: ErrorCode, f: () => never): never =>
+    holdsSecret(t) ? fail(`expected ${expected}, found ${kindOfJson(j)} (the type holds a Secret: the value is not shown)`, at, code, { expected, found: kindOfJson(j) }) : f()
+  const mismatchOf = (t: JsonType, expected: string, j: Json, at: Place): never => shown(t, expected, j, at, "type-mismatch", () => mismatch(expected, j, at))
   /**
    * A number in a string (Int, Decimal): a JSON number literal, within the
    * limits. A `bounded` integer beyond them is out of its type's range.
@@ -361,7 +386,7 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
     if (issue === undefined) return uncheckedNum(normalized)
     return bounded ? fail(`a whole number of ${s.length} characters is out of range`, at, "out-of-range") : fail(issue.reason, at, issue.code)
   }
-  const object = (j: Json, expected: string, at: Place): JsonObject => (isJsonObject(j) ? j : mismatch(expected, j, at))
+  const object = (t: JsonType, j: Json, expected: string, at: Place): JsonObject => (isJsonObject(j) ? j : mismatchOf(t, expected, j, at))
   /** Members of a tagged object other than `_tag` and `allowed`: an error, at the member. */
   const only = (j: JsonObject, allowed: readonly string[], tag: string, at: Place) => {
     for (const k of Object.keys(j)) {
@@ -369,14 +394,14 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
     }
   }
   /** The `"_tag"` of a tagged object: a string that is a tag (spec §16.3), else `invalid-tag`; missing, `missing-member`. */
-  const tagOf = (o: JsonObject, expected: string, at: Place): string => {
+  const tagOf = (t: JsonType, o: JsonObject, expected: string, at: Place): string => {
     if (!Object.hasOwn(o, "_tag")) return fail(`expected a member "_tag": ${expected}`, at, "missing-member", { expected: `"_tag"` })
     const tag = o["_tag"]!
-    if (typeof tag !== "string") return fail(`"_tag" must be a string, found ${describeJson(tag)}`, at, "invalid-tag")
-    return TAG.test(tag) ? tag : fail(`"_tag" is not a tag name: ${describeJson(tag)}`, at, "invalid-tag")
+    if (typeof tag !== "string") return shown(t, `a string at "_tag"`, tag, at, "invalid-tag", () => fail(`"_tag" must be a string, found ${describeJson(tag)}`, at, "invalid-tag"))
+    return TAG.test(tag) ? tag : shown(t, `a tag name at "_tag"`, tag, at, "invalid-tag", () => fail(`"_tag" is not a tag name: ${describeJson(tag)}`, at, "invalid-tag"))
   }
   const member = (j: JsonObject, name: string, tag: string, at: Place): Json =>
-    Object.hasOwn(j, name) ? j[name]! : fail(`'${tag}' needs a member "${name}"`, at, "missing-member", { expected: `"${name}"` })
+    Object.hasOwn(j, name) ? j[name]! : fail(`'${quoteText(tag)}' needs a member "${name}"`, at, "missing-member", { expected: `"${name}"` })
 
   const read = (t: JsonType, j: Json, at: Place, depth: number, hops: number): Value => {
     const v = readHere(t, j, at, depth, hops)
@@ -392,12 +417,12 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
       case "secret":
         return concealed(t, at, true, () => read(t.item, j, at, depth, hop()))
       case "string":
-        return typeof j === "string" ? stringOfJson(j, l, at) : mismatch("a string", j, at)
+        return typeof j === "string" ? stringOfJson(j, at) : mismatch("a string", j, at)
       case "bytes": {
         if (typeof j !== "string") return mismatch("a base64 string", j, at)
         const data = fromBase64(j)
         if (data === undefined) return fail("expected base64 with padding (RFC 4648 §4)", at, "invalid-base64")
-        return data.length * 2 > l.maxStringLength ? fail(`byte string longer than ${l.maxStringLength} characters`, at, "string-too-long") : uncheckedBytes(data)
+        return uncheckedBytes(data)
       }
       case "bool":
         return typeof j === "boolean" ? uncheckedVariant(j ? "True" : "False") : mismatch("true or false", j, at)
@@ -412,29 +437,29 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
       case "decimal":
         return typeof j === "string" ? numberText(j, at) : mismatch(`a decimal in a string ("19.90")`, j, at)
       case "time":
-        return typeof j === "string" ? uncheckedVariant(t.tag, [stringOfJson(j, l, at)]) : mismatch(`a ${t.tag} string`, j, at)
+        return typeof j === "string" ? uncheckedVariant(t.tag, [stringOfJson(j, at)]) : mismatch(`a ${t.tag} string`, j, at)
       case "uuid":
-        return typeof j === "string" ? uncheckedVariant("Uuid", [stringOfJson(j, l, at)]) : mismatch("a Uuid string", j, at)
+        return typeof j === "string" ? uncheckedVariant("Uuid", [stringOfJson(j, at)]) : mismatch("a Uuid string", j, at)
       case "any":
         return valueOfHausJson(j, l, at, places)
       case "array":
-        if (!Array.isArray(j)) return mismatch("an array", j, at)
+        if (!Array.isArray(j)) return mismatchOf(t, "an array", j, at)
         return uncheckedArr(j.map((x, i) => read(t.item, x, at.child(i), depth + 1, 0)))
       case "tuple": {
-        if (!Array.isArray(j)) return mismatch("an array", j, at)
+        if (!Array.isArray(j)) return mismatchOf(t, "an array", j, at)
         if (j.length < t.items.length || (t.rest === undefined && j.length > t.items.length)) fail(`expected ${t.items.length} elements, found ${j.length}`, at)
         return uncheckedArr(j.map((x, i) => read(t.items[i] ?? t.rest!, x, at.child(i), depth + 1, 0)))
       }
       case "map": {
-        const o = object(j, "an object", at)
-        return uncheckedRec(new Map(Object.keys(o).map((k) => [key(k, at.child(k)), read(t.value, o[k]!, at.child(k), depth + 1, 0)] as const)))
+        const o = object(t, j, "an object", at)
+        return uncheckedRec(new Map(Object.keys(o).map((k) => [k, read(t.value, o[k]!, at.child(k), depth + 1, 0)] as const)))
       }
       case "record":
-        return uncheckedRec(fields(t, object(j, "an object", at), [], at, depth))
+        return uncheckedRec(fields(t, object(t, j, "an object", at), [], at, depth))
       case "maybe": {
         if (usesNull(t)) return j === null ? uncheckedVariant("None") : uncheckedVariant("Some", [read(t.item, j, at, depth, hop())])
-        const o = object(j, `{"_tag": "None"} or {"_tag": "Some", "value": …}`, at)
-        const tag = tagOf(o, `"None" or "Some"`, at)
+        const o = object(t, j, `{"_tag": "None"} or {"_tag": "Some", "value": …}`, at)
+        const tag = tagOf(t, o, `"None" or "Some"`, at)
         if (tag === "None") return only(o, [], tag, at), uncheckedVariant("None")
         if (tag === "Some") return only(o, ["value"], tag, at), uncheckedVariant("Some", [read(t.item, member(o, "value", tag, at), at.child("value"), depth + 1, 0)])
         return fail(`expected "_tag": "None" or "Some"`, at, "unknown-tag")
@@ -446,20 +471,13 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
     }
   }
 
-  const key = (k: string, at: Place) => (longerThan(k, l.maxStringLength) ? fail(`key longer than ${l.maxStringLength} characters`, at, "key-too-long") : k)
-  /** A tag of the value read (a `"_tag"`, or an enum's string), within the string limit (spec §16 "Limits"). */
-  const tagWithin = (tag: string, at: Place): string => {
-    const issue = tagLengthIssue(tag, l)
-    return issue === undefined ? tag : fail(issue.reason, at, issue.code)
-  }
-
   /** The fields of a record (or record payload): listed members read with their types; others ignored (open) or an error (closed). */
   const fields = (t: JsonRecordType, o: JsonObject, skip: readonly string[], at: Place, depth: number): Map<string, Value> => {
     const out = new Map<string, Value>()
     for (const k of Object.keys(o)) {
       if (skip.includes(k)) continue
       const type = t.fields.get(k)
-      if (type !== undefined) out.set(key(k, at.child(k)), read(type, o[k]!, at.child(k), depth + 1, 0))
+      if (type !== undefined) out.set(k, read(type, o[k]!, at.child(k), depth + 1, 0))
       else if (t.closed) fail(`unexpected member "${quoteText(k)}" (the record is closed)`, at.child(k), "unknown-field")
     }
     return out
@@ -469,13 +487,13 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
     if (isEnum(t)) {
       if (typeof j !== "string") return mismatch(`one of the strings ${tagList(t.cases.keys())}`, j, at)
       if (!TAG.test(j)) return fail(`not a tag name: ${describeJson(j)}`, at, "invalid-tag")
-      return t.cases.has(j) ? uncheckedVariant(tagWithin(j, at)) : fail(`unknown tag ${describeJson(j)}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag")
+      return t.cases.has(j) ? uncheckedVariant(j) : fail(`unknown tag ${describeJson(j)}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag")
     }
-    const o = object(j, `an object with "_tag"`, at)
-    const tag = tagOf(o, "the tag, a string", at)
+    const o = object(t, j, `an object with "_tag"`, at)
+    const tag = tagOf(t, o, "the tag, a string", at)
     const c = t.cases.get(tag)
-    if (c === undefined && !t.open) return fail(`unknown tag ${describeJson(tag)}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag")
-    tagWithin(tag, at)
+    if (c === undefined && !t.open) return shown(t, `one of ${tagList(t.cases.keys())}`, tag, at, "unknown-tag", () => fail(`unknown tag ${describeJson(tag)}, expected one of ${tagList(t.cases.keys())}`, at, "unknown-tag"))
+    tag
     if (c === undefined) {
       // An unknown value (spec §16.3).
       const members = Object.keys(o).filter((k) => k !== "_tag")
@@ -488,23 +506,23 @@ export const fromSchemaBasedJson = (type: JsonType, json: Json, limits: Partial<
         return uncheckedVariant(tag, args.map((x, i) => valueOfHausJson(x, l, place.child(i), places)))
       }
       // A newer writer's case: its other members are a record payload, imported (§16.1).
-      return uncheckedVariant(tag, [uncheckedRec(new Map(members.map((k) => [key(k, at.child(k)), importedValue(o[k]!, l, at.child(k), places)] as const)))])
+      return uncheckedVariant(tag, [uncheckedRec(new Map(members.map((k) => [k, importedValue(o[k]!, l, at.child(k), places)] as const)))])
     }
     if (isUnitCase(c)) return only(o, [], tag, at), uncheckedVariant(tag)
     if (c.kind === "record") {
       const reserved = RESERVED_FIELDS.find((k) => c.record.fields.has(k))
-      if (reserved !== undefined) return fail(`'${tag}' has a field named ${reserved}: a record payload with one has no schema-based JSON form`, at, "no-json-form")
+      if (reserved !== undefined) return fail(`'${quoteText(tag)}' has a field named ${reserved}: a record payload with one has no schema-based JSON form`, at, "no-json-form")
       return uncheckedVariant(tag, [uncheckedRec(fields(c.record, o, ["_tag"], at, depth))])
     }
     const { items } = c as Extract<JsonCase, { kind: "positional" }>
     if (items.length === 1) return only(o, ["value"], tag, at), uncheckedVariant(tag, [read(items[0]!, member(o, "value", tag, at), at.child("value"), depth + 1, 0)])
     only(o, ["values"], tag, at)
     const values = member(o, "values", tag, at)
-    if (!Array.isArray(values) || values.length !== items.length) return fail(`'${tag}' needs "values", an array of ${items.length}`, at, "wrong-payload")
+    if (!Array.isArray(values) || values.length !== items.length) return fail(`'${quoteText(tag)}' needs "values", an array of ${items.length}`, at, "wrong-payload")
     const place = at.child("values")
     return uncheckedVariant(tag, values.map((x, i) => read(items[i]!, x, place.child(i), depth + 2, 0)))
   }
 
   // The engine's stack overflow is `nesting-too-deep` at `place` (spec §7).
-  return guardStack(() => read(type, json, place, 0, 0), decodeTooDeep(place.path()))
+  return guardStack(() => read(type, json, place, 0, 0), decodeTooDeep(place.path()), () => isNested(json))
 }

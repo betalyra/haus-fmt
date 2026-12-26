@@ -9,7 +9,9 @@ import { createRequire } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Worker } from "node:worker_threads"
+import { Effect, Exit, Schema, SchemaTransformation } from "effect"
 import { describe, expect, it } from "vitest"
+import * as Haus from "../src/index.js"
 
 const DIST = join(import.meta.dirname, "../dist")
 const require = createRequire(import.meta.url)
@@ -75,5 +77,16 @@ describe("the stack (spec §7)", () => {
 
   it("with the stack it needs, the same values decode and encode", async () => {
     expect(await runPaths(2, 512)).toEqual({ decode: "ok", decodeValue: "ok", encodeValue: "ok" })
+  })
+
+  it("a codec that recurses without end on a value that holds no other is a bug, not nesting", () => {
+    const deeper = (): number => deeper() + 1
+    const Broken = Schema.Finite.pipe(Schema.decodeTo(Schema.Finite, SchemaTransformation.transform({ decode: deeper, encode: deeper })))
+    const defect = (effect: Effect.Effect<unknown, unknown>) => {
+      const exit = Effect.runSyncExit(effect)
+      return Exit.isFailure(exit) && exit.cause.reasons.some((r) => r._tag === "Die" && r.defect instanceof RangeError)
+    }
+    expect(defect(Haus.decode(Broken)("1"))).toBe(true)
+    expect(defect(Haus.encode(Broken)(1))).toBe(true)
   })
 })

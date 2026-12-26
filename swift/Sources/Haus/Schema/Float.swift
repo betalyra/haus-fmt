@@ -38,7 +38,7 @@ func floatSpelling(_ f: Double, _ width: FloatWidth) -> String {
     let negative = shortest.hasPrefix("-")
     let parts = shortest.drop { $0 == "-" }.split(separator: "e")
     let mantissa = parts[0]
-    let exponent = parts.count > 1 ? Int(parts[1])! : 0
+    let exponent = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
     // The value is 0.d₁…dₖ × 10ⁿ.
     let point =
         mantissa.firstIndex(of: ".").map { mantissa.distance(from: mantissa.startIndex, to: $0) } ?? mantissa.count

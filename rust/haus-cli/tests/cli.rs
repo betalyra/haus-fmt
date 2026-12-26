@@ -87,6 +87,38 @@ fn pretty(json: &Json) -> String {
     out
 }
 
+// ── schema report ───────────────────────────────────────────────
+
+#[test]
+fn schema_report_prints_the_cost_of_a_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = "type Order = { id: Int, tags?: Array String }\ntype Copy = { ...Order }\n";
+    fs::write(dir.path().join("order.schema.haus"), schema).unwrap();
+    let run = |file: &str| haus().current_dir(dir.path()).args(["schema", "report", file]).output().unwrap();
+    let out = run("order.schema.haus");
+    // 32 for each entry: a record, two fields and three names; a record and two copies.
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "cost 288 9 0\ntype ./order#Copy 3 0\ntype ./order#Order 6 0\n");
+    assert_eq!((out.status.code(), out.stderr.as_slice()), (Some(0), &[][..]));
+
+    fs::write(dir.path().join("bad.schema.haus"), "type A = Missing\n").unwrap();
+    let out = run("bad.schema.haus");
+    assert_eq!((out.status.code(), String::from_utf8(out.stdout).unwrap().as_str()), (Some(1), "error unknown-type\n"));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("bad.schema.haus:1:10"));
+    assert_eq!(run("none.schema.haus").status.code(), Some(2));
+}
+
+#[test]
+fn check_says_how_many_warnings_it_does_not_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let types: String = (0..203).map(|i| format!("@since type T{i} = Int\n")).collect();
+    fs::write(dir.path().join("x.schema.haus"), types).unwrap();
+    let out = haus().current_dir(dir.path()).args(["check", "x.schema.haus"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("note: x.schema.haus: 3 more warnings not shown (after 200)"), "{text}");
+    let (code, json) = check_json(dir.path(), &["x.schema.haus"]);
+    assert_eq!((code, array(&json, "files")[0].get("warningsNotShown")), (0, Some(&Json::Number(3.into()))));
+}
+
 // ── version, help, completions ──────────────────────────────────
 
 #[test]
@@ -359,7 +391,7 @@ fn check_caps_hints_and_cuts_what_it_shows() {
     let (code, json) = check_json(dir.path(), &["y.haus"]);
     assert_eq!(code, 1);
     let issue = &array(&array(&json, "files")[0], "diagnostics")[0];
-    assert_eq!(str_of(issue, "path"), format!("$.{}….id", "k".repeat(39)));
+    assert_eq!(str_of(issue, "path"), format!("$[\"{}…\"].id", "k".repeat(39)));
 }
 
 #[test]
@@ -1331,4 +1363,291 @@ fn fmt_refuses_schema_files() {
         .assert()
         .code(2)
         .stderr(predicate::str::contains("schema files are not formatted"));
+}
+
+// ── hostile files and names ─────────────────────────────────────
+
+/// A FIFO in `dir`; `writer`, if given, is what a process that starts late writes to it.
+#[cfg(unix)]
+fn fifo(path: &Path, writer: Option<&'static str>) {
+    assert!(std::process::Command::new("mkfifo").arg(path).status().unwrap().success());
+    if let Some(text) = writer {
+        let path = path.to_owned();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            fs::write(path, text)
+        });
+    }
+}
+
+/// `haus` in `dir`, which must end by itself: the exit code and all it wrote.
+#[cfg(unix)]
+fn ends(dir: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let out = haus().current_dir(dir).args(args).timeout(Duration::from_secs(20)).output().unwrap();
+    (out.status.code(), String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
+}
+
+/// A data file the user names is read whatever it is, as standard input is:
+/// a FIFO, once its writer writes, and what a shell makes of `<(cmd)`.
+#[cfg(unix)]
+#[test]
+fn a_fifo_named_as_a_data_file_is_read() {
+    for (args, text, code, shown) in [
+        (&["check", "pipe.haus"][..], "1, 2,", 0, "Checked 1 file: no problems."),
+        (&["check", "pipe.haus"], "[1 2]", 1, "pipe.haus:1:4"),
+        (&["check", "--json", "pipe.haus"], "[1 2]", 1, "missing-comma"),
+        (&["fmt", "--check", "pipe.haus"], "[1, 2]\n", 0, ""),
+        (&["fmt", "--check", "pipe.haus"], "[1,2]", 1, "pipe.haus\n"),
+        (&["canonical", "pipe.haus"], "[1, 2]", 0, "[1,2]\n"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fifo(&dir.path().join("pipe.haus"), Some(text));
+        let (got, out) = ends(dir.path(), args);
+        assert_eq!(got, Some(code), "{args:?}: {out}");
+        assert!(out.contains(shown), "{args:?}: {out}");
+    }
+    let shell = |line: &str| {
+        let bin = assert_cmd::cargo::cargo_bin!("haus");
+        let mut bash = assert_cmd::Command::new("bash");
+        bash.args(["-c", line]).env("HAUS", bin).timeout(Duration::from_secs(20)).output().unwrap()
+    };
+    assert_eq!(shell(r#""$HAUS" check <(echo "[1, 2]")"#).status.code(), Some(0));
+    assert_eq!(shell(r#""$HAUS" check <(echo "[1 2]")"#).status.code(), Some(1));
+}
+
+/// Any other file is read only if it is a regular one, and is never waited
+/// for: a schema, one that `fmt` rewrites, and what is found in a directory.
+#[cfg(unix)]
+#[test]
+fn other_files_are_regular_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["pipe.haus", "pipe.schema.haus", "x.schema.haus"] {
+        fifo(&dir.path().join(name), None);
+    }
+    fs::write(dir.path().join("x.haus"), "1\n").unwrap();
+    for args in [&["check", "pipe.schema.haus"][..], &["fmt", "pipe.haus"]] {
+        let (code, text) = ends(dir.path(), args);
+        assert_eq!(code, Some(2), "{args:?}: {text}");
+        assert!(text.contains("not a regular file"), "{args:?}: {text}");
+    }
+    for args in [&["check", "x.haus"][..], &["check", "."], &["fmt", "."], &["fmt", "--check", "."]] {
+        assert_eq!(ends(dir.path(), args).0, Some(0), "{args:?}");
+    }
+    // A link the user names is followed.
+    std::os::unix::fs::symlink("x.haus", dir.path().join("link.haus")).unwrap();
+    assert_eq!(ends(dir.path(), &["check", "link.haus"]).0, Some(0));
+    assert_eq!(ends(dir.path(), &["fmt", "link.haus"]).0, Some(0));
+}
+
+/// A schema file larger than a build reads is refused as one, not read for an excerpt.
+#[test]
+fn a_schema_file_that_is_too_large() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("big.schema.haus"), format!("type Root = Int\n//{}", "x".repeat(1024 * 1024))).unwrap();
+    let (code, json) = check_json(dir.path(), &["big.schema.haus"]);
+    let file = &array(&json, "files")[0];
+    assert_eq!((code, str_of(&array(file, "diagnostics")[0], "code")), (1, "file-too-large"));
+}
+
+/// `invalid-secret` shows nothing of the value, in any output, however many
+/// lines it has (spec §15, §17).
+#[test]
+fn an_invalid_secret_is_not_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let schema = "type Key = { key: Secret String, n: Int }\ntype Root = Key\ntype All = Stream Key\n";
+    fs::write(dir.path().join("x.schema.haus"), schema).unwrap();
+    for value in [
+        "4711",
+        "{ a: \"hunter2\" }",
+        "{\n  a: \"hunter2\",\n  b: 4711 }",
+        "[\"\"\"\n    hunter2\n    4711\n    \"\"\"]",
+        "/* hunter2 */ 4711",
+        "Hunter2",
+    ] {
+        fs::write(dir.path().join("x.haus"), format!("{{ key: {value}, n: 1 }},\n")).unwrap();
+        let text = fs::read_to_string(dir.path().join("x.haus")).unwrap();
+        for (args, stdin) in [
+            (&["check", "x.haus"][..], false),
+            (&["check", "--color", "always", "x.haus"], false),
+            (&["check", "--json", "x.haus"], false),
+            (&["check", "--schema", "x.schema.haus#All", "x.haus"], false),
+            (&["check", "--schema", "x.schema.haus", "-"], true),
+            (&["check", "--schema", "x.schema.haus#All", "-"], true),
+            (&["check", "--json", "--schema", "x.schema.haus", "-"], true),
+        ] {
+            let input = if stdin { text.as_str() } else { "" };
+            let out = haus().current_dir(dir.path()).args(args).write_stdin(input).output().unwrap();
+            let shown = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{shown}");
+            assert!(shown.contains("invalid-secret") && shown.contains(".key"), "{shown}");
+            let leaked = ["unter2", "4711", "a:", "\"\"\""].iter().find(|s| shown.contains(**s));
+            assert_eq!(leaked, None, "{args:?} {value:?}: {shown}");
+        }
+    }
+}
+
+/// The schema of the tests of what is shown beside a secret.
+const SECRETS: &str = "type Root = closed {
+  key?: Secret String, maybe?: Maybe (Secret String), n?: Int, at?: Date, open?: Any, auth?: Auth, plain?: Plain,
+  mail?: Mail,
+}
+type Auth = closed < Token (Secret String) | Basic | Login { pass: Secret String } | Move Plain >
+type Plain = closed { x: Int }
+type Mail = closed < Mail Int >
+  by \"test\"
+  where Mail(n):
+    n in 1..5 otherwise \"not a mail\"
+  ok  Mail(1)
+  bad Mail(6)
+type All = Stream Root
+import std/time (Date)
+";
+
+/// The text output and the JSON of `text` checked as a file and on standard
+/// input, as `Root` and as a stream of them.
+fn checked_with_secrets(text: &str) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (types, import) = SECRETS.split_once("import").unwrap();
+    fs::write(dir.path().join("s.schema.haus"), format!("import{import}{types}")).unwrap();
+    fs::write(dir.path().join("x.haus"), text).unwrap();
+    ["s.schema.haus", "s.schema.haus#All"]
+        .into_iter()
+        .flat_map(|schema| [vec!["--schema", schema, "x.haus"], vec!["--schema", schema, "-"]])
+        .flat_map(|args| [args.clone(), [vec!["--json"], args].concat()])
+        .map(|args| {
+            let out = haus().current_dir(dir.path()).arg("check").args(args).write_stdin(text).output().unwrap();
+            let shown = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert_eq!(out.status.code(), Some(1), "{text}: {shown}");
+            shown
+        })
+        .collect()
+}
+
+/// When the type a file is checked with has a `Secret` in it, an error shows
+/// only its own text of the line, and nothing if a secret may be in that, in
+/// its message neither (spec §15): each with its code.
+#[test]
+fn nothing_beside_an_error_or_in_it_shows_a_secret() {
+    for (text, code) in [
+        // Beside the error, before and after it, and on other lines.
+        (r#"{ key: "hunter2", n: "x" }"#, "type-mismatch"),
+        (r#"{ n: "x", key: "hunter2" }"#, "type-mismatch"),
+        ("{ key: \"hunter2\", n: \"\"\"\n  x\n  \"\"\", maybe: Some(\"hunter2\") }", "type-mismatch"),
+        (r#"{ key: "hunter2", at: Date("2026-13-01") }"#, "invalid-time"),
+        (r#"{ key: "hunter2", mail: Mail(9) }"#, "rule-rejected"),
+        (r#"{ key: "hunter2", plain: { x: 1, y: 2 } }"#, "unknown-field"),
+        (r#"{ key: "hunter2", plain: {} }"#, "missing-field"),
+        // The error is at the secret, not yet known as one.
+        (r#"{ maybe: "hunter2" }"#, "type-mismatch"),
+        ("{ maybe: 4711 }", "type-mismatch"),
+        ("{ maybe: Hunter2 }", "unknown-tag"),
+        (r#"{ maybe: Some("hunter2", 1) }"#, "wrong-payload"),
+        (r#"{ auth: "hunter2" }"#, "type-mismatch"),
+        (r#"{ auth: Token("hunter2", 1) }"#, "wrong-payload"),
+        (r#"{ auth: Basic("hunter2") }"#, "wrong-payload"),
+        (r#"{ auth: Login("hunter2") }"#, "wrong-payload"),
+        (r#"{ auth: Move("hunter2") }"#, "wrong-payload"),
+        (r#"{ auth: Tokn("hunter2") }"#, "unknown-tag"),
+        (r#"{ auth: Login { pas: "hunter2" } }"#, "missing-field"),
+        // Where no secret goes: its type isn't known.
+        (r#"{ n: { key: "hunter2" } }"#, "type-mismatch"),
+        (r#"{ n: ["hunter2"] }"#, "type-mismatch"),
+        (r#"{ kye: "hunter2" }"#, "unknown-field"),
+        (r#""hunter2""#, "type-mismatch"),
+        // The text itself is wrong.
+        ("{ key: hunter2 }", "bare-identifier"),
+        (r#"{ key: "hunter2" n: 1 }"#, "missing-comma"),
+        (r#"{ key: "hunter2 }"#, "unterminated-string"),
+        (r#"{ key: "\hunter2" }"#, "invalid-escape"),
+        (r#"{ "hunter2": 1, "hunter2": 2 }"#, "duplicate-key"),
+        ("{ key: Hunter2 { a: 1 } { b: 2 } }", "missing-comma"),
+    ] {
+        for shown in checked_with_secrets(text) {
+            assert!(shown.contains(code), "{text}: {shown}");
+            // A key is a name, which a path gives; nothing else of these texts is.
+            let leaked = ["hunter2", "Hunter2", "4711"].iter().find(|s| shown.contains(**s));
+            assert_eq!(leaked, None, "{text}: {shown}");
+        }
+    }
+    // More than one value, where one goes: the second has no type.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("s.schema.haus"), "type Root = { key: Secret String }").unwrap();
+    fs::write(dir.path().join("x.haus"), "{ key: \"a\" }, { key: \"hunter2\" }").unwrap();
+    for args in [&["x.haus"][..], &["-"], &["--json", "x.haus"]] {
+        let mut check = haus();
+        check.current_dir(dir.path()).args(["check", "--schema", "s.schema.haus"]).args(args);
+        check.write_stdin(fs::read(dir.path().join("x.haus")).unwrap());
+        let hidden = predicate::str::contains("not-one-value").and(predicate::str::contains("hunter2").not());
+        check.assert().code(1).stdout(hidden);
+    }
+}
+
+/// What is shown then: the error's own text between `…`, at its place.
+#[test]
+fn an_error_beside_a_secret_shows_its_own_text() {
+    let [text, json, ..] = &checked_with_secrets(r#"{ key: "hunter2", n: "x", at: Date("2026-01-01") }"#)[..] else {
+        panic!("no output")
+    };
+    assert!(text.contains("x.haus:1:22\n") && text.contains("1 | …\"x\"…\n"), "{text}");
+    assert!(text.contains("expected Int, found the string \"x\""), "{text}");
+    assert!(json.contains("\"line\":1,\"column\":22"), "{json}");
+    // On a line of its own there is no `…`.
+    let text = &checked_with_secrets("{ key: \"hunter2\", n:\n\"x\"\n}")[0];
+    assert!(text.contains("2 | \"x\"\n"), "{text}");
+    // Without a Secret in the type checked, the line is shown, whatever else the schema has.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("x.schema.haus"), "type Root = { a: String, n: Int }\ntype Other = Secret Root").unwrap();
+    fs::write(dir.path().join("x.haus"), r#"{ a: "b", n: "x" }"#).unwrap();
+    let line = predicate::str::contains(r#"1 | { a: "b", n: "x" }"#);
+    haus().current_dir(dir.path()).args(["check", "x.haus"]).assert().code(1).stdout(line);
+}
+
+/// A schema that can't be loaded may have secrets: a syntax error in its data shows nothing.
+#[test]
+fn a_syntax_error_beside_a_broken_schema_shows_no_text() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("x.schema.haus"), "type Root = { key: Secret Strin }").unwrap();
+    fs::write(dir.path().join("x.haus"), "{ key: hunter2 }").unwrap();
+    let hidden = || predicate::str::contains("bare-identifier").and(predicate::str::contains("hunter2").not());
+    haus().current_dir(dir.path()).args(["check", "x.haus"]).assert().code(1).stdout(hidden());
+    let mut check = haus();
+    check.current_dir(dir.path()).args(["check", "--schema", "x.schema.haus", "-"]).write_stdin("{ key: hunter2 }");
+    check.assert().code(1).stdout(hidden());
+}
+
+/// A file's name is shown with its control and bidirectional characters
+/// escaped, so that it can't write to the terminal or forge a line; JSON has
+/// it whole.
+#[cfg(unix)]
+#[test]
+fn file_names_are_escaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "a\u{1b}[31m\u{202e}b\nerror.haus";
+    let shown = r"a\u{1B}[31m\u{202E}b\u{A}error.haus";
+    fs::write(dir.path().join(name), "[1 2]").unwrap();
+    for args in
+        [&["check", name][..], &["check", "."], &["fmt", name], &["check", "no\u{1b}[31m.haus"], &["canonical", name]]
+    {
+        let out = haus().current_dir(dir.path()).args(args).output().unwrap();
+        let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+        assert!(!text.contains(['\u{1b}', '\u{202e}']), "{args:?}: {text:?}");
+        assert!(text.contains(shown) || args[1].starts_with("no"), "{args:?}: {text:?}");
+    }
+    fs::write(dir.path().join(name), "[1,2]").unwrap();
+    haus().current_dir(dir.path()).args(["fmt", "--check", name]).assert().code(1).stdout(format!("{shown}\n"));
+    let (_, json) = check_json(dir.path(), &[name]);
+    assert_eq!(str_of(&array(&json, "files")[0], "path"), name);
+}
+
+/// The values before an error are handled, also when they are read with it.
+#[test]
+fn values_before_an_error_are_handled_first() {
+    haus().args(["canonical"]).write_stdin("1, 2, [1 2],").assert().code(1).stdout("1\n2\n");
+    haus().args(["hash"]).write_stdin("1, 2, [1 2],").assert().code(1).stdout("");
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("s.schema.haus"), "type Root = Stream String").unwrap();
+    let mut check = haus();
+    check.current_dir(dir.path()).args(["check", "--schema", "s.schema.haus", "-"]).write_stdin("1, \"ok\", [1 2],");
+    let out = predicate::str::contains("type-mismatch").and(predicate::str::contains("missing-comma"));
+    check.assert().code(1).stdout(out);
 }

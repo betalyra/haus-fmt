@@ -49,12 +49,12 @@ class SchemaSuiteTest {
             Value want = field(c, "output") != null ? field(c, "output") : input;
             try {
               // Secrets come back hidden (spec §15): revealed to compare, written in full by encode with revealSecrets.
-              Value out = Suite.revealed(t.decode(input));
+              Value out = t.decode(input).reveal();
               if (!Haus.canonical(out).equals(Haus.canonical(want))) {
                 failures.add(label + ": decoded as " + Haus.canonical(out));
                 continue;
               }
-              Value enc = t.encode(t.decode(input), REVEAL);
+              Value enc = t.encode(out, REVEAL);
               if (!Haus.canonical(enc).equals(Haus.canonical(out))) {
                 failures.add(label + ": encoded as " + Haus.canonical(enc));
               }
@@ -77,6 +77,11 @@ class SchemaSuiteTest {
             String wantEncode = wantCode.equals("rule-rejected") ? "cannot-encode" : code(d);
             if (e == null || !code(e).equals(wantEncode) || !path(e).equals(path(d))) {
               failures.add(label + ": encoding fails with " + (e == null ? "nothing" : e.getMessage()));
+            }
+            for (HausException shows : e == null ? List.of(d) : List.of(d, e)) {
+              if (!Suite.shown(c, shows).isEmpty()) {
+                failures.add(label + ": shows " + Suite.shown(c, shows) + ": " + shows.getMessage());
+              }
             }
           }
         }
@@ -123,14 +128,14 @@ class SchemaSuiteTest {
         Value got = null;
         HausException readError = null;
         try {
-          got = t.fromJson(json);
+          got = t.fromJson(json).reveal();
         } catch (HausException e) {
           readError = e;
         }
         switch (c.tag()) {
           case "Ok": {
             try {
-              String written = t.toJson(t.decode(field(c, "input")), REVEAL);
+              String written = t.toJson(t.decode(field(c, "input")).reveal(), REVEAL);
               if (!HausJson.importJson(written).equals(HausJson.importJson(json))) {
                 failures.add(label + ": wrote " + written);
               }
@@ -150,6 +155,8 @@ class SchemaSuiteTest {
               failures.add(label + ": got " + (readError == null ? "a value" : readError.getMessage()) + ", want " + want);
             } else if (field(c, "path") != null && !path(readError).equals(Suite.str(c, "path"))) {
               failures.add(label + ": at " + path(readError) + ", want " + Suite.str(c, "path"));
+            } else if (!Suite.shown(c, readError).isEmpty()) {
+              failures.add(label + ": shows " + Suite.shown(c, readError) + ": " + readError.getMessage());
             }
           }
         }
@@ -189,7 +196,7 @@ class SchemaSuiteTest {
     SchemaType odd = s.type("Odd");
     assertEquals(ErrorCode.NO_JSON_FORM, catching(() -> odd.toJson(Haus.parse("Odd { _tag: 1 }"))).code());
     assertEquals(ErrorCode.NO_JSON_FORM, catching(() -> odd.fromJson("{\"_tag\": \"Odd\"}")).code());
-    assertEquals("Fine{a:1}", Haus.canonical(odd.fromJson("{\"_tag\": \"Fine\", \"a\": 1}")));
+    assertEquals("Fine{a:1}", Haus.canonical(odd.fromJson("{\"_tag\": \"Fine\", \"a\": 1}").value()));
   }
 
   @Test
@@ -210,34 +217,15 @@ class SchemaSuiteTest {
     }
   }
 
-  /**
-   * Schema-based lengths count on the value read (§16, "Limits"): a {@code "_tag"} (listed or not)
-   * and an enum's string are tags, a map's and a listed field's member names keys; an open record's
-   * unlisted members aren't in the value and don't count.
-   */
+  /** The text limit counts the JSON as it is written (§16, "Limits"), before it is parsed: what an open record ignores too. */
   @Test
-  void jsonLengthsOnTheValue() {
-    Schema s = Schema.parse("type M = Map String\ntype Open = < A >\ntype Known = < Abcdefg | Abcdef >\n"
-        + "type Enum = closed < A | Abcdefg | Abcdef >\ntype Long = { abcdefg: String }\ntype R = { a: String }\n");
-    DecodeOptions six = DecodeOptions.DEFAULT.withLimits(Limits.DEFAULT.withMaxStringLength(6));
-    String[][] tests = {
-      {"M", "{\"abcdefg\": \"x\"}", "key-too-long"},
-      {"M", "{\"abcdef\": \"abcdefg\"}", "string-too-long"},
-      {"Open", "{\"_tag\": \"Abcdefg\"}", "tag-too-long"},
-      {"Known", "{\"_tag\": \"Abcdefg\"}", "tag-too-long"},
-      {"Enum", "\"Abcdefg\"", "tag-too-long"},
-      {"Long", "{\"abcdefg\": \"x\"}", "key-too-long"},
-      {"M", "{\"abcdef\": \"x\"}", "none"},
-      {"Open", "{\"_tag\": \"Abcdef\"}", "none"},
-      {"Known", "{\"_tag\": \"Abcdef\"}", "none"},
-      {"Enum", "\"Abcdef\"", "none"},
-      {"R", "{\"a\": \"x\", \"abcdefg\": 1}", "none"},
-      {"R", "{\"a\": \"x\", \"b\": \"abcdefg\"}", "none"},
-    };
-    for (String[] t : tests) {
-      SchemaType type = s.type(t[0]);
-      HausException e = catching(() -> type.fromJson(t[1].getBytes(StandardCharsets.UTF_8), six));
-      assertEquals(t[2], e == null ? "none" : code(e), t[0] + " " + t[1]);
+  void jsonTextLimit() {
+    SchemaType r = Schema.parse("type R = { a: String }\n").type("R");
+    String json = "{\"a\": \"\u00E9\", \"b\": 1}";
+    for (int limit : new int[] {json.length(), json.length() - 1}) {
+      DecodeOptions options = DecodeOptions.DEFAULT.withLimits(Limits.DEFAULT.withMaxTextLength(limit));
+      HausException e = catching(() -> r.fromJson(json.getBytes(StandardCharsets.UTF_8), options));
+      assertEquals(limit == json.length() ? "none" : "text-too-long 1:1", e == null ? "none" : code(e) + " " + e.line() + ":" + e.column());
     }
   }
 }

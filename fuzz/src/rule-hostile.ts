@@ -61,6 +61,16 @@
  *   patterns plain, doubling and counted), calls nested up to 20,000 deep,
  *   captures nested up to 5000 deep.
  *
+ * And of the review before 1.0:
+ * - `new-limits`: binders, `chars` unions, parameters and `is` conditions at and past their limits;
+ * - `decimal-ext`: comparisons of `Decimal`s with exponents of ±6144 and literals of 1000 characters.
+ *
+ * And of the review of the cost-model round (2026-12):
+ * - `quotes`: `"""` in a rule is `""` and the start of a string, no block string. A reader that takes it for one doesn't
+ *   see what follows: types in up to 4000 parentheses, a comment with a character that no file may hold.
+ * - `dead`: what has no effect: parts repeated no times (`p*0` counts like `p*1`, §7.3), arguments that no result
+ *   needs, definitions that nothing uses, spreads of nothing. It must cost its text and what it counts, once.
+ *
  * Files stay under about 400 KB (grid(200)'s sets, crossed sets and the
  * longest texts are the largest), as every runner reads every batch.
  */
@@ -69,7 +79,7 @@ import type { GenFile, Rng } from "./rule-gen.ts"
 export const HOSTILE = [
   "fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs",
   "budget-uses", "budget-nodes", "wide-sets", "ambig-grid", "empty-readings", "big-numbers", "messages", "deep-chains",
-  "new-limits", "decimal-ext",
+  "new-limits", "decimal-ext", "quotes", "dead",
 ] as const
 export type Category = (typeof HOSTILE)[number]
 
@@ -978,6 +988,8 @@ function newLimits(f: File): void {
       for (let i = 1; i <= d; i++) defs.push(`type B${i} = closed < B${i} B${i - 1} >`)
       let bind = "x", ok = "1", bad = "0"
       for (let i = 0; i <= d; i++) { bind = `B${i}(${bind})`; ok = `B${i}(${ok})`; bad = `B${i}(${bad})` }
+      // Past core §7's 256 levels an example is no haus value, and a reader may report that or the binder first (rules.md §7.7).
+      if (d > 250) [ok, bad] = ["1", "0"]
       f.defs.push(`${defs.join("\n")}\n  by "hostile"\n  where ${bind}: x > 0 otherwise "m"\n  ok ${ok}\n  bad ${bad}`)
       return
     }
@@ -1001,9 +1013,103 @@ function newLimits(f: File): void {
   }
 }
 
-function decimalExt(f: File): void {
-  f.defs.push(`type T0 = closed < T0 Decimal Decimal >\n  by "hostile"\n  where T0(a, b):\n    a <= b otherwise "order"\n  ok T0(1, 2)\n  bad T0(2, 1)`)
+/** A `Decimal` at the limits of core §7: exponents of ±6144, literals of 1000 characters. */
+function extremeDecimal(r: Rng): string {
+  const digits = (n: number) => `${1 + r.int(9)}${text(r, "0123456789", n - 1)}`
+  const sign = r.pick(["", "", "-"])
+  return sign + r.pick([
+    () => `1e${r.pick([6144, 6143, -6144, -6143])}`,
+    () => `${"9".repeat(r.pick([1, 500, 990]))}e${r.pick([6144, -6144])}`,
+    () => `${digits(1)}.${digits(r.pick([100, 985]))}e${r.pick([6144, -6144])}`,
+    () => `0.${"0".repeat(r.pick([10, 980]))}1`,
+    () => digits(r.pick([1, 990])),
+    () => r.pick(["0", "0.00", "0e6144", "0e-6144"]),
+  ])()
 }
+
+/** Two of them, or one value in two spellings, or two values that differ in the last of up to 990 digits. */
+function decimalPair(r: Rng): readonly [string, string] {
+  if (r.chance(0.4)) return [extremeDecimal(r), extremeDecimal(r)]
+  const n = r.pick([1, 50, 400])
+  const head = `${1 + r.int(9)}${text(r, "0123456789", n - 1)}`
+  const e = r.pick([0, 5000, -5000])
+  const zeros = r.pick([1, 100, 400])
+  return r.pick([
+    [`${head}5e${e}`, `${head}.5e${e + 1}`],
+    [`${head}${"0".repeat(zeros)}e${e}`, `${head}e${e + zeros}`],
+    [`${head}1e${e}`, `${head}2e${e}`],
+    [`-${head}1e${e}`, `-${head}2e${e}`],
+  ] as const)
+}
+
+/** Comparisons of `Decimal`s that rescaling to a common exponent would make thousands of digits long (rules.md §9.6): alone, and hundreds in one value. */
+function decimalExt(f: File): void {
+  const { r } = f
+  const conditions = r.pick([["a <= b"], ["a < b"], ["a == b"], ["a != b"], ["a > 0", "a <= b"], ["a >= b or b > 0"]])
+  f.defs.push(`type T0 = closed < T0 Decimal Decimal >\n  by "hostile"\n  where T0(a, b):\n    ${conditions.map((c) => otherwise(f, c)).join(",\n    ")}\n  ok T0(1, 2)\n  bad T0(2, 1)`, "type Many = Array T0")
+  const value = () => `T0(${decimalPair(r).join(", ")})`
+  for (let i = 0; i < 20; i++) f.cases.push({ type: "=T0", s: value() })
+  // The same pair again and again: every comparison is made unless the first is rejected.
+  const again = value()
+  f.cases.push({ type: "=Many", s: `[${repeat(r.pick([200, 1000]), () => again, ", ")}]` })
+}
+
+/** Quotes in a row, and after them what a reader must still see: too many parentheses, a forbidden character. */
+function quotes(f: File): void {
+  const { r } = f
+  const run = r.pick(['""""', '"""" ""', '"""a"', '"a"""', '""""""', '"" ""'])
+  const depth = r.pick([1, 128, 129, 200, 4000])
+  const hidden = r.pick([
+    () => `type X = ${"(".repeat(depth)}Int${")".repeat(depth)}`,
+    () => `// ${r.pick(["\u202E", "\u2066", "\u0001", "\u007F", "plain", "a \" quote"])}`,
+    () => `/* ${r.pick(["\u202E", "\u0001", "plain", '"""'])} */`,
+  ])()
+  f.defs.push(`pattern p0 = ${run}`, hidden)
+  if (r.chance(0.3)) f.defs.push('pattern p1 = """"') // a block string would end here
+  stringType(f, "T0", ["s is p0"], ["", "a", "aa", '"', "b"])
+}
+
+/** Something large that has no effect, beside a small rule that has. */
+function dead(f: File): void {
+  const { r } = f
+  const none = () => r.pick(["*0", "*0..0"])
+  const many = r.pick([1, 2, 100, 4000])
+  switch (r.int(7)) {
+    case 0: {
+      // One part of p positions: P × 2P for each time it is written, 2^24 for 2,888 of them.
+      const p = r.pick([50, 1000, 2000, 2800, 2900, 4000])
+      const part = r.pick([`"${"b".repeat(p)}"`, counted(p), `(${counted(p >> 1)} | ${counted(p - (p >> 1), "c")})`, `"b"*0..${p}`, `"b"*${p}..`, `"b"*0..99999999999`])
+      return stringType(f, "T0", [`s is ${repeat(p > 100 ? r.int(2) + 1 : many, () => `(${part})${none()}`, " ")} {x: "a"*}`], ["", "a", "aa", "b", "ab"])
+    }
+    case 1: {
+      // The same through a named pattern, whose definition counts too.
+      f.defs.push(`pattern p0 = ${counted(r.pick([100, 1000, 2000]))}`)
+      return stringType(f, "T0", [`s is {x: "a"} ${repeat(many, () => `p0${none()}`, " ")}`], ["a", "b", ""])
+    }
+    case 2: {
+      f.defs.push("fn u(a) = 7", "fn g(a) = a")
+      const arg = r.pick([`len(s)${" + 1".repeat(10 * many)}`, repeat(many, (i) => `g(${i})`, " + "), `u(${"(".repeat(100)}len(s)${")".repeat(100)}) + g(1)`])
+      return stringType(f, "T0", [`u(${arg}) == 7`, 's != "b"'], ["a", "b", ""])
+    }
+    case 3:
+      f.defs.push(repeat(many, (i) => `pattern p${i} = "${cjk(i)}"${r.pick(["", "*", none()])}`, "\n"))
+      return stringType(f, "T0", ['s is "a"*'], ["a", "b", ""])
+    case 4:
+      f.defs.push(`chars c0 = ${repeat(many, (i) => `"${cjk(2 * i)}"`, " | ")}`, repeat(r.pick([1, 100]), (i) => `chars c${i + 1} = c${i} | "a"`, "\n"))
+      return stringType(f, "T0", ['s is "a"*'], ["a", "b", ""])
+    case 5:
+      // The error of a function that nothing calls, after everything else.
+      f.defs.push(`fn u(a) = a${" + 1".repeat(10 * many)}`, ...(r.chance(0.5) ? [`fn v(a) = u(a)`] : []))
+      return stringType(f, "T0", ["len(s) > 0"], ["a"])
+    default: {
+      const [empty, open, spread, close] = r.pick([["{}", "{ ", "...E, ", "x: a }"], ["< >", "< ", "...E | ", "X a >"]] as const)
+      f.defs.push(`type E = ${empty}`, `type G a = ${open}${spread.repeat(many)}${close}`, repeat(r.pick([1, 4000]), (i) => `type A${i} = G B${i}\ntype B${i} = Int`, "\n"))
+      return stringType(f, "T0", ["len(s) > 0"], ["a", ""])
+    }
+  }
+}
+/** `"b"*n`, counted in parts of at most 255. */
+const counted = (n: number, c = "b") => repeat(Math.ceil(n / 255), (i) => `"${c}"*${Math.min(255, n - 255 * i)}`, " ")
 
 // ── files ────────────────────────────────────────────────────
 
@@ -1031,6 +1137,8 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "deep-chains": deepChains,
   "new-limits": newLimits,
   "decimal-ext": decimalExt,
+  quotes,
+  dead,
 }
 
 /** One worst-case file of a category. */

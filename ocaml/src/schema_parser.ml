@@ -215,7 +215,7 @@ and member st depth : member =
         match P.peek st with
         | '"' ->
             if P.is_triple st then syntax st "a block string can't be a field's key";
-            fst (P.basic_string ~key:true st)
+            P.basic_string st
         | 'a' .. 'z' | '_' -> P.word st
         | _ -> syntax st ("expected a field, found " ^ P.describe st)
     in
@@ -431,7 +431,7 @@ let parse (text : string) : file =
     if P.eof st then begin
       let defs = List.rev defs and tops = List.rev tops in
       check_names defs tops;
-      { imports = List.rev imports; defs; tops }
+      { imports = List.rev imports; defs; tops; bytes = String.length text }
     end
     else if at_word st "import" then begin
       let i = import st in

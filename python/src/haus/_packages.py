@@ -8,7 +8,7 @@ packages it is given, as values or as directories.
 from __future__ import annotations
 
 import posixpath
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import cache
 from importlib.resources import files as _resources
@@ -20,6 +20,7 @@ from ._resolve import (
     MANIFEST,
     MAX_MANIFEST_SIZE,
     MAX_SCHEMA_SIZE,
+    MAX_TOTAL_SIZE,
     PACKAGE_SCHEMA,
     FileResolver,
     Packages,
@@ -29,8 +30,10 @@ from ._resolve import (
     check_no_rules_field,
     decode_text,
     parse_manifest,
+    too_many_files,
+    total_too_large,
 )
-from ._schema_file import HausSchemaFileError, ModuleError, ResolvedModule, declarations, escape, quote
+from ._schema_file import MAX_FILES, HausSchemaFileError, ModuleError, ResolvedModule, declarations, escape, quote
 
 Origin = Literal["value", "directory", "folder", "official"]
 """Where a package value came from: plain data, a directory or file tree given, a folder, or built in."""
@@ -158,7 +161,7 @@ class Sources:
     entry: ResolvedModule
     files: Mapping[str, ResolvedModule | Exception] = field(default_factory=_empty_mapping, repr=False)
     """Each relative import read, by the importing file's key and the module, or the error reading it, raised
-    when the schema is compiled, at the import."""
+    when the schema is compiled, at the import. Reading stops at the first error, as the compile does."""
     packages: tuple[Package, ...] = ()
     """The packages given: as values, and by their directories."""
     found: Mapping[str, tuple[Package | Exception, ...]] = field(default_factory=_empty_mapping, repr=False)
@@ -174,6 +177,7 @@ class Sources:
         a relative import is `import-unavailable`. The entry's id is `./schema` (its types are `./schema#Order`,
         spec §13.3); a file's is `./` and its path without `.schema.haus` (`./lib/address`)."""
         texts = dict(files or {})
+        read_already: dict[str, ResolvedModule] = {}
 
         def read(module: str, from_key: str | None) -> ResolvedModule:
             if files is None:
@@ -188,8 +192,13 @@ class Sources:
                 )
             if (text := texts.get(path)) is None:
                 raise FileNotFoundError(f"file not found: {escape(path)} (not among the files given)")
+            if (known := read_already.get(path)) is not None:
+                return known
+            if len(read_already) + 1 >= MAX_FILES:  # the entry is one of them
+                raise too_many_files()
             # A file's id starts with `./` (spec §13.3, "Identity"): never a package's or a standard module's.
-            return ResolvedModule(path, f"./{path.removesuffix(EXTENSION)}", text, None, path)
+            read_already[path] = r = ResolvedModule(path, f"./{path.removesuffix(EXTENSION)}", text, None, path)
+            return r
 
         # A schema from text has the id of a file schema.schema.haus at the root (packages.identity.text-schema).
         entry = ResolvedModule("", TEXT_SCHEMA_ID, schema)
@@ -248,29 +257,39 @@ def _read_or_error(read: ReadPackage | Exception) -> Package | Exception:
 def _walk(
     entry: ResolvedModule, read: Callable[[str, str | None], ResolvedModule]
 ) -> Mapping[str, ResolvedModule | Exception]:
-    """Every file the entry imports relatively, directly or through other files, read: by importing key and
-    module, the file or the error reading it."""
+    """The files the entry imports relatively, directly or through other files, read: by importing key and
+    module, the file or the error reading it.
+
+    Read in the order a compile loads them, up to the first error, where the compile stops: nothing after it is
+    read. `read` refuses the file that would be one too many before it opens it (`too_many_files`)."""
     out: dict[str, ResolvedModule | Exception] = {}
-    todo: list[ResolvedModule] = [entry]
     seen: set[str] = {entry.key}
-    while todo and len(out) < 4096:
-        module = todo.pop()
-        found = declarations(module.text)
-        for imported in found.imports if found is not None else ():
-            if not imported.startswith(("./", "../")):
-                continue
-            key = _file_key(module.key or None, imported)
-            if key in out:
-                continue
-            try:
-                r = read(imported, module.key or None)
-            except Exception as e:  # raised again at the import, when compiling
-                out[key] = e
-                continue
-            out[key] = r
-            if r.key not in seen:
-                seen.add(r.key)
-                todo.append(r)
+    open_: list[tuple[ResolvedModule, Iterator[str]]] = []
+    file: ResolvedModule | None = entry
+    while True:
+        if file is not None:
+            if (found := declarations(file.text)) is None:
+                break  # it doesn't parse
+            open_.append((file, (i for i in found.imports if i.startswith(("./", "../")))))
+            file = None
+        if not open_:
+            break
+        importer, imports = open_[-1]
+        if (imported := next(imports, None)) is None:
+            open_.pop()
+            continue
+        key = _file_key(importer.key or None, imported)
+        if key in out:
+            continue
+        try:
+            r = read(imported, importer.key or None)
+        except Exception as e:  # raised again at the import, when compiling
+            out[key] = e
+            break
+        out[key] = r
+        if r.key not in seen:
+            seen.add(r.key)
+            file = r
     return MappingProxyType(out)
 
 
@@ -340,11 +359,21 @@ class Resolver:
         return LookupError(message)
 
 
+def _size(sources: Sources) -> int:
+    """The bytes of all the texts of a build together (spec §13.3), those built into the library left out."""
+    files = {f.key: f.text for f in sources.files.values() if isinstance(f, ResolvedModule)}
+    packages = [*sources.packages, *(p for found in sources.found.values() for p in found if isinstance(p, Package))]
+    texts = [sources.entry.text, *files.values(), *(t for p in packages for t in (p.manifest, p.schema))]
+    return sum(len(t) if t.isascii() else len(t.encode("utf-8", "surrogatepass")) for t in texts)
+
+
 def _table(sources: Sources) -> dict[str, list[Package | Exception]]:
     """The packages of a compile by name, each name's copies (which must be one package): the official ones,
     then those given. A package given by its directory is used instead of those found in folders; one given as
     a value is not (packages.md §2). A copy of an official package must be byte for byte the built-in one, and
     the copies of any other name the same, whether the schema imports it or not (`duplicate-package`)."""
+    if _size(sources) > MAX_TOTAL_SIZE:
+        raise _error("too-many-files", str(total_too_large()))
     given: dict[str, list[Package]] = {}
     for p in sources.packages:
         given.setdefault(p.name, []).append(p)

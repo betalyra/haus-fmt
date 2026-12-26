@@ -80,12 +80,17 @@ struct Instructions {
         case "n":
             let literal = try text(t[1])
             return .number(try refusing { () throws(HausError) in try HausNumber(literal) })
-        case "s": return .string(try text(t[1]))
-        case "b": return .bytes(unhex(t[1]))
+        case "s":
+            let s = try text(t[1])
+            return try refusing { () throws(HausError) in try .string(s, limits: Limits()) }
+        case "b":
+            let data = unhex(t[1])
+            return try refusing { () throws(HausError) in try .bytes(data, limits: Limits()) }
         case "a":
             var items: [HausValue] = []
             for _ in 0..<(try count()) { items.append(try value()) }
-            return .array(items)
+            let built = items
+            return try refusing { () throws(HausError) in try .array(built) }
         case "r":
             var fields: [HausRecord.Field] = []
             for _ in 0..<(try count()) {
@@ -101,7 +106,8 @@ struct Instructions {
             var args: [HausValue] = []
             for _ in 0..<(try count()) { args.append(try value()) }
             let name = try text(t[1])
-            return .variant(try refusing { () throws(HausError) in try HausTag(name) }, args)
+            let built = args
+            return try refusing { () throws(HausError) in try .variant(HausTag(name), built) }
         default: throw .bad
         }
     }
@@ -142,9 +148,9 @@ func buildLine(_ line: String) -> String {
     }
     // A value deeper than the stack holds is released a level at a time.
     defer { v.release() }
-    let c = part { () throws(HausError) in hexOf(try canonical(v).utf8) }
+    let c = hexOf(canonical(v).utf8)
     #if canImport(CryptoKit)
-        let h = part { () throws(HausError) in try hash(v) }
+        let h = hash(v)
     #else
         let h = "-"
     #endif

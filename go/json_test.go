@@ -3,6 +3,7 @@ package haus
 import (
 	"bytes"
 	"errors"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -38,41 +39,30 @@ func TestJSONErrorsHavePositions(t *testing.T) {
 	}
 }
 
-func TestJSONLimitsCountTheValue(t *testing.T) {
-	lim := Limits{MaxStringLength: 3, MaxDepth: 2}
-	ok := []string{`"ééé"`, `"ééé"`, `{"abc": [1]}`, `[[]]`}
-	for _, j := range ok {
-		if _, err := ImportJSONWith([]byte(j), lim); err != nil {
-			t.Errorf("import %s: %v", j, err)
-		}
-	}
-	bad := map[string]ErrorCode{
-		`"abcd"`:      CodeStringTooLong,
-		`{"abcd": 1}`: CodeKeyTooLong,
-		`[[[]]]`:      CodeNestingTooDeep,
-		`"ééab"`:      CodeStringTooLong,
-	}
-	for j, code := range bad {
+// The text limit is that of the JSON text, and the depth limit that of the
+// haus value (spec §16, "Limits").
+func TestJSONLimits(t *testing.T) {
+	lim := Limits{MaxTextLength: 10, MaxDepth: 2}
+	for j, code := range map[string]ErrorCode{
+		`"éééééééé"`:           "",
+		`"ééééééééé"`:          CodeTextTooLong,
+		"\uFEFF" + `[[1,2,3]]`: "",
+		`  [[1]]    `:          CodeTextTooLong,
+		`[[[]]]`:               CodeNestingTooDeep,
+	} {
 		if _, err := ImportJSONWith([]byte(j), lim); errorCode(err) != code {
-			t.Errorf("import %s: got %v, want %s", j, err, code)
+			t.Errorf("import %s: got %v, want %q", j, err, code)
 		}
 	}
-	// Self-describing JSON counts the haus value: bytes as two characters a
-	// byte, a record payload as one level.
+	// A record payload is one level of self-describing JSON.
 	sd := map[string]ErrorCode{
-		`{"_haus":1,"_value":{"_bytes":"0b34"}}`:                                      "",
-		`{"_haus":1,"_value":{"_bytes":"0b3456"}}`:                                    CodeStringTooLong,
-		`{"_haus":1,"_value":"abc"}`:                                                  "",
-		`{"_haus":1,"_value":"abcde"}`:                                                CodeStringTooLong,
-		`{"_haus":1,"_value":{"_tag":"Abcde"}}`:                                       CodeTagTooLong,
 		`{"_haus":1,"_value":{"_tag":"A","_args":[{"_rec":{"a":[{"_num":"1"}]}}]}}`:   "",
 		`{"_haus":1,"_value":{"_tag":"A","_args":[{"_rec":{"a":[[{"_num":"1"}]]}}]}}`: CodeNestingTooDeep,
 		`{"_haus":1,"_value":{"_tag":"A","_args":[[{"_num":"1"}]]}}`:                  "",
 		`{"_haus":1,"_value":{"_tag":"A","_args":[[[{"_num":"1"}]]]}}`:                CodeNestingTooDeep,
 	}
 	for j, code := range sd {
-		_, err := FromHausJSONWith([]byte(j), Limits{MaxStringLength: 4, MaxDepth: 2})
-		if code == "" && err != nil || errorCode(err) != code {
+		if _, err := FromHausJSONWith([]byte(j), Limits{MaxTextLength: 80, MaxDepth: 2}); errorCode(err) != code {
 			t.Errorf("read %s: got %v, want %q", j, err, code)
 		}
 	}
@@ -132,15 +122,6 @@ func TestJSONLines(t *testing.T) {
 			t.Errorf("%q: got %v (line %d, path %q)", tt.text, err, e.Line, e.Path)
 		}
 	}
-	// JSON Lines has no value limit (spec §7): a line longer than
-	// MaxValueLength is read, and the value's own limits apply.
-	lim := JSONLinesOptions{Limits: Limits{MaxValueLength: 30}}
-	long := "{\"_haus\":1,\"_value\":\"abcdefghijklmnop\"}\n"
-	for v, err := range ReadHausJSONLines(strings.NewReader(long), lim) {
-		if err != nil || v != (String{"abcdefghijklmnop"}) {
-			t.Errorf("long line: %v %v", v, err)
-		}
-	}
 	for _, text := range []string{"1\n\n2\n", "1\n\uFEFF2\n", "1\r\n\r\n"} {
 		_, err := ImportJSONLines([]byte(text))
 		var e *Error
@@ -173,5 +154,51 @@ func TestFloatSpelling(t *testing.T) {
 	}
 	if f, ok := (Number{lit: "1e400"}).Float64(); ok {
 		t.Errorf("1e400: %v", f)
+	}
+}
+
+// TestJSONLinesTextLimit: each line has the text limit, without its line end
+// and the byte order mark at the start of the stream (spec §16, "Streams"),
+// however the input is cut.
+func TestJSONLinesTextLimit(t *testing.T) {
+	for _, c := range []struct {
+		text      string
+		n         int // values before the error
+		code      ErrorCode
+		line, col int
+	}{
+		{"123\n456\r\n789\r", 3, "", 0, 0},
+		{"\uFEFF123\n4\n", 2, "", 0, 0},
+		{"\uFEFF", 0, "", 0, 0},
+		{"1\n1234\n?", 1, CodeTextTooLong, 2, 1},
+		{"1\n123 \r\n", 1, CodeTextTooLong, 2, 1},
+		{"\uFEFF1234\n", 0, CodeTextTooLong, 1, 2},
+		{"1\n123\xff\n", 1, CodeInvalidUTF8, 2, 4},
+		{"1\n1234\xff\n", 1, CodeTextTooLong, 2, 1},
+		// Before a byte that isn't UTF-8, a carriage return is no line end.
+		{"1\n12\r\xff\n", 1, CodeInvalidUTF8, 2, 4},
+		{"1\n123\r\xff\n", 1, CodeTextTooLong, 2, 1},
+		{"\uFEFF123\xff\n", 0, CodeInvalidUTF8, 1, 5},
+		{"\uFEFF1234\xff\n", 0, CodeTextTooLong, 1, 2},
+	} {
+		for how, r := range map[string]io.Reader{"whole": strings.NewReader(c.text), "by byte": iotest.OneByteReader(strings.NewReader(c.text))} {
+			n := 0
+			var e *Error
+			for _, err := range ReadImportJSONLines(r, JSONLinesOptions{Limits: Limits{MaxTextLength: 3}}) {
+				if err != nil {
+					if !errors.As(err, &e) {
+						t.Fatalf("%q (%s): %v", c.text, how, err)
+					}
+					break
+				}
+				n++
+			}
+			if e == nil {
+				e = &Error{}
+			}
+			if n != c.n || e.Code != c.code || e.Line != c.line || e.Column != c.col {
+				t.Errorf("%q (%s): got %d values, then %q at %d:%d, want %d, then %q at %d:%d", c.text, how, n, e.Code, e.Line, e.Column, c.n, c.code, c.line, c.col)
+			}
+		}
 	}
 }

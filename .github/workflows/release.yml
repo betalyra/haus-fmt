@@ -3,12 +3,23 @@
 # bumps the versions and writes the changelogs. Merging that PR publishes every
 # package whose version isn't on npm yet and tags it (@haus-fmt/haus@0.2.0).
 #
+# Each job has only the rights for its part:
+#   build    tests and packs the tarballs; may only read
+#   version  opens the release PR; can't publish
+#   publish  uploads the tarballs; the only job npm accepts, and it runs no
+#            code of this repository and installs nothing
+#   tag      tags what was published; can't publish
+#
 # Trusted publishing: npm takes this workflow's OIDC token, so no npm token is
-# stored in GitHub, and adds provenance. Each package lists this repository and
-# this file, release.yml, as its trusted publisher (on npmjs.com, the package's
-# settings): renaming the file means setting that again for every package. A
-# new package is published once by hand first (`pnpm release` after
-# `npm login`), since npm sets a trusted publisher only for an existing one.
+# stored in GitHub, and adds provenance. Each package lists this repository,
+# this file, release.yml, and the environment npm as its trusted publisher (on
+# npmjs.com, the package's settings): renaming the file means setting that
+# again for every package. A new package is published once by hand first
+# (PUBLISHING.md), since npm sets a trusted publisher only for an existing one.
+#
+# Run by hand, it is a trial by default: the build job alone, with every
+# package packed, published already or not. Without "dry-run" it releases,
+# e.g. to finish a partial publish: published versions are skipped.
 name: Release
 
 on:
@@ -18,8 +29,15 @@ on:
       - "typescript/**"
       - "extensions/**"
       - ".github/workflows/release.yml"
-  # A re-run, e.g. to finish a partial publish: published versions are skipped.
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only test and pack: publish nothing, open no PR"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 concurrency:
   group: release
@@ -30,23 +48,24 @@ env:
   PNPM_VERSION: "12.4.1"
 
 jobs:
-  release:
+  build:
+    name: Test and pack
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      id-token: write
+    outputs:
+      # Whether changesets wait for a release PR.
+      changesets: ${{ steps.pending.outputs.changesets }}
+      # The tarballs, a line each: SHA256 FILE NAME VERSION. Empty: nothing to publish.
+      packages: ${{ steps.pack.outputs.packages }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v6
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: ${{ env.PNPM_VERSION }}
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
-          registry-url: "https://registry.npmjs.org"
           cache: pnpm
           cache-dependency-path: typescript/pnpm-lock.yaml
       - name: Install
@@ -55,17 +74,128 @@ jobs:
       - name: Test
         working-directory: typescript
         run: pnpm test
-      - name: Open the release PR, or publish
-        uses: changesets/action@v1
+      - name: Are changesets pending?
+        id: pending
+        working-directory: typescript/.changeset
+        run: |
+          pending=$(ls | grep '\.md$' | grep -vx README.md || true)
+          echo "${pending:-none}"
+          echo "changesets=$([ -n "$pending" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      # With changesets pending, the release PR comes first. The test step built the packages.
+      - name: Pack
+        id: pack
+        if: inputs.dry-run || steps.pending.outputs.changesets == 'false'
+        working-directory: typescript
+        run: |
+          node scripts/sync-versions.mts --check
+          node scripts/license.mts
+          node scripts/pack.mts "$RUNNER_TEMP/packages" ${{ inputs.dry-run && '--all' || '' }} > "$RUNNER_TEMP/packages.txt"
+          cat "$RUNNER_TEMP/packages.txt"
+          { echo "packages<<END"; cat "$RUNNER_TEMP/packages.txt"; echo "END"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.pack.outputs.packages != ''
+        with:
+          name: npm-packages
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
+
+  version:
+    name: Open the release PR
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.changesets == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The one checkout that keeps its credentials: the action pushes the PR's branch.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: typescript/pnpm-lock.yaml
+      - name: Install
+        working-directory: typescript
+        run: pnpm install --frozen-lockfile
+      # Without `publish`, the action only opens or updates the PR.
+      - uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
           cwd: typescript
           version: pnpm version-packages
-          publish: pnpm release
           title: "Release: npm"
           commit: "Release: npm"
           # GitHub makes the commit, signed, so it shows as verified.
           commitMode: github-api
-          # Tags only; a GitHub release per package would be noise.
-          createGithubReleases: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    name: Publish to npm
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.packages != ''
+    runs-on: ubuntu-latest
+    # npm accepts only this environment; its rules (main only, an approval) are in the repository's settings.
+    environment: npm
+    permissions:
+      id-token: write
+    env:
+      PACKAGES: ${{ needs.build.outputs.packages }}
+    steps:
+      # For its npm: trusted publishing needs 11.5.1 or later.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: npm-packages
+          path: packages
+      # The files are the ones the build job made, no others, and each is the package it is listed as.
+      - name: Check the tarballs
+        run: |
+          [ "$(ls packages | sort)" = "$(cut -d ' ' -f 2 <<< "$PACKAGES" | sort)" ] || { echo "not the files that were built:"; ls packages; exit 1; }
+          while read -r sha256 file name version; do
+            echo "$sha256  packages/$file" | sha256sum --check
+            packed=$(tar -xzOf "packages/$file" package/package.json | jq -r '"\(.name) \(.version)"')
+            [ "$packed" = "$name $version" ] || { echo "$file is $packed, not $name $version"; exit 1; }
+          done <<< "$PACKAGES"
+      - name: Publish
+        run: |
+          while read -r _ file name version; do
+            # A re-run of this job after some were published.
+            status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2f}/$version")
+            case "$status" in
+              200) echo "$name $version: on npm already" ;;
+              404) npm publish "./packages/$file" --provenance --access public --ignore-scripts < /dev/null ;;
+              *) echo "$name $version: npm answered $status"; exit 1 ;;
+            esac
+          done <<< "$PACKAGES"
+
+  # Also when publishing stopped halfway: what is on npm gets its tag.
+  tag:
+    name: Tag the versions
+    needs: [build, publish]
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'failure') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGES: ${{ needs.build.outputs.packages }}
+        run: |
+          while read -r _ _ name version; do
+            tag="$name@$version"
+            status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2f}/$version")
+            if [ "$status" != 200 ]; then echo "$tag: not on npm ($status), no tag"; continue; fi
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1 < /dev/null; then echo "$tag: tagged already"; continue; fi
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA" --jq .ref < /dev/null
+          done <<< "$PACKAGES"

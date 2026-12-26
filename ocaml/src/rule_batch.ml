@@ -12,10 +12,15 @@ let of_hex h =
   if not ok then None else Some (String.init (String.length h / 2) (fun i -> Char.chr (int_of_string ("0x" ^ String.sub h (2 * i) 2))))
 
 type loaded = {
-  file : Schema_ast.file;
-  rules : Rule_load.file_rules;
+  types : (string, unit) Ptbl.t;
+  rules : (string, Rule_load.tag Rule_eval.rule) Ptbl.t;
   strict : (Schema.checked, string) result Lazy.t;  (** the file's types as a schema binding compiles them, for `=` lines *)
 }
+
+let table l =
+  let t = Ptbl.create 16 in
+  List.iter (fun (k, v) -> Ptbl.replace t k v) l;
+  t
 
 (* A rules file read as a package's schema.haus, with the errors of core §14
    left out (Appendix A, "What a runner leaves out"). *)
@@ -27,17 +32,11 @@ let load (text : string) : (loaded, string) result =
       | exception Error.Haus_error e ->
           Error (if e.code = "rule-too-large" || e.code = "number-too-long" then e.code else "schema-syntax")
       | file -> (
-          let resolve _ = Ptbl.create 0 in
-          match Schema.check ~lenient:true ~id_prefix:"./schema" ~resolve file with
+          match Schema.rules_of_file file with
           | exception Error.Haus_error e -> Error e.code
-          | checked ->
-              let strict =
-                lazy
-                  (match Schema.check ~id_prefix:"./schema" ~resolve:Schema.no_resolver { file with imports = [] } with
-                  | c -> Ok c
-                  | exception Error.Haus_error e -> Error e.code)
-              in
-              Ok { file; rules = checked.rules; strict }))
+          | rules ->
+              let strict = lazy (match Schema.check { file with imports = [] } with c -> Ok c | exception Error.Haus_error e -> Error e.code) in
+              Ok { types = table (List.map (fun (d : Schema_ast.def) -> (d.name, ())) file.defs); rules = table rules; strict }))
 
 let not_a_type = hex "not a type of these rules"
 
@@ -53,16 +52,15 @@ let case (l : loaded) (line : string) : string =
       let kind, name =
         if String.length ty > 0 && (ty.[0] = '@' || ty.[0] = '=') then (ty.[0], String.sub ty 1 (String.length ty - 1)) else (' ', ty)
       in
-      let is_type = List.exists (fun (d : Schema_ast.def) -> d.name = name) l.file.defs in
       let answer = function None -> "ok" | Some m -> "no " ^ hex m in
-      if not is_type then "no " ^ not_a_type
+      if not (Ptbl.mem l.types name) then "no " ^ not_a_type
       else
         match kind with
-        | '@' -> ( match List.assoc_opt name l.rules with None -> "ok" | Some r -> answer (Rule_eval.check_tag r s))
+        | '@' -> ( match Ptbl.find_opt l.rules name with None -> "ok" | Some r -> answer (fst (Rule_eval.check_tag r s)))
         | ' ' -> (
-            match List.assoc_opt name l.rules with
+            match Ptbl.find_opt l.rules name with
             | None -> "ok"
-            | Some r -> answer (Rule_eval.check r (Decoded.Case (name, [ Decoded.Str s ], false))))
+            | Some r -> answer (fst (Rule_eval.check r (Decoded.Case (name, [ Decoded.Str s ], false)))))
         | _ -> (
             match Lazy.force l.strict with
             | Error code -> "err " ^ code

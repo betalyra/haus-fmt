@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import haus
@@ -40,43 +41,51 @@ def code(e: BaseException) -> str:
 # ── --build ──────────────────────────────────────────────────
 
 
-Make = Callable[[], haus.Value]
+def build(tokens: list[str]) -> haus.Value:
+    """The value the tokens describe, parts first; without recursion, as a tree may be deep."""
+    # The containers not yet full: how many parts each takes, its parts, and what makes it of them.
+    open_: list[tuple[int, list[haus.Value], Callable[[list[haus.Value]], haus.Value]]] = []
+    keys: list[str] = []
+    for token in tokens:
+        kind, *rest = token.split(":")
+        value: haus.Value | None = None
+        match kind:
+            case "k":
+                keys.append(text(rest[0]))
+                continue
+            case "n":
+                value = haus.Number(text(rest[0]))
+            case "s":
+                value = haus.String(text(rest[0]))
+            case "b":
+                value = haus.Bytes(bytes.fromhex(rest[0]))
+            case "a":
+                open_.append((int(rest[0]), [], haus.Array))
+            case "r":
+                open_.append((int(rest[0]), [], lambda fields: record(keys, fields)))
+            case "v":
+                open_.append((int(rest[1]), [], partial(haus.Variant, text(rest[0]))))
+            case _:
+                raise ValueError(f"bad token {token}")
+        if value is not None:
+            if not open_:
+                return value
+            open_[-1][1].append(value)
+        while len(open_[-1][1]) == open_[-1][0]:
+            _, parts, make = open_.pop()
+            value = make(parts)
+            if not open_:
+                return value
+            open_[-1][1].append(value)
+    raise ValueError("the tokens end inside a value")
 
 
-def build(tokens: list[str], at: int) -> tuple[Make, int]:
-    """The value the tokens start with at `at`, to be built, and where the tokens after it start."""
-    kind, *parts = tokens[at].split(":")
-    at += 1
-    if kind == "n":
-        literal = text(parts[0])
-        return (lambda: haus.Number(literal)), at
-    if kind == "s":
-        s = text(parts[0])
-        return (lambda: haus.String(s)), at
-    if kind == "b":
-        data = bytes.fromhex(parts[0])
-        return (lambda: haus.Bytes(data)), at
-    if kind == "a":
-        items: list[Make] = []
-        for _ in range(int(parts[0])):
-            item, at = build(tokens, at)
-            items.append(item)
-        return (lambda: haus.Array([f() for f in items])), at
-    if kind == "r":
-        fields: list[tuple[str, Make]] = []
-        for _ in range(int(parts[0])):
-            key = text(tokens[at].removeprefix("k:"))
-            value, at = build(tokens, at + 1)
-            fields.append((key, value))
-        return (lambda: haus.Record([(k, f()) for k, f in fields])), at
-    if kind == "v":
-        tag = text(parts[0])
-        args: list[Make] = []
-        for _ in range(int(parts[1])):
-            arg, at = build(tokens, at)
-            args.append(arg)
-        return (lambda: haus.Variant(tag, [f() for f in args])), at
-    raise ValueError(f"bad token {tokens[at - 1]}")
+def record(keys: list[str], fields: list[haus.Value]) -> haus.Value:
+    """The record of the last `len(fields)` keys, which it takes from `keys`."""
+    at = len(keys) - len(fields)
+    mine = keys[at:]
+    del keys[at:]
+    return haus.Record(list(zip(mine, fields, strict=True)))
 
 
 def attempt(f: Callable[[], str]) -> str:
@@ -87,9 +96,8 @@ def attempt(f: Callable[[], str]) -> str:
 
 
 def build_line(line: str) -> str:
-    make, _ = build(line.split(), 0)
     try:
-        v = make()
+        v = build(line.split())
     except haus.HausError as e:
         return "err " + code(e)
     canon = attempt(lambda: haus.canonical(v).encode("utf-8").hex())
@@ -175,7 +183,6 @@ def main() -> None:
             one = modes[mode]
         case _:
             sys.exit("usage: api_runner.py --build|--imports|--strings FILE")
-    sys.setrecursionlimit(20000)
     out = sys.stdout
     out.reconfigure(encoding="utf-8", newline="\n", errors="backslashreplace")  # type: ignore[union-attr]
     for line in Path(file).read_text("utf-8").splitlines():

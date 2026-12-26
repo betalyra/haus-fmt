@@ -79,10 +79,6 @@ const Builder = struct {
         return false;
     }
 
-    fn lineOf(b: *const Builder, at: usize) usize {
-        return std.mem.count(u8, b.text[0..at], "\n");
-    }
-
     const Gap = struct {
         trailing: std.ArrayList([]const u8) = .empty,
         rest: std.ArrayList(Item) = .empty,
@@ -169,7 +165,7 @@ const Builder = struct {
             // After the `}` of `Tag({ … })`, inside the parentheses.
             var after = try b.gap(close + 1, pc, true);
             if (after.trailing.items.len > 0) {
-                const same_line = n > 0 and b.lineOf(close) == b.lineOf(pos);
+                const same_line = n > 0 and !b.hasLineBreak(pos, close);
                 if (same_line) {
                     var t: std.ArrayList([]const u8) = .empty;
                     try t.appendSlice(b.arena, entries[n - 1].trailing);
@@ -236,8 +232,28 @@ const Builder = struct {
 
 /// Formats a document's text in a layout (spec §11): spellings as written,
 /// and in pretty its comments and blank lines.
-pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) Error![]u8 {
-    var doc = try root.parseDocument(gpa, text, .{ .limits = options.write.limits, .diagnostic = options.write.diagnostic });
+/// Its text is at most as long as the text limit of `options.write.limits`
+/// (`text-too-long`), for a stream (`options.stream`) each item's.
+pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) w.TextError![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    formatInto(gpa, &out, null, text, options) catch |e| return w.unsunk(e);
+    return out.toOwnedSlice(gpa);
+}
+
+/// `format` into `sink`, in pieces (spec §7.1).
+pub fn formatTo(gpa: Allocator, sink: *std.Io.Writer, text: []const u8, options: w.FormatOptions) w.FormatError!void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try formatInto(gpa, &out, sink, text, options);
+}
+
+fn formatInto(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, text: []const u8, options: w.FormatOptions) w.FormatError!void {
+    if (options.indent > w.max_indent) return error.Configuration;
+    var limits = options.write.limits;
+    // A stream's limit is each item's, which is checked as it is written.
+    if (options.stream) limits.max_text_length = std.math.maxInt(u64);
+    var doc = try root.parseDocument(gpa, text, .{ .limits = limits, .diagnostic = options.write.diagnostic });
     defer doc.deinit();
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
@@ -249,9 +265,40 @@ pub fn format(gpa: Allocator, text: []const u8, options: w.FormatOptions) Error!
         .comments = if (options.comments) doc.syntax.comments.items else &.{},
     };
     const top = try b.container(doc.values, null, 0, text.len, null);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var writer = w.Writer{ .gpa = gpa, .out = &out, .indent = options.indent, .width = options.width };
+    var writer = w.Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
     try writer.file(top, options.layout, options.stream);
-    return out.toOwnedSlice(gpa);
+    try writer.finish();
+}
+
+test "comments between the braces and the parentheses: their place, in linear time" {
+    const gpa = std.testing.allocator;
+    const out = try format(gpa, "[A({a:1}/*c*/),\n A({a:1,\n}/*d*/)]", .{});
+    defer gpa.free(out);
+    try std.testing.expectEqualStrings("[\n  A {\n    a: 1, /*c*/\n  },\n  A {\n    a: 1,\n    /*d*/\n  },\n]\n", out);
+    // As fast as the same comments inside the braces, whatever comes
+    // before. A build with optimisations only, so that it is quick.
+    if (@import("builtin").mode == .debug) return error.SkipZigTest;
+    var ratio: f64 = std.math.inf(f64);
+    for (0..3) |_| {
+        const outside = try timeOf("A({a:1}/**/),");
+        const inside = try timeOf("A({a:1/**/}),");
+        ratio = @min(ratio, outside / inside);
+        if (ratio < 6) return;
+    }
+    std.debug.print("{d:.1} times as slow\n", .{ratio});
+    return error.TestUnexpectedResult;
+}
+
+/// The seconds formatting an array of 1 MiB of `entry` takes.
+fn timeOf(comptime entry: []const u8) !f64 {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const text = try gpa.alloc(u8, 2 + (1 << 20) / entry.len * entry.len);
+    defer gpa.free(text);
+    text[0] = '[';
+    text[text.len - 1] = ']';
+    for (text[1 .. text.len - 1], 0..) |*c, i| c.* = entry[i % entry.len];
+    const start = std.Io.Clock.awake.now(io).nanoseconds;
+    gpa.free(try format(gpa, text, .{}));
+    return @as(f64, @floatFromInt(std.Io.Clock.awake.now(io).nanoseconds - start)) / std.time.ns_per_s;
 }

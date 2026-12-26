@@ -1,14 +1,14 @@
 (* The syntax tree of the rule language (rules.md §3): rules on types, and
    the character sets, named patterns and functions of a schema file. Every
    part keeps its place, a line and a column. Parentheses are kept, as they
-   count for nesting (§7.5), literals (§6.2) and the `len` bound (§9.2);
-   operator chains are lists, so that nothing recurses per operator (§7.7). *)
+   count for nesting (§7.6), literals (§6.2) and the `len` bound (§9.2);
+   operator chains are lists, so that nothing recurses per operator. *)
 
 type pos = int * int
 
-(* A number literal, without a sign: its digits (no `_`), and its value when
-   it fits 64 bits. *)
-type lit = { digits : string; value : int64 option }
+(* A number literal, without a sign: the digits of its whole part and of its
+   fraction, if it has one, without `_`. *)
+type lit = { digits : string; fraction : string option }
 
 let count_cap = 1 lsl 40
 
@@ -83,6 +83,22 @@ type top =
   | Fn of fndef * int
   | Pattern of patdef * int
   | Chars of charsdef * int
+
+(* ── texts (§4.1) ── *)
+
+(* A text that tools show as it is, a `by`, an `otherwise` or the advice of a
+   `@deprecated`: no control or bidirectional character, U+2028 or U+2029. *)
+let plain_text s =
+  let rec go i =
+    i >= String.length s
+    ||
+    let c = Utf8.decode s i in
+    (not (Utf8.is_control c || Utf8.is_bidi c || c = 0x2028 || c = 0x2029)) && go (i + Utf8.length_of_lead (Char.code s.[i]))
+  in
+  go 0
+
+let max_text = 512
+let long_text s = String.length s > max_text && Utf8.length s > max_text
 
 (* ── words and names (§3.1) ── *)
 

@@ -102,46 +102,94 @@ func (c funcCodec[T]) Encode(x any) (haus.Value, error) {
 	return c.encode(t)
 }
 
-// codecFor returns the codec for a named type without arguments, or nil: a
-// type of the schema's files, packages and standard modules, or of the
-// prelude
-// (a codec for prelude#Decimal applies to every Decimal, spec §13.4).
-func codecFor(codecs map[string]Codec, t *typ) Codec {
-	switch {
-	case len(codecs) == 0:
-		return nil
-	case t.kind == kRef && len(t.inst.args) == 0:
-		return codecs[t.inst.id]
-	case t.kind == kTime:
+// builtinCodec returns the codec for a type of std/time or of the prelude
+// without parameters, or nil (a codec for prelude#Decimal applies to every
+// Decimal, spec §13.4).
+func builtinCodec(codecs map[string]Codec, t *typ) Codec {
+	if t.kind == kTime {
 		return codecs["std/time#"+t.name]
 	}
-	if id, ok := preludeIDs[t.kind]; ok {
+	if id := preludeIDs[t.kind]; id != "" {
 		return codecs[id]
 	}
 	return nil
 }
 
 // preludeIDs are the ids of the prelude's types without parameters, by
-// kind: prelude#Decimal.
-var preludeIDs = func() map[kind]string {
-	m := map[kind]string{}
+// kind: prelude#Decimal; "" for other kinds.
+var preludeIDs = func() (ids [kParam + 1]string) {
 	for name, k := range builtins {
-		m[k] = "prelude#" + name
+		ids[k] = "prelude#" + name
 	}
-	return m
+	return ids
 }()
 
-func (w *walker) applyCodec(codec Codec, v haus.Value, changed bool) (haus.Value, bool, error) {
+// placeCodecs puts each codec on the instances of its type, and on every
+// instance the next one that its body leads to, so that a value goes only to
+// types that have one.
+func (l *loader) placeCodecs(codecs map[string]Codec) {
+	if len(codecs) == 0 {
+		return
+	}
+	for _, inst := range l.insts {
+		if len(inst.args) == 0 {
+			inst.codec = codecs[inst.id]
+		}
+	}
+	// Each instance once: a chain of names from its end.
+	done := make([]bool, len(l.insts))
+	for _, inst := range l.insts {
+		var way []*instance
+		for at := inst; !done[at.idx]; at = at.body.inst {
+			done[at.idx] = true
+			way = append(way, at)
+			if at == at.last {
+				break
+			}
+		}
+		for _, at := range slices.Backward(way) {
+			if at != at.last {
+				at.coded = at.body.inst.withCodec()
+			}
+		}
+	}
+}
+
+// withCodec is the instance, or the next one its body leads to, with a codec.
+func (inst *instance) withCodec() *instance {
+	if inst.codec != nil {
+		return inst
+	}
+	return inst.coded
+}
+
+// applyCodecs runs the codecs of t, whose resolved form is rt, on the
+// decoded value v: those of its names, and then that of the type they lead to.
+func (w *walker) applyCodecs(v haus.Value, rt, t *typ) error {
+	if t.kind == kRef {
+		for inst := t.inst.withCodec(); inst != nil; inst = inst.coded {
+			if err := w.applyCodec(inst.codec, v); err != nil {
+				return err
+			}
+		}
+	}
+	if codec := builtinCodec(w.codecs, rt); codec != nil {
+		return w.applyCodec(codec, v)
+	}
+	return nil
+}
+
+func (w *walker) applyCodec(codec Codec, v haus.Value) error {
 	if w.writing {
-		return nil, false, errTwoPasses
+		return errTwoPasses
 	}
 	if _, err := codec.Decode(v); err != nil {
 		if w.encoding { // spec §13.4, codecs.rules.encode-rejected
-			return nil, false, w.fail(haus.CodeCannotEncode, "%s rejects the value: %s", codec.TypeID(), messageOf(err))
+			return w.fail(haus.CodeCannotEncode, "%s rejects the value: %s", codec.TypeID(), messageOf(err))
 		}
-		return nil, false, codecRejected(codec, err, pathString(w.path))
+		return codecRejected(codec, err, pathString(w.path))
 	}
-	return v, changed, nil
+	return nil
 }
 
 // codecRejected is the error for a value the application's codec rejected
@@ -239,7 +287,7 @@ func hostID(t Type) string {
 		if body.kind == kTime {
 			return "std/time#" + body.name
 		}
-		if id, ok := preludeIDs[body.kind]; ok {
+		if id := preludeIDs[body.kind]; id != "" {
 			return id
 		}
 	}
@@ -268,15 +316,21 @@ var InstantTime = NewCodec("std/time#Instant",
 // API key: printed, formatted, logged or converted to JSON it shows
 // <redacted>, and [Secret.Reveal] gives it out. It is the host type of
 // Secret a for typed decoding (a codec's host type, a struct's field); the
-// data is the same as for a.
+// data is the same as for a. In an unexported field of another struct, which
+// fmt prints without calling its methods, it shows as an address. Two secrets
+// are equal (==, [reflect.DeepEqual]) only if one is a copy of the other.
 type Secret[T any] struct {
-	// A pointer, which fmt shows as an address where it can't call Format
-	// (a secret inside a struct's unexported fields).
-	hidden *T
+	// Where fmt can't call Format (in a struct's unexported fields), it shows
+	// a function as its address for every verb. A pointer to the value alone
+	// it follows for a verb pointers don't have, such as %s.
+	hidden *func() T
 }
 
 // NewSecret wraps a value.
-func NewSecret[T any](v T) Secret[T] { return Secret[T]{&v} }
+func NewSecret[T any](v T) Secret[T] {
+	hidden := func() T { return v }
+	return Secret[T]{&hidden}
+}
 
 // Reveal returns the value; the zero value of T for the zero Secret.
 func (s Secret[T]) Reveal() T {
@@ -284,7 +338,7 @@ func (s Secret[T]) Reveal() T {
 		var zero T
 		return zero
 	}
-	return *s.hidden
+	return (*s.hidden)()
 }
 
 const redacted = "<redacted>"
@@ -335,7 +389,7 @@ func (l *loader) checkCodecs(codecs []Codec, ids map[string]bool) (map[string]Co
 				cannot[id] = fmt.Sprintf("%s takes type parameters: a codec is for a named type without parameters", def.name)
 				continue
 			}
-			inst := l.instances[l.byKey[templateKey(u, d, nil)]]
+			inst := l.template(u, d)
 			if inst.stream {
 				item := "its items' type"
 				if inst.body != nil && inst.body.kind == kRef {

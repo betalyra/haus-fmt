@@ -62,6 +62,8 @@ pub struct Pieces<R> {
     /// None once the input is finished, or after an error.
     reader: Option<Reader>,
     ready: VecDeque<Piece>,
+    /// The error the stream ended with, given after the values before it.
+    failed: Option<haus::Error>,
     chunk: Vec<u8>,
     /// The bytes of the current value so far.
     pending: Vec<u8>,
@@ -79,6 +81,7 @@ impl<R: Read> Pieces<R> {
             input,
             reader: Some(Reader::new(options)),
             ready: VecDeque::new(),
+            failed: None,
             chunk: vec![0; 64 * 1024],
             pending: Vec::new(),
             offset: 0,
@@ -161,9 +164,9 @@ impl<R: Read> Iterator for Pieces<R> {
     fn next(&mut self) -> Option<Self::Item> {
         if let Err(e) = self.fill() {
             self.reader = None;
-            return Some(Err(e));
+            self.failed = Some(e);
         }
-        self.ready.pop_front().map(Ok)
+        self.ready.pop_front().map(Ok).or_else(|| self.failed.take().map(Err))
     }
 }
 

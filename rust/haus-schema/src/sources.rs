@@ -25,7 +25,7 @@ use crate::files::{self, FileCache, Kind};
 use crate::locator::Explicit;
 use crate::packages::{Manifest, SCHEMA};
 use crate::resolve::{Options, Schema};
-use crate::{Error, Result, quote, shown, syntax};
+use crate::{Error, Result, quote, quote_module, shown, syntax};
 use haus::ErrorCode as Code;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -73,11 +73,16 @@ impl Package {
     /// `file-too-large`), the `version` of a `package.json` beside them
     /// (`package-version`, read leniently).
     pub fn read(dir: impl AsRef<Path>) -> Result<Package> {
-        let dir = dir.as_ref();
-        let real = dir.canonicalize().map_err(|e| Error::at(dir, Code::ImportNotFound, e))?;
-        let mut cache = FileCache::new();
+        Package::read_through(dir.as_ref(), &mut FileCache::new())
+    }
+
+    /// [`Package::read`], its files read through `cache`.
+    pub(crate) fn read_through(dir: &Path, cache: &mut FileCache) -> Result<Package> {
+        let real = dir.canonicalize().map_err(|e| Error::at(&files::given(dir), Code::ImportNotFound, e))?;
+        let shown_dir = files::shown_given(&real);
+        cache.set_package(&real);
         let (manifest, manifest_text) = cache.manifest(&real)?;
-        if let Some(version) = crate::locator::explicit_version(&real, &mut cache)
+        if let Some(version) = crate::locator::explicit_version(&real, cache)?
             && version != manifest.version
         {
             let reason = format!(
@@ -85,15 +90,15 @@ impl Package {
                 quote(&manifest.name),
                 quote(&manifest.version),
                 quote(&version),
-                shown(dir)
+                shown_dir
             );
             return Err(Error::new(Code::PackageVersion, reason));
         }
         let path = real.join(SCHEMA);
         let schema = cache.schema(&path, Kind::PackageSchema, || {
-            format!("{} has no {SCHEMA} next to its manifest ({})", quote(&manifest.name), shown(dir))
+            format!("{} has no {SCHEMA} next to its manifest ({shown_dir})", quote(&manifest.name))
         })?;
-        let text = PackageText { manifest: manifest_text, schema };
+        let text = PackageText { manifest: manifest_text, schema: schema.to_string() };
         Ok(Package { manifest, text: Arc::new(text), dir: Some(real) })
     }
 
@@ -118,6 +123,14 @@ impl Package {
         self.dir.clone().unwrap_or_else(|| PathBuf::from(format!("<{}>", self.manifest.name)))
     }
 
+    /// [`Package::place`], for a message.
+    pub(crate) fn shown_place(&self) -> String {
+        match &self.dir {
+            Some(dir) => files::shown_given(dir),
+            None => shown(&self.place()),
+        }
+    }
+
     /// Whether two packages are copies of one: the same manifest and schema
     /// texts, byte for byte (core §13.3).
     pub(crate) fn same_as(&self, other: &Package) -> bool {
@@ -129,13 +142,13 @@ impl Package {
 /// subdirectories that have a `package.haus`, each read as
 /// [`Package::read`] reads it. One that can't be read, or whose
 /// `package.json` gives another version, is left out, and named (by the
-/// folder's last name and its own, `schemas/broken`) with why.
+/// folder's last name and its own, `schemas/broken`) with why. More than a
+/// build may read together is `too-many-files`.
 pub fn read_folder(folder: impl AsRef<Path>) -> Result<Folder> {
-    let (packages, skipped) = Explicit::new().folder(folder)?.read_values();
-    Ok(Folder { packages, skipped })
+    Explicit::new().folder(folder)?.read_values()
 }
 
-/// The packages of a folder ([`read_folder`]).
+/// Packages read as values ([`read_folder`], [`Explicit::read_values`]).
 #[derive(Debug, Clone)]
 pub struct Folder {
     /// The packages read.
@@ -220,28 +233,26 @@ impl Sources {
         // A package's schema.haus as the entry file is that package, its manifest read and checked: it imports no files.
         let entry_package =
             files::package_of(&entry, &mut cache).map_err(|e| e.in_file(&files::relative(&root, &entry)))?;
-        let mut files = BTreeMap::from([(entry.clone(), text)]);
+        let mut files = BTreeMap::from([(entry.clone(), text.to_string())]);
         let mut todo = if entry_package.is_some() { vec![] } else { vec![entry.clone()] };
         while let Some(from) = todo.pop() {
             let text = files[&from].clone();
-            let shown_from = cache.shown(&from);
-            let file = syntax::parse_with_imported_spreads(&text)
-                .map_err(|e| Error::from(e).in_file(Path::new(&shown_from)))?;
+            let place = files::relative(&root, &from);
+            let file = syntax::parse(&text).map_err(|e| Error::from(e).in_file(&place))?;
             for import in file.imports.iter().filter(|i| i.module.starts_with("./") || i.module.starts_with("../")) {
                 let at = |e: Error| {
-                    let reason = format!("can't import {}: {}", quote(&import.module), e.reason());
+                    let reason = format!("can't import {}: {}", quote_module(&import.module), e.reason());
                     let code = e.code().unwrap_or(Code::ImportNotFound);
-                    Error::from(syntax::error(&text, import.pos, code, reason)).in_file(Path::new(&shown_from))
+                    Error::from(syntax::error(&text, import.pos, code, reason)).in_file(&place)
                 };
+                // One file more than the limit is not opened.
+                cache.set_files(files.len());
                 let source = files::file(&import.module, Some(&from), None, &mut cache).map_err(at)?;
-                if files.len() >= crate::resolve::MAX_FILES {
-                    let reason = format!("more than {} schema files are imported", crate::resolve::MAX_FILES);
-                    return Err(Error::new(Code::TooManyFiles, reason));
+                if files.contains_key(&source.path) {
+                    continue;
                 }
-                if let std::collections::btree_map::Entry::Vacant(entry) = files.entry(source.path) {
-                    todo.push(entry.key().clone());
-                    entry.insert(source.text);
-                }
+                todo.push(source.path.clone());
+                files.insert(source.path, source.text.to_string());
             }
         }
         Ok(Sources { entry, root, files, packages: Explicit::new(), entry_package })
@@ -272,7 +283,7 @@ impl Sources {
     /// The text of the file a relative import `module` of the file at `from`
     /// names, compiled without reading files: resolved on the paths, inside
     /// the root (`import-outside-root`), or `import-not-found`.
-    pub(crate) fn file(&self, module: &str, from: &Path) -> Result<(PathBuf, String)> {
+    pub(crate) fn file(&self, module: &str, from: &Path) -> Result<(PathBuf, &str)> {
         let dir = from.parent().unwrap_or(&self.root);
         let path = normal(dir, &format!("{module}{}", files::EXTENSION))
             .filter(|p| p.starts_with(&self.root))
@@ -281,7 +292,7 @@ impl Sources {
                 Error::new(Code::ImportOutsideRoot, reason)
             })?;
         match self.files.get(&path) {
-            Some(text) => Ok((path, text.clone())),
+            Some(text) => Ok((path, text)),
             None => Err(Error::new(
                 Code::ImportNotFound,
                 format!("file not found: {}", shown(&files::relative(&self.root, &path))),

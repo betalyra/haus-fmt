@@ -228,7 +228,7 @@ class ManifestTest {
     Schema s = Schema.parse("import std/uuid (Uuid)\ntype Id = Uuid");
     assertEquals("std/uuid#Uuid", s.imported().get(0).id());
     Value nil = Haus.parse("Uuid(\"00000000-0000-0000-0000-000000000000\")");
-    assertEquals(nil, s.decode("Id", nil));
+    assertEquals(nil, s.decode("Id", nil).value());
     HausException r = fails("rule-rejected", () -> s.decode("Id", Haus.parse("Uuid(\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\")")));
     assertEquals("std/uuid#Uuid", r.type());
     assertEquals("$", r.path());
@@ -247,9 +247,83 @@ class ManifestTest {
     write(temp.resolve("app/b.schema.haus"), "type B = ???");
     write(temp.resolve("vendor/common/schema.haus"), "???");
     Value v = Haus.parse("{ b: 1, home: { city: \"Lisbon\" } }");
-    assertEquals(v, Schema.compile(sources).decode("A", v));
+    assertEquals(v, Schema.compile(sources).decode("A", v).value());
     fails("import-not-found", () -> HausPackage.read(temp.resolve("missing")));
     fails("import-not-found", () -> Sources.read(temp.resolve("missing.schema.haus")));
+  }
+
+  /**
+   * Spec §13.3, packages.files.read-once, within a call that reads: files changed between the uses
+   * of what it read change nothing, and a directory reached by several names is read once.
+   */
+  @Test
+  void aCallReadsEachFileOnce() throws IOException {
+    // The entry file and the files imports reach, each imported again after it changed.
+    Path a = temp.resolve("app/a.schema.haus");
+    write(a, "type A = Int");
+    write(temp.resolve("app/b.schema.haus"), "type B = Int");
+    SchemaFiles files = new SchemaFiles();
+    String entry = files.rootSource(a.toString())[0];
+    assertEquals("type B = Int", files.openRelative("./b", entry).text);
+    write(a, "type A = String");
+    write(temp.resolve("app/b.schema.haus"), "type B = String");
+    assertEquals("type A = Int", files.openRelative("./a", entry).text);
+    assertEquals("type B = Int", files.openRelative("./b", entry).text);
+
+    // A folder with a package, a link to it, and a link to one elsewhere: two directories, two reads.
+    pkg(temp.resolve("schemas/a"), "@acme/a", "1.0.0", "type A = Int");
+    pkg(temp.resolve("vendor/v"), "@acme/v", "1.0.0", "type V = Int");
+    write(temp.resolve("vendor/bad/package.haus"), "{ name: \"bad\" }");
+    for (String[] link : new String[][] {{"b", "../schemas/a"}, {"c", "../vendor/v"}, {"d", "../vendor/v"},
+        {"e", "../vendor/bad"}, {"f", "../vendor/bad"}}) {
+      Files.createSymbolicLink(temp.resolve("schemas").resolve(link[0]), Path.of(link[1]));
+    }
+    List<HausPackage> folder = HausPackage.readFolder(temp.resolve("schemas"));
+    assertEquals(List.of("@acme/a", "@acme/a", "@acme/v", "@acme/v", "", ""), folder.stream().map(HausPackage::name).toList());
+    // Each read makes an object of its own, so the same one is one read.
+    assertSame(folder.get(0).schema, folder.get(1).schema);
+    assertSame(folder.get(0).found, folder.get(1).found);
+    assertSame(folder.get(2).schema, folder.get(3).schema);
+    assertSame(folder.get(4).skipped, folder.get(5).skipped);
+    assertEquals("schemas/f", folder.get(5).label.replace('\\', '/'), "named as the folder has it");
+    Schema.compile(Sources.of("import @acme/a (A)\nimport @acme/v (V)\ntype R = { a: A, v: V }").withPackages(folder));
+  }
+
+  /**
+   * Reading is a step of its own, so a program that reads a package twice has two values. When its
+   * files changed in between, a compile given both uses one of them whole or fails: it never takes
+   * the manifest of one and the schema of the other, and it reads neither again.
+   */
+  @Test
+  void aCompileNeverMixesTwoReadsOfAPackage() throws IOException {
+    Path dir = temp.resolve("schemas/common");
+    String before = "type Address = { city: String }";
+    String after = "type Address = { city: Int }";
+    String app = "import @acme/common (Address)\ntype A = Address";
+    Value old = Haus.parse("{ city: \"Lisbon\" }");
+
+    pkg(dir, "@acme/common", "1.0.0", before);
+    HausPackage first = HausPackage.read(dir);
+    List<HausPackage> firstFolder = HausPackage.readFolder(temp.resolve("schemas"));
+    Files.createDirectories(temp.resolve("links"));
+    Files.createSymbolicLink(temp.resolve("links/x"), Path.of("../schemas/common"));
+    Sources entry = Sources.read(dir.resolve("schema.haus"));
+    // Unchanged, all of them are one package.
+    Schema.compile(entry.withPackage(first).withPackages(firstFolder).withPackages(HausPackage.readFolder(temp.resolve("links"))));
+
+    pkg(dir, "@acme/common", "1.1.0", after);
+    HausPackage second = HausPackage.read(dir);
+    // The directory's comes before a folder's, whichever was read first.
+    for (List<HausPackage> folder : List.of(HausPackage.readFolder(temp.resolve("schemas")), HausPackage.readFolder(temp.resolve("links")))) {
+      Schema s = Schema.compile(Sources.of(app).withPackages(folder).withPackage(first));
+      assertEquals(List.of("@acme/common@1.0.0"), names(s));
+      assertEquals(old, s.decode("A", old).value());
+      assertEquals(old, Schema.compile(entry.withPackages(folder)).decode("Address", old).value());
+    }
+    assertEquals(List.of("@acme/common@1.1.0"), names(Schema.compile(Sources.of(app).withPackages(firstFolder).withPackage(second))));
+    // Two reads that count alike are two packages.
+    fails("duplicate-package", () -> Schema.compile(Sources.of(app).withPackage(first, second)));
+    fails("duplicate-package", () -> Schema.compile(entry.withPackage(second)));
   }
 
   @Test
@@ -364,18 +438,21 @@ class ManifestTest {
   }
 
   /**
-   * Spec §13.3, packages.files.walk-by-handle: where the platform opens a directory in another
-   * (Linux, macOS), relative imports are walked by handle; a link on the path is never followed.
+   * Spec §13.3, packages.files.walk-by-handle: a link on the path of a relative import is never
+   * followed, whether the platform opens a directory in another, as Linux does and macOS on a
+   * recent JDK, or each name is checked by its path, as on Windows and on macOS with JDK 17.
    */
   @Test
   void relativeImportsAreWalkedByHandle() throws IOException {
     boolean windows = System.getProperty("os.name", "").startsWith("Windows");
-    try (java.nio.file.DirectoryStream<Path> d = Files.newDirectoryStream(temp)) {
-      assertEquals(!windows, d instanceof java.nio.file.SecureDirectoryStream, "SecureDirectoryStream");
+    if (System.getProperty("os.name", "").equals("Linux")) {
+      try (java.nio.file.DirectoryStream<Path> d = Files.newDirectoryStream(temp)) {
+        assertTrue(d instanceof java.nio.file.SecureDirectoryStream, "SecureDirectoryStream");
+      }
     }
     write(temp.resolve("app/main.schema.haus"), "import ./sub/deep/x (X)\ntype R = X");
     write(temp.resolve("app/sub/deep/x.schema.haus"), "type X = Int");
-    assertEquals(Haus.parse("1"), Schema.load(temp.resolve("app/main.schema.haus")).decode("R", Haus.parse("1")));
+    assertEquals(Haus.parse("1"), Schema.load(temp.resolve("app/main.schema.haus")).decode("R", Haus.parse("1")).value());
     if (!windows) {
       write(temp.resolve("outside/deep/x.schema.haus"), "type X = String");
       Files.move(temp.resolve("app/sub"), temp.resolve("app/old"));

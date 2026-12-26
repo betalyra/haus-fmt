@@ -19,6 +19,8 @@ pub enum Code {
     Invalid,
     /// `rule-too-large`
     TooLarge,
+    /// `schema-too-large`
+    SchemaTooLarge,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +50,7 @@ impl Rules {
             let code = match code {
                 ErrorCode::RuleInvalid => Code::Invalid,
                 ErrorCode::RuleTooLarge => Code::TooLarge,
+                ErrorCode::SchemaTooLarge => Code::SchemaTooLarge,
                 _ => Code::Syntax,
             };
             Error { code, message }

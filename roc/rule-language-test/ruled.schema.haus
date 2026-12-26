@@ -37,6 +37,30 @@ type Item = closed < Item String Pos | Gift >
   ok  Item("AB-7", Pos(1))
   bad Item("AB-8", Pos(1))
 
+// A rule on a value that holds a secret.
+type Login = closed < Login String (Secret String) >
+  by "test"
+  where Login(user, _): len(user) <= 8 otherwise "a long user name"
+  ok  Login("ada", "hunter2")
+  bad Login("ada.lovelace", "hunter2")
+
+// A rule that measures an array and a map, and reads inside its last argument.
+type Part = closed < Part String Pos >
+type Crate = closed < Crate (Array Item) (Map Pos) Part >
+  by "test"
+  where Crate(items, names, Part(s, Pos(n))):
+    len(items) <= len(names) otherwise "an item without a name",
+    s != "AB-1" or n > 1 otherwise "too few"
+  ok  Crate([], {}, Part("AB-1", Pos(2)))
+  bad Crate([], {}, Part("AB-1", Pos(1)))
+
+// A type with a rule inside itself.
+type Tree = closed < Tree Int32 (Array Tree) >
+  by "test"
+  where Tree(n, below): n >= len(below) otherwise "too many"
+  ok  Tree(1, [Tree(0, [])])
+  bad Tree(0, [Tree(0, [])])
+
 type Count = Pos
 
 type Order = {
@@ -45,3 +69,11 @@ type Order = {
   total: Count,
   pin?: Secret Pos,
 }
+
+// A type with a rule behind an alias, in an array, in a generic type and as a map's value.
+type SameCode = Code
+type Codes = Array Code
+type Held a = { item: a }
+type HeldCode = Held Code
+type CodeByName = Map Code
+type CodeRow = { code: Code, same?: SameCode, all: Codes, held: HeldCode, by: CodeByName, any: < > }

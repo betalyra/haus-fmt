@@ -9,20 +9,26 @@
 //! the data uses (spec §14). Messages follow the TypeScript checker
 //! (typescript/packages/haus/src/check.ts).
 //!
-//! Decoding is linear in the input whatever the schema (spec §9.8): a
-//! variant's case is one lookup, the nesting depth is limited, and the work
-//! is limited to 16 steps per value of the input. A problem inside a
-//! `Secret` is reported as one error at the secret, with its type and never
-//! its value, a key or a tag of it.
+//! Decoding is linear in the input whatever the schema (spec §15, "The cost
+//! of decoding"): a named type is one step from what it stands for, a
+//! variant's case and a record's field are one look-up, and nothing is done
+//! for the fields a type lists that a value doesn't have, before an error
+//! names one. The steps are counted, a rule's included, and one that takes
+//! more than any schema can need ends with `step-budget` (§9.8). A problem
+//! inside a `Secret` is reported as one error at the secret, with its type
+//! and never its value, a key or a tag of it.
 
-use crate::decoded::{Decoded, hide};
-use crate::locate::{Lines, Node, locate};
+use crate::decoded::{Decoded, Hidden, hide};
+use crate::locate::{Node, locate, positions};
 use crate::resolve::{Schema, TypeRule, tags};
-use crate::types::{Builtin, Case, Deprecation, Payload, Record, Type, Variant};
+use crate::secrets::Visible;
+use crate::types::{Builtin, Case, Deprecation, InstanceId, Payload, Record, Type, TypeId, Variant};
+use haus::meter::{Input, characters};
 use haus::stream::{Options as StreamOptions, Reader};
 use haus::{Encode, EncodeError, Encoder, ErrorCode as Code, Limits, Number, SyntaxError, Tag, Value};
-use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::ops::Range;
+use std::sync::Arc;
 use std::{fmt, iter};
 
 /// At most this many errors are reported for one check, a stream's every
@@ -34,7 +40,9 @@ pub const MAX_ERRORS: usize = 200;
 /// schema.check.hints-cap): the others are counted
 /// ([`CheckReport::hints_left_out`]), not reported, and never stop the check.
 pub const MAX_HINTS: usize = 200;
-const STEPS_PER_VALUE: usize = 16;
+/// "Did you mean" compares a name with at most this many (spec §9, item 2):
+/// where the type lists more, nothing is suggested.
+const MAX_SUGGESTIONS: usize = 100;
 
 /// How to check ([`Schema::check_report`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -100,8 +108,9 @@ impl fmt::Display for Severity {
 /// One step into a value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Segment {
-    /// A record field or map key: `.price`, `["pt-BR"]`.
-    Field(String),
+    /// A record field or map key: `.price`, `["pt-BR"]`. The key is whole,
+    /// and shared by the issues of one check.
+    Field(Arc<str>),
     /// An array item, a payload value, or a value of a stream: `[2]`.
     Index(usize),
 }
@@ -122,12 +131,16 @@ pub struct Issue {
     pub code: Code,
     /// The message, without the place.
     pub message: String,
-    /// Where in the value: field names and indexes, outermost first.
+    /// Where in the value: field names, whole, and indexes, outermost first.
     pub path: Vec<Segment>,
     /// Byte offsets in the data text, end exclusive, when checked from text.
     pub span: Option<Range<usize>>,
     /// Where `span` starts.
     pub position: Option<Position>,
+    visible: Visible,
+    /// Whether it is the error that ended a decode or an encode, not one of
+    /// the issues of a check.
+    ends: bool,
     /// What few issues have (boxed: errors are returned by value, and stay
     /// small this way).
     more: Option<Box<More>>,
@@ -143,12 +156,22 @@ enum More {
     Syntax(SyntaxError),
     /// The rule that rejected the value (`rule-rejected`, rules.md §9.5):
     /// the type's id.
-    Rule { type_id: String },
+    Rule { type_id: Arc<str> },
 }
 
 impl Issue {
     fn new(severity: Severity, code: Code, message: String, path: Vec<Segment>) -> Issue {
-        Issue { severity, code, message, path, span: None, position: None, more: None }
+        Issue {
+            severity,
+            code,
+            message,
+            path,
+            span: None,
+            position: None,
+            visible: Visible::Nothing,
+            ends: false,
+            more: None,
+        }
     }
 
     fn with_syntax(self, e: SyntaxError) -> Issue {
@@ -179,6 +202,11 @@ impl Issue {
         }
     }
 
+    /// What may be shown of the line the issue is on.
+    pub fn visible(&self) -> Visible {
+        self.visible
+    }
+
     /// A concrete fix: the one for this case (`Point takes 2 arguments …`),
     /// or the catalogue's for the code (spec §17).
     pub fn hint(&self) -> &str {
@@ -194,13 +222,16 @@ impl Issue {
     }
 
     /// The JSON form of spec §17: `{ code, message, line?, column?, path, hint, type?, docs }`.
+    /// The keys in `path` are whole in the error of a decode or an encode,
+    /// and cut in an issue of a check, of which there can be many (spec §14).
     pub fn to_json(&self) -> String {
+        let path = if self.ends { self.whole_path_string() } else { self.path_string() };
         let rejection = self.rejection();
         haus::ErrorJson {
             code: self.code,
             message: &self.message,
             position: self.position.map(|p| (p.line, p.column)),
-            path: Some(&self.path_string()),
+            path: Some(&path),
             expected: None,
             found: None,
             hint: self.hint(),
@@ -210,48 +241,25 @@ impl Issue {
     }
 
     /// The path as `$.items[2].price` (spec §15): a key that isn't an
-    /// identifier as a canonical haus string (spec §12), `$.m["pt-BR"]`.
+    /// identifier as a canonical haus string (spec §12), `$.m["pt-BR"]`, and
+    /// one longer than 40 characters as shown cut, marked with `…` (§9, item
+    /// 2). [`Issue::path`] has the keys whole.
     pub fn path_string(&self) -> String {
-        let mut out = String::from("$");
-        for s in &self.path {
-            match s {
-                Segment::Index(i) => out.push_str(&format!("[{i}]")),
-                Segment::Field(k) if is_word(k) => out.push_str(&format!(".{k}")),
-                Segment::Field(k) => out.push_str(&haus::Segment::Field(k.clone()).to_string()),
-            }
-        }
-        out
+        self.path_with(haus::path_step)
     }
-}
 
-impl Issue {
-    /// The place in the value as a tool shows it to a person or writes it
-    /// out (spec §14, "Showing issues", schema.check.shown-paths): each key
-    /// escaped and at most 40 characters as shown, a cut marked with `…`
-    /// (`$.kkkk…[0]`). [`Issue::path`] itself is whole.
-    pub fn shown_path(&self) -> String {
-        let mut out = String::from("$");
-        for s in &self.path {
-            match s {
-                Segment::Index(i) => {
-                    out.push('[');
-                    out.push_str(&i.to_string());
-                    out.push(']');
-                }
-                Segment::Field(k) if is_word(k) => {
-                    out.push('.');
-                    out.push_str(&crate::quote(k));
-                }
-                Segment::Field(k) => {
-                    // 41 characters decide what 40 show: the rest of a long key isn't looked at.
-                    let head: String = k.chars().take(41).collect();
-                    out.push_str("[\"");
-                    out.push_str(&crate::quote(&head.replace('\\', "\\\\").replace('"', "\\\"")));
-                    out.push_str("\"]");
-                }
+    /// The path with its keys whole, however long, for programs.
+    pub fn whole_path_string(&self) -> String {
+        self.path_with(haus::whole_path_step)
+    }
+
+    fn path_with(&self, step: fn(&str) -> String) -> String {
+        self.path.iter().fold("$".to_owned(), |out, s| {
+            out + &match s {
+                Segment::Index(i) => format!("[{i}]"),
+                Segment::Field(k) => step(k),
             }
-        }
-        out
+        })
     }
 }
 
@@ -280,27 +288,38 @@ impl Schema {
     /// that raw values of an `Any` or an unknown tag are checked against).
     pub fn decode_with(&self, name: &str, value: &Value, limits: &Limits) -> Result<Decoded, Issue> {
         let item = self.root(name).map_err(Issue::error)?;
-        self.decode_type(&item.body, value, limits)
+        self.decode_type(item.body, value, limits)
     }
 
     /// Decode `value` with any type of this schema (such as the body of an
     /// instance of a generic type).
-    pub fn decode_type(&self, ty: &Type, value: &Value, limits: &Limits) -> Result<Decoded, Issue> {
-        let mut w = Walker::new(self, *limits, Mode::Decode, None);
-        w.budget(std::slice::from_ref(value)).map_err(Issue::error)?;
+    pub fn decode_type(&self, ty: TypeId, value: &Value, limits: &Limits) -> Result<Decoded, Issue> {
+        self.decoded(ty, value, limits, Mode::Decode)
+    }
+
+    fn decoded(&self, ty: TypeId, value: &Value, limits: &Limits, mode: Mode) -> Result<Decoded, Issue> {
+        let mut w = Walker::new(self, ty, *limits, mode, None);
+        w.start(value).map_err(Issue::error)?;
         match w.value(value, ty, None) {
-            Some(out) if w.issues.is_empty() => Ok(hide(out, &w.secrets)),
-            _ => Err(w
-                .issues
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| Issue::error((Code::TypeMismatch, "not a valid value".into())))),
+            Some(out) if w.issues.is_empty() => Ok(hide(out.value, out.hidden)),
+            _ => {
+                let first = w.issues.into_iter().next();
+                let first = first.unwrap_or_else(|| Issue::error((Code::TypeMismatch, "not a valid value".into())));
+                Err(Issue { ends: true, ..first })
+            }
         }
+    }
+
+    /// Whether `value` has the shape of the type of a definition, no rule
+    /// applied: the examples of a rule when it is loaded (rules.md §4.4).
+    pub(crate) fn decode_shape(&self, id: InstanceId, value: &Value) -> Result<(), Issue> {
+        self.decode_type(self.instance(id).body, value, &Limits::default()).map(drop)
     }
 
     /// Encode a decoded value with the type `name` (spec §15): the value a
     /// writer writes. A secret in it is refused (`cannot-encode`, at the
-    /// secret, spec §15 "Encoding a secret"): see [`Schema::encode_with`].
+    /// secret, spec §15 "Encoding a secret"), also a plain [`Decoded::Value`]
+    /// where the type has a `Secret`: see [`Schema::encode_with`].
     /// It is checked with the type as [`Schema::decode`] checks a value, its
     /// rules included, so encoding what was decoded gives the same
     /// value back.
@@ -312,21 +331,72 @@ impl Schema {
     /// [`EncodeOptions::reveal_secrets`] every secret is written in full, and
     /// the value is then ordinary data (its canonical form and hash include it).
     pub fn encode_with(&self, name: &str, value: &Decoded, options: &EncodeOptions) -> Result<Value, Issue> {
-        if let (false, Some(path)) = (options.reveal_secrets, value.secret_path()) {
-            let message = "a Secret is not written unless secrets are revealed (EncodeOptions::reveal_secrets)";
-            return Err(Issue::new(Severity::Error, Code::CannotEncode, message.into(), path));
+        let ty = self.root(name).map_err(Issue::error)?.body;
+        // A value hidden where the type has no `Secret` is one too. A plain
+        // value where it has one is refused by the walk.
+        if let (false, Some(path)) = (options.reveal_secrets, self.hidden_path(value, Some(ty))) {
+            return Err(Issue {
+                ends: true,
+                ..Issue::new(Severity::Error, Code::CannotEncode, SECRET_REFUSED.into(), path)
+            });
         }
         // A value a rule rejects can't be encoded (spec §15, "Rules").
         let rejected = |e: Issue| match e.rejection() {
             Some(haus::Rejection::Rule { type_id }) => Issue {
                 code: Code::CannotEncode,
-                message: format!("{} (the rule of {type_id})", e.message),
+                message: format!("{} (the rule of {})", e.message, crate::quote(type_id)),
                 more: None,
                 ..e.clone()
             },
             _ => e,
         };
-        self.decode_with(name, &value.clone().reveal(), &options.limits).map(Decoded::reveal).map_err(rejected)
+        let value = value.clone().reveal();
+        let mode = Mode::Encode { reveal: options.reveal_secrets };
+        self.decoded(ty, &value, &options.limits, mode).map(Decoded::reveal).map_err(rejected)
+    }
+
+    /// The place of the first hidden value ([`Decoded::Secret`]) in `value`,
+    /// which has the type `ty` where it is known, or of the `Secret` of the
+    /// type around it: a step into a secret could show a key that is part of it.
+    fn hidden_path(&self, value: &Decoded, ty: Option<TypeId>) -> Option<Vec<Segment>> {
+        let ty = ty.map(|ty| self.resolve(ty));
+        let parts: Vec<(Option<Segment>, &Decoded, Option<TypeId>)> = match (value, ty) {
+            (Decoded::Value(_), _) => return None,
+            (Decoded::Secret(_), _) | (_, Some(Type::Secret(_))) => return Some(vec![]),
+            (Decoded::Array(items), _) => {
+                let item = if let Some(Type::Array(item)) = ty { Some(*item) } else { None };
+                items.iter().enumerate().map(|(i, x)| (Some(Segment::Index(i)), x, item)).collect()
+            }
+            (Decoded::Record(fields), _) => {
+                let of = |key: &str| match ty? {
+                    Type::Map(value) => Some(*value),
+                    Type::Record(r) => r.position(key, 0, &self.names).map(|i| r.fields[i].ty),
+                    _ => None,
+                };
+                fields.iter().map(|(k, x)| (Some(Segment::Field(k.as_str().into())), x, of(k))).collect()
+            }
+            (Decoded::Variant { tag, args }, _) => {
+                let payload = match ty {
+                    Some(Type::Variant(var)) => var.find(tag, &self.names).map(|case| &case.payload),
+                    _ => None,
+                };
+                let part = |(i, x)| match (payload, ty) {
+                    // The record is at the variant's place.
+                    (Some(Payload::Record(ty)), _) => (None, x, Some(*ty)),
+                    (Some(Payload::Positional(types)), _) => (Some(Segment::Index(i)), x, types.get(i).copied()),
+                    (_, Some(Type::Maybe(item))) => (Some(Segment::Index(i)), x, Some(*item)),
+                    _ => (Some(Segment::Index(i)), x, None),
+                };
+                args.iter().enumerate().map(part).collect()
+            }
+        };
+        parts.into_iter().find_map(|(step, x, ty)| {
+            let mut path = self.hidden_path(x, ty)?;
+            if let Some(step) = step {
+                path.insert(0, step);
+            }
+            Some(path)
+        })
     }
 
     /// Decode the values of a stream (spec §15): each one, on its own, with
@@ -343,7 +413,7 @@ impl Schema {
     /// an item's error comes before a syntax error in a later item.
     pub fn decode_item(&self, name: &str, index: usize, value: &Value) -> Result<Decoded, Issue> {
         let item = self.root(name).map_err(Issue::error)?;
-        self.decode_type(&item.body, value, &Limits::default()).map_err(|mut e| {
+        self.decode_type(item.body, value, &Limits::default()).map_err(|mut e| {
             e.path.insert(0, Segment::Index(index));
             e
         })
@@ -359,7 +429,7 @@ impl Schema {
     /// [`Schema::check`] with options: every error (spec §14, "Every
     /// error") or only the first, and whether it stopped at [`MAX_ERRORS`].
     pub fn check_report(&self, name: &str, values: &[Value], options: &CheckOptions) -> CheckReport {
-        self.check_mode(name, values, None, options)
+        self.guard(name, self.check_mode(name, values, None, options))
     }
 
     /// [`Schema::check_text`] with options: every error (spec §14, "Every
@@ -371,18 +441,37 @@ impl Schema {
     /// the check, after the issues of the items before it, and when stopping
     /// at the first error, an item's error before it is the only error.
     pub fn check_text_report(&self, name: &str, text: &str, options: &CheckOptions) -> CheckReport {
-        let mut report = match haus::parse_with(text, &options.limits) {
-            Ok(values) => {
-                let nodes = locate(text).filter(|n| n.len() == values.len());
-                self.check_mode(name, &values, nodes.as_deref(), options)
-            }
-            Err(e) => match self.root(name) {
-                Ok(root) if root.stream => self.check_stream_text(root.body, text.as_bytes(), text, options),
-                _ => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
-            },
+        let mut report = match self.root(name) {
+            Ok(root) if root.stream => self.check_stream_text(root.body, text.as_bytes(), text, options),
+            _ => self.check_document_text(name, text, options),
         };
         place(&mut report.issues, text);
-        report
+        self.guard(name, report)
+    }
+
+    /// Whether a value of the type `name` can have a secret in it: a tool
+    /// that shows the text of data checked with it then shows only what
+    /// [`Issue::visible`] allows, and of a syntax error
+    /// [without the text](haus::SyntaxError::without_text). For a type that
+    /// can't describe a file (unknown, or with parameters), whether the schema has
+    /// any `Secret`.
+    pub fn has_secret(&self, name: &str) -> bool {
+        self.root(name).map_or_else(|_| self.secrets().any(), |root| self.secrets().below(root.body))
+    }
+
+    /// The report of a check with the type `name`: if it has no secret,
+    /// every line may be shown; if it has, a syntax error has nothing of the text.
+    fn guard(&self, name: &str, report: CheckReport) -> CheckReport {
+        let guarded = self.has_secret(name);
+        let guard = |i: Issue| match (guarded, i.more.as_deref()) {
+            (false, _) => Issue { visible: Visible::Line, ..i },
+            (true, Some(More::Syntax(e))) => {
+                let e = e.clone().without_text();
+                Issue { message: e.reason.clone(), more: Some(Box::new(More::Syntax(e))), ..i }
+            }
+            (true, _) => i,
+        };
+        CheckReport { issues: report.issues.into_iter().map(guard).collect(), ..report }
     }
 
     /// [`Schema::check_text_report`] of a file's bytes, which may not be
@@ -402,16 +491,40 @@ impl Schema {
             (_, Ok(_)) => unreachable!("bytes that aren't UTF-8 don't parse"),
         };
         place(&mut report.issues, &text);
-        report
+        self.guard(name, report)
     }
 
-    /// A stream whose text has a syntax or limit error (or isn't UTF-8),
-    /// checked item by item up to it: its items are read one at a time from
-    /// `bytes`, each parsed, then checked. Places are in `text`, which is
-    /// `bytes` up to the error.
-    fn check_stream_text(&self, body: Cow<'_, Type>, bytes: &[u8], text: &str, options: &CheckOptions) -> CheckReport {
+    /// A document's text: its one value, checked. The values after it are
+    /// parsed too, for a syntax error, but not kept.
+    fn check_document_text(&self, name: &str, text: &str, options: &CheckOptions) -> CheckReport {
+        let mut values = haus::parse_each(text, &options.limits);
+        let read = values.next().transpose().and_then(|first| {
+            let more = values.try_fold(0, |n, value| value.map(|_| n + 1))?;
+            Ok((first, more))
+        });
+        match read {
+            Err(e) => CheckReport { issues: vec![syntax_issue(text, e)], ..CheckReport::default() },
+            Ok((Some(value), 0)) => {
+                let node = locate(text, 0);
+                self.check_mode(name, &[value], node.as_ref().map(std::slice::from_ref), options)
+            }
+            Ok((first, more)) => {
+                let issue = match self.root(name) {
+                    Ok(_) => not_one_value(name, usize::from(first.is_some()) + more, locate(text, 1).as_ref()),
+                    Err(e) => Issue::error(e),
+                };
+                CheckReport { issues: vec![issue], ..CheckReport::default() }
+            }
+        }
+    }
+
+    /// A stream's text (which may not be UTF-8), checked item by item: its
+    /// items are read one at a time from `bytes`, each parsed, then checked,
+    /// and none kept, up to a syntax or limit error. Places are in `text`,
+    /// which is `bytes` up to the error.
+    fn check_stream_text(&self, body: TypeId, bytes: &[u8], text: &str, options: &CheckOptions) -> CheckReport {
         let mut check = StreamCheck::new(self, body, *options);
-        let mut reader = Reader::new(StreamOptions { limits: options.limits, ..StreamOptions::default() });
+        let mut reader = Reader::new(StreamOptions { limits: options.limits, require_terminator: false });
         let mut issues = vec![];
         // The current item's text: from `start`, up to the comma of the last part pushed.
         let (mut start, mut end) = (0, 0);
@@ -472,65 +585,47 @@ impl Schema {
             Ok(root) => root,
             Err(e) => return CheckReport { issues: vec![Issue::error(e)], ..CheckReport::default() },
         };
-        let mode = if options.first { Mode::First } else { Mode::Check };
-        let mut w = Walker::new(self, options.limits, mode, nodes);
         let node = |i: usize| nodes.and_then(|n| n.get(i));
-        // The node limit applies to each value of a stream on its own, its error at `$[i]` (spec §7, §15).
-        let budget = match root.stream {
-            true => values
-                .iter()
-                .enumerate()
-                .try_fold(0usize, |steps, (i, v)| match w.budget(std::slice::from_ref(v)) {
-                    Ok(()) => Ok(steps.saturating_add(w.max_steps)),
-                    Err(e) => Err(Issue {
-                        path: vec![Segment::Index(i)],
-                        span: node(i).map(|n| n.start..n.end),
-                        ..Issue::error(e)
-                    }),
-                })
-                .map(|steps| w.max_steps = steps),
-            false => w.budget(values).map_err(Issue::error),
-        };
-        if let Err(e) = budget {
-            return CheckReport { issues: vec![e], ..CheckReport::default() };
-        }
         if root.stream {
-            for (i, v) in values.iter().enumerate() {
-                w.path.push(Step::Index(i));
-                w.value(v, &root.body, node(i));
-                w.path.pop();
-            }
-        } else if values.len() != 1 {
-            let span = node(1).map(|n| n.start..n.end);
-            let message = format!("expected one value ({name} is not a Stream), found {}", values.len());
-            w.report(Severity::Error, Code::NotOneValue, message, span);
-        } else {
-            w.value(&values[0], &root.body, node(0));
+            let mut check = StreamCheck::new(self, root.body, *options);
+            let issues = values.iter().enumerate().flat_map(|(i, v)| check.item(v, node(i))).collect();
+            return CheckReport { issues, stopped: check.stopped(), hints_left_out: check.hints_left_out };
         }
+        let [value] = values else {
+            return CheckReport { issues: vec![not_one_value(name, values.len(), node(1))], ..CheckReport::default() };
+        };
+        let mode = if options.first { Mode::First } else { Mode::Check };
+        let mut w = Walker::new(self, root.body, options.limits, mode, nodes);
+        if let Err(e) = w.start(value) {
+            return CheckReport { issues: vec![Issue::error(e)], ..CheckReport::default() };
+        }
+        w.value(value, root.body, node(0));
         CheckReport { issues: w.issues, stopped: w.capped, hints_left_out: w.hints_left_out }
     }
 
     /// What a whole file is checked with: a definition without parameters.
-    fn root(&self, name: &str) -> Result<Root<'_>, (Code, String)> {
-        let def = self.definition(name).ok_or_else(|| (Code::UnknownType, format!("the schema has no type {name}")))?;
+    fn root(&self, name: &str) -> Result<Root, (Code, String)> {
+        let def = self
+            .definition(name)
+            .ok_or_else(|| (Code::UnknownType, format!("the schema has no type {}", crate::quote(name))))?;
         if !def.params.is_empty() {
-            return Err((Code::WrongArity, format!("{name} needs arguments, so it can't describe a whole file")));
+            return Err((
+                Code::WrongArity,
+                format!("{} needs arguments, so it can't describe a whole file", crate::quote(name)),
+            ));
         }
+        // The definition itself, whose rule is checked (rules.md §9.1); a Stream's values as its item type.
         let instance = self.instance(def.template);
-        // A type with a rule is decoded as itself, so that its rule is checked
-        // (rules.md §9.1); a Stream's values as its item type.
-        let body = match !instance.stream && self.has_rule(def.template) {
-            true => Cow::Owned(Type::Ref(def.template)),
-            false => Cow::Borrowed(&instance.body),
-        };
+        let ruled = !instance.stream && self.type_rule(def.template).is_some();
+        let body = if ruled { instance.refers } else { instance.body };
         Ok(Root { stream: instance.stream, body })
     }
 }
 
 /// The type a whole file is checked with, and whether it is a stream of them.
-struct Root<'s> {
+struct Root {
     stream: bool,
-    body: Cow<'s, Type>,
+    body: TypeId,
 }
 
 /// A check of a stream's values one at a time ([`Schema::check_stream`]):
@@ -538,8 +633,9 @@ struct Root<'s> {
 /// errors, or at the first error with [`CheckOptions::first`].
 pub struct StreamCheck<'s> {
     schema: &'s Schema,
-    body: Cow<'s, Type>,
+    body: TypeId,
     options: CheckOptions,
+
     /// The index of the next value.
     index: usize,
     /// The errors so far, every value's together.
@@ -555,7 +651,7 @@ pub struct StreamCheck<'s> {
 }
 
 impl<'s> StreamCheck<'s> {
-    fn new(schema: &'s Schema, body: Cow<'s, Type>, options: CheckOptions) -> StreamCheck<'s> {
+    fn new(schema: &'s Schema, body: TypeId, options: CheckOptions) -> StreamCheck<'s> {
         StreamCheck {
             schema,
             body,
@@ -601,33 +697,32 @@ impl<'s> StreamCheck<'s> {
 
     /// The next value, parsed from `text[range]`: its issues with spans in `text`.
     fn located(&mut self, value: &Value, text: &str, range: Range<usize>) -> Vec<Issue> {
-        let nodes = locate(&text[range.clone()]).filter(|n| n.len() == 1);
-        let mut issues = self.item(value, nodes.as_deref());
+        let node = locate(&text[range.clone()], 0);
+        let mut issues = self.item(value, node.as_ref());
         for span in issues.iter_mut().filter_map(|i| i.span.as_mut()) {
             *span = span.start + range.start..span.end + range.start;
         }
         issues
     }
 
-    /// The issues of the next value, at `$[i]`, with `nodes` its place in its text.
-    fn item(&mut self, value: &Value, nodes: Option<&[Node]>) -> Vec<Issue> {
+    /// The issues of the next value, at `$[i]`, with `node` its place in its text.
+    fn item(&mut self, value: &Value, node: Option<&Node>) -> Vec<Issue> {
         if self.done {
             return vec![];
         }
         let index = self.index;
         self.index += 1;
         let mode = if self.options.first { Mode::First } else { Mode::Check };
-        let mut w = Walker::new(self.schema, self.options.limits, mode, nodes);
+        let mut w = Walker::new(self.schema, self.body, self.options.limits, mode, node.map(std::slice::from_ref));
         (w.errors, w.hints, w.hints_left_out) = (self.errors, self.hints, self.hints_left_out);
-        let node = nodes.and_then(|n| n.first());
         w.path.push(Step::Index(index));
-        match w.budget(std::slice::from_ref(value)) {
+        match w.start(value) {
             Ok(()) => {
-                w.value(value, &self.body, node);
+                w.value(value, self.body, node);
             }
             Err((code, message)) => {
-                w.fatal::<()>(code, message);
-                w.issues.iter_mut().for_each(|i| i.span = i.span.take().or_else(|| span(node)));
+                w.report(code, message, At(span(node), Visible::Nothing));
+                w.fatal = true;
             }
         }
         (self.errors, self.hints, self.hints_left_out) = (w.errors, w.hints, w.hints_left_out);
@@ -635,6 +730,13 @@ impl<'s> StreamCheck<'s> {
         self.done = w.fatal || w.capped || (self.options.first && self.errors > 0);
         w.issues
     }
+}
+
+/// `not-one-value`: a document of the type `name` with `found` values, at
+/// the second, `node`, if there is one.
+fn not_one_value(name: &str, found: usize, node: Option<&Node>) -> Issue {
+    let message = format!("expected one value ({} is not a Stream), found {found}", crate::quote(name));
+    Issue { span: span(node), ..Issue::error((Code::NotOneValue, message)) }
 }
 
 /// The issue of a syntax or limit error of `text`: it ends the check.
@@ -652,22 +754,27 @@ fn syntax_issue(text: &str, e: SyntaxError) -> Issue {
 /// Spans and positions in `text` for the issues that have no position yet;
 /// one without a span is at the start of the file (an empty file, say).
 fn place(issues: &mut [Issue], text: &str) {
-    let lines = Lines::new(text);
-    for i in issues.iter_mut().filter(|i| i.position.is_none()) {
-        let span = i.span.clone().unwrap_or(0..text.chars().next().map_or(0, char::len_utf8));
-        let (line, column) = lines.position(span.start);
+    let mut unplaced: Vec<&mut Issue> = issues.iter_mut().filter(|i| i.position.is_none()).collect();
+    let first = 0..text.chars().next().map_or(0, char::len_utf8);
+    let offsets: Vec<usize> = (unplaced.iter_mut()).map(|i| i.span.get_or_insert(first.clone()).start).collect();
+    for (i, (line, column)) in unplaced.into_iter().zip(positions(text, &offsets)) {
         i.position = Some(Position { line, column });
-        i.span = Some(span);
     }
 }
 
-/// A rule a value is checked by: its type's rule, with the type's id.
-struct Ruling<'s>(&'s TypeRule, &'s str);
+/// Why a secret isn't written.
+const SECRET_REFUSED: &str = "a Secret is not written unless secrets are revealed (EncodeOptions::reveal_secrets)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// Stop at the first error; build the decoded value.
     Decode,
+    /// Decode a value to be written: its numbers, as they are written, are
+    /// within the limits too (spec §9.8). A decoder takes a number whatever
+    /// the length of the one spelling it is decoded to (`1e20` as a `Float64`).
+    /// Whatever is where the type has a `Secret` is refused, unless secrets
+    /// are to be revealed (spec §15, "Encoding a secret").
+    Encode { reveal: bool },
     /// Report every problem and the hints, up to [`MAX_ERRORS`] errors.
     Check,
     /// Check, and stop at the first error, keeping the hints before it.
@@ -678,15 +785,17 @@ type Loc<'n> = Option<&'n Node>;
 
 struct Walker<'s, 'v> {
     schema: &'s Schema,
+    /// The type of the whole value.
+    root: TypeId,
     limits: Limits,
     mode: Mode,
     issues: Vec<Issue>,
-    /// Where the walk is, borrowing the keys of the value: an issue copies it.
+    /// Where the walk is, borrowing the keys of the value: an issue shares them.
     path: Vec<Step<'v>>,
-    depth: usize,
-    steps: usize,
-    max_steps: usize,
-    /// The work budget or the depth limit is exceeded: nothing more is checked.
+    /// The steps taken (spec §15), and the most there may be.
+    steps: u64,
+    most: u64,
+    /// The steps are exceeded: nothing more is checked.
     fatal: bool,
     /// The errors in `issues`.
     errors: usize,
@@ -697,190 +806,124 @@ struct Walker<'s, 'v> {
     /// The hints found past [`MAX_HINTS`]: counted, not reported.
     hints_left_out: usize,
     located: bool,
-    /// Which fields the records being walked have.
-    marks: Marks,
-    /// When decoding: the paths of the secrets decoded, to hide them in the result.
-    secrets: Vec<Vec<Segment>>,
+    /// For the records being walked, innermost last, the place in its type of
+    /// each of their fields, [`NOT_LISTED`] for one the type doesn't list. A
+    /// record's are on top while its fields are walked.
+    places: Vec<u32>,
+    /// How many `Secret`s the walk is inside, and whether there is an error
+    /// in the outermost: nothing is reported in one, and it is walked only
+    /// up to its first error, which is all that is said of it.
+    in_secrets: usize,
+    broken: bool,
     /// When only checking: how many types with a rule the walk is
     /// inside. Their values are built as decoding builds them, so that a
     /// rule is handed the same value either way (packages.md §6).
     in_rules: usize,
 }
 
-/// For the records being walked, innermost last: which of its type's fields
-/// each has, and where each of its fields is in the type. A record's marks
-/// are on top while its fields are walked, and taken off after.
-#[derive(Default)]
-struct Marks {
-    /// Which of the type's fields the value has, by their place in the type.
-    present: Vec<bool>,
-    /// The place in the type of each of the value's fields, `NOT_LISTED` for none.
-    places: Vec<usize>,
+/// In [`Walker::places`]: a field the record type doesn't list.
+const NOT_LISTED: u32 = u32::MAX;
+
+/// What the walk gives for a value: the value decoded, when it is built, and
+/// when decoding where its secrets are.
+struct Out {
+    value: Value,
+    hidden: Option<Hidden>,
 }
 
-/// In [`Marks::places`]: a field the record type doesn't list.
-const NOT_LISTED: usize = usize::MAX;
-
-/// Where one record's marks start in [`Marks`].
-#[derive(Clone, Copy)]
-struct Mark {
-    present: usize,
-    places: usize,
-}
-
-impl Marks {
-    /// Marks the fields of a record with type `r`, on top of the others.
-    fn push(&mut self, fields: &[(String, Value)], r: &Record) -> Mark {
-        let mark = Mark { present: self.present.len(), places: self.places.len() };
-        self.present.resize(mark.present + r.fields.len(), false);
-        for (k, _) in fields {
-            let place = r.position(k);
-            if let Some(i) = place {
-                self.present[mark.present + i] = true;
-            }
-            self.places.push(place.unwrap_or(NOT_LISTED));
-        }
-        mark
+impl Out {
+    /// Nothing: what the walk gives for a value when it only checks.
+    fn nothing() -> Out {
+        Out::plain(Value::Array(haus::List::empty()))
     }
 
-    /// Takes the marks of the record at `mark` (the top one) off.
-    fn pop(&mut self, mark: Mark) {
-        self.present.truncate(mark.present);
-        self.places.truncate(mark.places);
-    }
-
-    /// Whether the record at `mark` has the field at `i` of its type `r`
-    /// (the field its key finds).
-    fn has(&self, mark: Mark, r: &Record, i: usize) -> bool {
-        self.present[mark.present + r.found(i)]
-    }
-
-    /// The place in the type of the record's field at `i`, None if the
-    /// type doesn't list it.
-    fn place(&self, mark: Mark, i: usize) -> Option<usize> {
-        match self.places[mark.places + i] {
-            NOT_LISTED => None,
-            place => Some(place),
-        }
+    fn plain(value: Value) -> Out {
+        Out { value, hidden: None }
     }
 }
 
-/// Nothing: what the walk gives for a value when it only checks.
-const NOTHING: Value = Value::Array(haus::List::empty());
+/// The parts of a value being built, and which of them have a secret.
+struct Parts<T> {
+    parts: Vec<T>,
+    hidden: Vec<(usize, Hidden)>,
+}
+
+impl<T> Parts<T> {
+    fn new(count: usize) -> Parts<T> {
+        Parts { parts: Vec::with_capacity(count), hidden: vec![] }
+    }
+
+    fn push(&mut self, part: T, hidden: Option<Hidden>) {
+        self.hidden.extend(hidden.map(|h| (self.parts.len(), h)));
+        self.parts.push(part);
+    }
+
+    /// The value that `make` makes of the parts.
+    fn out(self, make: impl FnOnce(Vec<T>) -> Value) -> Out {
+        let hidden = (!self.hidden.is_empty()).then_some(Hidden::In(self.hidden));
+        Out { value: make(self.parts), hidden }
+    }
+}
 
 // The values decoding gives are made from the parts of the value decoded,
 // and are no deeper than it: within the limits every value that exists is.
 
 /// An array of `items`, parts of a value decoded.
 fn array(items: Vec<Value>) -> Value {
-    Value::array(items).expect("no deeper than the value decoded")
+    haus::List::of_decoded(items).into()
 }
 
 /// The variant `tag` with `args`, parts of a value decoded.
-fn variant(tag: &haus::Tag, args: Vec<Value>) -> Value {
-    Value::variant(tag, args).expect("no deeper than the value decoded")
+fn variant(tag: &Tag, args: Vec<Value>) -> Value {
+    Value::Variant { tag: tag.clone(), args: haus::List::of_decoded(args) }
+}
+
+/// A record of fields taken from a record read, whose keys are unique.
+fn record(fields: Vec<(String, Value)>) -> Value {
+    haus::Record::of_decoded(fields).into()
 }
 
 impl<'s, 'v> Walker<'s, 'v> {
-    fn new(schema: &'s Schema, limits: Limits, mode: Mode, nodes: Option<&[Node]>) -> Walker<'s, 'v> {
+    fn new(schema: &'s Schema, root: TypeId, limits: Limits, mode: Mode, nodes: Option<&[Node]>) -> Walker<'s, 'v> {
         Walker {
             schema,
+            root,
             limits,
             mode,
             issues: vec![],
             path: vec![],
-            depth: 0,
             steps: 0,
-            max_steps: 0,
+            most: 0,
             fatal: false,
             errors: 0,
             capped: false,
             hints: 0,
             hints_left_out: 0,
             located: nodes.is_some(),
-            marks: Marks::default(),
-            secrets: vec![],
+            places: vec![],
+            in_secrets: 0,
+            broken: false,
             in_rules: 0,
         }
     }
 
-    /// Sets the work budget: 16 steps per value of the input, and 1024.
-    /// Fails for a value built in code that is deeper than the limit or has
-    /// more values than the node limit (`Limits::max_nodes`, 64 Mi by default).
-    ///
-    /// Counted by going through the containers only. Which error a value
-    /// with both problems gets depends on the order values are counted in,
-    /// so beyond the node limit they are counted again, one by one, in the
-    /// order that decides it ([`Walker::count_all`]).
-    fn budget(&mut self, values: &[Value]) -> Result<(), (Code, String)> {
-        let max = self.limits.max_depth;
-        let mut count = values.len();
-        let mut deep = false;
-        let mut stack: Vec<(&Value, usize)> = values.iter().filter(|v| is_container(v)).map(|v| (v, 0)).collect();
-        while let Some((v, depth)) = stack.pop() {
-            deep |= depth >= max;
-            let mut inside = |x, depth| {
-                count += 1;
-                if is_container(x) {
-                    stack.push((x, depth));
-                }
-            };
-            match v {
-                Value::Array(items) => items.iter().for_each(|x| inside(x, depth + 1)),
-                Value::Record(fields) => fields.iter().for_each(|(_, x)| inside(x, depth + 1)),
-                // `Tag { … }` is one level, as in the parser; `Tag(a, b)` nests its arguments.
-                Value::Variant { args, .. } => match args.as_slice() {
-                    [r @ Value::Record(_)] => inside(r, depth),
-                    args => args.iter().for_each(|x| inside(x, depth + 1)),
-                },
-                _ => {}
-            }
-            if count > self.limits.max_nodes {
-                return self.count_all(values);
-            }
+    /// Before `value` is walked: it is no deeper than the depth limit, which
+    /// this binding supports, so the walk, which goes no deeper than the
+    /// value, fits the stack; and the steps that walking it may take.
+    fn start(&mut self, value: &Value) -> Result<(), (Code, String)> {
+        if let Some(reason) = self.limits.unsupported() {
+            return Err((Code::UnsupportedDepth, reason));
         }
-        if deep {
+        let max = self.limits.max_depth;
+        if value.depth() > max {
             return Err((Code::NestingTooDeep, format!("value nested deeper than {max} levels")));
         }
-        self.max_steps = STEPS_PER_VALUE.saturating_mul(count).saturating_add(1024);
-        Ok(())
-    }
-
-    /// [`Walker::budget`] for more values than the node limit: every value counted
-    /// on its own, in order, failing at the first problem.
-    #[cold]
-    fn count_all(&mut self, values: &[Value]) -> Result<(), (Code, String)> {
-        let max = self.limits.max_depth;
-        let mut count = 0usize;
-        let mut stack: Vec<(&Value, usize)> = values.iter().map(|v| (v, 0)).collect();
-        while let Some((v, depth)) = stack.pop() {
-            count += 1;
-            if count > self.limits.max_nodes {
-                let max = self.limits.max_nodes;
-                return Err((Code::TooManyNodes, format!("value has more than {max} nodes")));
-            }
-            let container = matches!(v, Value::Array(_) | Value::Record(_))
-                || matches!(v, Value::Variant { args, .. } if !args.is_empty());
-            if container && depth >= max {
-                return Err((Code::NestingTooDeep, format!("value nested deeper than {max} levels")));
-            }
-            match v {
-                Value::Array(items) => stack.extend(items.iter().map(|x| (x, depth + 1))),
-                Value::Record(fields) => stack.extend(fields.iter().map(|(_, x)| (x, depth + 1))),
-                // `Tag { … }` is one level, as in the parser; `Tag(a, b)` nests its arguments.
-                Value::Variant { args, .. } => match args.as_slice() {
-                    [r @ Value::Record(_)] => stack.push((r, depth)),
-                    args => stack.extend(args.iter().map(|x| (x, depth + 1))),
-                },
-                _ => {}
-            }
-        }
-        self.max_steps = STEPS_PER_VALUE.saturating_mul(count).saturating_add(1024);
+        self.most = Input::of(value).most_steps();
         Ok(())
     }
 
     fn decoding(&self) -> bool {
-        self.mode == Mode::Decode
+        matches!(self.mode, Mode::Decode | Mode::Encode { .. })
     }
 
     /// Whether the walk builds the value decoded: when decoding, and inside
@@ -889,105 +932,128 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.decoding() || self.in_rules > 0
     }
 
-    /// Whether to stop: after a fatal error, the first error when decoding
-    /// or with [`CheckOptions::first`], or an error past [`MAX_ERRORS`].
+    /// Whether to stop: after a fatal error, the first error when decoding,
+    /// with [`CheckOptions::first`] or in a secret, or an error past [`MAX_ERRORS`].
     fn stopped(&self) -> bool {
         self.fatal
             || self.capped
+            || self.broken
             || (self.mode == Mode::First && self.errors > 0)
             || (self.decoding() && !self.issues.is_empty())
     }
 
-    fn report(&mut self, severity: Severity, code: Code, message: String, span: Option<Range<usize>>) {
-        self.report_more(severity, code, message, None, span);
+    /// Whether the value walked can have a secret in it, somewhere.
+    fn guarded(&self) -> bool {
+        self.schema.secrets().below(self.root)
     }
 
-    fn report_fix(
-        &mut self,
-        severity: Severity,
-        code: Code,
-        message: String,
-        fix: Option<String>,
-        span: Option<Range<usize>>,
-    ) {
-        self.report_more(severity, code, message, fix.map(More::Fix), span);
+    /// What of `v`, in the place of a value of the type `ty`, an issue at it
+    /// may show: nothing if it may be, or have in it, a secret; also of a
+    /// container put where another value goes, whose parts have no type.
+    fn visible(&self, v: &Value, ty: TypeId) -> Visible {
+        match is_container(v) || self.schema.secrets().below(ty) {
+            true => Visible::Nothing,
+            false => Visible::Span,
+        }
     }
 
-    fn report_more(
-        &mut self,
-        severity: Severity,
-        code: Code,
-        message: String,
-        more: Option<More>,
-        span: Option<Range<usize>>,
-    ) {
-        if severity == Severity::Hint && self.decoding() {
-            return;
-        }
-        // Hints past their cap are counted, not reported; they never stop the check (spec §14).
-        if severity == Severity::Hint {
-            if self.hints >= MAX_HINTS {
-                self.hints_left_out += 1;
-                return;
-            }
-            self.hints += 1;
-        }
-        let error = severity == Severity::Error;
-        if error && self.errors >= MAX_ERRORS {
+    /// What `v` is, for the message of an issue in the place of a value of
+    /// the type `ty`: without what it says if it may be a secret.
+    fn found(&self, v: &Value, ty: TypeId) -> String {
+        if self.schema.secrets().below(ty) { kind(v).into() } else { found(v) }
+    }
+
+    fn report(&mut self, code: Code, message: String, at: At) {
+        self.report_more(code, message, None, at);
+    }
+
+    /// An error at `at`. The walk ends soon after the first one past
+    /// [`MAX_ERRORS`], so what a message costs is paid a few hundred times.
+    fn report_more(&mut self, code: Code, message: String, more: Option<More>, at: At) {
+        if self.in_secrets > 0 {
+            // Messages quote values, keys and tags of the data, and paths may name keys.
+            self.broken = true;
+        } else if self.errors >= MAX_ERRORS {
             // One error more than the cap: say that the check stopped (spec §14, "Every error").
             self.capped = true;
         } else {
-            self.errors += usize::from(error);
-            let span = span.filter(|_| self.located).map(|s| s.start..s.end.max(s.start + 1));
-            self.issues.push(Issue {
-                span,
-                more: more.map(Box::new),
-                ..Issue::new(severity, code, message, self.path.iter().map(Step::segment).collect())
-            });
+            self.errors += 1;
+            self.issue(Severity::Error, code, message, more, at);
         }
     }
 
-    fn error<T>(&mut self, code: Code, message: String, loc: Loc) -> Option<T> {
-        self.report(Severity::Error, code, message, span(loc));
+    /// A hint at `at`, if one is shown there: none when decoding, nor in a
+    /// secret. Past their cap hints are counted, not reported, and never stop
+    /// the check (spec §14), however many there are: the message is made only
+    /// for one that is shown.
+    fn hint(&mut self, code: Code, at: At, message: impl FnOnce(&Self) -> String) {
+        if self.decoding() || self.in_secrets > 0 {
+            return;
+        }
+        if self.hints >= MAX_HINTS {
+            self.hints_left_out += 1;
+            return;
+        }
+        self.hints += 1;
+        let message = message(self);
+        self.issue(Severity::Hint, code, message, None, at);
+    }
+
+    fn issue(&mut self, severity: Severity, code: Code, message: String, more: Option<More>, At(span, visible): At) {
+        let span = span.filter(|_| self.located).map(|s| s.start..s.end.max(s.start + 1));
+        self.issues.push(Issue {
+            span,
+            visible: if self.guarded() { visible } else { Visible::Line },
+            more: more.map(Box::new),
+            ..Issue::new(severity, code, message, self.path.iter().map(Step::segment).collect())
+        });
+    }
+
+    /// An error at a value that `visible` says what to show of.
+    fn error<T>(&mut self, code: Code, message: String, loc: Loc, visible: Visible) -> Option<T> {
+        self.report(code, message, At(span(loc), visible));
         None
     }
 
-    /// A `wrong-payload` error, with a hint that says what `tag` takes.
-    fn wrong_payload<T>(&mut self, message: String, fix: String, loc: Loc) -> Option<T> {
-        self.report_fix(Severity::Error, Code::WrongPayload, message, Some(fix), span(loc));
+    /// A `wrong-payload` error, with a hint that says what `tag` takes. Its
+    /// `args` have no type, if there are any.
+    fn wrong_payload<T>(&mut self, message: String, fix: String, args: &[Value], loc: Loc) -> Option<T> {
+        let visible = if args.is_empty() { Visible::Span } else { Visible::Nothing };
+        self.report_more(Code::WrongPayload, message, Some(More::Fix(fix)), At(span(loc), visible));
         None
     }
 
     /// What `tag` takes, as a hint: `Point takes 2 arguments (Float64, Float64): write `Point(…, …)`.`
     fn payload_fix(&self, tag: &str, payload: &Payload) -> String {
+        let tag = crate::quote(tag);
         match payload {
             Payload::None => format!("{tag} takes no payload: write `{tag}`."),
-            Payload::Record(r) => self.record_fix(tag, r),
-            Payload::Named(t) => match self.schema.resolve(t) {
-                Type::Record(r) => self.record_fix(tag, r),
-                _ => self.payload_fix(tag, &Payload::Positional(vec![t.clone()])),
+            Payload::Record(ty) => match self.schema.resolve(*ty) {
+                Type::Record(r) => self.record_fix(&tag, r),
+                _ => format!("{tag} takes one argument, a record: write `{tag} {{ … }}`."),
             },
             Payload::Positional(items) => {
                 let n = items.len();
-                let described: Vec<String> = items.iter().map(|t| self.schema.describe(t)).collect();
                 let s = if n == 1 { "" } else { "s" };
-                let holes = vec!["…"; n].join(", ");
-                format!("{tag} takes {n} argument{s} ({}): write `{tag}({holes})`.", described.join(", "))
+                let holes = vec!["…"; n.min(SHOWN)].join(", ");
+                format!("{tag} takes {n} argument{s} ({}): write `{tag}({holes})`.", self.described(items))
             }
         }
     }
 
+    /// The first few of `types`, described.
+    fn described(&self, types: &[TypeId]) -> String {
+        let shown: Vec<String> = types.iter().take(SHOWN).map(|&t| self.schema.describe(t)).collect();
+        shown.join(", ") + if types.len() > SHOWN { ", …" } else { "" }
+    }
+
     /// What a record case takes, as a hint: `Circle takes one argument, a record { r: Float64 }: …`.
     fn record_fix(&self, tag: &str, r: &Record) -> String {
-        let fields: Vec<String> = r
-            .fields
-            .iter()
-            .take(6)
-            .map(|f| {
-                format!("{}{}: {}", quote_key(&f.key), if f.optional { "?" } else { "" }, self.schema.describe(&f.ty))
-            })
-            .collect();
-        let more = if r.fields.len() > 6 { ", …" } else { "" };
+        let field = |f: &crate::types::Field| {
+            format!("{}{}: {}", quote_key(&f.key), if f.optional { "?" } else { "" }, self.schema.describe(f.ty))
+        };
+        let fields: Vec<String> = r.fields.iter().take(SHOWN).map(field).collect();
+        let more = if r.fields.len() > SHOWN { ", …" } else { "" };
         let record = match fields.is_empty() {
             true => "{}".to_owned(),
             false => format!("{{ {}{more} }}", fields.join(", ")),
@@ -995,56 +1061,37 @@ impl<'s, 'v> Walker<'s, 'v> {
         format!("{tag} takes one argument, a record {record}: write `{tag} {{ … }}`.")
     }
 
-    fn fatal<T>(&mut self, code: Code, message: String) -> Option<T> {
-        self.report(Severity::Error, code, message, None);
+    /// `n` more steps; fails when there are more than any schema needs.
+    #[inline]
+    fn step(&mut self, n: u64) -> Option<()> {
+        self.steps = self.steps.saturating_add(n);
+        if self.steps > self.most { self.exceeded() } else { Some(()) }
+    }
+
+    #[cold]
+    fn exceeded(&mut self) -> Option<()> {
+        let e = haus::meter::exceeded(self.most);
+        self.report(e.code, e.reason, At(None, Visible::Nothing));
         self.fatal = true;
         None
     }
 
-    /// One schema step; fails when the budget is used up.
-    fn step(&mut self) -> Option<()> {
-        self.steps += 1;
-        match self.steps > self.max_steps {
-            true => self.fatal(
-                Code::StepBudget,
-                format!(
-                    "decode budget of {} steps exceeded (a schema doing more work than the input justifies)",
-                    self.max_steps
-                ),
-            ),
-            false => Some(()),
-        }
-    }
-
-    /// `f` on a child value at `segment`, one level deeper.
-    fn child<T>(&mut self, segment: Step<'v>, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
-        self.path.push(segment);
-        let out = match self.depth >= self.limits.max_depth {
-            true => self.too_deep(),
-            false => {
-                self.depth += 1;
-                let out = f(self);
-                self.depth -= 1;
-                out
-            }
-        };
+    /// `f` on a part of the value, at `step`.
+    fn child<T>(&mut self, step: Step<'v>, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        self.path.push(step);
+        let out = f(self);
         self.path.pop();
         out
     }
 
-    /// A child past the depth limit: the walk stops.
-    #[inline(never)]
-    fn too_deep<T>(&mut self) -> Option<T> {
-        let message = format!("nesting deeper than {} levels", self.limits.max_depth);
-        self.fatal(Code::NestingTooDeep, message)
+    /// What the decoded value keeps of `v`: all of it when it is built.
+    fn keep(&self, v: &Value) -> Out {
+        self.out(|| v.clone())
     }
 
-    /// What the decoded value keeps of `v`: all of it when it is built.
-    fn keep(&self, v: &Value) -> Value {
-        match self.building() {
-            true => v.clone(),
-            false => NOTHING,
-        }
+    /// The decoded value made by `f`, when it is built.
+    fn out(&self, f: impl FnOnce() -> Value) -> Out {
+        if self.building() { Out::plain(f()) } else { Out::nothing() }
     }
 
     // The walk recurses through `value`, `shape`, `child` and the containers'
@@ -1054,92 +1101,112 @@ impl<'s, 'v> Walker<'s, 'v> {
     // methods of its own, and the parts of a container are walked by plain
     // loops, not iterator adapters, whose calls would each add a frame.
 
-    /// `v` with type `ty`: the value decoded (when it is built), or None after a problem.
-    fn value(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
+    /// `v` with the type `ty`: the value decoded (when it is built), or None after a problem.
+    fn value(&mut self, v: &'v Value, ty: TypeId, loc: Loc) -> Option<Out> {
         if self.stopped() {
             return None;
         }
-        self.step()?;
-        let schema = self.schema;
-        let mut t = ty;
-        while let Type::Ref(id) = t {
-            if schema.has_rule(*id) {
-                return self.with_rules(v, ty, loc);
-            }
-            t = &schema.instance(*id).body;
-        }
-        self.shape(v, t, ty, loc)
+        self.step(1 + characters(v))?;
+        self.typed(v, ty, loc)
     }
 
-    /// [`Walker::value`] for a type with rules (spec/rules.md §9, packages.md
-    /// §6): the value decoded is built, also when only checking, and handed to
-    /// them. A type's rule in the rule language comes before (and instead of)
-    /// a rule for it.
+    /// [`Walker::value`], once the steps of the value itself are counted.
+    fn typed(&mut self, v: &'v Value, ty: TypeId, loc: Loc) -> Option<Out> {
+        let schema = self.schema;
+        let mut body = ty;
+        if let Type::Ref(name) = schema.ty(ty) {
+            // The last of its names, whose body is none: the others have no rule.
+            let head = schema.instance(*name).head;
+            body = schema.instance(head).body;
+            if let Some(rule) = schema.type_rule(head) {
+                return self.ruled(v, body, ty, (rule, head), loc);
+            }
+        }
+        match schema.ty(body) {
+            Type::Secret(item) => self.secret(v, *item, loc),
+            _ => self.shape(v, body, ty, loc),
+        }
+    }
+
+    /// A value of a type with a rule (spec/rules.md §9): its shape, `body`,
+    /// then the rule on the value decoded, which is built also when only
+    /// checking, after its parts and before any codec. One the rule rejects is
+    /// `rule-rejected`, at the place of the type, with its id; the message is
+    /// the rule's.
     #[inline(never)]
-    fn with_rules(&mut self, v: &'v Value, ty: &Type, loc: Loc) -> Option<Value> {
-        let schema = self.schema;
-        let (mut t, mut rules) = (ty, vec![]);
-        while let Type::Ref(id) = t {
-            let instance = schema.instance(*id);
-            rules.extend(schema.type_rule(*id).map(|rule| Ruling(rule, &instance.id)));
-            t = &instance.body;
-        }
+    fn ruled(
+        &mut self,
+        v: &'v Value,
+        body: TypeId,
+        ty: TypeId,
+        (rule, id): (&TypeRule, InstanceId),
+        loc: Loc,
+    ) -> Option<Out> {
         self.in_rules += 1;
-        let out = self.shape(v, t, ty, loc);
+        let out = self.shape(v, body, ty, loc);
         self.in_rules -= 1;
-        self.ruled(&rules, out?, loc)
+        self.checked(out?, rule, id, ty, loc)
     }
 
-    /// The rules of the types a value was decoded as, checked on the value
-    /// decoded (`out`), after its parts and before any codec, when decoding
-    /// and when only checking alike. A value a rule rejects is
-    /// `rule-rejected`, at the place of the type, with its id; the message
-    /// is the rule's.
-    fn ruled(&mut self, rules: &[Ruling], out: Value, loc: Loc) -> Option<Value> {
-        for Ruling(rule, id) in rules {
-            if let Err(reason) = rule.program.check(rule.index, &out) {
-                let rejected = More::Rule { type_id: (*id).to_owned() };
-                self.report_more(Severity::Error, Code::RuleRejected, reason, Some(rejected), span(loc));
-                return None;
-            }
+    /// The value decoded, if the rule of its type accepts it.
+    #[inline(never)]
+    fn checked(&mut self, out: Out, rule: &TypeRule, id: InstanceId, ty: TypeId, loc: Loc) -> Option<Out> {
+        let mut steps = 0;
+        let checked = rule.program.check(rule.index, &out.value, &mut steps);
+        self.step(steps)?;
+        if let Err(reason) = checked {
+            let rejected = More::Rule { type_id: self.schema.instance(id).id.clone() };
+            // Every part of it has a type.
+            let visible = if self.schema.secrets().below(ty) { Visible::Nothing } else { Visible::Span };
+            self.report_more(Code::RuleRejected, reason, Some(rejected), At(span(loc), visible));
+            return None;
         }
         Some(out)
     }
 
-    /// `v` with the type `t`, which `ty` stands for (no reference).
-    fn shape(&mut self, v: &'v Value, t: &Type, ty: &Type, loc: Loc) -> Option<Value> {
-        match t {
-            Type::Builtin(b) => self.builtin(v, *b, ty, loc),
-            Type::Time(name) => self.time(v, name, ty, loc),
-            Type::Array(item) => match v {
-                Value::Array(items) => {
-                    self.items(items.iter().zip(iter::repeat(&**item)), loc).map(|xs| self.out(|| array(xs)))
-                }
-                _ => self.mismatch(v, ty, loc),
+    /// `v` with the type `t`, no name and no secret, which `ty` stands for.
+    fn shape(&mut self, v: &'v Value, t: TypeId, ty: TypeId, loc: Loc) -> Option<Out> {
+        match (self.schema.ty(t), v) {
+            (Type::Builtin(b), _) if matches!(self.mode, Mode::Encode { .. }) => self.written(v, *b, ty, loc),
+            (Type::Builtin(b), _) => self.builtin(v, *b, ty, loc),
+            (Type::Time(name), _) => self.time(v, name, ty, loc),
+            (Type::Array(item), Value::Array(items)) => {
+                let parts = self.items(items.iter().zip(iter::repeat(*item)), loc)?;
+                Some(self.made(parts, array))
+            }
+            (Type::Map(value), Value::Record(fields)) => self.entries(fields.as_slice(), *value, loc),
+            (Type::Maybe(item), _) => self.maybe(v, *item, ty, loc),
+            (Type::Record(r), Value::Record(fields)) => self.record(fields.as_slice(), r, t, loc),
+            (Type::Variant(var), Value::Variant { tag, args }) => match var.find(tag, &self.schema.names) {
+                Some(case) => self.case(tag, args, case, loc),
+                None => self.unlisted_tag(v, tag, var, ty, loc),
             },
-            Type::Map(value) => match v {
-                Value::Record(fields) => self.entries(fields.as_slice(), value, loc),
-                _ => self.mismatch(v, ty, loc),
-            },
-            Type::Maybe(item) => self.maybe(v, item, ty, loc),
-            Type::Secret(item) => self.secret(v, item, loc),
-            Type::Record(r) => match v {
-                Value::Record(fields) => self.record(fields.as_slice(), r, loc),
-                _ => self.mismatch(v, ty, loc),
-            },
-            Type::Variant(var) => self.variant(v, var, ty, loc),
-            Type::Param(_) | Type::Ref(_) => Some(self.keep(v)),
+            // No value is checked with the template of a generic type.
+            (Type::Param(_) | Type::Applied(..), _) => Some(self.keep(v)),
+            (Type::Ref(_) | Type::Secret(_), _) => unreachable!("neither a name nor a secret"),
+            _ => self.mismatch(v, ty, loc),
         }
+    }
+
+    /// The value made of `parts` by `make`, when it is built.
+    fn made<T>(&self, parts: Parts<T>, make: impl FnOnce(Vec<T>) -> Value) -> Out {
+        if self.building() { parts.out(make) } else { Out::nothing() }
     }
 
     /// The parts of an array or a positional payload, each with its type, at
     /// the indices 0, 1, …: each one is walked, also after a problem in one
     /// before it, and None if any had a problem.
-    fn items<'t>(&mut self, parts: impl Iterator<Item = (&'v Value, &'t Type)>, loc: Loc) -> Option<Vec<Value>> {
-        let (mut out, mut ok) = (Vec::with_capacity(parts.size_hint().0), true);
+    #[inline(never)]
+    fn items(&mut self, parts: impl Iterator<Item = (&'v Value, TypeId)>, loc: Loc) -> Option<Parts<Value>> {
+        let count = if self.building() { parts.size_hint().0 } else { 0 };
+        let (mut out, mut ok) = (Parts::new(count), true);
         for (i, (x, t)) in parts.enumerate() {
+            if self.stopped() {
+                return None;
+            }
             match self.child(Step::Index(i), |w| w.value(x, t, item_of(loc, i))) {
-                Some(x) => out.push(x),
+                Some(x) if self.building() => out.push(x.value, x.hidden),
+                Some(_) => {}
                 None => ok = false,
             }
         }
@@ -1147,25 +1214,32 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     /// A map's entries, each value with the type `value`, walked as [`Walker::items`] walks parts.
-    fn entries(&mut self, fields: &'v [(String, Value)], value: &Type, loc: Loc) -> Option<Value> {
-        let (mut out, mut ok) = (Vec::with_capacity(fields.len()), true);
+    #[inline(never)]
+    fn entries(&mut self, fields: &'v [(String, Value)], value: TypeId, loc: Loc) -> Option<Out> {
+        let count = if self.building() { fields.len() } else { 0 };
+        let (mut out, mut ok) = (Parts::new(count), true);
         for (i, (k, x)) in fields.iter().enumerate() {
+            if self.stopped() {
+                return None;
+            }
             let at = field_of(loc, i).map(|(_, n)| n);
-            match self.child(Step::Field(k), |w| w.value(x, value, at)) {
-                Some(x) => out.push((k.clone(), x)),
+            match self.child(Step::field(k), |w| w.value(x, value, at)) {
+                Some(x) if self.building() => out.push((k.clone(), x.value), x.hidden),
+                Some(_) => {}
                 None => ok = false,
             }
         }
-        ok.then(|| self.out(|| Value::Record(unique(out))))
+        ok.then(|| self.made(out, record))
     }
 
     /// `v` with the type `ty`, `Maybe item`.
-    fn maybe(&mut self, v: &'v Value, item: &Type, ty: &Type, loc: Loc) -> Option<Value> {
+    #[inline(never)]
+    fn maybe(&mut self, v: &'v Value, item: TypeId, ty: TypeId, loc: Loc) -> Option<Out> {
         match v {
             Value::Variant { tag, args } if tag == "None" && args.is_empty() => Some(self.keep(v)),
             Value::Variant { tag, args } if tag == "Some" && args.len() == 1 => {
-                let x = self.child(Step::Index(0), |w| w.value(&args[0], item, item_of(loc, 0)))?;
-                Some(self.out(|| variant(tag, vec![x])))
+                let parts = self.items(iter::once((&args[0], item)), loc)?;
+                Some(self.made(parts, |xs| variant(tag, xs)))
             }
             _ => self.not_maybe(v, item, ty, loc),
         }
@@ -1173,57 +1247,79 @@ impl<'s, 'v> Walker<'s, 'v> {
 
     /// `v` with the type `ty`, `Maybe item`, isn't `None` or `Some(…)`.
     #[inline(never)]
-    fn not_maybe(&mut self, v: &Value, item: &Type, ty: &Type, loc: Loc) -> Option<Value> {
-        let message = format!("expected None or Some(…) ({}), found {}", self.schema.describe(ty), found(v));
+    fn not_maybe(&mut self, v: &Value, item: TypeId, ty: TypeId, loc: Loc) -> Option<Out> {
+        // `Some` and `None` themselves are no secret.
+        let named = matches!(v, Value::Variant { tag, .. } if tag == "None" || tag == "Some");
+        let found = if named { found(v) } else { self.found(v, ty) };
+        let message = format!("expected None or Some(…) ({}), found {found}", self.schema.describe(ty));
         let fix = match v {
             Value::Variant { tag, .. } if tag == "None" => Some(self.payload_fix(tag, &Payload::None)),
             Value::Variant { tag, .. } if tag == "Some" => {
-                Some(self.payload_fix(tag, &Payload::Positional(vec![item.clone()])))
+                Some(self.payload_fix(tag, &Payload::Positional([item].into())))
             }
             _ => None,
         };
-        self.report_fix(Severity::Error, not_case(v, &["None", "Some"]), message, fix, span(loc));
+        let at = At(span(loc), self.visible(v, ty));
+        self.report_more(not_case(v, &["None", "Some"]), message, fix.map(More::Fix), at);
         None
     }
 
-    /// The decoded value made by `f`, when it is built.
-    fn out(&self, f: impl FnOnce() -> Value) -> Value {
-        match self.building() {
-            true => f(),
-            false => NOTHING,
-        }
-    }
-
-    fn mismatch<T>(&mut self, v: &Value, ty: &Type, loc: Loc) -> Option<T> {
+    #[inline(never)]
+    fn mismatch<T>(&mut self, v: &Value, ty: TypeId, loc: Loc) -> Option<T> {
         self.mismatch_as(Code::TypeMismatch, v, ty, loc)
     }
 
-    fn mismatch_as<T>(&mut self, code: Code, v: &Value, ty: &Type, loc: Loc) -> Option<T> {
-        let message = format!("expected {}, found {}", self.schema.describe(ty), found(v));
-        self.error(code, message, loc)
+    fn mismatch_as<T>(&mut self, code: Code, v: &Value, ty: TypeId, loc: Loc) -> Option<T> {
+        let message = format!("expected {}, found {}", self.schema.describe(ty), self.found(v, ty));
+        self.error(code, message, loc, self.visible(v, ty))
     }
 
-    /// Check what's inside, then replace whatever was found there (messages
-    /// quote values, keys and tags of the data, and paths may name keys) by
-    /// one error at the secret, with its type only. When decoding, the
-    /// secret's place is kept, so that the result hides it ([`Decoded`]).
-    fn secret(&mut self, v: &'v Value, item: &Type, loc: Loc) -> Option<Value> {
-        let before = self.issues.len();
-        let out = self.value(v, item, loc);
-        let inside: Vec<Issue> = self.issues.drain(before..).collect();
-        let errors = inside.iter().filter(|i| i.severity == Severity::Error).count();
-        self.errors -= errors;
-        if errors > 0 {
-            let message = format!("expected {} (a Secret: the value is not shown)", self.schema.describe(item));
-            return self.error(Code::InvalidSecret, message, loc);
+    /// A `Secret item`, and the `Secret`s directly around one another in it,
+    /// one step each: what's inside is checked up to the first problem, for
+    /// which there is one error at the secret, with its type only. When
+    /// decoding, the result hides it ([`Decoded`]).
+    #[inline(never)]
+    fn secret(&mut self, v: &'v Value, item: TypeId, loc: Loc) -> Option<Out> {
+        if self.mode == (Mode::Encode { reveal: false }) {
+            return self.error(Code::CannotEncode, SECRET_REFUSED.into(), loc, Visible::Nothing);
         }
-        if self.decoding() && out.is_some() {
-            self.secrets.push(self.path.iter().map(Step::segment).collect());
+        let mut inside = item;
+        self.step(1)?;
+        while let Type::Secret(next) = self.schema.resolve(inside) {
+            self.step(1)?;
+            inside = *next;
         }
-        out
+        self.in_secrets += 1;
+        let out = self.typed(v, inside, loc);
+        self.in_secrets -= 1;
+        if self.in_secrets == 0 && std::mem::take(&mut self.broken) {
+            return self.broken_secret(item, loc);
+        }
+        let out = out?;
+        Some(Out { hidden: self.decoding().then_some(Hidden::Here), ..out })
     }
 
-    fn builtin(&mut self, v: &Value, b: Builtin, ty: &Type, loc: Loc) -> Option<Value> {
+    #[cold]
+    #[inline(never)]
+    fn broken_secret<T>(&mut self, item: TypeId, loc: Loc) -> Option<T> {
+        let message = format!("expected {} (a Secret: the value is not shown)", self.schema.describe(item));
+        self.error(Code::InvalidSecret, message, loc, Visible::Nothing)
+    }
+
+    /// A value of a built-in type that is written: a number is within the encoder's limits.
+    #[inline(never)]
+    fn written(&mut self, v: &Value, b: Builtin, ty: TypeId, loc: Loc) -> Option<Out> {
+        let out = self.builtin(v, b, ty, loc)?;
+        if let Value::Number(n) = &out.value
+            && let Err(e) = Encoder::new(&self.limits).number(n)
+        {
+            return self.encode_error(e, loc);
+        }
+        Some(out)
+    }
+
+    #[inline(never)]
+    fn builtin(&mut self, v: &Value, b: Builtin, ty: TypeId, loc: Loc) -> Option<Out> {
         let name = b.name();
         match (b, v) {
             (Builtin::Any, _) => self.raw(v, loc),
@@ -1236,13 +1332,13 @@ impl<'s, 'v> Walker<'s, 'v> {
             {
                 Some(self.keep(v))
             }
-            (Builtin::Bool, Value::Variant { tag, .. }) if tag == "True" || tag == "False" => {
+            (Builtin::Bool, Value::Variant { tag, args }) if tag == "True" || tag == "False" => {
                 let message = format!("expected {}, found {}", self.schema.describe(ty), found(v));
                 let fix = self.payload_fix(tag, &Payload::None);
-                self.wrong_payload(message, fix, loc)
+                self.wrong_payload(message, fix, args, loc)
             }
             (Builtin::Bool, Value::Variant { .. }) => self.mismatch_as(not_case(v, &["True", "False"]), v, ty, loc),
-            (Builtin::Float64 | Builtin::Float32, Value::Number(text)) if self.spelled(b, text) => {
+            (Builtin::Float64 | Builtin::Float32, Value::Number(text)) if spelled(text, digits(b)) => {
                 Some(self.out(|| Value::Number(text.clone())))
             }
             (Builtin::Float64, Value::Number(text)) => self.float(text.parse::<f64>(), text, name, v, ty, loc),
@@ -1263,8 +1359,8 @@ impl<'s, 'v> Walker<'s, 'v> {
                 match n.parse::<i128>() {
                     Ok(x) if (min..=max).contains(&x) => Some(self.out(|| Value::Number(integer(text, n)))),
                     _ => {
-                        let message = format!("{} is out of range for {name} ({min} to {max})", short(text));
-                        self.error(Code::OutOfRange, message, loc)
+                        let message = format!("{} is out of range for {name} ({min} to {max})", crate::quote(text));
+                        self.error(Code::OutOfRange, message, loc, Visible::Span)
                     }
                 }
             }
@@ -1273,15 +1369,8 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn not_whole<T>(&mut self, name: &str, text: &str, loc: Loc) -> Option<T> {
-        self.error(Code::NotAnInteger, format!("expected a whole number ({name}), found {}", short(text)), loc)
-    }
-
-    /// Whether `text` is already the one spelling (spec §15) of the float of
-    /// type `b` it reads as, within the number limit: then it is decoded as
-    /// it is, without reading and writing the float (see [`spelled`]).
-    fn spelled(&self, b: Builtin, text: &str) -> bool {
-        let digits = if b == Builtin::Float64 { f64::DIGITS } else { f32::DIGITS };
-        text.len() <= self.limits.max_number_length && spelled(text, digits as usize)
+        let message = format!("expected a whole number ({name}), found {}", crate::quote(text));
+        self.error(Code::NotAnInteger, message, loc, Visible::Span)
     }
 
     /// A float: the nearest value of the type, written in its one spelling (spec §15).
@@ -1291,25 +1380,35 @@ impl<'s, 'v> Walker<'s, 'v> {
         text: &str,
         name: &str,
         v: &Value,
-        ty: &Type,
+        ty: TypeId,
         loc: Loc,
-    ) -> Option<Value> {
+    ) -> Option<Out> {
         match parsed {
             Ok(x) if x.finite() => match self.building() {
-                true => match x.encode_with(Encoder::new(&self.limits)) {
-                    Ok(out) => Some(out),
+                // Its spelling is no part of the input: only an encoder's limits hold for it.
+                true => match x.encode_with(Encoder::new(&Limits::default())) {
+                    Ok(out) => Some(Out::plain(out)),
                     Err(e) => self.encode_error(e, loc),
                 },
-                false => Some(NOTHING),
+                false => Some(Out::nothing()),
             },
-            Ok(_) => self.error(Code::OutOfRange, format!("{} is too large for {name}", short(text)), loc),
+            Ok(_) => self.error(
+                Code::OutOfRange,
+                format!("{} is too large for {name}", crate::quote(text)),
+                loc,
+                Visible::Span,
+            ),
             Err(_) => self.mismatch(v, ty, loc),
         }
     }
 
-    /// A raw value kept as it is (an `Any`, an unknown tag): one a writer
-    /// takes, within the limits (spec §9.8).
-    fn raw(&mut self, v: &Value, loc: Loc) -> Option<Value> {
+    /// A raw value kept as it is (an `Any`, an unknown tag), its parts
+    /// counted as they are kept (spec §9.8).
+    #[inline(never)]
+    fn raw(&mut self, v: &Value, loc: Loc) -> Option<Out> {
+        // The value itself is counted already.
+        let Input { values, characters: all } = Input::of(v);
+        self.step(values - 1 + all - characters(v))?;
         match Encoder::new(&self.limits).check(v) {
             Ok(()) => Some(self.keep(v)),
             Err(e) => self.encode_error(e, loc),
@@ -1320,192 +1419,251 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// here (what a writer can't encode is of the wrong type for a reader).
     fn encode_error<T>(&mut self, e: EncodeError, loc: Loc) -> Option<T> {
         let code = if e.code == Code::CannotEncode { Code::TypeMismatch } else { e.code };
-        self.error(code, e.to_string(), loc)
+        self.error(code, e.to_string(), loc, Visible::Nothing)
     }
 
-    fn time(&mut self, v: &Value, name: &str, ty: &Type, loc: Loc) -> Option<Value> {
+    #[inline(never)]
+    fn time(&mut self, v: &'v Value, name: &str, ty: TypeId, loc: Loc) -> Option<Out> {
         let Value::Variant { tag, args } = v else { return self.mismatch(v, ty, loc) };
         if tag != name {
             return self.mismatch(v, ty, loc);
         }
-        let [Value::String(s)] = args.as_slice() else {
-            return self.error(Code::TypeMismatch, format!("write {name}(\"…\") with one string"), loc);
+        let [text @ Value::String(s)] = args.as_slice() else {
+            let message = format!("write {name}(\"…\") with one string");
+            return self.error(Code::TypeMismatch, message, loc, self.visible(v, ty));
         };
         // The std/time profile (spec/std/time.md): built-in rules, like the ranges of Int8.
-        match haus::time::check(name, s) {
+        let mut steps = 1 + characters(text);
+        let checked = haus::time::check_counted(name, s, &mut steps);
+        self.step(steps)?;
+        match checked {
             Ok(()) => Some(self.keep(v)),
+            // The reason shows the string as messages do (§9): escaped, and shortened if long.
             Err(reason) => {
-                // The reason shows the string as messages do (§9): escaped, and shortened if long.
-                self.child(Step::Index(0), |w| w.error::<Value>(Code::InvalidTime, reason, item_of(loc, 0)));
-                None
+                self.child(Step::Index(0), |w| w.error(Code::InvalidTime, reason, item_of(loc, 0), Visible::Span))
             }
         }
     }
 
-    fn record(&mut self, fields: &'v [(String, Value)], r: &Record, loc: Loc) -> Option<Value> {
-        let mark = self.marks.push(fields, r);
-        let out = self.record_fields(fields, r, mark, loc);
-        self.marks.pop(mark);
-        out
+    /// A record with the type `r`, which is the type `t`: its fields are
+    /// looked up, and those of the type that aren't optional counted.
+    #[inline(never)]
+    fn record(&mut self, fields: &'v [(String, Value)], r: &Record, t: TypeId, loc: Loc) -> Option<Out> {
+        let start = self.places.len();
+        let (mut required, mut next) = (0, 0);
+        for (k, _) in fields {
+            let place = r.position(k, next, &self.schema.names);
+            next = place.map_or(next, |i| i + 1);
+            required += usize::from(place.is_some_and(|i| !r.fields[i].optional));
+            self.places.push(place.map_or(NOT_LISTED, |i| i as u32));
+        }
+        let all = required == r.required() || self.missing_fields(r, t, start, loc);
+        let out = self.fields(fields, r, start, loc);
+        self.places.truncate(start);
+        out.filter(|_| all)
     }
 
-    /// [`Walker::record`], with the record's fields marked at `mark`.
-    fn record_fields(&mut self, fields: &'v [(String, Value)], r: &Record, mark: Mark, loc: Loc) -> Option<Value> {
-        let mut ok = self.missing_fields(r, mark, loc)?;
-        let mut out = Vec::with_capacity(fields.len());
+    /// [`Walker::record`], the places of its fields from `start` on.
+    fn fields(&mut self, fields: &'v [(String, Value)], r: &Record, start: usize, loc: Loc) -> Option<Out> {
+        let mut ok = true;
+        let mut out = Parts::new(if self.building() { fields.len() } else { 0 });
+        // The fields the value doesn't have, for "did you mean": found at the first that isn't listed.
+        let mut unused = None;
         for (i, (key, x)) in fields.iter().enumerate() {
             if self.stopped() {
                 return None;
             }
             let at = field_of(loc, i);
-            match self.marks.place(mark, i).map(|place| &r.fields[place]) {
-                Some(f) => {
-                    if let Some(d) = &f.deprecated {
-                        self.deprecated_field(key, d, key_span(at, loc));
-                    }
-                    match self.child(Step::Field(key), |w| w.value(x, &f.ty, at.map(|(_, n)| n))) {
-                        Some(x) => out.push((key.clone(), x)),
-                        None => ok = false,
-                    }
+            let Some(f) = r.fields.get(self.places[start + i] as usize) else {
+                if !(self.decoding() && !r.closed) {
+                    ok &= self.unlisted_field(key, r, start, &mut unused, at_key(at, loc));
                 }
-                None if self.decoding() && !r.closed => {}
-                None => ok &= self.unlisted_field(key, r, mark, key_span(at, loc)),
+                continue;
+            };
+            if let Some(d) = &f.deprecated {
+                self.deprecated_field(key, d, at_key(at, loc));
+            }
+            match self.child(Step::field(key), |w| w.value(x, f.ty, at.map(|(_, n)| n))) {
+                Some(x) if self.building() => out.push((key.clone(), x.value), x.hidden),
+                Some(_) => {}
+                None => ok = false,
             }
         }
-        ok.then(|| self.out(|| Value::Record(unique(out))))
+        ok.then(|| self.made(out, record))
     }
 
-    /// Each required field missing from the record marked at `mark` is an
-    /// error of its own, all at the record (spec §14, "Every error"): whether
-    /// none is, or None if the walk stopped.
+    /// Which of the fields of `r` the record at `start` has.
+    fn present(&self, r: &Record, start: usize) -> Vec<bool> {
+        let mut present = vec![false; r.fields.len()];
+        self.places[start..].iter().filter(|&&p| p != NOT_LISTED).for_each(|&p| present[p as usize] = true);
+        present
+    }
+
+    /// Each required field missing from the record at `start` is an error of
+    /// its own, all at the record (spec §14, "Every error"). There is one:
+    /// that isn't fine.
+    #[cold]
     #[inline(never)]
-    fn missing_fields(&mut self, r: &Record, mark: Mark, loc: Loc) -> Option<bool> {
-        let missing: Vec<String> = (r.required().iter())
-            .filter(|&&i| !self.marks.has(mark, r, i))
-            .map(|&i| quote_key(&r.fields[i].key))
-            .collect();
-        for key in &missing {
+    fn missing_fields(&mut self, r: &Record, t: TypeId, start: usize, loc: Loc) -> bool {
+        let present = self.present(r, start);
+        let visible = if self.schema.secrets().below(t) { Visible::Nothing } else { Visible::Span };
+        for (f, present) in r.fields.iter().zip(present) {
             if self.stopped() {
-                return None;
+                break;
             }
-            let start = loc.map(|n| n.start..n.start + 1);
-            self.report(Severity::Error, Code::MissingField, format!("missing field {key}"), start);
+            if !present && !f.optional {
+                let at = At(loc.map(|n| n.start..n.start + 1), visible);
+                self.report(Code::MissingField, format!("missing field {}", quote_key(&f.key)), at);
+            }
         }
-        Some(missing.is_empty())
+        false
     }
 
     /// The hint for the deprecated field `key`, at the field's value, as `unlisted-field` is (spec §14).
     #[inline(never)]
-    fn deprecated_field(&mut self, key: &'v str, d: &Deprecation, key_span: Option<Range<usize>>) {
-        self.path.push(Step::Field(key));
-        self.report(Severity::Hint, Code::Deprecated, d.note(&quote_key(key)), key_span);
+    fn deprecated_field(&mut self, key: &'v str, d: &Deprecation, at: At) {
+        self.path.push(Step::field(key));
+        self.hint(Code::Deprecated, at, |_| d.note(&quote_key(key)));
         self.path.pop();
     }
 
-    /// The field `key`, which the record's type doesn't list: an error in a
-    /// closed record, else a hint. Whether it is allowed.
+    /// The field `key`, which the type of the record at `start` doesn't
+    /// list: an error in a closed record, else a hint. Whether it is allowed.
     #[inline(never)]
-    fn unlisted_field(&mut self, key: &'v str, r: &Record, mark: Mark, key_span: Option<Range<usize>>) -> bool {
-        // A hint past the cap is only counted: no suggestion is looked for.
-        if !r.closed && !self.decoding() && self.hints >= MAX_HINTS {
-            self.hints_left_out += 1;
-            return true;
-        }
-        let unused =
-            (r.fields.iter().enumerate()).filter(|&(i, _)| !self.marks.has(mark, r, i)).map(|(_, f)| f.key.as_str());
-        let hint = suggest(key, unused);
-        self.path.push(Step::Field(key));
+    fn unlisted_field<'r>(
+        &mut self,
+        key: &'v str,
+        r: &'r Record,
+        start: usize,
+        unused: &mut Option<Vec<&'r str>>,
+        at: At,
+    ) -> bool {
+        // What the type lists and the value doesn't have, where a suggestion is shown.
+        let mut suggested = |w: &Self| {
+            let unused = unused.get_or_insert_with(|| match r.fields.len() <= MAX_SUGGESTIONS {
+                true => r.fields.iter().zip(w.present(r, start)).filter(|(_, p)| !p).map(|(f, _)| &*f.key).collect(),
+                false => vec![],
+            });
+            suggest(key, unused.iter().copied())
+        };
+        self.path.push(Step::field(key));
         if r.closed {
-            let message = format!("{} is not a field of this closed record.{hint}", quote_key(key));
-            self.report(Severity::Error, Code::UnknownField, message, key_span);
+            let suggested = if self.in_secrets > 0 { String::new() } else { suggested(self) };
+            let message = format!("{} is not a field of this closed record.{suggested}", quote_key(key));
+            self.report(Code::UnknownField, message, at);
         } else {
-            let message = format!("{} is not in the schema; a reader ignores it.{hint}", quote_key(key));
-            self.report(Severity::Hint, Code::UnlistedField, message, key_span);
+            self.hint(Code::UnlistedField, at, |w| {
+                format!("{} is not in the schema; a reader ignores it.{}", quote_key(key), suggested(w))
+            });
         }
         self.path.pop();
         !r.closed
     }
 
-    fn variant(&mut self, v: &'v Value, var: &Variant, ty: &Type, loc: Loc) -> Option<Value> {
-        let Value::Variant { tag, args } = v else { return self.mismatch(v, ty, loc) };
-        let Some(case) = var.case(tag) else { return self.unlisted_tag(v, tag, var, loc) };
-        if let Some(d) = &case.deprecated {
-            self.report(Severity::Hint, Code::Deprecated, d.note(tag), tag_span(loc));
-        }
-        self.payload(tag, args, case, loc)
-    }
-
-    /// The variant `v`, whose `tag` isn't a case of `var`: kept as an
-    /// unknown value if `var` is open (with a hint when checking), else an error.
+    /// The variant `v`, whose `tag` isn't a case of `var`, the type `ty`:
+    /// kept as an unknown value if `var` is open (with a hint when checking),
+    /// else an error. Where a case holds a `Secret`, the tag isn't shown, nor
+    /// that it is like one of the cases': it may be the secret, written
+    /// without its case (`Hunter2` for `Key("Hunter2")`).
     #[inline(never)]
-    fn unlisted_tag(&mut self, v: &Value, tag: &Tag, var: &Variant, loc: Loc) -> Option<Value> {
-        if var.open && self.decoding() {
-            return self.raw(v, loc);
-        }
-        let hint = suggest(tag, var.cases.iter().map(|c| c.tag.as_str()));
+    fn unlisted_tag(&mut self, v: &Value, tag: &Tag, var: &Variant, ty: TypeId, loc: Loc) -> Option<Out> {
+        let secret = self.schema.secrets().below(ty);
+        let shown = || if secret { "this tag".to_owned() } else { crate::quote(tag) };
+        let suggested = || match secret || var.cases.len() > MAX_SUGGESTIONS {
+            true => String::new(),
+            false => suggest(tag, var.cases.iter().map(|c| &*c.tag)),
+        };
+        let at = At(at_tag(loc).0, if secret { Visible::Nothing } else { Visible::Span });
         if var.open {
             // `< >` lists no tags: any tag is meant, so there is nothing to hint.
             if !var.cases.is_empty() {
-                let message = format!("{tag} is not in the schema; a reader keeps it as an unknown value.{hint}");
-                self.report(Severity::Hint, Code::UnlistedTag, message, tag_span(loc));
+                self.hint(Code::UnlistedTag, at, |_| {
+                    format!("{} is not in the schema; a reader keeps it as an unknown value.{}", shown(), suggested())
+                });
             }
             return self.raw(v, loc);
         }
-        let message = format!("{tag} is not allowed here: expected {}.{hint}", tags(var));
-        self.report(Severity::Error, Code::UnknownTag, message, tag_span(loc));
+        let suggested = if self.in_secrets > 0 { String::new() } else { suggested() };
+        let message = format!("{} is not allowed here: expected {}.{suggested}", shown(), tags(var));
+        self.report(Code::UnknownTag, message, at);
         None
     }
 
-    /// A record case's payload that isn't one record: the wrong payload (spec §15).
-    fn not_one_record(&mut self, tag: &str, args: &[Value], case: &Case, loc: Loc) -> Option<Value> {
-        let fix = self.payload_fix(tag, &case.payload);
-        let got = match args {
-            [] => "no payload".to_owned(),
-            [x] => found(x),
-            _ => format!("{} arguments", args.len()),
-        };
-        self.wrong_payload(format!("{tag} takes one argument, a record; found {got}"), fix, loc)
-    }
-
-    fn payload(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Value> {
+    /// A value whose tag is that of `case`.
+    #[inline(never)]
+    fn case(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Out> {
+        if let Some(d) = &case.deprecated {
+            self.deprecated_tag(tag, d, loc);
+        }
         match &case.payload {
             Payload::None if args.is_empty() => Some(self.out(|| Value::from(tag.clone()))),
             Payload::Positional(items) if items.len() == args.len() => {
-                self.items(args.iter().zip(items), loc).map(|xs| self.out(|| variant(tag, xs)))
+                let parts = self.items(args.iter().zip(items.iter().copied()), loc)?;
+                Some(self.made(parts, |xs| variant(tag, xs)))
             }
             Payload::None | Payload::Positional(_) => self.wrong_count(tag, args, case, loc),
-            Payload::Record(_) | Payload::Named(_) => self.record_payload(tag, args, case, loc),
+            // The record is at the variant's level and place.
+            Payload::Record(ty) => match args {
+                [x @ Value::Record(_)] => {
+                    let x = self.value(x, *ty, item_of(loc, 0))?;
+                    Some(self.tagged(tag, x))
+                }
+                // Anything else, `Circle(1.5)` too, is the wrong payload (spec §15).
+                _ => self.not_one_record(tag, args, case, loc),
+            },
         }
     }
 
-    /// The payload of a record case, `Tag { … }`: the record is at the variant's level and place.
-    fn record_payload(&mut self, tag: &Tag, args: &'v [Value], case: &Case, loc: Loc) -> Option<Value> {
-        let x = match (&case.payload, args) {
-            (Payload::Record(r), [Value::Record(fields)]) => self.record(fields.as_slice(), r, item_of(loc, 0))?,
-            // A record case too: `Wrap Box` takes `Wrap { … }`, and errors are at the same places.
-            (Payload::Named(t), [x @ Value::Record(_)]) => self.value(x, t, item_of(loc, 0))?,
-            // Anything else, `Circle(1.5)` too, is the wrong payload (spec §15).
-            _ => return self.not_one_record(tag, args, case, loc),
+    /// The variant `tag` with the one argument `x`, when it is built.
+    #[inline(never)]
+    fn tagged(&self, tag: &Tag, x: Out) -> Out {
+        let mut parts = Parts::new(1);
+        parts.push(x.value, x.hidden);
+        self.made(parts, |xs| variant(tag, xs))
+    }
+
+    #[inline(never)]
+    fn deprecated_tag(&mut self, tag: &Tag, d: &Deprecation, loc: Loc) {
+        self.hint(Code::Deprecated, at_tag(loc), |_| d.note(&crate::quote(tag)));
+    }
+
+    /// A record case's payload that isn't one record: the wrong payload (spec §15).
+    #[inline(never)]
+    fn not_one_record(&mut self, tag: &str, args: &[Value], case: &Case, loc: Loc) -> Option<Out> {
+        let fix = self.payload_fix(tag, &case.payload);
+        let got = match args {
+            [] => "no payload".to_owned(),
+            // It has no type here.
+            [x] if self.guarded() => kind(x).into(),
+            [x] => found(x),
+            _ => format!("{} arguments", args.len()),
         };
-        Some(self.out(|| variant(tag, vec![x])))
+        let message = format!("{} takes one argument, a record; found {got}", crate::quote(tag));
+        self.wrong_payload(message, fix, args, loc)
     }
 
     /// `args`, of a case with no payload or a positional one, are too many or too few.
     #[inline(never)]
-    fn wrong_count(&mut self, tag: &Tag, args: &[Value], case: &Case, loc: Loc) -> Option<Value> {
+    fn wrong_count(&mut self, tag: &Tag, args: &[Value], case: &Case, loc: Loc) -> Option<Out> {
+        let shown = crate::quote(tag);
         let message = match &case.payload {
             Payload::Positional(items) => {
                 let n = items.len();
-                let described: Vec<String> = items.iter().map(|t| self.schema.describe(t)).collect();
                 let s = if n == 1 { "" } else { "s" };
-                format!("{tag} takes {n} argument{s} ({}), found {}", described.join(", "), args.len())
+                format!("{shown} takes {n} argument{s} ({}), found {}", self.described(items), args.len())
             }
-            _ => format!("{tag} takes no payload"),
+            _ => format!("{shown} takes no payload"),
         };
         let fix = self.payload_fix(tag, &case.payload);
-        self.wrong_payload(message, fix, loc)
+        self.wrong_payload(message, fix, args, loc)
     }
 }
+
+/// So many arguments or fields of a type a message names, at most (spec §9, item 2).
+const SHOWN: usize = 6;
+
+/// Where an issue is, and what may be shown of it (a schema without secrets shows its line).
+struct At(Option<Range<usize>>, Visible);
 
 /// Whether a value has values inside it: an array, a record, or a variant
 /// with a payload.
@@ -1518,17 +1676,22 @@ fn is_container(v: &Value) -> bool {
 }
 
 /// One step into a value, borrowing its key: a [`Segment`] once an issue has it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Step<'v> {
-    Field(&'v str),
+    /// The key, and the copy of it that the issues below it share.
+    Field(&'v str, OnceCell<Arc<str>>),
     Index(usize),
 }
 
-impl Step<'_> {
+impl<'v> Step<'v> {
+    fn field(key: &'v str) -> Step<'v> {
+        Step::Field(key, OnceCell::new())
+    }
+
     fn segment(&self) -> Segment {
-        match *self {
-            Step::Field(k) => Segment::Field(k.to_owned()),
-            Step::Index(i) => Segment::Index(i),
+        match self {
+            Step::Field(k, shared) => Segment::Field(shared.get_or_init(|| Arc::from(*k)).clone()),
+            Step::Index(i) => Segment::Index(*i),
         }
     }
 }
@@ -1562,9 +1725,9 @@ fn span(loc: Loc) -> Option<Range<usize>> {
     loc.map(|n| n.start..n.end)
 }
 
-/// The span of a variant's tag.
-fn tag_span(loc: Loc) -> Option<Range<usize>> {
-    loc.map(|n| n.start..n.tag_end)
+/// At a variant's tag: a name, as the keys of a path are.
+fn at_tag(loc: Loc) -> At {
+    At(loc.map(|n| n.start..n.tag_end), Visible::Span)
 }
 
 fn item_of<'n>(loc: Loc<'n>, i: usize) -> Loc<'n> {
@@ -1575,9 +1738,12 @@ fn field_of<'n>(loc: Loc<'n>, i: usize) -> Option<&'n ((usize, usize), Node)> {
     loc.and_then(|n| n.field(i))
 }
 
-/// The span of a record field's key (`at`, [`field_of`]), else of the record.
-fn key_span(at: Option<&((usize, usize), Node)>, loc: Loc) -> Option<Range<usize>> {
-    at.map(|((s, e), _)| *s..*e).or_else(|| span(loc))
+/// At a record field's key (`at`, [`field_of`]), else at the record.
+fn at_key(at: Option<&((usize, usize), Node)>, loc: Loc) -> At {
+    match at {
+        Some(((s, e), _)) => At(Some(*s..*e), Visible::Span),
+        None => At(span(loc), Visible::Nothing),
+    }
 }
 
 /// The range of an integer type.
@@ -1611,11 +1777,9 @@ fn integer(text: &Number, whole: &str) -> Number {
     }
 }
 
-/// A record of fields taken from a record read, whose keys are unique.
-fn unique(fields: Vec<(String, Value)>) -> haus::Record {
-    // Its keys were read within the reader's limits, which may be larger than the defaults.
-    let read = haus::Limits { max_string_length: usize::MAX, ..haus::Limits::default() };
-    haus::Record::from_fields_with(fields, &read).expect("the keys of a record read are unique, and no deeper than it")
+/// How many significant decimal digits every float of the type `b` keeps.
+fn digits(b: Builtin) -> usize {
+    (if b == Builtin::Float64 { f64::DIGITS } else { f32::DIGITS }) as usize
 }
 
 /// Whether the number literal `text` is the one spelling (spec §15) of the
@@ -1649,99 +1813,104 @@ fn is_digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
 }
 
-/// At most `n` characters of `text`, then `…`.
-fn shorten(text: &str, n: usize) -> String {
-    match text.char_indices().nth(n) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text.to_owned(),
-    }
-}
-
-fn short(text: &str) -> String {
-    shorten(text, 30)
-}
-
 /// A short description of a value, for messages.
 fn found(v: &Value) -> String {
     match v {
-        Value::String(s) if s.chars().count() > 20 => "a string".into(),
-        Value::String(s) => format!("the string {}", json_quote(s)),
-        Value::Number(n) => format!("the number {}", shorten(n, 20)),
+        Value::String(s) if s.chars().nth(20).is_some() => "a string".into(),
+        Value::String(s) => format!("the string {}", crate::quote_string(s)),
+        Value::Number(n) => format!("the number {}", crate::quote(n)),
         Value::Bytes(_) => "bytes".into(),
         Value::Array(_) => "an array".into(),
         Value::Record(_) => "a record".into(),
-        Value::Variant { tag, .. } => format!("the tag {}", shorten(tag, 30)),
+        Value::Variant { tag, .. } => format!("the tag {}", crate::quote(tag)),
+    }
+}
+
+/// What a value is, for messages, without anything it says.
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::String(_) => "a string",
+        Value::Number(_) => "a number",
+        Value::Bytes(_) => "bytes",
+        Value::Array(_) => "an array",
+        Value::Record(_) => "a record",
+        Value::Variant { .. } => "a tag",
     }
 }
 
 /// A key as written, for a message: bare if it can be, else quoted; at most
-/// 40 characters as shown, a cut marked with `…`, and escaped (spec §9, item 2).
+/// 40 characters as shown, a cut marked with `…`, and escaped (spec §9, item
+/// 2). Reads no more of it than is shown.
 fn quote_key(k: &str) -> String {
     let bare = k.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-        && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_');
-    crate::quote(&if bare { k.to_owned() } else { json_quote(k) })
+        && k.bytes().take(41).all(|c| c.is_ascii_alphanumeric() || c == b'_');
+    if bare { crate::quote(k) } else { crate::quote_string(k) }
 }
 
-/// A key that a path writes after a dot: `.price`.
-pub(crate) fn is_word(k: &str) -> bool {
-    k.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-        && k.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+/// The most characters of a word "did you mean" looks at.
+const MAX_WORD: usize = 64;
+
+/// The characters of `word` in lowercase, for "did you mean", in `out`; None
+/// for one with more than [`MAX_WORD`], found without reading on: a key of
+/// the data may have millions.
+fn lowercase<'a>(word: &str, out: &'a mut [char; MAX_WORD]) -> Option<&'a [char]> {
+    if word.is_ascii() && word.len() <= MAX_WORD {
+        out.iter_mut().zip(word.bytes()).for_each(|(c, b)| *c = b.to_ascii_lowercase().into());
+        return Some(&out[..word.len()]);
+    }
+    let mut n = 0;
+    for c in word.chars().flat_map(char::to_lowercase) {
+        *out.get_mut(n)? = c;
+        n += 1;
+    }
+    Some(&out[..n])
 }
 
-/// `s` as a JSON string, as JavaScript's `JSON.stringify` writes it.
-fn json_quote(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+/// Edit distance up to 2, for "did you mean"; 3 for words further apart. A
+/// few steps for each character: only what is at most two places off the
+/// diagonal can be within two edits.
+fn distance(a: &[char], b: &[char]) -> usize {
+    const FAR: usize = 3;
+    if a.len().abs_diff(b.len()) >= FAR {
+        return FAR;
+    }
+    // Of a row `i`, the distances at the columns `i - 3 ..= i + 3`; those at its ends stay far.
+    let mut row = [FAR, FAR, FAR, 0, 1, 2, FAR];
+    for (i, x) in (1..).zip(a) {
+        let mut next = [FAR; 2 * FAR + 1];
+        // The column `j` is `i + k - 3`; in the row before, it stands one place further.
+        if let Some(k) = FAR.checked_sub(i).filter(|&k| k > 0) {
+            next[k] = i;
         }
-    }
-    out.push('"');
-    out
-}
-
-/// Edit distance, for "did you mean"; 3 or more for strings far apart in length.
-fn distance(a: &str, b: &str) -> usize {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    if a.len().abs_diff(b.len()) > 2 || a.len() > 64 || b.len() > 64 {
-        return 3;
-    }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    for i in 1..=a.len() {
-        let mut cur = vec![i];
-        for j in 1..=b.len() {
-            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1])));
+        for k in (FAR + 1).saturating_sub(i).max(1)..(FAR + b.len() + 1).saturating_sub(i).min(2 * FAR) {
+            let changed = row[k] + usize::from(*x != b[i + k - FAR - 1]);
+            next[k] = changed.min(row[k + 1] + 1).min(next[k - 1] + 1).min(FAR);
         }
-        prev = cur;
+        if next == [FAR; 2 * FAR + 1] {
+            return FAR;
+        }
+        row = next;
     }
-    prev[b.len()]
+    row[FAR + b.len() - a.len()]
 }
 
 /// ` Did you mean quantity?`, for the closest candidate within two edits; or nothing.
 fn suggest<'a>(word: &str, candidates: impl Iterator<Item = &'a str>) -> String {
-    let word = word.to_lowercase();
+    let (mut of_word, mut of_name) = ([' '; MAX_WORD], [' '; MAX_WORD]);
+    let Some(word) = lowercase(word, &mut of_word) else { return String::new() };
     let mut best: Option<(&str, usize)> = None;
     for c in candidates {
-        let d = distance(&word, &c.to_lowercase());
+        let d = lowercase(c, &mut of_name).map_or(3, |c| distance(word, c));
         if d < best.map_or(3, |(_, b)| b) {
             best = Some((c, d));
         }
     }
-    best.map_or(String::new(), |(c, _)| format!(" Did you mean {c}?"))
+    best.map_or(String::new(), |(c, _)| format!(" Did you mean {}?", crate::quote(c)))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::spelled;
+    use super::{distance, spelled, suggest};
     use haus::{Encode, EncodeError, Value};
 
     /// Decimals of up to 17 digits before the point and 19 after, from a
@@ -1779,6 +1948,39 @@ mod tests {
                 false => format!("{sign}{int}.{fraction}"),
             }
         })
+    }
+
+    /// [`distance`] beside every cell of the table worked out, for words of a few letters.
+    #[test]
+    fn distances_up_to_two() {
+        let full = |a: &[char], b: &[char]| {
+            let mut row: Vec<usize> = (0..=b.len()).collect();
+            for i in 1..=a.len() {
+                let mut next = vec![i];
+                for j in 1..=b.len() {
+                    let changed = row[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+                    next.push(changed.min(row[j] + 1).min(next[j - 1] + 1));
+                }
+                row = next;
+            }
+            row[b.len()].min(3)
+        };
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut word = || -> Vec<char> {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (0..state % 9).map(|i| char::from(b'a' + (state >> (8 + 2 * i) & 1) as u8)).collect()
+        };
+        let mut near = 0;
+        for _ in 0..200_000 {
+            let (a, b) = (word(), word());
+            assert_eq!(distance(&a, &b), full(&a, &b), "{a:?} {b:?}");
+            near += usize::from(distance(&a, &b) < 3);
+        }
+        assert!(near > 50_000, "{near}");
+        assert_eq!(suggest("Quantiy", ["price", "quantity"].into_iter()), " Did you mean quantity?");
+        assert_eq!(suggest(&"a".repeat(65), ["a"].into_iter()), "");
     }
 
     /// The literals `spelled` takes are what reading and writing the float gives.

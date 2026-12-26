@@ -1,29 +1,13 @@
 /**
- * The load cost of a schema (spec/rules.md §7.8, §9.6): each use costs N + P × (P + R), one budget of 2^24 is
- * shared by every file a compile loads (std modules and packages included), and anything within it loads quickly.
+ * The load cost of a schema (spec §14, rules.md §7.2, §7.3, §9.6): 32 for each entry and P × (P + R) for each use of
+ * a pattern, one budget of 2^24 shared by every file a compile loads, packages included, the standard modules not;
+ * and anything within it loads quickly. The compile report (rules.md Appendix B) says what a schema costs.
  */
 import { describe, expect, it } from "vitest"
 import { HausSchemaFileError, parseSchemaFile, type ModuleResolver } from "../src/index.js"
-import { STD_TIME_COST } from "../src/schema-file.js"
-import { STD_TIME_SCHEMA } from "../src/official-texts.js"
+import { compileReport } from "../src/schema-file.js"
 
-const BUDGET = 2 ** 24
-
-/**
- * Patterns without positions whose costs add up to `total`: each `(""*255)*255 ""*253` costs its 65,536 nodes,
- * `(""*255)*a ""*b` costs 3 + 256a + b (§7.2).
- */
-const fillers = (total: number): string[] => {
-  const out: string[] = []
-  for (; total >= 65536; total -= 65536) out.push(`(""*255)*255 ""*253`)
-  if (total >= 3) out.push(`(""*255)*${Math.floor((total - 3) / 256)} ""*${(total - 3) % 256}`)
-  else for (let i = 0; i < total; i++) out.push(`""`)
-  return out
-}
-
-/** A type whose rule's uses cost `total`. */
-const costing = (name: string, total: number): string =>
-  `type ${name} = closed < ${name} String >\n  by "fill"\n  where ${name}(s): ${fillers(total).map((p) => `s is ${p}`).join(", ")}\n  ok ${name}("")\n  bad ${name}("b")\n`
+const BUDGET = 2 ** 24 / 32
 
 const files = (texts: Record<string, string>): ModuleResolver => ({
   resolve(module) {
@@ -41,44 +25,71 @@ const codeOf = (f: () => unknown): string | undefined => {
     throw e
   }
 }
+/** A schema of `entries` entries: a record of n fields is 1 + 2n, and a name 1. */
+const costing = (name: string, entries: number): string =>
+  `type ${name} = { ${Array.from({ length: Math.floor((entries - 1) / 2) }, (_, i) => `f${i}: Int`).join(", ")} }\n${entries % 2 === 0 ? `type ${name}2 = Int\n` : ""}`
+const costOf = (text: string, resolver?: ModuleResolver) => /^cost .*$/m.exec(compileReport(parseSchemaFile(text, resolver === undefined ? {} : { resolver })))![0]
 
-describe("rules: the load cost of a schema (rules.md §7.8)", () => {
+describe("the load cost of a schema (spec §14)", () => {
+  it("counts type nodes, members after spreads, and instances", () => {
+    expect(costOf("type P = { x: Int, y: Int }")).toBe("cost 160 5 0")
+    expect(costOf("type P = { x: Int, y: Int }\ntype Q = { ...P }")).toBe("cost 256 8 0")
+    // The definition once by itself, and once for its instance: `G Int` twice is one.
+    expect(costOf("type G a = { x: a }\ntype R = { p: G Int, q: G Int }")).toBe(`cost ${32 * (3 + 3 + 7)} 13 0`)
+    expect(costOf("type G a = { x: a }\ntype H b = { y: G b }")).toBe(`cost ${32 * (3 + 4)} 7 0`)
+    // An inline record is the same argument only at the same place.
+    expect(costOf("type G a = { x: a }\ntype R = { p: G { z: Int }, q: G { z: Int } }")).toBe(`cost ${32 * (3 + 2 * 3 + 11)} 20 0`)
+  })
+  it("the report of std/uuid's schema, as rules.md Appendix B has it", async () => {
+    const { STD_UUID_SCHEMA } = await import("../src/official-texts.js")
+    expect(compileReport(parseSchemaFile(STD_UUID_SCHEMA))).toBe("argument ./schema#Uuid Uuid $[0] 2\ncost 5408 52 3744\ntype ./schema#Uuid 3 1\nuse ./schema#Uuid 0 46 36 68 1")
+  })
   it("is one budget for every file of a schema", () => {
-    const two = (a: number, b: number) => codeOf(() => parseSchemaFile(`import ./b (B)\n\n${costing("A", a)}`, { resolver: files({ b: costing("B", b) }) }))
+    const two = (a: number, b: number) => codeOf(() => parseSchemaFile(`import ./b (B)\n${costing("A", a)}`, { resolver: files({ b: costing("B", b) }) }))
     expect(two(BUDGET / 2, BUDGET / 2)).toBeUndefined()
-    expect(two(BUDGET / 2, BUDGET / 2 + 1)).toBe("rule-too-large")
+    expect(two(BUDGET / 2, BUDGET / 2 + 1)).toBe("schema-too-large")
   })
-
-  it("reports a standard module that passes the budget at its import", () => {
-    // ./b first (B − 3789), then std/uuid's patterns (3790), loaded for ./a: over by one, at a's import of std/uuid.
-    const parse = (b: number) =>
-      parseSchemaFile("import ./b (B)\nimport ./a (A)\ntype R = { a: A, b: B }", {
-        resolver: files({ b: costing("B", b), a: "import std/uuid (Uuid)\ntype A = { id: Uuid }" }),
-      })
-    expect(codeOf(() => parse(BUDGET - 3790))).toBeUndefined()
-    let error: HausSchemaFileError | undefined
-    try {
-      parse(BUDGET - 3789)
-    } catch (e) {
-      if (e instanceof HausSchemaFileError) error = e
-    }
-    expect(error?.code).toBe("rule-too-large")
-    expect(error?.reason).toMatch(/^\.\/a \(1:1\): std\/uuid: /)
+  it("the standard modules don't count", () => {
+    expect(costOf("import std/time (Date)\nimport std/uuid (Uuid)\ntype R = { a: Date, b: Uuid }")).toBe("cost 160 5 0")
   })
-
-  it("charges std/time once, at its import", () => {
-    expect(STD_TIME_COST).toBe(75_543)
-    const withTime = (rest: number) => codeOf(() => parseSchemaFile(`import std/time (Date)\n\n${costing("T", rest)}`))
-    expect(withTime(BUDGET - STD_TIME_COST)).toBeUndefined()
-    expect(withTime(BUDGET - STD_TIME_COST + 1)).toBe("rule-too-large")
-    expect(codeOf(() => parseSchemaFile(costing("T", BUDGET - STD_TIME_COST + 1)))).toBeUndefined()
+  it("what doubles at each step is refused at once, by its number", () => {
+    const spreads = (n: number) => `type R0 = { f0: Int }\n${Array.from({ length: n }, (_, i) => `type R${i + 1} = { ...R${i}, f${i + 1}: Int }\n`).join("")}`
+    expect(codeOf(() => parseSchemaFile(spreads(1020)))).toBeUndefined()
+    expect(codeOf(() => parseSchemaFile(spreads(1021)))).toBe("schema-too-large")
+    const pairs = Array.from({ length: 2000 }, (_, i) => `type G${i + 1} a = { p: G${i} a, q: G${i} a }\n`).join("")
+    expect(codeOf(() => parseSchemaFile(`type G0 a = { x: a }\n${pairs}type R = G2000 Int`))).toBeUndefined()
+    const patterns = Array.from({ length: 2000 }, (_, i) => `pattern p${i + 1} = p${i} p${i}\n`).join("")
+    expect(codeOf(() => parseSchemaFile(`pattern p0 = {c: "a"} where len(c) == 1\n${patterns}`))).toBe("schema-too-large")
   })
+})
 
-  it("std/time's patterns cost what the schema is charged", () => {
-    // std/time alone, with a file of B − cost after it: exactly at the budget; one more is over (its own rules counted).
-    const text = STD_TIME_SCHEMA + "\n" + costing("Fill", BUDGET - STD_TIME_COST)
-    expect(codeOf(() => parseSchemaFile(text))).toBeUndefined()
-    expect(codeOf(() => parseSchemaFile(STD_TIME_SCHEMA + "\n" + costing("Fill", BUDGET - STD_TIME_COST + 1)))).toBe("rule-too-large")
+/**
+ * The rules' texts are kept once, and a pattern's conditions are compiled for a use only once they are paid: many
+ * types that use one pattern of many conditions, each with the longest message.
+ */
+describe("many uses of one pattern with many conditions", () => {
+  const message = (i: number) => String(i).padStart(512, "m")
+  const schema = (types: number, conditions: readonly string[]) =>
+    `pattern p = {x: "a"*} where ${conditions.map((c, i) => `${c} otherwise "${message(i)}"`).join(", ")}\n${Array.from({ length: types }, (_, i) => `type T${i} = closed < T${i} String > by "b" where T${i}(s): s is p ok T${i}("a") bad T${i}("b")\n`).join("")}`
+  const within = (f: () => unknown, ms: number): string | undefined => {
+    const start = process.cpuUsage()
+    const code = codeOf(f)
+    const used = process.cpuUsage(start)
+    expect((used.user + used.system) / 1000).toBeLessThan(ms)
+    return code
+  }
+  it("1,024 types and 1,024 conditions are over the budget, refused in a fraction of a second", () => {
+    const text = schema(1024, Array.from({ length: 1024 }, () => "len(x) >= 0"))
+    expect(within(() => parseSchemaFile(text), 3000)).toBe("schema-too-large")
+  })
+  it("the most uses of the most conditions that a value may take load in a few seconds", () => {
+    const text = schema(2000, Array.from({ length: 59 }, (_, i) => `len(x) >= -${i + 1}`))
+    expect(within(() => parseSchemaFile(text), 6000)).toBeUndefined()
+  })
+  it("a condition written twice is one operation", () => {
+    const file = parseSchemaFile(schema(1, Array.from({ length: 1024 }, () => "len(x) >= 0")))
+    // `is`, the capture, whether the pattern took part, `len` and the comparison.
+    expect(compileReport(file)).toContain("type ./schema#T0 3 5")
   })
 })
 
@@ -111,16 +122,18 @@ const alternatives = (n: number) => `(${Array.from({ length: n }, (_, i) => lit(
 
 describe("rules: the analysis families load in well under a second (rules.md §9.6)", () => {
   const nested = Array.from({ length: 127 }).reduce<string>((p) => `(${p})*`, alternatives(1024))
-  const empties = Array.from({ length: 62000 }, () => `""`).join(" ")
+  const empties = Array.from({ length: 4000 }, () => `""`).join(" ")
   const lean = Array.from({ length: 31 }, (_, i) => `({c${i + 1}: ""} | "")`).join(" ")
   const cases: readonly (readonly [string, string, string | undefined])[] = [
-    ["grid(200)", grid(200), undefined],
-    ["grid(200), ambiguous two levels down", grid(200, ` "!" ("z" | "z")`), "rule-invalid"],
-    ["tries(7, 128) x 7", tries(7, 128, 7), undefined],
+    ["grid(190): 190 positions stay live", grid(190), "rule-too-large"],
+    ["grid(190), ambiguous two levels down", grid(190, ` "!" ("z" | "z")`), "rule-invalid"],
+    ["tries(7, 128): 128 positions stay live", tries(7, 128, 1), "rule-too-large"],
+    ["tries(3, 12) x 100", tries(3, 12, 100), undefined],
     ["nested stars x 7", uses(7, nested), undefined],
-    ["62,000 \"\" after 1024 last positions x 7", uses(7, `${alternatives(1024)} ${empties}`), undefined],
-    ["62,000 \"\" before 1024 first positions x 7", uses(7, `${empties} ${alternatives(1024)}`), undefined],
-    ["256 uses without positions", `pattern e = (""*255)*255 ""*253\n\n${uses(255, "e")}`, undefined],
+    ["4,000 \"\" after 1024 last positions x 7", uses(7, `${alternatives(1024)} ${empties}`), undefined],
+    ["4,000 \"\" before 1024 first positions x 7", uses(7, `${empties} ${alternatives(1024)}`), undefined],
+    ["7 uses without positions, of 65,536 nodes", `pattern e = (""*255)*255 ""*253\n\n${uses(6, "e")}`, undefined],
+    ["the most positions", ruled("T", "digit*2880"), undefined],
     ["31 optional empty captures", ruled("T", `${lean} "a"`), "rule-invalid"],
   ]
   for (const [name, text, code] of cases) {

@@ -45,9 +45,11 @@ public final class Sources {
   final Map<String, String> virtual;
   final List<HausPackage> packages;
   final boolean withoutAttributes;
+  /** The bytes of the files read, or of the texts given, without the packages'. */
+  final long bytes;
 
   private Sources(String text, String entry, String root, String shownEntry, Map<String, Object> relative,
-      Object entryPackage, Map<String, String> virtual, List<HausPackage> packages, boolean withoutAttributes) {
+      Object entryPackage, Map<String, String> virtual, List<HausPackage> packages, boolean withoutAttributes, long bytes) {
     this.text = text;
     this.entry = entry;
     this.root = root;
@@ -57,6 +59,7 @@ public final class Sources {
     this.virtual = virtual;
     this.packages = packages;
     this.withoutAttributes = withoutAttributes;
+    this.bytes = bytes;
   }
 
   // ── reading and making sources ──
@@ -65,8 +68,8 @@ public final class Sources {
    * Reads the schema file at {@code file} (read at its real path, a regular file) and the files
    * its relative imports reach, inside the build's root, the directory of the file's real path
    * (spec §13.3): names spelled as their directories list them, no symbolic links on the way,
-   * regular files within their limits, no file in a package's directory, at most 256 files. An
-   * error in the entry file is thrown now; one in a file it imports is reported by {@link
+   * regular files within their limits, no file in a package's directory, at most 256 files and 16
+   * MiB of them (a compile counts the packages it is given with them). An error in the entry file is thrown now; one in a file it imports is reported by {@link
    * Schema#compile} at the import, with its place in that file. Messages show paths relative to
    * the root. The imports of packages are not looked at: the compile resolves them with the
    * packages given.
@@ -106,13 +109,14 @@ public final class Sources {
     Map<String, Object> relative = new HashMap<>();
     walk(files, entry[1], entry[0], relative);
     return new Sources(entry[1], entry[0], files.root(), files.entry(), Collections.unmodifiableMap(relative),
-        entryPackage, null, List.of(), false);
+        entryPackage, null, List.of(), false, files.texts());
   }
 
   /**
    * Reads every file the relative imports of the file at {@code path} reach, once each, and notes
    * what each import gave: the file, or the error the compile reports at the import. A file that
-   * doesn't parse is the compile's to report.
+   * doesn't parse is the compile's to report. It stops at the most that a build reads: the compile
+   * reports that, {@code too-many-files}, at an import that isn't noted.
    */
   private static void walk(SchemaFiles files, String text, String path, Map<String, Object> relative) {
     Set<String> seen = new HashSet<>(Set.of(path));
@@ -135,11 +139,14 @@ public final class Sources {
         try {
           SchemaFiles.Source src = files.openRelative(module, next[0]);
           relative.put(key, src);
-          // Past the most files a build reads, the compile stops with too-many-files.
-          if (seen.add(src.path) && seen.size() <= SchemaFiles.MAX_FILES + 1) {
+          if (seen.add(src.path)) {
             queue.add(new String[] {src.path, src.text});
           }
         } catch (HausException e) {
+          if (e.code() == ErrorCode.TOO_MANY_FILES) {
+            relative.put(SchemaFiles.STOPPED, e);
+            return;
+          }
           relative.put(key, e);
         }
       }
@@ -154,7 +161,7 @@ public final class Sources {
    */
   public static Sources of(String text) {
     Source.checkSurrogates(Objects.requireNonNull(text, "text")); // no UTF-8 form: invalid-utf8, as in a file
-    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), false);
+    return new Sources(text, null, null, null, Map.of(), null, null, List.of(), false, Source.utf8(text).length);
   }
 
   /** {@link #of(String)} of UTF-8 bytes; invalid UTF-8 is {@code invalid-utf8}. */
@@ -181,6 +188,7 @@ public final class Sources {
    */
   public static Sources of(String entry, Map<String, String> files) {
     Map<String, String> virtual = new HashMap<>();
+    long bytes = 0;
     for (Map.Entry<String, String> e : files.entrySet()) {
       String name = e.getKey();
       List<String> parts = Arrays.asList(name.split("/", -1));
@@ -193,6 +201,7 @@ public final class Sources {
         throw HausException.of(ErrorCode.FILE_TOO_LARGE, SchemaFiles.shown(name) + " has " + size
             + " bytes, more than 1 MiB");
       }
+      bytes += size;
       Source.checkSurrogates(e.getValue());
       virtual.put(name, e.getValue());
     }
@@ -200,7 +209,7 @@ public final class Sources {
     if (text == null) {
       throw new IllegalArgumentException("the entry file " + Quoting.forMessage(entry) + " is not among the files");
     }
-    return new Sources(text, entry, null, entry, Map.of(), null, Map.copyOf(virtual), List.of(), false);
+    return new Sources(text, entry, null, entry, Map.of(), null, Map.copyOf(virtual), List.of(), false, bytes);
   }
 
   // ── what goes with them ──
@@ -221,7 +230,7 @@ public final class Sources {
       all.add(Objects.requireNonNull(p, "package"));
     }
     return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, List.copyOf(all),
-        withoutAttributes);
+        withoutAttributes, bytes);
   }
 
   /**
@@ -229,7 +238,7 @@ public final class Sources {
    * is the same (spec §15). For tests of that.
    */
   public Sources withoutAttributes() {
-    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, true);
+    return new Sources(text, entry, root, shownEntry, relative, entryPackage, virtual, packages, true, bytes);
   }
 
   /** The file the sources start from, as messages show it; empty for text alone. */

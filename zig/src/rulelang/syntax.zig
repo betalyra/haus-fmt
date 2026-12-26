@@ -6,7 +6,7 @@
 //! and strings have the codes of the core. Every tree is a flat array of
 //! nodes in which a node's children come before it (the root is the last
 //! node), and every reader keeps its own stack: text nested to any depth is
-//! read without recursion (rules.md §7.7), and so is every pass over a tree.
+//! read without recursion, and so is every pass over a tree.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -17,32 +17,43 @@ const Code = errors.Code;
 const Diagnostic = errors.Diagnostic;
 const v = @import("../value.zig");
 const Value = v.Value;
+const names_mod = @import("../names.zig");
+const Name = names_mod.Name;
+const Names = names_mod.Names;
 
 // ── trees ────────────────────────────────────────────────────
 
-/// A number of the rule language: a `nat` (rules.md §3.2), of any length.
+/// A number of the rule language (rules.md §3.2), of any length: a `nat`,
+/// or in a literal a `decnum`.
 pub const Num = struct {
-    /// Its value, or null beyond 2⁶⁴ − 1.
+    /// Its value when it is whole, or null beyond 2⁶⁴ − 1.
     value: ?u64,
-    /// Its digits, without `_`.
+    /// Its digits, without `_` and without zeros at the end of a fraction:
+    /// two numbers are equal when these are.
     digits: []const u8,
+    /// Written with a fraction, also one of zeros only (`1.0`).
+    fraction: bool = false,
 
     /// Whether it is at most 2⁶³ − 1 (rules.md §6.5).
     pub fn fitsI64(n: Num) bool {
         return if (n.value) |x| x <= std.math.maxInt(i64) else false;
     }
 
-    /// Its value capped at `cap` (for counts and limits).
+    pub fn whole(n: Num) bool {
+        return std.mem.indexOfScalar(u8, n.digits, '.') == null;
+    }
+
+    /// Its value capped at `cap` (for counts).
     pub fn capped(n: Num, cap: u64) u64 {
         return if (n.value) |x| @min(x, cap) else cap;
     }
 };
 
-/// The grammar's `literal`: `-`? nat, or a string.
+/// The grammar's `literal`: `-`? decnum, or a string.
 pub const Literal = struct {
     at: u32,
     data: union(enum) {
-        int: struct { neg: bool, n: Num },
+        num: struct { neg: bool, n: Num },
         str: []const u8,
     },
 };
@@ -61,9 +72,9 @@ pub const ENode = struct {
         /// A negative literal: a unary minus on a number literal (§6.2).
         neglit: Num,
         str: []const u8,
-        name: []const u8,
-        coalesce: struct { name: []const u8, lit: Literal },
-        call: struct { name: []const u8, callee: Callee, args: []const u32 },
+        name: *Name,
+        coalesce: struct { name: *Name, lit: Literal },
+        call: struct { name: *Name, callee: Callee, args: []const u32 },
         neg: u32,
         not: u32,
         paren: u32,
@@ -98,7 +109,7 @@ pub const PNode = struct {
     };
 
     pub const Capture = struct {
-        name: []const u8,
+        name: *Name,
         child: u32,
         range: ?Range,
     };
@@ -111,7 +122,7 @@ pub const PNode = struct {
         /// `"a".."f"`: both ends as written (checked later: one code point each).
         range: struct { lo: []const u8, hi: []const u8 },
         /// A character set or a named pattern (`pname`).
-        ref: []const u8,
+        ref: *Name,
         seq: []const u32,
         alt: []const u32,
         opt: u32,
@@ -136,7 +147,7 @@ pub const Pattern = struct {
 pub const Cond = struct {
     at: u32,
     form: union(enum) {
-        is: struct { name: []const u8, name_at: u32, pattern: Pattern },
+        is: struct { name: *Name, name_at: u32, pattern: Pattern },
         expr: Expr,
     },
     otherwise: ?[]const u8,
@@ -144,13 +155,13 @@ pub const Cond = struct {
 
 /// A binder node: `Tag` or `Tag(sub, …)`.
 pub const BNode = struct {
-    tag: []const u8,
+    tag: *Name,
     at: u32,
     subs: []const Sub,
 
     pub const Sub = union(enum) {
         skip: u32,
-        name: struct { name: []const u8, at: u32 },
+        name: struct { name: *Name, at: u32 },
         /// A nested binder: its index in the binder's nodes.
         nested: u32,
     };
@@ -192,27 +203,27 @@ pub const CItem = struct {
     data: union(enum) {
         char: []const u8,
         range: struct { lo: []const u8, hi: []const u8 },
-        name: []const u8,
+        name: *Name,
     },
 };
 
 pub const CharsDef = struct {
-    name: []const u8,
+    name: *Name,
     at: u32,
     items: []const CItem,
 };
 
 pub const PatternDef = struct {
-    name: []const u8,
+    name: *Name,
     at: u32,
     body: Pattern,
     conds: []const Cond,
 };
 
-pub const Param = struct { name: []const u8, at: u32 };
+pub const Param = struct { name: *Name, at: u32 };
 
 pub const FnDef = struct {
-    name: []const u8,
+    name: *Name,
     at: u32,
     params: []const Param,
     body: Expr,
@@ -261,12 +272,15 @@ pub fn isPname(w: []const u8) bool {
 
 // ── the reader ───────────────────────────────────────────────
 
-/// Codes the core gives the mistakes of blanks, comments and strings
-/// (rules.md §8.1): kept as they are in an example; any other mistake in an
-/// example's value is `schema-syntax` (§3.3).
+/// Codes the core gives the mistakes of blanks, comments and strings, and
+/// a value beyond its limits (rules.md §8.1): kept as they are in an
+/// example; any other mistake in an example's value is `schema-syntax`.
 pub fn isLexicalCode(code: Code) bool {
     return switch (code) {
-        .@"lone-carriage-return", .@"control-character", .@"bidi-control", .@"unterminated-string", .@"unterminated-comment", .@"stray-slash", .@"invalid-escape", .@"invalid-unicode-escape", .@"string-line-break", .@"string-too-long", .@"invalid-utf8" => true,
+        .@"lone-carriage-return", .@"control-character", .@"bidi-control", .@"unterminated-comment", .@"stray-slash" => true,
+        .@"unterminated-string", .@"string-line-break", .@"invalid-escape", .@"invalid-unicode-escape" => true,
+        .@"block-string-opening", .@"block-string-closing", .@"block-string-indent", .@"unterminated-block-string" => true,
+        .@"number-too-long", .@"exponent-too-large", .@"nesting-too-deep" => true,
         else => false,
     };
 }
@@ -275,15 +289,33 @@ pub fn isLexicalCode(code: Code) bool {
 /// (rules.md §3.2): more is `number-too-long`.
 pub const max_number_length = 1000;
 
-/// How deep, as written, a pattern or an expression is read (rules.md
-/// §7.7: at least 2000 levels counted as §7.5 counts them before
-/// inlining): deeper is `rule-too-large`, found while reading, so that
-/// the passes over a tree never meet text nested deeper.
-pub const max_text_depth = 2000;
+/// How deep patterns, expressions and binders nest, as they are written
+/// (rules.md §7.6): deeper is `rule-too-large`, found while reading.
+pub const max_depth = 128;
 
 /// The most characters of a text (`by`, `otherwise`), code points after
 /// escapes (rules.md §4.1): more is `rule-too-large`.
 pub const max_text_length = 512;
+
+/// The first character of a text that messages can't show as it is
+/// (rules.md §4.1): a control character, a bidirectional control, U+2028
+/// or U+2029.
+pub fn unshowable(text: []const u8) ?u21 {
+    var it = std.unicode.Utf8View.initUnchecked(text).iterator();
+    while (it.nextCodepoint()) |c| switch (c) {
+        0...0x1F, 0x7F...0x9F, 0x202A...0x202E, 0x2066...0x2069, 0x2028, 0x2029 => return c,
+        else => {},
+    };
+    return null;
+}
+
+/// What is wrong with the text of an attribute, which has the rules of
+/// `by` and `otherwise` (spec §14).
+pub fn textProblem(text: []const u8) ?[]const u8 {
+    if (unshowable(text) != null) return "a control or bidirectional character or a line separator, which messages can't show";
+    if (v.countCodePoints(text) > max_text_length) return "more than 512 characters";
+    return null;
+}
 
 /// Reads rule syntax from a schema file's parser. `arena` holds the trees,
 /// `gpa` the stacks (freed as soon as a reader returns).
@@ -291,6 +323,7 @@ pub const Reader = struct {
     p: *Parser,
     arena: Allocator,
     gpa: Allocator,
+    names: *Names,
 
     // ── tokens ───────────────────────────────────────────────
 
@@ -348,7 +381,7 @@ pub const Reader = struct {
 
     /// "expected …, found X".
     fn expected(r: *Reader, comptime what: []const u8) Error {
-        var buf: [64]u8 = undefined;
+        var buf: [errors.quote_size]u8 = undefined;
         const w = r.word();
         const found = if (w.len > 0) errors.quoteText(&buf, w) else r.p.found(r.p.pos, &buf);
         return r.fail(r.p.pos, "expected " ++ what ++ ", found {s}", .{found});
@@ -366,32 +399,23 @@ pub const Reader = struct {
 
     fn string(r: *Reader) Error![]const u8 {
         if (r.peek() != '"') return r.expected("a string");
-        return r.p.basicString(.string);
+        return r.p.basicString();
     }
 
-    /// A `nat` (rules.md §3.2): `0`, or a digit 1–9 and digits with single
-    /// `_` between them, not followed by a digit, `_` or a `.` that doesn't
-    /// start `..`.
-    fn nat(r: *Reader) Error!Num {
+    /// A `nat` (rules.md §3.2), and with `fraction` a `decnum`: `0`, or a
+    /// digit 1–9 and digits with single `_` between them, then maybe `.`
+    /// and digits; not followed by a digit, `_` or a `.` that doesn't start
+    /// `..`.
+    fn number(r: *Reader, fraction: bool) Error!Num {
         const start = r.p.pos;
         const text = r.p.text[0..r.p.end];
         var i = start;
         if (i >= text.len or !std.ascii.isDigit(text[i])) return r.expected("a number");
         // Its extent first: the length is checked before anything is
-        // converted (rules.md §3.2, core §7 "Work").
-        if (text[i] == '0') {
-            i += 1;
-        } else {
-            while (i < text.len) {
-                if (std.ascii.isDigit(text[i])) {
-                    i += 1;
-                } else if (text[i] == '_' and i + 1 < text.len and std.ascii.isDigit(text[i + 1])) {
-                    i += 1;
-                } else break;
-            }
-        }
-        // At most 1000 characters, its `_` counted, as a number literal of
-        // the core (rules.md §3.2): found while the file is read.
+        // converted (rules.md §3.2, core §7.1).
+        i = if (text[i] == '0') i + 1 else digitsEnd(text, i);
+        const point = i;
+        if (fraction and i + 1 < text.len and text[i] == '.' and std.ascii.isDigit(text[i + 1])) i = digitsEnd(text, i + 1);
         if (i - start > max_number_length) {
             return r.p.fail(.@"number-too-long", start, "a number of the rule language has more than {d} characters", .{max_number_length});
         }
@@ -406,18 +430,24 @@ pub const Reader = struct {
         var digits: std.ArrayList(u8) = .empty;
         for (text[start..i]) |c| if (c != '_') try digits.append(r.arena, c);
         r.p.pos = i;
-        var value: ?u64 = 0;
-        for (digits.items) |d| {
-            if (value) |x| {
-                const m = @mulWithOverflow(x, 10);
-                const a = @addWithOverflow(m[0], d - '0');
-                value = if (m[1] != 0 or a[1] != 0) null else a[0];
-            }
+        if (point < i) {
+            while (digits.items[digits.items.len - 1] == '0') digits.items.len -= 1;
+            if (digits.items[digits.items.len - 1] == '.') digits.items.len -= 1;
         }
-        return .{ .value = value, .digits = digits.items };
+        return .{ .value = std.fmt.parseInt(u64, digits.items, 10) catch null, .digits = digits.items, .fraction = point < i };
     }
 
-    /// A `literal`: `-`? nat (no blank after the minus) or a string.
+    /// The end of digits with single `_` between them.
+    fn digitsEnd(text: []const u8, start: usize) usize {
+        var i = start;
+        while (i < text.len) : (i += 1) {
+            if (std.ascii.isDigit(text[i])) continue;
+            if (text[i] != '_' or i + 1 == text.len or !std.ascii.isDigit(text[i + 1])) break;
+        }
+        return i;
+    }
+
+    /// A `literal`: `-`? decnum (no blank after the minus) or a string.
     fn literal(r: *Reader) Error!Literal {
         const at = r.here();
         if (r.peek() == '"') return .{ .at = at, .data = .{ .str = try r.string() } };
@@ -428,20 +458,20 @@ pub const Reader = struct {
             r.p.pos += 1;
         }
         if (!std.ascii.isDigit(r.peek())) return r.expected("a number or a string");
-        return .{ .at = at, .data = .{ .int = .{ .neg = neg, .n = try r.nat() } } };
+        return .{ .at = at, .data = .{ .num = .{ .neg = neg, .n = try r.number(true) } } };
     }
 
     /// A `name` where one is defined or bound: a word, `import` or a
     /// built-in character set name there is `schema-syntax` (§3.1).
-    fn defName(r: *Reader, comptime what: []const u8) Error![]const u8 {
+    fn defName(r: *Reader, comptime what: []const u8) Error!*Name {
         const w = r.word();
         if (!lowerStart(w)) return r.expected(what);
         if (!isName(w)) {
-            var buf: [64]u8 = undefined;
+            var buf: [errors.quote_size]u8 = undefined;
             return r.fail(r.p.pos, "{s} can't be a name: it is a word of the rule language, import, _ or a built-in character set", .{errors.quoteText(&buf, w)});
         }
         r.p.pos += w.len;
-        return w;
+        return r.names.intern(w);
     }
 
     // ── definitions ──────────────────────────────────────────
@@ -472,7 +502,7 @@ pub const Reader = struct {
                 const w = r.word();
                 if (!isPname(w)) return r.expected("a character, a range or a character set");
                 r.p.pos += w.len;
-                try items.append(r.arena, .{ .at = item_at, .data = .{ .name = w } });
+                try items.append(r.arena, .{ .at = item_at, .data = .{ .name = try r.names.intern(w) } });
             }
             const save = r.p.pos;
             try r.ws();
@@ -688,8 +718,10 @@ pub const Reader = struct {
                 // A binder: the root, or a nested one.
                 if (!v.isTagStart(r.peek())) return r.expected("a tag");
                 const at = r.here();
-                const tag = r.word();
-                r.p.pos += tag.len;
+                // Each binder inside another is a level (§7.6).
+                if (stack.items.len > max_depth) return r.p.fail(.@"rule-too-large", at, "binders nested deeper than {d} levels", .{max_depth});
+                const tag = try r.names.intern(r.word());
+                r.p.pos += tag.text.len;
                 const save = r.p.pos;
                 try r.ws();
                 if (r.peek() == '(') {
@@ -718,7 +750,7 @@ pub const Reader = struct {
         }
     }
 
-    const OpenBinder = struct { tag: []const u8, at: u32, subs: std.ArrayList(BNode.Sub) };
+    const OpenBinder = struct { tag: *Name, at: u32, subs: std.ArrayList(BNode.Sub) };
 
     /// After a sub: `,` (another sub follows) or `)` (closes binders).
     /// Returns the binder when its root closes.
@@ -753,7 +785,7 @@ pub const Reader = struct {
                 r.p.pos += "is".len;
                 try r.ws();
                 const pat = try r.pattern();
-                return .{ .at = at, .form = .{ .is = .{ .name = w, .name_at = at, .pattern = pat } }, .otherwise = try r.otherwiseText() };
+                return .{ .at = at, .form = .{ .is = .{ .name = try r.names.intern(w), .name_at = at, .pattern = pat } }, .otherwise = try r.otherwiseText() };
             }
             r.p.pos = save;
         }
@@ -778,7 +810,7 @@ pub const Reader = struct {
         const Frame = struct {
             kind: enum { top, group, capture },
             at: u32,
-            name: []const u8 = "",
+            name: *Name = undefined,
             /// Where its sequence's parts and its alternatives start.
             parts: u32,
             alts: u32,
@@ -807,15 +839,15 @@ pub const Reader = struct {
                     node = .{ .at = at, .data = .{ .range = .{ .lo = lo, .hi = hi } } };
                 } else node = .{ .at = at, .data = .{ .lit = lo } };
             } else if (c == '(') {
-                // Each group and capture is a level of §7.5 (the top frame
+                // Each group and capture is a level of §7.6 (the top frame
                 // is none).
-                if (stack.items.len > max_text_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
+                if (stack.items.len > max_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels", .{max_depth});
                 r.p.pos += 1;
                 try r.ws();
                 try stack.append(r.gpa, .{ .kind = .group, .at = at, .parts = @intCast(parts.items.len), .alts = @intCast(alts.items.len) });
                 continue;
             } else if (c == '{') {
-                if (stack.items.len > max_text_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
+                if (stack.items.len > max_depth) return r.p.fail(.@"rule-too-large", at, "a pattern nested deeper than {d} levels", .{max_depth});
                 r.p.pos += 1;
                 try r.ws();
                 const name = try r.defName("a capture name");
@@ -827,7 +859,7 @@ pub const Reader = struct {
             } else if (isPname(r.word())) {
                 const w = r.word();
                 r.p.pos += w.len;
-                node = .{ .at = at, .data = .{ .ref = w } };
+                node = .{ .at = at, .data = .{ .ref = try r.names.intern(w) } };
             } else return r.expected("a pattern: a string, a character set, a named pattern, ( or {{");
 
             var idx = try r.withSuffix(&nodes, node);
@@ -863,12 +895,13 @@ pub const Reader = struct {
                         if (r.isAt("in")) {
                             r.p.pos += "in".len;
                             try r.ws();
-                            const lo = try r.expr(.sum);
+                            // Its expressions are inside the capture (§7.6).
+                            const lo = try r.exprAt(.sum, @intCast(stack.items.len - 1));
                             try r.ws();
                             if (!r.p.startsWith(r.p.pos, "..")) return r.expected("'..' in the capture's range");
                             r.p.pos += 2;
                             try r.ws();
-                            const hi = try r.expr(.sum);
+                            const hi = try r.exprAt(.sum, @intCast(stack.items.len - 1));
                             try r.ws();
                             range = .{ .lo = lo, .hi = hi };
                         }
@@ -907,13 +940,13 @@ pub const Reader = struct {
             '*' => {
                 r.p.pos += 1;
                 if (std.ascii.isDigit(r.peek())) {
-                    const n = try r.nat();
+                    const n = try r.number(false);
                     var count: PNode.Count = .{ .child = child, .n = n, .form = .exact, .m = n };
                     if (r.p.startsWith(r.p.pos, "..")) {
                         r.p.pos += 2;
                         if (std.ascii.isDigit(r.peek())) {
                             count.form = .range;
-                            count.m = try r.nat();
+                            count.m = try r.number(false);
                         } else count.form = .open;
                     }
                     try nodes.append(r.arena, .{ .at = at, .data = .{ .count = count } });
@@ -936,10 +969,15 @@ pub const Reader = struct {
     };
 
     /// An expression, read by operator precedence with stacks of its own
-    /// (rules.md §3.3, §7.7): chains of any length and nesting of any depth
+    /// (rules.md §3.3, §7.6): chains of any length and nesting of any depth
     /// take no recursion.
     pub fn expr(r: *Reader, level: Level) Error!Expr {
-        var x: ExprReader = .{ .r = r };
+        return r.exprAt(level, 0);
+    }
+
+    /// `outer`: the levels it is inside of already.
+    fn exprAt(r: *Reader, level: Level, outer: u32) Error!Expr {
+        var x: ExprReader = .{ .r = r, .levels = outer };
         defer x.deinit();
         return x.run(level);
     }
@@ -963,7 +1001,7 @@ const ExprReader = struct {
     /// The brackets open on `ops`, and the root's precedence.
     brackets: u32 = 0,
     root_min: u8 = 0,
-    /// The levels of §7.5 open on `ops` (`isLevel`).
+    /// The levels of §7.6 open on `ops` (`isLevel`).
     levels: u32 = 0,
 
     const Op = union(enum) {
@@ -976,7 +1014,7 @@ const ExprReader = struct {
         neg: u32,
         not: u32,
         paren: u32,
-        call: struct { at: u32, name: []const u8, callee: Callee, base: u32 },
+        call: struct { at: u32, name: *Name, callee: Callee, base: u32 },
         @"if": struct { at: u32, stage: enum { cond, then, @"else" } },
 
         fn prec(op: Op) ?u8 {
@@ -1015,14 +1053,11 @@ const ExprReader = struct {
         return op == .paren or op == .call or op == .@"if";
     }
 
-    /// Whether an operator opens a level of §7.5 as written: `( e )`,
-    /// `not e`, `-e`, `if`, `len(a)`, and a call `f(…)`, which counts one
-    /// level as `len(…)` does before inlining (rules.md §7.7). `has(x)`
-    /// takes a name only: no level.
+    /// Whether an operator opens a level of §7.6: `( e )`, `not e`, `-e`,
+    /// an `if`, and a call with its arguments, `len` and `has` included.
     fn isLevel(op: Op) bool {
         return switch (op) {
-            .paren, .not, .neg, .@"if" => true,
-            .call => |c| c.callee != .has,
+            .paren, .not, .neg, .@"if", .call => true,
             else => false,
         };
     }
@@ -1030,7 +1065,7 @@ const ExprReader = struct {
     fn pushOp(x: *ExprReader, op: Op) Error!void {
         if (isLevel(op)) {
             x.levels += 1;
-            if (x.levels > max_text_depth) return x.r.p.fail(.@"rule-too-large", x.r.p.pos, "an expression nested deeper than {d} levels as written: this binding stops reading there (rules.md §7.7)", .{max_text_depth});
+            if (x.levels > max_depth) return x.r.p.fail(.@"rule-too-large", x.r.p.pos, "an expression nested deeper than {d} levels", .{max_depth});
         }
         try x.ops.append(x.r.gpa, op);
         if (op == .root) x.root_min = op.root;
@@ -1133,7 +1168,7 @@ const ExprReader = struct {
                 r.p.pos += 1;
                 try r.ws();
                 if (std.ascii.isDigit(r.peek())) {
-                    _ = try x.push(.{ .at = at, .data = .{ .neglit = try r.nat() } });
+                    _ = try x.push(.{ .at = at, .data = .{ .neglit = try r.number(true) } });
                 } else {
                     try x.pushOp(.{ .neg = at });
                     allow_if = false;
@@ -1148,22 +1183,23 @@ const ExprReader = struct {
                 allow_not = true;
                 continue :operand;
             } else if (std.ascii.isDigit(c)) {
-                _ = try x.push(.{ .at = at, .data = .{ .num = try r.nat() } });
+                _ = try x.push(.{ .at = at, .data = .{ .num = try r.number(true) } });
             } else if (c == '"') {
                 _ = try x.push(.{ .at = at, .data = .{ .str = try r.string() } });
             } else if (std.mem.eql(u8, w, "len") or std.mem.eql(u8, w, "has") or isName(w)) {
                 const callee: Callee = if (std.mem.eql(u8, w, "len")) .len else if (std.mem.eql(u8, w, "has")) .has else .user;
+                const name = try r.names.intern(w);
                 r.p.pos += w.len;
                 const save = r.p.pos;
                 try r.ws();
                 if (r.peek() == '(') {
                     r.p.pos += 1;
                     try r.ws();
-                    try x.pushOp(.{ .call = .{ .at = at, .name = w, .callee = callee, .base = @intCast(x.operands.items.len) } });
+                    try x.pushOp(.{ .call = .{ .at = at, .name = name, .callee = callee, .base = @intCast(x.operands.items.len) } });
                     if (r.peek() == ')') {
                         r.p.pos += 1;
                         x.popOp();
-                        _ = try x.push(.{ .at = at, .data = .{ .call = .{ .name = w, .callee = callee, .args = &.{} } } });
+                        _ = try x.push(.{ .at = at, .data = .{ .call = .{ .name = name, .callee = callee, .args = &.{} } } });
                     } else {
                         allow_if = true;
                         allow_not = true;
@@ -1175,10 +1211,10 @@ const ExprReader = struct {
                     r.p.pos += 2;
                     try r.ws();
                     const lit = try r.literal();
-                    _ = try x.push(.{ .at = at, .data = .{ .coalesce = .{ .name = w, .lit = lit } } });
+                    _ = try x.push(.{ .at = at, .data = .{ .coalesce = .{ .name = name, .lit = lit } } });
                 } else {
                     r.p.pos = save;
-                    _ = try x.push(.{ .at = at, .data = .{ .name = w } });
+                    _ = try x.push(.{ .at = at, .data = .{ .name = name } });
                 }
             } else return r.expected("an expression");
 
@@ -1438,7 +1474,8 @@ test "an expression reads by precedence" {
     const arena = arena_state.allocator();
     var p = Parser.init(arena, testing.allocator, "not a + 2 * -3 < len(s) and (if x then 1 else 2) == 1", .{}, null);
     defer p.deinit();
-    var r: Reader = .{ .p = &p, .arena = arena, .gpa = testing.allocator };
+    var names = try Names.init(arena);
+    var r: Reader = .{ .p = &p, .arena = arena, .gpa = testing.allocator, .names = &names };
     const e = try r.expr(.full);
     const root = e.nodes[e.root()];
     try testing.expect(root.data == .bin and root.data.bin.op == .@"and");
@@ -1453,6 +1490,7 @@ test "chained comparisons are no expression" {
     const arena = arena_state.allocator();
     var p = Parser.init(arena, testing.allocator, "0 < a < 3", .{}, null);
     defer p.deinit();
-    var r: Reader = .{ .p = &p, .arena = arena, .gpa = testing.allocator };
+    var names = try Names.init(arena);
+    var r: Reader = .{ .p = &p, .arena = arena, .gpa = testing.allocator, .names = &names };
     try testing.expectError(error.Haus, r.expr(.full));
 }

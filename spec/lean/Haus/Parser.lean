@@ -359,13 +359,13 @@ def basicChar (c : Char) : Bool := c != '"' && !isRawControl c
 def blockChar (c : Char) : Bool := c == '\t' || !isRawControl c
 
 def checkLength (L : Limits) (s : Text) (start : Text) : P String :=
-  if s.length > L.maxStringLength then failAt .stringTooLong s!"string longer than {L.maxStringLength} characters" start
+  if s.length > L.maxTextLength then failAt .textTooLong s!"string longer than {L.maxTextLength} characters" start
   else return String.ofList s
 
-/-- A record key or tag (§7): at most `maxStringLength` characters, like a string. -/
+/-- A record key or tag (§7): at most `maxTextLength` characters, like a string. -/
 def checkName (L : Limits) (what : String) (s : Text) (start : Text) : P String :=
-  if s.length > L.maxStringLength then
-    failAt (if what == "key" then .keyTooLong else .tagTooLong) s!"{what} longer than {L.maxStringLength} characters" start
+  if s.length > L.maxTextLength then
+    failAt (if what == "key" then .textTooLong else .textTooLong) s!"{what} longer than {L.maxTextLength} characters" start
   else return String.ofList s
 
 def basicString (L : Limits) : P String := do
@@ -548,8 +548,8 @@ def bytes (L : Limits) : P Value := do
   let (bs, rest) ← match byteChars (start.drop 2) with
     | .ok r => pure r
     | .error e => if e.code == .unterminatedBytes then failAt e.code e.reason start else throw e
-  if start.length - rest.length - 3 > L.maxStringLength then
-    failAt .stringTooLong s!"byte string longer than {L.maxStringLength} characters" start
+  if start.length - rest.length - 3 > L.maxTextLength then
+    failAt .textTooLong s!"byte string longer than {L.maxTextLength} characters" start
   set rest
   return .bytes bs
 
@@ -748,10 +748,10 @@ private def documentCode (src : String) : Option Code :=
 #guard documentCode "1 2" == some .missingComma && documentCode "," == some .expectedValue
 
 -- Record keys and tags count against the string limit (§7), like strings.
-private def accepts (src : String) : Bool := (parse { maxStringLength := 3 } src.toList).toOption.isSome
+private def accepts (src : String) : Bool := (parse { maxTextLength := 3 } src.toList).toOption.isSome
 #guard accepts "{abc: Abc, \"xyz\": Abc(1), q: Abc { r: 1 }}"
 #guard !accepts "{abcd: 1}" && !accepts "{\"abcd\": 1}" && !accepts "Abcd" && !accepts "Abcd(1)" && !accepts "Abcd {}"
-#guard (parse { maxStringLength := 3 } "[1, Abcd]".toList) matches .error ⟨.tagTooLong, "tag longer than 3 characters", 5⟩
+#guard (parse { maxTextLength := 3 } "[1, Abcd]".toList) matches .error ⟨.textTooLong, "tag longer than 3 characters", 5⟩
 -- Codes (spec §17): a payload on the next line, a missing comma, a stray closer, a version directive.
 private def codeOf (src : String) : Option Code :=
   match parse {} src.toList with

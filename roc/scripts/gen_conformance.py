@@ -105,7 +105,7 @@ ConformanceTest := [].{
     ## The canonical form of each value, one per line.
     canonical : List(U8) -> List(U8)
     canonical = |bytes| match Value.parse_bytes(bytes) {
-        Ok(values) => Str.join_with(values.map(|v| "${Encode.canonical(v) ?? "(no canonical form)"}\\n"), "").to_utf8()
+        Ok(values) => Str.join_with(values.map(|v| "${Encode.canonical(v)}\\n"), "").to_utf8()
         Err(_) => []
     }
 
@@ -123,10 +123,7 @@ ConformanceTest := [].{
     ## `hash_all` of the values, as the suite writes it: hex and a line break.
     hash : List(U8) -> List(U8)
     hash = |bytes| match Value.parse_bytes(bytes) {
-        Ok(values) => {
-            whole = Encode.hash_all(values) ?? ""
-            if (whole != "") "${whole}\\n".to_utf8() else []
-        }
+        Ok(values) => "${Encode.hash_all(values)}\\n".to_utf8()
         _ => []
     }
 
@@ -205,11 +202,11 @@ ConformanceTest := [].{
     }
 }
 
-## A field of a record, or an empty string.
+## A field of a record, or `Missing`.
 field : List((Str, Value)), Str -> Value
 field = |fields, key| match fields.find_first(|(k, _)| k == key) {
     Ok((_, v)) => v
-    Err(_) => Value.text("")
+    Err(_) => Value.tag("Missing", []) ?? Value.bool(False)
 }
 
 ## The fields of `name { … }`.
@@ -263,7 +260,7 @@ position_case = |fields| match (field(fields, "text").view(), field(fields, "cod
             Ok(_) => "parsed"
             Err(e) => "${e.code} ${e.line.to_str()}:${e.column.to_str()}"
         }
-        if (got == want) Ok({}) else Err("${Encode.canonical(Value.text(text)) ?? text}: ${got}, expected ${want}")
+        if (got == want) Ok({}) else Err("${Str.inspect(text)}: ${got}, expected ${want}")
     }
     _ => Err("not a case")
 }
@@ -287,7 +284,7 @@ equality_case = |fields| {
         Same => Same
         After => Before
     }
-    want = (Ok(equal), Ok(equal), Ok(order), Ok(opposite))
+    want = (equal, equal, order, opposite)
     got = (Encode.equals(a, b), Encode.equals(b, a), Encode.compare(a, b), Encode.compare(b, a))
     if got == want {
         Ok({})
@@ -297,7 +294,7 @@ equality_case = |fields| {
 }
 
 form : Value -> Str
-form = |v| Encode.canonical(v) ?? "(no canonical form)"
+form = Encode.canonical
 
 ## `SchemaFiles` → `schema-files`
 kebab : Str -> Str

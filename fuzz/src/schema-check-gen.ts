@@ -236,7 +236,7 @@ const MISTAKES: readonly ((r: Rng, f: Parts) => void)[] = [
       "type Q = < ...R >\ntype R = < ...Q >",
       "type Q = { x: { ...R } }\ntype R = { y: { ...Q } }",
       "type Q = { x: Array { ...R } }\ntype R = { y: < Y { ...S } > }\ntype S = Q",
-      "type Q = < X { ...R } >\ntype R = { y: Maybe { ...Q } }",
+      "type Q = < X { ...R } >\ntype R = { y: Maybe < ...Q > }",
       "type G a = { x: a }\ntype Q = { ...G }",
       "type G a = { x: a }\ntype Q = { ...G Int }",
       "type R = { x: Int }\ntype Q = { ...R, ...R }",
@@ -280,6 +280,12 @@ const MISTAKES: readonly ((r: Rng, f: Parts) => void)[] = [
       "type Q = < x >", "type Q = < X y >", "type Q = { X: Int }", "type Q = 1", "type Q = Int,", "type Q = { x: Int y: Int }", "type Q = < X, Y >",
     ])
     f.texts.splice(r.int(f.texts.length + 1), 0, t)
+  },
+  // `Secret`s directly around each other at the limit (4), written so, through a name or through a parameter
+  (r, f) => {
+    const n = 2 + r.int(5), k = 1 + r.int(n - 1)
+    const secrets = (n: number, of: string) => `${"Secret (".repeat(n)}${of}${")".repeat(n)}`
+    f.texts.push(r.pick([`type Q = ${secrets(n, "Int")}`, `type Q = ${secrets(k, "R")}\ntype R = ${secrets(n - k, "Int")}`, `type Q a = ${secrets(k, "a")}\ntype R = { x: Q (${secrets(n - k, "Int")}) }`, `type Q = ${secrets(k, `Maybe (${secrets(n - k, "Int")})`)}`]))
   },
   // nesting at the limit (128)
   (r, f) => {

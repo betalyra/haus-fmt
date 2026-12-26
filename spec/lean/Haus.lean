@@ -42,6 +42,7 @@ import Haus.Stream.Correct
 import Haus.Stream.Limited
 import Haus.Stream.Cost
 import Haus.Stream.Memory
+import Haus.Stream.Bytes
 import Haus.Linear.Monad
 import Haus.Linear.KeySet
 import Haus.Linear.Parser
@@ -117,3 +118,16 @@ import Haus.Packages.Folders
 import Haus.Packages.Official
 import Haus.Packages.Compile
 import Haus.RuleLang.Proofs
+import Haus.Compiled.Runner
+import Haus.Compiled.Proofs
+import Haus.Compiled.Proofs.Matching
+import Haus.Compiled.Proofs.FileCounts
+import Haus.Compiled.Proofs.Expansion
+import Haus.Compiled.Proofs.RuleMeaning
+import Haus.Compiled.Proofs.Value
+import Haus.Compiled.Proofs.Checking
+import Haus.Compiled.Proofs.Loading
+import Haus.Compiled.Proofs.DefWork
+import Haus.Compiled.Proofs.OnceTypes
+import Haus.Packages.Checking
+import Haus.Compiled.Proofs.Follow

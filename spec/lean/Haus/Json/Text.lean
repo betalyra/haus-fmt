@@ -25,7 +25,7 @@ limit codes that name the same mistake in haus (`control-character`,
 
 Limits (§16, "Limits"):
 
-- a string at most `maxStringLength` characters. The three forms give the
+- a string at most `maxTextLength` characters. The three forms give the
   reader a string limit the text can't reach (`textLimits`) and count the
   lengths on the haus value that results, where a member name is a key and a
   `_tag` a tag (`key-too-long`, `tag-too-long`);
@@ -130,9 +130,9 @@ error where it stands: DEL and C1 `control-character`, a bidi control
 `bidi-control`. Without it, only C0 is (RFC 8259).
 -/
 def strChars (L : Limits) (strict : Bool) : Nat → Text → List Char → Nat → Except Error (String × Text)
-  | 0, _, _, _ => .error ⟨.stringTooLong, "string too long"⟩
+  | 0, _, _, _ => .error ⟨.textTooLong, "string too long"⟩
   | fuel + 1, t, acc, n =>
-    if n > L.maxStringLength then .error ⟨.stringTooLong, s!"string longer than {L.maxStringLength} characters"⟩ else
+    if n > L.maxTextLength then .error ⟨.textTooLong, s!"string longer than {L.maxTextLength} characters"⟩ else
     match t with
     | [] => .error ⟨.unterminatedString, "unterminated string"⟩
     | '"' :: r => .ok (String.ofList acc.reverse, r)
@@ -273,7 +273,7 @@ each string's role is known: a member name is a key (`key-too-long`), a
 string (`string-too-long`). The number limits apply to JSON number tokens as
 written, unchanged.
 -/
-def textLimits (L : Limits) (t : Text) : Limits := { L with maxStringLength := max L.maxStringLength t.length }
+def textLimits (L : Limits) (t : Text) : Limits := { L with maxTextLength := max L.maxTextLength t.length }
 
 /-- JSON text nested at most `depth`, after an optional byte order mark. -/
 def parseDepth (L : Limits) (depth : Nat) (t : Text) : Except Error JSON := parseText L false depth (dropBom t)
@@ -364,7 +364,7 @@ private def rt (s : String) : Option String :=
 #guard rt "[1] [2]" == none && rt "" == none && rt "\"a\nb\"" == none && rt "tru" == none
 #guard rt "\uFEFF1" == some "1" && rt "\uFEFF\uFEFF1" == none
 #guard rt ("\"" ++ String.ofList (List.replicate 3 'x') ++ "\"") == some "\"xxx\""
-#guard (parse { maxStringLength := 2 } "\"xxx\"".toList).toOption.isNone
+#guard (parse { maxTextLength := 2 } "\"xxx\"".toList).toOption.isNone
 #guard (parse { maxDepth := 1 } "[[[[[1]]]]]".toList).toOption.isSome
 #guard (parse { maxDepth := 1 } "[[[[[[1]]]]]]".toList).toOption.isNone
 #guard (parseDepth { maxDepth := 1 } 1 "[[1]]".toList).toOption.isNone

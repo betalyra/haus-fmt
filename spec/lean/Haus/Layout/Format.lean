@@ -749,9 +749,10 @@ def File.format (style : Style) (o : Options) (f : File) : Text :=
   | .compact => lineFile .spaced o.stream f
   | .minimised => lineFile .tight o.stream f
 
-/-- **The standard formatter** (§11): the text in a layout, or why it isn't a haus file. -/
-def format (L : Limits) (style : Style) (o : Options) (input : Text) : Except Error Text :=
-  (read L input).map (File.format style o)
+/-- **The standard formatter** (§11): the text in a layout, or why it isn't a haus file, or `text-too-long` if the result is over the limit. -/
+def format (L : Limits) (style : Style) (o : Options) (input : Text) : Except Error Text := do
+  let f ← read L input
+  fitText L o.stream (f.format style o)
 
 /-! ## Examples -/
 
@@ -808,6 +809,13 @@ private def fmt (style : Style) (src : String) (o : Options := {}) : String :=
 #guard fmt .minimised "Paged { n: 1 }" { stream := true } == "Paged{n:1},\n"
 #guard fmt .pretty "A, B" { stream := true } == fmt .pretty "A, B"
 #guard fmt .pretty "// only\n" { stream := true } == "// only\n" && fmt .compact "" { stream := true } == ""
+-- Over the text limit: `[1,2]` has 5 characters, formatted 7 with its line break; in a stream each item is counted, as its reader does.
+private def fitsIn (max : Nat) (style : Style) (o : Options) (src : String) : Bool :=
+  match format { maxTextLength := max } style o src.toList with
+  | .ok _ => true
+  | .error e => e.code != .textTooLong
+#guard fitsIn 7 .pretty {} "[1,2]" && !fitsIn 6 .pretty {} "[1,2]" && fitsIn 6 .minimised {} "[1,2]"
+#guard fitsIn 7 .pretty { stream := true } "[1,2],[3,4]" && !fitsIn 6 .pretty { stream := true } "[1,2],[3,4]" && !fitsIn 7 .pretty {} "[1,2],[3,4]"
 -- Not haus: the parser's error.
 #guard fmt .pretty "[1 2]" == "error missing-comma"
 

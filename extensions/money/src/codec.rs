@@ -14,9 +14,8 @@ use crate::{__haus_rules, Currency, Money};
 /// A currency `Currency`'s rule accepts: three letters `A`–`Z`, the shape
 /// of an ISO 4217 code (whether the code is assigned is not checked).
 ///
-/// It is a `Currency` that checks its rule itself (`Currency` is an alias
-/// of `AnyTag` in Rust, which can't): decoded, a currency the rule rejects
-/// is `rule-rejected`, with the type's id.
+/// It is the text of a [`Currency`]: decoded, a currency the rule rejects is
+/// `rule-rejected`, with the type's id.
 ///
 /// ```
 /// use haus_money::CurrencyCode;
@@ -39,11 +38,11 @@ impl CurrencyCode {
 
     /// A `Currency` as the schema decoded it: a tag without payload, three letters `A`–`Z`.
     pub fn from_tag(currency: &Currency) -> Result<CurrencyCode, String> {
-        match currency {
+        match &currency.0 {
             AnyTag::Bare(code) => CurrencyCode::new(code),
             AnyTag::Other(_) => Err(format!(
                 "{} is not a currency: a tag of three letters A–Z, without payload",
-                haus::for_message(&currency.to_string())
+                haus::for_message(&currency.0.to_string())
             )),
         }
     }
@@ -102,7 +101,7 @@ impl FromStr for CurrencyCode {
 
 impl From<CurrencyCode> for Currency {
     fn from(code: CurrencyCode) -> Currency {
-        AnyTag::Bare(Tag::new(code.as_str()).expect("three letters A–Z are a tag name"))
+        Currency(AnyTag::Bare(Tag::new(code.as_str()).expect("three letters A–Z are a tag name")))
     }
 }
 
@@ -155,8 +154,8 @@ impl Codec for CurrencyCodec {
     }
 }
 
-/// The id of `Currency` (an alias of `AnyTag` in Rust, so it has no `ID` of its own).
-pub const CURRENCY_ID: &str = "@haus-fmt/money@1#Currency";
+/// The id of [`Currency`].
+pub const CURRENCY_ID: &str = Currency::ID;
 
 #[cfg(test)]
 mod tests {
@@ -180,7 +179,7 @@ mod tests {
 
     #[test]
     fn a_currency_with_a_payload_is_rejected() {
-        let currency: Currency = haus::from_str("CHF(1)").unwrap();
+        let currency = Currency(haus::from_str("CHF(1)").unwrap());
         let e = CurrencyCode::from_tag(&currency).unwrap_err();
         assert!(e.contains("without payload"), "{e}");
         assert!(decode("Money(1, EUR(1))").is_err());
@@ -200,7 +199,9 @@ mod tests {
             rule_rejected(haus::from_str::<CurrencyCode>(bad));
             rule_rejected(haus::from_str::<haus::Coded<CurrencyCodec>>(bad));
             rule_rejected(haus::from_str::<haus::Coded<MoneyCodec>>(&format!("Money(1, {bad})")));
-            let json = haus::json::to_string(&haus::from_str::<Currency>(bad).unwrap()).unwrap();
+            let json = haus::json::to_string(&haus::from_str::<AnyTag>(bad).unwrap()).unwrap();
+            rule_rejected(haus::from_str::<Currency>(bad));
+            rule_rejected(haus::json::from_str::<Currency>(&json));
             rule_rejected(haus::json::from_str::<CurrencyCode>(&json));
             rule_rejected(haus::json::from_str::<haus::Coded<CurrencyCodec>>(&json));
         }

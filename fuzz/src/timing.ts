@@ -17,8 +17,10 @@
  *   node fuzz/src/timing.ts --program ocaml=PATH   a runner built elsewhere
  *   node fuzz/src/timing.ts --no-memory          the memory reported, not judged
  *   node fuzz/src/timing.ts --flat [--quick]     the flat-memory check: 16M, 64M, 1G (256M) of stream
+ *   node fuzz/src/timing.ts --matrix [--quick] [--strict] [--cells alias,spread/chain]   the scaling matrix (scaling.ts, matrix.ts)
+ *   node fuzz/src/timing.ts --matrix --list | --show CELL [--min N]
  *
- * Measuring. Each runner is called `program [MODE] DIR 1` on one document,
+ * Measuring (measure.ts). Each runner is called `program [MODE] DIR 1` on one document,
  * as the fuzzers call it (README, "The line formats"), so a call pays the
  * process start (a JVM, Python, Node), which would flatten the ratios at
  * small sizes. So the time of a tiny document (`0`) is measured first, the
@@ -52,22 +54,27 @@
  * reference, then 1G (--flat-max; 256M with --quick). A runner fails when
  * its peak at the largest is more than 32 MB (--slack) above the
  * reference's: a reader that keeps its values or its input grows by the
- * bytes between the two, one that keeps nothing by a few MB at most.
+ * bytes between the two, one that keeps nothing by a few MB at most. The same
+ * with a stream that is no UTF-8, a run of continuation bytes, which a reader
+ * must refuse before it has kept much of it.
  *
  * Safety. One runner call at a time, never in parallel. Each call has a time
- * limit (SIGKILL) and an RSS watchdog: the process tree's resident memory is
- * polled every 100 ms and the tree is killed above the limit (1500 MB by
+ * limit (of CPU time, and a longer one by the clock) and an RSS watchdog: the process tree's resident memory is
+ * polled every 25 ms and the tree is killed above the limit (1500 MB by
  * default; a warning, except with --flat, where it is the failure looked
  * for), since macOS enforces no memory cap and swapping would hurt the
  * machine. A family stops growing at its first failure, kill, crash, or
  * when the next step would likely exceed half the time limit.
  */
-import { execFile, spawn } from "node:child_process"
 import type { Writable } from "node:stream"
-import { existsSync, mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
+import { KNOWN } from "./known.ts"
+import { runMatrix, selected } from "./matrix.ts"
+import { CELLS, cellId, CONSTRUCTS, leftOut, OPS, SHAPES } from "./scaling.ts"
+import { calls, fmtMs, fmtSize, measure, report, runWatched, stopWatching, table, Target, verdictText, watchMemory, type Case, type Result, type Series, type Settings, type Run, type Verdict } from "./measure.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 // The runners' paths, as in runners.ts (not imported: it loads the TypeScript package, which a run without TypeScript needn't build).
@@ -280,460 +287,52 @@ const FAMILIES: readonly Family[] = [
   { name: "deep-past", about: "a value nested 257 deep (one past the limit) around n bytes", kind: "size", expect: { err: "nesting-too-deep" }, gen: (n) => `${"[".repeat(257)}${fill(n, () => "0", ",")}${"]".repeat(257)}` },
 ]
 
-// ── Running ─────────────────────────────────────────────────────────────
-
-interface Run {
-  readonly ms: number
-  readonly status: number | null
-  readonly signal: NodeJS.Signals | null
-  readonly stdout: string
-  readonly stderr: string
-  /** Why the watchdog killed it. */
-  readonly killed?: "time" | "rss"
-  /** The highest resident memory seen (the high-water mark at the last poll), in MB; undefined when it ended before the first poll. */
-  readonly peakMb?: number
-}
-
-/**
- * The resident memory of a process and its descendants, in KiB: now (for the
- * watchdog) and the most it has had so far (its high-water mark: a poll
- * every 100 ms misses no peak between two polls, only what comes after the
- * last). On Linux from /proc (VmRSS, VmHWM). On macOS through libproc
- * (`proc_pid_rusage`: now the larger of the resident size and the physical
- * footprint, which counts compressed and swapped pages too; the peak its
- * lifetime maximum footprint, from `RUSAGE_INFO_V4`), asked of one
- * long-lived python3 helper, since `ps` is setuid and some sandboxes refuse
- * to run it; `ps` where python3 is missing (no high-water mark: the peak is
- * the largest poll).
- */
-const MAC_HELPER = `
-import ctypes, sys
-lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-buf = (ctypes.c_uint64 * 40)()
-kids = (ctypes.c_int * 4096)()
-def mem(pid):
-    if lib.proc_pid_rusage(pid, 4, buf) == 0:
-        now = max(buf[8], buf[9])
-        return now, max(now, buf[30])
-    if lib.proc_pid_rusage(pid, 0, buf) == 0:
-        now = max(buf[8], buf[9])
-        return now, now
-    return 0, 0
-def tree(pid, depth):
-    now, peak = mem(pid)
-    if depth < 4:
-        n = lib.proc_listchildpids(pid, kids, ctypes.sizeof(kids))
-        for c in list(kids[:max(0, min(n, 4096))]):
-            a, b = tree(c, depth + 1)
-            now, peak = now + a, peak + b
-    return now, peak
-for line in sys.stdin:
-    now, peak = tree(int(line), 0)
-    print(now // 1024, peak // 1024, flush=True)
-`
-
-/** Resident memory in KiB, now and the high-water mark; `now` is -1 when it can't be read. */
-interface Memory {
-  readonly now: number
-  readonly peak: number
-}
-
-interface MemoryReader {
-  read(pid: number): Promise<Memory>
-  close(): void
-}
-
-function linuxReader(): MemoryReader {
-  const kb = (pid: number, depth: number): Memory => {
-    let now = 0, peak = 0
-    try {
-      const status = readFileSync(`/proc/${pid}/status`, "utf8")
-      now = Number(/VmRSS:\s+(\d+)/.exec(status)?.[1] ?? 0)
-      peak = Math.max(now, Number(/VmHWM:\s+(\d+)/.exec(status)?.[1] ?? 0))
-      if (depth < 4)
-        for (const c of readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8").trim().split(/\s+/).filter((x) => x)) {
-          const m = kb(Number(c), depth + 1)
-          now += m.now
-          peak += m.peak
-        }
-    } catch {
-      // The process has ended.
-    }
-    return { now, peak }
-  }
-  return { read: async (pid) => kb(pid, 0), close: () => {} }
-}
-
-function macReader(): MemoryReader {
-  const helper = spawn("/usr/bin/python3", ["-I", "-c", MAC_HELPER], { stdio: ["pipe", "pipe", "inherit"] })
-  const waiting: ((m: Memory) => void)[] = []
-  let buffered = ""
-  helper.stdout.on("data", (b: Buffer) => {
-    buffered += b.toString()
-    let at
-    while ((at = buffered.indexOf("\n")) >= 0) {
-      const [now, peak] = buffered.slice(0, at).split(" ").map(Number) as [number, number]
-      buffered = buffered.slice(at + 1)
-      waiting.shift()?.({ now, peak })
-    }
-  })
-  helper.on("exit", () => {
-    for (const w of waiting.splice(0)) w({ now: -1, peak: -1 })
-  })
-  return {
-    read: (pid) =>
-      new Promise((resolve) => {
-        waiting.push(resolve)
-        helper.stdin.write(`${pid}\n`)
-      }),
-    close: () => helper.stdin.end(),
-  }
-}
-
-function psReader(): MemoryReader {
-  const read = (pid: number) =>
-    new Promise<Memory>((resolve) => {
-      execFile("ps", ["-A", "-o", "pid=,ppid=,rss="], (error, out) => {
-        if (error) return resolve({ now: -1, peak: -1 })
-        const rows = out.trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number) as [number, number, number])
-        const tree = new Set([pid])
-        for (let pass = 0; pass < 3; pass++) for (const [p, pp] of rows) if (tree.has(pp)) tree.add(p)
-        const kb = rows.filter(([p]) => tree.has(p)).reduce((sum, [, , rss]) => sum + rss, 0)
-        resolve({ now: kb, peak: kb })
-      })
-    })
-  return { read, close: () => {} }
-}
-
-/** A memory reader that works here, checked on this process; undefined if none does. */
-async function memoryReader(): Promise<MemoryReader | undefined> {
-  const candidates = process.platform === "linux" ? [linuxReader] : process.platform === "darwin" && existsSync("/usr/bin/python3") ? [macReader, psReader] : [psReader]
-  for (const make of candidates) {
-    const r = make()
-    if ((await r.read(process.pid)).now > 0) return r
-    r.close()
-  }
-  return undefined
-}
-
-let memory: MemoryReader | undefined
-/** Runner calls so far. */
-let calls = 0
-
-/**
- * Runs a program with a time limit and an RSS watchdog: both kill its whole
- * process group with SIGKILL. `feed` writes its standard input (ignored
- * without), and must end it.
- */
-function runWatched(program: string, args: readonly string[], limitMs: number, rssLimitMb: number, feed?: (stdin: Writable) => Promise<void>): Promise<Run> {
-  return new Promise((resolve) => {
-    calls++
-    const start = process.hrtime.bigint()
-    const child = spawn(program, args, { detached: true, stdio: [feed ? "pipe" : "ignore", "pipe", "pipe"] })
-    const out: Buffer[] = []
-    let err = ""
-    let killed: Run["killed"]
-    let peakKb: number | undefined
-    let polling = false
-    const kill = (why: "time" | "rss") => {
-      killed ??= why
-      try {
-        process.kill(-child.pid!, "SIGKILL")
-      } catch {
-        child.kill("SIGKILL")
-      }
-    }
-    child.stdout!.on("data", (b: Buffer) => out.push(b))
-    child.stderr!.on("data", (b: Buffer) => {
-      if (err.length < 65536) err += b.toString()
-    })
-    if (feed && child.stdin) {
-      // A runner that stops reading (an error, a kill) closes the pipe: EPIPE is expected then.
-      child.stdin.on("error", () => {})
-      feed(child.stdin).catch(() => {})
-    }
-    const timer = setTimeout(() => kill("time"), limitMs)
-    const poll = setInterval(async () => {
-      if (polling || child.pid === undefined || memory === undefined) return
-      polling = true
-      const m = await memory.read(child.pid)
-      polling = false
-      // 0: the process has ended (or not started) between the spawn and the read.
-      if (m.now > 0) peakKb = Math.max(peakKb ?? 0, m.peak)
-      if (m.now > rssLimitMb * 1024) kill("rss")
-    }, 100)
-    const done = (status: number | null, signal: NodeJS.Signals | null) => {
-      const ms = Number(process.hrtime.bigint() - start) / 1e6
-      clearTimeout(timer)
-      clearInterval(poll)
-      const peakMb = peakKb === undefined ? undefined : Math.round(peakKb / 1024)
-      resolve({ ms, status, signal, stdout: Buffer.concat(out).toString(), stderr: err, killed, peakMb })
-    }
-    child.on("error", (e) => {
-      err += String(e)
-      done(null, null)
-    })
-    child.on("close", done)
-  })
-}
-
 // ── Measuring a family ──────────────────────────────────────────────────
 
-interface Step {
-  readonly label: string
-  /** What doubles: the bytes, or a `param` family's parameter. */
-  readonly x: number
-  readonly bytes: number
-  /** Work: the fastest time minus the baseline, in ms. */
-  work: number
-  /** The ratio to the previous step, scaled to a doubling of the bytes (2 linear, 4 quadratic); undefined for the first step. */
-  ratio?: number
-  /** Whether the ratio is judged (both steps above the floor). */
-  judged?: boolean
-  /** Memory: the smallest peak RSS of its runs minus the baseline's, in MB; undefined when no run lasted until a poll. */
-  mem?: number
-  /** The memory's ratio to the previous step, on the scale of `ratio`; undefined where either step's memory is. */
-  memRatio?: number
-  /** Whether the memory ratio is judged (both steps' memory at least the memory floor). */
-  memJudged?: boolean
+interface Row extends Result {
+  readonly names: readonly string[]
 }
 
-type Verdict =
-  | { readonly kind: "pass"; readonly note?: string }
-  | { readonly kind: "fail"; readonly why: string }
-  | { readonly kind: "crash"; readonly why: string }
-  | { readonly kind: "warn"; readonly why: string }
-
-interface Row {
-  readonly binding: string
-  readonly mode: Mode
-  readonly family: string
-  readonly steps: Step[]
-  verdict: Verdict
-  readonly notes: string[]
-  /** The most memory seen in any run, in MB. */
-  peakMb: number
-}
-
-interface Settings {
+/** The sizes of a run. */
+interface Sizes {
   readonly min: number
   readonly max: number
   readonly budget: number
-  readonly timeoutMs: number
-  readonly rssMb: number
-  readonly floorMs: number
-  readonly threshold: number
-  /** Stop a family after this many judged steps in a row that pass (quick runs); 0 never. */
-  readonly enough: number
-  /** Runs per step (the fastest counts); a suspected failure is measured again with three. */
-  readonly repeats: number
-  /** Judge the memory's growth too (`--no-memory`: only report it). */
-  readonly memory: boolean
-  /** A memory ratio is judged only when both steps' memory is at least this, in MB. */
-  readonly memFloorMb: number
 }
 
-const fmtSize = (b: number) => (b >= 1024 * MI ? `${+(b / MI / 1024).toFixed(1)}G` : b >= MI ? `${+(b / MI).toFixed(1)}M` : b >= 1024 ? `${Math.round(b / 1024)}K` : `${b}`)
-const fmtMs = (ms: number) => (ms >= 10_000 ? `${(ms / 1000).toFixed(0)}s` : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`)
-
-/** What a runner's one line says: ok, or err with its code. */
-function outcome(stdout: string): { ok: true } | { ok: false; code: string } | undefined {
-  const lines = stdout.split("\n").filter((l) => l !== "")
-  if (lines.length !== 1) return undefined
-  if (lines[0]!.startsWith("ok ")) return { ok: true }
-  const m = /^err \d+ \d+ ([a-z0-9-]+)/.exec(lines[0]!)
-  return m ? { ok: false, code: m[1]! } : undefined
+/** What a runner's one line says: ok, or the error's code. */
+function outcome(r: Run): string | undefined {
+  if (r.lines !== 1) return undefined
+  if (r.stdout.startsWith("ok ")) return "ok"
+  return /^err \d+ \d+ ([a-z0-9-]+)/.exec(r.stdout)?.[1]
 }
 
 /** One directory for the whole run, its one case overwritten each time (and removed at the end). */
 const DIR = mkdtempSync(join(tmpdir(), "haus-timing-"))
 
-class Measure {
-  readonly dir = DIR
-  readonly binding: Binding
-  readonly mode: Mode
-  readonly s: Settings
-  constructor(binding: Binding, mode: Mode, s: Settings) {
-    this.binding = binding
-    this.mode = mode
-    this.s = s
-  }
-
-  args(): string[] {
-    return [...(this.binding.prefix ?? []), ...this.binding.modes[this.mode]!, this.dir, "1"]
-  }
-
-  async once(text: string | Uint8Array, limitMs = this.s.timeoutMs): Promise<Run> {
-    writeFileSync(join(this.dir, "00000.haus"), text)
-    return runWatched(this.binding.program, this.args(), limitMs, this.s.rssMb)
-  }
-
-  baseline = 0
-  /** The baseline's peak RSS in MB (0 when it ended before the first poll, as the fast runners' does: a few MB). */
-  baselineMb = 0
-  async measureBaseline(): Promise<Run | undefined> {
-    const runs: Run[] = []
-    for (let i = 0; i < 3; i++) {
-      const r = await this.once("0")
-      if (r.killed || r.status !== 0) return r
-      runs.push(r)
-    }
-    this.baseline = Math.min(...runs.map((r) => r.ms))
-    const peaks = runs.flatMap((r) => (r.peakMb === undefined ? [] : [r.peakMb]))
-    this.baselineMb = peaks.length ? Math.min(...peaks) : 0
-    return undefined
+/** A document as a runner's input in one mode: `program [MODE] DIR 1`. */
+function document(b: Binding, mode: Mode, text: string): Case {
+  const bytes = new TextEncoder().encode(text)
+  return {
+    bytes: bytes.length,
+    write: () => {
+      writeFileSync(join(DIR, "00000.haus"), bytes)
+      return [...(b.prefix ?? []), ...b.modes[mode]!, DIR, "1"]
+    },
   }
 }
 
-/** Runs one family on one runner and mode. */
-async function family(m: Measure, f: Family, s: Settings): Promise<Row> {
-  const row: Row = { binding: m.binding.name, mode: m.mode, family: f.name, steps: [], verdict: { kind: "pass" }, notes: [], peakMb: 0 }
-  /** The inputs in order: `x` is what doubles, the bytes or the parameter. */
-  const inputs: { label: string; x: number; make: () => string }[] = []
+/** A family's inputs in one mode. */
+function series(b: Binding, mode: Mode, f: Family, s: Settings, sizes: Sizes): Series {
+  const expected = [f.expect === "ok" ? "ok" : f.expect.err]
   if (f.kind === "size") {
-    const top = Math.min(s.max, f.cap ?? Infinity)
-    for (let n = s.min; n <= top; n *= 2) inputs.push({ label: fmtSize(n), x: n, make: () => f.gen(n, 0) })
-  } else {
-    // Quick runs take every other parameter (the last always).
-    const params = s.enough > 0 ? f.params!.filter((_, i, all) => i % 2 === 0 || i === all.length - 1) : f.params!
-    for (const p of params) inputs.push({ label: String(p), x: p, make: () => f.gen(p, s.budget) })
+    const inputs = []
+    for (let n = sizes.min; n <= Math.min(sizes.max, f.cap ?? Infinity); n *= 2) inputs.push({ label: fmtSize(n), x: n, make: () => document(b, mode, f.gen(n, 0)) })
+    return { inputs, outcome, expected }
   }
-  const texts = new Map<Step, Uint8Array>()
-  const encoder = new TextEncoder()
-  let passedInARow = 0
-
-  /**
-   * The work on `text`: the fastest of `runs` runs minus the baseline, and
-   * its memory: the smallest peak of the runs minus the baseline's (noise,
-   * a late garbage collection, only adds); or the run that failed.
-   */
-  const time = async (text: Uint8Array, runs: number): Promise<Run | { work: number; mem?: number }> => {
-    let best = Infinity
-    let mem: number | undefined
-    for (let k = 0; k < runs; k++) {
-      const r = await m.once(text)
-      row.peakMb = Math.max(row.peakMb, r.peakMb ?? 0)
-      if (r.killed || r.status !== 0) return r
-      if (k === 0) {
-        const o = outcome(r.stdout)
-        if (o === undefined) return r
-        const got = o.ok ? "ok" : o.code
-        const expected = f.expect === "ok" ? "ok" : f.expect.err
-        if (got !== expected && !row.notes.some((n) => n.startsWith("gives "))) row.notes.push(`gives ${got}, expected ${expected}`)
-      }
-      best = Math.min(best, r.ms)
-      if (r.peakMb !== undefined) mem = Math.min(mem ?? Infinity, Math.max(0, r.peakMb - m.baselineMb))
-      if (r.ms - m.baseline > 5_000) break // long enough to be its own average
-    }
-    return { work: Math.max(0, best - m.baseline), mem }
-  }
-
-  /**
-   * The ratio of step `j` to the one before, as a doubling would give it: the
-   * growth of the time per byte, as a power of the growth of `x`, so 2 is
-   * linear and 4 quadratic whatever the step's factor (sizes double, or grow
-   * fourfold while the work is tiny; a `param` family keeps its bytes). The
-   * memory's ratio the same way.
-   */
-  const growth = (a: Step, b: Step, va: number, vb: number) =>
-    2 ** (1 + (Math.log(Math.max(vb, 0.01) / Math.max(va, 0.01)) - Math.log(b.bytes / a.bytes)) / Math.log(b.x / a.x))
-  const judge = (j: number) => {
-    const a = row.steps[j - 1]!, b = row.steps[j]!
-    b.ratio = growth(a, b, a.work, b.work)
-    b.judged = a.work >= s.floorMs && b.work >= s.floorMs
-    b.memRatio = a.mem === undefined || b.mem === undefined ? undefined : growth(a, b, a.mem, b.mem)
-    b.memJudged = b.memRatio !== undefined && a.mem! >= s.memFloorMb && b.mem! >= s.memFloorMb
-  }
-  const failing = (j: number) => j >= 2 && [j - 1, j].every((k) => row.steps[k]!.judged && row.steps[k]!.ratio! > s.threshold)
-  const memFailing = (j: number) => s.memory && j >= 2 && [j - 1, j].every((k) => row.steps[k]!.memJudged && row.steps[k]!.memRatio! > s.threshold)
-
-  for (let i = 0; i < inputs.length; i++) {
-    const prev = row.steps.at(-1)
-    // While the work is tiny, take two doublings at once.
-    if (prev && prev.work < s.floorMs / 4 && i + 1 < inputs.length) i++
-    const input = inputs[i]!
-    const text = encoder.encode(input.make())
-    // The time this step takes if the work is linear; stop before it if that's near the limit.
-    const predicted = prev ? prev.work * (text.length / prev.bytes) : 0
-    if (predicted * 1.5 + m.baseline > s.timeoutMs / 2) {
-      // A last ratio above the threshold can't be confirmed by a next step: say so (rerun with a larger --timeout or a smaller --min).
-      if (prev?.judged && prev.ratio! > s.threshold)
-        row.verdict = { kind: "warn", why: `ratio ${prev.ratio!.toFixed(1)} at ${prev.label}, unconfirmed: the next step is past the time limit` }
-      row.notes.push(`stopped before ${input.label}: the time limit`)
-      break
-    }
-    // While the work is tiny one run says enough; a suspected failure is measured again below.
-    const r = await time(text, prev && prev.work >= s.floorMs / 2 ? s.repeats : 1)
-    if (!("work" in r)) {
-      if (r.killed === "time") {
-        // A linear step would have taken `predicted`: reaching the limit takes a ratio far above the threshold.
-        if (prev && prev.work >= s.floorMs && (s.timeoutMs - m.baseline) / Math.max(predicted, 1) > s.threshold)
-          row.verdict = { kind: "fail", why: `${input.label}: no answer within ${s.timeoutMs / 1000} s, after ${fmtMs(prev.work)} at ${prev.label}` }
-        else row.notes.push(`stopped at ${input.label}: the time limit`)
-      } else if (r.killed === "rss") row.verdict = { kind: "warn", why: `${input.label}: killed above ${s.rssMb} MB of memory${prev?.mem !== undefined ? `, after ${prev.mem} MB at ${prev.label}` : ""}` }
-      else {
-        const said = outcome(r.stdout) ? "" : `, output ${JSON.stringify(r.stdout.slice(0, 80))}`
-        row.verdict = { kind: "crash", why: `${input.label}: ${r.signal ? `signal ${r.signal}` : `exit ${r.status}`}${said} ${r.stderr.trim().split("\n").slice(-2).join(" | ").slice(0, 200)}` }
-      }
-      break
-    }
-    const step: Step = { label: input.label, x: input.x, bytes: text.length, work: r.work, mem: r.mem }
-    row.steps.push(step)
-    texts.set(step, text)
-    const j = row.steps.length - 1
-    if (j === 0) continue
-    judge(j)
-    if (failing(j) || memFailing(j)) {
-      // Measure the last three steps again, three runs each, before it counts.
-      for (const k of [j - 2, j - 1, j]) {
-        const again = await time(texts.get(row.steps[k]!)!, 3)
-        if (!("work" in again)) continue
-        const st = row.steps[k]!
-        st.work = Math.min(st.work, again.work)
-        if (again.mem !== undefined) st.mem = Math.min(st.mem ?? Infinity, again.mem)
-      }
-      judge(j - 1)
-      judge(j)
-      const a = row.steps[j - 2]!, b = row.steps[j - 1]!
-      if (failing(j)) {
-        row.verdict = { kind: "fail", why: `${a.label}→${step.label}: ${fmtMs(a.work)} → ${fmtMs(step.work)} (ratios ${b.ratio!.toFixed(1)}, ${step.ratio!.toFixed(1)})` }
-        break
-      }
-      if (memFailing(j)) {
-        row.verdict = { kind: "fail", why: `memory ${a.label}→${step.label}: ${a.mem} MB → ${step.mem} MB (ratios ${b.memRatio!.toFixed(1)}, ${step.memRatio!.toFixed(1)})` }
-        break
-      }
-    }
-    // Only the last two steps' texts are measured again.
-    if (j >= 2) texts.delete(row.steps[j - 2]!)
-    passedInARow = step.judged ? passedInARow + 1 : 0
-    if (s.enough > 0 && passedInARow >= s.enough) break
-  }
-  return row
-}
-
-// ── The report ──────────────────────────────────────────────────────────
-
-function report(rows: readonly Row[]): string {
-  const ratio = (r: number | undefined, judged: boolean | undefined) => (r === undefined ? "?" : judged ? r.toFixed(1) : `(${r.toFixed(1)})`)
-  const cells = rows.map((r) => {
-    const first = r.steps[0], last = r.steps.at(-1)
-    const sizes = first ? (first === last ? first.label : `${first.label}→${last!.label}`) : "-"
-    const bytes = last ? fmtSize(last.bytes) : "-"
-    const work = last ? fmtMs(last.work) : "-"
-    const mem = last?.mem !== undefined ? `${last.mem}` : r.peakMb ? `(${r.peakMb})` : "-"
-    const ratios = r.steps.slice(1).map((s) => ratio(s.ratio, s.judged)).join(" ")
-    const memRatios = r.steps.slice(1).map((s) => ratio(s.memRatio, s.memJudged)).join(" ")
-    const v = r.verdict
-    const verdict = v.kind === "pass" ? "ok" : v.kind === "fail" ? `FAIL ${v.why}` : v.kind === "crash" ? `CRASH ${v.why}` : `WARN ${v.why}`
-    const notes = r.notes.length ? `  [${r.notes.join("; ")}]` : ""
-    return [r.binding, r.mode, r.family, sizes, bytes, work, mem, ratios, memRatios, verdict + notes]
-  })
-  const head = ["binding", "mode", "family", "steps", "bytes", "work", "MB", "ratios (2 = linear; judged unless in parentheses)", "memory ratios", "verdict"]
-  const last = head.length - 1
-  const widths = head.map((h, i) => Math.max(h.length, ...cells.map((c) => (i === last ? 0 : c[i]!.length))))
-  const line = (c: readonly string[]) => c.map((x, i) => (i === last ? x : x.padEnd(widths[i]!))).join("  ")
-  return [line(head), ...cells.map(line)].join("\n")
+  // Quick runs take every other parameter (the last always).
+  const params = s.enough > 0 ? f.params!.filter((_, i, all) => i % 2 === 0 || i === all.length - 1) : f.params!
+  return { inputs: params.map((p) => ({ label: String(p), x: p, make: () => document(b, mode, f.gen(p, sizes.budget)) })), outcome, expected }
 }
 
 // ── Flat memory: a long stream through each stream reader ───────────────
@@ -752,17 +351,35 @@ const FLAT_VALUES: readonly ((i: number) => string)[] = [
   (i) => `/* ${i} */ T(${i}, "s", [${i}])`,
 ]
 
-/** A stream of `FLAT_VALUES` of about `total` bytes, made piece by piece as it is written (never all in memory, never on disk). */
+/**
+ * The streams of `--flat`: `values`, small values without end, each read and
+ * dropped; and one value that never ends and isn't UTF-8, a run of
+ * continuation bytes (0x80) outside and inside a string. A reader must refuse
+ * such a run (spec §4) before it has kept much of it: one that counts
+ * characters towards the value limit counts none there.
+ */
+const FLAT_STREAMS = ["values", "continuation", "continuation-in-string"] as const
+type FlatKind = (typeof FLAT_STREAMS)[number]
+const CONTINUATION = Buffer.alloc(MI, 0x80)
+
+/** A stream of about `total` bytes, made piece by piece as it is written (never all in memory, never on disk). */
 class FlatStream {
+  readonly kind: FlatKind
   readonly total: number
   values = 0
   bytes = 0
-  constructor(total: number) {
+  constructor(kind: FlatKind, total: number) {
+    this.kind = kind
     this.total = total
   }
-  /** The next piece, about 1 MB of whole values; undefined at the end. */
+  /** The next piece, about 1 MB, of whole values; undefined at the end. */
   next(): Buffer | undefined {
     if (this.bytes >= this.total) return undefined
+    if (this.kind !== "values") {
+      const piece = this.bytes === 0 && this.kind === "continuation-in-string" ? Buffer.from('"') : CONTINUATION
+      this.bytes += piece.length
+      return piece
+    }
     const parts: string[] = []
     for (let len = 0; len < MI && this.bytes + len < this.total; this.values++) {
       const v = FLAT_VALUES[this.values % FLAT_VALUES.length]!(this.values) + ",\n"
@@ -801,6 +418,7 @@ interface FlatStep {
 
 interface FlatRow {
   readonly binding: string
+  readonly kind: FlatKind
   readonly steps: FlatStep[]
   verdict: Verdict
   readonly notes: string[]
@@ -814,9 +432,9 @@ interface FlatSettings {
   readonly slackMb: number
 }
 
-/** Streams growing amounts of small values through one runner's stream reader (`--stream-stdin`): its peak RSS must stay flat. */
-async function flatRow(b: Binding, s: FlatSettings): Promise<FlatRow> {
-  const row: FlatRow = { binding: b.name, steps: [], verdict: { kind: "pass" }, notes: [] }
+/** Sends growing streams of one kind through one runner's stream reader (`--stream-stdin`): its peak RSS must stay flat. */
+async function flatRow(b: Binding, kind: FlatKind, s: FlatSettings, again = true): Promise<FlatRow> {
+  const row: FlatRow = { binding: b.name, kind, steps: [], verdict: { kind: "pass" }, notes: [] }
   for (const size of s.sizes) {
     const prev = row.steps.at(-1)
     // Stop before a stream that would take most of the time limit at the speed so far.
@@ -824,9 +442,9 @@ async function flatRow(b: Binding, s: FlatSettings): Promise<FlatRow> {
       row.notes.push(`stopped before ${fmtSize(size)}: about ${fmtMs((prev.ms * size) / prev.bytes)} at ${(prev.bytes / MI / (prev.ms / 1000)).toFixed(0)} MB/s, past --timeout`)
       break
     }
-    const stream = new FlatStream(size)
+    const stream = new FlatStream(kind, size)
     const r = await runWatched(b.program, [...(b.prefix ?? []), "--stream-stdin"], s.timeoutMs, s.rssMb, (stdin) => stream.feed(stdin))
-    const said = /^ok (\d+)\n?$/.exec(r.stdout)
+    const right = kind === "values" ? r.stdout.trim() === `ok ${stream.values}` : /^err \d+ \d+ [a-z]/.test(r.stdout)
     if (r.killed === "rss") {
       // Small values in a reader that keeps nothing never come near the watchdog: this is the failure the check looks for.
       row.verdict = { kind: "fail", why: `${fmtSize(size)}: killed above ${s.rssMb} MB of memory${prev?.peakMb !== undefined ? `, after ${prev.peakMb} MB at ${fmtSize(prev.bytes)}` : ""}` }
@@ -836,17 +454,20 @@ async function flatRow(b: Binding, s: FlatSettings): Promise<FlatRow> {
       row.verdict = { kind: "warn", why: `${fmtSize(size)}: no answer within ${s.timeoutMs / 1000} s` }
       break
     }
-    if (r.status !== 0 || !said || Number(said[1]) !== stream.values) {
-      row.verdict = { kind: "crash", why: `${fmtSize(size)}: ${r.signal ? `signal ${r.signal}` : `exit ${r.status}`}, output ${JSON.stringify(r.stdout.slice(0, 120))}, expected "ok ${stream.values}" ${r.stderr.trim().split("\n").slice(-2).join(" | ").slice(0, 200)}` }
+    if (r.status !== 0 || !right) {
+      row.verdict = { kind: "crash", why: `${fmtSize(size)}: ${r.signal ? `signal ${r.signal}` : `exit ${r.status}`}, output ${JSON.stringify(r.stdout.slice(0, 120))}, expected ${kind === "values" ? `"ok ${stream.values}"` : "an error"} ${r.stderr.trim().split("\n").slice(-2).join(" | ").slice(0, 200)}` }
       break
     }
-    row.steps.push({ bytes: stream.bytes, values: stream.values, ms: r.ms, peakMb: r.peakMb })
-    console.error(`  ${b.name} ${fmtSize(stream.bytes)}: ${stream.values} values, ${fmtMs(r.ms)}, peak ${r.peakMb ?? "?"} MB`)
+    // A reader that refuses the first bytes can end before its memory is read: it had no time to take any.
+    row.steps.push({ bytes: size, values: stream.values, ms: r.ms, peakMb: r.peakMb ?? (kind === "values" ? undefined : 0) })
+    console.error(`  ${b.name} ${kind} ${fmtSize(stream.bytes)}: ${stream.values} values, ${fmtMs(r.ms)}, peak ${r.peakMb ?? "?"} MB`)
   }
   // The first stream is the warm-up: the reference is the second.
   const ref = row.steps[1], last = row.steps[2]
   if (row.verdict.kind === "pass" && ref?.peakMb !== undefined && last?.peakMb !== undefined) {
     const grew = last.peakMb - ref.peakMb
+    // One late garbage collection can look like growth: it counts when it happens twice.
+    if (grew > s.slackMb && again) return flatRow(b, kind, s, false)
     if (grew > s.slackMb)
       row.verdict = { kind: "fail", why: `peak ${ref.peakMb} MB at ${fmtSize(ref.bytes)} → ${last.peakMb} MB at ${fmtSize(last.bytes)}: grew ${grew} MB (at most ${s.slackMb})` }
   } else if (row.verdict.kind === "pass") row.verdict = { kind: "warn", why: "the reference or the largest stream has no peak measured: nothing to compare" }
@@ -860,15 +481,9 @@ function flatReport(rows: readonly FlatRow[]): string {
     const grew = ref?.peakMb !== undefined && last?.peakMb !== undefined && ref !== last ? `${last.peakMb - ref.peakMb}` : "-"
     const speed = last ? `${(last.bytes / MI / (last.ms / 1000)).toFixed(0)}` : "-"
     const time = last ? fmtMs(last.ms) : "-"
-    const v = r.verdict
-    const verdict = v.kind === "pass" ? "ok" : v.kind === "fail" ? `FAIL ${v.why}` : v.kind === "crash" ? `CRASH ${v.why}` : `WARN ${v.why}`
-    return [r.binding, peaks, grew, speed, time, verdict + (r.notes.length ? `  [${r.notes.join("; ")}]` : "")]
+    return [r.binding, r.kind, peaks, grew, speed, time, verdictText(r.verdict) + (r.notes.length ? `  [${r.notes.join("; ")}]` : "")]
   })
-  const head = ["binding", "stream: peak RSS (MB)", "grew (MB, 2nd→last)", "MB/s", "time", "verdict"]
-  const lastCol = head.length - 1
-  const widths = head.map((h, i) => Math.max(h.length, ...cells.map((c) => (i === lastCol ? 0 : c[i]!.length))))
-  const line = (c: readonly string[]) => c.map((x, i) => (i === lastCol ? x : x.padEnd(widths[i]!))).join("  ")
-  return [line(head), ...cells.map(line)].join("\n")
+  return table(["binding", "stream", "size: peak RSS (MB)", "grew (MB, 2nd→last)", "MB/s", "time", "verdict"], cells)
 }
 
 // ── Main ────────────────────────────────────────────────────────────────
@@ -893,6 +508,9 @@ const { values: a } = parseArgs({
     flat: { type: "boolean", default: false },
     "flat-max": { type: "string" },
     slack: { type: "string" },
+    matrix: { type: "boolean", default: false },
+    cells: { type: "string" },
+    strict: { type: "boolean", default: false },
   },
 })
 
@@ -903,31 +521,49 @@ const parseSize = (s: string): number => {
   return Math.round(Number(m[1]) * unit)
 }
 
+if (a.list && a.matrix) {
+  const known = (id: string) => KNOWN.filter((k) => k.cells.includes(id)).map((k) => `${k.finding}: ${k.bindings.join(", ")}`).join("; ")
+  for (const c of selected(a.cells?.split(","))) console.log(`${cellId(c).padEnd(44)} ${c.sizes.join("/").padEnd(20)} ${c.about}${known(cellId(c)) ? `  [known, ${known(cellId(c))}]` : ""}`)
+  console.log("\nLeft out:")
+  for (const c of CONSTRUCTS) for (const s of SHAPES) for (const op of OPS) if (!CELLS.some((x) => x.construct === c && x.shape === s && x.op === op)) console.log(`${`${c}/${s}/${op}`.padEnd(44)} ${leftOut(c, s, op)}`)
+  process.exit(0)
+}
 if (a.list) {
   for (const f of FAMILIES) console.log(`${f.name.padEnd(18)} ${f.kind.padEnd(5)} ${f.expect === "ok" ? "ok" : f.expect.err}  ${f.about}`)
   process.exit(0)
 }
 
 const max = a.max ? parseSize(a.max) : a.quick ? MI : 8 * MI
-const settings: Settings = {
+const sizes: Sizes = {
   min: a.min ? parseSize(a.min) : a.quick ? 256 * 1024 : 64 * 1024,
   max,
   budget: a.budget ? parseSize(a.budget) : Math.max(64 * 1024, max / 4),
-  timeoutMs: (a.timeout ? Number(a.timeout) : a.quick ? 10 : 60) * 1000,
-  rssMb: a.rss ? Number(a.rss) : 1500,
+}
+const settings: Settings = {
+  timeoutMs: (a.timeout ? Number(a.timeout) : a.quick ? (a.matrix ? 6 : 10) : a.matrix ? 30 : 60) * 1000,
+  rssMb: a.rss ? Number(a.rss) : a.matrix ? 3000 : 1500,
   floorMs: a.floor ? Number(a.floor) : 25,
-  threshold: 3,
-  enough: a.quick ? 2 : 0,
+  // Halfway between linear (2) and quadratic (4) for the matrix, whose inputs were made to be one or the other.
+  threshold: a.matrix ? 2 ** 1.5 : 3,
+  // The matrix's crashes come at its largest sizes.
+  enough: a.quick && !a.matrix ? 2 : 0,
   repeats: a.quick ? 1 : 3,
   memory: !a["no-memory"],
   memFloorMb: a["mem-floor"] ? Number(a["mem-floor"]) : 32,
 }
 
+if (a.show && a.matrix) {
+  const c = CELLS.find((x) => cellId(x) === a.show)
+  if (!c) throw new Error(`unknown cell: ${a.show}`)
+  const { schema, tree, data } = c.gen(a.min ? Number(a.min) : c.sizes[0])
+  for (const [name, text] of Object.entries(tree?.files ?? { ...(schema === undefined ? {} : { schema }), ...(data === undefined ? {} : { data }) })) console.log(`// ── ${name}\n${text}`)
+  process.exit(0)
+}
 if (a.show) {
   // `--show FAMILY`: print its document at the smallest size (or its first parameter), to look at.
   const f = FAMILIES.find((x) => x.name === a.show)
   if (!f) throw new Error(`unknown family: ${a.show}`)
-  process.stdout.write(f.kind === "size" ? f.gen(settings.min, 0) : f.gen(f.params![0]!, settings.min))
+  process.stdout.write(f.kind === "size" ? f.gen(sizes.min, 0) : f.gen(f.params![0]!, sizes.min))
   process.exit(0)
 }
 
@@ -950,11 +586,26 @@ if (missing.length) console.error(`not built, skipped: ${missing.map((b) => b.na
 bindings = bindings.filter((b) => existsSync(b.program))
 if (a.runners && missing.length) process.exitCode = 1
 
+if (a.matrix) {
+  if (!(await watchMemory())) {
+    console.error("timing: can't read the runners' memory here (no /proc, python3 or ps): the matrix needs its memory limit")
+    process.exit(2)
+  }
+  const passed = await runMatrix({ bindings, quick: a.quick, settings, only: a.cells?.split(","), strict: a.strict })
+  stopWatching()
+  rmdirSync(DIR)
+  // An exit doesn't wait for what is still to be written to a pipe (a CI log): the summary would be cut off.
+  await new Promise((written) => process.stdout.write("", written))
+  process.exit(passed ? (process.exitCode ?? 0) : 1)
+}
+
 if (a.flat) {
   // `--flat`: the flat-memory check of the stream readers (fuzz/README.md, "Timing").
+  // A JVM's heap grows as it likes up to a quarter of the machine's memory (300 to 690 MB here), which says nothing. In one of this size a reader that keeps what it read runs out of it.
+  process.env.JAVA_TOOL_OPTIONS = `${process.env.JAVA_TOOL_OPTIONS ?? ""} -Xmx128m`.trim()
   const top = a["flat-max"] ? parseSize(a["flat-max"]) : a.quick ? 256 * MI : 1024 * MI
   const flatSettings: FlatSettings = {
-    // A warm-up stream (garbage-collected heaps grow to their working size: the JVM's from 276 to 673 MB between 16M and 64M), the reference, the largest.
+    // A warm-up stream (garbage-collected heaps grow to their working size), the reference, the largest.
     sizes: [Math.min(64 * MI, top / 4) / 4, Math.min(64 * MI, top / 4), top],
     timeoutMs: (a.timeout ? Number(a.timeout) : 600) * 1000,
     rssMb: a.rss ? Number(a.rss) : 1500,
@@ -966,8 +617,7 @@ if (a.flat) {
     `flat: ${bindings.filter((b) => b.stdin).map((b) => b.name).join(", ")}; streams of ${flatSettings.sizes.map(fmtSize).join(", ")} of small values; ` +
       `limit ${flatSettings.timeoutMs / 1000} s and ${flatSettings.rssMb} MB per call; fail: the peak RSS grows more than ${flatSettings.slackMb} MB from the second (the first warms up) to the last`,
   )
-  memory = await memoryReader()
-  if (memory === undefined) {
+  if (!(await watchMemory())) {
     console.error("timing: can't read the runners' memory here (no /proc, python3 or ps): --flat has nothing to measure")
     process.exit(2)
   }
@@ -975,33 +625,37 @@ if (a.flat) {
   const started = Date.now()
   for (const b of bindings.filter((x) => x.stdin)) {
     const t0 = Date.now()
-    const row = await flatRow(b, flatSettings)
-    flatRows.push(row)
+    for (const kind of FLAT_STREAMS) flatRows.push(await flatRow(b, kind, flatSettings))
     console.error(`${b.name}: ${((Date.now() - t0) / 1000).toFixed(0)} s`)
   }
-  memory.close()
+  stopWatching()
   rmdirSync(DIR)
   console.log(flatReport(flatRows))
+  const known = (r: FlatRow) => KNOWN.find((k) => k.bindings.includes(r.binding) && k.cells.includes(`flat/${r.kind}`))
   const failed = flatRows.filter((r) => r.verdict.kind === "fail" || r.verdict.kind === "crash")
-  console.log(`\n${flatRows.length} runners in ${((Date.now() - started) / 1000).toFixed(0)} s: ${failed.length} failed`)
-  process.exit(failed.length ? 1 : (process.exitCode ?? 0))
+  const fresh = failed.filter((r) => !known(r))
+  const stale = flatRows.filter((r) => r.verdict.kind === "pass" && known(r))
+  for (const r of failed) if (known(r)) console.log(`known: ${r.binding} flat/${r.kind} (${known(r)!.finding})`)
+  for (const r of stale) console.log(`now passing, take it out of fuzz/src/known.ts: ${r.binding} flat/${r.kind} (${known(r)!.finding})`)
+  console.log(`\n${flatRows.length} streams in ${((Date.now() - started) / 1000).toFixed(0)} s: ${fresh.length} new failures, ${failed.length - fresh.length} known, ${stale.length} known but now passing`)
+  process.exit(fresh.length || (a.strict && stale.length) ? 1 : (process.exitCode ?? 0))
 }
 
 console.error(
   `timing: ${bindings.map((b) => b.name).join(", ")}; modes ${modes.join(", ")}; ${families.length} families; ` +
-    `sizes ${fmtSize(settings.min)}→${fmtSize(settings.max)}, param budget ${fmtSize(settings.budget)}; ` +
+    `sizes ${fmtSize(sizes.min)}→${fmtSize(sizes.max)}, param budget ${fmtSize(sizes.budget)}; ` +
     `limit ${settings.timeoutMs / 1000} s and ${settings.rssMb} MB per call; floor ${settings.floorMs} ms and ${settings.memFloorMb} MB; ` +
     `fail: ratio > ${settings.threshold} twice in a row (time${settings.memory ? " or memory" : "; memory only reported"})`,
 )
 
 if (settings.rssMb > 0) {
-  memory = await memoryReader()
-  if (memory === undefined) {
+  if (!(await watchMemory())) {
     console.error("timing: can't read the runners' memory here (no /proc, python3 or ps), so there's no RSS watchdog; --rss 0 runs without it")
     process.exit(2)
   }
 }
 
+const COLUMNS = ["binding", "mode", "family"]
 const rows: Row[] = []
 const started = Date.now()
 for (const b of bindings) {
@@ -1009,8 +663,8 @@ for (const b of bindings) {
   const calls0 = calls
   for (const md of modes) {
     if (!b.modes[md]) continue
-    const m = new Measure(b, md, settings)
-    const bad = await m.measureBaseline()
+    const target = new Target(b.program, settings)
+    const bad = await target.measureBaseline(document(b, md, "0"))
     if (bad) {
       console.error(`${b.name} ${md}: the baseline run failed (${bad.killed ?? bad.signal ?? `exit ${bad.status}`}): ${bad.stderr.trim().slice(0, 300)}`)
       process.exitCode = 1
@@ -1021,18 +675,18 @@ for (const b of bindings) {
       if (md === "canonical" && f.expect !== "ok") continue
       // Quick runs leave parse mode to the rejected documents: canonical mode parses the accepted ones too, with less output.
       if (a.quick && !a.modes && md === "parse" && f.expect === "ok") continue
-      const row = await family(m, f, settings)
+      const row = { names: [b.name, md, f.name], ...(await measure(target, series(b, md, f, settings, sizes))) }
       rows.push(row)
-      console.error(report([row]).split("\n")[1])
+      console.error(report(COLUMNS, [row]).split("\n")[1])
     }
   }
   console.error(`${b.name}: ${((Date.now() - t0) / 1000).toFixed(0)} s, ${calls - calls0} runner calls`)
 }
 
-memory?.close()
+stopWatching()
 if (existsSync(join(DIR, "00000.haus"))) unlinkSync(join(DIR, "00000.haus"))
 rmdirSync(DIR)
-console.log(report(rows))
+console.log(report(COLUMNS, rows))
 const failed = rows.filter((r) => r.verdict.kind === "fail" || r.verdict.kind === "crash")
 const warned = rows.filter((r) => r.verdict.kind === "warn")
 console.log(

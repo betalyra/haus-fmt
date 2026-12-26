@@ -15,19 +15,21 @@
 //! limit: a value parsed with larger limits than the defaults has a
 //! canonical form too.
 //!
-//! Nor do they need the node limit (spec §7): a [`Value`] owns its parts, so
+//! Nor do they need the text limit (spec §7.2): a [`Value`] owns its parts, so
 //! it can't share them (a DAG) or contain itself, and its canonical form is
 //! linear in the memory it takes, whether it was parsed or built in code. A
 //! native value whose parts are shared (`Rc`) expands when it is encoded,
-//! which the encoder's node limit bounds. Writing takes a stack rather than
+//! which the encoder's text limit bounds. Writing takes a stack rather than
 //! recursion, so it takes no call stack per level. [`equals`] compares the
 //! values themselves, without writing them, and agrees with the canonical
 //! forms (spec §12, "Computing them").
 
 use crate::Value;
-use crate::ser::{key, quote};
+use crate::ser::{Out, Pieces, bytes, key, quote};
+#[cfg(feature = "hash")]
+use std::borrow::Borrow;
 use std::cmp::Ordering;
-use std::fmt::Write;
+use std::io;
 
 /// The canonical form of a value (spec §12). Every value has one: an
 /// integer of any size is written with all its decimal digits.
@@ -40,8 +42,13 @@ use std::fmt::Write;
 /// ```
 pub fn canonical(value: &Value) -> String {
     let mut out = String::new();
-    write(value, &mut out);
+    let Ok(()) = write(value, &mut out);
     out
+}
+
+/// [`canonical`], to `sink`, in pieces: the text is never held whole.
+pub fn canonical_to(value: &Value, sink: impl io::Write) -> io::Result<()> {
+    Pieces::write(sink, |out| write(value, out))
 }
 
 /// Whether two values are equal (spec §2): numbers by their normalized
@@ -123,106 +130,108 @@ pub fn compare(a: &Value, b: &Value) -> Ordering {
 /// (spec §12). Needs the `hash` feature.
 #[cfg(feature = "hash")]
 pub fn hash(value: &Value) -> String {
-    use sha2::{Digest, Sha256};
-    hex(&Sha256::digest(canonical(value).as_bytes()))
+    hash_all([value])
 }
 
 /// The hash of a list of values, such as a whole file (spec §12): the
 /// SHA-256 digest of their canonical forms joined by `,`. A list of one value
 /// hashes like the value. The items of a stream are hashed one by one with
-/// [`hash`]. Needs the `hash` feature.
+/// [`hash`]. Takes the values or references to them, and keeps none: an
+/// iterator that reads them hashes a file in the memory of its largest
+/// value. Needs the `hash` feature.
 ///
 /// ```
 /// let vs = haus::parse("1, \"a\",").unwrap();
 /// assert_eq!(haus::hash_all(&vs[..1]), haus::hash(&vs[0]));
+/// let read = haus::stream::values("1, \"a\",".as_bytes()).map_while(Result::ok);
+/// assert_eq!(haus::hash_all(read), haus::hash_all(&vs));
 /// ```
 #[cfg(feature = "hash")]
-pub fn hash_all<'a>(values: impl IntoIterator<Item = &'a Value>) -> String {
+pub fn hash_all<V: Borrow<Value>>(values: impl IntoIterator<Item = V>) -> String {
     use sha2::{Digest, Sha256};
     let mut sha = Sha256::new();
-    let mut text = String::new();
     for (i, v) in values.into_iter().enumerate() {
         if i > 0 {
             sha.update(b",");
         }
-        text.clear();
-        write(v, &mut text);
-        sha.update(text.as_bytes());
+        canonical_to(v.borrow(), &mut sha).expect("a hash takes every byte");
     }
-    hex(&sha.finalize())
+    let mut out = String::with_capacity(64);
+    let Ok(()) = crate::ser::hex(&sha.finalize(), &mut out);
+    out
 }
 
-#[cfg(feature = "hash")]
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::with_capacity(64), |mut out, b| {
-        let _ = write!(out, "{b:02x}");
-        out
-    })
-}
-
-/// `v`'s canonical form, appended to `out`. A stack rather than recursion,
-/// so that a value built in code, which may nest deeper than any limit,
-/// takes no call stack per level.
-fn write(v: &Value, out: &mut String) {
-    /// What is left to write, last first.
-    enum Next<'a> {
-        Value(&'a Value),
-        Key(&'a str),
-        Text(char),
-    }
-    /// `items` between `open` and `close`, separated by `,`.
-    fn list<'a>(open: char, items: &'a [Value], close: char, out: &mut String, todo: &mut Vec<Next<'a>>) {
-        out.push(open);
-        todo.push(Next::Text(close));
-        for (i, x) in items.iter().enumerate().rev() {
-            todo.push(Next::Value(x));
-            if i > 0 {
-                todo.push(Next::Text(','));
-            }
-        }
+/// `v`'s canonical form, written to `out`. A stack rather than recursion,
+/// so that a value nested deeper than any limit takes no call stack per
+/// level; it holds the open containers, and for a record its sorted fields.
+fn write<O: Out>(v: &Value, out: &mut O) -> Result<(), O::Error> {
+    enum Open<'a> {
+        List(std::slice::Iter<'a, Value>, &'static str),
+        Record(std::vec::IntoIter<&'a (String, Value)>),
     }
     /// Fields sorted by key. `str`'s order is the order of UTF-8 bytes, which
     /// is the order of code points (spec §12).
-    fn record<'a>(fields: &'a [(String, Value)], out: &mut String, todo: &mut Vec<Next<'a>>) {
+    fn sorted(fields: &[(String, Value)]) -> Open<'_> {
         let mut sorted: Vec<&(String, Value)> = fields.iter().collect();
         sorted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        out.push('{');
-        todo.push(Next::Text('}'));
-        for (i, (k, v)) in sorted.into_iter().enumerate().rev() {
-            todo.push(Next::Value(v));
-            todo.push(Next::Key(k));
-            if i > 0 {
-                todo.push(Next::Text(','));
-            }
-        }
+        Open::Record(sorted.into_iter())
     }
-    let mut todo = vec![Next::Value(v)];
-    while let Some(next) = todo.pop() {
-        match next {
-            Next::Text(c) => out.push(c),
-            Next::Key(k) => {
-                key(k, out);
-                out.push(':');
+    // The containers open, each with whether nothing of it was written yet.
+    let mut open: Vec<(Open, bool)> = Vec::new();
+    let mut next = Some(v);
+    loop {
+        match next.take() {
+            None => {}
+            Some(Value::Number(n)) => out.text(n.as_str())?,
+            Some(Value::String(s)) => quote(s, out)?,
+            Some(Value::Bytes(b)) => bytes(b, out)?,
+            Some(Value::Array(items)) => {
+                out.text("[")?;
+                open.push((Open::List(items.iter(), "]"), true));
             }
-            Next::Value(Value::Number(n)) => out.push_str(n.as_str()),
-            Next::Value(Value::String(s)) => quote(s, out),
-            Next::Value(Value::Bytes(b)) => {
-                out.push_str("x\"");
-                for x in b.iter() {
-                    let _ = write!(out, "{x:02x}");
-                }
-                out.push('"');
+            Some(Value::Record(r)) => {
+                out.text("{")?;
+                open.push((sorted(r.as_slice()), true));
             }
-            Next::Value(Value::Array(items)) => list('[', items, ']', out, &mut todo),
-            Next::Value(Value::Record(r)) => record(r.as_slice(), out, &mut todo),
-            Next::Value(Value::Variant { tag, args }) => {
-                out.push_str(tag);
+            Some(Value::Variant { tag, args }) => {
+                out.text(tag)?;
                 match args.as_slice() {
                     [] => {}
-                    [Value::Record(r)] => record(r.as_slice(), out, &mut todo),
-                    _ => list('(', args, ')', out, &mut todo),
+                    [Value::Record(r)] => {
+                        out.text("{")?;
+                        open.push((sorted(r.as_slice()), true));
+                    }
+                    _ => {
+                        out.text("(")?;
+                        open.push((Open::List(args.iter(), ")"), true));
+                    }
                 }
             }
+        }
+        // The next part of the innermost container, or its end.
+        let Some((container, first)) = open.last_mut() else { return Ok(()) };
+        let (name, close) = match container {
+            Open::List(items, close) => {
+                next = items.next();
+                (None, *close)
+            }
+            Open::Record(fields) => {
+                let field = fields.next();
+                next = field.map(|(_, x)| x);
+                (field.map(|(k, _)| k), "}")
+            }
+        };
+        if next.is_none() {
+            out.text(close)?;
+            open.pop();
+            continue;
+        }
+        if !std::mem::take(first) {
+            out.text(",")?;
+        }
+        if let Some(name) = name {
+            key(name, out)?;
+            out.text(":")?;
         }
     }
 }

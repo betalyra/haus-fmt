@@ -46,7 +46,46 @@ const (
 	MaxFolderEntries = 4096
 	// MaxFiles is the most schema files one schema reads, the root included.
 	MaxFiles = 256
+	// MaxTexts is the most bytes that the schema files, manifests and
+	// package.json files of one build have together (16 MiB), read from files
+	// or given as values: of one call of [ReadSources], [ReadPackage] or
+	// [ReadPackages], and of one [Compile].
+	MaxTexts = 16 << 20
+	// MaxEntries is the most entries of the directories that one build lists
+	// to check how names are spelled, together; a folder of packages has its
+	// own limit, MaxFolderEntries.
+	MaxEntries = 1 << 20
 )
+
+// budget is what a build may still read and list (spec §13.3, "Files and
+// limits"): it stops at the byte or the entry over it.
+type budget struct {
+	texts   int64
+	entries int
+}
+
+func newBudget() budget { return budget{texts: MaxTexts, entries: MaxEntries} }
+
+// take counts a text of n bytes.
+func (b *budget) take(n int) error {
+	if int64(n) > b.texts {
+		return errTexts
+	}
+	b.texts -= int64(n)
+	return nil
+}
+
+// The errors of a build over a limit of all its files together: it ends,
+// whichever file was read (tooMany).
+var (
+	errTexts   = newError(haus.CodeTooManyFiles, "the files of the build have more than %d bytes together", MaxTexts)
+	errEntries = newError(haus.CodeTooManyFiles, "the directories to look names up in have more than %d entries together", MaxEntries)
+	errFiles   = newError(haus.CodeTooManyFiles, "more than %d schema files are imported", MaxFiles)
+)
+
+// tooMany reports whether err is a limit of the whole build, not an error of
+// one file.
+func tooMany(err error) bool { return codeOf(err) == haus.CodeTooManyFiles }
 
 // fileKind is which file is read, and so its limit.
 type fileKind uint8
@@ -73,24 +112,26 @@ const (
 	missing
 	notRegular // a symbolic link, a directory, a FIFO, …: not read
 	tooLarge
+	overBudget // over what the build may still read or list: not read
 	failed
 )
 
 type openResult struct {
 	state openState
-	bytes []byte
+	text  string // shared by every use
 	size  int64
 	err   string
+	over  error // why it is overBudget
 }
 
 // errNotRegular is an open that found something other than a regular file.
 var errNotRegular = errors.New("not a regular file")
 
-// readFile reads the regular file at path, of at most limit bytes: never
-// through a link at its last name, never blocking on a FIFO or a device,
-// and checked on the opened file (the same file as the path's, a regular
-// one).
-func readFile(path string, limit int64) openResult {
+// readFile reads the regular file at path, of at most limit bytes and the
+// left bytes the build may still read: never through a link at its last
+// name, never blocking on a FIFO or a device, and checked on the opened file
+// (the same file as the path's, a regular one).
+func readFile(path string, limit, left int64) openResult {
 	before, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -118,23 +159,35 @@ func readFile(path string, limit int64) openResult {
 	if !fi.Mode().IsRegular() || !os.SameFile(before, fi) {
 		return openResult{state: notRegular}
 	}
-	return readOpened(f, fi.Size(), limit)
+	return readOpened(f, fi.Size(), limit, left)
 }
 
 // readOpened reads an opened regular file of the given size: at most limit
-// bytes, and one more to see that there is no more.
-func readOpened(f io.Reader, size, limit int64) openResult {
-	if size > limit {
-		return openResult{state: tooLarge, size: size}
+// bytes and the left bytes the build may still read, and one more to see
+// that there is no more. A file over both limits is too large itself.
+func readOpened(f io.Reader, size, limit, left int64) openResult {
+	over := func(n int64) (openResult, bool) {
+		switch {
+		case n > limit:
+			return openResult{state: tooLarge, size: n}, true
+		case n > left:
+			return openResult{state: overBudget, size: n, over: errTexts}, true
+		}
+		return openResult{}, false
 	}
-	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	switch {
-	case err != nil:
+	if r, ok := over(size); ok {
+		return r
+	}
+	var b strings.Builder
+	b.Grow(int(max(size, 0)))
+	n, err := io.Copy(&b, io.LimitReader(f, min(limit, left)+1))
+	if err != nil {
 		return openResult{state: failed, err: errorText(err)}
-	case int64(len(b)) > limit:
-		return openResult{state: tooLarge, size: int64(len(b))}
 	}
-	return openResult{state: opened, bytes: b}
+	if r, ok := over(n); ok {
+		return r
+	}
+	return openResult{state: opened, text: b.String()}
 }
 
 // errorText is an error without the path it names (an absolute path, which
@@ -153,8 +206,11 @@ func errorText(err error) string {
 
 // within is a file read for one use, as another use with its own limit sees it.
 func within(r openResult, kind fileKind) openResult {
-	if r.state == opened && int64(len(r.bytes)) > kind.limit() {
-		return openResult{state: tooLarge, size: int64(len(r.bytes))}
+	switch {
+	case r.state == opened && int64(len(r.text)) > kind.limit():
+		return openResult{state: tooLarge, size: int64(len(r.text))}
+	case r.state == overBudget && r.size > kind.limit():
+		return openResult{state: tooLarge, size: r.size}
 	}
 	return r
 }
@@ -184,6 +240,10 @@ type fileCache struct {
 	opened   map[string]openResult
 	json     map[string]any // parsed package.json files; nil for one that isn't JSON
 	listings map[string]listing
+	left     budget
+	// full is set when the build has MaxFiles schema files: one it hasn't
+	// read yet is not opened.
+	full bool
 	// recording is set when the sources are read: what the relative imports
 	// gave is kept for the compile. replay is set when they are compiled:
 	// nothing is read, the imports give what reading kept.
@@ -191,30 +251,41 @@ type fileCache struct {
 }
 
 func newFileCache(root string) *fileCache {
-	return &fileCache{root: root, opened: map[string]openResult{}, json: map[string]any{}, listings: map[string]listing{}}
+	return &fileCache{root: root, opened: map[string]openResult{}, json: map[string]any{}, listings: map[string]listing{},
+		left: newBudget()}
 }
 
 // listing is the names a directory lists, or why it can't be listed.
 type listing struct {
 	names map[string]bool
+	dir   fs.FileInfo // the directory listed, as its handle saw it
 	err   error
 }
 
-func listDir(dir string) listing {
-	f, err := openDir(dir)
+// listOpened lists the directory that was opened as f, and closes it: up to
+// the entry over those the build may still list (errEntries).
+func (b *budget) listOpened(f *os.File, err error) listing {
 	if err != nil {
 		return listing{err: err}
 	}
 	defer func() { _ = f.Close() }()
+	dir, err := f.Stat()
+	if err != nil {
+		return listing{err: err}
+	}
 	names := map[string]bool{}
 	for {
-		batch, err := f.Readdirnames(256)
+		batch, err := f.Readdirnames(min(256, b.entries+1))
 		for _, n := range batch {
 			names[n] = true
 		}
+		if len(batch) > b.entries {
+			return listing{err: errEntries}
+		}
+		b.entries -= len(batch)
 		switch {
 		case errors.Is(err, io.EOF):
-			return listing{names: names}
+			return listing{names: names, dir: dir}
 		case err != nil:
 			return listing{err: err}
 		}
@@ -223,16 +294,12 @@ func listDir(dir string) listing {
 
 // lists reports whether dir lists name, spelled byte for byte. An error
 // says that dir can't be listed: then it shows no name (spec §13.3,
-// "Spelling"). A load lists each directory once (c may be nil: then
-// nothing is kept).
+// "Spelling"); or that the build has listed too much (tooMany). A load lists
+// each directory once.
 func (c *fileCache) lists(dir, name string) (bool, error) {
-	var l listing
-	if c == nil {
-		l = listDir(dir)
-	} else if cached, ok := c.listings[dir]; ok {
-		l = cached
-	} else {
-		l = listDir(dir)
+	l, ok := c.listings[dir]
+	if !ok {
+		l = c.left.listOpened(openDir(dir))
 		c.listings[dir] = l
 	}
 	return l.names[name], l.err
@@ -240,30 +307,24 @@ func (c *fileCache) lists(dir, name string) (bool, error) {
 
 // hasManifest reports whether dir has a package.haus, spelled so. A
 // directory that can't be listed has one if something is there by that
-// name: it may be a package, whose files are then not imported.
-func (c *fileCache) hasManifest(dir string) bool {
+// name: it may be a package, whose files are then not imported. An error
+// says that the build has listed too much.
+func (c *fileCache) hasManifest(dir string) (bool, error) {
 	ok, err := c.lists(dir, ManifestFile)
-	if err != nil {
+	switch {
+	case tooMany(err):
+		return false, err
+	case err != nil:
 		_, lerr := os.Lstat(filepath.Join(dir, ManifestFile))
-		return lerr == nil
+		return lerr == nil, nil
 	}
-	return ok
+	return ok, nil
 }
 
 // shown is a path for a message, as the platform writes it (app\x on
 // Windows), with its control and bidirectional characters escaped (spec
 // §9.2).
-func shown(path string) string {
-	var b strings.Builder
-	for _, r := range path {
-		if isControlOrBidi(r) {
-			fmt.Fprintf(&b, `\u{%X}`, r)
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func shown(path string) string { return quoteAt(path, maxShownPath) }
 
 // show is a path for a message: relative to the root (../vendor/x for one
 // outside it), never absolute; a file tree's paths as their keys
@@ -284,9 +345,15 @@ func (c *fileCache) open(at place, name string, kind fileKind) (string, openResu
 	r, ok := c.opened[key]
 	if !ok {
 		r = at.read(c, name, max(MaxFile, MaxManifest))
-		c.opened[key] = r
+		c.keep(key, r)
 	}
 	return key, within(r, kind)
+}
+
+// keep keeps what was read of the file key, and counts it.
+func (c *fileCache) keep(key string, r openResult) {
+	c.opened[key] = r
+	c.left.texts -= int64(len(r.text))
 }
 
 // notAPackageJSON is the value of a package.json that isn't valid JSON: it
@@ -297,21 +364,22 @@ type notJSON struct{}
 
 // packageJSON reads the package.json in at. present is false if there is
 // none, or it can't be read (a link, not a regular file, too large); the
-// value is notAPackageJSON if it isn't valid JSON.
-func (c *fileCache) packageJSON(at place) (value any, present bool) {
+// value is notAPackageJSON if it isn't valid JSON. An error says that the
+// build has read or listed too much.
+func (c *fileCache) packageJSON(at place) (value any, present bool, err error) {
 	key, r := c.open(at, "package.json", kindPackageJSON)
 	if r.state != opened {
-		return nil, false
+		return nil, false, r.over
 	}
 	if v, ok := c.json[key]; ok {
-		return v, true
+		return v, true, nil
 	}
 	var v any
-	if !utf8.Valid(r.bytes) || json.Unmarshal(r.bytes, &v) != nil {
+	if !utf8.ValidString(r.text) || json.Unmarshal([]byte(r.text), &v) != nil {
 		v = notAPackageJSON
 	}
 	c.json[key] = v
-	return v, true
+	return v, true, nil
 }
 
 // manifest reads and checks the manifest of the package at at.
@@ -328,17 +396,19 @@ func (c *fileCache) manifest(at place) (Manifest, string, error) {
 			"the manifest %s is a symbolic link or not a regular file; it is not read", c.show(path))
 	case tooLarge:
 		return Manifest{}, "", invalid(fmt.Sprintf("the manifest has %d bytes, more than 64 KiB", r.size))
+	case overBudget:
+		return Manifest{}, "", r.over
 	case failed:
 		return Manifest{}, "", &haus.Error{Code: haus.CodeImportNotFound, Message: r.err, File: c.show(path)}
 	}
-	if !utf8.Valid(r.bytes) {
+	if !utf8.ValidString(r.text) {
 		return Manifest{}, "", invalid("the manifest is not UTF-8")
 	}
-	m, why := parseManifest(r.bytes)
+	m, why := parseManifest([]byte(r.text))
 	if why != "" {
 		return Manifest{}, "", invalid(why)
 	}
-	return m, string(r.bytes), nil
+	return m, r.text, nil
 }
 
 // schemaText reads a schema file: a package's schema.haus, or a file outside
@@ -358,50 +428,56 @@ func (c *fileCache) walkedText(path string, last *lastFile, missingWhy func() st
 	}
 	r, ok := c.opened[path]
 	if !ok {
-		r = last.read(max(MaxFile, MaxManifest))
+		r = last.read(max(MaxFile, MaxManifest), c.left.texts)
 		if r.state == opened {
-			c.opened[path] = r
+			c.keep(path, r)
 		}
 	}
 	return c.textOf(path, within(r, kindSchema), kindSchema, missingWhy)
 }
 
-// lastFile is the file at the end of a walk by handle, opened (with what
-// Lstat saw of it before it was opened) or why it wasn't, not read yet: the
-// checks after the walk come first.
+// lastFile is the file at the end of a walk by handle, in the directory dir,
+// which Lstat saw as before. It is opened when it is read: the checks after
+// the walk come first.
 type lastFile struct {
-	f      *os.File
+	dir    *os.Root
 	before fs.FileInfo
-	state  openState
-	err    string
+	open   func() (f *os.File, state openState, why string) // f is nil if it can't be
 }
 
 func (l *lastFile) close() {
-	if l != nil && l.f != nil {
-		_ = l.f.Close()
+	if l != nil {
+		_ = l.dir.Close()
 	}
 }
 
-// read reads it: a regular file, the one Lstat saw, of at most limit bytes.
-func (l *lastFile) read(limit int64) openResult {
-	if l.f == nil {
-		return openResult{state: l.state, err: l.err}
+// read opens and reads it: a regular file, the one Lstat saw, of at most
+// limit bytes and the left bytes the build may still read.
+func (l *lastFile) read(limit, left int64) openResult {
+	// A link, a directory, a FIFO, a device: never opened.
+	if !l.before.Mode().IsRegular() {
+		return openResult{state: notRegular}
 	}
-	fi, err := l.f.Stat()
+	f, state, why := l.open()
+	if f == nil {
+		return openResult{state: state, err: why}
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
 	switch {
 	case err != nil:
 		return openResult{state: failed, err: errorText(err)}
 	case !fi.Mode().IsRegular() || !os.SameFile(l.before, fi):
 		return openResult{state: notRegular}
 	}
-	return readOpened(l.f, fi.Size(), limit)
+	return readOpened(f, fi.Size(), limit, left)
 }
 
 // textOf is the text of the schema file at path, read as r.
 func (c *fileCache) textOf(path string, r openResult, kind fileKind, missingWhy func() string) (string, error) {
 	switch r.state {
 	case opened:
-		return string(r.bytes), nil
+		return r.text, nil
 	case missing:
 		return "", notFound("%s", missingWhy())
 	case notRegular:
@@ -411,6 +487,8 @@ func (c *fileCache) textOf(path string, r openResult, kind fileKind, missingWhy 
 		return "", notFound("%s is not a regular file; it is not read", c.show(path))
 	case tooLarge:
 		return "", newError(haus.CodeFileTooLarge, "%s has %d bytes, more than 1 MiB; it is not read", c.show(path), r.size)
+	case overBudget:
+		return "", r.over
 	}
 	return "", notFound("%s: %s", c.show(path), r.err)
 }
@@ -448,7 +526,12 @@ type foundPackage struct {
 //   - the directories from the file's up to the root, the root included,
 //     aren't a package's (package-path: a file outside a package imports no
 //     file inside one), and can be listed to check that (import-not-found);
-//   - the file is opened: a regular file (import-not-found), within its limit.
+//   - a file the build hasn't read yet is within MaxFiles (too-many-files);
+//   - the file is opened: a regular file (import-not-found), within its limit
+//     (file-too-large) and that of all the build's files (too-many-files).
+//
+// A build resolves each module of a directory once: what the first import
+// found is what every later one finds.
 func (c *fileCache) openRelative(module, from, pkg string) (*source, error) {
 	if from == "" {
 		return nil, newError(haus.CodeImportUnavailable, "a schema read from text imports no files (load it from its file)")
@@ -460,15 +543,21 @@ func (c *fileCache) openRelative(module, from, pkg string) (*source, error) {
 	case c.replay != nil && c.replay.virtual != nil:
 		return c.virtualRelative(module, from)
 	case c.replay != nil:
-		r, ok := c.replay.rel[relKey(from, module)]
+		r, ok := c.replay.rel[relKey{filepath.Dir(from), module}]
 		if !ok {
 			return nil, notFound("%s was not read with the schema's sources", quote(module))
 		}
 		return r.src, r.err
 	}
+	key := relKey{filepath.Dir(from), module}
+	if c.recording != nil {
+		if r, ok := c.recording.rel[key]; ok {
+			return r.src, r.err
+		}
+	}
 	src, err := c.readRelative(module, from)
 	if c.recording != nil {
-		c.recording.rel[relKey(from, module)] = relResult{src, err}
+		c.recording.rel[key] = relResult{src, err}
 	}
 	return src, err
 }
@@ -506,6 +595,9 @@ func (c *fileCache) readRelative(module, from string) (*source, error) {
 	if err := c.inPackage(path); err != nil {
 		return nil, err
 	}
+	if _, read := c.opened[path]; c.full && !read {
+		return nil, errFiles
+	}
 	text, err := c.walkedText(path, last, func() string { return "file not found: " + c.show(path) })
 	if err != nil {
 		return nil, err
@@ -517,6 +609,9 @@ func (c *fileCache) readRelative(module, from string) (*source, error) {
 // path it walks to.
 
 func (c *fileCache) unlistable(wanted, name string, err error) error {
+	if tooMany(err) {
+		return err
+	}
 	return notFound("file not found: %s (the directory of %s can't be listed: %s)", c.show(wanted), quote(name), errorText(err))
 }
 
@@ -547,6 +642,8 @@ func (c *fileCache) inPackage(path string) error {
 	for d := filepath.Dir(path); inside(c.root, d); d = filepath.Dir(d) {
 		ok, err := c.lists(d, ManifestFile)
 		switch {
+		case tooMany(err):
+			return err
 		case err != nil:
 			return notFound("whether %s is a package's directory can't be checked (it can't be listed); it is not read", c.show(d))
 		case ok:
@@ -562,7 +659,11 @@ func (c *fileCache) inPackage(path string) error {
 // is read as one.
 func (c *fileCache) entryText(resolved string) (string, error) {
 	kind := kindSchema
-	if c.isPackageSchema(resolved) {
+	isPackage, err := c.isPackageSchema(resolved)
+	switch {
+	case err != nil:
+		return "", err
+	case isPackage:
 		kind = kindPackageSchema
 	}
 	return c.schemaText(onDisk(filepath.Dir(resolved)), filepath.Base(resolved), kind,
@@ -570,9 +671,13 @@ func (c *fileCache) entryText(resolved string) (string, error) {
 }
 
 // isPackageSchema reports whether the file at path is a package's
-// schema.haus: next to a package.haus.
-func (c *fileCache) isPackageSchema(path string) bool {
-	return filepath.Base(path) == SchemaFile && c.hasManifest(filepath.Dir(path))
+// schema.haus: next to a package.haus. An error says that the build has
+// listed too much.
+func (c *fileCache) isPackageSchema(path string) (bool, error) {
+	if filepath.Base(path) != SchemaFile {
+		return false, nil
+	}
+	return c.hasManifest(filepath.Dir(path))
 }
 
 // packageOfFile returns the package whose schema.haus is the file at path
@@ -581,8 +686,8 @@ func packageOfFile(path string, files *fileCache) (*foundPackage, error) {
 	if files.replay != nil {
 		return files.replay.entryPkg, nil
 	}
-	if !files.isPackageSchema(path) {
-		return nil, nil
+	if isPackage, err := files.isPackageSchema(path); err != nil || !isPackage {
+		return nil, err
 	}
 	dir := filepath.Dir(path)
 	m, text, err := files.manifest(onDisk(dir))

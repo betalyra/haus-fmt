@@ -1,0 +1,2 @@
+// A field written twice whose name has a control character (spec §9, item 2: messages escape it).
+type A = { "a\u{1B}[2Jb": Int, "a\u{1B}[2Jb": Int }

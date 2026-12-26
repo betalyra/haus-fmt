@@ -6,7 +6,7 @@ pub mod __haus_rules {
     static PROGRAM: ::std::sync::LazyLock<::haus::rules::Program> = ::std::sync::LazyLock::new(||
     {
         ::haus::rules::Program::from_bytes(
-                b"\x01\x01\0\x01\x04Uuid\x01\x01\0\0\x01\0\0%\0\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x01--\x0209af\x0209af\x0209af\x0209af\x01--\x0209af\x0209af\x0209af\x0209af\x01--\x0209af\x0209af\x0209af\x0209af\x01--\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af\x0209af%\x01\x01\0\x01\x02\0\x01\x03\0\x01\x04\0\x01\x05\0\x01\x06\0\x01\x07\0\x01\x08\0\x01\t\0\x01\n\0\x01\x0B\0\x01\x0C\0\x01\r\0\x01\x0E\0\x01\x0F\0\x01\x10\0\x01\x11\0\x01\x12\0\x01\x13\0\x01\x14\0\x01\x15\0\x01\x16\0\x01\x17\0\x01\x18\0\x01\x19\0\x01\x1A\0\x01\x1B\0\x01\x1C\0\x01\x1D\0\x01\x1E\0\x01\x1F\0\x01 \0\x01!\0\x01\"\0\x01#\0\x01$\0\0%\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01$\x013not a UUID: 8-4-4-4-12 lowercase hexadecimal digits\0\0\0",
+                b"\x03\x013not a UUID: 8-4-4-4-12 lowercase hexadecimal digits\0\0\0\x01\0\x01\x04Uuid\0\x01\0\0\0\x01\0\0\x02\x0209af\x01--$\0\0\0\0\0\0\0\0\x01\0\0\0\0\x01\0\0\0\0\x01\0\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0%\x01\x01\0\x01\x02\0\x01\x03\0\x01\x04\0\x01\x05\0\x01\x06\0\x01\x07\0\x01\x08\0\x01\t\0\x01\n\0\x01\x0B\0\x01\x0C\0\x01\r\0\x01\x0E\0\x01\x0F\0\x01\x10\0\x01\x11\0\x01\x12\0\x01\x13\0\x01\x14\0\x01\x15\0\x01\x16\0\x01\x17\0\x01\x18\0\x01\x19\0\x01\x1A\0\x01\x1B\0\x01\x1C\0\x01\x1D\0\x01\x1E\0\x01\x1F\0\x01 \0\x01!\0\x01\"\0\x01#\0\x01$\0\0\0%\0\x01\x02\x03\x04\x05\x06\x07\x08\t\n\x0B\x0C\r\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1A\x1B\x1C\x1D\x1E\x1F !\"#$\0%\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01$\x01\0\0\0\0\x01",
             )
             .expect("rules compiled by this version of haus-fmt-build")
     });
@@ -16,8 +16,9 @@ pub mod __haus_rules {
         const ID: &'static str = "std/uuid#Uuid";
         fn check(
             value: &::haus::Value,
+            steps: &mut u64,
         ) -> ::std::result::Result<(), ::std::string::String> {
-            PROGRAM.check(0usize, value)
+            PROGRAM.check(0usize, value, steps)
         }
     }
 }

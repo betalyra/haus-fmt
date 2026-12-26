@@ -574,13 +574,13 @@ connection.onDocumentFormatting(({ textDocument }): TextEdit[] => {
   const doc = documents.get(textDocument.uri)
   if (!doc || doc.languageId === "haus-schema") return []
   const text = doc.getText()
-  let state: { values: Value[]; comments: [number, number][] }
+  let formatted: string
   try {
-    state = parseDocument(text)
+    const { values, comments } = parseDocument(text)
+    formatted = format(values, { source: text, comments, stream: isStream(doc) })
   } catch {
-    return [] // syntax errors are already shown as diagnostics
+    return [] // syntax errors are already shown as diagnostics, and a formatted text over the text limit is not written
   }
-  const formatted = format(state.values, { source: text, comments: state.comments, stream: isStream(doc) })
   if (formatted === text) return []
   return [{ range: { start: doc.positionAt(0), end: doc.positionAt(text.length) }, newText: formatted }]
 })

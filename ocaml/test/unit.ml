@@ -1,5 +1,5 @@
 (* Unit tests for what the conformance suites don't cover: values built in
-   code, writer limits, depth, the node limit, hashing details, options. *)
+   code, limits, depth, sinks, secrets, the stream reader, hashing, options. *)
 
 open Haus
 
@@ -16,8 +16,9 @@ let ok name cond =
 let code f = match f () with _ -> "ok" | exception Error.Haus_error e -> e.code
 let place f = match f () with _ -> None | exception Error.Haus_error e -> Some e.place
 
-let num = Value.number
+let num text = Value.number text
 let n = num "1"
+let n_tree = Decode.Int "1"
 
 let () =
   (* constructors (spec §11 "Values built in code") *)
@@ -139,9 +140,31 @@ let () =
   ok "parse: a record of 200,000 keys" (c = "ok" && t < 5.);
   let c, t = timed (fun () -> code (fun () -> Value.record (List.map (fun k -> (k, n)) keys))) in
   ok "constructor: a record of 200,000 keys" (c = "ok" && t < 5.);
-  ok "string of 16 Mi + 1 characters refused" (code (fun () -> Value.string (String.make ((16 * 1024 * 1024) + 1) 'a')) = "string-too-long");
-  ok "bytes of 8 Mi + 1 refused" (code (fun () -> Value.bytes (String.make ((8 * 1024 * 1024) + 1) 'a')) = "string-too-long");
-  ok "size of T { a: 1 } is 3" (Value.size (Value.variant "T" [ Value.record [ ("a", n) ] ]) = 3);
+  (* the text limit of values built in code (spec §7.2): the canonical form and
+     two more characters *)
+  let mi16 = 16 * 1024 * 1024 in
+  ok "a string whose length is the text limit" (code (fun () -> Value.string (String.make (mi16 - 4) 'a')) = "ok");
+  ok "a string one longer refused" (code (fun () -> Value.string (String.make (mi16 - 3) 'a')) = "text-too-long");
+  ok "bytes over the text limit refused" (code (fun () -> Value.bytes (String.make (mi16 / 2) 'a')) = "text-too-long");
+  let at n = Limits.make ~max_text_length:n () in
+  ok "each constructor takes limits"
+    (code (fun () -> Value.array ~limits:(at 7) [ n; n ]) = "ok"
+    && code (fun () -> Value.array ~limits:(at 6) [ n; n ]) = "text-too-long"
+    && code (fun () -> Value.variant ~limits:(at 6) "None" []) = "ok"
+    && code (fun () -> Value.variant ~limits:(at 5) "None" []) = "text-too-long"
+    && code (fun () -> Value.number ~limits:(at 3) "1") = "ok"
+    && code (fun () -> Value.number ~limits:(at 2) "1") = "text-too-long"
+    && code (fun () -> Value.number ~limits:(Limits.make ~max_number_length:1001 ()) (String.make 1001 '7')) = "ok");
+  ok "the recorded length is that of the canonical form"
+    (List.for_all
+       (fun text ->
+         let v = Parser.parse text in
+         Value.length v = Utf8.length (Canonical.canonical v))
+       [ "[]"; "{}"; "[1,[2,3]]"; "{ b: 1, a: [] }"; "A"; "A(1, 2)"; "A { x: 1 }"; "A({})"; "A([])"; "x\"0aff\"";
+         "\"\\u{1B}\\u{7F}\\u{85}\\u{202E}\\u{2028}é😀\\n\\t\\r\\\"\\\\\\u{0}\""; "{ \"a b\": 1, \"\\u{2028}\": \"x\" }" ]);
+  let rec ring = n :: n :: ring in
+  ok "a list without an end is refused"
+    (code (fun () -> Value.array ring) = "text-too-long" && code (fun () -> Value.variant "T" ring) = "text-too-long");
   ok "depth of T { a: 1 } is 1, of T({ a: [] }) 2"
     (Value.depth (Value.variant "T" [ Value.record [ ("a", n) ] ]) = 1
     && Value.depth (Value.variant "T" [ Value.record [ ("a", Value.array []) ] ]) = 2
@@ -156,40 +179,101 @@ let () =
   ok "key twice" (code (fun () -> Value.record [ ("a", n); ("a", n) ]) = "duplicate-key");
   ok "key bad utf8" (code (fun () -> Value.record [ ("\xc0", n) ]) = "cannot-encode");
 
-  (* writer limits (spec §11) *)
-  (* a value parsed with larger limits keeps them; a writer with the
-     default limits refuses it *)
+  (* writers write every value (spec §11): one parsed with larger limits too *)
   let large = Limits.make ~max_number_length:3000 ~max_exponent:100_000 () in
   let big = Parser.parse ~limits:large (String.make 1001 '7') in
-  ok "1001 digits: canonical fine" (String.length (Canonical.canonical big) = 1001);
-  ok "1001 digits: writer refuses" (code (fun () -> Layout.write Layout.Compact big) = "number-too-long");
-  ok "1000 digits written" (code (fun () -> Layout.write Layout.Compact (num (String.make 1000 '7'))) = "ok");
-  ok "hex 900 digits normalized past limit"
-    (code (fun () -> Layout.write Layout.Compact (Parser.parse ~limits:large ("0x" ^ String.make 900 'f'))) = "number-too-long");
-  ok "1e9999 writer refuses" (code (fun () -> Layout.write Layout.Compact (Parser.parse ~limits:large "1e9999")) = "exponent-too-large");
-  ok "1e6144 written" (code (fun () -> Layout.write Layout.Compact (num "1e6144")) = "ok");
-  ok "error at $" (place (fun () -> Layout.write Layout.Compact big) = Some (Error.Path "$"));
-  ok "error at $[1]" (place (fun () -> Layout.write_all Layout.Compact [ n; big ]) = Some (Error.Path "$[1]"));
-  ok "error at $[0] alone" (place (fun () -> Layout.write_all Layout.Compact [ big ]) = Some (Error.Path "$[0]"));
+  ok "1001 digits: canonical and compact"
+    (Canonical.canonical big = String.make 1001 '7' && Layout.write Layout.Compact big = String.make 1001 '7');
+  ok "1e9999 written" (Layout.write Layout.Compact (Parser.parse ~limits:large "1e9999") = "1e9999");
+  (* the depth of values built in code *)
   let rec nest k v = if k = 0 then v else nest (k - 1) (Value.array [ v ]) in
-  ok "depth 256 written" (code (fun () -> Layout.write Layout.Pretty (nest 256 n)) = "ok");
-  ok "depth 257 refused" (code (fun () -> Layout.write Layout.Compact (nest 257 n)) = "nesting-too-deep");
+  ok "depth 256 built and written" (code (fun () -> Layout.write Layout.Pretty (nest 256 n)) = "ok");
+  ok "depth 257 refused" (code (fun () -> nest 257 n) = "nesting-too-deep");
   let rec nest_payload k v = if k = 0 then v else nest_payload (k - 1) (Value.variant "S" [ Value.record [ ("a", v) ] ]) in
-  ok "record payloads: one level each (256)" (code (fun () -> Layout.write Layout.Compact (nest_payload 256 n)) = "ok");
-  ok "record payloads: 257 refused" (code (fun () -> Layout.write Layout.Compact (nest_payload 257 n)) = "nesting-too-deep");
-  ok "empty array is a level" (code (fun () -> Layout.write Layout.Compact (nest 256 (Value.array []))) = "nesting-too-deep");
+  ok "record payloads: one level each (256)" (code (fun () -> nest_payload 256 n) = "ok");
+  ok "record payloads: 257 refused" (code (fun () -> nest_payload 257 n) = "nesting-too-deep");
+  ok "empty array is a level" (code (fun () -> nest 256 (Value.array [])) = "nesting-too-deep");
 
-  (* the node limit: a value whose arrays share each other *)
+  (* a value whose arrays share each other is measured as it is written *)
   let rec dag k v = if k = 0 then v else dag (k - 1) (Value.array [ v; v ]) in
   let c, t = timed (fun () -> code (fun () -> dag 40 n)) in
-  ok "DAG: the first array over 64 Mi values is refused where it is built" (c = "too-many-nodes" && t < 0.1);
-  ok "DAG: 2^26 - 1 values built" (code (fun () -> dag 25 n) = "ok" && Value.size (dag 25 n) = (1 lsl 26) - 1);
+  ok "DAG: the first array over the text limit is refused where it is built" (c = "text-too-long" && t < 0.1);
+  ok "DAG: 2^22 leaves built" (code (fun () -> dag 22 n) = "ok" && Value.length (dag 22 n) = (1 lsl 24) - 3);
   let d = dag 20 n in
-  ok "DAG canonical too-many-nodes" (code (fun () -> Canonical.canonical ~max_nodes:1_000_000 d) = "too-many-nodes");
-  ok "DAG writer too-many-nodes" (code (fun () -> Layout.write ~limits:(Limits.make ~max_nodes:1000 ()) Layout.Compact d) = "too-many-nodes");
-  ok "DAG hash_all at $[0]" (place (fun () -> Canonical.hash_all ~max_nodes:100 [ d ]) = Some (Error.Path "$[0]"));
-  ok "T { a: 1 } is 3 values" (code (fun () -> Canonical.canonical ~max_nodes:3 (Value.variant "T" [ Value.record [ ("a", n) ] ])) = "ok"
-                              && code (fun () -> Canonical.canonical ~max_nodes:2 (Value.variant "T" [ Value.record [ ("a", n) ] ])) = "too-many-nodes");
+  let written = ref 0 and largest = ref 0 in
+  let sink = Output.Function (fun s -> written := !written + String.length s; largest := max !largest (String.length s)) in
+  Canonical.write sink d;
+  ok "DAG: written in small pieces" (!written = Value.length d && !largest < 64 * 1024);
+
+  (* the text limit of formatted text (spec §11, "Sizes"), and sinks *)
+  let small = Limits.make ~max_text_length:20 () in
+  let stream = Layout.options ~stream:true () in
+  ok "pretty over the limit is at $" (place (fun () -> Layout.write ~limits:small Layout.Pretty (Value.array [ nest 3 n ])) = Some (Error.Path "$"));
+  ok "compact from a value has no limit" (code (fun () -> Layout.write ~limits:small Layout.Compact (Value.string (String.make 100 'a'))) = "ok");
+  ok "the formatter has one in every layout"
+    (List.for_all (fun style -> code (fun () -> Layout.format ~limits:small style "[[1], [2], [3]]") = "text-too-long") [ Layout.Pretty ]
+    && code (fun () -> Layout.format ~limits:(Limits.make ~max_text_length:5 ()) Layout.Compact "[1,2]") = "text-too-long"
+    && code (fun () -> Layout.format ~limits:(Limits.make ~max_text_length:7 ()) Layout.Compact "[1,2]") = "ok");
+  let got = Buffer.create 16 in
+  let long_item = Value.string (String.make 30 'a') in
+  ok "over the limit in a stream: at $[1], the item before is written"
+    (place (fun () -> Layout.write_all_to (Buffer got) ~limits:small ~options:stream Layout.Pretty [ n; long_item ]) = Some (Error.Path "$[1]")
+    && Buffer.contents got = "1,");
+  let deep_value = Parser.parse ~limits:(Limits.make ~max_depth:100_000 ()) (String.make 100_000 '[' ^ String.make 100_000 ']') in
+  let c, t = timed (fun () -> code (fun () -> Layout.write Layout.Pretty deep_value)) in
+  ok "pretty: 100,000 levels are refused before they are indented" (c = "text-too-long" && t < 1.);
+  let everything = Parser.parse_all "{ a: \"\"\"\n  x \"y\\\"\"\" \\t\n\n  é\u{1F600}\n  \"\"\", b: [1, x\"00ff\"], \"c d\": T(1, U { v: {} }) }, 2, A, \"\\u{2028}\"" in
+  List.iter
+    (fun style ->
+      let whole = Layout.write_all ~options:stream style everything in
+      let pieces = Buffer.create 16 in
+      Layout.write_all_to (Function (Buffer.add_string pieces)) ~options:stream style everything;
+      ok "a sink gets the same text, which reads back"
+        (Buffer.contents pieces = whole && List.for_all2 Canonical.equals everything (Parser.parse_all whole)))
+    [ Layout.Pretty; Layout.Compact; Layout.Minimised ];
+  let huge = Value.string (String.concat "" (List.init 100_000 (fun i -> if i mod 7 = 0 then "\n \xe2\x80\xa8\"\"\"" else "aé\xf0\x9f\x98\x80 "))) in
+  List.iter
+    (fun style ->
+      let text = Layout.write style huge in
+      ok "a long string written in pieces reads back" (Canonical.equals huge (Parser.parse text)))
+    [ Layout.Pretty; Layout.Compact ];
+  let path = Filename.temp_file "haus-ocaml" ".haus" in
+  Out_channel.with_open_bin path (fun oc -> Canonical.write (Channel oc) huge);
+  ok "a channel gets the canonical form" (In_channel.with_open_bin path In_channel.input_all = Canonical.canonical huge);
+  Sys.remove path;
+
+  (* what the printer shows of a decoded tree: no secret, at any place *)
+  let secret x = Decode.Secret { reveal = (fun () -> x) } in
+  let shown = Decoded.to_string (Decode.Case ("Some", [ Decode.Rec [ ("k", secret (Decode.Str "sk-1")); ("n", Decode.Int "1") ] ], true)) in
+  ok "a printed tree hides a secret inside" (shown = "Some { k: <redacted>, n: 1 }");
+  ok "a printed tree: text that isn't UTF-8" (Decoded.to_string (Decode.Str "a\xff") = "\"a\xEF\xBF\xBD\"");
+  let rec forever = Decode.Arr [ forever ] in
+  let rec endless = Decode.Int "1" :: endless in
+  ok "printing ends for a tree that holds itself"
+    (String.ends_with ~suffix:"…" (Decoded.to_string forever) && String.ends_with ~suffix:"…" (Decoded.to_string (Decode.Arr endless)));
+  let encode_error ?(reveal_secrets = true) x =
+    match Decode.encode ~reveal_secrets x with _ -> ("ok", "", "") | exception Decode.Failed e -> (e.code, e.path, e.message)
+  in
+  let code_and_path (c, p, _) = (c, p) in
+  ok "encoding ends for a tree that holds itself"
+    (code_and_path (encode_error forever) = ("nesting-too-deep", "$") && code_and_path (encode_error (Decode.Arr endless)) = ("text-too-long", "$"));
+  let rec always = Decode.Secret { reveal = (fun () -> always) } in
+  ok "encoding ends for a secret that holds itself" (code_and_path (encode_error always) = ("nesting-too-deep", "$"));
+  let in_secret x =
+    let c, p, m = encode_error (Decode.Rec [ ("k", secret x) ]) in
+    c = "invalid-secret" && p = "$.k" && not (List.exists (fun part -> part = "sk-123") (String.split_on_char ' ' m))
+  in
+  ok "a wrong number, tag or text in a revealed secret is invalid-secret, never shown"
+    (in_secret (Decode.Dec "sk-123") && in_secret (Decode.Case ("sk-123", [], false)) && in_secret (Decode.Str "\xff")
+    && in_secret (Decode.Unknown ("sk-123", []))
+    && in_secret (Decode.Rec [ ("sk-123", n_tree); ("sk-123", n_tree) ]));
+  ok "outside a secret the constructors' codes"
+    (code_and_path (encode_error (Decode.Arr [ Decode.Dec "01" ])) = ("invalid-number", "$[0]")
+    && code_and_path (encode_error (Decode.Case ("lower", [], false))) = ("invalid-tag", "$")
+    && code_and_path (encode_error (Decode.Str "\xff")) = ("cannot-encode", "$")
+    && code_and_path (encode_error (Decode.Int "1.5")) = ("cannot-encode", "$"));
+  ok "a secret isn't written without reveal_secrets"
+    (code_and_path (encode_error ~reveal_secrets:false (Decode.Arr [ secret (Decode.Int "1") ])) = ("cannot-encode", "$[0]"));
 
   (* canonical, hash, equals and compare at any depth *)
   let rec unsafe_nest k v = if k = 0 then v else unsafe_nest (k - 1) (Value.Unsafe.array [ v ]) in
@@ -206,28 +290,66 @@ let () =
 
   (* limits and options *)
   ok "unsupported depth" (code (fun () -> Limits.make ~max_depth:(Limits.max_supported_depth + 1) ()) = "unsupported-depth");
+  ok "negative depth" (code (fun () -> Limits.make ~max_depth:(-1) ()) = "unsupported-depth");
+  let flat = Limits.make ~max_depth:0 () in
+  ok "depth 0" (List.length (Parser.parse_all ~limits:flat "1") = 1);
+  ok "depth 0, nested" (code (fun () -> Parser.parse_all ~limits:flat "[]") = "nesting-too-deep");
   ok "hex limit 829" (Limits.hex_digits Limits.default = 829);
   ok "negative indent rejected" (match Layout.options ~indent:(-1) () with _ -> false | exception Invalid_argument _ -> true);
   let lim = Limits.make ~max_depth:Limits.max_supported_depth () in
   let text = String.make Limits.max_supported_depth '[' ^ String.make Limits.max_supported_depth ']' in
   ok "parse at the maximum supported depth" (code (fun () -> Parser.parse ~limits:lim text) = "ok");
   ok "configured depth 3" (code (fun () -> Parser.parse ~limits:(Limits.make ~max_depth:3 ()) "[[[[1]]]]") = "nesting-too-deep");
-  ok "configured string limit" (code (fun () -> Parser.parse ~limits:(Limits.make ~max_string_length:3 ()) "\"abcd\"") = "string-too-long");
-  ok "configured key limit" (code (fun () -> Parser.parse ~limits:(Limits.make ~max_string_length:3 ()) "{ abcd: 1 }") = "key-too-long");
-  ok "configured tag limit" (code (fun () -> Parser.parse ~limits:(Limits.make ~max_string_length:3 ()) "Abcd") = "tag-too-long");
+  let five = Limits.make ~max_text_length:5 () in
+  let at_five text = match Parser.parse ~limits:five text with _ -> ("ok", None) | exception Error.Haus_error e -> (e.code, Some e.place) in
+  ok "a text of the limit" (at_five "12345" = ("ok", None) && at_five "\xef\xbb\xbf12345" = ("ok", None) && at_five "\"😀é\"\n" = ("ok", None));
+  ok "a longer text, before any syntax error" (at_five "[1,,2]" = ("text-too-long", Some (Error.At (1, 1))));
+  ok "a longer text after a byte order mark" (at_five "\xef\xbb\xbf123456" = ("text-too-long", Some (Error.At (1, 2))));
+  ok "an invalid byte within the limit, and after it"
+    (fst (at_five "12345\xff") = "invalid-utf8" && fst (at_five "123456\xff") = "text-too-long");
   let l20 = Limits.make ~max_number_length:20 () in
   ok "number limit 20: hex limit 15" (Limits.hex_digits l20 = 15
                                      && code (fun () -> Parser.parse ~limits:l20 ("0x" ^ String.make 15 'f')) = "ok"
                                      && code (fun () -> Parser.parse ~limits:l20 ("0x" ^ String.make 16 'f')) = "number-too-long");
-  let feed r parts = let vs = List.concat_map (Stream.push r) parts in vs @ Stream.finish r in
+  let feed r parts =
+    let count = ref 0 in
+    let each _ = incr count in
+    List.iter (fun part -> Stream.push r part each) parts;
+    Stream.finish r each;
+    !count
+  in
 
   (* the stream reader: strict mode and one value at a time *)
   let r = Stream.create ~strict:true () in
-  let got = Stream.push r "1, [2" in
-  ok "stream gives completed values" (List.length got = 1);
+  let got = ref 0 in
+  Stream.push r "1, [2" (fun _ -> incr got);
+  ok "stream gives completed values" (!got = 1);
   ok "stream strict truncated" (code (fun () -> feed r [ "]" ]) = "stream-truncated");
   ok "stream BOM then BOM is a mistake" (code (fun () -> feed (Stream.create ()) [ "\xef\xbb"; "\xbf\xef\xbb\xbf1" ]) = "expected-value");
-  ok "#haus after a comma" (code (fun () -> Stream.read_chunks "1,#haus 2" [ 1 ]) = "expected-value");
+  let single = Seq.map (String.make 1) (String.to_seq "1,#haus 2") in
+  ok "#haus after a comma" (code (fun () -> Seq.length (Stream.values single)) = "expected-value");
+  (* values come before the error, the stream's or the source's *)
+  let rec broken = function [] -> fun () -> raise Exit | x :: rest -> fun () -> Seq.Cons (x, broken rest) in
+  let taken seq =
+    let rec go n seq = match seq () with Seq.Nil -> (n, "end") | Seq.Cons (_, rest) -> go (n + 1) rest | exception Exit -> (n, "source") | exception Error.Haus_error e -> (n, e.code) in
+    go 0 seq
+  in
+  ok "values before the source's error" (taken (Stream.values (broken [ "1, 2"; ", 3" ])) = (2, "source"));
+  ok "values before a bad byte in the same piece" (taken (Stream.values (Seq.return "1, 2, \xff")) = (2, "invalid-utf8"));
+  ok "an exception of the caller ends the reading"
+    (let r = Stream.create () in
+     (try Stream.push r "1, 2," (fun _ -> raise Exit) with Exit -> ());
+     match Stream.push r "3," ignore with () -> false | exception Invalid_argument _ -> true);
+  (* a long item in many pieces is held once, whatever the pieces *)
+  let item = 4_000_000 in
+  let before = Gc.((quick_stat ()).top_heap_words) in
+  let r = Stream.create () in
+  Stream.push r "\"" ignore;
+  for _ = 1 to item do Stream.push r "a" ignore done;
+  let grown = (Gc.((quick_stat ()).top_heap_words) - before) * (Sys.word_size / 8) in
+  ok "an open item takes about its own length" (grown < 8 * item);
+  let c, t = timed (fun () -> code (fun () -> Stream.push r "\"," ignore)) in
+  ok "and is read when its comma comes" (c = "ok" && t < 1.);
   let schema_err s =
     try ignore (Schema.check_text s); ("ok", 0, 0)
     with Error.Haus_error { code; place = Error.At (l, c); _ } -> (code, l, c)
@@ -251,7 +373,8 @@ let () =
   ok "write_all stream" (Layout.write_all Layout.Compact [ n; n ] = "1,\n1,\n");
   ok "write_all empty" (Layout.write_all Layout.Pretty [] = "");
   (* the stream option (spec §11): a comma after a single value too *)
-  let stream = Layout.options ~stream:true () in
+  ok "an indent above 16 is rejected"
+    (match Layout.options ~indent:17 () with _ -> false | exception Invalid_argument _ -> true);
   ok "write_all one value" (Layout.write_all Layout.Compact [ n ] = "1\n");
   List.iter
     (fun (style, name) ->
@@ -262,27 +385,76 @@ let () =
   ok "hex limit 0 for a number limit of 0" (Limits.hex_digits (Limits.make ~max_number_length:0 ()) = 0);
 
   (* decoding: the caps of a check, messages, encoding a DAG (spec §7, §9.8, §14) *)
-  let sc = Schema.check_text "type M = Map Int\ntype O = { a?: Int }\ntype V = closed < A >" in
+  let sc =
+    Schema.check_text
+      "type M = Map Int\ntype O = { a?: Int }\ntype V = closed < A >\ntype G a = { x: a }\ntype K = Maybe (Secret String)\ntype R = Result (Secret Int) { z: Int }\ntype MM = Map (Map Int)"
+  in
   let def n = Option.get (Schema.find sc n) in
+  let decode_error name v = match Decode.decode_value (def name) v with Ok _ -> ("ok", "") | Error e -> (e.code, e.message) in
+  let mentions s sub =
+    let n = String.length sub in
+    let rec go i = i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+    go 0
+  in
+  ok "around a secret an error names only the kind"
+    (List.for_all
+       (fun (name, v, want) ->
+         let c, m = decode_error name v in
+         c = want && not (mentions m "Sk123"))
+       [
+         ("K", Value.string "Sk123", "type-mismatch");
+         ("K", Value.variant "Sk123" [], "unknown-tag");
+         ("K", Value.variant "Some" [ Value.variant "Sk123" []; n ], "wrong-payload");
+         ("R", Value.variant "Sk123" [ n ], "unknown-tag");
+       ]);
+  ok "elsewhere it quotes the tag" (mentions (snd (decode_error "V" (Value.variant "Sk123" []))) "Sk123");
+  ok "a type with parameters describes no value"
+    (fst (decode_error "G" n) = "wrong-arity"
+    && match Decode.read_text ~first:true ~hints:false (def "G") "1" (fun _ _ -> ()) with [ Decode.Err e ] -> e.code = "wrong-arity" | _ -> false);
+  let long_key = String.make 1_000_000 'k' in
+  let inner = Value.record (List.init 300 (fun i -> (Printf.sprintf "e%d" i, Value.string "x"))) in
+  let nested = Value.record [ (long_key, inner) ] in
+  (match Decode.decode_value (def "MM") nested with
+  | Error e -> ok "a decode's error has its keys whole" (e.path = "$." ^ long_key ^ ".e0")
+  | Ok _ -> ok "a decode's error has its keys whole" false);
+  let issues, t =
+    timed (fun () -> Decode.read_text ~first:false ~hints:false (def "MM") (Canonical.canonical nested) (fun _ _ -> ()))
+  in
+  ok "a check's issues have them cut"
+    (t < 1. && List.length issues = 201
+    && match issues with Decode.Err e :: _ -> e.path = "$[\"" ^ String.make 39 'k' ^ "…\"].e0" | _ -> false);
+  let deep = Parser.parse ~limits:(Limits.make ~max_depth:300 ()) (String.make 300 '[' ^ String.make 300 ']') in
+  ok "a value deeper than the limit isn't decoded" (fst (decode_error "M" deep) = "nesting-too-deep");
   let many_bad = "{" ^ String.concat "," (List.init 1000 (fun i -> Printf.sprintf "k%d: \"x\"" i)) ^ "}" in
   let issues = Decode.read_text ~first:false ~hints:true (def "M") many_bad (fun _ _ -> ()) in
   let errs = List.length (List.filter (function Decode.Err _ -> true | _ -> false) issues) in
-  ok "check: stops after 100 errors and says so"
-    (errs = 100 && List.exists (function Decode.Stopped _ -> true | _ -> false) issues);
+  ok "check: stops after 200 errors and says so"
+    (errs = 200 && List.exists (function Decode.Stopped _ -> true | _ -> false) issues);
   let many_hints = "{" ^ String.concat "," (List.init 1000 (fun i -> Printf.sprintf "k%d: 1" i)) ^ "}" in
   let issues = Decode.read_text ~first:false ~hints:true (def "O") many_hints (fun _ _ -> ()) in
-  ok "check: 100 hints, the others counted"
-    (List.length (List.filter (function Decode.Hint _ -> true | _ -> false) issues) = 100
-    && List.mem (Decode.Stopped "900 more hints not shown") issues);
+  ok "check: 200 hints, the others counted"
+    (List.length (List.filter (function Decode.Hint _ -> true | _ -> false) issues) = 200
+    && List.mem (Decode.Stopped "800 more hints not shown") issues);
   let long_tag = "T" ^ String.make 100_000 'x' in
   (match Decode.decode_value (def "V") (Value.variant long_tag []) with
   | Error e -> ok "decode: a tag in a message is quoted" (e.code = "unknown-tag" && String.length e.message < 120)
   | Ok _ -> ok "decode: a tag in a message is quoted" false);
   let rec ddag k v = if k = 0 then v else ddag (k - 1) (Decode.Arr [ v; v ]) in
-  ok "encode: a decoded tree that shares parts is counted (too-many-nodes)"
-    (match Decode.encode ~limits:(Limits.make ~max_nodes:1000 ()) (ddag 60 (Decode.Int "1")) with
+  ok "encode: a decoded tree that shares parts is measured as it is written"
+    (match Decode.encode ~limits:(Limits.make ~max_text_length:1000 ()) (ddag 60 (Decode.Int "1")) with
     | _ -> false
-    | exception Decode.Failed e -> e.code = "too-many-nodes" && e.path = "$");
+    | exception Decode.Failed e -> e.code = "text-too-long" && e.path = "$");
+  let length_limit n x = match Decode.encode ~limits:(Limits.make ~max_text_length:n ()) x with _ -> true | exception Decode.Failed _ -> false in
+  ok "encode: exactly the text limit is written"
+    (List.for_all
+       (fun x ->
+         let exact = Value.length (Decode.encode x) + 2 in
+         length_limit exact x && not (length_limit (exact - 1) x))
+       [
+         Decode.Arr [ n_tree; n_tree ]; Decode.Rec [ ("a b", n_tree); ("c", n_tree) ]; Decode.Rec []; Decode.Arr [];
+         Decode.Case ("T", [ Decode.Rec [ ("a", n_tree) ] ], false); Decode.Case ("T", [ n_tree; n_tree ], false);
+         Decode.Time ("Date", "2026-01-01"); Decode.Any (Value.array [ n ]); Decode.Unknown ("T", [ n ]); Decode.Float (Float.nan, false);
+       ]);
 
   (* loading patterns (rules.md §9.6): hostile uses within the budget load fast *)
   let rule_type body = Printf.sprintf "type T = closed < T String >\n  by \"test\"\n  where T(s):\n    s is %s\n  ok T(\"a\")\n  bad T(\"b\")\n" body in
@@ -360,31 +532,30 @@ let () =
   let c, t = timed (fun () -> String.length (Error.quote long)) in
   ok "quote: constant cost on 50 MB" (c = 42 && t < 0.01);
 
-  (* the load cost of a schema (rules.md §7.8): one budget for every file *)
+  (* the load cost of a schema (spec §14): one budget for every file *)
   let p1024 = {|pattern p = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4|} in
   let uses k = String.concat ",\n" (List.init k (fun i -> Printf.sprintf "    s is p otherwise \"m%d\"" i)) in
   let file ~name k = Printf.sprintf "%s\ntype %s = closed < %s String >\n  by \"test\"\n  where %s(s):\n%s\n  ok %s(\"a\")\n  bad %s(\"b\")\n" p1024 name name name (uses k) name name in
   let dir = Filename.concat (Filename.get_temp_dir_name ()) (Printf.sprintf "haus-ocaml-unit-%d-%d" (Unix.getpid ()) (int_of_float (Unix.gettimeofday ()))) in
   Unix.mkdir dir 0o755;
   let write name text = Out_channel.with_open_bin (Filename.concat dir name) (fun oc -> output_string oc text) in
-  (* each file: its definition and 3 uses, 4 × 2,099,206 = 8,396,824; both 16,793,648 *)
+  (* the definition and each use cost 2,162,880 (rules.md §7.3): 7 fit, 8 don't *)
   write "b.schema.haus" (file ~name:"B" 3);
   write "a.schema.haus" ("import ./b (B)\n" ^ file ~name:"A" 3);
   write "alone.schema.haus" (file ~name:"A" 3);
   let compile f = code (fun () -> Packages.compile (Packages.Entry { file = Filename.concat dir f; root = None })) in
   ok "load cost: one file under the budget loads" (compile "alone.schema.haus" = "ok" && compile "b.schema.haus" = "ok");
-  ok "load cost: two files together over 2^24 are rule-too-large" (compile "a.schema.haus" = "rule-too-large");
-  (* a standard module's patterns count too: std/time costs 75,543; p costs 2,099,206, q (1016 positions, 2037 nodes) 2,066,549 *)
-  let q = {|pattern q = "a"*255 "b"*255 "c"*255 "d"*251|} in
-  let with_q = Printf.sprintf "%s\n%s\ntype T = closed < T String >\n  by \"test\"\n  where T(s):\n%s,\n    s is q otherwise \"q\"\n  ok T(\"a\")\n  bad T(\"b\")\n" p1024 q (uses 5) in
-  ok "load cost: p and 5 uses, q and 1 use, 16,728,334, load"
-    (match Schema.check_text with_q with
-    | _ -> true
-    | exception Error.Haus_error e -> print_endline (Error.to_string e); false);
-  ok "load cost: with std/time (75,543) over 2^24"
-    (code (fun () -> Schema.check_text ("import std/time (Date)\n" ^ with_q)) = "rule-too-large");
-  ok "load cost of std/time is 75,543 and of std/uuid 3,790"
-    (List.assoc_opt "time" !Schema.std_costs = Some 75_543 && List.assoc_opt "uuid" !Schema.std_costs = Some 3_790);
+  ok "load cost: two files together over 2^24 are schema-too-large" (compile "a.schema.haus" = "schema-too-large");
+  ok "load cost: a definition and 6 uses load, 7 don't"
+    (code (fun () -> Schema.check_text (file ~name:"T" 6)) = "ok" && code (fun () -> Schema.check_text (file ~name:"T" 7)) = "schema-too-large");
+  ok "load cost: a standard module adds nothing"
+    ((Schema.check_text "import std/time (Date)\nimport std/uuid (Uuid)\ntype T = { d: Date, u: Uuid }").cost.entries = 5);
+  (* the chains of spec §14, "The load cost" *)
+  let records n =
+    "type R0 = { f0: Int }\n" ^ String.concat "" (List.init n (fun i -> Printf.sprintf "type R%d = { ...R%d, f%d: Int }\n" (i + 1) i (i + 1)))
+  in
+  ok "load cost: R1020 loads, R1021 doesn't"
+    ((Schema.check_text (records 1020)).cost.entries = 523_773 && code (fun () -> Schema.check_text (records 1021)) = "schema-too-large");
 
   (* ids and messages of files (core §13.3, "Identity", "The root") *)
   let entry ?root f = Packages.compile (Packages.Entry { file = Filename.concat dir f; root = Option.map (Filename.concat dir) root }) in
@@ -414,6 +585,115 @@ let () =
   write "bad name.schema.haus" "type Root = Int";
   ok "an entry name that isn't a path name is import-not-found"
     (code (fun () -> entry "bad name.schema.haus") = "import-not-found");
+
+  (* the limits of a build's files together (core §13.3, "Files and limits"),
+     checked before the work they guard *)
+  let open Packages in
+  let sub name = Unix.mkdir (Filename.concat dir name) 0o755 in
+  let at name = Filename.concat dir name in
+  let build ?(limits = default_limits) ?(given = no_packages) f () = Packages.compile ~limits ~given (Entry { file = at f; root = None }) in
+  let line f = match place f with Some (Error.At (l, _)) -> l | _ -> 0 in
+  let padded text size = text ^ "\n//" ^ String.make (size - String.length text - 3) 'x' in
+  let manifest i = Printf.sprintf {|{ name: "@acme/p%d", version: "1.0.0" }|} i in
+  let imports n = String.concat "" (List.init n (fun i -> Printf.sprintf "import ./f%d (T%d)\n" i i)) in
+  let mib = 1024 * 1024 in
+  sub "sum";
+  for i = 0 to 14 do write (Printf.sprintf "sum/f%d.schema.haus" i) (padded (Printf.sprintf "type T%d = Int" i) mib) done;
+  sub "sum/dir.schema.haus";
+  let entry_text = imports 15 ^ "import ./last (L)\nimport std/uuid (Uuid)\ntype Root = L" in
+  let last over = padded "type L = Int" (mib - String.length entry_text + over) in
+  write "sum/a.schema.haus" entry_text;
+  write "sum/last.schema.haus" (last 0);
+  ok "16 MiB of files load" (code (build "sum/a.schema.haus") = "ok");
+  let small = Packages.make ~manifest:(manifest 0) ~schema:"type T = Int" () in
+  ok "a package given counts, imported or not"
+    (code (build ~given:{ no_packages with direct = [ small ] } "sum/a.schema.haus") = "too-many-files");
+  write "sum/last.schema.haus" (last 1);
+  ok "a byte more is too-many-files, at the import"
+    (code (build "sum/a.schema.haus") = "too-many-files" && line (build "sum/a.schema.haus") = 16);
+  (* the directory by the name of a file would be import-not-found *)
+  write "sum/b.schema.haus" (imports 15 ^ "import ./last (L)\nimport ./dir (D)\ntype Root = L\n" ^ String.make 100 ' ');
+  ok "nothing is read after the file over the limit"
+    (code (build "sum/b.schema.haus") = "too-many-files"
+    && code (build ~limits:{ default_limits with texts = 17 * mib } "sum/b.schema.haus") = "import-not-found");
+  write "sum/last.schema.haus" (String.make (mib + 1) ' ');
+  ok "a file over its own limit too is file-too-large" (code (build "sum/a.schema.haus") = "file-too-large");
+  (* the temporary directory stays: not its 16 MiB *)
+  for i = 0 to 14 do write (Printf.sprintf "sum/f%d.schema.haus" i) "" done;
+  let whole = padded "type Root = Int" (16 * mib) in
+  ok "a schema text counts"
+    (code (fun () -> Packages.compile (Text whole)) = "ok" && code (fun () -> Packages.compile (Text (whole ^ "x"))) = "too-many-files");
+  let values = List.init 16 (fun i -> Packages.make ~manifest:(manifest i) ~schema:(padded "type T = Int" mib) ()) in
+  let given direct = code (fun () -> Packages.compile ~given:{ no_packages with direct } (Text "type Root = Int")) in
+  ok "package values count, each once"
+    (given (List.tl values @ List.tl values) = "ok" && given values = "too-many-files");
+
+  (* packages read: each file and each entry counts *)
+  let files = [ ("package.haus", manifest 0); ("package.json", {|{"version":"1.0.0"}|}); ("schema.haus", "type T = Int") ] in
+  let size = List.fold_left (fun n (_, t) -> n + String.length t) 0 files in
+  sub "few"; sub "few/p";
+  List.iter (fun (n, t) -> write ("few/p/" ^ n) t) files;
+  let small_limits texts listed_entries = { default_limits with texts; listed_entries } in
+  let ways =
+    [
+      ("read_dir", fun limits -> ignore (read_dir ~limits ~display:"p" (at "few/p")));
+      ("read_tree", fun limits -> ignore (read_tree ~limits ~display:"p" (files_tree files)));
+      ("read_folder", fun limits -> match read_folder ~limits (at "few") with [ _ ], [] -> () | _ -> failwith "skipped");
+    ]
+  in
+  List.iter
+    (fun (name, read) ->
+      let code texts entries = code (fun () -> read (small_limits texts entries)) in
+      ok (name ^ ": the limits of a build") (code size 3 = "ok" && code (size - 1) 3 = "too-many-files" && code size 2 = "too-many-files"))
+    ways;
+  let asked = ref [] and listed = ref 0 in
+  let counted =
+    {
+      entries = (fun ~limit -> listed := limit; Some (List.map fst files));
+      read = (fun ~limit n -> asked := (n, limit) :: !asked; (files_tree files).read ~limit n);
+    }
+  in
+  let c = code (fun () -> read_tree ~limits:(small_limits 60 3) ~display:"p" counted) in
+  let after_manifest = 60 - String.length (manifest 0) in
+  let after_schema = after_manifest - String.length "type T = Int" in
+  ok "a tree is asked for no more than the build may read"
+    (c = "too-many-files" && !listed = 3
+    && List.rev !asked = [ ("package.haus", 60); ("schema.haus", after_manifest); ("package.json", after_schema) ]);
+
+  (* the entries of the directories an import is looked up in *)
+  sub "wide"; sub "wide/sub";
+  for i = 1 to 30 do write (Printf.sprintf "wide/sub/%d" i) "" done;
+  write "wide/a.schema.haus" "import ./sub/x (X)\ntype Root = X";
+  write "wide/sub/x.schema.haus" "type X = Int";
+  let wide n = code (build ~limits:{ default_limits with listed_entries = n } "wide/a.schema.haus") in
+  ok "the entries of the directories listed count together" (wide 33 = "ok" && wide 32 = "too-many-files" && wide 1 = "too-many-files");
+  ok "a directory is listed no further than the entry over the limit"
+    (Option.map List.length (list_dir ~limit:10 (at "wide/sub")) = Some 11);
+
+  (* the number of schema files: after the checks of the path, before the
+     file is opened (core §13.3, packages.relative.check-order) *)
+  sub "many"; sub "many/p"; sub "many/dir.schema.haus";
+  for i = 0 to 254 do write (Printf.sprintf "many/f%d.schema.haus" i) (Printf.sprintf "type T%d = Int\ntype U%d = Int" i i) done;
+  write "many/late.schema.haus" "type L = Int";
+  write "many/large.schema.haus" (String.make (mib + 1) ' ');
+  write "many/p/package.haus" (manifest 0);
+  write "many/p/x.schema.haus" "type X = Int";
+  let one = { no_packages with direct = [ small ] } in
+  List.iter
+    (fun (import, want) ->
+      write "many/a.schema.haus" ("import std/uuid (Uuid)\n" ^ imports 255 ^ import ^ "\ntype Root = Uuid");
+      let got = code (build ~given:one "many/a.schema.haus") in
+      ok (Printf.sprintf "%s after 256 files: %s, not %s" import want got) (got = want))
+    [
+      ("import ./f0 (U0)", "ok");
+      ("import ./late (L)", "too-many-files");
+      ("import ./dir (L)", "too-many-files");
+      ("import ./large (L)", "too-many-files");
+      ("import @acme/p0 (T)", "too-many-files");
+      ("import ../late (L)", "import-outside-root");
+      ("import ./missing (L)", "import-not-found");
+      ("import ./p/x (X)", "package-path");
+    ];
 
   (* R8 distinct default host types (private string, strict exact-spelling constructors) *)
   ok "Host.Decimal accepts exact normalized spellings"

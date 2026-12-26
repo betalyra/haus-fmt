@@ -124,7 +124,7 @@ fn suite_cases_are_byte_identical_and_idempotent() {
             if out.contains('\r') {
                 failures.push(format!("{} ({ext}): a carriage return in the output", case.name));
             }
-            if haus::format(&out, &options).as_ref() != Ok(&out) {
+            if haus::format(&out, &options).ok().as_ref() != Some(&out) {
                 failures.push(format!("{} ({ext}): formatting the output again changes it", case.name));
             }
             if haus::parse(&out) != haus::parse(&input) {
@@ -285,11 +285,14 @@ fn minimised_then_pretty_is_pretty_without_comments() {
 #[test]
 fn errors_are_the_parsers() {
     for text in ["{ a: 1, a: 2 }", "[1, 2", "\"\\q\"", "x\"0\"", "{ a: 1 } { b: 2 }", "Tag\n(1)", "/* open"] {
-        assert_eq!(haus::format(text, &FormatOptions::default()), Err(haus::parse(text).unwrap_err()), "{text:?}");
+        let haus::Error::Syntax(e) = haus::format(text, &FormatOptions::default()).unwrap_err() else {
+            panic!("{text:?}");
+        };
+        assert_eq!(e, haus::parse(text).unwrap_err(), "{text:?}");
     }
     let limits = Limits { max_depth: MAX_SUPPORTED_DEPTH + 1, ..Limits::default() };
     let e = haus::format("1", &FormatOptions { limits, ..FormatOptions::default() }).unwrap_err();
-    assert!(e.reason.contains("supported maximum"), "{e}");
+    assert!(e.to_string().contains("supported maximum"), "{e}");
     let limits = Limits { max_depth: 1, ..Limits::default() };
     assert!(haus::format("[[1]]", &FormatOptions { limits, ..FormatOptions::default() }).is_err());
 }
@@ -309,7 +312,8 @@ fn indent_and_width() {
 /// test-suite/format/options.cases.haus: the pretty layout with the case's
 /// `indent` and `width` (the default where not given) gives `Ok(text)`. The
 /// options are `usize`, so a negative one (a `Rejected` case) can't be
-/// expressed: rejected by the types, and the case passes.
+/// expressed: rejected by the types, and the case passes. `TooLong`: the
+/// text would be over the limit `maxTextLength`.
 #[test]
 fn format_options() {
     let path = suite().join("format/options.cases.haus");
@@ -327,16 +331,18 @@ fn format_options() {
                 None => Some(None),
                 _ => panic!("not a case: {}", haus::canonical(c)),
             };
-            let (indent, width) = (option("indent"), option("width"));
+            let (indent, width, max) = (option("indent"), option("width"), option("maxTextLength"));
+            // Some(None): `TooLong`; None: `Rejected`.
             let expected = match result {
-                Value::Variant { tag, args } if tag == "Ok" => match args.as_slice() {
-                    [Value::String(text)] => Some(text),
+                Value::Variant { tag, args } => match (tag.as_str(), args.as_slice()) {
+                    ("Ok", [Value::String(text)]) => Some(Some(text)),
+                    ("TooLong", []) => Some(None),
+                    ("Rejected", []) => None,
                     _ => panic!("not a case: {}", haus::canonical(c)),
                 },
-                Value::Variant { tag, args } if tag == "Rejected" && args.is_empty() => None,
                 _ => panic!("not a case: {}", haus::canonical(c)),
             };
-            let (Some(indent), Some(width)) = (indent, width) else {
+            let (Some(indent), Some(width), Some(max)) = (indent, width, max) else {
                 // Not expressible with these types: passes if it is to be rejected.
                 return expected.map(|_| format!("{}: options a usize can't hold", haus::canonical(c)));
             };
@@ -345,10 +351,18 @@ fn format_options() {
                 indent: indent.unwrap_or(defaults.indent),
                 width: width.unwrap_or(defaults.width),
                 stream: is_true(c.get("stream")),
+                limits: Limits { max_text_length: max.unwrap_or(defaults.limits.max_text_length), ..defaults.limits },
                 ..defaults
             };
+            // Options that `check` refuses are a misuse of `format`, which panics.
+            if options.check().is_err() {
+                let refused = std::panic::catch_unwind(|| haus::format(input, &options)).is_err();
+                let ok = expected.is_none() && refused;
+                return (!ok).then(|| format!("{input:?} {options:?}: refused: {refused}, expected {expected:?}"));
+            }
             match (haus::format(input, &options), expected) {
-                (Ok(out), Some(text)) if out == **text => None,
+                (Ok(out), Some(Some(text))) if out == **text => None,
+                (Err(e), Some(None)) if e.code() == Some(haus::ErrorCode::TextTooLong) => None,
                 (Ok(out), Some(text)) => Some(format!("{input:?} {options:?}: got {out:?}, expected {text:?}")),
                 (Err(e), Some(_)) => Some(format!("{input:?} {options:?}: {e}")),
                 (got, None) => Some(format!("{input:?} {options:?}: {got:?}, expected it to be rejected")),
@@ -396,7 +410,7 @@ fn format_at_the_supported_depth(kib: usize) {
             }
             // One level more is the parser's error.
             let e = haus::format(&deep_text(MAX_SUPPORTED_DEPTH + 1), &FormatOptions::default()).unwrap_err();
-            assert!(e.reason.starts_with("nesting deeper than"), "{e}");
+            assert!(e.to_string().starts_with("nesting deeper than"), "{e}");
         })
         .unwrap()
         .join()

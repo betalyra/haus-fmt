@@ -20,11 +20,13 @@
 //! | `Secret a`                 | `Secret(a)` (`<redacted>` when inspected)     |
 //! | `type Pair a = …`          | `Pair(a)`, with `decode_pair(v, decode_a)`    |
 //!
-//! Records and variants written inline are structural, with helper
-//! functions named after where they are: `decode_order_status`, `…_item`
-//! for an array's items, a map's values or a `Maybe`'s value, `…_err` and
-//! `…_ok` for `Result`'s. `Secret` adds nothing, except as the whole type of
-//! a definition: `type Key = Secret { … }` gives `decode_key_value`.
+//! Records and variants written inline are structural, with an alias and
+//! functions named after where they are: `OrderStatus : [Open, Done]` and
+//! `decode_order_status`, `…Item` for an array's items, a map's values or a
+//! `Maybe`'s value, `…Err` and `…Ok` for `Result`'s. A type is written inline
+//! once: a field or tag that a spread copies has the alias of the place
+//! where it is written, in whichever module that is. `Secret` adds nothing, except as the whole type of
+//! a definition: `type Key = Secret { … }` gives `KeyValue`.
 //!
 //! Named variants are nominal (`:=`), so they can be recursive, and so are
 //! records and other types that refer to themselves (`Tree := { children :
@@ -41,16 +43,19 @@
 //! the Roc rule engine, `haus.Rules`: haus-fmt-schema runs every load check
 //! of §8 when the schema is loaded here (a rule that doesn't load is the
 //! generator's error, `rule-invalid`, `rule-too-large`, …), and the module of
-//! the type's file carries the file's compiled rules, `rules`, as the bytes of
-//! `haus::rules::Program::to_bytes` (in hex), which `Rules.load_hex` reads.
-//! Each such type gets `rule_<name> : Value -> Try({}, Str)`, and its
-//! decoder decodes its shape with `read_shape_<name>`, then checks the rule
-//! on the value its shape decoded (`Decode.ruled`: `rule-rejected`, at the
-//! type's place, before any codec); its encoder encodes with
-//! `encode_shape_<name>`, then checks the rule (`Encode.ruled`:
-//! `cannot-encode`); its JSON reader and writer likewise. A copy of a
+//! the type's file carries the file's compiled rules, `rules`, as bytes (in
+//! hex) that `Rules.load_hex` reads, at most 16 MiB of them.
+//! Each such type gets `rule_<name> : Value -> Try({}, Rules.Failure)`, and
+//! its decoder decodes its shape with `read_shape_<name>`, then checks the
+//! rule on the value its shape decoded (`Decode.ruled`: `rule-rejected`, at
+//! the type's place, before any codec). That value is written back with
+//! `encode_shape_<name>`, only as many levels deep as the rule's binders
+//! read, a number that the generated code gives: so a value takes the same
+//! few steps for each rule however deep it is nested in values with rules.
+//! Its encoder encodes with `encode_shape_<name>`, then checks the rule
+//! (`Encode.ruled`: `cannot-encode`); its JSON reader and writer likewise. A copy of a
 //! package's type (the codec closure) checks the rule its package's module
-//! carries. A schema without rules generates the same module as before.
+//! carries. A module of a schema without rules imports no rule engine.
 //!
 //! Roc has no deprecation marker: a `@deprecated` type, field or tag gets a
 //! line in the type's doc comment (`## Deprecated field `mail`: use email.`).
@@ -106,17 +111,40 @@
 //! takes, after a check that runs the inner codecs first, each at its own
 //! place: codecs run from the inside out (`Decode.codec_inside`).
 
+mod nullable;
+mod program;
+
 use crate::codegen::unknown_type;
-use crate::graph::{self, Origin, Unit};
+use crate::graph::{self, Naming, Origin, Own, Parts, Place, Shape, Unit};
 use crate::schema::{self, Attribute, Case, Field, Ty, TypeDef, deprecation, error};
 use crate::{Error, Result};
 use haus::ErrorCode as Code;
 use haus_schema::packages::MANIFEST;
-use haus_schema::{Explicit, InstanceId, Manifest, Options as LoadOptions, Packages, Schema, Type};
-use std::collections::{HashMap, HashSet};
+use haus_schema::{Explicit, InstanceId, Manifest, Options as LoadOptions, Packages, Payload, Schema, Type, TypeId};
+use nullable::{Null, Nullables};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// How the types written inline are named.
+const NAMING: Naming = Naming { map: "Item", maybe: Some("Item"), tag: str::to_owned, key: pascal };
+
+/// The most types that [`unfold`] makes of one.
+const MAX_ORDERS: usize = 128;
+
+/// The most fields of a record and cases of a variant. A Roc record has a
+/// place for each field, so decoding `{}` fills each optional one in: this
+/// keeps what that takes a fixed amount for every schema (spec §15).
+const MAX_PARTS: usize = 1000;
+
+/// The most cases of a variant whose tag is compared with each in turn; of
+/// a larger one its tag is found by halves.
+const COMPARED_CASES: usize = 16;
+
+/// How many of a variant's tags its decoder has for the message about another
+/// tag: one more than the message names (`Decode.unknown_tag`).
+const SHOWN_TAGS: usize = 11;
 
 /// Roc modules, as (name, code).
 pub type Modules = Vec<(String, String)>;
@@ -162,7 +190,7 @@ impl RocConfig {
     /// The codecs for `schema`: those given by id, and those given by a type's name, with its id.
     fn codecs_of(&self, schema: &Schema) -> Result<Vec<(String, String)>> {
         let named = self.named.iter().map(|(name, module)| match schema.definition(name) {
-            Some(d) => Ok((d.id.clone(), module.clone())),
+            Some(d) => Ok((d.id.to_string(), module.clone())),
             None => Err(Error::config(format!(
                 "codec_for({name:?}): the schema has no type {name} (it neither defines nor imports one)"
             ))),
@@ -216,6 +244,12 @@ impl RocConfig {
     /// files' paths from the build's root (`./order#Order`, spec §13.3), or
     /// for a package's `schema.haus` the package's.
     pub fn modules(&self, schema: &Path, module: &str) -> Result<Modules> {
+        self.modules_and_warnings(schema, module).map(|(modules, _)| modules)
+    }
+
+    /// [`RocConfig::modules`], and what the schema's files allow but probably
+    /// don't mean, each with its place: `order.schema.haus:3:1: …`.
+    pub fn modules_and_warnings(&self, schema: &Path, module: &str) -> Result<(Modules, Vec<String>)> {
         let packages = self.packages.iter().map(|(dir, alias)| (dir.as_path(), alias.as_str()));
         let given = Given::new(packages, &self.folders)?;
         let options = LoadOptions {
@@ -226,8 +260,8 @@ impl RocConfig {
         };
         let loaded = Schema::load_with(schema, &options)?;
         let codecs = self.codecs_of(&loaded)?;
-        let units = graph::units(&loaded, self.without_attributes, &codec_ids(&codecs))?;
-        generate_units(&loaded, &units, module, &given, &codecs, self.json)
+        let modules = modules_of(&loaded, self.without_attributes, module, &given, &codecs, self.json)?;
+        Ok((modules, crate::warnings(&loaded, Some(schema))))
     }
 
     /// The module for an application's schema file, named `module`. A
@@ -338,8 +372,7 @@ fn generate_text(
     let given = Given::new(packages.iter().map(|p| (p.dir.as_path(), p.krate.as_str())), &[])?;
     let options = LoadOptions { packages: &given.explicit, id: Some(id), ..LoadOptions::default() };
     let loaded = Schema::parse_with(text, &options)?;
-    let units = graph::units(&loaded, false, &codec_ids(codecs))?;
-    let mut modules = generate_units(&loaded, &units, module, &given, codecs, json)?;
+    let mut modules = modules_of(&loaded, false, module, &given, codecs, json)?;
     Ok(modules.remove(0).1)
 }
 
@@ -380,8 +413,7 @@ fn std_rules_module(text: &str, id: &str, name: &str) -> Result<String> {
     let schema = Schema::parse_with(text, &LoadOptions { id: Some(id), ..LoadOptions::default() })?;
     let none = || Error::new(Code::RuleInvalid, format!("{id} has no rules"));
     let compiled = schema.files()[0].rules().ok_or_else(none)?;
-    let indices: String =
-        compiled.types.iter().filter_map(|(ty, index)| Some(format!("\t\t\t\"{ty}\" => {}\n", (*index)?))).collect();
+    let indices: String = compiled.types.iter().map(|(ty, index)| format!("\t\t\t\"{ty}\" => {index}\n")).collect();
     let mut out = format!(
         "## Generated by haus-gen from {id}. Don't edit.\n\
          ## The rules of {id}'s types (spec/rules.md), compiled: `check` checks a\n\
@@ -389,18 +421,18 @@ fn std_rules_module(text: &str, id: &str, name: &str) -> Result<String> {
          ## opaque wrapper around its exact haus text.\n\
          import Rules\nimport Value\n\n{name} := [].{{\n\n"
     );
-    out.push_str(&program_item(id, &compiled.program.to_bytes()));
+    out.push_str(&program_item(id, &rules_bytes(compiled)?));
     let _ = write!(
         out,
         "\n\t## Whether the rule of the {id} type `name` accepts the string `text`; if\n\
          \t## not, the rule's message.\n\
          \tcheck : Str, Str -> Try({{}}, Str)\n\tcheck = |name, text| {{\n\
          \t\tindex = match name {{\n{indices}\t\t\t_ => return Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\
-         \t\tmatch Value.tag(name, [Value.text(text)]) {{\n\
-         \t\t\tOk(value) => Rules.check(rules, index, value)\n\
-         \t\t\tErr(_) => Err(\"${{name}} is not a {id} type\")\n\t\t}}\n\t}}\n"
+         \t\tstring = Value.text_with(text, Value.unlimited).map_err(|e| e.reason)?\n\
+         \t\tvalue = Value.tag_with(name, [string], Value.unlimited).map_err(|e| e.reason)?\n\
+         \t\tRules.check(rules, index, value).map_err(Rules.reason)\n\t}}\n"
     );
-    for (ty, _) in compiled.types.iter().filter(|(_, index)| index.is_some()) {
+    for (ty, _) in &compiled.types {
         let _ = write!(
             out,
             "\n\t## `{ty}(\"…\")`, checked by its rule in {id}. Keeps the exact text.\n\
@@ -427,6 +459,21 @@ fn std_rules_module(text: &str, id: &str, name: &str) -> Result<String> {
 
 fn codec_ids(codecs: &[(String, String)]) -> Vec<&str> {
     codecs.iter().map(|(id, _)| id.as_str()).collect()
+}
+
+/// [`generate_units`] for the files of `schema`.
+fn modules_of(
+    schema: &Schema,
+    without_attributes: bool,
+    module: &str,
+    given: &Given,
+    codecs: &[(String, String)],
+    json: bool,
+) -> Result<Modules> {
+    crate::on_large_stack(|| {
+        let units = graph::units(schema, without_attributes, &codec_ids(codecs), false, NAMING)?;
+        generate_units(schema, &units, module, given, codecs, json)
+    })
 }
 
 /// The modules of a schema's files: the root's, named `module`, then one for
@@ -460,6 +507,7 @@ fn generate_units(
     let roc_imports: Vec<Vec<String>> = units
         .iter()
         .map(|unit| {
+            let unit = &unit;
             // In the order of the schema's imports (the types of one import
             // may be in two modules: the package's and the codec closure's),
             // then for the types that entries copied by spreads of imported types name.
@@ -467,12 +515,14 @@ fn generate_units(
             let origins = imported.filter_map(|(name, _)| unit.imports.get(name));
             let origins = origins.chain(unit.copied.iter().filter_map(|key| unit.imports.get(key)));
             origins.fold(vec![], |mut imports: Vec<String>, origin| {
-                let module = match origin {
+                let module = match &origin.place {
                     // std/uuid's types are the haus package's (`haus.StdUuid`); std/time's are built in.
-                    Origin::Std(m) if m != "time" => format!("haus.{}", std_module_name(m)),
-                    Origin::Std(_) => return imports,
-                    Origin::Package { package, .. } => given.module(package),
-                    Origin::File { unit, .. } => names[*unit].clone(),
+                    Place::Std(m) if m != "time" => format!("haus.{}", std_module_name(m)),
+                    Place::Std(_) => return imports,
+                    Place::Package(package) => given.module(package),
+                    // A type of its own that a copied member names.
+                    Place::Unit(to) if std::ptr::eq(&units[*to], *unit) => return imports,
+                    Place::Unit(to) => names[*to].clone(),
                 };
                 if !imports.contains(&module) {
                     imports.push(module);
@@ -483,7 +533,7 @@ fn generate_units(
         .collect();
     // The rules of each unit's file in the rule language: its own module
     // carries them; a copy of a package's types checks its package's.
-    let file_rules: Vec<FileRules> = units.iter().map(|unit| file_rules(schema, unit)).collect();
+    let file_rules: Vec<FileRules> = units.iter().map(|unit| file_rules(schema, unit)).collect::<Result<_>>()?;
     let mut roc_imports = roc_imports;
     for (imports, (unit, rules)) in roc_imports.iter_mut().zip(units.iter().zip(&file_rules)) {
         // A copy refers to its package's module for the rules.
@@ -494,7 +544,10 @@ fn generate_units(
             }
         }
     }
-    let files: Vec<(schema::File, HashMap<String, String>)> = units.iter().map(|unit| unfold(&unit.file)).collect();
+    let files: Vec<(schema::File, HashMap<String, String>)> =
+        units.iter().map(|unit| unfold(&unit.file, &unit.text).map_err(|e| in_unit(e, unit))).collect::<Result<_>>()?;
+    let parts = Parts::of(schema);
+    let nullables = Nullables::of(schema, &parts);
     let roc_names: Vec<HashMap<String, String>> = files
         .iter()
         .enumerate()
@@ -508,32 +561,27 @@ fn generate_units(
                 .imports
                 .iter()
                 .map(|(key, origin)| {
+                    let Origin { place, id, params, shape, template, secret, inline, .. } = origin;
                     let name = graph::type_name(key);
-                    let source = match origin {
-                        Origin::Std(m) if m == "time" => Source::Time,
-                        Origin::Std(m) => {
-                            let id = format!("std/{m}#{name}");
-                            let template = schema
-                                .files()
-                                .iter()
-                                .flat_map(|f| f.definitions())
-                                .find(|d| d.id == id)
-                                .map(|d| d.template)
-                                .expect("a standard module's type is loaded with it");
-                            Source::Module { module: std_module_name(m), roc: name.to_owned(), id, template }
-                        }
-                        Origin::Package { package, id, template, .. } => Source::Module {
-                            module: package_module(package),
-                            roc: name.to_owned(),
-                            id: id.clone(),
-                            template: *template,
-                        },
-                        Origin::File { unit: to, id, template, .. } => Source::Module {
-                            module: names[*to].clone(),
-                            roc: roc_names[*to].get(name).cloned().unwrap_or_else(|| name.to_owned()),
-                            id: id.clone(),
-                            template: *template,
-                        },
+                    let own = |name: &str| name.to_owned();
+                    let renamed = |to: usize| roc_names[to].get(name).cloned().unwrap_or_else(|| own(name));
+                    let (module, roc) = match place {
+                        Place::Std(m) if m == "time" => return (key.clone(), Source::Time),
+                        Place::Std(m) => (Some(std_module_name(m)), own(name)),
+                        Place::Package(package) => (Some(package_module(package)), own(name)),
+                        Place::Unit(to) if *to == u => (None, renamed(u)),
+                        Place::Unit(to) => (Some(names[*to].clone()), renamed(*to)),
+                    };
+                    let source = Source::Module {
+                        module,
+                        roc,
+                        id: id.clone(),
+                        params: *params,
+                        shape: shape.clone(),
+                        template: *template,
+                        secret: *secret,
+                        inline: inline.as_ref().map(|i| i.shown.clone()),
+                        within: inline.as_ref().filter(|_| *place == Place::Unit(u)).map(|i| i.within.clone()),
                     };
                     (key.clone(), source)
                 })
@@ -550,14 +598,22 @@ fn generate_units(
                 json,
                 unfolded: &files[u].1,
                 lang_rules: &file_rules[u],
+                own: &unit.own,
+                parts: &parts,
+                nullables: &nullables,
             };
-            let code = generate_file(&files[u].0, input).map_err(|e| match &unit.path {
-                Some(path) if e.path().is_none() => e.in_file(path),
-                _ => e,
-            })?;
+            let code = generate_file(&files[u].0, input).map_err(|e| in_unit(e, unit))?;
             Ok((names[u].clone(), code))
         })
         .collect()
+}
+
+/// An error about the schema file of `unit`.
+fn in_unit(e: Error, unit: &Unit) -> Error {
+    match &unit.path {
+        Some(path) if e.path().is_none() => e.in_file(path),
+        _ => e,
+    }
 }
 
 /// What a module is generated from.
@@ -578,32 +634,55 @@ struct Input<'a> {
     unfolded: &'a HashMap<String, String>,
     /// The rules of the file in the rule language.
     lang_rules: &'a FileRules,
+    /// What is known of each of the file's own types.
+    own: &'a HashMap<String, Own>,
+    parts: &'a Parts<'a>,
+    nullables: &'a Nullables,
 }
 
 /// The rules of a module's file in the rule language (spec/rules.md).
 #[derive(Default)]
 struct FileRules {
-    /// The compiled rules the module carries (`Program::to_bytes`): those of
+    /// The compiled rules the module carries ([`program::bytes`]): those of
     /// the file's own module; None for a copy of a package's types, and for
     /// a file without rules.
     program: Option<Vec<u8>>,
-    /// Each type with a rule: its name, its index in the program, and the
-    /// function that checks it (`rule_latlng`, or the package module's
+    /// Each type with a rule, by its name.
+    types: HashMap<String, Ruled>,
+}
+
+/// The rule of a type.
+struct Ruled {
+    /// Its index in the file's program.
+    index: u32,
+    /// The function that checks it (`rule_latlng`, or the package module's
     /// `HausFmtGeo.rule_latlng` in a copy).
-    types: Vec<(String, u32, String)>,
+    check: String,
+    /// How many levels of a value it reads ([`program::levels`]).
+    levels: u32,
 }
 
 /// The rules of `unit`'s file, compiled when the schema was loaded.
-fn file_rules(schema: &Schema, unit: &Unit) -> FileRules {
-    let Some(compiled) = schema.files()[unit.index].rules() else { return FileRules::default() };
+fn file_rules(schema: &Schema, unit: &Unit) -> Result<FileRules> {
+    let Some(compiled) = schema.files()[unit.index].rules() else { return Ok(FileRules::default()) };
     let check = |name: &str| match &unit.package {
         None => format!("rule_{}", snake(name)),
         Some(package) => format!("{}.rule_{}", package_module(package), snake(name)),
     };
-    let types: Vec<(String, u32, String)> =
-        compiled.types.iter().filter_map(|(name, index)| Some((name.clone(), (*index)?, check(name)))).collect();
-    let program = (unit.package.is_none() && !types.is_empty()).then(|| compiled.program.to_bytes());
-    FileRules { program, types }
+    let rule =
+        |name: &str, index: u32| Ruled { index, check: check(name), levels: program::levels(&compiled.program, index) };
+    let types: HashMap<String, Ruled> =
+        compiled.types.iter().map(|(name, index)| (name.to_string(), rule(name, *index))).collect();
+    let carried = unit.package.is_none() && !types.is_empty();
+    let program = carried.then(|| rules_bytes(compiled).map_err(|e| in_unit(e, unit))).transpose()?;
+    Ok(FileRules { program, types })
+}
+
+/// The compiled rules of a file, as bytes that the Roc rule engine reads
+/// (`haus.Rules`, `Rules.load`); an error if they are too large to carry.
+#[doc(hidden)]
+pub fn rules_bytes(compiled: &haus_schema::rulelang::Compiled) -> Result<Vec<u8>> {
+    program::bytes(&compiled.program)
 }
 
 /// Roc's recursive types pass their parameters on in order (`Tree(a)` inside
@@ -613,8 +692,8 @@ fn file_rules(schema: &Schema, unit: &Unit) -> FileRules {
 /// type's own order (`Swap(a, b) := [S(a, Swap_1(a, b)), …]` and `Swap_1(a, b)
 /// := [S(b, Swap(a, b)), …]`). The file with those types added after the
 /// type, and the type each added one unfolds.
-fn unfold(file: &schema::File) -> (schema::File, HashMap<String, String>) {
-    let mut out = file.clone();
+fn unfold(file: &schema::File, text: &str) -> Result<(schema::File, HashMap<String, String>)> {
+    let mut types = Vec::with_capacity(file.types.len());
     let mut unfolded = HashMap::new();
     let mut taken: HashSet<String> = file.types.iter().map(|d| d.name.clone()).collect();
     for def in &file.types {
@@ -628,10 +707,19 @@ fn unfold(file: &schema::File) -> (schema::File, HashMap<String, String>) {
                 if !orders.contains(&order) {
                     orders.push(order);
                 }
+                if orders.len() > MAX_ORDERS {
+                    let reason = format!(
+                        "{} refers to itself with its parameters in more than {MAX_ORDERS} orders, each of which is a \
+                         type of its own in Roc",
+                        def.name
+                    );
+                    return Err(error(text, def.pos, Code::SchemaTooLarge, reason).into());
+                }
             }
             i += 1;
         }
         if orders.len() == 1 {
+            types.push(def.clone());
             continue;
         }
         let mut names = vec![def.name.clone()];
@@ -642,16 +730,24 @@ fn unfold(file: &schema::File) -> (schema::File, HashMap<String, String>) {
             }
             names.push(name);
         }
-        let at = out.types.iter().position(|d| d.name == def.name).unwrap_or(out.types.len());
-        out.types[at].ty = unfolded_ty(&def.ty, def, &orders[0], &orders, &names);
+        types.push(TypeDef { ty: unfolded_ty(&def.ty, def, &orders[0], &orders, &names), ..def.clone() });
         for j in 1..orders.len() {
             let ty = unfolded_ty(&def.ty, def, &orders[j], &orders, &names);
-            let copy = TypeDef { name: names[j].clone(), ty, doc: String::new(), attrs: Vec::new(), ..def.clone() };
-            out.types.insert(at + j, copy);
+            let copy = TypeDef { name: names[j].clone(), ty, doc: "".into(), attrs: Vec::new(), ..def.clone() };
+            types.push(copy);
             unfolded.insert(names[j].clone(), def.name.clone());
         }
     }
-    (out, unfolded)
+    Ok((
+        schema::File {
+            types,
+            imports: file.imports.clone(),
+            warnings: vec![],
+            warnings_left_out: 0,
+            rules: Default::default(),
+        },
+        unfolded,
+    ))
 }
 
 /// The arguments of each reference of `def` to itself with its parameters in another order.
@@ -739,17 +835,16 @@ fn roc_names(
         .chain(["Int", "Decimal", "StdTime", module])
         .chain(roc_imports.iter().map(|i| i.rsplit('.').next().unwrap_or(i)))
         .collect();
-    let schema_names: HashSet<&str> = file.types.iter().map(|d| d.name.as_str()).collect();
-    file.types
-        .iter()
-        .map(|d| {
-            let mut name = d.name.clone();
-            while taken.contains(name.as_str()) || (name != d.name && schema_names.contains(name.as_str())) {
-                name.push('_');
-            }
-            (d.name.clone(), name)
-        })
-        .collect()
+    let inline = file.types.iter().flat_map(|d| NAMING.inline(d).into_values());
+    let names: HashSet<String> = file.types.iter().map(|d| d.name.clone()).chain(inline).collect();
+    let renamed = |own: &String| {
+        let mut name = own.clone();
+        while taken.contains(name.as_str()) || (name != *own && names.contains(&name)) {
+            name.push('_');
+        }
+        (own.clone(), name)
+    };
+    names.iter().map(renamed).collect()
 }
 
 fn generate_file(file: &schema::File, input: Input) -> Result<String> {
@@ -765,6 +860,9 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         json,
         unfolded,
         lang_rules: file_rules,
+        own,
+        parts,
+        nullables,
     } = input;
     // The ids of the types this module has: its own, and those it imports.
     let ids: HashSet<String> = file
@@ -781,7 +879,9 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
     let codecs: Vec<&(String, String)> = codecs.iter().filter(|(cid, _)| ids.contains(cid)).collect();
 
     let defs: HashMap<&str, &TypeDef> = file.types.iter().map(|d| (d.name.as_str(), d)).collect();
-    let recursive = file.types.iter().filter(|d| refers_to_itself(d, &defs)).map(|d| d.name.clone()).collect();
+    let recursive = recursive(&defs, &imports);
+    let has_codec = |name: &str| codecs.iter().any(|(cid, _)| *cid == format!("{id}#{name}"));
+    let names_of = names_of(&defs, &recursive, has_codec);
     let tagged_maybes = crate::codegen::tagged_maybes(&defs);
 
     let mut g = Gen {
@@ -795,6 +895,7 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         fresh_json: 0,
         helpers: Vec::new(),
         names: file.types.iter().map(|d| d.name.clone()).collect(),
+        functions: file.types.iter().map(|d| snake(&d.name)).collect(),
         uses_int: false,
         uses_decimal: false,
         uses_std_time: false,
@@ -802,19 +903,32 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
         roc_names,
         recursive,
         params: Vec::new(),
-        defining: String::new(),
+        defining: "",
         json,
         tagged_maybes,
         nullables_used: HashSet::new(),
         checks: HashMap::new(),
-        fresh_check: 0,
+        checks_to_make: VecDeque::new(),
         all_codecs: all_codecs.iter().map(|(i, m)| (i.clone(), codec_name(m).to_owned())).collect(),
-        codec_checks: HashMap::new(),
+        around_codecs: all_codecs.iter().flat_map(|(id, _)| parts.around(id)).collect(),
+        own,
+        nullables,
+        inline: VecDeque::new(),
         unfolded,
-        ruled: file_rules.types.iter().map(|(name, index, check)| (name.clone(), (*index, check.clone()))).collect(),
+        names_of,
+        ruled: &file_rules.types,
         carries_rules: file_rules.program.is_some(),
     };
-    let mut items = file.types.iter().map(|d| g.define(d)).collect::<Result<Vec<_>>>()?;
+    let mut items = vec![];
+    for def in &file.types {
+        items.push(g.define(def)?);
+        // The types written inline in it, each after the type it is in.
+        while let Some(inline) = g.inline.pop_front() {
+            let made = g.define_inline(inline)?;
+            g.helpers.push(made);
+        }
+    }
+    g.make_checks()?;
     if let Some(program) = &file_rules.program {
         items.push(program_item(id, program));
     }
@@ -848,6 +962,37 @@ fn generate_file(file: &schema::File, input: Input) -> Result<String> {
     Ok(out)
 }
 
+/// Each type that only names another of `defs`, with its own parameters in
+/// their order, and the type at the end of those names. A type that
+/// `has_codec` ends them too: its functions don't run the codec, those of a
+/// name of it do. So does a `recursive` one, a Roc type of its own.
+fn names_of<'a>(
+    defs: &HashMap<&'a str, &'a TypeDef>,
+    recursive: &HashSet<&str>,
+    has_codec: impl Fn(&str) -> bool,
+) -> HashMap<&'a str, &'a str> {
+    let next = |name: &str| -> Option<&'a str> {
+        let def = defs.get(name).filter(|_| !has_codec(name) && !recursive.contains(name))?;
+        let Ty::Name { name: to, args, .. } = &def.ty else { return None };
+        let same = |(arg, param): (&Ty, &String)| matches!(arg, Ty::Param { name, .. } if name == param);
+        let passed_on = args.len() == def.params.len() && args.iter().zip(&def.params).all(same);
+        let (&target, _) = defs.get_key_value(to.as_str())?;
+        (passed_on && !has_codec(target)).then_some(target)
+    };
+    let mut ends: HashMap<&'a str, &'a str> = HashMap::new();
+    for &name in defs.keys() {
+        let (mut way, mut at) = (vec![], name);
+        while !ends.contains_key(at) {
+            let Some(to) = next(at) else { break };
+            way.push(at);
+            at = to;
+        }
+        let end = ends.get(at).copied().unwrap_or(at);
+        ends.extend(way.into_iter().map(|name| (name, end)));
+    }
+    ends
+}
+
 /// The name a codec module is referred to by: `Cents` for `money.Cents` (a
 /// module of the package imported as `money`), which is imported as written.
 fn codec_name(module: &str) -> &str {
@@ -863,13 +1008,24 @@ const JSON_MODULES: &[&str] = &["JsonValue", "FromJson", "ToJson"];
 /// Where an imported type comes from.
 enum Source {
     Time,
-    /// Another module: a package's (`HausFmtMoney`) or another file's
-    /// (`OrderCommon`), with the type's name there, its id, and its template.
+    /// A generated module: a package's (`HausFmtMoney`), another file's
+    /// (`OrderCommon`), or for a type written inline in a copied member
+    /// maybe this one (None).
     Module {
-        module: String,
+        module: Option<String>,
+        /// The type's name there.
         roc: String,
         id: String,
-        template: InstanceId,
+        params: usize,
+        shape: Shape,
+        /// Its template; None for a type written inline.
+        template: Option<InstanceId>,
+        /// Whether it has a `Secret` in it.
+        secret: bool,
+        /// For a type written inline: how messages show it, and the type of
+        /// this module that it is in, if it is.
+        inline: Option<String>,
+        within: Option<String>,
     },
 }
 
@@ -946,6 +1102,17 @@ impl Nullable {
     }
 }
 
+/// A type written inline, to define after the type it is in.
+struct ToDefine<'a> {
+    ty: &'a Ty,
+    /// Its name in the schema's terms (`OrderStatus`), after where it is.
+    name: String,
+    /// The definition it is in.
+    within: &'a str,
+    /// The definition's parameters that occur in it, and their names in Roc.
+    params: Vec<(String, String)>,
+}
+
 struct Gen<'a> {
     schema: &'a Schema,
     text: &'a str,
@@ -960,6 +1127,13 @@ struct Gen<'a> {
     /// Decoders and encoders of inline types.
     helpers: Vec<String>,
     names: HashSet<String>,
+    /// The names of the types' functions: `order` for `decode_order`.
+    functions: HashSet<String>,
+    /// The types written inline in the definition being generated, to define yet.
+    inline: VecDeque<ToDefine<'a>>,
+    /// What is known of each of the file's own types.
+    own: &'a HashMap<String, Own>,
+    nullables: &'a Nullables,
     /// Whether the module needs `haus.Int`.
     uses_int: bool,
     /// Whether the module needs `haus.Decimal`.
@@ -971,11 +1145,11 @@ struct Gen<'a> {
     /// Each schema type's name in Roc (`List` → `List_`).
     roc_names: HashMap<String, String>,
     /// Types that refer to themselves, so they are nominal in Roc.
-    recursive: HashSet<String>,
+    recursive: HashSet<&'a str>,
     /// The parameters of the definition being generated, and their names in Roc.
     params: Vec<(String, String)>,
     /// The name of the definition being generated.
-    defining: String,
+    defining: &'a str,
     /// Whether to generate `from_json_<name>` and `to_json_<name>`.
     json: bool,
     /// The `Maybe`s that always use the tagged form in JSON, by position.
@@ -984,24 +1158,25 @@ struct Gen<'a> {
     nullables_used: HashSet<String>,
     /// The checks for the codecs inside a codec's type (see `codec_checks`),
     /// by type and whether they check JSON: their functions' names.
-    checks: HashMap<(InstanceId, bool), String>,
-    /// For the names of those functions.
-    fresh_check: usize,
+    checks: HashMap<(TypeId, bool), String>,
+    /// Those to make yet, each with where the codec is used.
+    checks_to_make: VecDeque<(TypeId, bool, usize)>,
+    /// The types in which a codec applies.
+    around_codecs: HashSet<TypeId>,
     /// Every codec, by its type's id: those of types inside a codec's type
     /// apply there, whether or not this module has the type.
     all_codecs: HashMap<String, String>,
-    /// The checks of each codec's type, once made (see `codec_checks`).
-    codec_checks: HashMap<InstanceId, (Option<String>, Option<String>)>,
     /// The types [`unfold`] added, and the type each unfolds.
     unfolded: &'a HashMap<String, String>,
-    /// The types with a rule in the rule language: their index in the
-    /// file's program and the function that checks them ([`FileRules`]).
-    ruled: HashMap<String, (u32, String)>,
+    /// The types that are another name of a type of this module, and which ([`Gen::stands_for`]).
+    names_of: HashMap<&'a str, &'a str>,
+    /// The types with a rule in the rule language ([`FileRules`]).
+    ruled: &'a HashMap<String, Ruled>,
     /// Whether this module carries its file's rules (`rules`).
     carries_rules: bool,
 }
 
-impl Gen<'_> {
+impl<'a> Gen<'a> {
     /// The haus name of a type in messages: `Swap` for `Swap_1` (see [`unfold`]).
     fn shown<'n>(&'n self, name: &'n str) -> &'n str {
         self.unfolded.get(name).map_or(name, String::as_str)
@@ -1022,7 +1197,7 @@ impl Gen<'_> {
     /// not be the decoder of a type (`type A`, `type Box a`): then `a_`.
     fn param_name(&self, param: &str) -> String {
         let mut name = field_name(param);
-        while self.defs.keys().any(|d| snake(d) == name) {
+        while self.functions.contains(&name) {
             name.push('_');
         }
         name
@@ -1031,45 +1206,32 @@ impl Gen<'_> {
     /// Whether the JSON of `ty` can be `null`, with the current definition's
     /// parameters as `nullable_<p>`. Only `Maybe` makes it so; one that
     /// reaches itself always uses the tagged form.
-    fn nullable_of(&self, ty: &Ty, env: &HashMap<String, Nullable>, seen: &mut HashSet<String>) -> Nullable {
-        match ty {
-            Ty::Param { name, .. } => env.get(name).cloned().unwrap_or(Nullable::Never),
-            Ty::Record { .. } | Ty::Variant { .. } => Nullable::Never,
-            Ty::Name { name, args, pos } => match (name.as_str(), args.as_slice()) {
-                ("Maybe", [inner]) if !self.tagged_maybes.contains(pos) => self.nullable_of(inner, env, seen).not(),
-                ("Secret", [inner]) => self.nullable_of(inner, env, seen),
-                (name, args) => match self.defs.get(name) {
-                    None => match self.imports.get(name) {
-                        // A type of another module: from its resolved type.
-                        Some(Source::Module { template, .. }) => {
-                            let instance = self.schema.instance(*template);
-                            let inner = instance
-                                .args
-                                .iter()
-                                .zip(args)
-                                .filter_map(|(p, a)| match p {
-                                    Type::Param(p) => Some((p.clone(), self.nullable_of(a, env, seen))),
-                                    _ => None,
-                                })
-                                .collect();
-                            nullable_resolved(self.schema, &instance.body, &inner, &mut HashSet::new())
-                        }
-                        _ => Nullable::Never,
-                    },
-                    Some(def) if seen.insert(name.to_owned()) => {
-                        let inner = def
-                            .params
-                            .iter()
-                            .zip(args)
-                            .map(|(p, a)| (p.clone(), self.nullable_of(a, env, seen)))
-                            .collect();
-                        let n = self.nullable_of(&def.ty, &inner, seen);
-                        seen.remove(name);
-                        n
-                    }
-                    _ => Nullable::Never,
-                },
+    fn nullable_of(&self, ty: &Ty) -> Nullable {
+        let (name, args, pos) = match ty {
+            Ty::Param { name, .. } => {
+                let param = self.params.iter().find(|(h, _)| h == name);
+                return param.map_or(Nullable::Never, |(_, p)| Nullable::Param { name: p.clone(), negated: false });
+            }
+            Ty::Record { .. } | Ty::Variant { .. } => return Nullable::Never,
+            Ty::Name { name, args, pos } => (name.as_str(), args.as_slice(), pos),
+        };
+        let template = match (self.own.get(self.shown(name)), self.imports.get(name)) {
+            (Some(own), _) => Some(own.template),
+            (_, Some(Source::Module { template, .. })) => *template,
+            _ => None,
+        };
+        match (name, args, template) {
+            (_, _, Some(template)) => match self.nullables.definition(template) {
+                Null::Is(false) => Nullable::Never,
+                Null::Is(true) => Nullable::Always,
+                Null::Argument { i, negated } => {
+                    let argument = args.get(i).map_or(Nullable::Never, |a| self.nullable_of(a));
+                    if negated { argument.not() } else { argument }
+                }
             },
+            ("Maybe", [inner], _) if !self.tagged_maybes.contains(pos) => self.nullable_of(inner).not(),
+            ("Secret", [inner], _) => self.nullable_of(inner),
+            _ => Nullable::Never,
         }
     }
 
@@ -1157,9 +1319,9 @@ impl Gen<'_> {
     }
 
     /// The type, decoder and encoder of a definition.
-    fn define(&mut self, def: &TypeDef) -> Result<String> {
+    fn define(&mut self, def: &'a TypeDef) -> Result<String> {
         self.params = def.params.iter().map(|p| (p.clone(), self.param_name(p))).collect();
-        self.defining = def.name.clone();
+        self.defining = &def.name;
         self.nullables_used.clear();
         let deprecations = deprecations(def);
         let what = match self.unfolded.get(&def.name) {
@@ -1200,7 +1362,7 @@ impl Gen<'_> {
                 ps.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>().join(", ")
             ),
         };
-        let is = if self.recursive.contains(&def.name) { ":=" } else { ":" };
+        let is = if self.recursive.contains(def.name.as_str()) { ":=" } else { ":" };
         let (decl, body) = match &def.ty {
             Ty::Record { closed, fields, .. } => {
                 let (ty, body) = self.record(&def.name, *closed, fields)?;
@@ -1214,7 +1376,7 @@ impl Gen<'_> {
                 let (ty, body) = self.variant(&def.name, *closed, cases)?;
                 (format!("{head} := {ty}"), body)
             }
-            ty if self.recursive.contains(&def.name) => {
+            ty if self.recursive.contains(def.name.as_str()) => {
                 // Roc allows recursion only through a tag or a record field:
                 // `type Nested = Array Nested` is `Nested := [Nested(List(Nested))]`.
                 let r = self.lower(ty, &def.name)?;
@@ -1249,24 +1411,25 @@ impl Gen<'_> {
         };
         match self.ruled.get(&def.name) {
             // A rule stands only on a type without parameters (spec/rules.md §2.2).
-            Some((index, check)) if !params_given => {
+            Some(rule) if !params_given => {
                 let id = format!("{}#{}", self.id, def.name);
                 // std/uuid#Uuid is a bare JSON string (spec §16.3), while its
                 // haus shape stays `closed < Uuid String >`.
                 let shape_body = if id == "std/uuid#Uuid" {
                     Bodies {
                         from_json: "Ok(Uuid(FromJson.str(j)?))".into(),
-                        to_json: "match v {\n\t\tUuid(a0) => ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })\n\t}"
-                            .into(),
+                        to_json:
+                            "match v {\n\t\tUuid(a0) => ToJson.untagged(\"Uuid\", e, |e1| ToJson.str(a0, e1))\n\t}"
+                                .into(),
                         ..body
                     }
                 } else {
                     body
                 };
                 let shape = shape_functions(&snake_name, &head, &shape_body, self.json);
-                let ruled = ruled_bodies(&snake_name, &id, check);
+                let ruled = ruled_bodies(&snake_name, &id, rule);
                 let own = match self.carries_rules {
-                    true => rule_function(&snake_name, &id, *index),
+                    true => rule_function(&snake_name, &id, rule.index),
                     false => String::new(),
                 };
                 let checked = functions(&doc, &decl, &snake_name, &head, &ruled, &p, v, true, json);
@@ -1277,7 +1440,7 @@ impl Gen<'_> {
     }
 
     /// A Roc type for a type expression; `hint` names inline types.
-    fn lower(&mut self, ty: &Ty, hint: &str) -> Result<R> {
+    fn lower(&mut self, ty: &'a Ty, hint: &str) -> Result<R> {
         let r = match ty {
             Ty::Param { name, pos } => match self.params.iter().find(|(h, _)| h == name) {
                 Some((_, p)) => R::named(
@@ -1292,12 +1455,25 @@ impl Gen<'_> {
             Ty::Record { .. } | Ty::Variant { .. } => self.inline(ty, hint)?,
             Ty::Name { name, args, pos } => self.named(name, args, *pos, hint)?,
         };
-        let env =
-            self.params.iter().map(|(h, p)| (h.clone(), Nullable::Param { name: p.clone(), negated: false })).collect();
-        Ok(R { nullable: self.nullable_of(ty, &env, &mut HashSet::new()), ..r })
+        Ok(R { nullable: self.nullable_of(ty), ..r })
     }
 
-    fn named(&mut self, name: &str, args: &[Ty], pos: usize, hint: &str) -> Result<R> {
+    /// The type of this module whose functions decode and encode `name`: the
+    /// one it is another name of (`type Count = Pos`, `type Id a = Box a`),
+    /// through any number of names, so that a value isn't passed on from
+    /// function to function (spec §15, "The cost of decoding"). A name with a
+    /// codec, or of a type with one, has functions of its own.
+    fn stands_for<'n>(&self, name: &'n str) -> &'n str
+    where
+        'a: 'n,
+    {
+        match self.names_of.get(name) {
+            Some(&target) => target,
+            None => name,
+        }
+    }
+
+    fn named(&mut self, name: &str, args: &'a [Ty], pos: usize, hint: &str) -> Result<R> {
         let arity = |n: usize| (args.len() != n).then(|| format!("{name} takes {n} argument(s), found {}", args.len()));
         // A type of this module, or of another one: its id, the module's prefix
         // (`OrderCommon.`), its Roc type, and its number of parameters.
@@ -1305,14 +1481,21 @@ impl Gen<'_> {
             (Some(def), _) => {
                 Some((format!("{}#{name}", self.id), String::new(), self.roc_names[name].clone(), def.params.len()))
             }
-            (None, Some(Source::Module { module, roc, id, template })) => {
-                let params = self.schema.instance(*template).args.len();
-                Some((id.clone(), format!("{module}."), format!("{module}.{roc}"), params))
+            (None, Some(Source::Module { module, roc, id, params, inline, .. })) => {
+                let prefix = module.as_ref().map(|m| format!("{m}.")).unwrap_or_default();
+                let place = format!("{prefix}{roc}");
+                if inline.is_some() && *params == 0 {
+                    // Its functions have no depth check (see `functions`).
+                    let s = snake(graph::type_name(name));
+                    let f = |what: &str| format!("{prefix}{what}_{s}");
+                    return Ok(R::named(&place, &f("decode"), &f("encode"), &f("from_json"), &f("to_json")));
+                }
+                Some((id.clone(), prefix, place, *params))
             }
             _ => None,
         };
         let (id, base) = if let Some((id, prefix, roc, params)) = named {
-            let s = snake(graph::type_name(name));
+            let s = snake(graph::type_name(self.stands_for(name)));
             if params == 0 {
                 // Its decoder and reader without the depth check (see `functions`).
                 let r = R::named(
@@ -1338,7 +1521,7 @@ impl Gen<'_> {
                 let rs = args
                     .iter()
                     .enumerate()
-                    .map(|(i, a)| self.lower(a, &format!("{hint}{}", i + 1)))
+                    .map(|(i, a)| self.lower(a, &NAMING.argument(name, i, hint, self.defining)))
                     .collect::<Result<Vec<_>>>()?;
                 let ty = format!("{roc}({})", rs.iter().map(|r| r.ty.as_str()).collect::<Vec<_>>().join(", "));
                 let (de, en): (Vec<_>, Vec<_>) = rs.iter().map(|r| (self.value(&r.de), self.encoder(&r.en))).unzip();
@@ -1418,183 +1601,113 @@ impl Gen<'_> {
     /// kept. None where no codec applies inside.
     fn codec_checks(&mut self, id: &str, pos: usize) -> Result<(Option<String>, Option<String>)> {
         let own = id.strip_prefix('#');
-        let template = self
-            .schema
-            .files()
-            .iter()
-            .flat_map(|f| f.definitions())
-            .find(|d| d.id == id || own == Some(d.id.as_str()))
-            .map(|d| d.template);
-        let Some(template) = template else { return Ok((None, None)) };
-        if let Some(known) = self.codec_checks.get(&template) {
-            return Ok(known.clone());
-        }
         let schema = self.schema;
-        let body = &schema.instance(template).body;
-        let check = self.check_fn(body, false, pos)?;
-        let check_json = if self.json { self.check_fn(body, true, pos)? } else { None };
-        self.codec_checks.insert(template, (check.clone(), check_json.clone()));
-        Ok((check, check_json))
+        let mut definitions = schema.files().iter().flat_map(|f| f.definitions());
+        let Some(def) = definitions.find(|d| *d.id == *id || own == Some(&d.id)) else { return Ok((None, None)) };
+        let body = schema.instance(def.template).body;
+        Ok((self.check_fn(body, false, pos), if self.json { self.check_fn(body, true, pos) } else { None }))
     }
 
-    /// Whether a codec applies somewhere inside `ty` (its own included, for a named type).
-    fn reaches_codec(&self, ty: &Type, seen: &mut HashSet<InstanceId>) -> bool {
-        match ty {
-            Type::Builtin(_) | Type::Param(_) => false,
-            Type::Time(name) => self.all_codecs.contains_key(&format!("std/time#{name}")),
-            Type::Array(a) | Type::Map(a) | Type::Maybe(a) | Type::Secret(a) => self.reaches_codec(a, seen),
-            Type::Record(r) => r.fields.iter().any(|f| self.reaches_codec(&f.ty, seen)),
-            Type::Variant(v) => v.cases.iter().any(|c| match &c.payload {
-                haus_schema::Payload::None => false,
-                haus_schema::Payload::Record(r) => r.fields.iter().any(|f| self.reaches_codec(&f.ty, seen)),
-                haus_schema::Payload::Named(t) => self.reaches_codec(t, seen),
-                haus_schema::Payload::Positional(ts) => ts.iter().any(|t| self.reaches_codec(t, seen)),
-            }),
-            Type::Ref(id) => {
-                let inst = self.schema.instance(*id);
-                self.all_codecs.contains_key(&inst.id) || (seen.insert(*id) && self.reaches_codec(&inst.body, seen))
-            }
+    /// The name of the function that runs the codecs inside `ty` on a haus
+    /// value (or, with `json`, on schema-based JSON), each at its place, or
+    /// None if no codec applies inside. [`Gen::make_checks`] makes it.
+    fn check_fn(&mut self, ty: TypeId, json: bool, pos: usize) -> Option<String> {
+        if !self.around_codecs.contains(&ty) {
+            return None;
         }
+        let n = self.checks.len() + 1;
+        let to_make = &mut self.checks_to_make;
+        let name = self.checks.entry((ty, json)).or_insert_with(|| {
+            to_make.push_back((ty, json, pos));
+            format!("check_{}codecs_{n}", if json { "json_" } else { "" })
+        });
+        Some(name.clone())
     }
 
-    /// Whether the `Maybe` `m` uses the tagged form in JSON (spec §16.3):
-    /// when its item's JSON can be `null`, or it reaches itself through
-    /// `Maybe`, `Secret` and names. `Maybe`s are told apart by where they
-    /// are in the schema.
-    fn maybe_tagged(&self, m: &Type) -> bool {
-        /// Whether a type's JSON can be `null`, or the `Maybe` on the stack it reached again.
-        #[derive(PartialEq)]
-        enum Null {
-            Yes,
-            No,
-            Cycle(*const Type),
+    /// Makes the functions that [`Gen::check_fn`] named, one for each type.
+    fn make_checks(&mut self) -> Result<()> {
+        while let Some((ty, json, pos)) = self.checks_to_make.pop_front() {
+            let body = self.check_body(ty, json, pos)?;
+            let (x, input) = if json { ("j", "JsonValue") } else { ("v", "Value") };
+            let name = &self.checks[&(ty, json)];
+            self.helpers.push(format!(
+                "\t{name} : {input} -> Try({{}}, Decode.Error)\n\t{name} = |{x}| {}\n",
+                body.replace("{x}", x)
+            ));
         }
-        fn null(schema: &Schema, ty: &Type, stack: &mut Vec<*const Type>) -> Null {
-            match ty {
-                Type::Maybe(item) => {
-                    let me = ty as *const Type;
-                    if stack.contains(&me) {
-                        return Null::Cycle(me);
-                    }
-                    stack.push(me);
-                    let inner = null(schema, item, stack);
-                    stack.pop();
-                    match inner {
-                        Null::Cycle(p) if p == me => Null::No,
-                        Null::Cycle(p) => Null::Cycle(p),
-                        Null::Yes => Null::No,
-                        Null::No => Null::Yes,
-                    }
-                }
-                Type::Secret(a) => null(schema, a, stack),
-                Type::Ref(id) => null(schema, &schema.instance(*id).body, stack),
-                _ => Null::No,
-            }
-        }
-        null(self.schema, m, &mut Vec::new()) != Null::Yes
+        Ok(())
     }
 
-    /// A function that runs the codecs inside `ty` on a haus value (or, with
-    /// `json`, on schema-based JSON), each at its place, or None if no codec
-    /// applies inside. A named type's check is a function of its own, so
-    /// that recursive types are checked by recursion.
-    fn check_fn(&mut self, ty: &Type, json: bool, pos: usize) -> Result<Option<String>> {
-        if !self.reaches_codec(ty, &mut HashSet::new()) {
-            return Ok(None);
-        }
+    /// The check of the codecs in `{x}`, a value of the type `ty`.
+    fn check_body(&mut self, ty: TypeId, json: bool, pos: usize) -> Result<String> {
+        const NONE: &str = "|_| Ok({})";
         let m = if json { "FromJson" } else { "Decode" };
         let schema = self.schema;
-        let parts = |g: &mut Self, ts: &[&Type]| -> Result<Vec<String>> {
-            ts.iter().map(|t| Ok(g.check_fn(t, json, pos)?.unwrap_or_else(|| "|_| Ok({})".into()))).collect()
+        let part = |g: &mut Self, t: TypeId| g.check_fn(t, json, pos).unwrap_or_else(|| NONE.into());
+        let fields = |g: &mut Self, record: TypeId| -> String {
+            let Type::Record(r) = schema.resolve(record) else { return String::new() };
+            let check =
+                |f: &haus_schema::Field| g.check_fn(f.ty, json, pos).map(|c| format!("(\"{}\", {c})", escape(&f.key)));
+            r.fields.iter().filter_map(check).collect::<Vec<_>>().join(", ")
         };
-        let fields = |g: &mut Self, fs: &[haus_schema::Field]| -> Result<String> {
-            let mut out = vec![];
-            for f in fs {
-                if let Some(c) = g.check_fn(&f.ty, json, pos)? {
-                    out.push(format!("(\"{}\", {c})", escape(&f.key)));
-                }
-            }
-            Ok(out.join(", "))
-        };
-        let body = match ty {
+        Ok(match schema.ty(ty) {
             Type::Ref(id) => {
-                if let Some(name) = self.checks.get(&(*id, json)) {
-                    return Ok(Some(name.clone()));
-                }
-                self.fresh_check += 1;
-                let name = format!("check_{}codecs_{}", if json { "json_" } else { "" }, self.fresh_check);
-                self.checks.insert((*id, json), name.clone());
                 let inst = schema.instance(*id);
-                let body = match self.all_codecs.get(&inst.id).cloned() {
+                let inside = self.check_fn(inst.body, json, pos);
+                match self.all_codecs.get(&*inst.id).cloned() {
                     Some(codec) => {
                         let reader = self.codec_base(&inst.id, json, pos)?;
                         let named = Self::codec_named(&inst.id);
-                        match self.check_fn(&inst.body, json, pos)? {
+                        match inside {
                             Some(c) => format!(
                                 "{m}.codec_inside({{x}}, {named}, {c}, {reader}, {codec}.decode).map_ok(|_| {{}})"
                             ),
                             None => format!("{m}.codec({{x}}, {named}, {reader}, {codec}.decode).map_ok(|_| {{}})"),
                         }
                     }
-                    None => format!("{}({{x}})", self.check_fn(&inst.body, json, pos)?.unwrap_or_default()),
-                };
-                return Ok(Some(self.check_helper(name, json, &body)));
+                    None => inside.map_or("Ok({})".into(), |c| format!("{c}({{x}})")),
+                }
             }
             Type::Time(name) => {
                 let codec = self.all_codecs[&format!("std/time#{name}")].clone();
                 let f = snake(name);
                 format!("{m}.codec({{x}}, \"std/time#{name}\", {m}.{f}, {codec}.decode).map_ok(|_| {{}})")
             }
-            Type::Array(a) => format!("{m}.check_items({{x}}, {})", parts(self, &[a])?.join("")),
-            Type::Map(a) => format!("{m}.check_entries({{x}}, {})", parts(self, &[a])?.join("")),
+            Type::Array(a) => format!("{m}.check_items({{x}}, {})", part(self, *a)),
+            Type::Map(a) => format!("{m}.check_entries({{x}}, {})", part(self, *a)),
             Type::Maybe(a) => {
-                let c = parts(self, &[a])?.join("");
+                let c = part(self, *a);
                 match json {
-                    true => format!(
-                        "FromJson.check_maybe({{x}}, {}, {c})",
-                        if self.maybe_tagged(ty) { "True" } else { "False" }
-                    ),
+                    true => {
+                        let tagged = if self.nullables.tagged(schema, ty) { "True" } else { "False" };
+                        format!("FromJson.check_maybe({{x}}, {tagged}, {c})")
+                    }
                     false => format!("Decode.check_cases({{x}}, [(\"Some\", Args([{c}]))])"),
                 }
             }
             Type::Secret(a) => {
-                let what = escape(&format!("Secret {}", schema.describe(a)));
-                format!("{m}.check_secret({{x}}, \"{what}\", {})", parts(self, &[a])?.join(""))
+                let what = escape(&format!("Secret {}", schema.describe(*a)));
+                format!("{m}.check_secret({{x}}, \"{what}\", {})", part(self, *a))
             }
-            Type::Record(r) => format!("{m}.check_fields({{x}}, [{}])", fields(self, &r.fields)?),
+            Type::Record(_) => format!("{m}.check_fields({{x}}, [{}])", fields(self, ty)),
             Type::Variant(v) => {
                 let mut cases = vec![];
                 for c in &v.cases {
                     let payload = match &c.payload {
-                        haus_schema::Payload::None => continue,
-                        haus_schema::Payload::Record(r) => format!("Fields([{}])", fields(self, &r.fields)?),
-                        haus_schema::Payload::Named(t) => match schema.resolve(t) {
-                            Type::Record(r) => format!("Fields([{}])", fields(self, &r.fields)?),
-                            _ => continue,
-                        },
-                        haus_schema::Payload::Positional(ts) => {
-                            format!("Args([{}])", parts(self, &ts.iter().collect::<Vec<_>>())?.join(", "))
+                        Payload::None => continue,
+                        Payload::Record(t) => format!("Fields([{}])", fields(self, *t)),
+                        Payload::Positional(ts) => {
+                            let parts: Vec<String> = ts.iter().map(|&t| part(self, t)).collect();
+                            format!("Args([{}])", parts.join(", "))
                         }
                     };
                     cases.push(format!("(\"{}\", {payload})", escape(&c.tag)));
                 }
                 format!("{m}.check_cases({{x}}, [{}])", cases.join(", "))
             }
-            Type::Builtin(_) | Type::Param(_) => return Ok(None),
-        };
-        self.fresh_check += 1;
-        let name = format!("check_{}codecs_{}", if json { "json_" } else { "" }, self.fresh_check);
-        Ok(Some(self.check_helper(name, json, &body)))
-    }
-
-    /// A check function named `name`, whose `body` checks `{x}`.
-    fn check_helper(&mut self, name: String, json: bool, body: &str) -> String {
-        let (x, input) = if json { ("j", "JsonValue") } else { ("v", "Value") };
-        self.helpers.push(format!(
-            "\t{name} : {input} -> Try({{}}, Decode.Error)\n\t{name} = |{x}| {}\n",
-            body.replace("{x}", x)
-        ));
-        name
+            // A codec for a prelude type is refused before.
+            Type::Builtin(_) | Type::Param(_) | Type::Applied(..) => "Ok({})".into(),
+        })
     }
 
     /// The base decoder (or JSON reader) of the codec's type `id` where it
@@ -1608,8 +1721,8 @@ impl Gen<'_> {
         }
         let package = |i: &str| i.rsplit_once('#').map(|(p, _)| p.to_owned());
         let modules = self.imports.values().filter_map(|s| match s {
-            Source::Module { module, id, .. } => Some((module, id)),
-            Source::Time => None,
+            Source::Module { module: Some(module), id, .. } => Some((module, id)),
+            Source::Module { module: None, .. } | Source::Time => None,
         });
         let mut same_package = None;
         for (module, other) in modules {
@@ -1632,7 +1745,7 @@ impl Gen<'_> {
         }
     }
 
-    fn prelude(&mut self, name: &str, args: &[Ty], pos: usize, hint: &str) -> Result<R> {
+    fn prelude(&mut self, name: &str, args: &'a [Ty], pos: usize, hint: &str) -> Result<R> {
         let Some(&(_, params)) = schema::PRELUDE.iter().find(|(n, _)| *n == name) else {
             return self.fail(pos, Code::UnknownType, unknown_type(name));
         };
@@ -1669,13 +1782,10 @@ impl Gen<'_> {
                 self.uses_secret = true;
                 // It adds nothing to the name, except as the whole type of a
                 // definition, whose name that is: `type Key = Secret { … }` → `KeyValue`.
-                let a = match hint == self.defining {
-                    true => self.lower(&args[0], &format!("{hint}Value"))?,
-                    false => self.lower(&args[0], hint)?,
-                };
+                let a = self.lower(&args[0], &NAMING.argument(name, 0, hint, self.defining))?;
                 let (de, en) = (self.value(&a.de), self.encoder(&a.en));
                 let (from, to) = (self.json_value(&a.from_json), self.json_writer(&a.to_json));
-                let what = escape(&format!("Secret {}", args[0]));
+                let what = escape(&format!("Secret {}", self.written(&args[0])));
                 R::new(
                     &format!("Secret({})", a.ty),
                     F::Template(format!("Decode.secret({{x}}, \"{what}\", {de})")),
@@ -1691,7 +1801,7 @@ impl Gen<'_> {
             "Int8" | "Int16" | "Int32" | "Int64" => number(format!("I{}", &name[3..])),
             "UInt8" | "UInt16" | "UInt32" | "UInt64" => number(format!("U{}", &name[4..])),
             "Array" | "Map" | "Maybe" => {
-                let a = self.lower(&args[0], &format!("{hint}Item"))?;
+                let a = self.lower(&args[0], &NAMING.argument(name, 0, hint, self.defining))?;
                 let (de, en) = (self.value(&a.de), self.encoder(&a.en));
                 let (from, to) = (self.json_value(&a.from_json), self.json_writer(&a.to_json));
                 let (ty, helper) = match name {
@@ -1714,8 +1824,8 @@ impl Gen<'_> {
                 )
             }
             "Result" => {
-                let (e, a) =
-                    (self.lower(&args[0], &format!("{hint}Err"))?, self.lower(&args[1], &format!("{hint}Ok"))?);
+                let at = |i: usize| NAMING.argument(name, i, hint, "");
+                let (e, a) = (self.lower(&args[0], &at(0))?, self.lower(&args[1], &at(1))?);
                 let (ade, ede, aen, een) =
                     (self.value(&a.de), self.value(&e.de), self.encoder(&a.en), self.encoder(&e.en));
                 let (afrom, efrom) = (self.json_value(&a.from_json), self.json_value(&e.from_json));
@@ -1738,49 +1848,39 @@ impl Gen<'_> {
         })
     }
 
-    /// A record or variant written inline: a structural type, with helper functions.
-    fn inline(&mut self, ty: &Ty, hint: &str) -> Result<R> {
-        let s = snake(hint);
-        if !self.names.insert(hint.to_owned()) {
+    /// `ty` as the schema writes it, for messages (see [`graph::written`]).
+    fn written(&self, ty: &Ty) -> String {
+        graph::written(ty, &|name| match self.imports.get(name)? {
+            Source::Module { inline, .. } => inline.clone(),
+            Source::Time => None,
+        })
+    }
+
+    /// A record or variant written inline: a structural type with an alias
+    /// and functions named after its place, `name`, made after the definition.
+    fn inline(&mut self, ty: &'a Ty, name: &str) -> Result<R> {
+        if !self.names.insert(name.to_owned()) || !self.functions.insert(snake(name)) {
             return self.fail(
                 ty.pos(),
                 Code::DuplicateType,
-                format!("the inline type here would be called {hint}, which is taken; give it a name"),
+                format!("the inline type here would be called {name}, which is taken; give it a name"),
             );
         }
-        // The helpers are functions of their own: note which `nullable_<p>` they use.
-        let outer = std::mem::take(&mut self.nullables_used);
-        let made = match ty {
-            Ty::Record { closed, fields, .. } => self.record(hint, *closed, fields),
-            Ty::Variant { closed: false, cases, .. } if cases.is_empty() => {
-                let r = any_tag();
-                Ok((r.ty.clone(), Bodies::of(&r)))
-            }
-            Ty::Variant { closed, cases, .. } => self.variant(hint, *closed, cases),
-            _ => self.fail(ty.pos(), Code::SchemaSyntax, "expected a record or a variant here"),
-        };
-        let inner = std::mem::replace(&mut self.nullables_used, outer);
-        let (rty, body) = made?;
-        // In a generic type, the helpers take the decoders and encoders of the parameters they use.
+        // In a generic type, it takes the parameters it uses, and its
+        // functions their decoders and encoders.
         let used = params_in(ty);
-        let passed: Vec<String> =
-            self.params.iter().filter(|(h, _)| used.contains(h)).map(|(_, p)| p.clone()).collect();
-        let p = Params::new(passed.iter().map(|p| (p.clone(), true, inner.contains(p))));
-        let v = encoded_var(ty);
-        let json = if self.json { Json::Unchecked } else { Json::None };
-        self.helpers.push(functions("", "", &s, &rty, &body, &p, v, false, json));
+        let params: Vec<(String, String)> = self.params.iter().filter(|(h, _)| used.contains(h)).cloned().collect();
+        let passed: Vec<String> = params.iter().map(|(_, p)| p.clone()).collect();
+        self.inline.push_back(ToDefine { ty, name: name.to_owned(), within: self.defining, params });
+        let (s, roc) = (snake(name), self.roc_name(name));
         Ok(if passed.is_empty() {
-            R::named(
-                &rty,
-                &format!("decode_{s}"),
-                &format!("encode_{s}"),
-                &format!("from_json_{s}"),
-                &format!("to_json_{s}"),
-            )
+            let f = |what: &str| format!("{what}_{s}");
+            R::named(&roc, &f("decode"), &f("encode"), &f("from_json"), &f("to_json"))
         } else {
+            let p = Params::new(passed.iter().map(|p| (p.clone(), true, true)));
             let (from, to) = self.json_args(&passed);
             R::new(
-                &rty,
+                &format!("{roc}({})", passed.join(", ")),
                 F::Template(format!("decode_{s}({{x}}{})", p.de_args)),
                 F::Template(format!("encode_{s}({{x}}, {{e}}{})", p.en_args)),
                 F::Template(format!("from_json_{s}({{x}}{from})")),
@@ -1789,32 +1889,75 @@ impl Gen<'_> {
         })
     }
 
+    /// The alias and the functions of a type written inline.
+    fn define_inline(&mut self, inline: ToDefine<'a>) -> Result<String> {
+        let ToDefine { ty, name, within, params } = inline;
+        self.defining = within;
+        self.params = params;
+        self.nullables_used.clear();
+        let (rty, body) = match ty {
+            Ty::Record { closed, fields, .. } => self.record(&name, *closed, fields)?,
+            Ty::Variant { closed: false, cases, .. } if cases.is_empty() => {
+                let r = any_tag();
+                (r.ty.clone(), Bodies::of(&r))
+            }
+            Ty::Variant { closed, cases, .. } => self.variant(&name, *closed, cases)?,
+            _ => return self.fail(ty.pos(), Code::SchemaSyntax, "expected a record or a variant here"),
+        };
+        let used = std::mem::take(&mut self.nullables_used);
+        let params: Vec<String> = std::mem::take(&mut self.params).into_iter().map(|(_, p)| p).collect();
+        let p = Params::new(params.iter().map(|p| (p.clone(), true, used.contains(p))));
+        let roc = self.roc_name(&name);
+        let head = if params.is_empty() { roc } else { format!("{roc}({})", params.join(", ")) };
+        let doc = format!("\t## `{}`, inline in {}.\n", self.shown(&name), self.shown(within));
+        let json = if self.json { Json::Unchecked } else { Json::None };
+        let decl = format!("{head} : {rty}");
+        Ok(functions(&doc, &decl, &snake(&name), &head, &body, &p, encoded_var(ty), false, json))
+    }
+
+    /// The name in Roc of a type of this module, defined by name or written inline.
+    fn roc_name(&self, name: &str) -> String {
+        self.roc_names.get(name).cloned().unwrap_or_else(|| name.to_owned())
+    }
+
+    /// An error if `place` has more than [`MAX_PARTS`] fields or cases (`what`).
+    fn at_most(&self, n: usize, what: &str, place: &str) -> Result<()> {
+        match n > MAX_PARTS {
+            true => Err(Error::config(format!(
+                "the generated code would be too large: {place} has {n} {what}, \
+                 and haus-gen roc writes a type of at most {MAX_PARTS}"
+            ))),
+            false => Ok(()),
+        }
+    }
+
     /// The fields of the record `place` (`Reactions`, `tag Circle of Shape`), whose
     /// inline types are named after `owner`: two keys that become one Roc
     /// name are an error, before any code.
-    fn fields<'f>(
+    fn fields(
         &mut self,
         owner: &str,
         place: &str,
-        fields: &'f [Field],
-    ) -> Result<Vec<(String, &'static str, &'f Field, R)>> {
+        fields: &'a [Field],
+    ) -> Result<Vec<(String, &'static str, &'a Field, R)>> {
+        self.at_most(fields.len(), "fields", place)?;
         if let Some((pos, clash)) = crate::field_clash(fields, field_name, place, "Roc") {
             return self.fail(pos, Code::DuplicateField, clash);
         }
         fields
             .iter()
             .map(|f| {
-                let r = self.lower(&f.ty, &format!("{owner}{}", pascal(&f.key)))?;
+                let r = self.lower(&f.ty, &NAMING.field(&f.key, owner))?;
                 Ok((field_name(&f.key), if f.optional { "optional_field" } else { "field" }, f, r))
             })
             .collect()
     }
 
     /// A record: its type, and the bodies of its functions.
-    fn record(&mut self, owner: &str, closed: bool, fields: &[Field]) -> Result<(String, Bodies)> {
+    fn record(&mut self, owner: &str, closed: bool, fields: &'a [Field]) -> Result<(String, Bodies)> {
         let place = self.shown(owner).to_owned();
         let fs = self.fields(owner, &place, fields)?;
-        let parts = self.record_parts(&fs, "v");
+        let parts = self.record_parts(&fs, "fs", "v");
         let check =
             |m: &str| if closed { format!("\t\t{m}.closed(fs, [{}])?\n", quoted(fields)) } else { String::new() };
         let fs_name = if fields.is_empty() && !closed { "_fs" } else { "fs" };
@@ -1834,11 +1977,12 @@ impl Gen<'_> {
     }
 
     /// A record's type, its `{ … }` built from `fs` (a list of fields of a
-    /// haus record or a JSON object), and the fields of the record `var`
-    /// encoded and written as JSON inside it, each after the one before:
+    /// haus record, or `members`, those of a JSON object), and the fields of
+    /// the record `var` encoded and written as JSON inside it, each after the
+    /// one before:
     /// `[("id", Encode.required(v.id, Encode.int)), ("n", Present(|e1| …)), …]`, for
     /// `Encode.record(e, …)` and `ToJson.object(e, …)`.
-    fn record_parts(&mut self, fs: &[(String, &'static str, &Field, R)], var: &str) -> RecordParts {
+    fn record_parts(&mut self, fs: &[(String, &'static str, &Field, R)], members: &str, var: &str) -> RecordParts {
         let ty = fs
             .iter()
             .map(|(n, _, f, r)| {
@@ -1859,7 +2003,7 @@ impl Gen<'_> {
             .iter()
             .map(|(n, how, f, r)| {
                 let from = self.json_value(&r.from_json);
-                format!("{n}: FromJson.{how}(fs, \"{}\", {from})?", escape(&f.key))
+                format!("{n}: FromJson.{how}({members}, \"{}\", {from})?", escape(&f.key))
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -1898,15 +2042,25 @@ impl Gen<'_> {
 
     /// Whether `ty`, a case's one argument, is a record type (see [`graph::record_case`]).
     fn record_case(&self, ty: &Ty) -> Option<Option<String>> {
-        let imported = |name: &str| match self.imports.get(name)? {
-            Source::Time => Some(graph::Shape::Other),
-            Source::Module { template, .. } => Some(graph::shape(self.schema, *template)),
-        };
-        graph::record_case(ty, &self.defs, &imported)
+        graph::record_case(ty, |name| match (self.own.get(self.shown(name)), self.imports.get(name)) {
+            (Some(own), _) => Some(own.shape.clone()),
+            (_, Some(Source::Module { shape, .. })) => Some(shape.clone()),
+            _ => None,
+        })
+    }
+
+    /// Whether a value of the type `ty` can have a secret in it, or be one
+    /// (see [`graph::can_hold_secret`]).
+    fn can_hold_secret(&self, ty: &Ty) -> bool {
+        graph::can_hold_secret(ty, &|name| match (self.own.get(self.shown(name)), self.imports.get(name)) {
+            (Some(own), _) => own.secret,
+            (_, Some(Source::Module { secret, .. })) => *secret,
+            _ => false,
+        })
     }
 
     /// A variant: its tag union, and the bodies of its functions.
-    fn variant(&mut self, owner: &str, closed: bool, cases: &[Case]) -> Result<(String, Bodies)> {
+    fn variant(&mut self, owner: &str, closed: bool, cases: &'a [Case]) -> Result<(String, Bodies)> {
         if let Some(case) = cases.iter().find(|c| !closed && c.tag == "Unknown") {
             return self.fail(
                 case.pos,
@@ -1914,6 +2068,7 @@ impl Gen<'_> {
                 "an open variant can't have a tag Unknown in Roc (unknown tags decode to Unknown); close it",
             );
         }
+        self.at_most(cases.len(), "cases", self.shown(owner))?;
         // A closed variant whose tags have no payload is a string in JSON (spec §16.3).
         let names_only = closed && cases.iter().all(|c| c.payload.is_empty());
         let (mut tags, mut de, mut en, mut arity, mut from, mut to) = (vec![], vec![], vec![], vec![], vec![], vec![]);
@@ -1921,7 +2076,8 @@ impl Gen<'_> {
         let mut reads_members = !closed;
         for case in cases {
             let tag = &case.tag;
-            let hint = format!("{owner}{tag}");
+            let n = case.payload.len();
+            let hint = NAMING.payload(tag, 0, 1, owner);
             match case.payload.as_slice() {
                 [] => {
                     tags.push(tag.clone());
@@ -1939,10 +2095,10 @@ impl Gen<'_> {
                         to.push(format!("{tag} => ToJson.tag(\"{tag}\", e)"));
                     }
                 }
-                [Ty::Record { closed: rc, fields, .. }] => {
+                [Ty::Record { closed: rc, fields, .. }] if fields.len() <= graph::WIDE => {
                     let place = format!("tag {tag} of {}", self.shown(owner));
                     let fs = self.fields(&hint, &place, fields)?;
-                    let parts = self.record_parts(&fs, "r");
+                    let parts = self.record_parts(&fs, "ms", "r");
                     let check =
                         if *rc { format!("Decode.closed(fs, [{}])?\n\t\t\t", quoted(fields)) } else { String::new() };
                     tags.push(format!("{tag}({})", parts.ty));
@@ -1971,8 +2127,7 @@ impl Gen<'_> {
                             String::new()
                         };
                         reads_members |= *rc || !fields.is_empty();
-                        let read = parts.read.replace("(fs, ", "(ms, ");
-                        from.push(format!("\"{tag}\" => {{\n{check}\t\t\tOk({tag}({read}))\n\t\t}}"));
+                        from.push(format!("\"{tag}\" => {{\n{check}\t\t\tOk({tag}({}))\n\t\t}}", parts.read));
                         to.push(format!("{tag}({r}) => ToJson.tagged_object(\"{tag}\", e, {})", parts.written));
                     }
                 }
@@ -1983,10 +2138,12 @@ impl Gen<'_> {
                     let r = self.lower(one, &hint)?;
                     tags.push(format!("{tag}({})", r.ty));
                     let f = self.value(&r.de);
-                    de.push(format!("Tag(\"{tag}\", [p]) => Ok({tag}(Decode.record_arg(\"{tag}\", p, {f})?))"));
+                    de.push(format!(
+                        "Tag(\"{tag}\", [p]) => Decode.record_arg(\"{tag}\", p, {f}).map_ok(|r| {tag}(r))"
+                    ));
                     let inner = self.fresh_encoder();
                     en.push(format!(
-                        "{tag}(a0) => Encode.tagged(\"{tag}\", e, |{inner}| {})",
+                        "{tag}(a0) => Encode.record_case(\"{tag}\", e, |{inner}| {})",
                         r.en.apply_at("a0", &inner)
                     ));
                     arity.push(format!("Tag(\"{tag}\", _) => Decode.arity(\"{tag}\", 1)"));
@@ -2012,11 +2169,8 @@ impl Gen<'_> {
                     let rs = items
                         .iter()
                         .enumerate()
-                        .map(|(i, t)| {
-                            self.lower(t, &if items.len() == 1 { hint.clone() } else { format!("{hint}{i}") })
-                        })
+                        .map(|(i, t)| self.lower(t, &NAMING.payload(tag, i, n, owner)))
                         .collect::<Result<Vec<_>>>()?;
-                    let n = rs.len();
                     let vars: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
                     tags.push(format!("{tag}({})", rs.iter().map(|r| r.ty.clone()).collect::<Vec<_>>().join(", ")));
                     let values = rs
@@ -2077,37 +2231,63 @@ impl Gen<'_> {
                 }
             }
         }
-        let names = cases.iter().map(|c| format!("\"{}\"", c.tag)).collect::<Vec<_>>().join(", ");
-        if closed {
-            de.extend(arity);
-            de.push(format!("Tag(tag, _) => Decode.unknown_tag(tag, [{names}])"));
-            // `tag` is bound already, by `FromJson.tag_name` or `FromJson.variant`.
-            from.push(format!("_ => Decode.unknown_tag(tag, [{names}])"));
+        de.extend(arity);
+        // A message names a few of the tags.
+        let named = cases.iter().take(SHOWN_TAGS).map(|c| format!("\"{}\"", c.tag)).collect::<Vec<_>>().join(", ");
+        // `tag` is bound in the JSON reader, by `FromJson.tag_name` or `FromJson.variant`.
+        let (other, other_json) = if closed {
+            let unknown = format!("Decode.unknown_tag(tag, [{named}])");
+            (unknown.clone(), unknown)
         } else {
             tags.push("Unknown(Str, List(Value))".into());
-            de.extend(arity);
-            de.push("Tag(tag, args) => Ok(Unknown(tag, args))".into());
             en.push("Unknown(tag, args) => Encode.unknown(tag, args, e)".into());
-            from.push("_ => Ok(Unknown(tag, FromJson.unknown(tag, ms)?))".into());
             to.push("Unknown(tag, args) => ToJson.unknown(tag, args, e)".into());
-        }
+            ("Ok(Unknown(tag, args))".into(), "Ok(Unknown(tag, FromJson.unknown(tag, ms)?))".into())
+        };
         let shown = escape(self.shown(owner));
-        de.push(format!("_ => Decode.expected(\"a variant ({shown})\", v)"));
         let arms = |arms: &[String], indent: &str| arms.iter().map(|a| format!("{indent}{a}\n")).collect::<String>();
-        let from_json = if names_only {
-            format!(
-                "{{\n\t\ttag = FromJson.tag_name(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                shown,
-                arms(&from, "\t\t\t")
-            )
+        let expected = format!("_ => Decode.expected(\"a variant ({shown})\", v)");
+        let (de, found) = if cases.len() <= COMPARED_CASES {
+            let args = if closed { "_" } else { "args" };
+            de.push(format!("Tag(tag, {args}) => {other}"));
+            de.push(expected);
+            (format!("match v.view() {{\n{}\t}}", arms(&de, "\t\t")), "tag".to_owned())
+        } else {
+            // Many cases: the tag's place among them, found by halves (spec §9.8), says which it is.
+            let mut sorted: Vec<&str> = cases.iter().map(|c| c.tag.as_str()).collect();
+            sorted.sort_unstable();
+            let place = |arm: &str, before: &str, after: &str| {
+                let at = |tag: &str| sorted.binary_search(&tag).ok();
+                let (tag, rest) = arm.strip_prefix(before)?.split_once('"')?;
+                Some(format!("Ok({}){}", at(tag)?, rest.strip_prefix(after)?))
+            };
+            let mut by_place: Vec<String> =
+                de.iter().filter_map(|a| place(a, "Tag(\"", "")).map(|a| format!("({a}")).collect();
+            by_place.push(format!("_ => {other}"));
+            from = from.iter().filter_map(|a| place(a, "\"", "")).collect();
+            let list = sorted.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(", ");
+            let found = format!("Decode.case_of(tag, [{list}])");
+            let code = format!(
+                "match v.view() {{\n\t\tTag(tag, args) => match ({found}, args) {{\n{}\t\t}}\n\t\t{expected}\n\t}}",
+                arms(&by_place, "\t\t\t")
+            );
+            (code, found)
+        };
+        from.push(format!("_ => {other_json}"));
+        let read = if names_only {
+            format!("tag = FromJson.tag_name(j, \"{shown}\")?")
         } else {
             let ms = if reads_members { "ms" } else { "_ms" };
-            format!(
-                "{{\n\t\t(tag, {ms}) = FromJson.variant(j, \"{}\")?\n\t\tmatch tag {{\n{}\t\t}}\n\t}}",
-                shown,
-                arms(&from, "\t\t\t")
-            )
+            format!("(tag, {ms}) = FromJson.variant(j, \"{shown}\")?")
         };
+        let from = format!("match {found} {{\n{}\t\t}}", arms(&from, "\t\t\t"));
+        // The value found may be a secret written without its case: then its tag isn't shown.
+        let secret = cases.iter().flat_map(|c| &c.payload).any(|t| self.can_hold_secret(t));
+        let around = |decoded: String| match secret {
+            true => format!("Decode.around_secret({decoded}, \"{shown}\")"),
+            false => decoded,
+        };
+        let (de, from_json) = (around(de), format!("{{\n\t\t{read}\n\t\t{}\n\t}}", around(from)));
         // A closed variant with no tags (`closed < ...E >`, E empty) has no values: decoding
         // any tag is `unknown-tag` (above). Nothing can call its encoders with a value, and Roc
         // has no empty `match`: they fail without looking at their arguments.
@@ -2120,13 +2300,7 @@ impl Gen<'_> {
         };
         Ok((
             format!("[{}]", tags.join(", ")),
-            Bodies {
-                de: format!("match v.view() {{\n{}\t}}", arms(&de, "\t\t")),
-                en: writes(&en),
-                from_json,
-                to_json: writes(&to),
-                no_value,
-            },
+            Bodies { de, en: writes(&en), from_json, to_json: writes(&to), no_value },
         ))
     }
 }
@@ -2264,14 +2438,14 @@ fn shape_functions(s: &str, head: &str, body: &Bodies, json: bool) -> String {
 }
 
 /// The bodies of the functions of a type with a rule (spec/rules.md §9):
-/// its shape, then its rule (`check`), on the value its shape decoded.
-fn ruled_bodies(s: &str, id: &str, check: &str) -> Bodies {
+/// its shape, then its rule, on the value its shape decoded.
+fn ruled_bodies(s: &str, id: &str, Ruled { check, levels, .. }: &Ruled) -> Bodies {
     let id = escape(id);
     Bodies {
-        de: format!("Decode.ruled(read_shape_{s}(v)?, \"{id}\", {check}, encode_shape_{s})"),
-        en: format!("Encode.ruled(encode_shape_{s}(v, e), \"{id}\", {check})"),
-        from_json: format!("Decode.ruled(read_json_shape_{s}(j)?, \"{id}\", {check}, encode_shape_{s})"),
-        to_json: format!("{{\n\t\t_ = encode_{s}(v, e)?\n\t\tto_json_shape_{s}(v, e)\n\t}}"),
+        de: format!("Decode.ruled(read_shape_{s}(v)?, \"{id}\", {check}, {levels}, encode_shape_{s})"),
+        en: format!("Encode.ruled(e, encode_shape_{s}(v, e), \"{id}\", {check})"),
+        from_json: format!("Decode.ruled(read_json_shape_{s}(j)?, \"{id}\", {check}, {levels}, encode_shape_{s})"),
+        to_json: format!("ToJson.ruled(to_json_shape_{s}(v, e), v, \"{id}\", {check}, {levels}, encode_shape_{s})"),
         no_value: false,
     }
 }
@@ -2279,8 +2453,8 @@ fn ruled_bodies(s: &str, id: &str, check: &str) -> Bodies {
 /// `rule_<s>`, the check of the type `id`'s rule, at `index` in the module's `rules`.
 fn rule_function(s: &str, id: &str, index: u32) -> String {
     format!(
-        "\n\t## The rule of `{id}` (spec/rules.md), on the value its shape decoded: `Ok({{}})`, or the message of the first failure.\n\
-         \trule_{s} : Value -> Try({{}}, Str)\n\trule_{s} = |v| Rules.check(rules, {index}, v)\n"
+        "\n\t## The rule of `{id}` (spec/rules.md), on the value its shape decoded: `Ok({{}})`, or the first failure.\n\
+         \trule_{s} : Value -> Try({{}}, Rules.Failure)\n\trule_{s} = |v| Rules.check(rules, {index}, v)\n"
     )
 }
 
@@ -2363,37 +2537,32 @@ fn walk(ty: &Ty, f: &mut impl FnMut(&Ty)) {
     }
 }
 
-/// Whether a definition refers to itself, directly or through other definitions.
-fn refers_to_itself(def: &TypeDef, defs: &HashMap<&str, &TypeDef>) -> bool {
-    let names = |ty: &Ty| {
-        let mut out = Vec::new();
-        walk(ty, &mut |t| {
-            if let Ty::Name { name, .. } = t
-                && defs.contains_key(name.as_str())
-            {
-                out.push(name.clone());
-            }
+/// The definitions that refer to themselves, directly or through others.
+fn recursive<'a>(defs: &HashMap<&'a str, &'a TypeDef>, imports: &HashMap<String, Source>) -> HashSet<&'a str> {
+    let leads = |def: &'a TypeDef| {
+        let mut out = vec![];
+        walk(&def.ty, &mut |t| {
+            let Ty::Name { name, .. } = t else { return };
+            // A type written inline refers to what the type it is in does.
+            let name = match imports.get(name) {
+                Some(Source::Module { within: Some(within), .. }) => within,
+                Some(_) => return,
+                None => name,
+            };
+            out.extend(defs.get(name.as_str()).map(|d| d.name.as_str()));
         });
         out
     };
-    let (mut seen, mut todo) = (HashSet::new(), names(&def.ty));
-    while let Some(name) = todo.pop() {
-        if name == def.name {
-            return true;
-        }
-        if seen.insert(name.clone()) {
-            todo.extend(names(&defs[name.as_str()].ty));
-        }
-    }
-    false
+    graph::groups(defs, leads).1
 }
 
 /// Text from a schema (a doc comment, a key, a deprecation's reason) for one
 /// `##` line of a module: its control characters (a CR, which would end the
-/// line in Roc and break the module), U+2028 and U+2029 escaped as `\u{…}`.
+/// line in Roc and break the module), the bidi controls, U+2028 and U+2029
+/// escaped as `\u{…}`.
 fn doc_text(line: &str) -> String {
     line.chars().fold(String::with_capacity(line.len()), |mut out, c| {
-        match (c.is_control() && c != '\t') || matches!(c, '\u{2028}' | '\u{2029}') {
+        match (c.is_control() && c != '\t') || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}') {
             true => {
                 let _ = write!(out, "\\u{{{:X}}}", c as u32);
             }
@@ -2465,41 +2634,6 @@ const BUILTIN_TYPES: &[&str] = &[
     "Num",
 ];
 
-/// Whether the JSON of a resolved type (of another module) can be `null`,
-/// with its parameters' in `env`: as [`Gen::nullable_of`] decides for the
-/// module that has the type, from its schema. A `Maybe` that reaches
-/// itself through `Maybe`, `Secret` and names uses the tagged form.
-fn nullable_resolved(
-    schema: &Schema,
-    ty: &Type,
-    env: &HashMap<String, Nullable>,
-    seen: &mut HashSet<InstanceId>,
-) -> Nullable {
-    match ty {
-        Type::Param(p) => env.get(p).cloned().unwrap_or(Nullable::Never),
-        Type::Secret(inner) => nullable_resolved(schema, inner, env, seen),
-        Type::Maybe(inner) if !reaches(schema, inner, ty, &mut HashSet::new()) => {
-            nullable_resolved(schema, inner, env, seen).not()
-        }
-        Type::Ref(id) if seen.insert(*id) => {
-            let n = nullable_resolved(schema, &schema.instance(*id).body, env, seen);
-            seen.remove(id);
-            n
-        }
-        _ => Nullable::Never,
-    }
-}
-
-/// Whether `ty` reaches the `Maybe` `target` through `Maybe`, `Secret` and names.
-fn reaches(schema: &Schema, ty: &Type, target: &Type, seen: &mut HashSet<InstanceId>) -> bool {
-    match ty {
-        Type::Maybe(inner) => std::ptr::eq(ty, target) || reaches(schema, inner, target, seen),
-        Type::Secret(inner) => reaches(schema, inner, target, seen),
-        Type::Ref(id) => seen.insert(*id) && reaches(schema, &schema.instance(*id).body, target, seen),
-        _ => false,
-    }
-}
-
 /// `< >`: any tag.
 fn any_tag() -> R {
     R::prelude("[Bare(Str), Other(Str, List(Value))]", "any_tag")
@@ -2510,9 +2644,12 @@ fn quoted(fields: &[Field]) -> String {
 }
 
 /// `s` inside a Roc string literal: `\`, `"` and `$` escaped, and control
-/// characters (a key may hold any, spec §4) as `\n`, `\r`, `\t` or `\u(…)`.
+/// characters (a key may hold any, spec §4) as `\n`, `\r`, `\t` or `\u(…)`,
+/// so are those that end a line or change the direction of text elsewhere:
+/// the module reads as it is. `{x}` and `{e}`, which stand for arguments in
+/// an [`F::Template`], have their brace escaped.
 fn escape(s: &str) -> String {
-    s.chars().fold(String::new(), |mut out, c| {
+    let escaped = s.chars().fold(String::new(), |mut out, c| {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
@@ -2520,13 +2657,14 @@ fn escape(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
+            c if c.is_control() || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}') => {
                 let _ = write!(out, "\\u({:X})", u32::from(c));
             }
             c => out.push(c),
         }
         out
-    })
+    });
+    escaped.replace("{x}", "\\u(7B)x}").replace("{e}", "\\u(7B)e}")
 }
 
 /// `deliverTo` → `DeliverTo`, `money` → `Money`.
@@ -2557,8 +2695,43 @@ fn snake(s: &str) -> String {
 
 /// Words a Roc field can't be called.
 const KEYWORDS: &[&str] = &[
-    "if", "else", "match", "when", "is", "as", "import", "expect", "dbg", "crash", "return", "var", "for", "while",
-    "and", "or", "has", "where", "module", "package", "app", "platform", "exposing", "break", "continue",
+    "and",
+    "app",
+    "as",
+    "break",
+    "continue",
+    "crash",
+    "dbg",
+    "else",
+    "expect",
+    "exposes",
+    "exposing",
+    "for",
+    "generates",
+    "has",
+    "hosted",
+    "if",
+    "implements",
+    "import",
+    "imports",
+    "in",
+    "interface",
+    "is",
+    "match",
+    "module",
+    "or",
+    "package",
+    "packages",
+    "platform",
+    "provides",
+    "requires",
+    "return",
+    "targets",
+    "var",
+    "when",
+    "where",
+    "while",
+    "with",
 ];
 
 /// A field name in Roc: `deliverTo` → `deliver_to`, `type` → `type`, `if` → `if_`.
@@ -2573,7 +2746,7 @@ fn field_name(key: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Code, generate, std_module};
+    use super::{Code, generate, generate_with_json, std_module};
     use crate::packages::Packages;
 
     fn roc(schema: &str) -> String {
@@ -2684,21 +2857,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn every_line_of_a_deprecation_is_a_doc_comment() {
-        let code = roc("type A = { @deprecated(\"use email\\nremoved in 2.0\") mail?: String }");
-        assert!(code.contains("\t##\n\t## Deprecated field `mail`: use email\n\t## removed in 2.0\n\tA : {"), "{code}");
-        let block = roc("@deprecated(\"\"\"\n  use B\n\n  removed in 2.0\n  \"\"\")\ntype A = Int");
-        assert!(block.contains("\t## Deprecated: use B\n\t##\n\t## removed in 2.0\n\tA : Int"), "{block}");
-    }
-
-    /// A CR (or another control character) in a quoted key or a reason
-    /// would end a `##` line and break the module: it is escaped (R2-11).
+    /// A CR (or another control character) in a quoted key would end a `##`
+    /// line and break the module: it is escaped.
     #[test]
     fn control_characters_in_doc_lines_are_escaped() {
-        let code = roc("type A = { @deprecated(\"use b\\rnow\") \"x\\ry\"?: String }");
-        assert!(code.contains("\t## Deprecated field `x\\u{D}y`: use b\\u{D}now\n"), "{code}");
+        let code = roc("type A = { @deprecated(\"use b\") \"x\\ry\"?: String }");
+        assert!(code.contains("\t## Deprecated field `x\\u{D}y`: use b\n"), "{code}");
         assert!(!code.contains('\r'), "{code}");
+        let code = roc("type A = { @deprecated(\"use b\") \"x\\u{202E}y\"?: String }");
+        assert!(code.contains("\t## Deprecated field `x\\u{202E}y`: use b\n"), "{code}");
+        assert!(!code.contains('\u{202E}'), "{code}");
+    }
+
+    /// A key that reads like a part of the generator's own templates is
+    /// itself in the code, also where a record case reads its JSON.
+    #[test]
+    fn keys_like_the_generators_templates_are_kept() {
+        let schema = "type A = { s: Secret { \"{x}{e}\": Int32 } }\ntype B = closed < T { \"a(fs, b\": Int32 } >";
+        let code = generate_with_json(schema, "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("Decode.field(fs, \"\\u(7B)x}\\u(7B)e}\", Decode.i32)"), "{code}");
+        assert!(!code.contains("{x}") && !code.contains("{e}"), "{code}");
+        assert!(code.contains("FromJson.field(ms, \"a(fs, b\", FromJson.i32)"), "{code}");
     }
 
     #[test]
@@ -2804,16 +2983,16 @@ mod tests {
     fn a_type_with_a_rule_checks_it_with_the_rule_engine() {
         let code = roc(&format!("{RULED}type Count = Pos\ntype Rules = {{ c: Count }}"));
         assert!(code.contains("import haus.Rules\n"), "{code}");
-        assert!(code.contains("rules = match Rules.load_hex(\"01"), "{code}");
+        assert!(code.contains("rules = match Rules.load_hex(\"03"), "{code}");
         assert!(code.contains("rule_pos = |v| Rules.check(rules, 0, v)"), "{code}");
         assert!(
             code.contains(
-                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"./m#Pos\", rule_pos, encode_shape_pos)"
+                "read_value_pos = |v| Decode.ruled(read_shape_pos(v)?, \"./m#Pos\", rule_pos, 1, encode_shape_pos)"
             ),
             "{code}"
         );
         assert!(
-            code.contains("encode_pos = |v, e| Encode.ruled(encode_shape_pos(v, e), \"./m#Pos\", rule_pos)"),
+            code.contains("encode_pos = |v, e| Encode.ruled(e, encode_shape_pos(v, e), \"./m#Pos\", rule_pos)"),
             "{code}"
         );
         // A type that names it has its rule through it; a type named like the module Rules gets a `_`.
@@ -2853,7 +3032,7 @@ mod tests {
         assert!(uuid.contains("from_json_uuid"), "with JSON: {uuid}");
         assert!(
             uuid.contains("Ok(Uuid(FromJson.str(j)?))")
-                && uuid.contains("ToJson.str(a0, { ..Encode.payload(e)?, steps: Encode.step(e)? })")
+                && uuid.contains("ToJson.untagged(\"Uuid\", e, |e1| ToJson.str(a0, e1))")
                 && !uuid.contains("FromJson.variant")
                 && !uuid.contains("ToJson.tagged"),
             "std/uuid#Uuid uses bare JSON string: {uuid}"
@@ -2875,6 +3054,99 @@ mod tests {
             format!("type T = closed < T String >\n  by \"test\"\n  where T(s): {cond}\n  ok T(\"a\")\n  bad T(\"b\")")
         };
         assert_eq!(code(&rule("s is \"a\" | \"a\"")).as_deref(), Some("rule-invalid"));
-        assert_eq!(code(&rule("s is \"a\"*256")).as_deref(), Some("rule-too-large"));
+        let sums = |n: usize| (0..n).map(|i| format!("len(s) != {i}")).collect::<Vec<_>>().join(" and ");
+        // 48 comparisons, 47 `and`s and one `len`.
+        generate(&rule(&sums(48)), "M", "m", &[], &Packages::none()).unwrap();
+        assert_eq!(code(&rule(&sums(49))).as_deref(), Some("rule-too-large"));
+    }
+
+    #[test]
+    fn every_rule_that_loads_is_carried() {
+        // `len` of an array, and f20(n), which is f19(n) + f19(n) and so on: 41
+        // operations, each there once.
+        let functions: String =
+            (1..=20).map(|i| format!("fn f{i}(n) = f{}(n) mod 2 + f{}(n) mod 2\n", i - 1, i - 1)).collect();
+        let code = roc(&format!(
+            "fn f0(n) = n\n{functions}type T = closed < T (Array Int) Int32 >\n  by \"t\"\n  \
+             where T(xs, n): len(xs) < 2, f20(n) == 0\n  ok T([], 0)\n  bad T([], 1)"
+        ));
+        let rules = code.split("Rules.load_hex(\"").nth(1).and_then(|c| c.split('"').next()).unwrap();
+        assert!(rules.len() < 1000, "{rules}");
+    }
+
+    #[test]
+    fn a_rule_says_how_many_levels_it_reads() {
+        let code =
+            roc("type A = closed < A String >\n  by \"t\"\n  where A(s): s != \"\"\n  ok A(\"a\")\n  bad A(\"\")\n\
+             type B = closed < B Int32 A | C >\n  by \"t\"\n  where B(n, A(s)): n > len(s)\n  \
+             ok B(2, A(\"a\"))\n  bad B(1, A(\"a\"))");
+        assert!(code.contains("\"./m#A\", rule_a, 1, encode_shape_a)"), "{code}");
+        assert!(code.contains("\"./m#B\", rule_b, 2, encode_shape_b)"), "{code}");
+    }
+
+    /// `type A1 = A0`, `type A2 = A1` and so on: a value goes to the function of `A0` at once.
+    #[test]
+    fn a_name_of_a_type_uses_its_functions() {
+        let names: String = (1..=50).map(|i| format!("type A{i} = A{}\n", i - 1)).collect();
+        let code = roc(&format!("type A0 = {{ x: Int32 }}\n{names}type R = {{ a: A50 }}"));
+        assert!(code.contains("a: Decode.field(fs, \"a\", read_value_a0)?"), "{code}");
+        assert!(code.contains("read_value_a50 = |v| read_value_a0(v)"), "{code}");
+        assert!(code.contains("R : { a : A50 }"), "{code}");
+        // A generic one, with its parameters in their order.
+        let code = roc("type Box a = { x: a }\ntype Same a = Box a\ntype Pair a b = { x: a, y: b }\n\
+             type Swapped a b = Pair b a\ntype R = { s: Same Int32, p: Swapped Int32 String }");
+        assert!(code.contains("Decode.field(fs, \"s\", |x3| decode_box(x3, Decode.i32))"), "{code}");
+        assert!(code.contains("decode_swapped(x"), "{code}");
+        // A codec for the type a name stands for is run by the name's own functions.
+        let codecs = [("./m#A0".to_owned(), "Codec".to_owned())];
+        let schema = "type A0 = { x: Int32 }\ntype A1 = A0\ntype R = { a: A1 }";
+        let code = generate(schema, "M", "./m", &codecs, &Packages::none()).unwrap();
+        assert!(code.contains("\"a\", read_value_a1)"), "{code}");
+    }
+
+    #[test]
+    fn a_tag_among_many_is_found_by_halves() {
+        let schema = |n: usize| {
+            let cases: Vec<String> = (0..n).map(|i| format!("T{i} Int32")).collect();
+            format!("type V = closed < {} >", cases.join(" | "))
+        };
+        let code = generate_with_json(&schema(16), "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("Tag(\"T3\", [a0]) =>") && !code.contains("case_of"), "{code}");
+        let code = generate_with_json(&schema(17), "M", "./m", &[], &Packages::none()).unwrap();
+        // In the order of the tags: T0, T1, T10, …, T16, T2, T3.
+        assert!(code.contains("Tag(tag, args) => match (Decode.case_of(tag, [\"T0\", \"T1\", \"T10\","), "{code}");
+        assert!(code.contains("(Ok(9), [a0]) => Ok(T2(") && code.contains("(Ok(9), _) => Decode.arity(\"T2\", 1)"));
+        assert!(code.contains("Ok(9) => match FromJson.args(ms, 1)?"), "{code}");
+        // A message names a few tags, so the code has no more.
+        assert!(!code.contains("unknown_tag(tag, [\"T0\", \"T1\", \"T2\", \"T3\", \"T4\", \"T5\", \"T6\", \"T7\", \"T8\", \"T9\", \"T10\", \"T11\""));
+    }
+
+    #[test]
+    fn a_type_of_too_many_parts_is_refused_as_too_large() {
+        let fields =
+            |n: usize| format!("type R = {{ {} }}", (0..n).map(|i| format!("f{i}?: Int32, ")).collect::<String>());
+        roc(&fields(1000));
+        let e = generate(&fields(1001), "M", "./m", &[], &Packages::none()).unwrap_err();
+        assert_eq!(e.code(), None);
+        assert!(e.to_string().contains("the generated code would be too large: R has 1001 fields"), "{e}");
+    }
+
+    /// What a decoder says of a value around a secret names no part of it.
+    #[test]
+    fn a_variant_around_a_secret_hides_what_it_finds() {
+        let schema = "type K = < Key (Secret String) | NoKey >\ntype L = closed < A Int32 >";
+        let code = generate_with_json(schema, "M", "./m", &[], &Packages::none()).unwrap();
+        assert!(code.contains("read_value_k = |v| Decode.around_secret(match v.view()"), "{code}");
+        assert_eq!(code.matches("\"K\")\n").count(), 2, "{code}");
+        assert_eq!(code.matches("around_secret").count(), 2, "{code}");
+    }
+
+    /// Roc compiles rule-language-test/hostile.schema.haus too.
+    #[test]
+    fn names_and_texts_are_data_in_the_code() {
+        let code = roc("type R = { \"a\\\"b\\\\${c}\\n\\u{202E}\\u{2028}\": Int32, targets: Int32 }");
+        assert!(code.contains(r#""a\"b\\\${c}\n\u(202E)\u(2028)""#), "{code}");
+        assert!(code.contains("targets_ : I32"), "{code}");
+        assert!(!code.contains('\u{202E}') && !code.contains('\u{2028}'), "{code}");
     }
 }

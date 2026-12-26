@@ -1,0 +1,127 @@
+# The parts with unsafe or C code under sanitizers, every night: the Zig
+# library through its C ABI, Rust's unsafe code (rust/haus-schema/src/files.rs:
+# directories and files opened by handle), and Python's native core. Slow, so
+# not on pull requests, except on one that changes this file.
+#
+# What each can find:
+#   - AddressSanitizer in Rust: every access of the instrumented code, in bounds
+#     and to memory that is alive. Rust has no undefined-behaviour sanitizer;
+#     its debug builds, as here, check overflows and the preconditions of
+#     unchecked operations.
+#   - Zig has no AddressSanitizer. The C callers are instrumented, and the
+#     library allocates with malloc (-Dmalloc): that finds leaks, double and
+#     wrong frees, and a caller's use of freed memory. Valgrind also watches
+#     every access inside the library. Undefined behaviour in Zig code is what
+#     ReleaseSafe checks for, on every pull request (ci.yml).
+name: Sanitizers
+
+on:
+  schedule:
+    - cron: "7 4 * * *"
+  pull_request:
+    paths: [.github/workflows/sanitizers.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  zig:
+    name: Zig's C ABI (${{ matrix.tool }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tool: address and undefined, cflags: "-fsanitize=address,undefined -fno-sanitize-recover=all", run: "" }
+          - { tool: Valgrind, cflags: "", run: "valgrind --quiet --error-exitcode=1 --leak-check=full" }
+    defaults:
+      run:
+        working-directory: zig
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          # A run that is cancelled saves its half-written cache, and the next one fails on it.
+          use-cache: false
+      - if: matrix.tool == 'Valgrind'
+        run: sudo apt-get update && sudo apt-get install --yes valgrind
+      - name: Build libhaus with malloc
+        run: zig build install -Doptimize=ReleaseSafe -Dcpu=baseline -Dmalloc
+      # The C ABI's test calls every function, with every status and the error paths.
+      - name: The C ABI's test
+        run: |
+          clang -std=c11 -g ${{ matrix.cflags }} test/c_api_test.c -Izig-out/include zig-out/lib/libhaus.a -lm -o c-api-test
+          ${{ matrix.run }} ./c-api-test ../extensions ../examples test
+      - name: The C example
+        run: |
+          clang -std=c11 -g ${{ matrix.cflags }} examples/c/quickstart.c -Izig-out/include zig-out/lib/libhaus.a -o quickstart-c
+          ${{ matrix.run }} ./quickstart-c ../examples > quickstart.out
+          diff quickstart.out examples/quickstart.out
+
+  rust:
+    name: Rust's schema files (address)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUSTFLAGS: "-Zsanitizer=address"
+      # Instrumented code takes several times the stack.
+      RUST_MIN_STACK: "67108864"
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      # The sanitizers are in nightly Rust only.
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+      # With --target, build scripts and macros aren't instrumented (they couldn't run). Without the
+      # documentation's examples: rustdoc takes flags of its own, and they use nothing the tests don't.
+      - name: Test
+        working-directory: rust
+        run: cargo +nightly test --locked --target x86_64-unknown-linux-gnu -p haus-fmt-schema --lib --tests
+
+  python-native:
+    name: Python's native core (address)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly
+      # A debug build, for its checks of overflows and unchecked operations.
+      - name: Build the native core
+        working-directory: python
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+          RUSTFLAGS: "-Zsanitizer=address"
+        run: uv run --group native maturin develop --locked --uv --target x86_64-unknown-linux-gnu
+      # Python itself isn't instrumented, so the sanitizer's runtime (clang's: Rust's nightly has none to
+      # preload) is loaded before it, and Python's objects go through malloc, which it watches. Python leaks
+      # at exit by design: no leak check. Without pytest's faulthandler, which would take the crash signals
+      # from the sanitizer and its report. Not the small-stack tests (512 KiB): the frames of an instrumented,
+      # unoptimised build are so large that the same value needs more than 4 MiB; ci.yml runs these tests on
+      # the real build.
+      - name: Test
+        working-directory: python
+        env:
+          PYTHONMALLOC: malloc
+          ASAN_OPTIONS: detect_leaks=0
+          HAUS_EXPECT_NATIVE: "1"
+        run: |
+          runtime=$(clang -print-file-name=libclang_rt.asan-x86_64.so)
+          [ -f "$runtime" ] || runtime=$(clang -print-file-name=libclang_rt.asan.so)
+          [ -f "$runtime" ] || { echo "clang has no shared AddressSanitizer runtime"; exit 1; }
+          LD_PRELOAD="$runtime" .venv/bin/python -m pytest -q -p no:faulthandler tests/test_native.py tests/test_conformance.py tests/test_format_suite.py tests/test_schema_conformance.py tests/test_canonical.py -k 'not small_stack'

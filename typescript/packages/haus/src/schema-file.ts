@@ -42,114 +42,28 @@
  *
  * Errors are HausSchemaFileError, with the position in the schema file.
  */
-import { quoteText, unpairedSurrogate } from "./chars.js"
-import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
-import { STD_UUID_SCHEMA } from "./official-texts.js"
+import { quoteNames, quoteText, unpairedSurrogate } from "./chars.js"
+import { HausSchemaFileError, HausSyntaxError, isValueDecodeError, locate, locator, START, type ErrorCode, type MissingImport, type SchemaErrorDetails } from "./errors.js"
+import { LoadCost } from "./load-cost.js"
 import { DEFAULT_LIMITS, Parser } from "./parser.js"
-import { compileRules, LIMIT_LOAD_COST, PlacedRuleError, type Arg, type Item as RuleItem, type RuleCheck, type SingleCase, type TypeItem } from "./rules/compile.js"
+import { checkNested, compileRules, PlacedRuleError, stepsOf, textProblem, type Arg, type Item as RuleItem, type RuleCheck, type RuleCost, type Rules, type SingleCase, type TypeItem } from "./rules/compile.js"
 import { CLASS_NAMES, DEFINITION_WORDS, definedNames, ruleReader, WORDS, type Definition as RuleDefinition, type Rule } from "./rules/syntax.js"
 import * as h from "./schema.js"
 import { builder, type Builder } from "./schema-build.js"
+import { isBuiltin, MOVED_MODULES, MOVED_PACKAGES, PRELUDE_ARITY, STD_MODULES, STD_SCHEMAS, STD_TYPES, type StdType } from "./schema-names.js"
+import { eachNode, resolveTypes, uninhabited, type CaseNode, type Def, type Fail, type FieldNode, type Node, type RecordNode, type Resolved, type Scope, type SpreadNode, type VariantNode } from "./schema-resolve.js"
+import { ATTRIBUTES, deprecation, deprecationNote, isDefinedAttribute, type Attribute, type Definition, type Instance, type Payload, type Type } from "./schema-types.js"
+import { run, sub, type Task } from "./task.js"
 import type { Value } from "./value.js"
 
 export { HausSchemaFileError, quoteText, type MissingImport, type SchemaErrorDetails }
+export * from "./schema-names.js"
+export * from "./schema-types.js"
 
 /** A word of the rule language or a built-in character set: no type parameter (rules.md §3.1). */
 const isRuleWord = (name: string): boolean => WORDS.has(name) || CLASS_NAMES.has(name)
 
 // ── resolved types ───────────────────────────────────────────
-
-export const BUILTINS = [
-  "String", "Bytes", "Bool", "Decimal", "Int",
-  "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64",
-  "Float32", "Float64", "Any",
-] as const
-export type Builtin = (typeof BUILTINS)[number]
-
-/**
- * The built-in types of the standard modules (spec §13.2, §15), by module: std/time's, decoded as their checked
- * text, whose strings their rules in the module's schema define (std-time.ts).
- */
-export const STD_MODULES = {
-  "std/time": ["Date", "Time", "DateTime", "Instant", "ZonedDateTime", "Duration", "YearMonth", "TimeZone"],
-} as const
-
-/**
- * The standard modules that are schemas like a package's (spec §13.2): their texts, built in. An import of one
- * loads its schema, rules included, and its types have ids like `std/uuid#Uuid`.
- */
-const STD_SCHEMAS: Readonly<Record<string, string>> = { "std/uuid": STD_UUID_SCHEMA }
-
-/** Modules that used to be standard, and where they went. */
-const MOVED_MODULES: Record<string, string> = { "std/money": "@haus-fmt/money" }
-/** Packages that became standard modules (spec §13.2): an import of one that isn't found says where it went. */
-const MOVED_PACKAGES: Record<string, string> = { "@haus-fmt/uuid": "std/uuid" }
-export type StdType = (typeof STD_MODULES)[keyof typeof STD_MODULES][number]
-
-/**
- * The official extensions and their types, built into the library (spec/packages.md
- * §3); the table lets an unknown type say where it comes from.
- */
-export const OFFICIAL_EXTENSIONS: Readonly<Record<string, readonly string[]>> = {
-  "@haus-fmt/money": ["Money", "Currency"],
-  "@haus-fmt/geo": ["LatLng", "BBox"],
-  "@haus-fmt/net": ["Url", "Email", "Ipv4", "Ipv6", "Ip"],
-}
-
-/** The types of every standard module, by module. */
-const STD_TYPES: Readonly<Record<string, readonly string[]>> = { ...STD_MODULES, "std/uuid": ["Uuid"] }
-
-/** The standard module or official extension that has a type of this name. */
-export const moduleOfType = (name: string): string | undefined =>
-  Object.entries({ ...STD_TYPES, ...OFFICIAL_EXTENSIONS }).find(([, names]) => names.includes(name))?.[0]
-
-/** How to get a known type into scope: its import (the official packages are built in). */
-export const importHint = ({ module, name }: MissingImport): string => `import it with: import ${module} (${name})`
-
-export type Type =
-  | { readonly kind: "builtin"; readonly name: Builtin }
-  | { readonly kind: "std"; readonly name: StdType }
-  | { readonly kind: "array"; readonly item: Type }
-  | { readonly kind: "map"; readonly value: Type }
-  | { readonly kind: "maybe"; readonly item: Type }
-  /** `Secret a`: the same data as `a`, hidden on the host side (spec §15). */
-  | { readonly kind: "secret"; readonly item: Type }
-  | RecordType
-  | VariantType
-  | { readonly kind: "ref"; readonly instance: Instance }
-  /** A type parameter, only in the template of a generic type. */
-  | { readonly kind: "param"; readonly name: string }
-
-/**
- * An attribute written before a type, field or tag: `@deprecated("use email")`.
- * Metadata for tools; decoding never depends on it (spec §14, §15).
- */
-export interface Attribute {
-  readonly name: string
-  readonly args: readonly Value[]
-}
-
-/** The attributes this version defines (spec §14). Others are accepted, without meaning, with a warning. */
-export const ATTRIBUTES = ["deprecated"] as const
-
-const isDefinedAttribute = (name: string): name is (typeof ATTRIBUTES)[number] => (ATTRIBUTES as readonly string[]).includes(name)
-
-/**
- * `@deprecated` among `attributes`: its message ("" when it has none), or
- * undefined when there is no `@deprecated`.
- */
-export const deprecation = (attributes: readonly Attribute[] | undefined): string | undefined => {
-  const d = attributes?.find((a) => a.name === "deprecated")
-  if (!d) return undefined
-  const [message] = d.args
-  return message?.kind === "string" ? message.value : ""
-}
-
-/** What tools say about `name` when `attributes` mark it `@deprecated`: "name is deprecated: why"; undefined when they don't. */
-export const deprecationNote = (name: string, attributes: readonly Attribute[] | undefined): string | undefined => {
-  const why = deprecation(attributes)
-  return why === undefined ? undefined : `${name} is deprecated${why ? `: ${why}` : ""}`
-}
 
 /**
  * Something a tool should point out in a schema file, without failing (spec
@@ -159,7 +73,8 @@ export const deprecationNote = (name: string, attributes: readonly Attribute[] |
 export interface SchemaWarning {
   /**
    * `unknown-attribute`: `@since(…)` and the like; `deprecated`: a reference to a `@deprecated` type;
-   * `no-json-form`: a record case with a field named `_tag` or `_args` (spec §16).
+   * `no-json-form`: a record case with a field named `_tag` or `_args` (spec §16); `spread-drops-rule`: a spread of
+   * a type with a rule; `uninhabited-type`: a recursive type that no value ends.
    */
   readonly kind: SchemaWarningKind
   /** Its code (spec §17): the same as `kind`. */
@@ -172,108 +87,7 @@ export interface SchemaWarning {
   readonly column: number
 }
 
-export type SchemaWarningKind = Extract<ErrorCode, "unknown-attribute" | "deprecated" | "no-json-form">
-
-export interface Field {
-  readonly key: string
-  readonly optional: boolean
-  readonly type: Type
-  /** Its attributes (a spread copies them with the field). Never read when decoding. */
-  readonly attributes?: readonly Attribute[]
-}
-
-export interface RecordType {
-  readonly kind: "record"
-  readonly fields: readonly Field[]
-  /** `closed { … }`: other fields are an error. Records are open otherwise (other fields are ignored). */
-  readonly closed: boolean
-}
-
-/**
- * What a case takes. A case with one argument whose type is a record is a
- * record case (spec §15), however the record is written: `Box { w: Int32 }`,
- * `Box ({ w: Int32 })`, `Box BoxRec` with `type BoxRec = { w: Int32 }` (through
- * any aliases) or `Found (Page Int32)` with `type Page a = { … }` all give
- * `record`. A type parameter is never a record, even where its argument is
- * one: `Ok a` of `Result` and `Box a` of `type GenBox a = < Box a >` stay
- * `positional`.
- */
-export type Payload =
-  | { readonly kind: "none" }
-  | {
-      readonly kind: "record"
-      readonly record: RecordType
-      /** The argument as written when it names the record (`BoxRec`, `Page Int32`): a reference, whose chain of aliases ends in `record`. */
-      readonly named?: Type
-    }
-  | { readonly kind: "positional"; readonly items: readonly Type[] }
-
-export interface Case {
-  readonly tag: string
-  readonly payload: Payload
-  /** Its attributes (a spread copies them with the case). Never read when decoding. */
-  readonly attributes?: readonly Attribute[]
-}
-
-export interface VariantType {
-  readonly kind: "variant"
-  readonly cases: readonly Case[]
-  /** Not `closed`: other tags are accepted as unknown values. */
-  readonly open: boolean
-}
-
-/**
- * A named type applied to its arguments: `Comment`, `List Int`. Type
- * references point here, which is how recursive types are represented.
- */
-export class Instance {
-  body: Type = { kind: "variant", cases: [], open: false }
-  /** `type Events = Stream Event`: the file is a stream of `body`. */
-  stream = false
-  /** @internal */
-  state: "new" | "evaluating" | "done" = "new"
-
-  constructor(
-    readonly definition: Definition,
-    readonly args: readonly Type[],
-    readonly key: string,
-  ) {}
-
-  get name(): string {
-    return this.definition.name
-  }
-}
-
-export interface Definition {
-  readonly name: string
-  /**
-   * The type's identity, the same in every language: `@haus-fmt/money@1#Money`
-   * for a type of a schema package, `<id>#Name` for a file with an id, or
-   * just the name.
-   */
-  readonly id: string
-  /** The identity of the file that defines it; undefined for the file being parsed when it has no id. */
-  readonly module: string | undefined
-  readonly params: readonly string[]
-  /** The `//` comment lines just above the definition. */
-  readonly doc: string
-  /** The definition's source text, with its comment and attributes. */
-  readonly source: string
-  /** Its attributes, such as `@deprecated("use Customer")`. */
-  readonly attributes: readonly Attribute[]
-  readonly offset: number
-  /**
-   * The type for non-generic definitions; for generic ones the template,
-   * with `param` types for the parameters.
-   */
-  readonly template: Instance
-  /**
-   * @internal The type's rule in the rule language (spec/rules.md), compiled:
-   * on the value its shape decoded (without codecs, its parts checked), why
-   * it rejects it, or undefined. Absent for a type without a rule.
-   */
-  readonly rule?: RuleCheck
-}
+export type SchemaWarningKind = Extract<ErrorCode, "unknown-attribute" | "deprecated" | "no-json-form" | "spread-drops-rule" | "uninhabited-type">
 
 export interface SchemaFile {
   /** The file's own definitions, in source order. */
@@ -288,13 +102,21 @@ export interface SchemaFile {
   readonly typeIds: ReadonlySet<string>
   /** The definition named `name`, if any. */
   definition(name: string): Definition | undefined
-  /**
-   * What to point out in this file (not in the files it imports), in source
-   * order: attributes this version doesn't define, each place that uses a
-   * deprecated type (outside deprecated types), and each case whose record
-   * has a field named `_tag` or `_args` (no schema-based JSON form, spec §16).
-   */
+  /** What to point out in this file (not in the files it imports): the first 200, in source order. */
   readonly warnings: readonly SchemaWarning[]
+  /** How many there are, those not in `warnings` included. */
+  readonly warningCount: number
+  /** The warnings of every file of the schema, this one first, then those it imports: at most 200 in all of them together. */
+  readonly files: readonly FileWarnings[]
+}
+
+/** What to point out in one file of a schema. */
+export interface FileWarnings {
+  /** The file's identity (spec §13.3): `@haus-fmt/money@1`, `./common`; `./schema` for a schema from text. */
+  readonly id: string
+  readonly warnings: readonly SchemaWarning[]
+  /** How many there are, those not in `warnings` included. */
+  readonly warningCount: number
 }
 
 // ── lexer ────────────────────────────────────────────────────
@@ -321,19 +143,21 @@ const PATH = /^(?:\.\/|(?:\.\.\/)+)[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_-
 
 /** `@haus-fmt/money@1.1`, `@01`, `@x`: an import names only a major version (code `import-version`). */
 const importVersionError = (fail: Fail, name: string, version: string, pos: number): never => {
+  const written = quoteText(`${name}@${version}`)
+  const suggested = (major: string | undefined) => quoteText(`${name}@${major}`)
   const digits = /^([0-9]+)(\.|$)/.exec(version)
   const major = digits?.[1]!.replace(/^0+(?=[0-9])/, "")
   if (digits?.[2] === ".") {
-    return fail("import-version", `${name}@${version}: an import names only the major version (${name}@${major})`, pos, {
+    return fail("import-version", `${written}: an import names only the major version (${suggested(major)})`, pos, {
       hint: "An import names only the major version (`@1`); the minimum minor goes in your package manager's dependency range.",
     })
   }
   if (digits) {
-    return fail("import-version", `${name}@${version}: a major version has no leading zeros (${name}@${major})`, pos, {
+    return fail("import-version", `${written}: a major version has no leading zeros (${suggested(major)})`, pos, {
       hint: "Write the major version without leading zeros (`@1`).",
     })
   }
-  return fail("import-version", `${name}@${version}: expected a major version after '@', like ${name}@1`, pos, {
+  return fail("import-version", `${written}: expected a major version after '@', like ${suggested("1")}`, pos, {
     hint: "An import names only the major version (`@1`), or none.",
   })
 }
@@ -418,23 +242,6 @@ class Lexer {
 
 // ── syntax tree ──────────────────────────────────────────────
 
-type Node =
-  | { readonly t: "name"; readonly name: string; readonly pos: number }
-  | { readonly t: "var"; readonly name: string; readonly pos: number }
-  | { readonly t: "app"; readonly head: string; readonly args: readonly Node[]; readonly pos: number }
-  | RecordNode
-  | VariantNode
-
-/**
- * `...Name`: the fields or cases of the named type, copied in. `at` is how
- * many own fields or cases come before it, to keep the written order.
- */
-interface SpreadNode {
-  readonly name: string
-  readonly at: number
-  readonly pos: number
-}
-
 /** `@name` or `@name(value, …)`, `end` exclusive. */
 interface AttributeNode extends Attribute {
   readonly pos: number
@@ -444,44 +251,15 @@ interface AttributeNode extends Attribute {
 /** A warning at a span of its file, before it is located (line and column). */
 interface RawWarning {
   readonly kind: SchemaWarningKind
-  readonly message: string
+  /** Made only for a warning that is kept. */
+  readonly message: () => string
   readonly pos: number
   readonly end: number
 }
 
-interface FieldNode {
-  readonly key: string
-  readonly optional: boolean
-  readonly type: Node
-  readonly pos: number
-  readonly attributes: readonly Attribute[]
-}
-
-interface RecordNode {
-  readonly t: "record"
-  readonly fields: readonly FieldNode[]
-  readonly spreads: readonly SpreadNode[]
-  readonly closed: boolean
-  readonly pos: number
-}
-
-interface CaseNode {
-  readonly tag: string
-  readonly args: readonly Node[]
-  readonly pos: number
-  readonly attributes: readonly Attribute[]
-}
-
-interface VariantNode {
-  readonly t: "variant"
-  readonly cases: readonly CaseNode[]
-  readonly spreads: readonly SpreadNode[]
-  readonly closed: boolean
-  readonly pos: number
-}
-
 interface TypeDecl {
   readonly name: string
+  readonly namePos: number
   readonly params: readonly { readonly name: string; readonly pos: number }[]
   readonly body: Node
   /** The body is a variant written directly, not in parentheses (`type T = closed < … >`): where a rule may stand. */
@@ -582,10 +360,11 @@ class SchemaParser {
     const types: TypeDecl[] = []
     const definitions: RuleDefinition[] = []
     while (this.tok.t !== "eof") {
+      const from = this.lastEnd
       const attributes = this.parseAttributes()
       const kw = this.keyword()
       const t = this.tok
-      if (kw === "type") types.push(this.parseType(attributes))
+      if (kw === "type") types.push(this.parseType(attributes, from))
       else if (attributes.length > 0) this.unexpected("a type definition after the attribute (attributes go before a type, a field or a tag)")
       else if (kw === "import") imports.push(this.parseImport())
       else if (t.t === "lower" && DEFINITION_WORDS.has(t.value)) definitions.push(this.ruleLanguage((reader, pos) => reader.definition(pos)).definition)
@@ -616,7 +395,7 @@ class SchemaParser {
     const nameEnd = t.pos + 1 + t.value.length
     let args: readonly Value[] = []
     if (this.is("(")) {
-      if (this.tok.pos !== nameEnd) this.fail("attribute-space", `no space is allowed between @${t.value} and '('`, nameEnd)
+      if (this.tok.pos !== nameEnd) this.fail("attribute-space", `no space is allowed between @${quoteText(t.value)} and '('`, nameEnd)
       args = this.parseAttributeArgs(this.tok.pos)
     }
     return { name: t.value, args, pos: t.pos, end: this.lastEnd }
@@ -631,14 +410,16 @@ class SchemaParser {
   private checkAttribute(a: AttributeNode, before: readonly AttributeNode[]): void {
     if (!isDefinedAttribute(a.name)) {
       const known = ATTRIBUTES.map((name) => `@${name}`).join(", ")
-      this.warnings.push({ kind: "unknown-attribute", message: `unknown attribute @${a.name}: this version of haus gives it no meaning (it knows ${known})`, pos: a.pos, end: a.end })
+      this.warnings.push({ kind: "unknown-attribute", message: () => `unknown attribute @${quoteText(a.name)}: this version of haus gives it no meaning (it knows ${known})`, pos: a.pos, end: a.end })
       return
     }
-    if (before.some((b) => b.name === a.name)) this.fail("attribute-twice", `@${a.name} appears twice here`, a.pos)
+    if (before.some((b) => b.name === a.name)) this.fail("attribute-twice", `@${quoteText(a.name)} appears twice here`, a.pos)
     const [first, ...more] = a.args
     if (more.length > 0 || (first !== undefined && first.kind !== "string")) {
       this.fail("attribute-arguments", '@deprecated takes no argument or one string: @deprecated or @deprecated("use email")', a.pos)
     }
+    const problem = first?.kind === "string" ? textProblem(first.value) : undefined
+    if (problem !== undefined) this.fail("attribute-arguments", `the text of @deprecated ${problem.why}`, a.pos)
   }
 
   /** `( value, … )` at `open`: haus values, parsed by the data parser (any value, comments between them). */
@@ -730,10 +511,11 @@ class SchemaParser {
     return { module, names, pos, end: this.lastEnd }
   }
 
-  private parseType(attributes: readonly AttributeNode[]): TypeDecl {
+  /** A type definition, `from` being where the definition before it ends. */
+  private parseType(attributes: readonly AttributeNode[], from: number): TypeDecl {
     const pos = this.advance().pos
     if (this.tok.t !== "upper") this.unexpected("a type name (starting with a capital letter)")
-    const name = this.advance().value
+    const { value: name, pos: namePos } = this.advance()
     const params: { name: string; pos: number }[] = []
     // The rule language's words can't be parameters (rules.md §3.1): `type T in = …` stops at `in`.
     while (this.cur().t === "lower" && !this.keyword() && !isRuleWord(this.cur().value)) {
@@ -746,8 +528,8 @@ class SchemaParser {
     const body = this.parseApp()
     const t = this.tok
     const rule = t.t === "lower" && t.value === "by" ? this.ruleLanguage((reader, at) => reader.rule(at)).rule : undefined
-    const { start, doc } = docComment(this.text, attributes[0]?.pos ?? pos)
-    return { name, params, body, direct: !parenthesized && body.t === "variant", rule, pos, end: this.lastEnd, docStart: start, doc, attributes: attributes.map(attributeOf) }
+    const { start, doc } = docComment(this.text, from, attributes[0]?.pos ?? pos)
+    return { name, namePos, params, body, direct: !parenthesized && body.t === "variant", rule, pos, end: this.lastEnd, docStart: start, doc, attributes: attributes.map(attributeOf) }
   }
 
   private nested<T>(pos: number, f: () => T): T {
@@ -816,7 +598,7 @@ class SchemaParser {
     this.advance()
     const t = this.tok
     if (t.t === "lower" && !this.keyword()) {
-      return this.fail("row-parameter", `row parameters (...${t.value}) aren't supported; spread a named type instead: ...UserEvent`, t.pos)
+      return this.fail("row-parameter", `row parameters (...${quoteText(t.value)}) aren't supported; spread a named type instead: ...UserEvent`, t.pos)
     }
     if (t.t !== "upper") this.unexpected("a type name after '...': ...UserEvent")
     this.advance()
@@ -880,26 +662,16 @@ class SchemaParser {
 /** An attribute without its position. */
 const attributeOf = ({ name, args }: AttributeNode): Attribute => ({ name, args })
 
-/** The type nodes directly inside `n`. */
-const childNodes = (n: Node): readonly Node[] =>
-  n.t === "app" ? n.args
-  : n.t === "record" ? n.fields.map((f) => f.type)
-  : n.t === "variant" ? n.cases.flatMap((c) => c.args)
-  : []
-
-/** `n` and every type node inside it, depth first (nesting is limited to MAX_NESTING). */
-function* nodesOf(n: Node): Generator<Node> {
-  yield n
-  for (const child of childNodes(n)) yield* nodesOf(child)
-}
-
 /** The type names `n` refers to, spreads included, with their positions. */
-const namesIn = (n: Node): readonly { readonly name: string; readonly pos: number }[] =>
-  [...nodesOf(n)].flatMap((x): readonly { readonly name: string; readonly pos: number }[] =>
-    x.t === "name" ? [{ name: x.name, pos: x.pos }]
-    : x.t === "app" ? [{ name: x.head, pos: x.pos }]
-    : x.t === "record" || x.t === "variant" ? x.spreads
-    : [])
+const namesIn = (n: Node): readonly { readonly name: string; readonly pos: number }[] => {
+  const names: { readonly name: string; readonly pos: number }[] = []
+  eachNode(n, (x) => {
+    if (x.t === "name") names.push({ name: x.name, pos: x.pos })
+    else if (x.t === "app") names.push({ name: x.head, pos: x.pos })
+    else if (x.t !== "var") for (const sp of x.spreads) names.push(sp)
+  })
+  return names
+}
 
 /**
  * The schema file without its attributes: each one replaced by spaces (line
@@ -943,18 +715,22 @@ export function schemaOutline(text: string): SchemaOutline {
   }
 }
 
-/** The `//` lines directly above `pos` (no blank line in between). */
-function docComment(text: string, pos: number): { start: number; doc: string } {
+/** The `//` lines directly above `pos` (no blank line in between), after `from`, where the definition before ends. */
+function docComment(text: string, from: number, pos: number): { start: number; doc: string } {
+  const above = text.slice(from, pos)
+  let start = above.lastIndexOf("\n") + 1
+  // Something else on the line: the comments above it are not about this definition.
+  if (start === 0 && from > 0) return { start: pos, doc: "" }
   const lines: string[] = []
-  let start = text.lastIndexOf("\n", pos - 1) + 1
   while (start > 0) {
-    const prevStart = text.lastIndexOf("\n", start - 2) + 1
-    const line = text.slice(prevStart, start - 1).trim()
+    const prevStart = above.lastIndexOf("\n", start - 2) + 1
+    if (prevStart === 0 && from > 0) break // the end of the line of the definition before
+    const line = above.slice(prevStart, start - 1).trim()
     if (!line.startsWith("//")) break
-    lines.unshift(line.replace(/^\/\/ ?/, ""))
+    lines.push(line.replace(/^\/\/ ?/, ""))
     start = prevStart
   }
-  return { start, doc: lines.join("\n") }
+  return { start: from + start, doc: lines.reverse().join("\n") }
 }
 
 // ── imports ──────────────────────────────────────────────────
@@ -1006,6 +782,20 @@ export class ModuleError extends Error {
   }
 }
 
+/** The most bytes the schema files, manifests and package.json files of one build have together (spec §13.3). */
+export const MAX_BUILD_BYTES = 16 * 1024 * 1024
+/** The most entries of the directories one build lists, together, folders of packages left out (spec §13.3). */
+export const MAX_BUILD_ENTRIES = 1024 * 1024
+
+/** A build over a limit of all its files together (spec §13.3): it stops, whatever file it was at. */
+export class BuildTooLargeError extends ModuleError {
+  constructor(over: "bytes" | "entries") {
+    super("too-many-files", over === "bytes"
+      ? `the files of the build have more than ${MAX_BUILD_BYTES / 1024 / 1024} MiB together`
+      : `the directories to look names up in have more than ${MAX_BUILD_ENTRIES} entries together`)
+  }
+}
+
 export interface ParseSchemaOptions {
   /** Finds imported packages and files. Without one, only std modules can be imported. */
   readonly resolver?: ModuleResolver
@@ -1019,18 +809,10 @@ export interface ParseSchemaOptions {
   readonly id?: string
 }
 
-// ── resolution ───────────────────────────────────────────────
+// ── loading files ────────────────────────────────────────────
 
-const PRELUDE_GENERIC: Record<string, number> = { Array: 1, Map: 1, Maybe: 1, Result: 2, Secret: 1, Stream: 1 }
-/** The prelude's generic types, by name, with how many arguments they take. */
-export const PRELUDE_ARITY: Readonly<Record<string, number>> = PRELUDE_GENERIC
-const MAX_INSTANCES = 10_000
+/** Schema files in one schema, the root included (spec §13.3). */
 const MAX_FILES = 256
-
-/** What each type parameter stands for while a generic type is evaluated. */
-type Env = ReadonlyMap<string, Type>
-
-type Fail = (code: ErrorCode, reason: string, pos: number, details?: SchemaErrorDetails) => never
 
 /** Fails with a HausSchemaFileError at an offset of `text`. */
 const failIn = (text: string): Fail => (code, reason, pos, details) => {
@@ -1038,37 +820,23 @@ const failIn = (text: string): Fail => (code, reason, pos, details) => {
   throw new HausSchemaFileError(reason, at.offset, at.line, at.column, code, details)
 }
 
+/** A definition of a file, with how it is written. */
+interface FileDef extends Def {
+  readonly decl: TypeDecl
+}
+
 /** One schema file: the root, or one it imports (directly or not). */
-interface Unit {
-  readonly root: boolean
-  readonly id: string | undefined
+interface Unit extends Scope {
+  /** Its identity (spec §13.3), the first part of its types' ids. */
+  readonly id: string
   readonly text: string
-  readonly fail: Fail
   /** Its own definitions, by name: what other files can import. */
-  readonly own: Map<string, Def>
-  /** Every named type in scope: its own definitions and imported ones. */
+  readonly own: Map<string, FileDef>
   readonly scope: Map<string, Def>
   readonly std: Map<string, StdType>
   readonly warnings: readonly RawWarning[]
   /** Its definitions of the rule language (`chars`, `fn`, `pattern`), in source order. */
   readonly definitions: readonly RuleDefinition[]
-  /** Where it imports std/time, if it does: the schema pays for std/time's patterns there (rules.md §7.8). */
-  timeAt?: number
-  /** A standard module's file: the import that first loaded it, where an error of its rules is reported. */
-  importedAt?: { readonly fail: Fail; readonly pos: number; readonly module: string }
-}
-
-/**
- * The load cost of std/time's patterns (rules.md §7.8): its types are built in and their rules compiled apart
- * (std-time.ts), so a schema that imports std/time pays for them at its first import (a test checks the number).
- */
-export const STD_TIME_COST = 75_543
-
-interface Def {
-  readonly decl: TypeDecl
-  readonly params: readonly string[]
-  readonly unit: Unit
-  definition?: Definition
 }
 
 /** npm's rules for scoped names, in lowercase (spec §13.3): `@org/name`, each part starting with a letter or digit. */
@@ -1082,786 +850,347 @@ export const isPackageName = (name: string): boolean => {
 
 const majorOf = (version: string) => /^v?(\d+)/.exec(version)?.[1]
 
-/**
- * Spec §14: each place in the file's own definitions that names a deprecated
- * type, its own or an imported one. Not inside deprecated definitions (they
- * go together), and once per place: a spread of the using type doesn't repeat it.
- */
-const deprecatedUses = (unit: Unit): RawWarning[] =>
-  [...unit.own.values()]
-    .filter((def) => deprecation(def.decl.attributes) === undefined)
-    .flatMap((def) => namesIn(def.decl.body))
-    .flatMap(({ name, pos }): RawWarning[] => {
-      const message = deprecationNote(name, unit.scope.get(name)?.decl.attributes)
-      return message === undefined ? [] : [{ kind: "deprecated", message, pos, end: pos + name.length }]
-    })
-
-/** A reference to a definition in another one's body: by name, applied (with its arguments as written) or spread. */
-interface DefRef {
-  readonly to: Def
-  readonly args: readonly Node[]
-  readonly pos: number
-}
-
-/** The definitions `def` refers to, where it does. */
-const refsOf = (def: Def): DefRef[] => {
-  const at = (name: string, args: readonly Node[], pos: number): DefRef[] => {
-    const to = def.unit.scope.get(name)
-    return to === undefined ? [] : [{ to, args, pos }]
-  }
-  return [...nodesOf(def.decl.body)].flatMap((n) =>
-    n.t === "name" ? at(n.name, [], n.pos)
-    : n.t === "app" ? at(n.head, n.args, n.pos)
-    : n.t === "record" || n.t === "variant" ? n.spreads.flatMap((sp) => at(sp.name, [], sp.pos))
-    : [])
-}
-
-/**
- * The strongly connected components of a graph (Tarjan's algorithm, with a
- * stack of its own rather than recursion): the number of each node's component.
- */
-function components<N>(nodes: readonly N[], next: (n: N) => readonly N[]): Map<N, number> {
-  const index = new Map<N, number>()
-  const low = new Map<N, number>()
-  const component = new Map<N, number>()
-  const stack: N[] = []
-  let count = 0
-  const visit = (n: N, work: [N, number][]) => {
-    const i = index.size
-    index.set(n, i)
-    low.set(n, i)
-    stack.push(n)
-    work.push([n, 0])
-  }
-  for (const start of nodes) {
-    if (index.has(start)) continue
-    const work: [N, number][] = []
-    visit(start, work)
-    while (work.length > 0) {
-      const frame = work[work.length - 1]!
-      const [n, i] = frame
-      const out = next(n)
-      if (i < out.length) {
-        frame[1] = i + 1
-        const m = out[i]!
-        if (!index.has(m)) visit(m, work)
-        else if (!component.has(m)) low.set(n, Math.min(low.get(n)!, index.get(m)!))
-        continue
-      }
-      work.pop()
-      const parent = work[work.length - 1]
-      if (parent !== undefined) low.set(parent[0], Math.min(low.get(parent[0])!, low.get(n)!))
-      if (low.get(n) === index.get(n)) {
-        let m: N
-        do {
-          m = stack.pop()!
-          component.set(m, count)
-        } while (m !== n)
-        count++
-      }
-    }
-  }
-  return component
-}
-
-/** A type parameter of a definition: a node of the parameter graph (§9.10). */
-interface ParamNode {
-  readonly def: Def
-  readonly index: number
-}
-
-/** Parameter `from` occurs in the argument a reference passes to parameter `to`; expanding when the argument isn't `from` itself. */
-interface ParamEdge {
-  readonly from: ParamNode
-  readonly to: ParamNode
-  readonly expanding: boolean
-  readonly ref: DefRef
-}
-
-/**
- * §9.10, the expansive-cycle rule: a graph with one node per type parameter of
- * every definition, and for each reference `B t₁ … tₙ` in the body of `A`, an
- * edge from each parameter of `A` that occurs in `tᵢ` to the i-th parameter of
- * `B`, expanding when `tᵢ` isn't that parameter itself. An expanding edge on a
- * cycle (both ends in one strongly connected component) means instances could
- * grow without bound; without one there are finitely many. Checked on the
- * definitions as written, before anything is instantiated; the first such edge
- * (definitions, references, arguments and occurrences in order) is reported.
- */
-function checkExpansiveCycles(defs: readonly Def[]): void {
-  const nodes = new Map(defs.map((d) => [d, d.params.map((_, index): ParamNode => ({ def: d, index }))]))
-  const edges: ParamEdge[] = defs.flatMap((def) =>
-    refsOf(def).flatMap((ref) =>
-      ref.args.slice(0, ref.to.params.length).flatMap((arg, i) =>
-        [...nodesOf(arg)].flatMap((n): ParamEdge[] => {
-          const from = n.t === "var" ? nodes.get(def)![def.params.indexOf(n.name)] : undefined
-          return from === undefined ? [] : [{ from, to: nodes.get(ref.to)![i]!, expanding: arg.t !== "var", ref }]
-        }))))
-  const out = new Map<ParamNode, ParamNode[]>()
-  for (const e of edges) {
-    const next = out.get(e.from)
-    if (next === undefined) out.set(e.from, [e.to])
-    else next.push(e.to)
-  }
-  const component = components([...nodes.values()].flat(), (n) => out.get(n) ?? [])
-  const growing = edges.find((e) => e.expanding && component.get(e.from) === component.get(e.to))
-  if (growing === undefined) return
-  const { from, to, ref } = growing
-  const name = from.def.decl.name
-  const param = from.def.params[from.index]!
-  if (from === to) {
-    from.def.unit.fail("growing-recursion", `${name} passes its parameter ${param} to itself inside a bigger type: instances could grow without bound`, ref.pos)
-  }
-  const target = to.def === from.def ? "itself" : to.def.decl.name
-  const cycle = [from, ...shortestPath(to, from, (n) => (out.get(n) ?? []).filter((m) => component.get(m) === component.get(from)))]
-  from.def.unit.fail(
-    "growing-recursion",
-    `${name} passes its parameter ${param} to ${target} inside a bigger type, and it comes back (${cycle.map((n) => n.def.decl.name).join(" → ")}): instances could grow without bound`,
-    ref.pos,
-  )
-}
-
-/** The nodes of a shortest path from `start` to `goal` (breadth first), both included; `goal` must be reachable. */
-function shortestPath<N>(start: N, goal: N, next: (n: N) => readonly N[]): N[] {
-  const parent = new Map<N, N | undefined>([[start, undefined]])
-  const queue = [start]
-  for (let i = 0; i < queue.length && !parent.has(goal); i++) {
-    for (const m of next(queue[i]!)) {
-      if (parent.has(m)) continue
-      parent.set(m, queue[i])
-      queue.push(m)
-    }
-  }
-  const path: N[] = []
-  for (let n: N | undefined = goal; n !== undefined; n = parent.get(n)) path.push(n)
-  return path.reverse()
-}
-
 /** The id of a schema from text with no file name, as a file `schema.schema.haus` at the root (spec §13.3, packages.identity.text-schema). */
 export const TEXT_SCHEMA_ID = "./schema"
 
-/** Parse and check a schema file and the files it imports. Throws HausSchemaFileError. */
-export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}): SchemaFile {
-  const rootFail = failIn(text)
+/** A file's text as a string, read to its syntax tree. A string can hold an unpaired surrogate, which has no UTF-8 form (spec §4, §14). */
+const parseText = (text: string, fail: Fail): { readonly parser: SchemaParser; readonly parsed: ParsedFile } => {
+  const unpaired = unpairedSurrogate(text)
+  if (unpaired >= 0) fail("invalid-utf8", "an unpaired surrogate, which has no UTF-8 form", unpaired)
+  const parser = new SchemaParser(text, fail)
+  return { parser, parsed: parser.parseFile() }
+}
+
+/**
+ * The files of a schema, each read once, those it imports before it: the root is the last. Imports are followed on
+ * an explicit stack (`run`).
+ */
+function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
   const units = new Map<string, Unit>()
-  /** Every file, once loaded: the files it imports before it. */
   const loaded: Unit[] = []
-  const loading: string[] = []
-  const allDefs: Def[] = []
+  const loading = new Set<string>()
   /** The file that has each id: two files with one id would give their types the same ids. */
   const ids = new Map<string, string | undefined>()
   /** The package reached for each name: one per name (spec §13.3). */
   const packages = new Map<string, ResolvedModule>()
   /** Identical copies of a loaded package whose imports were resolved too (spec §13.3), by key. */
   const copies = new Set<string>()
-  /** Schema files read, the root included: units and copies. */
-  const files = () => units.size + copies.size
+  let files = 0
 
-  // ── loading: parse each file once, build its scope ──
-  const load = (text: string, key: string | undefined, id: string | undefined, fail: Fail, root: boolean): Unit => {
-    if (files() >= MAX_FILES) fail("too-many-files", `more than ${MAX_FILES} schema files are imported`, 0)
-    // A string can hold an unpaired surrogate, which has no UTF-8 form (spec §4, §14).
-    const unpaired = unpairedSurrogate(text)
-    if (unpaired >= 0) fail("invalid-utf8", "an unpaired surrogate, which has no UTF-8 form", unpaired)
-    const parser = new SchemaParser(text, fail)
-    const { imports, types, definitions } = parser.parseFile()
+  function* load(text: string, key: string | undefined, id: string, fail: Fail, kind: { readonly root?: true; readonly standard?: true }): Task<Unit> {
+    // The standard modules' files are built in, and not among the schema's.
+    if (kind.standard === undefined && ++files > MAX_FILES) fail("too-many-files", `more than ${MAX_FILES} schema files are imported`, 0)
+    const { parser, parsed } = parseText(text, fail)
+    const { imports, types, definitions } = parsed
     // Checked once the whole file is read: its syntax errors come first (rules.md §8.1).
     if (parser.closedEmpty !== undefined) fail("closed-empty-variant", "a closed variant needs at least one tag", parser.closedEmpty)
-    const unit: Unit = { root, id, text, fail, own: new Map(), scope: new Map(), std: new Map(), warnings: parser.warnings, definitions }
+    const unit: Unit = { root: kind.root === true, standard: kind.standard === true, id, text, fail, own: new Map(), scope: new Map(), std: new Map(), warnings: parser.warnings, definitions }
     if (key !== undefined) units.set(key, unit)
-    if (id !== undefined) ids.set(id, key)
-    loading.push(key ?? "")
+    ids.set(id, key)
+    loading.add(key ?? "")
     /** The imported names of `dep`'s own types, into the unit's scope. */
     const importNames = (imp: ImportDecl, dep: Unit): void => {
       for (const n of imp.names) {
         const def = dep.own.get(n.name)
-        if (!def) fail("unknown-import", `${imp.module} has no type ${n.name}${dep.own.size ? ` (it has ${[...dep.own.keys()].join(", ")})` : ""}`, n.pos)
-        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
-        unit.scope.set(n.name, def!)
+        if (!def) return fail("unknown-import", `${quoteText(imp.module)} has no type ${quoteText(n.name)}${dep.own.size ? ` (it has ${quoteNames([...dep.own.keys()])})` : ""}`, n.pos)
+        if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${quoteText(n.name)} is imported twice`, n.pos)
+        unit.scope.set(n.name, def)
       }
     }
-    try {
-      for (const imp of imports) {
-        if (imp.module in STD_SCHEMAS) {
-          importNames(imp, loadStd(imp.module, fail, imp.pos))
-          continue
-        }
-        if (imp.module === "std/time") unit.timeAt ??= imp.pos
-        if (imp.module.startsWith("std/")) {
-          const names = (STD_MODULES as Record<string, readonly StdType[]>)[imp.module]
-          if (!names) {
-            const moved = MOVED_MODULES[imp.module]
-            fail("unknown-module", moved
-              ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`
-              : `unknown standard module ${imp.module} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
-          }
-          for (const n of imp.names) {
-            if (!names!.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${n.name} (it has ${names!.join(", ")})`, n.pos)
-            if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${n.name} is imported twice`, n.pos)
-            unit.std.set(n.name, n.name as StdType)
-          }
-          continue
-        }
-        if (!/^(@[^/]+\/|\.\.?\/)/.test(imp.module)) fail("unknown-module", `unknown module ${imp.module}: import std/…, a package @org/name or a file ./name`, imp.pos)
-        const name = imp.module.replace(/@[0-9]+$/, "")
-        if (name.startsWith("@") && !isPackageName(name)) {
-          fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
-        }
-        importNames(imp, loadImport(imp, key, fail))
+    for (const imp of imports) {
+      if (imp.module in STD_SCHEMAS) {
+        importNames(imp, yield* sub(loadStd(imp.module)))
+        continue
       }
-      for (const decl of types) {
-        if (unit.own.has(decl.name)) fail("duplicate-type", `type ${decl.name} is defined twice`, decl.pos)
-        if (unit.scope.has(decl.name) || unit.std.has(decl.name)) fail("duplicate-type", `type ${decl.name} is already imported`, decl.pos)
-        if ((BUILTINS as readonly string[]).includes(decl.name) || decl.name in PRELUDE_GENERIC) {
-          fail("redefine-prelude", `${decl.name} is a prelude type and can't be redefined`, decl.pos)
+      if (imp.module.startsWith("std/")) {
+        const names = (STD_MODULES as Record<string, readonly StdType[]>)[imp.module]
+        if (!names) {
+          const moved = MOVED_MODULES[imp.module]
+          return fail("unknown-module", moved
+            ? `${imp.module} is no longer a standard module; it is the package ${moved}: import ${moved} (${quoteNames(imp.names.map((n) => n.name))})`
+            : `unknown standard module ${quoteText(imp.module)} (there are ${Object.keys(STD_TYPES).join(", ")})`, imp.pos)
         }
-        const seen = new Set<string>()
-        for (const p of decl.params) {
-          if (p.name === "_") fail("invalid-parameter", "_ can't be a parameter name", p.pos)
-          if (seen.has(p.name)) fail("invalid-parameter", `parameter ${p.name} appears twice`, p.pos)
-          seen.add(p.name)
+        for (const n of imp.names) {
+          if (!names.includes(n.name as StdType)) fail("unknown-import", `${imp.module} has no type ${quoteText(n.name)} (it has ${names.join(", ")})`, n.pos)
+          if (unit.std.has(n.name) || unit.scope.has(n.name)) fail("duplicate-import", `${quoteText(n.name)} is imported twice`, n.pos)
+          unit.std.set(n.name, n.name as StdType)
         }
-        const def: Def = { decl, params: decl.params.map((p) => p.name), unit }
-        unit.own.set(decl.name, def)
-        unit.scope.set(decl.name, def)
-        allDefs.push(def)
+        continue
       }
-    } finally {
-      loading.pop()
+      if (!/^(@[^/]+\/|\.\.?\/)/.test(imp.module)) fail("unknown-module", `unknown module ${quoteText(imp.module)}: import std/…, a package @org/name or a file ./name`, imp.pos)
+      const name = imp.module.replace(/@[0-9]+$/, "")
+      if (name.startsWith("@") && !isPackageName(name)) {
+        fail("unknown-module", `${quoteText(name)} is not a package name: package names are lowercase, @org/name with a-z, 0-9, - . _, each part starting with a letter or digit and not node_modules`, imp.pos)
+      }
+      importNames(imp, yield* sub(loadImport(imp, key, fail)))
     }
+    for (const decl of types) {
+      if (unit.own.has(decl.name)) fail("duplicate-type", `type ${quoteText(decl.name)} is defined twice`, decl.pos)
+      if (unit.scope.has(decl.name) || unit.std.has(decl.name)) fail("duplicate-type", `type ${quoteText(decl.name)} is already imported`, decl.pos)
+      if (isBuiltin(decl.name) || decl.name in PRELUDE_ARITY) fail("redefine-prelude", `${decl.name} is a prelude type and can't be redefined`, decl.pos)
+      const seen = new Set<string>()
+      for (const p of decl.params) {
+        if (seen.has(p.name)) fail("invalid-parameter", `parameter ${quoteText(p.name)} appears twice`, p.pos)
+        seen.add(p.name)
+      }
+      const params = decl.params.map((p) => p.name)
+      const paramAt = new Map(params.map((p, i) => [p, i] as const))
+      const definition: Definition = {
+        name: decl.name, id: `${id}#${decl.name}`, module: kind.root === true && options.id === undefined ? undefined : id, params,
+        doc: decl.doc, source: text.slice(decl.docStart, decl.end).trim(), attributes: decl.attributes, offset: decl.pos,
+        template: undefined as unknown as Instance, // set once the types are resolved
+      }
+      const def: FileDef = { name: decl.name, params, paramAt, body: decl.body, pos: decl.pos, unit, definition, decl }
+      unit.own.set(decl.name, def)
+      unit.scope.set(decl.name, def)
+    }
+    loading.delete(key ?? "")
     loaded.push(unit)
     return unit
   }
 
   /** A standard module that is a schema (`std/uuid`), from its built-in text: loaded once, its id the module's name. */
-  const stdUnits = new Map<string, Unit>()
-  const loadStd = (module: string, importer: Fail, pos: number): Unit => {
-    const known = stdUnits.get(module)
-    if (known !== undefined) return known
-    const text = STD_SCHEMAS[module]!
-    const unit = load(text, undefined, module, (code, reason, pos) => failIn(text)(code, `${module}: ${reason}`, pos), false)
-    unit.importedAt = { fail: importer, pos, module }
-    stdUnits.set(module, unit)
+  const standard = new Map<string, Unit>()
+  function* loadStd(module: string): Task<Unit> {
+    let unit = standard.get(module)
+    if (unit === undefined) standard.set(module, (unit = yield* sub(load(STD_SCHEMAS[module]!, undefined, module, failIn(STD_SCHEMAS[module]!), { standard: true }))))
     return unit
   }
 
-  const loadImport = (imp: ImportDecl, from: string | undefined, fail: Fail): Unit => {
+  function* loadImport(imp: ImportDecl, from: string | undefined, fail: Fail): Task<Unit> {
     const resolver = options.resolver
     const name = imp.module.replace(/@[0-9]+$/, "")
     const moved = MOVED_PACKAGES[name]
     // The former package @haus-fmt/uuid is std/uuid now (spec §13.2): an import of it that isn't found says so.
     const notFound = (why: string): never =>
-      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${imp.names.map((n) => n.name).join(", ")})`, imp.pos,
+      fail("import-not-found", moved === undefined ? why : `${why}; ${name} is now the standard module ${moved}: import ${moved} (${quoteNames(imp.names.map((n) => n.name))})`, imp.pos,
         moved === undefined ? {} : { hint: `Import ${moved} instead: the former package ${name} is the standard module ${moved} now (§13.2).` })
-    if (!resolver) return fail("import-unavailable", `can't import ${imp.module}: no module resolver (only std modules can be imported here)`, imp.pos)
+    if (!resolver) return fail("import-unavailable", `can't import ${quoteText(imp.module)}: no module resolver (only std modules can be imported here)`, imp.pos)
     let r: ResolvedModule
     try {
       r = resolver.resolve(name, from)
     } catch (e) {
       const code = e instanceof ModuleError ? e.code : "import-not-found"
-      // The import as written, quoted (cut at 40); a relative import's message then gives its path from the root, whole (spec §13.3).
+      // The import as written, quoted (cut at 40); a relative import's message then gives its path from the root (spec §13.3).
       const why = `can't import ${quoteText(imp.module)}: ${e instanceof Error ? e.message : String(e)}`
       return code === "import-not-found" ? notFound(why) : fail(code, why, imp.pos)
     }
     const wanted = /^@.+@([0-9]+)$/.exec(imp.module)?.[1]
     if (wanted !== undefined && r.version !== undefined && majorOf(r.version) !== wanted) {
-      fail("import-version", `${imp.module} wants major version ${wanted}, but version ${quoteText(r.version)} was found`, imp.pos)
+      fail("import-version", `${quoteText(imp.module)} wants major version ${quoteText(wanted)}, but version ${quoteText(r.version)} was found`, imp.pos)
     }
     // Errors inside an imported file are reported at the import, with their place in that file.
     const nested: Fail = (code, reason, pos, details) => {
       const at = locate(r.text, pos, START)
-      return fail(code, `${imp.module} (${at.line}:${at.column}): ${reason}`, imp.pos, details?.hint === undefined ? {} : { hint: details.hint })
+      return fail(code, `${quoteText(imp.module)} (${at.line}:${at.column}): ${reason}`, imp.pos, details?.hint === undefined ? {} : { hint: details.hint })
     }
     // One package per name; byte-identical copies are one package (spec §13.3).
     let key = r.key
     const first = r.package === undefined ? undefined : packages.get(r.package)
     const copy = first !== undefined && first.key !== r.key
     if (copy) {
-      if (first.manifest === r.manifest && first.text === r.text) key = first.key
+      if (copies.has(r.key) || (first.manifest === r.manifest && first.text === r.text)) key = first.key
       else {
-        const where = (m: ResolvedModule) => `${quoteText(m.version ?? "?")} in ${quoteText(m.path ?? m.key, Infinity)}`
+        const where = (m: ResolvedModule) => `${quoteText(m.version ?? "?")} in ${quoteText(m.path ?? m.key, SHOWN_PATH)}`
         fail("duplicate-package", first.version === r.version
-          ? `two copies of ${r.package} ${quoteText(r.version ?? "?")} whose files differ: ${quoteText(first.path ?? first.key, Infinity)} and ${quoteText(r.path ?? r.key, Infinity)}; one schema reaches one copy of each package`
+          ? `two copies of ${r.package} ${quoteText(r.version ?? "?")} whose files differ: ${quoteText(first.path ?? first.key, SHOWN_PATH)} and ${quoteText(r.path ?? r.key, SHOWN_PATH)}; one schema reaches one copy of each package`
           : `two versions of ${r.package}: ${where(first)} and ${where(r)}; one schema reaches one version of each package`, imp.pos)
       }
     }
-    if (loading.includes(key)) fail("import-cycle", `import cycle: ${imp.module} imports this file again`, imp.pos)
+    if (loading.has(key)) fail("import-cycle", `import cycle: ${quoteText(imp.module)} imports this file again`, imp.pos)
     if (copy && !copies.has(r.key)) {
       // Copies are one package only if their imports reach the same packages too: resolve this
       // copy's imports from where it is, as if it were loaded (whichever copy came first).
       copies.add(r.key)
-      if (files() > MAX_FILES) fail("too-many-files", `more than ${MAX_FILES} schema files are imported`, imp.pos)
+      if (++files > MAX_FILES) fail("too-many-files", `more than ${MAX_FILES} schema files are imported`, imp.pos)
       const { imports } = new SchemaParser(r.text, nested).parseFile()
-      loading.push(key)
-      try {
-        for (const i of imports) if (!i.module.startsWith("std/")) loadImport(i, r.key, nested)
-      } finally {
-        loading.pop()
-      }
+      loading.add(key)
+      for (const i of imports) if (!i.module.startsWith("std/")) yield* sub(loadImport(i, r.key, nested))
+      loading.delete(key)
     }
     const cached = units.get(key)
     if (cached) return cached
     if (r.package !== undefined) packages.set(r.package, r)
     if (ids.has(r.id) && ids.get(r.id) !== r.key) {
       fail("duplicate-package", r.package === undefined && r.version === undefined
-        ? `${imp.module} has the id ${r.id}, as another file does (${r.path ?? r.key}): the module resolver must give different files different ids`
-        : `${imp.module} is ${r.id}, but another file already is (${r.path ?? r.key})`, imp.pos)
+        ? `${quoteText(imp.module)} has the id ${quoteText(r.id, SHOWN_PATH)}, as another file does (${quoteText(r.path ?? r.key, SHOWN_PATH)}): the module resolver must give different files different ids`
+        : `${quoteText(imp.module)} is ${quoteText(r.id, SHOWN_PATH)}, but another file already is (${quoteText(r.path ?? r.key, SHOWN_PATH)})`, imp.pos)
     }
-    return load(r.text, r.key, r.id, nested, false)
+    return yield* sub(load(r.text, r.key, r.id, nested, {}))
   }
 
-  const root = load(text, options.key, options.id ?? TEXT_SCHEMA_ID, rootFail, true)
-  for (const def of allDefs) {
-    const { fail } = def.unit
-    const params = new Set(def.params)
-    // Every lowercase name in a type must be one of the definition's parameters.
-    for (const n of nodesOf(def.decl.body)) if (n.t === "var" && !params.has(n.name)) fail("unknown-parameter", `unknown type parameter ${n.name}`, n.pos)
-  }
-  checkExpansiveCycles(allDefs)
+  run(load(text, options.key, options.id ?? TEXT_SCHEMA_ID, failIn(text), { root: true }))
+  return loaded
+}
 
-  // ── evaluation ──
-  const instances = new Map<string, Instance>()
-  const defOf = new Map<Instance, Def>()
-  /** The file whose nodes are being evaluated: names resolve in its scope, errors point into it. */
-  let current: Unit = root
-  const fail: Fail = (code, reason, pos, details) => current.fail(code, reason, pos, details)
-  const within = <R>(unit: Unit, f: () => R): R => {
-    const saved = current
-    current = unit
-    try {
-      return f()
-    } finally {
-      current = saved
-    }
-  }
+/** The characters of a path that a message shows (spec §9.2). */
+const SHOWN_PATH = 256
 
-  // Keys tell instances apart. They never hold the whole of their arguments, which can grow
-  // exponentially with legitimate nesting (`P a a` inside `P a a` …): an instance is keyed by
-  // its number, and every compound type (record, variant, Array, Map, Maybe, Secret) by the
-  // number of its shape, so a key is O(1) deep and never recurses through nested wrappers.
-  const instanceIds = new Map<Instance, number>()
-  const shapes = new Map<string, string>()
-  const shapeOf = new WeakMap<Type, string>()
-  const internShape = (t: Type, shape: string): string => {
-    let key = shapes.get(shape)
-    if (key === undefined) shapes.set(shape, (key = `~${shapes.size}`))
-    shapeOf.set(t, key)
-    return key
-  }
-  const keyOf = (t: Type): string => {
-    const known = shapeOf.get(t)
-    if (known !== undefined) return known
-    switch (t.kind) {
-      case "builtin":
-      case "std":
-        return t.name
-      case "param":
-        return `'${t.name}`
-      case "array":
-        return internShape(t, `Array(${keyOf(t.item)})`)
-      case "map":
-        return internShape(t, `Map(${keyOf(t.value)})`)
-      case "maybe":
-        return internShape(t, `Maybe(${keyOf(t.item)})`)
-      case "secret":
-        return internShape(t, `Secret(${keyOf(t.item)})`)
-      case "ref":
-        return `#${instanceIds.get(t.instance)!}`
-      case "record":
-      case "variant": {
-        const shape = t.kind === "record" ? recordShape(t) : `<${t.cases.map((c) => c.tag + payloadKey(c.payload)).join("|")}${t.open ? "|_" : ""}>`
-        return internShape(t, shape)
-      }
-    }
-  }
-  const recordShape = (r: RecordType): string =>
-    `{${r.closed ? "|" : ""}${r.fields.map((f) => `${JSON.stringify(f.key)}${f.optional ? "?" : ""}:${keyOf(f.type)}`).join(",")}}`
-  const payloadKey = (p: Payload): string =>
-    p.kind === "none" ? "" : p.kind === "record" ? `{${keyOf(p.record)}}` : `(${p.items.map(keyOf).join(",")})`
+// ── the whole schema ─────────────────────────────────────────
 
-  /** Types of other files are keyed by their id, so equal names in two files stay apart. */
-  const nameKey = (def: Def) => (def.unit.root ? def.decl.name : definitionOf(def).id)
+/** Parse and check a schema file and the files it imports. Throws HausSchemaFileError. */
+export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}): SchemaFile {
+  const units = loadFiles(text, options)
+  const root = units[units.length - 1]!
+  const defs = units.flatMap((unit) => [...unit.own.values()])
+  const cost = new LoadCost(units.reduce((n, unit) => n + unit.text.length, 0))
+  const types = resolveTypes(defs, cost)
+  for (const def of defs) (def.definition as { template: Instance }).template = types.template(def)
 
-  const instance = (def: Def, args: readonly Type[], pos: number): Instance => {
-    const key = args.length === 0 ? nameKey(def) : `${nameKey(def)}(${args.map(keyOf).join(",")})`
-    let inst = instances.get(key)
-    if (inst) return inst
-    // Only instances of generic types count (spec §14, "Instances"): a definition without parameters is one instance
-    // of itself, and a schema of 20,000 of them loads.
-    if (args.length > 0 && ++genericInstances > MAX_INSTANCES) fail("growing-recursion", `more than ${MAX_INSTANCES} instances of generic types: a generic type grows without bound`, pos)
-    inst = new Instance(definitionOf(def), args, key)
-    instanceIds.set(inst, instances.size)
-    instances.set(key, inst)
-    defOf.set(inst, def)
-    queue.push([inst, def])
-    return inst
-  }
-  const queue: [Instance, Def][] = []
-  let genericInstances = 0
+  // The rules of every file, once the types are resolved (rules.md §8), and last what they count together.
+  const loaded = units.map((unit) => loadRules(unit, defs, cost))
+  const costs = new Map(loaded.flatMap(({ rules }) => [...(rules?.costs ?? [])]))
+  units.forEach((unit, i) => inRules(unit, () => checkNested(loaded[i]!.items, costs, cost)))
 
-  const evaluateInstance = (inst: Instance, def: Def): void =>
-    within(def.unit, () => {
-      if (inst.state === "done") return
-      if (inst.state === "evaluating") fail("spread-cycle", `type ${def.decl.name} spreads itself (directly or through another type)`, def.decl.pos)
-      inst.state = "evaluating"
-      const env: Env = new Map(def.params.map((p, i) => [p, inst.args[i]!]))
-      const body = def.decl.body
-      if ((body.t === "app" && body.head === "Stream") || (body.t === "name" && body.name === "Stream")) {
-        if (body.t !== "app" || body.args.length !== 1) return fail("wrong-arity", "Stream needs 1 argument", body.pos)
-        inst.stream = true
-        inst.body = evaluate(body.args[0]!, env)
-      } else inst.body = evaluate(body, env)
-      checkExpanded(inst.body, body.pos)
-      inst.state = "done"
-    })
-
-  /** The body of a type, evaluating it now if necessary. */
-  const bodyOf = (inst: Instance): Type => {
-    evaluateInstance(inst, defOf.get(inst)!)
-    return inst.body
-  }
-
-  /** The type a reference stands for; with `throughSecret`, also what a `Secret` holds (it guards nothing: §9.9). */
-  const resolveRef = (t: Type, pos: number, throughSecret = false): Type => {
-    const seen = new Set<Instance>()
-    while (t.kind === "ref" || (throughSecret && t.kind === "secret")) {
-      if (t.kind === "secret") {
-        t = t.item
-        continue
-      }
-      if (seen.has(t.instance)) fail("unguarded-recursion", `type ${t.instance.name} refers to itself without a record, array or variant in between`, pos)
-      seen.add(t.instance)
-      t = bodyOf(t.instance)
-    }
-    return t
-  }
-
-  const lookupName = (name: string, pos: number): Type => {
-    const def = current.scope.get(name)
-    if (def) {
-      if (def.params.length > 0) fail("wrong-arity", `${name} needs ${def.params.length} argument${def.params.length > 1 ? "s" : ""} (${[name, ...def.params].join(" ")})`, pos)
-      return refTo(instance(def, [], pos), pos)
-    }
-    const std = current.std.get(name)
-    if (std) return { kind: "std", name: std }
-    if ((BUILTINS as readonly string[]).includes(name)) return { kind: "builtin", name: name as Builtin }
-    if (name in PRELUDE_GENERIC) fail("wrong-arity", `${name} needs ${PRELUDE_GENERIC[name]} argument${PRELUDE_GENERIC[name]! > 1 ? "s" : ""}`, pos)
-    const module = moduleOfType(name)
-    if (!module) return fail("unknown-type", `unknown type ${name}`, pos)
-    return fail("unknown-type", `unknown type ${name}; ${importHint({ module, name })}`, pos, { missingImport: { module, name }, hint: `I${importHint({ module, name }).slice(1)}.` })
-  }
-
-  const refTo = (inst: Instance, pos: number): Type => {
-    if (inst.state === "done" && inst.stream) fail("misplaced-stream", `${inst.name} is a Stream; a stream can only be the whole file, not part of a type`, pos)
-    pendingStreamChecks.push([inst, pos, current])
-    return { kind: "ref", instance: inst }
-  }
-  const pendingStreamChecks: [Instance, number, Unit][] = []
-  /** Cases with one named argument, which are record cases if it stands for a record. */
-  const pendingCases: [Case, Type, number, Unit][] = []
-  /** Each case as written, with where its tag is: the cases to warn about (no-json-form). */
-  const writtenCases: [Case, number, Unit][] = []
-
-  const evaluate = (n: Node, env: Env): Type => {
-    switch (n.t) {
-      case "name":
-        if (n.name === "Stream") return fail("wrong-arity", "Stream needs 1 argument", n.pos)
-        return lookupName(n.name, n.pos)
-      case "var":
-        return env.get(n.name)!
-      case "app":
-        return apply(n, env)
-      case "record":
-        return evaluateRecord(n, env)
-      case "variant":
-        return evaluateVariant(n, env)
-    }
-  }
-
-  const apply = (n: Extract<Node, { t: "app" }>, env: Env): Type => {
-    const arity = PRELUDE_GENERIC[n.head]
-    if (arity !== undefined) {
-      if (n.args.length !== arity) fail("wrong-arity", `${n.head} needs ${arity} argument${arity > 1 ? "s" : ""}`, n.pos)
-      const [a, b] = n.args.map((x) => evaluate(x, env)) as [Type, Type]
-      switch (n.head) {
-        case "Array":
-          return { kind: "array", item: a }
-        case "Map":
-          return { kind: "map", value: a }
-        case "Maybe":
-          return { kind: "maybe", item: a }
-        case "Secret":
-          return { kind: "secret", item: a }
-        case "Result":
-          return {
-            kind: "variant",
-            open: false,
-            cases: [
-              { tag: "Err", payload: { kind: "positional", items: [a] } },
-              { tag: "Ok", payload: { kind: "positional", items: [b] } },
-            ],
-          }
-        default:
-          return fail("misplaced-stream", "Stream can only be the whole type of a definition: type Events = Stream Event", n.pos)
-      }
-    }
-    const def = current.scope.get(n.head)
-    if (!def) {
-      if (current.std.has(n.head) || (BUILTINS as readonly string[]).includes(n.head)) fail("wrong-arity", `${n.head} takes no arguments`, n.pos)
-      return lookupName(n.head, n.pos)
-    }
-    if (n.args.length !== def.params.length) {
-      fail("wrong-arity", `${n.head} needs ${def.params.length} argument${def.params.length === 1 ? "" : "s"} (${[n.head, ...def.params].join(" ")}), got ${n.args.length}`, n.pos)
-    }
-    return refTo(instance(def, n.args.map((a) => evaluate(a, env)), n.pos), n.pos)
-  }
-
-  /** The record or variant that `...Name` copies from, evaluated now if necessary. */
-  const spreadOf = (sp: SpreadNode, want: "record" | "variant"): RecordType | VariantType => {
-    const def = current.scope.get(sp.name)
-    if (!def) {
-      // A built-in, prelude or imported standard type is known, and not a
-      // record or variant of this file: the same error as for any other type
-      // that isn't one. An unknown type is reported as such, with an import hint.
-      const known = current.std.has(sp.name) || (BUILTINS as readonly string[]).includes(sp.name) || sp.name in PRELUDE_GENERIC
-      if (!known) lookupName(sp.name, sp.pos)
-      return fail("invalid-spread", `${sp.name} is not a ${want}, so it can't be spread here`, sp.pos)
-    }
-    if (def.unit.id !== undefined && stdUnits.get(def.unit.id) === def.unit) {
-      fail("invalid-spread", `${sp.name} is a standard type, so it can't be spread here`, sp.pos)
-    }
-    if (def.params.length > 0) {
-      fail("invalid-spread", `${sp.name} has parameters (${[sp.name, ...def.params].join(" ")}); only a type without parameters can be spread`, sp.pos)
-    }
-    const inst = instance(def, [], sp.pos)
-    const t = resolveRef({ kind: "ref", instance: inst }, sp.pos)
-    if (inst.stream) fail("invalid-spread", `${sp.name} is a Stream and can't be spread`, sp.pos)
-    if (t.kind !== want) fail("invalid-spread", `${sp.name} is not a ${want}, so it can't be spread here`, sp.pos)
-    return t as RecordType | VariantType
-  }
-
-  /** Own entries and spread ones, in the order they are written. */
-  const inOrder = <T>(own: readonly T[], spreads: readonly SpreadNode[], spread: (sp: SpreadNode) => readonly T[]): T[] => {
-    const out: T[] = []
-    own.forEach((x, i) => {
-      for (const sp of spreads) if (sp.at === i) out.push(...spread(sp))
-      out.push(x)
-    })
-    for (const sp of spreads) if (sp.at === own.length) out.push(...spread(sp))
-    return out
-  }
-
-  /** Reports a field or tag that appears twice, saying where each one came from. */
-  const once = (what: "field" | "tag") => {
-    const seen = new Map<string, string>()
-    return (name: string, from: string, pos: number) => {
-      const before = seen.get(name)
-      if (before !== undefined) {
-        const where = [before, from].filter(Boolean).join(" and ")
-        fail(what === "field" ? "duplicate-field" : "duplicate-tag", `${what} ${name} appears twice${where ? ` (${where})` : ""}`, pos)
-      }
-      seen.set(name, from)
-    }
-  }
-
-  const MAX_EXPANDED_NODES = 65_536
-  const MAX_EXPANDED_DEPTH = 256
-  const checkExpanded = (root: Type, pos: number): void => {
-    const stack: [Type, number][] = [[root, 0]]
-    const seen = new Map<Type, number>()
-    let nodes = 0
-    while (stack.length > 0) {
-      const [t, depth] = stack.pop()!
-      if (depth > MAX_EXPANDED_DEPTH) fail("type-too-deep", `expanded type nested deeper than ${MAX_EXPANDED_DEPTH} levels`, pos)
-      if (t.kind === "record" || t.kind === "variant") {
-        const prev = seen.get(t)
-        if (prev !== undefined && prev >= depth) continue
-        if (prev === undefined && ++nodes > MAX_EXPANDED_NODES) {
-          fail("type-too-deep", `expanded type has more than ${MAX_EXPANDED_NODES} nodes`, pos)
-        }
-        seen.set(t, depth)
-      } else if (++nodes > MAX_EXPANDED_NODES) {
-        fail("type-too-deep", `expanded type has more than ${MAX_EXPANDED_NODES} nodes`, pos)
-      }
-      if (t.kind === "array" || t.kind === "maybe" || t.kind === "secret") stack.push([t.item, depth + 1])
-      else if (t.kind === "map") stack.push([t.value, depth + 1])
-      else if (t.kind === "record") {
-        for (const f of t.fields) stack.push([f.type, depth + 1])
-      } else if (t.kind === "variant") {
-        for (const c of t.cases) {
-          if (c.payload.kind === "record") {
-            for (const f of c.payload.record.fields) stack.push([f.type, depth + 1])
-          } else if (c.payload.kind === "positional") {
-            for (const item of c.payload.items) stack.push([item, depth + 1])
-          }
-        }
-      }
-    }
-  }
-
-  const evaluateRecord = (n: RecordNode, env: Env): RecordType => {
-    const check = once("field")
-    const own = n.fields.map((f) => ({ field: { key: f.key, optional: f.optional, type: evaluate(f.type, env), attributes: f.attributes } as Field, from: "", pos: f.pos }))
-    const fields = inOrder(own, n.spreads, (sp) =>
-      (spreadOf(sp, "record") as RecordType).fields.map((field) => ({ field, from: `from ...${sp.name}`, pos: sp.pos })),
-    ).map(({ field, from, pos }) => (check(field.key, from, pos), field))
-    // Open or closed is decided here alone, never by what is spread in.
-    const out: RecordType = { kind: "record", fields, closed: n.closed }
-    checkExpanded(out, n.pos)
-    return out
-  }
-
-  const evaluateVariant = (n: VariantNode, env: Env): VariantType => {
-    const check = once("tag")
-    const own = n.cases.map((c) => {
-      const [first] = c.args
-      const payload: Payload =
-        c.args.length === 0 ? { kind: "none" }
-        : c.args.length === 1 && first!.t === "record" ? { kind: "record", record: evaluateRecord(first!, env) }
-        : { kind: "positional", items: c.args.map((a) => evaluate(a, env)) }
-      const out = { tag: c.tag, payload, attributes: c.attributes } as Case
-      // One named argument may stand for a record (`Box BoxRec`, `Found (Page Int32)`): decided
-      // once every type is evaluated, since it may name the type being evaluated (`< S Nat >`).
-      // A type parameter (`Box a`) never makes a record case, whatever it is applied to.
-      if (payload.kind === "positional" && payload.items.length === 1 && payload.items[0]!.kind === "ref" && first!.t !== "var") pendingCases.push([out, payload.items[0], first!.pos, current])
-      writtenCases.push([out, c.pos, current])
-      return { c: out, from: "", pos: c.pos }
-    })
-    const cases = inOrder(own, n.spreads, (sp) =>
-      (spreadOf(sp, "variant") as VariantType).cases.map((c) => ({ c, from: `from ...${sp.name}`, pos: sp.pos })),
-    ).map(({ c, from, pos }) => (check(c.tag, from, pos), c))
-    // Open or closed is decided here alone, never by what is spread in.
-    const out: VariantType = { kind: "variant", cases, open: !n.closed }
-    checkExpanded(out, n.pos)
-    return out
-  }
-
-  const definitionOf = (def: Def): Definition => {
-    if (def.definition) return def.definition
-    const d = def.decl
-    def.definition = {
-      name: d.name,
-      id: def.unit.id === undefined ? d.name : `${def.unit.id}#${d.name}`,
-      module: def.unit.id,
-      params: def.params,
-      doc: d.doc,
-      source: def.unit.text.slice(d.docStart, d.end).trim(),
-      attributes: d.attributes,
-      offset: d.pos,
-      template: undefined as unknown as Instance, // set below, once the definition exists
-    }
-    return def.definition
-  }
-
-  // Evaluate every definition of every file (templates for generic ones), so all errors surface.
-  for (const def of allDefs) {
-    const definition = definitionOf(def)
-    const args = def.params.map((p): Type => ({ kind: "param", name: p }))
-    const inst = within(def.unit, () => instance(def, args, def.decl.pos))
-    ;(definition as { template: Instance }).template = inst
-    while (queue.length > 0) {
-      const [i, d] = queue.shift()!
-      evaluateInstance(i, d)
-    }
-  }
-  for (const [inst, pos, unit] of pendingStreamChecks) {
-    if (inst.stream) unit.fail("misplaced-stream", `${inst.name} is a Stream; a stream can only be the whole file, not part of a type`, pos)
-  }
-  // §9.9: every cycle passes through a record, array or variant.
-  for (const inst of instances.values()) within(defOf.get(inst)!.unit, () => resolveRef({ kind: "ref", instance: inst }, inst.definition.offset, true))
-  // §15: a case whose one argument names a record is a record case. Spreads share the
-  // Case objects, so setting the payload here reaches every variant that copied the case.
-  for (const [c, arg, pos, unit] of pendingCases) {
-    const t = within(unit, () => resolveRef(arg, pos))
-    if (t.kind === "record") (c as { payload: Payload }).payload = { kind: "record", record: t, named: arg }
-  }
-
-  // §16: a record case with a field named _tag or _args has no schema-based JSON form. The schema
-  // is valid; warn at the case, once (a generic type's instances share where the case is written).
-  const noJsonForm = new Map<number, RawWarning>()
-  for (const [c, pos, unit] of writtenCases) {
-    if (unit !== root || noJsonForm.has(pos) || c.payload.kind !== "record") continue
-    const field = c.payload.record.fields.find((f) => f.key === "_tag" || f.key === "_args")
-    if (field === undefined) continue
-    noJsonForm.set(pos, {
-      kind: "no-json-form",
-      message: `${c.tag} has no schema-based JSON form: its record has a field named ${field.key}, which that form uses itself. Rename the field, or use self-describing JSON`,
-      pos,
-      end: pos + c.tag.length,
-    })
-  }
-
-  // The rules of every file, once its types are resolved (rules.md §8): the files it imports first. One load budget
-  // for all of them (rules.md §7.8), std/time's patterns paid at its first import.
-  const cost = { n: 0 }
-  let timePaid = false
-  for (const unit of loaded) {
-    if (unit.timeAt !== undefined && !timePaid) {
-      timePaid = true
-      cost.n = Math.min(cost.n + STD_TIME_COST, LIMIT_LOAD_COST + 1)
-      if (cost.n > LIMIT_LOAD_COST) unit.fail("rule-too-large", `std/time brings the schema's patterns above a load cost of ${LIMIT_LOAD_COST} (rules.md §7.8)`, unit.timeAt)
-    }
-    loadRules(unit, defOf, definitionOf, cost)
-  }
-
-  const definitions = [...root.own.values()].map((d) => d.definition!)
+  const definitions = [...root.own.values()].map((d) => d.definition)
   const byName = new Map(definitions.map((d) => [d.name, d]))
-  const imported = new Map([...root.scope].filter(([, d]) => d.unit !== root).map(([name, d]) => [name, d.definition!]))
-  const warnings = [...root.warnings, ...deprecatedUses(root), ...noJsonForm.values()]
-    .sort((a, b) => a.pos - b.pos)
-    .map(({ kind, message, pos, end }): SchemaWarning => {
-      const at = locate(text, pos, START)
-      return { kind, code: kind, message, offset: at.offset, end, line: at.line, column: at.column }
+  const imported = new Map([...root.scope].filter(([, d]) => d.unit !== root).map(([name, d]) => [name, d.definition]))
+  const files = schemaWarnings([root, ...units.filter((unit) => unit !== root && !unit.standard)], types, cost)
+  const file: SchemaFile = {
+    definitions, imports: root.std, imported, id: options.id, typeIds: new Set(defs.map((d) => d.definition.id)),
+    definition: (name) => byName.get(name) ?? imported.get(name), warnings: files[0]!.warnings, warningCount: files[0]!.warningCount, files,
+  }
+  cost.at = undefined // it would keep the files' syntax
+  reports.set(file, {
+    cost, costs,
+    types: units.filter((unit) => !unit.standard).flatMap((unit) => [...unit.own.values()].map((def) => ({ id: def.definition.id, entries: types.entries(def) }))),
+    uses: units.flatMap((unit, i) => (unit.standard ? [] : [{ file: unit.id, uses: loaded[i]!.rules?.uses ?? [] }])),
+  })
+  return file
+}
+
+/** @internal The load cost of a schema file's types alone, its imports not looked at; undefined when they don't resolve: for the batch format (rules.md Appendix A). */
+export function typeCost(text: string): LoadCost | "over" | undefined {
+  try {
+    const [unit, ...more] = loadFiles(text, {})
+    const cost = new LoadCost(text.length)
+    if (more.length === 0) resolveTypes([...unit!.own.values()], cost)
+    return cost
+  } catch (e) {
+    if (!(e instanceof HausSchemaFileError)) throw e
+    return e.code === "schema-too-large" ? "over" : undefined
+  }
+}
+
+// ── warnings (spec §14) ──────────────────────────────────────
+
+/** Warnings kept for a schema, all its files together; more are only counted. */
+const MAX_WARNINGS = 200
+
+/** The warnings about each file, in source order; of all of them, the first `MAX_WARNINGS`. */
+const schemaWarnings = (units: readonly Unit[], types: Resolved, cost: LoadCost): readonly FileWarnings[] => cost.metered(() => {
+  const empty = new Set(uninhabited(types.instances, cost).map((inst) => inst.definition))
+  const ruled = types.through((def) => (def as FileDef).decl.rule !== undefined)
+  let left = MAX_WARNINGS
+  return units.map((unit) => {
+    const raw = warningsOf(unit, types, empty, ruled, cost)
+    // In source order, so that they are located in one pass over the text.
+    const place = locator(unit.text)
+    const warnings = raw.sort((a, b) => a.pos - b.pos).slice(0, left).map(({ kind, message, pos, end }) => {
+      const at = place(pos)
+      return { kind, code: kind, message: message(), offset: at.offset, end, line: at.line, column: at.column }
     })
-  const typeIds = new Set(allDefs.map((d) => d.definition!.id))
-  return { definitions, imports: root.std, imported, id: options.id, typeIds, definition: (name) => byName.get(name) ?? imported.get(name), warnings }
+    left -= warnings.length
+    return { id: unit.id, warnings, warningCount: raw.length }
+  })
+})
+
+/** What to point out in one file: `empty` are the types without a value, `ruled` whether a name leads to a type with a rule. */
+function warningsOf(unit: Unit, types: Resolved, empty: ReadonlySet<Definition>, ruled: (def: Def) => boolean, cost: LoadCost): RawWarning[] {
+  const raw: RawWarning[] = [...unit.warnings]
+  for (const def of unit.own.values()) {
+    cost.at = def
+    if (empty.has(def.definition)) raw.push({ kind: "uninhabited-type", pos: def.decl.namePos, end: def.decl.namePos + def.name.length, message: () => `${quoteText(def.name)} has no value: each one would hold another without end; make a field optional, or the reference a Maybe or an Array` })
+    // Not inside deprecated definitions: they go together.
+    const deprecated = deprecation(def.definition.attributes) !== undefined
+    const uses = (name: string, pos: number) => {
+      const attributes = deprecated ? undefined : unit.scope.get(name)?.definition.attributes
+      if (deprecation(attributes) !== undefined) raw.push({ kind: "deprecated", pos, end: pos + name.length, message: () => deprecationNote(quoteText(name), attributes)! })
+    }
+    eachNode(def.body, (n) => {
+      cost.step(1 + (n.t === "record" || n.t === "variant" ? n.spreads.length : 0))
+      if (n.t === "name") uses(n.name, n.pos)
+      else if (n.t === "app") uses(n.head, n.pos)
+      if (n.t !== "record" && n.t !== "variant") return
+      for (const sp of n.spreads) {
+        uses(sp.name, sp.pos)
+        if (ruled(unit.scope.get(sp.name)!)) raw.push({ kind: "spread-drops-rule", pos: sp.pos, end: sp.pos + sp.name.length, message: () => `the spread copies the cases of ${quoteText(sp.name)}, not its rule: ${quoteText(def.name)} accepts values that the rule rejects. Use ${quoteText(sp.name)} in a payload, or write a rule for ${quoteText(def.name)}` })
+      }
+      if (n.t !== "variant") return
+      for (const c of n.cases) {
+        const field = types.reservedIn(c, def)
+        if (field !== undefined) raw.push({ kind: "no-json-form", pos: c.pos, end: c.pos + c.tag.length, message: () => `${quoteText(c.tag)} has no schema-based JSON form: its record has a field named ${field}, which that form uses itself. Rename the field, or use self-describing JSON` })
+      }
+    })
+  }
+  return raw
 }
 
 // ── rules ────────────────────────────────────────────────────
+
+/** Runs a load check of a file's rules, its error placed in the file. */
+const inRules = <T>(unit: Unit, f: () => T): T => {
+  try {
+    return f()
+  } catch (e) {
+    if (e instanceof PlacedRuleError) return unit.fail(e.code, e.message, e.pos)
+    throw e
+  }
+}
+
+interface LoadedRules { readonly items: readonly RuleItem[]; readonly rules: Rules | undefined }
 
 /**
  * The rules of one file (rules.md §8): its types as resolved and its definitions of the rule language, in source
  * order, through the load checks; each type with a rule gets its check (`Definition.rule`). The first error is
  * the file's, at the definition it is about. A file without rules costs nothing.
  */
-function loadRules(unit: Unit, defOf: ReadonlyMap<Instance, Def>, definitionOf: (def: Def) => Definition, cost: { n: number }): void {
+function loadRules(unit: Unit, all: readonly FileDef[], cost: LoadCost): LoadedRules {
   const defs = [...unit.own.values()]
-  if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return
+  if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return { items: [], rules: undefined }
   // Examples are decoded by their type's shape, with the schemas without rules or codecs (rules.md §4.4).
   let plain: Builder | undefined
-  const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined)).ref(inst)
-  const items: RuleItem[] = [...defs.map((def) => typeItem(def, definitionOf(def).template, defOf, shapeOf)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
-  let rules: ReturnType<typeof compileRules>
-  try {
-    rules = compileRules(items, { cost })
-  } catch (e) {
-    // A standard module's rules load (a test checks it): only the schema's budget can fail them, reported at the import.
-    const at = unit.importedAt
-    if (e instanceof PlacedRuleError) at === undefined ? unit.fail(e.code, e.message, e.pos) : at.fail(e.code, `${at.module}: ${e.message}`, at.pos)
-    throw e
-  }
+  const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined, cost)).ref(inst)
+  const byDefinition = definitionsOf(all)
+  const items: RuleItem[] = [...defs.map((def) => typeItem(def, byDefinition, shapeOf, cost)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
+  // A standard module's rules are built in: they don't count for the schema (spec §14).
+  const rules = inRules(unit, () => compileRules(items, { cost: unit.standard ? new LoadCost(unit.text.length) : cost }))
   for (const def of defs) {
-    const own = rules.types.get(def.decl.name)?.own
-    if (own !== undefined) (definitionOf(def) as { rule?: RuleCheck }).rule = own
+    const own = rules.types.get(def.name)?.own
+    if (own !== undefined) (def.definition as { rule?: RuleCheck }).rule = own
   }
+  return { items, rules }
+}
+
+type ByDefinition = ReadonlyMap<Definition, FileDef>
+const indexed = new WeakMap<readonly FileDef[], ByDefinition>()
+/** How each definition is written, made once for all files. */
+const definitionsOf = (all: readonly FileDef[]): ByDefinition => {
+  let known = indexed.get(all)
+  if (known === undefined) indexed.set(all, (known = new Map(all.map((d) => [d.definition, d]))))
+  return known
 }
 
 /** A type of a file as the rule language sees it: where a rule may stand, the cases written in its variant, its rule, its examples' shape. */
-const typeItem = (def: Def, inst: Instance, defOf: ReadonlyMap<Instance, Def>, shapeOf: (inst: Instance) => h.AnySchema): TypeItem => {
-  const { decl } = def
+const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema, cost: LoadCost): TypeItem => {
+  const { decl, definition } = def
+  const { template: inst } = definition
   const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? "is not a variant written directly" : undefined
-  const body = inst.body
-  const cases = new Map(decl.body.t === "variant" && body.kind === "variant"
-    ? decl.body.cases.map((c) => [c.tag, payloadArgs(body.cases.find((x) => x.tag === c.tag)!.payload, defOf)] as const)
-    : [])
+  const body = decl.rule === undefined ? undefined : inst.body
+  cost.step(1 + (body?.kind === "variant" ? body.cases.length : 0))
+  const byTag = new Map(body?.kind === "variant" ? body.cases.map((c) => [c.tag, c] as const) : [])
+  const cases = new Map(decl.body.t === "variant" ? decl.body.cases.flatMap((c) => (byTag.has(c.tag) ? [[c.tag, payloadArgs(byTag.get(c.tag)!.payload, all)] as const] : [])) : [])
   return {
     k: "type",
     name: decl.name,
+    id: definition.id,
     pos: decl.pos,
     misplaced,
     cases,
+    copied: new Set([...byTag.values()].filter((c) => c.payload.kind !== "none" && !cases.has(c.tag)).map((c) => c.tag)),
     rule: decl.rule,
     decodeExample: (value) => {
+      cost.at = def
       try {
         return { value: h.decode(shapeOf(inst), value) }
       } catch (e) {
@@ -1873,35 +1202,73 @@ const typeItem = (def: Def, inst: Instance, defOf: ReadonlyMap<Instance, Def>, s
 }
 
 /** A case's arguments as a binder sees them (rules.md §4.2): a record case has one, which only `_` skips. */
-const payloadArgs = (p: Payload, defOf: ReadonlyMap<Instance, Def>): readonly Arg[] =>
-  p.kind === "none" ? [] : p.kind === "record" ? [{ k: "other" }] : p.items.map((t) => argOf(t, defOf))
+const payloadArgs = (p: Payload, all: ByDefinition): readonly Arg[] =>
+  p.kind === "none" ? [] : p.kind === "record" ? [{ k: "other" }] : p.items.map((t) => argOf(t, all))
 
-const argOf = (t: Type, defOf: ReadonlyMap<Instance, Def>): Arg =>
+const argOf = (t: Type, all: ByDefinition): Arg =>
   t.kind === "builtin" ? { k: "prelude", name: t.name }
-  : t.kind === "ref" && t.instance.args.length === 0 ? { k: "named", name: t.instance.name, single: () => singleCase(t.instance, defOf) }
+  : t.kind === "array" || t.kind === "map" ? { k: "collection" }
+  : t.kind === "ref" && t.instance.args.length === 0 ? { k: "named", name: t.instance.name, single: () => singleCase(t.instance, all) }
   : { k: "other" }
 
 /** The one case of a type defined directly as a closed variant with one case, which a nested binder takes apart. */
-const singleCase = (inst: Instance, defOf: ReadonlyMap<Instance, Def>): SingleCase | undefined => {
-  const def = defOf.get(inst)
-  if (def === undefined) return undefined
-  const decl = def.decl
-  const body = inst.body
-  if (!decl.direct || decl.body.t !== "variant" || !decl.body.closed) return undefined
-  if (body.kind !== "variant" || body.open || body.cases.length !== 1) return undefined
+const singleCase = (inst: Instance, all: ByDefinition): SingleCase | undefined => {
+  const { direct, body: written } = all.get(inst.definition)!.decl
+  const { body } = inst
+  if (!direct || written.t !== "variant" || body.kind !== "variant" || body.open || body.cases.length !== 1) return undefined
   const [only] = body.cases
-  return { tag: only!.tag, args: payloadArgs(only!.payload, defOf) }
+  return { id: inst.definition.id, tag: only!.tag, args: payloadArgs(only!.payload, all) }
 }
 
 /** @internal A schema file's syntax alone, nothing resolved: for the rule language's batch format (rules.md Appendix A). */
-export const parseSchemaSyntax = (text: string): ParsedFile => {
-  const fail = failIn(text)
-  const unpaired = unpairedSurrogate(text)
-  if (unpaired >= 0) fail("invalid-utf8", "an unpaired surrogate, which has no UTF-8 form", unpaired)
-  return new SchemaParser(text, fail).parseFile()
-}
+export const parseSchemaSyntax = (text: string): ParsedFile => parseText(text, failIn(text)).parsed
 
 export type { Node as SyntaxNode, ParsedFile, TypeDecl as SyntaxType }
+
+// ── the compile report (rules.md Appendix B) ─────────────────
+
+/** What the report of a schema file is made from. */
+interface Counted {
+  readonly cost: LoadCost
+  readonly types: readonly { readonly id: string; readonly entries: number }[]
+  readonly costs: ReadonlyMap<string, RuleCost>
+  readonly uses: readonly { readonly file: string; readonly uses: Rules["uses"] }[]
+}
+const reports = new WeakMap<SchemaFile, Counted>()
+
+/** @internal The meter for building the schemas of a file that is loaded. */
+export const buildingCost = (file: SchemaFile): LoadCost => {
+  const cost = reports.get(file)?.cost.again() ?? new LoadCost(Infinity)
+  cost.at = { pos: 0, unit: { fail: (code, reason) => { throw new HausSchemaFileError(reason, 0, 1, 1, code) } } }
+  return cost
+}
+
+/**
+ * What a schema costs to load and to check (spec §14, "The compile report"), in the format that all implementations
+ * share (rules.md Appendix B): lines sorted, without a line break at the end. An interface for tests.
+ */
+export function compileReport(file: SchemaFile): string {
+  const counted = reports.get(file)
+  if (counted === undefined) throw new TypeError("compileReport takes a schema file as it was loaded (schema.file)")
+  const { cost, costs } = counted
+  const lines = [`cost ${cost.total} ${cost.entries} ${cost.pairs}`]
+  for (const { id, entries } of counted.types) {
+    const rule = costs.get(id)
+    lines.push(`type ${id} ${entries} ${rule?.operations ?? 0}`)
+    if (rule?.tagSteps !== undefined) lines.push(`argument ${id} - - ${rule.tagSteps}`)
+    for (const read of rule?.reads ?? []) lines.push(`argument ${id} ${read.tag} $${read.path.map((k) => `[${k}]`).join("")} ${stepsOf(read, costs)}`)
+  }
+  for (const { file, uses } of counted.uses) {
+    const counts = new Map<string, number>()
+    for (const use of uses) {
+      const id = "type" in use.of ? use.of.type : `${file}#${use.of.pattern}`
+      const k = "type" in use.of ? counts.get(id) ?? 0 : 0
+      counts.set(id, k + 1)
+      lines.push(`use ${id} ${k} ${use.nodes} ${use.positions} ${use.runs} ${use.width}`)
+    }
+  }
+  return lines.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join("\n")
+}
 
 /**
  * The instance of a non-generic definition, or of a generic one applied to

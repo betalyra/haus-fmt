@@ -86,7 +86,7 @@ public final class Order {
     String order = new String(SharedFiles.read("order.haus"), java.nio.charset.StandardCharsets.UTF_8);
 
     // Without codecs: Money is Money(Decimal, Currency), the Decimal as its exact text.
-    Value.Record value = (Value.Record) root.decode(Haus.parse(order));
+    Value.Record value = (Value.Record) root.decode(Haus.parse(order)).value();
     Value.Variant total = (Value.Variant) value.get("total");
     String customer = ((Value.Text) ((Value.Variant) value.get("customer")).get(0)).value();
     System.out.printf("plain:  %s pays %s %s%n", customer, total.get(0), ((Value.Variant) total.get(1)).tag());

@@ -81,17 +81,25 @@ import "../../test-suite/valid/variants.jsonl" as valid_variants_jsonl : List(U8
 
 JsonTest := [].{
 
-	## How many cases a cases file has.
-	count : Str -> U64
-	count = |cases| match Value.parse_all(cases) {
-		Ok(values) => values.len()
-		Err(_) => 0
+	## A cases file has at least `known` cases, and those after them pass `check`.
+	cases_after : Str, U64, (Str, U64 -> Bool) -> Bool
+	cases_after = |cases, known, check| {
+		n = Value.parse_all(cases).map_ok(|values| values.len()) ?? 0
+		var $ok = known > 0 and n >= known
+		var $i = known
+		while $i < n {
+			$ok = check(cases, $i) and $ok
+			$i = $i + 1
+		}
+		$ok
 	}
 
 	## Case `i` of schema-based.cases.haus (spec §16.3): `Ok { type, input,
-	## json, output? }` writes the decoded `input` as `json`, and reading
-	## `json` gives a value that encodes to `output` (or `input`); `Read {
-	## type, json, output }` reads `json` as `output`; `Err { type, json, code }`
+	## json, output?, secrets? }` writes the decoded `input` as `json`, its
+	## secrets revealed, and reading `json` gives a value that encodes to
+	## `output` (or `input`); writing without revealing them fails at one of
+	## `secrets`, or gives `json` if there are none; `Read { type, json,
+	## output }` reads `json` as `output`; `Err { type, json, code }`
 	## doesn't read, and fails with the error code `code` (spec §17), at the
 	## place `path` in the JSON when the case gives one (§16.3 "Places").
 	schema_based : Str, U64 -> Bool
@@ -161,10 +169,11 @@ schema_based_case = |cases, i| {
 		"Ok" => {
 			input = value(fields, "input")?
 			got = write(ty, input)?
-			if same_json(got, json)? {
+			if same_json(got.revealed, json)? {
+				secrets_refused(got, fields)?
 				read_as(ty, json, value(fields, "output") ?? input)
 			} else {
-				Err("wrote ${got}")
+				Err("wrote ${got.revealed}")
 			}
 		}
 		"Read" => read_as(ty, json, value(fields, "output")?)
@@ -187,7 +196,7 @@ self_describing_case = |cases, i| {
 	match tag {
 		"Ok" => {
 			input = value(fields, "input")?
-			got = JsonValue.to_haus_json(input).map_err(Encode.message)?
+			got = JsonValue.to_haus_json(input)
 			if (same_json(got, json)?) reads_back(json, input) else Err("wrote ${got}")
 		}
 		_ => rejected(JsonValue.from_haus_json(json), fields)
@@ -239,7 +248,12 @@ lines_case : Value -> Try({}, Str)
 lines_case = |c| match case_of(c) {
 	Ok((tag, fields)) => {
 		json = text(fields, "json")?
-		read_lines = JsonValue.from_haus_json_lines(json)
+		# `maxTextLength`: the reader's text limit, for each line.
+		limits = match value(fields, "maxTextLength").map_ok(Value.view) {
+			Ok(Num(n)) => { ..Value.default_limits, max_text_length: U64.from_str(n).map_err(|_| "a limit that is no number")? }
+			_ => Value.default_limits
+		}
+		read_lines = JsonValue.from_haus_json_lines_with(json, limits)
 		match (tag, read_lines) {
 			("Ok", Ok(got)) => {
 				output = value(fields, "output")?
@@ -255,7 +269,7 @@ lines_case = |c| match case_of(c) {
 			}
 			("Ok", Err(Syntax(e))) => Err("failed with ${e.code} at ${e.line.to_str()}:${e.column.to_str()}")
 			("Ok", Err(Decode(e))) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}")
-			(_, result) => rejected(result.map_ok(Value.arr), fields)
+			(_, result) => rejected(result.map_ok(|values| Value.arr(values) ?? Value.bool(False)), fields)
 		}
 	}
 	Err(_) => Err("not a case")
@@ -265,7 +279,7 @@ valid_case : List(U8), List(U8) -> Try({}, Str)
 valid_case = |haus, jsonl| {
 	values = Value.parse_bytes(haus).map_err(|e| e.reason)?
 	want = Str.from_utf8(jsonl).map_err(|_| "the JSON Lines aren't UTF-8")?
-	got = JsonValue.to_haus_json_lines(values).map_err(Encode.message)?
+	got = JsonValue.to_haus_json_lines(values)
 	want_lines = JsonValue.lines(want).map_err(|e| "${want}: ${e.reason}")?
 	got_lines = JsonValue.lines(got).map_err(|e| "${got}: ${e.reason}")?
 	if want_lines.map(sorted) != got_lines.map(sorted) {
@@ -287,59 +301,61 @@ reads_back = |json, want| match JsonValue.from_haus_json(json) {
 }
 
 ## Decode `v` with the type `ty` of schema-based.schema.haus, and write the result as schema-based JSON.
-write : Str, Value -> Try(Str, Str)
+write : Str, Value -> Try(Writings, Str)
 write = |ty, v| match ty {
-	"S" => written(SchemaBased.decode_s(v), SchemaBased.to_json_s)
-	"B" => written(SchemaBased.decode_b(v), SchemaBased.to_json_b)
-	"Flag" => written(SchemaBased.decode_flag(v), SchemaBased.to_json_flag)
-	"Small" => written(SchemaBased.decode_small(v), SchemaBased.to_json_small)
-	"Byte" => written(SchemaBased.decode_byte(v), SchemaBased.to_json_byte)
-	"Big" => written(SchemaBased.decode_big(v), SchemaBased.to_json_big)
-	"I64" => written(SchemaBased.decode_i64(v), SchemaBased.to_json_i64)
-	"F64" => written(SchemaBased.decode_f64(v), SchemaBased.to_json_f64)
-	"F32" => written(SchemaBased.decode_f32(v), SchemaBased.to_json_f32)
-	"Dec" => written(SchemaBased.decode_dec(v), SchemaBased.to_json_dec)
-	"Day" => written(SchemaBased.decode_day(v), SchemaBased.to_json_day)
-	"At" => written(SchemaBased.decode_at(v), SchemaBased.to_json_at)
-	"Raw" => written(SchemaBased.decode_raw(v), SchemaBased.to_json_raw)
-	"Key" => written(SchemaBased.decode_key(v), SchemaBased.to_json_key)
-	"Ints" => written(SchemaBased.decode_ints(v), SchemaBased.to_json_ints)
-	"Counts" => written(SchemaBased.decode_counts(v), SchemaBased.to_json_counts)
-	"Opt" => written(SchemaBased.decode_opt(v), SchemaBased.to_json_opt)
-	"Nested" => written(SchemaBased.decode_nested(v), SchemaBased.to_json_nested)
-	"OptBig" => written(SchemaBased.decode_opt_big(v), SchemaBased.to_json_opt_big)
-	"Outcome" => written(SchemaBased.decode_outcome(v), SchemaBased.to_json_outcome)
-	"Level" => written(SchemaBased.decode_level(v), SchemaBased.to_json_level)
-	"Shape" => written(SchemaBased.decode_shape(v), SchemaBased.to_json_shape)
-	"User" => written(SchemaBased.decode_user(v), SchemaBased.to_json_user)
-	"Strict" => written(SchemaBased.decode_strict(v), SchemaBased.to_json_strict)
-	"Bits" => written(SchemaBased.decode_bits(v), SchemaBased.to_json_bits)
-	"Loop" => written(SchemaBased.decode_loop(v), SchemaBased.to_json_loop)
-	"BoxRec" => written(SchemaBased.decode_box_rec(v), SchemaBased.to_json_box_rec)
-	"Boxed" => written(SchemaBased.decode_boxed(v), SchemaBased.to_json_boxed)
-	"BoxAlias" => written(SchemaBased.decode_box_alias(v), SchemaBased.to_json_box_alias)
-	"ParenBox" => written(SchemaBased.decode_paren_box(v), SchemaBased.to_json_paren_box)
-	"AliasBox" => written(SchemaBased.decode_alias_box(v), SchemaBased.to_json_alias_box)
-	"Found" => written(SchemaBased.decode_found(v), SchemaBased.to_json_found)
-	"GenRec" => written(SchemaBased.decode_gen_rec(v), SchemaBased.to_json_gen_rec)
-	"StrictBox" => written(SchemaBased.decode_strict_box(v), SchemaBased.to_json_strict_box)
-	"SecretRec" => written(SchemaBased.decode_secret_rec(v), SchemaBased.to_json_secret_rec)
-	"SecretBox" => written(SchemaBased.decode_secret_box(v), SchemaBased.to_json_secret_box)
-	"InlineSecretBox" => written(SchemaBased.decode_inline_secret_box(v), SchemaBased.to_json_inline_secret_box)
-	"InnerRec" => written(SchemaBased.decode_inner_rec(v), SchemaBased.to_json_inner_rec)
-	"Mine" => written(SchemaBased.decode_mine(v), SchemaBased.to_json_mine)
-	"OptLoop" => written(SchemaBased.decode_opt_loop(v), SchemaBased.to_json_opt_loop)
-	"InPlace" => written(SchemaBased.decode_in_place(v), SchemaBased.to_json_in_place)
-	"U64" => written(SchemaBased.decode_u64(v), SchemaBased.to_json_u64)
-	"OptInt" => written(SchemaBased.decode_opt_int(v), SchemaBased.to_json_opt_int)
-	"OptOpt" => written(SchemaBased.decode_opt_opt(v), SchemaBased.to_json_opt_opt)
-	"Doc" => written(SchemaBased.decode_doc(v), SchemaBased.to_json_doc)
-	"NoForm" => written(SchemaBased.decode_no_form(v), SchemaBased.to_json_no_form)
-	"Id" => written(SchemaBased.decode_id(v), SchemaBased.to_json_id)
-	"OptId" => written(SchemaBased.decode_opt_id(v), SchemaBased.to_json_opt_id)
-	"NestedId" => written(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
-	"SecretId" => written(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
-	"UserUuid" => written(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
+	"S" => writings(SchemaBased.decode_s(v), SchemaBased.to_json_s)
+	"B" => writings(SchemaBased.decode_b(v), SchemaBased.to_json_b)
+	"Flag" => writings(SchemaBased.decode_flag(v), SchemaBased.to_json_flag)
+	"Small" => writings(SchemaBased.decode_small(v), SchemaBased.to_json_small)
+	"Byte" => writings(SchemaBased.decode_byte(v), SchemaBased.to_json_byte)
+	"Big" => writings(SchemaBased.decode_big(v), SchemaBased.to_json_big)
+	"I64" => writings(SchemaBased.decode_i64(v), SchemaBased.to_json_i64)
+	"F64" => writings(SchemaBased.decode_f64(v), SchemaBased.to_json_f64)
+	"F32" => writings(SchemaBased.decode_f32(v), SchemaBased.to_json_f32)
+	"Dec" => writings(SchemaBased.decode_dec(v), SchemaBased.to_json_dec)
+	"Day" => writings(SchemaBased.decode_day(v), SchemaBased.to_json_day)
+	"At" => writings(SchemaBased.decode_at(v), SchemaBased.to_json_at)
+	"Raw" => writings(SchemaBased.decode_raw(v), SchemaBased.to_json_raw)
+	"Key" => writings(SchemaBased.decode_key(v), SchemaBased.to_json_key)
+	"MaybeKey" => writings(SchemaBased.decode_maybe_key(v), SchemaBased.to_json_maybe_key)
+	"Keys" => writings(SchemaBased.decode_keys(v), SchemaBased.to_json_keys)
+	"Ints" => writings(SchemaBased.decode_ints(v), SchemaBased.to_json_ints)
+	"Counts" => writings(SchemaBased.decode_counts(v), SchemaBased.to_json_counts)
+	"Opt" => writings(SchemaBased.decode_opt(v), SchemaBased.to_json_opt)
+	"Nested" => writings(SchemaBased.decode_nested(v), SchemaBased.to_json_nested)
+	"OptBig" => writings(SchemaBased.decode_opt_big(v), SchemaBased.to_json_opt_big)
+	"Outcome" => writings(SchemaBased.decode_outcome(v), SchemaBased.to_json_outcome)
+	"Level" => writings(SchemaBased.decode_level(v), SchemaBased.to_json_level)
+	"Shape" => writings(SchemaBased.decode_shape(v), SchemaBased.to_json_shape)
+	"User" => writings(SchemaBased.decode_user(v), SchemaBased.to_json_user)
+	"Strict" => writings(SchemaBased.decode_strict(v), SchemaBased.to_json_strict)
+	"Bits" => writings(SchemaBased.decode_bits(v), SchemaBased.to_json_bits)
+	"Loop" => writings(SchemaBased.decode_loop(v), SchemaBased.to_json_loop)
+	"BoxRec" => writings(SchemaBased.decode_box_rec(v), SchemaBased.to_json_box_rec)
+	"Boxed" => writings(SchemaBased.decode_boxed(v), SchemaBased.to_json_boxed)
+	"BoxAlias" => writings(SchemaBased.decode_box_alias(v), SchemaBased.to_json_box_alias)
+	"ParenBox" => writings(SchemaBased.decode_paren_box(v), SchemaBased.to_json_paren_box)
+	"AliasBox" => writings(SchemaBased.decode_alias_box(v), SchemaBased.to_json_alias_box)
+	"Found" => writings(SchemaBased.decode_found(v), SchemaBased.to_json_found)
+	"GenRec" => writings(SchemaBased.decode_gen_rec(v), SchemaBased.to_json_gen_rec)
+	"StrictBox" => writings(SchemaBased.decode_strict_box(v), SchemaBased.to_json_strict_box)
+	"SecretRec" => writings(SchemaBased.decode_secret_rec(v), SchemaBased.to_json_secret_rec)
+	"SecretBox" => writings(SchemaBased.decode_secret_box(v), SchemaBased.to_json_secret_box)
+	"InlineSecretBox" => writings(SchemaBased.decode_inline_secret_box(v), SchemaBased.to_json_inline_secret_box)
+	"InnerRec" => writings(SchemaBased.decode_inner_rec(v), SchemaBased.to_json_inner_rec)
+	"Mine" => writings(SchemaBased.decode_mine(v), SchemaBased.to_json_mine)
+	"OptLoop" => writings(SchemaBased.decode_opt_loop(v), SchemaBased.to_json_opt_loop)
+	"InPlace" => writings(SchemaBased.decode_in_place(v), SchemaBased.to_json_in_place)
+	"U64" => writings(SchemaBased.decode_u64(v), SchemaBased.to_json_u64)
+	"OptInt" => writings(SchemaBased.decode_opt_int(v), SchemaBased.to_json_opt_int)
+	"OptOpt" => writings(SchemaBased.decode_opt_opt(v), SchemaBased.to_json_opt_opt)
+	"Doc" => writings(SchemaBased.decode_doc(v), SchemaBased.to_json_doc)
+	"NoForm" => writings(SchemaBased.decode_no_form(v), SchemaBased.to_json_no_form)
+	"Id" => writings(SchemaBased.decode_id(v), SchemaBased.to_json_id)
+	"OptId" => writings(SchemaBased.decode_opt_id(v), SchemaBased.to_json_opt_id)
+	"NestedId" => writings(SchemaBased.decode_nested_id(v), SchemaBased.to_json_nested_id)
+	"SecretId" => writings(SchemaBased.decode_secret_id(v), SchemaBased.to_json_secret_id)
+	"UserUuid" => writings(SchemaBased.decode_user_uuid(v), SchemaBased.to_json_user_uuid)
 	_ => Err("no type ${ty}")
 }
 
@@ -360,6 +376,8 @@ read = |ty, j| match ty {
 	"At" => encoded(SchemaBased.from_json_at(j), SchemaBased.encode_at)
 	"Raw" => encoded(SchemaBased.from_json_raw(j), SchemaBased.encode_raw)
 	"Key" => encoded(SchemaBased.from_json_key(j), SchemaBased.encode_key)
+	"MaybeKey" => encoded(SchemaBased.from_json_maybe_key(j), SchemaBased.encode_maybe_key)
+	"Keys" => encoded(SchemaBased.from_json_keys(j), SchemaBased.encode_keys)
 	"Ints" => encoded(SchemaBased.from_json_ints(j), SchemaBased.encode_ints)
 	"Counts" => encoded(SchemaBased.from_json_counts(j), SchemaBased.encode_counts)
 	"Opt" => encoded(SchemaBased.from_json_opt(j), SchemaBased.encode_opt)
@@ -400,17 +418,41 @@ read = |ty, j| match ty {
 	_ => Decode.fail("no-type", "no type ${ty}")
 }
 
-## The canonical form of a value that has one: every parsed or read value.
 form : Value -> Str
-form = |v| Encode.canonical(v) ?? "(no canonical form)"
+form = Encode.canonical
 
 ## Whether two values are equal (spec §2).
 same : Value, Value -> Bool
-same = |a, b| Encode.equals(a, b) == Ok(True)
+same = Encode.equals
 
 ## The value read, encoded as haus.
 encoded : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Value, Decode.Error)
-encoded = |read_value, encode| Encode.value(read_value?, encode).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+encoded = |read_value, encode| Encode.value(read_value?, Encode.reveal_secrets(encode)).map_err(|e| { code: e.code, reason: e.reason, path: e.path, detail: None })
+
+## A value written as JSON text, revealing its secrets (spec §15, "Encoding a secret"), and not.
+Writings : { revealed : Str, refusing : Try(Str, Encode.Error) }
+
+writings : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Writings, Str)
+writings = |decoded, to_json| {
+	revealed = written(decoded, Encode.reveal_secrets(to_json))?
+	x = decoded.map_err(Decode.message)?
+	Ok({ revealed, refusing: ToJson.to_str(x, to_json) })
+}
+
+## Writing without revealing secrets: `cannot-encode` at one of the case's
+## `secrets`, or, if the value holds none, the same JSON.
+secrets_refused : Writings, List((Str, Value)) -> Try({}, Str)
+secrets_refused = |got, fields| {
+	secrets = value(fields, "secrets").map_ok(|v| Decode.list(v, Decode.str)) ?? Ok([])
+	match (secrets, got.refusing) {
+		(Ok([]), Ok(json)) if json == got.revealed => Ok({})
+		(Ok([]), Err(e)) => Err("holds no secret, but failed with ${Encode.message(e)}")
+		(Ok(places), Err(e)) if e.code == ErrorCode.cannot_encode and places.contains(ErrorCode.place(e.path)) => Ok({})
+		(Ok(places), Err(e)) => Err("failed with ${e.code} at ${ErrorCode.place(e.path)}, expected cannot-encode at ${Str.join_with(places, " or ")}")
+		(Ok(_), Ok(json)) => Err("wrote ${json} without revealing its secrets")
+		(Err(_), _) => Err("a case whose secrets aren't a list of places")
+	}
+}
 
 ## The decoded value written as JSON text.
 written : Try(a, Decode.Error), (a, Encode.Encoder -> Try(Encode.Encoded(JsonValue), Encode.Error)) -> Try(Str, Str)
@@ -492,7 +534,7 @@ case_of = |c| match c.view() {
 
 ## The one value of a text.
 parsed : Str -> Value
-parsed = |source| Value.parse(source) ?? Value.text("(not one value: ${source})")
+parsed = |source| Value.parse(source) ?? Value.bool(False)
 
 text : List((Str, Value)), Str -> Try(Str, Str)
 text = |fields, key| {
@@ -512,8 +554,8 @@ report = |result| match result {
 	}
 }
 
-# json/schema-based.cases.haus
-expect JsonTest.count(schema_based_cases) == 234
+# json/schema-based.cases.haus: at least 242 cases
+expect JsonTest.cases_after(schema_based_cases, 242, JsonTest.schema_based)
 
 # Ok { type: "S", input: "café \u{1F600}", json: "\"café \u{1F600}\"" },
 expect JsonTest.schema_based(schema_based_cases, 0)
@@ -671,554 +713,578 @@ expect JsonTest.schema_based(schema_based_cases, 50)
 # Ok { type: "Key", input: "sk-1", json: "\"sk-1\"", secrets: ["$"] },
 expect JsonTest.schema_based(schema_based_cases, 51)
 
-# Ok { type: "Ints", input: [1, 2], json: "[1, 2]" },
+# Ok { type: "MaybeKey", input: Some("sk-1"), json: "\"sk-1\"", secrets: ["$[0]"] },
 expect JsonTest.schema_based(schema_based_cases, 52)
 
-# Ok { type: "Counts", input: { en: 1, "pt-BR": 2 }, json: "{\"en\": 1, \"pt-BR\": 2}" },
+# Ok { type: "MaybeKey", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 53)
 
-# Err { type: "Counts", json: "{\"a\": 1, \"a\": 2}", code: "duplicate-key" },
+# Ok { type: "Keys", input: ["sk-1", "sk-2"], json: "[\"sk-1\", \"sk-2\"]", secrets: ["$[0]", "$[1]"] },
 expect JsonTest.schema_based(schema_based_cases, 54)
 
-# Ok { type: "Opt", input: None, json: "null" },
+# Err { type: "Keys", json: "\"sk-live-1\"", code: "type-mismatch", path: "$", hides: ["sk-live-1"] },
 expect JsonTest.schema_based(schema_based_cases, 55)
 
-# Ok { type: "Opt", input: Some(5), json: "5" },
+# Ok { type: "Ints", input: [1, 2], json: "[1, 2]" },
 expect JsonTest.schema_based(schema_based_cases, 56)
 
-# Ok { type: "OptBig", input: Some(5), json: "\"5\"" },
+# Ok { type: "Counts", input: { en: 1, "pt-BR": 2 }, json: "{\"en\": 1, \"pt-BR\": 2}" },
 expect JsonTest.schema_based(schema_based_cases, 57)
 
-# Ok { type: "Nested", input: None, json: "{\"_tag\": \"None\"}" },
+# Err { type: "Counts", json: "{\"a\": 1, \"a\": 2}", code: "duplicate-key" },
 expect JsonTest.schema_based(schema_based_cases, 58)
 
-# Ok { type: "Nested", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
+# Ok { type: "Opt", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 59)
 
-# Ok { type: "Nested", input: Some(Some(5)), json: "{\"_tag\": \"Some\", \"value\": 5}" },
+# Ok { type: "Opt", input: Some(5), json: "5" },
 expect JsonTest.schema_based(schema_based_cases, 60)
 
-# Err { type: "Nested", json: "null", code: "type-mismatch" },
+# Ok { type: "OptBig", input: Some(5), json: "\"5\"" },
 expect JsonTest.schema_based(schema_based_cases, 61)
 
-# Ok { type: "OptInt", input: None, json: "null" },
+# Ok { type: "Nested", input: None, json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 62)
 
-# Ok { type: "OptInt", input: Some(5), json: "5" },
+# Ok { type: "Nested", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
 expect JsonTest.schema_based(schema_based_cases, 63)
 
-# Ok { type: "OptOpt", input: None, json: "{\"_tag\": \"None\"}" },
+# Ok { type: "Nested", input: Some(Some(5)), json: "{\"_tag\": \"Some\", \"value\": 5}" },
 expect JsonTest.schema_based(schema_based_cases, 64)
 
-# Ok { type: "OptOpt", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
+# Err { type: "Nested", json: "null", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 65)
 
-# Ok { type: "OptOpt", input: Some(Some(5)), json: "{\"_tag\": \"Some\", \"value\": 5}" },
+# Ok { type: "OptInt", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 66)
 
-# Err { type: "Nested", json: "5", code: "type-mismatch" },
+# Ok { type: "OptInt", input: Some(5), json: "5" },
 expect JsonTest.schema_based(schema_based_cases, 67)
 
-# Err { type: "Nested", json: "{}", code: "missing-member" },
+# Ok { type: "OptOpt", input: None, json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 68)
 
-# Err { type: "Nested", json: "{\"_tag\": \"Just\", \"value\": 5}", code: "unknown-tag" },
+# Ok { type: "OptOpt", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
 expect JsonTest.schema_based(schema_based_cases, 69)
 
-# Ok { type: "Outcome", input: Ok(1), json: "{\"_tag\": \"Ok\", \"value\": 1}" },
+# Ok { type: "OptOpt", input: Some(Some(5)), json: "{\"_tag\": \"Some\", \"value\": 5}" },
 expect JsonTest.schema_based(schema_based_cases, 70)
 
-# Ok { type: "Outcome", input: Err("no"), json: "{\"_tag\": \"Err\", \"value\": \"no\"}" },
+# Err { type: "Nested", json: "5", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 71)
 
-# Ok { type: "Level", input: Debug, json: "\"Debug\"" },
+# Err { type: "Nested", json: "{}", code: "missing-member" },
 expect JsonTest.schema_based(schema_based_cases, 72)
 
-# Err { type: "Level", json: "\"Warn\"", code: "unknown-tag" },
+# Err { type: "Nested", json: "{\"_tag\": \"Just\", \"value\": 5}", code: "unknown-tag" },
 expect JsonTest.schema_based(schema_based_cases, 73)
 
-# Err { type: "Level", json: "\"warn\"", code: "invalid-tag" },
+# Ok { type: "Outcome", input: Ok(1), json: "{\"_tag\": \"Ok\", \"value\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 74)
 
-# Err { type: "Level", json: "\"\"", code: "invalid-tag" },
+# Ok { type: "Outcome", input: Err("no"), json: "{\"_tag\": \"Err\", \"value\": \"no\"}" },
 expect JsonTest.schema_based(schema_based_cases, 75)
 
-# Err { type: "Level", json: "\"1A\"", code: "invalid-tag" },
+# Ok { type: "Level", input: Debug, json: "\"Debug\"" },
 expect JsonTest.schema_based(schema_based_cases, 76)
 
-# Err { type: "Level", json: "\"Info \"", code: "invalid-tag" },
+# Err { type: "Level", json: "\"Warn\"", code: "unknown-tag" },
 expect JsonTest.schema_based(schema_based_cases, 77)
 
-# Err { type: "Bits", json: "\"Maybe\"", code: "unknown-tag" },
+# Err { type: "Level", json: "\"warn\"", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 78)
 
-# Err { type: "Bits", json: "\"true\"", code: "invalid-tag" },
+# Err { type: "Level", json: "\"\"", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 79)
 
-# Err { type: "Level", json: "{\"_tag\": \"Debug\"}", code: "type-mismatch" },
+# Err { type: "Level", json: "\"1A\"", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 80)
 
-# Ok { type: "Shape", input: Circle { r: 1.5 }, json: "{\"_tag\": \"Circle\", \"r\": 1.5}" },
+# Err { type: "Level", json: "\"Info \"", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 81)
 
-# Ok { type: "Shape", input: Point(1, 2), json: "{\"_tag\": \"Point\", \"values\": [1, 2]}" },
+# Err { type: "Bits", json: "\"Maybe\"", code: "unknown-tag" },
 expect JsonTest.schema_based(schema_based_cases, 82)
 
-# Ok { type: "Shape", input: Wrap(3), json: "{\"_tag\": \"Wrap\", \"value\": 3}" },
+# Err { type: "Bits", json: "\"true\"", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 83)
 
-# Ok { type: "Shape", input: Empty, json: "{\"_tag\": \"Empty\"}" },
+# Err { type: "Level", json: "{\"_tag\": \"Debug\"}", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 84)
 
-# Ok { type: "Shape", input: Hexagon, json: "{\"_tag\": \"Hexagon\"}" },
+# Ok { type: "Shape", input: Circle { r: 1.5 }, json: "{\"_tag\": \"Circle\", \"r\": 1.5}" },
 expect JsonTest.schema_based(schema_based_cases, 85)
 
-# Ok { type: "Shape", input: Hexagon(1, "a"), json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, \"a\"]}" },
+# Ok { type: "Shape", input: Point(1, 2), json: "{\"_tag\": \"Point\", \"values\": [1, 2]}" },
 expect JsonTest.schema_based(schema_based_cases, 86)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Circle\", \"r\": 1.5, \"color\": \"red\"}", output: Circle { r: 1.5 } },
+# Ok { type: "Shape", input: Wrap(3), json: "{\"_tag\": \"Wrap\", \"value\": 3}" },
 expect JsonTest.schema_based(schema_based_cases, 87)
 
-# Err { type: "Shape", json: "\"Empty\"", code: "type-mismatch" },
+# Ok { type: "Shape", input: Empty, json: "{\"_tag\": \"Empty\"}" },
 expect JsonTest.schema_based(schema_based_cases, 88)
 
-# Err { type: "Shape", json: "{\"r\": 1.5}", code: "missing-member" },
+# Ok { type: "Shape", input: Hexagon, json: "{\"_tag\": \"Hexagon\"}" },
 expect JsonTest.schema_based(schema_based_cases, 89)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": [1]}", code: "wrong-payload" },
+# Ok { type: "Shape", input: Hexagon(1, "a"), json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, \"a\"]}" },
 expect JsonTest.schema_based(schema_based_cases, 90)
 
-# Ok { type: "User", input: { id: 1, name: "Ada" }, json: "{\"id\": 1, \"name\": \"Ada\"}" },
+# Read { type: "Shape", json: "{\"_tag\": \"Circle\", \"r\": 1.5, \"color\": \"red\"}", output: Circle { r: 1.5 } },
 expect JsonTest.schema_based(schema_based_cases, 91)
 
-# Ok { type: "User", input: { id: 1, name: "Ada", note: None }, json: "{\"id\": 1, \"name\": \"Ada\", \"note\": null}" },
+# Err { type: "Shape", json: "\"Empty\"", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 92)
 
-# Ok { type: "User", input: { id: 1, name: "Ada", nick: "ada", note: Some("x") }, json: "{\"id\": 1, \"name\": \"Ada\", \"nick\": \"ada\", \"note\": \"x\"}" },
+# Err { type: "Shape", json: "{\"r\": 1.5}", code: "missing-member" },
 expect JsonTest.schema_based(schema_based_cases, 93)
 
-# Read { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": [1]}", output: { id: 1, name: "Ada" } },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": [1]}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 94)
 
-# Err { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"nick\": null}", code: "type-mismatch" },
+# Ok { type: "User", input: { id: 1, name: "Ada" }, json: "{\"id\": 1, \"name\": \"Ada\"}" },
 expect JsonTest.schema_based(schema_based_cases, 95)
 
-# Err { type: "User", json: "{\"id\": 1}", code: "missing-field" },
+# Ok { type: "User", input: { id: 1, name: "Ada", note: None }, json: "{\"id\": 1, \"name\": \"Ada\", \"note\": null}" },
 expect JsonTest.schema_based(schema_based_cases, 96)
 
-# Err { type: "Strict", json: "{\"id\": 1, \"x\": 2}", code: "unknown-field" },
+# Ok { type: "User", input: { id: 1, name: "Ada", nick: "ada", note: Some("x") }, json: "{\"id\": 1, \"name\": \"Ada\", \"nick\": \"ada\", \"note\": \"x\"}" },
 expect JsonTest.schema_based(schema_based_cases, 97)
 
-# Err { type: "B", json: "\"CzR=\"", code: "invalid-base64" },
+# Read { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": [1]}", output: { id: 1, name: "Ada" } },
 expect JsonTest.schema_based(schema_based_cases, 98)
 
-# Err { type: "B", json: "\"Cz Q=\"", code: "invalid-base64" },
+# Err { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"nick\": null}", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 99)
 
-# Err { type: "B", json: "\"-_8=\"", code: "invalid-base64" },
+# Err { type: "User", json: "{\"id\": 1}", code: "missing-field" },
 expect JsonTest.schema_based(schema_based_cases, 100)
 
-# Read { type: "Big", json: "\"-0\"", output: 0 },
+# Err { type: "Strict", json: "{\"id\": 1, \"x\": 2}", code: "unknown-field" },
 expect JsonTest.schema_based(schema_based_cases, 101)
 
-# Err { type: "Big", json: "\"007\"", code: "invalid-number" },
+# Err { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": 1e-7000}", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 102)
 
-# Err { type: "Dec", json: "\"0xFF\"", code: "invalid-number" },
+# Err { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": 11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111}", code: "number-too-long" },
 expect JsonTest.schema_based(schema_based_cases, 103)
 
-# Err { type: "Dec", json: "\"1_000\"", code: "invalid-number" },
+# Read { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", output: { id: 1, name: "Ada" } },
 expect JsonTest.schema_based(schema_based_cases, 104)
 
-# Ok { type: "Bits", input: True, json: "\"True\"" },
+# Err { type: "User", json: "{\"id\": 1, \"name\": \"Ada\", \"extra\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", code: "nesting-too-deep" },
 expect JsonTest.schema_based(schema_based_cases, 105)
 
-# Err { type: "Bits", json: "true", code: "type-mismatch" },
+# Err { type: "B", json: "\"CzR=\"", code: "invalid-base64" },
 expect JsonTest.schema_based(schema_based_cases, 106)
 
-# Ok { type: "Loop", input: None, json: "{\"_tag\": \"None\"}" },
+# Err { type: "B", json: "\"Cz Q=\"", code: "invalid-base64" },
 expect JsonTest.schema_based(schema_based_cases, 107)
 
-# Ok { type: "Loop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+# Err { type: "B", json: "\"-_8=\"", code: "invalid-base64" },
 expect JsonTest.schema_based(schema_based_cases, 108)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"sides\": 6}", output: Hexagon { sides: 6 } },
+# Read { type: "Big", json: "\"-0\"", output: 0 },
 expect JsonTest.schema_based(schema_based_cases, 109)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"value\": [1, true]}", output: Hexagon { value: [1, True] } },
+# Err { type: "Big", json: "\"007\"", code: "invalid-number" },
 expect JsonTest.schema_based(schema_based_cases, 110)
 
-# Ok { type: "Boxed", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
+# Err { type: "Dec", json: "\"0xFF\"", code: "invalid-number" },
 expect JsonTest.schema_based(schema_based_cases, 111)
 
-# Err { type: "Boxed", json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", code: "missing-field" },
+# Err { type: "Dec", json: "\"1_000\"", code: "invalid-number" },
 expect JsonTest.schema_based(schema_based_cases, 112)
 
-# Ok { type: "ParenBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
+# Ok { type: "Bits", input: True, json: "\"True\"" },
 expect JsonTest.schema_based(schema_based_cases, 113)
 
-# Ok { type: "AliasBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
+# Err { type: "Bits", json: "true", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 114)
 
-# Ok { type: "Found", input: Found { items: [1, 2] }, json: "{\"_tag\": \"Found\", \"items\": [1, 2]}" },
+# Ok { type: "Loop", input: None, json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 115)
 
-# Read { type: "Boxed", json: "{\"_tag\": \"Box\", \"w\": 1, \"x\": 2}", output: Box { w: 1 } },
+# Ok { type: "Loop", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
 expect JsonTest.schema_based(schema_based_cases, 116)
 
-# Err { type: "StrictBox", json: "{\"_tag\": \"Box\", \"id\": 1, \"x\": 2}", code: "unknown-field" },
+# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"sides\": 6}", output: Hexagon { sides: 6 } },
 expect JsonTest.schema_based(schema_based_cases, 117)
 
-# Ok { type: "InnerRec", input: { item: X { w: 1 } }, json: "{\"item\": {\"_tag\": \"X\", \"value\": {\"w\": 1}}}" },
+# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"value\": [1, true]}", output: Hexagon { value: [1, True] } },
 expect JsonTest.schema_based(schema_based_cases, 118)
 
-# Ok { type: "SecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
+# Ok { type: "Boxed", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 119)
 
-# Ok { type: "InlineSecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
+# Err { type: "Boxed", json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", code: "missing-field" },
 expect JsonTest.schema_based(schema_based_cases, 120)
 
-# Ok { type: "GenRec", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}" },
+# Ok { type: "ParenBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 121)
 
-# Err { type: "GenRec", json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}, \"w\": 1}", code: "unexpected-member" },
+# Ok { type: "AliasBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"w\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 122)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Empty\", \"x\": 1}", code: "unexpected-member" },
+# Ok { type: "Found", input: Found { items: [1, 2] }, json: "{\"_tag\": \"Found\", \"items\": [1, 2]}" },
 expect JsonTest.schema_based(schema_based_cases, 123)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Wrap\", \"value\": 3, \"x\": 1}", code: "unexpected-member" },
+# Read { type: "Boxed", json: "{\"_tag\": \"Box\", \"w\": 1, \"x\": 2}", output: Box { w: 1 } },
 expect JsonTest.schema_based(schema_based_cases, 124)
 
-# Err { type: "Nested", json: "{\"_tag\": \"Some\", \"value\": null, \"x\": 1}", code: "unexpected-member" },
+# Err { type: "StrictBox", json: "{\"_tag\": \"Box\", \"id\": 1, \"x\": 2}", code: "unknown-field" },
 expect JsonTest.schema_based(schema_based_cases, 125)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}], \"x\": 2}", output: Hexagon { _args: [{ _num: "1" }], x: 2 } },
+# Ok { type: "InnerRec", input: { item: X { w: 1 } }, json: "{\"item\": {\"_tag\": \"X\", \"value\": {\"w\": 1}}}" },
 expect JsonTest.schema_based(schema_based_cases, 126)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": [1, 2]}", output: Run { args: [1, 2] } },
+# Ok { type: "SecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
 expect JsonTest.schema_based(schema_based_cases, 127)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": []}", output: Run { args: [] } },
+# Ok { type: "InlineSecretBox", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}", secrets: ["$[0]"] },
 expect JsonTest.schema_based(schema_based_cases, 128)
 
-# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": [\"a\"]}", output: Run { args: ["a"] } },
+# Ok { type: "GenRec", input: Box { w: 1 }, json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}}" },
 expect JsonTest.schema_based(schema_based_cases, 129)
 
-# Ok { type: "Mine", input: None, json: "{\"_tag\": \"None\"}" },
+# Err { type: "GenRec", json: "{\"_tag\": \"Box\", \"value\": {\"w\": 1}, \"w\": 1}", code: "unexpected-member" },
 expect JsonTest.schema_based(schema_based_cases, 130)
 
-# Ok { type: "Mine", input: Some(5), json: "{\"_tag\": \"Some\", \"value\": 5}" },
+# Err { type: "Shape", json: "{\"_tag\": \"Empty\", \"x\": 1}", code: "unexpected-member" },
 expect JsonTest.schema_based(schema_based_cases, 131)
 
-# Err { type: "Mine", json: "null", code: "type-mismatch" },
+# Err { type: "Shape", json: "{\"_tag\": \"Wrap\", \"value\": 3, \"x\": 1}", code: "unexpected-member" },
 expect JsonTest.schema_based(schema_based_cases, 132)
 
-# Ok { type: "OptLoop", input: None, json: "null" },
+# Err { type: "Nested", json: "{\"_tag\": \"Some\", \"value\": null, \"x\": 1}", code: "unexpected-member" },
 expect JsonTest.schema_based(schema_based_cases, 133)
 
-# Ok { type: "OptLoop", input: Some(None), json: "{\"_tag\": \"None\"}" },
+# Read { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}], \"x\": 2}", output: Hexagon { _args: [{ _num: "1" }], x: 2 } },
 expect JsonTest.schema_based(schema_based_cases, 134)
 
-# Ok { type: "OptLoop", input: Some(Some(None)), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
+# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": [1, 2]}", output: Run { args: [1, 2] } },
 expect JsonTest.schema_based(schema_based_cases, 135)
 
-# Ok { type: "InPlace", input: None, json: "null" },
+# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": []}", output: Run { args: [] } },
 expect JsonTest.schema_based(schema_based_cases, 136)
 
-# Ok { type: "InPlace", input: Some(None), json: "{\"_tag\": \"None\"}" },
+# Read { type: "Shape", json: "{\"_tag\": \"Run\", \"args\": [\"a\"]}", output: Run { args: ["a"] } },
 expect JsonTest.schema_based(schema_based_cases, 137)
 
-# Ok { type: "InPlace", input: Some(Some(1)), json: "{\"_tag\": \"Some\", \"value\": 1}" },
+# Ok { type: "Mine", input: None, json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 138)
 
-# Err { type: "Shape", json: "{\"_tag\": \"hexagon\"}", code: "invalid-tag" },
+# Ok { type: "Mine", input: Some(5), json: "{\"_tag\": \"Some\", \"value\": 5}" },
 expect JsonTest.schema_based(schema_based_cases, 139)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": []}", code: "haus-json-form" },
+# Err { type: "Mine", json: "null", code: "type-mismatch" },
 expect JsonTest.schema_based(schema_based_cases, 140)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": 5}", code: "haus-json-form" },
+# Ok { type: "OptLoop", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 141)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [1]}", code: "haus-json-form" },
+# Ok { type: "OptLoop", input: Some(None), json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 142)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_haus\": 1, \"_value\": \"a\"}]}", code: "haus-json-form" },
+# Ok { type: "OptLoop", input: Some(Some(None)), json: "{\"_tag\": \"Some\", \"value\": {\"_tag\": \"None\"}}" },
 expect JsonTest.schema_based(schema_based_cases, 143)
 
-# Ok { type: "I64", input: -9223372036854775808, json: "\"-9223372036854775808\"" },
+# Ok { type: "InPlace", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 144)
 
-# Err { type: "I64", json: "\"-9223372036854775809\"", code: "out-of-range" },
+# Ok { type: "InPlace", input: Some(None), json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 145)
 
-# Err { type: "I64", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
+# Ok { type: "InPlace", input: Some(Some(1)), json: "{\"_tag\": \"Some\", \"value\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 146)
 
-# Err { type: "I64", json: "\"-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
+# Err { type: "Shape", json: "{\"_tag\": \"hexagon\"}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 147)
 
-# Ok { type: "U64", input: 18446744073709551615, json: "\"18446744073709551615\"" },
+# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": []}", code: "haus-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 148)
 
-# Ok { type: "U64", input: 0, json: "\"0\"" },
+# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": 5}", code: "haus-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 149)
 
-# Read { type: "U64", json: "\"-0\"", output: 0 },
+# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [1]}", code: "haus-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 150)
 
-# Err { type: "U64", json: "\"18446744073709551616\"", code: "out-of-range" },
+# Err { type: "Shape", json: "{\"_tag\": \"Hexagon\", \"_args\": [{\"_haus\": 1, \"_value\": \"a\"}]}", code: "haus-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 151)
 
-# Err { type: "U64", json: "\"-1\"", code: "out-of-range" },
+# Ok { type: "I64", input: -9223372036854775808, json: "\"-9223372036854775808\"" },
 expect JsonTest.schema_based(schema_based_cases, 152)
 
-# Err { type: "U64", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
+# Err { type: "I64", json: "\"-9223372036854775809\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 153)
 
-# Err { type: "U64", json: "\"-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
+# Err { type: "I64", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 154)
 
-# Err { type: "Big", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "number-too-long" },
+# Err { type: "I64", json: "\"-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 155)
 
-# Err { type: "F64", json: "1e-7000", code: "exponent-too-large" },
+# Ok { type: "U64", input: 18446744073709551615, json: "\"18446744073709551615\"" },
 expect JsonTest.schema_based(schema_based_cases, 156)
 
-# Err { type: "F64", json: "1e6145", code: "exponent-too-large" },
+# Ok { type: "U64", input: 0, json: "\"0\"" },
 expect JsonTest.schema_based(schema_based_cases, 157)
 
-# Err { type: "F64", json: "1e6144", code: "out-of-range" },
+# Read { type: "U64", json: "\"-0\"", output: 0 },
 expect JsonTest.schema_based(schema_based_cases, 158)
 
-# Read { type: "F64", json: "1e-6144", output: 0 },
+# Err { type: "U64", json: "\"18446744073709551616\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 159)
 
-# Err { type: "Small", json: "1e-7000", code: "exponent-too-large" },
+# Err { type: "U64", json: "\"-1\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 160)
 
-# Err { type: "Small", json: "0e7000", code: "exponent-too-large" },
+# Err { type: "U64", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 161)
 
-# Err { type: "Opt", json: "1E+7000", code: "exponent-too-large" },
+# Err { type: "U64", json: "\"-10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 162)
 
-# Read { type: "F64", json: "1.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", output: 1 },
+# Err { type: "Big", json: "\"10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\"", code: "number-too-long" },
 expect JsonTest.schema_based(schema_based_cases, 163)
 
-# Err { type: "F64", json: "1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", code: "number-too-long" },
+# Err { type: "F64", json: "1e-7000", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 164)
 
-# Err { type: "Small", json: "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", code: "number-too-long" },
+# Err { type: "F64", json: "1e6145", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 165)
 
-# Err { type: "Shape", json: "{\"_tag\": 1}", code: "invalid-tag" },
+# Err { type: "F64", json: "1e6144", code: "out-of-range" },
 expect JsonTest.schema_based(schema_based_cases, 166)
 
-# Err { type: "Shape", json: "{\"_tag\": null}", code: "invalid-tag" },
+# Read { type: "F64", json: "1e-6144", output: 0 },
 expect JsonTest.schema_based(schema_based_cases, 167)
 
-# Err { type: "Shape", json: "{\"_tag\": [\"Circle\"], \"r\": 1}", code: "invalid-tag" },
+# Err { type: "Small", json: "1e-7000", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 168)
 
-# Err { type: "Shape", json: "{\"_tag\": {\"_tag\": \"Empty\"}}", code: "invalid-tag" },
+# Err { type: "Small", json: "0e7000", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 169)
 
-# Err { type: "Shape", json: "{\"_tag\": \"\"}", code: "invalid-tag" },
+# Err { type: "Opt", json: "1E+7000", code: "exponent-too-large" },
 expect JsonTest.schema_based(schema_based_cases, 170)
 
-# Err { type: "Nested", json: "{\"_tag\": true, \"value\": 5}", code: "invalid-tag" },
+# Read { type: "F64", json: "1.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", output: 1 },
 expect JsonTest.schema_based(schema_based_cases, 171)
 
-# Err { type: "Nested", json: "{\"_tag\": \"some\", \"value\": 5}", code: "invalid-tag" },
+# Err { type: "F64", json: "1.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", code: "number-too-long" },
 expect JsonTest.schema_based(schema_based_cases, 172)
 
-# Err { type: "Mine", json: "{\"_tag\": 1}", code: "invalid-tag" },
+# Err { type: "Small", json: "10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000", code: "number-too-long" },
 expect JsonTest.schema_based(schema_based_cases, 173)
 
-# Err { type: "Mine", json: "{\"_tag\": \"none\"}", code: "invalid-tag" },
+# Err { type: "Shape", json: "{\"_tag\": 1}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 174)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": 5}", code: "wrong-payload" },
+# Err { type: "Shape", json: "{\"_tag\": null}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 175)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": {\"0\": 1, \"1\": 2}}", code: "wrong-payload" },
+# Err { type: "Shape", json: "{\"_tag\": [\"Circle\"], \"r\": 1}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 176)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": null}", code: "wrong-payload" },
+# Err { type: "Shape", json: "{\"_tag\": {\"_tag\": \"Empty\"}}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 177)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": []}", code: "wrong-payload" },
+# Err { type: "Shape", json: "{\"_tag\": \"\"}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 178)
 
-# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": [1, 2, 3]}", code: "wrong-payload" },
+# Err { type: "Nested", json: "{\"_tag\": true, \"value\": 5}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 179)
 
-# Err { type: "Doc", json: "{\"users\": [{\"id\": 1, \"name\": \"Ada\"}, {\"id\": 2, \"name\": 3}]}", code: "type-mismatch", path: "$.users[1].name" },
+# Err { type: "Nested", json: "{\"_tag\": \"some\", \"value\": 5}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 180)
 
-# Err { type: "Doc", json: "{\"users\": [{\"id\": 1}]}", code: "missing-field", path: "$.users[0]" },
+# Err { type: "Mine", json: "{\"_tag\": 1}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 181)
 
-# Err { type: "Doc", json: "{\"users\": [{\"id\": 1, \"name\": \"Ada\", \"note\": 5}]}", code: "type-mismatch", path: "$.users[0].note" },
+# Err { type: "Mine", json: "{\"_tag\": \"none\"}", code: "invalid-tag" },
 expect JsonTest.schema_based(schema_based_cases, 182)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Point\", \"values\": [1, \"a\"]}}", code: "type-mismatch", path: "$.shape.values[1]" },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": 5}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 183)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Wrap\", \"value\": 1.5}}", code: "not-an-integer", path: "$.shape.value" },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": {\"0\": 1, \"1\": 2}}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 184)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Circle\", \"r\": \"x\"}}", code: "type-mismatch", path: "$.shape.r" },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": null}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 185)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Point\", \"values\": [1]}}", code: "wrong-payload", path: "$.shape" },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": []}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 186)
 
-# Err { type: "Doc", json: "{\"shape\": {\"r\": 1}}", code: "missing-member", path: "$.shape" },
+# Err { type: "Shape", json: "{\"_tag\": \"Point\", \"values\": [1, 2, 3]}", code: "wrong-payload" },
 expect JsonTest.schema_based(schema_based_cases, 187)
 
-# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"Some\", \"value\": \"x\"}}", code: "type-mismatch", path: "$.maybe.value" },
+# Err { type: "Doc", json: "{\"users\": [{\"id\": 1, \"name\": \"Ada\"}, {\"id\": 2, \"name\": 3}]}", code: "type-mismatch", path: "$.users[1].name" },
 expect JsonTest.schema_based(schema_based_cases, 188)
 
-# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"Some\", \"value\": 2147483648}}", code: "out-of-range", path: "$.maybe.value" },
+# Err { type: "Doc", json: "{\"users\": [{\"id\": 1}]}", code: "missing-field", path: "$.users[0]" },
 expect JsonTest.schema_based(schema_based_cases, 189)
 
-# Err { type: "Doc", json: "{\"strict\": {\"id\": 1, \"x\": 2}}", code: "unknown-field", path: "$.strict.x" },
+# Err { type: "Doc", json: "{\"users\": [{\"id\": 1, \"name\": \"Ada\", \"note\": 5}]}", code: "type-mismatch", path: "$.users[0].note" },
 expect JsonTest.schema_based(schema_based_cases, 190)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Wrap\", \"value\": 3, \"x\": 1}}", code: "unexpected-member", path: "$.shape.x" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Point\", \"values\": [1, \"a\"]}}", code: "type-mismatch", path: "$.shape.values[1]" },
 expect JsonTest.schema_based(schema_based_cases, 191)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Empty\", \"\": 0}}", code: "unexpected-member", path: "$.shape[\"\"]" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Wrap\", \"value\": 1.5}}", code: "not-an-integer", path: "$.shape.value" },
 expect JsonTest.schema_based(schema_based_cases, 192)
 
-# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"None\", \"\": 0}}", code: "unexpected-member", path: "$.maybe[\"\"]" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Circle\", \"r\": \"x\"}}", code: "type-mismatch", path: "$.shape.r" },
 expect JsonTest.schema_based(schema_based_cases, 193)
 
-# Err { type: "Doc", json: "{\"counts\": {\"en\": 1, \"pt-BR\": \"2\"}}", code: "type-mismatch", path: "$.counts[\"pt-BR\"]" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Point\", \"values\": [1]}}", code: "wrong-payload", path: "$.shape" },
 expect JsonTest.schema_based(schema_based_cases, 194)
 
-# Err { type: "Doc", json: "{\"raw\": {\"_tag\": \"T\", \"_args\": [{\"_num\": \"1\"}, {\"_num\": \"01\"}]}}", code: "haus-json-number", path: "$.raw._args[1]._num" },
+# Err { type: "Doc", json: "{\"shape\": {\"r\": 1}}", code: "missing-member", path: "$.shape" },
 expect JsonTest.schema_based(schema_based_cases, 195)
 
-# Err { type: "Doc", json: "{\"raw\": {\"_rec\": {\"b\": {\"_bytes\": \"0B\"}}}}", code: "haus-json-bytes", path: "$.raw._rec.b._bytes" },
+# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"Some\", \"value\": \"x\"}}", code: "type-mismatch", path: "$.maybe.value" },
 expect JsonTest.schema_based(schema_based_cases, 196)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, 2]}}", code: "haus-json-form", path: "$.shape._args[1]" },
+# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"Some\", \"value\": 2147483648}}", code: "out-of-range", path: "$.maybe.value" },
 expect JsonTest.schema_based(schema_based_cases, 197)
 
-# Err { type: "Doc", json: "{\"key\": 5}", code: "invalid-secret", path: "$.key" },
+# Err { type: "Doc", json: "{\"strict\": {\"id\": 1, \"x\": 2}}", code: "unknown-field", path: "$.strict.x" },
 expect JsonTest.schema_based(schema_based_cases, 198)
 
-# Err { type: "Doc", json: "{\"boxed\": {\"_tag\": \"Box\", \"value\": {\"w\": \"1\"}}}", code: "type-mismatch", path: "$.boxed.value.w" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Wrap\", \"value\": 3, \"x\": 1}}", code: "unexpected-member", path: "$.shape.x" },
 expect JsonTest.schema_based(schema_based_cases, 199)
 
-# Err { type: "Doc", json: "{\"level\": \"Warn\"}", code: "unknown-tag", path: "$.level" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Empty\", \"\": 0}}", code: "unexpected-member", path: "$.shape[\"\"]" },
 expect JsonTest.schema_based(schema_based_cases, 200)
 
-# Err { type: "Doc", json: "{\"level\": \"warn\"}", code: "invalid-tag", path: "$.level" },
+# Err { type: "Doc", json: "{\"maybe\": {\"_tag\": \"None\", \"\": 0}}", code: "unexpected-member", path: "$.maybe[\"\"]" },
 expect JsonTest.schema_based(schema_based_cases, 201)
 
-# Err { type: "Doc", json: "{\"level\": \"\"}", code: "invalid-tag", path: "$.level" },
+# Err { type: "Doc", json: "{\"counts\": {\"en\": 1, \"pt-BR\": \"2\"}}", code: "type-mismatch", path: "$.counts[\"pt-BR\"]" },
 expect JsonTest.schema_based(schema_based_cases, 202)
 
-# Err { type: "Doc", json: "{\"bits\": \"1A\"}", code: "invalid-tag", path: "$.bits" },
+# Err { type: "Doc", json: "{\"raw\": {\"_tag\": \"T\", \"_args\": [{\"_num\": \"1\"}, {\"_num\": \"01\"}]}}", code: "haus-json-number", path: "$.raw._args[1]._num" },
 expect JsonTest.schema_based(schema_based_cases, 203)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": []}}", code: "haus-json-form", path: "$.shape._args" },
+# Err { type: "Doc", json: "{\"raw\": {\"_rec\": {\"b\": {\"_bytes\": \"0B\"}}}}", code: "haus-json-bytes", path: "$.raw._rec.b._bytes" },
 expect JsonTest.schema_based(schema_based_cases, 204)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": 5}}", code: "haus-json-form", path: "$.shape._args" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": [{\"_num\": \"1\"}, 2]}}", code: "haus-json-form", path: "$.shape._args[1]" },
 expect JsonTest.schema_based(schema_based_cases, 205)
 
-# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": null}}", code: "haus-json-form", path: "$.shape._args" },
+# Err { type: "Doc", json: "{\"key\": 5}", code: "invalid-secret", path: "$.key" },
 expect JsonTest.schema_based(schema_based_cases, 206)
 
-# Err { type: "Doc", json: "{\"raw\": {\"_tag\": \"T\", \"_args\": {}}}", code: "haus-json-form", path: "$.raw._args" },
+# Err { type: "Doc", json: "{\"boxed\": {\"_tag\": \"Box\", \"value\": {\"w\": \"1\"}}}", code: "type-mismatch", path: "$.boxed.value.w" },
 expect JsonTest.schema_based(schema_based_cases, 207)
 
-# Read { type: "S", json: "\"a\u{7F}\u{85}\u{202E}b\"", output: "a\u{7F}\u{85}\u{202E}b" },
+# Err { type: "Doc", json: "{\"level\": \"Warn\"}", code: "unknown-tag", path: "$.level" },
 expect JsonTest.schema_based(schema_based_cases, 208)
 
-# Ok { type: "S", input: "a\u{2028}b\u{2029}c", json: "\"a\u{2028}b\u{2029}c\"" },
+# Err { type: "Doc", json: "{\"level\": \"warn\"}", code: "invalid-tag", path: "$.level" },
 expect JsonTest.schema_based(schema_based_cases, 209)
 
-# Err { type: "Raw", json: "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]", code: "nesting-too-deep" },
+# Err { type: "Doc", json: "{\"level\": \"\"}", code: "invalid-tag", path: "$.level" },
 expect JsonTest.schema_based(schema_based_cases, 210)
 
-# Ok { type: "NoForm", input: Plain, json: "{\"_tag\": \"Plain\"}" },
+# Err { type: "Doc", json: "{\"bits\": \"1A\"}", code: "invalid-tag", path: "$.bits" },
 expect JsonTest.schema_based(schema_based_cases, 211)
 
-# Ok { type: "NoForm", input: Fine { tag: 1 }, json: "{\"_tag\": \"Fine\", \"tag\": 1}" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": []}}", code: "haus-json-form", path: "$.shape._args" },
 expect JsonTest.schema_based(schema_based_cases, 212)
 
-# Err { type: "NoForm", json: "{\"_tag\": \"Tagged\"}", code: "no-json-form" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": 5}}", code: "haus-json-form", path: "$.shape._args" },
 expect JsonTest.schema_based(schema_based_cases, 213)
 
-# Ok { type: "Id", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
+# Err { type: "Doc", json: "{\"shape\": {\"_tag\": \"Hexagon\", \"_args\": null}}", code: "haus-json-form", path: "$.shape._args" },
 expect JsonTest.schema_based(schema_based_cases, 214)
 
-# Ok { type: "Id", input: Uuid("00000000-0000-0000-0000-000000000000"), json: "\"00000000-0000-0000-0000-000000000000\"" },
+# Err { type: "Doc", json: "{\"raw\": {\"_tag\": \"T\", \"_args\": {}}}", code: "haus-json-form", path: "$.raw._args" },
 expect JsonTest.schema_based(schema_based_cases, 215)
 
-# Ok { type: "Id", input: Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"), json: "\"ffffffff-ffff-ffff-ffff-ffffffffffff\"" },
+# Read { type: "S", json: "\"a\u{7F}\u{85}\u{202E}b\"", output: "a\u{7F}\u{85}\u{202E}b" },
 expect JsonTest.schema_based(schema_based_cases, 216)
 
-# Ok { type: "OptId", input: None, json: "null" },
+# Ok { type: "S", input: "a\u{2028}b\u{2029}c", json: "\"a\u{2028}b\u{2029}c\"" },
 expect JsonTest.schema_based(schema_based_cases, 217)
 
-# Ok { type: "OptId", input: Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
+# Err { type: "Raw", json: "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]", code: "nesting-too-deep" },
 expect JsonTest.schema_based(schema_based_cases, 218)
 
-# Ok { type: "NestedId", input: None, json: "{\"_tag\": \"None\"}" },
+# Ok { type: "NoForm", input: Plain, json: "{\"_tag\": \"Plain\"}" },
 expect JsonTest.schema_based(schema_based_cases, 219)
 
-# Ok { type: "NestedId", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
+# Ok { type: "NoForm", input: Fine { tag: 1 }, json: "{\"_tag\": \"Fine\", \"tag\": 1}" },
 expect JsonTest.schema_based(schema_based_cases, 220)
 
-# Ok { type: "NestedId", input: Some(Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"))), json: "{\"_tag\": \"Some\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
+# Err { type: "NoForm", json: "{\"_tag\": \"Tagged\"}", code: "no-json-form" },
 expect JsonTest.schema_based(schema_based_cases, 221)
 
-# Ok { type: "SecretId", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"", secrets: ["$"] },
+# Ok { type: "Id", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
 expect JsonTest.schema_based(schema_based_cases, 222)
 
-# Ok { type: "UserUuid", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
+# Ok { type: "Id", input: Uuid("00000000-0000-0000-0000-000000000000"), json: "\"00000000-0000-0000-0000-000000000000\"" },
 expect JsonTest.schema_based(schema_based_cases, 223)
 
-# Ok { type: "UserUuid", input: Uuid("not-a-uuid"), json: "{\"_tag\": \"Uuid\", \"value\": \"not-a-uuid\"}" },
+# Ok { type: "Id", input: Uuid("ffffffff-ffff-ffff-ffff-ffffffffffff"), json: "\"ffffffff-ffff-ffff-ffff-ffffffffffff\"" },
 expect JsonTest.schema_based(schema_based_cases, 224)
 
-# Err { type: "Id", json: "123", code: "type-mismatch", path: "$" },
+# Ok { type: "OptId", input: None, json: "null" },
 expect JsonTest.schema_based(schema_based_cases, 225)
 
-# Err { type: "Id", json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}", code: "type-mismatch", path: "$" },
+# Ok { type: "OptId", input: Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57")), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"" },
 expect JsonTest.schema_based(schema_based_cases, 226)
 
-# Err { type: "Id", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+# Ok { type: "NestedId", input: None, json: "{\"_tag\": \"None\"}" },
 expect JsonTest.schema_based(schema_based_cases, 227)
 
-# Err { type: "Id", json: "\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\"", code: "rule-rejected", path: "$" },
+# Ok { type: "NestedId", input: Some(None), json: "{\"_tag\": \"Some\", \"value\": null}" },
 expect JsonTest.schema_based(schema_based_cases, 228)
 
-# Err { type: "OptId", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+# Ok { type: "NestedId", input: Some(Some(Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"))), json: "{\"_tag\": \"Some\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
 expect JsonTest.schema_based(schema_based_cases, 229)
 
-# Err { type: "SecretId", json: "\"not-a-uuid\"", code: "invalid-secret", path: "$" },
+# Ok { type: "SecretId", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"", secrets: ["$"] },
 expect JsonTest.schema_based(schema_based_cases, 230)
 
-# Err { type: "SecretId", json: "123", code: "invalid-secret", path: "$" },
+# Ok { type: "UserUuid", input: Uuid("0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57"), json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}" },
 expect JsonTest.schema_based(schema_based_cases, 231)
 
-# Err { type: "Doc", json: "{\"id\": \"not-a-uuid\"}", code: "rule-rejected", path: "$.id" },
+# Ok { type: "UserUuid", input: Uuid("not-a-uuid"), json: "{\"_tag\": \"Uuid\", \"value\": \"not-a-uuid\"}" },
 expect JsonTest.schema_based(schema_based_cases, 232)
 
-# Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
+# Err { type: "Id", json: "123", code: "type-mismatch", path: "$" },
 expect JsonTest.schema_based(schema_based_cases, 233)
 
-# json/self-describing.cases.haus
-expect JsonTest.count(self_describing_cases) == 60
+# Err { type: "Id", json: "{\"_tag\": \"Uuid\", \"value\": \"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"}", code: "type-mismatch", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 234)
+
+# Err { type: "Id", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 235)
+
+# Err { type: "Id", json: "\"0190C7A8-5B6E-7D3F-9A41-6C2E8F1B0D57\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 236)
+
+# Err { type: "OptId", json: "\"not-a-uuid\"", code: "rule-rejected", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 237)
+
+# Err { type: "SecretId", json: "\"not-a-uuid\"", code: "invalid-secret", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 238)
+
+# Err { type: "SecretId", json: "123", code: "invalid-secret", path: "$" },
+expect JsonTest.schema_based(schema_based_cases, 239)
+
+# Err { type: "Doc", json: "{\"id\": \"not-a-uuid\"}", code: "rule-rejected", path: "$.id" },
+expect JsonTest.schema_based(schema_based_cases, 240)
+
+# Err { type: "Doc", json: "{\"id\": 123}", code: "type-mismatch", path: "$.id" },
+expect JsonTest.schema_based(schema_based_cases, 241)
+
+# json/self-describing.cases.haus: at least 60 cases
+expect JsonTest.cases_after(self_describing_cases, 60, JsonTest.self_describing)
 
 # Ok { input: 19.90, json: "{\"_haus\": 1, \"_value\": {\"_num\": \"19.90\"}}" },
 expect JsonTest.self_describing(self_describing_cases, 0)
@@ -1400,8 +1466,8 @@ expect JsonTest.self_describing(self_describing_cases, 58)
 # Err { json: "{\"_haus\": 1, \"_value\": [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}", code: "nesting-too-deep" },
 expect JsonTest.self_describing(self_describing_cases, 59)
 
-# json/import.cases.haus
-expect JsonTest.count(import_cases) == 32
+# json/import.cases.haus: at least 32 cases
+expect JsonTest.cases_after(import_cases, 32, JsonTest.imported)
 
 # Read { json: "{\"a\": 1, \"b\": [true, false, null], \"c\": \"x\"}", output: { a: 1, b: [True, False, None], c: "x" } },
 expect JsonTest.imported(import_cases, 0)

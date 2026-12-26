@@ -5,10 +5,16 @@
  * file's schemas with it; the schema file's parser decodes a rule's examples
  * with the schemas without rules or codecs (rules.md §4.4).
  */
+import { quoteText } from "./chars.js"
 import { HausSchemaFileError } from "./errors.js"
 import type { Uuid } from "./host.js"
+import type { LoadCost } from "./load-cost.js"
 import * as h from "./schema.js"
-import type { Builtin, Case, Field, Instance, Type } from "./schema-file.js"
+import type { Builtin } from "./schema-names.js"
+import { Instance, isTypeList, nodesOf, type Case, type Field, type Type, type TypeNode } from "./schema-types.js"
+import { reaching } from "./reach.js"
+import { run, sub, type Task } from "./task.js"
+import type { RuleCheck } from "./rules/compile.js"
 import { UUID_ID } from "./uuid.js"
 
 const unwrapUuid = (base: h.AnySchema): h.AnySchema =>
@@ -33,8 +39,7 @@ export interface Codec {
   readonly apply: (base: h.AnySchema) => h.AnySchema
 }
 
-/** @internal A type's rule as the engine checks it: why it rejects the value its type's schema decoded, or undefined. */
-export type RuleCheck = (value: unknown) => string | undefined
+export type { RuleCheck }
 
 export const isEnum = (cases: readonly Case[]) => cases.length > 0 && cases.every((c) => c.payload.kind === "none")
 
@@ -60,53 +65,18 @@ const builtin = (name: Builtin): h.AnySchema => {
 }
 
 /**
- * Whether a type reaches, through any of its parts, a type that has one of
- * `byId`'s codecs: only those are built again with codecs, the others are
- * shared with the schemas without codecs.
+ * Whether a type or an instance reaches, through any of its parts, a type that has one of `byId`'s codecs: only
+ * those are built again with codecs, the others are shared with the schemas without codecs.
  */
-const codecReach = (byId: ReadonlyMap<string, Codec>, unwrapHost: boolean): { readonly instance: (inst: Instance) => boolean; readonly type: (t: Type) => boolean } => {
-  // Results of whole searches: a search that finds no codec finds none from anything it visited.
-  const known = new Map<Instance | Type, boolean>()
-  const search = (root: Instance | Type, visitRoot: (visitInstance: (i: Instance) => boolean, visitType: (t: Type) => boolean) => boolean): boolean => {
-    const found = known.get(root)
-    if (found !== undefined) return found
-    const seen = new Set<Instance | Type>()
-    const visitInstance = (i: Instance): boolean => {
-      const k = known.get(i)
-      if (k !== undefined) return k
-      if (seen.has(i)) return false
-      seen.add(i)
-      return (i.args.length === 0 && (byId.has(i.definition.id) || (unwrapHost && i.definition.id === UUID_ID))) || visitType(i.body)
-    }
-    const visitType = (t: Type): boolean => {
-      const k = known.get(t)
-      if (k !== undefined) return k
-      if (seen.has(t)) return false
-      seen.add(t)
-      switch (t.kind) {
-        case "builtin": return byId.has(`prelude#${t.name}`)
-        case "std": return byId.has(`std/time#${t.name}`)
-        case "array": case "maybe": case "secret": return visitType(t.item)
-        case "map": return visitType(t.value)
-        case "record": return t.fields.some((f) => visitType(f.type))
-        case "variant": return t.cases.some((c) =>
-          c.payload.kind === "positional" ? c.payload.items.some(visitType)
-          : c.payload.kind === "record" ? (c.payload.named ? visitType(c.payload.named) : c.payload.record.fields.some((f) => visitType(f.type)))
-          : false)
-        case "ref": return visitInstance(t.instance)
-        case "param": return false
-      }
-    }
-    const reaches = visitRoot(visitInstance, visitType)
-    if (reaches) known.set(root, true)
-    else for (const n of seen) known.set(n, false)
-    return reaches
-  }
-  return {
-    instance: (inst) => search(inst, (visitInstance) => visitInstance(inst)),
-    type: (t) => search(t, (_, visitType) => visitType(t)),
-  }
-}
+const codecReach = (byId: ReadonlyMap<string, Codec>, unwrapHost: boolean): ((root: Instance | Type) => boolean) =>
+  reaching<TypeNode>(
+    (x) =>
+      isTypeList(x) ? false
+      : x instanceof Instance ? x.args.length === 0 && (byId.has(x.definition.id) || (unwrapHost && x.definition.id === UUID_ID))
+      : x.kind === "builtin" ? byId.has(`prelude#${x.name}`)
+      : x.kind === "std" && byId.has(`std/time#${x.name}`),
+    nodesOf,
+  )
 
 /**
  * A type with a rule whose parts have codecs (rules.md §2.3, spec §13.4): the
@@ -122,7 +92,14 @@ const ruled = (schema: h.AnySchema, checked: h.AnySchema): h.AnySchema =>
     json: schema.json,
     decode: (v, at) => {
       const host: unknown = schema.decode(v, at)
+      // It is this package that decodes the shape twice: only the steps of the rules count again.
+      const { context } = at
+      const { steps, maxSteps, ruleSteps } = context
+      context.maxSteps = Infinity
       checked.decode(v, at)
+      context.maxSteps = maxSteps
+      context.steps = steps + context.ruleSteps - ruleSteps
+      at.meter()
       return host
     },
     encode: (host, at) => {
@@ -136,10 +113,11 @@ const ruled = (schema: h.AnySchema, checked: h.AnySchema): h.AnySchema =>
  * A type's schema without codecs and with its rule, as `ruled` decodes a
  * value for its rule: each value it decoded and whose rule accepted it is
  * kept for the rest of the call (`Context.checked`), by input and depth. The
- * same input at the same depth decodes to the same value, so a ruled type
- * inside another, decoded for its own rule already, is not decoded again for
- * each ruled type around it (spec §7, "Work"). Only accepted values are kept,
- * so errors, and their order, are the same as without.
+ * same input decodes to the same value, within the nesting limit where it is
+ * no deeper than before, so a ruled type inside another, decoded for its own
+ * rule already, is not decoded again for each ruled type around it (spec §15,
+ * "The cost of decoding"). Only accepted values are kept, so errors, and
+ * their order, are the same as without.
  */
 const remembered = (schema: h.AnySchema): h.AnySchema => {
   const self: h.AnySchema = h.withStandard<unknown, Omit<h.AnySchema, "~standard">>({
@@ -150,7 +128,8 @@ const remembered = (schema: h.AnySchema): h.AnySchema => {
       let byInput = checked.get(self)
       if (byInput === undefined) checked.set(self, (byInput = new Map()))
       const known = byInput.get(v)
-      if (known !== undefined && known.depth === at.depth) return known.value
+      // What is within the nesting limit at a depth is within it at a smaller one, and at any where there is no limit.
+      if (known !== undefined && (known.depth >= at.depth || at.maxDepth === Infinity)) return known.value
       const value: unknown = schema.decode(v, at)
       byInput.set(v, { depth: at.depth, value })
       return value
@@ -173,20 +152,23 @@ export interface Builder {
  * (`ruled`), from schemas of their own that keep what they decoded for the
  * call (`remember`, `remembered`).
  */
-export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, remember = false, unwrapHost = false): Builder => {
+export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instance) => RuleCheck | undefined, plain: Builder | undefined, cost: LoadCost, remember = false, unwrapHost = false): Builder => {
   const built = new Map<Instance, h.AnySchema>()
   const building = new Set<Instance>()
   const reaches = plain === undefined ? undefined : codecReach(byId, unwrapHost)
   /** With codecs: the schemas without, whose ruled types keep what they decoded for the call. Built when first needed. */
   let forRules: Builder | undefined
-  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, true, false)).ref(inst)
+  const ruleSchema = (inst: Instance): h.AnySchema => (forRules ??= builder(new Map(), ruleFor, undefined, cost, true, false)).ref(inst)
   /** The schema with the codec for `id` applied, if one is set. */
   const withCodec = (id: string, schema: h.AnySchema): h.AnySchema => byId.get(id)?.apply(schema) ?? schema
 
-  const ref = (inst: Instance): h.AnySchema => {
-    if (plain !== undefined && !reaches!.instance(inst)) return plain.ref(inst)
+  // Tasks (`run`): types refer to each other in chains of any length.
+  const ref = (inst: Instance): h.AnySchema => built.get(inst) ?? cost.metered(() => run(refT(inst)))
+  const build = (t: Type): h.AnySchema => cost.metered(() => run(buildT(t)))
+  function* refT(inst: Instance): Task<h.AnySchema> {
     const done = built.get(inst)
     if (done) return done
+    if (plain !== undefined && !reaches!(inst)) return plain.ref(inst)
     // A back edge of a recursive type (the checker made sure it is guarded),
     // limited only by the call's nesting depth (spec §9.9).
     if (building.has(inst)) return h.Recursive(inst.key, () => built.get(inst)!)
@@ -194,9 +176,9 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     // The rule on the value the schema decoded without codecs, then the default host unwrap (e.g. std/uuid#Uuid), then the type's codec.
     const rule = ruleFor(inst)
     let checked: h.AnySchema
-    if (plain !== undefined && !reaches!.type(inst.body)) checked = plain.ref(inst)
+    if (plain !== undefined && !reaches!(inst.body)) checked = plain.ref(inst)
     else {
-      const body = build(inst.body)
+      const body = yield* sub(buildT(inst.body))
       checked = rule === undefined ? body
         : plain !== undefined ? ruled(body, ruleSchema(inst))
         : remember ? remembered(h.ruleChecked(body, inst.definition.id, rule))
@@ -210,35 +192,47 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
     return schema
   }
 
+  const hasCodec = (inst: Instance): boolean => inst.args.length === 0 && byId.has(inst.definition.id)
+  /** Whether a type, or one that its names lead through, has a codec. */
+  const nameHasCodec = reaching<Instance>(hasCodec, ({ body }) => (body.kind === "ref" ? [body.instance] : []))
   /**
    * A record case by name (`Box BoxRec`, spec §15) puts the record's fields
    * beside `_tag`, where a codec's host type for the record can't go: a codec
    * for the record, or an alias of it, is `codec-unreachable` (§13.4).
    */
   const codecFreeRecord = (tag: string, named: Type): void => {
-    for (let t = named; t.kind === "ref"; t = t.instance.body) {
-      const { id } = t.instance.definition
-      if (t.instance.args.length === 0 && byId.has(id)) {
-        throw new HausSchemaFileError(`the codec for ${id} can't apply in the record case ${tag}: a record case's fields sit beside "_tag" in the host value (spec §15)`, 0, 1, 1, "codec-unreachable")
-      }
-    }
+    if (byId.size === 0 || named.kind !== "ref" || !nameHasCodec(named.instance)) return
+    let inst = named.instance
+    while (!hasCodec(inst) && inst.body.kind === "ref") inst = inst.body.instance
+    throw new HausSchemaFileError(`the codec for ${inst.definition.id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, 0, 1, 1, "codec-unreachable")
   }
 
-  const fields = (fs: readonly Field[]): h.Fields =>
-    Object.fromEntries(fs.map((f) => [f.key, f.optional ? h.Optional(build(f.type)) : build(f.type)]))
+  function* fieldsT(fs: readonly Field[]): Task<h.Fields> {
+    cost.step(fs.length)
+    const out: [string, h.AnySchema][] = []
+    for (const f of fs) {
+      const type = known(f.type) ?? (yield* sub(buildT(f.type)))
+      out.push([f.key, f.optional ? h.Optional(type) : type])
+    }
+    return Object.fromEntries(out)
+  }
 
   // One schema per type object: arguments are shared, not copied, so a type written once can be
   // reached along exponentially many paths (`P a a` inside `P a a` …) and is built once.
-  const builtTypes = new WeakMap<Type, h.AnySchema>()
-  const build = (t: Type): h.AnySchema => {
-    if (t.kind === "ref") return ref(t.instance)
-    const known = builtTypes.get(t)
-    if (known) return known
-    const schema = plain !== undefined && !reaches!.type(t) ? plain.build(t) : buildNew(t)
+  const builtTypes = new Map<Type, h.AnySchema>()
+  /** The same for the arguments of a case, which its copies share. */
+  const builtLists = new Map<readonly Type[], readonly h.AnySchema[]>()
+  const known = (t: Type): h.AnySchema | undefined => (t.kind === "ref" ? built.get(t.instance) : builtTypes.get(t))
+  function* buildT(t: Type): Task<h.AnySchema> {
+    if (t.kind === "ref") return yield* refT(t.instance)
+    const before = builtTypes.get(t)
+    if (before) return before
+    const schema = plain !== undefined && !reaches!(t) ? plain.build(t) : yield* buildNew(t)
     builtTypes.set(t, schema)
     return schema
   }
-  const buildNew = (t: Exclude<Type, { kind: "ref" }>): h.AnySchema => {
+  function* buildNew(t: Exclude<Type, { kind: "ref" }>): Task<h.AnySchema> {
+    cost.step(1)
     switch (t.kind) {
       // The prelude's and std/time's types take codecs too (spec §13.4): a codec for `prelude#Decimal` applies to every Decimal.
       case "builtin":
@@ -246,37 +240,42 @@ export const builder = (byId: ReadonlyMap<string, Codec>, ruleFor: (inst: Instan
       case "std":
         return withCodec(`std/time#${t.name}`, t.name === "Date" ? h.Date : h.StdTime(t.name))
       case "array":
-        return h.Array(build(t.item))
+        return h.Array(yield* sub(buildT(t.item)))
       case "map":
-        return h.Map(build(t.value))
+        return h.Map(yield* sub(buildT(t.value)))
       case "maybe":
-        return h.Maybe(build(t.item))
+        return h.Maybe(yield* sub(buildT(t.item)))
       case "secret":
-        return h.Secret(build(t.item))
+        return h.Secret(yield* sub(buildT(t.item)))
       case "record":
-        return h.Record(fields(t.fields), { closed: t.closed })
+        return h.Record(yield* fieldsT(t.fields), { closed: t.closed })
       case "variant": {
-        if (isEnum(t.cases) && !t.open) return h.Enum(...t.cases.map((c) => c.tag))
+        cost.step(t.cases.length)
+        if (isEnum(t.cases) && !t.open) return h.enumOf(t.cases.map((c) => c.tag))
         // `< >` accepts any tag; a closed variant with no tags (`closed < ...E >`, E empty) accepts none.
         if (t.cases.length === 0) return t.open ? h.AnyTag : h.Enum<string[]>()
-        const cases = Object.fromEntries(t.cases.map((c) => {
-          switch (c.payload.kind) {
-            case "none":
-              return [c.tag, h.Unit]
-            case "record":
-              // A record case by name is the named record's schema (a Recursive
-              // record while it is being built), so a record that reaches its own
-              // case by name (`type C = { s: < S B > }`, `type B = C`) ends.
-              if (c.payload.named) {
-                codecFreeRecord(c.tag, c.payload.named)
-                return [c.tag, build(c.payload.named)]
-              }
-              return [c.tag, h.Record(fields(c.payload.record.fields), { closed: c.payload.record.closed })]
-            case "positional":
-              return [c.tag, h.Tuple(...c.payload.items.map(build))]
+        const cases: [string, Parameters<typeof h.Variant>[0][string]][] = []
+        for (const c of t.cases) {
+          const { payload } = c
+          if (payload.kind === "none") cases.push([c.tag, h.Unit])
+          else if (payload.kind === "positional") {
+            let items = builtLists.get(payload.items)
+            if (items === undefined) {
+              cost.step(payload.items.length)
+              const made: h.AnySchema[] = []
+              for (const x of payload.items) made.push(known(x) ?? (yield* sub(buildT(x))))
+              builtLists.set(payload.items, (items = made))
+            }
+            cases.push([c.tag, { kind: "tuple", items }]) // `h.Tuple` takes no more than a call's arguments
+          } else if (payload.named === undefined) cases.push([c.tag, yield* sub(buildT(payload.record))]) // once, also where a spread copied the case
+          else {
+            // A record case by name is the named record's schema (a Recursive record while it is being built), so
+            // a record that reaches its own case by name (`type C = { s: < S B > }`, `type B = C`) ends.
+            codecFreeRecord(c.tag, payload.named)
+            cases.push([c.tag, yield* sub(buildT(payload.named))])
           }
-        }))
-        return (t.open ? h.OpenVariant(cases) : h.Variant(cases))
+        }
+        return (t.open ? h.OpenVariant : h.Variant)(Object.fromEntries(cases))
       }
       case "param":
         throw new Error(`type parameter ${t.name} in a concrete type`)

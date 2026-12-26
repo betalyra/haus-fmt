@@ -109,7 +109,7 @@ class UuidTest {
     String json = "\"" + ID + "\"";
     SchemaType id = s.type("Id");
     assertEquals(json, id.toJson(Value.variant("Uuid", Value.string(ID))));
-    assertEquals(Value.variant("Uuid", Value.string(ID)), id.fromJson(json));
+    assertEquals(Value.variant("Uuid", Value.string(ID)), id.fromJson(json).value());
 
     // HausCodec<UUID> uses bare JSON string too
     HausCodec<UUID> codec = s.codec("Id", UUID.class);

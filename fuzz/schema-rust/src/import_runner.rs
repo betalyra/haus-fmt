@@ -19,7 +19,7 @@ fn path(hex: &str) -> PathBuf {
 }
 
 fn names(ds: &[Definition]) -> String {
-    let mut ns: Vec<&str> = ds.iter().map(|d| d.name.as_str()).collect();
+    let mut ns: Vec<&str> = ds.iter().map(|d| &*d.name).collect();
     ns.sort_unstable();
     if ns.is_empty() { "-".into() } else { ns.join(",") }
 }

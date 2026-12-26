@@ -1,4 +1,5 @@
-Repetition counts (rules.md §5.1, §7.1): n and m at most 255.
+Repetition counts (rules.md §5.1, §7.3): of any size within the load cost, and
+not reversed. More in no-limit.batch.
 
 === rules "a"*255
 type T = closed < T String >
@@ -21,7 +22,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00001 load err rule-too-large
+00001 load ok
 
 === rules "a"*0..255
 type T = closed < T String >
@@ -44,7 +45,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00003 load err rule-too-large
+00003 load ok
 
 === rules "a"*255..
 type T = closed < T String >
@@ -67,7 +68,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00005 load err rule-too-large
+00005 load ok
 
 === rules "a"*255..255
 type T = closed < T String >
@@ -88,7 +89,7 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00007 load err rule-too-large
+00007 load err schema-too-large
 
 === rules a reversed count
 type T = closed < T String >
@@ -116,4 +117,14 @@ type T = closed < T String >
   ok  T("a")
   bad T("b")
 === expected
-00010 load err rule-too-large
+00010 load ok
+
+=== rules a load cost of 2^64: more than the budget, not 0 (saturating, rules.md §7.1)
+// n + 4 nodes (§7.3) are 2^59, and the 32 that each costs make 2^64.
+type T = closed < T String >
+  by "test"
+  where T(s): s is ""*576460752303423484 "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00011 load err schema-too-large

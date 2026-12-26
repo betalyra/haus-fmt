@@ -1,3 +1,4 @@
+import Haus.Stream.Bytes
 import Haus.Canonical
 import Haus.Layout.Pretty
 import Haus.Layout.Format
@@ -124,7 +125,7 @@ def batchLine (bytes : ByteArray) : String :=
   | none => s!"err 0 0 {Code.invalidUtf8} invalid UTF-8"
   | some s =>
       let t := s.toList
-      match Parser.parse {} t with
+      match Parser.parseText {} t with
       | .ok vs => s!"ok {(Json.arr (vs.map toJson).toArray).compress}"
       | .error e =>
           let (l, c) := position t e
@@ -136,7 +137,7 @@ def canonicalLine (bytes : ByteArray) : String :=
   match String.fromUTF8? bytes with
   | none => s!"err 0 0 {Code.invalidUtf8} invalid UTF-8"
   | some s =>
-      match Parser.parse {} s.toList with
+      match Parser.parseText {} s.toList with
       | .ok vs => s!"ok {(Json.arr (vs.map fun v => Json.str (String.ofList (Canonical.canonical v))).toArray).compress}"
       | .error _ => batchLine bytes
 
@@ -151,7 +152,7 @@ def writeLine (value : Value → Text) (file : List Value → Text) (bytes : Byt
   match String.fromUTF8? bytes with
   | none => batchLine bytes
   | some s =>
-      match Parser.parse {} s.toList with
+      match Parser.parseText {} s.toList with
       | .ok vs =>
           let values := Json.arr (vs.map fun v => Json.str (String.ofList (value v))).toArray
           s!"ok {(Json.mkObj [("values", values), ("file", Json.str (String.ofList (file vs)))]).compress}"
@@ -169,8 +170,8 @@ def writeLayout (args : List String) : Option ((Value → Text) × (List Value �
   | ["compact"] => some (Layout.compact, (Layout.compactAll · stream))
   | ["minimised"] => some (Layout.minimised, (Layout.minimisedAll · stream))
   | ["pretty"] => some (Layout.pretty {} [] 0, Layout.prettyAll { stream })
-  | ["pretty", indent, width] =>
-      let o : Layout.Options := { indent := indent.toNat!, width := width.toNat!, stream }
+  | ["pretty", indent, width] => do
+      let o ← Layout.Options.make? (← indent.toNat?) (← width.toNat?) stream
       some (Layout.pretty o [] 0, Layout.prettyAll o)
   | _ => none
 
@@ -187,7 +188,7 @@ def parseCoded (bytes : ByteArray) : Except (Code × String) (List Value) :=
   | none => .error (.invalidUtf8, "invalid UTF-8")
   | some s =>
       let t := s.toList
-      match Parser.parse {} t with
+      match Parser.parseText {} t with
       | .ok vs => .ok vs
       | .error e => let (l, c) := position t e; .error (e.code, s!"{e.reason} at {l}:{c}")
 
@@ -425,22 +426,38 @@ def secretCheck (env : Schema.Env) (type : String) (v : Value) (secrets : List S
   | .error _ => none
   | .ok x => secretVerdict secrets (Schema.encodeWith env (.ref type) false x)
 
-/-- The cases of a suite with an environment: the failures. -/
-def schemaCases (name : String) (env : Schema.Env) (cases : List Value) : Array String := Id.run do
+/-- A decoder of values by the name of a type, and the check of its secrets. -/
+structure Decoding where
+  decode : String → Value → Except Schema.Error Schema.Typed
+  secrets : String → Value → List String → Option String := fun _ _ _ => none
+
+def Decoding.ofEnv (env : Schema.Env) : Decoding :=
+  { decode := fun type v => Schema.decode env (.ref type) v, secrets := secretCheck env }
+
+/-- Decoding with a compiled schema (`Haus.Compiled`), its errors in the decoder's form. -/
+def Decoding.ofSchema (S : Compiled.Schema) : Decoding :=
+  { decode := fun type v => match S.typeOf type with
+      | none => .error { path := [], reason := s!"no type {type}", code := some .unknownType }
+      | some (p, _) => (S.decode p v).1.mapError fun e => { path := e.path, reason := e.reason, code := some e.code } }
+
+/-- The cases of a suite with a decoder: the failures. -/
+def schemaCases (name : String) (D : Decoding) (cases : List Value) : Array String := Id.run do
+  let canonical (type : String) (v : Value) : Except Schema.Error String :=
+    (D.decode type v).map fun x => String.ofList (Canonical.canonical (Schema.encode x))
   let mut failures : Array String := #[]
   for c in cases do
     let shown := String.ofList (Canonical.canonical c)
     match schemaCase c with
     | none => failures := failures.push s!"{name}: not a case: {shown}"
     | some (true, type, input, output, _, _, secrets) =>
-      match decodeCanonical env type input with
+      match canonical type input with
       | .ok got =>
         let want := String.ofList (Canonical.canonical output)
         if got != want then failures := failures.push s!"{name}: {shown}: got {got}"
       | .error e => failures := failures.push s!"{name}: {shown}: {e.place}: {e.reason}"
-      if let some f := secretCheck env type input secrets then failures := failures.push s!"{name}: {shown}: {f}"
+      if let some f := D.secrets type input secrets then failures := failures.push s!"{name}: {shown}: {f}"
     | some (false, type, input, _, code, path, _) =>
-      match decodeCanonical env type input with
+      match canonical type input with
       | .ok got => failures := failures.push s!"{name}: {shown}: accepted as {got}"
       | .error e =>
         if codeText e.code != code then
@@ -467,14 +484,14 @@ A schema file's bytes read by the reference's schema-file checker
 (`Haus.SchemaFile.load`): decoded as UTF-8 first, with `invalid-utf8` as in
 data (spec §14 shares data's text rules).
 -/
-def loadSchemaFile (file : System.FilePath) : IO (SchemaFile.C Schema.Env) := do
+def loadSchemaFile (file : System.FilePath) : IO (Except Compiled.Err Compiled.Schema) := do
   match String.fromUTF8? (← IO.FS.readBinFile file) with
-  | none => return .error ⟨.invalidUtf8, "invalid UTF-8"⟩
-  | some text => return SchemaFile.load text.toList
+  | none => return .error { code := .invalidUtf8, reason := "invalid UTF-8" }
+  | some text => return Compiled.loadText text.toList
 
 /--
 The schema suite in `dir`: each `NAME.schema.haus` read by the reference's
-own schema-file checker (`Haus.SchemaFile.load`) and its `NAME.cases.haus`
+own `load` (`Haus.Compiled.loadText`) and its `NAME.cases.haus`
 decoded with it; each `invalid/NAME.schema.haus` rejected with the code in
 `invalid/NAME.error`; and the cases again with the types the TypeScript
 binding resolved (`types`, from `scripts/schema-types.ts`), so that both
@@ -492,9 +509,9 @@ def runSchemaSuite (dir types : System.FilePath) : IO UInt32 := do
     match ← loadSchemaFile (dir / s!"{name}.schema.haus") with
     | .error e =>
       bad := bad + cases.length
-      failures := failures.push s!"{name}.schema.haus: rejected: {e.message} [{e.code.name}]"
-    | .ok env =>
-      let fs := schemaCases name env cases
+      failures := failures.push s!"{name}.schema.haus: rejected: {e.reason} [{e.code.name}]"
+    | .ok S =>
+      let fs := schemaCases name (.ofSchema S) cases
       bad := bad + fs.size
       failures := failures ++ fs
   -- Schema files the checker must reject, with their code.
@@ -510,7 +527,7 @@ def runSchemaSuite (dir types : System.FilePath) : IO UInt32 := do
     | .error e =>
       if e.code.name != want then
         invalidBad := invalidBad + 1
-        failures := failures.push s!"invalid/{name}.schema.haus: {e.code.name} instead of {want} ({e.message})"
+        failures := failures.push s!"invalid/{name}.schema.haus: {e.code.name} instead of {want} ({e.reason})"
   -- The same cases with the types of TYPES.
   let mut typed := 0
   let mut typedBad := 0
@@ -519,7 +536,7 @@ def runSchemaSuite (dir types : System.FilePath) : IO UInt32 := do
     match env with
     | .error e => skipped := skipped.push s!"{types}: {name}: {cases.length} cases skipped, the schema file is rejected: {e}"
     | .ok env =>
-      let fs := schemaCases name env cases
+      let fs := schemaCases name (.ofEnv env) cases
       typed := typed + cases.length
       typedBad := typedBad + fs.size
       failures := failures ++ fs.map (s!"{types}: " ++ ·)
@@ -687,15 +704,16 @@ def runLinesCases (cases : List Value) : Array String := Id.run do
     let shown := canonicalText c
     let some (tag, fs) := jsonCase c | failures := failures.push s!"lines: not a case: {shown}"
     let some json := strField fs "json" | failures := failures.push s!"lines: no json: {shown}"
+    let L : Limits := match fs.lookup "maxTextLength" with | some (.num n) => { maxTextLength := n.toNat?.getD 0 } | _ => {}
     match tag with
     | "Ok" =>
       let some (.arr output) := fs.lookup "output" | failures := failures.push s!"lines: no output: {shown}"
-      match Haus.JSON.readHausJsonLines {} json.toList with
+      match Haus.JSON.readHausJsonLines L json.toList with
       | .ok vs => if !valuesEquiv vs output then failures := failures.push s!"lines: {shown}: read {vs.map canonicalText}"
       | .error e => failures := failures.push s!"lines: {shown}: reading failed: {e}"
     | "Err" =>
       let some code := strField fs "code" | failures := failures.push s!"lines: no code: {shown}"
-      match Haus.JSON.readHausJsonLinesAt {} json.toList with
+      match Haus.JSON.readHausJsonLinesAt L json.toList with
       | .ok vs => failures := failures.push s!"lines: {shown}: accepted as {vs.map canonicalText}"
       | .error (p, e) =>
         if e.code.name != code then failures := failures.push s!"lines: {shown}: {e.code} instead of {code} ({e.reason})"
@@ -811,9 +829,9 @@ def schemaCheckLine (line : String) : String :=
   match String.fromUTF8? (unhex line) with
   | none => "err invalid-utf8 invalid UTF-8"
   | some text =>
-    match SchemaFile.load text.toList with
+    match Compiled.loadText text.toList with
     | .ok _ => "ok"
-    | .error e => s!"err {e.code.name} {oneLine e.message}"
+    | .error e => s!"err {e.code.name} {oneLine e.reason}"
 
 /-! ## Package resolution (spec §13.3) -/
 
@@ -875,18 +893,47 @@ def runPackagesBatch (file : System.FilePath) : IO UInt32 := do
         | .error e => out.putStrLn s!"err {e.code.name}"
   return 0
 
+/--
+`--packages-report FILE`: the compile report (`rules.md` Appendix B) of each
+case of the package suite in FILE, with everything it imports, after a line
+`== NAME`; a case the reference can't run is left out.
+-/
+def runPackagesReport (file : System.FilePath) : IO UInt32 := do
+  let vs ← match parseBytes (← IO.FS.readBinFile file) with
+    | .ok vs => pure vs
+    | .error e => IO.eprintln s!"{file}: {e}"; return 2
+  for v in vs do
+    if let .ok c := Packages.Suite.decode v then
+      if c.unmodelled.isNone then
+        IO.println s!"== {c.name}"
+        for l in Packages.compileReport c.tree { mode := c.mode, root := c.rootDir } c.root do IO.println l
+  return 0
+
 /-! ## Streams (spec §6, §7) -/
+
+/-- A text of a case, as the bytes that are read: a string, or a byte string, which may be no UTF-8. -/
+def bytesField (fs : List (String × Value)) (k : String) : Option (List UInt8) :=
+  match fs.lookup k with
+  | some (.str s) => some s.toUTF8.toList
+  | some (.bytes bs) => some bs
+  | _ => none
+
+/-- Bytes read as a text given whole: the error's code when they are no UTF-8. -/
+def decodedText (bs : List UInt8) : Except String Text :=
+  match String.fromUTF8? ⟨bs.toArray⟩ with
+  | some s => .ok s.toList
+  | none => .error Code.invalidUtf8.name
 
 /--
 A case of the stream suite: the text, the reader's options, the values or the
-error code, and `whole`, where given: the values of parsing the whole text
+error code, and `whole`, where given: the values or the error code of parsing the whole text
 instead (with the default limits; the value limit is a stream reader's only).
 An error case may give its `line` and `column` (both, 1-based, as the positions
 suite counts them), which every split must report.
 -/
-def streamCase : Value → Option (String × Haus.Stream.Options × Except String (List Value) × Option (List Value) × Option (Nat × Nat))
+def streamCase : Value → Option (List UInt8 × Haus.Stream.Options × Except String (List Value) × Option (Except String (List Value)) × Option (Nat × Nat))
   | .record fs => do
-    let .str text ← fs.lookup "text" | none
+    let text ← bytesField fs "text"
     let .num n ← fs.lookup "maxValueLength" | none
     let max ← n.toNat?
     let strict := match fs.lookup "strict" with
@@ -898,7 +945,8 @@ def streamCase : Value → Option (String × Haus.Stream.Options × Except Strin
       | _ => none
     let whole ← match fs.lookup "whole" with
       | none => some none
-      | some (.variant "Ok" [.arr vs]) => some (some vs)
+      | some (.variant "Ok" [.arr vs]) => some (some (.ok vs))
+      | some (.variant "Err" [.str code]) => some (some (.error code))
       | some _ => none
     let place ← match fs.lookup "line", fs.lookup "column" with
       | none, none => some none
@@ -909,7 +957,7 @@ def streamCase : Value → Option (String × Haus.Stream.Options × Except Strin
 
 
 /-- The text whole, one character at a time, and in two pieces split at every character. -/
-def streamSplits (t : Text) : List (String × List Text) :=
+def streamSplits {α : Type} (t : List α) : List (String × List (List α)) :=
   ("whole", [t]) :: ("by character", t.map ([·])) ::
     (List.range t.length).map fun k => (s!"split at {k}", [t.take k, t.drop k])
 
@@ -917,10 +965,10 @@ def streamSplits (t : Text) : List (String × List Text) :=
 A case of `typed.cases.haus`: `Ok { type, text, output }` (the output
 `.ok`) or `Err { type, text, code, path }` (the code and the place `.error`).
 -/
-def typedCase : Value → Option (String × String × Except (String × String) Value)
+def typedCase : Value → Option (String × List UInt8 × Except (String × String) Value)
   | .variant tag [.record fs] => do
     let type ← strField fs "type"
-    let text ← strField fs "text"
+    let text ← bytesField fs "text"
     match tag with
     | "Ok" => return (type, text, .ok (← fs.lookup "output"))
     | "Err" => return (type, text, .error (← strField fs "code", ← strField fs "path"))
@@ -937,39 +985,48 @@ inductive Verdict
 A typed case (`typedCase`) decoded: a `Stream a` type (one of `streams`) by
 the model's stream decoding, any other type's one value by `Schema.decode`.
 -/
-def typedCheck (env : Schema.Env) (streams : List String) (type text : String)
+def typedCheck (S : Compiled.Schema) (type : String) (text : List UInt8)
     (want : Except (String × String) Value) : Verdict :=
+  let D := Decoding.ofSchema S
+  let items (vs : List Value) : Except Schema.Error (List Schema.Typed) :=
+    vs.zipIdx.mapM fun (v, i) => (D.decode type v).mapError fun e => { e with path := .index i :: e.path }
+  let isStream := (S.typeOf type).any (·.2)
   -- A stream is read item by item (spec §15 "Streams"): the items before a syntax error are
   -- decoded first, so an item's error comes before a later item's syntax error.
-  if streams.contains type then
-    let (vs, err) := Stream.read {} [text.toList]
-    match Schema.decodeStream env (.ref type) vs, err, want with
+  if isStream then
+    let (vs, err) := Haus.Stream.Bytes.read {} [text]
+    let vs := vs.toList
+    match items vs, err, want with
     | .error e, _, .error (code, path) =>
       if codeText e.code != code then .wrong s!"{codeText e.code} instead of {code} ({schemaErrorText e})"
       else if e.place != path then .wrong s!"at {e.place} instead of {path} ({e.reason})"
       else .right
     | .error e, _, .ok _ => .wrong s!"rejected: {schemaErrorText e}"
     | .ok _, some e, _ =>
-      let (l, c) := position text.toList e
-      .wrong s!"the text: {e.code} at {l}:{c}"
+      .wrong s!"the text: {e.code} at {e.line}:{e.column}"
     | .ok xs, none, .ok w =>
       let got := Value.arr (xs.map Schema.encode)
       if Value.equiv got w then .right else .wrong s!"got {canonicalText got}"
     | .ok xs, none, .error _ => .wrong s!"accepted as {canonicalText (Value.arr (xs.map Schema.encode))}"
   else
-  match Parser.parse {} text.toList with
+  match decodedText text with
+  | .error code => match want with
+    | .error (c, _) => if c == code then .right else .wrong s!"the text: {code}"
+    | .ok _ => .wrong s!"the text: {code}"
+  | .ok text =>
+  match Parser.parseText {} text with
   | .error e =>
-    let (l, c) := position text.toList e
+    let (l, c) := position text e
     .wrong s!"the text: {e.code} at {l}:{c}"
   | .ok vs =>
     -- A type that isn't a stream reads its text as a single document
     -- (`Parser.parseDocument`): anything but one value is `not-one-value`,
     -- placed at the root (`$`).
     let decoded : Option (Except Schema.Error Value) :=
-      if streams.contains type then
-        some ((Schema.decodeStream env (.ref type) vs).map fun xs => .arr (xs.map Schema.encode))
+      if isStream then
+        some ((items vs).map fun xs => .arr (xs.map Schema.encode))
       else match vs with
-        | [v] => some ((Schema.decode env (.ref type) v).map Schema.encode)
+        | [v] => some ((D.decode type v).map Schema.encode)
         | _ => none
     match want, decoded with
     | .error (code, path), none =>
@@ -997,13 +1054,9 @@ The results: (passed, failed, skipped) and a line per case.
 def runTypedStreams (dir : System.FilePath) : IO (Nat × Nat × Nat) := do
   let schemaFile := dir / "typed.schema.haus"
   let cases ← readCases dir "typed"
-  let env ← match ← loadSchemaFile schemaFile with
-    | .ok env => pure env
-    | .error e => throw (IO.userError s!"{schemaFile}: rejected: {e.message} [{e.code.name}]")
-  -- Which definitions are `Stream a`: the loaded environment has the item type only.
-  let streams ← match SchemaFile.parse (← IO.FS.readFile schemaFile).toList with
-    | .ok p => pure ((p.defs.filter (·.stream)).map (·.name))
-    | .error e => throw (IO.userError s!"{schemaFile}: {e.reason}")
+  let S ← match ← loadSchemaFile schemaFile with
+    | .ok S => pure S
+    | .error e => throw (IO.userError s!"{schemaFile}: rejected: {e.reason} [{e.code.name}]")
   let mut passed := 0
   let mut failed := 0
   let mut skipped := 0
@@ -1011,16 +1064,16 @@ def runTypedStreams (dir : System.FilePath) : IO (Nat × Nat × Nat) := do
     let shown := oneLine (canonicalText c)
     let some (type, text, want) := typedCase c
       | failed := failed + 1; IO.println s!"FAIL typed (not a case): {shown}"
-    match typedCheck env streams type text want with
+    match typedCheck S type text want with
     | .skip why => skipped := skipped + 1; IO.println s!"skip typed {shown}: {why}"
     | .wrong why => failed := failed + 1; IO.println s!"FAIL typed {shown}: {why}"
     | .right => passed := passed + 1; IO.println s!"ok   typed {shown}"
   return (passed, failed, skipped)
 
 /-- A single-document case: `text` and `Ok(value)` or `Err("code")`. -/
-def documentCase : Value → Option (String × Except String Value)
+def documentCase : Value → Option (List UInt8 × Except String Value)
   | .record fs => do
-    let text ← strField fs "text"
+    let text ← bytesField fs "text"
     match fs.lookup "result" with
     | some (.variant "Ok" [v]) => return (text, .ok v)
     | some (.variant "Err" [.str code]) => return (text, .error code)
@@ -1040,11 +1093,12 @@ def runDocuments (dir : System.FilePath) : IO (Nat × Nat) := do
     let shown := oneLine (canonicalText c)
     let some (text, want) := documentCase c
       | failed := failed + 1; IO.println s!"FAIL document (not a case): {shown}"
-    let wrong : Option String := match want, Parser.parseDocument {} text.toList with
+    let got : Except String Value := (decodedText text).bind fun t => (Parser.parseTextDocument {} t).mapError (·.code.name)
+    let wrong : Option String := match want, got with
       | .ok w, .ok got => if Value.equiv got w then none else some s!"got {canonicalText got}"
-      | .ok _, .error e => some s!"rejected: {e.code}"
+      | .ok _, .error e => some s!"rejected: {e}"
       | .error _, .ok got => some s!"accepted as {canonicalText got}"
-      | .error code, .error e => if e.code.name == code then none else some s!"{e.code} instead of {code}"
+      | .error code, .error e => if e == code then none else some s!"{e} instead of {code}"
     match wrong with
     | none => passed := passed + 1; IO.println s!"ok   document {shown}"
     | some why => failed := failed + 1; IO.println s!"FAIL document {shown}: {why}"
@@ -1070,29 +1124,31 @@ def runStreamSuite (dir : System.FilePath) : IO UInt32 := do
     let shown := oneLine (canonicalText v)
     let some (text, o, want, whole, place) := streamCase v
       | failed := failed + 1; IO.println s!"FAIL (not a case): {shown}"
-    let wrong := (streamSplits text.toList).filterMap fun (how, chunks) =>
-      let (got, err) := Haus.Stream.readWith o {} chunks
+    let wrong := (streamSplits text).filterMap fun (how, chunks) =>
+      let (got, err) := Haus.Stream.Bytes.read { maxText := o.maxValueLength, strict := o.strict } chunks
+      let got := got.toList
       let same := match want, err with
         | .ok ws, none => valuesEquiv got ws
-        | .error code, some e => e.code.name == code && place.all (position text.toList e == ·)
+        | .error code, some e => e.code.name == code && place.all ((e.line, e.column) == ·)
         | _, _ => false
       if same then none
-      else some s!"{how}: {match err with | some e => s!"{e.code.name} at {position text.toList e}" | none => toString (got.map canonicalText)}"
+      else some s!"{how}: {match err with | some e => s!"{e.code.name} at {(e.line, e.column)}" | none => toString (got.map canonicalText)}"
     match wrong with
     | [] => IO.println s!"ok   {shown}"
     | w :: _ => failed := failed + 1; IO.println s!"FAIL {shown}: {wrong.length} ways, {w}"
     -- `whole`: the text parsed whole, where the value limit doesn't apply.
     if let some ws := whole then
       wholes := wholes + 1
-      match Parser.parse {} text.toList with
+      match (decodedText text).bind fun t => (Parser.parseText {} t).mapError (·.code.name) with
       | .ok got =>
-        if valuesEquiv got ws then IO.println s!"ok   parsed whole: {shown}"
+        if ws.toOption.any (valuesEquiv got) then IO.println s!"ok   parsed whole: {shown}"
         else
           wholeFailed := wholeFailed + 1
           IO.println s!"FAIL parsed whole: {shown}: got {got.map canonicalText}"
       | .error e =>
+        if (match ws with | .error code => code == e | .ok _ => false) then IO.println s!"ok   parsed whole: {shown}" else
         wholeFailed := wholeFailed + 1
-        IO.println s!"FAIL parsed whole: {shown}: {e.code}"
+        IO.println s!"FAIL parsed whole: {shown}: {e}"
   let (typedOk, typedFailed, typedSkipped) ← runTypedStreams dir
   let (docOk, docFailed) ← runDocuments dir
   IO.println s!"{vs.length - failed}/{vs.length} passed"
@@ -1108,6 +1164,10 @@ def natField? (fs : List (String × Value)) (k : String) : Option (Option Nat) :
   match fs.lookup k with
   | some (.num n) => some n.toNat?
   | _ => none
+
+/-- The options of a case, the defaults for those not given: none for a negative one or an indent above the maximum (spec §11). -/
+def givenOptions (indent width : Option (Option Nat)) (stream : Bool) : Option Layout.Options := do
+  Layout.Options.make? (← indent.getD (some 2)) (← width.getD (some 80)) stream
 
 /-- A file of cases: its values, or the reason it can't be read. -/
 def readCaseFile (file : System.FilePath) : IO (List Value) := do
@@ -1139,7 +1199,7 @@ points: `position`).
 def positionCase : Value → Verdict
   | .record fs =>
     let document := fs.lookup "document" == some (.variant "True" [])
-    let parsed : Text → Except Parser.Error (List Value) := fun t => if document then (Parser.parseDocument {} t).map ([·]) else Parser.parse {} t
+    let parsed : Text → Except Parser.Error (List Value) := fun t => if document then (Parser.parseTextDocument {} t).map ([·]) else Parser.parseText {} t
     match strField fs "text", strField fs "code", natField? fs "line", natField? fs "column" with
     | some text, some code, some (some line), some (some column) =>
       match parsed text.toList with
@@ -1189,9 +1249,9 @@ def equalityCase : Value → Verdict
 A case of `format/options.cases.haus` (spec §11): `input` in the pretty
 layout (`Layout.prettyAll`; the input has no comments) with `indent` and
 `width` where given, the defaults otherwise, and as a stream with
-`stream: True`. The numeric options are natural numbers:
-a negative one can't be given, it is rejected by the types (and the case
-passes when `Rejected` is expected).
+`stream: True`; `maxTextLength`, where given, is the text limit
+(`Layout.writePretty`), and `TooLong` the error `text-too-long`. Options that
+can't be made (`givenOptions`) are what `Rejected` expects.
 -/
 def optionsCase : Value → Verdict
   | .record fs =>
@@ -1199,18 +1259,20 @@ def optionsCase : Value → Verdict
     let width := natField? fs "width"
     match strField fs "input", fs.lookup "result" with
     | some input, some result =>
-      match indent, width with
-      | some none, _ | _, some none =>
+      match givenOptions indent width (fs.lookup "stream" == some (.variant "True" [])) with
+      | none =>
         match result with
         | .variant "Rejected" [] => .right
-        | _ => .wrong "a negative option, not a natural number"
-      | _, _ =>
-        let o : Layout.Options :=
-          { indent := (indent.join).getD 2, width := (width.join).getD 80, stream := fs.lookup "stream" == some (.variant "True" []) }
-        match Parser.parse {} input.toList, result with
+        | _ => .wrong "a negative option, or an indent above the maximum"
+      | some o =>
+        let L : Limits := match natField? fs "maxTextLength" with | some (some n) => { maxTextLength := n } | _ => {}
+        match Parser.parseText {} input.toList, result with
         | .error e, _ => .wrong s!"the input: {e.code}"
+        | .ok vs, .variant "TooLong" [] => match Layout.writePretty L o vs with
+          | .ok t => .wrong s!"written: {oneLine (String.ofList t)}"
+          | .error e => if e.code == .textTooLong then .right else .wrong s!"{e.code}"
         | .ok vs, .variant "Ok" [.str want] =>
-          let got := String.ofList (Layout.prettyAll o vs)
+          let got := String.ofList (((Layout.writePretty L o vs).toOption).getD "text-too-long".toList)
           if got == want then .right else .wrong s!"got {oneLine got}"
         | .ok vs, .variant "Rejected" [] => .wrong s!"not rejected: {oneLine (String.ofList (Layout.prettyAll o vs))}"
         | .ok _, _ => .wrong "not a case"
@@ -1234,7 +1296,7 @@ def formatLine (style : Format.Style) (o : Layout.Options) (bytes : ByteArray) :
   match String.fromUTF8? bytes with
   | none => batchLine bytes
   | some s =>
-    match Parser.parse {} s.toList with
+    match Parser.parseText {} s.toList with
     | .error _ => batchLine bytes
     | .ok _ =>
       match Format.format {} style o s.toList with
@@ -1244,7 +1306,7 @@ def formatLine (style : Format.Style) (o : Layout.Options) (bytes : ByteArray) :
 def formatUsage := "usage: haus-ref --format-batch (pretty | compact | minimised) INDENT WIDTH [--stream] DIR N"
 
 /-- The values of a text, or none when it isn't haus. -/
-def valuesOf (s : String) : Option (List Value) := (Parser.parse {} s.toList).toOption
+def valuesOf (s : String) : Option (List Value) := (Parser.parseText {} s.toList).toOption
 
 /--
 Which characters of a haus text are inside a comment: a scan that skips
@@ -1300,7 +1362,9 @@ def readFormatOptions (file : System.FilePath) : IO Layout.Options := do
   match ← readCaseFile file with
   | [.record fs] =>
     let get (k : String) (d : Nat) := ((natField? fs k).join).getD d
-    return { indent := get "indent" 2, width := get "width" 80, stream := fs.lookup "stream" == some (.variant "True" []) }
+    match Layout.Options.make? (get "indent" 2) (get "width" 80) (fs.lookup "stream" == some (.variant "True" [])) with
+    | some o => return o
+    | none => throw (IO.userError s!"{file}: an indent above {Layout.maxIndent}")
   | _ => throw (IO.userError s!"{file}: expected a record")
 
 def styleName : Format.Style → String
@@ -1360,18 +1424,18 @@ def formatOptionsCase : Value → Verdict
     let width := natField? fs "width"
     match strField fs "input", fs.lookup "result" with
     | some input, some result =>
-      match indent, width with
-      | some none, _ | _, some none =>
+      match givenOptions indent width (fs.lookup "stream" == some (.variant "True" [])) with
+      | none =>
         match result with
         | .variant "Rejected" [] => .right
-        | _ => .wrong "a negative option, not a natural number"
-      | _, _ =>
-        let o : Layout.Options :=
-          { indent := (indent.join).getD 2, width := (width.join).getD 80, stream := fs.lookup "stream" == some (.variant "True" []) }
-        match formatText .pretty o input, result with
-        | .error e, _ => .wrong s!"the input: {e}"
+        | _ => .wrong "a negative option, or an indent above the maximum"
+      | some o =>
+        let L : Limits := match natField? fs "maxTextLength" with | some (some n) => { maxTextLength := n } | _ => {}
+        match (Format.format L .pretty o input.toList).map String.ofList, result with
+        | .error e, .variant "TooLong" [] => if e.code == .textTooLong then .right else .wrong s!"{e.code}"
+        | .error e, _ => .wrong s!"the input: {e.reason} [{e.code}]"
         | .ok got, .variant "Ok" [.str want] => if got == want then .right else .wrong s!"got {oneLine got}"
-        | .ok got, .variant "Rejected" [] => .wrong s!"not rejected: {oneLine got}"
+        | .ok got, .variant "Rejected" [] | .ok got, .variant "TooLong" [] => .wrong s!"not rejected: {oneLine got}"
         | .ok _, _ => .wrong "not a case"
     | _, _ => .wrong "not a case"
   | _ => .wrong "not a case"
@@ -1409,9 +1473,9 @@ def runFormatSuite (dir : System.FilePath) : IO UInt32 := do
   return if failures.isEmpty && options == 0 then 0 else 1
 
 /-- `--compact`, `--minimised`, `--pretty`: FILE's values written in a layout, from values. -/
-def runLayout (write : List Value → Text) (file : System.FilePath) : IO UInt32 := do
-  match parseBytes (← IO.FS.readBinFile file) with
-  | .ok vs => IO.print (String.ofList (write vs)); return 0
+def runLayout (write : List Value → Except Parser.Error Text) (file : System.FilePath) : IO UInt32 := do
+  match (parseBytes (← IO.FS.readBinFile file)).bind fun vs => (write vs).mapError fun e => s!"{e.reason} [{e.code}]" with
+  | .ok t => IO.print (String.ofList t); return 0
   | .error e => IO.eprintln s!"error: {e}"; return 1
 
 def main : List String → IO UInt32
@@ -1424,12 +1488,13 @@ def main : List String → IO UInt32
       let (stream, rest) := match rest with
         | "--stream" :: rest => (true, rest)
         | rest => (false, rest)
-      match Format.Style.ofString? style, indent.toNat?, width.toNat?, rest with
-      | some style, some indent, some width, [dir, n] => runBatch (formatLine style { indent, width, stream }) dir n.toNat!
-      | _, _, _, _ => do IO.eprintln formatUsage; return 2
+      match Format.Style.ofString? style, (do Layout.Options.make? (← indent.toNat?) (← width.toNat?) stream), rest with
+      | some style, some o, [dir, n] => runBatch (formatLine style o) dir n.toNat!
+      | _, _, _ => do IO.eprintln formatUsage; return 2
   | ["--stream-suite", dir] => runStreamSuite dir
   | ["--packages", file] => runPackages file none
   | ["--packages", file, name] => runPackages file (some name)
+  | ["--packages-report", file] => runPackagesReport file
   | ["--packages-batch", file] => runPackagesBatch file
   | ["--suite", dir] => runSuite dir
   | ["--batch", dir, n] => runBatch batchLine dir n.toNat!
@@ -1451,16 +1516,18 @@ def main : List String → IO UInt32
       | none => IO.eprintln s!"error: invalid UTF-8 [{Code.invalidUtf8}]"; return 1
       | some s =>
           let t := s.toList
-          match Parser.parseDocument {} t with
+          match Parser.parseTextDocument {} t with
           | .ok v => IO.println (jsonText (Haus.JSON.hausJson v)); return 0
           | .error e =>
               let (l, c) := position t e
               IO.eprintln s!"error: {e.reason} at {l}:{c} [{e.code}]"; return 1
-  | ["--compact", file] => runLayout Layout.compactAll file
-  | ["--minimised", file] => runLayout Layout.minimisedAll file
-  | ["--pretty", file] => runLayout (Layout.prettyAll {}) file
+  | ["--compact", file] => runLayout (.ok ∘ (Layout.compactAll ·)) file
+  | ["--minimised", file] => runLayout (.ok ∘ (Layout.minimisedAll ·)) file
+  | ["--pretty", file] => runLayout (Layout.writePretty {} {}) file
   | ["--pretty", file, indent, width] =>
-      runLayout (Layout.prettyAll { indent := indent.toNat!, width := width.toNat! }) file
+      match (do Layout.Options.make? (← indent.toNat?) (← width.toNat?)) with
+      | some o => runLayout (Layout.writePretty {} o) file
+      | none => do IO.eprintln s!"the indent and the width are whole numbers, the indent at most {Layout.maxIndent}"; return 2
   | ["--time", ty, text] =>
       match timeType? ty with
       | some t => do
@@ -1483,4 +1550,4 @@ def main : List String → IO UInt32
       match parseBytes (← IO.FS.readBinFile file) with
       | .ok vs => IO.print (String.ofList (Haus.JSON.writeHausJsonLines vs)); return 0
       | .error e => IO.eprintln s!"error: {e}"; return 1
-  | _ => do IO.eprintln "usage: haus-ref FILE | --document FILE | --suite DIR | --batch DIR N | --canonical FILE | --compact FILE | --minimised FILE | --pretty FILE [INDENT WIDTH] | --canonical-batch DIR N | --write-batch LAYOUT DIR N | --time TYPE TEXT | --time-batch FILE | --schema-suite DIR [TYPES] | --schema-batch TYPES FILE | --json-suite DIR [TYPES] | --json-batch TYPES FILE | --json-read-batch TYPES FILE | --haus-json-batch FILE | --haus-json-read-batch FILE | --import-batch FILE | --schema-check-batch FILE | --packages FILE [CASE] | --packages-batch FILE | --stream-suite DIR | --positions FILE | --equality FILE | --format-options FILE | --format-suite DIR | --format-batch STYLE INDENT WIDTH DIR N"; return 2
+  | _ => do IO.eprintln "usage: haus-ref FILE | --document FILE | --suite DIR | --batch DIR N | --canonical FILE | --compact FILE | --minimised FILE | --pretty FILE [INDENT WIDTH] | --canonical-batch DIR N | --write-batch LAYOUT DIR N | --time TYPE TEXT | --time-batch FILE | --schema-suite DIR [TYPES] | --schema-batch TYPES FILE | --json-suite DIR [TYPES] | --json-batch TYPES FILE | --json-read-batch TYPES FILE | --haus-json-batch FILE | --haus-json-read-batch FILE | --import-batch FILE | --schema-check-batch FILE | --packages FILE [CASE] | --packages-batch FILE | --packages-report FILE | --stream-suite DIR | --positions FILE | --equality FILE | --format-options FILE | --format-suite DIR | --format-batch STYLE INDENT WIDTH DIR N"; return 2

@@ -12,12 +12,14 @@ const errors = @import("errors.zig");
 const Error = errors.Error;
 const canon = @import("canonical.zig");
 const WriteOptions = canon.WriteOptions;
+const checkLimits = @import("root.zig").checkLimits;
 
 pub const Layout = enum { pretty, compact, minimised };
 
 pub const FormatOptions = struct {
     layout: Layout = .pretty,
-    /// Spaces per level (pretty only). 0 indents nothing (spec §11).
+    /// Spaces per level (pretty only), at most 16. 0 indents nothing (spec
+    /// §11).
     indent: u32 = 2,
     /// The line width a positional payload or scalar array must fit in to stay
     /// on one line (pretty only), counted in code points. 0 fits nothing.
@@ -113,21 +115,6 @@ fn spellingWidth(s: []const u8) usize {
     return n;
 }
 
-/// The flat width of a string written as `"…"` from its value.
-fn quotedWidth(s: []const u8) usize {
-    var n: usize = 2;
-    var i: usize = 0;
-    while (i < s.len) {
-        const d = v.decode(s, i);
-        n += switch (d.cp) {
-            '"', '\\', '\n', '\r', '\t' => 2,
-            else => if (canon.mustEscape(d.cp)) std.fmt.count("\\u{{{X}}}", .{d.cp}) else 1,
-        };
-        i += d.len;
-    }
-    return n;
-}
-
 pub fn makeNode(arena: Allocator, kind: Kind) Allocator.Error!*Node {
     const n = try arena.create(Node);
     const s = scalarWidth(kind);
@@ -138,7 +125,7 @@ pub fn makeNode(arena: Allocator, kind: Kind) Allocator.Error!*Node {
 fn scalarWidth(kind: Kind) ?usize {
     return switch (kind) {
         .atom => |a| cps(a),
-        .string => |s| if (std.mem.indexOfScalar(u8, s.value, '\n') != null) null else if (s.spelling) |sp| spellingWidth(sp) else quotedWidth(s.value),
+        .string => |s| if (std.mem.indexOfScalar(u8, s.value, '\n') != null) null else if (s.spelling) |sp| spellingWidth(sp) else canon.quotedLength(s.value),
         .array, .record, .record_payload => null,
         .tag => |t| t.len,
         .positional => |p| blk: {
@@ -197,7 +184,6 @@ const FromValues = struct {
             .variant => |x| blk: {
                 if (x.args.len == 0) break :blk .{ .tag = x.tag };
                 if (x.args.len == 1 and x.args[0] == .record) {
-                    try b.checker.count();
                     break :blk .{ .record_payload = .{ .tag = x.tag, .body = try b.record(x.args[0].record, inner) } };
                 }
                 break :blk .{ .positional = .{ .tag = x.tag, .args = .{ .entries = try b.entries(x.args, inner) } } };
@@ -233,6 +219,7 @@ const Flat = struct {
     out: *std.ArrayList(u8),
     checker: canon.Checker,
     minimised: bool,
+    sink: ?*std.Io.Writer = null,
 
     fn put(f: *Flat, s: []const u8) Allocator.Error!void {
         try f.out.appendSlice(f.gpa, s);
@@ -249,7 +236,8 @@ const Flat = struct {
         if (f.minimised) try f.lit(minimised) else try f.lit(compact);
     }
 
-    fn value(f: *Flat, val: Value, depth: u32) Error!void {
+    fn value(f: *Flat, val: Value, depth: u32) canon.SinkError!void {
+        try canon.passOn(f.out, f.sink);
         try f.checker.visit(val, depth);
         const inner = canon.Checker.childDepth(val, depth);
         switch (val) {
@@ -269,7 +257,6 @@ const Flat = struct {
             .variant => |x| {
                 if (x.args.len == 0) return f.put(x.tag);
                 if (x.args.len == 1 and x.args[0] == .record) {
-                    try f.checker.count();
                     try f.put(x.tag);
                     try f.punct("", " ");
                     return f.record(x.args[0].record, inner);
@@ -282,14 +269,14 @@ const Flat = struct {
         }
     }
 
-    fn values(f: *Flat, items: []const Value, depth: u32) Error!void {
+    fn values(f: *Flat, items: []const Value, depth: u32) canon.SinkError!void {
         for (items, 0..) |item, i| {
             if (i > 0) try f.punct(",", ", ");
             try f.value(item, depth);
         }
     }
 
-    fn record(f: *Flat, fields: []const v.Field, depth: u32) Error!void {
+    fn record(f: *Flat, fields: []const v.Field, depth: u32) canon.SinkError!void {
         try canon.checkUniqueKeys(f.gpa, fields, f.checker.options.diagnostic);
         if (fields.len == 0) return f.lit("{}");
         try f.punct("{", "{ ");
@@ -310,6 +297,20 @@ pub const Writer = struct {
     out: *std.ArrayList(u8),
     indent: u32,
     width: u32,
+    /// The text limit of what is written (spec §11, "Sizes"), the whole
+    /// result's or, for a stream, each item's; null for none.
+    max: ?u64 = null,
+    diagnostic: ?*errors.Diagnostic = null,
+    sink: ?*std.Io.Writer = null,
+    /// The characters since the limit's start, up to `out.items[counted..]`.
+    chars: u64 = 0,
+    counted: usize = 0,
+    /// The item of a stream, for the limit's place.
+    item: ?usize = null,
+    /// Set by a value that takes more than one line.
+    broken: bool = false,
+
+    const E = canon.SinkError;
 
     fn put(w: *Writer, s: []const u8) Allocator.Error!void {
         try w.out.appendSlice(w.gpa, s);
@@ -319,6 +320,63 @@ pub const Writer = struct {
     }
     fn pad(w: *Writer, level: usize) Allocator.Error!void {
         try w.out.appendNTimes(w.gpa, ' ', level * w.indent);
+    }
+
+    /// Between two lines, or two parts of one: whether the text is within
+    /// its limit, before more is written; what is, goes to the sink.
+    fn check(w: *Writer) E!void {
+        if (w.max) |max| {
+            const more = w.out.items[w.counted..];
+            // Counted when it may matter, or when it leaves.
+            if (w.chars + more.len > max or (w.sink != null and w.out.items.len >= 4096)) {
+                w.chars += cps(more);
+                w.counted = w.out.items.len;
+                if (w.chars > max) return w.tooLong(max);
+            }
+        }
+        const before = w.out.items.len;
+        try canon.passOn(w.out, w.sink);
+        if (w.out.items.len != before) w.counted = 0;
+    }
+
+    fn tooLong(w: *Writer, max: u64) E {
+        // What the limit allows goes to the sink still.
+        if (w.sink) |sink| {
+            var cut = w.out.items.len;
+            var over = w.chars - max;
+            while (over > 0) {
+                cut -= 1;
+                if (w.out.items[cut] & 0xC0 != 0x80) over -= 1;
+            }
+            try sink.writeAll(w.out.items[0..cut]);
+        }
+        if (w.diagnostic) |d| {
+            canon.failValue(d, .@"text-too-long", "the text written is longer than {d} characters", .{max}) catch {};
+            var buf: [32]u8 = undefined;
+            d.setPath(if (w.item) |i| std.fmt.bufPrint(&buf, "$[{d}]", .{i}) catch unreachable else "$");
+        }
+        return error.Haus;
+    }
+
+    /// The item before ends here: the limit of the next starts.
+    fn nextItem(w: *Writer, i: usize) E!void {
+        try w.check();
+        w.item = i;
+        w.chars = 0;
+        w.counted = w.out.items.len;
+    }
+
+    /// The last check, and the rest to the sink.
+    pub fn finish(w: *Writer) E!void {
+        if (w.max) |max| {
+            w.chars += cps(w.out.items[w.counted..]);
+            if (w.chars > max) return w.tooLong(max);
+        }
+        if (w.sink) |sink| {
+            try sink.writeAll(w.out.items);
+            w.out.clearRetainingCapacity();
+            w.counted = 0;
+        }
     }
 
     /// A string's `"…"` form: its spelling (raw U+2028 and U+2029 escaped),
@@ -343,7 +401,8 @@ pub const Writer = struct {
 
     // ── compact and minimised ──
 
-    pub fn flat(w: *Writer, n: *const Node, minimised: bool) Allocator.Error!void {
+    pub fn flat(w: *Writer, n: *const Node, minimised: bool) E!void {
+        try w.check();
         const comma = if (minimised) "," else ", ";
         switch (n.kind) {
             .atom => |a| try w.put(a),
@@ -375,7 +434,7 @@ pub const Writer = struct {
         }
     }
 
-    fn flatRecord(w: *Writer, c: Container, minimised: bool) Allocator.Error!void {
+    fn flatRecord(w: *Writer, c: Container, minimised: bool) E!void {
         if (c.entries.len == 0) return w.put("{}");
         try w.put(if (minimised) "{" else "{ ");
         for (c.entries, 0..) |e, i| {
@@ -389,11 +448,11 @@ pub const Writer = struct {
 
     // ── pretty ──
 
-    fn comment(w: *Writer, text: []const u8) Allocator.Error!void {
+    fn comment(w: *Writer, text: []const u8) E!void {
         try w.put(text);
     }
 
-    fn items(w: *Writer, list: []const Item, level: usize) Allocator.Error!void {
+    fn items(w: *Writer, list: []const Item, level: usize) E!void {
         for (list) |item| switch (item) {
             .blank => try w.byte('\n'),
             .comment => |c| {
@@ -404,9 +463,11 @@ pub const Writer = struct {
         };
     }
 
-    /// An entry on its own line(s) at `level`; returns whether its value
+    /// An entry on its own line(s) at `level`. For an item of a stream
+    /// (`stream_item`), the comma ends it. `broken` tells whether its value
     /// took more than one line.
-    pub fn entry(w: *Writer, e: Entry, level: usize, comma: bool) Allocator.Error!bool {
+    pub fn entry(w: *Writer, e: Entry, level: usize, comma: bool, stream_item: ?usize) E!void {
+        try w.check();
         try w.items(e.leading, level);
         try w.pad(level);
         var col = level * w.indent;
@@ -416,34 +477,38 @@ pub const Writer = struct {
             col += cps(w.out.items[before..]) + 2;
             try w.put(": ");
         }
-        const start = w.out.items.len;
+        w.broken = false;
         try w.pretty(e.value, level, col, comma);
-        const multi = std.mem.indexOfScalar(u8, w.out.items[start..], '\n') != null;
-        if (comma) try w.byte(',');
+        if (stream_item) |i| {
+            // The comma belongs to no item (spec §7.2).
+            try w.nextItem(i + 1);
+            try w.byte(',');
+            w.counted += 1;
+        } else if (comma) try w.byte(',');
         for (e.trailing) |t| {
             try w.byte(' ');
             try w.comment(t);
         }
         try w.byte('\n');
-        return multi;
     }
 
-    fn block(w: *Writer, c: Container, level: usize, open: u8, close: u8) Allocator.Error!void {
+    fn block(w: *Writer, c: Container, level: usize, open: u8, close: u8) E!void {
         if (c.entries.len == 0 and c.dangling.len == 0) {
             try w.byte(open);
             return w.byte(close);
         }
         try w.byte(open);
         try w.byte('\n');
-        for (c.entries) |e| _ = try w.entry(e, level + 1, true);
+        for (c.entries) |e| try w.entry(e, level + 1, true, null);
         try w.items(c.dangling, level + 1);
         try w.pad(level);
         try w.byte(close);
+        w.broken = true;
     }
 
     /// A value at `level` (its entry's), starting at column `col`, with a
     /// comma after it if `comma`.
-    pub fn pretty(w: *Writer, n: *const Node, level: usize, col: usize, comma: bool) Allocator.Error!void {
+    pub fn pretty(w: *Writer, n: *const Node, level: usize, col: usize, comma: bool) E!void {
         switch (n.kind) {
             .atom => |a| try w.put(a),
             .string => |s| {
@@ -475,10 +540,12 @@ pub const Writer = struct {
     }
 
     /// A block string (spec §4, §11), its lines at `level`.
-    fn blockString(w: *Writer, value: []const u8, level: usize) Allocator.Error!void {
+    fn blockString(w: *Writer, value: []const u8, level: usize) E!void {
+        w.broken = true;
         try w.put("\"\"\"\n");
         var lines = std.mem.splitScalar(u8, value, '\n');
         while (lines.next()) |line| {
+            try w.check();
             if (line.len > 0) {
                 try w.pad(level);
                 try w.blockLine(line);
@@ -489,7 +556,7 @@ pub const Writer = struct {
         try w.put("\"\"\"");
     }
 
-    fn blockLine(w: *Writer, line: []const u8) Allocator.Error!void {
+    fn blockLine(w: *Writer, line: []const u8) E!void {
         var i: usize = 0;
         while (i < line.len) {
             const d = v.decode(line, i);
@@ -511,19 +578,24 @@ pub const Writer = struct {
 
     /// A whole file (spec §6, §11): its items, and the comments at its end.
     /// With `stream`, a comma after every item, a single one too.
-    pub fn file(w: *Writer, top: Container, layout: Layout, stream: bool) Allocator.Error!void {
+    pub fn file(w: *Writer, top: Container, layout: Layout, stream: bool) E!void {
         const many = top.entries.len > 1 or stream;
+        if (stream) w.item = 0;
         switch (layout) {
-            .compact, .minimised => for (top.entries) |e| {
+            .compact, .minimised => for (top.entries, 0..) |e, i| {
                 try w.flat(e.value, layout == .minimised);
-                if (many) try w.byte(',');
+                if (stream) {
+                    try w.nextItem(i + 1);
+                    try w.byte(',');
+                    w.counted += 1;
+                } else if (many) try w.byte(',');
                 try w.byte('\n');
             },
             .pretty => {
-                var after_multi = false;
-                for (top.entries) |e| {
-                    if (after_multi and !(e.leading.len > 0 and e.leading[0] == .blank)) try w.byte('\n');
-                    after_multi = try w.entry(e, 0, many);
+                w.broken = false;
+                for (top.entries, 0..) |e, i| {
+                    if (w.broken and !(e.leading.len > 0 and e.leading[0] == .blank)) try w.byte('\n');
+                    try w.entry(e, 0, many, if (stream) i else null);
                 }
                 try w.items(top.dangling, 0);
             },
@@ -531,62 +603,107 @@ pub const Writer = struct {
     }
 };
 
-/// One value in a layout (spec §11), without a line break after it.
-pub fn stringify(gpa: Allocator, val: Value, options: FormatOptions) Error![]u8 {
+/// The indent is at most 16 (spec §11): a larger one is a mistake of the
+/// program (`error.Configuration`), found by whatever takes the options.
+pub const max_indent = 16;
+
+pub const FormatError = canon.SinkError || error{Configuration};
+
+fn checkOptions(options: FormatOptions) FormatError!void {
+    if (options.indent > max_indent) return error.Configuration;
+    try checkLimits(options.write.limits, options.write.diagnostic);
+}
+
+/// The error of a writer that gives the whole text.
+pub const TextError = Error || error{Configuration};
+
+pub fn unsunk(e: FormatError) TextError {
+    return switch (e) {
+        error.Configuration => error.Configuration,
+        else => |x| canon.unsunk(x),
+    };
+}
+
+/// One value in a layout (spec §11), without a line break after it. In
+/// pretty, a text longer than the text limit of `options.write.limits` is
+/// refused (`text-too-long`), as no reader with that limit reads it back.
+pub fn stringify(gpa: Allocator, val: Value, options: FormatOptions) TextError![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    writeOne(gpa, &out, null, val, options) catch |e| return unsunk(e);
+    return out.toOwnedSlice(gpa);
+}
+
+/// `stringify` into `sink`, in pieces (spec §7.1). It stops at the limit,
+/// having written at most what it allows.
+pub fn stringifyTo(gpa: Allocator, sink: *std.Io.Writer, val: Value, options: FormatOptions) FormatError!void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try writeOne(gpa, &out, sink, val, options);
+}
+
+fn writeOne(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, val: Value, options: FormatOptions) FormatError!void {
+    try checkOptions(options);
     if (options.layout != .pretty) {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
-        var f = Flat{ .gpa = gpa, .out = &out, .checker = .{ .options = options.write, .writer = true }, .minimised = options.layout == .minimised };
+        var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .init(options.write, true, null), .minimised = options.layout == .minimised };
         try f.value(val, 0);
-        return out.toOwnedSlice(gpa);
+        if (sink) |w| try w.writeAll(out.items);
+        return;
     }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    var b = FromValues{ .arena = arena_state.allocator(), .gpa = gpa, .checker = .{ .options = options.write, .writer = true } };
+    var b = FromValues{ .arena = arena_state.allocator(), .gpa = gpa, .checker = .pretty(options.write, null) };
     const n = try b.node(val, 0);
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var w = Writer{ .gpa = gpa, .out = &out, .indent = options.indent, .width = options.width };
-    switch (options.layout) {
-        .pretty => try w.pretty(n, 0, 0, false),
-        .compact => try w.flat(n, false),
-        .minimised => try w.flat(n, true),
-    }
-    return out.toOwnedSlice(gpa);
+    var w = Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
+    try w.pretty(n, 0, 0, false);
+    try w.finish();
 }
 
 /// Values as a file (spec §6, §11): one value alone, more each followed by
 /// a comma (with `options.stream`, a single one too); a line break at the
-/// end unless there are none.
-pub fn stringifyAll(gpa: Allocator, values: []const Value, options: FormatOptions) Error![]u8 {
+/// end unless there are none. The text limit is the whole text's in pretty,
+/// and with `options.stream` each item's.
+pub fn stringifyAll(gpa: Allocator, values: []const Value, options: FormatOptions) TextError![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    writeMany(gpa, &out, null, values, options) catch |e| return unsunk(e);
+    return out.toOwnedSlice(gpa);
+}
+
+/// `stringifyAll` into `sink`, in pieces.
+pub fn stringifyAllTo(gpa: Allocator, sink: *std.Io.Writer, values: []const Value, options: FormatOptions) FormatError!void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try writeMany(gpa, &out, sink, values, options);
+}
+
+fn writeMany(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, values: []const Value, options: FormatOptions) FormatError!void {
+    try checkOptions(options);
     if (options.layout != .pretty) {
         // As `Writer.file`: each value on its line, a comma after each when
         // there are several or the file is a stream.
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(gpa);
         for (values, 0..) |val, i| {
-            // The limits apply to each value on its own (spec §7).
-            var f = Flat{ .gpa = gpa, .out = &out, .checker = .{ .options = options.write, .writer = true, .index = i }, .minimised = options.layout == .minimised };
+            // The limits apply to each value on its own (spec §7.2).
+            var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .init(options.write, true, i), .minimised = options.layout == .minimised };
             try f.value(val, 0);
             if (values.len > 1 or options.stream) try out.append(gpa, ',');
             try out.append(gpa, '\n');
         }
-        return out.toOwnedSlice(gpa);
+        if (sink) |w| try w.writeAll(out.items);
+        return;
     }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const entries = try arena.alloc(Entry, values.len);
     for (values, 0..) |val, i| {
-        // The limits apply to each value on its own (spec §7).
-        var b = FromValues{ .arena = arena, .gpa = gpa, .checker = .{ .options = options.write, .writer = true, .index = i } };
+        // The limits apply to each value on its own (spec §7.2).
+        var b = FromValues{ .arena = arena, .gpa = gpa, .checker = .pretty(options.write, i) };
         entries[i] = .{ .value = try b.node(val, 0) };
     }
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(gpa);
-    var w = Writer{ .gpa = gpa, .out = &out, .indent = options.indent, .width = options.width };
+    var w = Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
     try w.file(.{ .entries = entries }, options.layout, options.stream);
-    return out.toOwnedSlice(gpa);
+    try w.finish();
 }
 
 test "the stream option: a comma after a single value too" {
@@ -609,31 +726,55 @@ test "writers check every limit" {
     const gpa = std.testing.allocator;
     const Code = errors.Code;
     var d: errors.Diagnostic = .{};
-    const small: v.Limits = .{ .max_string_length = 3, .max_number_length = 4, .max_exponent = 10, .max_depth = 1, .max_nodes = 5 };
+    // 8 characters for a text limit of 1 (spec §11, "Plain-data values").
+    const small: v.Limits = .{ .max_text_length = 1, .max_number_length = 4, .max_exponent = 10, .max_depth = 1 };
     const opts: FormatOptions = .{ .layout = .compact, .write = .{ .limits = small, .diagnostic = &d } };
     const Case = struct { val: Value, code: Code };
-    const fields = [_]v.Field{.{ .key = "abcd", .value = .{ .number = "1" } }};
+    const fields = [_]v.Field{.{ .key = "abcdef", .value = .{ .number = "1" } }};
     const nested = [_]Value{.{ .array = &.{} }};
     const cases = [_]Case{
         .{ .val = .{ .number = "1e11" }, .code = .@"exponent-too-large" },
         .{ .val = .{ .number = "12345" }, .code = .@"number-too-long" },
         .{ .val = .{ .number = "1.234" }, .code = .@"number-too-long" },
-        .{ .val = .{ .string = "abcd" }, .code = .@"string-too-long" },
-        .{ .val = .{ .bytes = "ab" }, .code = .@"string-too-long" },
-        .{ .val = Value.tag("Abcd"), .code = .@"tag-too-long" },
-        .{ .val = .{ .record = &fields }, .code = .@"key-too-long" },
+        .{ .val = .{ .string = "abcdefg" }, .code = .@"text-too-long" },
+        .{ .val = .{ .bytes = "abc" }, .code = .@"text-too-long" },
+        .{ .val = Value.tag("Abcdefghi"), .code = .@"text-too-long" },
+        .{ .val = .{ .record = &fields }, .code = .@"text-too-long" },
         .{ .val = .{ .array = &nested }, .code = .@"nesting-too-deep" },
     };
     for (cases) |c| {
         try std.testing.expectError(error.Haus, stringify(gpa, c.val, opts));
         try std.testing.expectEqual(c.code, d.code);
     }
-    // The node limit, for each value of a file on its own: at `$[i]`.
+    // The text limit, for each value of a file on its own: at `$[i]`.
     const five = [_]Value{ .{ .number = "1" }, .{ .number = "2" }, .{ .number = "3" }, .{ .number = "4" }, .{ .number = "5" } };
     const many = Value{ .variant = .{ .tag = "T", .args = &five } };
-    try std.testing.expectError(error.Haus, stringifyAll(gpa, &.{ .{ .number = "1" }, many }, .{ .write = .{ .limits = .{ .max_nodes = 5 }, .diagnostic = &d } }));
-    try std.testing.expectEqual(Code.@"too-many-nodes", d.code);
+    try std.testing.expectError(error.Haus, stringifyAll(gpa, &.{ .{ .number = "1" }, many }, .{ .write = .{ .limits = .{ .max_text_length = 5 }, .diagnostic = &d } }));
+    try std.testing.expectEqual(Code.@"text-too-long", d.code);
     try std.testing.expectEqualStrings("$[1]", d.path());
+    try std.testing.expectError(error.Configuration, stringify(gpa, many, .{ .indent = 17 }));
+}
+
+test "a sink gets the same text in pieces, and at most the limit" {
+    const gpa = std.testing.allocator;
+    var state = std.heap.ArenaAllocator.init(gpa);
+    defer state.deinit();
+    const a = state.allocator();
+    const inner = try a.alloc(Value, 300);
+    for (inner, 0..) |*x, i| x.* = if (i % 3 == 0) .{ .string = "é\nb" } else .{ .array = inner[0 .. i % 3 - 1] };
+    const items = [_]Value{ .{ .array = inner }, .{ .array = inner }, .{ .number = "1" } };
+    for ([_]Layout{ .pretty, .compact, .minimised }) |layout| for ([_]bool{ false, true }) |stream| {
+        const want = try stringifyAll(a, &items, .{ .layout = layout, .stream = stream });
+        var got: std.Io.Writer.Allocating = .init(a);
+        try stringifyAllTo(gpa, &got.writer, &items, .{ .layout = layout, .stream = stream });
+        try std.testing.expectEqualStrings(want, got.written());
+        if (layout != .pretty) continue;
+        const max = 5000;
+        var cut: std.Io.Writer.Allocating = .init(a);
+        try std.testing.expectError(error.Haus, stringifyAllTo(gpa, &cut.writer, &items, .{ .stream = stream, .write = .{ .limits = .{ .max_text_length = max } } }));
+        try std.testing.expect(std.mem.startsWith(u8, want, cut.written()));
+        try std.testing.expect(v.countCodePoints(cut.written()) <= max);
+    };
 }
 
 test "stringify" {

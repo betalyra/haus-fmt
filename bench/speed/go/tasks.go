@@ -107,7 +107,10 @@ func (in *Inputs) checkUntyped() (jsonNotStable int, err error) {
 	for i, d := range c.Documents {
 		v := in.Values[i]
 		// FormatValue writes a file: the value and a line feed.
-		written := haus.FormatValue(v, minimised)
+		written, err := haus.FormatValue(v, minimised)
+		if err != nil {
+			return 0, fmt.Errorf("%s: %w", d.ID, err)
+		}
 		if !bytes.Equal(written, append(bytes.Clone(d.Haus), '\n')) {
 			return 0, fmt.Errorf("%s: haus Parse → FormatValue (minimised) is not the same text", d.ID)
 		}
@@ -115,7 +118,7 @@ func (in *Inputs) checkUntyped() (jsonNotStable int, err error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s (pretty): %w", d.ID, err)
 		}
-		if again := haus.FormatValue(pretty, minimised); !bytes.Equal(again, written) {
+		if again, err := haus.FormatValue(pretty, minimised); err != nil || !bytes.Equal(again, written) {
 			return 0, fmt.Errorf("%s: the pretty text reads as another value", d.ID)
 		}
 		back, err := json.Marshal(in.JSONValues[i])
@@ -146,7 +149,10 @@ func (in *Inputs) checkUntyped() (jsonNotStable int, err error) {
 			return 0, fmt.Errorf("all.haus: value %d is another value than %s", i, c.Documents[i].ID)
 		}
 	}
-	written := haus.FormatValues(in.Values, minimised)
+	written, err := haus.FormatValues(in.Values, minimised)
+	if err != nil {
+		return 0, err
+	}
 	if len(in.Values) > 1 && !bytes.Equal(written, c.AllHaus) {
 		return 0, fmt.Errorf("all.haus isn't what FormatValues (minimised) writes for the documents")
 	}
@@ -222,7 +228,7 @@ func (in *Inputs) checkTyped() (TypedBaselines, error) {
 		if err != nil {
 			return out, fmt.Errorf("%s: Type.Encode: %w", d.ID, err)
 		}
-		if two := haus.FormatValue(enc, minimised); !bytes.Equal(two, text) {
+		if two, err := haus.FormatValue(enc, minimised); err != nil || !bytes.Equal(two, text) {
 			return out, fmt.Errorf("%s: Type.Format isn't Type.Encode + FormatValue", d.ID)
 		}
 		if parsed, err := in.Types[i].Parse(d.Haus); err != nil || !haus.Equals(parsed.Reveal(), in.Decoded[i]) {
@@ -350,7 +356,7 @@ func (in *Inputs) Tasks() ([]Task, error) {
 	hausBytes := sum(docs, func(d Document) int { return len(d.Haus) })
 	jsonBytes := sum(docs, func(d Document) int { return len(d.JSON) })
 	formatWith := func(o haus.FormatOptions) func(haus.Value) ([]byte, error) {
-		return func(v haus.Value) ([]byte, error) { return haus.FormatValue(v, o), nil }
+		return func(v haus.Value) ([]byte, error) { return haus.FormatValue(v, o) }
 	}
 	minimisedBytes, err := writtenBytes(in.Values, formatWith(minimised))
 	if err != nil {
@@ -364,7 +370,10 @@ func (in *Inputs) Tasks() ([]Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	corpusStream := haus.FormatValues(in.Values, minimised)
+	corpusStream, err := haus.FormatValues(in.Values, minimised)
+	if err != nil {
+		return nil, err
+	}
 
 	var parse, typed, write []Task
 	for _, l := range untypedLibs {
@@ -473,7 +482,8 @@ func (in *Inputs) Tasks() ([]Task, error) {
 	write = append(write, Task{ID: "write-corpus-haus", Group: "write", Input: "corpus", Format: "haus",
 		Impl: "haus.FormatValues (minimised, a stream)", Bytes: int64(len(corpusStream)),
 		Run: func() (int, error) {
-			return len(haus.FormatValues(in.Values, minimised)), nil
+			b, err := haus.FormatValues(in.Values, minimised)
+			return len(b), err
 		}})
 	for _, l := range untypedLibs {
 		marshalBytes, err := writtenBytes(in.JSONValues, l.marshal)
@@ -540,7 +550,11 @@ func (in *Inputs) Tasks() ([]Task, error) {
 func formatEach(vs []haus.Value, o haus.FormatOptions) (int, error) {
 	n := 0
 	for _, v := range vs {
-		n += len(haus.FormatValue(v, o))
+		b, err := haus.FormatValue(v, o)
+		if err != nil {
+			return 0, err
+		}
+		n += len(b)
 	}
 	return n, nil
 }

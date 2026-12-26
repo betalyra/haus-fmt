@@ -1,15 +1,19 @@
 package org.hausfmt;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -118,21 +122,185 @@ class ApiTest {
     assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Value.number("1e6145")));
     assertEquals(ErrorCode.EXPONENT_TOO_LARGE, code(() -> Value.number(new BigDecimal("1E+99999"))));
     Value.number("1e6144");
-    // Strings, keys, tags and byte strings.
-    int max = Limits.DEFAULT.maxStringLength();
-    assertEquals(ErrorCode.STRING_TOO_LONG, code(() -> Value.string(repeat("\u00E9", max + 1))));
-    Value.string(repeat("\u00E9", max));
-    assertEquals(ErrorCode.KEY_TOO_LONG, code(() -> Value.record(Value.field(repeat("k", max + 1), Value.number(1)))));
-    assertEquals(ErrorCode.TAG_TOO_LONG, code(() -> Value.variant("T" + repeat("a", max))));
-    assertEquals(ErrorCode.STRING_TOO_LONG, code(() -> Value.bytes(new byte[max / 2 + 1])));
+    // The text limit: the canonical form, and two characters after it.
+    int max = Limits.DEFAULT.maxTextLength() - 2;
+    Value.string(repeat("\u00E9", max - 2));
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> Value.string(repeat("\u00E9", max - 1))));
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> Value.string(repeat("\n", max / 2))));
+    Value.record(Value.field(repeat("k", max - 4), Value.number(1)));
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> Value.record(Value.field(repeat("k", max - 3), Value.number(1)))));
+    Value.variant("T" + repeat("a", max - 1));
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> Value.variant("T" + repeat("a", max))));
+    Value.bytes(new byte[(max - 3) / 2]);
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> Value.bytes(new byte[(max - 3) / 2 + 1])));
+    // Other limits: a builder's.
+    ValueBuilder build = new ValueBuilder(Limits.DEFAULT.withMaxTextLength(9));
+    assertEquals("[1,2,3]", build.array(build.number(1), build.number(2), build.number(3)).canonical());
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> build.array(Value.number(1), Value.number(2), Value.number(34))));
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> build.number(12345678)));
     // The depth: 256 levels, a record payload counting one.
     Value deepest = nest(256);
     assertEquals(256, deepest.depth());
     assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Value.array(deepest)));
     assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Value.variant("T", Value.record(Value.field("a", deepest)))));
-    // The size: a value whose parts share one another, written as more than 64 Mi values.
-    assertEquals(ErrorCode.TOO_MANY_NODES, code(() -> shared(26)));
-    shared(25);
+    // A value whose parts share one another counts each part at every place.
+    assertEquals(ErrorCode.TEXT_TOO_LONG, code(() -> shared(60)));
+  }
+
+  /** The length of a value (spec §7.2) is that of its canonical form, also for the parts a parser read. */
+  @Test
+  void lengths() {
+    for (String text : List.of("1", "-1_0.50e+3", "0xFF", "\"\"", "\"a\\\"\\\\\\n\\r\\t\\u{1}\\u{1F}\\u{9F}\\u{202E}é😀\"", "x\"0B 34\"",
+        "[]", "[1, [2], \"x\"]", "{}", "{ a: 1, \"x-y\": 2, \"é\": None }", "None", "T {}", "T { a: 1 }", "T(1, [])", "T({ a: 1 })")) {
+      Value v = Haus.parse(text);
+      String canonical = v.canonical();
+      assertEquals(canonical.codePointCount(0, canonical.length()), ValueBuilder.lengthOf(v), text);
+    }
+  }
+
+  /** The forms that write to an Appendable give the same text, also where it is cut into pieces. */
+  @Test
+  void writingInPieces() throws java.io.IOException {
+    String odd = repeat("a\"\\\n\u2028\uD83D\uDE00 ", 9000);
+    Value v = Value.record(Value.field("s", Value.string(odd)), Value.field(repeat("k", 40000), Value.bytes(new byte[50000])),
+        Value.field(odd, Value.array(Value.number(1), shared(9), Value.variant("T", Value.string(odd), Value.number(2)))));
+    for (Layout l : Layout.values()) {
+      FormatOptions o = FormatOptions.of(l);
+      String text = Haus.write(v, o);
+      StringBuilder out = new StringBuilder();
+      Haus.write(v, o, out);
+      assertEquals(text, out.toString());
+      assertEquals(v, Haus.parse(text));
+      assertEquals(text, Haus.format(text, o), "written as the formatter writes");
+      out.setLength(0);
+      Haus.format(text, o, out);
+      assertEquals(text, out.toString());
+      out.setLength(0);
+      Haus.writeAll(List.of(v, v), o, out);
+      assertEquals(Haus.writeAll(List.of(v, v), o), out.toString());
+      java.io.IOException full = new java.io.IOException("full");
+      assertSame(full, assertThrows(java.io.IOException.class, () -> Haus.write(v, o, new java.io.Writer() {
+        @Override
+        public void write(char[] b, int off, int len) throws java.io.IOException {
+          throw full;
+        }
+
+        @Override
+        public void flush() {}
+
+        @Override
+        public void close() {}
+      })));
+    }
+    StringBuilder out = new StringBuilder();
+    Haus.canonical(v, out);
+    assertEquals(v.canonical(), out.toString());
+    out.setLength(0);
+    HausJson.toHausJson(v, out);
+    assertEquals(HausJson.toHausJson(v), out.toString());
+    assertEquals(v, HausJson.fromHausJson(out.toString()));
+    SchemaType any = Schema.parse("type R = { s: String, b: Bytes }").type("R");
+    Value r = Value.record(Value.field("s", Value.string(odd)), Value.field("b", Value.bytes(new byte[50000])));
+    out.setLength(0);
+    any.toJson(r, DecodeOptions.DEFAULT, out);
+    assertEquals(any.toJson(r), out.toString());
+    assertEquals(r, any.fromJson(out.toString()).value());
+  }
+
+  /** A sink has at most what the limit allows of the item that is too long, and the items before it whole. */
+  @Test
+  void theTextLimitOfWhatIsWritten() {
+    FormatOptions o = FormatOptions.PRETTY.withStream(true).withLimits(Limits.DEFAULT.withMaxTextLength(100000));
+    Value small = Value.string(repeat("a", 60000));
+    Value large = Value.string(repeat("b", 99999));
+    StringBuilder out = new StringBuilder();
+    HausException e = assertThrows(HausException.class, () -> Haus.writeAll(List.of(small, small, large), o, out));
+    assertEquals("text-too-long at $[2]", e.code() + " at " + e.path());
+    String before = Haus.writeAll(List.of(small, small), o);
+    assertTrue(out.length() <= before.length() + 100000 && out.toString().startsWith(before.substring(0, before.length() - 1)));
+    e = assertThrows(HausException.class, () -> Haus.write(large, o));
+    assertEquals("text-too-long at $", e.code() + " at " + e.path());
+  }
+
+  record Tree(List<Tree> kids) {}
+
+  /** Host objects that share parts are written at each place, up to the text limit; one that contains itself is an error. */
+  @Test
+  void hostObjectsThatShareParts() {
+    Schema s = Schema.parse("type Tree = { kids: Array Tree }");
+    HausCodec<Tree> codec = s.codec("Tree", Tree.class);
+    Tree t = new Tree(List.of());
+    for (int i = 0; i < 100; i++) {
+      t = new Tree(List.of(t, t));
+    }
+    Tree shared = t;
+    HausException e = assertTimeoutPreemptively(java.time.Duration.ofSeconds(30),
+        () -> assertThrows(HausException.class, () -> codec.toValue(shared)));
+    assertEquals("text-too-long at $", e.code() + " at " + e.path());
+    List<Tree> kids = new java.util.ArrayList<>();
+    Tree cyclic = new Tree(kids);
+    kids.add(cyclic);
+    e = assertThrows(HausException.class, () -> codec.toValue(cyclic));
+    assertEquals(ErrorCode.CYCLIC_VALUE, e.code(), e.getMessage());
+    Tree deep = new Tree(List.of());
+    for (int i = 0; i < 200; i++) {
+      deep = new Tree(List.of(deep));
+    }
+    Tree tooDeep = deep;
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, assertThrows(HausException.class, () -> codec.toValue(tooDeep)).code());
+  }
+
+  /** The path in a message cuts long keys; the error's own path has them whole (spec §15). */
+  @Test
+  void pathsInMessages() {
+    String key = repeat("k", 41);
+    String odd = repeat("\u0001", 10);
+    SchemaType t = Schema.parse("type T = Map (Map (Array Int))").type("T");
+    HausException e = assertThrows(HausException.class, () -> t.decode(Value.record(Value.field(key,
+        Value.record(Value.field(odd, Value.array(Value.string("x"))))))));
+    assertEquals("$." + key + "[\"" + repeat("\\u{1}", 10) + "\"][0]", e.path());
+    assertTrue(e.getMessage().startsWith("$." + repeat("k", 39) + "…[\"" + repeat("\\u{1}", 7) + "…\"][0]: "), e.getMessage());
+    assertEquals("$[\"a.b[\\\"\"].c", Path.shown("$[\"a.b[\\\"\"].c"));
+  }
+
+  /**
+   * A number far over the limit is refused before it is converted to decimal (spec §7, "Work"): 8 Mi
+   * hex digits would take many minutes. Near the limit the decimal form decides, not the digits written.
+   */
+  @Test
+  void longIntegersAreRefusedBeforeTheyAreConverted() {
+    int n = 8 << 20;
+    BigInteger huge = BigInteger.ONE.shiftLeft(4 * n);
+    assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+      for (String literal : new String[] {"0x" + repeat("f", n), "-0b" + repeat("1", n), "0x1" + repeat("_0", n)}) {
+        assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(literal)));
+      }
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(huge)));
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(huge.negate())));
+      assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number(new BigDecimal(huge, 5))));
+      assertEquals("-1", Value.number("-0x" + repeat("0", n) + "1").canonical());
+      assertEquals("0", Value.number("0b" + repeat("0", n)).canonical());
+    });
+    for (int digits = 820; digits <= 1010; digits++) {
+      for (String first : new String[] {"1", "7", "f"}) {
+        String hex = first + repeat("0", digits - 1);
+        BigInteger i = new BigInteger(hex, 16);
+        for (String sign : new String[] {"", "-"}) {
+          BigInteger signed = sign.isEmpty() ? i : i.negate();
+          String want = signed.toString();
+          for (Executable build : new Executable[] {
+              () -> assertEquals(want, Value.number(sign + "0x" + hex).canonical()),
+              () -> assertEquals(want, Value.number(sign + "0b" + i.toString(2)).canonical()),
+              () -> assertEquals(want, Value.number(signed).canonical())}) {
+            if (want.length() <= 1000) {
+              assertDoesNotThrow(build, hex);
+            } else {
+              assertEquals(ErrorCode.NUMBER_TOO_LONG, code(build));
+            }
+          }
+        }
+      }
+    }
   }
 
   /** {@code n} levels of arrays and record payloads, around 1. */
@@ -168,7 +336,7 @@ class ApiTest {
     assertEquals(64, atTheLimits.hash().length());
     assertEquals(0, Haus.compare(atTheLimits, Haus.parse(atTheLimits.canonical())));
     assertEquals(atTheLimits, HausJson.fromHausJson(HausJson.toHausJson(atTheLimits)));
-    // A value whose parts share one another, within the node limit, is written whole.
+    // A value whose parts share one another, within the text limit, is written whole.
     Value dag = shared(10);
     assertEquals(dag, Haus.parse(Haus.write(dag, FormatOptions.MINIMISED)));
     assertEquals(64, Haus.hashAll(List.of(dag, dag)).length());
@@ -179,18 +347,16 @@ class ApiTest {
   void checkLimits() {
     Limits d = Limits.DEFAULT;
     Object[][] cases = {
-      {Value.string("abc"), d.withMaxStringLength(2), ErrorCode.STRING_TOO_LONG},
-      {Value.string("\uD83D\uDE00\uD83D\uDE00"), d.withMaxStringLength(2), null},
-      {Value.bytes(new byte[] {1, 2}), d.withMaxStringLength(3), ErrorCode.STRING_TOO_LONG},
-      {Value.record(Value.field("abc", Value.number(1))), d.withMaxStringLength(2), ErrorCode.KEY_TOO_LONG},
-      {Value.variant("Abc"), d.withMaxStringLength(2), ErrorCode.TAG_TOO_LONG},
+      {Value.string("abc"), d.withMaxTextLength(6), ErrorCode.TEXT_TOO_LONG},
+      {Value.string("\uD83D\uDE00\uD83D\uDE00"), d.withMaxTextLength(6), null},
+      {Value.bytes(new byte[] {1, 2}), d.withMaxTextLength(8), ErrorCode.TEXT_TOO_LONG},
+      {Value.record(Value.field("abc", Value.number(1))), d.withMaxTextLength(8), ErrorCode.TEXT_TOO_LONG},
+      {Value.variant("Abc"), d.withMaxTextLength(5), null},
       {Value.number("123"), d.withMaxNumberLength(2), ErrorCode.NUMBER_TOO_LONG},
       {Value.number("1e100"), d.withMaxExponent(99), ErrorCode.EXPONENT_TOO_LARGE},
       {Value.array(Value.array()), d.withMaxDepth(1), ErrorCode.NESTING_TOO_DEEP},
-      {shared(3), d.withMaxNodes(14), ErrorCode.TOO_MANY_NODES},
-      {shared(3), d.withMaxNodes(15), null},
-      {Value.variant("T", Value.record(Value.field("a", Value.number(1)))), d.withMaxNodes(2), ErrorCode.TOO_MANY_NODES},
-      {Value.variant("T", Value.record(Value.field("a", Value.number(1)))), d.withMaxNodes(3), null},
+      {shared(3), d.withMaxTextLength(shared(3).canonical().length() + 1), ErrorCode.TEXT_TOO_LONG},
+      {shared(3), d.withMaxTextLength(shared(3).canonical().length() + 2), null},
     };
     for (Object[] c : cases) {
       Value v = (Value) c[0];
@@ -200,8 +366,8 @@ class ApiTest {
       } else {
         assertEquals(c[2], code(() -> Haus.check(v, lim)), v.toString());
       }
-      // The writers apply no limits.
-      for (Layout l : Layout.values()) {
+      // The writers apply no limits, but to the length of pretty text.
+      for (Layout l : List.of(Layout.COMPACT, Layout.MINIMISED)) {
         Haus.write(v, FormatOptions.of(l).withLimits(lim));
       }
     }
@@ -217,7 +383,9 @@ class ApiTest {
     assertEquals("{\n  a: Point(\n    1,\n    2,\n  ),\n}\n", Haus.format("{ a: Point(1, 2) }", FormatOptions.PRETTY.withWidth(0)));
     assertThrows(IllegalArgumentException.class, () -> FormatOptions.PRETTY.withWidth(-1));
     assertThrows(IllegalArgumentException.class, () -> FormatOptions.PRETTY.withIndent(-1));
-    assertThrows(IllegalArgumentException.class, () -> new FormatOptions(Layout.PRETTY, -2, 40, Limits.DEFAULT, false, false));
+    assertThrows(IllegalArgumentException.class, () -> new FormatOptions(Layout.PRETTY, -2, 40, Limits.DEFAULT, false));
+    FormatOptions.PRETTY.withIndent(16);
+    assertThrows(IllegalArgumentException.class, () -> FormatOptions.PRETTY.withIndent(17));
   }
 
   @Test
@@ -258,12 +426,56 @@ class ApiTest {
   }
 
   @Test
-  void jsonLinesHaveNoLineLimit() throws java.io.IOException {
-    String line = "{\"_haus\": 1, \"_value\": \"" + repeat("a", 100) + "\"}\n";
-    Limits small = Limits.DEFAULT.withMaxValueLength(50);
-    try (JsonLinesReader r = HausJson.hausJsonLinesReader(new java.io.ByteArrayInputStream(line.getBytes(java.nio.charset.StandardCharsets.UTF_8)), small)) {
-      assertEquals(Value.string(repeat("a", 100)), r.read());
+  void jsonLinesHaveTheTextLimitEach() throws java.io.IOException {
+    String line = "{\"_haus\": 1, \"_value\": \"" + repeat("a", 100) + "\"}";
+    byte[] text = repeat(line + "\r\n", 3).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    Limits fits = Limits.DEFAULT.withMaxTextLength(line.length());
+    try (JsonLinesReader<Value> r = HausJson.hausJsonLinesReader(new java.io.ByteArrayInputStream(text), fits)) {
+      for (int i = 0; i < 3; i++) {
+        assertEquals(Value.string(repeat("a", 100)), r.read());
+      }
       assertNull(r.read());
+    }
+    Limits small = Limits.DEFAULT.withMaxTextLength(line.length() - 1);
+    try (JsonLinesReader<Value> r = HausJson.hausJsonLinesReader(new java.io.ByteArrayInputStream(text), small)) {
+      assertEquals(ErrorCode.TEXT_TOO_LONG, assertThrows(HausException.class, r::read).code());
+    }
+  }
+
+  /** A hex or binary literal is converted if the builder's own limits may allow its decimal form. */
+  @Test
+  void longHexLiteralsBuiltWithRaisedLimits() {
+    String digits = repeat("F", 2000);
+    String decimal = new java.math.BigInteger(digits, 16).toString();
+    ValueBuilder raised = new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(decimal.length()));
+    assertEquals(decimal, raised.number("0x" + digits).toString());
+    assertEquals("-" + decimal, new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(5000)).number("-0x" + digits).toString());
+    assertEquals(decimal, raised.number("0b" + repeat("1", 8000)).toString());
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> raised.number("-0x" + digits)));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> raised.number("0x" + repeat("F", 100_000))));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number("0x" + digits)));
+    // Lowered ones too.
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(3)).number("0xFFF")));
+  }
+
+  /** The characters before a byte that isn't UTF-8 are counted, a carriage return too, which is no line end there. */
+  @Test
+  void jsonLinesCountTheCharactersBeforeAnInvalidByte() throws java.io.IOException {
+    Limits three = Limits.DEFAULT.withMaxTextLength(3);
+    Object[][] tests = {
+      {"123", ErrorCode.INVALID_UTF8, 4}, {"1234", ErrorCode.TEXT_TOO_LONG, 1},
+      {"12\r", ErrorCode.INVALID_UTF8, 4}, {"123\r", ErrorCode.TEXT_TOO_LONG, 1},
+      {"\uFEFF123", ErrorCode.INVALID_UTF8, 5}, {"\uFEFF1234", ErrorCode.TEXT_TOO_LONG, 2},
+    };
+    for (Object[] t : tests) {
+      byte[] text = (t[0] + "?\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      text[text.length - 2] = (byte) 0xFF;
+      try (JsonLinesReader<Value> r = HausJson.importJsonLinesReader(new java.io.ByteArrayInputStream(text), three)) {
+        HausException e = assertThrows(HausException.class, r::read);
+        assertEquals(t[1], e.code(), (String) t[0]);
+        assertEquals(1, e.line());
+        assertEquals(t[2], e.column(), (String) t[0]);
+      }
     }
   }
 
@@ -301,16 +513,14 @@ class ApiTest {
       {deep(4, "A(", ")"), d.withMaxDepth(3), ErrorCode.NESTING_TOO_DEEP},
       {"Some { a: 1 }", d.withMaxDepth(1), null},
       {"Some({ a: 1 })", d.withMaxDepth(1), ErrorCode.NESTING_TOO_DEEP},
-      {"\"ééé\"", d.withMaxStringLength(3), null},
-      {"\"éééé\"", d.withMaxStringLength(3), ErrorCode.STRING_TOO_LONG},
-      {"\"a\\u{41}\\n\"", d.withMaxStringLength(3), null},
-      {"\"\"\"\n    abc\n    \"\"\"", d.withMaxStringLength(3), null},
-      {"\"\"\"\n    abcd\n    \"\"\"", d.withMaxStringLength(3), ErrorCode.STRING_TOO_LONG},
-      {"{ abcd: 1 }", d.withMaxStringLength(3), ErrorCode.KEY_TOO_LONG},
-      {"{ \"abcd\": 1 }", d.withMaxStringLength(3), ErrorCode.KEY_TOO_LONG},
-      {"Abcd", d.withMaxStringLength(3), ErrorCode.TAG_TOO_LONG},
-      {"x\"00 11\"", d.withMaxStringLength(5), null},
-      {"x\"00  11\"", d.withMaxStringLength(5), ErrorCode.STRING_TOO_LONG},
+      // The whole text, whitespace and comments included, but not a byte order mark.
+      {"\"ééé\"", d.withMaxTextLength(5), null},
+      {"\uFEFF\"ééé\"", d.withMaxTextLength(5), null},
+      {"\"éééé\"", d.withMaxTextLength(5), ErrorCode.TEXT_TOO_LONG},
+      {"1,/**/", d.withMaxTextLength(5), ErrorCode.TEXT_TOO_LONG},
+      {"[1,,2,3,4]", d.withMaxTextLength(5), ErrorCode.TEXT_TOO_LONG},
+      {"12345\uD800", d.withMaxTextLength(5), ErrorCode.INVALID_UTF8},
+      {"123456\uD800", d.withMaxTextLength(5), ErrorCode.TEXT_TOO_LONG},
       {"12345", d.withMaxNumberLength(5), null},
       {"-12345", d.withMaxNumberLength(5), ErrorCode.NUMBER_TOO_LONG},
       {"1_000", d.withMaxNumberLength(5), null},
@@ -329,7 +539,12 @@ class ApiTest {
       }
     }
     assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(Limits.MAX_SUPPORTED_DEPTH + 1)));
-    assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(0)));
+    assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(-1)));
+    // 0: only values without nesting.
+    Limits flat = d.withMaxDepth(0);
+    assertEquals(Value.number("1"), Haus.parse("1", flat));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse("[]", flat)));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse("A(1)", flat)));
     assertEquals(829, d.maxHexDigits());
     int[][] hex = {{1, 0}, {2, 0}, {3, 1}, {5, 3}, {6, 4}, {7, 4}, {1000, 829}};
     for (int[] h : hex) {
@@ -487,8 +702,8 @@ class ApiTest {
     Object[][] cases = {
       {Value.string("ok"), d, null, null},
       {Value.number("1e100"), d.withMaxExponent(99), ErrorCode.EXPONENT_TOO_LARGE, "$"},
-      {Value.string("abc"), d.withMaxStringLength(2), ErrorCode.STRING_TOO_LONG, "$"},
-      {Value.bytes(new byte[] {1, 2}), d.withMaxStringLength(3), ErrorCode.STRING_TOO_LONG, "$"},
+      {Value.string("abc"), d.withMaxTextLength(6), ErrorCode.TEXT_TOO_LONG, "$"},
+      {Value.array(Value.string("abc")), d.withMaxTextLength(8), ErrorCode.TEXT_TOO_LONG, "$"},
       {Value.record(Value.field("a-b", Value.array(Value.string("ok")))), d, null, null},
       {Value.variant("T", Value.array(Value.array())), d.withMaxDepth(1), ErrorCode.NESTING_TOO_DEEP, "$[0]"},
     };
@@ -620,6 +835,13 @@ class ApiTest {
     cases.put("[1 /* c */]", true);
     cases.put("1 // c", true);
     cases.put("\"// no\"", false);
+    cases.put("[1, T { a: [2, { b: 3 }] }, U(4)]", false);
+    cases.put("[1, T { a: [2, { // c\n b: 3 }] }]", true);
+    cases.put("[1, T { a: [2, { b: 3 /* c */ }] }]", true);
+    cases.put("[1, T { a: [2, { b: 3, /* c */ }] }]", true);
+    cases.put("U([] /* c */)", true);
+    cases.put("[[/* c */]]", true);
+    cases.put("1,\n// c", true);
     cases.forEach((text, want) -> assertEquals(want, Haus.hasComments(text), text));
   }
 

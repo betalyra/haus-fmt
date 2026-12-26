@@ -1,14 +1,21 @@
 # A release of the JVM libraries, org.haus-fmt:haus and org.haus-fmt:haus-kotlin,
 # to Maven Central. A push to main that changes jvm/build.gradle.kts
 # publishes when its version isn't on Maven Central yet: bumping the version
-# in a PR is the decision to release. It tests, builds the libraries signed,
-# and uploads them to the Central Portal, which publishes them once valid.
+# in a PR is the decision to release.
 #
-# Central has no trusted publishing, so this workflow needs secrets: the
+# The build job tests and builds the libraries, and has no secret. The publish
+# job signs what it built and uploads it to the Central Portal, which publishes
+# it once valid: it runs neither Gradle nor any other code of this repository.
+#
+# Central has no trusted publishing, so the publish job needs secrets: the
 # portal's user token (CENTRAL_USERNAME, CENTRAL_PASSWORD) and the signing key
 # (SIGNING_KEY, armored, and SIGNING_PASSWORD), in the environment
 # maven-central, which allows deployments from main only. They come from
 # 1Password (PUBLISHING.md); the token expires and is renewed there and here.
+#
+# Run by hand, it is a trial by default: the build job alone, whether the
+# version is new or not. Without "dry-run" it releases, e.g. after a failed
+# upload: a version on Central is skipped.
 name: JVM release
 
 on:
@@ -17,8 +24,12 @@ on:
     paths:
       - "jvm/build.gradle.kts"
       - ".github/workflows/jvm-release.yml"
-  # A re-run, e.g. after a failed upload: a version on Central is skipped.
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only test and build: publish nothing"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -28,42 +39,126 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  build:
+    name: Test and build
     runs-on: ubuntu-latest
-    environment: maven-central
+    outputs:
+      # The version to publish; empty: nothing to publish.
+      version: ${{ steps.version.outputs.version }}
+      # The SHA-256 of staging.tar.
+      sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
         working-directory: jvm
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
       - name: Is this version new?
         id: version
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
         run: |
           version=$(sed -n 's/^    version = "\(.*\)"$/\1/p' build.gradle.kts)
           [ -n "$version" ] || { echo "no version in build.gradle.kts"; exit 1; }
           status=$(curl -s -o /dev/null -w '%{http_code}' "https://repo1.maven.org/maven2/org/haus-fmt/haus/$version/haus-$version.pom")
           case "$status" in
-            200) echo "$version is on Maven Central already: nothing to release"; echo "new=false" >> "$GITHUB_OUTPUT" ;;
-            404) echo "$version is new"; echo "new=true" >> "$GITHUB_OUTPUT" ;;
+            200) echo "$version is on Maven Central already"; [ "$DRY_RUN" = true ] || exit 0 ;;
+            404) echo "$version is new" ;;
             *) echo "Maven Central answered $status"; exit 1 ;;
           esac
-      - uses: actions/setup-java@v5
-        if: steps.version.outputs.new == 'true'
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        if: steps.version.outputs.version != ''
         with:
           distribution: temurin
           java-version: "25"
-      - uses: gradle/actions/setup-gradle@v5
-        if: steps.version.outputs.new == 'true'
-      - name: Test and build, signed
-        if: steps.version.outputs.new == 'true'
+      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        if: steps.version.outputs.version != ''
+      - name: Test and build
+        if: steps.version.outputs.version != ''
+        run: ./gradlew clean build publishAllPublicationsToStagingRepository --no-daemon
+      - name: Pack
+        id: pack
+        if: steps.version.outputs.version != ''
+        run: |
+          # The repository's metadata files aren't part of a release: Central makes its own.
+          tar -cf "$RUNNER_TEMP/staging.tar" -C build/staging --exclude='maven-metadata.xml*' org
+          tar -tf "$RUNNER_TEMP/staging.tar"
+          echo "sha256=$(sha256sum "$RUNNER_TEMP/staging.tar" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.version.outputs.version != ''
+        with:
+          name: staging
+          path: ${{ runner.temp }}/staging.tar
+          if-no-files-found: error
+
+  publish:
+    name: Sign and publish to Maven Central
+    needs: build
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.version != ''
+    runs-on: ubuntu-latest
+    environment: maven-central
+    permissions: {}
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: staging
+      # The file the build job made, with this version of the two libraries and nothing else.
+      - name: Check what was built
+        env:
+          SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          echo "$SHA256  staging.tar" | sha256sum --check
+          mkdir staging
+          tar -xf staging.tar -C staging
+          (cd staging && find . -type f) | sort > files.txt
+          cat files.txt
+          for name in haus haus-kotlin; do
+            for file in "$name-$VERSION.jar" "$name-$VERSION-sources.jar" "$name-$VERSION-javadoc.jar" "$name-$VERSION.pom" "$name-$VERSION.module"; do
+              grep -qxF "./org/haus-fmt/$name/$VERSION/$file" files.txt || { echo "no $file"; exit 1; }
+            done
+          done
+          version=$(sed 's/\./\\./g' <<< "$VERSION")
+          if grep -vE "^\./org/haus-fmt/(haus|haus-kotlin)/$version/[^/]+$" files.txt; then echo "files that don't belong here"; exit 1; fi
+      # As Gradle's signing plugin does: a detached, armored signature next to each file, not of the checksums.
+      - name: Sign
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: ./gradlew clean build publishAllPublicationsToStagingRepository -Prelease --no-daemon
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --quiet --import <<< "$SIGNING_KEY"
+          find staging -type f \( -name '*.jar' -o -name '*.pom' -o -name '*.module' \) | while read -r file; do
+            gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign "$file" 3<<< "$SIGNING_PASSWORD"
+            gpg --batch --quiet --verify "$file.asc" "$file"
+          done
+      # jvm/scripts/central-upload.sh does the same by hand (PUBLISHING.md); here nothing is checked out, so
+      # that only what is written in this file sees the token. It goes to curl on stdin, not on its command line.
       - name: Publish to Maven Central
-        if: steps.version.outputs.new == 'true'
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
-          CENTRAL_PUBLISHING_TYPE: AUTOMATIC
-        run: sh scripts/central-upload.sh
+        run: |
+          (cd staging && zip -qr ../bundle.zip org)
+          api=https://central.sonatype.com/api/v1/publisher
+          auth=$(printf '%s:%s' "$CENTRAL_USERNAME" "$CENTRAL_PASSWORD" | base64 -w0)
+          central() { printf 'header = "Authorization: Bearer %s"\n' "$auth" | curl --fail-with-body -sS --config - "$@"; }
+          id=$(central --form "bundle=@bundle.zip" "$api/upload?name=haus-jvm-$VERSION&publishingType=AUTOMATIC")
+          echo "deployment $id"
+          # Validation takes minutes, publishing up to half an hour; PUBLISHING means it was accepted and will be on Central.
+          for _ in $(seq 1 120); do
+            status=$(central -X POST "$api/status?id=$id")
+            state=$(jq -r .deploymentState <<< "$status")
+            echo "state: $state"
+            case "$state" in
+              PUBLISHING | PUBLISHED) exit 0 ;;
+              FAILED) echo "$status"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "deployment $id isn't validated after 30 minutes"
+          exit 1

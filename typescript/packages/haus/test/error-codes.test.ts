@@ -157,7 +157,14 @@ describe("the JSON form (spec §17)", () => {
       utf8 = e
     }
     expect(errorJson(utf8)).toMatchObject({ code: "invalid-utf8", docs: "https://haus-fmt.org/docs/errors#invalid-utf8" })
-    expect(thrown(() => parseAll("1", { maxDepth: 100_000 }))).toBe("unsupported-depth")
+    for (const maxDepth of [100_000, -1, 0.5, Number.NaN]) {
+      expect(thrown(() => parseAll("1", { maxDepth }))).toBe("unsupported-depth")
+      expect(thrown(() => h.parse(h.Int32, "1", { maxDepth }))).toBe("unsupported-depth")
+      expect(thrown(() => h.encode(h.Int32, 1, { maxDepth }))).toBe("unsupported-depth")
+    }
+    // 0: only values without nesting.
+    expect(parseAll("1", { maxDepth: 0 })).toHaveLength(1)
+    expect(thrown(() => parseAll("[]", { maxDepth: 0 }))).toBe("nesting-too-deep")
     expect(errorJson(new Error("other"))).toBeUndefined()
   })
 
@@ -190,7 +197,7 @@ describe("wrong-payload names the case (spec §15, §17)", () => {
       hint: "Circle takes one argument, a record { r: Float64 }: write `Circle { … }`.",
     })
     expect(checked("{ shape: Circle(1.5), on: None }")).toEqual([
-      { severity: "error", code: "wrong-payload", message: "Circle takes one argument, a record", hint: "Circle takes one argument, a record { r: Float64 }: write `Circle { … }`.", path: "$.shape", start: 9, end: 20 },
+      { severity: "error", code: "wrong-payload", message: "Circle takes one argument, a record", hint: "Circle takes one argument, a record { r: Float64 }: write `Circle { … }`.", path: "$.shape", steps: ["shape"], start: 9, end: 20 },
     ])
   })
 

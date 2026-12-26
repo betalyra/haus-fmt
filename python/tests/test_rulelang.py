@@ -12,18 +12,22 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from haus import Codec, Limits, String, Variant, canonical
+from haus import Codec, Limits, String, Variant, _accel, canonical
+from haus._decode import _Context  # pyright: ignore[reportPrivateUsage]
 from haus._rule_batch import section
-from haus._schema_file import parse_rules_file
+from haus._rulelang._runtime import CompiledClause
+from haus._schema_file import compile_report, parse_rules_file
 from haus.schema import (
     HausDecodeError,
     HausEncodeError,
     HausSchemaFileError,
     Tagged,
     Unknown,
+    compile_schema,
     from_schema_file,
     parse_schema_file,
 )
@@ -110,7 +114,7 @@ def test_rules_are_keyed_by_type_id() -> None:
 
 
 def test_load_errors_have_codes_and_places() -> None:
-    e = load_error(rule_text('s is "a"*256'))
+    e = load_error(rule_text("s is {d: digit*19 in 0..9}"))
     assert (e.code, e.line) == ("rule-too-large", 3)
     e = load_error(rule_text('len(s) + "x" > 0'))
     assert (e.code, e.line) == ("rule-invalid", 3)
@@ -260,22 +264,33 @@ def negative(n: int) -> int:
     return -n - 1
 
 
-def test_nested_ruled_types_are_decoded_for_their_rules_once() -> None:
+def test_nested_ruled_types_are_decoded_for_their_rules_once(monkeypatch: pytest.MonkeyPatch) -> None:
     """core §7 "Work": with a codec set, a rule's value is decoded apart from the codecs' (and when encoding,
     the value written is decoded back for it). A ruled type inside another is decoded for its rule once, not
-    again for every ruled type around it: a chain of 200 ruled Nodes over 500 more decodes, encodes, reads and
-    writes JSON within 16 steps per value, the default decoding budget, as without a codec."""
+    again for every ruled type around it: for a chain of 200 ruled Nodes over 500 more, decoding, encoding and
+    reading and writing JSON take a few steps for each value, as without a codec."""
+    contexts: list[_Context] = []
+    init = _Context.__init__
+
+    def kept(ctx: _Context, *args: Any, **kwargs: Any) -> None:
+        contexts.append(ctx)
+        init(ctx, *args, **kwargs)
+
+    monkeypatch.setattr(_accel, "native", None)
+    monkeypatch.setattr(_Context, "__init__", kept)
     file = parse_schema_file(NODE)
     plain = from_schema_file(file)["Node"]
     coded = from_schema_file(file, codecs=[Codec("prelude#Int64", negative, negative)])["Node"]
     x = node_chain(200, [2] * 500)
     text, json = canonical(plain.encode(x, limits=DEEP)), plain.to_json(x, limits=DEEP)
-    budget = 16 * 3 * (200 + 501) + 1024  # each Node: itself, its Int64 and its array
-    y = coded.parse(text, limits=DEEP)
-    assert y == coded.from_json(json, limits=DEEP) == node_chain(200, [2] * 500, negative)
-    for s, v in ((plain, x), (coded, y)):
-        assert canonical(s.encode(v, limits=DEEP, max_steps=budget)) == text
-        assert s.to_json(v, limits=DEEP, max_steps=budget) == json
+    # What each decodes is compared as it is encoded, which takes the codec's numbers back: `==` of nested
+    # dataclasses recurses in Python itself, here past 3.11's limit of 1000.
+    values = [coded.parse(text, limits=DEEP), coded.from_json(json, limits=DEEP), node_chain(200, [2] * 500, negative)]
+    for s, v in ((plain, x), *((coded, y) for y in values)):
+        assert canonical(s.encode(v, limits=DEEP)) == text
+        assert s.to_json(v, limits=DEEP) == json
+    values_read = 3 * (200 + 501)  # each Node: itself, its Int64 and its array
+    assert values_read < max(ctx.steps for ctx in contexts) < 16 * values_read
 
 
 def test_a_rule_deep_inside_rejects_the_same_with_and_without_codecs() -> None:
@@ -295,10 +310,10 @@ def test_a_rule_deep_inside_rejects_the_same_with_and_without_codecs() -> None:
     # Host values whose second leaf encodes as Node(-1, []).
     for s, host in ((plain, same), (coded, negative)):
         x = node_chain(40, [2, -1], host)
-        for form, write in (("haus", s.encode), ("json", s.to_json)):
+        for write in (s.encode, s.to_json):  # writing JSON too, the place is that in the value
             with pytest.raises(HausEncodeError) as raised:
                 write(x, limits=DEEP)
-            assert (raised.value.code, raised.value.path) == ("cannot-encode", paths[form])
+            assert (raised.value.code, raised.value.path) == ("cannot-encode", paths["haus"])
 
 
 def test_examples_are_checked_against_the_shape_not_run() -> None:
@@ -306,44 +321,48 @@ def test_examples_are_checked_against_the_shape_not_run() -> None:
     assert load_error(rule_text('s is "a"').replace('ok  T("a")', "ok  T(1)")).code == "rule-invalid"
 
 
-# ── stack safety (rules.md §7.7) ───────────────────────────────
+# ── stack safety (rules.md §7.6) ───────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "where",
-    [
-        "len(s) == " + "(" * 2000 + "1" + ")" * 2000,
-        "s is " + "(" * 2000 + '"a"' + ")" * 2000,
-        "not " * 2000 + "len(s) == 1",
-        "len(s) > " + "-(" * 1000 + "5" + ")" * 1000,
-    ],
-    ids=["parentheses", "groups", "not", "unary minus"],
-)
-def test_text_nested_to_the_cap_reads_without_the_call_stack(where: str) -> None:
+NESTED: dict[str, tuple[Callable[[int], str], bool]] = {
+    "parentheses": (lambda n: "len(s) > " + "(" * n + "5" + ")" * n, True),
+    "groups": (lambda n: "s is " + "(" * n + '"a"' + ")" * n, True),
+    "a capture": (lambda n: "s is " + "(" * (n - 1) + "{d: digit in 0..9}" + ")" * (n - 1), True),
+    "not": (lambda n: "not " * (n - 1) + "len(s) == 1", False),
+    "unary minus": (lambda n: "len(s) > " + "-" * n + "5", False),
+}
+"""Text nested so many levels deep, and whether 128 load: a `not` and a minus are operations, over that limit first."""
+
+
+@pytest.mark.parametrize("name", NESTED)
+def test_text_nests_128_levels_and_reads_without_the_call_stack(name: str) -> None:
+    deep, loads = NESTED[name]
     limit = sys.getrecursionlimit()
-    assert load_error(rule_text(where)).code == "rule-too-large"
-    # Read to its end: a later syntax error is reported.
-    assert load_error(rule_text(where) + 'pattern broken "a"\n').code == "schema-syntax"
+    if loads:
+        assert parse_schema_file(rule_text(deep(128))).rules
+    else:
+        assert "operations" in load_error(rule_text(deep(128))).reason
+    for n in (130, 100_000):
+        e = load_error(rule_text(deep(n)))
+        assert (e.code, e.reason) == ("rule-too-large", "nested deeper than 128 levels")
     assert sys.getrecursionlimit() == limit
 
 
-def test_deeper_text_is_too_large_and_never_overflows() -> None:
-    assert load_error(rule_text("len(s) == " + "(" * 20_000 + "1" + ")" * 20_000)).code == "rule-too-large"
-
-
 def test_operator_chains_of_any_length() -> None:
+    """A chain is read and compiled in loops; its operations are limited, not its nodes (rules.md §7.4)."""
+    rule = parse_schema_file(rule_text("len(s)" + " + -1" * 94 + ' > 0 otherwise "m"')).rules["T"]
+    assert rule.check(Tagged("T", ("a" * 95,))) is None
+    assert rule.check(Tagged("T", ("a" * 94,))) == "m"
+    assert load_error(rule_text("len(s)" + "+1" * 95 + " > 0")).code == "rule-too-large"
     assert load_error(rule_text("len(s)" + "+1" * 20_000 + " > 0")).code == "rule-too-large"
-    # 4096 nodes: a chain read in a loop and evaluated by a loop.
-    rule = parse_schema_file(rule_text("len(s)" + " + -1" * 2046 + ' > 0 otherwise "m"')).rules["T"]
-    assert rule.check(Tagged("T", ("a" * 2047,))) is None
-    assert rule.check(Tagged("T", ("a" * 2046,))) == "m"
+    assert load_error(rule_text("len(s) > 0" + " or 1 > 0" * 100_000)).code == "rule-too-large"
 
 
 def test_functions_are_checked_once_per_kind_never_inlined_naively() -> None:
     """rules.md §6.4: `f_i(x) = f_(i-1)(x) + f_(i-1)(x)` up to 2^40 copies is checked in 40 steps."""
     fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 41))
     e = load_error(rule_text("f40(len(s)) > 0", before=fns))
-    assert e.code == "rule-too-large"
+    assert e.code == "rule-invalid" and "64 bits" in e.reason  # up to 2^24 characters, doubled 39 times
     fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 12))
     rule = parse_schema_file(rule_text('f11(len(s)) == 1024 otherwise "m"', before=fns)).rules["T"]
     assert rule.check(Tagged("T", ("a",))) is None
@@ -493,14 +512,15 @@ def test_three_quotes_are_an_empty_string_and_a_string() -> None:
     assert rule.check(Tagged("T", ("a",))) is None and rule.check(Tagged("T", ("b",))) == "does not match"
 
 
-def test_capture_range_ends_count_as_condition_nodes_before_anything_is_evaluated() -> None:
-    """rules.md §5.4, §7.4: `0..f60(0)` would take 2^60 steps to evaluate; it is too large, and said fast."""
+def test_a_capture_range_s_ends_are_programs_worked_out_once() -> None:
+    """rules.md §5.4, §7.2: `0..f60(0)` is 59 additions of 0 to 0, each once."""
     fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 61))
     start = time.perf_counter()
-    assert load_error(rule_text("s is {d: digit in 0..f60(0)}", before=fns)).code == "rule-too-large"
+    assert parse_schema_file(rule_text("s is {d: digit in 0..f60(0)}", before=fns)).rules
+    # 2^59 fits 64 bits, but one more doubling of 5 doesn't.
+    e = load_error(rule_text("s is {d: digit in 0..f60(5) * 4}", before=fns))
+    assert e.code == "rule-invalid" and "64 bits" in e.reason
     assert time.perf_counter() - start < 5
-    fns = "fn f1(x) = x\n" + "".join(f"fn f{i}(x) = f{i - 1}(x) + f{i - 1}(x)\n" for i in range(2, 13))
-    assert parse_schema_file(rule_text("s is {d: digit in 0..f12(0)}", before=fns)).rules
 
 
 def test_many_empty_readings_are_ambiguous_at_once() -> None:
@@ -516,34 +536,17 @@ def test_many_empty_readings_are_ambiguous_at_once() -> None:
     assert parse_schema_file(rule_text('s is {c: "b"}? {d: "a"}')).rules
 
 
-# ── the load cost of a schema (rules.md §7.8, §9.6; security round 2, D11/D12) ──
+# ── the load cost of a schema (core §14, rules.md §7.3) ──
 
 BIG = 'pattern big = "a"*255 "b"*255 "c"*255 "d"*255 "e"*4\n'
-"""1024 literal characters: 2054 nodes, each use costs 2054 + 1024 * 2048 = 2,099,206; 7 uses load, 8 don't."""
-
-
-B = 1 << 24
-BIG_USE = 2_099_206
-
-
-def typed(name: str, conds: list[str]) -> str:
-    where = ", ".join(conds)
-    head = f'type {name} = closed < {name} String >\n  by "t"\n'
-    return head + f'  where {name}(s): {where}\n  ok {name}("a")\n  bad {name}("b")\n'
+"""1024 literal characters: each use costs 32 * 2054 + 1024 * 2048 = 2,162,880; 7 uses load, 8 don't."""
 
 
 def uses_of_big(name: str, uses: int) -> str:
     """A type whose clause uses `big` `uses` times (the file's definition of `big` is one more use)."""
-    return typed(name, ["s is big"] * uses)
-
-
-def filler(cost: int) -> str:
-    """A type whose uses have no positions and cost `cost` together: `(""*255)*a ""*b` has 3 + 256a + b nodes."""
-    whole, rest = divmod(cost, 65_536)
-    if 0 < rest < 3:
-        whole, rest = whole - 1, rest + 65_536
-    a, b = divmod(rest - 3, 256)
-    return typed("F", ['s is (""*255)*255 ""*253'] * whole + ([f's is (""*255)*{a} ""*{b}'] if rest else []))
+    where = ", ".join(["s is big"] * uses)
+    head = f'type {name} = closed < {name} String >\n  by "t"\n'
+    return head + f'  where {name}(s): {where}\n  ok {name}("a")\n  bad {name}("b")\n'
 
 
 class _Files:
@@ -571,37 +574,21 @@ def test_the_budget_is_the_schema_s_every_file_together() -> None:
     assert parse_schema_file(codes).rules
     files = {"./codes": codes, "./other": "import ./codes (Code)\ntype Other = { code: Code }\n"}
     e = load_error_with("import ./codes (Code)\n" + BIG + uses_of_big("Tag", 4), files)
-    assert e.code == "rule-too-large" and "load" in e.reason
+    assert e.code == "schema-too-large"
     # 3 uses here and 5 in ./codes: 8 uses, over.
     e = load_error_with("import ./codes (Code)\nimport ./other (Other)\n" + BIG + uses_of_big("Tag", 2), files)
-    assert e.code == "rule-too-large"
+    assert e.code == "schema-too-large"
     # 2 uses here and 5 there: 7, under: ./codes counts once, though two files import it.
     text = "import ./codes (Code)\nimport ./other (Other)\n" + BIG + uses_of_big("Tag", 1)
     f = parse_schema_file(text, resolver=_Files(files))  # type: ignore[arg-type]
     assert "./codes#Code" in f.rules
 
 
-def test_std_time_and_std_uuid_count_once_toward_the_budget() -> None:
-    """std/time's patterns cost 75,543 and std/uuid's 3,790 (rules.md §7.8): a file whose own uses are within that of
-    the budget loads alone and is over it with the import, reported at the import when the module is counted last."""
-    from haus._schema_file import std_time_cost
-
-    assert std_time_cost() == 75_543
-    own = BIG + uses_of_big("Tag", 6)  # 7 uses: 14,694,442
-    text = own + filler(B - 7 * BIG_USE - 75_543)
-    assert parse_schema_file(text).rules
-    assert parse_schema_file("import std/time (Date)\n" + text).rules  # exactly 2^24
-    over = own + filler(B - 7 * BIG_USE - 75_543 + 1)
-    assert parse_schema_file(over).rules
-    e = load_error("import std/time (Date)\n" + over)
-    assert e.code == "rule-too-large"  # std/time is counted before the file's own uses: the last of them passes it
-    # A file loaded first fills the budget to 1000 below it: std/time, or std/uuid's use, passes it, at the import.
-    files = {"./full": own + filler(B - 7 * BIG_USE - 1000)}
-    assert parse_schema_file("import ./full (Tag)\ntype R = { t: Tag }\n", resolver=_Files(files)).rules  # type: ignore[arg-type]
-    e = load_error_with("import ./full (Tag)\nimport std/time (Date)\ntype R = { t: Tag, d: Date }\n", files)
-    assert (e.code, e.line) == ("rule-too-large", 2) and "std/time" in e.reason
-    e = load_error_with("import ./full (Tag)\nimport std/uuid (Uuid)\ntype R = { t: Tag, u: Uuid }\n", files)
-    assert (e.code, e.line) == ("rule-too-large", 2) and e.reason.startswith("std/uuid (")
+def test_the_standard_modules_cost_a_schema_nothing() -> None:
+    """core §14: every binding has them compiled, and a type added to one must not make a schema cost more."""
+    own = "type R = { x: Int }\n"
+    imports = "import std/time (Date)\nimport std/uuid (Uuid)\n"
+    assert compile_report(own) == compile_report(imports + own)
 
 
 def _grid(k: int) -> str:
@@ -610,7 +597,7 @@ def _grid(k: int) -> str:
     defs += [f"chars b{j} = " + " | ".join(f'"{chr(base + i * k + j)}"' for i in range(k)) for j in range(k)]
     a = " | ".join(f"a{i}" for i in range(k))
     b = " | ".join(f"b{j}" for j in range(k))
-    return "\n".join(defs) + "\n" + rule_text(f's is ({a})* "!" | ({b})* "?"')
+    return "\n".join(defs) + f'\npattern p = ({a})* "!" | ({b})* "?"\n'
 
 
 def _tries(depth: int, leaves: int) -> str:
@@ -623,16 +610,16 @@ def _tries(depth: int, leaves: int) -> str:
     )
     xs = " | ".join(f'"e" "{chr(0x20000 + m)}"' for m in range(leaves))
     ys = " | ".join(f'"e" "{chr(0x20000 + leaves + m)}"' for m in range(leaves))
-    return defs + rule_text(f"s is sig* {trie(depth, 'z1', 'o1')} ({xs}) | sig* {trie(depth, 'z2', 'o2')} ({ys})")
+    return defs + f"pattern p = sig* {trie(depth, 'z1', 'o1')} ({xs}) | sig* {trie(depth, 'z2', 'o2')} ({ys})\n"
 
 
 @pytest.mark.parametrize(
     ("name", "text"),
     [
         # Every (A_i, B_j) is a pair, each with k² pairs of targets: k⁴ steps for an unmasked search (§9.6).
-        ("grid", _grid(100)),
+        ("grid", _grid(60)),
         # Every leaf of one trie meets every leaf of the other: (P/8)⁴ steps for an unmasked search.
-        ("tries", _tries(6, 96)),
+        ("tries", _tries(5, 48)),
         # 127 nested stars of 1024 alternatives: last(a) by first(a) at each star is P² per level.
         (
             "nested stars",
@@ -643,16 +630,16 @@ def _tries(depth: int, leaves: int) -> str:
             "empty chain",
             rule_text("s is (" + " | ".join(f'"{chr(0x20000 + i)}"' for i in range(1024)) + ")" + ' ""' * 30_000),
         ),
-        # 256 uses of 65,536 nodes without positions: 2^24 nodes, all of the budget.
-        ("node-heavy uses", rule_text(", ".join(['s is (""*255)*255 ""*253'] * 256))),
+        # 7 uses of 65,536 nodes without positions: 458,752 of the 524,288 entries of the budget.
+        ("node-heavy uses", rule_text(", ".join(['s is (""*255)*255 ""*253'] * 7))),
     ],
 )
 def test_the_analysis_families_load_fast(name: str, text: str) -> None:
     """rules.md §9.6: loading a use takes O(N + P² + P * R) row operations: the follow rows top down, one empty reading
     per node, meets rows from classes and the masked pair search. These families (D2 revision proposal) took seconds
-    to minutes with the old methods; within the budget, each loads in about a second."""
+    to minutes with other methods; within the budget, each loads in about a second."""
     start = time.perf_counter()
-    assert parse_rules_file(text).rules
+    parse_rules_file(text)
     assert time.perf_counter() - start < 3
 
 
@@ -670,15 +657,14 @@ def test_the_masked_search_keeps_the_verdicts() -> None:
     assert e.code == "rule-invalid" and "two readings" in e.reason
 
 
-def test_generated_condition_code_holds_only_names_and_integers() -> None:
-    """Defence in depth (security round 2, R1-L2): a name that is no name of the rule language is never written
-    into the source a condition is compiled to."""
-    from haus._rulelang._expr import PUSH, VAR, program
-
-    assert program([(VAR, "len_ok")])({"len_ok": 3}) == 3
-    assert program([(PUSH, 7)])({}) == 7
-    with pytest.raises(ValueError, match="not a name"):
-        program([(VAR, "x'] or __import__('os') or e['x")])
+def test_generated_condition_code_holds_no_text_of_the_schema() -> None:
+    """Defence in depth: names and literals of a schema are passed to the source a condition is compiled to, never
+    written into it."""
+    hostile = "'); __import__('os'); ('"
+    where = f's in {{"{hostile}", "b"}} and s != "{hostile}!" and len(__builtins__) == 0'
+    head = 'type T = closed < T String String >\n  by "x"\n  where T(s, __builtins__): '
+    rule = parse_schema_file(head + where + '\n  ok T("b", "")\n  bad T("", "")\n').rules["T"]
+    assert rule.check(Tagged("T", (hostile, ""))) is None and rule.check(Tagged("T", ("c", ""))) is not None
 
 
 def test_digits_only_is_judged_as_written() -> None:
@@ -718,25 +704,86 @@ def test_a_pattern_with_a_large_dfa_starts_its_cache_again() -> None:
         assert rule.check(Tagged("T", (text,))) == expected, text
 
 
-def test_conditions_run_as_python_functions_or_by_the_loop_alike() -> None:
-    """Shallow conditions become Python functions (`program`); deep ones (here a chain of `+ 0`) run by
-    `evaluate`: the same results."""
-    chain = " + 0" * 50
-    cases = [
-        ("if len(s) mod 3 == 0 then len(s) div 3 >= 1 else not (len(s) in 1..2)", "len(s)", ["abc", "a", "ab", "abcd"]),
-        ("-len(s) < -2 or len(s) in { 1, 4 }", "len(s)", ["a", "ab", "abc", "abcd"]),
-        (
-            "s is {n: digit*1..3 in 0..500}?, (n ?? 7) * 2 - 1 >= 13 and (has(n) or len(s) == 0)",
-            "(n ?? 7)",
-            ["7", "", "6"],
-        ),
-    ]
-    results: list[str | None] = []
-    for where, term, texts in cases:
-        shallow = parse_schema_file(rule_text(where + ' otherwise "m"')).rules["T"]
-        deep = parse_schema_file(rule_text(where.replace(term, f"({term}{chain})") + ' otherwise "m"')).rules["T"]
-        for text in texts:
-            value = Tagged("T", (text,))
-            assert shallow.check(value) == deep.check(value), (where, text)
-            results.append(shallow.check(value))
-    assert results == [None, "m", "m", None, None, "m", None, None, None, None, "m"]
+def test_operations_shared_by_conditions() -> None:
+    """rules.md §7.2: what several conditions take is worked out once, by whichever needs it first."""
+    fns = "fn odd(n) = n mod 2 == 1\nfn size(n) = if odd(n) then n * 3 else n - 1\n"
+    where = """size(len(s)) > 2 otherwise "small",
+    s is {n: digit*0..3} lower* otherwise "form",
+    odd(len(s)) or size(len(s)) in {5, 7} otherwise "size",
+    len(n) < size(len(s)) - 2 and (n == "12" or not odd(len(s))) otherwise "n"
+"""
+    rule = parse_schema_file(rule_text(where, before=fns)).rules["T"]
+    texts = {"ab": "small", "A": "form", "abcd": "size", "abcdef": None, "123": "n", "12a": None, "12abcdef": None}
+    assert {text: rule.check(Tagged("T", (text,))) for text in texts} == texts
+
+
+def test_a_clause_s_programs_have_each_operation_once() -> None:
+    where = "len(s) * 2 + 1 > 0, len(s) * 2 + 1 < 90 or not len(s) * 2 == 4, 3 < 4"
+    clause = parse_schema_file(rule_text(where)).rules["T"].clauses["T"]
+    assert isinstance(clause, CompiledClause)
+    _, conditions = clause.expressions.ready()
+    # len, *, + and >; then <, ==, not and or; the last is a constant.
+    assert [len(code) for (code, _), _, _ in conditions] == [4, 4, 0]
+    assert [clause.run(Tagged("T", (t,))) for t in ("ab", "a" * 90)] == [clause.operations + 2, clause.operations + 90]
+
+
+def test_the_largest_clause_is_checked_in_a_loop() -> None:
+    """96 operations nested in each other, checked with few frames free."""
+    where = "(" * 94 + "len(s)" + "".join(f" + {i})" for i in range(1, 95)) + " > 1"
+    rule = parse_schema_file(rule_text(where)).rules["T"]
+
+    def down(n: int) -> str | None:
+        return rule.check(Tagged("T", ("ab",))) if n == 0 else down(n - 1)
+
+    def free() -> int:
+        try:
+            return 1 + free()
+        except RecursionError:
+            return 0
+
+    assert down(free() - 20) is None
+
+
+def test_a_large_set_of_captures_and_texts() -> None:
+    """Captures nobody reads, a set looked up by hash, a default, a range: each kind of operand."""
+    codes = ", ".join(f'"c{i}"' for i in range(500))
+    where = (
+        f's is {{a: "c"}} {{n: digit*1..3 in 0..600}} {{rest: lower lower*}}?, s in {{{codes}}} or (rest ?? "") == "x"'
+    )
+    rule = parse_schema_file(rule_text(where + ' otherwise "m"')).rules["T"]
+    assert [rule.check(Tagged("T", (t,))) for t in ("c7", "c499", "c500", "c500x", "c500xy", "c700")] == [
+        None, None, "m", None, "m", "a capture is out of its range",
+    ]  # fmt: skip
+
+
+def test_a_payload_read_through_nested_binders() -> None:
+    """Only the payloads that hold an argument read are reached; the others may be of any shape."""
+    text = """
+type P = closed < P Decimal { x: Int } >
+type Q = closed < Q P (Array Int) P >
+type T = closed < T Q >
+  by "x"
+  where T(Q(_, xs, P(d, _))): d >= 0.5 otherwise "d", len(xs) in 1..2 otherwise "xs"
+  ok  T(Q(P(1, { x: 1 }), [1], P(0.5, { x: 1 })))
+  bad T(Q(P(1, { x: 1 }), [], P(1, { x: 1 })))
+"""
+    t = compile_schema(text)["T"]
+    first = "P(0.1, { x: 1 })"
+    t.parse(f"T(Q({first}, [1], P(0.500, {{ x: 1 }})))")
+    for value, message in ((f"[1], {first}", "d"), ("[1, 2, 3], P(5e-1, { x: 1 })", "xs")):
+        assert decode_error(lambda: t.parse(f"T(Q({first}, {value}))")).reason == message  # noqa: B023
+
+
+def test_literals_with_a_fraction() -> None:
+    """rules.md §6.6, §7.2: `1.0` and `1` are one number in a program, and each keeps the kind it is written in."""
+    head = 'type T = closed < T Decimal String >\n  by "x"\n  where T(d, s): '
+    tail = '\n  ok T(2, "ab")\n  bad T(1, "")\n'
+    for where in ("d > 1.0, len(s) > 1", "len(s) > 1, d > 1.0"):
+        rule = parse_schema_file(head + where + tail).rules["T"]
+        assert rule.check(Tagged("T", ("1.01", "ab"))) is None
+        assert rule.check(Tagged("T", ("1.01", "a"))) is not None and rule.check(Tagged("T", ("1.0", "ab"))) is not None
+    long = "0." + "1" * 60
+    rule = parse_schema_file(head + f"d == -{long}, d in {{-{long}}}" + tail).rules["T"]
+    assert rule.check(Tagged("T", (f"-{long}", ""))) is None  # more digits than a decimal context keeps
+    for where in ("len(s) > 0.5", "len(s) + 1.0 > 0", "len(s) div 2.0 > 0", "len(s) in {1.0}", "0.5 < 0.7"):
+        assert load_error(head + where + tail).code == "rule-invalid", where

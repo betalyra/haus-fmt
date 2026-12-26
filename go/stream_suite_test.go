@@ -12,19 +12,34 @@ import (
 )
 
 // streamCase is a case of the stream suite (test-suite/README.md, "Stream
-// suite"): the text, the reader's value limit and strict mode, and the
-// values read or the code of the error.
+// suite"): the text, the reader's text limit and strict mode, and the
+// values read, and after them the code of the error, if there is one.
 type streamCase struct {
 	text   string
 	max    int
 	strict bool
 	values []Value
+	before bool // whether an error case gives the values before it
 	code   string
 	// line and column are the error's place, when the case gives it (1-based); 0 otherwise.
 	line, column int
 	// whole is the values of parsing the text whole (ParseAll, default
-	// limits), when the case gives them; nil otherwise.
-	whole []Value
+	// limits), or the code of its error, when the case gives them; nil and
+	// "" otherwise.
+	whole     []Value
+	wholeCode string
+}
+
+// textOf is the text of a case: a string, or a byte string for one that
+// isn't UTF-8.
+func textOf(v Value) (string, bool) {
+	switch v := v.(type) {
+	case String:
+		return v.s, true
+	case Bytes:
+		return v.s, true
+	}
+	return "", false
 }
 
 func toStreamCase(t *testing.T, v Value) streamCase {
@@ -34,24 +49,27 @@ func toStreamCase(t *testing.T, v Value) streamCase {
 	limit, _ := r.Get("maxValueLength")
 	strict, _ := r.Get("strict")
 	result, _ := r.Get("result")
-	s, okText := text.(String)
+	s, okText := textOf(text)
 	n, okMax := limit.(Number)
 	res, okResult := result.(Variant)
 	limitValue, err := strconv.Atoi(n.String())
 	if !okText || !okMax || !okResult || err != nil || len(res.args) != 1 {
 		t.Fatalf("not a case: %v", v)
 	}
-	c := streamCase{text: s.s, max: limitValue, strict: strict != nil && Equals(strict, vrt("True"))}
+	c := streamCase{text: s, max: limitValue, strict: strict != nil && Equals(strict, vrt("True"))}
 	if whole, ok := r.Get("whole"); ok {
 		w, okWhole := whole.(Variant)
-		if !okWhole || w.tag.name != "Ok" || len(w.args) != 1 {
+		if !okWhole || len(w.args) != 1 {
 			t.Fatalf("not a whole result: %v", whole)
 		}
-		a, okWhole := w.args[0].(Array)
-		if !okWhole {
+		switch arg := w.args[0].(type) {
+		case Array:
+			c.whole = arg.items
+		case String:
+			c.wholeCode = arg.s
+		default:
 			t.Fatalf("not a whole result: %v", whole)
 		}
-		c.whole = a.Items()
 	}
 	switch arg := res.args[0].(type) {
 	case Array:
@@ -63,6 +81,9 @@ func toStreamCase(t *testing.T, v Value) streamCase {
 		if res.tag.name == "Err" {
 			c.code = arg.s
 			c.line, c.column = placeOf(t, r)
+			if before, ok := r.Get("before"); ok {
+				c.values, c.before = before.(Array).items, true
+			}
 			return c
 		}
 	}
@@ -106,33 +127,32 @@ func placeOf(t *testing.T, r Record) (line, column int) {
 	return line, column
 }
 
-// readCase reads the pieces as one stream: the values, or the error's code
+// readCase reads the pieces as one stream: the values, and the error's code
 // and place.
 func readCase(c streamCase, pieces []string) (values []Value, code string, line, column int) {
 	src := chunks(append([]string(nil), pieces...))
-	r := NewStreamReader(&src, StreamOptions{Limits: Limits{MaxValueLength: c.max}, Strict: c.strict})
+	r := NewStreamReader(&src, StreamOptions{Limits: Limits{MaxTextLength: c.max}, Strict: c.strict})
 	for v, err := range r.All() {
 		if err != nil {
 			var e *Error
 			if errors.As(err, &e) {
-				return nil, string(e.Code), e.Line, e.Column
+				return values, string(e.Code), e.Line, e.Column
 			}
-			return nil, err.Error(), 0, 0
+			return values, err.Error(), 0, 0
 		}
 		values = append(values, v)
 	}
 	return values, "", 0, 0
 }
 
-// streamSplits gives the text whole, one character at a time, and in two pieces split at every character.
+// streamSplits gives the text whole, one byte at a time, and in two pieces
+// split at every byte.
 func streamSplits(text string) map[string][]string {
 	out := map[string][]string{"whole": {text}}
-	var chars []string
-	for i, ch := range text {
-		chars = append(chars, string(ch))
+	for i := range len(text) {
+		out["by byte"] = append(out["by byte"], text[i:i+1])
 		out[fmt.Sprintf("split at byte %d", i)] = []string{text[:i], text[i:]}
 	}
-	out["by character"] = chars
 	return out
 }
 
@@ -159,8 +179,8 @@ func readStreamSuite(t *testing.T, name string) []Value {
 // names another directory holding the suite's file.
 func TestStreamSuite(t *testing.T) {
 	vs := readStreamSuite(t, "limits.cases.haus")
-	if len(vs) != 32 {
-		t.Errorf("%d cases, want 32", len(vs))
+	if len(vs) < 32 {
+		t.Errorf("%d cases, want at least 32", len(vs))
 	}
 	places := 0
 	for _, v := range vs {
@@ -168,12 +188,7 @@ func TestStreamSuite(t *testing.T) {
 		name := fmt.Sprintf("%q max %d strict %v", c.text, c.max, c.strict)
 		for how, pieces := range streamSplits(c.text) {
 			values, code, line, column := readCase(c, pieces)
-			same := code == c.code && len(values) == len(c.values) &&
-				(c.line == 0 || line == c.line && column == c.column)
-			for i := 0; same && i < len(values); i++ {
-				same = Equals(values[i], c.values[i])
-			}
-			if !same {
+			if code != c.code || (code == "" || c.before) && !sameValueList(values, c.values) || c.line > 0 && (line != c.line || column != c.column) {
 				t.Errorf("%s, %s: %v %q at %d:%d", name, how, values, code, line, column)
 			}
 		}
@@ -209,19 +224,23 @@ func canonicalList(t *testing.T, vs []Value) string {
 	return "[" + strings.Join(parts, ", ") + "]"
 }
 
-// TestStreamSuiteWhole parses the cases with `whole` as one text: the value
-// limit applies to stream readers only (spec §7).
+// TestStreamSuiteWhole parses the cases with `whole` as one text, with the
+// default limits.
 func TestStreamSuiteWhole(t *testing.T) {
 	vs := readStreamSuite(t, "limits.cases.haus")
 	n := 0
 	for _, v := range vs {
 		c := toStreamCase(t, v)
-		if c.whole == nil {
+		if c.whole == nil && c.wholeCode == "" {
 			continue
 		}
 		n++
 		got, err := ParseAll([]byte(c.text))
-		if err != nil {
+		if c.wholeCode != "" {
+			if string(errorCode(err)) != c.wholeCode {
+				t.Errorf("%q: %v, want %s", c.text, err, c.wholeCode)
+			}
+		} else if err != nil {
 			t.Errorf("%q: %v, want %s", c.text, err, canonicalList(t, c.whole))
 		} else if !sameValueList(got, c.whole) {
 			t.Errorf("%q: got %s, want %s", c.text, canonicalList(t, got), canonicalList(t, c.whole))
@@ -245,7 +264,7 @@ func TestDocumentSuite(t *testing.T) {
 		r, _ := v.(Record)
 		text, _ := r.Get("text")
 		result, _ := r.Get("result")
-		s, okText := text.(String)
+		s, okText := textOf(text)
 		res, okResult := result.(Variant)
 		if !okText || !okResult || len(res.args) != 1 {
 			t.Fatalf("not a case: %v", v)
@@ -258,13 +277,13 @@ func TestDocumentSuite(t *testing.T) {
 		} else {
 			t.Fatalf("not a result: %v", result)
 		}
-		doc, err := Parse([]byte(s.s))
+		doc, err := Parse([]byte(s))
 		got := "Err " + string(errorCode(err))
 		if err == nil {
 			got = "Ok " + mustCanonical(t, doc)
 		}
 		if got != want {
-			t.Errorf("%q: got %s (%v), want %s", s.s, got, err, want)
+			t.Errorf("%q: got %s (%v), want %s", s, got, err, want)
 		}
 	}
 }
