@@ -1,6 +1,6 @@
 namespace haus
 
-priv const MAX_SECRETS: u64 = 128
+priv const MAX_SECRETS: u64 = 4
 priv const MAX_WARNINGS: u64 = 200
 priv const UNMADE_TID: u64 = 18446744073709551615
 

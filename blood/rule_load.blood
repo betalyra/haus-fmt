@@ -452,7 +452,7 @@ priv fn summarize_pat(
             }
             let s = summarize_pat(mut ctx, mut found, true, optional, inner.view())?
             let copies = match max {
-                .Some(m) => m
+                .Some(m) => if m < 1 { 1 } else { m }
                 .None => sat_add(min, 1)
             }
             let out = s
@@ -461,7 +461,7 @@ priv fn summarize_pat(
             out.empty = s.empty || min == 0
             match max {
                 .Some(m) => {
-                    out.nodes = sat_add(sat_add(1, sat_mul(m, s.nodes)), m - min)
+                    out.nodes = sat_add(sat_add(1, sat_mul(copies, s.nodes)), m - min)
                     out.longest = opt_times(m, s.longest)
                     out.bound = opt_times(m, s.bound)
                     out
