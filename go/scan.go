@@ -105,16 +105,18 @@ func plainRun(s string, i int, stop *[256]bool) int {
 // stringRun is plainRun(s, i, &stringStop), the end of the run of plain
 // bytes in a "…" string from s[i]: eight bytes at a time over plain ASCII,
 // then byte by byte through the next eight, as the Rust binding's
-// next_special.
-func stringRun(s string, i int) int {
+// next_special. bits has the bits of the bytes looked at one by one, so its
+// high bit is set if the run has a character that isn't ASCII.
+func stringRun(s string, i int) (end int, bits byte) {
 	for {
 		i = skipPlainASCII(s, i)
 		end := min(i+8, len(s))
 		for i < end && !stringStop[s[i]] {
+			bits |= s[i]
 			i++
 		}
 		if i < end || end == len(s) {
-			return i
+			return i, bits
 		}
 	}
 }

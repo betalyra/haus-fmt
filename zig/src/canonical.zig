@@ -120,6 +120,7 @@ pub const Checker = struct {
         try c.add(switch (val) {
             .number => |n| n.len,
             .string => |s| blk: {
+                if (plainEnd(s, 0) == s.len) break :blk 2 + s.len;
                 const characters = v.utf8Characters(s) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a string that isn't UTF-8", .{});
                 break :blk if (c.canonical) quotedLength(s) else 2 + characters;
             },
@@ -167,8 +168,12 @@ pub const Checker = struct {
     /// its own): UTF-8.
     fn checkKeys(c: *Checker, fields: []const Field) Error!void {
         for (fields) |f| {
+            if (v.isBareKey(f.key)) {
+                try c.add(1 + f.key.len);
+                continue;
+            }
             const characters = v.utf8Characters(f.key) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
-            try c.add(1 + if (c.canonical) keyLength(f.key) else characters);
+            try c.add(1 + if (c.canonical) quotedLength(f.key) else characters);
         }
     }
 
@@ -232,14 +237,11 @@ pub fn appendQuoted(gpa: Allocator, out: *std.ArrayList(u8), s: []const u8) Allo
     // `s[run..i]` needs no escape: it is copied as it is.
     var run: usize = 0;
     var i: usize = 0;
-    while (i < s.len) {
-        const c = s[i];
-        if (c >= 0x20 and c < 0x7F and c != '"' and c != '\\') {
-            i += 1;
-            continue;
-        }
+    while (true) {
+        i = plainEnd(s, i);
+        if (i == s.len) break;
         const d = v.decode(s, i);
-        if (c >= 0x80 and !mustEscape(d.cp)) {
+        if (s[i] >= 0x80 and !mustEscape(d.cp)) {
             i += d.len;
             continue;
         }
@@ -269,37 +271,41 @@ pub fn appendUnicodeEscape(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) All
     try out.appendSlice(gpa, std.fmt.bufPrint(&buf, "\\u{{{X}}}", .{cp}) catch unreachable);
 }
 
-/// The characters of `appendQuoted`'s result.
-pub fn quotedLength(s: []const u8) u64 {
-    const V = @Vector(16, u8);
-    var n: u64 = 2;
-    var i: usize = 0;
-    while (i < s.len) {
-        // Sixteen characters written as they are.
-        while (i + 16 <= s.len) {
-            const x: V = s[i..][0..16].*;
+/// The end of the run of characters from `s[i]` that a `"…"` string has as
+/// they are, one byte each: ASCII without control characters, `"` and `\`.
+fn plainEnd(s: []const u8, start: usize) usize {
+    var i = start;
+    inline for (.{ 16, 8 }) |n| {
+        const V = @Vector(n, u8);
+        while (i + n <= s.len) {
+            const x: V = s[i..][0..n].*;
             const plain = (x -% @as(V, @splat(0x20))) < @as(V, @splat(0x7F - 0x20));
             const escaped = (x == @as(V, @splat('"'))) | (x == @as(V, @splat('\\')));
             if (!@reduce(.And, plain) or @reduce(.Or, escaped)) break;
-            i += 16;
-            n += 16;
+            i += n;
         }
-        if (i == s.len) break;
-        const c = s[i];
-        if (c >= 0x20 and c < 0x7F) {
-            n += if (c == '"' or c == '\\') 2 else 1;
-            i += 1;
-            continue;
-        }
+    }
+    while (i < s.len and s[i] >= 0x20 and s[i] < 0x7F and s[i] != '"' and s[i] != '\\') i += 1;
+    return i;
+}
+
+/// The characters of `appendQuoted`'s result.
+pub fn quotedLength(s: []const u8) u64 {
+    var n: u64 = 2;
+    var i: usize = 0;
+    while (true) {
+        const end = plainEnd(s, i);
+        n += end - i;
+        i = end;
+        if (i == s.len) return n;
         const d = v.decode(s, i);
         i += d.len;
         n += switch (d.cp) {
-            '\n', '\r', '\t' => 2,
+            '"', '\\', '\n', '\r', '\t' => 2,
             // `\u{1B}`: four characters around the digits.
             else => if (mustEscape(d.cp)) 4 + std.math.log2_int(u21, @max(d.cp, 1)) / 4 + 1 else 1,
         };
     }
-    return n;
 }
 
 /// The characters of `appendKey`'s result.

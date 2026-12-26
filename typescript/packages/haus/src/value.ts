@@ -104,27 +104,35 @@ export interface HVariant extends Built {
 // the package, so only the constructors and the readers make one.
 
 /**
- * Whether a value's length (`textLength`) is over `max`. Most values are far below: a bound that each container keeps
- * says so without reading a string.
+ * Whether a value's length (`textLength`) is over `max`. Most values are far below: a bound that takes no look at a
+ * string's characters says so.
  */
 export const longerWritten = (v: Value, max: number): boolean => (v as unknown as Node).atMost > max && v.textLength > max
 
 /** The most characters that a character of a string takes when it is escaped: `\u{202E}`. */
 const ESCAPED = 8
 
+/** The lengths that were asked for, so that a part shared by several values is measured once. Most values are never asked. */
+const lengths = new WeakMap<Node, number>()
+const remembered = (node: Node, measure: () => number): number => {
+  const before = lengths.get(node)
+  if (before !== undefined) return before
+  const length = measure()
+  lengths.set(node, length)
+  return length
+}
+
 abstract class Node {
   /** At least `textLength`. */
   abstract readonly atMost: number
-  /** The characters of the canonical form, worked out when first asked for: a value shared by several is read once. */
-  #canonical: number | undefined
-  protected abstract canonicalLength(): number
-  get textLength(): number {
-    return (this.#canonical ??= this.canonicalLength()) + 2
-  }
+  abstract readonly textLength: number
   declare readonly [built]: true
   declare start?: number
   declare end?: number
 }
+
+/** The comma and the line break that may follow a value (spec §7.2). */
+const AFTER = 2
 
 abstract class Scalar extends Node {
   get size(): number {
@@ -144,12 +152,15 @@ class NumberNode extends Scalar implements HNumber {
     this.text = text
   }
   get atMost(): number {
-    return this.text.length + 2
+    return this.textLength
   }
-  protected canonicalLength(): number {
-    return this.text.length
+  get textLength(): number {
+    return this.text.length + AFTER
   }
 }
+
+/** Strings up to this length are measured again each time. */
+const SHORT = 100
 
 class StringNode extends Scalar implements HString {
   declare readonly kind: "string"
@@ -160,10 +171,11 @@ class StringNode extends Scalar implements HString {
     this.value = value
   }
   get atMost(): number {
-    return ESCAPED * this.value.length + 4
+    return ESCAPED * this.value.length + 2 + AFTER
   }
-  protected canonicalLength(): number {
-    return quotedLength(this.value)
+  get textLength(): number {
+    const { value } = this
+    return AFTER + (value.length <= SHORT ? quotedLength(value) : remembered(this, () => quotedLength(value)))
   }
 }
 
@@ -176,10 +188,10 @@ class BytesNode extends Scalar implements HBytes {
     this.bytes = bytes
   }
   get atMost(): number {
-    return 2 * this.bytes.length + 5
+    return this.textLength
   }
-  protected canonicalLength(): number {
-    return 3 + 2 * this.bytes.length // x"…"
+  get textLength(): number {
+    return 3 + 2 * this.bytes.length + AFTER // x"…"
   }
 }
 
@@ -187,19 +199,36 @@ class BytesNode extends Scalar implements HBytes {
 abstract class Container extends Node {
   size = 1
   depth = 1
-  atMost = 4
+  /** `atMost`, once it is worked out: 0 before. Private, as a frozen value can still keep it, and equal values stay equal in every field. */
+  #bound = 0
   /** Counts a part, when it is built. */
   protected hold(part: Value): void {
     this.size += part.size
-    this.atMost += (part as unknown as Node).atMost
     if (part.depth >= this.depth) this.depth = part.depth + 1
+  }
+  /** The value's parts. */
+  protected abstract parts(): Iterable<Value>
+  /** At least the characters of the canonical form, without those of the parts and the commas after them. */
+  protected abstract ownAtMost(): number
+  /** The characters of the canonical form. */
+  protected abstract canonicalLength(): number
+  private worstLength(): number {
+    let length = this.ownAtMost()
+    for (const p of this.parts()) length += (p as unknown as Node).atMost
+    return length
+  }
+  get atMost(): number {
+    return this.#bound || (this.#bound = this.worstLength())
+  }
+  get textLength(): number {
+    return AFTER + remembered(this, () => this.canonicalLength())
   }
 }
 
 /** The characters of `parts` with a bracket on each side and commas between them. */
 const listLength = (parts: Iterable<Value>, count: number): number => {
   let length = 1 + Math.max(count, 1)
-  for (const p of parts) length += p.textLength - 2
+  for (const p of parts) length += p.textLength - AFTER
   return length
 }
 
@@ -211,6 +240,12 @@ class ArrayNode extends Container implements HArray {
     this.kind = "array"
     this.items = items
     for (let i = 0; i < items.length; i++) this.hold(items[i]!)
+  }
+  protected parts(): Iterable<Value> {
+    return this.items
+  }
+  protected ownAtMost(): number {
+    return 2 + AFTER
   }
   protected canonicalLength(): number {
     return listLength(this.items, this.items.length)
@@ -225,10 +260,15 @@ class RecordNode extends Container implements HRecord {
     super()
     this.kind = "record"
     this.fields = fields
-    for (const [key, value] of fields) {
-      this.hold(value)
-      this.atMost += ESCAPED * key.length + 3
-    }
+    for (const value of fields.values()) this.hold(value)
+  }
+  protected parts(): Iterable<Value> {
+    return this.fields.values()
+  }
+  protected ownAtMost(): number {
+    let length = 2 + AFTER
+    for (const key of this.fields.keys()) length += ESCAPED * key.length + 3
+    return length
   }
   protected canonicalLength(): number {
     let length = listLength(this.fields.values(), this.fields.size)
@@ -246,16 +286,21 @@ class VariantNode extends Container implements HVariant {
     this.kind = "variant"
     this.tag = tag
     this.args = args
-    this.atMost += tag.length
     for (let i = 0; i < args.length; i++) this.hold(args[i]!)
     // No payload is no level, and `Tag { … }` is one, the record's: the shorter spelling (spec §7).
     if (args.length === 0) this.depth = 0
     else if (args.length === 1 && args[0]!.kind === "record") this.depth = args[0]!.depth
   }
+  protected parts(): Iterable<Value> {
+    return this.args
+  }
+  protected ownAtMost(): number {
+    return this.tag.length + 2 + AFTER
+  }
   protected canonicalLength(): number {
     const { tag, args } = this
     const [first] = args
-    return tag.length + (first === undefined ? 0 : args.length === 1 && first.kind === "record" ? first.textLength - 2 : listLength(args, args.length))
+    return tag.length + (first === undefined ? 0 : args.length === 1 && first.kind === "record" ? first.textLength - AFTER : listLength(args, args.length))
   }
 }
 

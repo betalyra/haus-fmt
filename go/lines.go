@@ -61,84 +61,119 @@ func appendLine(b []byte, v Value, minimised bool) []byte {
 	return w.b
 }
 
-// separator writes the comma between two entries.
-func (w *lineWriter) separator() {
-	if w.minimised {
-		w.b = append(w.b, ',')
-	} else {
-		w.b = append(w.b, ", "...)
-	}
-}
+// value writes a value.
+func (w *lineWriter) value(v Value) { w.b = w.append(w.b, v) }
 
-func (w *lineWriter) value(v Value) {
-	if !w.sync() {
-		return
+// append appends a value to b, the text written so far, and returns it. The
+// text stays with the caller, and goes to the output only for a piece to be
+// passed on: most values are a few characters.
+func (w *lineWriter) append(b []byte, v Value) []byte {
+	if w.inPieces() {
+		w.b = b
+		if !w.sync() {
+			return w.b
+		}
+		b = w.b
 	}
 	switch v := v.(type) {
 	case String:
-		w.quoted(v.s)
+		return w.appendString(b, v.s)
 	case Number:
-		w.b = append(w.b, v.String()...)
+		return append(b, v.String()...)
 	case Bytes:
+		w.b = b
 		w.bytesLiteral(v.s)
+		return w.b
 	case Array:
-		w.items('[', ']', v.items)
+		return w.appendItems(b, '[', ']', v.items)
 	case Record:
-		w.fields(v)
+		return w.appendFields(b, v)
 	case Variant:
-		w.text(v.tag.name)
+		b = w.appendWord(b, v.tag.name)
 		if len(v.args) == 0 {
-			return
+			return b
 		}
 		if r, ok := v.Payload(); ok {
 			// Tag { … }
 			if !w.minimised {
-				w.b = append(w.b, ' ')
+				b = append(b, ' ')
 			}
-			w.fields(r)
-			return
+			return w.appendFields(b, r)
 		}
-		w.items('(', ')', v.args)
+		return w.appendItems(b, '(', ')', v.args)
 	}
+	return b
 }
 
-// items writes the elements of an array or the arguments of a payload.
-func (w *lineWriter) items(open, closer byte, vs []Value) {
-	w.b = append(w.b, open)
+// appendString appends s as a "…" string.
+func (w *lineWriter) appendString(b []byte, s string) []byte {
+	if len(s) > pieceSize {
+		w.b = b
+		w.quoted(s)
+		return w.b
+	}
+	b, _ = appendEscaped(append(b, '"'), s)
+	return append(b, '"')
+}
+
+// appendWord appends a tag or a bare key.
+func (w *lineWriter) appendWord(b []byte, s string) []byte {
+	if len(s) > pieceSize {
+		w.b = b
+		w.text(s)
+		return w.b
+	}
+	return append(b, s...)
+}
+
+// appendSeparator appends the comma between two entries.
+func (w *lineWriter) appendSeparator(b []byte) []byte {
+	if w.minimised {
+		return append(b, ',')
+	}
+	return append(b, ',', ' ')
+}
+
+// appendItems appends the elements of an array or the arguments of a payload.
+func (w *lineWriter) appendItems(b []byte, open, closer byte, vs []Value) []byte {
+	b = append(b, open)
 	for i, v := range vs {
 		if i > 0 {
-			w.separator()
+			b = w.appendSeparator(b)
 		}
-		w.value(v)
+		b = w.append(b, v)
 	}
-	w.b = append(w.b, closer)
+	return append(b, closer)
 }
 
-// fields writes the fields of a record (also a record payload).
-func (w *lineWriter) fields(r Record) {
+// appendFields appends the fields of a record (also a record payload).
+func (w *lineWriter) appendFields(b []byte, r Record) []byte {
 	if len(r.fields) == 0 {
-		w.b = append(w.b, "{}"...)
-		return
+		return append(b, '{', '}')
 	}
-	w.b = append(w.b, '{')
+	b = append(b, '{')
 	if !w.minimised {
-		w.b = append(w.b, ' ')
+		b = append(b, ' ')
 	}
 	for i, f := range r.fields {
 		if i > 0 {
-			w.separator()
+			b = w.appendSeparator(b)
 		}
-		w.key(f.Key)
-		w.b = append(w.b, ':')
+		if isIdent(f.Key) {
+			b = w.appendWord(b, f.Key)
+		} else {
+			b = w.appendString(b, f.Key)
+		}
+		b = append(b, ':')
 		if !w.minimised {
-			w.b = append(w.b, ' ')
+			b = append(b, ' ')
 		}
-		w.value(f.Value)
+		b = w.append(b, f.Value)
 	}
 	if !w.minimised {
-		w.b = append(w.b, ' ')
+		b = append(b, ' ')
 	}
-	w.b = append(w.b, '}')
+	return append(b, '}')
 }
 
 // prettyWriter writes values in the pretty layout, as it walks them, with
