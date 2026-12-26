@@ -126,6 +126,9 @@ const isBidiMark = (c: number): boolean => isBidiControl(c) || c === 0x061c || c
 const shownChar = (cp: number): string =>
   isControl(cp) || isBidiMark(cp) || isLineSeparator(cp) || (cp >= 0xd800 && cp <= 0xdfff) ? `\\u{${cp.toString(16).toUpperCase()}}` : String.fromCodePoint(cp)
 
+/** A character that a message may show another way (`shownChar`), or half of one. */
+const MAYBE_ESCAPED = /[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]/
+
 /**
  * Text from the input, for a message (spec §9.2): control and bidirectional
  * characters escaped as `\u{…}`, then at most `max` characters (default 40)
@@ -134,6 +137,8 @@ const shownChar = (cp: number): string =>
  * an escape. Reads only as much of `text` as it shows.
  */
 export function quoteText(text: string, max = 40): string {
+  // Hot: loading a schema quotes every name in its types' descriptions, and nearly all are shown as they are.
+  if (text.length <= max && !MAYBE_ESCAPED.test(text)) return text
   const pieces: string[] = []
   let shown = 0
   // The shown length of the pieces that fit in max - 1, should the text need a cut.

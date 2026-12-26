@@ -740,6 +740,12 @@ const recordExpected = (entries: readonly (readonly [string, AnySchema])[], clos
 const integer = (text: string, at: At): HNumber =>
   text.length > at.limits.maxNumberLength ? at.reject("number-too-long", `number literal longer than ${at.limits.maxNumberLength} characters`) : uncheckedNum(text)
 
+/** `v`, whose number, if it is one, is within the call's limits (spec §9.8). */
+const within = <V extends Value>(v: V, at: At): V => {
+  const issue = v.kind === "number" ? numberLimitIssue(v.text, at.limits) : undefined
+  return issue === undefined ? v : at.reject(issue.code, issue.reason)
+}
+
 /** Any integer, as a bigint (the prelude's arbitrary-size `Int`). */
 const int = make(
   "Int",
@@ -787,7 +793,7 @@ const float = (name: FloatType) => make(
   (v, p) =>
     v.kind === "number" ? (toFloat(v.text, name) ?? p.reject("out-of-range", `${short(v.text)} is too large for ${name}`, { expected: name, found: short(v.text) }))
     : (specialFloat(v) ?? mismatch(name, v, p)),
-  (n, p) => (typeof n === "number" ? (floatValue(n, name) ?? invalid(`a number within the range of ${name}`, n, p)) : invalid("a number", n, p)),
+  (n, p) => (typeof n === "number" ? within(floatValue(n, name) ?? invalid(`a number within the range of ${name}`, n, p), p) : invalid("a number", n, p)),
   { kind: "float" },
   { kind: "float", name },
 )
@@ -816,8 +822,7 @@ const decimal: Schema<DecimalHost> = make(
 const numberFromText = (text: unknown, expected: string, at: At): HNumber => {
   const normalized = typeof text === "string" ? normalizeNumber(text, at.limits) : undefined
   if (normalized === undefined) return invalid(expected, text, at)
-  const issue = numberLimitIssue(normalized, at.limits)
-  return issue === undefined ? uncheckedNum(normalized) : at.reject(issue.code, issue.reason)
+  return within(uncheckedNum(normalized), at)
 }
 
 const bool = make(
@@ -1262,7 +1267,8 @@ const variantSchema = <C extends Cases, A>(cases: C, open: boolean): Schema<A> =
       if (v.args.length !== 1 || arg?.kind !== "record") return wrong("a record payload", { kind: "record", type: recordType(c) })
       const out = c.decodeRecord(arg, at) as Record<string, unknown>
       if (nestsPayload(c)) return { _tag: v.tag, value: out } as A
-      return Object.defineProperties({ _tag: v.tag }, Object.getOwnPropertyDescriptors(out)) as A
+      // Spreading defines each property, as `setOwn` does: a field named `__proto__` stays a field.
+      return { _tag: v.tag, ...out } as A
     }
     if (isTuple(c)) {
       arity(c.items.length, `${c.items.length} argument(s)`, () => argsOf(c.items, (s) => s.expected))

@@ -196,9 +196,9 @@ interface EntryList {
   readonly ind: string
   readonly sep: string
   readonly blankAfterMultiline: boolean
-  /** Comments placed before, after (on the same line) each entry, and after the last one. */
-  readonly leading: readonly (readonly Span[])[]
-  readonly trailing: readonly (readonly Span[])[]
+  /** Comments placed before and after (on the same line) each entry, if there are any, and after the last one. */
+  readonly leading: readonly (readonly Span[])[] | undefined
+  readonly trailing: readonly (readonly Span[])[] | undefined
   readonly dangling: readonly Span[]
   /** The depth of the entries (spec §7, as written.ts counts it). */
   readonly depth: number
@@ -213,15 +213,36 @@ interface EntryList {
 }
 
 /**
- * What is left to write, on a stack: text, a value, the rest of a list of
- * entries, or the end of an entry (its separator and trailing comments).
- * The formatter loops over it instead of recursing, so any depth works.
+ * What is left to write, on a stack: text, a value over several lines, the
+ * rest of a list of entries, or the end of an entry (its separator and
+ * trailing comments). The formatter loops over it instead of recursing, so
+ * any depth works.
  */
 type Task =
   | { readonly kind: "text"; readonly text: string }
-  | { readonly kind: "value"; readonly value: Value; readonly ind: string; readonly used: number; readonly depth: number }
+  | { readonly kind: "broken"; readonly value: Value; readonly ind: string; readonly depth: number }
   | { readonly kind: "entries"; readonly list: EntryList }
   | { readonly kind: "entryEnd"; readonly list: EntryList; readonly index: number; readonly mark: number }
+
+/** The text written so far, in pieces, and the length of what counts for the text limit. */
+class Pieces {
+  readonly all: string[] = []
+  /** The first piece that counts: after the last comma of a stream, whose items have a length each. */
+  start = 0
+  /** The UTF-16 units from `start` on. */
+  units = 0
+
+  add(piece: string): void {
+    this.all.push(piece)
+    this.units += piece.length
+  }
+
+  /** The next item of a stream starts here. */
+  startItem(): void {
+    this.start = this.all.length
+    this.units = 0
+  }
+}
 
 class Formatter {
   private readonly step: string
@@ -235,8 +256,6 @@ class Formatter {
 
   // Where the top-level value being written is (`$`, or `$[i]`).
   private at: Path = []
-  /** Where in `out` what counts for `maxText` starts: at the last comma of a stream. */
-  private item = 0
 
   constructor(options: FormatOptions) {
     this.spacing = options.style === "minimised" ? TIGHT : SPACED
@@ -261,7 +280,10 @@ class Formatter {
   /** Pretty: `v` at indentation 0, its errors under `at`. */
   value(v: Value, at: Path): string {
     this.at = at
-    return guardStack(() => this.run({ kind: "value", value: v, ind: "", used: 0, depth: 0 }), encodeTooDeep(at), () => isContainer(v))
+    return guardStack(() => {
+      const flat = this.flat(v, "", 0, 0)
+      return this.run(flat === undefined ? { kind: "broken", value: v, ind: "", depth: 0 } : { kind: "text", text: flat })
+    }, encodeTooDeep(at), () => isContainer(v))
   }
 
   /**
@@ -312,79 +334,84 @@ class Formatter {
     // Values written on this line; checked: at most `v`'s size.
     let nodes = 0
     const room = changedAt !== undefined ? v.size : Infinity
-    const work: Pending[] = [v]
-    while (work.length > 0) {
-      const x = work.pop()!
-      if (typeof x === "string") out += x
-      else switch (x.kind) {
+    // The open containers around the value being written, the innermost last.
+    const open: Open[] = []
+    let x: Value | undefined = v
+    while (x !== undefined) {
+      if (++nodes > room) changed(changedAt!)
+      switch (x.kind) {
         case "string":
-          if (++nodes > room) changed(changedAt!)
           if (pretty && x.value.includes("\n")) return undefined
           out += this.basicString(x)
           break
-        case "fields": {
-          const next = x.fields.next()
-          if (!next.done) {
-            const [k, value] = next.value
-            out += x.first ? writtenKey(k) + colon : comma + writtenKey(k) + colon
-            x.first = false
-            work.push(x, value)
-          }
-          break
-        }
         case "number":
-          if (++nodes > room) changed(changedAt!)
           out += this.number(x)
           break
-        case "close":
-          out += x.text
-          depth--
-          if (x.array) inArray--
-          break
         case "bytes":
-          if (++nodes > room) changed(changedAt!)
           out += this.bytes(x)
           break
         case "array":
-          if (++nodes > room) changed(changedAt!)
           if (depth >= maxDepth) changed(changedAt!)
           if (pretty && inArray > 0) return undefined // pretty: nested arrays (even empty) are not scalars
           if (x.items.length === 0) out += "[]"
           else {
             out += "["
             depth++
-            if (pretty) inArray++
-            pushItems(work, x.items, comma, CLOSE_ARRAY)
+            inArray++
+            open.push(new OpenList(x.items, "]", true))
           }
           break
         case "record":
-          if (++nodes > room) changed(changedAt!)
           if (depth >= maxDepth) changed(changedAt!)
           if (pretty && (inArray > 0 || x.fields.size > 0)) return undefined // pretty: no records inside arrays; non-empty records break
           if (x.fields.size === 0) out += "{}"
           else {
             out += spacing.open
             depth++
-            work.push(spacing === TIGHT ? CLOSE_TIGHT : CLOSE_SPACED, new FieldsLeft(x.fields.entries()))
+            open.push(new OpenRecord(x.fields.entries()))
           }
           break
         case "variant": {
-          if (++nodes > room) changed(changedAt!)
-          const args = x.args
-          const first = args[0]
+          const args: readonly Value[] = x.args
           out += x.tag
           if (args.length === 0) break
           if (depth >= maxDepth) changed(changedAt!)
           // `Tag { … }` is one level, the record's (spec §7): the record is next, at this depth.
-          if (args.length === 1 && first!.kind === "record") {
+          if (args.length === 1 && args[0]!.kind === "record") {
             out += spacing.tag
-            work.push(first!)
-          } else {
-            out += "("
-            depth++
-            pushItems(work, args, comma, CLOSE_ARGS)
+            x = args[0]
+            continue
           }
+          out += "("
+          depth++
+          open.push(new OpenList(args, ")", false))
         }
+      }
+      // The next value: of the innermost container that has one left; those that have none are closed.
+      x = undefined
+      while (x === undefined && open.length > 0) {
+        const last = open[open.length - 1]!
+        if (last.kind === "list") {
+          if (last.next < last.items.length) {
+            if (last.next > 0) out += comma
+            x = last.items[last.next++]
+            continue
+          }
+          out += last.close
+          if (last.array) inArray--
+        } else {
+          const field = last.fields.next()
+          if (!field.done) {
+            const [k, value] = field.value
+            out += last.first ? writtenKey(k) + colon : comma + writtenKey(k) + colon
+            last.first = false
+            x = value
+            continue
+          }
+          out += spacing.close
+        }
+        depth--
+        open.pop()
       }
       // Too wide to stay inline anyway: stop early, so nested payloads aren't
       // rendered in full at every level (that would be quadratic in the depth).
@@ -403,83 +430,69 @@ class Formatter {
 
   /** Write the tasks, starting with `task`. */
   private run(task: Task): string {
-    const out: string[] = []
+    const out = new Pieces()
     const tasks: Task[] = [task]
-    // The UTF-16 units of `out[item..counted]`.
-    let [units, counted] = [0, 0]
-    this.item = 0
-    const checkLength = (): void => {
-      if (counted < this.item) [units, counted] = [0, this.item]
-      for (; counted < out.length; counted++) units += out[counted]!.length
-      if (units <= this.maxText) return
-      let length = 0
-      for (let i = this.item; i < out.length; i++) length += codePoints(out[i]!)
-      if (length > this.maxText) throw outputTooLong(this.maxText, this.at)
-    }
     while (tasks.length > 0) {
-      checkLength()
       const t = tasks.pop()!
       switch (t.kind) {
         case "text":
-          out.push(t.text)
+          out.add(t.text)
           break
-        case "value":
-          this.writeValue(t.value, t.ind, t.used, t.depth, out, tasks)
+        case "broken":
+          this.broken(t.value, t.ind, t.depth, out, tasks)
           break
         case "entries":
-          this.nextEntry(t.list, out, tasks)
+          this.nextEntries(t.list, out, tasks)
           break
-        case "entryEnd": {
-          const { list, index, mark } = t
-          const e = list.entries[index]!
-          const trailing = list.trailing[index]!
-          const multiline = list.blankAfterMultiline && out.slice(mark).some((s) => s.includes("\n"))
-          const after = `${trailing.length ? " " + trailing.map((c) => this.text(c)).join(" ") : ""}\n`
-          if (list.items) {
-            checkLength()
-            out.push(list.sep)
-            this.item = out.length
-            out.push(after)
-          } else out.push(list.sep + after)
-          list.cursor = trailing.at(-1)?.[1] ?? e.end
-          list.prevMultiline = multiline
-        }
+        case "entryEnd":
+          this.endEntry(t.list, t.index, t.list.blankAfterMultiline && out.all.slice(t.mark).some((s) => s.includes("\n")), out)
       }
+      this.checkLength(out)
     }
-    checkLength()
-    return out.join("")
+    return out.all.join("")
+  }
+
+  /** Fails when what counts of `out` is longer than the text limit: the characters are counted only once there are as many UTF-16 units. */
+  private checkLength(out: Pieces): void {
+    if (out.units <= this.maxText) return
+    let length = 0
+    for (let i = out.start; i < out.all.length; i++) length += codePoints(out.all[i]!)
+    if (length > this.maxText) throw outputTooLong(this.maxText, this.at)
   }
 
   /**
-   * `v` (at `depth`) at indentation `ind`, with `used` columns already
-   * taken on the current line: inline if it fits, else broken (its entries
-   * written as tasks, at `depth + 1`).
+   * `v` (at `depth`) as it is written when it needs no lines for its parts:
+   * a scalar, whether it fits or not (a block string at indentation `ind`), or
+   * a container that fits on the current line, of which `used` columns are
+   * taken. Undefined for any other: it is `broken`.
    */
-  private writeValue(v: Value, ind: string, used: number, depth: number, out: string[], tasks: Task[]): void {
-    // A number, string or byte string is written the same whether it fits or not: nothing to try.
-    const leaf = v.kind === "number" || v.kind === "string" || v.kind === "bytes"
-    if (!leaf && !this.hasComments(v.start, v.end)) {
-      const flat = this.inline(v, true, this.width - used, depth)
-      if (flat !== undefined) return void out.push(flat)
-    }
+  private flat(v: Value, ind: string, used: number, depth: number): string | undefined {
     switch (v.kind) {
       case "number":
-        return void out.push(this.number(v))
+        return this.number(v)
       case "string":
-        return void out.push(v.value.includes("\n") ? blockString(v.value, ind + this.step) : this.basicString(v))
+        return v.value.includes("\n") ? blockString(v.value, ind + this.step) : this.basicString(v)
       case "bytes":
-        return void out.push(this.bytes(v))
+        return this.bytes(v)
+      default:
+        return this.hasComments(v.start, v.end) ? undefined : this.inline(v, true, this.width - used, depth)
+    }
+  }
+
+  /** A container (at `depth`) at indentation `ind` over several lines, its entries written as tasks, at `depth + 1`. */
+  private broken(v: Value, ind: string, depth: number, out: Pieces, tasks: Task[]): void {
+    switch (v.kind) {
       case "array":
         return this.container("[", "]", inside(v), v.items.map(entryOf), ind, depth + 1, out, tasks)
       case "record":
         return this.record(v, ind, depth + 1, out, tasks)
       case "variant": {
         const [first] = v.args
-        out.push(v.tag)
+        out.add(v.tag)
         if (v.args.length === 0) return
         if (v.args.length === 1 && first?.kind === "record") {
           // `Tag { … }` is one level, the record's (spec §7).
-          out.push(" ")
+          out.add(" ")
           // In `Tag({ … })`, comments between the parentheses and the braces move inside the braces.
           return this.record(first, ind, depth + 1, out, tasks, this.argsSpan(v) ?? inside(first))
         }
@@ -489,7 +502,7 @@ class Formatter {
   }
 
   /** `r` broken over lines, its entries at `depth`; `span` is where its comments are (default: between its braces). */
-  private record(r: HRecord, ind: string, depth: number, out: string[], tasks: Task[], span: Span | undefined = inside(r)): void {
+  private record(r: HRecord, ind: string, depth: number, out: Pieces, tasks: Task[], span: Span | undefined = inside(r)): void {
     const entries: Entry[] = []
     for (const [k, v] of r.fields) {
       // A bare key is ASCII: its width is its length.
@@ -502,10 +515,10 @@ class Formatter {
   }
 
   /** `open` + one entry per line (comments and blank lines kept) + `close`; the entries at `depth`. */
-  private container(open: string, close: string, span: Span | undefined, entries: Entry[], ind: string, depth: number, out: string[], tasks: Task[]): void {
+  private container(open: string, close: string, span: Span | undefined, entries: Entry[], ind: string, depth: number, out: Pieces, tasks: Task[]): void {
     const [from, to] = span ?? [undefined, undefined]
-    if (entries.length === 0 && !this.hasComments(from, to)) return void out.push(open + close)
-    out.push(`${open}\n`)
+    if (entries.length === 0 && !this.hasComments(from, to)) return out.add(open + close)
+    out.add(`${open}\n`)
     tasks.push({ kind: "text", text: ind + close }, { kind: "entries", list: this.entryList(from, to, entries, ind + this.step, ",", false, depth, false) })
   }
 
@@ -526,9 +539,7 @@ class Formatter {
   ): EntryList {
     const src = this.source
     if (src === undefined || from === undefined || to === undefined || this.comments.length === 0) {
-      // No comments to place: every entry shares one empty list.
-      const none = new Array<readonly Span[]>(entries.length).fill(NO_SPANS)
-      return { entries, ind, sep, blankAfterMultiline, depth, items, leading: none, trailing: none, dangling: NO_SPANS, next: 0, cursor: from, first: true, prevMultiline: false }
+      return { entries, ind, sep, blankAfterMultiline, depth, items, leading: undefined, trailing: undefined, dangling: NO_SPANS, next: 0, cursor: from, first: true, prevMultiline: false }
     }
     const leading: Span[][] = entries.map(() => [])
     const trailing: Span[][] = entries.map(() => [])
@@ -561,42 +572,60 @@ class Formatter {
     return { entries, ind, sep, blankAfterMultiline, depth, items, leading, trailing, dangling, next: 0, cursor: from, first: true, prevMultiline: false }
   }
 
-  /** Write the next entry of `list` (its leading comments, then the entry), or the comments after the last one. */
-  private nextEntry(list: EntryList, out: string[], tasks: Task[]): void {
+  /**
+   * Write the next entries of `list` (each with its leading comments), up to
+   * one that is broken over lines, which is left as tasks; or, after the last
+   * one, the comments there.
+   */
+  private nextEntries(list: EntryList, out: Pieces, tasks: Task[]): void {
     const { entries, ind } = list
-    if (list.next < entries.length) {
+    while (list.next < entries.length) {
       const i = list.next++
-      for (const c of list.leading[i]!) {
-        this.startLine(list, c[0], out)
-        out.push(`${ind}${this.text(c)}\n`)
-        list.cursor = c[1]
-      }
+      for (const c of list.leading?.[i] ?? NO_SPANS) this.commentLine(list, c, out)
       const e = entries[i]!
       if (list.items) this.at = [i]
       this.startLine(list, e.start, out)
-      out.push(ind + e.prefix)
-      tasks.push(
-        { kind: "entries", list },
-        { kind: "entryEnd", list, index: i, mark: out.length },
-        // The comma after the entry counts towards the width.
-        { kind: "value", value: e.value, ind, used: ind.length + e.prefixWidth + list.sep.length, depth: list.depth },
-      )
-      return
+      // The comma after the entry counts towards the width.
+      const flat = this.flat(e.value, ind, ind.length + e.prefixWidth + list.sep.length, list.depth)
+      if (flat === undefined) {
+        out.add(ind + e.prefix)
+        tasks.push({ kind: "entries", list }, { kind: "entryEnd", list, index: i, mark: out.all.length }, { kind: "broken", value: e.value, ind, depth: list.depth })
+        return
+      }
+      out.add(ind + e.prefix + flat)
+      this.checkLength(out)
+      this.endEntry(list, i, list.blankAfterMultiline && flat.includes("\n"), out)
     }
     list.prevMultiline = false
-    for (const c of list.dangling) {
-      this.startLine(list, c[0], out)
-      out.push(`${ind}${this.text(c)}\n`)
-      list.cursor = c[1]
-    }
+    for (const c of list.dangling) this.commentLine(list, c, out)
+  }
+
+  /** After entry `index` of `list` (written over several lines: `multiline`): its separator and trailing comments. */
+  private endEntry(list: EntryList, index: number, multiline: boolean, out: Pieces): void {
+    const trailing = list.trailing?.[index] ?? NO_SPANS
+    const after = trailing.length === 0 ? "\n" : ` ${trailing.map((c) => this.text(c)).join(" ")}\n`
+    if (list.items) {
+      out.add(list.sep)
+      out.startItem()
+      out.add(after)
+    } else out.add(list.sep + after)
+    list.cursor = trailing.at(-1)?.[1] ?? list.entries[index]!.end
+    list.prevMultiline = multiline
+  }
+
+  /** A comment on a line of its own. */
+  private commentLine(list: EntryList, c: Span, out: Pieces): void {
+    this.startLine(list, c[0], out)
+    out.add(`${list.ind}${this.text(c)}\n`)
+    list.cursor = c[1]
   }
 
   /** Before a line starting at source offset `start`: a blank line if the source had one there (at most one), or after a multi-line entry. */
-  private startLine(list: EntryList, start: number | undefined, out: string[]): void {
+  private startLine(list: EntryList, start: number | undefined, out: Pieces): void {
     const src = this.source
     const cursor = list.cursor
     const blank = src !== undefined && cursor !== undefined && start !== undefined && start > cursor && /\n[ \t]*\r?\n/.test(src.slice(cursor, start))
-    if (!list.first && (blank || list.prevMultiline)) out.push("\n")
+    if (!list.first && (blank || list.prevMultiline)) out.add("\n")
     list.first = false
     list.prevMultiline = false
   }
@@ -649,35 +678,21 @@ class Formatter {
   }
 }
 
-/** The fields of a record being written on one line, from the next one on. */
-class FieldsLeft {
-  readonly kind = "fields"
+/** An array or the arguments of a payload being written on one line: its values from `next` on are left, then `close`. */
+class OpenList {
+  readonly kind = "list"
+  next = 0
+  constructor(readonly items: readonly Value[], readonly close: string, readonly array: boolean) {}
+}
+
+/** A record being written on one line: the fields left. */
+class OpenRecord {
+  readonly kind = "record"
   first = true
   constructor(readonly fields: Iterator<[string, Value]>) {}
 }
 
-/** The end of a container being written on one line: its closing bracket, and one level less deep. */
-class Close {
-  readonly kind = "close"
-  constructor(readonly text: string, readonly array = false) {}
-}
-
-const CLOSE_ARRAY = new Close("]", true)
-const CLOSE_ARGS = new Close(")")
-const CLOSE_SPACED = new Close(SPACED.close)
-const CLOSE_TIGHT = new Close(TIGHT.close)
-
-/** What `inline` has left to write: text, a value, the end of a container, or the rest of a record's fields. */
-type Pending = Value | string | Close | FieldsLeft
-
-/** `values` next on the `work` stack, separated by commas, then `close`. */
-const pushItems = (work: Pending[], values: readonly Value[], comma: string, close: Close): void => {
-  work.push(close)
-  for (let i = values.length - 1; i >= 0; i--) {
-    work.push(values[i]!)
-    if (i > 0) work.push(comma)
-  }
-}
+type Open = OpenList | OpenRecord
 
 /** An array item, a payload argument or a top-level value as an entry. */
 const entryOf = (v: Value): Entry => ({ start: v.start, end: v.end, valueStart: v.start, prefix: "", prefixWidth: 0, value: v })

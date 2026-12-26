@@ -159,9 +159,6 @@ const oneArgument = (r: Reader, cx: Context, depth: number, payload: number, rea
   return value
 }
 
-/** A placeholder in a record's slots: the field hasn't been read. */
-export const HOLE: unknown = Symbol("hole")
-
 /** What a record's fields reader needs, built once per record schema. */
 interface Fields {
   readonly keys: readonly string[]
@@ -179,6 +176,12 @@ interface Fields {
   readonly closed: boolean
   /** Keys that can be written bare (identifiers): matched in place (`Reader.keyIs`). */
   readonly bare: readonly boolean[]
+  /**
+   * For field `i` at `i + 1` (at 0, for the record's start): the field that
+   * came after it in the last record, tried first in the next one. A guess
+   * only: where it is wrong, the key is read and looked up.
+   */
+  readonly after: number[]
 }
 
 /** Set field `i` on `out`: a new own data property. */
@@ -194,25 +197,29 @@ const setField = (f: Fields, out: Record<string, unknown>, i: number, value: unk
  * Hot.
  *
  * Fields usually come in the schema's order: each is set on the object as it
- * is read. The first one out of order moves the values into slots (by the
- * field's index), and the object is built from them at the end. A field
- * seen twice, a missing one, or (closed) an unknown one gives up; unknown
- * fields of an open record are read (checked) and dropped.
+ * is read. From the first one out of order on they are kept in a list, and the
+ * object is built again from all of them, sorted, at the end: so a record
+ * costs what it holds, however many fields its type has. A field seen twice,
+ * a missing one, or (closed) an unknown one gives up; unknown fields of an
+ * open record are read (checked) and dropped.
  */
 const readFields = (f: Fields, r: Reader, cx: Context, depth: number, tag: string | undefined): Record<string, unknown> => {
   r.openRecord()
-  const { keys, index, readers, optional } = f
+  const { keys, index, readers, optional, bare, after } = f
   const n = keys.length
   let out: Record<string, unknown> = tag === undefined ? {} : { _tag: tag }
   /** The index of the last field set on `out`: in order, the next is after it. */
   let last = -1
-  let slots: unknown[] | undefined
+  /** The place in `after` of the field read last. */
+  let place = 0
+  let list: FieldValue[] | undefined
   let required = 0
   let unknown: Set<string> | undefined
   for (;;) {
     let i: number
-    // The next field in order first, compared in place; else the key and a lookup.
-    if (last + 1 < n && f.bare[last + 1] && r.keyIs(keys[last + 1]!)) i = last + 1
+    // The field that followed last time first, compared in place; else the key and a lookup.
+    const guess = after[place]!
+    if (guess < n && bare[guess] && r.keyIs(keys[guess]!)) i = guess
     else {
       const key = r.key()
       if (key === undefined) break
@@ -227,29 +234,49 @@ const readFields = (f: Fields, r: Reader, cx: Context, depth: number, tag: strin
         r.endField()
         continue
       }
+      after[place] = i
     }
+    place = i + 1
     const value = readers[i]!(r, cx, depth + 1)
-    if (slots === undefined && i > last) {
+    if (list === undefined && i > last) {
       setField(f, out, i, value)
       last = i
     } else {
-      if (slots === undefined) {
-        // Out of order: the values set so far into slots.
-        slots = new Array<unknown>(n).fill(HOLE)
-        for (let j = 0; j <= last; j++) if (Object.hasOwn(out, keys[j]!)) slots[j] = out[keys[j]!]
-      }
-      if (slots[i] !== HOLE) fail() // a duplicate key
-      slots[i] = value
+      list ??= fieldsOf(f, out)
+      list.push({ i, value })
+      if (list.length > n) fail() // one of them is a duplicate
     }
     if (!optional[i]) required++
     r.endField()
   }
-  if (required !== f.required) fail() // a missing field (a duplicate one has failed already)
-  if (slots !== undefined) {
+  if (list !== undefined) {
+    list.sort((a, b) => a.i - b.i)
     out = tag === undefined ? {} : { _tag: tag }
-    for (let i = 0; i < n; i++) if (slots[i] !== HOLE) setField(f, out, i, slots[i])
+    last = -1
+    for (const { i, value } of list) {
+      if (i === last) fail() // a duplicate key
+      setField(f, out, i, value)
+      last = i
+    }
   }
+  if (required !== f.required) fail() // a missing field (a duplicate one has failed already)
   return out
+}
+
+/** A field that was read: its index, and its value. */
+interface FieldValue {
+  readonly i: number
+  readonly value: unknown
+}
+
+/** The fields set on `out` so far (not the `_tag` of a variant's record case, which has no field of that name). */
+const fieldsOf = (f: Fields, out: Record<string, unknown>): FieldValue[] => {
+  const list: FieldValue[] = []
+  for (const key of Object.keys(out)) {
+    const i = f.index.get(key)
+    if (i !== undefined) list.push({ i, value: out[key] })
+  }
+  return list
 }
 
 /** Reads a record (at its counted `{`) into an object, `_tag` first when `tag` is given. */
@@ -552,6 +579,7 @@ export class ReadCompiler {
       required: shape.entries.filter(([, schema]) => schema.optional !== true).length,
       closed: shape.closed,
       bare: keys.map((k) => this.isBare(k)),
+      after: Array.from({ length: keys.length + 1 }, (_, i) => i),
     }
     // The readers after the plan is registered: a field may refer back to this record.
     for (const [, schema] of shape.entries) f.readers.push(this.read(schema))
@@ -720,6 +748,12 @@ export class Out {
 
 /** An integer's decimal text, within the number limit of the reader written for (spec §7). */
 const integerText = (text: string, cx: Context): string => (text.length > cx.values.maxNumberLength ? fail() : text)
+
+/** Whether the number limits have room for every float: none has more than 25 characters or an exponent beyond 324. */
+const anyFloatFits = ({ values }: Context): boolean => values.maxNumberLength >= 25 && values.maxExponent >= 324
+
+/** A number's normalized text, within the number limits of the reader written for (spec §7). */
+const numberWithin = (text: string, cx: Context): string => (numberLimitIssue(text, cx.values) === undefined ? text : fail())
 
 /** What a record's fields writer needs, built once per record schema. */
 interface FieldWriters {
@@ -971,14 +1005,14 @@ export class WriteCompiler {
         const name = shape.name
         return (w, a, cx) => {
           step(cx)
-          w.s += typeof a === "number" ? (floatWritten(a, name) ?? fail()) : fail()
+          const text = typeof a === "number" ? (floatWritten(a, name) ?? fail()) : fail()
+          w.s += anyFloatFits(cx) || !Number.isFinite(a) ? text : numberWithin(text, cx)
         }
       }
       case "decimal":
         return (w, a, cx) => {
           step(cx)
-          const text = typeof a === "string" ? (normalizeNumber(a, cx.values) ?? fail()) : fail()
-          w.s += numberLimitIssue(text, cx.values) === undefined ? text : fail()
+          w.s += numberWithin(typeof a === "string" ? (normalizeNumber(a, cx.values) ?? fail()) : fail(), cx)
         }
       case "bool":
         return (w, a, cx) => {

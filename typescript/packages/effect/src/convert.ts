@@ -11,7 +11,7 @@
  * the error with its path (errors.ts gives Effect's issues their codes).
  */
 import {
-  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, longerWritten, MAX_DEPTH, payloadHint, quoteKey, quoteNames, quoteText, reaching, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
+  checkStdTime, DEFAULT_LIMITS, equals, floatValue as coreFloatValue, longerWritten, MAX_DEPTH, numberLimitIssue, payloadHint, quoteKey, quoteNames, quoteText, reaching, specialFloat, toFloat, uncheckedArr, uncheckedBytes, uncheckedNum,
   uncheckedRec, uncheckedStr, uncheckedVariant, unpairedSurrogate, type CasePayload, type ErrorCode, type FloatType, type HVariant, type StdTimeType, type Value,
 } from "@haus-fmt/haus/internal"
 import { h } from "@haus-fmt/haus/internal"
@@ -228,6 +228,9 @@ interface Guard {
   readonly maxNesting: number
   /** The call's limits, for numbers and raw values when encoding (spec §9.8); the text limit is the whole value's (`encoding`). */
   readonly limits: h.Limits
+  /** Those for numbers, the defaults where the call gives none. */
+  readonly maxNumberLength: number
+  readonly maxExponent: number
   /** What the rules checked in this call decoded: each part once, however many rules are around it. */
   readonly rules: { session?: h.RuleSession }
   /** Encoding: write every secret in full (spec §15, "Encoding a secret"); off, a secret is `cannot-encode`. */
@@ -262,7 +265,7 @@ const encodeStepsOf = (limits: h.Limits): number => Math.max(DEFAULT_LIMITS.maxT
 
 const conversionBudget = (): ConversionError => new ConversionError(`conversion budget of ${guard.maxSteps} steps exceeded`, "step-budget")
 const NO_BUDGET: Guard = {
-  steps: 0, maxSteps: Infinity, moreSteps: () => 0, overBudget: conversionBudget, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, rules: {}, revealSecrets: false, checkRules: true,
+  steps: 0, maxSteps: Infinity, moreSteps: () => 0, overBudget: conversionBudget, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, maxNumberLength: DEFAULT_LIMITS.maxNumberLength, maxExponent: DEFAULT_LIMITS.maxExponent, rules: {}, revealSecrets: false, checkRules: true,
 }
 let guard: Guard = NO_BUDGET
 
@@ -282,7 +285,8 @@ export const isStackOverflow = (e: unknown): boolean =>
 const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false, checkRules = true, overBudget = conversionBudget): R => {
   const saved = guard
   guard = {
-    steps: 0, maxSteps, moreSteps: () => 0, overBudget, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits: { ...limits, maxTextLength: Infinity }, rules: {}, revealSecrets, checkRules,
+    steps: 0, maxSteps, moreSteps: () => 0, overBudget, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits: { ...limits, maxTextLength: Infinity },
+    maxNumberLength: limits.maxNumberLength ?? DEFAULT_LIMITS.maxNumberLength, maxExponent: limits.maxExponent ?? DEFAULT_LIMITS.maxExponent, rules: {}, revealSecrets, checkRules,
   }
   try {
     return f()
@@ -1189,11 +1193,14 @@ const writable = (s: string, what: "string" | "key"): string =>
 
 const vStr = (s: string): Value => uncheckedStr(writable(s, "string"))
 
-/** An integer's text (`-0` already written as 0), within the number limit. */
-const vNum = (text: string): Value => {
-  const max = guard.limits.maxNumberLength ?? DEFAULT_LIMITS.maxNumberLength
-  return text.length > max ? fail(`number literal longer than ${max} characters`, "number-too-long") : uncheckedNum(text)
+/** `v`, whose number, if it is one, is within the number limits. */
+const numberWithin = (v: Value): Value => {
+  const issue = v.kind === "number" ? numberLimitIssue(v.text, guard) : undefined
+  return issue === undefined ? v : fail(issue.reason, issue.code)
 }
+
+/** An integer's text (`-0` already written as 0), within the number limits. */
+const vNum = (text: string): Value => numberWithin(uncheckedNum(text))
 
 const vBytes = (data: Uint8Array): Value => uncheckedBytes(new Uint8Array(data))
 
@@ -1209,8 +1216,9 @@ const vVariant = (tag: string, args: readonly Value[] = []): Value => {
   return uncheckedVariant(tag, Object.freeze(args))
 }
 
-/** A float in its one spelling (spec §15); a Float32 as the nearest binary32 value. */
-const floatValue = (n: number, type: FloatType = "Float64"): Value => coreFloatValue(n, type) ?? fail(`${n} is too large for ${type}`, "cannot-encode")
+/** A float in its one spelling (spec §15), within the number limits; a Float32 as the nearest binary32 value. */
+const floatValue = (n: number, type: FloatType = "Float64"): Value =>
+  numberWithin(coreFloatValue(n, type) ?? fail(`${n} is too large for ${type}`, "cannot-encode"))
 
 const numberValue = (n: number): Value => floatValue(n)
 

@@ -178,8 +178,8 @@ const decimalEnd = (src: string, start: number): { readonly mantissaEnd: number;
 }
 
 const BLANK = /^[ \t]*$/
-/** A run of identifier characters (see `isIdentChar`). */
-const IDENT_RUN = /[0-9A-Za-z_]*/y
+/** The identifier characters among the ASCII ones: `isIdentChar`, as a table. */
+const IDENT = Uint8Array.from({ length: 128 }, (_, c) => (isIdentChar(c) ? 1 : 0))
 /** A run of characters a `"…"` string has raw without a check: all but `"`, `\`, control characters and bidirectional controls. */
 const PLAIN_RUN = /[^"\\\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]*/y
 
@@ -213,6 +213,8 @@ export class Reader {
    * is a value of its own. For a single value, the size of its tree.
    */
   valueCount = 0
+  /** For `readValue` (parser.ts): the depth of the value it read last, as a value counts it (spec §7). */
+  height = 0
   /** With locations: [start, end) of every comment, in source order. */
   readonly comments: [number, number][] = []
   /** Where the last key read by `key` starts and ends. */
@@ -936,11 +938,13 @@ export class Reader {
   }
 
   private readIdent(): string {
+    // Hot: identifiers are short, a loop is faster than starting a regex.
+    const src = this.src
     const start = this.pos
-    IDENT_RUN.lastIndex = start
-    IDENT_RUN.test(this.src)
-    this.pos = IDENT_RUN.lastIndex
-    return this.src.slice(start, this.pos)
+    let i = start
+    for (let c = src.charCodeAt(i); c < 128 && IDENT[c] === 1;) c = src.charCodeAt(++i)
+    this.pos = i
+    return src.slice(start, i)
   }
 
   private peek(): string | undefined {

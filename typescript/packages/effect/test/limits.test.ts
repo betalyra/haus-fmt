@@ -193,6 +193,17 @@ describe("encoding", () => {
       expect(yield* Haus.encode(S)({ n: Haus.Decimal.make("12345") }, { style: "compact", limits: { maxNumberLength: 5 } })).toBe("{ n: 12345 }")
       expect((yield* Effect.flip(Haus.encode(S)({ n: Haus.Decimal.make("123456") }, { limits: { maxNumberLength: 5 } })))._tag).toBe("HausSchemaError")
     }))
+
+  it.effect("a float's and an integer's number limits apply when encoding", () =>
+    Effect.gen(function* () {
+      const code = (S: Schema.Codec<number>, x: number, limits: { maxNumberLength?: number; maxExponent?: number }) =>
+        Effect.map(Effect.flip(Haus.encode(Schema.Struct({ x: S }))({ x }, { limits })), (e) => (e._tag === "HausSchemaError" ? e.code : e._tag))
+      expect(yield* code(Schema.Number, 1e200, { maxExponent: 100 })).toBe("exponent-too-large")
+      expect(yield* code(Schema.Number, 1.25, { maxNumberLength: 3 })).toBe("number-too-long")
+      expect(yield* code(Schema.Int, 1234, { maxNumberLength: 3 })).toBe("number-too-long")
+      expect(yield* Haus.encode(Schema.Number)(NaN, { limits: { maxNumberLength: 1 } })).toBe("NaN")
+      expect(yield* Haus.encode(Schema.Number)(1e200, { limits: { maxExponent: 200 } })).toBe("1e200")
+    }))
 })
 
 describe("JSON", () => {
