@@ -448,6 +448,18 @@ def bodyOk (body : Array RNode) : Bool :=
     (body.mapIdx fun i n => n.kids.all fun a => a < i && !body[a]!.isName).all id &&
     (body.mapIdx fun i n => used[i]! || n.isName || i + 1 == body.size).all id
 
+/-- What a node takes to go through: itself, and the arguments of a call or the literals of a set, twice at most. -/
+def RNode.steps : RNode → Nat
+  | .call _ as => 2 + 2 * as.size
+  | .set _ ls _ => 1 + ls.size
+  | _ => 1
+
+/-- What the nodes of a body take to go through once. -/
+def bodySteps (body : Array RNode) : Nat := body.foldl (fun k n => k + n.steps) 0
+
+/-- At most this many steps for each node that a body counts. -/
+def stepsPerNode : Nat := 300
+
 /--
 A node of the expression `e` with its names resolved, and how many nodes it
 counts as; `out` are the nodes before it. What a function's body may hold is
@@ -518,11 +530,13 @@ def resolveNodes (sc : Scope) (e : Exp) (unit off : Nat) : List ENode → Array 
 The nodes of an expression, its names resolved, and how many nodes it has as
 it is written (rules.md §7.2). Scope only: kinds come after. That the nodes
 are a tree, which the theorems about programs ask for, is checked here, in
-linear time; `outOfFuel`, which never comes, would say that they aren't.
+linear time; `outOfFuel`, which never comes, would say that they aren't. So is
+that they are few for what they count: only parentheses and `has(…)` count
+nothing themselves, and at most 128 stand around another node.
 -/
 def resolveExp (sc : Scope) (e : Exp) (unit off : Nat) : RM (Array RNode × Nat) := do
   let (body, weight) ← resolveNodes sc e unit off e.toList (Array.mkEmpty e.size) 0
-  if bodyOk body then return (body, weight)
+  if bodyOk body && bodySteps body ≤ stepsPerNode * weight then return (body, weight)
   else throw { code := .outOfFuel, reason := "an expression that is no tree", unit, off }
 
 /-! ## Kinds (rules.md §6) -/
@@ -867,6 +881,8 @@ in which each comes after its operands; and `seen` with them.
 def segment {σ : Type} (P : Prog) (seen : Array Bool) (root : Nat) : M σ (Array Nat × Array Bool) := do
   -- Every round takes a value, and each operation found adds at most three.
   let (found, seen) ← segmentLoop P (3 * P.vals.size + 1) [root] #[] seen
+  -- Sorting takes a logarithm more than the operations found.
+  tick (found.size * lookupSteps found.size)
   -- A value's operands were made before it, so the order of the numbers will do.
   return ((found.toList.mergeSort (· ≤ ·)).toArray, seen)
 

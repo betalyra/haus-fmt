@@ -170,8 +170,8 @@ def writeLayout (args : List String) : Option ((Value → Text) × (List Value �
   | ["compact"] => some (Layout.compact, (Layout.compactAll · stream))
   | ["minimised"] => some (Layout.minimised, (Layout.minimisedAll · stream))
   | ["pretty"] => some (Layout.pretty {} [] 0, Layout.prettyAll { stream })
-  | ["pretty", indent, width] =>
-      let o : Layout.Options := { indent := indent.toNat!, width := width.toNat!, stream }
+  | ["pretty", indent, width] => do
+      let o ← Layout.Options.make? (← indent.toNat?) (← width.toNat?) stream
       some (Layout.pretty o [] 0, Layout.prettyAll o)
   | _ => none
 
@@ -1165,6 +1165,10 @@ def natField? (fs : List (String × Value)) (k : String) : Option (Option Nat) :
   | some (.num n) => some n.toNat?
   | _ => none
 
+/-- The options of a case, the defaults for those not given: none for a negative one or an indent above the maximum (spec §11). -/
+def givenOptions (indent width : Option (Option Nat)) (stream : Bool) : Option Layout.Options := do
+  Layout.Options.make? (← indent.getD (some 2)) (← width.getD (some 80)) stream
+
 /-- A file of cases: its values, or the reason it can't be read. -/
 def readCaseFile (file : System.FilePath) : IO (List Value) := do
   match parseBytes (← IO.FS.readBinFile file) with
@@ -1246,9 +1250,8 @@ A case of `format/options.cases.haus` (spec §11): `input` in the pretty
 layout (`Layout.prettyAll`; the input has no comments) with `indent` and
 `width` where given, the defaults otherwise, and as a stream with
 `stream: True`; `maxTextLength`, where given, is the text limit
-(`Layout.writePretty`), and `TooLong` the error `text-too-long`. The numeric options are natural numbers:
-a negative one can't be given, it is rejected by the types (and the case
-passes when `Rejected` is expected).
+(`Layout.writePretty`), and `TooLong` the error `text-too-long`. Options that
+can't be made (`givenOptions`) are what `Rejected` expects.
 -/
 def optionsCase : Value → Verdict
   | .record fs =>
@@ -1256,14 +1259,12 @@ def optionsCase : Value → Verdict
     let width := natField? fs "width"
     match strField fs "input", fs.lookup "result" with
     | some input, some result =>
-      match indent, width with
-      | some none, _ | _, some none =>
+      match givenOptions indent width (fs.lookup "stream" == some (.variant "True" [])) with
+      | none =>
         match result with
         | .variant "Rejected" [] => .right
-        | _ => .wrong "a negative option, not a natural number"
-      | _, _ =>
-        let o : Layout.Options :=
-          { indent := (indent.join).getD 2, width := (width.join).getD 80, stream := fs.lookup "stream" == some (.variant "True" []) }
+        | _ => .wrong "a negative option, or an indent above the maximum"
+      | some o =>
         let L : Limits := match natField? fs "maxTextLength" with | some (some n) => { maxTextLength := n } | _ => {}
         match Parser.parseText {} input.toList, result with
         | .error e, _ => .wrong s!"the input: {e.code}"
@@ -1361,7 +1362,9 @@ def readFormatOptions (file : System.FilePath) : IO Layout.Options := do
   match ← readCaseFile file with
   | [.record fs] =>
     let get (k : String) (d : Nat) := ((natField? fs k).join).getD d
-    return { indent := get "indent" 2, width := get "width" 80, stream := fs.lookup "stream" == some (.variant "True" []) }
+    match Layout.Options.make? (get "indent" 2) (get "width" 80) (fs.lookup "stream" == some (.variant "True" [])) with
+    | some o => return o
+    | none => throw (IO.userError s!"{file}: an indent above {Layout.maxIndent}")
   | _ => throw (IO.userError s!"{file}: expected a record")
 
 def styleName : Format.Style → String
@@ -1421,14 +1424,12 @@ def formatOptionsCase : Value → Verdict
     let width := natField? fs "width"
     match strField fs "input", fs.lookup "result" with
     | some input, some result =>
-      match indent, width with
-      | some none, _ | _, some none =>
+      match givenOptions indent width (fs.lookup "stream" == some (.variant "True" [])) with
+      | none =>
         match result with
         | .variant "Rejected" [] => .right
-        | _ => .wrong "a negative option, not a natural number"
-      | _, _ =>
-        let o : Layout.Options :=
-          { indent := (indent.join).getD 2, width := (width.join).getD 80, stream := fs.lookup "stream" == some (.variant "True" []) }
+        | _ => .wrong "a negative option, or an indent above the maximum"
+      | some o =>
         let L : Limits := match natField? fs "maxTextLength" with | some (some n) => { maxTextLength := n } | _ => {}
         match (Format.format L .pretty o input.toList).map String.ofList, result with
         | .error e, .variant "TooLong" [] => if e.code == .textTooLong then .right else .wrong s!"{e.code}"
@@ -1487,9 +1488,9 @@ def main : List String → IO UInt32
       let (stream, rest) := match rest with
         | "--stream" :: rest => (true, rest)
         | rest => (false, rest)
-      match Format.Style.ofString? style, indent.toNat?, width.toNat?, rest with
-      | some style, some indent, some width, [dir, n] => runBatch (formatLine style { indent, width, stream }) dir n.toNat!
-      | _, _, _, _ => do IO.eprintln formatUsage; return 2
+      match Format.Style.ofString? style, (do Layout.Options.make? (← indent.toNat?) (← width.toNat?) stream), rest with
+      | some style, some o, [dir, n] => runBatch (formatLine style o) dir n.toNat!
+      | _, _, _ => do IO.eprintln formatUsage; return 2
   | ["--stream-suite", dir] => runStreamSuite dir
   | ["--packages", file] => runPackages file none
   | ["--packages", file, name] => runPackages file (some name)
@@ -1524,7 +1525,9 @@ def main : List String → IO UInt32
   | ["--minimised", file] => runLayout (.ok ∘ (Layout.minimisedAll ·)) file
   | ["--pretty", file] => runLayout (Layout.writePretty {} {}) file
   | ["--pretty", file, indent, width] =>
-      runLayout (Layout.writePretty {} { indent := indent.toNat!, width := width.toNat! }) file
+      match (do Layout.Options.make? (← indent.toNat?) (← width.toNat?)) with
+      | some o => runLayout (Layout.writePretty {} o) file
+      | none => do IO.eprintln s!"the indent and the width are whole numbers, the indent at most {Layout.maxIndent}"; return 2
   | ["--time", ty, text] =>
       match timeType? ty with
       | some t => do

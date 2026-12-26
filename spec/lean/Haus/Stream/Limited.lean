@@ -5,7 +5,7 @@ import Haus.Stream.Correct
 
 Two things a stream reader adds to `read` (`Haus.Stream`):
 
-* **The value limit** (§7, default 64 Mi). A stream reader holds one value
+* **The value limit** (§7, the text limit: 16 Mi). A stream reader holds one value
   at a time, and counts its characters from the previous top-level comma (or
   the start of the stream, after a byte order mark) up to the next one:
   whitespace and comments before the value count, the commas don't. The
@@ -48,7 +48,7 @@ open Haus Parser
 /-- What a stream reader adds to the parser's limits (§6, §7). -/
 structure Options where
   /-- Characters in one top-level value (§7). -/
-  maxValueLength : Nat := 64 * 1024 * 1024
+  maxValueLength : Nat := ({} : Limits).maxTextLength
   /-- Require a comma after the last value (§6). -/
   strict : Bool := false
   deriving Repr, Inhabited

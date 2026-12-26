@@ -1,4 +1,4 @@
-import Haus.Compiled.Proofs.Places
+import Haus.Compiled.Proofs.Paying
 
 /-!
 # The types of every schema are as decoding relies on (core §9 item 8, §14)
@@ -86,25 +86,6 @@ theorem sizeDefs_ge (R : Resolved) (F : Array Follow) {k : Nat} (hk : k < R.defs
       rw [sizeDefs_other R F ks _ _ hm, state_set (by rw [ho]; exact hk), ite_eq_left rfl]
       exact sizeNodes_ge R F _ _ _ _
 
-theorem Orders.has {n : Nat} {order : Array Nat} (h : Orders n order) {k : Nat} (hk : k < n) : k ∈ order.toList := by
-  refine Decidable.byContradiction fun hc => ?_
-  have h1 := h.once (fun x => if x = k then 1 else 0) (by simp; omega)
-  have h2 := total_set (f := fun _ => 0) (f' := fun x => if x = k then 1 else 0) (u := k) (fun v hv => by simp [hv]) n 0 (Nat.zero_le _) (by omega)
-  rw [total_const] at h2
-  simp only [ite_true] at h2
-  have h3 : (order.toList.map fun x => if x = k then 1 else 0).sum = 0 := by
-    have : ∀ l : List Nat, k ∉ l → (l.map fun x => if x = k then 1 else 0).sum = 0 := by
-      intro l
-      induction l with
-      | nil => intro _; rfl
-      | cons a l ih =>
-        intro hl
-        have : a ≠ k := fun e => hl (e ▸ List.mem_cons_self)
-        simp only [List.map_cons, List.sum_cons, ite_eq_right this, ih fun hc => hl (List.mem_cons_of_mem _ hc)]
-    exact this _ hc
-  rw [total_array (fun x => if x = k then 1 else 0) order, h.size, h1] at h3
-  omega
-
 /-- After the charge every size is small, so nothing was saturated. -/
 theorem sizes_charged {order : Array Nat} (ho : Orders R.defs.size order) {sizes : Array Nat} (hs : sizes = sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0))
     (hd : WithSizes R sizes defs) (hsum : entryWeight * (defs.toList.map TDef.size).sum ≤ loadBudget) :
@@ -166,7 +147,7 @@ structure PaidFor (W : Nat) (s t : LoadSt TSt) : Prop where
 /-- What the compiled types are made of, when they are there. -/
 def Types.Made (T : Types) (S : Array Follow) (t : LoadSt TSt) : Prop :=
   ∃ (R : Resolved) (F : Array Follow) (defs : Array TDef) (st st' : TSt) (closed : Array Nat) (shapes : Array Shape), T = Laid.types R defs st' closed shapes ∧ Laid R S F defs st st' closed shapes ∧
-    made R st ≤ R.nodes.size + t.entries
+    made R st ≤ R.nodes.size + t.entries ∧ sizesIn defs st' ≤ t.entries
 
 theorem buildTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Parsed) (lenient : Bool) {s : LoadSt TSt} (h0 : s.data = {}) (hc : s.cost ≤ loadBudget) :
     Exec (buildTypes units lenient) s (fun r t => r.1.Made r.2 t ∧ PaidFor (allWeight units) s t) (fun e t => e.code ≠ .outOfFuel ∧ PaidFor (allWeight units) s t) := by
@@ -208,12 +189,14 @@ theorem buildTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pars
   refine Exec.takes (facts_takes hR hf.2 S) (fun e t he ht => ⟨he, by have := ht.work; have := ht.entries; omega, by rw [ht.cost]; exact g5⟩) fun Fa t10 hFa k10 => ?_
   have w10 := k10.work
   -- The instances.
-  refine Exec.bind (((instances_runs hK hf.2 hd.size hD hFa (by rw [k10.data, g2, k8.data]; exact h0) (by rw [k10.cost]; exact g5)).rises (instances_rising _ _ _)).mono ?_ ?_)
+  have h10 : t10.data = {} := by rw [k10.data, g2, k8.data]; exact h0
+  refine Exec.bind ((((instances_runs hK hf.2 hd.size hD hFa h10 (by rw [k10.cost]; exact g5)).rises (instances_rising _ _ _)).and
+    (instances_paid (defs := defs) R Fa h10 (by rw [k10.entries, g4]; exact Nat.le_add_left _ _))).mono ?_ ?_)
   rotate_left
-  · rintro e t ⟨⟨c1, c2, c3⟩, _⟩
+  · rintro e t ⟨⟨⟨c1, c2, c3⟩, _⟩, _⟩
     have : (maxDepth + 2) * (R.nodes.size + t.entries) = 260 * R.nodes.size + 260 * t.entries := Nat.mul_add 260 _ _
     exact ⟨c1, by omega, c3⟩
-  rintro closed t11 ⟨⟨c1, c2, c3, c4⟩, c5⟩
+  rintro closed t11 ⟨⟨⟨c1, c2, c3, c4⟩, c5⟩, c6⟩
   have e3 : (maxDepth + 2) * (R.nodes.size + t11.entries) = 260 * R.nodes.size + 260 * t11.entries := Nat.mul_add 260 _ _
   have hM : AllMade R S defs t11.data := ⟨hK, hD, c1.ok⟩
   have hB := c1.bank
@@ -248,10 +231,11 @@ theorem buildTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pars
     rw [hsum] at f2
     have := f2.work; have := f2.entries
     exact ⟨f1, by omega, by rw [f2.cost]; simp only [LoadSt.cost, d3, d4]; exact hB.cost⟩
-  rintro shapes t13 ⟨⟨count, f1⟩, f2⟩
+  rintro shapes t13 ⟨⟨⟨count, f1⟩, f3⟩, f2⟩
   rw [hsum] at f2
   have w13 := f2.work; have e13 := f2.entries
-  refine Exec.get (Exec.pure ⟨⟨R, F, defs, t11.data, t12.data, closed, shapes, by unfold Laid.types; rw [f2.data], ⟨hM, hd.size, d1, c1.closed, c3, count, f1⟩, by have := hB.made; omega⟩, by omega, ?_⟩)
+  refine Exec.get (Exec.pure ⟨⟨R, F, defs, t11.data, t12.data, closed, shapes, by unfold Laid.types; rw [f2.data], ⟨hM, hd.size, d1, c1.closed, c3, fun k hk => by rw [hd.get k hk]; exact f3 k hk, ⟨count, f1⟩⟩, by have := hB.made; omega,
+    by rw [sizesIn_same d1.insts fun k => (d1.same k).1]; omega⟩, by omega, ?_⟩)
   rw [f2.cost]; simp only [LoadSt.cost, d3, d4]; exact hB.cost
 
 end Haus.Compiled

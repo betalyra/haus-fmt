@@ -878,8 +878,9 @@ theorem loadTypeRule_means {T : Types} {own0 : Own} {u : Nat} {file : File} {ski
         let own := R.args.foldl (fun (own : Own) a => if a.steps > 0 then own.insert (id, a.path) (own.getD (id, a.path) 0 + a.steps) else own) own
         let closed := T.closed[id]!
         for e in r.examples do
-          tick
-          match decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {} with
+          let got := decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {}
+          tick (1 + decodeSteps got)
+          match got with
           | .ok _ _ => pure ()
           | .error x _ => badRule u e.off s!"an example that is no value of the type: {x.reason} at {x.place}"
         return { names, fns, defs, taken, rules := rules.push { R with sets := #[] }, pats, own } : RM Defined) t = .ok st' t' →

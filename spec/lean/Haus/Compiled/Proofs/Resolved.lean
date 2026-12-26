@@ -792,7 +792,7 @@ theorem resolveExp_ok {sc : Scope} {e : Exp} {unit off : Nat} {body : Array RNod
     obtain ⟨h3, rfl⟩ := pure_ok h2
     cases h3
     obtain ⟨a1, a2, a3, a4, a5⟩ := resolveNodes_ok hD hf (by simp) (by simp) (by simp) h1
-    exact ⟨a1, a2, a3, a4, bodyOk_tree hb, a5⟩
+    exact ⟨a1, a2, a3, a4, bodyOk_tree (Bool.and_eq_true _ _ ▸ hb).1, a5⟩
   · cases h2
 
 end Haus.Compiled

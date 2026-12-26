@@ -149,8 +149,10 @@ theorem segment_ok {σ : Type} {D : FileSt} {P : Prog} (hP : ProgOk D P) {seen0 
     (h : segment P seen0 root t = .ok (found, seen) t') : Needed P seen0 root found seen ∧ t'.data = t.data := by
   unfold segment at h
   obtain ⟨⟨f, s⟩, t1, h1, h2⟩ := bind_ok h
+  obtain ⟨_, t2, ht, h2⟩ := bind_ok h2
   obtain ⟨h3, rfl⟩ := pure_ok h2
   cases h3
+  rw [tick_ok ht]
   obtain ⟨g, e⟩ := segmentLoop_ok hP (seen0 := seen0) (root := root) _
     ⟨hs, by simpa using hr, by simp, by simp, by simp, by simp, fun _ _ => .inr (by simp), fun L hL => ⟨by simpa using hL, by simp⟩⟩ h1
   have hm : ∀ v, v ∈ (f.toList.mergeSort (· ≤ ·)).toArray ↔ v ∈ f := by

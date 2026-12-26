@@ -33,6 +33,14 @@ def Shape.len : Shape → Nat
   | .record _ fs _ _ => fs.size
   | .variant _ cs _ => cs.size
 
+/-- The arguments of a case that is written where it stands; a copied one shares those of the case it was copied from. -/
+def CCase.own (c : CCase) : Nat := if c.env.isSome then 0 else c.args.size
+
+/-- The arguments of the cases that are written in a node. -/
+def Shape.own : Shape → Nat
+  | .variant _ cs _ => (cs.toList.map CCase.own).sum
+  | _ => 0
+
 /-- What the copying is done with. -/
 structure Copying.Ok (R : Resolved) (F : Array Follow) (K : Copying) : Prop where
   nodes : K.R = R
@@ -50,6 +58,7 @@ structure Fewer (R : Resolved) (insts : Array Inst) (shapes : Array Shape) (coun
   ok : ∀ k, k < R.defs.size → ∀ v, (R.defs[k]!).Has v → ShapeOk R insts k shapes[v]!
   few : ∀ v : Nat, (shapes[v]!).len ≤ count[v]!
   none : ∀ v : Nat, (R.nodes[v]!).members = [] → (shapes[v]!).len = 0
+  own : ∀ v : Nat, (shapes[v]!).own ≤ (R.nodes[v]!).parts.length
 
 /-- The members of a definition's node, as written: their types are its nodes, and what they spread is there. -/
 def Written (R : Resolved) (k : Nat) (ms : List Member) : Prop := ∀ m ∈ ms, (∀ a ∈ m.parts, (R.defs[k]!).Has a) ∧ ∀ e off, m = .spread e off → e < R.defs.size ∧ (R.defs[e]!).arity = 0
@@ -140,12 +149,13 @@ theorem record_takes {F : Array Follow} {K : Copying} (hK : K.Ok R F) {shapes : 
 def CaseOk (R : Resolved) (insts : Array Inst) (k : Nat) (c : CCase) : Prop := (c.recordCase = true → c.args.size = 1) ∧ ∀ a ∈ c.args, Home R insts k c.env a
 
 theorem addCases_takes {insts : Array Inst} {k : Nat} (d : TDef) (off : Nat) : ∀ (cs : List CCase) (st : Cases), (∀ c ∈ st.cases, CaseOk R insts k c) → (∀ c ∈ cs, CaseOk R insts k c) →
-    StepsLe (addCases d off cs st : M σ Cases) cs.length fun st' => (∀ c ∈ st'.cases, CaseOk R insts k c) ∧ st'.cases.size = st.cases.size + cs.length
-  | [], st, h, _ => .pure ⟨h, rfl⟩
+    StepsLe (addCases d off cs st : M σ Cases) cs.length fun st' => (∀ c ∈ st'.cases, CaseOk R insts k c) ∧ st'.cases.size = st.cases.size + cs.length ∧
+      (st'.cases.toList.map CCase.own).sum = (st.cases.toList.map CCase.own).sum + (cs.map CCase.own).sum
+  | [], st, h, _ => .pure ⟨h, rfl, rfl⟩
   | c :: cs, st, h, hc => by
     unfold addCases
     refine (StepsLe.tick (m := cs.length) (StepsLe.ite (StepsLe.throw (by simp)) ?_)).le (by simp; omega)
-    refine (addCases_takes d off cs _ (fun g hg => ?_) fun g hg => hc g (List.mem_cons_of_mem _ hg)).imp fun st' h' => ⟨h'.1, by rw [h'.2]; simp; omega⟩
+    refine (addCases_takes d off cs _ (fun g hg => ?_) fun g hg => hc g (List.mem_cons_of_mem _ hg)).imp fun st' h' => ⟨h'.1, by rw [h'.2.1]; simp; omega, by rw [h'.2.2]; simp; omega⟩
     rcases Array.mem_push.mp hg with hg | rfl
     · exact h g hg
     · exact hc g List.mem_cons_self
@@ -179,10 +189,28 @@ theorem cases_ok {F : Array Follow} {K : Copying} (hK : K.Ok R F) {shapes : Arra
       | some i => rw [he] at this; exact this
     · exact ⟨fun f hf => by simp at hf, Nat.zero_le _⟩
 
+/-- Only a case written there has arguments of its own: a spread copies the others. -/
+theorem cases_own (K : Copying) (d : TDef) (shapes : Array Shape) (m : Member) : ((K.cases d shapes m).1.toList.map CCase.own).sum ≤ m.parts.length := by
+  cases m with
+  | field => exact Nat.zero_le _
+  | case sym tag args dep => simp [Copying.cases, CCase.own, Member.parts]
+  | spread e off =>
+    simp only [Copying.cases]
+    split
+    · next cl cs ix hsh =>
+      have : ∀ l : List CCase, ((l.map fun c => { c with env := some (c.env.getD (K.head e).inst) }).map CCase.own).sum = 0 := by
+        intro l
+        induction l with
+        | nil => rfl
+        | cons c l ih => simp only [List.map_cons, List.sum_cons, ih, CCase.own]; rfl
+      rw [Array.toList_map, this]; exact Nat.zero_le _
+    · exact Nat.zero_le _
+
 theorem variant_takes {F : Array Follow} {K : Copying} (hK : K.Ok R F) {shapes : Array Shape} {count : Array Nat} (hF : Fewer R K.insts shapes count) {k : Nat} (d : TDef) : ∀ (ms : List Member) (st : Cases),
     (∀ c ∈ st.cases, CaseOk R K.insts k c) → Written R k ms → StepsLe (K.variant d shapes ms st : M σ Cases) (ms.length + (ms.map (lenOf K shapes)).sum) fun st' =>
-      (∀ c ∈ st'.cases, CaseOk R K.insts k c) ∧ st'.cases.size ≤ st.cases.size + (ms.map (lenOf K shapes)).sum
-  | [], st, h, _ => .pure ⟨h, by simp⟩
+      (∀ c ∈ st'.cases, CaseOk R K.insts k c) ∧ st'.cases.size ≤ st.cases.size + (ms.map (lenOf K shapes)).sum ∧
+      (st'.cases.toList.map CCase.own).sum ≤ (st.cases.toList.map CCase.own).sum + (ms.flatMap Member.parts).length
+  | [], st, h, _ => .pure ⟨h, by simp, by simp⟩
   | m :: ms, st, h, hw => by
     obtain ⟨w1, w2⟩ := hw m List.mem_cons_self
     obtain ⟨f1, f2⟩ := cases_ok hK hF d w1 w2
@@ -190,7 +218,8 @@ theorem variant_takes {F : Array Follow} {K : Copying} (hK : K.Ok R F) {shapes :
     refine (StepsLe.tick (((addCases_takes d (K.cases d shapes m).2 (K.cases d shapes m).1.toList st h fun f hf => f1 f (by simpa using hf)).le (k' := lenOf K shapes m) (by simpa using f2)).bind
       (m := ms.length + (ms.map (lenOf K shapes)).sum) fun st1 h1 => (((dropped_takes K d m).bind (m := ms.length + (ms.map (lenOf K shapes)).sum) fun _ _ =>
         (variant_takes hK hF d ms st1 h1.1 fun x hx => hw x (List.mem_cons_of_mem _ hx)).imp fun st2 h2 => ⟨h2.1, by
-          have h3 := h2.2; have h4 := h1.2; simp only [Array.length_toList] at h4; simp only [List.map_cons, List.sum_cons]; omega⟩)).le (by omega))).le
+          have h3 := h2.2.1; have h4 := h1.2.1; simp only [Array.length_toList] at h4; simp only [List.map_cons, List.sum_cons]; omega, by
+          have h3 := h2.2.2; have h4 := h1.2.2; have h5 := cases_own K d shapes m; simp only [List.flatMap_cons, List.length_append]; omega⟩)).le (by omega))).le
       (by simp only [List.length_cons, List.map_cons, List.sum_cons]; omega)
 
 /-! ## As many as were counted -/
@@ -235,7 +264,7 @@ theorem membersOf_ge {F : Array Follow} {K : Copying} (hK : K.Ok R F) {shapes : 
 
 /-- A node more is done. -/
 theorem Fewer.set {insts : Array Inst} {shapes : Array Shape} {count : Array Nat} (h : Fewer R insts shapes count) (hR : R.Good) {k v n : Nat} {sh : Shape} (hk : k < R.defs.size) (hv : (R.defs[k]!).Has v)
-    (ho : ShapeOk R insts k sh) (hl : sh.len ≤ n) (h0 : (R.nodes[v]!).members = [] → sh.len = 0) : Fewer R insts (shapes.set! v sh) (count.set! v n) := by
+    (ho : ShapeOk R insts k sh) (hl : sh.len ≤ n) (h0 : (R.nodes[v]!).members = [] → sh.len = 0) (hown : sh.own ≤ (R.nodes[v]!).parts.length) : Fewer R insts (shapes.set! v sh) (count.set! v n) := by
   have hvn := hR.inside hk hv
   have g1 : ∀ u : Nat, (shapes.set! v sh)[u]! = if u = v then sh else shapes[u]! := fun u => by
     by_cases hu : u = v
@@ -244,7 +273,7 @@ theorem Fewer.set {insts : Array Inst} {shapes : Array Shape} {count : Array Nat
       simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.set!_eq_setIfInBounds]
       rw [Array.getElem?_setIfInBounds_ne (Ne.symm hu)]
   have g2 := fun u => state_set (xs := count) (v := v) (x := n) (by rw [h.counts]; exact hvn) u
-  refine ⟨by simp [h.size], by simp [h.counts], fun j hj u hu => ?_, fun u => ?_, fun u hu => ?_⟩
+  refine ⟨by simp [h.size], by simp [h.counts], fun j hj u hu => ?_, fun u => ?_, fun u hu => ?_, fun u => ?_⟩
   · rw [g1]
     split
     · next he =>
@@ -260,6 +289,10 @@ theorem Fewer.set {insts : Array Inst} {shapes : Array Shape} {count : Array Nat
     split
     · next he => subst he; exact h0 hu
     · exact h.none u hu
+  · rw [g1]
+    split
+    · next he => subst he; exact hown
+    · exact h.own u
 
 theorem sizeNodes_ge (R : Resolved) (F : Array Follow) : ∀ (m v : Nat) (count : Array Nat) (size : Nat), size ≤ (sizeNodes R F m v count size).2 ∨ 2 ^ 26 ≤ (sizeNodes R F m v count size).2
   | 0, _, _, _ => .inl (Nat.le_refl _)
@@ -304,7 +337,7 @@ theorem nodes_copied {F : Array Follow} {K : Copying} (hK : K.Ok R F) {k : Nat} 
       obtain ⟨p1, p2, p3⟩ := pays ms ⟨c, .inl hn⟩ hs
       refine (StepsLe.tick (((record_takes hK h d ms.toList {} ⟨by simp, by simp⟩ (members_written hK.good hk hv ⟨c, .inl hn⟩))).bind
         (m := total (nodeCost R) m (v + 1) + ((sizeNodes R F m (v + 1) (count.set! v (membersOf R F count ms.toList)) (sat (size + membersOf R F count ms.toList))).2 - sat (size + membersOf R F count ms.toList)))
-        fun st hst => nodes_copied hK d hk m (v + 1) _ _ _ (h.set (sh := .record c st.fields st.index st.required) hK.good hk hv ⟨hst.1.home, hst.1.index⟩ ?_ ?_) (by omega) (by omega) hs)).le (by omega)
+        fun st hst => nodes_copied hK d hk m (v + 1) _ _ _ (h.set (sh := .record c st.fields st.index st.required) hK.good hk hv ⟨hst.1.home, hst.1.index⟩ ?_ ?_ (Nat.zero_le _)) (by omega) (by omega) hs)).le (by omega)
       · have := hst.2; simp only [Shape.len]; simp at this; omega
       · intro h0
         rw [hn] at h0; simp only [Node.members] at h0
@@ -315,11 +348,11 @@ theorem nodes_copied {F : Array Follow} {K : Copying} (hK : K.Ok R F) {k : Nat} 
       obtain ⟨p1, p2, p3⟩ := pays ms ⟨c, .inr hn⟩ hs
       refine (StepsLe.tick (((variant_takes hK h d ms.toList {} (by simp) (members_written hK.good hk hv ⟨c, .inr hn⟩))).bind
         (m := total (nodeCost R) m (v + 1) + ((sizeNodes R F m (v + 1) (count.set! v (membersOf R F count ms.toList)) (sat (size + membersOf R F count ms.toList))).2 - sat (size + membersOf R F count ms.toList)))
-        fun st hst => nodes_copied hK d hk m (v + 1) _ _ _ (h.set (sh := .variant c st.cases st.index) hK.good hk hv hst.1 ?_ ?_) (by omega) (by omega) hs)).le (by omega)
-      · have := hst.2; simp only [Shape.len]; simp at this; omega
+        fun st hst => nodes_copied hK d hk m (v + 1) _ _ _ (h.set (sh := .variant c st.cases st.index) hK.good hk hv hst.1 ?_ ?_ (by rw [hn]; have := hst.2.2; simpa [Shape.own, Node.parts] using this)) (by omega) (by omega) hs)).le (by omega)
+      · have := hst.2.1; simp only [Shape.len]; simp at this; omega
       · intro h0
         rw [hn] at h0; simp only [Node.members] at h0
-        have := hst.2; rw [h0] at this; simpa [Shape.len] using this
+        have := hst.2.1; rw [h0] at this; simpa [Shape.len] using this
     | _ =>
       simp only [hn] at hs ⊢
       exact (StepsLe.tick (nodes_copied hK d hk m (v + 1) shapes count size h (by omega) (by omega) hs)).le (by omega)
