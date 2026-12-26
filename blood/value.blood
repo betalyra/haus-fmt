@@ -20,6 +20,7 @@ priv const FEW_FIELDS: u64 = 12
 priv const MAX_PROBES: u64 = 64
 priv const INDEX_BITS: u64 = 0xFFFFFFFFFF
 priv const HASH_BITS: u64 = 0xFFFFFF0000000000
+priv const HASH_FACTOR: u64 = 0x9E3779B97F4A7C15
 
 /// The keys of an open record. A few are compared one by one, more are found
 /// in a hash table, half full at most. Its hash has no secret seed, so keys can
@@ -42,9 +43,30 @@ priv enum KeyPlace {
     Crowded
 }
 
+/// A hash of all of `k`, eight bytes at a time. The last eight overlap.
+@overflow(wrap)
+priv fn key_hash(k: [u8]) -> u64 {
+    let n = k.len()
+    let h = n * HASH_FACTOR
+    if n < 8 {
+        for b in k {
+            h = (h ^ b.to_u64()) * HASH_FACTOR
+        }
+    } else {
+        let i: u64 = 0
+        while i + 8 < n {
+            h = (h ^ std.bytes.load_u64_le(k, i)) * HASH_FACTOR
+            h ^= h >> 32
+            i += 8
+        }
+        h = (h ^ std.bytes.load_u64_le(k, n - 8)) * HASH_FACTOR
+    }
+    h ^ (h >> 32)
+}
+
 /// Put the key `k` of the field after `before` into `slots`, if it is new.
 priv fn place_key(mut slots: Vec<u64>, before: [Field], k: str) -> KeyPlace {
-    let hash = std.hash.xxh64(k, 0)
+    let hash = key_hash(k)
     let entry = (hash & HASH_BITS) | (before.len() + 1)
     let mask = slots.len() - 1
     let at = hash & mask
@@ -65,7 +87,7 @@ priv fn place_key(mut slots: Vec<u64>, before: [Field], k: str) -> KeyPlace {
 /// A larger table with the keys of `before`, or `.None` if they collide.
 priv fn table_of_keys(before: [Field]) -> Option<Vec<u64>> {
     let size: u64 = 64
-    while size < 4 * before.len() {
+    while size < 8 * before.len() {
         size *= 2
     }
     let slots = Vec.filled<u64>(size, 0)

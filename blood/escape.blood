@@ -10,7 +10,18 @@ priv const WORD_LOW: [u8; 16] = [5, 7, 7, 7, 7, 7, 7, 7, 7, 7, 6, 2, 2, 2, 2, 10
 priv const WORD_HIGH: [u8; 16] = [0, 0, 0, 1, 2, 12, 2, 4, 0, 0, 0, 0, 0, 0, 0, 0]
 
 /// The first byte in `data[from..upto]` that isn't a word byte, or `upto`.
+@inline
 pub fn find_word_end(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
+    if upto - from >= 16 {
+        let v = std.simd.u8x16.load(data, from)
+        let lower = v | std.simd.u8x16.splat(0x20)
+        let letter = (lower >= std.simd.u8x16.splat('a')) & (lower <= std.simd.u8x16.splat('z'))
+        let digit = (v >= std.simd.u8x16.splat('0')) & (v <= std.simd.u8x16.splat('9'))
+        let ends = (letter | digit | (v == std.simd.u8x16.splat('_'))).bitmask() ^ 0xFFFF
+        if ends != 0 {
+            return from + ends.trailing_zeros().to_u64()
+        }
+    }
     std.bytes.find_stop_nibble_not(data, from, upto, WORD_LOW, WORD_HIGH)
 }
 
@@ -59,6 +70,26 @@ priv const STOP_HIGH: [u8; 16] = [1, 1, 2, 0, 0, 4, 0, 8, 0, 0, 0, 0, 16, 0, 16,
 /// The first byte in `data[from..upto]` for which `is_string_stop` holds, or `upto`.
 pub fn find_string_stop(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
     std.bytes.find_stop_nibble(data, from, upto, STOP_LOW, STOP_HIGH)
+}
+
+/// The first byte in `data[from..upto]` that is not ASCII or for which
+/// `is_string_stop` holds, or `upto`.
+@inline
+priv fn find_ascii_stop(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
+    let at = from
+    while upto - at >= 16 {
+        // As signed numbers, the bytes that aren't ASCII are below 0x20 too.
+        let v = std.simd.i8x16.load(data, at)
+        let stops = ((v < std.simd.i8x16.splat(0x20)) | (v == std.simd.i8x16.splat(0x22)) | (v == std.simd.i8x16.splat(0x5C)) | (v == std.simd.i8x16.splat(0x7F))).bitmask()
+        if stops != 0 {
+            return at + stops.trailing_zeros().to_u64()
+        }
+        at += 16
+    }
+    while at < upto && data[at] < 0x80 && !is_string_stop(data[at]) {
+        at += 1
+    }
+    at
 }
 
 priv fn hex_upper(v: u32) -> u8 {

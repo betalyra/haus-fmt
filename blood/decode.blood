@@ -88,26 +88,32 @@ priv fn value_own_chars(v: Value) -> u64 {
     }
 }
 
-priv fn allowed_steps(v: Value) -> u64 {
-    STEPS_ONCE + steps_of_parts(v)
-}
-
-priv fn steps_of_parts(v: Value) -> u64 {
+/// The steps the parts of `v` allow, and its nesting depth as `Value.depth` counts it.
+priv fn steps_and_depth(v: Value) -> (u64, u64) {
     let total = STEPS_PER_VALUE + STEPS_PER_CHAR * value_own_chars(v)
+    let deepest: u64 = 0
     match v {
         .Array(xs) | .Variant { tag: _, args: xs } => {
             for x in xs {
-                total += steps_of_parts(x)
+                let (steps, depth) = steps_and_depth(x)
+                total += steps
+                deepest = std.num.max(deepest, depth)
             }
         }
         .Record(fs) => {
             for f in fs {
-                total += STEPS_PER_CHAR * f.key.len() + steps_of_parts(f.value)
+                let (steps, depth) = steps_and_depth(f.value)
+                total += STEPS_PER_CHAR * f.key.len() + steps
+                deepest = std.num.max(deepest, depth)
             }
         }
-        .Number(_) | .String(_) | .Bytes(_) => ()
+        .Number(_) | .String(_) | .Bytes(_) => return (total, 0)
     }
-    total
+    let own_level: u64 = match v {
+        .Variant { tag: _, args } if args.is_empty() || (args.len() == 1 && args[0] is .Record(_)) => 0
+        _ => 1
+    }
+    (total, deepest + own_level)
 }
 
 priv fn value_kind_name(v: Value) -> str {
@@ -204,10 +210,13 @@ priv fn DecodeCtx.new(first: bool, hints_on: bool, check_rules: bool, cut: bool)
     }
 }
 
-/// Start the count of steps for the document or stream item `v`.
-priv fn DecodeCtx.begin(mut ctx: DecodeCtx, v: Value) {
+/// Start the count of steps for the document or stream item `v`. Returns its
+/// nesting depth.
+priv fn DecodeCtx.begin(mut ctx: DecodeCtx, v: Value) -> u64 {
+    let (steps, depth) = steps_and_depth(v)
     ctx.steps = 0
-    ctx.most = allowed_steps(v)
+    ctx.most = STEPS_ONCE + steps
+    depth
 }
 
 priv fn DecodeCtx.report_error(mut ctx: DecodeCtx, code: str, path: [PathStep], msg: str, detail: Option<str>) {
@@ -256,6 +265,34 @@ priv fn DecodeCtx.count_steps(mut ctx: DecodeCtx, path: [PathStep], n: u64) {
     }
 }
 
+/// Decode `v` as the named type `iid` and check its rule.
+priv fn decode_named(
+    mut ctx: DecodeCtx,
+    schema: CompiledSchema,
+    rules: Map<u64, CompiledRule>,
+    iid: u64,
+    v: Value,
+    mut path: Vec<PathStep>,
+) -> Option<Decoded> {
+    let last_iid = schema.insts[iid].last
+    let body_tid = schema.insts[last_iid].body
+    let .Some(dec) = decode_ty(mut ctx, schema, rules, body_tid, v, mut path) else {
+        return .None
+    }
+    if ctx.check_rules {
+        let def_idx = schema.insts[last_iid].def_idx
+        if rules.get_view(def_idx) is .Some(rule) {
+            let (failed, steps) = eval_rule(rule, dec)
+            ctx.count_steps(path.view_of(), steps)
+            if failed is .Some(msg) {
+                ctx.report_error("rule-rejected", path.view_of(), msg, .Some(schema.defs[def_idx].id.clone()))
+                return .None
+            }
+        }
+    }
+    .Some(move dec)
+}
+
 priv fn decode_ty(
     mut ctx: DecodeCtx,
     schema: CompiledSchema,
@@ -269,25 +306,7 @@ priv fn decode_ty(
     }
     let ty = schema.types[tid]
     match ty.shape {
-        .Named(iid) => {
-            let last_iid = schema.insts[iid].last
-            let body_tid = schema.insts[last_iid].body
-            let .Some(dec) = decode_ty(mut ctx, schema, rules, body_tid, v, mut path) else {
-                return .None
-            }
-            if ctx.check_rules {
-                let def_idx = schema.insts[last_iid].def_idx
-                if rules.get_view(def_idx) is .Some(rule) {
-                    let (failed, steps) = eval_rule(rule, dec)
-                    ctx.count_steps(path.view_of(), steps)
-                    if failed is .Some(msg) {
-                        ctx.report_error("rule-rejected", path.view_of(), msg, .Some(schema.defs[def_idx].id.clone()))
-                        return .None
-                    }
-                }
-            }
-            .Some(move dec)
-        }
+        .Named(iid) => decode_named(mut ctx, schema, rules, iid, v, mut path)
         .Secret(inner_tid) => {
             ctx.count_steps(path.view_of(), 1)
             let outer_hiding = ctx.hiding
@@ -644,22 +663,9 @@ pub fn decode_value_with(
             detail: .None
         }
     }
-    let tid = if def.is_stream {
-        schema.insts[iid].body
-    } else {
-        // Find the Named(iid) type (created in order) or resolve directly
-        let found_tid: u64 = 0
-        for i in 0..schema.types.len() {
-            if schema.types[i].shape is .Named(x) && x == iid {
-                found_tid = i
-                break
-            }
-        }
-        found_tid
-    }
     let ctx = DecodeCtx.new(true, false, check_rules, false)
-    ctx.begin(v)
-    if v.depth() > lim.max_depth {
+    let depth = ctx.begin(v)
+    if depth > lim.max_depth {
         fail DecodeError {
             code: "nesting-too-deep"
             path: "$"
@@ -668,7 +674,12 @@ pub fn decode_value_with(
         }
     }
     let path: Vec<PathStep> = []
-    match decode_ty(mut ctx, schema, rules, tid, v, mut path) {
+    let decoded = if def.is_stream {
+        decode_ty(mut ctx, schema, rules, schema.insts[iid].body, v, mut path)
+    } else {
+        decode_named(mut ctx, schema, rules, iid, v, mut path)
+    }
+    match decoded {
         .Some(d) => move d
         .None => {
             for iss in ctx.issues {
@@ -1043,9 +1054,9 @@ pub fn decode_stream_chunks(
             if ctx.stopped {
                 break
             }
-            ctx.begin(v)
+            let depth = ctx.begin(v)
             let path: Vec<PathStep> = [.Idx(item_idx)]
-            if v.depth() > lim.max_depth {
+            if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
             } else if decode_ty(mut ctx, schema, schema.rules, tid, v, mut path) is .Some(d) {
                 decoded_out.push(move d)
@@ -1064,9 +1075,9 @@ pub fn decode_stream_chunks(
             if ctx.stopped {
                 break
             }
-            ctx.begin(v)
+            let depth = ctx.begin(v)
             let path: Vec<PathStep> = [.Idx(item_idx)]
-            if v.depth() > lim.max_depth {
+            if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
             } else if decode_ty(mut ctx, schema, schema.rules, tid, v, mut path) is .Some(d) {
                 decoded_out.push(move d)
@@ -1115,9 +1126,9 @@ pub fn check_data_text(
             }
             let ctx = DecodeCtx.new(opts.first, opts.hints, true, opts.cut)
             let v = vals[0]
-            ctx.begin(v)
+            let depth = ctx.begin(v)
             let path: Vec<PathStep> = []
-            if v.depth() > lim.max_depth {
+            if depth > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
             } else {
                 let _ = decode_ty(mut ctx, schema, schema.rules, tid, v, mut path)

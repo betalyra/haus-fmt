@@ -175,7 +175,7 @@ priv fn sp_attribute(mut c: Cursor, data: [u8]) -> SchemaAttr fails { Error } {
         if cursor_eof(c) {
             fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
         }
-        let items = parse_entries(mut c, data, 1, ')', ol, oc)?
+        let items = parse_entries(mut c, data, 1, ')', ol, oc, .None)?
         SchemaAttr { name: move name, pos: ap, args: .Some(move items) }
     } else {
         SchemaAttr { name: move name, pos: ap, args: .None }
