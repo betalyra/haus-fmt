@@ -265,3 +265,7 @@ Data { schema: "type L a = Array a\ntype P a = { x: L { y: a }, z: a }\ntype Roo
 
 // ── a key in the path of an issue is a haus string in canonical form (spec §15): a line break is \n ──
 Data { schema: "type Root = Map Int", type: "Root", data: "{ \"a\\nb\": \"x\", \"a\\u{202E}b\": \"x\" }", issues: [Error("type-mismatch", "$[\"a\\nb\"]"), Error("type-mismatch", "$[\"a\\u{202E}b\"]")] },
+
+// ── an application inside a generic definition counts only through its instances: none here, 2^16 with a
+// `type Root = D16 Bool` (schema/invalid/schema-too-large-instances), which is over the budget (spec §14) ──
+Schema { schema: "type P a b = { x?: a, y?: b }\ntype D0 a = { v?: a }\ntype D1 a = { l?: D0 (P a Int), r?: D0 (P Int a) }\ntype D2 a = { l?: D1 (P a Int), r?: D1 (P Int a) }\ntype D3 a = { l?: D2 (P a Int), r?: D2 (P Int a) }\ntype D4 a = { l?: D3 (P a Int), r?: D3 (P Int a) }\ntype D5 a = { l?: D4 (P a Int), r?: D4 (P Int a) }\ntype D6 a = { l?: D5 (P a Int), r?: D5 (P Int a) }\ntype D7 a = { l?: D6 (P a Int), r?: D6 (P Int a) }\ntype D8 a = { l?: D7 (P a Int), r?: D7 (P Int a) }\ntype D9 a = { l?: D8 (P a Int), r?: D8 (P Int a) }\ntype D10 a = { l?: D9 (P a Int), r?: D9 (P Int a) }\ntype D11 a = { l?: D10 (P a Int), r?: D10 (P Int a) }\ntype D12 a = { l?: D11 (P a Int), r?: D11 (P Int a) }\ntype D13 a = { l?: D12 (P a Int), r?: D12 (P Int a) }\ntype D14 a = { l?: D13 (P a Int), r?: D13 (P Int a) }\ntype D15 a = { l?: D14 (P a Int), r?: D14 (P Int a) }\ntype D16 a = { l?: D15 (P a Int), r?: D15 (P Int a) }", warnings: [] },

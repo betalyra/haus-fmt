@@ -104,20 +104,20 @@ in a comment how they are built.
 | `limits-deep-text.batch` | 13 | 0 / 13 | 0 | text 2000 levels deep, an error where the nesting passes 128, and chains of 20,000 terms (§7.6, §8.1) |
 | `limits-captures.batch` | 41 | 17 / 24 | 6 | 32 and 33 captures (§7.4): they load; 56 to 200 captures, whose late ones alone tell two readings apart (§5.5) |
 | `limits-integer-captures.batch` | 10 | 3 / 7 | 12 | 18 digits of an integer capture (§5.4) |
-| `limits-counts.batch` | 11 | 8 / 3 | 7 | counts of 255 and 256, reversed counts, a count beyond 64 bits (§5.1) |
+| `limits-counts.batch` | 12 | 8 / 4 | 7 | counts of 255 and 256, reversed counts, a count and a load cost beyond 64 bits (§5.1, §7.1) |
 | `limits-examples.batch` | 10 | 10 / 0 | 5 | 64 and 65 examples of each kind (§4.4): they load |
 | `limits-numbers.batch` | 12 | 2 / 10 | 4 | numbers of at most 1000 characters, `_` counted (§3.2): in a set, a range, a count, a capture's range; read with the syntax (`number-too-long`) |
 | `texts.batch` | 22 | 4 / 18 | 5 | `by` and `otherwise` texts (§4.1): no control, bidirectional control, U+2028 or U+2029 after escapes; at most 512 characters |
-| `syntax.batch` | 74 | 22 / 52 | 33 | words, names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
-| `meaning.batch` | 119 | 42 / 77 | 104 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
+| `syntax.batch` | 108 | 26 / 82 | 41 | words (each of them), names, blanks, numbers, the end of a pattern, examples and their comma lists, shapes (§3) |
+| `meaning.batch` | 163 | 52 / 111 | 147 | operators and kinds, 64-bit intervals, captures, functions, ambiguity, binders, places (§4-§6) |
 | `tag-clauses.batch` | 15 | 9 / 6 | 33 | tag clauses and `@TYPE` lines (§4.3) |
 | `error-order.batch` | 38 | 0 / 38 | 0 | the order of load errors (§8) |
 | `messages.batch` | 29 | 29 / 0 | 55 | fixed messages, `otherwise`, length first, the order of checks (§9.2, §9.3) |
 | `batch-format.batch` | 11 | 5 / 6 | 25 | case lines, hex, unknown types, UTF-8, imports (Appendix A) |
-| `values.batch` | 20 | 20 / 0 | 208 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
+| `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
-| **Total** | **767** | **381 / 386** | **1540** (478 `=`) | |
+| **Total** | **847** | **396 / 451** | **1594** (496 `=`) | |
 
 ## Where the expected output comes from
 

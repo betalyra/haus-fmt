@@ -253,7 +253,8 @@ haus, with JSON text in strings:
   (`Ok { json, output }` with `output` an array of the values read,
   `Err { json, code, path? }`). The place of an error in a line starts with
   the line's index: `$[1]._value._num`. `maxTextLength`, where given, is the
-  reader's text limit for each line (spec §16, "Streams").
+  reader's text limit for each line (spec §16, "Streams"). The last cases have
+  a mistake in each of two lines: the first line's is reported.
 
 An `Err` case may have `hides`, as in the schema suite.
 
@@ -345,19 +346,19 @@ NOT read `node_modules`, which the cases check.
   No case has it yet: Cargo passes packages through build-script metadata,
   which a file tree can't express, and `haus-build` runs the core cases.
 
-There are 105 cases, all `"core"`; 5 of them have `os: "unix"`, and 2
+There are 107 cases, all `"core"`; 5 of them have `os: "unix"`, and 2
 `unmodelled` (below).
 
 **The 1.0 core and the package layer.** The specification freezes its core
 at 1.0, and the package layer has a version of its own (spec §10,
 [`../spec/packages.md`](../spec/packages.md)). The cases are told apart by
-their `mode`, without a field of their own: the 48 cases with
+their `mode`, without a field of their own: the 49 cases with
 `mode: Explicit {}` (all `"core"`) give the build no package, so they test
 only what the core defines (relative imports, the root, the files a build
 reads, the import rules, ids, a package's `schema.haus` as the entry file);
-the other 57 give it packages and test the package
+the other 58 give it packages and test the package
 layer as well. A binding that implements the core but finds no packages runs
-the 48 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
+the 49 and says so: "haus 1.0" for those, "packages 0.x" when it passes the
 others too. (The `ecosystem` `"core"` is another thing: every implementation
 runs those cases.)
 

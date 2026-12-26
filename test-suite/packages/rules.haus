@@ -314,3 +314,29 @@ Case {
   mode: Explicit { packages: ["vendor/codes"] },
   expect: Ok { packages: ["@acme/codes@1.0.0"] },
 },
+
+// ── nested binders and the standard modules (rules.md §4.2) ─────────────────
+
+Case {
+  name: "nested-binder-into-std-uuid",
+  about: "std/uuid's Uuid is defined as closed < Uuid String >, so a rule may bind the text inside it",
+  files: [
+    File("app/app.schema.haus", "import std/uuid (Uuid)\ntype Root = closed < Root Uuid >\n  by \"no nil UUID\"\n  where Root(Uuid(s)): s != \"00000000-0000-0000-0000-000000000000\"\n  ok  Root(Uuid(\"0190c7a8-5b6e-7d3f-9a41-6c2e8f1b0d57\"))\n  bad Root(Uuid(\"00000000-0000-0000-0000-000000000000\"))"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Ok { packages: [] },
+},
+
+Case {
+  name: "nested-binder-into-std-time",
+  about: "the types of std/time have no variant definition of their own: a nested binder into Date is rule-invalid",
+  files: [
+    File("app/app.schema.haus", "import std/time (Date)\ntype Root = closed < Root Date >\n  by \"no first of January\"\n  where Root(Date(s)): s != \"2026-01-01\"\n  ok  Root(Date(\"2026-01-02\"))\n  bad Root(Date(\"2026-01-01\"))"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Err { code: "rule-invalid" },
+},
