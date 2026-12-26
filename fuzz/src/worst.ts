@@ -51,7 +51,10 @@ const all = (p: string) => p.length
 
 const DATA: Readonly<Record<string, Data>> = {
   ints: { about: "numbers of one digit", schema: "type Root = Array Int\n", piece: () => "1", values: 1, counted: all },
-  any: { about: "the same without a type", schema: "type Root = Array Any\n", piece: () => "1", values: 1, counted: all },
+  exponents: { about: "decimals with a large exponent", schema: "type Root = Array Decimal\n", piece: () => "1e-400", values: 1, counted: all },
+  maybes: { about: "None", schema: "type Root = Array (Maybe Int)\n", piece: () => "None", values: 1, counted: all },
+  absent: { about: "records without any of their 1000 optional fields", schema: `type Root = Array { ${rep(1000, (i) => `f${i}?: Int`, ", ")} }\n`, piece: () => "{}", values: 1, counted: () => 0 },
+  any: { about: "numbers of one digit, without a type", schema: "type Root = Array Any\n", piece: () => "1", values: 1, counted: all },
   arrays: { about: "empty arrays", schema: "type Root = Array (Array Int)\n", piece: () => "[]", values: 1, counted: () => 0 },
   records: { about: "records of one field", schema: "type Root = Array { a: Int }\n", piece: () => "{a:1}", values: 2, counted: () => 2 },
   variants: { about: "tags without payload", schema: "type Root = Array < A | B >\n", piece: () => "A", values: 1, counted: all },
