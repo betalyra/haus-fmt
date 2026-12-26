@@ -144,27 +144,22 @@ pub(crate) enum Hidden {
 }
 
 /// `value` with its secrets hidden.
-pub(crate) fn hide(value: Value, hidden: Option<Hidden>) -> Decoded {
+pub(crate) fn hide(value: &Value, hidden: Option<Hidden>) -> Decoded {
     let inside = match hidden {
-        None => return Decoded::Value(value),
-        Some(Hidden::Here) => return Decoded::Secret(Secret::new(value)),
+        None => return Decoded::Value(value.clone()),
+        Some(Hidden::Here) => return Decoded::Secret(Secret::new(value.clone())),
         Some(Hidden::In(parts)) => parts,
     };
     let mut inside = inside.into_iter().peekable();
-    let mut part = |i: usize, x: Value| hide(x, inside.next_if(|(at, _)| *at == i).map(|(_, hidden)| hidden));
-    let mut value = value;
-    match &mut value {
-        Value::Array(items) => {
-            Decoded::Array(std::mem::take(items).into_vec().into_iter().enumerate().map(|(i, x)| part(i, x)).collect())
-        }
-        Value::Record(r) => {
-            let fields = std::mem::take(r).into_fields().into_iter().enumerate();
-            Decoded::Record(fields.map(|(i, (k, x))| (k, part(i, x))).collect())
+    let mut part = |i: usize, x: &Value| hide(x, inside.next_if(|(at, _)| *at == i).map(|(_, hidden)| hidden));
+    match value {
+        Value::Array(items) => Decoded::Array(items.iter().enumerate().map(|(i, x)| part(i, x)).collect()),
+        Value::Record(fields) => {
+            Decoded::Record(fields.iter().enumerate().map(|(i, (k, x))| (k.clone(), part(i, x))).collect())
         }
         Value::Variant { tag, args } => {
-            let args = std::mem::take(args).into_vec().into_iter().enumerate().map(|(i, x)| part(i, x)).collect();
-            Decoded::Variant { tag: tag.clone(), args }
+            Decoded::Variant { tag: tag.clone(), args: args.iter().enumerate().map(|(i, x)| part(i, x)).collect() }
         }
-        _ => Decoded::Value(value),
+        _ => Decoded::Value(value.clone()),
     }
 }

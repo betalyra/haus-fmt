@@ -6,10 +6,10 @@
 //! and order, without any error: their signatures have none.
 //!
 //! What the suite lists and Rust can't express: a string or key with an
-//! unpaired surrogate (`cannot-encode`; a Rust `str` is UTF-8), a value
-//! whose parts share each other (a [`Value`] owns its parts, and its length
-//! is checked all the same: text_limit.rs) and a value changed after it was built
-//! (`value-changed`; parts are reached by shared reference only).
+//! unpaired surrogate (`cannot-encode`; a Rust `str` is UTF-8) and a value
+//! changed after it was built (`value-changed`; parts are reached by shared
+//! reference only). A value that holds copies of another shares their parts:
+//! its length bounds it (text_limit.rs).
 
 use haus::{ErrorCode, Limits, List, Number, Record, Tag, Value, canonical};
 use std::collections::BTreeMap;
@@ -234,6 +234,133 @@ fn the_deepest_values_drop_clone_compare_print_and_write_in_a_small_thread() {
         assert!(haus::to_haus_json(&a).len() > haus::MAX_SUPPORTED_DEPTH);
         drop((a, b, copy));
     });
+}
+
+/// The copies of a value share its parts: whatever is made of a copy, at any
+/// depth, the value it was copied from stays as it was.
+#[test]
+fn changing_a_copy_never_changes_the_original() {
+    let text = r#"{ a: { b: [{ c: 1 }, Some { d: [2, "x"] }] }, e: Tag(3, { f: 4 }) }"#;
+    let parsed = haus::parse_one(text).unwrap();
+    let inserted = Value::from(parsed.as_record().unwrap().iter().fold(Record::new(), |mut r, (k, v)| {
+        r.insert(k.as_str(), v.clone()).unwrap();
+        r
+    }));
+    // Not turned into a value by `from`: the record still grows.
+    let growing = Value::Record(inserted.as_record().unwrap().iter().fold(Record::new(), |mut r, (k, v)| {
+        r.insert(k.as_str(), v.clone()).unwrap();
+        r
+    }));
+
+    /// Each container of `v`, innermost first, taken apart, and put together with one part more.
+    fn grown(v: Value) -> Value {
+        let more = |items: List| {
+            let items = items.into_iter().map(grown).chain([Value::from(9)]);
+            items.collect::<Vec<_>>()
+        };
+        let mut v = v;
+        match &mut v {
+            Value::Array(items) => Value::array(more(std::mem::take(items))).unwrap(),
+            Value::Variant { tag, args } => Value::variant(tag, more(std::mem::take(args))).unwrap(),
+            Value::Record(r) => {
+                // Also added to in place, while the copies share the fields.
+                r.insert("in_place", 9).unwrap();
+                let fields = std::mem::take(r).into_fields().into_iter().map(|(k, x)| (k, grown(x)));
+                Value::record(fields.chain([("more".to_owned(), Value::from(9))])).unwrap()
+            }
+            _ => v.clone(),
+        }
+    }
+
+    for original in [parsed.clone(), inserted, growing] {
+        let (canonical, length, depth) = (canonical(&original), original.length(), original.depth());
+        let copies = [original.clone(), original.clone()];
+        let changed = grown(original.clone());
+        assert_eq!(
+            haus::ser::write_minimised(&changed),
+            r#"{a:{b:[{c:1,in_place:9,more:9},Some({d:[2,"x",9],in_place:9,more:9},9),9],in_place:9,more:9},"#
+                .to_owned()
+                + r#"e:Tag(3,{f:4,in_place:9,more:9},9),in_place:9,more:9}"#
+        );
+        for v in [&original, &copies[0], &copies[1], &parsed] {
+            assert_eq!(haus::canonical(v), canonical);
+            assert_eq!((v.length(), v.depth()), (length, depth));
+            assert!(*v == parsed);
+        }
+        // The last copy keeps the parts when the others are gone, and gives them away whole.
+        let [last, other] = copies;
+        drop((original, other, changed));
+        assert!(last == parsed);
+        let mut last = last;
+        let Value::Record(r) = &mut last else { unreachable!() };
+        assert!(Record::from_fields(std::mem::take(r).into_fields()).unwrap() == *parsed.as_record().unwrap());
+    }
+}
+
+/// An insert that fails leaves a record as it was, and its copies.
+#[test]
+fn a_failed_insert_changes_no_copy() {
+    let r = Record::from_fields([("a", Value::from(1))]).unwrap();
+    let mut copy = r.clone();
+    assert_eq!(copy.insert("a", 2).unwrap_err().code, ErrorCode::DuplicateKey);
+    assert!(copy == r);
+    copy.insert("b", 2).unwrap();
+    assert_eq!((r.len(), copy.len()), (1, 2));
+    assert_eq!((r.depth(), copy.depth()), (1, 1));
+}
+
+/// Dropping deep values whose parts other values share takes a small stack
+/// too: copies of the whole, of each level, and in threads that drop the
+/// last copies at the same time.
+#[test]
+fn deep_shared_values_drop_in_a_small_thread() {
+    let wrap = |v: Value, i: usize| match i % 3 {
+        0 => Value::array(vec![v]).unwrap(),
+        1 => Value::variant("A", vec![v]).unwrap(),
+        _ => Value::record([("a", v)]).unwrap(),
+    };
+    let levels = move || {
+        let mut levels = vec![Value::from(1)];
+        for i in 0..haus::MAX_SUPPORTED_DEPTH {
+            levels.push(wrap(levels[i].clone(), i));
+        }
+        levels
+    };
+    in_512_kib_thread(move || {
+        // Every level is shared by the one around it and the list: dropped from the outside in, and the other way.
+        let outermost_first: Vec<Value> = levels().into_iter().rev().collect();
+        drop(outermost_first);
+        drop(levels());
+        // Only the outermost is left, which holds the others alone.
+        let deepest = levels().pop().unwrap();
+        let copy = deepest.clone();
+        drop(deepest);
+        assert_eq!(copy.depth(), haus::MAX_SUPPORTED_DEPTH);
+        // Records that still grow are copied, not shared, at every level.
+        let growing = (0..haus::MAX_SUPPORTED_DEPTH).fold(Value::from(1), |v, _| {
+            let mut r = Record::new();
+            r.insert("a", v).unwrap();
+            Value::Record(r)
+        });
+        let copy = growing.clone();
+        assert!(copy == growing);
+        drop(growing);
+        assert_eq!(copy.depth(), haus::MAX_SUPPORTED_DEPTH);
+    });
+    for _ in 0..200 {
+        let (a, start) = (levels().pop().unwrap(), std::sync::Arc::new(std::sync::Barrier::new(2)));
+        let threads = [a.clone(), a].map(|v| {
+            let start = start.clone();
+            std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(move || {
+                    start.wait();
+                    drop(v);
+                })
+                .unwrap()
+        });
+        threads.into_iter().for_each(|t| t.join().unwrap());
+    }
 }
 
 #[test]

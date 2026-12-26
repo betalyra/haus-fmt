@@ -3,7 +3,7 @@
 
 use crate::de::{AnyTag, Bytes, Decimal, Int, Unknown};
 use crate::scan::{Special, is_ident, next_special, quoted_length};
-use crate::value::{self, args_depth, hex_length, key_length};
+use crate::value::{self, args_depth, hex_length, key_length, try_parts};
 use crate::{
     ByteString, Codec, EncodeError, ErrorCode as Code, Limits, List, Number, Record, Ruled, Secret, Segment, Tag, Text,
     Value,
@@ -359,13 +359,11 @@ pub fn tagged<const N: usize>(tag: &str, e: Encoder, values: impl FnOnce(Encoder
     }
     let tag = e.tag_name(tag)?;
     let inner = if N == 1 { e.payload()? } else { e.nested()? };
-    let args = values(inner)
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| v.map_err(|e| e.within(Segment::Index(i)).within(Segment::Tag(tag.to_string()))))
-        .collect::<Result<Vec<_>, _>>()?;
+    let args = try_parts(values(inner).into_iter().enumerate(), |(i, v)| {
+        v.map_err(|e| e.within(Segment::Index(i)).within(Segment::Tag(tag.to_string())))
+    })?;
     // `Tag { … }` is written without parentheses.
-    if !matches!(args.as_slice(), [Value::Record(_)]) {
+    if !matches!(*args, [Value::Record(_)]) {
         e.brackets(N)?;
     }
     Ok(Value::Variant { tag, args: List::from_checked(args) })
@@ -380,7 +378,7 @@ pub fn tagged_record<'k, const N: usize>(
 ) -> R {
     let tag = e.tag_name(tag)?;
     let payload = record(e, fields).map_err(|e| e.within(Segment::Tag(tag.to_string())))?;
-    Ok(Value::Variant { tag, args: List::from_checked(vec![payload]) })
+    Ok(Value::Variant { tag, args: List::from_checked([payload]) })
 }
 
 /// A record from fields in order, leaving out missing optional ones. Fails
@@ -400,11 +398,7 @@ pub fn record<'k, const N: usize>(e: Encoder, fields: impl FnOnce(Encoder) -> [(
 pub fn array<T>(items: &[T], e: Encoder, f: impl Fn(&T, Encoder) -> R) -> R {
     let inner = e.nested()?;
     e.brackets(items.len())?;
-    items
-        .iter()
-        .enumerate()
-        .map(|(i, x)| f(x, inner).map_err(|e| e.within(Segment::Index(i))))
-        .collect::<Result<_, _>>()
+    try_parts(items.iter().enumerate(), |(i, x)| f(x, inner).map_err(|e| e.within(Segment::Index(i))))
         .map(|items| Value::Array(List::from_checked(items)))
 }
 
@@ -428,7 +422,7 @@ pub fn map<T>(m: &BTreeMap<String, T>, e: Encoder, f: impl Fn(&T, Encoder) -> R)
             e.count(key_length(k) + 1)?;
             Ok((k.clone(), f(v, inner).map_err(|e| e.within(Segment::Field(k.clone())))?))
         })
-        .collect::<Result<_, _>>()
+        .collect::<Result<Vec<_>, _>>()
         .map(|fields| Value::Record(Record::from_unique(fields)))
 }
 
@@ -760,7 +754,7 @@ impl<O: Out> Writer<'_, O> {
                 match args.as_slice() {
                     [] => Ok(()),
                     [Value::Record(r)] => {
-                        self.out.text(self.gap(" ", ""))?;
+                        self.gap(" ", "")?;
                         self.record(r.as_slice())
                     }
                     _ => self.list('(', args, ')'),
@@ -784,7 +778,7 @@ impl<O: Out> Writer<'_, O> {
         self.out.char(open)?;
         for (i, x) in items.iter().enumerate() {
             if i > 0 {
-                self.out.text(self.gap(", ", ","))?;
+                self.gap(", ", ",")?;
             }
             self.value(x)?;
         }
@@ -795,21 +789,23 @@ impl<O: Out> Writer<'_, O> {
         if fields.is_empty() {
             return self.out.text("{}");
         }
-        self.out.text(self.gap("{ ", "{"))?;
+        self.gap("{ ", "{")?;
         for (i, (k, v)) in fields.iter().enumerate() {
             if i > 0 {
-                self.out.text(self.gap(", ", ","))?;
+                self.gap(", ", ",")?;
             }
             key(k, self.out)?;
-            self.out.text(self.gap(": ", ":"))?;
+            self.gap(": ", ":")?;
             self.value(v)?;
         }
-        self.out.text(self.gap(" }", "}"))
+        self.gap(" }", "}")
     }
 
-    /// `spaced` as written in compact, or `minimised`, the same without its spaces.
-    fn gap(&self, spaced: &'static str, minimised: &'static str) -> &'static str {
-        if self.spaced { spaced } else { minimised }
+    /// Writes `spaced` in compact, or `minimised`, the same without its
+    /// spaces. Inlined, so that writing texts this short takes no call.
+    #[inline(always)]
+    fn gap(&mut self, spaced: &'static str, minimised: &'static str) -> Result<(), O::Error> {
+        if self.spaced { self.out.text(spaced) } else { self.out.text(minimised) }
     }
 }
 

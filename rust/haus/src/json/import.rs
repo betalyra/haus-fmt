@@ -3,6 +3,7 @@
 //! and `{"_haus": 1, "_value": 2}` are records.
 
 use super::{Json, decode_supported, open};
+use crate::value::try_parts;
 use crate::{DecodeError, Limits, List, Number, Record, Tag, Text, Value};
 
 type R = Result<Value, DecodeError>;
@@ -40,14 +41,15 @@ impl Import<'_> {
 
     fn items(&self, items: &[Json], depth: usize) -> R {
         let depth = open(self.limits, depth)?;
-        let values = items.iter().enumerate().map(|(i, x)| self.value(x, depth).map_err(|e| e.index(i)));
-        values.collect::<Result<_, _>>().map(|items| Value::Array(List::from_checked(items)))
+        try_parts(items.iter().enumerate(), |(i, x)| self.value(x, depth).map_err(|e| e.index(i)))
+            .map(|items| Value::Array(List::from_checked(items)))
     }
 
     fn members(&self, members: &[(String, Json)], depth: usize) -> R {
         let depth = open(self.limits, depth)?;
-        let fields = members.iter().map(|(k, v)| Ok((k.clone(), self.value(v, depth).map_err(|e| e.field(k))?)));
-        let fields = fields.collect::<Result<Vec<_>, DecodeError>>()?;
+        let fields = try_parts(members, |(k, v)| {
+            self.value(v, depth).map(|v| (k.clone(), v)).map_err(|e: DecodeError| e.field(k))
+        })?;
         // The reader takes no member twice; a Json built in code may have one twice.
         // The depth was checked above.
         Ok(Value::Record(Record::distinct(fields)?))

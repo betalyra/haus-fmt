@@ -301,7 +301,7 @@ impl Schema {
         let mut w = Walker::new(self, ty, *limits, mode, None);
         w.start(value).map_err(Issue::error)?;
         match w.value(value, ty, None) {
-            Some(out) if w.issues.is_empty() => Ok(hide(out.value, out.hidden)),
+            Some(out) if w.issues.is_empty() => Ok(hide(out.changed.as_ref().unwrap_or(value), out.hidden)),
             _ => {
                 let first = w.issues.into_iter().next();
                 let first = first.unwrap_or_else(|| Issue::error((Code::TypeMismatch, "not a valid value".into())));
@@ -824,44 +824,65 @@ struct Walker<'s, 'v> {
 /// In [`Walker::places`]: a field the record type doesn't list.
 const NOT_LISTED: u32 = u32::MAX;
 
-/// What the walk gives for a value: the value decoded, when it is built, and
-/// when decoding where its secrets are.
+/// What the walk gives for a value: the value decoded, and when decoding
+/// where its secrets are.
 struct Out {
-    value: Value,
+    /// None if decoding gives the value as it is, which most values are, or
+    /// when the walk only checks: a value is built only where it changes.
+    changed: Option<Value>,
     hidden: Option<Hidden>,
 }
 
 impl Out {
-    /// Nothing: what the walk gives for a value when it only checks.
-    fn nothing() -> Out {
-        Out::plain(Value::Array(haus::List::empty()))
-    }
+    /// The value as it is.
+    const SAME: Out = Out { changed: None, hidden: None };
 
-    fn plain(value: Value) -> Out {
-        Out { value, hidden: None }
+    fn changed(value: Value) -> Out {
+        Out { changed: Some(value), hidden: None }
     }
 }
 
-/// The parts of a value being built, and which of them have a secret.
-struct Parts<T> {
-    parts: Vec<T>,
+/// The parts of a container as decoding gives them, and which of them have a
+/// secret: those `given`, copied when the first one changes.
+struct Parts<'v, T> {
+    given: &'v [T],
+    /// How many of `given` were taken, when none has changed.
+    same: usize,
+    changed: Option<Vec<T>>,
     hidden: Vec<(usize, Hidden)>,
 }
 
-impl<T> Parts<T> {
-    fn new(count: usize) -> Parts<T> {
-        Parts { parts: Vec::with_capacity(count), hidden: vec![] }
+impl<'v, T: Clone> Parts<'v, T> {
+    fn of(given: &'v [T]) -> Parts<'v, T> {
+        Parts { given, same: 0, changed: None, hidden: vec![] }
     }
 
-    fn push(&mut self, part: T, hidden: Option<Hidden>) {
-        self.hidden.extend(hidden.map(|h| (self.parts.len(), h)));
-        self.parts.push(part);
+    /// The parts so far, as a list of their own.
+    #[inline(never)]
+    fn copied(&mut self) -> &mut Vec<T> {
+        self.changed.get_or_insert_with(|| {
+            let mut parts = Vec::with_capacity(self.given.len());
+            parts.extend_from_slice(&self.given[..self.same]);
+            parts
+        })
     }
 
-    /// The value that `make` makes of the parts.
+    /// The next part, `given`: as it is, or what `changed` makes of the value it has become.
+    fn push(&mut self, given: &T, x: Out, changed: impl FnOnce(Value) -> T) {
+        if let Some(hidden) = x.hidden {
+            self.hidden.push((self.changed.as_ref().map_or(self.same, Vec::len), hidden));
+        }
+        match (x.changed, &mut self.changed) {
+            (None, None) => self.same += 1,
+            (None, Some(parts)) => parts.push(given.clone()),
+            (Some(value), _) => self.copied().push(changed(value)),
+        }
+    }
+
+    /// The value that `make` makes of the parts, if any changed.
     fn out(self, make: impl FnOnce(Vec<T>) -> Value) -> Out {
         let hidden = (!self.hidden.is_empty()).then_some(Hidden::In(self.hidden));
-        Out { value: make(self.parts), hidden }
+        Out { changed: self.changed.map(make), hidden }
     }
 }
 
@@ -876,6 +897,11 @@ fn array(items: Vec<Value>) -> Value {
 /// The variant `tag` with `args`, parts of a value decoded.
 fn variant(tag: &Tag, args: Vec<Value>) -> Value {
     Value::Variant { tag: tag.clone(), args: haus::List::of_decoded(args) }
+}
+
+/// The variant `tag` whose one argument decodes to `x`.
+fn tagged(tag: &Tag, x: Out) -> Out {
+    Out { changed: x.changed.map(|x| variant(tag, vec![x])), hidden: x.hidden.map(|h| Hidden::In(vec![(0, h)])) }
 }
 
 /// A record of fields taken from a record read, whose keys are unique.
@@ -1084,14 +1110,17 @@ impl<'s, 'v> Walker<'s, 'v> {
         out
     }
 
-    /// What the decoded value keeps of `v`: all of it when it is built.
-    fn keep(&self, v: &Value) -> Out {
-        self.out(|| v.clone())
+    /// The value made by `f`, which decoding gives in place of the one walked, when it is built.
+    fn changed(&self, f: impl FnOnce() -> Value) -> Out {
+        if self.building() { Out::changed(f()) } else { Out::SAME }
     }
 
-    /// The decoded value made by `f`, when it is built.
-    fn out(&self, f: impl FnOnce() -> Value) -> Out {
-        if self.building() { Out::plain(f()) } else { Out::nothing() }
+    /// The number `text` as decoding gives it: `whole`, what [`whole`] gave for it.
+    fn integer(&self, text: &Number, whole: &str) -> Out {
+        match whole.len() == text.len() {
+            true => Out::SAME,
+            false => self.changed(|| 0.into()),
+        }
     }
 
     // The walk recurses through `value`, `shape`, `child` and the containers'
@@ -1145,14 +1174,21 @@ impl<'s, 'v> Walker<'s, 'v> {
         self.in_rules += 1;
         let out = self.shape(v, body, ty, loc);
         self.in_rules -= 1;
-        self.checked(out?, rule, id, ty, loc)
+        self.checked(v, out?, (rule, id), ty, loc)
     }
 
     /// The value decoded, if the rule of its type accepts it.
     #[inline(never)]
-    fn checked(&mut self, out: Out, rule: &TypeRule, id: InstanceId, ty: TypeId, loc: Loc) -> Option<Out> {
+    fn checked(
+        &mut self,
+        v: &Value,
+        out: Out,
+        (rule, id): (&TypeRule, InstanceId),
+        ty: TypeId,
+        loc: Loc,
+    ) -> Option<Out> {
         let mut steps = 0;
-        let checked = rule.program.check(rule.index, &out.value, &mut steps);
+        let checked = rule.program.check(rule.index, out.changed.as_ref().unwrap_or(v), &mut steps);
         self.step(steps)?;
         if let Err(reason) = checked {
             let rejected = More::Rule { type_id: self.schema.instance(id).id.clone() };
@@ -1171,8 +1207,7 @@ impl<'s, 'v> Walker<'s, 'v> {
             (Type::Builtin(b), _) => self.builtin(v, *b, ty, loc),
             (Type::Time(name), _) => self.time(v, name, ty, loc),
             (Type::Array(item), Value::Array(items)) => {
-                let parts = self.items(items.iter().zip(iter::repeat(*item)), loc)?;
-                Some(self.made(parts, array))
+                self.items(items, iter::repeat(*item), loc).map(|parts| parts.out(array))
             }
             (Type::Map(value), Value::Record(fields)) => self.entries(fields.as_slice(), *value, loc),
             (Type::Maybe(item), _) => self.maybe(v, *item, ty, loc),
@@ -1182,31 +1217,24 @@ impl<'s, 'v> Walker<'s, 'v> {
                 None => self.unlisted_tag(v, tag, var, ty, loc),
             },
             // No value is checked with the template of a generic type.
-            (Type::Param(_) | Type::Applied(..), _) => Some(self.keep(v)),
+            (Type::Param(_) | Type::Applied(..), _) => Some(Out::SAME),
             (Type::Ref(_) | Type::Secret(_), _) => unreachable!("neither a name nor a secret"),
             _ => self.mismatch(v, ty, loc),
         }
-    }
-
-    /// The value made of `parts` by `make`, when it is built.
-    fn made<T>(&self, parts: Parts<T>, make: impl FnOnce(Vec<T>) -> Value) -> Out {
-        if self.building() { parts.out(make) } else { Out::nothing() }
     }
 
     /// The parts of an array or a positional payload, each with its type, at
     /// the indices 0, 1, …: each one is walked, also after a problem in one
     /// before it, and None if any had a problem.
     #[inline(never)]
-    fn items(&mut self, parts: impl Iterator<Item = (&'v Value, TypeId)>, loc: Loc) -> Option<Parts<Value>> {
-        let count = if self.building() { parts.size_hint().0 } else { 0 };
-        let (mut out, mut ok) = (Parts::new(count), true);
-        for (i, (x, t)) in parts.enumerate() {
+    fn items(&mut self, items: &'v [Value], types: impl Iterator<Item = TypeId>, loc: Loc) -> Option<Parts<'v, Value>> {
+        let (mut out, mut ok) = (Parts::of(items), true);
+        for (i, (x, t)) in items.iter().zip(types).enumerate() {
             if self.stopped() {
                 return None;
             }
             match self.child(Step::Index(i), |w| w.value(x, t, item_of(loc, i))) {
-                Some(x) if self.building() => out.push(x.value, x.hidden),
-                Some(_) => {}
+                Some(decoded) => out.push(x, decoded, |x| x),
                 None => ok = false,
             }
         }
@@ -1216,30 +1244,28 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// A map's entries, each value with the type `value`, walked as [`Walker::items`] walks parts.
     #[inline(never)]
     fn entries(&mut self, fields: &'v [(String, Value)], value: TypeId, loc: Loc) -> Option<Out> {
-        let count = if self.building() { fields.len() } else { 0 };
-        let (mut out, mut ok) = (Parts::new(count), true);
-        for (i, (k, x)) in fields.iter().enumerate() {
+        let (mut out, mut ok) = (Parts::of(fields), true);
+        for (i, field) in fields.iter().enumerate() {
             if self.stopped() {
                 return None;
             }
+            let (k, x) = field;
             let at = field_of(loc, i).map(|(_, n)| n);
             match self.child(Step::field(k), |w| w.value(x, value, at)) {
-                Some(x) if self.building() => out.push((k.clone(), x.value), x.hidden),
-                Some(_) => {}
+                Some(decoded) => out.push(field, decoded, |x| (k.clone(), x)),
                 None => ok = false,
             }
         }
-        ok.then(|| self.made(out, record))
+        ok.then(|| out.out(record))
     }
 
     /// `v` with the type `ty`, `Maybe item`.
     #[inline(never)]
     fn maybe(&mut self, v: &'v Value, item: TypeId, ty: TypeId, loc: Loc) -> Option<Out> {
         match v {
-            Value::Variant { tag, args } if tag == "None" && args.is_empty() => Some(self.keep(v)),
+            Value::Variant { tag, args } if tag == "None" && args.is_empty() => Some(Out::SAME),
             Value::Variant { tag, args } if tag == "Some" && args.len() == 1 => {
-                let parts = self.items(iter::once((&args[0], item)), loc)?;
-                Some(self.made(parts, |xs| variant(tag, xs)))
+                self.items(args, iter::once(item), loc).map(|parts| parts.out(|xs| variant(tag, xs)))
             }
             _ => self.not_maybe(v, item, ty, loc),
         }
@@ -1310,7 +1336,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     #[inline(never)]
     fn written(&mut self, v: &Value, b: Builtin, ty: TypeId, loc: Loc) -> Option<Out> {
         let out = self.builtin(v, b, ty, loc)?;
-        if let Value::Number(n) = &out.value
+        if let Value::Number(n) = out.changed.as_ref().unwrap_or(v)
             && let Err(e) = Encoder::new(&self.limits).number(n)
         {
             return self.encode_error(e, loc);
@@ -1323,14 +1349,14 @@ impl<'s, 'v> Walker<'s, 'v> {
         let name = b.name();
         match (b, v) {
             (Builtin::Any, _) => self.raw(v, loc),
-            (Builtin::String, Value::String(_)) | (Builtin::Bytes, Value::Bytes(_)) => Some(self.keep(v)),
+            (Builtin::String, Value::String(_)) | (Builtin::Bytes, Value::Bytes(_)) => Some(Out::SAME),
             (Builtin::Bool, Value::Variant { tag, args }) if args.is_empty() && (tag == "True" || tag == "False") => {
-                Some(self.keep(v))
+                Some(Out::SAME)
             }
             (Builtin::Float32 | Builtin::Float64, Value::Variant { tag, args })
                 if args.is_empty() && matches!(tag.as_str(), "NaN" | "Infinity" | "NegInfinity") =>
             {
-                Some(self.keep(v))
+                Some(Out::SAME)
             }
             (Builtin::Bool, Value::Variant { tag, args }) if tag == "True" || tag == "False" => {
                 let message = format!("expected {}, found {}", self.schema.describe(ty), found(v));
@@ -1338,17 +1364,15 @@ impl<'s, 'v> Walker<'s, 'v> {
                 self.wrong_payload(message, fix, args, loc)
             }
             (Builtin::Bool, Value::Variant { .. }) => self.mismatch_as(not_case(v, &["True", "False"]), v, ty, loc),
-            (Builtin::Float64 | Builtin::Float32, Value::Number(text)) if spelled(text, digits(b)) => {
-                Some(self.out(|| Value::Number(text.clone())))
-            }
+            (Builtin::Float64 | Builtin::Float32, Value::Number(text)) if spelled(text, digits(b)) => Some(Out::SAME),
             (Builtin::Float64, Value::Number(text)) => self.float(text.parse::<f64>(), text, name, v, ty, loc),
             (Builtin::Float32, Value::Number(text)) => self.float(text.parse::<f32>(), text, name, v, ty, loc),
             (Builtin::Decimal, Value::Number(text)) => match Encoder::new(&self.limits).number(text) {
-                Ok(n) => Some(self.out(|| n)),
+                Ok(_) => Some(Out::SAME),
                 Err(_) => self.mismatch(v, ty, loc),
             },
             (Builtin::Int, Value::Number(text)) => match whole(text) {
-                Some(n) => Some(self.out(|| Value::Number(integer(text, n)))),
+                Some(n) => Some(self.integer(text, n)),
                 None => self.not_whole(name, text, loc),
             },
             (_, Value::Number(text)) if range(b).is_some() => {
@@ -1357,7 +1381,7 @@ impl<'s, 'v> Walker<'s, 'v> {
                 };
                 let (min, max) = range(b).unwrap_or((0, 0));
                 match n.parse::<i128>() {
-                    Ok(x) if (min..=max).contains(&x) => Some(self.out(|| Value::Number(integer(text, n)))),
+                    Ok(x) if (min..=max).contains(&x) => Some(self.integer(text, n)),
                     _ => {
                         let message = format!("{} is out of range for {name} ({min} to {max})", crate::quote(text));
                         self.error(Code::OutOfRange, message, loc, Visible::Span)
@@ -1387,10 +1411,10 @@ impl<'s, 'v> Walker<'s, 'v> {
             Ok(x) if x.finite() => match self.building() {
                 // Its spelling is no part of the input: only an encoder's limits hold for it.
                 true => match x.encode_with(Encoder::new(&Limits::default())) {
-                    Ok(out) => Some(Out::plain(out)),
+                    Ok(out) => Some(Out::changed(out)),
                     Err(e) => self.encode_error(e, loc),
                 },
-                false => Some(Out::nothing()),
+                false => Some(Out::SAME),
             },
             Ok(_) => self.error(
                 Code::OutOfRange,
@@ -1410,7 +1434,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         let Input { values, characters: all } = Input::of(v);
         self.step(values - 1 + all - characters(v))?;
         match Encoder::new(&self.limits).check(v) {
-            Ok(()) => Some(self.keep(v)),
+            Ok(()) => Some(Out::SAME),
             Err(e) => self.encode_error(e, loc),
         }
     }
@@ -1437,7 +1461,7 @@ impl<'s, 'v> Walker<'s, 'v> {
         let checked = haus::time::check_counted(name, s, &mut steps);
         self.step(steps)?;
         match checked {
-            Ok(()) => Some(self.keep(v)),
+            Ok(()) => Some(Out::SAME),
             // The reason shows the string as messages do (§9): escaped, and shortened if long.
             Err(reason) => {
                 self.child(Step::Index(0), |w| w.error(Code::InvalidTime, reason, item_of(loc, 0), Visible::Span))
@@ -1466,17 +1490,21 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// [`Walker::record`], the places of its fields from `start` on.
     fn fields(&mut self, fields: &'v [(String, Value)], r: &Record, start: usize, loc: Loc) -> Option<Out> {
         let mut ok = true;
-        let mut out = Parts::new(if self.building() { fields.len() } else { 0 });
+        let mut out = Parts::of(fields);
         // The fields the value doesn't have, for "did you mean": found at the first that isn't listed.
         let mut unused = None;
-        for (i, (key, x)) in fields.iter().enumerate() {
+        for (i, field) in fields.iter().enumerate() {
             if self.stopped() {
                 return None;
             }
+            let (key, x) = field;
             let at = field_of(loc, i);
             let Some(f) = r.fields.get(self.places[start + i] as usize) else {
                 if !(self.decoding() && !r.closed) {
                     ok &= self.unlisted_field(key, r, start, &mut unused, at_key(at, loc));
+                }
+                if self.building() {
+                    out.copied();
                 }
                 continue;
             };
@@ -1484,12 +1512,11 @@ impl<'s, 'v> Walker<'s, 'v> {
                 self.deprecated_field(key, d, at_key(at, loc));
             }
             match self.child(Step::field(key), |w| w.value(x, f.ty, at.map(|(_, n)| n))) {
-                Some(x) if self.building() => out.push((key.clone(), x.value), x.hidden),
-                Some(_) => {}
+                Some(decoded) => out.push(field, decoded, |x| (key.clone(), x)),
                 None => ok = false,
             }
         }
-        ok.then(|| self.made(out, record))
+        ok.then(|| out.out(record))
     }
 
     /// Which of the fields of `r` the record at `start` has.
@@ -1596,30 +1623,18 @@ impl<'s, 'v> Walker<'s, 'v> {
             self.deprecated_tag(tag, d, loc);
         }
         match &case.payload {
-            Payload::None if args.is_empty() => Some(self.out(|| Value::from(tag.clone()))),
+            Payload::None if args.is_empty() => Some(Out::SAME),
             Payload::Positional(items) if items.len() == args.len() => {
-                let parts = self.items(args.iter().zip(items.iter().copied()), loc)?;
-                Some(self.made(parts, |xs| variant(tag, xs)))
+                self.items(args, items.iter().copied(), loc).map(|parts| parts.out(|xs| variant(tag, xs)))
             }
             Payload::None | Payload::Positional(_) => self.wrong_count(tag, args, case, loc),
             // The record is at the variant's level and place.
             Payload::Record(ty) => match args {
-                [x @ Value::Record(_)] => {
-                    let x = self.value(x, *ty, item_of(loc, 0))?;
-                    Some(self.tagged(tag, x))
-                }
+                [x @ Value::Record(_)] => self.value(x, *ty, item_of(loc, 0)).map(|decoded| tagged(tag, decoded)),
                 // Anything else, `Circle(1.5)` too, is the wrong payload (spec §15).
                 _ => self.not_one_record(tag, args, case, loc),
             },
         }
-    }
-
-    /// The variant `tag` with the one argument `x`, when it is built.
-    #[inline(never)]
-    fn tagged(&self, tag: &Tag, x: Out) -> Out {
-        let mut parts = Parts::new(1);
-        parts.push(x.value, x.hidden);
-        self.made(parts, |xs| variant(tag, xs))
     }
 
     #[inline(never)]
@@ -1767,14 +1782,6 @@ fn whole(text: &str) -> Option<&str> {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let is_whole = !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit());
     is_whole.then_some(if digits.bytes().all(|c| c == b'0') { "0" } else { text })
-}
-
-/// The number [`whole`] gave for `text`: `text` itself, or 0 for `-0`.
-fn integer(text: &Number, whole: &str) -> Number {
-    match whole.len() == text.len() {
-        true => text.clone(),
-        false => Number::from(0),
-    }
 }
 
 /// How many significant decimal digits every float of the type `b` keeps.
