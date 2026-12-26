@@ -17,7 +17,10 @@
 #
 # Options: --type (default ccx23), --location (fsn1), --image (ubuntu-24.04),
 # --rounds (1), --sources (run.sh's default), --langs (run.sh's BENCH_LANGS, e.g.
-# python: only these languages), --quick (each harness's quick
+# python: only these languages), --before COMMIT (measure that commit first, on
+# the same server, to compare: another round's time), --worst (bench/worst.sh
+# after the speed benchmark, at HEAD: the dearest inputs, about 20 minutes),
+# --only-worst (that alone), --quick (each harness's quick
 # mode, about 15 minutes in all: checks the whole pipeline on a fresh server
 # before a real run; its results go to bench/.out/remote-quick/, not
 # bench/results/), --keep (leave the server running, to look at it; delete it
@@ -36,6 +39,9 @@ image=ubuntu-24.04
 rounds=1
 sources=
 langs=
+before=
+speed=1
+worst=
 quick=
 keep=
 while [ $# -gt 0 ]; do
@@ -47,6 +53,9 @@ while [ $# -gt 0 ]; do
     --rounds) rounds=$2; shift 2 ;;
     --sources) sources=$2; shift 2 ;;
     --langs) langs=$2; shift 2 ;;
+    --before) before=$(git rev-parse --verify "$2^{commit}"); shift 2 ;;
+    --worst) worst=1; shift ;;
+    --only-worst) worst=1; speed=; shift ;;
     --keep) keep=1; shift ;;
     *) echo "unknown option $1 (see the comment at the top of $0)" >&2; exit 2 ;;
   esac
@@ -104,26 +113,47 @@ for _ in $(seq 1 60); do
 done
 remote 'cloud-init status --wait >/dev/null; docker --version'
 
-say "shipping $commit"
-git archive --format=tar "$commit" | remote 'mkdir -p /work && tar -x -C /work'
-
 say "building the image"
-remote 'docker build -q -t haus-bench - < /work/bench/Dockerfile'
+git show "$commit:bench/Dockerfile" | remote 'cat > /Dockerfile && docker build -q -t haus-bench - < /Dockerfile'
 
-say "running bench/run.sh ($rounds round(s))"
-remote "docker run --rm -v /work:/work -w /work \
-  -e BENCH_COMMIT=$commit -e BENCH_ROUNDS=$rounds -e BENCH_MACHINE='hetzner $type $location' \
-  ${sources:+-e BENCH_SOURCES=$sources} ${langs:+-e BENCH_LANGS=$langs} ${quick:+-e BENCH_QUICK=1} haus-bench bench/run.sh"
+# A commit's checkout on the server: /work/<commit>.
+ship() {
+  say "shipping $1"
+  git archive --format=tar "$1" | remote "mkdir -p /work/$1 && tar -x -C /work/$1"
+}
+# in_image COMMIT SCRIPT [docker options]: a script of that commit in the image, in its checkout.
+in_image() {
+  local at=$1 script=$2
+  shift 2
+  remote "docker run --rm -v /work/$at:/work -w /work -e BENCH_COMMIT=$at -e BENCH_MACHINE='hetzner $type $location' \
+    ${langs:+-e BENCH_LANGS=$langs} ${quick:+-e BENCH_QUICK=1} $* haus-bench bash $script"
+}
+# copy COMMIT NAME: the results of that commit's quick run (bench/.out/NAME), or of its real one.
+copy() {
+  if [ -n "$quick" ]; then
+    mkdir -p "bench/.out/remote-quick/$2-$(printf %.12s "$1")"
+    remote "tar -c -C /work/$1/bench/.out/$2 ." | tar -x -C "bench/.out/remote-quick/$2-$(printf %.12s "$1")"
+  else
+    # Only what the run made: the checkout holds the results of earlier runs too.
+    remote "cd /work/$1 && find bench/results -mindepth 1 -maxdepth 1 -newer /Dockerfile -print0 | tar -c --null -T -" | tar -x -C .
+  fi
+}
 
-say "copying the results"
-if [ -n "$quick" ]; then
-  mkdir -p bench/.out/remote-quick
-  remote 'tar -c -C /work/bench/.out/run-quick .' | tar -x -C bench/.out/remote-quick
-  ls -d bench/.out/remote-quick
-else
-  remote 'tar -c -C /work bench/results' | tar -x -C .
-  ls -d bench/results/*-"$(printf %.12s "$commit")"
+for at in ${before:+"$before"} "$commit"; do
+  ship "$at"
+  if [ -n "$speed" ]; then
+    say "running bench/run.sh of $at ($rounds round(s))"
+    in_image "$at" bench/run.sh "-e BENCH_ROUNDS=$rounds" ${sources:+"-e BENCH_SOURCES=$sources"}
+    copy "$at" run-quick
+  fi
+done
+if [ -n "$worst" ]; then
+  say "running bench/worst.sh of $commit"
+  in_image "$commit" bench/worst.sh
+  copy "$commit" worst-quick
 fi
+say "the results"
+if [ -n "$quick" ]; then ls -d bench/.out/remote-quick/*; else git status --short bench/results; fi
 [ -z "$keep" ] || say "the server is kept: ssh -i $key root@$ip; delete it with hcloud server delete $name"
 }
 

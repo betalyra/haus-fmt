@@ -50,6 +50,8 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
+          # A run that is cancelled saves its half-written cache, and the next one fails on it.
+          use-cache: false
       - if: matrix.tool == 'Valgrind'
         run: sudo apt-get update && sudo apt-get install --yes valgrind
       - name: Build libhaus with malloc
