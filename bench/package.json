@@ -16,7 +16,7 @@
     "speed-py": "uv run --directory speed/py python -m haus_bench_speed",
     "speed-jvm": "../jvm/gradlew -p speed/jvm --quiet run",
     "speed-zig": "zig build --build-file speed/zig/build.zig run",
-    "speed-swift": "swift run -c release --package-path speed/swift haus-bench-speed",
+    "speed-swift": "node speed/swift/gen.ts && swift run -c release --package-path speed/swift haus-bench-speed",
     "speed-ocaml": "cd ../ocaml && dune build --profile release bench/speed.exe && cd ../bench/speed && ../../ocaml/_build/default/bench/speed.exe",
     "speed-roc": "cd speed/roc && node gen.ts && mkdir -p build && roc build --output=build/speed main.roc && ./build/speed",
     "report": "node main.node.ts report",

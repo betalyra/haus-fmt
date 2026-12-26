@@ -67,7 +67,7 @@ Or step by step:
 | speed (Python) | `pnpm --filter haus-bench speed-py`, or `uv run python -m haus_bench_speed` in `bench/speed/py/` | ~15 min (19 tasks × ~3.5 s × 7 sources, and building and checking the models) | `bench/.out/<source>/speed-python.json` |
 | speed (JVM) | `pnpm --filter haus-bench speed-jvm`, or `../../../jvm/gradlew run` in `bench/speed/jvm/` | ~20 min (14 tasks × 7 sources, a fork of ~12 s each: start, reading the corpus, 2 s of warm-up, 3 s measured, a collection between iterations; `HAUS_BENCH_ROUNDS=3` ~1 hour); `HAUS_BENCH_QUICK=1` ~10 min | `bench/.out/<source>/speed-jvm.json` |
 | speed (Zig) | `pnpm --filter haus-bench speed-zig`, or `zig build run` in `bench/speed/zig/` | ~5 min (12 tasks × 4 s × 6 sources, and the first build; gh-archive not measured) | `bench/.out/<source>/speed-zig.json` |
-| speed (Swift) | `pnpm --filter haus-bench speed-swift`, or `swift run -c release` in `bench/speed/swift/` | ~5 min (12 tasks × 4 s × 6 sources), and ~1 min for the first build; gh-archive not measured | `bench/.out/<source>/speed-swift.json` |
+| speed (Swift) | `pnpm --filter haus-bench speed-swift`, or `node gen.ts` then `swift run -c release` in `bench/speed/swift/` | ~7 min (16 tasks × 4 s × 6 sources), and ~3 min for the build with the Swift types; gh-archive not measured | `bench/speed/swift/Sources/haus-bench-speed/gen/` (the Swift types, git-ignored); `bench/.out/<source>/speed-swift.json` |
 | speed (OCaml) | `pnpm --filter haus-bench speed-ocaml`, or as [below](#running-it) (the program is `ocaml/bench/`) | ~5 min (12 tasks × 4 s × 6 sources, and the first build); gh-archive not measured | `bench/.out/<source>/speed-ocaml.json` |
 | speed (Roc) | `pnpm --filter haus-bench speed-roc`, or as [below](#running-it) in `bench/speed/roc/` | ~3 min (at most 8 tasks × 4 s × 6 sources), and ~2 min for the build with the decoders of `kubernetes` and `geojson`; gh-archive not measured | `bench/speed/roc/gen/` (the decoders, git-ignored); `bench/.out/<source>/speed-roc.json` |
 | report | `pnpm --filter haus-bench report` | < 1 s | prints the tables (every language's speed results that are there); `bench/.out/results.md`, `bench/.out/results.haus` (one section, one record per source) |
@@ -148,7 +148,8 @@ HAUS_BENCH_TIME_MS=1000 HAUS_BENCH_WARMUP_MS=300 HAUS_BENCH_TAG=after ./zig-out/
 Swift, OCaml, Roc and Blood, with the same `HAUS_BENCH_*` settings as Zig (`OUT`, `SOURCES`, `QUICK`, `TASKS`, `TIME_MS`, `WARMUP_MS`, `TAG`). Roc's program is run in its own directory, OCaml's in `bench/speed/`:
 
 ```sh
-cd bench/speed/swift      # Swift 6.4
+cd bench/speed/swift      # Swift 6.4, and Node for gen.ts
+node gen.ts               # the Swift types of the sources with an exported corpus (again after each convert)
 swift run -c release      # writes speed-swift.json
 
 cd ocaml                  # OCaml 5.4: opam install dune digestif yojson
@@ -825,11 +826,33 @@ Timing: per task, warm-up for `warmup_ms`, then 30 samples (10 with `HAUS_BENCH_
 | Task | JSON | haus |
 |---|---|---|
 | parse | `JSONSerialization.jsonObject(with: Data)` | `parse` (per document), `parseAll` (the corpus): `String` → `HausValue`, no schema |
-| typed | (the plain parse) | `parse` + `SchemaType.decode` with the document's type (per document), `parseAll` + `SchemaType.decode` of each (the corpus) |
+| typed | (the plain parse) | `parse` + `SchemaType.decode` with the document's type (per document), `parseAll` + `SchemaType.decode` of each (the corpus): a `DecodedValue` |
+| typed, Swift types | `JSONDecoder.decode` (per document) | `parse` + `SchemaType.decode(T.self, from:)` into the same types (per document) |
 | write | `JSONSerialization.data(withJSONObject:)`, with `/` as it is | `stringify` minimised and compact, `stringifyAll` minimised (the corpus as a stream) |
 | write, typed | | `SchemaType.encode` of the decoded value + `stringify` minimised (per document) |
+| write, Swift types | `JSONEncoder.encode`, with `/` as it is (per document) | `SchemaType.stringify` minimised of the same types (per document) |
 
-`JSONEncoder` and `JSONDecoder` aren't measured: they need Swift types for each source's schema, and `Codable` has none for its parts without a type (GeoJSON's properties) and its unions, so hand-written code would be measured, not Foundation. `JSONSerialization` gives `NSNumber`s (a number with a fraction is a `Double`), where haus keeps every number's text. Foundation on Linux isn't Apple's: compare the two systems' numbers with care.
+Most Swift programs read JSON with `Codable`, into types of their own, so the rows with the Swift types are the comparison for them; `JSONSerialization` is the one for values without a type. In the report, "vs JSON" of every row is against `JSONSerialization`: compare the Swift types' rows with each other. `JSONSerialization` gives `NSNumber`s (a number with a fraction is a `Double`), where haus keeps every number's text. Foundation on Linux (swift-foundation) isn't macOS's: compare the two systems' numbers with care (`machine.runtime` says which one it was).
+
+#### The Swift types
+
+`gen.ts` writes them from `corpus/<source>.schema.json`, the JSON Schema that Go's and Python's types are generated from (git-ignored, under `Sources/haus-bench-speed/gen/`; GitHub's are 0.8 MB of Swift). One set of types reads and writes both formats:
+
+| haus (as convert maps it from JSON) | JSON Schema | Swift type |
+|---|---|---|
+| `String`, `Bool`, `Float64`, `Int` | `type: string`, `boolean`, `number`, `integer` | `String`, `Bool`, `Double`, `Int` |
+| `Instant`, `Date` (std/time) | `format: date-time`, `date` | the text: `HausInstant`, `HausDate` from haus, a `String` from JSON. JSONDecoder's date strategies aren't used, which is less work for it: it doesn't check the text |
+| an enum | `enum` of the JSON strings | an enum with the JSON strings as raw values; where a tag is spelled otherwise (`in_progress`, `InProgress`), haus's side reads the tags |
+| `Maybe T`, `field?` | `T` or `null`, not in `required` | `T?` |
+| `Array T`, `Map V`, a record | `items`, `additionalProperties`, `properties` | `[T]`, `[String: V]`, a struct with Swift's own `Codable` conformance |
+| a variant by a member | `oneOf` with a `const` member | an enum of the cases' structs. From haus it is read as Swift's own conformance does; from JSON the member first, then the object again as the case's struct, as Swift programs do it |
+| `Any` | `{}` | a `HausValue` from haus. Foundation has no such type: from JSON the usual recursive enum, which tries the types in turn |
+
+The conformances that differ tell the formats apart by whether the coder's `userInfo` is empty (haus's is). One `JSONDecoder` and one `JSONEncoder` serve every document, without a date, data or key strategy. GeoJSON's properties are `Map Any`, so its typed rows measure that enum as much as its numbers. A union told apart by its keys (Vega-Lite's specs) has no Swift type here: such a source is measured without these rows, and `gen.ts` prints why.
+
+Before timing, every document is read into the Swift types from both formats. The two values are the same, and the document's own (what the schema decodes without Swift types), and what each side writes reads back as the same value. They are compared as the haus values the schema makes of them, numbers by their `Double`. An optional field that is `null` (`None`) is nil, as a missing one is, and is left out when written (54 GitHub documents, as in Go). JSONEncoder leaves out a required field that is nil too, where haus writes `None`.
+
+JSONDecoder checks the types, required members and enum values. It doesn't check dates and doesn't reject a key that is there twice, both of which haus does.
 
 ### Speed (OCaml)
 

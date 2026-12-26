@@ -9,6 +9,13 @@ struct Machine: Encodable {
     /// Swift counts references: there is no collector to run between the tasks.
     var gc = false
 
+    /// Whose JSONSerialization, JSONDecoder and JSONEncoder are measured.
+    #if canImport(Darwin)
+        private static let foundation = "macOS's Foundation"
+    #else
+        private static let foundation = "swift-foundation"
+    #endif
+
     init() throws {
         let lines = try Self.output(
             "/bin/sh", Settings.bench.appendingPathComponent("speed/machine.sh").path
@@ -20,7 +27,8 @@ struct Machine: Encodable {
         // `Apple Swift version 6.4.2 (…)`, `Swift version 6.4.2 (…)`: the compiler on the PATH, which built this.
         let version = try Self.output("/usr/bin/env", "swiftc", "--version").split(separator: "\n").first ?? ""
         runtime =
-            "swift " + (version.components(separatedBy: "version ").last ?? "").prefix { $0 != " " } + " (release)"
+            "swift " + (version.components(separatedBy: "version ").last ?? "").prefix { $0 != " " }
+            + " (release), \(Self.foundation)"
     }
 
     /// What a program writes to its standard output.

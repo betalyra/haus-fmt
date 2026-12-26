@@ -21,8 +21,45 @@ struct Task {
     let run: () throws -> Int
 }
 
-/// The tasks, in the other languages' order.
-func tasks(_ i: Inputs) -> [Task] {
+/// The tasks, in the other languages' order: those with the Swift types end their group.
+func tasks(_ i: Inputs) throws -> [Task] {
+    var all = plainTasks(i)
+    guard let typed = i.typed else { return all }
+    func task(
+        _ id: String, _ group: Group, _ format: Format, _ impl: String, bytes: Int? = nil,
+        run: @escaping (any TypedDocument) throws -> Int
+    ) throws -> Task {
+        let run = { try typed.reduce(0) { try $0 + run($1) } }
+        return try Task(
+            id: id, group: group, input: .perDoc, format: format, impl: impl, bytes: bytes ?? run(), run: run)
+    }
+    let documents = i.corpus.documents
+    let reads = [
+        try task(
+            "typed-doc-json-swift", .typed, .json, "JSONDecoder into the Swift types",
+            bytes: documents.reduce(0) { $0 + $1.json.count }
+        ) { try $0.readJSON() },
+        try task(
+            "typed-doc-haus-swift", .typed, .haus, "parse + SchemaType.decode into the Swift types",
+            bytes: documents.reduce(0) { $0 + $1.haus.utf8.count }
+        ) { try $0.readHaus() },
+    ]
+    // What a write gives is its size.
+    let writes = [
+        try task("write-doc-json-swift", .write, .json, "JSONEncoder of the Swift types (typed)") {
+            try $0.writeJSON()
+        },
+        try task(
+            "write-doc-haus-swift", .write, .haus,
+            "SchemaType.encode of the Swift types + stringify minimised (typed)"
+        ) { try $0.writeHaus() },
+    ]
+    all.insert(contentsOf: reads, at: all.firstIndex { $0.group == .write } ?? all.endIndex)
+    return all + writes
+}
+
+/// The tasks without Swift types.
+private func plainTasks(_ i: Inputs) -> [Task] {
     let documents = i.corpus.documents
     let allHaus = i.corpus.allHaus, allJSON = i.corpus.allJSON
     let allHausBytes = allHaus.utf8.count

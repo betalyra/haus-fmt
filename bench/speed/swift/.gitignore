@@ -1,2 +1,4 @@
 .build/
 .swiftpm/
+# The Swift types that gen.ts writes for the corpus.
+Sources/haus-bench-speed/gen/

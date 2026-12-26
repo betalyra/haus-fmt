@@ -116,7 +116,7 @@ const SAMPLE_NOTES: Record<Lang, string> = {
   python: "p75 and p99 are over the samples (each the mean of a batch of calls). The Python binding has no compact or minimised writer yet: haus's write is `haus.canonical` (minimised, keys sorted). ",
   jvm: "p75 and p99 are over the samples (each the mean of one JMH iteration, of every round); bytes allocated are JMH's gc profiler's (gc.alloc.rate.norm), the number of allocations isn't counted. ",
   zig: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
-  swift: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
+  swift: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). The rows with the Swift types (haus's Codable support, JSONDecoder, JSONEncoder) are to be compared with each other: \"vs JSON\" is against JSONSerialization. ",
   ocaml: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
   roc: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data); a source whose schema `haus-gen roc` refuses has no typed tasks. ",
   blood: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",

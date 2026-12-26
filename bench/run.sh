@@ -78,7 +78,7 @@ measure_jvm() { jvm/gradlew -p bench/speed/jvm --quiet run; }
 build_zig() { zig build --build-file bench/speed/zig/build.zig; }
 measure_zig() { zig build --build-file bench/speed/zig/build.zig run; }
 
-build_swift() { swift build -c release --package-path bench/speed/swift; }
+build_swift() { node bench/speed/swift/gen.ts && swift build -c release --package-path bench/speed/swift; }
 measure_swift() { swift run -c release --skip-build --package-path bench/speed/swift haus-bench-speed; }
 
 build_ocaml() { cd ocaml && dune build --profile release bench/speed.exe; }
