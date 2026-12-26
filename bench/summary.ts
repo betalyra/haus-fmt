@@ -75,6 +75,8 @@ const median = (xs: readonly number[]): number => {
 }
 /** A write that knows the schema: compared with the JSON writers that do too. */
 const typedWrite = (impl: string) => /typed|Go types|fast-json-stringify/.test(impl)
+/** Swift's Codable rows: compared only with each other, not with haus's value that has no Swift type. */
+const swiftTypes = (impl: string) => impl.includes("Swift types")
 /** The haus rows shown: one writer layout is enough (compact and minimised take the same time). */
 const shown = (r: Row) => r.input === "per doc" && !r.impl.includes("compact")
 
@@ -91,6 +93,7 @@ const pairs = (dir: string, lang: string, source: string) => {
     first.forEach((j, k) => {
       if (j.format !== "json" || j.input !== "per doc" || j.group !== h.group) return
       if (h.group === "write" && typedWrite(h.impl) !== typedWrite(j.impl)) return
+      if (swiftTypes(h.impl) !== swiftTypes(j.impl)) return
       out.push({ task: taskName(h), haus: h.impl, json: j.impl, ratios: byRound.map((rows) => rows[i]!.mean_ms / rows[k]!.mean_ms), usPerDoc: h.us_per_doc })
     })
   })

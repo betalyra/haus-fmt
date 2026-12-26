@@ -14,6 +14,7 @@ struct Document {
 
 /// `bench/.out/<source>/corpus/`, as `bench convert` writes it.
 struct Corpus {
+    let source: String
     let schema: String
     let documents: [Document]
     /// Every document as one haus stream, and as one JSON array.
@@ -21,6 +22,7 @@ struct Corpus {
     let allJSON: Data
 
     init(source: String, out: URL) throws {
+        self.source = source
         let dir = out.appendingPathComponent(source).appendingPathComponent("corpus")
         let indexURL = dir.appendingPathComponent("index.haus")
         guard FileManager.default.fileExists(atPath: indexURL.path) else {
@@ -68,6 +70,8 @@ struct Inputs {
     let types: [SchemaType]
     let values: [HausValue]
     let decoded: [DecodedValue]
+    /// The documents as values of the source's Swift types; nil if gen.ts has none for it.
+    let typed: [any TypedDocument]?
     let jsonValues: [Any]
     let jsonAll: Any
     let compactBytes: Int
@@ -82,6 +86,14 @@ struct Inputs {
         values = try corpus.documents.map { d in try about(d.id) { try parse(d.haus) } }
         decoded = try corpus.documents.indices.map { [types, values] i in
             try about(corpus.documents[i].id) { try types[i].decode(values[i]) }
+        }
+        typed = try swiftTypes[corpus.source].map { [types] readers in
+            try zip(corpus.documents, types).map { d, type in
+                guard let read = readers[d.root] else {
+                    throw Failure("no Swift type for \(d.root): run `node gen.ts` in bench/speed/swift and build again")
+                }
+                return try about(d.id) { try read(d, type) }
+            }
         }
         jsonValues = try corpus.documents.map { d in try about("\(d.id): JSONSerialization") { try readJSON(d.json) } }
         jsonAll = try about("all.json: JSONSerialization") { try readJSON(corpus.allJSON) }

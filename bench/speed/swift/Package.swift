@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// The Swift speed benchmark, haus against Foundation's JSONSerialization
+// The Swift speed benchmark, haus against Foundation's JSON
 // (../../README.md, "Speed (Swift)"): a package of its own, outside swift/.
 import PackageDescription
 

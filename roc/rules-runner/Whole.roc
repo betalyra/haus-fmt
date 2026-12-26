@@ -198,11 +198,11 @@ walk = |schema, ty, v| {
 	match ty {
 		Builtin(name) => builtin(name, v)
 		Time(name) => time(name, v)
-		Array(t) => built(Value.arr(Decode.list(v, go(t))?))
-		Map(t) => built(Value.rec(Decode.map(v, go(t))?))
+		Array(t) => built(Value.arr_with(Decode.list(v, go(t))?, Value.unlimited))
+		Map(t) => built(Value.rec_with(Decode.map(v, go(t))?, Value.unlimited))
 		Maybe(t) =>
 			match Decode.maybe(v, go(t))? {
-				Some(x) => built(Value.tag("Some", [x]))
+				Some(x) => built(Value.tag_with("Some", [x], Value.unlimited))
 				None => Ok(v)
 			}
 		Secret(t) => Decode.secret(v, "Secret", go(t)).map_ok(|s| s.expose())
@@ -304,7 +304,7 @@ record = |schema, r, fields| {
 			Err(_) => {}
 		}
 	}
-	if ($required < r.required) missing({}) else built(Value.rec($out))
+	if ($required < r.required) missing({}) else built(Value.rec_with($out, Value.unlimited))
 }
 
 variant : Whole.Schema, Bool, Decode.Fields({ index : U64, payload : Whole.Payload }), List(Str), Value -> Try(Value, Decode.Error)
@@ -336,5 +336,5 @@ variant = |schema, open, cases, tags, v| {
 		# A record case with no payload or several values.
 		_ => Decode.fail(ErrorCode.wrong_payload, "${tag} takes one argument, a record")?
 	}
-	built(Value.tag(tag, decoded))
+	built(Value.tag_with(tag, decoded, Value.unlimited))
 }
