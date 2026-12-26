@@ -867,6 +867,12 @@ def test_the_text_limit_is_that_of_each_line() -> None:
         (b"1\n    \n", [1, "text-too-long", 2, 1]),
         (b"1\n123\xff\n", [1, "invalid-utf8", 2, 4]),
         (b"1\n1234\xff\n", [1, "text-too-long", 2, 1]),
+        # Before a byte that isn't UTF-8, a carriage return is no line end.
+        (b"1\n12\r\xff\n", [1, "invalid-utf8", 2, 4]),
+        (b"1\n123\r\xff\n", [1, "text-too-long", 2, 1]),
+        (b"\xef\xbb\xbf123\xff\n", [0, "invalid-utf8", 1, 5]),
+        (b"\xef\xbb\xbf1234\xff\n", [0, "text-too-long", 1, 2]),
+        (b"\xef\xbb\xbf", [0, "Ok"]),
         (b"1\n?\n\xff", [1, "json-syntax", 2, 1]),
         (b"1\n\xc3", [1, "invalid-utf8", 2, 1]),
         ('"é"\n"éé"\n'.encode(), [1, "text-too-long", 2, 1]),

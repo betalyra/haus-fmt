@@ -220,6 +220,11 @@ fn json_texts_and_lines_are_counted_as_written() {
     // As a stream: the characters before an invalid byte are counted first.
     assert_eq!(lines(b"12345\xFF\n", 5), [Err("invalid UTF-8 at 1:6".to_owned())]);
     assert_eq!(lines(b"123456\xFF\n", 5), [too_long(1, 5, 1)]);
+    assert_eq!(lines(b"\xEF\xBB\xBF123456\xFF\n", 5), [too_long(1, 5, 2)]);
+    // Before it, a carriage return is no line end.
+    assert_eq!(lines(b"1234\r\xFF\n", 5), [Err("invalid UTF-8 at 1:6".to_owned())]);
+    assert_eq!(lines(b"12345\r\xFF\n", 5), [too_long(1, 5, 1)]);
+    assert_eq!(lines(b"\xEF\xBB\xBF", 5), []);
 }
 
 // ── values built in code ─────────────────────────────────────────

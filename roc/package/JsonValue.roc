@@ -290,8 +290,8 @@ read_json = |text, limits, max, { bom, strict }| {
 ## with `reader` before the next.
 read_lines : Str, Value.Limits, U64, Bool, (JsonValue -> Try(a, Decode.Error)) -> Try(List(a), [Syntax(Value.ParseError), Decode(Decode.Error)])
 read_lines = |text, limits, max, strict, reader| {
-	# No text is no lines; a line feed alone is an empty line.
-	if text.is_empty() {
+	# No text is no lines, nor is a byte order mark alone; a line feed alone is an empty line.
+	if text.is_empty() or text == "\u(FEFF)" {
 		return Ok([])
 	}
 	body = if (text.ends_with("\n")) text.drop_suffix("\n") else text
@@ -1178,6 +1178,7 @@ expect JsonValue.from_base64("CzQ").is_err() and JsonValue.from_base64("CzR=").i
 expect JsonValue.lines("1\n[2]\n") == Ok([Number("1"), Array([Number("2")])])
 expect JsonValue.lines("1\n{oops}\n").map_err(|e| (e.line, e.column)) == Err((2, 2))
 expect JsonValue.lines("\u(FEFF)1\r\n2") == Ok([Number("1"), Number("2")])
+expect JsonValue.lines("\u(FEFF)") == Ok([])
 expect JsonValue.lines("1\n\u(FEFF)2").map_err(|e| e.line) == Err(2)
 expect JsonValue.lines("1\n\n2").map_err(|e| e.line) == Err(2)
 

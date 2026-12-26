@@ -108,7 +108,8 @@ const text = try haus.stringify(arena, money.value, .{});
 `Value` itself is a plain union, so a value can still be made without the
 constructors (a union literal). That is a programming error (spec §11, "Values
 don't change"): the writers check such a value again, as a safety net, with the
-constructors' codes and the text limit of their options, which also stops a
+constructors' codes, and allow 8 times the text limit of their options (a
+parsed value can be written that much longer than its text), which also stops a
 value that contains itself.
 
 ## Use

@@ -510,6 +510,7 @@ fn formatSuite() !void {
         const result = get(case, "result").?;
         if (result == .variant and std.mem.eql(u8, result.variant.tag, "Rejected")) {
             // The option types can't hold a negative number: rejected by the types.
+            if (!rejected) rejected = if (haus.format(arena, input, o)) |_| false else |e| e == error.Configuration;
             tally.check(rejected, "{any}: expected Rejected", .{input});
             continue;
         }

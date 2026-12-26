@@ -35,7 +35,7 @@ public final class ValueBuilder {
 
   /** See {@link Value#number(String)}. */
   public Value.Number number(String literal) {
-    return within(Value.Number.parse(literal));
+    return within(Value.Number.parse(literal, lim));
   }
 
   /** See {@link Value#number(long)}. */
@@ -52,7 +52,7 @@ public final class ValueBuilder {
   /** See {@link Value#number(BigDecimal)}. */
   public Value.Number number(BigDecimal n) {
     checkLength(n.unscaledValue());
-    return within(Value.Number.parse(n.toString()));
+    return within(Value.Number.parse(n.toString(), lim));
   }
 
   /** Refuses an integer far over the number limit before it is converted to decimal. */

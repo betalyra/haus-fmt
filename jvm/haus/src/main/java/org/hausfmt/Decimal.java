@@ -26,7 +26,7 @@ public record Decimal(String text) {
       TYPE_ID,
       BigDecimal.class,
       v -> ((Value.Number) v).toBigDecimal(),
-      d -> Value.Number.parse(d.toString()));
+      d -> Value.Number.parse(d.toString(), Limits.DEFAULT));
 
   /**
    * A decimal from its exact normalized haus literal.

@@ -75,7 +75,7 @@ A rule's rejection (`rule-rejected`) has the member `type` too, and so has an ap
 - a value built in code, as it is written out (its canonical form, and two characters for a comma and a line break). A value whose arrays share one another is small in memory and can be exponentially longer written out: the constructor that would go over the limit fails;
 - formatted text (below).
 
-`MaxDepth` can be at most `haus.MaxSupportedDepth`, 10000: the parser and the formatter recurse once per level, and a larger limit is rejected with the code `unsupported-depth`. `haus.CheckValue(v, limits)` tells whether a reader with other limits reads a value back.
+`MaxDepth` can be at most `haus.MaxSupportedDepth`, 10000: the parser and the formatter recurse once per level, and a larger or a negative limit is rejected with the code `unsupported-depth`. `haus.CheckValue(v, limits)` tells whether a reader with other limits reads a value back.
 
 ## Streams
 

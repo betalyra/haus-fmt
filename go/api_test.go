@@ -108,8 +108,10 @@ func TestLimits(t *testing.T) {
 			t.Errorf("%.40q %+v: %v, want %q", c.src, c.lim, err, c.code)
 		}
 	}
-	if _, err := ParseAllWith([]byte("1"), Limits{MaxDepth: MaxSupportedDepth + 1}); codeOf(err) != CodeUnsupportedDepth {
-		t.Errorf("unsupported depth: %v", err)
+	for _, depth := range []int{MaxSupportedDepth + 1, -1} {
+		if _, err := ParseAllWith([]byte("1"), Limits{MaxDepth: depth}); codeOf(err) != CodeUnsupportedDepth {
+			t.Errorf("unsupported depth %d: %v", depth, err)
+		}
 	}
 	if _, err := ParseAllWith([]byte(deep(MaxSupportedDepth, "[", "]")), Limits{MaxDepth: MaxSupportedDepth}); err != nil {
 		t.Errorf("the supported depth: %v", err)

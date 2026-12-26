@@ -113,6 +113,64 @@ class SecretTest {
         () -> t.toJson(v, DecodeOptions.DEFAULT.withRevealSecrets(true)));
   }
 
+  /**
+   * What stands where the type has a {@code Secret} is one, though the encoders take plain values:
+   * each refuses it, at the outermost {@code Secret}, and shows no part of it.
+   */
+  @Test
+  void aPlainValueAtASecretIsRefused() {
+    Schema s = Schema.parse("""
+        type Field = { n: Int, k: Secret String }
+        type List = Array (Secret String)
+        type Keys = Map (Secret String)
+        type Perhaps = Maybe (Secret String)
+        type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+        type Box a = { value: a }
+        type Generic = Box (Secret String)
+        type Tree = { k?: Secret String, kids: Array Tree }
+        type Name = Secret String
+        type Named = { k: Name }
+        type Twice = Secret Name
+        type Inner = { i: Secret (Map (Secret String)) }
+        type Wrong = { k: Secret Int }
+        """);
+    String[][] tests = {
+      {"Field", "{ n: 1, k: \"hunter2\" }", "$.k"},
+      {"List", "[\"hunter2\"]", "$[0]"},
+      {"Keys", "{ a: \"hunter2\" }", "$.a"},
+      {"Perhaps", "Some(\"hunter2\")", "$[0]"},
+      {"Args", "Pair(1, \"hunter2\")", "$[1]"},
+      {"Args", "Login { k: \"hunter2\" }", "$.k"},
+      {"Generic", "{ value: \"hunter2\" }", "$.value"},
+      {"Tree", "{ kids: [{ kids: [] }, { k: \"hunter2\", kids: [] }] }", "$.kids[1].k"},
+      {"Named", "{ k: \"hunter2\" }", "$.k"},
+      {"Twice", "\"hunter2\"", "$"},
+      {"Inner", "{ i: { hunter2: \"hunter2\" } }", "$.i"},
+      {"Wrong", "{ k: \"hunter2\" }", "$.k"},
+    };
+    DecodeOptions options = DecodeOptions.DEFAULT;
+    for (String[] t : tests) {
+      SchemaType type = s.type(t[0]);
+      Value v = Haus.parse(t[1]);
+      String line = "$[0]" + t[2].substring(1);
+      StringBuilder out = new StringBuilder();
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> type.encode(v));
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> type.toJson(v));
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> type.toJson(v, options, out));
+      fails(ErrorCode.CANNOT_ENCODE, line, "hunter", () -> type.toJsonLines(List.of(v)));
+      fails(ErrorCode.CANNOT_ENCODE, line, "hunter", () -> type.toJsonLines(List.of(v), options, out));
+      assertFalse(out.toString().contains("hunter"), out.toString());
+      if (t[0].equals("Wrong")) {
+        continue;
+      }
+      HausCodec<Decoded> codec = HausCodec.of(type, Decoded.class, options);
+      Decoded d = type.decode(v);
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> codec.toValue(d));
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> codec.encode(d));
+      fails(ErrorCode.CANNOT_ENCODE, t[2], "hunter", () -> codec.toJson(d));
+    }
+  }
+
   /** Inside {@code Some} and other tags too, read from haus text or from JSON. */
   @Test
   void printingHidesSecretsInsideTags() {

@@ -442,6 +442,43 @@ class ApiTest {
     }
   }
 
+  /** A hex or binary literal is converted if the builder's own limits may allow its decimal form. */
+  @Test
+  void longHexLiteralsBuiltWithRaisedLimits() {
+    String digits = repeat("F", 2000);
+    String decimal = new java.math.BigInteger(digits, 16).toString();
+    ValueBuilder raised = new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(decimal.length()));
+    assertEquals(decimal, raised.number("0x" + digits).toString());
+    assertEquals("-" + decimal, new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(5000)).number("-0x" + digits).toString());
+    assertEquals(decimal, raised.number("0b" + repeat("1", 8000)).toString());
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> raised.number("-0x" + digits)));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> raised.number("0x" + repeat("F", 100_000))));
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> Value.number("0x" + digits)));
+    // Lowered ones too.
+    assertEquals(ErrorCode.NUMBER_TOO_LONG, code(() -> new ValueBuilder(Limits.DEFAULT.withMaxNumberLength(3)).number("0xFFF")));
+  }
+
+  /** The characters before a byte that isn't UTF-8 are counted, a carriage return too, which is no line end there. */
+  @Test
+  void jsonLinesCountTheCharactersBeforeAnInvalidByte() throws java.io.IOException {
+    Limits three = Limits.DEFAULT.withMaxTextLength(3);
+    Object[][] tests = {
+      {"123", ErrorCode.INVALID_UTF8, 4}, {"1234", ErrorCode.TEXT_TOO_LONG, 1},
+      {"12\r", ErrorCode.INVALID_UTF8, 4}, {"123\r", ErrorCode.TEXT_TOO_LONG, 1},
+      {"\uFEFF123", ErrorCode.INVALID_UTF8, 5}, {"\uFEFF1234", ErrorCode.TEXT_TOO_LONG, 2},
+    };
+    for (Object[] t : tests) {
+      byte[] text = (t[0] + "?\n").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      text[text.length - 2] = (byte) 0xFF;
+      try (JsonLinesReader<Value> r = HausJson.importJsonLinesReader(new java.io.ByteArrayInputStream(text), three)) {
+        HausException e = assertThrows(HausException.class, r::read);
+        assertEquals(t[1], e.code(), (String) t[0]);
+        assertEquals(1, e.line());
+        assertEquals(t[2], e.column(), (String) t[0]);
+      }
+    }
+  }
+
   @Test
   void versionDirective() {
     assertEquals(ErrorCode.VERSION_DIRECTIVE, code(() -> Haus.parseAll("#haus 2\n{ a: 1 }")));
@@ -502,7 +539,12 @@ class ApiTest {
       }
     }
     assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(Limits.MAX_SUPPORTED_DEPTH + 1)));
-    assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(0)));
+    assertEquals(ErrorCode.UNSUPPORTED_DEPTH, code(() -> d.withMaxDepth(-1)));
+    // 0: only values without nesting.
+    Limits flat = d.withMaxDepth(0);
+    assertEquals(Value.number("1"), Haus.parse("1", flat));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse("[]", flat)));
+    assertEquals(ErrorCode.NESTING_TOO_DEEP, code(() -> Haus.parse("A(1)", flat)));
     assertEquals(829, d.maxHexDigits());
     int[][] hex = {{1, 0}, {2, 0}, {3, 1}, {5, 3}, {6, 4}, {7, 4}, {1000, 829}};
     for (int[] h : hex) {

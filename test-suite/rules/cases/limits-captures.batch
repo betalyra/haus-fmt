@@ -127,3 +127,339 @@ type T = closed < T String >
   bad T("b")
 === expected
 00010 load ok
+
+=== rules an unused named pattern, after 56 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00011 load err rule-invalid
+
+=== rules an unused named pattern, after 56 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00012 load err rule-invalid
+
+=== rules an unused named pattern, after 56 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00013 load err rule-invalid
+
+=== rules an unused named pattern, after 56 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00014 load err rule-invalid
+
+=== rules an unused named pattern, after 56 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00015 load ok
+
+=== rules an unused named pattern, after 64 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00016 load err rule-invalid
+
+=== rules an unused named pattern, after 64 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00017 load err rule-invalid
+
+=== rules an unused named pattern, after 64 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00018 load err rule-invalid
+
+=== rules an unused named pattern, after 64 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00019 load err rule-invalid
+
+=== rules an unused named pattern, after 64 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00020 load ok
+
+=== rules an unused named pattern, after 96 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00021 load err rule-invalid
+
+=== rules an unused named pattern, after 96 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00022 load err rule-invalid
+
+=== rules an unused named pattern, after 96 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00023 load err rule-invalid
+
+=== rules an unused named pattern, after 96 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00024 load err rule-invalid
+
+=== rules an unused named pattern, after 96 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00025 load ok
+
+=== rules an unused named pattern, after 120 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00026 load err rule-invalid
+
+=== rules an unused named pattern, after 120 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00027 load err rule-invalid
+
+=== rules an unused named pattern, after 120 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00028 load err rule-invalid
+
+=== rules an unused named pattern, after 120 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00029 load err rule-invalid
+
+=== rules an unused named pattern, after 120 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00030 load ok
+
+=== rules an unused named pattern, after 128 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00031 load err rule-invalid
+
+=== rules an unused named pattern, after 128 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00032 load err rule-invalid
+
+=== rules an unused named pattern, after 128 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00033 load err rule-invalid
+
+=== rules an unused named pattern, after 128 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00034 load err rule-invalid
+
+=== rules an unused named pattern, after 128 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00035 load ok
+
+=== rules an unused named pattern, after 200 captures: an empty capture or nothing
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00036 load err rule-invalid
+
+=== rules an unused named pattern, after 200 captures: one of two empty captures
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: ""} | {y: ""}) "z"
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00037 load err rule-invalid
+
+=== rules an unused named pattern, after 200 captures: an optional capture that may be empty
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"*})?
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00038 load err rule-invalid
+
+=== rules an unused named pattern, after 200 captures: conditions or none
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern e = "" where 1 == 1
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight (e | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00039 load err rule-invalid
+
+=== rules an unused named pattern, after 200 captures: a capture or nothing: unambiguous
+pattern eight = {c1: "a"} {c2: "a"} {c3: "a"} {c4: "a"} {c5: "a"} {c6: "a"} {c7: "a"} {c8: "a"}
+pattern p = eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight eight ({x: "z"} | "")
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00040 load ok

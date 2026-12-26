@@ -47,7 +47,7 @@ struct APITests {
                 == "2:1: the payload of Heartbeat must start on its line: expected ',', found '{' [payload-newline]")
     }
 
-    @Test func limits() {
+    @Test func limits() throws {
         #expect(Limits().maxHexDigits == 829)
         let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
         #expect(
@@ -59,6 +59,13 @@ struct APITests {
         }
         #expect(unsupported?.code == .unsupportedDepth)
         #expect(unsupported?.message.contains("\(Limits.maxSupportedDepth)") == true)
+        for depth in [-1, .min] {
+            let error = thrown(HausError.self) { try parse("1", limits: Limits(maxDepth: depth)) }
+            #expect(error?.code == .unsupportedDepth)
+        }
+        // 0: only values without nesting.
+        #expect(try parse("1", limits: Limits(maxDepth: 0)) == 1)
+        #expect(thrown(HausError.self) { try parse("[]", limits: Limits(maxDepth: 0)) }?.code == .nestingTooDeep)
     }
 
     /// The text limit of a text given whole (spec §7.2): every character but a

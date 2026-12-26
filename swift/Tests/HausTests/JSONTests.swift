@@ -299,6 +299,17 @@ struct JSONTests {
         var reader = JSONLinesReader(.import, limits: Limits(maxTextLength: 3))
         reader.push("[1, ")
         #expect((thrown(HausError.self) { try reader.next() })?.code == .textTooLong)
+        // The characters before an invalid byte are counted, a carriage return too.
+        for (text, code, column) in [
+            ("123", HausError.Code.invalidUtf8, 4), ("1234", .textTooLong, 1), ("12\r", .invalidUtf8, 4),
+            ("123\r", .textTooLong, 1), ("\u{FEFF}123", .invalidUtf8, 5), ("\u{FEFF}1234", .textTooLong, 2),
+        ] {
+            reader = JSONLinesReader(.import, limits: Limits(maxTextLength: 3))
+            reader.push(Array(text.utf8) + [0xFF, 0x0A])
+            let error = thrown(HausError.self) { try reader.next() }
+            #expect(error?.code == code, "\(text.debugDescription)")
+            #expect(error?.position == SourcePosition(line: 1, column: column), "\(text.debugDescription)")
+        }
         // An invalid byte is an error of its line, after the lines before it.
         reader = JSONLinesReader(.import)
         reader.push(Array("1\n\"é".utf8) + [0xFF, 0x0A, 0x32, 0x0A])

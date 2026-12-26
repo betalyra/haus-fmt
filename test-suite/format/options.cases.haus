@@ -54,6 +54,12 @@
 { input: "{ a: Point(1, 2) }", indent: 4, width: -1, result: Rejected },
 { input: "{ a: Point(1, 2) }", indent: -1, width: -1, result: Rejected },
 
+// ── the indent is at most 16; the width has no upper bound ──
+{ input: "{ a: 1 }", indent: 16, result: Ok("{\n                a: 1,\n}\n") },
+{ input: "{ a: 1 }", indent: 17, result: Rejected },
+{ input: "{ a: 1 }", indent: 1000, width: 40, result: Rejected },
+{ input: "[1, 2]", width: 1000, result: Ok("[1, 2]\n") },
+
 // ── the text limit of the result (spec §11, "Sizes"): at the limit, and one over ──
 { input: "[[[[1]]]]", maxTextLength: 37, result: Ok("[\n  [\n    [\n      [1],\n    ],\n  ],\n]\n") },
 { input: "[[[[1]]]]", maxTextLength: 36, result: TooLong },

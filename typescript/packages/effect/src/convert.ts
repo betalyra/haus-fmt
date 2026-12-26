@@ -218,7 +218,9 @@ const scalarString = (v: Value, tag?: string): Option.Option<string> =>
  */
 interface Guard {
   steps: number
-  readonly maxSteps: number
+  maxSteps: number
+  /** The steps allowed besides `maxSteps`, for the characters of the value. */
+  moreSteps: () => number
   /** The error of a conversion beyond `maxSteps`. */
   readonly overBudget: () => ConversionError
   depth: number
@@ -242,8 +244,8 @@ const NESTING_PER_LEVEL = 8
  * and runaway schemas: the depth itself is checked on the value (`checkDepth`).
  */
 const maxNesting = (maxDepth: number): number => Math.max(2048, NESTING_PER_LEVEL * maxDepth)
-/** Steps per input value when decoding: conversion stays linear in the input. */
-const STEPS_PER_VALUE = 16
+/** Steps for each value that is converted (core §15, "The cost of decoding"): 1 for itself, 128 for the secrets around it, 96 for a rule. */
+const STEPS_PER_VALUE = 225
 
 /** The nesting limit of a call (spec §7): `maxDepth`, 256 by default. */
 const depthOf = (limits: h.Limits): number => limits.maxDepth ?? MAX_DEPTH
@@ -260,7 +262,7 @@ const encodeStepsOf = (limits: h.Limits): number => Math.max(DEFAULT_LIMITS.maxT
 
 const conversionBudget = (): ConversionError => new ConversionError(`conversion budget of ${guard.maxSteps} steps exceeded`, "step-budget")
 const NO_BUDGET: Guard = {
-  steps: 0, maxSteps: Infinity, overBudget: conversionBudget, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, rules: {}, revealSecrets: false, checkRules: true,
+  steps: 0, maxSteps: Infinity, moreSteps: () => 0, overBudget: conversionBudget, depth: 0, maxNesting: maxNesting(MAX_DEPTH), limits: {}, rules: {}, revealSecrets: false, checkRules: true,
 }
 let guard: Guard = NO_BUDGET
 
@@ -280,7 +282,7 @@ export const isStackOverflow = (e: unknown): boolean =>
 const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecrets = false, checkRules = true, overBudget = conversionBudget): R => {
   const saved = guard
   guard = {
-    steps: 0, maxSteps, overBudget, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits: { ...limits, maxTextLength: Infinity }, rules: {}, revealSecrets, checkRules,
+    steps: 0, maxSteps, moreSteps: () => 0, overBudget, depth: 0, maxNesting: maxNesting(depthOf(limits)), limits: { ...limits, maxTextLength: Infinity }, rules: {}, revealSecrets, checkRules,
   }
   try {
     return f()
@@ -293,13 +295,25 @@ const guarded = <R>(limits: h.Limits, maxSteps: number, f: () => R, revealSecret
 }
 
 const enter = () => {
-  if (++guard.steps > guard.maxSteps) throw guard.overBudget()
+  if (++guard.steps > guard.maxSteps) overSteps()
   if (guard.depth >= guard.maxNesting) throw new ConversionError(`value nested deeper than ${guard.maxNesting} levels (or cyclic)`, "nesting-too-deep")
   guard.depth++
 }
 
 const leave = () => {
   guard.depth--
+}
+
+/** `n` steps more, of the converter called. */
+const spend = (n: number) => {
+  if ((guard.steps += n) > guard.maxSteps) overSteps()
+}
+
+/** Over the steps for the values: those for the characters are added first, which are counted only here. */
+const overSteps = () => {
+  guard.maxSteps += guard.moreSteps()
+  guard.moreSteps = () => 0
+  if (guard.steps > guard.maxSteps) throw guard.overBudget()
 }
 
 /** Whether the parser counts `v` as a level of nesting: records, arrays and `Tag(…)`. */
@@ -317,7 +331,10 @@ const checkDepth = (value: Value, limits: h.Limits): void => {
  */
 export const decoding = <R>(value: Value, limits: h.Limits, convert: (value: Value) => R): R => {
   checkDepth(value, limits)
-  return guarded(limits, STEPS_PER_VALUE * value.size + 1024, () => convert(value))
+  return guarded(limits, h.decodeSteps(value.size, 0), () => {
+    guard.moreSteps = () => h.decodeSteps(0, value.textLength) - h.decodeSteps(0, 0)
+    return convert(value)
+  })
 }
 
 /** A value longer than the text limit, written out (spec §7.2): at the value given, wherever that was found. */
@@ -331,7 +348,7 @@ const tooLong = (limits: h.Limits): ConversionError =>
  * Without `checkRules`, the rules are left to the decoding that follows.
  */
 export const encoding = (limits: h.Limits, encode: () => Value, revealSecrets = false, checkRules = true): Value => {
-  const value = guarded(limits, NESTING_PER_LEVEL * encodeStepsOf(limits), encode, revealSecrets, checkRules, () => tooLong(limits))
+  const value = guarded(limits, STEPS_PER_VALUE * encodeStepsOf(limits), encode, revealSecrets, checkRules, () => tooLong(limits))
   checkDepth(value, limits)
   if (longerWritten(value, textLimitOf(limits))) throw tooLong(limits)
   return value
@@ -783,6 +800,23 @@ export const declarationId = (ast: SchemaAST.Declaration): Option.Option<unknown
 /** Whether `ast` is a `Schema.Redacted`. */
 export const isRedacted = (ast: AST): boolean => ast._tag === "Declaration" && Option.contains(declarationId(ast), "effect/schema/Redacted")
 
+/**
+ * The secrets of `ast`, a `Schema.Redacted`, directly around one another (at
+ * most 128, core §14), and the schema of what the innermost holds. They are
+ * converted in a loop: they are no levels of the value, so no call each.
+ */
+const secretsOf = (ast: SchemaAST.Declaration): { readonly count: number; readonly content: AST | undefined } => {
+  let count = 1
+  let content = ast.typeParameters[0]
+  while (content !== undefined) {
+    const next = resolve(content)
+    if (next._tag !== "Declaration" || !isRedacted(next)) break
+    count++
+    content = next.typeParameters[0]
+  }
+  return { count, content }
+}
+
 /** The schemas a schema is made of, directly. */
 const partsOf = (ast: AST): ReadonlyArray<AST> => {
   switch (ast._tag) {
@@ -797,6 +831,9 @@ const partsOf = (ast: AST): ReadonlyArray<AST> => {
 
 /** Whether a secret stands in a schema, at any depth. */
 export const holdsSecret: (ast: AST) => boolean = reaching<AST>(isRedacted, partsOf)
+
+/** Why an encoder writes no secret (spec §15, "Encoding a secret"). */
+export const SECRET_REFUSED = "a secret is written only with revealSecrets: true (spec §15)"
 
 /** What a secret's errors say instead of anything about its value (spec §15): its type. */
 export const secretMessage = (ast: AST): string => {
@@ -1110,11 +1147,15 @@ function compileDeclaration(ast: SchemaAST.Declaration): Converter {
     case "effect/schema/Redacted": {
       // `Secret a`: the value converted as `a`, in a Redacted. An error inside
       // is replaced by one at the secret's place that doesn't show the value.
-      const inner = Arr.head(ast.typeParameters).pipe(Option.map(compile), Option.getOrElse(() => generic))
+      const { count, content } = secretsOf(ast)
+      const inner = content === undefined ? generic : compile(content)
       const message = secretMessage(ast)
       return (v) => {
+        spend(count - 1)
         try {
-          return Redacted.make(inner(v))
+          let x = inner(v)
+          for (let i = 0; i < count; i++) x = Redacted.make(x)
+          return x
         } catch (e) {
           if (e instanceof ConversionError) throw new ConversionError(message, "invalid-secret")
           throw e
@@ -1572,13 +1613,20 @@ function encodeDeclaration(ast: SchemaAST.Declaration): Encoder {
     }
     case "effect/schema/Redacted": {
       // Written in full only with `revealSecrets` (spec §15, "Encoding a secret"), and never shown in an error.
-      const inner = Arr.head(ast.typeParameters).pipe(Option.map(compileEncoder), Option.getOrElse(() => encodeGeneric))
+      const { count, content } = secretsOf(ast)
+      const inner = content === undefined ? encodeGeneric : compileEncoder(content)
       const message = secretMessage(ast)
-      return (js) => {
+      const revealed = (js: unknown): unknown => {
         if (!Redacted.isRedacted(js)) throw new ConversionError("expected a Redacted (Redacted.make(…))", "cannot-encode")
-        if (!guard.revealSecrets) throw new ConversionError("a secret is written only with revealSecrets: true (spec §15)", "cannot-encode")
+        return Redacted.value(js)
+      }
+      return (js) => {
+        let x = revealed(js)
+        if (!guard.revealSecrets) throw new ConversionError(SECRET_REFUSED, "cannot-encode")
+        spend(count - 1)
         try {
-          return inner(Redacted.value(js))
+          for (let i = 1; i < count; i++) x = revealed(x)
+          return inner(x)
         } catch (e) {
           if (e instanceof ConversionError) throw new ConversionError(message, "invalid-secret")
           throw e

@@ -93,8 +93,8 @@ func (l *lineReader) next(n int) (line []byte, last bool, err error) {
 		case bad:
 			_, column := position(string(l.buf[:valid]), valid)
 			return nil, false, &Error{Code: CodeInvalidUTF8, Message: "invalid UTF-8", Line: n + 1, Column: column}
-		case last && len(l.buf) == 0:
-			return nil, true, nil
+		case last && (len(l.buf) == 0 || n == 0 && string(l.buf) == bom):
+			return nil, true, nil // a byte order mark alone is no line
 		case whole || last:
 			return line, last, nil
 		case !errors.Is(err, bufio.ErrBufferFull):

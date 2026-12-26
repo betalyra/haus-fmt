@@ -64,7 +64,7 @@ impl<R: BufRead, T, F: Fn(usize, &str, &Limits) -> Result<T, Error>> Lines<R, F>
             self.input.consume(used);
             let at = Position { offset: 0, line: self.index + 1, column: 1 };
             // The characters before an invalid byte are counted first (spec §7.2).
-            if line.longer(self.index == 0, self.limits.max_text_length) {
+            if line.longer(self.index == 0, valid, self.limits.max_text_length) {
                 let reason =
                     format!("JSON Lines: line {} is longer than {} characters", at.line, self.limits.max_text_length);
                 let start = if line.has_mark(self.index == 0) { Position { offset: 3, column: 2, ..at } } else { at };
@@ -124,9 +124,10 @@ impl Line {
     }
 
     /// Whether it has more than `max` characters, its line end not counted: a
-    /// carriage return at the end may be part of that.
-    fn longer(&self, first: bool, max: usize) -> bool {
-        let not_counted = usize::from(self.has_mark(first)) + usize::from(self.text.ends_with('\r'));
+    /// carriage return at the end may be part of that, but not before a byte
+    /// that isn't UTF-8 (the line isn't `valid`).
+    fn longer(&self, first: bool, valid: bool, max: usize) -> bool {
+        let not_counted = usize::from(self.has_mark(first)) + usize::from(valid && self.text.ends_with('\r'));
         self.characters - not_counted.min(self.characters) > max
     }
 

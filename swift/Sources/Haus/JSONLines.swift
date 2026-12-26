@@ -96,7 +96,9 @@ public struct JSONLinesReader<Value>: Sendable {
         if characters - returns - (bom ? 1 : 0) > limits.maxTextLength {
             throw limits.textTooLong("a line", at: SourcePosition(line: line + 1, column: bom ? 2 : 1))
         }
-        guard lineFeed != nil || input.ended && end > start || input.isInvalid else { return nil }
+        // A byte order mark alone is no line.
+        let isText = end - start > (bom ? byteOrderMark.count : 0)
+        guard lineFeed != nil || input.ended && isText || input.isInvalid else { return nil }
         let n = line
         if lineFeed == nil && input.isInvalid {
             throw HausError(

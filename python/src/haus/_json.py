@@ -881,7 +881,7 @@ def json_lines(source: str | bytes | Readable | Iterable[str | bytes], limits: L
         decoder.decode(b"", final=True)
     except UnicodeDecodeError:
         line.invalid()
-    if line.length:
+    if line.length > line.bom:  # a byte order mark alone is no line
         yield line.whole(ended=True)
 
 

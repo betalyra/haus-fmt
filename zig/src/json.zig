@@ -588,8 +588,10 @@ pub fn fromHausJson(arena: Allocator, gpa: Allocator, text: []const u8, options:
 pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, options: ReadOptions) Error![]const Value {
     try checkLimits(options.limits, options.diagnostic);
     var out: std.ArrayList(Value) = .empty;
-    var rest = text;
-    if (std.mem.startsWith(u8, rest, "\xEF\xBB\xBF")) rest = rest[3..];
+    const mark = "\xEF\xBB\xBF";
+    // A byte order mark alone is no line; one at the start is a character of
+    // the first line, for the places of errors, but ignored.
+    var rest = if (std.mem.eql(u8, text, mark)) "" else text;
     var index: usize = 0;
     var line_no: u64 = 1;
     while (rest.len > 0) : (index += 1) {
@@ -599,7 +601,8 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
         if (line.len > 0 and line[line.len - 1] == '\r') line = line[0 .. line.len - 1];
         const p = Path.root.index(index);
         try checkLine(line, line_no, options);
-        if (std.mem.trim(u8, line, " \t").len == 0) {
+        const json = if (index == 0 and std.mem.startsWith(u8, line, mark)) line[mark.len..] else line;
+        if (std.mem.trim(u8, json, " \t").len == 0) {
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "line {d} is empty: no JSON text", .{line_no});
                 d.line = line_no;
@@ -608,7 +611,7 @@ pub fn fromHausJsonLines(arena: Allocator, gpa: Allocator, text: []const u8, opt
             }
             return error.Haus;
         }
-        if (std.mem.startsWith(u8, line, "\xEF\xBB\xBF")) {
+        if (std.mem.startsWith(u8, json, mark)) {
             if (options.diagnostic) |d| {
                 d.set(.@"json-syntax", "a byte order mark at the start of line {d}", .{line_no});
                 d.line = line_no;
@@ -638,7 +641,6 @@ fn checkLine(line: []const u8, line_no: u64, options: ReadOptions) Error!void {
     checkText(line, options) catch |e| {
         if (options.diagnostic) |d| if (d.line != 0) {
             d.line = line_no;
-            d.column = 1;
         };
         return e;
     };
@@ -719,7 +721,7 @@ pub fn toHausJson(gpa: Allocator, val: Value, options: canonical.WriteOptions) E
     try checkLimits(options.limits, options.diagnostic);
     var sink: std.ArrayList(u8) = .empty;
     defer sink.deinit(gpa);
-    try canonical.appendChecked(gpa, &sink, val, options, null);
+    try canonical.appendChecked(gpa, &sink, val, options);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     try out.appendSlice(gpa, "{\"_haus\":1,\"_value\":");
@@ -916,12 +918,12 @@ pub fn toJson(gpa: Allocator, def: *const Def, d: Decoded, options: WriteJsonOpt
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     var w: Writer = .{ .arena = arena_state.allocator(), .gpa = gpa, .out = &out, .diag = options.diagnostic, .reveal_secrets = options.reveal_secrets };
-    // Host values of codecs (§13.4) are written as their codec encodes them.
-    const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
     // A value a type's rule rejects is not written (packages.md §6:
     // `cannot-encode`, at the type's place); nor a secret, unless told to
     // reveal it, nor a value built in code at a secret's place.
-    _ = try decode_mod.encode(arena_state.allocator(), def, plain, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
+    _ = try decode_mod.encode(arena_state.allocator(), def, d, .{ .diagnostic = options.diagnostic, .reveal_secrets = options.reveal_secrets });
+    // Host values of codecs (§13.4) are written as their codec encodes them.
+    const plain = try decode_mod.lower(arena_state.allocator(), d, options.diagnostic);
     try w.write(if (def.stream) def.body else &def.node, plain, &Path.root);
     return out.toOwnedSlice(gpa);
 }
@@ -1380,6 +1382,33 @@ test "std/uuid#Uuid schema-based JSON is a bare string directly, through aliases
     const user = s.get("UserUuid").?;
     const uv = try fromJson(a, a, user, "{\"_tag\":\"Uuid\",\"value\":\"not-a-uuid\"}", .{ .diagnostic = &d });
     try std.testing.expectEqualStrings("{\"_tag\":\"Uuid\",\"value\":\"not-a-uuid\"}", try toJson(a, user, uv, .{ .diagnostic = &d }));
+}
+
+test "JSON Lines: a line's characters are counted before an invalid byte, without a byte order mark" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const line = "{\"_haus\":1,\"_value\":[]}"; // 23 characters
+    const mark = "\xEF\xBB\xBF";
+    var diag: Diagnostic = .{};
+    const options: ReadOptions = .{ .limits = .{ .max_text_length = line.len }, .diagnostic = &diag };
+    try t.expectEqual(0, (try fromHausJsonLines(arena_state.allocator(), t.allocator, mark, options)).len);
+    try t.expectEqual(1, (try fromHausJsonLines(arena_state.allocator(), t.allocator, mark ++ line ++ "\r\n", options)).len);
+    for ([_]struct { []const u8, Code, u64 }{
+        .{ line ++ "\xFF\n", .@"invalid-utf8", 0 }, // without a place, as in every text
+        .{ line ++ " \xFF\n", .@"text-too-long", 1 },
+        // Before that byte, a carriage return is no line end.
+        .{ line ++ "\r\xFF\n", .@"text-too-long", 1 },
+        .{ mark ++ line ++ "\xFF\n", .@"invalid-utf8", 0 },
+        .{ mark ++ line ++ " \xFF\n", .@"text-too-long", 2 },
+        .{ mark ++ "[1,,2]\n", .@"json-syntax", 5 },
+    }) |c| {
+        diag = .{};
+        try t.expectError(error.Haus, fromHausJsonLines(arena_state.allocator(), t.allocator, c[0], options));
+        try t.expectEqual(c[1], diag.code);
+        try t.expectEqual(@min(c[2], 1), diag.line);
+        try t.expectEqual(c[2], diag.column);
+    }
 }
 
 test "base64 is canonical" {

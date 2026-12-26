@@ -370,6 +370,78 @@ struct CodableTests {
         }
     }
 
+    /// What stands where the type has a `Secret` is one, wrapped or not: every
+    /// encoder refuses it at the outermost `Secret`, and shows no part of it.
+    @Test func plainValuesAtSecretsAreRefused() throws {
+        struct Field<K: Codable>: Codable {
+            var n = 1
+            let k: K
+        }
+        struct Tree: Codable {
+            var k: String?
+            let kids: [Tree]
+        }
+        struct Inner<I: Codable>: Codable { let i: I }
+        let schema = try HausSchema(
+            parsing: """
+                type Field = { n: Int, k: Secret String }
+                type List = Array (Secret String)
+                type Keys = Map (Secret String)
+                type Perhaps = Maybe (Secret String)
+                type Holder = { n: Int, k: Maybe (Maybe (Secret String)) }
+                type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+                type Box a = { i: a }
+                type Generic = Box (Secret String)
+                type Tree = { k?: Secret String, kids: Array Tree }
+                type Name = Secret String
+                type Twice = Secret Name
+                type Inner = { i: Secret (Map (Secret String)) }
+                type Wrong = { n: Int, k: Secret Int }
+                """)
+        func refused(_ name: String, _ how: String, _ path: String, _ body: () throws -> some Any) {
+            let error = thrown(HausError.self) { try body() }
+            #expect(error?.code == .cannotEncode, "\(name), \(how)")
+            #expect(error?.path == path, "\(name), \(how)")
+            let text = "\(error?.description ?? "") \(error?.json ?? "") \(String(reflecting: error))"
+            #expect(!text.contains("hunter2"), "\(name), \(how): \(text)")
+        }
+        for (name, text, path) in [
+            ("Field", #"{ n: 1, k: "hunter2" }"#, "$.k"), ("List", #"["hunter2"]"#, "$[0]"),
+            ("Keys", #"{ a: "hunter2" }"#, "$.a"), ("Perhaps", #"Some("hunter2")"#, "$[0]"),
+            ("Args", #"Pair(1, "hunter2")"#, "$[1]"), ("Args", #"Login { k: "hunter2" }"#, "$.k"),
+            ("Generic", #"{ i: "hunter2" }"#, "$.i"),
+            ("Tree", #"{ kids: [{ kids: [] }, { k: "hunter2", kids: [] }] }"#, "$.kids[1].k"),
+            ("Twice", #""hunter2""#, "$"), ("Inner", #"{ i: { hunter2: "hunter2" } }"#, "$.i"),
+            ("Wrong", #"{ n: 1, k: "hunter2" }"#, "$.k"),
+        ] {
+            let (type, value) = (try schema.type(name), try parse(text))
+            refused(name, "encode", path) { try type.encode(value) }
+            refused(name, "toJSON", path) { try type.toJSON(value) }
+            refused(name, "toJSON to", path) { try type.toJSON(value) { (_: [UInt8]) in } }
+            refused(name, "toJSONLines", "$[0]" + path.dropFirst()) { try type.toJSONLines([value]) }
+        }
+        func typed(_ name: String, _ value: some Encodable, _ path: String) throws {
+            let type = try schema.type(name)
+            refused(name, "typed encode", path) { try type.encode(value) }
+            refused(name, "typed stringify", path) { try type.stringify(value) }
+            refused(name, "typed toJSON", path) { try type.toJSON(value) }
+        }
+        try typed("Field", Field(k: "hunter2"), "$.k")
+        try typed("Wrong", Field(k: "hunter2"), "$.k")
+        try typed("Wrong", Field(k: Secret("hunter2")), "$.k")
+        try typed("Holder", Field(k: "hunter2"), "$.k[0][0]")
+        try typed("Holder", Field(k: Secret("hunter2")), "$.k[0][0]")
+        try typed("List", ["hunter2"], "$[0]")
+        try typed("Keys", ["a": "hunter2"], "$.a")
+        try typed("Perhaps", Optional("hunter2"), "$[0]")
+        try typed("Generic", Inner(i: "hunter2"), "$.i")
+        try typed("Tree", Tree(kids: [Tree(kids: []), Tree(k: "hunter2", kids: [])]), "$.kids[1].k")
+        try typed("Twice", "hunter2", "$")
+        try typed("Twice", Secret("hunter2"), "$")
+        try typed("Inner", Inner(i: ["hunter2": "hunter2"]), "$.i")
+        try typed("Inner", Inner(i: ["hunter2": Secret("hunter2")]), "$.i")
+    }
+
     /// A value found where a type that holds a secret is expected may be the
     /// secret without its wrapper: an error names only its kind.
     @Test func forgottenWrappers() throws {

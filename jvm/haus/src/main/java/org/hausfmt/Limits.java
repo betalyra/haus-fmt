@@ -7,7 +7,7 @@ package org.hausfmt;
  * <pre>{@code Limits limits = Limits.DEFAULT.withMaxDepth(64);}</pre>
  *
  * @param maxDepth the deepest nesting of records, arrays and payloads, counted on the text as
- *     written (spec §7). Default 256; at most {@link #MAX_SUPPORTED_DEPTH}.
+ *     written (spec §7). Default 256; 0 for values without nesting only, at most {@link #MAX_SUPPORTED_DEPTH}.
  * @param maxNumberLength the most characters in one number literal, sign, separators and exponent
  *     included. Default 1000. It also limits hex literals to the most hex digits whose value fits
  *     the limit in decimal ({@link #maxHexDigits()}).
@@ -35,16 +35,16 @@ public record Limits(int maxDepth, int maxNumberLength, int maxExponent, int max
    * Checks the limits.
    *
    * @throws HausException with the code {@code unsupported-depth} if {@code maxDepth} isn't between
-   *     1 and {@link #MAX_SUPPORTED_DEPTH}
+   *     0 and {@link #MAX_SUPPORTED_DEPTH}
    * @throws IllegalArgumentException if another limit isn't positive
    */
   public Limits {
-    if (maxDepth < 1 || maxDepth > MAX_SUPPORTED_DEPTH) {
+    if (maxDepth < 0 || maxDepth > MAX_SUPPORTED_DEPTH) {
       throw HausException.of(
           ErrorCode.UNSUPPORTED_DEPTH,
           "maxDepth "
               + maxDepth
-              + " is outside the supported range, 1 to "
+              + " is outside the supported range, 0 to "
               + MAX_SUPPORTED_DEPTH);
     }
     if (maxNumberLength < 1 || maxExponent < 0 || maxTextLength < 1) {

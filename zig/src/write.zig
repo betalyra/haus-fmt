@@ -645,14 +645,14 @@ pub fn stringifyTo(gpa: Allocator, sink: *std.Io.Writer, val: Value, options: Fo
 fn writeOne(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, val: Value, options: FormatOptions) FormatError!void {
     try checkOptions(options);
     if (options.layout != .pretty) {
-        var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .{ .options = options.write, .writer = true }, .minimised = options.layout == .minimised };
+        var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .init(options.write, true, null), .minimised = options.layout == .minimised };
         try f.value(val, 0);
         if (sink) |w| try w.writeAll(out.items);
         return;
     }
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
-    var b = FromValues{ .arena = arena_state.allocator(), .gpa = gpa, .checker = .{ .options = options.write, .writer = true } };
+    var b = FromValues{ .arena = arena_state.allocator(), .gpa = gpa, .checker = .pretty(options.write, null) };
     const n = try b.node(val, 0);
     var w = Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
     try w.pretty(n, 0, 0, false);
@@ -684,7 +684,7 @@ fn writeMany(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, val
         // there are several or the file is a stream.
         for (values, 0..) |val, i| {
             // The limits apply to each value on its own (spec §7.2).
-            var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .{ .options = options.write, .writer = true, .index = i }, .minimised = options.layout == .minimised };
+            var f = Flat{ .gpa = gpa, .out = out, .sink = sink, .checker = .init(options.write, true, i), .minimised = options.layout == .minimised };
             try f.value(val, 0);
             if (values.len > 1 or options.stream) try out.append(gpa, ',');
             try out.append(gpa, '\n');
@@ -698,7 +698,7 @@ fn writeMany(gpa: Allocator, out: *std.ArrayList(u8), sink: ?*std.Io.Writer, val
     const entries = try arena.alloc(Entry, values.len);
     for (values, 0..) |val, i| {
         // The limits apply to each value on its own (spec §7.2).
-        var b = FromValues{ .arena = arena, .gpa = gpa, .checker = .{ .options = options.write, .writer = true, .index = i } };
+        var b = FromValues{ .arena = arena, .gpa = gpa, .checker = .pretty(options.write, i) };
         entries[i] = .{ .value = try b.node(val, 0) };
     }
     var w = Writer{ .gpa = gpa, .out = out, .sink = sink, .indent = options.indent, .width = options.width, .max = options.write.limits.max_text_length, .diagnostic = options.write.diagnostic };
@@ -726,7 +726,8 @@ test "writers check every limit" {
     const gpa = std.testing.allocator;
     const Code = errors.Code;
     var d: errors.Diagnostic = .{};
-    const small: v.Limits = .{ .max_text_length = 8, .max_number_length = 4, .max_exponent = 10, .max_depth = 1 };
+    // 8 characters for a text limit of 1 (spec §11, "Plain-data values").
+    const small: v.Limits = .{ .max_text_length = 1, .max_number_length = 4, .max_exponent = 10, .max_depth = 1 };
     const opts: FormatOptions = .{ .layout = .compact, .write = .{ .limits = small, .diagnostic = &d } };
     const Case = struct { val: Value, code: Code };
     const fields = [_]v.Field{.{ .key = "abcdef", .value = .{ .number = "1" } }};

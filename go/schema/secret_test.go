@@ -145,3 +145,79 @@ func TestCheckCountsNothingInSecrets(t *testing.T) {
 		}
 	}
 }
+
+// TestPlainValueAtASecretIsRefused: every encoder takes plain values, so
+// what stands where the type has a Secret is one, wherever that is: it is
+// cannot-encode at the outermost Secret, and no part of the error shows it.
+func TestPlainValueAtASecretIsRefused(t *testing.T) {
+	s := mustSchema(t, `type Field = { n: Int, k: Secret String }
+type List = Array (Secret String)
+type Keys = Map (Secret String)
+type Perhaps = Maybe (Secret String)
+type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+type Box a = { value: a }
+type Generic = Box (Secret String)
+type Tree = { k?: Secret String, kids: Array Tree }
+type Name = Secret String
+type Named = { k: Name }
+type Twice = Secret Name
+type Open = { inner: Secret { hunter2: Secret String } }
+type Wrong = { k: Secret Int }`)
+	layouts := []haus.FormatOptions{haus.Pretty.Options(), haus.Compact.Options(), haus.Minimised.Options()}
+	for _, c := range []struct{ name, text, path string }{
+		{"Field", `{ n: 1, k: "hunter2" }`, "$.k"},
+		{"List", `["hunter2"]`, "$[0]"},
+		{"Keys", `{ a: "hunter2" }`, "$.a"},
+		{"Perhaps", `Some("hunter2")`, "$[0]"},
+		{"Args", `Pair(1, "hunter2")`, "$[1]"},
+		{"Args", `Login { k: "hunter2" }`, "$.k"},
+		{"Generic", `{ value: "hunter2" }`, "$.value"},
+		{"Tree", `{ kids: [{ kids: [] }, { k: "hunter2", kids: [] }] }`, "$.kids[1].k"},
+		{"Named", `{ k: "hunter2" }`, "$.k"},
+		{"Twice", `"hunter2"`, "$"},
+		{"Open", `{ inner: { hunter2: "hunter2" } }`, "$.inner"},
+		{"Wrong", `{ k: "hunter2" }`, "$.k"},
+	} {
+		ty, v := mustType(t, s, c.name), mustParse(t, c.text)
+		var out bytes.Buffer
+		refused := func(how string, err error) {
+			path := c.path
+			if strings.Contains(how, "Lines") {
+				path = "$[0]" + path[1:]
+			}
+			if code, at := codeAndPath(err); code != haus.CodeCannotEncode || at != path || strings.Contains(fmt.Sprintf("%+v", err), "hunter2") {
+				t.Errorf("%s, %s: got %v, want cannot-encode at %s", c.name, how, err, path)
+			}
+		}
+		_, err := ty.Encode(v)
+		refused("Encode", err)
+		for _, layout := range layouts {
+			_, err = ty.Format(v, layout)
+			refused("Format", err)
+			refused("FormatTo", ty.FormatTo(&out, v, layout))
+		}
+		_, err = ty.ToJSON(v)
+		refused("ToJSON", err)
+		_, err = ty.AppendJSON(nil, v)
+		refused("AppendJSON", err)
+		refused("JSONTo", ty.JSONTo(&out, v))
+		_, err = ty.ToJSONLines([]haus.Value{v})
+		refused("ToJSONLines", err)
+		refused("JSONLinesTo", ty.JSONLinesTo(&out, []haus.Value{v}))
+		if strings.Contains(out.String(), "hunter2") {
+			t.Errorf("%s: written: %s", c.name, &out)
+		}
+	}
+	// A codec gives a plain value.
+	id := schema.NewCodecFor("Field",
+		func(v haus.Value) (haus.Value, error) { return v, nil },
+		func(v haus.Value) (haus.Value, error) { return v, nil })
+	s, err := schema.Parse([]byte("type Field = { k: Secret String }"), schema.WithCodec(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = schema.EncodeFrom(mustType(t, s, "Field"), mustParse(t, `{ k: "hunter2" }`))
+	if code, at := codeAndPath(err); code != haus.CodeCannotEncode || at != "$.k" || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("EncodeFrom: got %v, want cannot-encode at $.k", err)
+	}
+}

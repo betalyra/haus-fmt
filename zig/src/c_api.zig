@@ -18,6 +18,7 @@ const Value = haus.Value;
 const Diagnostic = haus.Diagnostic;
 const Decoded = haus.Decoded;
 const Def = haus.schema.Def;
+const Type = haus.schema.Type;
 
 const allocator = if (@import("c_options").malloc) std.heap.c_allocator else std.heap.smp_allocator;
 
@@ -805,7 +806,7 @@ pub export fn haus_new_variant(doc: ?*haus_doc, tag: ?[*]const u8, tag_len: usiz
 // ── writing and comparing values ─────────────────────────────
 
 /// How `refuseSecrets` names the values it is given in a secret's place.
-const Operands = enum {
+const Operands = union(enum) {
     /// One value: its place is `$…`.
     one,
     /// A file's or stream's values: the i-th is `$[i]…` (spec §11).
@@ -813,8 +814,9 @@ const Operands = enum {
     /// The two operands of `equals` or `compare`: `$…`, and the message
     /// says which.
     pair,
-    /// One value given to an encoder that isn't told to reveal secrets.
-    encoder,
+    /// One value given to an encoder that isn't told to reveal secrets, and
+    /// its type: what stands where that has a `Secret` is one too.
+    encoder: *const Type,
 };
 
 /// Every writer, the canonical form, the hash, equality and order refuse a
@@ -825,7 +827,7 @@ const Operands = enum {
 /// that of the first way it reached the secret.
 fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int {
     const Step = union(enum) { root: usize, key: []const u8, index: usize, same };
-    const Node = struct { value: *const Value, parent: usize, step: Step };
+    const Node = struct { value: *const Value, type: ?*const Type = null, parent: usize, step: Step };
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -833,7 +835,7 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
     var stack: std.ArrayList(usize) = .empty;
     var seen: std.AutoHashMapUnmanaged(*const Value, void) = .empty;
     for (vs, 0..) |*x, i| {
-        nodes.append(a, .{ .value = x, .parent = 0, .step = .{ .root = i } }) catch return HAUS_OUT_OF_MEMORY;
+        nodes.append(a, .{ .value = x, .type = if (operands == .encoder) operands.encoder else null, .parent = 0, .step = .{ .root = i } }) catch return HAUS_OUT_OF_MEMORY;
         stack.append(a, i) catch return HAUS_OUT_OF_MEMORY;
     }
     std.mem.reverse(usize, stack.items);
@@ -841,7 +843,8 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
         const x = nodes.items[n].value;
         const gop = seen.getOrPut(a, x) catch return HAUS_OUT_OF_MEMORY;
         if (gop.found_existing) continue;
-        if (isSecret(x)) {
+        const t = nodes.items[n].type;
+        if (isSecret(x) or (t != null and t.?.isSecret())) {
             // The place, from the secret up to its root, written top down.
             var steps: std.ArrayList(Step) = .empty;
             var at = n;
@@ -883,12 +886,12 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
         // Pushed in reverse, so that the first part is looked at first.
         const first = nodes.items.len;
         switch (x.*) {
-            .array => |items| for (items, 0..) |*y, i| nodes.append(a, .{ .value = y, .parent = n, .step = .{ .index = i } }) catch return HAUS_OUT_OF_MEMORY,
-            .record => |fields| for (fields) |*f| nodes.append(a, .{ .value = &f.value, .parent = n, .step = .{ .key = f.key } }) catch return HAUS_OUT_OF_MEMORY,
-            .variant => |t| for (t.args, 0..) |*y, i| {
+            .array => |items| for (items, 0..) |*y, i| nodes.append(a, .{ .value = y, .type = partType(t, .item), .parent = n, .step = .{ .index = i } }) catch return HAUS_OUT_OF_MEMORY,
+            .record => |fields| for (fields) |*f| nodes.append(a, .{ .value = &f.value, .type = partType(t, .{ .key = f.key }), .parent = n, .step = .{ .key = f.key } }) catch return HAUS_OUT_OF_MEMORY,
+            .variant => |w| for (w.args, 0..) |*y, i| {
                 // A record payload is at the variant's place (spec §15).
-                const step: Step = if (t.args.len == 1 and y.* == .record) .same else .{ .index = i };
-                nodes.append(a, .{ .value = y, .parent = n, .step = step }) catch return HAUS_OUT_OF_MEMORY;
+                const step: Step = if (w.args.len == 1 and y.* == .record) .same else .{ .index = i };
+                nodes.append(a, .{ .value = y, .type = partType(t, .{ .argument = .{ .tag = w.tag, .index = i } }), .parent = n, .step = step }) catch return HAUS_OUT_OF_MEMORY;
             },
             else => {},
         }
@@ -899,6 +902,10 @@ fn refuseSecrets(vs: []const Value, operands: Operands, err: ?*haus_error) c_int
         }
     }
     return HAUS_OK;
+}
+
+fn partType(t: ?*const Type, part: Type.Part) ?*const Type {
+    return if (t) |x| x.ofPart(part) else null;
 }
 
 /// `refuseSecrets`' status when it isn't HAUS_OK.
@@ -1514,7 +1521,7 @@ pub export fn haus_encode_limits(t: ?*const haus_type, value: ?*const haus_value
     const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     const l = limitsOf(limits) orelse return HAUS_INVALID_ARGUMENT;
     if (out_doc == null or out == null or def.stream) return HAUS_INVALID_ARGUMENT;
-    if (!reveal) if (noSecrets(v0[0..1], .encoder, err)) |status| return status;
+    if (!reveal) if (noSecrets(v0[0..1], .{ .encoder = &def.node }, err)) |status| return status;
     var d: Diagnostic = .{};
     haus.checkLimits(l, &d) catch |e| return report(err, e, &d);
     const doc = Doc.create() orelse return HAUS_OUT_OF_MEMORY;
@@ -1526,7 +1533,7 @@ pub export fn haus_encode_limits(t: ?*const haus_type, value: ?*const haus_value
     // A value the type accepts decodes; what it decodes to is written.
     const decoded = haus.decoding.decode(doc.a(), def, v, .{ .diagnostic = &d, .limits = l }) catch |e| {
         defer doc.destroy(); // a long path is in its memory
-        return reportEncode(err, e, &d, reveal and refuseSecrets(v0[0..1], .encoder, null) != HAUS_OK);
+        return reportEncode(err, e, &d, reveal and refuseSecrets(v0[0..1], .one, null) != HAUS_OK);
     };
     const encoded = haus.decoding.encode(doc.a(), def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal, .limits = l }) catch |e| {
         defer doc.destroy(); // a long path is in its memory
@@ -1643,13 +1650,13 @@ pub export fn haus_type_to_json(t: ?*const haus_type, value: ?*const haus_value,
     const v = valueOf(value) orelse return HAUS_INVALID_ARGUMENT;
     const reveal = revealFlag(flags) orelse return HAUS_INVALID_ARGUMENT;
     if (out == null or out_len == null or def.stream) return HAUS_INVALID_ARGUMENT;
-    if (!reveal) if (noSecrets(v[0..1], .encoder, err)) |status| return status;
+    if (!reveal) if (noSecrets(v[0..1], .{ .encoder = &def.node }, err)) |status| return status;
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     var d: Diagnostic = .{};
     const plain = unwrapSecrets(arena_state.allocator(), v) catch return HAUS_OUT_OF_MEMORY;
     const decoded = haus.decoding.decode(arena_state.allocator(), def, plain, .{ .diagnostic = &d }) catch |e| {
-        if (reveal and refuseSecrets(v[0..1], .encoder, null) != HAUS_OK) return reportEncode(err, e, &d, true);
+        if (reveal and refuseSecrets(v[0..1], .one, null) != HAUS_OK) return reportEncode(err, e, &d, true);
         return report(err, e, &d);
     };
     const json = haus.json.toJson(allocator, def, decoded, .{ .diagnostic = &d, .reveal_secrets = reveal }) catch |e| return report(err, e, &d);

@@ -318,7 +318,8 @@ impl Schema {
 
     /// Encode a decoded value with the type `name` (spec §15): the value a
     /// writer writes. A secret in it is refused (`cannot-encode`, at the
-    /// secret, spec §15 "Encoding a secret"): see [`Schema::encode_with`].
+    /// secret, spec §15 "Encoding a secret"), also a plain [`Decoded::Value`]
+    /// where the type has a `Secret`: see [`Schema::encode_with`].
     /// It is checked with the type as [`Schema::decode`] checks a value, its
     /// rules included, so encoding what was decoded gives the same
     /// value back.
@@ -330,9 +331,14 @@ impl Schema {
     /// [`EncodeOptions::reveal_secrets`] every secret is written in full, and
     /// the value is then ordinary data (its canonical form and hash include it).
     pub fn encode_with(&self, name: &str, value: &Decoded, options: &EncodeOptions) -> Result<Value, Issue> {
-        if let (false, Some(path)) = (options.reveal_secrets, value.secret_path()) {
-            let message = "a Secret is not written unless secrets are revealed (EncodeOptions::reveal_secrets)";
-            return Err(Issue { ends: true, ..Issue::new(Severity::Error, Code::CannotEncode, message.into(), path) });
+        let ty = self.root(name).map_err(Issue::error)?.body;
+        // A value hidden where the type has no `Secret` is one too. A plain
+        // value where it has one is refused by the walk.
+        if let (false, Some(path)) = (options.reveal_secrets, self.hidden_path(value, Some(ty))) {
+            return Err(Issue {
+                ends: true,
+                ..Issue::new(Severity::Error, Code::CannotEncode, SECRET_REFUSED.into(), path)
+            });
         }
         // A value a rule rejects can't be encoded (spec §15, "Rules").
         let rejected = |e: Issue| match e.rejection() {
@@ -344,9 +350,53 @@ impl Schema {
             },
             _ => e,
         };
-        let ty = self.root(name).map_err(Issue::error)?.body;
         let value = value.clone().reveal();
-        self.decoded(ty, &value, &options.limits, Mode::Encode).map(Decoded::reveal).map_err(rejected)
+        let mode = Mode::Encode { reveal: options.reveal_secrets };
+        self.decoded(ty, &value, &options.limits, mode).map(Decoded::reveal).map_err(rejected)
+    }
+
+    /// The place of the first hidden value ([`Decoded::Secret`]) in `value`,
+    /// which has the type `ty` where it is known, or of the `Secret` of the
+    /// type around it: a step into a secret could show a key that is part of it.
+    fn hidden_path(&self, value: &Decoded, ty: Option<TypeId>) -> Option<Vec<Segment>> {
+        let ty = ty.map(|ty| self.resolve(ty));
+        let parts: Vec<(Option<Segment>, &Decoded, Option<TypeId>)> = match (value, ty) {
+            (Decoded::Value(_), _) => return None,
+            (Decoded::Secret(_), _) | (_, Some(Type::Secret(_))) => return Some(vec![]),
+            (Decoded::Array(items), _) => {
+                let item = if let Some(Type::Array(item)) = ty { Some(*item) } else { None };
+                items.iter().enumerate().map(|(i, x)| (Some(Segment::Index(i)), x, item)).collect()
+            }
+            (Decoded::Record(fields), _) => {
+                let of = |key: &str| match ty? {
+                    Type::Map(value) => Some(*value),
+                    Type::Record(r) => r.position(key, 0, &self.names).map(|i| r.fields[i].ty),
+                    _ => None,
+                };
+                fields.iter().map(|(k, x)| (Some(Segment::Field(k.as_str().into())), x, of(k))).collect()
+            }
+            (Decoded::Variant { tag, args }, _) => {
+                let payload = match ty {
+                    Some(Type::Variant(var)) => var.find(tag, &self.names).map(|case| &case.payload),
+                    _ => None,
+                };
+                let part = |(i, x)| match (payload, ty) {
+                    // The record is at the variant's place.
+                    (Some(Payload::Record(ty)), _) => (None, x, Some(*ty)),
+                    (Some(Payload::Positional(types)), _) => (Some(Segment::Index(i)), x, types.get(i).copied()),
+                    (_, Some(Type::Maybe(item))) => (Some(Segment::Index(i)), x, Some(*item)),
+                    _ => (Some(Segment::Index(i)), x, None),
+                };
+                args.iter().enumerate().map(part).collect()
+            }
+        };
+        parts.into_iter().find_map(|(step, x, ty)| {
+            let mut path = self.hidden_path(x, ty)?;
+            if let Some(step) = step {
+                path.insert(0, step);
+            }
+            Some(path)
+        })
     }
 
     /// Decode the values of a stream (spec §15): each one, on its own, with
@@ -712,6 +762,9 @@ fn place(issues: &mut [Issue], text: &str) {
     }
 }
 
+/// Why a secret isn't written.
+const SECRET_REFUSED: &str = "a Secret is not written unless secrets are revealed (EncodeOptions::reveal_secrets)";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     /// Stop at the first error; build the decoded value.
@@ -719,7 +772,9 @@ enum Mode {
     /// Decode a value to be written: its numbers, as they are written, are
     /// within the limits too (spec §9.8). A decoder takes a number whatever
     /// the length of the one spelling it is decoded to (`1e20` as a `Float64`).
-    Encode,
+    /// Whatever is where the type has a `Secret` is refused, unless secrets
+    /// are to be revealed (spec §15, "Encoding a secret").
+    Encode { reveal: bool },
     /// Report every problem and the hints, up to [`MAX_ERRORS`] errors.
     Check,
     /// Check, and stop at the first error, keeping the hints before it.
@@ -868,7 +923,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     }
 
     fn decoding(&self) -> bool {
-        matches!(self.mode, Mode::Decode | Mode::Encode)
+        matches!(self.mode, Mode::Decode | Mode::Encode { .. })
     }
 
     /// Whether the walk builds the value decoded: when decoding, and inside
@@ -1112,7 +1167,7 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// `v` with the type `t`, no name and no secret, which `ty` stands for.
     fn shape(&mut self, v: &'v Value, t: TypeId, ty: TypeId, loc: Loc) -> Option<Out> {
         match (self.schema.ty(t), v) {
-            (Type::Builtin(b), _) if self.mode == Mode::Encode => self.written(v, *b, ty, loc),
+            (Type::Builtin(b), _) if matches!(self.mode, Mode::Encode { .. }) => self.written(v, *b, ty, loc),
             (Type::Builtin(b), _) => self.builtin(v, *b, ty, loc),
             (Type::Time(name), _) => self.time(v, name, ty, loc),
             (Type::Array(item), Value::Array(items)) => {
@@ -1225,6 +1280,9 @@ impl<'s, 'v> Walker<'s, 'v> {
     /// decoding, the result hides it ([`Decoded`]).
     #[inline(never)]
     fn secret(&mut self, v: &'v Value, item: TypeId, loc: Loc) -> Option<Out> {
+        if self.mode == (Mode::Encode { reveal: false }) {
+            return self.error(Code::CannotEncode, SECRET_REFUSED.into(), loc, Visible::Nothing);
+        }
         let mut inside = item;
         self.step(1)?;
         while let Type::Secret(next) = self.schema.resolve(inside) {

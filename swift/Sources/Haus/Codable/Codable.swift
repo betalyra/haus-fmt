@@ -72,7 +72,9 @@ extension SchemaType {
     public func encode(
         _ value: some Encodable, limits: Limits = Limits(), revealSecrets: Bool = false
     ) throws(HausError) -> HausValue {
-        try encode(encodeTyped(value, limits: limits), limits: limits, revealSecrets: revealSecrets)
+        try encode(
+            encodeTyped(value, limits: limits, revealSecrets: revealSecrets), limits: limits,
+            revealSecrets: revealSecrets)
     }
 
     /// Writes a Swift value as haus text, encoded with the type as
@@ -101,8 +103,9 @@ extension SchemaType {
         return try catching { try decodeValue(type, decoder) }
     }
 
-    func encodeTyped(_ value: some Encodable, limits: Limits) throws(HausError) -> HausValue {
-        let state = CodingState(types: types, codecs: codecs, limits: try limits.checked())
+    func encodeTyped(_ value: some Encodable, limits: Limits, revealSecrets: Bool) throws(HausError) -> HausValue {
+        let state = CodingState(
+            types: types, codecs: codecs, limits: try limits.checked(), revealSecrets: revealSecrets)
         let encoder = SchemaEncoder(root: node, state)
         return try catching(.cannotEncode) { try encodeValue(value, encoder) }
     }
@@ -332,10 +335,16 @@ final class CodingState {
     /// The limits of an encoder.
     let limits: Limits
 
-    init(types: SchemaTypes, codecs: [String: any SchemaCodec], limits: Limits = Limits()) {
+    /// Whether an encoder writes secrets (spec §15, "Encoding a secret").
+    let revealSecrets: Bool
+
+    init(
+        types: SchemaTypes, codecs: [String: any SchemaCodec], limits: Limits = Limits(), revealSecrets: Bool = false
+    ) {
         self.types = types
         self.codecs = codecs
         self.limits = limits
+        self.revealSecrets = revealSecrets
     }
 
     /// The ids of a type (spec §13.3): a named type's, and those of the types
