@@ -567,6 +567,50 @@ class _Files:
         return ResolvedModule(module, module, self.files[module])
 
 
+def test_the_messages_of_a_clause_that_takes_too_much() -> None:
+    """rules.md §7.4, §7.5: whose clause, how much and the limit."""
+    e = load_error(rule_text("len(s)" + " + 1" * 110 + " > 0"))
+    assert e.reason == "the clause of T takes 112 operations for one value, at most 96 (rules.md §7.4)"
+    # Counting stops far over the limit.
+    e = load_error(rule_text("len(s)" + " + 1" * 1000 + " > 0"))
+    assert e.reason == "the clause of T takes more than 96 operations for one value (rules.md §7.4)"
+    letters = 'chars c = "a" | "b"\n'
+    e = load_error(rule_text('s is c* "a" c*31', before=letters))
+    assert e.reason == "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)"
+
+    def tag_rule(pattern: str) -> str:
+        return f"""\
+chars c = "A" | "B"
+type T = < A | B >
+  by "t"
+  where tag is {pattern}
+  ok A
+  bad B
+"""
+
+    e = load_error(tag_rule(" ".join(f'{{c{i}: "A"}}' for i in range(39))))
+    assert e.reason == "the tag clause of T takes 40 operations for one value, at most 32 (rules.md §7.4)"
+    e = load_error(tag_rule('c* "A" c*31'))
+    assert e.reason == "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)"
+
+    nested = f"""\
+type O = closed < O I >
+  by "o"
+  where O(I(s)): {", ".join(['s is "a"'] * 17)}
+  ok O(I("a"))
+  bad O(I("b"))
+type I = closed < I String >
+  by "i"
+  where I(s): {", ".join(['s is "a"'] * 16)}
+  ok I("a")
+  bad I("b")
+"""
+    assert load_error(nested).reason == (
+        "the clause of O and those of the types inside take 66 steps for each character of an argument,"
+        " at most 64 (rules.md §7.5)"
+    )
+
+
 def load_error_with(text: str, files: dict[str, str]) -> HausSchemaFileError:
     with pytest.raises(HausSchemaFileError) as e:
         parse_schema_file(text, resolver=_Files(files))  # type: ignore[arg-type]

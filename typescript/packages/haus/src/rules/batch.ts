@@ -12,11 +12,11 @@
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
 import { quoteText } from "../chars.js"
-import { LoadCost, overBudget } from "../load-cost.js"
+import { LoadCost } from "../load-cost.js"
 import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
-import { isBuiltin, parseSchemaSyntax, PRELUDE_ARITY, typeCost, type SyntaxNode, type SyntaxType } from "../schema-file.js"
+import { isBuiltin, parseSchemaSyntax, PRELUDE_ARITY, TEXT_SCHEMA_ID, typeCost, type SyntaxNode, type SyntaxType } from "../schema-file.js"
 import { checkNested, compileRules, PlacedRuleError, type Arg, type CompileOptions, type Item, type Rules, type SingleCase, type TypeItem } from "./compile.js"
 
 export { checkValue, LIMITS, type Rules } from "./compile.js"
@@ -66,13 +66,15 @@ const shapes = (types: readonly SyntaxType[]) => {
     const t = local.get(n.name)
     return t === undefined ? { k: "undefined", name: n.name } : { k: "named", name: n.name, single: () => single(t) }
   }
+  /** A type's id, as `typeCost` has it. */
+  const idOf = (t: SyntaxType): string => `${TEXT_SCHEMA_ID}#${t.name}`
   /** The one case of a type defined directly as a closed variant with one case, spreads counted (rules.md §4.2). */
   const single = (t: SyntaxType): SingleCase | undefined => {
     if (!t.direct || t.body.t !== "variant" || !t.body.closed) return undefined
     const cases = spreadCases(t)
     if (cases === undefined || cases.length !== 1) return undefined
     const [only] = cases
-    return { id: t.name, tag: only!.tag, args: only!.args.map(argOf) }
+    return { id: idOf(t), tag: only!.tag, args: only!.args.map(argOf) }
   }
 
   // An example's shape: each type of the file as the engine decodes it, rules not applied. Record types, inline
@@ -155,7 +157,7 @@ const shapes = (types: readonly SyntaxType[]) => {
   return (t: SyntaxType): TypeItem => ({
     k: "type",
     name: t.name,
-    id: t.name,
+    id: idOf(t),
     pos: t.pos,
     misplaced: t.params.length > 0 ? "has type parameters" : !t.direct ? "is not a variant written directly" : undefined,
     cases: new Map(casesOf(t).map((c) => [c.tag, c.args.map(argOf)] as const)),
@@ -187,7 +189,7 @@ export function loadRules(text: string, options: Omit<CompileOptions, "cost"> = 
     const items: Item[] = [...types.map(typeItem), ...definitions].sort((a, b) => a.pos - b.pos)
     // The file's types count in the same budget (core §14), where they resolve.
     const cost = typeCost(text) ?? new LoadCost(text.length)
-    if (cost === "over") return { ok: false, error: { code: "schema-too-large", message: overBudget } }
+    if (!(cost instanceof LoadCost)) return { ok: false, error: { code: cost.code, message: cost.reason } }
     const rules = compileRules(items, { ...options, cost })
     checkNested(items, rules.costs, cost)
     return { ok: true, rules }

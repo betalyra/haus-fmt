@@ -245,7 +245,7 @@ let compile_with (std_time : std_time) (sources : source array) : checked =
       (fun u (s : source) ->
         let result = ref Rule_load.no_rules in
         (* a standard module's cost doesn't count (§14) *)
-        s.in_file (fun () -> result := Rule_load.load ~cost:(if s.standard then Load_cost.create s.parsed.bytes else cost) of_unit.(u) s.parsed.tops);
+        s.in_file (fun () -> result := Rule_load.load ~cost:(if s.standard then Load_cost.create s.parsed.bytes else cost) ~entries:g.entries of_unit.(u) s.parsed.tops);
         !result)
       sources
   in
@@ -399,6 +399,6 @@ let rules_of_file (parsed : A.file) =
     if again.(d) then fail a.typos "rule-invalid" ("the type " ^ quote a.name ^ " is defined twice");
     if undefined.(d) && a.rule <> None then fail a.typos "rule-invalid" (quote a.name ^ " names a type that this file doesn't define")
   in
-  let rules = Rule_load.load ~cost ~place (Array.to_list (Array.map (fun (x : Graph.def) -> (x.src, x.info)) g.defs)) parsed.tops in
+  let rules = Rule_load.load ~cost ~entries:g.entries ~place (Array.to_list (Array.map (fun (x : Graph.def) -> (x.src, x.info)) g.defs)) parsed.tops in
   ignore (Rule_load.sum_steps cost [ (rules.types, fun f -> f ()) ]);
   rules.compiled

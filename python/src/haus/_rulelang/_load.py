@@ -143,6 +143,8 @@ class TypeInfo:
     undefined: str | None = None
     """A type its shape names that the file doesn't define, in a batch runner (Appendix A): `rule-invalid` for a type
     with a rule."""
+    paid: int = 0
+    """The entries paid for it so far (core §14)."""
 
 
 Definition = RuleDef | TypeInfo
@@ -204,8 +206,7 @@ class FileRules:
             if r.steps > MAX_STEPS:
                 self.fail(
                     "rule-too-large",
-                    f"the clause of {quote(r.tag)} and those inside it take {r.steps} steps for each character of an"
-                    f" argument, over {MAX_STEPS} (rules.md §7.5)",
+                    _too_many_steps(f"the clause of {quote(r.tag)} and those of the types inside take", r.steps),
                     r.pos,
                 )
 
@@ -220,6 +221,15 @@ class FileRules:
         return out
 
 
+def _too_many_operations(clause: str, tally: _Tally, most: int) -> str:
+    takes = f"more than {most} operations" if tally.cut else f"{tally.total} operations"
+    return f"{clause} takes {takes} for one value{'' if tally.cut else f', at most {most}'} (rules.md §7.4)"
+
+
+def _too_many_steps(takes: str, steps: int, of: str = "an argument") -> str:
+    return f"{takes} {steps} steps for each character of {of}, at most {MAX_STEPS} (rules.md §7.5)"
+
+
 # ── the file's definitions as they are checked ─────────────────
 
 
@@ -232,12 +242,15 @@ class _Tally:
     """Operations on literals only, which are one wherever they stand (§7.2)."""
     steps: dict[int, int] = field(default_factory=dict[int, int])
     """The steps for each character of an argument, by the argument's number."""
+    cut: bool = False
+    """Counting stopped over every limit: there are more operations than `total`."""
 
     def add(self, other: _Tally, argument: int) -> None:
         """Adds a use, on `argument`, of a named pattern: its own argument has the number 0."""
         self.operations += other.operations
         self.take(argument, other.steps.get(0, 0))
-        if len(self.known) <= MAX_CASE_OPERATIONS:
+        self.cut |= other.cut or len(self.known) > MAX_CASE_OPERATIONS
+        if not self.cut:
             self.known |= other.known
 
     def take(self, argument: int, steps: int) -> None:
@@ -248,6 +261,7 @@ class _Tally:
         """Adds the operations that `roots` need; gives those, and the inputs they read."""
         found: dict[Op, None] = {}
         needed(roots, found, _MANY_OPS)
+        self.cut |= len(found) > _MANY_OPS
         for x in found:
             if x.known:
                 self.known.add(x)
@@ -364,7 +378,7 @@ class _Loader:
     def pay(self, entries: int, pos: int, pairs: int = 0) -> None:
         """Counts what is about to be made."""
         if self.cost.add(entries, pairs):
-            self.fail("schema-too-large", "the schema costs too much to load: its rules bring it above the budget", pos)
+            self.fail("schema-too-large", self.cost.reason(), pos)
 
     # ── lookups ──
 
@@ -672,7 +686,7 @@ class _Loader:
         # 3. Size.
         self.text_size(rule.by, rule.pos)
         clauses = [
-            _TagRule(self, c) if isinstance(c, TagClause) else _CaseRule(self, c, binds[c]) for c in rule.clauses
+            _TagRule(self, t, c) if isinstance(c, TagClause) else _CaseRule(self, c, binds[c]) for c in rule.clauses
         ]
         # 4. Intervals.
         self.intervals()
@@ -814,14 +828,16 @@ def _capture_var(c: _Capture) -> Var:
 class _TagRule:
     """A tag clause, from its size on (§8.2)."""
 
-    def __init__(self, loader: _Loader, c: TagClause) -> None:
+    def __init__(self, loader: _Loader, t: TypeInfo, c: TagClause) -> None:
         self.loader = loader
         self.clause = c
         self.tally = _Tally(operations=1)
         self.uses = [loader.size(c.pattern, c.pos, self.tally, 0)]
         loader.text_size(c.otherwise, c.pos)
-        if (n := self.tally.total) > MAX_TAG_OPERATIONS:
-            loader.too_large(f"the tag clause takes {n} operations for a value, over {MAX_TAG_OPERATIONS}", c.pos)
+        if self.tally.total > MAX_TAG_OPERATIONS:
+            loader.too_large(
+                _too_many_operations(f"the tag clause of {quote(t.name)}", self.tally, MAX_TAG_OPERATIONS), c.pos
+            )
 
     def patterns(self, t: TypeInfo, first: int) -> None:
         loader, c, use = self.loader, self.clause, self.uses[0]
@@ -830,7 +846,7 @@ class _TagRule:
             loader.invalid(f"a tag clause's pattern accepts only tags: {why}", c.pos)
         steps = 2 * wide + self.tally.steps.get(0, 0)
         if steps > MAX_STEPS:
-            loader.too_large(f"the tag clause takes {steps} steps for each character, over {MAX_STEPS}", c.pos)
+            loader.too_large(_too_many_steps(f"the tag clause of {quote(t.name)} takes", steps, "the tag"), c.pos)
         loader.rules.uses.append(Use(t.id, False, first, use.measures, wide))
         loader.rules.tag_steps[t.id] = self.steps = steps
 
@@ -881,8 +897,10 @@ class _CaseRule:
         """The operations of its expressions, and what they read."""
         for x in self.conditions:
             self.found.update(dict.fromkeys(x.floats))
-        if (n := tally.total) > MAX_CASE_OPERATIONS:
-            loader.too_large(f"the clause takes {n} operations for a value, over {MAX_CASE_OPERATIONS}", c.pos)
+        if tally.total > MAX_CASE_OPERATIONS:
+            loader.too_large(
+                _too_many_operations(f"the clause of {quote(c.binder.tag)}", tally, MAX_CASE_OPERATIONS), c.pos
+            )
 
     def patterns(self, t: TypeInfo, first: int) -> None:
         loader, c = self.loader, self.clause
@@ -898,9 +916,7 @@ class _CaseRule:
         for argument, n in sorted(steps.items()):
             name = self.names[argument]
             if n > MAX_STEPS:
-                loader.too_large(
-                    f"the clause takes {n} steps for each character of {quote(name)}, over {MAX_STEPS}", c.pos
-                )
+                loader.too_large(_too_many_steps(f"the clause of {quote(c.binder.tag)} takes", n), c.pos)
             b = self.binders.names[name]
             loader.rules.own_steps[t.id, b.path] = n
             loader.rules.readers.append(_Reader(t.id, c.binder.tag, b.path, b.through, c.pos, n))
@@ -1021,6 +1037,10 @@ def load_rules(definitions: Sequence[Definition], fail: Fail, cost: LoadCost) ->
     for d in definitions:
         cost.pos = d.pos
         cost.step(1)
+        if not isinstance(d, TypeInfo):
+            cost.turn(id(d), d.name)
+        elif d.rule is not None:
+            cost.turn(d.id, d.name, d.paid)
         match d:
             case CharsDef():
                 loader.chars_def(d)

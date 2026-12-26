@@ -428,3 +428,54 @@ test "what has no effect costs its text at most, and no more for each type that 
         try testing.expectEqual(x[1], try meteredLoad(text, Steps.for_each));
     }
 }
+
+fn expectMessage(p: *Pieces, code: errors.Code, message: []const u8) !void {
+    const text = try p.take();
+    defer testing.allocator.free(text);
+    var d: errors.Diagnostic = .{};
+    try testing.expectError(error.Haus, schema.load(testing.allocator, text, .{ .diagnostic = &d }));
+    try testing.expectEqualStrings(message, d.message());
+    try testing.expectEqual(code, d.code);
+}
+
+test "the messages say what costs too much, and what cost the most before it" {
+    var p: Pieces = .{};
+    try p.add("type T = closed < T String > by \"t\" where T(s): len(s)", .{});
+    try p.repeat(95, " + 1");
+    try p.add(" > 0 ok T(\"x\") bad T(\"\")", .{});
+    try expectMessage(&p, .@"rule-too-large", "the clause of T takes 97 operations for one value, at most 96 (rules.md §7.4)");
+
+    try p.add("type T = < > by \"t\" where tag is", .{});
+    for (0..32) |i| try p.add(" {{c{d}: \"A\"}}", .{i});
+    try p.add(" ok T bad U", .{});
+    try expectMessage(&p, .@"rule-too-large", "the tag clause of T takes 33 operations for one value, at most 32 (rules.md §7.4)");
+
+    try p.add("type T = < > by \"t\" where tag is upper* \"A\" upper*31 ok T bad U", .{});
+    try expectMessage(&p, .@"rule-too-large", "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)");
+
+    const wide = "chars c = \"a\" | \"b\"\n";
+    try p.add(wide, .{});
+    try p.rule("s is c* \"a\" c*31");
+    try expectMessage(&p, .@"rule-too-large", "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)");
+
+    try p.add(wide ++ "type In = closed < In String > by \"t\" where In(s): s is c* \"a\" c*20 ok In(\"\") bad In(\"\")\n", .{});
+    try p.add("type T = closed < Of In > by \"t\" where Of(In(s)): s is c* \"a\" c*20 ok Of(In(\"\")) bad Of(In(\"\"))\n", .{});
+    try expectMessage(&p, .@"rule-too-large", "the clause of Of and those of the types inside take 88 steps for each character of an argument, at most 64 (rules.md §7.5)");
+
+    try p.add("pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n", .{});
+    try p.rule("s is big, s is big, s is big, s is big, s is big, s is big, s is big");
+    try expectMessage(&p, .@"schema-too-large", "the schema costs too much to load: 17,303,360 with T, at most 16,777,216 (spec §14). The dearest so far: big (2,162,880)");
+
+    try p.add("type R0 = {{ f0: Int }}\n", .{});
+    for (1..1022) |i| try p.add("type R{d} = {{ ...R{d}, f{d}: Int }}\n", .{ i, i - 1, i });
+    try expectMessage(&p, .@"schema-too-large", "the schema costs too much to load: 16,793,504 with R1021, at most 16,777,216 (spec §14). The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)");
+
+    try p.add("type B = {{ ", .{});
+    for (0..1000) |i| try p.add("b{d}: Int, ", .{i});
+    try p.add("}}\ntype G a = {{ ...B, x: a }}\n", .{});
+    for (0..600) |i| try p.add("type A{d} = {{}}\ntype U{d} = G A{d}\n", .{ i, i, i });
+    try expectMessage(&p, .@"schema-too-large", "the schema costs too much to load: 16,779,456 with G, at most 16,777,216 (spec §14). The dearest so far: B (64,032), U0 (64), U1 (64)");
+
+    try p.rule("s is (\"a\"*255)*12");
+    try expectMessage(&p, .@"schema-too-large", "the schema costs too much to load: 18,923,584 with T, at most 16,777,216 (spec §14)");
+}

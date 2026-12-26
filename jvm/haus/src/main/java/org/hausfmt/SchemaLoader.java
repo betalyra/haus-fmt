@@ -471,6 +471,11 @@ final class SchemaLoader {
       }
       RuleCheck.Shapes shapes = new RuleCheck.Shapes() {
         @Override
+        public long entries(TypeDef def) {
+          return graph.defs.get(of(def).def).paid;
+        }
+
+        @Override
         public Instance of(TypeDef def) {
           return instances.get(unit.first + unit.own.get(def.name));
         }

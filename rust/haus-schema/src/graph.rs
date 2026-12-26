@@ -15,6 +15,7 @@ use crate::syntax::{self, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Deprecation, Names};
 use crate::{MAX_WARNINGS, quote};
 use haus::ErrorCode as Code;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
@@ -109,6 +110,8 @@ pub(crate) struct Def {
     pub root: u32,
     /// Its entries: its nodes, and the members of its records and variants after their spreads.
     pub size: u64,
+    /// The entries paid for it and its instances so far.
+    pub paid: Cell<u64>,
 }
 
 /// A file of a schema.
@@ -245,7 +248,7 @@ impl Graph {
                 Reader { graph: &mut g, sources, first: &first, leave, def: d as u32, params: HashMap::new() }
                     .read(def)?;
                 let (nodes, params) = (g.defs[d].nodes.len(), def.params.len());
-                budget.step(1 + params + nodes).map_err(|over| g.over(d as u32, def.pos, over))?;
+                budget.step(1 + params + nodes).map_err(|over| g.over(d as u32, def.pos, over, budget))?;
             }
         }
         g.secrets = g.follow(true, budget)?;
@@ -274,6 +277,7 @@ impl Graph {
                 nodes: 0..0,
                 root: 0,
                 size: 0,
+                paid: Cell::default(),
             });
         }
     }
@@ -306,13 +310,13 @@ impl Graph {
     }
 
     /// The definition `def` costs too much, or loading it takes too long.
-    pub(crate) fn over(&self, def: u32, pos: usize, over: Over) -> Wrong {
-        self.wrong(def, pos, over.code(), over.reason())
+    pub(crate) fn over(&self, def: u32, pos: usize, over: Over, budget: &Budget) -> Wrong {
+        self.wrong(def, pos, over.code(), budget.reason(over))
     }
 
     /// Counts `n` steps of loading the definition `def`.
     pub(crate) fn step(&self, def: u32, n: usize, budget: &Budget) -> R<()> {
-        budget.step(n).map_err(|over| self.over(def, self.def(def).pos, over))
+        budget.step(n).map_err(|over| self.over(def, self.def(def).pos, over, budget))
     }
 
     /// The nodes right inside the node `n`, in order.

@@ -73,8 +73,9 @@ final class RuleSteps {
           inside.addFirst(r.index);
         }
         if (a.steps > MAX) {
-          throw new Fail(c.unit, c.pos, ErrorCode.RULE_TOO_LARGE, "a rule and those of the types inside take " + a.steps
-              + " steps for each character of an argument, more than " + MAX + " (rules.md §7.5)");
+          throw new Fail(c.unit, c.pos, ErrorCode.RULE_TOO_LARGE, "the clause of " + SchemaText.quote(a.tag)
+              + " and those of the types inside take " + a.steps + " steps for each character of an argument, at most " + MAX
+              + " (rules.md §7.5)");
         }
       }
     }

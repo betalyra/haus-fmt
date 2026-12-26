@@ -454,6 +454,8 @@ pub const Def = struct {
     /// The type nodes and members of the definition, those its spreads
     /// copy included (spec §14, "The load cost").
     entries: u64,
+    /// The entries of its instances paid for.
+    instances: u64 = 0,
     deprecated: ?Deprecation,
     /// The schema whose file defines it.
     schema: *Schema = undefined,
@@ -614,6 +616,7 @@ pub const Build = struct {
     arena_state: std.heap.ArenaAllocator,
     names: Names,
     cost: Cost = .{},
+    dearest: Dearest = .{},
     steps: Steps = .{},
     compiler: ?compile.Compiler = null,
     /// The standard modules imported (`official.std_modules`, in that order).
@@ -694,6 +697,7 @@ pub const Build = struct {
         // The standard modules, which cost nothing (spec §14).
         for (b.std_loaded) |m| if (m) |s| b.loadFile(s) catch |e| return shipped(e);
         b.cost = .{};
+        b.dearest = .{};
         for (files) |s| {
             b.current = s;
             try b.loadFile(s);
@@ -741,6 +745,19 @@ pub const Build = struct {
         return b.cost.total() <= Cost.max;
     }
 
+    /// What is counted from here on is for the definition `def`.
+    pub fn enter(b: *Build, def: Dearest.Part) void {
+        b.dearest.enter(def, b.cost.total());
+    }
+
+    /// `schema-too-large`, at `at` in the file `s`: what was counted last
+    /// is above the budget.
+    pub fn tooLarge(b: *const Build, s: *Schema, at: usize) Error {
+        return s.fail(.@"schema-too-large", at, "the schema costs too much to load: {f} with {f}, at most {f} (spec §14){f}", .{
+            thousands(b.cost.total()), errors.cutKey(b.dearest.current.?.name.text), thousands(Cost.max), b.dearest,
+        });
+    }
+
     /// Counts `n` steps of loading what is at `at` in the file `s`, before
     /// they are taken (steps.zig).
     pub fn step(b: *Build, s: *Schema, at: usize, n: usize) Error!void {
@@ -781,6 +798,79 @@ pub const Cost = struct {
 
     pub fn total(c: Cost) u64 {
         return c.entries *| weight +| c.pairs;
+    }
+};
+
+/// The definitions that cost the most before the current one, for the
+/// message when it is too much.
+pub const Dearest = struct {
+    /// The dearest first: one more than are named, as the current one can be
+    /// among them.
+    parts: [named + 1]?Part = @splat(null),
+    /// The definition being paid for, with what it had cost before.
+    current: ?Part = null,
+    /// The load cost when it was entered.
+    since: u64 = 0,
+
+    /// How many definitions the message names.
+    const named = 3;
+
+    /// A definition, and what it has cost: a type with its instances and its
+    /// rule, a named pattern or a character set.
+    pub const Part = struct {
+        def: *const anyopaque,
+        name: *const Name,
+        cost: u64 = 0,
+    };
+
+    fn enter(d: *Dearest, def: Part, total: u64) void {
+        if (d.current) |c| {
+            var part = c;
+            part.cost +|= total - d.since;
+            d.keep(part);
+        }
+        d.current = def;
+        d.since = total;
+    }
+
+    /// Puts a definition among the dearest, if it is one, after those that
+    /// cost as much.
+    fn keep(d: *Dearest, part: Part) void {
+        var i: usize = 0;
+        while (i < named) : (i += 1) if ((d.parts[i] orelse break).def == part.def) break;
+        if (d.parts[i]) |last| if (last.def != part.def and last.cost >= part.cost) return;
+        while (i > 0 and d.parts[i - 1].?.cost < part.cost) : (i -= 1) d.parts[i] = d.parts[i - 1];
+        d.parts[i] = part;
+    }
+
+    pub fn format(d: Dearest, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const current = d.current.?;
+        var n: usize = 0;
+        for (d.parts) |p| {
+            const part = p orelse break;
+            if (part.def == current.def) continue;
+            if (n == named) break;
+            try w.print("{s}{f} ({f})", .{ if (n == 0) ". The dearest so far: " else ", ", errors.cutKey(part.name.text), thousands(part.cost) });
+            n += 1;
+        }
+    }
+};
+
+/// A number with `,` between its thousands (`{f}`).
+fn thousands(n: u64) Thousands {
+    return .{ .n = n };
+}
+
+const Thousands = struct {
+    n: u64,
+
+    pub fn format(t: Thousands, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        var buf: [20]u8 = undefined;
+        const digits = std.fmt.bufPrint(&buf, "{d}", .{t.n}) catch unreachable;
+        for (digits, 0..) |c, i| {
+            if (i > 0 and (digits.len - i) % 3 == 0) try w.writeByte(',');
+            try w.writeByte(c);
+        }
     }
 };
 

@@ -41,6 +41,8 @@ struct TypeMaker {
     let types = SchemaTypes()
     /// What the standard modules cost, which doesn't count.
     private let standardCost = LoadCost(bytes: 0)
+    /// By definition: the entries paid for, those of its instances included.
+    private var paid: [Int]
     /// The definition of each instance.
     private(set) var definitionOf: [Int32] = []
     private var made: [Bool] = []
@@ -65,6 +67,7 @@ struct TypeMaker {
 
     init(_ graph: SchemaGraph) throws(LoadFailure) {
         g = graph
+        paid = Array(repeating: 0, count: graph.defs.count)
         seen = Array(repeating: 0, count: graph.names.list.count)
         for d in g.defs.indices { try pay(Int32(d), at: Int32(d), Int32(g.defs[d].source.pos)) }
         try findArguments()
@@ -89,8 +92,10 @@ struct TypeMaker {
     /// Pays the entries of the definition `d`, used in the definition `at`.
     private mutating func pay(_ d: Int32, at: Int32, _ pos: Int32) throws(LoadFailure) {
         let def = g.defs[Int(d)]
-        let paid = (def.standard ? standardCost : g.cost).pay(def.entries)
-        if !paid { throw g.fail(at, pos, .schemaTooLarge, tooCostly) }
+        let cost = def.standard ? standardCost : g.cost
+        cost.enter(def.source.name, type: d, before: satMul(entryCost, paid[Int(d)]))
+        guard cost.pay(def.entries) else { throw g.fail(at, pos, .schemaTooLarge, cost.tooLarge) }
+        paid[Int(d)] += def.entries
     }
 
     /// Finds the nodes in arguments, and what occurs in the records and

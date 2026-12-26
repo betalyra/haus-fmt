@@ -63,6 +63,55 @@ describe("the load cost of a schema (spec §14)", () => {
   })
 })
 
+describe("the messages of a schema that costs too much", () => {
+  const reasonOf = (text: string): string => {
+    try {
+      parseSchemaFile(text)
+    } catch (e) {
+      if (e instanceof HausSchemaFileError) return e.reason
+      throw e
+    }
+    throw new Error("it loads")
+  }
+  const rule = (cond: string, before = "") => `${before}type T = closed < T String >\n  by "t"\n  where T(a): ${cond}\n  ok T("a")\n  bad T("")`
+  const tagRule = (pattern: string) => `chars c = "A" | "B"\ntype T = < A | B >\n  by "t"\n  where tag is ${pattern}\n  ok A\n  bad B`
+
+  it("name the clause, the operations and the limit (rules.md §7.4)", () => {
+    expect(reasonOf(rule(`len(a)${" + 1".repeat(110)} > 0`))).toBe("the clause of T takes 112 operations for one value, at most 96 (rules.md §7.4)")
+    const captures = Array.from({ length: 39 }, (_, i) => `{c${i}: "A"}`).join(" ")
+    expect(reasonOf(tagRule(captures))).toBe("the tag clause of T takes 40 operations for one value, at most 32 (rules.md §7.4)")
+  })
+  it("name the clause, the steps and the limit (rules.md §7.5)", () => {
+    expect(reasonOf(rule('a is c* "a" c*31', 'chars c = "a" | "b"\n'))).toBe("the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)")
+    expect(reasonOf(tagRule('c* "A" c*31'))).toBe("the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)")
+    const reads = (n: number) => Array.from({ length: n }, () => 's is "a"').join(", ")
+    const nested = `type O = closed < O I >\n  by "o"\n  where O(I(s)): ${reads(17)}\n  ok O(I("a"))\n  bad O(I("b"))
+type I = closed < I String >\n  by "i"\n  where I(s): ${reads(16)}\n  ok I("a")\n  bad I("b")`
+    expect(reasonOf(nested)).toBe("the clause of O and those of the types inside take 66 steps for each character of an argument, at most 64 (rules.md §7.5)")
+  })
+  it("name the definition over the budget, and the dearest before it (spec §14)", () => {
+    expect(reasonOf("pattern p = digit*2889")).toBe("the schema costs too much to load: 16,785,122 with p, at most 16,777,216 (spec §14)")
+    const spreads = `type R0 = { f0: Int }\n${Array.from({ length: 1021 }, (_, i) => `type R${i + 1} = { ...R${i}, f${i + 1}: Int }\n`).join("")}`
+    expect(reasonOf(spreads)).toBe("the schema costs too much to load: 16,793,504 with R1021, at most 16,777,216 (spec §14). The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)")
+  })
+  it("name a type once, its rule and its instances added, cut a long name, and give equal ones in the order they are loaded", () => {
+    const patterns = (small: string) => `type G a = { x: a }
+type T = closed < T String (G Int) (G String) >
+  by "t"
+  where T(s, _, _): s is digit*1000
+  ok T("1", { x: 1 }, { x: "" })
+  bad T("", { x: 1 }, { x: "" })
+pattern ${"q".repeat(60)} = digit*2000
+${small}pattern z = digit*2000`
+    const dearest = `The dearest so far: ${"q".repeat(39)}… (8,064,032), T (2,032,288)`
+    expect(reasonOf(patterns(""))).toBe(`the schema costs too much to load: 18,160,640 with z, at most 16,777,216 (spec §14). ${dearest}, G (288)`)
+    expect(reasonOf(patterns("pattern a = digit*10\npattern b = digit*10\n"))).toBe(`the schema costs too much to load: 18,161,744 with z, at most 16,777,216 (spec §14). ${dearest}, a (552)`)
+  })
+  it("give a count beyond what a number is exactly as the most that one is", () => {
+    expect(reasonOf(`pattern p = ${"(".repeat(100)}"a"${"*255)".repeat(100)}`)).toBe("the schema costs too much to load: 9,007,199,254,740,991 with p, at most 16,777,216 (spec §14)")
+  })
+})
+
 /**
  * The rules' texts are kept once, and a pattern's conditions are compiled for a use only once they are paid: many
  * types that use one pattern of many conditions, each with the longest message.

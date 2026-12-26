@@ -537,6 +537,77 @@ struct RuleLoadCostTests {
         }
     }
 
+    /// The messages say what costs too much, and what cost the most before it.
+    @Test func theMessagesNameWhatCostsTooMuch() {
+        let wide = "chars c = \"a\" | \"b\"\n"
+        let inner =
+            "type In = closed < In String >\n  by \"t\"\n  where In(s): s is c* \"a\" c*20\n"
+            + "  ok In(\"\")\n  bad In(\"\")\n"
+        let outer =
+            "type T = closed < Of In >\n  by \"t\"\n  where Of(In(s)): s is c* \"a\" c*20\n"
+            + "  ok Of(In(\"\"))\n  bad Of(In(\"\"))\n"
+        func tagged(_ pattern: String) -> String {
+            "type T = < >\n  by \"t\"\n  where tag is \(pattern)\n  ok T\n  bad U"
+        }
+        let records =
+            "type R0 = { f0: Int }\n"
+            + (1...1021).map { "type R\($0) = { ...R\($0 - 1), f\($0): Int }\n" }.joined()
+        let instances =
+            "type B = { " + (0..<1000).map { "b\($0): Int, " }.joined() + "}\ntype G a = { ...B, x: a }\n"
+            + (0..<600).map { "type A\($0) = {}\ntype U\($0) = G A\($0)\n" }.joined()
+        func costs(_ total: String, _ name: String) -> String {
+            "the schema costs too much to load: \(total) with \(name), at most 16,777,216 (spec §14)"
+        }
+        let cases: [(HausError.Code, String, String)] = [
+            (
+                .ruleTooLarge, "the clause of T takes 97 operations for one value, at most 96 (rules.md §7.4)",
+                Self.typed("T", ["len(s)" + String(repeating: " + 1", count: 95) + " > 0"])
+            ),
+            (
+                .ruleTooLarge, "the clause of T takes more than 96 operations for one value (rules.md §7.4)",
+                Self.typed("T", Array(repeating: "s is \"a\"", count: 97))
+            ),
+            (
+                .ruleTooLarge, "the tag clause of T takes more than 32 operations for one value (rules.md §7.4)",
+                tagged((0..<32).map { "{c\($0): \"A\"}" }.joined(separator: " "))
+            ),
+            (
+                .ruleTooLarge,
+                "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)",
+                tagged("upper* \"A\" upper*31")
+            ),
+            (
+                .ruleTooLarge,
+                "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)",
+                wide + Self.typed("T", ["s is c* \"a\" c*31"])
+            ),
+            (
+                .ruleTooLarge,
+                "the clause of Of and those of the types inside take 88 steps for each character of an argument, "
+                    + "at most 64 (rules.md §7.5)", wide + inner + outer
+            ),
+            (
+                .schemaTooLarge, costs("17,303,328", "Tag") + ". The dearest so far: big (2,162,880)",
+                Self.big + Self.usesOfBig("Tag", 7)
+            ),
+            (
+                .schemaTooLarge,
+                costs("16,793,504", "R1021")
+                    + ". The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)", records
+            ),
+            (
+                .schemaTooLarge,
+                costs("16,779,456", "G") + ". The dearest so far: B (64,032), U0 (64), U1 (64)", instances
+            ),
+            (.schemaTooLarge, costs("18,923,552", "T"), Self.typed("T", ["s is (\"a\"*255)*12"])),
+        ]
+        for (code, message, text) in cases {
+            let error = thrown(HausError.self) { try HausSchema(parsing: text) }
+            #expect(error?.code == code)
+            #expect(error?.message == message)
+        }
+    }
+
     @Test func theStandardModulesDontCount() throws {
         let own = Self.big + Self.usesOfBig("Tag", 6)  // 7 uses
         let alone = try HausSchema.compileReport(HausSources(text: own))

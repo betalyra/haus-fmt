@@ -106,8 +106,12 @@ func makeTypes(g *graph, order []int32) ([]*instance, []int32, *fail) {
 // pay pays the entries of the definition d, used in the definition at.
 func (m *maker) pay(d, at int32, pos int) *fail {
 	x := &m.g.defs[d]
+	if !x.standard {
+		m.g.budget.turn(x.unit, x.src.name, x.paid)
+		x.paid = sadd(x.paid, x.entries)
+	}
 	if !m.g.budget.pay(x.standard, x.entries, 0) {
-		return m.g.fail(at, pos, haus.CodeSchemaTooLarge, "%s", tooCostly)
+		return m.g.fail(at, pos, haus.CodeSchemaTooLarge, "%s", m.g.budget.tooCostly())
 	}
 	return nil
 }

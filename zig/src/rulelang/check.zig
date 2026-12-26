@@ -166,7 +166,7 @@ pub fn nestedSteps(b: *schema.Build, s: *schema.Schema) Error!void {
                 .name => {
                     total.* = own;
                     for (inside[i]) |x| total.* +|= if (x.node().subs[k] == .name) x.node().steps[k] else 0;
-                    if (own > 0 and total.* > limits.character_steps) return s.fail(.@"rule-too-large", clause.at, "an argument takes {d} steps for each character, summed over the rules that read it: at most {d} (spec/rules.md §7.5)", .{ total.*, limits.character_steps });
+                    if (own > 0 and total.* > limits.character_steps) return s.fail(.@"rule-too-large", clause.at, "the clause of {f} and those of the types inside take {d} steps for each character of an argument, at most {d} (rules.md §7.5)", .{ errors.cutKey(clause.tag.text), total.*, limits.character_steps });
                 },
                 .nested => |n| {
                     var list: std.ArrayList(Inner) = .empty;
@@ -317,7 +317,7 @@ const Loader = struct {
     /// Counts entries, and the pairs of positions of a pattern, in the load
     /// cost, before the work they stand for.
     fn charge(l: *Loader, at: u32, entries: u64, pairs: u64) Error!void {
-        if (!l.b.charge(entries, pairs)) return l.s.fail(.@"schema-too-large", at, "the schema's load cost is above 2^24, the budget (spec §14, \"The load cost\")", .{});
+        if (!l.b.charge(entries, pairs)) return l.b.tooLarge(l.s, at);
     }
 
     /// Counts `n` steps, before they are taken.
@@ -353,6 +353,7 @@ const Loader = struct {
 
     fn charsDef(l: *Loader, d: *const syntax.CharsDef) Error!void {
         try l.define(d.name, d.at, .chars, l.charsets.items.len);
+        l.b.enter(.{ .def = d, .name = d.name });
         const sets = try l.temp.alloc([]const glushkov.Range, d.items.len);
         var runs: usize = 0;
         for (d.items, sets) |item, *set| {
@@ -535,6 +536,7 @@ const Loader = struct {
     fn patternDef(l: *Loader, d: *const syntax.PatternDef) Error!void {
         // 1. Its name.
         try l.define(d.name, d.at, .pattern, l.patterns.items.len);
+        l.b.enter(.{ .def = d, .name = d.name });
         // 2. Scope and kinds.
         var scope: Scope = .empty;
         var slots: Slots = .{};
@@ -916,6 +918,7 @@ const Loader = struct {
         // Only in the batch runner; a schema binding has reported it.
         if ((try l.types.fetchPut(l.temp, def.name, {})) != null) return l.invalid(def.at, "{f} is defined twice", .{errors.quoted(def.name.text)});
         const rule = def.lang_syntax orelse return;
+        l.b.enter(.{ .def = def, .name = def.name, .cost = def.entries * schema.Cost.weight });
         var t: TypeCheck = .{ .l = l, .def = def, .rule = rule };
         try t.place();
         try t.kinds();
@@ -995,6 +998,23 @@ const TypeCheck = struct {
             };
         }
     };
+
+    /// A clause in a message.
+    const Shown = struct {
+        what: []const u8,
+        name: []const u8,
+
+        pub fn format(x: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
+            try w.print("the {s} of {f}", .{ x.what, errors.cutKey(x.name) });
+        }
+    };
+
+    fn shown(t: *const TypeCheck, c: *const Clause) Shown {
+        return switch (c.syntax.form) {
+            .tag => .{ .what = "tag clause", .name = t.def.name.text },
+            .case => |x| .{ .what = "clause", .name = x.binder.nodes[x.binder.root()].tag.text },
+        };
+    }
 
     // 1. Place.
     fn place(t: *TypeCheck) Error!void {
@@ -1145,7 +1165,7 @@ const TypeCheck = struct {
 
     fn limit(t: *TypeCheck, c: *const Clause, max: u64, operations: u64) Error!void {
         t.operations = @max(t.operations, operations);
-        if (operations > max) return t.l.tooLarge(c.syntax.at, "the clause takes {d} operations for each value: at most {d} (spec/rules.md §7.4)", .{ operations, max });
+        if (operations > max) return t.l.tooLarge(c.syntax.at, "{f} takes {d} operations for one value, at most {d} (rules.md §7.4)", .{ t.shown(c), operations, max });
     }
 
     /// The float arguments a condition names, each once (§6.6).
@@ -1201,7 +1221,7 @@ const TypeCheck = struct {
     }
 
     fn tooManySteps(t: *TypeCheck, c: *const Clause, steps: u64) Error {
-        return t.l.tooLarge(c.syntax.at, "the clause takes {d} steps for each character of a text: at most {d} (spec/rules.md §7.5)", .{ steps, limits.character_steps });
+        return t.l.tooLarge(c.syntax.at, "{f} takes {d} steps for each character of {s}, at most {d} (rules.md §7.5)", .{ t.shown(c), steps, if (c.tag == null) "an argument" else "the tag", limits.character_steps });
     }
 
     fn caseRule(t: *TypeCheck, c: *Clause, conds: []const syntax.Cond) Error!*const eval.CaseRule {

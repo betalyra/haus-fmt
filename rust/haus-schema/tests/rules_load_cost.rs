@@ -53,6 +53,36 @@ fn the_budget_is_the_schemas() {
     assert_eq!(with(ENTRIES - 523_773 + 2), Some(ErrorCode::SchemaTooLarge));
 }
 
+/// The message names the definition that is over the budget, and the dearest before it.
+#[test]
+fn the_message_names_the_dearest() {
+    let message = |text: &str| Schema::parse(text).expect_err("over the budget").to_string();
+    let none = "1:1: the schema costs too much to load: 16,785,122 with p, at most 16,777,216 (spec §14)";
+    assert_eq!(message("pattern p = digit*2889"), none);
+
+    let more: String = (1..=1021).map(|i| format!("type R{i} = {{ ...R{}, f{i}: Int }}\n", i - 1)).collect();
+    let chain = "1022:6: the schema costs too much to load: 16,793,504 with R1021, at most 16,777,216 (spec §14). \
+                 The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)";
+    assert_eq!(message(&format!("type R0 = {{ f0: Int }}\n{more}")), chain);
+
+    // A type once, its rule and its instances added; a long name cut; equal ones in the order they are loaded.
+    let with = |small: &str| {
+        message(&format!(
+            "type G a = {{ x: a }}\ntype T = closed < T String (G Int) (G String) >\n  by \"t\"\n  \
+             where T(s, _, _): s is digit*1000\n  ok T(\"1\", {{ x: 1 }}, {{ x: \"\" }})\n  bad T(\"\", {{ x: 1 }}, {{ x: \"\" }})\n\
+             pattern {} = digit*2000\n{small}pattern z = digit*2000\n",
+            "q".repeat(60)
+        ))
+    };
+    let costs = "the schema costs too much to load";
+    let dearest = format!("The dearest so far: {}… (8,064,032), T (2,032,288)", "q".repeat(39));
+    let over = "18,160,640 with z, at most 16,777,216 (spec §14)";
+    assert_eq!(with(""), format!("8:1: {costs}: {over}. {dearest}, G (288)"));
+    let over = "18,161,744 with z, at most 16,777,216 (spec §14)";
+    let small = "pattern a = digit*10\npattern b = digit*10\n";
+    assert_eq!(with(small), format!("10:1: {costs}: {over}. {dearest}, a (552)"));
+}
+
 /// The numbers of spec §14 and rules.md §7.2, §7.3.
 #[test]
 fn what_costs_what() {

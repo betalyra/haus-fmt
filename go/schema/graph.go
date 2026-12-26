@@ -75,6 +75,7 @@ type def struct {
 	first, last int32 // its nodes
 	root        int32 // the node of its type; of a Stream, of an item
 	entries     int64 // its nodes, and the members of its records and variants after their spreads
+	paid        int64 // the entries paid for it and its instances so far
 }
 
 func (d *def) stream() bool {

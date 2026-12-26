@@ -4,10 +4,11 @@ meter of that work (core §14, "A meter for loading")."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Never
 
 from .._error_codes import ErrorCode
+from .._scan import quote_for_message as quote
 
 MAX_LOAD_COST = 1 << 24
 """The most a schema may cost to load, all its files together."""
@@ -19,6 +20,18 @@ _STEPS = 16
 set of 1000 runs that many patterns use)."""
 _FREE_STEPS = 65_536
 """Steps that any schema may take besides."""
+_SHOWN = 3
+"""So many of the dearest definitions a message names."""
+
+
+@dataclass(slots=True)
+class _Paid:
+    """A type, named pattern or character set, and what was paid for it."""
+
+    of: object
+    """What tells it from others: a type's id, or the `id` of another definition."""
+    name: str
+    cost: int
 
 
 @dataclass(slots=True)
@@ -39,6 +52,10 @@ class LoadCost:
     steps: int = 0
     most: int = 0
     """The steps allowed when `allowed` was last asked."""
+    now: _Paid | None = None
+    """The definition that is being paid for."""
+    dearest: list[_Paid] = field(default_factory=list[_Paid])
+    """Those before it, dearest first: one more than a message names, as the one paid for now may be among them."""
 
     @property
     def total(self) -> int:
@@ -48,7 +65,32 @@ class LoadCost:
         """Counts them; whether the schema is over the budget with them."""
         self.entries += entries
         self.pairs += pairs
+        if self.now is not None:
+            self.now.cost += _ENTRY * entries + pairs
         return self.limited and self.total > MAX_LOAD_COST
+
+    def turn(self, of: object, name: str, entries: int = 0) -> None:
+        """What is paid from here on is for the definition `name`, for which `entries` are paid already."""
+        done = self.now
+        if done is not None and done.of == of:
+            return
+        self.now = _Paid(of, name, _ENTRY * entries)
+        if done is None or done.cost == 0 or (len(self.dearest) > _SHOWN and done.cost <= self.dearest[-1].cost):
+            return  # most definitions
+        dearest = [p for p in self.dearest if p.of != done.of]
+        place = next((i for i, p in enumerate(dearest) if p.cost < done.cost), len(dearest))
+        dearest.insert(place, done)
+        self.dearest = dearest[: _SHOWN + 1]
+
+    def reason(self) -> str:
+        """Why a schema over the budget doesn't load."""
+        now = self.now
+        others = [p for p in self.dearest if now is None or p.of != now.of][:_SHOWN]
+        by = "" if now is None else f" with {quote(now.name)}"
+        dearest = ", ".join(f"{quote(p.name)} ({p.cost:,})" for p in others)
+        return f"the schema costs too much to load: {self.total:,}{by}, at most {MAX_LOAD_COST:,} (spec §14)" + (
+            f". The dearest so far: {dearest}" if dearest else ""
+        )
 
     def allowed(self) -> int:
         """The most steps that loading may have taken by now."""

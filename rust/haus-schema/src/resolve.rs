@@ -1091,7 +1091,7 @@ fn rules(
         let mut items: Vec<(usize, Item)> = types.chain(definitions).collect();
         items.sort_by_key(|(pos, _)| *pos);
         let items: Vec<Item> = items.into_iter().map(|(_, item)| item).collect();
-        let loader = Rules::new(&file.rules.ast, graph, schema, budget, u.standard, &mut steps);
+        let loader = Rules::new(&file.rules.ast, graph, schema, budget, unit, u.standard, &mut steps);
         out[unit] = Some(loader.load(&items).map_err(|e| wrong(unit, e))?);
     }
     // Every reader counts, also of a type loaded after one that takes it apart (§7.5).

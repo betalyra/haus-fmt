@@ -145,4 +145,55 @@ class RuleLoadCostTest {
     }
     fails(ErrorCode.RULE_INVALID, () -> Schema.parse(grid(20).replace("\"!\"", "\"!\" (\"z\" | \"z\")")));
   }
+
+  /** The messages say what costs too much, and what cost the most before it. */
+  @Test
+  void theMessagesNameWhatCostsTooMuch() {
+    String wide = "chars c = \"a\" | \"b\"\n";
+    String inner = "type In = closed < In String >\n  by \"t\"\n  where In(s): s is c* \"a\" c*20\n  ok In(\"\")\n  bad In(\"\")\n";
+    String outer = "type T = closed < Of In >\n  by \"t\"\n  where Of(In(s)): s is c* \"a\" c*20\n  ok Of(In(\"\"))\n  bad Of(In(\"\"))\n";
+    String captures = IntStream.range(0, 32).mapToObj(i -> "{c" + i + ": \"A\"}").collect(Collectors.joining(" "));
+    String records = "type R0 = { f0: Int }\n" + IntStream.rangeClosed(1, 1021)
+        .mapToObj(i -> "type R" + i + " = { ...R" + (i - 1) + ", f" + i + ": Int }").collect(Collectors.joining("\n"));
+    String instances = "type B = { " + IntStream.range(0, 1000).mapToObj(i -> "b" + i + ": Int").collect(Collectors.joining(", "))
+        + " }\ntype G a = { ...B, x: a }\n" + IntStream.range(0, 600).mapToObj(i -> "type A" + i + " = {}\ntype U" + i + " = G A" + i)
+        .collect(Collectors.joining("\n"));
+    says(ErrorCode.RULE_TOO_LARGE,
+        "the clause of T takes more than 96 operations for one value (rules.md §7.4)",
+        typed("T", List.of("len(s)" + " + 1".repeat(95) + " > 0")));
+    says(ErrorCode.RULE_TOO_LARGE,
+        "the tag clause of T takes more than 32 operations for one value (rules.md §7.4)",
+        typed("T", List.of("len(s) > 0")).replace("  where", "  where tag is " + captures + "\n  where"));
+    says(ErrorCode.RULE_TOO_LARGE,
+        "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)",
+        "type T = < >\n  by \"t\"\n  where tag is upper* \"A\" upper*31\n  ok T\n  bad U");
+    says(ErrorCode.RULE_TOO_LARGE,
+        "the clause of T takes 66 steps"
+        + " for each character of an argument, at most 64 (rules.md §7.5)",
+        wide + typed("T", List.of("s is c* \"a\" c*31")));
+    says(ErrorCode.RULE_TOO_LARGE,
+        "the clause of Of and those of the types inside take 88 steps"
+        + " for each character of an argument, at most 64 (rules.md §7.5)",
+        wide + inner + outer);
+    says(ErrorCode.SCHEMA_TOO_LARGE,
+        "the schema costs too much to load: 17,303,360 with Tag"
+        + ", at most 16,777,216 (spec §14). The dearest so far: big (2,162,880)",
+        BIG + usesOfBig("Tag", 7));
+    says(ErrorCode.SCHEMA_TOO_LARGE,
+        "the schema costs too much to load: 16,793,504 with R1021"
+        + ", at most 16,777,216 (spec §14). The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)",
+        records);
+    says(ErrorCode.SCHEMA_TOO_LARGE,
+        "the schema costs too much to load: 16,779,456 with G"
+        + ", at most 16,777,216 (spec §14). The dearest so far: B (64,032), U0 (64), U1 (64)",
+        instances);
+    says(ErrorCode.SCHEMA_TOO_LARGE,
+        "the schema costs too much to load: 18,923,584 with T, at most 16,777,216 (spec §14)",
+        typed("T", List.of("s is (\"a\"*255)*12")));
+  }
+
+  private static void says(ErrorCode code, String message, String schema) {
+    HausException e = fails(code, () -> Schema.parse(schema));
+    assertEquals(message, e.reason());
+  }
 }

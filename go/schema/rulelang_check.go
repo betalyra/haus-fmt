@@ -35,6 +35,8 @@ type ruleEnv interface {
 	// undefined is a type name that type d's shape reaches and no file
 	// defines, or a parameter its definition doesn't have, and where it is.
 	undefined(d int) (name string, pos int, found bool)
+	// paid is the entries paid for type d of the file so far.
+	paid(d int) int64
 	// fitsShape decodes v with type d's shape, no rule applied (§4.4).
 	fitsShape(d int, v haus.Value) error
 }
@@ -90,12 +92,20 @@ func (c *ruleChecker) tooLarge(pos int, format string, args ...any) *fail {
 	return failIn(c.u, pos, haus.CodeRuleTooLarge, format, args...)
 }
 
+// turn says that what is paid from here on is for the definition name, for
+// which so many entries are paid already.
+func (c *ruleChecker) turn(name string, entries int64) {
+	if !c.standard {
+		c.budget.turn(c.u, name, entries)
+	}
+}
+
 // pay pays entries and pairs for what is at pos, before it is made.
 func (c *ruleChecker) pay(pos int, entries, pairs int64) *fail {
 	if c.budget.pay(c.standard, entries, pairs) {
 		return nil
 	}
-	return failIn(c.u, pos, haus.CodeSchemaTooLarge, "%s", tooCostly)
+	return failIn(c.u, pos, haus.CodeSchemaTooLarge, "%s", c.budget.tooCostly())
 }
 
 // entries is how many entries the file's budget paid so far.
@@ -173,6 +183,7 @@ func (c *ruleChecker) textFits(text *string, pos int, length bool) *fail {
 // ── character sets ───────────────────────────────────────────
 
 func (c *ruleChecker) charsDef(d *charsDef) *fail {
+	c.turn(d.name, 0)
 	if f := c.define(d.name, d.pos); f != nil {
 		return f
 	}
@@ -399,6 +410,7 @@ type patInfo struct {
 }
 
 func (c *ruleChecker) patDef(d *patDef) *fail {
+	c.turn(d.name, 0)
 	if f := c.define(d.name, d.pos); f != nil {
 		return f
 	}
@@ -528,6 +540,7 @@ type binderName struct {
 // condition, the is on the tag.
 type clauseCheck struct {
 	src    *clause
+	of     string // its type
 	nests  []binderNest
 	names  []binderName
 	scope  *scope
@@ -538,6 +551,21 @@ type clauseCheck struct {
 	ops    int64
 	steps  []int64 // by name, or of the tag
 	widths []int64
+}
+
+// what is the clause, for a message.
+func (cl *clauseCheck) what() string {
+	if cl.src.tag {
+		return "the tag clause of " + quote(cl.of)
+	}
+	return "the clause of " + quote(cl.src.binder.tag)
+}
+
+// tooManyStepsIn is the error of clauses that take so many steps for each
+// character of what they read (§7.5).
+func tooManyStepsIn(u, pos int, takes string, steps int64, of string) *fail {
+	return failIn(u, pos, haus.CodeRuleTooLarge, "%s %d steps for each character of %s, at most %d (rules.md §7.5)",
+		takes, steps, of, maxSteps)
 }
 
 // condParts is a compiled condition before its operations have slots: the
@@ -562,9 +590,10 @@ func (c *ruleChecker) typeDef(d int) *fail {
 	if r == nil {
 		return nil
 	}
+	c.turn(def.name, c.env.paid(d))
 	clauses := make([]*clauseCheck, len(r.clauses))
 	for i, cl := range r.clauses {
-		clauses[i] = &clauseCheck{src: cl, scope: &scope{}}
+		clauses[i] = &clauseCheck{src: cl, of: def.name, scope: &scope{}}
 	}
 	// 1. Place.
 	if f := c.place(d, clauses); f != nil {
@@ -815,9 +844,6 @@ func (c *ruleChecker) clauseSize(cl *clauseCheck) *fail {
 	if cl.src.tag {
 		limit = maxTagOperations
 	}
-	tooMany := func() *fail {
-		return c.tooLarge(cl.src.pos, "a clause of more than %d operations for one value", limit)
-	}
 	cl.ops = int64(len(cl.nests))
 	b := c.newBuilder()
 	cl.b = b
@@ -854,7 +880,7 @@ func (c *ruleChecker) clauseSize(cl *clauseCheck) *fail {
 		}
 		// The is itself, and the captures and uses in it.
 		if cl.ops = sadd(cl.ops, sadd(1, x.sum.operations)); cl.ops > limit {
-			return tooMany()
+			return c.tooLarge(cl.src.pos, "%s takes more than %d operations for one value (rules.md §7.4)", cl.what(), limit)
 		}
 		p, f := c.compileIs(cl, x)
 		if f != nil {
@@ -874,7 +900,7 @@ func (c *ruleChecker) clauseSize(cl *clauseCheck) *fail {
 		}
 	}
 	if cl.ops > limit {
-		return tooMany()
+		return c.tooLarge(cl.src.pos, "%s takes %d operations for one value, at most %d (rules.md §7.4)", cl.what(), cl.ops, limit)
 	}
 	return nil
 }
@@ -982,7 +1008,11 @@ func (c *ruleChecker) clauseSteps(cl *clauseCheck) *fail {
 	}
 	for _, steps := range cl.steps {
 		if steps > maxSteps {
-			return c.tooLarge(cl.src.pos, "a clause of %d steps for each character of an argument, more than %d", steps, maxSteps)
+			of := "an argument"
+			if cl.src.tag {
+				of = "the tag"
+			}
+			return tooManyStepsIn(c.u, cl.src.pos, cl.what()+" takes", steps, of)
 		}
 	}
 	return nil

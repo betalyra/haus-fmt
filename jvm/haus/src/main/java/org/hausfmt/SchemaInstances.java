@@ -135,7 +135,10 @@ final class SchemaInstances {
   /** Pays the entries of definition {@code d}, for what is at {@code pos} of definition {@code at}. */
   private void pay(int d, int at, int pos) {
     Def def = graph.defs.get(d);
-    (def.standard ? standard : cost).add(def.size, 0, graph.defs.get(at).unit, pos);
+    LoadCost of = def.standard ? standard : cost;
+    of.enter(def.type, def.type.name, LoadCost.times(def.paid, LoadCost.ENTRY));
+    of.add(def.size, 0, graph.defs.get(at).unit, pos);
+    def.paid += def.size;
   }
 
   /** Finds the nodes in arguments, and the parameters of the records and variants among them. */

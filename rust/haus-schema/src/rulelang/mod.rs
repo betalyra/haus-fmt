@@ -22,7 +22,7 @@ pub mod syntax;
 pub use compile::{Argument, Certificate, Compiled, Use};
 pub(crate) use compile::{Item, Loader, Steps, TypeItem, path};
 
-use crate::cost::Over;
+use crate::cost::{Budget, Over};
 use haus::ErrorCode as Code;
 
 /// An error of a file's rules, at a place of the file.
@@ -36,8 +36,8 @@ pub(crate) struct RuleError {
 type R<T> = Result<T, RuleError>;
 
 impl Over {
-    fn at(self, pos: usize) -> RuleError {
-        RuleError { code: self.code(), pos, message: self.reason() }
+    fn at(self, pos: usize, budget: &Budget) -> RuleError {
+        RuleError { code: self.code(), pos, message: budget.reason(self) }
     }
 }
 

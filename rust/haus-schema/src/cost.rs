@@ -4,8 +4,10 @@
 //! And a meter of that work (§14, "A meter for loading"), which no schema
 //! exceeds unless the loader does work that nothing counts.
 
+use crate::{grouped, quote};
 use haus::ErrorCode as Code;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 /// The most a schema may cost to load.
 pub const MAX_LOAD_COST: u64 = 1 << 24;
@@ -37,19 +39,6 @@ impl Over {
             Over::Steps => Code::StepBudget,
         }
     }
-
-    pub(crate) fn reason(self) -> String {
-        match self {
-            Over::Budget => format!(
-                "the schema costs more to load than the {MAX_LOAD_COST} a schema may (spec §14, \"The load cost\")"
-            ),
-            Over::Steps => {
-                "loading takes more steps than any schema needs: a mistake in the binding, please report it \
-                            (spec §14, \"A meter for loading\")"
-                    .to_owned()
-            }
-        }
-    }
 }
 
 impl Cost {
@@ -58,10 +47,53 @@ impl Cost {
         self.entries.saturating_mul(ENTRY).saturating_add(self.pairs)
     }
 
-    /// The cost with `entries` and `pairs` more, if the budget allows it.
-    fn with(self, entries: u64, pairs: u64) -> Result<Cost, Over> {
-        let more = Cost { entries: self.entries.saturating_add(entries), pairs: self.pairs.saturating_add(pairs) };
-        if more.total() <= MAX_LOAD_COST { Ok(more) } else { Err(Over::Budget) }
+    /// The cost with `entries` and `pairs` more.
+    fn with(self, entries: u64, pairs: u64) -> Cost {
+        Cost { entries: self.entries.saturating_add(entries), pairs: self.pairs.saturating_add(pairs) }
+    }
+}
+
+/// A type, named pattern or character set of a file, and what was paid for it.
+#[derive(Debug)]
+struct Paid {
+    unit: usize,
+    name: Arc<str>,
+    cost: u64,
+}
+
+impl Paid {
+    fn is(&self, o: &Paid) -> bool {
+        self.unit == o.unit && self.name == o.name
+    }
+}
+
+/// So many of the dearest definitions a message names.
+const SHOWN: usize = 3;
+
+/// The definition that is loaded, and the dearest before it: one more than a
+/// message names, as the one that is loaded can be among them.
+#[derive(Debug, Default)]
+struct Dearest {
+    now: Option<Paid>,
+    /// Dearest first; of equal ones, the one loaded first.
+    before: Vec<Paid>,
+}
+
+impl Dearest {
+    /// `next` is loaded from here on.
+    fn turn(&mut self, next: Paid) {
+        if self.now.as_ref().is_some_and(|now| now.is(&next)) {
+            return;
+        }
+        let Some(done) = self.now.replace(next).filter(|done| done.cost > 0) else { return };
+        // Most definitions are no dearer than those.
+        if self.before.get(SHOWN).is_some_and(|least| done.cost <= least.cost) {
+            return;
+        }
+        self.before.retain(|p| !p.is(&done));
+        let place = self.before.partition_point(|p| p.cost >= done.cost);
+        self.before.insert(place, done);
+        self.before.truncate(SHOWN + 1);
     }
 }
 
@@ -78,6 +110,9 @@ const MORE_STEPS: u64 = 1 << 16;
 #[derive(Debug)]
 pub(crate) struct Budget {
     schema: Cell<Cost>,
+    /// The cost that was over the budget, if one was.
+    over: Cell<u64>,
+    dearest: RefCell<Dearest>,
     standard: Cell<Cost>,
     steps_left: Cell<u64>,
     /// The steps for each byte and each unit of the cost: [`STEPS`], but for tests.
@@ -88,16 +123,56 @@ impl Budget {
     /// For files of `text` bytes.
     pub(crate) fn new(text: usize, steps: u64) -> Budget {
         let left = steps.saturating_mul(text as u64).saturating_add(MORE_STEPS);
-        Budget { schema: Cell::default(), standard: Cell::default(), steps_left: Cell::new(left), steps }
+        Budget {
+            schema: Cell::default(),
+            over: Cell::default(),
+            dearest: RefCell::default(),
+            standard: Cell::default(),
+            steps_left: Cell::new(left),
+            steps,
+        }
+    }
+
+    /// What is paid from here on is for the definition `name` of the file
+    /// `unit`, for which `entries` are paid already.
+    pub(crate) fn turn(&self, unit: usize, name: Arc<str>, entries: u64) {
+        self.dearest.borrow_mut().turn(Paid { unit, name, cost: entries.saturating_mul(ENTRY) });
     }
 
     /// Pays for work before it is done, from the budget of the schema or of its standard modules.
     pub(crate) fn pay(&self, standard: bool, entries: u64, pairs: u64) -> Result<(), Over> {
         let cost = if standard { &self.standard } else { &self.schema };
-        let (before, after) = (cost.get(), cost.get().with(entries, pairs)?);
-        cost.set(after);
-        self.steps_left.update(|left| left.saturating_add(self.steps * (after.total() - before.total())));
+        let after = cost.get().with(entries, pairs);
+        if after.total() > MAX_LOAD_COST {
+            self.over.set(after.total());
+            return Err(Over::Budget);
+        }
+        let paid = after.total() - cost.replace(after).total();
+        if !standard && let Some(now) = &mut self.dearest.borrow_mut().now {
+            now.cost += paid;
+        }
+        self.steps_left.update(|left| left.saturating_add(self.steps * paid));
         Ok(())
+    }
+
+    /// Why loading stops, for a message.
+    pub(crate) fn reason(&self, over: Over) -> String {
+        if over == Over::Steps {
+            return "loading takes more steps than any schema needs: a mistake in the binding, please report it \
+                    (spec §14, \"A meter for loading\")"
+                .to_owned();
+        }
+        let Dearest { now, before } = &*self.dearest.borrow();
+        let with = now.as_ref().map(|now| format!(" with {}", quote(&now.name))).unwrap_or_default();
+        let (cost, most) = (grouped(self.over.get()), grouped(MAX_LOAD_COST));
+        let reason = format!("the schema costs too much to load: {cost}{with}, at most {most} (spec §14)");
+        let others = before.iter().filter(|p| now.as_ref().is_none_or(|now| !now.is(p)));
+        let others: Vec<String> =
+            others.take(SHOWN).map(|p| format!("{} ({})", quote(&p.name), grouped(p.cost))).collect();
+        match others.is_empty() {
+            true => reason,
+            false => format!("{reason}. The dearest so far: {}", others.join(", ")),
+        }
     }
 
     /// What was paid from the budget of the schema, or of its standard modules.

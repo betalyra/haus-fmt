@@ -51,6 +51,9 @@ final class RuleCheck {
     /** The instance of a definition of the file. */
     Instance of(TypeDef def);
 
+    /** The entries paid for a definition of the file. */
+    long entries(TypeDef def);
+
     /** {@code type}, if its definition is a variant written directly, without parameters (§2.2, §4.2); else null. */
     Instance direct(Instance type);
   }
@@ -101,6 +104,7 @@ final class RuleCheck {
         if (o instanceof TypeDef d) {
           if (d.rule != null) {
             meter.at(unit, d.rule.pos());
+            cost.enter(d, d.name, LoadCost.times(shapes.entries(d), LoadCost.ENTRY));
             c.type(d);
           }
           continue;
@@ -111,6 +115,7 @@ final class RuleCheck {
           throw RuleKinds.invalid(d.namePos(), SchemaText.quote(d.name())
               + " is defined twice (character sets, patterns and functions share one namespace)");
         }
+        cost.enter(d, d.name(), 0);
         if (d instanceof RuleAst.CharsDef chars) {
           c.patterns.define(chars, c::pay);
         } else if (d instanceof RuleAst.FnDef fn) {
@@ -281,6 +286,8 @@ final class RuleCheck {
   /** A clause being checked. */
   private final class ClauseCheck {
     final Clause clause;
+    /** What messages call it. */
+    final String shown;
     final RuleProgram program = new RuleProgram(kinds, literals);
     final Map<String, Bound> names = new LinkedHashMap<>();
     final List<Checked> matches = new ArrayList<>();
@@ -289,8 +296,10 @@ final class RuleCheck {
     final List<RuleExpansion.Built> automata = new ArrayList<>();
     final int most;
 
-    ClauseCheck(Clause clause, CaseType of) {
+    ClauseCheck(String type, Clause clause, CaseType of) {
       this.clause = clause;
+      this.shown = clause.isTag() ? "the tag clause of " + SchemaText.quote(type)
+          : "the clause of " + SchemaText.quote(clause.binder().tag());
       this.most = clause.isTag() ? TAG_OPERATIONS : CASE_OPERATIONS;
       if (clause.isTag()) {
         names.put("tag", new Bound(null, 0, null, Kind.TEXT, program.value(Kind.TEXT).argument(0, true)));
@@ -418,8 +427,7 @@ final class RuleCheck {
 
     private void operations() {
       if (program.operations() > most) {
-        throw tooLarge(clause.pos(), "a " + (clause.isTag() ? "tag" : "case") + " clause takes at most " + most
-            + " operations for a value (rules.md §7.4)");
+        throw tooLarge(clause.pos(), shown + " takes more than " + most + " operations for one value (rules.md §7.4)");
       }
     }
 
@@ -473,8 +481,8 @@ final class RuleCheck {
       for (Bound b : names.values()) {
         long n = b.value.argument < 0 ? 0 : program.steps(b.value.argument);
         if (n > RuleSteps.MAX) {
-          throw tooLarge(clause.pos(), "a clause takes " + n + " steps for each character of an argument, more than "
-              + RuleSteps.MAX + " (rules.md §7.5)");
+          throw tooLarge(clause.pos(), shown + " takes " + n + " steps for each character of "
+              + (clause.isTag() ? "the tag" : "an argument") + ", at most " + RuleSteps.MAX + " (rules.md §7.5)");
         }
         if (clause.isTag()) {
           certificate.tagSteps = n;
@@ -610,7 +618,7 @@ final class RuleCheck {
       if (!c.isTag() && !own.contains(tag)) {
         throw RuleKinds.invalid(c.binder().pos(), SchemaText.quote(tag) + " is not a case written in the variant " + SchemaText.quote(d.name));
       }
-      clauses.add(new ClauseCheck(c, c.isTag() ? null : type.body.vrt.caseOf(tag)));
+      clauses.add(new ClauseCheck(d.name, c, c.isTag() ? null : type.body.vrt.caseOf(tag)));
     }
     // Step 2: scope and kinds.
     characters(rule.by(), rule.pos());

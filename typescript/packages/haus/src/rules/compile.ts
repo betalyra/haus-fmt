@@ -9,7 +9,7 @@
  * it without codecs, its parts already checked), or undefined.
  */
 import { quoteText } from "../chars.js"
-import { overBudget, type LoadCost } from "../load-cost.js"
+import type { LoadCost } from "../load-cost.js"
 import { run, sub, type Task } from "../task.js"
 import type { Value } from "../value.js"
 import { BUILTINS, codeOf, invalid, isFloat, kindOf, type Capture, type Code, type Fn, type Interval, type Kind, type Scope } from "./expr.js"
@@ -64,6 +64,8 @@ export interface TypeItem {
   readonly name: string
   /** Its id (core §13.3), different for each type of the schema. */
   readonly id: string
+  /** The entries paid for its definition (core §14); not known in the batch format. */
+  readonly entries?: number
   readonly pos: number
   /** Why a rule can't stand on the type (rules.md §2.2): not a variant written directly, parameters, a Stream; undefined where it can. */
   readonly misplaced: string | undefined
@@ -175,7 +177,7 @@ const defer = (defs: Defs, step: number, code: "rule-invalid" | "rule-too-large"
   if (!defs.deferred.has(step)) defs.deferred.set(step, new RuleError(code, msg))
 }
 const pay = (defs: Defs, entries: number, pairs = 0): void => {
-  if (!defs.cost.pay(entries, pairs)) throw new RuleError("schema-too-large", overBudget)
+  if (!defs.cost.pay(entries, pairs)) throw new RuleError("schema-too-large", defs.cost.over())
 }
 const payConditions = (defs: Defs, entries: number): void => {
   defs.paid += entries
@@ -589,9 +591,9 @@ function caseClause(id: string, args: readonly Arg[], c: Extract<Clause, { k: "c
       return holds === true || passed ? nan : [...nan, holdsStep(holds, why)]
     }
   })
-  if (program.operations > LIMITS.caseOperations) defer(defs, SIZE, "rule-too-large", `the clause of ${quoteText(c.binder.tag)} takes ${program.operations} operations for one value, more than ${LIMITS.caseOperations} (rules.md §7.4)`)
+  limitOperations(program, LIMITS.caseOperations, `the clause of ${quoteText(c.binder.tag)}`, defs)
   const reads = bound.args.map(({ path, through }, index): Read => ({ tag: c.binder.tag, path, through, steps: program.steps.get(index) ?? 0 })).filter((r) => r.steps > 0)
-  for (const r of reads) limitSteps(r.steps, c.binder.tag, defs)
+  for (const r of reads) if (r.steps > LIMITS.steps) defer(defs, STEPS, "rule-too-large", tooManySteps(`the clause of ${quoteText(r.tag)} takes`, r.steps, "an argument"))
   if (defs.deferred.size > 0) return { check: () => undefined, program, reads }
   const evaluators: Evaluators = { of: program.evaluators(), passed: new Set() }
   const ready = steps.flatMap((step) => step(evaluators))
@@ -640,9 +642,10 @@ const isStep = (index: number, limit: number, matching: (env: Env, s: string) =>
 const nanStep = (index: number, why: string): Step => (env) => (Number.isNaN(env.args[index]) ? why : undefined)
 const holdsStep = (holds: Eval | false, why: string): Step => (holds === false ? () => why : (env) => (holds(env) ? undefined : why))
 
-const limitSteps = (steps: number, tag: string, defs: Defs): void => {
-  if (steps > LIMITS.steps) defer(defs, STEPS, "rule-too-large", `the clause of ${quoteText(tag)} takes ${steps} steps for each character of an argument, more than ${LIMITS.steps} (rules.md §7.5)`)
+const limitOperations = (program: Program, most: number, clause: string, defs: Defs): void => {
+  if (program.operations > most) defer(defs, SIZE, "rule-too-large", `${clause} takes ${program.operations} operations for one value, at most ${most} (rules.md §7.4)`)
 }
+const tooManySteps = (takes: string, steps: number, of: string): string => `${takes} ${steps} steps for each character of ${of}, at most ${LIMITS.steps} (rules.md §7.5)`
 
 /** The float arguments a condition names (rules.md §6.6): a NaN among them rejects the value, whatever the condition says. */
 const floatNames = (code: Code, scope: Scope, cost: LoadCost): readonly number[] => {
@@ -663,9 +666,10 @@ function tagClause(name: string, id: string, clause: Extract<Clause, { k: "tag" 
   checkText(clause.msg, defs)
   const program = new Program((why) => defer(defs, INTERVALS, "rule-invalid", why), defs.cost)
   const { auto, test } = matcher(clause.p, clause.msg, new Map(), program, 0, 0, id, defs)
-  if (program.operations > LIMITS.tagOperations) defer(defs, SIZE, "rule-too-large", `the tag clause of ${quoteText(name)} takes ${program.operations} operations for one value, more than ${LIMITS.tagOperations} (rules.md §7.4)`)
+  limitOperations(program, LIMITS.tagOperations, `the tag clause of ${quoteText(name)}`, defs)
   if (auto.witness === undefined && !tagOnly(auto)) defer(defs, PATTERNS, "rule-invalid", `the tag pattern of ${quoteText(name)} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
-  limitSteps(program.steps.get(0) ?? 0, "the tags", defs)
+  const characters = program.steps.get(0) ?? 0
+  if (characters > LIMITS.steps) defer(defs, STEPS, "rule-too-large", tooManySteps(`the tag clause of ${quoteText(name)} takes`, characters, "the tag"))
   if (defs.deferred.size > 0) return { check: () => undefined, program }
   const matching = test({ of: program.evaluators(), passed: new Set() })
   const env = newEnv([], 1)
@@ -822,6 +826,8 @@ function definePattern(item: Definition & { readonly k: "pattern" }, defs: Defs)
 function define(item: Item, defs: Defs, runExamples: boolean): void {
   defs.deferred.clear()
   defs.cost.step(1)
+  if (item.k !== "type") defs.cost.turn(item, item.name)
+  else if (item.rule !== undefined) defs.cost.turn(item.id, item.name, item.entries)
   // Character sets, patterns and functions share one namespace; types have their own.
   const taken = item.k === "type"
     ? defs.types.has(item.name)
@@ -903,7 +909,7 @@ export function checkNested(items: readonly Item[], costs: ReadonlyMap<string, R
       placed(item.pos, () => {
         const steps = read.through.length === 0 ? 0 : stepsOf(read, costs, cost)
         if (steps > LIMITS.steps) {
-          throw new RuleError("rule-too-large", `the clause of ${quoteText(read.tag)} in ${quoteText(item.name)} brings the steps for each character of an argument to ${steps}, with the rules of the types inside, more than ${LIMITS.steps} (rules.md §7.5)`)
+          throw new RuleError("rule-too-large", tooManySteps(`the clause of ${quoteText(read.tag)} and those of the types inside take`, steps, "an argument"))
         }
       })
     }

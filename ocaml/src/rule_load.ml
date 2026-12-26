@@ -326,6 +326,7 @@ let define ctx p name d =
 let check_new ctx p name = if Tbl.mem ctx.defs name then invalid p ("the name " ^ name ^ " is defined twice")
 
 let load_chars ctx (d : charsdef) =
+  Load_cost.enter ctx.cost d.cname;
   check_new ctx d.cdpos d.cname;
   let sets =
     List.map
@@ -376,6 +377,7 @@ let load_condition ctx scope (c : cond) e =
   { expr; otherwise = c.otherwise; pos = c.cpos }
 
 let load_pattern ctx (d : patdef) =
+  Load_cost.enter ctx.cost d.pname;
   check_new ctx d.pdpos d.pname;
   (* 2. scope and kinds *)
   let sum, captures, too_long = sum_pattern ctx (Tbl.create 4) d.pbody in
@@ -568,12 +570,15 @@ type compiled_part =
     }
   | Compiled_expr of compiled_condition
 
-(* Step 3 for a clause: what it costs is paid, and its conditions compiled,
+(* A clause of the type [name], for a message. *)
+let shown name x =
+  match x.tag_of_case with None -> "the tag clause of " ^ quote name | Some tag -> "the clause of " ^ quote tag
+
+(* Step 3 for a clause of the type [name]: what it costs is paid, and its conditions compiled,
    those of the named patterns it uses once for each use, with operands of
    their own. Gives the operations it takes for a value. *)
-let size_clause ctx x =
+let size_clause ctx name x =
   let limit = if x.tag_of_case = None then max_tag_operations else max_case_operations in
-  let too_many () = too_large x.position (Printf.sprintf "a clause of more than %d operations for one value" limit) in
   let b = builder ctx in
   let variables = Array.make (max 1 x.scope.size) None in
   let variable i = Option.get variables.(i) in
@@ -596,7 +601,8 @@ let size_clause ctx x =
         Option.iter (fun p -> too_large p (Printf.sprintf "an integer capture of more than %d digits" max_digits)) too_long;
         check_length pos otherwise;
         operations := !operations +! 1 +! sum.operations;
-        if !operations > limit then too_many ();
+        if !operations > limit then
+          too_large x.position (Printf.sprintf "%s takes more than %d operations for one value (rules.md §7.4)" (shown name x) limit);
         let own_node = if x.tag_of_case = None then 0 else 1 in
         Load_cost.pay ctx.cost pat.ppos (sum.nodes +! sum.entries +! own_node) ~pairs:(pairs sum);
         work_out_ranges ctx captures;
@@ -640,7 +646,9 @@ let size_clause ctx x =
   Load_cost.step ctx.cost (4 * b.count);  (* here, for the steps, and for the slots *)
   need b results;
   let operations = !operations +! count_operations b in
-  if operations > limit then too_many ();
+  if operations > limit then
+    too_large x.position
+      (Printf.sprintf "%s takes %d operations for one value, at most %d (rules.md §7.4)" (shown name x) operations limit);
   (b, variables, parts, operations)
 
 (* ── the compiled clause ── *)
@@ -852,7 +860,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
   List.iter (scope_clause ctx) clauses;
   (* 3. size *)
   check_length r.bypos (Some r.by);
-  let sized = List.map (fun x -> (x, size_clause ctx x)) clauses in
+  let sized = List.map (fun x -> (x, size_clause ctx a.name x)) clauses in
   (* 4. intervals *)
   check_later ctx;
   (* 5. patterns, then the steps for each character *)
@@ -880,7 +888,10 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
       Array.iter
         (fun (n : bound) ->
           if n.steps > max_steps then
-            too_large x.position (Printf.sprintf "a clause of %d steps for each character of an argument, more than %d" n.steps max_steps))
+            too_large x.position
+              (Printf.sprintf "%s takes %d steps for each character of %s, at most %d (rules.md §7.5)" (shown a.name x) n.steps
+                 (if x.tag_of_case = None then "the tag" else "an argument")
+                 max_steps))
         x.bound_names)
     sized automata;
   (* 6. examples *)
@@ -925,9 +936,10 @@ type file_rules = {
 let no_rules = { types = []; patterns = []; compiled = [] }
 
 (* Loads the rules of a file: [types] are its types in source order, each
-   with its checked definition, on which its rule is set. [place] is checked
+   with its checked definition, on which its rule is set; [entries] are those
+   of each definition of the schema, paid for already. [place] is checked
    first for each type (rules.md Appendix A). *)
-let load ~cost ?(place = fun _ -> ()) (types : (Schema_ast.def * Types.def) list) (tops : top list) : file_rules =
+let load ~cost ~entries ?(place = fun _ -> ()) (types : (Schema_ast.def * Types.def) list) (tops : top list) : file_rules =
   if tops = [] && List.for_all (fun ((d : Schema_ast.def), _) -> d.rule = None) types then begin
     List.iter (fun (a, _) -> place a) types;
     no_rules
@@ -939,6 +951,7 @@ let load ~cost ?(place = fun _ -> ()) (types : (Schema_ast.def * Types.def) list
       place a;
       Option.iter
         (fun r ->
+          Load_cost.enter ctx.cost a.name ~of_type:d.number ~before:(Load_cost.per_entry *! entries.(d.number));
           let rule, cost = load_type ctx a d r in
           d.rule <- Some (E.check rule);
           compiled := (a.name, rule) :: !compiled;
@@ -1032,7 +1045,9 @@ let sum_steps cost (files : (type_cost list * ((unit -> unit) -> unit)) list) =
                   if sum > max_steps then
                     in_file (fun () ->
                         too_large c.cpos
-                          (Printf.sprintf "with the rules of the types inside, %d steps for each character of an argument, more than %d" sum max_steps)))
+                          (Printf.sprintf "the clause of %s and those of the types inside take %d steps for each character of an argument, at most %d (rules.md §7.5)"
+                             (quote (Option.value c.tag ~default:""))
+                             sum max_steps)))
                 sums;
               (c, sums))
             t.clauses)

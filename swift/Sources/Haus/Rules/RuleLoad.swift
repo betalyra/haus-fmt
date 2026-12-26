@@ -169,8 +169,9 @@ extension SchemaLoader {
                         if total > maxRuleSteps {
                             throw LoadFailure(
                                 unit: u, pos: c.pos, code: .ruleTooLarge,
-                                message: "with the rules of the types inside, \(total) steps for each character of an "
-                                    + "argument, more than \(maxRuleSteps)")
+                                message: "the clause of \(cutID(c.tag ?? "")) and those of the types inside take "
+                                    + "\(total) steps for each character of an argument, at most \(maxRuleSteps) "
+                                    + "(rules.md §7.5)")
                         }
                     }
                 }
