@@ -9,7 +9,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "Haus"),
-        .testTarget(name: "HausTests", dependencies: ["Haus"]),
+        .testTarget(name: "HausTests", dependencies: ["Haus", "CMalloc"]),
+        // The bytes that malloc has given out, for the tests.
+        .systemLibrary(name: "CMalloc", path: "Tests/CMalloc"),
         // The examples (`swift run quickstart`, `swift run order`); expected.txt is the
         // output they share with the other bindings' examples.
         .executableTarget(

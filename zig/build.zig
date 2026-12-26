@@ -116,6 +116,20 @@ pub fn build(b: *std.Build) void {
     run_rules.has_side_effects = true;
     test_step.dependOn(&run_rules.step);
 
+    // The memory that values and schemas hold.
+    const memory = b.addExecutable(.{
+        .name = "haus-memory",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("test/memory.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "haus", .module = haus }},
+        }),
+    });
+    const run_memory = b.addRunArtifact(memory);
+    run_memory.has_side_effects = true;
+    test_step.dependOn(&run_memory.step);
+
     // `zig build suite`: the conformance suite (../test-suite).
     const suite_options = b.addOptions();
     suite_options.addOptionPathDirectory("suite_dir", b.path("../test-suite"));

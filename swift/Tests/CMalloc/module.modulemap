@@ -1,0 +1,3 @@
+module CMalloc {
+    header "malloc_in_use.h"
+}

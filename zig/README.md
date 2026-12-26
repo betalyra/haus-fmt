@@ -417,7 +417,7 @@ zig build examples          # all of them, their output checked against examples
 ## Build and test
 
 ```sh
-zig build test      # unit tests, the C ABI's tests (Zig and C), the built-in texts and their rules' examples, the conformance suite
+zig build test      # unit tests, the C ABI's tests (Zig and C), the built-in texts and their rules' examples, the memory that values and schemas hold, the conformance suite
 zig build suite     # the conformance suite alone, with a count per file kind
 zig build examples  # the examples, their output checked
 zig build fuzz-runner -Doptimize=ReleaseSafe -Dcpu=baseline   # zig-out/bin/zig-runner, for ../fuzz
