@@ -50,6 +50,8 @@ final class Decoder {
   private boolean reveal;
   private final boolean reading; // the value is JSON read as by the import: schema-based JSON (§16.3)
   private final Codecs codecs;
+  /** Whether a scalar may be decoded without a step into it, see {@link #kept}. */
+  private final boolean direct;
   /** Whether the types' rules are checked: not for the examples of a rule, decoded by their shape (spec/rules.md §4.4). */
   private final boolean rules;
   private final Path path;
@@ -71,6 +73,7 @@ final class Decoder {
     this.encoding = encoding;
     this.reading = reading;
     this.codecs = codecs;
+    this.direct = !reading && codecs.isEmpty();
     this.rules = rules;
     this.path = new Path(root);
   }
@@ -139,6 +142,9 @@ final class Decoder {
   // keep within a small stack (spec §7.3).
 
   private Value childAt(int index, Value v, Typ t) {
+    if (kept(v, t)) {
+      return v;
+    }
     path.index(index);
     enter(v);
     Value out = value(v, t);
@@ -148,12 +154,58 @@ final class Decoder {
   }
 
   private Value childAt(String key, Value v, Typ t) {
+    if (kept(v, t)) {
+      return v;
+    }
     path.key(key);
     enter(v);
     Value out = value(v, t);
     depth--;
     path.pop();
     return out;
+  }
+
+  /**
+   * Whether {@code v}, a value one level deeper, is a scalar that {@code t} keeps as it is, for sure
+   * and without a place: the most common values. Then it is counted, and done. All others, and what
+   * may be an error, are {@link #value}'s.
+   */
+  private boolean kept(Value v, Typ t) {
+    if (!direct || depth >= lim.maxDepth() || steps[0] > allowed
+        || rules && t.kind == Kind.REF && t.inst.head.typeRule != null) {
+      return false;
+    }
+    Typ rt = t.resolve();
+    boolean kept;
+    if (v instanceof Value.Text s) {
+      kept = rt.kind == Kind.STRING && (!encoding || s.plain()) || rt.kind == Kind.ANY;
+    } else if (v instanceof Value.Number n) {
+      kept = n.literal().length() <= lim.maxNumberLength() && keptNumber(n.literal(), rt.kind);
+    } else if (v instanceof Value.Variant x && x.size() == 0) {
+      kept = switch (rt.kind) {
+        case BOOL -> x.tag().equals("True") || x.tag().equals("False");
+        case MAYBE -> x.tag().equals("None");
+        case ANY -> true;
+        case VARIANT -> {
+          CaseType c = rt.vrt.caseOf(x.tag());
+          yield c != null && c.payload == Payload.NONE;
+        }
+        default -> false;
+      };
+    } else {
+      return false;
+    }
+    if (kept) {
+      count(v);
+    }
+    return kept;
+  }
+
+  /** Whether {@code text}, a number within the limit of length, is one of {@code k} in its one spelling, without an exponent. */
+  private static boolean keptNumber(String text, Kind k) {
+    return k == Kind.FLOAT64 || k == Kind.FLOAT32 ? SchemaFloats.isOneSpelling(text, k == Kind.FLOAT32)
+        : k == Kind.ANY ? text.indexOf('e') < 0
+        : k.isInteger() && isDecimalInteger(text) && !text.equals("-0") && (k == Kind.INT || inRange(text, k));
   }
 
   /** Starts {@code v}, a value one level deeper. */
@@ -489,7 +541,7 @@ final class Decoder {
     return bits(k) == 64 ? LONG_MAX.shiftLeft(1).add(BigInteger.ONE).toString() : Long.toString((1L << bits(k)) - 1);
   }
 
-  /** Whether the decimal integer {@code text} (not zero) is within the range of {@code k}. */
+  /** Whether the decimal integer {@code text} (not -0) is within the range of {@code k}. */
   private static boolean inRange(String text, Kind k) {
     boolean negative = text.charAt(0) == '-';
     if (negative && !signed(k)) {
@@ -611,8 +663,10 @@ final class Decoder {
       fieldStack = Arrays.copyOf(fieldStack, Math.max(2 * fieldStack.length, base + keys.length));
     }
     int required = 0;
+    int place = -1;
     for (int i = 0; i < keys.length; i++) {
-      FieldType f = rt.field(keys[i]);
+      place = rt.indexOf(keys[i], place + 1); // mostly in the schema's order
+      FieldType f = place < 0 ? null : rt.fields[place];
       fieldStack[base + i] = f;
       if (f != null && !f.optional()) {
         required++;

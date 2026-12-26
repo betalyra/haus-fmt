@@ -74,6 +74,7 @@ step "run"
 free=$(awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null || true)
 # At most three quarters of the memory that is free, for each run.
 rss=$(( ${free:-2700} * 3 / 4 ))
+export HAUS_JVM_OPTIMIZE=1
 export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Xmx$(( rss * 3 / 4 ))m"
 printf 'commit %s\nmachine %s\nnode %s, %s, %s\n\n' "$commit" "$machine" "$(node --version)" "$(rustc --version 2>/dev/null)" "$(go version 2>/dev/null)" > "$dest/results.txt"
 [ -z "$failed" ] || printf 'not measured, the build failed (the log says why):%s\n\n' "$failed" | tee -a "$dest/results.txt"

@@ -20,10 +20,7 @@ final class Quoting {
    */
   static boolean appendQuoted(StringBuilder b, String s) {
     int n = s.length();
-    int i = 0;
-    while (i < n && isPlain(s.charAt(i))) {
-      i++;
-    }
+    int i = plainRun(s);
     b.append('"');
     if (i == n) {
       // The common case: printable ASCII but quote and backslash, written as it is.
@@ -34,6 +31,21 @@ final class Quoting {
     boolean valid = appendEscaped(b, s, i, n);
     b.append('"');
     return valid;
+  }
+
+  /** Whether {@code s} is printable ASCII but quote and backslash, so written as it is between quotes. */
+  static boolean isPlain(String s) {
+    return plainRun(s) == s.length();
+  }
+
+  /** The number of characters that {@code s} starts with that need no look. */
+  private static int plainRun(String s) {
+    int n = s.length();
+    int i = 0;
+    while (i < n && isPlain(s.charAt(i))) {
+      i++;
+    }
+    return i;
   }
 
   /** The characters of a key as it is written: bare when it can be, quoted otherwise. */

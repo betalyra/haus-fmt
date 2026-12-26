@@ -216,6 +216,11 @@ final class SchemaTypes {
       }
     }
 
+    /** {@link #indexOf(String)}, for a key that mostly is that of the field at {@code guess}, if there is one. */
+    int indexOf(String key, int guess) {
+      return guess < fields.length && fields[guess].key.equals(key) ? guess : indexOf(key);
+    }
+
     /** The place of the field {@code key}, or -1. */
     int indexOf(String key) {
       if (index != null) {

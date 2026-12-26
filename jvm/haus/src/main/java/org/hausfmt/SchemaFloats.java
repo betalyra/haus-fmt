@@ -48,6 +48,10 @@ final class SchemaFloats {
   static boolean isOneSpelling(String literal, boolean float32) {
     int n = literal.length();
     int i = literal.charAt(0) == '-' ? 1 : 0;
+    int most = float32 ? 6 : 15;
+    if (n - i <= most && literal.charAt(i) != '0' && literal.charAt(n - 1) != '0' && literal.indexOf('e') < 0) {
+      return true; // at least 1 and below 10^15, with no more digits than characters
+    }
     int first = -1; // the first significant digit
     int last = -1; // the last significant digit
     int dot = -1;
@@ -72,7 +76,7 @@ final class SchemaFloats {
       return false; // 10^21 or more, or below 10^-6
     }
     int significant = last - first + 1 - (dot > first && dot < last ? 1 : 0);
-    return significant <= (float32 ? 6 : 15);
+    return significant <= most;
   }
 
   /**

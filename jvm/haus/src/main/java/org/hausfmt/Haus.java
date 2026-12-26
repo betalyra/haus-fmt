@@ -199,7 +199,7 @@ public final class Haus {
    * @throws HausException {@code text-too-long} for a pretty text over the options' text limit
    */
   public static String write(Value value, FormatOptions options) {
-    return write(List.of(value).iterator(), options.withStream(false), null);
+    return write(List.of(value).iterator(), options.withStream(false), null, ValueBuilder.knownLength(value));
   }
 
   /** {@link #write(Value, FormatOptions)}, written to {@code out} as {@link #writeAll(Iterable, FormatOptions, Appendable)} writes. */
@@ -231,12 +231,17 @@ public final class Haus {
 
   /** Writes values as a file to {@code sink}, or returns the text if that is null. */
   private static String write(Iterator<? extends Value> values, FormatOptions options, Appendable sink) {
+    return write(values, options, sink, 0);
+  }
+
+  /** {@code length}: how many characters it will write at least, 0 if that isn't known. */
+  private static String write(Iterator<? extends Value> values, FormatOptions options, Appendable sink, int length) {
     if (options.layout() != Layout.PRETTY) {
-      Output out = new Output(sink);
+      Output out = new Output(sink, -1, false, length);
       new LineWriter(out, options.layout() == Layout.MINIMISED).file(values, options.stream());
       return out.end();
     }
-    Output out = new Output(sink, options.limits().maxTextLength(), options.stream());
+    Output out = new Output(sink, options.limits().maxTextLength(), options.stream(), length);
     new PrettyWriter(out, options.indent(), options.width()).file(values, options.stream());
     return out.end();
   }

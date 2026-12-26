@@ -9,9 +9,9 @@ import java.util.Arrays;
  */
 final class Path {
   /** The key of each step, or null for an index. */
-  private String[] keys = new String[16];
+  private String[] keys = new String[8];
 
-  private int[] indexes = new int[16];
+  private int[] indexes = new int[8];
   private int size;
   /** The path the steps start from, such as {@code $[3]}; {@code $} by default. */
   private final String root;
@@ -42,7 +42,7 @@ final class Path {
   }
 
   void pop() {
-    keys[--size] = null;
+    size--;
   }
 
   // ── Writing host objects ──
@@ -101,12 +101,10 @@ final class Path {
 
   /** Drops the steps after the first {@code n}. */
   void truncate(int n) {
-    Arrays.fill(keys, n, size, null);
     size = n;
   }
 
   void clear() {
-    Arrays.fill(keys, 0, size, null);
     size = 0;
   }
 

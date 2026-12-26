@@ -114,10 +114,15 @@ final class PrettyWriter {
     int in = (level + 1) * indent;
     for (int i = 0; i < r.size(); i++) {
       String key = r.keyAt(i);
+      boolean bare = r.bareKeys() || Scan.isIdent(key);
       out.spaces(in);
-      out.key(key);
+      if (bare) {
+        out.text(key);
+      } else {
+        out.quoted(key);
+      }
       b.append(": ");
-      value(r.valueAt(i), level + 1, (long) in + Quoting.keyLength(key) + 2, 1);
+      value(r.valueAt(i), level + 1, in + (bare ? key.length() : (long) Quoting.quotedLength(key)) + 2, 1);
       b.append(",\n");
       out.sync();
     }
@@ -132,10 +137,15 @@ final class PrettyWriter {
     if (ValueBuilder.lengthOf(v) > room) {
       return false;
     }
-    if (!widths.containsKey(v)) {
-      widths.clear();
+    int w;
+    if (v instanceof Value.Array a && !widths.containsKey(v)) {
+      w = sum(a.unsafeItems(), true); // it holds no container that is measured again
+    } else {
+      if (!widths.containsKey(v)) {
+        widths.clear();
+      }
+      w = lineWidth(v);
     }
-    int w = lineWidth(v);
     return w >= 0 && w <= room;
   }
 

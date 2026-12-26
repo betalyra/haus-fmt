@@ -1,6 +1,7 @@
 package org.hausfmt;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -59,22 +60,8 @@ final class Scan {
    */
   static final boolean[] RAW_CHECK = table(DEL, C1_LEAD, BIDI_LEAD);
 
-  /**
-   * The bytes that end a plain run in a {@code "…"} string: {@link #RAW_CHECK}, tab, line feed,
-   * quote and backslash, and every byte beyond ASCII, whose sequence is checked to be UTF-8.
-   */
-  static final boolean[] STRING_STOP = beyondAscii(table(DEL, C1_LEAD, BIDI_LEAD, '\t', '\n', '"', '\\'));
-
   /** The bytes that end a plain run in a block comment. */
   static final boolean[] COMMENT_STOP = table(DEL, C1_LEAD, BIDI_LEAD, '*', '/');
-
-  /** Marks every byte from 0x80 in {@code t} too. */
-  private static boolean[] beyondAscii(boolean[] t) {
-    for (int c = 0x80; c < 0x100; c++) {
-      t[c] = true;
-    }
-    return t;
-  }
 
   /** Marks the control characters but tab and line feed, and {@code bytes}. */
   private static boolean[] table(int... bytes) {
@@ -88,12 +75,35 @@ final class Scan {
     return t;
   }
 
-  /** The end of the run of bytes from {@code s[i]} that {@code stop} doesn't mark. */
-  static int plainRun(byte[] s, int i, int end, boolean[] stop) {
-    while (i < end && !stop[s[i] & 0xFF]) {
+  /** A long of eight bytes of 1: times a byte, that byte eight times. */
+  private static final long ONES = 0x0101010101010101L;
+
+  /**
+   * The end of the run of plain bytes from {@code s[i]} in a {@code "…"} string: printable ASCII but
+   * the quote and the backslash. A byte beyond ASCII ends it, as its sequence is checked to be UTF-8.
+   */
+  static int stringRun(byte[] s, int i, int end) {
+    ByteBuffer eight = ByteBuffer.wrap(s).order(ByteOrder.LITTLE_ENDIAN);
+    for (; i + 8 <= end; i += 8) {
+      long x = eight.getLong(i);
+      // The high bit of the first byte that ends the run, and maybe of some after it.
+      long stop = (x | below(x, ' ') | below(x ^ ONES * '"', 1) | below(x ^ ONES * '\\', 1) | below(x ^ ONES * DEL, 1)) & HIGH_BITS;
+      if (stop != 0) {
+        return i + (Long.numberOfTrailingZeros(stop) >> 3);
+      }
+    }
+    while (i < end && s[i] >= ' ' && s[i] != '"' && s[i] != '\\' && s[i] != DEL) {
       i++;
     }
     return i;
+  }
+
+  /**
+   * The high bit of the lowest byte of {@code x} that is less than {@code n}, at most 0x80; those of
+   * bytes above it, and other bits, may be set too.
+   */
+  private static long below(long x, int n) {
+    return x - ONES * n & ~x;
   }
 
   /**
@@ -164,8 +174,8 @@ final class Scan {
     return c >= 'A' && c <= 'Z';
   }
 
-  /** The characters that continue an identifier or tag, {@code [A-Za-z0-9_]}, by their ASCII code. */
-  private static final boolean[] WORD = new boolean[128];
+  /** The bytes that continue an identifier or tag, {@code [A-Za-z0-9_]}; none beyond ASCII. */
+  private static final boolean[] WORD = new boolean[256];
 
   static {
     for (int c = 0; c < 128; c++) {
@@ -205,7 +215,7 @@ final class Scan {
   /** The end of the identifier or tag that starts at {@code s[i]}. */
   static int wordEnd(byte[] s, int i, int end) {
     i++;
-    while (i < end && isWordChar(s[i])) {
+    while (i < end && WORD[s[i] & 0xFF]) {
       i++;
     }
     return i;

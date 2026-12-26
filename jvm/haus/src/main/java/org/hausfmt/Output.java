@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.Base64;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 
 /**
  * Where a writer puts its text: in memory, or in pieces into a sink (spec §7.1, "Memory of
@@ -19,7 +20,7 @@ final class Output {
   /** The longest text kept in memory: just below what a {@code StringBuilder} of any characters holds. */
   private static final int LONGEST = (1 << 30) - (1 << 20);
 
-  final StringBuilder b = new StringBuilder();
+  final StringBuilder b;
   /** Null to keep the text in memory. */
   private final Appendable sink;
   /** The most characters of each item of a stream, or of the whole text; -1 for no limit. */
@@ -37,6 +38,12 @@ final class Output {
   }
 
   Output(Appendable sink, int most, boolean stream) {
+    this(sink, most, stream, 0);
+  }
+
+  /** {@code length}: how long the text will be at least, 0 if that isn't known. */
+  Output(Appendable sink, int most, boolean stream, int length) {
+    this.b = new StringBuilder(Math.max(64, sink == null ? length : Math.min(length, 2 * PIECE)));
     this.sink = sink;
     this.most = most;
     this.stream = stream;
@@ -142,11 +149,27 @@ final class Output {
 
   /** Writes {@code s} as it is. */
   void text(String s) {
+    if (s.length() <= PIECE) {
+      b.append(s);
+      sync();
+      return;
+    }
     for (int i = 0; i < s.length(); ) {
       int end = pieceEnd(s, i, s.length());
       b.append(s, i, end);
       sync();
       i = end;
+    }
+  }
+
+  /** Writes a string as {@code "…"} with the fewest escapes. */
+  void quoted(Value.Text t) {
+    if (t.plain()) {
+      b.append('"');
+      text(t.value());
+      b.append('"');
+    } else {
+      quoted(t.value());
     }
   }
 
@@ -214,10 +237,16 @@ final class Output {
     }
   }
 
+  /** 0 to 64 spaces. */
+  private static final String[] SPACES = IntStream.rangeClosed(0, 64).mapToObj(" "::repeat).toArray(String[]::new);
+
   void spaces(int n) {
-    for (int i = n; i > 0; i--) {
-      b.append(' ');
+    int most = SPACES.length - 1;
+    int left = n;
+    for (; left > most; left -= most) {
+      b.append(SPACES[most]);
     }
+    b.append(SPACES[left]);
   }
 
   /** Writes a string with line feeds as a {@code """} block string, its lines indented by {@code indent} (spec §11). */

@@ -348,12 +348,13 @@ final class RuleProgram {
         fail(pos, "an integer expression may lie beyond 64 bits (rules.md §6.5)");
       }
     }
+    Literal[] all = new Literal[on.length];
     boolean constant = failure == null;
-    for (Val o : on) {
-      constant &= o.literal != null;
+    for (int i = 0; i < on.length; i++) {
+      all[i] = on[i].literal;
+      constant &= all[i] != null;
     }
     if (constant) {
-      Literal[] all = Arrays.stream(on).map(o -> o.literal).toArray(Literal[]::new);
       v.literal = TypeRule.constant(new Operation(op, v.domain, ~0, ~Math.min(1, on.length - 1), ~Math.min(2, on.length - 1),
           0, set, new int[0], 0), all);
     }

@@ -52,7 +52,7 @@ final class LineWriter {
   // each kind implements.
   void value(Value v) {
     if (v instanceof Value.Text) {
-      out.quoted(((Value.Text) v).value());
+      out.quoted((Value.Text) v);
     } else if (v instanceof Value.Number) {
       b.append(((Value.Number) v).literal());
     } else if (v instanceof Value.Record) {

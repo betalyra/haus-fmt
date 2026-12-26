@@ -313,27 +313,35 @@ final class RuleAutomaton {
       paths[0] = null;
       int count = 1;
       boolean one = false;
+      boolean tagged = tags.tag.length > 0;
+      long[] rows = alphabet.rows;
+      long taken = 0;
       while (!one && i < length) {
         int cp = s.codePointAt(i);
         int readers = alphabet.of(cp) * alphabet.words;
         int found = 0;
         for (int p = 0; p < count; p++) {
           Follow f = follow[live[p]];
+          long[] targets = f.targets;
           for (int w = f.from; w < f.to; w++) {
-            for (long both = f.targets[w] & alphabet.rows[readers + w]; both != 0; both &= both - 1) {
+            for (long both = targets[w] & rows[readers + w]; both != 0; both &= both - 1) {
               if (found == next.length) {
                 next = Arrays.copyOf(next, 2 * found);
                 nextPaths = Arrays.copyOf(nextPaths, 2 * found);
               }
               int to = w << 6 | Long.numberOfTrailingZeros(both);
-              int crossed = f.crossed(to);
               next[found] = to;
-              nextPaths[found++] = crossed == 0 ? paths[p] : new Crossed(paths[p], crossed - 1, place(i, read));
+              if (tagged) {
+                int crossed = f.crossed(to);
+                nextPaths[found] = crossed == 0 ? paths[p] : new Crossed(paths[p], crossed - 1, place(i, read));
+              }
+              found++;
             }
           }
         }
-        meter[0] += count + found;
+        taken += count + found;
         if (found == 0) {
+          meter[0] += taken;
           return false;
         }
         int[] swap = live;
@@ -347,6 +355,7 @@ final class RuleAutomaton {
         read++;
         one = count == 1 && steps != null && steps[live[0] * groups] != SPLITS;
       }
+      meter[0] += taken;
       int last = one ? 0 : ending(live, count);
       if (last < 0) {
         return false;
