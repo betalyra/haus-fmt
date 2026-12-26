@@ -4,6 +4,7 @@ import Code from "./Code.astro";
 import CodeTabs from "./CodeTabs";
 import Wash from "./Wash.astro";
 import {
+  codeBlood,
   codeC,
   codeGo,
   codeJava,
@@ -42,6 +43,7 @@ const languageTabs: Tab[] = [
   { value: "roc", icon: "roc", label: "Roc", caption: "haus-gen generates the types and their decoders from the schema.", more: guide("Roc", "roc"), install: { kind: "note", text: "The package is in roc/package in the repository, for Roc 0.1.0." } },
   { value: "zig", icon: "zig", label: "Zig", caption: "A Decoded keeps every value exactly; codecs give you Zig types.", more: guide("Zig", "zig"), install: { kind: "shell", text: "zig fetch --save=haus https://github.com/betalyra/haus-fmt/releases/download/zig-v0.1.0/haus-zig-0.1.0.tar.gz" } },
   { value: "c", icon: "c", label: "C", caption: "libhaus and haus.h, built from the Zig library, for C and anything that calls C.", more: guide("C", "zig#from-c"), install: { kind: "note", text: "To download: libhaus, static or shared, for macOS, Linux and Windows, on the Zig release." } },
+  { value: "blood", icon: "blood", label: "Blood", caption: "Full haus 1.0 in Blood with caps: [] sandboxing, refinement contracts and built-in property fuzzing.", more: guide("Blood", "blood"), install: { kind: "note", text: "The package is in blood/ in the repository, for Blood v0.0.23." } },
 ];
 
 const notes: { term: string; rest: string; color: Pigment }[] = [
@@ -91,6 +93,7 @@ const notes: { term: string; rest: string; color: Pigment }[] = [
         <Fragment slot="roc"><Code code={codeRoc} lang="python" label="main.roc" size="sm" fixed /></Fragment>
         <Fragment slot="zig"><Code code={codeZig} lang="zig" label="main.zig" size="sm" fixed /></Fragment>
         <Fragment slot="c"><Code code={codeC} lang="c" label="main.c" size="sm" fixed /></Fragment>
+        <Fragment slot="blood"><Code code={codeBlood} lang="rust" label="main.blood" size="sm" fixed /></Fragment>
       </CodeTabs>
       <p class="mt-5 text-[0.92rem]">
         <a href={links.languages} class="prose-link text-ink">All languages, side by side</a>
