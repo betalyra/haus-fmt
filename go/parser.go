@@ -75,6 +75,11 @@ type parser struct {
 	fields []Field
 	items  []Value
 	used   int
+
+	// read is the shape of the value read last, or the length of the string
+	// or key read last as a "…" string. A container adds up its parts from
+	// it, so that nothing is looked at again to measure it.
+	read shape
 }
 
 // parsers keeps parsers for reuse, so that their scratch stacks don't grow
@@ -459,6 +464,7 @@ func (p *parser) value() (Value, *node, error) {
 			return nil, nil, p.fail(e.pos, e.code, "%s", e.msg)
 		}
 		p.pos = end
+		p.read = shape{length: lengthOfInt(len(norm))}
 		v := Number{lit: norm}
 		if p.keep {
 			return v, &node{val: v, text: s[start:end]}, nil
@@ -499,6 +505,7 @@ func (p *parser) record() (Record, *node, error) {
 	}
 	p.pos++
 	base := len(p.fields) // this record's fields are p.fields[base:]
+	var parts shape
 	var index map[string]int
 	var syn *node
 	var g gap
@@ -518,7 +525,8 @@ func (p *parser) record() (Record, *node, error) {
 		if s[p.pos] == '}' {
 			p.pos++
 			p.depth--
-			r := mkRecord(popScratch(&p.fields, base, &p.used), index)
+			p.read = parts.around(len(p.fields) - base)
+			r := Record{fields: popScratch(&p.fields, base, &p.used), index: index, shape: p.read}
 			if p.keep {
 				syn.val = r
 				syn.dangling, syn.sameLine, syn.closeNL = closeItems(prev, &g)
@@ -529,6 +537,12 @@ func (p *parser) record() (Record, *node, error) {
 		key, err := p.key()
 		if err != nil {
 			return Record{}, nil, err
+		}
+		if s[keyAt] == '"' && !isIdent(key) {
+			parts.hold(p.read)
+			parts.length = add(parts.length, 1) // the colon
+		} else {
+			parts.holdKey(len(key))
 		}
 		// Duplicate keys: a scan for small records, a map for larger ones.
 		fields := p.fields[base:]
@@ -574,6 +588,7 @@ func (p *parser) record() (Record, *node, error) {
 			return Record{}, nil, err
 		}
 		p.fields = append(p.fields, Field{Key: key, Value: v})
+		parts.hold(p.read)
 		if p.keep {
 			// Comments between the key and the value move above the entry,
 			// after its blank line.
@@ -638,7 +653,7 @@ func (p *parser) array() (Value, *node, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	a := mkArray(vs)
+	a := Array{items: vs, shape: p.read}
 	if p.keep {
 		syn.val = a
 	}
@@ -646,7 +661,8 @@ func (p *parser) array() (Value, *node, error) {
 }
 
 // sequence parses the values of an array, or the arguments of a payload,
-// from the opening bracket at p.pos to the closer.
+// from the opening bracket at p.pos to the closer. p.read is their shape in
+// the brackets.
 func (p *parser) sequence(closer byte) ([]Value, *node, error) {
 	open := p.pos
 	if err := p.enter(open); err != nil {
@@ -654,6 +670,7 @@ func (p *parser) sequence(closer byte) ([]Value, *node, error) {
 	}
 	p.pos++
 	base := len(p.items) // the values read so far are p.items[base:]
+	var parts shape
 	var syn *node
 	var g gap
 	gp := p.gap(&g)
@@ -675,6 +692,7 @@ func (p *parser) sequence(closer byte) ([]Value, *node, error) {
 			}
 			p.pos++
 			p.depth--
+			p.read = parts.around(len(p.items) - base)
 			values := popScratch(&p.items, base, &p.used)
 			if p.keep {
 				syn.dangling, syn.sameLine, syn.closeNL = closeItems(prev, &g)
@@ -690,6 +708,7 @@ func (p *parser) sequence(closer byte) ([]Value, *node, error) {
 			return nil, nil, err
 		}
 		p.items = append(p.items, v)
+		parts.hold(p.read)
 		if p.keep {
 			it.val = n
 			syn.items = append(syn.items, it)
@@ -726,7 +745,8 @@ func (p *parser) variant() (Value, *node, error) {
 	}
 	if j >= len(s) || s[j] != '(' && s[j] != '{' {
 		p.pos = end
-		v := mkVariant(tag, nil)
+		v := variantOf(tag, nil, shape{})
+		p.read = v.shape
 		if p.keep {
 			return v, &node{val: v}, nil
 		}
@@ -738,7 +758,8 @@ func (p *parser) variant() (Value, *node, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		v := mkVariant(tag, []Value{r})
+		v := variantOf(tag, []Value{r}, p.read)
+		p.read = v.shape
 		if p.keep {
 			rn.val = v
 			rn.form = formBraces
@@ -749,7 +770,8 @@ func (p *parser) variant() (Value, *node, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	v := mkVariant(tag, args)
+	v := variantOf(tag, args, payloadShape(args, p.read))
+	p.read = v.shape
 	if p.keep {
 		syn.val = v
 		syn.form = formParens
@@ -760,15 +782,18 @@ func (p *parser) variant() (Value, *node, error) {
 	return v, syn, nil
 }
 
-// basicString parses a "…" string at p.pos and returns its value.
+// basicString parses a "…" string at p.pos and returns its value. p.read is
+// its length.
 func (p *parser) basicString() (string, error) {
 	s := p.src
 	start := p.pos
 	i := start + 1
 	var b []byte // the value, once an escape needs decoding
 	plain := i   // start of the current run of plain characters
+	var bits byte
 	for {
-		i = stringRun(s, i)
+		end, seen := stringRun(s, i)
+		i, bits = end, bits|seen
 		if i >= len(s) {
 			return "", p.fail(start, CodeUnterminatedString, "a string without its closing '\"'")
 		}
@@ -781,6 +806,11 @@ func (p *parser) basicString() (string, error) {
 				v = string(append(b, s[plain:i]...))
 			}
 			p.pos = i + 1
+			length := len(v) + 2
+			if b != nil || bits >= utf8.RuneSelf {
+				length = quotedLength(v) // some of it may be written with another length
+			}
+			p.read = shape{length: lengthOfInt(length)}
 			return v, nil
 		case '\\':
 			if b == nil {
@@ -970,6 +1000,7 @@ func (p *parser) blockString() (Value, *node, error) {
 		}
 	}
 	v := string(b)
+	p.read = shape{length: lengthOfInt(quotedLength(v))}
 	if p.keep {
 		return String{v}, &node{val: String{v}}, nil
 	}
@@ -1010,6 +1041,7 @@ func (p *parser) bytes() (Value, *node, error) {
 	}
 	p.pos = i + 1
 	v := Bytes{string(b)}
+	p.read = shape{length: lengthOf(v)}
 	if p.keep {
 		return v, &node{val: v, text: s[start:p.pos]}, nil
 	}

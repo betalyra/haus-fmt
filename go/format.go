@@ -685,7 +685,7 @@ func appendEscaped(b []byte, s string) ([]byte, bool) {
 	valid := true
 	plain := 0
 	for i := 0; ; {
-		if i = plainRun(s, i, &quoteStop); i == len(s) {
+		if i = plainRun(s, skipPlainASCII(s, i), &quoteStop); i == len(s) {
 			break
 		}
 		c := s[i]

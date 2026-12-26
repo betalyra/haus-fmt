@@ -493,26 +493,41 @@ func depthOf(v Value) uint32 {
 	return 0
 }
 
+// shapeOf returns the length and the depth of a value.
+func shapeOf(v Value) shape { return shape{length: lengthOf(v), depth: depthOf(v)} }
+
+// hold counts a part in s, the length of a container's parts together and the
+// depth of the deepest.
+func (s *shape) hold(part shape) {
+	s.length = add(s.length, part.length)
+	s.depth = max(s.depth, part.depth)
+}
+
+// holdKey counts a key, written with width characters, and its colon.
+func (s *shape) holdKey(width int) { s.length = add(s.length, lengthOfInt(width+1)) }
+
+// around is the shape of a container with n parts, s together.
+func (s shape) around(n int) shape {
+	return shape{length: add(s.length, brackets(n)), depth: add(s.depth, 1)}
+}
+
 // itemsShape is the shape of a container of the items: an array, or the
 // arguments of a payload.
 func itemsShape(items []Value) shape {
-	s := shape{length: brackets(len(items))}
+	var parts shape
 	for _, x := range items {
-		s.length = add(s.length, lengthOf(x))
-		s.depth = max(s.depth, depthOf(x))
+		parts.hold(shapeOf(x))
 	}
-	s.depth = add(s.depth, 1)
-	return s
+	return parts.around(len(items))
 }
 
 func recordShape(fields []Field) shape {
-	s := shape{length: brackets(len(fields))}
+	var parts shape
 	for _, f := range fields {
-		s.length = add(s.length, add(lengthOfInt(keyWidth(f.Key)+1), lengthOf(f.Value)))
-		s.depth = max(s.depth, depthOf(f.Value))
+		parts.holdKey(keyWidth(f.Key))
+		parts.hold(shapeOf(f.Value))
 	}
-	s.depth = add(s.depth, 1)
-	return s
+	return parts.around(len(fields))
 }
 
 // brackets is the length of a container's brackets and the commas between
@@ -539,17 +554,25 @@ func mkRecord(fields []Field, index map[string]int) Record {
 // mkVariant is the variant tag(args…), which it keeps: tag must be a tag,
 // and args values.
 func mkVariant(tag string, args []Value) Variant {
-	v := Variant{tag: Tag{name: tag}, args: args}
-	switch {
-	case len(args) == 0:
-	case len(args) == 1 && args[0].Kind() == KindRecord:
-		// Tag { … }: the record is the payload's one level.
-		v.shape = shape{length: lengthOf(args[0]), depth: depthOf(args[0])}
-	default:
-		v.shape = itemsShape(args)
+	if len(args) == 0 {
+		return variantOf(tag, nil, shape{})
 	}
-	v.length = add(v.length, lengthOfInt(len(tag)))
-	return v
+	return variantOf(tag, args, payloadShape(args, itemsShape(args)))
+}
+
+// payloadShape is the shape of a payload, which has the shape inParens as
+// (args…): a single record is written Tag { … }, the payload's one level.
+func payloadShape(args []Value, inParens shape) shape {
+	if len(args) == 1 && args[0].Kind() == KindRecord {
+		return shapeOf(args[0])
+	}
+	return inParens
+}
+
+// variantOf is mkVariant for a payload of the shape given.
+func variantOf(tag string, args []Value, payload shape) Variant {
+	payload.length = add(payload.length, lengthOfInt(len(tag)))
+	return Variant{tag: Tag{name: tag}, args: args, shape: payload}
 }
 
 // mustBeValue panics for a nil value or the zero Variant, which the writers

@@ -37,10 +37,13 @@ func limitedOutput(sink io.Writer, limit int, stream bool) output {
 	return output{sink: sink, limited: true, most: limit, left: limit, stream: stream}
 }
 
+// inPieces reports whether the text is counted or passed on in pieces.
+func (o *output) inPieces() bool { return o.limited || o.sink != nil }
+
 // sync counts and passes on the text, once there is a piece of it. It reports
 // whether to go on.
 func (o *output) sync() bool {
-	if len(o.b)-o.counted >= pieceSize && (o.limited || o.sink != nil) {
+	if len(o.b)-o.counted >= pieceSize && o.inPieces() {
 		o.pass()
 	}
 	return o.err == nil

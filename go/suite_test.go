@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // suite is the shared conformance suite (test-suite/README.md).
@@ -111,7 +112,11 @@ func TestValidSuite(t *testing.T) {
 			}
 			var canon strings.Builder
 			for _, v := range values {
-				canon.WriteString(mustCanonical(t, v))
+				text := mustCanonical(t, v)
+				if got, want := int(lengthOf(v)), utf8.RuneCountInString(text); got != want {
+					t.Errorf("length %d, want %d: %s", got, want, text)
+				}
+				canon.WriteString(text)
 				canon.WriteByte('\n')
 			}
 			if got, want := canon.String(), string(readSuite(t, "valid", name+".canonical")); got != want {

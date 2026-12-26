@@ -4,6 +4,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // texts returns many texts of up to 40 characters from alphabet.
@@ -40,8 +41,10 @@ func TestStringRun(t *testing.T) {
 			if got := skipPlainASCII(s, start); got != want {
 				t.Fatalf("skipPlainASCII(%q, %d) = %d, want %d", s, start, got, want)
 			}
-			if got, want := stringRun(s, start), plainRun(s, start, &stringStop); got != want {
-				t.Fatalf("stringRun(%q, %d) = %d, want %d", s, start, got, want)
+			want = plainRun(s, start, &stringStop)
+			ascii := strings.IndexFunc(s[start:want], func(r rune) bool { return r >= utf8.RuneSelf }) < 0
+			if got, bits := stringRun(s, start); got != want || (bits < utf8.RuneSelf) != ascii {
+				t.Fatalf("stringRun(%q, %d) = %d, %x, want %d", s, start, got, bits, want)
 			}
 		}
 	}
