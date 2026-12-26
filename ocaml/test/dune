@@ -23,6 +23,11 @@
  (modules rules_bench)
  (libraries haus unix))
 
+(executable
+ (name memory)
+ (modules memory)
+ (libraries haus))
+
 (rule
  (alias runtest)
  (action
@@ -42,3 +47,8 @@
  (alias runtest)
  (action
   (run %{exe:rules_test.exe})))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:memory.exe})))

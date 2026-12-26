@@ -87,7 +87,7 @@ Some of the bugs it found, all fixed:
 
 haus is meant to be read from sources you don't control: a request body, a file a user uploaded, a message from another service. A parser that follows the spec gives such input no way to make it slow or show something other than what the file holds.
 
-Size is bounded too. A text given whole has at most 16 Mi characters, and so has each value of a stream: a stream reader holds one value at a time, and the chunk it was last given, however long the stream is. The limits count characters, not the bytes or objects your language stores them in, and what a parser returns can take several times the memory of its text. So set a lower text limit where your documents are small, and read a long file as a stream, handling each value as it arrives.
+Size is bounded too. A text given whole has at most 16 Mi characters, and so has each value of a stream: a stream reader holds one value at a time, and the chunk it was last given, however long the stream is. The limits count characters, not the bytes or objects your language stores them in, and what a parser returns can take several times the memory of its text. So set a lower text limit where your documents are small ([how much memory and time](#how-much-memory-and-time)), and read a long file as a stream, handling each value as it arrives.
 
 ### Limits
 
@@ -110,6 +110,27 @@ Parsing takes time linear in the input, for any input within the limits, includi
 Decoding with a schema is linear too, whatever the schema and its rules. A variant's case is found by looking up its tag, never by trying cases in turn, and the rules of a schema may take only a fixed number of steps for each value and each character. Each decode counts its steps and stops above that number (the Roc binding can't count them over a whole decode, and relies on the limits of the schema).
 
 Loading a schema is bounded as well. What a schema stands for, with every spread, generic type and pattern in it, has a load cost that every binding computes alike, and one over the budget is refused before the work is done ([`schema-too-large`](/docs/errors#schema-too-large), [`rule-too-large`](/docs/errors#rule-too-large)). These limits are fixed, so a schema that loads in one language loads in all.
+
+### How much memory and time
+
+Linear isn't small: the most expensive text of 16 Mi characters takes seconds and gigabytes. If you accept input from strangers, set the text limit to what your documents need. Both costs shrink with it: at 1 Mi characters they are a sixteenth.
+
+This is the most memory that a value held in our tests, read with or without a schema, of nine kinds of input chosen to be expensive, such as millions of one-digit numbers, empty records or nested secrets. Ordinary documents, with longer strings and keys, take much less for each character.
+
+| Binding | Bytes for each character, at most | At 16 Mi characters | At 1 Mi characters |
+|---|---:|---:|---:|
+| Go | 17 | 0.3 GB | 20 MB |
+| Swift | 25 | 0.4 GB | 30 MB |
+| JVM | 26 | 0.4 GB | 30 MB |
+| Rust | 29 | 0.5 GB | 30 MB |
+| Python | 84 | 1.4 GB | 90 MB |
+| TypeScript | 86 | 1.4 GB | 90 MB |
+| OCaml | 156 | 2.6 GB | 160 MB |
+| Zig | 245 | 4.1 GB | 260 MB |
+
+While a text is being read, memory can briefly be two to three times as high. A test in each of these bindings fails when a value starts to hold much more than this. Roc has no such test; its whole process took about 220 bytes for each character in the benchmark.
+
+Reading and checking the most expensive text of 16 Mi characters takes less than 10 seconds in most bindings, on a cloud server. Two take longer when a schema's rules do as much work as they may: Python about 20 seconds and Roc about 100. There, a lower limit matters most. Loading the most expensive schema takes about a second at most.
 
 ### What a file can't contain
 
