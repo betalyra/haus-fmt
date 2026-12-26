@@ -250,8 +250,8 @@ describe("rules: load checks", () => {
     accepts(`pattern p = digit*256`)
     accepts(`pattern p = (digit*255) (digit*255) (digit*255) (digit*255) digit*5`)
     accepts(`pattern p = {c: digit*255 "x"} digit`)
-    rejects(`pattern p = digit*2889`, "schema-too-large", "16777216")
-    rejects(`pattern p = ((("" "")*255)*255)*255`, "schema-too-large", "16777216")
+    rejects(`pattern p = digit*2889`, "schema-too-large", "16,777,216")
+    rejects(`pattern p = ((("" "")*255)*255)*255`, "schema-too-large", "16,777,216")
     const caps = (n: number) => Array.from({ length: n }, (_, i) => `{c${i}: "x"}`).join(" ")
     accepts(`pattern p = ${caps(100)}`)
     // `is` and 95 captures are 96 operations.
@@ -358,7 +358,7 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
     // Its calls are checked at load, and count in the load cost.
     const wide = `fn w(a) = 1${" + 1".repeat(200_000)} + a`
     accepts(`${wide}\n${unused}\n${T(`s is "a", f(w(1))`, "a", "b")}`)
-    rejects(`${wide}\n${unused}\n${T(`s is "a", f(w(1)), f(w(2))`, "a", "b")}`, "schema-too-large", "16777216")
+    rejects(`${wide}\n${unused}\n${T(`s is "a", f(w(1)), f(w(2))`, "a", "b")}`, "schema-too-large", "16,777,216")
   })
   it("nesting as written: a call and its argument, `-(` two levels, a negative literal none", () => {
     const parens = (n: number, x = "1") => `${"(".repeat(n)}${x}${")".repeat(n)}`

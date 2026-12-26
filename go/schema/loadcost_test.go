@@ -318,3 +318,65 @@ func TestWhatHasNoEffectCostsItsText(t *testing.T) {
 		}
 	}
 }
+
+// TestTooLargeMessages: what is too large, how much it takes and the limit.
+func TestTooLargeMessages(t *testing.T) {
+	rule := func(cond string) string {
+		return "chars c = \"a\" | \"b\"\ntype T = closed < T String >\n  by \"t\"\n  where T(s): " + cond + "\n  ok T(\"a\")\n  bad T(\"\")\n"
+	}
+	tagRule := func(pattern string) string {
+		return "chars c = \"A\" | \"B\"\ntype T = < A | B >\n  by \"t\"\n  where tag is " + pattern + "\n  ok A\n  bad B\n"
+	}
+	reads := func(n int) string { return strings.Repeat("s is \"a\", ", n-1) + "s is \"a\"" }
+	nested := "type O = closed < O I >\n  by \"o\"\n  where O(I(s)): " + reads(17) + "\n  ok O(I(\"a\"))\n  bad O(I(\"b\"))\n" +
+		"type I = closed < I String >\n  by \"i\"\n  where I(s): " + reads(16) + "\n  ok I(\"a\")\n  bad I(\"b\")\n"
+	chain := "type R0 = { f0: Int }\n"
+	for i := 1; i <= 1021; i++ {
+		chain += fmt.Sprintf("type R%d = { ...R%d, f%d: Int }\n", i, i-1, i)
+	}
+	// A type once, its rule and its instances added; a long name cut; equal
+	// ones in the order they are loaded.
+	dear := func(small string) string {
+		return "type G a = { x: a }\ntype T = closed < T String (G Int) (G String) >\n  by \"t\"\n" +
+			"  where T(s, _, _): s is digit*1000\n  ok T(\"1\", { x: 1 }, { x: \"\" })\n  bad T(\"\", { x: 1 }, { x: \"\" })\n" +
+			"pattern " + strings.Repeat("q", 60) + " = digit*2000\n" + small + "pattern z = digit*2000\n"
+	}
+	dearest := "The dearest so far: " + strings.Repeat("q", 39) + "… (8,064,032), T (2,032,288)"
+	for _, c := range []struct{ name, text, want string }{
+		{"operations", rule("len(s)" + strings.Repeat(" + 1", 110) + " > 0"),
+			"the clause of T takes 112 operations for one value, at most 96 (rules.md §7.4)"},
+		{"operations that aren't all counted", rule("s is " + strings.Repeat("\"\" ", 3) + captures(97)),
+			"the clause of T takes more than 96 operations for one value (rules.md §7.4)"},
+		{"operations of a tag clause", tagRule(captures(39)),
+			"the tag clause of T takes more than 32 operations for one value (rules.md §7.4)"},
+		{"steps", rule("s is c* \"a\" c*31"),
+			"the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)"},
+		{"steps of a tag clause", tagRule("c* \"A\" c*31"),
+			"the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)"},
+		{"steps with a type inside", nested,
+			"the clause of O and those of the types inside take 66 steps for each character of an argument, at most 64 (rules.md §7.5)"},
+		{"one definition", "pattern p = digit*2889\n",
+			"the schema costs too much to load: 16,785,122 with p, at most 16,777,216 (spec §14)"},
+		{"a chain", chain, "the schema costs too much to load: 16,793,504 with R1021, at most 16,777,216 (spec §14). " +
+			"The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)"},
+		{"a rule and instances", dear(""),
+			"the schema costs too much to load: 18,160,640 with z, at most 16,777,216 (spec §14). " + dearest + ", G (288)"},
+		{"equal costs", dear("pattern a = digit*10\npattern b = digit*10\n"),
+			"the schema costs too much to load: 18,161,744 with z, at most 16,777,216 (spec §14). " + dearest + ", a (552)"},
+	} {
+		_, err := schema.Parse([]byte(c.text))
+		var e *haus.Error
+		if !errors.As(err, &e) || e.Message != c.want {
+			t.Errorf("%s:\n got %v\nwant %s", c.name, err, c.want)
+		}
+	}
+}
+
+// captures is a pattern of n captures.
+func captures(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "{c%d: \"A\"} ", i)
+	}
+	return b.String()
+}

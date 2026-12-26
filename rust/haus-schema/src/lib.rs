@@ -284,6 +284,13 @@ pub(crate) fn quote(text: &str) -> String {
     cut(text.chars().map(escape), MAX_QUOTED)
 }
 
+/// A number for a message, a `,` between its thousands.
+pub(crate) fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let comma = |i: usize| (i > 0 && (digits.len() - i).is_multiple_of(3)).then_some(',');
+    digits.chars().enumerate().flat_map(|(i, c)| comma(i).into_iter().chain([c])).collect()
+}
+
 /// [`quote`] for what an import names, which is shown up to 256 characters,
 /// as a file's path is ([`shown`]).
 pub(crate) fn quote_module(module: &str) -> String {

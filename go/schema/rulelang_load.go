@@ -154,8 +154,8 @@ func (l *loader) sumSteps(files []fileRules) *fail {
 						n.total = sadd(n.total, p.steps)
 					}
 					if n.total > maxSteps {
-						return failIn(u, cc.src.pos, haus.CodeRuleTooLarge, "with the rules of the types inside, %d steps for each "+
-							"character of an argument, more than %d", n.total, maxSteps)
+						takes := "the clause of " + quote(cc.src.binder.tag) + " and those of the types inside take"
+						return tooManyStepsIn(u, cc.src.pos, takes, n.total, "an argument")
 					}
 				}
 			}
@@ -194,6 +194,8 @@ func (e unitRules) ruleVariant(d int) *variantType {
 	}
 	return nil
 }
+
+func (e unitRules) paid(d int) int64 { return e.l.graph.defs[e.l.graph.firstOf[e.u]+d].paid }
 
 func (e unitRules) oneCase(t *typ) (ct *caseType, def int32) {
 	if t.kind != kRef || t.inst.idx >= len(e.l.graph.defs) {

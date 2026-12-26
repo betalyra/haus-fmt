@@ -145,3 +145,36 @@ fn the_sums_through_nested_binders_come_last() {
     // A clause that is over by itself is an error of its definition.
     assert_eq!(error(&of(33, 17, "chars c = \"ab\"")), (Some(Code::RuleTooLarge), Some((10, 3))));
 }
+
+/// The whole message says whose clause takes how much, and the limit.
+#[test]
+fn the_messages_name_the_clause_and_the_limit() {
+    let message = |text: &str| Schema::parse(text).expect_err(text).to_string();
+    let sum = format!("len(a){} > 0", " + 1".repeat(95));
+    let operations = "the clause of T takes more than 96 operations for one value (rules.md §7.4)";
+    assert_eq!(message(&rule("String", &sum)), format!("3:3: {operations}"));
+
+    let tag = |pattern: &str| {
+        format!("chars c = \"A\" | \"B\"\ntype T = < A | B >\n  by \"t\"\n  where tag is {pattern}\n  ok A\n  bad B")
+    };
+    let captures: String = (1..=32).map(|i| format!(" {{c{i}: \"A\"}}")).collect();
+    let operations = "the tag clause of T takes more than 32 operations for one value (rules.md §7.4)";
+    assert_eq!(message(&tag(&captures)), format!("4:3: {operations}"));
+    let steps = "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)";
+    assert_eq!(message(&tag("c* \"A\" c*31")), format!("4:3: {steps}"));
+
+    let long = format!("chars c = \"a\" | \"b\"\n{}", rule("String", "a is c* \"a\" c*31"));
+    let steps = "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)";
+    assert_eq!(message(&long), format!("4:3: {steps}"));
+
+    let reads = |n: usize| vec!["s is \"a\""; n].join(", ");
+    let nested = format!(
+        "type O = closed < O I >\n  by \"o\"\n  where O(I(s)): {}\n  ok O(I(\"a\"))\n  bad O(I(\"b\"))\n\
+         type I = closed < I String >\n  by \"i\"\n  where I(s): {}\n  ok I(\"a\")\n  bad I(\"b\")\n",
+        reads(17),
+        reads(16)
+    );
+    let steps = "the clause of O and those of the types inside take 66 steps for each character of an argument, \
+                 at most 64 (rules.md §7.5)";
+    assert_eq!(message(&nested), format!("3:3: {steps}"));
+}

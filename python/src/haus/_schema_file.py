@@ -483,6 +483,7 @@ class _Checker:
                 partial(shapes.example_problem, inst),
                 d.decl is not decl,
                 self.undefined_name(decl, unit) if self.runner and decl.rule is not None else None,
+                d.paid,
             )
 
         return [info(item) if isinstance(item, TypeDecl) else item for item in unit.items]

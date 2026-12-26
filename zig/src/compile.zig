@@ -341,11 +341,15 @@ pub fn file(b: *Build, s: *Schema) Error!void {
     var c: File = .{ .b = b, .c = &b.compiler.?, .s = s, .arena = b.arena(), .temp = state.allocator() };
     try c.imports();
     try c.definitions();
-    if (!b.charge(s.reader.entries, 0)) return c.tooLarge(0);
+    for (s.defs) |d| {
+        b.enter(.{ .def = d, .name = d.name });
+        if (!b.charge(d.entries, 0)) return c.tooLarge(0);
+    }
     for (s.defs) |d| try c.resolveDef(d);
     for (s.defs) |d| try c.findHead(d);
     for (try c.spreadOrder()) |d| {
         c.counted = d;
+        b.enter(.{ .def = d, .name = d.name, .cost = d.entries * schema.Cost.weight });
         try c.shapes(d.expr);
     }
     try c.checkGrowing();
@@ -385,7 +389,7 @@ const File = struct {
     }
 
     fn tooLarge(f: *File, at: usize) Error {
-        return f.fail(.@"schema-too-large", if (f.foreign) 0 else at, "the schema's load cost is above 2^24, the budget (spec §14, \"The load cost\")", .{});
+        return f.b.tooLarge(f.s, if (f.foreign) 0 else at);
     }
 
     /// Counts `n` steps, before they are taken.
@@ -1301,7 +1305,9 @@ const File = struct {
                         const number = try f.applied(d.number, inner);
                         const gop = try f.c.instances.getOrPut(f.c.gpa, number);
                         if (!gop.found_existing) {
+                            f.b.enter(.{ .def = d, .name = d.name, .cost = (d.entries +| d.instances) *| schema.Cost.weight });
                             if (!f.b.charge(d.entries, 0)) return f.tooLarge(e.at);
+                            d.instances += d.entries;
                             const node = try f.arena.create(Type);
                             node.index = try f.c.unit(.{ .type = node });
                             gop.value_ptr.* = node;

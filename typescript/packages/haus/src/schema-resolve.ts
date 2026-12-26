@@ -11,7 +11,7 @@
  */
 import { quoteKey, quoteNames, quoteText } from "./chars.js"
 import type { ErrorCode, SchemaErrorDetails } from "./errors.js"
-import { overBudget, type LoadCost } from "./load-cost.js"
+import type { LoadCost } from "./load-cost.js"
 import { reaching } from "./reach.js"
 import { importHint, isBuiltin, moduleOfType, PRELUDE_ARITY, type Builtin, type StdType } from "./schema-names.js"
 import { Instance, isTypeList, nodesOf, payloadNode, type Attribute, type Case, type Definition, type Field, type Payload, type RecordType, type Type, type TypeNode, type VariantType } from "./schema-types.js"
@@ -443,8 +443,14 @@ function resolved(defs: readonly Def[], cost: LoadCost): Resolved {
   const { order, members } = spreadOrder(defs, meanings, cost)
 
   const sizes = new Map<Def, number>()
+  /** The entries paid for each generic definition and its instances so far. */
+  const paid = new Map<Def, number>()
   const pay = (def: Def, entries: number, fail: Fail, pos: number) => {
-    if (!def.unit.standard && !cost.pay(entries)) fail("schema-too-large", overBudget, pos)
+    if (def.unit.standard) return
+    const before = paid.get(def) ?? 0
+    if (def.params.length > 0) paid.set(def, before + entries)
+    cost.turn(def.definition.id, def.name, before)
+    if (!cost.pay(entries)) fail("schema-too-large", cost.over(), pos)
   }
   for (const def of order) {
     cost.at = def

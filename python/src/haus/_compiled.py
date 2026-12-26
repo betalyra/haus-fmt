@@ -120,6 +120,8 @@ class Def:
     """For each record or variant written in it, by its id, the parameters that occur in it."""
     entries: int = 0
     """Its type nodes and members (spec §14, "The load cost")."""
+    paid: int = 0
+    """The entries paid for it and its instances so far."""
 
     @staticmethod
     def of(decl: TypeDecl, unit: Unit) -> Def:
@@ -641,8 +643,8 @@ class _Types:
         numbers = tuple(map(self.number, keys))
         if (known := self.instances.get((d, *numbers))) is not None:
             return known
-        if args and self.cost.add(0 if d.unit.is_standard else d.entries):
-            too_large(d, d.decl.pos)
+        if args:
+            pay(self.cost, d)
         inst = self.instances[(d, *numbers)] = Instance(d.definition, args)
         inst.stream = d.stream
         self.todo[inst] = d, numbers
@@ -782,12 +784,14 @@ def at(cost: LoadCost, d: Def) -> None:
     cost.fail, cost.pos = d.unit.fail, d.decl.pos
 
 
-def too_large(d: Def, pos: int) -> Never:
-    d.fail(
-        "schema-too-large",
-        f"the schema costs too much to load: {quote(d.decl.name)} brings it above the budget",
-        pos,
-    )
+def pay(cost: LoadCost, d: Def) -> None:
+    """Counts the entries of `d`, or of an instance of it, before it is made; a standard module's cost nothing."""
+    if d.unit.is_standard:
+        return
+    cost.turn(d.definition.id, d.decl.name, d.paid)
+    d.paid += d.entries
+    if cost.add(d.entries):
+        d.fail("schema-too-large", cost.reason(), d.decl.pos)
 
 
 # ── types without a value (§14) ──────────────────────────────
@@ -1040,8 +1044,8 @@ def compile_types(defs: Sequence[Def], cost: LoadCost, *, runner: bool = False) 
     order = [d for d in checker.spread_order() if d.bad is None]
     for d in order:
         checker.attempt(d, checker.count)
-        if d.bad is None and not d.unit.is_standard and cost.add(d.entries):
-            too_large(d, d.decl.pos)
+        if d.bad is None:
+            pay(cost, d)
     for d in order:
         checker.attempt(d, checker.members_once)
     types = _Types(cost, checker.copying)

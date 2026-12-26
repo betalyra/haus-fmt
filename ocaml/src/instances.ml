@@ -21,6 +21,7 @@ end)
 type state = {
   g : G.t;
   cost : Load_cost.t;
+  paid : int array;  (** by definition, the entries paid for, those of its instances included *)
   mutable next_id : int;
   mutable types : Types.ty list;
   mutable insts : Types.inst list;  (** those without the templates *)
@@ -94,8 +95,12 @@ let facts cost (g : G.t) =
 
 (* Pays for the entries of the definition [d], used in the definition [at]. *)
 let pay st d ~at pos =
-  if not st.g.defs.(d).info.standard then
-    try Load_cost.pay st.cost pos st.g.entries.(d) with Error.Haus_error error -> raise (G.Rejected { def = at; error })
+  let info = st.g.defs.(d).info in
+  if not info.standard then begin
+    Load_cost.enter st.cost info.name ~of_type:d ~before:Load_cost.(per_entry *! st.paid.(d));
+    (try Load_cost.pay st.cost pos st.g.entries.(d) with Error.Haus_error error -> raise (G.Rejected { def = at; error }));
+    st.paid.(d) <- st.paid.(d) + st.g.entries.(d)
+  end
 
 let ids = List.map (fun (t : Types.ty) -> t.tid)
 
@@ -315,6 +320,7 @@ let make (g : G.t) (cost : Load_cost.t) : result =
     {
       g;
       cost;
+      paid = Array.make (Array.length g.defs) 0;
       next_id = 0;
       types = [];
       insts = [];

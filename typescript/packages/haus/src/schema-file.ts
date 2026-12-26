@@ -1038,7 +1038,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   for (const def of defs) (def.definition as { template: Instance }).template = types.template(def)
 
   // The rules of every file, once the types are resolved (rules.md §8), and last what they count together.
-  const loaded = units.map((unit) => loadRules(unit, defs, cost))
+  const loaded = units.map((unit) => loadRules(unit, defs, cost, types))
   const costs = new Map(loaded.flatMap(({ rules }) => [...(rules?.costs ?? [])]))
   units.forEach((unit, i) => inRules(unit, () => checkNested(loaded[i]!.items, costs, cost)))
 
@@ -1050,7 +1050,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
     definitions, imports: root.std, imported, id: options.id, typeIds: new Set(defs.map((d) => d.definition.id)),
     definition: (name) => byName.get(name) ?? imported.get(name), warnings: files[0]!.warnings, warningCount: files[0]!.warningCount, files,
   }
-  cost.at = undefined // it would keep the files' syntax
+  cost.loaded()
   reports.set(file, {
     cost, costs,
     types: units.filter((unit) => !unit.standard).flatMap((unit) => [...unit.own.values()].map((def) => ({ id: def.definition.id, entries: types.entries(def) }))),
@@ -1059,8 +1059,8 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   return file
 }
 
-/** @internal The load cost of a schema file's types alone, its imports not looked at; undefined when they don't resolve: for the batch format (rules.md Appendix A). */
-export function typeCost(text: string): LoadCost | "over" | undefined {
+/** @internal The load cost of a schema file's types alone, its imports not looked at, or the error of one over the budget; undefined when they don't resolve: for the batch format (rules.md Appendix A). */
+export function typeCost(text: string): LoadCost | HausSchemaFileError | undefined {
   try {
     const [unit, ...more] = loadFiles(text, {})
     const cost = new LoadCost(text.length)
@@ -1068,7 +1068,7 @@ export function typeCost(text: string): LoadCost | "over" | undefined {
     return cost
   } catch (e) {
     if (!(e instanceof HausSchemaFileError)) throw e
-    return e.code === "schema-too-large" ? "over" : undefined
+    return e.code === "schema-too-large" ? e : undefined
   }
 }
 
@@ -1145,14 +1145,14 @@ interface LoadedRules { readonly items: readonly RuleItem[]; readonly rules: Rul
  * order, through the load checks; each type with a rule gets its check (`Definition.rule`). The first error is
  * the file's, at the definition it is about. A file without rules costs nothing.
  */
-function loadRules(unit: Unit, all: readonly FileDef[], cost: LoadCost): LoadedRules {
+function loadRules(unit: Unit, all: readonly FileDef[], cost: LoadCost, types: Resolved): LoadedRules {
   const defs = [...unit.own.values()]
   if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return { items: [], rules: undefined }
   // Examples are decoded by their type's shape, with the schemas without rules or codecs (rules.md §4.4).
   let plain: Builder | undefined
   const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined, cost)).ref(inst)
   const byDefinition = definitionsOf(all)
-  const items: RuleItem[] = [...defs.map((def) => typeItem(def, byDefinition, shapeOf, cost)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
+  const items: RuleItem[] = [...defs.map((def) => typeItem(def, types.entries(def), byDefinition, shapeOf, cost)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
   // A standard module's rules are built in: they don't count for the schema (spec §14).
   const rules = inRules(unit, () => compileRules(items, { cost: unit.standard ? new LoadCost(unit.text.length) : cost }))
   for (const def of defs) {
@@ -1172,7 +1172,7 @@ const definitionsOf = (all: readonly FileDef[]): ByDefinition => {
 }
 
 /** A type of a file as the rule language sees it: where a rule may stand, the cases written in its variant, its rule, its examples' shape. */
-const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema, cost: LoadCost): TypeItem => {
+const typeItem = (def: FileDef, entries: number, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema, cost: LoadCost): TypeItem => {
   const { decl, definition } = def
   const { template: inst } = definition
   const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? "is not a variant written directly" : undefined
@@ -1184,6 +1184,7 @@ const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => 
     k: "type",
     name: decl.name,
     id: definition.id,
+    entries,
     pos: decl.pos,
     misplaced,
     cases,

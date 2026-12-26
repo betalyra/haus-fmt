@@ -290,7 +290,7 @@ impl<'a> Exprs<'a> {
     }
 
     fn step(&self, n: usize, pos: usize) -> R<()> {
-        self.budget.step(n).map_err(|over| over.at(pos))
+        self.budget.step(n).map_err(|over| over.at(pos, self.budget))
     }
 
     /// The parts of a node that a pass over it goes through.
@@ -621,7 +621,7 @@ impl<'a> Exprs<'a> {
                     // Its body, then the call again.
                     Err((function, slots)) => {
                         let f = &self.functions[function as usize];
-                        pay(f.nodes).map_err(|over| over.at(pos))?;
+                        pay(f.nodes).map_err(|over| over.at(pos, self.budget))?;
                         let operands = slots.iter().map(|v| v.operand).collect();
                         let call = Some((function, operands));
                         stack.push(Values {

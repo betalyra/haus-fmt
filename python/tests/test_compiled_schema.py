@@ -70,7 +70,11 @@ def test_the_budget() -> None:
 
     assert compile_report(chain(1020))[0] == f"cost {523_773 * 32} 523773 0"
     e = refused(chain(1021))
-    assert e.code == "schema-too-large" and "R1021" in e.reason
+    assert e.code == "schema-too-large"
+    assert e.reason == (
+        "the schema costs too much to load: 16,793,504 with R1021, at most 16,777,216 (spec §14)."
+        " The dearest so far: R1020 (32,736), R1019 (32,704), R1018 (32,672)"
+    )
     # Counted before the work: these would copy 2^16000 members, and 2^40 types.
     double = "".join(f"type D{i} = {{ ...D{i - 1}, ...D{i - 1} }}\n" for i in range(1, 16_000))
     assert refused("type D0 = { x: Int }\n" + double).code == "schema-too-large"
@@ -79,6 +83,30 @@ def test_the_budget() -> None:
         f"{{ x{i}: Int }}" for i in range(13)
     )
     assert refused(grows).code == "schema-too-large"
+
+
+def test_the_message_names_the_dearest() -> None:
+    """A type once, its rule and its instances added; a long name cut; equal ones in the order they are loaded."""
+    only = "the schema costs too much to load: 16,785,122 with p, at most 16,777,216 (spec §14)"
+    assert refused("pattern p = digit*2889").reason == only
+
+    def reason(small: str) -> str:
+        return refused(f"""\
+type G a = {{ x: a }}
+type T = closed < T String (G Int) (G String) >
+  by "t"
+  where T(s, _, _): s is digit*1000
+  ok T("1", {{ x: 1 }}, {{ x: "" }})
+  bad T("", {{ x: 1 }}, {{ x: "" }})
+pattern {"q" * 60} = digit*2000
+{small}pattern z = digit*2000
+""").reason
+
+    dearest = f"The dearest so far: {'q' * 39}… (8,064,032), T (2,032,288)"
+    over = "the schema costs too much to load: 18,160,640 with z, at most 16,777,216 (spec §14)"
+    assert reason("") == f"{over}. {dearest}, G (288)"
+    over = "the schema costs too much to load: 18,161,744 with z, at most 16,777,216 (spec §14)"
+    assert reason("pattern a = digit*10\npattern b = digit*10\n") == f"{over}. {dearest}, a (552)"
 
 
 def test_the_standard_modules_and_official_packages() -> None:

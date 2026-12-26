@@ -104,6 +104,8 @@ final class SchemaGraph {
     int root = -1;
     /** Its entries: its nodes, and the members of its records and variants after their spreads. */
     long size;
+    /** The entries paid for it, those of its instances included. */
+    long paid;
 
     Def(int unit, TypeDef type, String id, boolean standard) {
       this.unit = unit;

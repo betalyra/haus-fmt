@@ -117,26 +117,23 @@ impl Steps {
     /// [`MAX_STEPS`], `rule-too-large` at the clause.
     pub(crate) fn sum(&self, c: &mut Certificate, budget: &Budget) -> R<()> {
         for a in &mut c.arguments {
-            budget.step(1 + a.through.len()).map_err(|over| over.at(a.pos))?;
+            budget.step(1 + a.through.len()).map_err(|over| over.at(a.pos, budget))?;
             let inside = |(k, &def): (usize, &u32)| self.0.get(&(def, a.path[k + 1..].into())).copied().unwrap_or(0);
             a.steps = a.own.saturating_add(a.through.iter().enumerate().map(inside).sum());
             if a.steps > MAX_STEPS {
-                let reason = format!(
-                    "the rules that read the argument at {} of {} take {} steps for each of its characters together, \
-                     more than {MAX_STEPS} ({READING})",
-                    path(&a.path),
-                    quote(&a.case),
-                    a.steps
-                );
-                return too_large(a.pos, reason);
+                let whose = format!("the clause of {} and those of the types inside take", quote(&a.case));
+                return too_many_steps(a.pos, &whose, a.steps, "an argument");
             }
         }
         Ok(())
     }
 }
 
-/// What the steps for a character are, for a message.
-const READING: &str = "§7.5: an is takes twice its pattern's width, a comparison and len 1, a set 1 and its logarithm";
+/// `whose` clause takes `steps` for each character of what it reads.
+fn too_many_steps<T>(pos: usize, whose: &str, steps: u64, of: &str) -> R<T> {
+    let reason = format!("{whose} {steps} steps for each character of {of}, at most {MAX_STEPS} (rules.md §7.5)");
+    too_large(pos, reason)
+}
 
 /// `$[1][0]`: the place of an argument in the value of the type.
 pub(crate) fn path(path: &[u32]) -> String {
@@ -364,7 +361,9 @@ enum Sized {
 }
 
 /// A clause after sizes.
-struct Compiling {
+struct Compiling<'a> {
+    /// The case of the clause, or the type of a tag clause.
+    name: &'a str,
     code: Code,
     captures: Vec<Capture>,
     conditions: Vec<Sized>,
@@ -377,14 +376,16 @@ struct Compiling {
     steps: HashMap<u32, u64>,
 }
 
-impl Compiling {
+impl Compiling<'_> {
     /// `n` operations more.
     fn count(&mut self, n: u64) -> R<()> {
         self.operations = self.operations.saturating_add(n);
         match self.operations > self.most {
             true => {
-                let (most, what) = (self.most, if self.most == MAX_TAG_OPERATIONS { "tag" } else { "case" });
-                too_large(self.pos, format!("a {what} clause takes more than {most} operations for one value (§7.4)"))
+                let (most, name) = (self.most, quote(self.name));
+                let clause = if most == MAX_TAG_OPERATIONS { "tag clause" } else { "clause" };
+                let takes = format!("takes more than {most} operations for one value (rules.md §7.4)");
+                too_large(self.pos, format!("the {clause} of {name} {takes}"))
             }
             false => Ok(()),
         }
@@ -400,7 +401,9 @@ pub(crate) struct Loader<'a> {
     /// Decodes the examples, with no rule.
     schema: &'a Schema,
     budget: &'a Budget,
-    /// The file is a standard module, with a budget of their own.
+    /// The file.
+    unit: usize,
+    /// It is a standard module, with a budget of their own.
     standard: bool,
     steps: &'a mut Steps,
     exprs: Exprs<'a>,
@@ -420,6 +423,7 @@ impl<'a> Loader<'a> {
         graph: &'a Graph,
         schema: &'a Schema,
         budget: &'a Budget,
+        unit: usize,
         standard: bool,
         steps: &'a mut Steps,
     ) -> Loader<'a> {
@@ -428,6 +432,7 @@ impl<'a> Loader<'a> {
             graph,
             schema,
             budget,
+            unit,
             standard,
             steps,
             exprs: Exprs::new(ast, budget),
@@ -478,8 +483,15 @@ impl<'a> Loader<'a> {
         }
     }
 
+    /// What is paid from here on is for the definition `name`, for which `entries` are paid already.
+    fn turn(&self, name: &str, entries: u64) {
+        if !self.standard {
+            self.budget.turn(self.unit, name.into(), entries);
+        }
+    }
+
     fn pay(&self, entries: u64, pairs: u64, pos: usize) -> R<()> {
-        self.budget.pay(self.standard, entries, pairs).map_err(|over| over.at(pos))
+        self.budget.pay(self.standard, entries, pairs).map_err(|over| over.at(pos, self.budget))
     }
 
     /// The entries paid so far.
@@ -488,7 +500,7 @@ impl<'a> Loader<'a> {
     }
 
     fn step(&self, n: usize, pos: usize) -> R<()> {
-        self.budget.step(n).map_err(|over| over.at(pos))
+        self.budget.step(n).map_err(|over| over.at(pos, self.budget))
     }
 
     /// The number of a class.
@@ -505,6 +517,7 @@ impl<'a> Loader<'a> {
     // ── character sets ──────────────────────────────────────────
 
     fn chars(&mut self, name: &'a Name, items: &[CharsItem], pos: usize) -> R<()> {
+        self.turn(&name.text, 0);
         self.taken(name)?;
         self.step(items.len(), pos)?;
         let mut parts: Vec<Vec<(u32, u32)>> = vec![];
@@ -758,7 +771,7 @@ impl<'a> Loader<'a> {
                     start(p)
                 }
                 Pat::Rep { body, least, most, .. } => {
-                    x.repeat(start(body), *least, *most, self.budget).map_err(|over| over.at(pos))?;
+                    x.repeat(start(body), *least, *most, self.budget).map_err(|over| over.at(pos, self.budget))?;
                     start(body)
                 }
                 Pat::Cap { body, .. } => {
@@ -778,7 +791,7 @@ impl<'a> Loader<'a> {
             Refused::Ambiguous(text) => {
                 invalid(pos, format!("{what} is ambiguous: \"{}\" has two readings", quote(&text)))
             }
-            Refused::Over(over) => Err(over.at(pos)),
+            Refused::Over(over) => Err(over.at(pos, self.budget)),
         })
     }
 
@@ -820,6 +833,7 @@ impl<'a> Loader<'a> {
 
     fn pattern(&mut self, name: &'a Name, body: P, conditions: &'a [Cond], pos: usize) -> R<()> {
         // 1. Its name.
+        self.turn(&name.text, 0);
         self.taken(name)?;
         // 2. Scope and kinds.
         let (facts, captures) = self.scope(body, &mut HashSet::new(), pos)?;
@@ -897,6 +911,8 @@ impl<'a> Loader<'a> {
     // ── types ───────────────────────────────────────────────────
 
     fn rule(&mut self, d: u32, rule: &'a Rule) -> R<()> {
+        let def = self.graph.def(d);
+        self.turn(&def.name, def.paid.get());
         // 1. Place: the definition as a whole, then its clauses in source order.
         let binders = self.place(d, rule)?;
         // 2. Scope and kinds.
@@ -910,7 +926,7 @@ impl<'a> Loader<'a> {
         let mut unfit = None;
         let mut sized = vec![];
         for (clause, scoped) in rule.clauses.iter().zip(&scoped) {
-            sized.push(self.size_clause(clause, scoped, &mut unfit)?);
+            sized.push(self.size_clause(d, clause, scoped, &mut unfit)?);
         }
         // 4. Intervals.
         if let Some((at, reason)) = unfit {
@@ -922,12 +938,16 @@ impl<'a> Loader<'a> {
         let mut certificate = Certificate { def: d, operations, tag: None, arguments: vec![], uses: vec![] };
         let mut over = None;
         for ((clause, scoped), sized) in rule.clauses.iter().zip(scoped).zip(sized) {
+            let name = sized.name;
             let most = self.finish_clause(clause, scoped, sized, &mut out, &mut certificate)?;
-            over = over.or((most > MAX_STEPS).then_some((clause.pos(), most)));
+            over = over.or((most > MAX_STEPS).then_some((clause, name, most)));
         }
-        if let Some((pos, most)) = over {
-            let reason = format!("the clause takes {most} steps for each character of what it reads");
-            return too_large(pos, format!("{reason}, more than {MAX_STEPS} ({READING})"));
+        if let Some((clause, name, most)) = over {
+            let (what, of) = match clause {
+                Clause::Case { .. } => ("clause", "an argument"),
+                Clause::Tag { .. } => ("tag clause", "the tag"),
+            };
+            return too_many_steps(clause.pos(), &format!("the {what} of {} takes", quote(name)), most, of);
         }
         // 6. Examples: each a value of the type's shape (§4.4); not run.
         self.step(rule.examples.len(), rule.pos)?;
@@ -1152,19 +1172,25 @@ impl<'a> Loader<'a> {
     /// fit goes into `unfit`.
     fn size_clause(
         &mut self,
+        d: u32,
         clause: &Clause,
         scoped: &Scoped<'a>,
         unfit: &mut Option<(usize, String)>,
-    ) -> R<Compiling> {
+    ) -> R<Compiling<'a>> {
         for (_, otherwise, pos) in &scoped.conditions {
             text_length(otherwise.as_deref(), *pos)?;
         }
+        let (name, most) = match clause {
+            Clause::Case { binder, .. } => (self.ast.binders[*binder as usize].tag.as_str(), MAX_CASE_OPERATIONS),
+            Clause::Tag { .. } => (&*self.graph.def(d).name, MAX_TAG_OPERATIONS),
+        };
         let mut c = Compiling {
+            name,
             code: Code::default(),
             captures: vec![],
             conditions: vec![],
             operations: 0,
-            most: if matches!(clause, Clause::Tag { .. }) { MAX_TAG_OPERATIONS } else { MAX_CASE_OPERATIONS },
+            most,
             pos: clause.pos(),
             steps: HashMap::new(),
         };

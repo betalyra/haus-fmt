@@ -308,9 +308,46 @@ let codes () =
     (fun code -> ok ("code in spec/errors.haus: " ^ code) (contains catalogue (Printf.sprintf "code: %S" code)))
     [ "schema-syntax"; "rule-invalid"; "rule-too-large"; "rule-rejected"; "rule-example"; "invalid-secret"; "cannot-encode" ]
 
+(* ── what costs too much ── *)
+
+let messages () =
+  let says code message text =
+    match Schema.check_text text with
+    | _ -> ok ("doesn't load: " ^ message) false
+    | exception Error.Haus_error e ->
+        if e.message <> message then print_endline e.message;
+        ok message (e.code = code && e.message = message)
+  in
+  let rule = says "rule-too-large" and costs total name dearest =
+    says "schema-too-large"
+      (Printf.sprintf "the schema costs too much to load: %s with %s, at most 16,777,216 (spec §14)%s" total name
+         (if dearest = "" then "" else ". The dearest so far: " ^ dearest))
+  in
+  let lines a b f = String.concat "" (List.init (b - a + 1) (fun i -> f (a + i))) in
+  let tagged = Printf.sprintf "type T = < >\n  by \"t\"\n  where tag is %s\n  ok T\n  bad U" in
+  let wide = "chars c = \"a\" | \"b\"\n" in
+  rule "the clause of T takes 97 operations for one value, at most 96 (rules.md §7.4)" (rule_with ("len(s)" ^ lines 1 95 (fun _ -> " + 1") ^ " > 0"));
+  rule "the clause of T takes more than 96 operations for one value (rules.md §7.4)" (rule_with ("s is \"a\"" ^ lines 1 96 (fun _ -> ", s is \"a\"")));
+  rule "the tag clause of T takes more than 32 operations for one value (rules.md §7.4)" (tagged (lines 1 32 (Printf.sprintf " {c%d: \"A\"}")));
+  rule "the tag clause of T takes 66 steps for each character of the tag, at most 64 (rules.md §7.5)" (tagged "upper* \"A\" upper*31");
+  rule "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)" (wide ^ rule_with "s is c* \"a\" c*31");
+  rule "the clause of Of and those of the types inside take 88 steps for each character of an argument, at most 64 (rules.md §7.5)"
+    (wide
+    ^ "type In = closed < In String >\n  by \"t\"\n  where In(s): s is c* \"a\" c*20\n  ok In(\"\")\n  bad In(\"\")\n"
+    ^ "type T = closed < Of In >\n  by \"t\"\n  where Of(In(s)): s is c* \"a\" c*20\n  ok Of(In(\"\"))\n  bad Of(In(\"\"))\n");
+  costs "17,303,360" "T" "big (2,162,880)"
+    ("pattern big = \"a\"*255 \"b\"*255 \"c\"*255 \"d\"*255 \"e\"*4\n" ^ rule_with ("s is big" ^ lines 1 6 (fun _ -> ", s is big")));
+  costs "16,793,504" "R1021" "R1020 (32,736), R1019 (32,704), R1018 (32,672)"
+    ("type R0 = { f0: Int }\n" ^ lines 1 1021 (fun i -> Printf.sprintf "type R%d = { ...R%d, f%d: Int }\n" i (i - 1) i));
+  costs "16,779,456" "G" "B (64,032), U0 (64), U1 (64)"
+    ("type B = { " ^ lines 0 999 (Printf.sprintf "b%d: Int, ") ^ "}\ntype G a = { ...B, x: a }\n"
+    ^ lines 0 599 (fun i -> Printf.sprintf "type A%d = {}\ntype U%d = G A%d\n" i i i));
+  costs "18,923,584" "T" "" (rule_with "s is (\"a\"*255)*12")
+
 let () =
   suite ();
   nesting ();
+  messages ();
   decode_paths ();
   kinds ();
   standard ();

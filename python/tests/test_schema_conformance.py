@@ -259,11 +259,13 @@ INVALID = {
     "rule-example-string-line-break": "line break in string",
     "rule-example-unterminated-comment": "unterminated block comment",
     "rule-example-unterminated-string": "unterminated string",
-    "rule-operations": "the clause takes 97 operations for a value, over 96",
-    "rule-steps": "the clause takes 66 steps for each character of s, over 64",
+    "rule-operations": "the clause of T takes 97 operations for one value, at most 96 (rules.md §7.4)",
+    "rule-steps": "the clause of T takes 66 steps for each character of an argument, at most 64 (rules.md §7.5)",
     "rule-text-too-long": "a text of a rule (by, otherwise) of 513 characters, over 512",
-    "schema-too-large-instances": "the schema costs too much to load: D2 brings it above the budget",
-    "schema-too-large": "the schema costs too much to load: R brings it above the budget",
+    "schema-too-large-instances": "the schema costs too much to load: 16,777,376 with D2, at most 16,777,216"
+    " (spec §14). The dearest so far: P (5,241,120), D3 (2,883,936), D4 (1,442,144)",
+    "schema-too-large": "the schema costs too much to load: 16,777,248 with R, at most 16,777,216 (spec §14)."
+    " The dearest so far: B (64,032), C0 (32,032), C1 (32,032)",
     "secrets-too-deep-in-instance": "Secrets nested directly deeper than 4 levels",
     "secrets-too-deep-argument": "Secrets nested directly deeper than 4 levels",
     "secrets-too-deep-written": "Secrets nested directly deeper than 4 levels",

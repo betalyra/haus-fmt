@@ -143,7 +143,7 @@ final class RuleChecker {
 
     /// Pays for a part of the rules, before it is made.
     func pay(_ entries: Int, pairs: Int = 0, at pos: Int) throws(SchemaFailure) {
-        guard cost.pay(entries, pairs: pairs) else { throw SchemaFailure(pos, .schemaTooLarge, tooCostly) }
+        guard cost.pay(entries, pairs: pairs) else { throw SchemaFailure(pos, .schemaTooLarge, cost.tooLarge) }
     }
 
     /// Counts turns of the loops that check and compile.
@@ -163,9 +163,13 @@ final class RuleChecker {
         for item in file.rules.items {
             laterFailure = nil
             switch item {
-            case .chars(let i): try define(file.rules.chars[i])
+            case .chars(let i):
+                cost.enter(file.rules.chars[i].name)
+                try define(file.rules.chars[i])
             case .fn(let i): try define(file.rules.fns[i])
-            case .pattern(let i): try define(file.rules.patternDefs[i])
+            case .pattern(let i):
+                cost.enter(file.rules.patternDefs[i].name)
+                try define(file.rules.patternDefs[i])
             case .type(let d): try defineType(d)
             }
         }
@@ -398,6 +402,8 @@ final class RuleChecker {
             throw invalid(def.pos, "the type \(quoteForMessage(def.name)) is defined twice")
         }
         guard let rule = def.rule else { return }
+        let number = loader.graph.firstOf[unit] + d
+        cost.enter(def.name, type: Int32(number), before: satMul(entryCost, loader.graph.defs[number].entries))
         let clauses = rule.clauses.map { ClauseCheck($0, OperationBuilder(self)) }
         // 1. Place.
         try checkPlace(d, def, rule, clauses)
@@ -406,12 +412,12 @@ final class RuleChecker {
         for c in clauses { try checkKinds(c) }
         // 3. Size.
         try checkLength(rule.by, rule.pos)
-        for c in clauses { try checkSize(c) }
+        for c in clauses { try checkSize(c, of: def) }
         // 4. Intervals.
         if let laterFailure { throw laterFailure }
         // 5. Patterns, then the steps for each character.
         for c in clauses { try checkPatterns(c) }
-        for c in clauses { try checkSteps(c) }
+        for c in clauses { try checkSteps(c, of: def) }
         // 6. Examples: they are not run.
         let type = SchemaType(loader.template(.init(unit: unit, def: d)), of: loader.types)
         for e in rule.examples {
@@ -578,13 +584,17 @@ final class RuleChecker {
         }
     }
 
-    /// Step 3 of a clause: what it costs, and its operations, compiled.
-    private func checkSize(_ c: ClauseCheck) throws(SchemaFailure) {
-        let limit = c.isTagClause ? maxTagOperations : maxCaseOperations
-        func checkOperations() throws(SchemaFailure) {
-            guard c.operations > limit else { return }
-            throw tooLarge(c.source.pos, "a clause of more than \(limit) operations for one value")
+    /// A clause of the type `def`, for a message.
+    private func shown(_ c: ClauseCheck, of def: TypeDef) -> String {
+        switch c.source {
+        case .tag: "the tag clause of \(cutID(def.name))"
+        case .cases(let b, _, _): "the clause of \(cutID(file.rules.binders[Int(b)].tag))"
         }
+    }
+
+    /// Step 3 of a clause: what it costs, and its operations, compiled.
+    private func checkSize(_ c: ClauseCheck, of def: TypeDef) throws(SchemaFailure) {
+        let limit = c.isTagClause ? maxTagOperations : maxCaseOperations
         let b = c.builder
         c.operations = c.nests.count
         for (i, n) in c.names.enumerated() {
@@ -599,7 +609,11 @@ final class RuleChecker {
             guard let e = x.expr else {
                 // The is itself, and the captures and uses in it.
                 c.operations = satAdd(c.operations, satAdd(1, x.sum.operations))
-                try checkOperations()
+                guard c.operations <= limit else {
+                    throw tooLarge(
+                        c.source.pos,
+                        "\(shown(c, of: def)) takes more than \(limit) operations for one value (rules.md §7.4)")
+                }
                 let part = try compileMatch(c, i)
                 results += part.uses.joined().map(\.result)
                 c.parts.append(part)
@@ -620,7 +634,11 @@ final class RuleChecker {
         for v in b.values {
             if case .operation = v.source, v.isUsed { c.operations = satAdd(c.operations, b.count(v)) }
         }
-        try checkOperations()
+        guard c.operations <= limit else {
+            throw tooLarge(
+                c.source.pos,
+                "\(shown(c, of: def)) takes \(c.operations) operations for one value, at most \(limit) (rules.md §7.4)")
+        }
     }
 
     /// Pays for an `is`, expands its pattern, and compiles the conditions of
@@ -688,7 +706,7 @@ final class RuleChecker {
 
     /// The rest of step 5: what a clause takes by itself for each character
     /// of its arguments (§7.5).
-    private func checkSteps(_ c: ClauseCheck) throws(SchemaFailure) {
+    private func checkSteps(_ c: ClauseCheck, of def: TypeDef) throws(SchemaFailure) {
         var steps = [Int](repeating: 0, count: c.names.count)
         func add(_ owner: Int32, _ n: Int) { steps[Int(owner)] = satAdd(steps[Int(owner)], n) }
         for (x, width) in zip(c.conditions.filter { $0.pattern >= 0 }, c.widths) { add(x.subject, 2 * width) }
@@ -698,7 +716,8 @@ final class RuleChecker {
         if let most = steps.max(), most > maxRuleSteps {
             throw tooLarge(
                 c.source.pos,
-                "a clause of \(most) steps for each character of an argument, more than \(maxRuleSteps)")
+                "\(shown(c, of: def)) takes \(most) steps for each character of "
+                    + "\(c.isTagClause ? "the tag" : "an argument"), at most \(maxRuleSteps) (rules.md §7.5)")
         }
         c.steps = steps
     }

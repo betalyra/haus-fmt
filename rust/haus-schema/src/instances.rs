@@ -116,7 +116,11 @@ pub(crate) fn types(graph: &Graph, order: &[u32], budget: &Budget) -> R<Types> {
 /// The entries of the definition `d`, paid in `at` at `pos`.
 fn pay(graph: &Graph, d: u32, at: u32, pos: usize, budget: &Budget) -> R<()> {
     let def = graph.def(d);
-    budget.pay(def.standard, def.size, 0).map_err(|over| graph.over(at, pos, over))
+    if !def.standard {
+        budget.turn(def.unit, def.name.clone(), def.paid.get());
+        def.paid.update(|paid| paid.saturating_add(def.size));
+    }
+    budget.pay(def.standard, def.size, 0).map_err(|over| graph.over(at, pos, over, budget))
 }
 
 impl Facts {
