@@ -256,12 +256,18 @@ pub const StreamReader = struct {
 
     /// Parses the current part, up to `end`.
     fn part(r: *StreamReader, arena: Allocator, end_at: usize, comma_after: bool) Error!?Value {
-        var p = r.parserFor(arena, end_at);
-        defer p.deinit();
-        return p.parseSegment(r.first, comma_after) catch |e| {
+        return r.parsePart(arena, end_at, comma_after) catch |e| {
             if (e == error.OutOfMemory) r.stop() else r.failed = true;
             return e;
         };
+    }
+
+    fn parsePart(r: *StreamReader, arena: Allocator, end_at: usize, comma_after: bool) Error!?Value {
+        var p = r.parserFor(arena, end_at);
+        defer p.deinit();
+        // The value outlives the buffer.
+        p.text = try arena.dupe(u8, p.text);
+        return p.parseSegment(r.first, comma_after);
     }
 
     /// Starts the next part at `next` (after a comma).

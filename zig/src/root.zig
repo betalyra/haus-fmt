@@ -156,10 +156,20 @@ pub fn parseAll(gpa: Allocator, text: []const u8, options: ParseOptions) Error!P
     errdefer gpa.destroy(arena);
     arena.* = .init(gpa);
     errdefer arena.deinit();
-    var p = parser.Parser.init(arena.allocator(), gpa, text, options.limits, options.diagnostic);
+    return .{ .arena = arena, .value = try parseChecked(arena.allocator(), gpa, text, options) };
+}
+
+/// `parseAll` into the caller's arena; `gpa` is for scratch space.
+pub fn parseInto(arena: Allocator, gpa: Allocator, text: []const u8, options: ParseOptions) Error![]const Value {
+    try checkLimits(options.limits, options.diagnostic);
+    try checkText(text, options.limits, options.diagnostic);
+    return parseChecked(arena, gpa, text, options);
+}
+
+fn parseChecked(arena: Allocator, gpa: Allocator, text: []const u8, options: ParseOptions) Error![]const Value {
+    var p = try parser.Parser.keep(arena, gpa, text, options.limits, options.diagnostic);
     defer p.deinit();
-    const vals = try p.parseFile();
-    return .{ .arena = arena, .value = vals };
+    return p.parseFile();
 }
 
 /// Parses a single document: exactly one value, a comma after it allowed;
@@ -207,7 +217,7 @@ pub fn parseDocument(gpa: Allocator, text: []const u8, options: ParseOptions) Er
     errdefer arena.deinit();
     var syntax: parser.Syntax = .{};
     errdefer syntax.deinit(gpa);
-    var p = parser.Parser.init(arena.allocator(), gpa, text, options.limits, options.diagnostic);
+    var p = try parser.Parser.keep(arena.allocator(), gpa, text, options.limits, options.diagnostic);
     defer p.deinit();
     p.syntax = &syntax;
     const vals = try p.parseFile();
@@ -221,6 +231,7 @@ test {
     _ = number;
     _ = parser;
     _ = canonical_form;
+    _ = @import("keys.zig");
     _ = stream;
     _ = write;
     _ = format_source;

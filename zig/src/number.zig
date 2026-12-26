@@ -65,6 +65,24 @@ pub fn scan(text: []const u8, start: usize, limits: Limits) ScanResult {
     return .{ .ok = s };
 }
 
+/// The end of the literal starting at `start` if it is a plain decimal, as
+/// most are: no `_`, no other base, no exponent, so it is normalized already;
+/// null for any other text.
+pub fn plainDecimal(text: []const u8, start: usize) ?usize {
+    var i = start;
+    if (i < text.len and text[i] == '-') i += 1;
+    const whole = i;
+    while (i < text.len and isDigit(text[i])) i += 1;
+    if (i == whole or (text[whole] == '0' and i > whole + 1)) return null;
+    if (i < text.len and text[i] == '.') {
+        i += 1;
+        const from = i;
+        while (i < text.len and isDigit(text[i])) i += 1;
+        if (i == from) return null;
+    }
+    return if (i < text.len and isNumberTail(text[i])) null else i;
+}
+
 /// Whether `text` as a whole is a number literal (grammar `number`), in
 /// any spelling and of any length: no limit is checked.
 pub fn isLiteral(text: []const u8) bool {
@@ -338,6 +356,15 @@ test "normalized literals" {
     try std.testing.expect(!isNormalized("01"));
     try std.testing.expect(!isNormalized("1e05"));
     try std.testing.expect(!isNormalized("1e-0"));
+}
+
+test "plainDecimal agrees with scan" {
+    for ([_][]const u8{ "0", "-0", "12,", "-1.50]", "1.0 ", "00", "01", "-", "1.", "1.x", "1_0", "0x1", "0b1", "1e5", "1.5E1", "1.5.", "1a", "+1", "" }) |text| {
+        const end = plainDecimal(text, 0) orelse continue;
+        try std.testing.expectEqual(end, scan(text, 0, .{}).ok.end);
+        try std.testing.expect(isNormalized(text[0..end]));
+    }
+    for ([_][]const u8{ "00", "01", "-", "1.", "1.x", "1_0", "0x1", "1e5", "1a", "" }) |text| try std.testing.expectEqual(null, plainDecimal(text, 0));
 }
 
 test "scan" {
