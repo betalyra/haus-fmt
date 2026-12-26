@@ -145,6 +145,7 @@ extension RuleChecker {
         let nodes = file.rules.patterns
         let start = Int(nodes[Int(root)].start)
         let count = Int(root) - start + 1
+        try step(count, at: nodes[Int(root)].pos)
         // Whether each stands in a repetition, or in an option or alternative.
         var isRepeated = [Bool](repeating: false, count: count)
         var isOptional = isRepeated
@@ -251,10 +252,10 @@ extension RuleChecker {
     private func repeated(_ p: PatternSum, _ least: Int, _ most: Int?, _ pos: Int) throws(SchemaFailure) -> PatternSum {
         var s = p
         let copies: Int
-        if let most {  // so many copies, the last most − least in options
+        if let most {  // so many copies, the last most − least in options; p*0 counts like p*1
             guard most >= least else { throw invalid(pos, "a count's last end is below its first") }
-            copies = most
-            s.nodes = satAdd(satAdd(1, satMul(most, p.nodes)), most - least)
+            copies = max(most, 1)
+            s.nodes = satAdd(satAdd(1, satMul(copies, p.nodes)), most - least)
             s.longest = most == 0 ? 0 : p.longest.map { satMul(most, $0) }
             s.bound = most == 0 ? 0 : p.bound.map { satMul(most, $0) }
         } else {  // least copies, then a star of one more
@@ -526,6 +527,12 @@ struct Expansion {
 
     fileprivate var mark: Mark { Mark(parts: parts.count, positions: sets.count) }
 
+    /// Takes away the parts and positions made since, which have no tags.
+    fileprivate mutating func remove(from: Mark) {
+        parts.removeSubrange(from.parts...)
+        sets.removeSubrange(from.positions...)
+    }
+
     /// `p*least..most` or `p*least..`: the first copy is `one`, whose parts
     /// start at `from`, and the others are copied from it. There are no tags
     /// in it.
@@ -576,29 +583,20 @@ struct Expansion {
 
 extension RuleChecker {
     /// Expands the pattern `root`, whose cost is paid.
-    func expand(_ root: Int32, _ captures: PatternCaptures) -> Expansion {
+    func expand(_ root: Int32, _ captures: PatternCaptures) throws(SchemaFailure) -> Expansion {
         let nodes = file.rules.patterns
         let start = Int(nodes[Int(root)].start)
-        // `p*0` is the empty text, whatever p is: p is not expanded, as nothing is paid for it.
-        var isLeftOut = [Bool](repeating: false, count: Int(root) - start + 1)
-        for i in (start...Int(root)).reversed() {
-            var leavesOut = isLeftOut[i - start]
-            if case .count(_, _, 0?) = nodes[i].form { leavesOut = true }
-            if leavesOut { for k in nodes[i].children { isLeftOut[Int(k) - start] = true } }
-        }
         var x = Expansion()
         var marks: [Expansion.Mark] = []
         var made: [Int32] = []
         for i in start...Int(root) {
             marks.append(x.mark)
             func of(_ k: Int32) -> Int32 { made[Int(k) - start] }
-            guard !isLeftOut[i - start] else {
-                made.append(Expansion.nothing)
-                continue
-            }
+            func markOf(_ k: Int32) -> Expansion.Mark { marks[Int(nodes[Int(k)].start) - start] }
             let part: Int32
             switch nodes[i].form {
             case .literal(let text):
+                try step(text.utf8.count, at: nodes[i].pos)
                 part = text.unicodeScalars.reduce(Expansion.nothing) { out, c in
                     x.seq(out, x.position(charSet(of: CharRange(low: c.value, high: c.value))))
                 }
@@ -610,18 +608,27 @@ extension RuleChecker {
                     part = x.position(set)
                 } else if let n = patternOf[name] {
                     let p = patterns[Int(n)]
+                    try step(p.expansion.parts.count, at: nodes[i].pos)
                     part = x.use(p.expansion, n, hasConditions: !p.conditions.isEmpty)
                 } else {
                     part = Expansion.nothing  // the scope step found it
                 }
-            case .seq(let parts): part = parts.reduce(Expansion.nothing) { x.seq($0, of($1)) }
-            case .alt(let parts): part = parts.dropFirst().reduce(of(parts[0])) { x.alt($0, of($1)) }
+            case .seq(let parts):
+                try step(parts.count, at: nodes[i].pos)
+                part = parts.reduce(Expansion.nothing) { x.seq($0, of($1)) }
+            case .alt(let parts):
+                try step(parts.count, at: nodes[i].pos)
+                part = parts.dropFirst().reduce(of(parts[0])) { x.alt($0, of($1)) }
             case .group(let k): part = of(k)
             case .opt(let k): part = x.opt(of(k))
             case .star(let k): part = x.star(of(k))
-            case .count(_, _, 0?): part = Expansion.nothing
+            case .count(let k, _, 0?):  // the empty text, whatever p is
+                x.remove(from: markOf(k))
+                part = Expansion.nothing
             case .count(let k, let least, let most):
-                part = x.repeated(of(k), from: marks[Int(nodes[Int(k)].start) - start], least, most)
+                let copied = x.mark.parts - markOf(k).parts
+                if copied > 0 { try step((most ?? least + 1) * (1 + copied), at: nodes[i].pos) }
+                part = x.repeated(of(k), from: markOf(k), least, most)
             case .capture(_, let k, _):
                 let place = captures.places[Int32(i)] ?? 0
                 let capture = captures.list[place]
@@ -646,8 +653,10 @@ extension RuleChecker {
     /// The automaton of an expansion and its width (§7.5), if no text has two readings.
     func automaton(_ x: Expansion, _ pos: Int) throws(SchemaFailure) -> (PositionAutomaton, width: Int) {
         if !x.isAmbiguous {
-            let a = PositionAutomaton(x, charSets)
-            if let width = a.width() { return (a, width) }
+            let a = PositionAutomaton(x, charSets, cost)
+            let width = a.width(cost)
+            if cost.isOver { throw SchemaFailure(pos, .stepBudget, tooManySteps) }
+            if let width { return (a, width) }
         }
         throw invalid(pos, "an ambiguous pattern: some text has two readings")
     }
@@ -739,7 +748,9 @@ struct PositionAutomaton {
     /// The distinct sets.
     private let sets: [CharSet]
 
-    init(_ x: Expansion, _ charSets: [CharSet]) {
+    /// Its row operations are steps of `cost`; once there are too many, it is
+    /// left unfinished.
+    init(_ x: Expansion, _ charSets: [CharSet], _ cost: LoadCost) {
         states = x.sets.count + 1
         var numbers: [Int32: Int] = [:]
         var distinct: [CharSet] = []
@@ -761,12 +772,14 @@ struct PositionAutomaton {
         self.bounds = bounds
         var reads = BitRows(rows: bounds.count, columns: states)
         for (i, s) in setOf.enumerated() {
-            for c in Self.classes(distinct[s], bounds) { reads.insert(c, Int32(i + 1)) }
+            let classes = Self.classes(distinct[s], bounds)
+            guard cost.step(1 + classes.count) else { break }
+            for c in classes { reads.insert(c, Int32(i + 1)) }
         }
         self.reads = reads
         targets = BitRows(rows: states, columns: states)
         final = BitRows(rows: 1, columns: states)
-        link(x)
+        if cost.step(2 * x.parts.count) { link(x) }
     }
 
     /// The classes of a set.
@@ -844,18 +857,21 @@ struct PositionAutomaton {
 
     // ── ambiguity ───────────────────────────────────────────────
 
-    /// The pattern's width (§7.5); nil if some text has two readings (§5.5).
-    func width() -> Int? {
+    /// The pattern's width (§7.5); nil if some text has two readings (§5.5),
+    /// or once `cost` has too many steps.
+    func width(_ cost: LoadCost) -> Int? {
         guard states > 1 else { return 1 }
         // For each distinct set, the positions whose sets meet it: the rows
         // of its classes together (§9.6's note, the second part).
         var meets = BitRows(rows: sets.count, columns: states)
         for (n, s) in sets.enumerated() {
-            for c in Self.classes(s, bounds) { meets.formUnion(n, reads, c) }
+            let classes = Self.classes(s, bounds)
+            guard cost.step(1 + classes.count) else { return nil }
+            for c in classes { meets.formUnion(n, reads, c) }
         }
         let isFinal = (0..<states).map { final.contains(0, Int32($0)) }
-        guard let seen = pairSearch(states, targets, meets, [0] + setOf, isFinal) else { return nil }
-        return degeneracy(states, words: targets.words, seen) + 1
+        guard let seen = pairSearch(states, targets, meets, [0] + setOf, isFinal, cost) else { return nil }
+        return degeneracy(states, words: targets.words, seen, cost) + 1
     }
 }
 
@@ -875,14 +891,17 @@ struct PositionAutomaton {
 /// at most 2(P + 1)² row operations. The only stop that depends on p, x = y
 /// with p ≠ q, is the test T(p) ∧ T(q), made for every pair. Every position
 /// reads some character and reaches the end, so stopping where two paths meet
-/// is exact. A row operation looks only at the words between the first and
+/// is exact. Pairs and rows are steps of `cost`, which end the search when
+/// there are too many. A row operation looks only at the words between the first and
 /// the last of T(p) or T(q) that aren't zero: in most patterns a state is
 /// followed by few others, near each other.
 ///
 /// This function is the whole search: the Lean model proves the method
 /// (spec/lean, Proofs/MaskedSearch.lean), and a change to it changes only
 /// this function.
-func pairSearch(_ n: Int, _ targets: BitRows, _ meets: BitRows, _ of: [Int], _ isFinal: [Bool]) -> [UInt64]? {
+func pairSearch(
+    _ n: Int, _ targets: BitRows, _ meets: BitRows, _ of: [Int], _ isFinal: [Bool], _ cost: LoadCost
+) -> [UInt64]? {
     let words = targets.words
     let spans = targets.spans()
     var taken = [UInt64](repeating: 0, count: n * words)
@@ -903,8 +922,10 @@ func pairSearch(_ n: Int, _ targets: BitRows, _ meets: BitRows, _ of: [Int], _ i
                                 w += 1
                             }
                         }
+                        var turns = 1
                         for w in inP {
                             var xs = t[tp + w] & ~taken[tq + w]
+                            turns += xs.nonzeroBitCount
                             taken[tq + w] |= xs
                             while xs != 0 {
                                 let x = w * 64 + xs.trailingZeroBitCount
@@ -924,6 +945,7 @@ func pairSearch(_ n: Int, _ targets: BitRows, _ meets: BitRows, _ of: [Int], _ i
                                 }
                             }
                         }
+                        guard cost.step(turns) else { return false }
                     }
                     return true
                 }
@@ -936,7 +958,7 @@ func pairSearch(_ n: Int, _ targets: BitRows, _ meets: BitRows, _ of: [Int], _ i
 /// Takes away, again and again, a vertex with the fewest neighbours left, and
 /// gives the largest number of neighbours any had then. `graph` has the row
 /// of each vertex's neighbours; itself doesn't count.
-private func degeneracy(_ n: Int, words: Int, _ graph: [UInt64]) -> Int {
+private func degeneracy(_ n: Int, words: Int, _ graph: [UInt64], _ cost: LoadCost) -> Int {
     var degree = [Int](repeating: 0, count: n)
     // Where each vertex was put; it moved on if its degree is another.
     var byDegree = [[Int32]](repeating: [], count: n + 1)
@@ -945,6 +967,7 @@ private func degeneracy(_ n: Int, words: Int, _ graph: [UInt64]) -> Int {
         if graph[v * words + v >> 6] & (1 << UInt64(v & 63)) != 0 { degree[v] -= 1 }
         byDegree[degree[v]].append(Int32(v))
     }
+    guard cost.step(n + degree.reduce(0, +)) else { return 0 }
     var isGone = [Bool](repeating: false, count: n)
     var most = 0
     var d = 0

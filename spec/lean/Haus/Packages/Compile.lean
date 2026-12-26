@@ -211,6 +211,10 @@ private def report (files : List (String × String)) : List String :=
 
 private def cost (files : List (String × String)) : Option String := (report files).find? fun l => l.startsWith "cost" || l.startsWith "error"
 
+-- A `p*0` counts like `p*1` (rules.md §7.3): 605 nodes and 201 positions; its automaton has one, so the width is 1.
+#guard report [("main.schema.haus", "type T = closed < T String > by \"t\" where T(s): s is (\"a\"*0..200)*0 \"x\" ok T(\"x\") bad T(\"y\")")] ==
+  ["argument ./main#T T $[0] 2", "cost 100290 609 80802", "type ./main#T 3 1", "use ./main#T 0 605 201 201 1"]
+
 -- One budget over the files of a schema; a standard module adds nothing (core §14).
 #guard cost [("main.schema.haus", "import std/time (Date)\ntype A = { at: Date }")] == some "cost 96 3 0"
 #guard cost [("main.schema.haus", "import ./b (B)\ntype A = { b: B }"), ("b.schema.haus", "type B = { x: Int }")] == some "cost 192 6 0"

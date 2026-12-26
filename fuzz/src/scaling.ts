@@ -23,8 +23,10 @@ export type Construct = (typeof CONSTRUCTS)[number]
  * - `diamond`: each definition refers to the one before twice: 2^n paths.
  * - `wide`: one definition with n parts.
  * - `deep`: one definition written n levels deep.
+ * - `dead`: something large that has no effect: nothing uses it, or what uses it doesn't need it. Its text and its cost
+ *   pay for looking at it once, not again for each of something else (spec §14, "The work of loading").
  */
-export const SHAPES = ["chain", "fan", "diamond", "wide", "deep"] as const
+export const SHAPES = ["chain", "fan", "diamond", "wide", "deep", "dead"] as const
 export type Shape = (typeof SHAPES)[number]
 
 /**
@@ -83,7 +85,7 @@ export interface Cell {
 
 /** The codes of a clean refusal: a limit, never a mistake in the input (spec §17). */
 export const LIMITS: ReadonlySet<string> = new Set([
-  "type-too-deep", "rule-too-large", "schema-too-large", "growing-recursion", "step-budget", "nesting-too-deep", "text-too-long", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
+  "type-too-deep", "rule-too-large", "schema-too-large", "growing-recursion", "nesting-too-deep", "text-too-long", "file-too-large", "too-many-files", "too-many-nodes", "number-too-long", "string-too-long", "value-too-long",
 ])
 
 /** `construct/shape/op`, and the variant. */
@@ -128,6 +130,10 @@ const tail = (positions: number): string => {
   return `c* "a" ${rep(Math.floor(m / 255), () => "c*255", " ")} ${m % 255 ? `c*${m % 255}` : ""}`.trimEnd()
 }
 const AB = 'chars c = "a" | "b"\n'
+/** `"a"*n`, counted in parts of at most 255. */
+const counted = (n: number): string => rep(Math.ceil(n / 255), (i) => `"a"*${Math.min(255, n - 255 * i)}`, " ")
+/** n instances of the generic type `G`, each with a type of its own. */
+const instances = (n: number): string => rep(n, (i) => `type A${i} = G B${i}\ntype B${i} = Int\n`)
 
 /** `open` and `close` around `inner`, n deep. */
 const nested = (n: number, open: string, close: string, inner: string): string => open.repeat(n) + inner + close.repeat(n)
@@ -218,6 +224,8 @@ export const CELLS: readonly Cell[] = [
   },
   {
     construct: "spread", shape: "diamond", op: "schema-load", variant: "shared", about: "n levels that each spread the one below n/2 times, one of them a level deeper; 2·n records spread the last", sizes: [16, 54, 122], factor: 1.5, refusable: true,
+    // About n³/4 members are copied, which the load cost pays for.
+    cost: (n) => n ** 3,
     gen: (n) => ({
       schema: `type S0 = { x: Int }\n${steps(n, (i, b) => `type S${i} = { b: { c: { ...S${b} } }, ${rep(n >> 1, (j) => `a${j}: { ...S${b} }`, ", ")} }\n`)}${rep(2 * n, (j) => `type T${j} = { ...S${n}, z${j}: Int }\n`)}`,
     }),
@@ -236,7 +244,40 @@ export const CELLS: readonly Cell[] = [
     gen: (n) => ({ schema: `${intRule("a >= 0")}${rep(n, (i) => `type S${i} = closed < ...T >\n`)}` }),
   },
 
+  {
+    construct: "spread", shape: "dead", op: "schema-load", about: "n spreads of a record without fields", sizes: [2000, 64_000, 128_000],
+    gen: (n) => ({ schema: `type E = {}\ntype Root = { ${rep(n, () => "...E, ")}x: Int }\n` }),
+  },
+  {
+    construct: "spread", shape: "dead", op: "schema-load", variant: "variant", about: "n spreads of a variant without cases", sizes: [2000, 64_000, 128_000],
+    gen: (n) => ({ schema: `type E = < >\ntype Root = < ${rep(n, () => "...E | ")}X >\n` }),
+  },
+  {
+    construct: "spread", shape: "dead", op: "schema-load", variant: "instances", about: "n spreads of a record without fields in a generic type with n instances", sizes: [500, 16_000, 20_000],
+    gen: (n) => ({ schema: `type E = {}\ntype G a = { ${rep(n, () => "...E, ")}x: a }\n${instances(n)}` }),
+  },
+  {
+    construct: "spread", shape: "dead", op: "schema-load", variant: "variant-instances", about: "the same with a variant without cases", sizes: [500, 16_000, 20_000],
+    gen: (n) => ({ schema: `type E = < >\ntype G a = < ${rep(n, () => "...E | ")}X a >\n${instances(n)}` }),
+  },
+
   // ── generic
+  {
+    construct: "generic", shape: "dead", op: "schema-load", about: "a generic type of n fields that nothing uses", sizes: [1000, 32_000, 64_000],
+    gen: (n) => ({ schema: `type G a = { ${rep(n, (i) => `f${i}: a`, ", ")} }\ntype Root = Int\n` }),
+  },
+  {
+    construct: "generic", shape: "dead", op: "schema-load", variant: "parameters", about: "n parameters that nothing uses", sizes: [1000, 32_000, 128_000],
+    gen: (n) => ({ schema: `type G ${rep(n, (i) => `p${i}`, " ")} = Int\ntype Root = Int\n` }),
+  },
+  {
+    construct: "generic", shape: "dead", op: "schema-load", variant: "cases", about: "the same, each in a case of its own", sizes: [1000, 32_000, 40_000],
+    gen: (n) => ({ schema: `type G ${rep(n, (i) => `p${i}`, " ")} = < ${rep(n, (i) => `C${i} p${i}`, " | ")} >\ntype Root = Int\n` }),
+  },
+  {
+    construct: "generic", shape: "dead", op: "schema-load", variant: "name", about: "n instances of a type whose name has 16·n characters", sizes: [500, 14_000, 14_000],
+    gen: (n) => ({ schema: `type N${"n".repeat(16 * n)} a = Int\ntype G a = { x: N${"n".repeat(16 * n)} a }\n${instances(n)}` }),
+  },
   {
     construct: "generic", shape: "chain", op: "schema-load", about: "G_i a = G_(i-1) a", sizes: [250, 4000, 4000],
     gen: (n) => ({ schema: `type G0 a = { x: a }\n${steps(n, (i, b) => `type G${i} a = G${b} a\n`)}type Root = G${n} Int\n` }),
@@ -343,7 +384,24 @@ export const CELLS: readonly Cell[] = [
     }),
   },
 
+  {
+    construct: "import", shape: "dead", op: "schema-load", about: "n types imported from one file, none of them used", sizes: [1000, 32_000, 48_000],
+    gen: (n) => ({ tree: { entry: "entry.schema.haus", files: { "entry.schema.haus": `import ./x (${rep(n, (i) => `T${i}`, ", ")})\ntype Root = Int\n`, "x.schema.haus": rep(n, (i) => `type T${i} = Int\n`) } } }),
+  },
+
   // ── function
+  {
+    construct: "function", shape: "dead", op: "rule-load", about: "a sum of n terms for a parameter that isn't used", sizes: [2000, 64_000, 200_000],
+    gen: (n) => ({ schema: `fn f(x) = 1\n${stringRule(`f(len(s)${" + 1".repeat(n)}) == 1`)}` }),
+  },
+  {
+    construct: "function", shape: "dead", op: "rule-load", variant: "calls", about: "n distinct calls there, of a function whose name has 16·n characters", sizes: [500, 16_000, 24_000],
+    gen: (n) => ({ schema: `fn g${"g".repeat(16 * n)}(x) = x\nfn h(x) = g${"g".repeat(16 * n)}(x)\nfn f(x) = 1\n${stringRule(`f(${rep(n, (i) => `h(${i})`, " + ")}) == 1`)}` }),
+  },
+  {
+    construct: "function", shape: "dead", op: "rule-load", variant: "definition", about: "a function of n terms that nothing calls", sizes: [2000, 64_000, 200_000], expect: ["rule-invalid"],
+    gen: (n) => ({ schema: `fn f(x) = x${" + 1".repeat(n)}\ntype Root = Int\n` }),
+  },
   {
     construct: "function", shape: "chain", op: "rule-load", about: "f_i(x) = f_(i-1)(x) + 1", sizes: [125, 8000, 32_000], refusable: true,
     gen: (n) => ({ schema: `fn f0(x) = x\n${steps(n, (i, b) => `fn f${i}(x) = f${b}(x) + 1\n`)}${stringRule(`f${n}(len(s)) >= 0`)}` }),
@@ -390,7 +448,36 @@ export const CELLS: readonly Cell[] = [
     gen: (n) => ({ schema: `pattern p = """"\ntype R = ${nested(n, "(", ")", "Int")}\n` }),
   },
 
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", about: "a literal of n characters, repeated no times", sizes: [64, 4096, 1_000_000], refusable: true, cost: (n) => n * n,
+    gen: (n) => ({ schema: stringRule(`s is ("${"b".repeat(n)}")*0 "a"`) }),
+  },
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", variant: "count", about: "a count of n in a part repeated no times", sizes: [256, 4096, 1 << 28], factor: 4, refusable: true, cost: (n) => n * n,
+    gen: (n) => ({ schema: stringRule(`s is ("a"*0..${n})*0 "a"`) }),
+  },
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", variant: "uses", about: "n parts of 1020 characters, each repeated no times", sizes: [125, 4000, 64_000], expect: ["schema-too-large"],
+    gen: (n) => ({ schema: `pattern big = ${counted(1020)}\n${stringRule(`s is "a" ${rep(n, () => "big*0", " ")}`)}` }),
+  },
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", variant: "alternative", about: "an alternative of two literals of n characters, repeated no times", sizes: [64, 1024, 1024], refusable: true, cost: (n) => n * n,
+    gen: (n) => ({ schema: stringRule(`s is ("${"b".repeat(n)}" | "${"c".repeat(n)}")*0 "a"`) }),
+  },
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", variant: "definitions", about: "n named patterns that nothing uses", sizes: [500, 16_000, 32_000],
+    gen: (n) => ({ schema: `${rep(n, (i) => `pattern p${i} = "a"\n`)}type Root = Int\n` }),
+  },
+  {
+    construct: "pattern", shape: "dead", op: "rule-load", variant: "integers", about: "120 integer captures around each other and n digits: too many of them, found once", sizes: [2000, 64_000, 200_000], refusable: true,
+    gen: (n) => ({ schema: stringRule(`s is ${rep(120, (i) => `{c${i}: `)}${rep(n, () => '"1"', " ")}${" in 0..9}".repeat(120)}`) }),
+  },
+
   // ── chars
+  {
+    construct: "chars", shape: "dead", op: "rule-load", about: "a set of n characters that nothing uses", sizes: [500, 16_000, 20_000],
+    gen: (n) => ({ schema: `chars c = ${rep(n, (i) => `"${run(i)}"`, " | ")}\ntype Root = Int\n` }),
+  },
   {
     construct: "chars", shape: "chain", op: "rule-load", about: "c_i = c_(i-1) and one character more", sizes: [125, 4000, 4000], refusable: true,
     gen: (n) => ({ schema: `chars c0 = "a"\n${steps(n, (i, b) => `chars c${i} = c${b} | "${run(i)}"\n`)}${stringRule(`s is c${n}*`)}` }),
@@ -494,6 +581,11 @@ export const CELLS: readonly Cell[] = [
   { construct: "is", shape: "fan", op: "rule-load", variant: "lengths", about: "n conditions on one string and n on its length, which each `is` looks at first", sizes: [16, 4096, 16_384], refusable: true, gen: (n) => ({ schema: stringRule(rep(n, (i) => `s is "a"*, len(s) <= ${i + 9}`, ", ")) }) },
   { construct: "is", shape: "fan", op: "check", variant: "lengths", about: "4096 short strings under n such conditions and n on the length", sizes: [16, 256, 256], refusable: true, cost: (n) => n, gen: (n) => ({ schema: `${stringRule(rep(n, (i) => `s is "a"*, len(s) <= ${i + 9}`, ", "))}type Root = Array T\n`, data: array(4096, () => 'T("a")') }) },
 
+  {
+    construct: "is", shape: "dead", op: "rule-load", about: "a literal of n characters beside one of a character", sizes: [64, 2048, 2048], refusable: true, cost: (n) => n * n,
+    gen: (n) => ({ schema: stringRule(`s is "${"b".repeat(n)}" | "a"`) }),
+  },
+
   // ── clause
   { construct: "clause", shape: "fan", op: "rule-load", about: "n types with a rule each", sizes: [125, 8000, 8000], gen: (n) => ({ schema: rep(n, (i) => intRule("a >= 0", `T${i}`)) }) },
   {
@@ -569,6 +661,11 @@ export const LEFT_OUT: readonly LeftOut[] = [
   { construct: ["is"], shape: ["chain", "diamond"], why: "a condition matches a bound string, never the capture of another condition" },
   { construct: ["is"], shape: ["deep"], why: "only its pattern nests: pattern/deep" },
   { construct: ["clause"], shape: ["chain", "diamond"], why: "a clause refers to no other" },
+  { shape: ["dead"], op: ["decode", "check", "all-errors", "json", "format", "hash", "plain", "declarations"], why: "what has no effect is gone once the schema is loaded" },
+  { construct: ["alias", "field"], shape: ["dead"], why: "a type that nothing uses is read as any other: alias/fan, field/fan" },
+  { construct: ["attribute"], shape: ["dead"], why: "an attribute never has an effect on what loads: attribute/wide" },
+  { construct: ["binder"], shape: ["dead"], why: "names that nothing reads: binder/wide/rule-load/conditions" },
+  { construct: ["clause"], shape: ["dead"], why: "a condition always has an effect; what doesn't is an argument (function/dead)" },
   // The rest: another cell does the same work.
   { construct: ["spread", "import"], op: ["decode", "json", "all-errors"], why: "gone once the schema is loaded: field" },
   { construct: ["alias", "generic", "field"], shape: ["fan", "diamond"], op: ["decode", "json", "all-errors"], why: "one value takes one path: chain, or its data would be 2^n long" },

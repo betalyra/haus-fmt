@@ -20,14 +20,18 @@ const Parser = @import("parser.zig").Parser;
 const rulelang = @import("rulelang.zig");
 const official = @import("official.zig");
 const compile = @import("compile.zig");
+const Steps = @import("steps.zig").Steps;
 const names_mod = @import("names.zig");
 pub const Name = names_mod.Name;
 const Names = names_mod.Names;
 
 /// Type expressions nest at most this deep (spec §14): each parenthesized
-/// type, record and variant is a level. `Secret`s directly around each
-/// other nest no deeper either.
+/// type, record and variant is a level.
 pub const max_type_depth = 128;
+
+/// `Secret`s directly around each other, through names too, nest at most
+/// this deep (spec §14).
+pub const max_secrets = 4;
 
 /// The prelude's types (spec §13, prelude.schema.haus).
 pub const Builtin = enum(u8) {
@@ -413,6 +417,9 @@ pub const Place = struct {
 pub const RecordExpr = struct {
     closed: bool,
     members: []Member,
+    /// How many of them bring a member or more: these stand first, and the
+    /// spreads of types without members after them.
+    filled: usize = 0,
     place: Place = .{},
     shape: RecordShape,
 };
@@ -432,6 +439,8 @@ pub const CaseDecl = struct {
 pub const VariantExpr = struct {
     closed: bool,
     alts: []Alt,
+    /// As for a record.
+    filled: usize = 0,
     place: Place = .{},
     shape: VariantShape,
 };
@@ -605,6 +614,7 @@ pub const Build = struct {
     arena_state: std.heap.ArenaAllocator,
     names: Names,
     cost: Cost = .{},
+    steps: Steps = .{},
     compiler: ?compile.Compiler = null,
     /// The standard modules imported (`official.std_modules`, in that order).
     std_loaded: [official.std_modules.len]?*Schema = @splat(null),
@@ -680,6 +690,7 @@ pub const Build = struct {
     /// Checks and compiles the files read, each after those it imports.
     pub fn load(b: *Build, files: []const *Schema) Error!void {
         try b.names.rankAll();
+        for (b.readers.items) |r| b.steps.allow(r.p.text.len);
         // The standard modules, which cost nothing (spec §14).
         for (b.std_loaded) |m| if (m) |s| b.loadFile(s) catch |e| return shipped(e);
         b.cost = .{};
@@ -691,10 +702,10 @@ pub const Build = struct {
         // reach (spec/rules.md §8.1), the types without a value.
         for (files) |s| {
             b.current = s;
-            try rulelang.check.nestedSteps(b.gpa, s);
+            try rulelang.check.nestedSteps(b, s);
         }
-        try b.compiler.?.uninhabited();
-        try b.compiler.?.secrets();
+        try b.compiler.?.uninhabited(b);
+        try b.compiler.?.secrets(b);
         var room: usize = Warnings.max;
         for (files) |s| {
             const w = &s.reader.warnings;
@@ -723,11 +734,23 @@ pub const Build = struct {
     /// cost, before the work they stand for; false when it is now above
     /// the budget.
     pub fn charge(b: *Build, entries: u64, pairs: u64) bool {
+        const before = b.cost.total();
         b.cost.entries +|= entries;
         b.cost.pairs +|= pairs;
+        b.steps.allow(b.cost.total() - before);
         return b.cost.total() <= Cost.max;
     }
+
+    /// Counts `n` steps of loading what is at `at` in the file `s`, before
+    /// they are taken (steps.zig).
+    pub fn step(b: *Build, s: *Schema, at: usize, n: usize) Error!void {
+        b.steps.take(n) catch return tooManySteps(s, at);
+    }
 };
+
+pub fn tooManySteps(s: *Schema, at: usize) Error {
+    return s.fail(.@"step-budget", at, "loading takes more steps than any schema needs (spec §14): a mistake in this binding, please report it", .{});
+}
 
 fn noPlace(diagnostic: ?*Diagnostic, code: Code, comptime text: []const u8) Error {
     if (diagnostic) |d| {

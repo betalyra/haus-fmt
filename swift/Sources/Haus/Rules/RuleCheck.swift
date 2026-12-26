@@ -97,7 +97,7 @@ final class RuleChecker {
     private let unit: Int
     /// The definitions that the batch format leaves out (Appendix A).
     private let leave: SchemaGraph.Unresolved
-    private(set) var cost: LoadCost
+    let cost: LoadCost
 
     // What the file defines so far.
     private var names = Set<String>()
@@ -144,6 +144,11 @@ final class RuleChecker {
     /// Pays for a part of the rules, before it is made.
     func pay(_ entries: Int, pairs: Int = 0, at pos: Int) throws(SchemaFailure) {
         guard cost.pay(entries, pairs: pairs) else { throw SchemaFailure(pos, .schemaTooLarge, tooCostly) }
+    }
+
+    /// Counts turns of the loops that check and compile.
+    func step(_ turns: Int, at pos: Int) throws(SchemaFailure) {
+        guard cost.step(turns) else { throw SchemaFailure(pos, .stepBudget, tooManySteps) }
     }
 
     /// Notes an integer that may not fit 64 bits (§6.5), an error of a later step.
@@ -217,6 +222,7 @@ final class RuleChecker {
             try pay(held.count, at: d.pos)
             ranges += held
         }
+        try step(ranges.count * (Int.bitWidth - ranges.count.leadingZeroBitCount), at: d.pos)  // they are sorted
         charSetOf[d.name] = Int32(charSets.count)
         charSets.append(CharSet(ranges))
     }
@@ -376,7 +382,7 @@ final class RuleChecker {
         // 4. Intervals.
         if let laterFailure { throw laterFailure }
         // 5. Ambiguity.
-        let expansion = expand(d.body, captures)
+        let expansion = try expand(d.body, captures)
         let (_, width) = try automaton(expansion, file.rules.patterns[Int(d.body)].pos)
         costs.patterns.append((d.name, PatternUse(nodes: nodes, positions: positions, runs: runs, width: width)))
         patternOf[d.name] = Int32(patterns.count)
@@ -409,6 +415,7 @@ final class RuleChecker {
         // 6. Examples: they are not run.
         let type = SchemaType(loader.template(.init(unit: unit, def: d)), of: loader.types)
         for e in rule.examples {
+            try step(1, at: e.pos)  // decoding it has a meter of its own
             do throws(HausError) {
                 _ = try type.run(e.value, limits: Limits(), encoding: false, path: [], rules: false)
             } catch {
@@ -468,6 +475,7 @@ final class RuleChecker {
         var next = [(binder, of, 0)]
         while let (b, of, nest) = next.popLast() {
             let args = arguments(of)
+            try step(1 + args.count, at: b.pos)
             let subs = b.subs ?? []
             guard subs.count == args.count else {
                 throw invalid(
@@ -607,6 +615,7 @@ final class RuleChecker {
             c.parts.append(ConditionPart(made: from..<b.values.count, result: v))
             results.append(v)
         }
+        try step(3 * b.values.count, at: c.source.pos)  // here, for the steps, and for the slots
         b.need(results)
         for v in b.values {
             if case .operation = v.source, v.isUsed { c.operations = satAdd(c.operations, b.count(v)) }
@@ -625,7 +634,7 @@ final class RuleChecker {
         try workOutRanges(&c.conditions[i].captures)
         b.values[Int(c.values[Int(x.subject)])].isUsed = true
         var part = ConditionPart()
-        part.expansion = expand(x.pattern, c.conditions[i].captures)
+        part.expansion = try expand(x.pattern, c.conditions[i].captures)
         let tags = part.expansion.tags
         part.captured = Array(repeating: -1, count: tags.count)
         part.uses = Array(repeating: [], count: tags.count)

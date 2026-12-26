@@ -165,6 +165,95 @@ struct LoadCostTests {
         #expect(Self.code(aliases + spreads) == nil)
     }
 
+    /// What is written and has no effect takes no more than its text and its
+    /// cost (§14, "The work of loading"): each of these would take minutes if
+    /// one part were gone through for each of the other.
+    static let dead: [(String, HausError.Code?, String)] = {
+        let n = 16_000
+        func each(_ n: Int, _ separator: String = "", _ part: (Int) -> String) -> String {
+            (0..<n).map(part).joined(separator: separator)
+        }
+        let instances = each(n) { "type A\($0) = G B\($0)\ntype B\($0) = Int\n" }
+        let long = String(repeating: "g", count: 200_000)
+        return [
+            ("spreads of no field", nil, "type E = {}\ntype G a = { \(each(n) { _ in "...E, " })x: a }\n" + instances),
+            ("spreads of no case", nil, "type E = < >\ntype G a = < \(each(n) { _ in "...E | " })X a >\n" + instances),
+            (
+                "parameters", nil,
+                "type G \(each(n, " ") { "p\($0)" }) = < \(each(n, " | ") { "C\($0) p\($0)" }) >"
+            ),
+            ("a long name", nil, "type G\(long) a = Int\ntype G a = { x: G\(long) a }\n" + instances),
+            (
+                "calls that aren't needed", nil,
+                "fn \(long)(x) = x\nfn h(x) = \(long)(x)\nfn f(x) = 1\n"
+                    + rule("f(\(each(n, " + ") { "h(\($0))" })) == 1, s == \"a\"")
+            ),
+            ("a count in *0", .schemaTooLarge, rule(#"s is ("a"*0..99999999999)*0 "a""#)),
+            (
+                "many *0", .schemaTooLarge,
+                #"pattern big = "a"*255 "a"*255 "a"*255 "a"*255"# + "\n" + rule("s is \(each(n) { _ in "big*0 " })")
+            ),
+        ]
+    }()
+
+    @Test(.timeLimit(.minutes(1)), arguments: dead.indices)
+    func whatHasNoEffectIsCheap(_ i: Int) {
+        let (name, code, text) = Self.dead[i]
+        #expect(Self.code(text) == code, "\(name)")
+    }
+
+    @Test func whatIsRepeatedNoTimesReadsNothing() throws {
+        let t = try HausSchema(parsing: Self.rule(#"s is ("b"*0..200)*0 "a""#)).type("T")
+        #expect(throws: Never.self) { try t.decode(parse(#"T("a")"#)) }
+        for text in ["", "b", "ba"] { thrown(HausError.self) { try t.decode(parse("T(\"\(text)\")")) } }
+    }
+
+    // ── the meter ───────────────────────────────────────────────
+
+    /// Loads a schema with so many steps allowed, whatever it is.
+    static func load(_ text: String, allowing steps: Int?) throws {
+        let loader = SchemaLoader(
+            options: HausSchema.Options(), sources: HausSources(text: text),
+            registry: try PackageRegistry(given: [], files: SchemaFiles(root: "/")))
+        loader.allowedSteps = steps
+        try loader.run(Array(text.utf8), path: nil)
+    }
+
+    static let metered: [(String, String)] = {
+        func each(_ n: Int, _ separator: String = " ", _ part: (Int) -> String) -> String {
+            (0..<n).map(part).joined(separator: separator)
+        }
+        let no = "fn no(x) = 1\nfn f(x) = x + 1\n"
+        return [
+            ("names", "type A = { \(each(300, ", ") { "f\($0): Int" }) }"),
+            ("spreads", "type E = {}\ntype A = { \(each(500) { _ in "...E," }) }"),
+            ("instances", "type G a = { x: a, y: a }\n" + each(100) { "type A\($0) = G B\($0) type B\($0) = Int" }),
+            ("terms", no + rule("no(f(len(s))\(each(300) { _ in "+ 1" })) == 1, s == \"a\"")),
+            ("calls", no + rule("no(\(each(150, " + ") { "f(\($0))" })) == 1, s == \"a\"")),
+            (
+                "character sets",
+                "chars c = \(each(300, " | ") { "\"\(Unicode.Scalar(0x4E00 + 2 * UInt32($0))!)\"" })\ntype T = Int"
+            ),
+            ("named patterns", "pattern p = \"a\"\n" + rule("s is p \(each(800) { _ in "\"\"" })")),
+            ("positions", rule(#"s is "a" "b"*0..400"#)),
+            ("ambiguity", rule(#"s is lower* "a" lower*30"#)),
+            ("examples", rule("s == \"a\"") + each(1100) { _ in " ok T(\"a\")" }),
+        ]
+    }()
+
+    /// A small schema loads with few steps, and one with much of each part doesn't.
+    @Test(arguments: metered.indices)
+    func theMeterCounts(_ i: Int) throws {
+        let (name, text) = Self.metered[i]
+        try Self.load(text, allowing: nil)
+        try Self.load(
+            "type E = {}\ntype G a = { ...E, x: a }\ntype A = G Int\n" + Self.rule("s is lower*0..3, len(s) > 0"),
+            allowing: 1000)
+        let error = thrown(HausError.self) { try Self.load(text, allowing: 1000) }
+        #expect(error?.code == .stepBudget, "\(name)")
+        #expect(error?.message.contains("a mistake in the binding, please report it") == true)
+    }
+
     // ── matching ────────────────────────────────────────────────
 
     /// What a match remembers of its live paths is bounded, however long the
@@ -210,10 +299,10 @@ struct LoadCostTests {
         let loader = SchemaLoader(
             options: HausSchema.Options(), sources: HausSources(text: text),
             registry: try PackageRegistry(given: [], files: SchemaFiles(root: "/")))
-        let checker = RuleChecker(file, unit: 0, loader, LoadCost(), leaving: .init())
+        let checker = RuleChecker(file, unit: 0, loader, LoadCost(bytes: text.utf8.count), leaving: .init())
         var taken = Set<String>()
         let (sum, captures) = try checker.sum(root, taken: &taken)
-        let expansion = checker.expand(root, captures)
+        let expansion = try checker.expand(root, captures)
         let (automaton, _) = try checker.automaton(expansion, 0)
         let every = expansion.tags.indices.reduce(TagSet()) { $0 | TagSet($1) }
         let wanted = TagEvents(open: every, closed: every)

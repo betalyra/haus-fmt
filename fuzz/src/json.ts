@@ -31,6 +31,7 @@ import {
 } from "./json-runners.ts"
 import { shrinkCase } from "./schema.ts"
 import { Generator, type Env, type Type } from "./schema-gen.ts"
+import { noStepBudget } from "./step-budget.ts"
 import { schemaTexts, unfuzzed, type Outcome } from "./schema-runners.ts"
 
 const root = new URL("../..", import.meta.url).pathname
@@ -104,7 +105,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   /** Every runner's outcome for each case: written JSON is compared as data. */
   const runAll = (mode: Mode, cases: readonly JsonCase[]): Outcome[][] => {
     const file = join(out, "cases.txt")
-    const byRunner = runnersFor(mode).map((r) => r.run(mode, file, cases))
+    const byRunner = runnersFor(mode).map((r) => r.run(mode, file, cases).map(noStepBudget))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
 

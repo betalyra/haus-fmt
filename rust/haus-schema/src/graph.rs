@@ -9,6 +9,7 @@
 //! 128 levels deep, and only that is read by recursion: references between
 //! definitions are followed with lists, each once (§14, "The work of loading").
 
+use crate::cost::{Budget, Over};
 use crate::resolve::Fail;
 use crate::syntax::{self, Ty, deprecation, unknown_type};
 use crate::types::{Builtin, Deprecation, Names};
@@ -211,6 +212,9 @@ pub(crate) struct End {
 pub(crate) struct Shape {
     /// How many members.
     pub members: u64,
+    /// How many of the members written bring one or more: these stand first,
+    /// and the spreads of types without members after them.
+    pub filled: usize,
     /// The last one, as it is written: the only one, if there is one.
     pub last: Option<u32>,
     /// Its first field that schema-based JSON has another use for (spec §16.3).
@@ -223,7 +227,7 @@ impl Graph {
     /// The types of `sources`, with every rule of spec §14 that needs no
     /// instance checked, and the order in which types are built: each
     /// definition after those it spreads and the names it stands for.
-    pub(crate) fn new(sources: &[Source], leave: &Unresolved) -> R<(Graph, Vec<u32>)> {
+    pub(crate) fn new(sources: &[Source], leave: &Unresolved, budget: &Budget) -> R<(Graph, Vec<u32>)> {
         let mut g = Graph::default();
         let mut first = vec![];
         for (unit, s) in sources.iter().enumerate() {
@@ -240,13 +244,15 @@ impl Graph {
                 }
                 Reader { graph: &mut g, sources, first: &first, leave, def: d as u32, params: HashMap::new() }
                     .read(def)?;
+                let (nodes, params) = (g.defs[d].nodes.len(), def.params.len());
+                budget.step(1 + params + nodes).map_err(|over| g.over(d as u32, def.pos, over))?;
             }
         }
-        g.secrets = g.follow(true)?;
-        g.ends = g.follow(false)?;
-        g.growth()?;
-        let order = g.order()?;
-        g.sizes(&order)?;
+        g.secrets = g.follow(true, budget)?;
+        g.ends = g.follow(false, budget)?;
+        g.growth(budget)?;
+        let order = g.order(budget)?;
+        g.sizes(&order, budget)?;
         Ok((g, order))
     }
 
@@ -290,8 +296,23 @@ impl Graph {
         }
     }
 
+    /// Those that bring a member, or more.
+    pub(crate) fn filled(&self, node: u32) -> &[Member] {
+        &self.members(node)[..self.shapes[node as usize].filled]
+    }
+
     pub(crate) fn wrong(&self, def: u32, pos: usize, code: Code, reason: impl Into<String>) -> Wrong {
         Wrong { fail: Fail { unit: self.def(def).unit, pos, code, reason: reason.into() }, def: Some(def) }
+    }
+
+    /// The definition `def` costs too much, or loading it takes too long.
+    pub(crate) fn over(&self, def: u32, pos: usize, over: Over) -> Wrong {
+        self.wrong(def, pos, over.code(), over.reason())
+    }
+
+    /// Counts `n` steps of loading the definition `def`.
+    pub(crate) fn step(&self, def: u32, n: usize, budget: &Budget) -> R<()> {
+        budget.step(n).map_err(|over| self.over(def, self.def(def).pos, over))
     }
 
     /// The nodes right inside the node `n`, in order.
@@ -315,7 +336,7 @@ impl Graph {
     /// parameter, that of the argument given for it. A node that leads back
     /// to itself is recursion that consumes no input (§9.9): `type Q a = Q
     /// a`, used or not. Each node is looked at once, whatever chain it is in.
-    fn follow(&self, secrets: bool) -> R<Vec<End>> {
+    fn follow(&self, secrets: bool, budget: &Budget) -> R<Vec<End>> {
         #[derive(Clone, Copy, PartialEq)]
         enum State {
             New,
@@ -331,6 +352,7 @@ impl Graph {
                 stack.push(start);
             }
             while let Some(&n) = stack.last() {
+                self.step(self.node(n).def, 1, budget)?;
                 let done = |n: u32| state[n as usize] == State::Done;
                 let here = End { node: n, param: None, secrets: 0 };
                 // The node's end, or the node it needs first.
@@ -390,7 +412,7 @@ impl Graph {
     /// Drawn in linear time: an argument in which several parameters occur
     /// gets a vertex of its own that they lead to, and its edge stands for
     /// those of all of them. Paths between parameters, and so cycles, are the same.
-    fn growth(&self) -> R<()> {
+    fn growth(&self, budget: &Budget) -> R<()> {
         let mut first = Vec::with_capacity(self.defs.len());
         let mut owner = vec![];
         for (d, def) in self.defs.iter().enumerate() {
@@ -408,6 +430,7 @@ impl Graph {
         let mut expanding: Vec<(u32, u32, u32)> = vec![];
         for (d, def) in self.defs.iter().enumerate().filter(|(_, def)| !def.params.is_empty()) {
             for n in def.nodes.clone() {
+                self.step(d as u32, 1 + self.inside(n).count(), budget)?;
                 if let Kind::Param(p) = self.node(n).kind {
                     flow[n as usize] = Some((first[d] as u32) + p);
                     continue;
@@ -442,6 +465,7 @@ impl Graph {
                 flow[n as usize] = joined.or(one);
             }
         }
+        self.step(0, size(&edges), budget)?;
         let component = components(&edges);
         // The first as they are written: the outermost reference of a definition first.
         let on_cycle = expanding.iter().filter(|(from, to, _)| component[*from as usize] == component[*to as usize]);
@@ -482,7 +506,7 @@ impl Graph {
     /// The definitions, each after those it spreads and those its names
     /// stand for. One that spreads itself, at any depth and through any
     /// names, is `spread-cycle`.
-    fn order(&self) -> R<Vec<u32>> {
+    fn order(&self, budget: &Budget) -> R<Vec<u32>> {
         let needs = |def: &Def| {
             if def.nodes.is_empty() {
                 return vec![]; // left out
@@ -502,10 +526,11 @@ impl Graph {
             out
         };
         let edges: Vec<Vec<u32>> = self.defs.iter().map(needs).collect();
+        self.step(0, size(&edges), budget)?;
         let component = components(&edges);
-        let mut size = vec![0u32; self.defs.len()];
-        component.iter().for_each(|&c| size[c as usize] += 1);
-        let cyclic = |d: usize| size[component[d] as usize] > 1 || edges[d].contains(&(d as u32));
+        let mut together = vec![0u32; self.defs.len()];
+        component.iter().for_each(|&c| together[c as usize] += 1);
+        let cyclic = |d: usize| together[component[d] as usize] > 1 || edges[d].contains(&(d as u32));
         if let Some(d) = (0..self.defs.len()).find(|&d| cyclic(d)) {
             let def = &self.defs[d];
             let reason = format!("type {} spreads itself (directly or through another type)", quote(&def.name));
@@ -518,7 +543,7 @@ impl Graph {
     }
 
     /// The members of each record and variant after its spreads, counted, and the entries of each definition.
-    fn sizes(&mut self, order: &[u32]) -> R<()> {
+    fn sizes(&mut self, order: &[u32], budget: &Budget) -> R<()> {
         self.shapes = vec![Shape::default(); self.nodes.len()];
         for &d in order {
             let mut size = self.def(d).nodes.len() as u64;
@@ -528,8 +553,12 @@ impl Graph {
                     Kind::Variant { members, .. } => ("variant", members.clone()),
                     _ => continue,
                 };
+                self.step(d, 1 + members.len(), budget)?;
                 let mut shape = Shape::default();
+                let start = members.start;
                 for m in members {
+                    // Where it stands from now on, unless it brings none.
+                    let place = start + shape.filled as u32;
                     let reserved = match &self.members[m as usize] {
                         &Member::Spread { def, pos } => {
                             let spread = self.spread(def, want).ok_or_else(|| {
@@ -537,13 +566,16 @@ impl Graph {
                                 let reason = format!("{name} is not a {want}, so it can't be spread here");
                                 self.wrong(d, pos, Code::InvalidSpread, reason)
                             })?;
+                            if spread.members == 0 {
+                                continue;
+                            }
                             shape.members = shape.members.saturating_add(spread.members);
                             shape.last = spread.last.or(shape.last);
                             spread.reserved
                         }
                         member => {
                             shape.members = shape.members.saturating_add(1);
-                            shape.last = Some(m);
+                            shape.last = Some(place);
                             match member {
                                 Member::Field { key, .. } => ["_tag", "_args"].into_iter().find(|r| **key == **r),
                                 _ => None,
@@ -551,6 +583,8 @@ impl Graph {
                         }
                     };
                     shape.reserved = shape.reserved.or(reserved);
+                    self.members.swap(m as usize, place as usize);
+                    shape.filled += 1;
                 }
                 size = size.saturating_add(shape.members);
                 self.shapes[n as usize] = shape;
@@ -812,6 +846,11 @@ fn way(edges: &[Vec<u32>], component: &[u32], from: u32, to: u32) -> Vec<u32> {
     }
     way.reverse();
     way
+}
+
+/// How many vertices and edges a graph has, the edges of vertex `v` in `edges[v]`.
+pub(crate) fn size(edges: &[Vec<u32>]) -> usize {
+    edges.iter().map(|e| 1 + e.len()).sum()
 }
 
 /// The strongly connected components of a graph, the edges of vertex `v` in

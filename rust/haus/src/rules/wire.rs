@@ -5,7 +5,7 @@
 
 use super::{
     ArgKind, Automaton, Bind, CaseClause, Check, Class, Clause, CmpOp, Condition, Follow, Literals, Located, Matcher,
-    Nested, Op, Operand, Program, Tag, Test, TypeRule,
+    Nested, Op, Operand, Program, Sequences, Tag, Test, TypeRule,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -317,19 +317,44 @@ impl Wire for Literals {
     }
 }
 
+/// The sequences of tags that its edges cross are a list, each written out,
+/// which the edges name by its place; those at the ends stand where they are crossed.
 impl Wire for Automaton {
     fn put(&self, out: &mut Writer) {
+        let written = |sequence: u32| self.tags(sequence).collect::<Vec<Tag>>();
         self.classes.put(out);
         self.reads.put(out);
-        self.follows.put(out);
+        let (mut places, mut tags) = (HashMap::new(), vec![]);
+        self.follows.len().put(out);
+        for Follow { targets, crossing } in &self.follows {
+            targets.put(out);
+            crossing.len().put(out);
+            for &(target, sequence) in crossing {
+                let place = *places.entry(sequence).or_insert_with(|| {
+                    tags.push(sequence);
+                    tags.len() - 1
+                });
+                target.put(out);
+                place.put(out);
+            }
+        }
         self.follow.put(out);
-        self.tags.put(out);
-        self.finals.put(out);
+        tags.len().put(out);
+        tags.into_iter().for_each(|sequence| written(sequence).put(out));
+        self.finals.len().put(out);
+        self.finals.iter().for_each(|end| end.map(written).put(out));
         self.slots.put(out);
     }
     fn get(r: &mut Reader) -> Option<Automaton> {
-        let (classes, reads, follows, follow) = (Wire::get(r)?, Wire::get(r)?, Wire::get(r)?, Wire::get(r)?);
-        Automaton::new(classes, reads, follows, follow, Wire::get(r)?, Wire::get(r)?, Wire::get(r)?)
+        let (classes, reads, mut follows, follow) =
+            (Wire::get(r)?, Wire::get(r)?, Vec::<Follow>::get(r)?, Wire::get(r)?);
+        let mut sequences = Sequences::default();
+        let tags: Vec<u32> = Vec::<Vec<Tag>>::get(r)?.iter().map(|t| sequences.of(t)).collect();
+        for (_, place) in follows.iter_mut().flat_map(|f| &mut f.crossing) {
+            *place = *tags.get(*place as usize)?;
+        }
+        let finals = Vec::<Option<Vec<Tag>>>::get(r)?.iter().map(|end| end.as_ref().map(|t| sequences.of(t))).collect();
+        Automaton::new(classes, reads, follows, follow, &sequences, finals, Wire::get(r)?)
     }
 }
 

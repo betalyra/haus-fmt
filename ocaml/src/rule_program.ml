@@ -279,7 +279,8 @@ type kind_frame = { flat : flat; own : kind array; params : kind array; of_fn : 
 
 (* The kind of an expression. A function's body is looked at once, at its
    first call. *)
-let kind_of (f : flat) : kind =
+let kind_of cost (f : flat) : kind =
+  Load_cost.step cost f.size;
   let frame flat params of_fn = { flat; own = Array.make (Array.length flat.nodes) Integer; params; of_fn; next = 0 } in
   let rec run x waiting =
     if x.next = Array.length x.flat.nodes then begin
@@ -301,7 +302,9 @@ let kind_of (f : flat) : kind =
           match fn.kinds with
           | Some (fixed, _) when fixed <> kinds -> invalid n.pos (fn.fname ^ " is called with other kinds than at its first call")
           | Some (_, result) -> found result
-          | None -> run (frame fn.body (Array.of_list kinds) (Some fn)) (x :: waiting))
+          | None ->
+              Load_cost.step cost fn.body.size;
+              run (frame fn.body (Array.of_list kinds) (Some fn)) (x :: waiting))
       | _ -> found (kind_at x.flat x.own x.params n)
     end
   in
@@ -480,6 +483,7 @@ type call_frame = { code : flat; results : value array; given : value array; key
    places. Each distinct call is paid for before its body is compiled, and
    compiled once. An error in a body is placed at the call. *)
 let compile b (f : flat) (variables : int -> value) : value =
+  Load_cost.step b.cost f.size;
   match f.nodes with
   | [||] -> assert false
   | _ ->
@@ -523,6 +527,7 @@ let compile b (f : flat) (variables : int -> value) : value =
               | Some v -> gives v
               | None ->
                   if not b.paid then Load_cost.pay b.cost pos fn.body.size;
+                  Load_cost.step b.cost fn.body.size;
                   run (frame fn.body (Array.of_list given) key) (x :: waiting))
         end
       in

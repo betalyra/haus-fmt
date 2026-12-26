@@ -19,7 +19,7 @@ import (
 
 // maxSecrets is how many Secrets may stand directly around one another (spec
 // §14).
-const maxSecrets = 128
+const maxSecrets = 4
 
 // term is what a type in an argument is, by the numbers of its parts: two
 // that are equal are one type.
@@ -31,9 +31,7 @@ type term struct {
 }
 
 type maker struct {
-	g    *graph
-	cost *loadCost // what the schema costs
-	std  *loadCost // what the standard modules cost, which doesn't count
+	g *graph
 	// The instances: that of definition d is the d-th (for a generic one its
 	// template, of which only the errors matter); those of generic types come
 	// after.
@@ -62,15 +60,17 @@ type maker struct {
 // makeTypes makes the types of the schema g, whose definitions come in the
 // order given. Every definition pays for its entries before anything is
 // made, and every instance before it is.
-func makeTypes(g *graph, order []int32, cost *loadCost) ([]*instance, []int32, *fail) {
-	m := &maker{g: g, cost: cost, std: &loadCost{}, terms: map[term]*typ{}, ofGen: map[term]*instance{},
+func makeTypes(g *graph, order []int32) ([]*instance, []int32, *fail) {
+	m := &maker{g: g, terms: map[term]*typ{}, ofGen: map[term]*instance{},
 		builtins: map[kind]*typ{}, times: map[string]*typ{}, secrets: map[*typ]int32{}, seen: make([]int32, len(g.names.list))}
 	for d := range g.defs {
 		if f := m.pay(int32(d), int32(d), g.defs[d].src.pos); f != nil {
 			return nil, nil, f
 		}
 	}
-	m.facts()
+	if f := m.facts(); f != nil {
+		return nil, nil, f
+	}
 	for d := range g.defs {
 		var args []*typ
 		for _, p := range g.defs[d].src.params {
@@ -105,18 +105,15 @@ func makeTypes(g *graph, order []int32, cost *loadCost) ([]*instance, []int32, *
 
 // pay pays the entries of the definition d, used in the definition at.
 func (m *maker) pay(d, at int32, pos int) *fail {
-	x, c := &m.g.defs[d], m.cost
-	if x.standard {
-		c = m.std
-	}
-	if !c.pay(x.entries, 0) {
+	x := &m.g.defs[d]
+	if !m.g.budget.pay(x.standard, x.entries, 0) {
 		return m.g.fail(at, pos, haus.CodeSchemaTooLarge, "%s", tooCostly)
 	}
 	return nil
 }
 
 // facts finds what the instances need of the nodes.
-func (m *maker) facts() {
+func (m *maker) facts() *fail {
 	nodes := m.g.nodes
 	m.inArgument = make([]bool, len(nodes))
 	// From the whole to its parts, which come before it.
@@ -144,6 +141,9 @@ func (m *maker) facts() {
 			}
 		}
 		if m.inArgument[n] && (x.kind == nRecord || x.kind == nVariant) && m.g.generic(x.def) {
+			if f := m.g.step(x.def, n-int(first[n])); f != nil {
+				return f
+			}
 			var occurs []int32
 			for k := first[n]; k < int32(n); k++ {
 				if p := nodes[k].ref; nodes[k].kind == nParam && lastIn[p] != int32(n)+1 {
@@ -154,6 +154,7 @@ func (m *maker) facts() {
 			m.occurs[int32(n)] = occurs
 		}
 	}
+	return nil
 }
 
 // typ makes a type, with a number of its own.
@@ -216,6 +217,9 @@ func (m *maker) make(i int32) *fail {
 	g, d, inst := m.g, m.defOf[i], m.insts[i]
 	x := &g.defs[d]
 	template := int(i) < len(g.defs) && g.generic(d)
+	if f := g.step(d, 1+len(inst.args)); f != nil {
+		return f
+	}
 	base := x.first
 	types := make([]*typ, 0, x.last-x.first)
 	all := func(nodes []int32) []*typ {
@@ -227,6 +231,9 @@ func (m *maker) make(i int32) *fail {
 	}
 	for n := x.first; n < x.last; n++ {
 		node := &g.nodes[n]
+		if f := g.step(d, 1+len(node.args)+len(m.occurs[n])); f != nil {
+			return f
+		}
 		var t *typ
 		// In an argument, equal types are one.
 		shared := m.inArgument[n] && !template
@@ -282,7 +289,10 @@ func (m *maker) make(i int32) *fail {
 				t = m.terms[key]
 			}
 			if t == nil {
-				var f *fail
+				f := g.step(d, m.turns(n))
+				if f != nil {
+					return f
+				}
 				if t, f = m.shape(n, d, types, base); f != nil {
 					return f
 				}
@@ -334,6 +344,17 @@ func resultOf(args []*typ) *variantType {
 // made already: it comes before in the order.
 func (m *maker) spreadOf(d int32) *typ { return m.insts[d].resolved }
 
+// turns is how many members making the record or variant n goes through:
+// those written, those copied in, and the arguments of its cases.
+func (m *maker) turns(n int32) int {
+	written := m.g.filled(n)
+	turns := len(written) + int(m.g.shapes[n].members)
+	for i := range written {
+		turns += len(written[i].args)
+	}
+	return turns
+}
+
 // shape makes the record or variant at the node n, its spreads copied in;
 // types are those of the nodes from base on. A key or tag that is there
 // twice, also one copied in, is an error.
@@ -349,7 +370,7 @@ func (m *maker) shape(n, d int32, types []*typ, base int32) (*typ, *fail) {
 	count := g.shapes[n].members
 	if node.kind == nRecord {
 		fields := make([]fieldType, 0, count)
-		for _, x := range g.membersOf(node) {
+		for _, x := range g.filled(n) {
 			from := len(fields)
 			if x.kind == mSpread {
 				fields = append(fields, m.spreadOf(x.ref).rec.fields...)
@@ -367,7 +388,7 @@ func (m *maker) shape(n, d int32, types []*typ, base int32) (*typ, *fail) {
 		return m.typ(typ{kind: kRecord, rec: newRecord(node.closed, fields, g.names)}), nil
 	}
 	cases := make([]caseType, 0, count)
-	for _, x := range g.membersOf(node) {
+	for _, x := range g.filled(n) {
 		from := len(cases)
 		if x.kind == mSpread {
 			cases = append(cases, m.spreadOf(x.ref).vrt.cases...)
@@ -402,6 +423,9 @@ func (m *maker) lead(i int32) *fail {
 	var way []*instance
 	at := m.insts[i]
 	for at.resolved == nil {
+		if f := m.g.step(m.defOf[at.idx], 1); f != nil {
+			return f
+		}
 		if f := m.make(int32(at.idx)); f != nil {
 			return f
 		}
@@ -428,7 +452,7 @@ func (m *maker) lead(i int32) *fail {
 // A least fixed point: each type waits for as many others as it needs a value
 // of, and has one when the last of them does. A payload that spreads copied
 // is looked at once.
-func uninhabited(g *graph, insts []*instance, defOf []int32) []int32 {
+func uninhabited(g *graph, insts []*instance, defOf []int32) ([]int32, *fail) {
 	var (
 		vertex   = map[any]int32{} // of a *typ, or of the first argument of a payload (a **typ)
 		types    []*typ
@@ -472,6 +496,16 @@ func uninhabited(g *graph, insts []*instance, defOf []int32) []int32 {
 		pending = pending[:len(pending)-1]
 		t := types[v]
 		waits[v] = 0
+		turns := 1
+		switch t.kind {
+		case kRecord:
+			turns += len(t.rec.fields)
+		case kVariant:
+			turns += len(t.vrt.cases)
+		}
+		if f := g.step(0, turns); f != nil {
+			return nil, f
+		}
 		switch t.kind {
 		case kRef:
 			needs(v, t.inst.body)
@@ -529,6 +563,9 @@ func uninhabited(g *graph, insts []*instance, defOf []int32) []int32 {
 			have = append(have, v)
 		}
 	}
+	if f := g.step(0, edgesOf(leads)+edgesOf(waiting)); f != nil {
+		return nil, f
+	}
 	markPrivate(types, leads)
 	has := make([]bool, len(types))
 	for len(have) > 0 {
@@ -552,7 +589,7 @@ func uninhabited(g *graph, insts []*instance, defOf []int32) []int32 {
 		}
 	}
 	if len(empty) == 0 {
-		return nil
+		return nil, nil
 	}
 	component := components(leads)
 	size := make([]int32, len(types))
@@ -572,7 +609,7 @@ func uninhabited(g *graph, insts []*instance, defOf []int32) []int32 {
 			out = append(out, d)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // markPrivate marks the types with a Secret below them, going up from each

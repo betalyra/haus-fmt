@@ -68,6 +68,8 @@
  * And of the review of the cost-model round (2026-12):
  * - `quotes`: `"""` in a rule is `""` and the start of a string, no block string. A reader that takes it for one doesn't
  *   see what follows: types in up to 4000 parentheses, a comment with a character that no file may hold.
+ * - `dead`: what has no effect: parts repeated no times (`p*0` counts like `p*1`, §7.3), arguments that no result
+ *   needs, definitions that nothing uses, spreads of nothing. It must cost its text and what it counts, once.
  *
  * Files stay under about 400 KB (grid(200)'s sets, crossed sets and the
  * longest texts are the largest), as every runner reads every batch.
@@ -77,7 +79,7 @@ import type { GenFile, Rng } from "./rule-gen.ts"
 export const HOSTILE = [
   "fn-cond", "fn-range", "fn-named", "fn-tag", "fn-unused", "fn-kinds", "pat-1024", "pat-256", "nest-128", "deep-text", "op-chain", "examples-64", "many-defs",
   "budget-uses", "budget-nodes", "wide-sets", "ambig-grid", "empty-readings", "big-numbers", "messages", "deep-chains",
-  "new-limits", "decimal-ext", "quotes",
+  "new-limits", "decimal-ext", "quotes", "dead",
 ] as const
 export type Category = (typeof HOSTILE)[number]
 
@@ -1067,6 +1069,48 @@ function quotes(f: File): void {
   stringType(f, "T0", ["s is p0"], ["", "a", "aa", '"', "b"])
 }
 
+/** Something large that has no effect, beside a small rule that has. */
+function dead(f: File): void {
+  const { r } = f
+  const none = () => r.pick(["*0", "*0..0"])
+  const many = r.pick([1, 2, 100, 4000])
+  switch (r.int(7)) {
+    case 0: {
+      // One part of p positions: P × 2P for each time it is written, 2^24 for 2,888 of them.
+      const p = r.pick([50, 1000, 2000, 2800, 2900, 4000])
+      const part = r.pick([`"${"b".repeat(p)}"`, counted(p), `(${counted(p >> 1)} | ${counted(p - (p >> 1), "c")})`, `"b"*0..${p}`, `"b"*${p}..`, `"b"*0..99999999999`])
+      return stringType(f, "T0", [`s is ${repeat(p > 100 ? r.int(2) + 1 : many, () => `(${part})${none()}`, " ")} {x: "a"*}`], ["", "a", "aa", "b", "ab"])
+    }
+    case 1: {
+      // The same through a named pattern, whose definition counts too.
+      f.defs.push(`pattern p0 = ${counted(r.pick([100, 1000, 2000]))}`)
+      return stringType(f, "T0", [`s is {x: "a"} ${repeat(many, () => `p0${none()}`, " ")}`], ["a", "b", ""])
+    }
+    case 2: {
+      f.defs.push("fn u(a) = 7", "fn g(a) = a")
+      const arg = r.pick([`len(s)${" + 1".repeat(10 * many)}`, repeat(many, (i) => `g(${i})`, " + "), `u(${"(".repeat(100)}len(s)${")".repeat(100)}) + g(1)`])
+      return stringType(f, "T0", [`u(${arg}) == 7`, 's != "b"'], ["a", "b", ""])
+    }
+    case 3:
+      f.defs.push(repeat(many, (i) => `pattern p${i} = "${cjk(i)}"${r.pick(["", "*", none()])}`, "\n"))
+      return stringType(f, "T0", ['s is "a"*'], ["a", "b", ""])
+    case 4:
+      f.defs.push(`chars c0 = ${repeat(many, (i) => `"${cjk(2 * i)}"`, " | ")}`, repeat(r.pick([1, 100]), (i) => `chars c${i + 1} = c${i} | "a"`, "\n"))
+      return stringType(f, "T0", ['s is "a"*'], ["a", "b", ""])
+    case 5:
+      // The error of a function that nothing calls, after everything else.
+      f.defs.push(`fn u(a) = a${" + 1".repeat(10 * many)}`, ...(r.chance(0.5) ? [`fn v(a) = u(a)`] : []))
+      return stringType(f, "T0", ["len(s) > 0"], ["a"])
+    default: {
+      const [empty, open, spread, close] = r.pick([["{}", "{ ", "...E, ", "x: a }"], ["< >", "< ", "...E | ", "X a >"]] as const)
+      f.defs.push(`type E = ${empty}`, `type G a = ${open}${spread.repeat(many)}${close}`, repeat(r.pick([1, 4000]), (i) => `type A${i} = G B${i}\ntype B${i} = Int`, "\n"))
+      return stringType(f, "T0", ["len(s) > 0"], ["a", ""])
+    }
+  }
+}
+/** `"b"*n`, counted in parts of at most 255. */
+const counted = (n: number, c = "b") => repeat(Math.ceil(n / 255), (i) => `"${c}"*${Math.min(255, n - 255 * i)}`, " ")
+
 // ── files ────────────────────────────────────────────────────
 
 const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
@@ -1094,6 +1138,7 @@ const GENERATORS: Readonly<Record<Category, (f: File) => void>> = {
   "new-limits": newLimits,
   "decimal-ext": decimalExt,
   quotes,
+  dead,
 }
 
 /** One worst-case file of a category. */

@@ -164,6 +164,7 @@ type config struct {
 	packages          []Package
 	codecs            []Codec
 	withoutAttributes bool
+	steps             int64 // to load, for each byte and each unit of the cost
 }
 
 // WithPackage gives the compile a package, or several; it may be given more
@@ -233,7 +234,7 @@ func Load(file string, opts ...Option) (*Schema, error) {
 }
 
 func compile(text, entry, root string, files *fileCache, opts []Option) (*Schema, error) {
-	cfg := &config{}
+	cfg := &config{steps: stepsToLoad}
 	for _, opt := range opts {
 		opt(cfg)
 	}

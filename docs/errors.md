@@ -721,7 +721,7 @@ type Nest a = < Leaf a | Deeper (Nest (Array a)) >
 
 ## type-too-deep
 
-*Schema files.* Type expressions are nested more than 128 levels deep as they are written, or more than 128 `Secret`s stand directly inside each other, through names too (§14).
+*Schema files.* Type expressions are nested more than 128 levels deep as they are written, or more than 4 `Secret`s stand directly inside each other, through names too (§14).
 
 **Reported at:** The bracket that opens the first level too deep; for `Secret`s, the definition. *(Informative, §8.)*
 
@@ -1242,9 +1242,9 @@ For example: const v = Value.array([]); v.items.push(v); stringify(v).
 
 ## step-budget
 
-*Decoding and encoding.* Decoding or encoding took more steps than any schema that loads can need for the input, 225 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself.
+*Decoding and encoding.* Decoding or encoding took more steps than any schema that loads can need for the input, 101 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Or loading a schema took more steps than its text and its load cost allow (§14): a mistake in the binding.
 
-**Reported at:** `$`: the whole decode or encode.
+**Reported at:** `$`: the whole decode or encode; for a schema, where loading stopped.
 
 For example: a hand-written schema that decodes each value many times.
 

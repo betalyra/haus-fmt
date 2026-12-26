@@ -918,6 +918,12 @@ it holds, merged.
 
 Examples, functions, `by` and messages add nothing: they cost their text.
 
+<!-- rule: rules.cost.written-once -->
+Everything written in a condition or a pattern counts at least once, also
+where it has no effect (an argument that isn't needed, the `p` of `p*0`,
+§7.3), so that nothing can be built that wasn't counted; only parentheses and
+the reference to a named pattern add nothing of their own.
+
 ### 7.3 The cost of a pattern
 
 <!-- rule: rules.cost.uses -->
@@ -932,7 +938,8 @@ not cache automata.
 A use adds two things to the load cost (core §14): `N` entries, at 32 each,
 and `P × (P + R)` as it is. `N`, `P` and `R` are counted on the
 pattern's expansion, with named patterns inlined, but computed without
-expanding anything:
+expanding anything; only `p*0` (also written `p*0..0`), which expands to the
+empty text (§5.5), counts like `p*1`:
 
 - `N` is its **nodes**:
 
@@ -944,22 +951,25 @@ expanding anything:
   | `p?`, `p*`, a capture `{x: p}` (also with a range) | 1 plus `p` |
   | `( p )` | `p` |
   | a reference to a named pattern | its body; the reference itself counts nothing |
-  | `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options, one node each, as counted here whatever the nesting of §5.5 |
-  | `p*n` | as `p*n..n`: 1 + n × `p` (`p*0` counts 1) |
+  | `p*n..m` | 1 + m × `p` + (m − n): one sequence of `m` copies, the last `m − n` in options, one node each, as counted here whatever the nesting of §5.5; `p*0..0` is `p*0` |
+  | `p*n` | as `p*n..n`: 1 + n × `p`; `p*0` counts like `p*1`: 1 + `p` |
   | `p*n..` | 1 + n × `p` + 1 + `p`: one sequence of `n` copies, and a star of one more |
 
 - `P` is its **positions** (§5.5): a literal has one for each code point
   (`""` none), a character set or range one, a reference its body's, `p*n..m`
-  and `p*n` m × `p`'s, and `p*n..` (n + 1) × `p`'s.
+  and `p*n` m × `p`'s, `p*0` those of `p` once, and `p*n..` (n + 1) × `p`'s.
 - `R` is the sum, over those positions, of the runs of each position's set: 1
   for a character of a literal and for a range `"a".."f"`; for a character
   set the maximal runs of consecutive code points it holds, its items merged
   (`chars hex = digit | "a".."f" | "A".."F"` counts 3,
   `chars c = "a" | "b" | "c".."e"` counts 1); 1 for `digit`, `upper` and
-  `lower`, 2 for `alpha` and 3 for `alnum`. `p*n` has n times the `R` of `p`.
+  `lower`, 2 for `alpha` and 3 for `alnum`. `p*n` has n times the `R` of `p`, and `p*0` that of `p` once.
 
 So `"a" "b"` has 5 nodes, `p*0..2` (`(p (p)?)?`) has 3 + 2 × `p`, and
 `(""*255)*255` has 1 + 255 × 256 = 65,281. A capture's range is no node.
+`("a"*0..200)*0 "x"` counts 605 nodes, 201 positions and 201 runs. It matches
+only `x`, and its automaton has one position: what `p*0` counts is for the
+cost alone, and changes neither what a pattern matches nor its width (§7.5).
 
 A pattern of 1024 literal characters (`"a"*255 "b"*255 "c"*255 "d"*255
 "e"*4`) has 2054 nodes and costs 32 × 2054 + 1024 × 2048 = 2,162,880. A schema
@@ -1489,8 +1499,8 @@ checks every rule, a standard module's included, with its rule engine: no
 code of its own for particular types.
 
 <!-- rule: rules.load.pattern-work -->
-**Loading.** Loading a use (§7.3) of `N` nodes and `P` positions, whose sets have `R`
-runs, MUST take `O(N + P² + P × R)` operations on rows of `P + 1` bits, one
+**Loading.** Loading a use that counts `N` nodes, `P` positions and `R` runs
+(§7.3) MUST take `O(N + P² + P × R)` operations on rows of `P + 1` bits, one
 bit for each state of its automaton (the start and the positions). An
 operation is an and, or, and-not, copy or emptiness test of rows, or setting
 or reading one bit; a row is ⌈(P + 1) / w⌉ machine words of `w` bits. That
@@ -1759,7 +1769,8 @@ these lines, sorted by their bytes, the fields separated by one space:
   A type with a tag clause has one more line, with `-` for `CASE` and `PATH`
   and the steps for a character of the tag.
 - `use ID K N P R WIDTH`, for each use of a pattern (§7.3): `K` is the place
-  of the `is` or the tag clause among those of the type, from 0. For a named
+  of the `is` or the tag clause among those of the type, from 0. `N`, `P` and
+  `R` are what the use counts, `WIDTH` is that of its automaton (§7.5). For a named
   pattern `ID` is `FILE#name`, with the file's part of its types' ids, and
   `K` is 0.
 

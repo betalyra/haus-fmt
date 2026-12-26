@@ -95,7 +95,7 @@ in a comment how they are built.
 | `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
 | `limits-operations.batch` | 63 | 38 / 25 | 97 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
 | `limits-steps.batch` | 44 | 26 / 18 | 41 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
-| `limits-load-cost.batch` | 35 | 17 / 18 | 28 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
+| `limits-load-cost.batch` | 41 | 19 / 22 | 33 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; `p*0`, which counts like `p*1`; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
 | `no-limit.batch` | 26 | 22 / 4 | 20 | what has no limit of its own (§7.1): positions, counts, nodes, captures, examples, runs, parameters |
 | `limits-nesting.batch` | 43 | 23 / 20 | 26 | 128 levels as written (§7.6): what a level is, references, which are none |
 | `limits-positions.batch` | 22 | 22 / 0 | 20 | 257 and 1025 positions, with and without captures (§7.3): they load |
@@ -117,7 +117,7 @@ in a comment how they are built.
 | `values.batch` | 21 | 21 / 0 | 211 | whole values (`=` lines, Appendix A "Whole values"): nested binders, a recursive type, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
-| **Total** | **847** | **396 / 451** | **1594** (496 `=`) | |
+| **Total** | **853** | **398 / 455** | **1599** (496 `=`) | |
 
 ## Where the expected output comes from
 

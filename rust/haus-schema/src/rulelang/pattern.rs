@@ -15,8 +15,23 @@
 //! Every part is a loop over a list: a pattern can stand for one nested as
 //! deep as the load cost allows, through any number of named patterns.
 
-use haus::rules::{Alphabet, Automaton, Class, Follow, Tag};
+use crate::cost::{Budget, Over};
+use haus::rules::{Alphabet, Automaton, Class, Follow, Sequences, Tag};
 use std::collections::{HashMap, VecDeque};
+
+/// Why a pattern has no automaton.
+#[derive(Debug)]
+pub enum Refused {
+    /// It is ambiguous: a text with two readings.
+    Ambiguous(String),
+    Over(Over),
+}
+
+impl From<Over> for Refused {
+    fn from(over: Over) -> Refused {
+        Refused::Over(over)
+    }
+}
 
 /// A node of an expansion, which comes after the nodes inside it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,16 +128,20 @@ impl Expansion {
 
     /// The part from `start` on, which has no tags, `least` times and then up
     /// to `most` times, or any number of times (§5.5): `p … p (p (p …)?)?` or `p … p p*`.
-    pub fn repeat(&mut self, start: usize, least: u64, most: Option<u64>) {
+    pub fn repeat(&mut self, start: usize, least: u64, most: Option<u64>, budget: &Budget) -> Result<(), Over> {
         let size = self.end() - start;
-        if most == Some(0) || self.nodes[start..].iter().all(|x| !matches!(x, X::Class(_))) {
+        let read = self.nodes[start..].iter().position(|x| matches!(x, X::Class(_)));
+        budget.step(read.unwrap_or(size))?;
+        if most == Some(0) || read.is_none() {
             // Nothing but the empty text, however often.
             self.nodes.truncate(start);
             self.first.truncate(start);
-            return self.empty();
+            self.empty();
+            return Ok(());
         }
         // One copy is there.
         let copies = most.unwrap_or(least.saturating_add(1));
+        budget.step((copies as usize - 1) * (size + 1))?;
         for _ in 1..copies {
             for i in start..start + size {
                 let shift = self.end() - i;
@@ -147,6 +166,7 @@ impl Expansion {
             }
         };
         self.seq((least + options) as usize, start);
+        Ok(())
     }
 
     /// The parts of the node at `i`, each by where it ends, the last first.
@@ -168,9 +188,9 @@ impl Expansion {
     /// name; or a text with two readings, if the pattern is ambiguous. The
     /// tags that edges cross are there only if `tagged`: a named pattern is
     /// checked where it is defined, and never matched alone if it has any.
-    pub fn automaton(&self, classes: &[Class], tagged: bool) -> Result<(Automaton, u32), String> {
-        let mut tree = Tree::new(self, classes, tagged)?;
-        let edges = Edges::new(&mut tree, tagged);
+    pub fn automaton(&self, classes: &[Class], tagged: bool, budget: &Budget) -> Result<(Automaton, u32), Refused> {
+        let mut tree = Tree::new(self, classes, tagged, budget)?;
+        let edges = Edges::new(&mut tree, tagged)?;
         // The classes it reads, each once.
         let (mut own, mut reads, mut numbers) = (vec![], vec![], HashMap::new());
         for &class in &tree.positions {
@@ -179,68 +199,47 @@ impl Expansion {
                 own.len() as u32 - 1
             }));
         }
-        let seen = search(&edges, &own, &reads)?;
-        let width = degeneracy(&seen) + 1;
+        let seen = search(&edges, &own, &reads, budget)?;
+        let width = degeneracy(&seen, budget)? + 1;
         let slots = if tagged { self.tags as usize } else { 0 };
-        let Edges { follows, follow, tags, finals } = edges;
-        let auto = Automaton::new(own, reads, follows, follow, tags, finals, slots);
+        budget.step(tree.tags.len())?;
+        let Edges { follows, follow, finals } = edges;
+        // What a match looks up: at most a step for each of the targets and each group of characters.
+        let runs: usize = own.iter().map(|c| c.runs().len()).sum();
+        budget.step(follows.len() * (2 * runs + 2))?;
+        let auto = Automaton::new(own, reads, follows, follow, &tree.tags, finals, slots);
         Ok((auto.expect("the states and slots are those of the pattern"), width))
     }
 }
 
 // ── bottom up ────────────────────────────────────────────────
 
-/// Sequences of tags, each a tag and the sequence after it: sequences
-/// share their ends, and two that are equal have one number.
-#[derive(Default)]
-struct Tags {
-    all: Vec<(Tag, u32)>,
-    numbers: HashMap<(Tag, u32), u32>,
+/// The empty sequence of tags.
+const NONE: u32 = Sequences::NONE;
+
+/// The sequence `a`, then `b`.
+fn join(tags: &mut Sequences, a: u32, b: u32) -> u32 {
+    if a == NONE || b == NONE {
+        return if a == NONE { b } else { a };
+    }
+    let first: Vec<Tag> = tags.tags(a).collect();
+    first.into_iter().rev().fold(b, |rest, tag| tags.before(tag, rest))
 }
 
-/// The empty sequence.
-const NONE: u32 = u32::MAX;
-
-impl Tags {
-    fn before(&mut self, tag: Tag, rest: u32) -> u32 {
-        *self.numbers.entry((tag, rest)).or_insert_with(|| {
-            self.all.push((tag, rest));
-            self.all.len() as u32 - 1
+/// The sequence `a` before each entry's; entries next to each other with one sequence share it.
+fn prefix(tags: &mut Sequences, a: u32, entries: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let mut last = None;
+    entries
+        .iter()
+        .map(|&(p, own)| match last {
+            Some((from, to)) if from == own => (p, to),
+            _ => {
+                let to = join(tags, a, own);
+                last = Some((own, to));
+                (p, to)
+            }
         })
-    }
-
-    fn list(&self, mut at: u32) -> Vec<Tag> {
-        let mut out = vec![];
-        while let Some(&(tag, rest)) = self.all.get(at as usize) {
-            out.push(tag);
-            at = rest;
-        }
-        out
-    }
-
-    /// The sequence `a`, then `b`.
-    fn join(&mut self, a: u32, b: u32) -> u32 {
-        if a == NONE || b == NONE {
-            return if a == NONE { b } else { a };
-        }
-        self.list(a).into_iter().rev().fold(b, |rest, tag| self.before(tag, rest))
-    }
-
-    /// The sequence `a` before each entry's; entries next to each other with one sequence share it.
-    fn prefix(&mut self, a: u32, entries: &[(u32, u32)]) -> Vec<(u32, u32)> {
-        let mut last = None;
-        entries
-            .iter()
-            .map(|&(p, tags)| match last {
-                Some((from, to)) if from == tags => (p, to),
-                _ => {
-                    let to = self.join(a, tags);
-                    last = Some((tags, to));
-                    (p, to)
-                }
-            })
-            .collect()
-    }
+        .collect()
 }
 
 /// The empty reading of a node: whether it crosses tags, and which, if they are wanted.
@@ -276,58 +275,62 @@ struct Node {
 }
 
 /// An expansion without its parts that have neither a position nor a tag.
-struct Tree {
+struct Tree<'a> {
     nodes: Vec<Node>,
     root: u32,
     /// The class of each position: position `p` is state `p + 1`.
     positions: Vec<u32>,
     firsts: Rows,
-    tags: Tags,
+    tags: Sequences,
+    budget: &'a Budget,
 }
 
-impl Tree {
+impl Tree<'_> {
     /// The tree of `e`; or, where a node has two different empty readings,
     /// what an error says. At most one is kept for each node, the first: no
     /// two parts of a pattern have a tag in common, so two readings are the
     /// same only if neither crosses any (§9.6).
-    fn new(e: &Expansion, classes: &[Class], tagged: bool) -> Result<Tree, String> {
+    fn new<'a>(e: &Expansion, classes: &[Class], tagged: bool, budget: &'a Budget) -> Result<Tree<'a>, Refused> {
         let class = |x: &X| if let X::Class(c) = x { Some(*c) } else { None };
         let positions: Vec<u32> = e.nodes.iter().filter_map(class).collect();
-        let states = positions.len() + 1;
-        let mut t = Tree { nodes: vec![], root: 0, positions, firsts: Rows::new(1, states), tags: Tags::default() };
+        let firsts = Rows::new(1, positions.len() + 1);
+        let mut t = Tree { nodes: vec![], root: 0, positions, firsts, tags: Sequences::default(), budget };
         // Per node of the expansion, its node here; a node of its own for the empty text.
-        t.add(Kind::Null, Some(PLAIN), 0, vec![]);
+        t.add(Kind::Null, Some(PLAIN), 0, vec![])?;
         let mut of: Vec<u32> = Vec::with_capacity(e.nodes.len());
         let (mut position, mut slot) = (0, 0);
         for (i, x) in e.nodes.iter().enumerate() {
             let mut parts: Vec<u32> = e.parts(i).map(|p| of[p]).collect();
+            budget.step(1 + parts.len())?;
             parts.reverse();
             let node = match x {
-                X::Empty => 0,
+                X::Empty => Some(0),
                 X::Class(_) => {
                     position += 1;
                     let row = t.firsts.add();
                     t.firsts.set(row as usize, position);
-                    t.add(Kind::Pos(position), None, row, vec![])
+                    Some(t.add(Kind::Pos(position), None, row, vec![])?)
                 }
-                X::Seq(_) => t.seq(parts, tagged),
-                X::Alt(_) => t.alt(parts).ok_or_else(|| twice(e, i, classes))?,
-                X::Opt => t.around(parts[0], None).ok_or_else(|| twice(e, i, classes))?,
-                X::Star => t.star(parts[0]).ok_or_else(|| twice(e, i, classes))?,
+                X::Seq(_) => Some(t.seq(parts, tagged)?),
+                X::Alt(_) => t.alt(parts)?,
+                X::Opt => t.around(parts[0], None)?,
+                X::Star => t.star(parts[0])?,
                 X::Tag => {
                     slot += 1;
-                    t.tag(parts[0], slot - 1, tagged)
+                    Some(t.tag(parts[0], slot - 1, tagged)?)
                 }
             };
+            let node = node.ok_or_else(|| Refused::Ambiguous(twice(e, i, classes)))?;
             of.push(node);
         }
         t.root = of.last().copied().unwrap_or(0);
         Ok(t)
     }
 
-    fn add(&mut self, kind: Kind, null: Option<Null>, first: u32, crossing: Vec<(u32, u32)>) -> u32 {
+    fn add(&mut self, kind: Kind, null: Option<Null>, first: u32, crossing: Vec<(u32, u32)>) -> Result<u32, Over> {
+        self.budget.step(crossing.len())?;
         self.nodes.push(Node { kind, null, first, crossing });
-        self.nodes.len() as u32 - 1
+        Ok(self.nodes.len() as u32 - 1)
     }
 
     fn node(&self, i: u32) -> &Node {
@@ -338,12 +341,12 @@ impl Tree {
         matches!(self.node(i).kind, Kind::Null)
     }
 
-    fn seq(&mut self, mut parts: Vec<u32>, tagged: bool) -> u32 {
+    fn seq(&mut self, mut parts: Vec<u32>, tagged: bool) -> Result<u32, Over> {
         // Parts that read only the empty text, without tags, say nothing.
         parts.retain(|&p| !(self.is_null(p) && self.node(p).null == Some(PLAIN)));
         match parts[..] {
-            [] => return 0,
-            [one] => return one,
+            [] => return Ok(0),
+            [one] => return Ok(one),
             _ => {}
         }
         let row = self.firsts.add();
@@ -358,11 +361,11 @@ impl Tree {
             } else {
                 // Every position it begins with is reached across the tags before it.
                 let begins = every(&self.firsts, first, &self.nodes[p as usize].crossing);
-                crossing.extend(self.tags.prefix(so_far.tags, &begins));
+                crossing.extend(prefix(&mut self.tags, so_far.tags, &begins));
             }
             before = null.map(|n| Null {
                 tagged: so_far.tagged || n.tagged,
-                tags: if tagged { self.tags.join(so_far.tags, n.tags) } else { NONE },
+                tags: if tagged { join(&mut self.tags, so_far.tags, n.tags) } else { NONE },
             });
         }
         let kind = if parts.iter().all(|&p| self.is_null(p)) { Kind::Null } else { Kind::Seq(parts) };
@@ -370,61 +373,61 @@ impl Tree {
     }
 
     /// None if two parts read the empty text differently.
-    fn alt(&mut self, parts: Vec<u32>) -> Option<u32> {
+    fn alt(&mut self, parts: Vec<u32>) -> Result<Option<u32>, Over> {
         let row = self.firsts.add();
         let (mut null, mut crossing): (Option<Null>, _) = (None, vec![]);
         for &p in &parts {
             let node = &self.nodes[p as usize];
             null = match (null, node.null) {
-                (Some(a), Some(b)) if a.tagged || b.tagged => return None,
+                (Some(a), Some(b)) if a.tagged || b.tagged => return Ok(None),
                 (a, b) => a.or(b),
             };
             crossing.extend_from_slice(&node.crossing);
             self.firsts.merge(row, node.first);
         }
         let parts: Vec<u32> = parts.into_iter().filter(|&p| !self.is_null(p)).collect();
-        Some(match parts[..] {
+        Ok(Some(match parts[..] {
             // Two parts or more, none of which crosses tags.
             [] => 0,
             [one] if self.node(one).null == null => one,
-            _ => self.add(Kind::Alt(parts), null, row, crossing),
-        })
+            _ => self.add(Kind::Alt(parts), null, row, crossing)?,
+        }))
     }
 
     /// An option (`slot` none). None if the part reads the empty text across tags.
-    fn around(&mut self, part: u32, slot: Option<u32>) -> Option<u32> {
+    fn around(&mut self, part: u32, slot: Option<u32>) -> Result<Option<u32>, Over> {
         let Node { null, first, ref crossing, .. } = *self.node(part);
-        match null {
+        Ok(match null {
             Some(n) if n.tagged => None,
             Some(_) => Some(part),
             None => {
                 let crossing = crossing.clone();
-                Some(self.add(Kind::Around(part, slot), Some(PLAIN), first, crossing))
+                Some(self.add(Kind::Around(part, slot), Some(PLAIN), first, crossing)?)
             }
-        }
+        })
     }
 
-    fn star(&mut self, part: u32) -> Option<u32> {
+    fn star(&mut self, part: u32) -> Result<Option<u32>, Over> {
         let Node { ref kind, null, first, .. } = *self.node(part);
-        match (kind, null) {
+        Ok(match (kind, null) {
             (_, Some(n)) if n.tagged => None,
             (Kind::Null | Kind::Star(_), _) => Some(part),
             // No tag stands in a repetition (§5.4).
-            _ => Some(self.add(Kind::Star(part), Some(PLAIN), first, vec![])),
-        }
+            _ => Some(self.add(Kind::Star(part), Some(PLAIN), first, vec![])?),
+        })
     }
 
-    fn tag(&mut self, part: u32, slot: u32, tagged: bool) -> u32 {
+    fn tag(&mut self, part: u32, slot: u32, tagged: bool) -> Result<u32, Over> {
         let Node { null, first, .. } = *self.node(part);
         let (mut tags, mut crossing) = (NONE, vec![]);
         if tagged {
             let open = self.tags.before(Tag::Open(slot), NONE);
             let begins = every(&self.firsts, first, &self.nodes[part as usize].crossing);
-            crossing = self.tags.prefix(open, &begins);
+            crossing = prefix(&mut self.tags, open, &begins);
             if let Some(n) = null {
                 let close = self.tags.before(Tag::Close(slot), NONE);
-                let inside = self.tags.join(n.tags, close);
-                tags = self.tags.join(open, inside);
+                let inside = join(&mut self.tags, n.tags, close);
+                tags = join(&mut self.tags, open, inside);
             }
         }
         let null = null.map(|_| Null { tagged: true, tags });
@@ -479,6 +482,7 @@ fn twice(e: &Expansion, at: usize, classes: &[Class]) -> String {
 /// What may follow the end of a node: positions, those reached by crossing
 /// tags with them, and the tags crossed to the end of the text, if it may end there.
 struct After {
+    /// The row of the positions.
     row: u32,
     crossing: Vec<(u32, u32)>,
     end: Option<u32>,
@@ -488,12 +492,12 @@ struct After {
 struct Edges {
     follows: Vec<Follow>,
     follow: Vec<u32>,
-    tags: Vec<Vec<Tag>>,
-    finals: Vec<Option<Vec<Tag>>>,
+    finals: Vec<Option<u32>>,
 }
 
 impl Edges {
-    fn new(t: &mut Tree, tagged: bool) -> Edges {
+    fn new(t: &mut Tree, tagged: bool) -> Result<Edges, Over> {
+        let budget = t.budget;
         let states = t.positions.len() + 1;
         let mut rows = Rows::new(1, states);
         let mut afters = vec![After { row: 0, crossing: vec![], end: Some(NONE) }];
@@ -506,6 +510,7 @@ impl Edges {
             if after == u32::MAX {
                 continue;
             }
+            budget.step(1)?;
             match std::mem::replace(&mut t.nodes[i].kind, Kind::Null) {
                 Kind::Null => {}
                 Kind::Pos(p) => follow[p as usize] = after,
@@ -516,8 +521,9 @@ impl Edges {
                         let close = t.tags.before(Tag::Close(slot), NONE);
                         let After { row, ref crossing, end } = afters[after as usize];
                         let follows = every(&rows, row, crossing);
-                        let crossing = t.tags.prefix(close, &follows);
-                        let end = end.map(|end| t.tags.join(close, end));
+                        let crossing = prefix(&mut t.tags, close, &follows);
+                        let end = end.map(|end| join(&mut t.tags, close, end));
+                        budget.step(crossing.len())?;
                         afters.push(After { row, crossing, end });
                         after = afters.len() as u32 - 1;
                     }
@@ -525,6 +531,7 @@ impl Edges {
                 }
                 Kind::Star(part) => {
                     let After { row, ref crossing, end } = afters[after as usize];
+                    budget.step(1 + crossing.len())?;
                     let (crossing, again) = (crossing.clone(), rows.copy(row));
                     rows.merge_from(again, &t.firsts, t.nodes[part as usize].first);
                     afters.push(After { row: again, crossing, end });
@@ -532,6 +539,7 @@ impl Edges {
                 }
                 Kind::Seq(parts) => {
                     for part in parts.into_iter().rev() {
+                        budget.step(1)?;
                         of[part as usize] = after;
                         let Node { null, first, ref crossing, .. } = t.nodes[part as usize];
                         let mut crossing = crossing.clone();
@@ -546,12 +554,13 @@ impl Edges {
                                     crossing.extend_from_slice(later);
                                 } else {
                                     let follows = every(&rows, row, later);
-                                    crossing.extend(t.tags.prefix(n.tags, &follows));
+                                    crossing.extend(prefix(&mut t.tags, n.tags, &follows));
                                 }
                                 crossing.sort_unstable();
-                                (rows.copy(row), end.map(|end| t.tags.join(n.tags, end)))
+                                (rows.copy(row), end.map(|end| join(&mut t.tags, n.tags, end)))
                             }
                         };
+                        budget.step(crossing.len())?;
                         rows.merge_from(row, &t.firsts, first);
                         afters.push(After { row, crossing, end });
                         after = afters.len() as u32 - 1;
@@ -565,34 +574,27 @@ impl Edges {
         rows.merge_from(row, &t.firsts, first);
         afters.push(After { row, crossing: crossing.clone(), end: null.map(|n| n.tags) });
         follow[0] = afters.len() as u32 - 1;
-        Edges::of_states(&afters, &rows, &t.tags, follow)
+        Edges::of_states(&afters, &rows, follow, budget)
     }
 
     /// The edges of states that go on to `follow` of `afters`: each of these once.
-    fn of_states(afters: &[After], rows: &Rows, tags: &Tags, mut follow: Vec<u32>) -> Edges {
+    fn of_states(afters: &[After], rows: &Rows, mut follow: Vec<u32>, budget: &Budget) -> Result<Edges, Over> {
         let mut follows: Vec<Follow> = vec![];
         let mut numbers = vec![u32::MAX; afters.len()];
-        // The sequences that edges cross, by their numbers in `tags`.
-        let (mut crossed, mut sequences) = (HashMap::new(), vec![]);
-        let finals = follow.iter().map(|&a| afters[a as usize].end.map(|end| tags.list(end))).collect();
+        let finals = follow.iter().map(|&a| afters[a as usize].end).collect();
         for f in &mut follow {
             let After { row, crossing, .. } = &afters[*f as usize];
             let number = &mut numbers[*f as usize];
             if *number == u32::MAX {
                 *number = follows.len() as u32;
-                let edges = crossing.iter().filter(|(_, t)| *t != NONE).map(|&(p, t)| {
-                    let index = *crossed.entry(t).or_insert_with(|| {
-                        sequences.push(tags.list(t));
-                        sequences.len() as u32 - 1
-                    });
-                    (p, index)
-                });
-                let crossing = edges.collect();
-                follows.push(Follow { targets: bits(rows.row(*row as usize)).collect(), crossing });
+                let crossing = crossing.iter().copied().filter(|(_, t)| *t != NONE).collect();
+                let targets: Vec<u32> = bits(rows.row(*row as usize)).collect();
+                budget.step(1 + targets.len())?;
+                follows.push(Follow { targets, crossing });
             }
             *f = *number;
         }
-        Edges { follows, follow, tags: sequences, finals }
+        Ok(Edges { follows, follow, finals })
     }
 
     fn targets(&self, state: u32) -> &[u32] {
@@ -656,6 +658,11 @@ impl Rows {
     }
 }
 
+/// How many bits are set in a row.
+fn count(row: &[u64]) -> usize {
+    row.iter().map(|w| w.count_ones() as usize).sum()
+}
+
 /// The bits set in a row, in order.
 fn bits(row: &[u64]) -> impl Iterator<Item = u32> {
     row.iter().zip(0..).flat_map(|(&w, i)| {
@@ -671,16 +678,18 @@ fn bits(row: &[u64]) -> impl Iterator<Item = u32> {
 /// text with two different paths through the automaton (§5.5): the
 /// characters of the pairs that lead to where the search stopped, then where
 /// two paths meet, the state they step into and on to an end.
-fn search(edges: &Edges, classes: &[Class], reads: &[u32]) -> Result<Rows, String> {
+fn search(edges: &Edges, classes: &[Class], reads: &[u32], budget: &Budget) -> Result<Rows, Refused> {
     let states = reads.len() + 1;
     let mut targets = Rows::new(states, states);
     for state in 0..states as u32 {
+        budget.step(1 + edges.targets(state).len())?;
         edges.targets(state).iter().for_each(|&t| targets.set(state as usize, t));
     }
     let finals: Vec<bool> = edges.finals.iter().map(Option::is_some).collect();
     // The class each state reads; the start has none.
     let of: Vec<u32> = [0].into_iter().chain(reads.iter().copied()).collect();
-    pair_search(&targets, &meet_rows(classes, reads), &of, &finals).map_err(|stop| {
+    let meets = meet_rows(classes, reads, budget)?;
+    pair_search(&targets, &meets, &of, &finals, budget)?.map_err(|stop| {
         let class = |state: u32| &classes[of[state as usize] as usize];
         let steps = std::iter::successors(Some(stop.at), |&k| Some(stop.pairs[k].2).filter(|&f| f != usize::MAX));
         let mut cs: Vec<char> = steps
@@ -692,20 +701,22 @@ fn search(edges: &Edges, classes: &[Class], reads: &[u32]) -> Result<Rows, Strin
             cs.extend(class(t).first());
             cs.extend(to_end(edges, t).into_iter().filter_map(|p| class(p).first()));
         }
-        cs.into_iter().collect()
+        Refused::Ambiguous(cs.into_iter().collect())
     })
 }
 
 /// For each class, the row of the positions whose classes meet it (§9.6's
 /// note, the second part): the characters are grouped by the positions that
 /// read them, and a class meets those that read one of its groups.
-fn meet_rows(classes: &[Class], reads: &[u32]) -> Rows {
+fn meet_rows(classes: &[Class], reads: &[u32], budget: &Budget) -> Result<Rows, Over> {
+    budget.step(classes.iter().map(|c| 2 * c.runs().len()).sum())?;
     let alphabet = Alphabet::new(classes, reads);
     let mut meets = Rows::new(classes.len(), reads.len() + 1);
     // Per class, the last group it was seen in.
     let mut seen = vec![0; classes.len()];
     for group in 1..alphabet.groups() {
         let row = alphabet.row(group);
+        budget.step(1 + count(row))?;
         for state in bits(row) {
             let class = reads[state as usize - 1] as usize;
             if std::mem::replace(&mut seen[class], group) != group {
@@ -713,7 +724,7 @@ fn meet_rows(classes: &[Class], reads: &[u32]) -> Rows {
             }
         }
     }
-    meets
+    Ok(meets)
 }
 
 /// The states of a shortest way from the state `from` to one where a text may end.
@@ -741,7 +752,7 @@ fn to_end(edges: &Edges, from: u32) -> Vec<u32> {
 /// The degeneracy of the graph whose rows these are (§7.5): a vertex with the
 /// fewest neighbours left is taken away, again and again, and the largest
 /// number of neighbours any had then is given.
-fn degeneracy(rows: &Rows) -> u32 {
+fn degeneracy(rows: &Rows, budget: &Budget) -> Result<u32, Over> {
     let vertices = rows.bits.len() / rows.words;
     let mut left = vec![u64::MAX; rows.words];
     let neighbours = |v: usize, left: &[u64]| -> Vec<u64> {
@@ -751,6 +762,7 @@ fn degeneracy(rows: &Rows) -> u32 {
     };
     let mut degree: Vec<u32> =
         (0..vertices).map(|v| neighbours(v, &left).iter().map(|w| w.count_ones()).sum()).collect();
+    budget.step(degree.iter().map(|&d| 1 + d as usize).sum())?;
     // The vertices by their degree; one whose degree fell since is there again.
     let mut by_degree: Vec<Vec<u32>> = vec![vec![]; vertices + 1];
     degree.iter().zip(0..).for_each(|(&d, v)| by_degree[d as usize].push(v));
@@ -772,7 +784,7 @@ fn degeneracy(rows: &Rows) -> u32 {
         }
         d = d.saturating_sub(1);
     }
-    most
+    Ok(most)
 }
 
 /// Whether every text the automaton accepts is a tag, `[A-Z][A-Za-z0-9_]*`
@@ -824,7 +836,15 @@ struct Stop {
 /// This function is the whole search: the Lean model proves the method
 /// (spec/lean, Proofs/MaskedSearch.lean), and a change to it changes only
 /// this function.
-fn pair_search(targets: &Rows, meets: &Rows, of: &[u32], finals: &[bool]) -> Result<Rows, Stop> {
+///
+/// Its steps are counted a few thousand pairs at a time: the pairs, and the x taken from them.
+fn pair_search(
+    targets: &Rows,
+    meets: &Rows,
+    of: &[u32],
+    finals: &[bool],
+    budget: &Budget,
+) -> Result<Result<Rows, Stop>, Over> {
     let (n, words) = (finals.len(), targets.words);
     // Each row's words from the first to the last that isn't 0: an and of rows looks at those only.
     let span = |r: &Rows, i: usize| {
@@ -836,8 +856,12 @@ fn pair_search(targets: &Rows, meets: &Rows, of: &[u32], finals: &[bool]) -> Res
     let mut taken = vec![0u64; n * words];
     let mut seen = vec![0u64; n * words];
     let mut pairs: Vec<(u32, u32, usize)> = vec![(0, 0, usize::MAX)];
-    let mut i = 0;
+    let (mut i, mut steps) = (0, 0);
     while i < pairs.len() {
+        if i % 4096 == 0 {
+            budget.step(std::mem::take(&mut steps))?;
+        }
+        steps += 1;
         let (p, q, _) = pairs[i];
         let (tp, tq) = (targets.row(p as usize), targets.row(q as usize));
         let (sp, sq) = (&tspan[p as usize], &tspan[q as usize]);
@@ -845,12 +869,13 @@ fn pair_search(targets: &Rows, meets: &Rows, of: &[u32], finals: &[bool]) -> Res
             && let Some(w) = (sp.start.max(sq.start)..sp.end.min(sq.end)).find(|&w| tp[w] & tq[w] != 0)
         {
             let meet = (w * 64) as u32 + (tp[w] & tq[w]).trailing_zeros();
-            return Err(Stop { pairs, at: i, meet: Some(meet) }); // two paths meet
+            return Ok(Err(Stop { pairs, at: i, meet: Some(meet) })); // two paths meet
         }
         for w in sp.clone() {
             let k = q as usize * words + w;
             let mut xs = tp[w] & !taken[k];
             taken[k] |= xs;
+            steps += xs.count_ones() as usize;
             while xs != 0 {
                 let x = (w * 64) as u32 + xs.trailing_zeros();
                 xs &= xs - 1;
@@ -867,7 +892,7 @@ fn pair_search(targets: &Rows, meets: &Rows, of: &[u32], finals: &[bool]) -> Res
                         pairs.push((x, y, i));
                         if x != y && finals[x as usize] && finals[y as usize] {
                             let at = pairs.len() - 1;
-                            return Err(Stop { pairs, at, meet: None }); // both may end
+                            return Ok(Err(Stop { pairs, at, meet: None })); // both may end
                         }
                     }
                 }
@@ -875,5 +900,6 @@ fn pair_search(targets: &Rows, meets: &Rows, of: &[u32], finals: &[bool]) -> Res
         }
         i += 1;
     }
-    Ok(Rows { words, bits: seen })
+    budget.step(steps)?;
+    Ok(Ok(Rows { words, bits: seen }))
 }

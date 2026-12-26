@@ -194,9 +194,12 @@ class FileRules:
     tag_steps: dict[str, int] = field(default_factory=dict[str, int])
     uses: list[Use] = field(default_factory=list[Use])
 
-    def add_nested_steps(self, own_steps: Mapping[tuple[str, Path], int]) -> None:
+    def add_nested_steps(self, own_steps: Mapping[tuple[str, Path], int], cost: LoadCost) -> None:
         """Adds what the clauses of the types inside take, from every file (§8.1, item 4)."""
+        cost.fail = self.fail
         for r in self.readers:
+            cost.pos = r.pos
+            cost.step(1 + len(r.through) * len(r.path))
             r.steps += sum(own_steps.get((id, r.path[i:]), 0) for i, id in enumerate(r.through, 1))
             if r.steps > MAX_STEPS:
                 self.fail(
@@ -348,8 +351,8 @@ class _Loader:
         self.defined: set[str] = set()
         self.ranges: dict[PCapture, tuple[int, int]] = {}
         """Each integer capture's range."""
-        self.kinds = Kinds(self.functions, self.invalid)
-        self.operations = Operations(self.functions, self.pay)
+        self.kinds = Kinds(self.functions, self.invalid, cost.step)
+        self.operations = Operations(self.functions, self.pay, cost.step)
         self.lookup = Lookup(self.charset, self.named)
 
     def invalid(self, reason: str, pos: int) -> Never:
@@ -381,6 +384,7 @@ class _Loader:
         """Checks names, ranges, counts, captures and integer captures; gives the pattern's own captures."""
         found: list[_Capture] = []
         bound: set[str] = set()
+        inside: dict[int, Measures] = {}
 
         def walk(p: Pattern, repeated: bool, optional: bool) -> Step[None]:
             match p:
@@ -410,7 +414,8 @@ class _Loader:
                     found.append(_Capture(p, optional))
                     yield walk(inner, repeated, optional)
                     if lo is not None and hi is not None:
-                        m = self.measure(inner)
+                        m = inside.get(id(p)) or self.measure(inner, inside)
+                        inside[id(p)] = m
                         if not m.digits:
                             self.invalid(f"the integer capture {quote(name)} reads digits 0-9 only", pos)
                         if m.nullable:
@@ -509,7 +514,9 @@ class _Loader:
         """An integer capture's range: its ends are programs of their own (§7.2)."""
         ends: list[Op] = []
         for end in (lo, hi):
-            self.pay(nodes(end), end.pos)
+            n = nodes(end)
+            self.pay(n, end.pos)
+            self.cost.step(n)
             ends.append(self.operations.compile(end, {}, {}))
         a, b = (x.constant if x.known else 0 for x in ends)
         if a > b:
@@ -518,7 +525,9 @@ class _Loader:
         return found
 
     def expression(self, c: ExprCond, env: Mapping[str, Op], calls: dict[tuple[object, ...], Op]) -> Op:
-        self.pay(nodes(c.expr), c.pos)
+        n = nodes(c.expr)
+        self.pay(n, c.pos)
+        self.cost.step(n)
         return self.operations.compile(c.expr, env, calls)
 
     def text_size(self, text: str | None, pos: int) -> None:
@@ -538,8 +547,8 @@ class _Loader:
     def automaton(self, p: Pattern) -> tuple[Automaton, int]:
         """The automaton of a use, once it is known to be unambiguous, and its width."""
         try:
-            a = build(p, self.lookup)
-            return a, width(a) if (named := self.alone(p)) is None else named.width
+            a = build(p, self.lookup, self.cost.step)
+            return a, width(a, self.cost.step) if (named := self.alone(p)) is None else named.width
         except Ambiguous as e:
             self.invalid(f"the pattern is ambiguous: {e}", p.pos)
 
@@ -548,7 +557,7 @@ class _Loader:
         if (named := self.alone(p)) is not None:
             return named.width
         try:
-            return width(build(p, self.lookup, tagged=False))
+            return width(build(p, self.lookup, self.cost.step, tagged=False), self.cost.step)
         except Ambiguous as e:
             self.invalid(f"the pattern is ambiguous: {e}", p.pos)
 
@@ -570,6 +579,7 @@ class _Loader:
 
     def chars_def(self, d: CharsDef) -> None:
         self.name_once(d.name, d.pos)
+        before = self.cost.entries
         sets: list[Ranges] = []
         for item in d.items:
             match item:
@@ -588,6 +598,8 @@ class _Loader:
                         self.invalid(f"{quote(name)} is not a character set defined before", pos)
                     self.pay(len(r), d.pos)
                     sets.append(r)
+        runs = self.cost.entries - before
+        self.cost.step(runs * runs.bit_length())
         self.chars[d.name] = union(*sets)
 
     def fn_def(self, d: FnDef) -> None:
@@ -618,6 +630,7 @@ class _Loader:
             conditions.append(Condition(self.expression(c, env, calls), c.otherwise))
             self.text_size(c.otherwise, c.pos)
         found = tally.need([c.root for c in conditions])
+        self.cost.step(len(found))
         entries = self.cost.entries - before - use.measures.nodes
         # 4. Intervals.
         self.intervals()
@@ -669,6 +682,7 @@ class _Loader:
             clause.patterns(t, first)
             first += len(clause.uses)
         # 6. Examples.
+        self.cost.step(len(rule.examples))  # decoding one has a meter of its own
         for e in rule.examples:
             if (why := t.decode(e.value)) is not None:
                 self.invalid(f"the example is no value of {quote(t.name)}'s shape: {why}", e.pos)
@@ -863,6 +877,7 @@ class _CaseRule:
                 self.conditions.append(Condition(root, cond.otherwise, written))
             loader.text_size(cond.otherwise, cond.pos)
         self.found = tally.need([x.root for x in self.conditions])
+        loader.cost.step(len(self.found))
         """The operations of its expressions, and what they read."""
         for x in self.conditions:
             self.found.update(dict.fromkeys(x.floats))
@@ -997,8 +1012,11 @@ def load_rules(definitions: Sequence[Definition], fail: Fail, cost: LoadCost) ->
                     " a capture, a parameter or a binder's argument",
                     pos,
                 )
+    cost.fail = fail
     loader = _Loader(fail, cost)
     for d in definitions:
+        cost.pos = d.pos
+        cost.step(1)
         match d:
             case CharsDef():
                 loader.chars_def(d)

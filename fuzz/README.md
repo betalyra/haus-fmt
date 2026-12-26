@@ -272,6 +272,7 @@ near the budget starts with a comment giving its cost):
 | `deep-chains` | chains of up to 10,000 definitions (functions, sets, named patterns plain, doubling, counted), calls nested up to 20,000 deep, captures up to 5000 | ≤ 270 KB |
 | `new-limits` | binders, `chars` unions, function parameters and `is` conditions at and past their limits | ≤ 300 KB |
 | `quotes` | quotes in a row (`""""` is two strings, never the start of a block string), and after them types in up to 4000 parentheses or a comment with a character that no file may hold | ≤ 10 KB |
+| `dead` | what has no effect: parts of up to 4000 positions repeated no times (`p*0`, `p*0..0`), a few times or thousands of times, near and past the budget; long sums and thousands of calls for a parameter that isn't used; patterns, sets and functions that nothing uses; spreads of nothing in types with thousands of instances | ≤ 150 KB |
 | `decimal-ext` | comparisons of two `Decimal`s with exponents of ±6144 and literals of 1000 characters, of one value in two spellings, and of values that differ in the last digit; also 1000 of them in one value | ≤ 2 MB of cases |
 
 ## Schema decoding
@@ -1008,7 +1009,7 @@ end.
 | Part | Values |
 |---|---|
 | Construct: what refers to something | alias, spread, generic application, import, function call, named pattern, `chars` reference, nested binder, field, attribute, `is` condition, condition clause; and two that are only data, literal and comment |
-| Shape: how the references lie | `chain` (each to the one before), `fan` (many to one), `diamond` (each twice to the one before: 2^n paths), `wide` (one definition with many parts), `deep` (one definition nested deep) |
+| Shape: how the references lie | `chain` (each to the one before), `fan` (many to one), `diamond` (each twice to the one before: 2^n paths), `wide` (one definition with many parts), `deep` (one definition nested deep), `dead` (something large that has no effect: unused definitions, parameters and imports, `p*0`, spreads of nothing) |
 | Operation | `schema-load`, `rule-load`, `decode`, `check` (a rule), `all-errors`, `json`, `format`, `hash`; and two functions of TypeScript, `plain` and `declarations` |
 
 **The input** is everything the binding reads: the schema and the data. A
@@ -1024,8 +1025,12 @@ quadratic, although it is linear in the data for any one schema.
   Then the growth before the first refusal is forgiven, because the limit
   bounds it. What the refusals cost is still judged, so a limit that is
   checked after the work fails.
-- A cell with a `cost` is judged against that instead of the input's size. Only
-  the load of one large pattern has one: the spec allows it P² for P positions.
+- A cell with a `cost` is judged against that instead of the input's size: where
+  the load cost pays for more than the text, such as P² for the P positions of a
+  pattern, or the members that spreads copy.
+- `step-budget` is never a limit. It is a binding's own mistake (spec §14, §15),
+  so a cell that ends in it fails, and so does a case of the other fuzzers, also
+  when every runner says it ([`src/step-budget.ts`](src/step-budget.ts)).
 - The JVM gets a heap of 2 GB (`-Xmx2g`), and its memory is judged only from
   1 GB: its heap grows a good while before it is collected.
 

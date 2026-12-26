@@ -51,7 +51,8 @@ Compiled := [].{
 	encode_deep : Deep, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_deep = |v, e| encode_w2(v, e, Encode.int)
 
-	## 128 secrets directly around each other, the most there may be.
+	## 4 secrets directly around each other, the most there may be: through names, and written so.
+	## rule: schema.types.secret-nesting
 	##
 	## haus type `./compiled#S1`.
 	S1 : Secret(Str)
@@ -101,1495 +102,57 @@ Compiled := [].{
 	encode_s4 : S4, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_s4 = |v, e| Encode.secret(v, "Secret S3", e, encode_s3)
 
-	## haus type `./compiled#S5`.
-	S5 : Secret(S4)
+	## haus type `./compiled#Written`.
+	Written : Secret(Secret(Secret(Secret(Str))))
 
-	decode_s5 : Value -> Try(S5, Decode.Error)
-	decode_s5 = |v| Decode.within_depth(v, read_value_s5)
+	decode_written : Value -> Try(Written, Decode.Error)
+	decode_written = |v| Decode.within_depth(v, read_value_written)
 
-	read_value_s5 : Value -> Try(S5, Decode.Error)
-	read_value_s5 = |v| Decode.secret(v, "Secret S4", read_value_s4)
+	read_value_written : Value -> Try(Written, Decode.Error)
+	read_value_written = |v| Decode.secret(v, "Secret Secret (Secret (Secret String))", |x599| Decode.secret(x599, "Secret Secret (Secret String)", |x597| Decode.secret(x597, "Secret Secret String", |x595| Decode.secret(x595, "Secret String", Decode.str))))
 
-	encode_s5 : S5, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s5 = |v, e| Encode.secret(v, "Secret S4", e, encode_s4)
+	encode_written : Written, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_written = |v, e| Encode.secret(v, "Secret Secret (Secret (Secret String))", e, |x600, e600| Encode.secret(x600, "Secret Secret (Secret String)", e600, |x598, e598| Encode.secret(x598, "Secret Secret String", e598, |x596, e596| Encode.secret(x596, "Secret String", e596, Encode.str))))
 
-	## haus type `./compiled#S6`.
-	S6 : Secret(S5)
+	## Two through a generic type: what combining types needs.
+	##
+	## haus type `./compiled#Credential`.
+	Credential(a) : { value : Secret(a) }
 
-	decode_s6 : Value -> Try(S6, Decode.Error)
-	decode_s6 = |v| Decode.within_depth(v, read_value_s6)
+	decode_credential : Value, (Value -> Try(a, Decode.Error)) -> Try(Credential(a), Decode.Error)
+	decode_credential = |v, decode_a| {
+		fs = Decode.strict_record(v)?
+		Ok({ value: Decode.field(fs, "value", |x601| Decode.secret(x601, "Secret a", decode_a))? })
+	}
 
-	read_value_s6 : Value -> Try(S6, Decode.Error)
-	read_value_s6 = |v| Decode.secret(v, "Secret S5", read_value_s5)
+	encode_credential : Credential(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_credential = |v, e, encode_a| Encode.record(e, [("value", Present(|e602| Encode.secret(v.value, "Secret a", e602, encode_a)))])
 
-	encode_s6 : S6, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s6 = |v, e| Encode.secret(v, "Secret S5", e, encode_s5)
+	## haus type `./compiled#ApiKey`.
+	ApiKey : Secret(Str)
 
-	## haus type `./compiled#S7`.
-	S7 : Secret(S6)
+	decode_api_key : Value -> Try(ApiKey, Decode.Error)
+	decode_api_key = |v| Decode.within_depth(v, read_value_api_key)
 
-	decode_s7 : Value -> Try(S7, Decode.Error)
-	decode_s7 = |v| Decode.within_depth(v, read_value_s7)
+	read_value_api_key : Value -> Try(ApiKey, Decode.Error)
+	read_value_api_key = |v| Decode.secret(v, "Secret String", Decode.str)
 
-	read_value_s7 : Value -> Try(S7, Decode.Error)
-	read_value_s7 = |v| Decode.secret(v, "Secret S6", read_value_s6)
+	encode_api_key : ApiKey, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_api_key = |v, e| Encode.secret(v, "Secret String", e, Encode.str)
 
-	encode_s7 : S7, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s7 = |v, e| Encode.secret(v, "Secret S6", e, encode_s6)
+	## haus type `./compiled#Login`.
+	Login : Credential(ApiKey)
 
-	## haus type `./compiled#S8`.
-	S8 : Secret(S7)
+	decode_login : Value -> Try(Login, Decode.Error)
+	decode_login = |v| Decode.within_depth(v, read_value_login)
 
-	decode_s8 : Value -> Try(S8, Decode.Error)
-	decode_s8 = |v| Decode.within_depth(v, read_value_s8)
+	read_value_login : Value -> Try(Login, Decode.Error)
+	read_value_login = |v| decode_credential(v, read_value_api_key)
 
-	read_value_s8 : Value -> Try(S8, Decode.Error)
-	read_value_s8 = |v| Decode.secret(v, "Secret S7", read_value_s7)
+	encode_login : Login, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_login = |v, e| encode_credential(v, e, encode_api_key)
 
-	encode_s8 : S8, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s8 = |v, e| Encode.secret(v, "Secret S7", e, encode_s7)
-
-	## haus type `./compiled#S9`.
-	S9 : Secret(S8)
-
-	decode_s9 : Value -> Try(S9, Decode.Error)
-	decode_s9 = |v| Decode.within_depth(v, read_value_s9)
-
-	read_value_s9 : Value -> Try(S9, Decode.Error)
-	read_value_s9 = |v| Decode.secret(v, "Secret S8", read_value_s8)
-
-	encode_s9 : S9, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s9 = |v, e| Encode.secret(v, "Secret S8", e, encode_s8)
-
-	## haus type `./compiled#S10`.
-	S10 : Secret(S9)
-
-	decode_s10 : Value -> Try(S10, Decode.Error)
-	decode_s10 = |v| Decode.within_depth(v, read_value_s10)
-
-	read_value_s10 : Value -> Try(S10, Decode.Error)
-	read_value_s10 = |v| Decode.secret(v, "Secret S9", read_value_s9)
-
-	encode_s10 : S10, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s10 = |v, e| Encode.secret(v, "Secret S9", e, encode_s9)
-
-	## haus type `./compiled#S11`.
-	S11 : Secret(S10)
-
-	decode_s11 : Value -> Try(S11, Decode.Error)
-	decode_s11 = |v| Decode.within_depth(v, read_value_s11)
-
-	read_value_s11 : Value -> Try(S11, Decode.Error)
-	read_value_s11 = |v| Decode.secret(v, "Secret S10", read_value_s10)
-
-	encode_s11 : S11, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s11 = |v, e| Encode.secret(v, "Secret S10", e, encode_s10)
-
-	## haus type `./compiled#S12`.
-	S12 : Secret(S11)
-
-	decode_s12 : Value -> Try(S12, Decode.Error)
-	decode_s12 = |v| Decode.within_depth(v, read_value_s12)
-
-	read_value_s12 : Value -> Try(S12, Decode.Error)
-	read_value_s12 = |v| Decode.secret(v, "Secret S11", read_value_s11)
-
-	encode_s12 : S12, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s12 = |v, e| Encode.secret(v, "Secret S11", e, encode_s11)
-
-	## haus type `./compiled#S13`.
-	S13 : Secret(S12)
-
-	decode_s13 : Value -> Try(S13, Decode.Error)
-	decode_s13 = |v| Decode.within_depth(v, read_value_s13)
-
-	read_value_s13 : Value -> Try(S13, Decode.Error)
-	read_value_s13 = |v| Decode.secret(v, "Secret S12", read_value_s12)
-
-	encode_s13 : S13, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s13 = |v, e| Encode.secret(v, "Secret S12", e, encode_s12)
-
-	## haus type `./compiled#S14`.
-	S14 : Secret(S13)
-
-	decode_s14 : Value -> Try(S14, Decode.Error)
-	decode_s14 = |v| Decode.within_depth(v, read_value_s14)
-
-	read_value_s14 : Value -> Try(S14, Decode.Error)
-	read_value_s14 = |v| Decode.secret(v, "Secret S13", read_value_s13)
-
-	encode_s14 : S14, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s14 = |v, e| Encode.secret(v, "Secret S13", e, encode_s13)
-
-	## haus type `./compiled#S15`.
-	S15 : Secret(S14)
-
-	decode_s15 : Value -> Try(S15, Decode.Error)
-	decode_s15 = |v| Decode.within_depth(v, read_value_s15)
-
-	read_value_s15 : Value -> Try(S15, Decode.Error)
-	read_value_s15 = |v| Decode.secret(v, "Secret S14", read_value_s14)
-
-	encode_s15 : S15, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s15 = |v, e| Encode.secret(v, "Secret S14", e, encode_s14)
-
-	## haus type `./compiled#S16`.
-	S16 : Secret(S15)
-
-	decode_s16 : Value -> Try(S16, Decode.Error)
-	decode_s16 = |v| Decode.within_depth(v, read_value_s16)
-
-	read_value_s16 : Value -> Try(S16, Decode.Error)
-	read_value_s16 = |v| Decode.secret(v, "Secret S15", read_value_s15)
-
-	encode_s16 : S16, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s16 = |v, e| Encode.secret(v, "Secret S15", e, encode_s15)
-
-	## haus type `./compiled#S17`.
-	S17 : Secret(S16)
-
-	decode_s17 : Value -> Try(S17, Decode.Error)
-	decode_s17 = |v| Decode.within_depth(v, read_value_s17)
-
-	read_value_s17 : Value -> Try(S17, Decode.Error)
-	read_value_s17 = |v| Decode.secret(v, "Secret S16", read_value_s16)
-
-	encode_s17 : S17, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s17 = |v, e| Encode.secret(v, "Secret S16", e, encode_s16)
-
-	## haus type `./compiled#S18`.
-	S18 : Secret(S17)
-
-	decode_s18 : Value -> Try(S18, Decode.Error)
-	decode_s18 = |v| Decode.within_depth(v, read_value_s18)
-
-	read_value_s18 : Value -> Try(S18, Decode.Error)
-	read_value_s18 = |v| Decode.secret(v, "Secret S17", read_value_s17)
-
-	encode_s18 : S18, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s18 = |v, e| Encode.secret(v, "Secret S17", e, encode_s17)
-
-	## haus type `./compiled#S19`.
-	S19 : Secret(S18)
-
-	decode_s19 : Value -> Try(S19, Decode.Error)
-	decode_s19 = |v| Decode.within_depth(v, read_value_s19)
-
-	read_value_s19 : Value -> Try(S19, Decode.Error)
-	read_value_s19 = |v| Decode.secret(v, "Secret S18", read_value_s18)
-
-	encode_s19 : S19, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s19 = |v, e| Encode.secret(v, "Secret S18", e, encode_s18)
-
-	## haus type `./compiled#S20`.
-	S20 : Secret(S19)
-
-	decode_s20 : Value -> Try(S20, Decode.Error)
-	decode_s20 = |v| Decode.within_depth(v, read_value_s20)
-
-	read_value_s20 : Value -> Try(S20, Decode.Error)
-	read_value_s20 = |v| Decode.secret(v, "Secret S19", read_value_s19)
-
-	encode_s20 : S20, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s20 = |v, e| Encode.secret(v, "Secret S19", e, encode_s19)
-
-	## haus type `./compiled#S21`.
-	S21 : Secret(S20)
-
-	decode_s21 : Value -> Try(S21, Decode.Error)
-	decode_s21 = |v| Decode.within_depth(v, read_value_s21)
-
-	read_value_s21 : Value -> Try(S21, Decode.Error)
-	read_value_s21 = |v| Decode.secret(v, "Secret S20", read_value_s20)
-
-	encode_s21 : S21, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s21 = |v, e| Encode.secret(v, "Secret S20", e, encode_s20)
-
-	## haus type `./compiled#S22`.
-	S22 : Secret(S21)
-
-	decode_s22 : Value -> Try(S22, Decode.Error)
-	decode_s22 = |v| Decode.within_depth(v, read_value_s22)
-
-	read_value_s22 : Value -> Try(S22, Decode.Error)
-	read_value_s22 = |v| Decode.secret(v, "Secret S21", read_value_s21)
-
-	encode_s22 : S22, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s22 = |v, e| Encode.secret(v, "Secret S21", e, encode_s21)
-
-	## haus type `./compiled#S23`.
-	S23 : Secret(S22)
-
-	decode_s23 : Value -> Try(S23, Decode.Error)
-	decode_s23 = |v| Decode.within_depth(v, read_value_s23)
-
-	read_value_s23 : Value -> Try(S23, Decode.Error)
-	read_value_s23 = |v| Decode.secret(v, "Secret S22", read_value_s22)
-
-	encode_s23 : S23, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s23 = |v, e| Encode.secret(v, "Secret S22", e, encode_s22)
-
-	## haus type `./compiled#S24`.
-	S24 : Secret(S23)
-
-	decode_s24 : Value -> Try(S24, Decode.Error)
-	decode_s24 = |v| Decode.within_depth(v, read_value_s24)
-
-	read_value_s24 : Value -> Try(S24, Decode.Error)
-	read_value_s24 = |v| Decode.secret(v, "Secret S23", read_value_s23)
-
-	encode_s24 : S24, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s24 = |v, e| Encode.secret(v, "Secret S23", e, encode_s23)
-
-	## haus type `./compiled#S25`.
-	S25 : Secret(S24)
-
-	decode_s25 : Value -> Try(S25, Decode.Error)
-	decode_s25 = |v| Decode.within_depth(v, read_value_s25)
-
-	read_value_s25 : Value -> Try(S25, Decode.Error)
-	read_value_s25 = |v| Decode.secret(v, "Secret S24", read_value_s24)
-
-	encode_s25 : S25, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s25 = |v, e| Encode.secret(v, "Secret S24", e, encode_s24)
-
-	## haus type `./compiled#S26`.
-	S26 : Secret(S25)
-
-	decode_s26 : Value -> Try(S26, Decode.Error)
-	decode_s26 = |v| Decode.within_depth(v, read_value_s26)
-
-	read_value_s26 : Value -> Try(S26, Decode.Error)
-	read_value_s26 = |v| Decode.secret(v, "Secret S25", read_value_s25)
-
-	encode_s26 : S26, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s26 = |v, e| Encode.secret(v, "Secret S25", e, encode_s25)
-
-	## haus type `./compiled#S27`.
-	S27 : Secret(S26)
-
-	decode_s27 : Value -> Try(S27, Decode.Error)
-	decode_s27 = |v| Decode.within_depth(v, read_value_s27)
-
-	read_value_s27 : Value -> Try(S27, Decode.Error)
-	read_value_s27 = |v| Decode.secret(v, "Secret S26", read_value_s26)
-
-	encode_s27 : S27, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s27 = |v, e| Encode.secret(v, "Secret S26", e, encode_s26)
-
-	## haus type `./compiled#S28`.
-	S28 : Secret(S27)
-
-	decode_s28 : Value -> Try(S28, Decode.Error)
-	decode_s28 = |v| Decode.within_depth(v, read_value_s28)
-
-	read_value_s28 : Value -> Try(S28, Decode.Error)
-	read_value_s28 = |v| Decode.secret(v, "Secret S27", read_value_s27)
-
-	encode_s28 : S28, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s28 = |v, e| Encode.secret(v, "Secret S27", e, encode_s27)
-
-	## haus type `./compiled#S29`.
-	S29 : Secret(S28)
-
-	decode_s29 : Value -> Try(S29, Decode.Error)
-	decode_s29 = |v| Decode.within_depth(v, read_value_s29)
-
-	read_value_s29 : Value -> Try(S29, Decode.Error)
-	read_value_s29 = |v| Decode.secret(v, "Secret S28", read_value_s28)
-
-	encode_s29 : S29, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s29 = |v, e| Encode.secret(v, "Secret S28", e, encode_s28)
-
-	## haus type `./compiled#S30`.
-	S30 : Secret(S29)
-
-	decode_s30 : Value -> Try(S30, Decode.Error)
-	decode_s30 = |v| Decode.within_depth(v, read_value_s30)
-
-	read_value_s30 : Value -> Try(S30, Decode.Error)
-	read_value_s30 = |v| Decode.secret(v, "Secret S29", read_value_s29)
-
-	encode_s30 : S30, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s30 = |v, e| Encode.secret(v, "Secret S29", e, encode_s29)
-
-	## haus type `./compiled#S31`.
-	S31 : Secret(S30)
-
-	decode_s31 : Value -> Try(S31, Decode.Error)
-	decode_s31 = |v| Decode.within_depth(v, read_value_s31)
-
-	read_value_s31 : Value -> Try(S31, Decode.Error)
-	read_value_s31 = |v| Decode.secret(v, "Secret S30", read_value_s30)
-
-	encode_s31 : S31, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s31 = |v, e| Encode.secret(v, "Secret S30", e, encode_s30)
-
-	## haus type `./compiled#S32`.
-	S32 : Secret(S31)
-
-	decode_s32 : Value -> Try(S32, Decode.Error)
-	decode_s32 = |v| Decode.within_depth(v, read_value_s32)
-
-	read_value_s32 : Value -> Try(S32, Decode.Error)
-	read_value_s32 = |v| Decode.secret(v, "Secret S31", read_value_s31)
-
-	encode_s32 : S32, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s32 = |v, e| Encode.secret(v, "Secret S31", e, encode_s31)
-
-	## haus type `./compiled#S33`.
-	S33 : Secret(S32)
-
-	decode_s33 : Value -> Try(S33, Decode.Error)
-	decode_s33 = |v| Decode.within_depth(v, read_value_s33)
-
-	read_value_s33 : Value -> Try(S33, Decode.Error)
-	read_value_s33 = |v| Decode.secret(v, "Secret S32", read_value_s32)
-
-	encode_s33 : S33, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s33 = |v, e| Encode.secret(v, "Secret S32", e, encode_s32)
-
-	## haus type `./compiled#S34`.
-	S34 : Secret(S33)
-
-	decode_s34 : Value -> Try(S34, Decode.Error)
-	decode_s34 = |v| Decode.within_depth(v, read_value_s34)
-
-	read_value_s34 : Value -> Try(S34, Decode.Error)
-	read_value_s34 = |v| Decode.secret(v, "Secret S33", read_value_s33)
-
-	encode_s34 : S34, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s34 = |v, e| Encode.secret(v, "Secret S33", e, encode_s33)
-
-	## haus type `./compiled#S35`.
-	S35 : Secret(S34)
-
-	decode_s35 : Value -> Try(S35, Decode.Error)
-	decode_s35 = |v| Decode.within_depth(v, read_value_s35)
-
-	read_value_s35 : Value -> Try(S35, Decode.Error)
-	read_value_s35 = |v| Decode.secret(v, "Secret S34", read_value_s34)
-
-	encode_s35 : S35, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s35 = |v, e| Encode.secret(v, "Secret S34", e, encode_s34)
-
-	## haus type `./compiled#S36`.
-	S36 : Secret(S35)
-
-	decode_s36 : Value -> Try(S36, Decode.Error)
-	decode_s36 = |v| Decode.within_depth(v, read_value_s36)
-
-	read_value_s36 : Value -> Try(S36, Decode.Error)
-	read_value_s36 = |v| Decode.secret(v, "Secret S35", read_value_s35)
-
-	encode_s36 : S36, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s36 = |v, e| Encode.secret(v, "Secret S35", e, encode_s35)
-
-	## haus type `./compiled#S37`.
-	S37 : Secret(S36)
-
-	decode_s37 : Value -> Try(S37, Decode.Error)
-	decode_s37 = |v| Decode.within_depth(v, read_value_s37)
-
-	read_value_s37 : Value -> Try(S37, Decode.Error)
-	read_value_s37 = |v| Decode.secret(v, "Secret S36", read_value_s36)
-
-	encode_s37 : S37, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s37 = |v, e| Encode.secret(v, "Secret S36", e, encode_s36)
-
-	## haus type `./compiled#S38`.
-	S38 : Secret(S37)
-
-	decode_s38 : Value -> Try(S38, Decode.Error)
-	decode_s38 = |v| Decode.within_depth(v, read_value_s38)
-
-	read_value_s38 : Value -> Try(S38, Decode.Error)
-	read_value_s38 = |v| Decode.secret(v, "Secret S37", read_value_s37)
-
-	encode_s38 : S38, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s38 = |v, e| Encode.secret(v, "Secret S37", e, encode_s37)
-
-	## haus type `./compiled#S39`.
-	S39 : Secret(S38)
-
-	decode_s39 : Value -> Try(S39, Decode.Error)
-	decode_s39 = |v| Decode.within_depth(v, read_value_s39)
-
-	read_value_s39 : Value -> Try(S39, Decode.Error)
-	read_value_s39 = |v| Decode.secret(v, "Secret S38", read_value_s38)
-
-	encode_s39 : S39, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s39 = |v, e| Encode.secret(v, "Secret S38", e, encode_s38)
-
-	## haus type `./compiled#S40`.
-	S40 : Secret(S39)
-
-	decode_s40 : Value -> Try(S40, Decode.Error)
-	decode_s40 = |v| Decode.within_depth(v, read_value_s40)
-
-	read_value_s40 : Value -> Try(S40, Decode.Error)
-	read_value_s40 = |v| Decode.secret(v, "Secret S39", read_value_s39)
-
-	encode_s40 : S40, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s40 = |v, e| Encode.secret(v, "Secret S39", e, encode_s39)
-
-	## haus type `./compiled#S41`.
-	S41 : Secret(S40)
-
-	decode_s41 : Value -> Try(S41, Decode.Error)
-	decode_s41 = |v| Decode.within_depth(v, read_value_s41)
-
-	read_value_s41 : Value -> Try(S41, Decode.Error)
-	read_value_s41 = |v| Decode.secret(v, "Secret S40", read_value_s40)
-
-	encode_s41 : S41, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s41 = |v, e| Encode.secret(v, "Secret S40", e, encode_s40)
-
-	## haus type `./compiled#S42`.
-	S42 : Secret(S41)
-
-	decode_s42 : Value -> Try(S42, Decode.Error)
-	decode_s42 = |v| Decode.within_depth(v, read_value_s42)
-
-	read_value_s42 : Value -> Try(S42, Decode.Error)
-	read_value_s42 = |v| Decode.secret(v, "Secret S41", read_value_s41)
-
-	encode_s42 : S42, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s42 = |v, e| Encode.secret(v, "Secret S41", e, encode_s41)
-
-	## haus type `./compiled#S43`.
-	S43 : Secret(S42)
-
-	decode_s43 : Value -> Try(S43, Decode.Error)
-	decode_s43 = |v| Decode.within_depth(v, read_value_s43)
-
-	read_value_s43 : Value -> Try(S43, Decode.Error)
-	read_value_s43 = |v| Decode.secret(v, "Secret S42", read_value_s42)
-
-	encode_s43 : S43, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s43 = |v, e| Encode.secret(v, "Secret S42", e, encode_s42)
-
-	## haus type `./compiled#S44`.
-	S44 : Secret(S43)
-
-	decode_s44 : Value -> Try(S44, Decode.Error)
-	decode_s44 = |v| Decode.within_depth(v, read_value_s44)
-
-	read_value_s44 : Value -> Try(S44, Decode.Error)
-	read_value_s44 = |v| Decode.secret(v, "Secret S43", read_value_s43)
-
-	encode_s44 : S44, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s44 = |v, e| Encode.secret(v, "Secret S43", e, encode_s43)
-
-	## haus type `./compiled#S45`.
-	S45 : Secret(S44)
-
-	decode_s45 : Value -> Try(S45, Decode.Error)
-	decode_s45 = |v| Decode.within_depth(v, read_value_s45)
-
-	read_value_s45 : Value -> Try(S45, Decode.Error)
-	read_value_s45 = |v| Decode.secret(v, "Secret S44", read_value_s44)
-
-	encode_s45 : S45, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s45 = |v, e| Encode.secret(v, "Secret S44", e, encode_s44)
-
-	## haus type `./compiled#S46`.
-	S46 : Secret(S45)
-
-	decode_s46 : Value -> Try(S46, Decode.Error)
-	decode_s46 = |v| Decode.within_depth(v, read_value_s46)
-
-	read_value_s46 : Value -> Try(S46, Decode.Error)
-	read_value_s46 = |v| Decode.secret(v, "Secret S45", read_value_s45)
-
-	encode_s46 : S46, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s46 = |v, e| Encode.secret(v, "Secret S45", e, encode_s45)
-
-	## haus type `./compiled#S47`.
-	S47 : Secret(S46)
-
-	decode_s47 : Value -> Try(S47, Decode.Error)
-	decode_s47 = |v| Decode.within_depth(v, read_value_s47)
-
-	read_value_s47 : Value -> Try(S47, Decode.Error)
-	read_value_s47 = |v| Decode.secret(v, "Secret S46", read_value_s46)
-
-	encode_s47 : S47, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s47 = |v, e| Encode.secret(v, "Secret S46", e, encode_s46)
-
-	## haus type `./compiled#S48`.
-	S48 : Secret(S47)
-
-	decode_s48 : Value -> Try(S48, Decode.Error)
-	decode_s48 = |v| Decode.within_depth(v, read_value_s48)
-
-	read_value_s48 : Value -> Try(S48, Decode.Error)
-	read_value_s48 = |v| Decode.secret(v, "Secret S47", read_value_s47)
-
-	encode_s48 : S48, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s48 = |v, e| Encode.secret(v, "Secret S47", e, encode_s47)
-
-	## haus type `./compiled#S49`.
-	S49 : Secret(S48)
-
-	decode_s49 : Value -> Try(S49, Decode.Error)
-	decode_s49 = |v| Decode.within_depth(v, read_value_s49)
-
-	read_value_s49 : Value -> Try(S49, Decode.Error)
-	read_value_s49 = |v| Decode.secret(v, "Secret S48", read_value_s48)
-
-	encode_s49 : S49, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s49 = |v, e| Encode.secret(v, "Secret S48", e, encode_s48)
-
-	## haus type `./compiled#S50`.
-	S50 : Secret(S49)
-
-	decode_s50 : Value -> Try(S50, Decode.Error)
-	decode_s50 = |v| Decode.within_depth(v, read_value_s50)
-
-	read_value_s50 : Value -> Try(S50, Decode.Error)
-	read_value_s50 = |v| Decode.secret(v, "Secret S49", read_value_s49)
-
-	encode_s50 : S50, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s50 = |v, e| Encode.secret(v, "Secret S49", e, encode_s49)
-
-	## haus type `./compiled#S51`.
-	S51 : Secret(S50)
-
-	decode_s51 : Value -> Try(S51, Decode.Error)
-	decode_s51 = |v| Decode.within_depth(v, read_value_s51)
-
-	read_value_s51 : Value -> Try(S51, Decode.Error)
-	read_value_s51 = |v| Decode.secret(v, "Secret S50", read_value_s50)
-
-	encode_s51 : S51, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s51 = |v, e| Encode.secret(v, "Secret S50", e, encode_s50)
-
-	## haus type `./compiled#S52`.
-	S52 : Secret(S51)
-
-	decode_s52 : Value -> Try(S52, Decode.Error)
-	decode_s52 = |v| Decode.within_depth(v, read_value_s52)
-
-	read_value_s52 : Value -> Try(S52, Decode.Error)
-	read_value_s52 = |v| Decode.secret(v, "Secret S51", read_value_s51)
-
-	encode_s52 : S52, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s52 = |v, e| Encode.secret(v, "Secret S51", e, encode_s51)
-
-	## haus type `./compiled#S53`.
-	S53 : Secret(S52)
-
-	decode_s53 : Value -> Try(S53, Decode.Error)
-	decode_s53 = |v| Decode.within_depth(v, read_value_s53)
-
-	read_value_s53 : Value -> Try(S53, Decode.Error)
-	read_value_s53 = |v| Decode.secret(v, "Secret S52", read_value_s52)
-
-	encode_s53 : S53, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s53 = |v, e| Encode.secret(v, "Secret S52", e, encode_s52)
-
-	## haus type `./compiled#S54`.
-	S54 : Secret(S53)
-
-	decode_s54 : Value -> Try(S54, Decode.Error)
-	decode_s54 = |v| Decode.within_depth(v, read_value_s54)
-
-	read_value_s54 : Value -> Try(S54, Decode.Error)
-	read_value_s54 = |v| Decode.secret(v, "Secret S53", read_value_s53)
-
-	encode_s54 : S54, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s54 = |v, e| Encode.secret(v, "Secret S53", e, encode_s53)
-
-	## haus type `./compiled#S55`.
-	S55 : Secret(S54)
-
-	decode_s55 : Value -> Try(S55, Decode.Error)
-	decode_s55 = |v| Decode.within_depth(v, read_value_s55)
-
-	read_value_s55 : Value -> Try(S55, Decode.Error)
-	read_value_s55 = |v| Decode.secret(v, "Secret S54", read_value_s54)
-
-	encode_s55 : S55, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s55 = |v, e| Encode.secret(v, "Secret S54", e, encode_s54)
-
-	## haus type `./compiled#S56`.
-	S56 : Secret(S55)
-
-	decode_s56 : Value -> Try(S56, Decode.Error)
-	decode_s56 = |v| Decode.within_depth(v, read_value_s56)
-
-	read_value_s56 : Value -> Try(S56, Decode.Error)
-	read_value_s56 = |v| Decode.secret(v, "Secret S55", read_value_s55)
-
-	encode_s56 : S56, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s56 = |v, e| Encode.secret(v, "Secret S55", e, encode_s55)
-
-	## haus type `./compiled#S57`.
-	S57 : Secret(S56)
-
-	decode_s57 : Value -> Try(S57, Decode.Error)
-	decode_s57 = |v| Decode.within_depth(v, read_value_s57)
-
-	read_value_s57 : Value -> Try(S57, Decode.Error)
-	read_value_s57 = |v| Decode.secret(v, "Secret S56", read_value_s56)
-
-	encode_s57 : S57, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s57 = |v, e| Encode.secret(v, "Secret S56", e, encode_s56)
-
-	## haus type `./compiled#S58`.
-	S58 : Secret(S57)
-
-	decode_s58 : Value -> Try(S58, Decode.Error)
-	decode_s58 = |v| Decode.within_depth(v, read_value_s58)
-
-	read_value_s58 : Value -> Try(S58, Decode.Error)
-	read_value_s58 = |v| Decode.secret(v, "Secret S57", read_value_s57)
-
-	encode_s58 : S58, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s58 = |v, e| Encode.secret(v, "Secret S57", e, encode_s57)
-
-	## haus type `./compiled#S59`.
-	S59 : Secret(S58)
-
-	decode_s59 : Value -> Try(S59, Decode.Error)
-	decode_s59 = |v| Decode.within_depth(v, read_value_s59)
-
-	read_value_s59 : Value -> Try(S59, Decode.Error)
-	read_value_s59 = |v| Decode.secret(v, "Secret S58", read_value_s58)
-
-	encode_s59 : S59, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s59 = |v, e| Encode.secret(v, "Secret S58", e, encode_s58)
-
-	## haus type `./compiled#S60`.
-	S60 : Secret(S59)
-
-	decode_s60 : Value -> Try(S60, Decode.Error)
-	decode_s60 = |v| Decode.within_depth(v, read_value_s60)
-
-	read_value_s60 : Value -> Try(S60, Decode.Error)
-	read_value_s60 = |v| Decode.secret(v, "Secret S59", read_value_s59)
-
-	encode_s60 : S60, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s60 = |v, e| Encode.secret(v, "Secret S59", e, encode_s59)
-
-	## haus type `./compiled#S61`.
-	S61 : Secret(S60)
-
-	decode_s61 : Value -> Try(S61, Decode.Error)
-	decode_s61 = |v| Decode.within_depth(v, read_value_s61)
-
-	read_value_s61 : Value -> Try(S61, Decode.Error)
-	read_value_s61 = |v| Decode.secret(v, "Secret S60", read_value_s60)
-
-	encode_s61 : S61, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s61 = |v, e| Encode.secret(v, "Secret S60", e, encode_s60)
-
-	## haus type `./compiled#S62`.
-	S62 : Secret(S61)
-
-	decode_s62 : Value -> Try(S62, Decode.Error)
-	decode_s62 = |v| Decode.within_depth(v, read_value_s62)
-
-	read_value_s62 : Value -> Try(S62, Decode.Error)
-	read_value_s62 = |v| Decode.secret(v, "Secret S61", read_value_s61)
-
-	encode_s62 : S62, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s62 = |v, e| Encode.secret(v, "Secret S61", e, encode_s61)
-
-	## haus type `./compiled#S63`.
-	S63 : Secret(S62)
-
-	decode_s63 : Value -> Try(S63, Decode.Error)
-	decode_s63 = |v| Decode.within_depth(v, read_value_s63)
-
-	read_value_s63 : Value -> Try(S63, Decode.Error)
-	read_value_s63 = |v| Decode.secret(v, "Secret S62", read_value_s62)
-
-	encode_s63 : S63, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s63 = |v, e| Encode.secret(v, "Secret S62", e, encode_s62)
-
-	## haus type `./compiled#S64`.
-	S64 : Secret(S63)
-
-	decode_s64 : Value -> Try(S64, Decode.Error)
-	decode_s64 = |v| Decode.within_depth(v, read_value_s64)
-
-	read_value_s64 : Value -> Try(S64, Decode.Error)
-	read_value_s64 = |v| Decode.secret(v, "Secret S63", read_value_s63)
-
-	encode_s64 : S64, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s64 = |v, e| Encode.secret(v, "Secret S63", e, encode_s63)
-
-	## haus type `./compiled#S65`.
-	S65 : Secret(S64)
-
-	decode_s65 : Value -> Try(S65, Decode.Error)
-	decode_s65 = |v| Decode.within_depth(v, read_value_s65)
-
-	read_value_s65 : Value -> Try(S65, Decode.Error)
-	read_value_s65 = |v| Decode.secret(v, "Secret S64", read_value_s64)
-
-	encode_s65 : S65, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s65 = |v, e| Encode.secret(v, "Secret S64", e, encode_s64)
-
-	## haus type `./compiled#S66`.
-	S66 : Secret(S65)
-
-	decode_s66 : Value -> Try(S66, Decode.Error)
-	decode_s66 = |v| Decode.within_depth(v, read_value_s66)
-
-	read_value_s66 : Value -> Try(S66, Decode.Error)
-	read_value_s66 = |v| Decode.secret(v, "Secret S65", read_value_s65)
-
-	encode_s66 : S66, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s66 = |v, e| Encode.secret(v, "Secret S65", e, encode_s65)
-
-	## haus type `./compiled#S67`.
-	S67 : Secret(S66)
-
-	decode_s67 : Value -> Try(S67, Decode.Error)
-	decode_s67 = |v| Decode.within_depth(v, read_value_s67)
-
-	read_value_s67 : Value -> Try(S67, Decode.Error)
-	read_value_s67 = |v| Decode.secret(v, "Secret S66", read_value_s66)
-
-	encode_s67 : S67, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s67 = |v, e| Encode.secret(v, "Secret S66", e, encode_s66)
-
-	## haus type `./compiled#S68`.
-	S68 : Secret(S67)
-
-	decode_s68 : Value -> Try(S68, Decode.Error)
-	decode_s68 = |v| Decode.within_depth(v, read_value_s68)
-
-	read_value_s68 : Value -> Try(S68, Decode.Error)
-	read_value_s68 = |v| Decode.secret(v, "Secret S67", read_value_s67)
-
-	encode_s68 : S68, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s68 = |v, e| Encode.secret(v, "Secret S67", e, encode_s67)
-
-	## haus type `./compiled#S69`.
-	S69 : Secret(S68)
-
-	decode_s69 : Value -> Try(S69, Decode.Error)
-	decode_s69 = |v| Decode.within_depth(v, read_value_s69)
-
-	read_value_s69 : Value -> Try(S69, Decode.Error)
-	read_value_s69 = |v| Decode.secret(v, "Secret S68", read_value_s68)
-
-	encode_s69 : S69, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s69 = |v, e| Encode.secret(v, "Secret S68", e, encode_s68)
-
-	## haus type `./compiled#S70`.
-	S70 : Secret(S69)
-
-	decode_s70 : Value -> Try(S70, Decode.Error)
-	decode_s70 = |v| Decode.within_depth(v, read_value_s70)
-
-	read_value_s70 : Value -> Try(S70, Decode.Error)
-	read_value_s70 = |v| Decode.secret(v, "Secret S69", read_value_s69)
-
-	encode_s70 : S70, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s70 = |v, e| Encode.secret(v, "Secret S69", e, encode_s69)
-
-	## haus type `./compiled#S71`.
-	S71 : Secret(S70)
-
-	decode_s71 : Value -> Try(S71, Decode.Error)
-	decode_s71 = |v| Decode.within_depth(v, read_value_s71)
-
-	read_value_s71 : Value -> Try(S71, Decode.Error)
-	read_value_s71 = |v| Decode.secret(v, "Secret S70", read_value_s70)
-
-	encode_s71 : S71, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s71 = |v, e| Encode.secret(v, "Secret S70", e, encode_s70)
-
-	## haus type `./compiled#S72`.
-	S72 : Secret(S71)
-
-	decode_s72 : Value -> Try(S72, Decode.Error)
-	decode_s72 = |v| Decode.within_depth(v, read_value_s72)
-
-	read_value_s72 : Value -> Try(S72, Decode.Error)
-	read_value_s72 = |v| Decode.secret(v, "Secret S71", read_value_s71)
-
-	encode_s72 : S72, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s72 = |v, e| Encode.secret(v, "Secret S71", e, encode_s71)
-
-	## haus type `./compiled#S73`.
-	S73 : Secret(S72)
-
-	decode_s73 : Value -> Try(S73, Decode.Error)
-	decode_s73 = |v| Decode.within_depth(v, read_value_s73)
-
-	read_value_s73 : Value -> Try(S73, Decode.Error)
-	read_value_s73 = |v| Decode.secret(v, "Secret S72", read_value_s72)
-
-	encode_s73 : S73, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s73 = |v, e| Encode.secret(v, "Secret S72", e, encode_s72)
-
-	## haus type `./compiled#S74`.
-	S74 : Secret(S73)
-
-	decode_s74 : Value -> Try(S74, Decode.Error)
-	decode_s74 = |v| Decode.within_depth(v, read_value_s74)
-
-	read_value_s74 : Value -> Try(S74, Decode.Error)
-	read_value_s74 = |v| Decode.secret(v, "Secret S73", read_value_s73)
-
-	encode_s74 : S74, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s74 = |v, e| Encode.secret(v, "Secret S73", e, encode_s73)
-
-	## haus type `./compiled#S75`.
-	S75 : Secret(S74)
-
-	decode_s75 : Value -> Try(S75, Decode.Error)
-	decode_s75 = |v| Decode.within_depth(v, read_value_s75)
-
-	read_value_s75 : Value -> Try(S75, Decode.Error)
-	read_value_s75 = |v| Decode.secret(v, "Secret S74", read_value_s74)
-
-	encode_s75 : S75, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s75 = |v, e| Encode.secret(v, "Secret S74", e, encode_s74)
-
-	## haus type `./compiled#S76`.
-	S76 : Secret(S75)
-
-	decode_s76 : Value -> Try(S76, Decode.Error)
-	decode_s76 = |v| Decode.within_depth(v, read_value_s76)
-
-	read_value_s76 : Value -> Try(S76, Decode.Error)
-	read_value_s76 = |v| Decode.secret(v, "Secret S75", read_value_s75)
-
-	encode_s76 : S76, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s76 = |v, e| Encode.secret(v, "Secret S75", e, encode_s75)
-
-	## haus type `./compiled#S77`.
-	S77 : Secret(S76)
-
-	decode_s77 : Value -> Try(S77, Decode.Error)
-	decode_s77 = |v| Decode.within_depth(v, read_value_s77)
-
-	read_value_s77 : Value -> Try(S77, Decode.Error)
-	read_value_s77 = |v| Decode.secret(v, "Secret S76", read_value_s76)
-
-	encode_s77 : S77, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s77 = |v, e| Encode.secret(v, "Secret S76", e, encode_s76)
-
-	## haus type `./compiled#S78`.
-	S78 : Secret(S77)
-
-	decode_s78 : Value -> Try(S78, Decode.Error)
-	decode_s78 = |v| Decode.within_depth(v, read_value_s78)
-
-	read_value_s78 : Value -> Try(S78, Decode.Error)
-	read_value_s78 = |v| Decode.secret(v, "Secret S77", read_value_s77)
-
-	encode_s78 : S78, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s78 = |v, e| Encode.secret(v, "Secret S77", e, encode_s77)
-
-	## haus type `./compiled#S79`.
-	S79 : Secret(S78)
-
-	decode_s79 : Value -> Try(S79, Decode.Error)
-	decode_s79 = |v| Decode.within_depth(v, read_value_s79)
-
-	read_value_s79 : Value -> Try(S79, Decode.Error)
-	read_value_s79 = |v| Decode.secret(v, "Secret S78", read_value_s78)
-
-	encode_s79 : S79, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s79 = |v, e| Encode.secret(v, "Secret S78", e, encode_s78)
-
-	## haus type `./compiled#S80`.
-	S80 : Secret(S79)
-
-	decode_s80 : Value -> Try(S80, Decode.Error)
-	decode_s80 = |v| Decode.within_depth(v, read_value_s80)
-
-	read_value_s80 : Value -> Try(S80, Decode.Error)
-	read_value_s80 = |v| Decode.secret(v, "Secret S79", read_value_s79)
-
-	encode_s80 : S80, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s80 = |v, e| Encode.secret(v, "Secret S79", e, encode_s79)
-
-	## haus type `./compiled#S81`.
-	S81 : Secret(S80)
-
-	decode_s81 : Value -> Try(S81, Decode.Error)
-	decode_s81 = |v| Decode.within_depth(v, read_value_s81)
-
-	read_value_s81 : Value -> Try(S81, Decode.Error)
-	read_value_s81 = |v| Decode.secret(v, "Secret S80", read_value_s80)
-
-	encode_s81 : S81, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s81 = |v, e| Encode.secret(v, "Secret S80", e, encode_s80)
-
-	## haus type `./compiled#S82`.
-	S82 : Secret(S81)
-
-	decode_s82 : Value -> Try(S82, Decode.Error)
-	decode_s82 = |v| Decode.within_depth(v, read_value_s82)
-
-	read_value_s82 : Value -> Try(S82, Decode.Error)
-	read_value_s82 = |v| Decode.secret(v, "Secret S81", read_value_s81)
-
-	encode_s82 : S82, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s82 = |v, e| Encode.secret(v, "Secret S81", e, encode_s81)
-
-	## haus type `./compiled#S83`.
-	S83 : Secret(S82)
-
-	decode_s83 : Value -> Try(S83, Decode.Error)
-	decode_s83 = |v| Decode.within_depth(v, read_value_s83)
-
-	read_value_s83 : Value -> Try(S83, Decode.Error)
-	read_value_s83 = |v| Decode.secret(v, "Secret S82", read_value_s82)
-
-	encode_s83 : S83, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s83 = |v, e| Encode.secret(v, "Secret S82", e, encode_s82)
-
-	## haus type `./compiled#S84`.
-	S84 : Secret(S83)
-
-	decode_s84 : Value -> Try(S84, Decode.Error)
-	decode_s84 = |v| Decode.within_depth(v, read_value_s84)
-
-	read_value_s84 : Value -> Try(S84, Decode.Error)
-	read_value_s84 = |v| Decode.secret(v, "Secret S83", read_value_s83)
-
-	encode_s84 : S84, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s84 = |v, e| Encode.secret(v, "Secret S83", e, encode_s83)
-
-	## haus type `./compiled#S85`.
-	S85 : Secret(S84)
-
-	decode_s85 : Value -> Try(S85, Decode.Error)
-	decode_s85 = |v| Decode.within_depth(v, read_value_s85)
-
-	read_value_s85 : Value -> Try(S85, Decode.Error)
-	read_value_s85 = |v| Decode.secret(v, "Secret S84", read_value_s84)
-
-	encode_s85 : S85, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s85 = |v, e| Encode.secret(v, "Secret S84", e, encode_s84)
-
-	## haus type `./compiled#S86`.
-	S86 : Secret(S85)
-
-	decode_s86 : Value -> Try(S86, Decode.Error)
-	decode_s86 = |v| Decode.within_depth(v, read_value_s86)
-
-	read_value_s86 : Value -> Try(S86, Decode.Error)
-	read_value_s86 = |v| Decode.secret(v, "Secret S85", read_value_s85)
-
-	encode_s86 : S86, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s86 = |v, e| Encode.secret(v, "Secret S85", e, encode_s85)
-
-	## haus type `./compiled#S87`.
-	S87 : Secret(S86)
-
-	decode_s87 : Value -> Try(S87, Decode.Error)
-	decode_s87 = |v| Decode.within_depth(v, read_value_s87)
-
-	read_value_s87 : Value -> Try(S87, Decode.Error)
-	read_value_s87 = |v| Decode.secret(v, "Secret S86", read_value_s86)
-
-	encode_s87 : S87, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s87 = |v, e| Encode.secret(v, "Secret S86", e, encode_s86)
-
-	## haus type `./compiled#S88`.
-	S88 : Secret(S87)
-
-	decode_s88 : Value -> Try(S88, Decode.Error)
-	decode_s88 = |v| Decode.within_depth(v, read_value_s88)
-
-	read_value_s88 : Value -> Try(S88, Decode.Error)
-	read_value_s88 = |v| Decode.secret(v, "Secret S87", read_value_s87)
-
-	encode_s88 : S88, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s88 = |v, e| Encode.secret(v, "Secret S87", e, encode_s87)
-
-	## haus type `./compiled#S89`.
-	S89 : Secret(S88)
-
-	decode_s89 : Value -> Try(S89, Decode.Error)
-	decode_s89 = |v| Decode.within_depth(v, read_value_s89)
-
-	read_value_s89 : Value -> Try(S89, Decode.Error)
-	read_value_s89 = |v| Decode.secret(v, "Secret S88", read_value_s88)
-
-	encode_s89 : S89, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s89 = |v, e| Encode.secret(v, "Secret S88", e, encode_s88)
-
-	## haus type `./compiled#S90`.
-	S90 : Secret(S89)
-
-	decode_s90 : Value -> Try(S90, Decode.Error)
-	decode_s90 = |v| Decode.within_depth(v, read_value_s90)
-
-	read_value_s90 : Value -> Try(S90, Decode.Error)
-	read_value_s90 = |v| Decode.secret(v, "Secret S89", read_value_s89)
-
-	encode_s90 : S90, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s90 = |v, e| Encode.secret(v, "Secret S89", e, encode_s89)
-
-	## haus type `./compiled#S91`.
-	S91 : Secret(S90)
-
-	decode_s91 : Value -> Try(S91, Decode.Error)
-	decode_s91 = |v| Decode.within_depth(v, read_value_s91)
-
-	read_value_s91 : Value -> Try(S91, Decode.Error)
-	read_value_s91 = |v| Decode.secret(v, "Secret S90", read_value_s90)
-
-	encode_s91 : S91, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s91 = |v, e| Encode.secret(v, "Secret S90", e, encode_s90)
-
-	## haus type `./compiled#S92`.
-	S92 : Secret(S91)
-
-	decode_s92 : Value -> Try(S92, Decode.Error)
-	decode_s92 = |v| Decode.within_depth(v, read_value_s92)
-
-	read_value_s92 : Value -> Try(S92, Decode.Error)
-	read_value_s92 = |v| Decode.secret(v, "Secret S91", read_value_s91)
-
-	encode_s92 : S92, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s92 = |v, e| Encode.secret(v, "Secret S91", e, encode_s91)
-
-	## haus type `./compiled#S93`.
-	S93 : Secret(S92)
-
-	decode_s93 : Value -> Try(S93, Decode.Error)
-	decode_s93 = |v| Decode.within_depth(v, read_value_s93)
-
-	read_value_s93 : Value -> Try(S93, Decode.Error)
-	read_value_s93 = |v| Decode.secret(v, "Secret S92", read_value_s92)
-
-	encode_s93 : S93, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s93 = |v, e| Encode.secret(v, "Secret S92", e, encode_s92)
-
-	## haus type `./compiled#S94`.
-	S94 : Secret(S93)
-
-	decode_s94 : Value -> Try(S94, Decode.Error)
-	decode_s94 = |v| Decode.within_depth(v, read_value_s94)
-
-	read_value_s94 : Value -> Try(S94, Decode.Error)
-	read_value_s94 = |v| Decode.secret(v, "Secret S93", read_value_s93)
-
-	encode_s94 : S94, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s94 = |v, e| Encode.secret(v, "Secret S93", e, encode_s93)
-
-	## haus type `./compiled#S95`.
-	S95 : Secret(S94)
-
-	decode_s95 : Value -> Try(S95, Decode.Error)
-	decode_s95 = |v| Decode.within_depth(v, read_value_s95)
-
-	read_value_s95 : Value -> Try(S95, Decode.Error)
-	read_value_s95 = |v| Decode.secret(v, "Secret S94", read_value_s94)
-
-	encode_s95 : S95, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s95 = |v, e| Encode.secret(v, "Secret S94", e, encode_s94)
-
-	## haus type `./compiled#S96`.
-	S96 : Secret(S95)
-
-	decode_s96 : Value -> Try(S96, Decode.Error)
-	decode_s96 = |v| Decode.within_depth(v, read_value_s96)
-
-	read_value_s96 : Value -> Try(S96, Decode.Error)
-	read_value_s96 = |v| Decode.secret(v, "Secret S95", read_value_s95)
-
-	encode_s96 : S96, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s96 = |v, e| Encode.secret(v, "Secret S95", e, encode_s95)
-
-	## haus type `./compiled#S97`.
-	S97 : Secret(S96)
-
-	decode_s97 : Value -> Try(S97, Decode.Error)
-	decode_s97 = |v| Decode.within_depth(v, read_value_s97)
-
-	read_value_s97 : Value -> Try(S97, Decode.Error)
-	read_value_s97 = |v| Decode.secret(v, "Secret S96", read_value_s96)
-
-	encode_s97 : S97, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s97 = |v, e| Encode.secret(v, "Secret S96", e, encode_s96)
-
-	## haus type `./compiled#S98`.
-	S98 : Secret(S97)
-
-	decode_s98 : Value -> Try(S98, Decode.Error)
-	decode_s98 = |v| Decode.within_depth(v, read_value_s98)
-
-	read_value_s98 : Value -> Try(S98, Decode.Error)
-	read_value_s98 = |v| Decode.secret(v, "Secret S97", read_value_s97)
-
-	encode_s98 : S98, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s98 = |v, e| Encode.secret(v, "Secret S97", e, encode_s97)
-
-	## haus type `./compiled#S99`.
-	S99 : Secret(S98)
-
-	decode_s99 : Value -> Try(S99, Decode.Error)
-	decode_s99 = |v| Decode.within_depth(v, read_value_s99)
-
-	read_value_s99 : Value -> Try(S99, Decode.Error)
-	read_value_s99 = |v| Decode.secret(v, "Secret S98", read_value_s98)
-
-	encode_s99 : S99, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s99 = |v, e| Encode.secret(v, "Secret S98", e, encode_s98)
-
-	## haus type `./compiled#S100`.
-	S100 : Secret(S99)
-
-	decode_s100 : Value -> Try(S100, Decode.Error)
-	decode_s100 = |v| Decode.within_depth(v, read_value_s100)
-
-	read_value_s100 : Value -> Try(S100, Decode.Error)
-	read_value_s100 = |v| Decode.secret(v, "Secret S99", read_value_s99)
-
-	encode_s100 : S100, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s100 = |v, e| Encode.secret(v, "Secret S99", e, encode_s99)
-
-	## haus type `./compiled#S101`.
-	S101 : Secret(S100)
-
-	decode_s101 : Value -> Try(S101, Decode.Error)
-	decode_s101 = |v| Decode.within_depth(v, read_value_s101)
-
-	read_value_s101 : Value -> Try(S101, Decode.Error)
-	read_value_s101 = |v| Decode.secret(v, "Secret S100", read_value_s100)
-
-	encode_s101 : S101, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s101 = |v, e| Encode.secret(v, "Secret S100", e, encode_s100)
-
-	## haus type `./compiled#S102`.
-	S102 : Secret(S101)
-
-	decode_s102 : Value -> Try(S102, Decode.Error)
-	decode_s102 = |v| Decode.within_depth(v, read_value_s102)
-
-	read_value_s102 : Value -> Try(S102, Decode.Error)
-	read_value_s102 = |v| Decode.secret(v, "Secret S101", read_value_s101)
-
-	encode_s102 : S102, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s102 = |v, e| Encode.secret(v, "Secret S101", e, encode_s101)
-
-	## haus type `./compiled#S103`.
-	S103 : Secret(S102)
-
-	decode_s103 : Value -> Try(S103, Decode.Error)
-	decode_s103 = |v| Decode.within_depth(v, read_value_s103)
-
-	read_value_s103 : Value -> Try(S103, Decode.Error)
-	read_value_s103 = |v| Decode.secret(v, "Secret S102", read_value_s102)
-
-	encode_s103 : S103, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s103 = |v, e| Encode.secret(v, "Secret S102", e, encode_s102)
-
-	## haus type `./compiled#S104`.
-	S104 : Secret(S103)
-
-	decode_s104 : Value -> Try(S104, Decode.Error)
-	decode_s104 = |v| Decode.within_depth(v, read_value_s104)
-
-	read_value_s104 : Value -> Try(S104, Decode.Error)
-	read_value_s104 = |v| Decode.secret(v, "Secret S103", read_value_s103)
-
-	encode_s104 : S104, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s104 = |v, e| Encode.secret(v, "Secret S103", e, encode_s103)
-
-	## haus type `./compiled#S105`.
-	S105 : Secret(S104)
-
-	decode_s105 : Value -> Try(S105, Decode.Error)
-	decode_s105 = |v| Decode.within_depth(v, read_value_s105)
-
-	read_value_s105 : Value -> Try(S105, Decode.Error)
-	read_value_s105 = |v| Decode.secret(v, "Secret S104", read_value_s104)
-
-	encode_s105 : S105, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s105 = |v, e| Encode.secret(v, "Secret S104", e, encode_s104)
-
-	## haus type `./compiled#S106`.
-	S106 : Secret(S105)
-
-	decode_s106 : Value -> Try(S106, Decode.Error)
-	decode_s106 = |v| Decode.within_depth(v, read_value_s106)
-
-	read_value_s106 : Value -> Try(S106, Decode.Error)
-	read_value_s106 = |v| Decode.secret(v, "Secret S105", read_value_s105)
-
-	encode_s106 : S106, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s106 = |v, e| Encode.secret(v, "Secret S105", e, encode_s105)
-
-	## haus type `./compiled#S107`.
-	S107 : Secret(S106)
-
-	decode_s107 : Value -> Try(S107, Decode.Error)
-	decode_s107 = |v| Decode.within_depth(v, read_value_s107)
-
-	read_value_s107 : Value -> Try(S107, Decode.Error)
-	read_value_s107 = |v| Decode.secret(v, "Secret S106", read_value_s106)
-
-	encode_s107 : S107, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s107 = |v, e| Encode.secret(v, "Secret S106", e, encode_s106)
-
-	## haus type `./compiled#S108`.
-	S108 : Secret(S107)
-
-	decode_s108 : Value -> Try(S108, Decode.Error)
-	decode_s108 = |v| Decode.within_depth(v, read_value_s108)
-
-	read_value_s108 : Value -> Try(S108, Decode.Error)
-	read_value_s108 = |v| Decode.secret(v, "Secret S107", read_value_s107)
-
-	encode_s108 : S108, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s108 = |v, e| Encode.secret(v, "Secret S107", e, encode_s107)
-
-	## haus type `./compiled#S109`.
-	S109 : Secret(S108)
-
-	decode_s109 : Value -> Try(S109, Decode.Error)
-	decode_s109 = |v| Decode.within_depth(v, read_value_s109)
-
-	read_value_s109 : Value -> Try(S109, Decode.Error)
-	read_value_s109 = |v| Decode.secret(v, "Secret S108", read_value_s108)
-
-	encode_s109 : S109, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s109 = |v, e| Encode.secret(v, "Secret S108", e, encode_s108)
-
-	## haus type `./compiled#S110`.
-	S110 : Secret(S109)
-
-	decode_s110 : Value -> Try(S110, Decode.Error)
-	decode_s110 = |v| Decode.within_depth(v, read_value_s110)
-
-	read_value_s110 : Value -> Try(S110, Decode.Error)
-	read_value_s110 = |v| Decode.secret(v, "Secret S109", read_value_s109)
-
-	encode_s110 : S110, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s110 = |v, e| Encode.secret(v, "Secret S109", e, encode_s109)
-
-	## haus type `./compiled#S111`.
-	S111 : Secret(S110)
-
-	decode_s111 : Value -> Try(S111, Decode.Error)
-	decode_s111 = |v| Decode.within_depth(v, read_value_s111)
-
-	read_value_s111 : Value -> Try(S111, Decode.Error)
-	read_value_s111 = |v| Decode.secret(v, "Secret S110", read_value_s110)
-
-	encode_s111 : S111, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s111 = |v, e| Encode.secret(v, "Secret S110", e, encode_s110)
-
-	## haus type `./compiled#S112`.
-	S112 : Secret(S111)
-
-	decode_s112 : Value -> Try(S112, Decode.Error)
-	decode_s112 = |v| Decode.within_depth(v, read_value_s112)
-
-	read_value_s112 : Value -> Try(S112, Decode.Error)
-	read_value_s112 = |v| Decode.secret(v, "Secret S111", read_value_s111)
-
-	encode_s112 : S112, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s112 = |v, e| Encode.secret(v, "Secret S111", e, encode_s111)
-
-	## haus type `./compiled#S113`.
-	S113 : Secret(S112)
-
-	decode_s113 : Value -> Try(S113, Decode.Error)
-	decode_s113 = |v| Decode.within_depth(v, read_value_s113)
-
-	read_value_s113 : Value -> Try(S113, Decode.Error)
-	read_value_s113 = |v| Decode.secret(v, "Secret S112", read_value_s112)
-
-	encode_s113 : S113, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s113 = |v, e| Encode.secret(v, "Secret S112", e, encode_s112)
-
-	## haus type `./compiled#S114`.
-	S114 : Secret(S113)
-
-	decode_s114 : Value -> Try(S114, Decode.Error)
-	decode_s114 = |v| Decode.within_depth(v, read_value_s114)
-
-	read_value_s114 : Value -> Try(S114, Decode.Error)
-	read_value_s114 = |v| Decode.secret(v, "Secret S113", read_value_s113)
-
-	encode_s114 : S114, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s114 = |v, e| Encode.secret(v, "Secret S113", e, encode_s113)
-
-	## haus type `./compiled#S115`.
-	S115 : Secret(S114)
-
-	decode_s115 : Value -> Try(S115, Decode.Error)
-	decode_s115 = |v| Decode.within_depth(v, read_value_s115)
-
-	read_value_s115 : Value -> Try(S115, Decode.Error)
-	read_value_s115 = |v| Decode.secret(v, "Secret S114", read_value_s114)
-
-	encode_s115 : S115, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s115 = |v, e| Encode.secret(v, "Secret S114", e, encode_s114)
-
-	## haus type `./compiled#S116`.
-	S116 : Secret(S115)
-
-	decode_s116 : Value -> Try(S116, Decode.Error)
-	decode_s116 = |v| Decode.within_depth(v, read_value_s116)
-
-	read_value_s116 : Value -> Try(S116, Decode.Error)
-	read_value_s116 = |v| Decode.secret(v, "Secret S115", read_value_s115)
-
-	encode_s116 : S116, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s116 = |v, e| Encode.secret(v, "Secret S115", e, encode_s115)
-
-	## haus type `./compiled#S117`.
-	S117 : Secret(S116)
-
-	decode_s117 : Value -> Try(S117, Decode.Error)
-	decode_s117 = |v| Decode.within_depth(v, read_value_s117)
-
-	read_value_s117 : Value -> Try(S117, Decode.Error)
-	read_value_s117 = |v| Decode.secret(v, "Secret S116", read_value_s116)
-
-	encode_s117 : S117, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s117 = |v, e| Encode.secret(v, "Secret S116", e, encode_s116)
-
-	## haus type `./compiled#S118`.
-	S118 : Secret(S117)
-
-	decode_s118 : Value -> Try(S118, Decode.Error)
-	decode_s118 = |v| Decode.within_depth(v, read_value_s118)
-
-	read_value_s118 : Value -> Try(S118, Decode.Error)
-	read_value_s118 = |v| Decode.secret(v, "Secret S117", read_value_s117)
-
-	encode_s118 : S118, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s118 = |v, e| Encode.secret(v, "Secret S117", e, encode_s117)
-
-	## haus type `./compiled#S119`.
-	S119 : Secret(S118)
-
-	decode_s119 : Value -> Try(S119, Decode.Error)
-	decode_s119 = |v| Decode.within_depth(v, read_value_s119)
-
-	read_value_s119 : Value -> Try(S119, Decode.Error)
-	read_value_s119 = |v| Decode.secret(v, "Secret S118", read_value_s118)
-
-	encode_s119 : S119, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s119 = |v, e| Encode.secret(v, "Secret S118", e, encode_s118)
-
-	## haus type `./compiled#S120`.
-	S120 : Secret(S119)
-
-	decode_s120 : Value -> Try(S120, Decode.Error)
-	decode_s120 = |v| Decode.within_depth(v, read_value_s120)
-
-	read_value_s120 : Value -> Try(S120, Decode.Error)
-	read_value_s120 = |v| Decode.secret(v, "Secret S119", read_value_s119)
-
-	encode_s120 : S120, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s120 = |v, e| Encode.secret(v, "Secret S119", e, encode_s119)
-
-	## haus type `./compiled#S121`.
-	S121 : Secret(S120)
-
-	decode_s121 : Value -> Try(S121, Decode.Error)
-	decode_s121 = |v| Decode.within_depth(v, read_value_s121)
-
-	read_value_s121 : Value -> Try(S121, Decode.Error)
-	read_value_s121 = |v| Decode.secret(v, "Secret S120", read_value_s120)
-
-	encode_s121 : S121, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s121 = |v, e| Encode.secret(v, "Secret S120", e, encode_s120)
-
-	## haus type `./compiled#S122`.
-	S122 : Secret(S121)
-
-	decode_s122 : Value -> Try(S122, Decode.Error)
-	decode_s122 = |v| Decode.within_depth(v, read_value_s122)
-
-	read_value_s122 : Value -> Try(S122, Decode.Error)
-	read_value_s122 = |v| Decode.secret(v, "Secret S121", read_value_s121)
-
-	encode_s122 : S122, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s122 = |v, e| Encode.secret(v, "Secret S121", e, encode_s121)
-
-	## haus type `./compiled#S123`.
-	S123 : Secret(S122)
-
-	decode_s123 : Value -> Try(S123, Decode.Error)
-	decode_s123 = |v| Decode.within_depth(v, read_value_s123)
-
-	read_value_s123 : Value -> Try(S123, Decode.Error)
-	read_value_s123 = |v| Decode.secret(v, "Secret S122", read_value_s122)
-
-	encode_s123 : S123, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s123 = |v, e| Encode.secret(v, "Secret S122", e, encode_s122)
-
-	## haus type `./compiled#S124`.
-	S124 : Secret(S123)
-
-	decode_s124 : Value -> Try(S124, Decode.Error)
-	decode_s124 = |v| Decode.within_depth(v, read_value_s124)
-
-	read_value_s124 : Value -> Try(S124, Decode.Error)
-	read_value_s124 = |v| Decode.secret(v, "Secret S123", read_value_s123)
-
-	encode_s124 : S124, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s124 = |v, e| Encode.secret(v, "Secret S123", e, encode_s123)
-
-	## haus type `./compiled#S125`.
-	S125 : Secret(S124)
-
-	decode_s125 : Value -> Try(S125, Decode.Error)
-	decode_s125 = |v| Decode.within_depth(v, read_value_s125)
-
-	read_value_s125 : Value -> Try(S125, Decode.Error)
-	read_value_s125 = |v| Decode.secret(v, "Secret S124", read_value_s124)
-
-	encode_s125 : S125, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s125 = |v, e| Encode.secret(v, "Secret S124", e, encode_s124)
-
-	## haus type `./compiled#S126`.
-	S126 : Secret(S125)
-
-	decode_s126 : Value -> Try(S126, Decode.Error)
-	decode_s126 = |v| Decode.within_depth(v, read_value_s126)
-
-	read_value_s126 : Value -> Try(S126, Decode.Error)
-	read_value_s126 = |v| Decode.secret(v, "Secret S125", read_value_s125)
-
-	encode_s126 : S126, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s126 = |v, e| Encode.secret(v, "Secret S125", e, encode_s125)
-
-	## haus type `./compiled#S127`.
-	S127 : Secret(S126)
-
-	decode_s127 : Value -> Try(S127, Decode.Error)
-	decode_s127 = |v| Decode.within_depth(v, read_value_s127)
-
-	read_value_s127 : Value -> Try(S127, Decode.Error)
-	read_value_s127 = |v| Decode.secret(v, "Secret S126", read_value_s126)
-
-	encode_s127 : S127, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s127 = |v, e| Encode.secret(v, "Secret S126", e, encode_s126)
-
-	## haus type `./compiled#S128`.
-	S128 : Secret(S127)
-
-	decode_s128 : Value -> Try(S128, Decode.Error)
-	decode_s128 = |v| Decode.within_depth(v, read_value_s128)
-
-	read_value_s128 : Value -> Try(S128, Decode.Error)
-	read_value_s128 = |v| Decode.secret(v, "Secret S127", read_value_s127)
-
-	encode_s128 : S128, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_s128 = |v, e| Encode.secret(v, "Secret S127", e, encode_s127)
-
-	## A field between two secrets starts the count again.
+	## A field, an element or a payload between two secrets starts the count again: 5 to 8 in all.
 	##
 	## haus type `./compiled#Field`.
 	Field : Secret(FieldValue)
@@ -1602,6 +165,62 @@ Compiled := [].{
 
 	encode_field : Field, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_field = |v, e| Encode.secret(v, "Secret { … }", e, encode_field_value)
+
+	## haus type `./compiled#Element`.
+	Element : Secret(List(S4))
+
+	decode_element : Value -> Try(Element, Decode.Error)
+	decode_element = |v| Decode.within_depth(v, read_value_element)
+
+	read_value_element : Value -> Try(Element, Decode.Error)
+	read_value_element = |v| Decode.secret(v, "Secret Array S4", |x603| Decode.list(x603, read_value_s4))
+
+	encode_element : Element, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_element = |v, e| Encode.secret(v, "Secret Array S4", e, |x604, e604| Encode.list(x604, e604, encode_s4))
+
+	## haus type `./compiled#Payload`.
+	Payload : S3Of(Payload1)
+
+	decode_payload : Value -> Try(Payload, Decode.Error)
+	decode_payload = |v| Decode.within_depth(v, read_value_payload)
+
+	read_value_payload : Value -> Try(Payload, Decode.Error)
+	read_value_payload = |v| decode_s3_of(v, decode_payload1)
+
+	encode_payload : Payload, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_payload = |v, e| encode_s3_of(v, e, encode_payload1)
+
+	## haus type `./compiled#S3Of`.
+	S3Of(a) : Secret(Secret(Secret(a)))
+
+	decode_s3_of : Value, (Value -> Try(a, Decode.Error)) -> Try(S3Of(a), Decode.Error)
+	decode_s3_of = |v, decode_a| Decode.secret(v, "Secret Secret (Secret a)", |x608| Decode.secret(x608, "Secret Secret a", |x606| Decode.secret(x606, "Secret a", decode_a)))
+
+	encode_s3_of : S3Of(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_s3_of = |v, e, encode_a| Encode.secret(v, "Secret Secret (Secret a)", e, |x609, e609| Encode.secret(x609, "Secret Secret a", e609, |x607, e607| Encode.secret(x607, "Secret a", e607, encode_a)))
+
+	## haus type `./compiled#Fields`.
+	Fields : Credential(Credential(Credential(Credential(Credential(Int)))))
+
+	decode_fields : Value -> Try(Fields, Decode.Error)
+	decode_fields = |v| Decode.within_depth(v, read_value_fields)
+
+	read_value_fields : Value -> Try(Fields, Decode.Error)
+	read_value_fields = |v| decode_credential(v, |x616| decode_credential(x616, |x614| decode_credential(x614, |x612| decode_credential(x612, |x610| decode_credential(x610, Decode.int)))))
+
+	encode_fields : Fields, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_fields = |v, e| encode_credential(v, e, |x617, e617| encode_credential(x617, e617, |x615, e615| encode_credential(x615, e615, |x613, e613| encode_credential(x613, e613, |x611, e611| encode_credential(x611, e611, Encode.int)))))
+
+	## A generic type by itself isn't counted, only its instances.
+	##
+	## haus type `./compiled#Unused`.
+	Unused(a) : Secret(Secret(Secret(Secret(Secret(a)))))
+
+	decode_unused : Value, (Value -> Try(a, Decode.Error)) -> Try(Unused(a), Decode.Error)
+	decode_unused = |v, decode_a| Decode.secret(v, "Secret Secret (Secret (Secret (Secret a)))", |x624| Decode.secret(x624, "Secret Secret (Secret (Secret a))", |x622| Decode.secret(x622, "Secret Secret (Secret a)", |x620| Decode.secret(x620, "Secret Secret a", |x618| Decode.secret(x618, "Secret a", decode_a)))))
+
+	encode_unused : Unused(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_unused = |v, e, encode_a| Encode.secret(v, "Secret Secret (Secret (Secret (Secret a)))", e, |x625, e625| Encode.secret(x625, "Secret Secret (Secret (Secret a))", e625, |x623, e623| Encode.secret(x623, "Secret Secret (Secret a)", e623, |x621, e621| Encode.secret(x621, "Secret Secret a", e621, |x619, e619| Encode.secret(x619, "Secret a", e619, encode_a)))))
 
 	## A chain of 300 aliases, and of 300 instances.
 	##
@@ -8703,7 +7322,7 @@ Compiled := [].{
 	decode_l : Value, (Value -> Try(a, Decode.Error)) -> Try(L(a), Decode.Error)
 	decode_l = |v, decode_a| Decode.around_secret(
 		match v.view() {
-			Tag("C", [a0, a1]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?, Decode.arg("C", 1, a1, |x595| decode_l(x595, decode_l_c11))?))
+			Tag("C", [a0, a1]) => Ok(C(Decode.arg("C", 0, a0, decode_a)?, Decode.arg("C", 1, a1, |x626| decode_l(x626, decode_l_c11))?))
 			Tag("N", []) => Ok(N)
 			Tag("C", _) => Decode.arity("C", 2)
 			Tag("N", _) => Decode.arity("N", 0)
@@ -8715,7 +7334,7 @@ Compiled := [].{
 
 	encode_l : L(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
 	encode_l = |v, e, encode_a| match v {
-		C(a0, a1) => Encode.tagged_args("C", e, [|e596| encode_a(a0, e596), |e597| encode_l(a1, e597, encode_l_c11)])
+		C(a0, a1) => Encode.tagged_args("C", e, [|e627| encode_a(a0, e627), |e628| encode_l(a1, e628, encode_l_c11)])
 		N => Encode.tag("N", e)
 		Unknown(tag, args) => Encode.unknown(tag, args, e)
 	}
@@ -8740,11 +7359,11 @@ Compiled := [].{
 	decode_page : Value, (Value -> Try(a, Decode.Error)) -> Try(Page(a), Decode.Error)
 	decode_page = |v, decode_a| {
 		fs = Decode.strict_record(v)?
-		Ok({ items: Decode.field(fs, "items", |x598| Decode.list(x598, decode_a))?, next: Decode.optional_field(fs, "next", |x599| decode_page(x599, decode_a))? })
+		Ok({ items: Decode.field(fs, "items", |x629| Decode.list(x629, decode_a))?, next: Decode.optional_field(fs, "next", |x630| decode_page(x630, decode_a))? })
 	}
 
 	encode_page : Page(a), Encode.Encoder, (a, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)) -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_page = |v, e, encode_a| Encode.record(e, [("items", Present(|e600| Encode.list(v.items, e600, encode_a))), ("next", Encode.optional(v.next, |x601, e601| encode_page(x601, e601, encode_a)))])
+	encode_page = |v, e, encode_a| Encode.record(e, [("items", Present(|e631| Encode.list(v.items, e631, encode_a))), ("next", Encode.optional(v.next, |x632, e632| encode_page(x632, e632, encode_a)))])
 
 	## haus type `./compiled#B`.
 	B : Page(Int)
@@ -8767,23 +7386,43 @@ Compiled := [].{
 	read_value_listing : Value -> Try(Listing, Decode.Error)
 	read_value_listing = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ items: Decode.field(fs, "items", |x602| Decode.list(x602, Decode.int))?, next: Decode.optional_field(fs, "next", |x603| decode_page(x603, Decode.int))?, total: Decode.field(fs, "total", Decode.int)? })
+		Ok({ items: Decode.field(fs, "items", |x633| Decode.list(x633, Decode.int))?, next: Decode.optional_field(fs, "next", |x634| decode_page(x634, Decode.int))?, total: Decode.field(fs, "total", Decode.int)? })
 	}
 
 	encode_listing : Listing, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_listing = |v, e| Encode.record(e, [("items", Present(|e604| Encode.list(v.items, e604, Encode.int))), ("next", Encode.optional(v.next, |x605, e605| encode_page(x605, e605, Encode.int))), ("total", Encode.required(v.total, Encode.int))])
+	encode_listing = |v, e| Encode.record(e, [("items", Present(|e635| Encode.list(v.items, e635, Encode.int))), ("next", Encode.optional(v.next, |x636, e636| encode_page(x636, e636, Encode.int))), ("total", Encode.required(v.total, Encode.int))])
 
 	## `FieldValue`, inline in Field.
-	FieldValue : { x : S128 }
+	FieldValue : { x : S4 }
 
 	decode_field_value : Value -> Try(FieldValue, Decode.Error)
 	decode_field_value = |v| {
 		fs = Decode.strict_record(v)?
-		Ok({ x: Decode.field(fs, "x", read_value_s128)? })
+		Ok({ x: Decode.field(fs, "x", read_value_s4)? })
 	}
 
 	encode_field_value : FieldValue, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
-	encode_field_value = |v, e| Encode.record(e, [("x", Encode.required(v.x, encode_s128))])
+	encode_field_value = |v, e| Encode.record(e, [("x", Encode.required(v.x, encode_s4))])
+
+	## `Payload1`, inline in Payload.
+	Payload1 : [P(S4), Unknown(Str, List(Value))]
+
+	decode_payload1 : Value -> Try(Payload1, Decode.Error)
+	decode_payload1 = |v| Decode.around_secret(
+		match v.view() {
+			Tag("P", [a0]) => Ok(P(Decode.arg("P", 0, a0, read_value_s4)?))
+			Tag("P", _) => Decode.arity("P", 1)
+			Tag(tag, args) => Ok(Unknown(tag, args))
+			_ => Decode.expected("a variant (Payload1)", v)
+		},
+		"Payload1",
+	)
+
+	encode_payload1 : Payload1, Encode.Encoder -> Try(Encode.Encoded(Value), Encode.Error)
+	encode_payload1 = |v, e| match v {
+		P(a0) => Encode.tagged("P", e, |e605| encode_s4(a0, e605))
+		Unknown(tag, args) => Encode.unknown(tag, args, e)
+	}
 
 	## `D1A`, inline in D1.
 	D1A : { x : [Missing, Present(Int)] }

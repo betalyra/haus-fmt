@@ -43,7 +43,7 @@ type entered struct{ state, events int32 }
 // links finds the states: no tag stands in a repetition, so they are the
 // same however the one leads to the other (§9.6). Only those of wanted
 // count.
-func (a *automaton) cross(x *expansion, wanted events) {
+func (a *automaton) cross(x *expansion, wanted events, budget *loadBudget) {
 	if len(a.tags) == 0 || wanted == (events{}) {
 		return
 	}
@@ -64,6 +64,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		if number(e) == 0 {
 			return l
 		}
+		budget.step(len(l))
 		out := make([]entered, len(l))
 		last, joined := int32(-1), int32(0)
 		for i, y := range l {
@@ -82,6 +83,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		case len(q) == 0:
 			return p
 		}
+		budget.step(len(p) + len(q))
 		stamp++
 		for _, y := range p {
 			mark[y.state] = stamp
@@ -95,6 +97,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		return out
 	}
 	first := make([][]entered, len(x.parts))
+	budget.step(2 * len(x.parts)) // bottom up, and top down
 	for i := range x.parts {
 		p := &x.parts[i]
 		switch p.kind {
@@ -131,6 +134,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		p := &x.parts[i]
 		switch p.kind {
 		case partPos:
+			budget.step(len(after[i]))
 			for _, y := range after[i] {
 				a.crossed[(int(p.a)+1)*a.states+int(y.state)] = y.events
 			}
@@ -200,12 +204,13 @@ const maxDFAEntries = 1 << 16
 
 // makeDFA makes the DFA, unless its table has more entries, or takes more
 // steps to make, than cost.
-func (a *automaton) makeDFA(cost int64) {
+func (a *automaton) makeDFA(cost int64, budget *loadBudget) {
 	d := &dfa{classes: len(a.bounds)}
 	most := int(min(cost, maxDFAEntries))
 	if d.classes > most {
 		return
 	}
+	budget.step(len(d.ascii))
 	for r := range d.ascii {
 		d.ascii[r] = int32(a.class(rune(r)))
 	}
@@ -257,6 +262,9 @@ func (a *automaton) makeDFA(cost int64) {
 			if work += int64(len(set) * words); work > 4*cost {
 				return
 			}
+			if !budget.step(1 + len(set)) {
+				return
+			}
 			clear(row)
 			read := uint64(0)
 			for _, p := range set {
@@ -267,9 +275,11 @@ func (a *automaton) makeDFA(cost int64) {
 			}
 			if read == 0 {
 				d.next = append(d.next, -1)
-			} else {
-				d.next = append(d.next, add(row)*int32(d.classes))
+				continue
 			}
+			next := add(row)
+			work += int64(len(sets[next]))
+			d.next = append(d.next, next*int32(d.classes))
 		}
 	}
 	a.dfa = d
@@ -278,6 +288,7 @@ func (a *automaton) makeDFA(cost int64) {
 	}
 	// The tags: in an unambiguous pattern each state is entered from one of
 	// the set before.
+	place := make([]int32, a.states) // where a state is in the set after the step
 	for i, next := range d.next {
 		s, class := i/d.classes, i%d.classes
 		if next < 0 {
@@ -288,11 +299,19 @@ func (a *automaton) makeDFA(cost int64) {
 			continue
 		}
 		to := sets[next/int32(d.classes)]
+		if !budget.step(1 + len(to) + len(sets[s])) {
+			return
+		}
 		b := make([]back, len(to))
 		for j, q := range to {
-			for k, p := range sets[s] {
-				if has(a.targets.row(int(p)), q) && has(a.reads.row(class), q) {
-					b[j] = back{int32(k), a.crossed[int(p)*a.states+int(q)]}
+			place[q] = int32(j)
+		}
+		reads := a.reads.row(class)
+		for k, p := range sets[s] {
+			for w, word := range a.targets.row(int(p)) {
+				for word &= reads[w]; word != 0; word &= word - 1 {
+					q := w*64 + bits.TrailingZeros64(word)
+					b[place[q]] = back{int32(k), a.crossed[int(p)*a.states+q]}
 				}
 			}
 		}

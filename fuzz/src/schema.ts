@@ -16,6 +16,7 @@ import { arr, bytes, canonical, num, parseAll, rec, str, variant, type Value } f
 import { Rng } from "./generate.ts"
 import { caseRecord, Generator, onlyNamed, type Env, type Type } from "./schema-gen.ts"
 import { codecStats } from "./codec.ts"
+import { noStepBudget } from "./step-budget.ts"
 import {
   caseLine, codecRunner, effectRunner, go, jvm, lean, ocaml, python, roc, rust, rustCheck, schemaTexts, swift, typescriptRunner, unfuzzed, zig, type Outcome, type SchemaCase, type SchemaRunner,
 } from "./schema-runners.ts"
@@ -84,7 +85,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
   const runAll = (cases: readonly SchemaCase[]): Outcome[][] => {
     const file = join(out, "cases.txt")
-    const byRunner = runners.map((r) => r.run(file, cases))
+    const byRunner = runners.map((r) => r.run(file, cases).map(noStepBudget))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
 

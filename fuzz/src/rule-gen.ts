@@ -157,6 +157,8 @@ function pattern(st: State, depth: number, inRep: boolean, caps: Cap[] | undefin
     case 3: return { k: "opt", p: sub() }
     case 4: return { k: "rep", p: sub(true), min: 0, max: null }
     case 5: {
+      // Now and then `p*0` of a larger part: it reads nothing, and counts like `p*1` (rules.md §7.3).
+      if (r.chance(0.1)) return { k: "rep", p: pattern(st, depth + 1, true, undefined, false), min: 0, max: 0 }
       const form = r.int(5)
       const min = r.int(3)
       const [lo, hi] = form === 0 ? [min, min] : form === 1 ? [min, min + r.int(3)] : form === 2 ? [min, null] : form === 3 ? [1, 1] : [0, 1]
@@ -645,7 +647,16 @@ function edge(st: State): void {
   const name = fresh(st, "e")
   const caps = (n: number) => Array.from({ length: n }, (_, i) => `{${name}c${i}: "a"}`).join(" ")
   const type = (n: string, is: string) => `type ${n} = closed < ${n} String >\n  by "generated"\n  where ${n}(s):\n    s is ${is} otherwise "m"\n  ok ${n}("x")\n  bad ${n}("y")`
-  switch (r.int(24)) {
+  switch (r.int(25)) {
+    // What has no effect: `p*0` and `p*0..0` of a larger part, at the load budget or one entry over (2002 nodes, 1000
+    // positions and runs; z fills the rest), an argument that no result needs, definitions that nothing uses.
+    case 24: return void st.lines.push(r.pick([
+      `pattern ${name}z = ""*${459_700 + r.int(100)}\n\n${type(`${name}T`, `("a"*1000)${r.pick(["*0", "*0..0"])}`)}`,
+      type(`${name}T`, `(${r.pick([`"a"*${r.int(300)}`, '("a" | "b"*)*1..', "digit*", `"${"ab".repeat(r.int(100))}"`])})${r.pick(["*0", "*0..0"])} "x"`),
+      `fn ${name}f(${name}a, ${name}b) = ${name}b\n\n${type(`${name}T`, '"x"').replace(' otherwise "m"', ` otherwise "m",\n    ${name}f(len(s)${" + 1".repeat(r.int(50))}, ${name}f(2, 3)) == 3 otherwise "n"`)}`,
+      `pattern ${name} = {${name}x: "a"* } where len(${name}x) > 0\n\nchars ${name}c = "a" | digit | "é"`,
+      `type ${name}E = {}\n\ntype ${name}G a = { ...${name}E, x: a, ...${name}E }\n\ntype ${name}I = ${name}G Int`,
+    ]))
     // `import` ends a named pattern (its body or its conditions) and a type's examples: the file loads.
     case 21: {
       const imp = r.pick(["import std/time (Date)", "import std/time (Date, Time)", "import @haus-fmt/money@1 (Currency)", "import ./common (Thing)"])

@@ -9,8 +9,10 @@ the pattern's expansion, with named patterns inlined, but computed without
 expanding anything". `PTree` is a pattern as written with its named patterns
 inlined, `PTree.nodes`, `PTree.positions` and `PTree.runs` are the rows of
 the tables of §7.3, and `PTree.expand` writes every count as copies.
+`PTree.counted` is the expansion that is counted: `p*0` has no copy, and
+counts one.
 
-* `nodes_expand`, `positions_expand`, `runs_expand`: the rows for `p*n`,
+* `nodes_counted`, `positions_counted`, `runs_counted`: the rows for `p*n`,
   `p*n..m` and `p*n..` count what the copies would;
 * `scopePat_counts`: what `scopePat` computes for a pattern are the counts of
   its tree, cut off at 2²⁶ (`sat`);
@@ -18,7 +20,7 @@ the tables of §7.3, and `PTree.expand` writes every count as copies.
   expansion, each with its set, in order;
 * `use_counts`: for a use whose cost the budget allowed (`sizePat`), nothing
   is cut off: the three numbers are `N`, `P` and `R`, and the automaton has
-  `P` positions.
+  at most `P` positions.
 -/
 
 namespace Haus.Compiled
@@ -29,7 +31,7 @@ open Haus Haus.RuleLang
 /--
 A pattern as it is written, each named pattern replaced by its body, each
 range and character set by its runs. `nothing` stands for a part that isn't
-there, which no pattern that is read has.
+there, which no pattern that is read has; it counts as a node all the same.
 -/
 inductive PTree where
   | nothing
@@ -48,13 +50,13 @@ inductive PTree where
 mutual
 /-- `N`: the table of nodes in rules.md §7.3, row by row. -/
 def PTree.nodes : PTree → Nat
-  | .nothing => 0
+  | .nothing => 1
   | .lit cs => 1 + cs.length
   | .set _ => 1
   | .group p => p.nodes
   | .seq ps | .alt ps => 1 + PTree.nodesL ps
   | .opt p | .star p | .cap p => 1 + p.nodes
-  | .count p lo (some hi) => 1 + hi * p.nodes + (hi - lo)
+  | .count p lo (some hi) => 1 + max 1 hi * p.nodes + (hi - lo)
   | .count p lo none => 1 + lo * p.nodes + 1 + p.nodes
 def PTree.nodesL : List PTree → Nat
   | [] => 0
@@ -69,7 +71,7 @@ def PTree.positions : PTree → Nat
   | .set _ => 1
   | .group p | .opt p | .star p | .cap p => p.positions
   | .seq ps | .alt ps => PTree.positionsL ps
-  | .count p _ (some hi) => hi * p.positions
+  | .count p _ (some hi) => max 1 hi * p.positions
   | .count p lo none => (lo + 1) * p.positions
 def PTree.positionsL : List PTree → Nat
   | [] => 0
@@ -84,7 +86,7 @@ def PTree.runs : PTree → Nat
   | .set s => s.length
   | .group p | .opt p | .star p | .cap p => p.runs
   | .seq ps | .alt ps => PTree.runsL ps
-  | .count p _ (some hi) => hi * p.runs
+  | .count p _ (some hi) => max 1 hi * p.runs
   | .count p lo none => (lo + 1) * p.runs
 def PTree.runsL : List PTree → Nat
   | [] => 0
@@ -113,6 +115,28 @@ def PTree.expand : PTree → PTree
 def PTree.expandL : List PTree → List PTree
   | [] => []
   | p :: ps => p.expand :: PTree.expandL ps
+end
+
+mutual
+/--
+The expansion that is counted: `expand`, but with one copy of `p` for `p*0`,
+which has none (rules.md §7.3, "`p*0` counts like `p*1`").
+-/
+def PTree.counted : PTree → PTree
+  | .nothing => .nothing
+  | .lit cs => .lit cs
+  | .set s => .set s
+  | .group p => .group p.counted
+  | .seq ps => .seq (PTree.countedL ps)
+  | .alt ps => .alt (PTree.countedL ps)
+  | .opt p => .opt p.counted
+  | .star p => .star p.counted
+  | .cap p => .cap p.counted
+  | .count p lo (some hi) => .seq (List.replicate (if hi = 0 then 1 else min lo hi) p.counted ++ List.replicate (hi - lo) (.opt p.counted))
+  | .count p lo none => .seq (List.replicate lo p.counted ++ [.star p.counted])
+def PTree.countedL : List PTree → List PTree
+  | [] => []
+  | p :: ps => p.counted :: PTree.countedL ps
 end
 
 mutual
@@ -158,58 +182,58 @@ theorem setsL_replicate (p : PTree) : ∀ n, setsL (List.replicate n p) = (List.
   | 0 => by simp [setsL]
   | n + 1 => by simp only [List.replicate_succ, setsL, setsL_replicate p n, List.flatten_cons]
 
-theorem copies_eq (lo hi k : Nat) : min lo hi * k + (hi - lo) * k = hi * k := by
-  rw [← Nat.add_mul]; congr 1; omega
+theorem copies_eq (lo hi k : Nat) : (if hi = 0 then 1 else min lo hi) * k + (hi - lo) * k = max 1 hi * k := by
+  rw [← Nat.add_mul]; congr 1; split <;> omega
 
 mutual
 /-- **The rows for counts count the copies** (rules.md §7.3), for `N`. -/
-theorem nodes_expand : ∀ t : PTree, t.expand.nodes = t.nodes
+theorem nodes_counted : ∀ t : PTree, t.counted.nodes = t.nodes
   | .nothing | .lit _ | .set _ => rfl
-  | .group p | .opt p | .star p | .cap p => by simp only [expand, nodes, nodes_expand p]
-  | .seq ps | .alt ps => by simp only [expand, nodes, nodesL_expand ps]
+  | .group p | .opt p | .star p | .cap p => by simp only [counted, nodes, nodes_counted p]
+  | .seq ps | .alt ps => by simp only [counted, nodes, nodesL_counted ps]
   | .count p lo (some hi) => by
-    simp only [expand, nodes, nodesL_append, nodesL_replicate, nodes_expand p, Nat.mul_add, Nat.mul_one]
+    simp only [counted, nodes, nodesL_append, nodesL_replicate, nodes_counted p, Nat.mul_add, Nat.mul_one]
     have := copies_eq lo hi p.nodes
     omega
   | .count p lo none => by
-    simp only [expand, nodes, nodesL_append, nodesL_replicate, nodesL, nodes_expand p]; omega
-theorem nodesL_expand : ∀ ps : List PTree, nodesL (expandL ps) = nodesL ps
+    simp only [counted, nodes, nodesL_append, nodesL_replicate, nodesL, nodes_counted p]; omega
+theorem nodesL_counted : ∀ ps : List PTree, nodesL (countedL ps) = nodesL ps
   | [] => rfl
-  | p :: ps => by simp only [expandL, nodesL, nodes_expand p, nodesL_expand ps]
+  | p :: ps => by simp only [countedL, nodesL, nodes_counted p, nodesL_counted ps]
 end
 
 mutual
 /-- **The rows for counts count the copies** (rules.md §7.3), for `P`. -/
-theorem positions_expand : ∀ t : PTree, t.expand.positions = t.positions
+theorem positions_counted : ∀ t : PTree, t.counted.positions = t.positions
   | .nothing | .lit _ | .set _ => rfl
-  | .group p | .opt p | .star p | .cap p => by simp only [expand, positions, positions_expand p]
-  | .seq ps | .alt ps => by simp only [expand, positions, positionsL_expand ps]
+  | .group p | .opt p | .star p | .cap p => by simp only [counted, positions, positions_counted p]
+  | .seq ps | .alt ps => by simp only [counted, positions, positionsL_counted ps]
   | .count p lo (some hi) => by
-    simp only [expand, positions, positionsL_append, positionsL_replicate, positions_expand p]
+    simp only [counted, positions, positionsL_append, positionsL_replicate, positions_counted p]
     exact copies_eq lo hi p.positions
   | .count p lo none => by
-    simp only [expand, positions, positionsL_append, positionsL_replicate, positionsL, positions_expand p, Nat.succ_mul]
+    simp only [counted, positions, positionsL_append, positionsL_replicate, positionsL, positions_counted p, Nat.succ_mul]
     omega
-theorem positionsL_expand : ∀ ps : List PTree, positionsL (expandL ps) = positionsL ps
+theorem positionsL_counted : ∀ ps : List PTree, positionsL (countedL ps) = positionsL ps
   | [] => rfl
-  | p :: ps => by simp only [expandL, positionsL, positions_expand p, positionsL_expand ps]
+  | p :: ps => by simp only [countedL, positionsL, positions_counted p, positionsL_counted ps]
 end
 
 mutual
 /-- **The rows for counts count the copies** (rules.md §7.3), for `R`. -/
-theorem runs_expand : ∀ t : PTree, t.expand.runs = t.runs
+theorem runs_counted : ∀ t : PTree, t.counted.runs = t.runs
   | .nothing | .lit _ | .set _ => rfl
-  | .group p | .opt p | .star p | .cap p => by simp only [expand, runs, runs_expand p]
-  | .seq ps | .alt ps => by simp only [expand, runs, runsL_expand ps]
+  | .group p | .opt p | .star p | .cap p => by simp only [counted, runs, runs_counted p]
+  | .seq ps | .alt ps => by simp only [counted, runs, runsL_counted ps]
   | .count p lo (some hi) => by
-    simp only [expand, runs, runsL_append, runsL_replicate, runs_expand p]
+    simp only [counted, runs, runsL_append, runsL_replicate, runs_counted p]
     exact copies_eq lo hi p.runs
   | .count p lo none => by
-    simp only [expand, runs, runsL_append, runsL_replicate, runsL, runs_expand p, Nat.succ_mul]
+    simp only [counted, runs, runsL_append, runsL_replicate, runsL, runs_counted p, Nat.succ_mul]
     omega
-theorem runsL_expand : ∀ ps : List PTree, runsL (expandL ps) = runsL ps
+theorem runsL_counted : ∀ ps : List PTree, runsL (countedL ps) = runsL ps
   | [] => rfl
-  | p :: ps => by simp only [expandL, runsL, runs_expand p, runsL_expand ps]
+  | p :: ps => by simp only [countedL, runsL, runs_counted p, runsL_counted ps]
 end
 
 mutual
@@ -231,16 +255,40 @@ theorem setsL_expand : ∀ ps : List PTree, setsL (expandL ps) = setsL ps
 end
 
 mutual
-/-- `P` is the number of the positions. -/
-theorem length_sets : ∀ t : PTree, t.sets.length = t.positions
-  | .nothing | .set _ => rfl
+/-- The positions there are, at most those that are counted: `p*0` has none. -/
+theorem length_sets : ∀ t : PTree, t.sets.length ≤ t.positions
+  | .nothing | .set _ => Nat.le_refl _
   | .lit cs => by simp [sets, positions]
-  | .group p | .opt p | .star p | .cap p => by simp only [sets, positions, length_sets p]
-  | .seq ps | .alt ps => by simp only [sets, positions, length_setsL ps]
-  | .count p _ (some _) | .count p _ none => by simp [sets, positions, length_sets p]
-theorem length_setsL : ∀ ps : List PTree, (setsL ps).length = positionsL ps
-  | [] => rfl
-  | p :: ps => by simp only [setsL, positionsL, List.length_append, length_sets p, length_setsL ps]
+  | .group p | .opt p | .star p | .cap p => by simpa only [sets, positions] using length_sets p
+  | .seq ps | .alt ps => by simpa only [sets, positions] using length_setsL ps
+  | .count p _ (some hi) => by
+    simp only [sets, positions, List.length_flatten, List.map_replicate, List.sum_replicate_nat]
+    exact Nat.mul_le_mul (by omega) (length_sets p)
+  | .count p _ none => by
+    simp only [sets, positions, List.length_flatten, List.map_replicate, List.sum_replicate_nat]
+    exact Nat.mul_le_mul_left _ (length_sets p)
+theorem length_setsL : ∀ ps : List PTree, (setsL ps).length ≤ positionsL ps
+  | [] => Nat.le_refl _
+  | p :: ps => by simp only [setsL, positionsL, List.length_append]; exact Nat.add_le_add (length_sets p) (length_setsL ps)
+end
+
+mutual
+/-- Without a position there is no run. -/
+theorem runs_none : ∀ t : PTree, t.positions = 0 → t.runs = 0
+  | .nothing, _ => rfl
+  | .set _, h => by simp [positions] at h
+  | .lit cs, h => h
+  | .group p, h | .opt p, h | .star p, h | .cap p, h => runs_none p h
+  | .seq ps, h | .alt ps, h => runsL_none ps h
+  | .count p _ (some hi), h => by
+    simp only [positions, Nat.mul_eq_zero] at h
+    simp only [runs, runs_none p (h.resolve_left (by omega)), Nat.mul_zero]
+  | .count p _ none, h => by
+    simp only [positions, Nat.mul_eq_zero] at h
+    simp only [runs, runs_none p (h.resolve_left (by omega)), Nat.mul_zero]
+theorem runsL_none : ∀ ps : List PTree, positionsL ps = 0 → runsL ps = 0
+  | [], _ => rfl
+  | p :: ps, h => by simp only [positionsL] at h; simp only [runsL, runs_none p (by omega), runsL_none ps (by omega)]
 end
 
 theorem sum_replicate_flatten (l : List CharSet) : ∀ n, (((List.replicate n l).flatten).map List.length).sum = n * (l.map List.length).sum
@@ -254,17 +302,20 @@ theorem sum_ones : ∀ (cs : List Char), ((cs.map fun c => ([(c.toNat, c.toNat)]
   | c :: cs => by simp only [List.map_cons, List.sum_cons, sum_ones cs, List.length_cons, List.length_nil]; omega
 
 mutual
-/-- `R` is "the sum, over those positions, of the runs of each position's set" (rules.md §7.3). -/
-theorem sum_sets : ∀ t : PTree, (t.sets.map List.length).sum = t.runs
-  | .nothing => rfl
+/-- The runs of the sets of the positions there are, at most those that are counted. -/
+theorem sum_sets : ∀ t : PTree, (t.sets.map List.length).sum ≤ t.runs
+  | .nothing => Nat.le_refl _
   | .set _ => by simp [sets, runs]
-  | .lit cs => sum_ones cs
-  | .group p | .opt p | .star p | .cap p => by simp only [sets, runs, sum_sets p]
-  | .seq ps | .alt ps => by simp only [sets, runs, sum_setsL ps]
-  | .count p _ (some _) | .count p _ none => by simp only [sets, runs, sum_replicate_flatten, sum_sets p]
-theorem sum_setsL : ∀ ps : List PTree, ((setsL ps).map List.length).sum = runsL ps
-  | [] => rfl
-  | p :: ps => by simp only [setsL, runsL, List.map_append, List.sum_append, sum_sets p, sum_setsL ps]
+  | .lit cs => Nat.le_of_eq (sum_ones cs)
+  | .group p | .opt p | .star p | .cap p => by simpa only [sets, runs] using sum_sets p
+  | .seq ps | .alt ps => by simpa only [sets, runs] using sum_setsL ps
+  | .count p _ (some hi) => by
+    simp only [sets, runs, sum_replicate_flatten]; exact Nat.mul_le_mul (by omega) (sum_sets p)
+  | .count p _ none => by
+    simp only [sets, runs, sum_replicate_flatten]; exact Nat.mul_le_mul_left _ (sum_sets p)
+theorem sum_setsL : ∀ ps : List PTree, ((setsL ps).map List.length).sum ≤ runsL ps
+  | [] => Nat.le_refl _
+  | p :: ps => by simp only [setsL, runsL, List.map_append, List.sum_append]; exact Nat.add_le_add (sum_sets p) (sum_setsL ps)
 end
 
 end PTree
@@ -412,8 +463,8 @@ theorem nodeFacts_counted {env : Env} {named : Array PTree} (he : EnvOk env name
     | some hi =>
       refine ⟨?_, ?_, ?_⟩ <;> simp only [nodeFacts, nodeTree, PFacts.count, PTree.nodes, PTree.positions, PTree.runs,
         ha.nodes, ha.positions, ha.runs, sat_mul]
-      have := sat_mul_add hi trees[a]!.nodes (1 + (hi - lo))
-      rw [show 1 + hi * sat trees[a]!.nodes + (hi - lo) = hi * sat trees[a]!.nodes + (1 + (hi - lo)) by omega, this]
+      have := sat_mul_add (max 1 hi) trees[a]!.nodes (1 + (hi - lo))
+      rw [show 1 + max 1 hi * sat trees[a]!.nodes + (hi - lo) = max 1 hi * sat trees[a]!.nodes + (1 + (hi - lo)) by omega, this]
       congr 1; omega
     | none =>
       refine ⟨?_, ?_, ?_⟩ <;> simp only [nodeFacts, nodeTree, PFacts.count, PTree.nodes, PTree.positions, PTree.runs,
@@ -792,9 +843,7 @@ theorem Counted.exact {f : PFacts} {t : PTree} (h : Counted f t) (h1 : entryWeig
   simp only [entryWeight, loadBudget, PFacts.pairs] at h1 h2
   by_cases h0 : f.positions = 0
   · have hp0 : t.positions = 0 := by simp only [sat] at hp; omega
-    have hr0 : t.runs = 0 := by
-      have hl : t.sets = [] := List.length_eq_zero_iff.mp (by rw [PTree.length_sets, hp0])
-      rw [← PTree.sum_sets, hl]; rfl
+    have hr0 : t.runs = 0 := PTree.runs_none t hp0
     simp only [sat] at hn hp hr
     omega
   · have h3 : f.positions + f.runs ≤ f.positions * (f.positions + f.runs) := Nat.le_mul_of_pos_left _ (Nat.pos_of_ne_zero h0)
@@ -806,25 +855,26 @@ theorem Counted.exact {f : PFacts} {t : PTree} (h : Counted f t) (h1 : entryWeig
 of a pattern whose scope and size loading accepted (`scopePat`, `sizePat`)
 and whose core it built (`buildPat`): the three numbers `scopePat` computed,
 which the load cost and the compile report take, are the nodes, the
-positions and the runs of the pattern's expansion, exactly; and the core has
-that many positions, with that many runs in their sets.
+positions and the runs of the pattern's expansion with every `p*0` as `p*1`,
+exactly; and the core has at most that many positions, with at most that many
+runs in their sets.
 -/
 theorem use_counts {env : Env} {named : Array PTree} (he : EnvOk env named) {p : Pat} {bound bound' : Std.HashSet String}
     {off off' : Nat} {s s' t t' u u' : LoadSt FileSt} {facts : Array PFacts} {caps caps' : Array Cap}
     (h1 : scopePat env p bound off s = .ok (facts, caps, bound') s')
     {r : Array (Option (Int × Int)) × Option String × Nat} (h2 : sizePat env facts.back! caps' off' t = .ok r t')
     {ranges : Array (Option (Int × Int))} {first : Nat} {B : Built} (h3 : buildPat env p ranges first u = .ok B u') :
-    let e := (treeOf env named p).expand
+    let e := (treeOf env named p).counted
     facts.back!.nodes = e.nodes ∧ facts.back!.positions = e.positions ∧ facts.back!.runs = e.runs ∧
-      B.core.sets.length = e.positions ∧ (B.core.sets.map List.length).sum = e.runs := by
+      B.core.sets.length ≤ e.positions ∧ (B.core.sets.map List.length).sum ≤ e.runs := by
   obtain ⟨h4, h5⟩ := sizePat_within h2
   obtain ⟨h6, h7, h8⟩ := (scopePat_counts he h1).exact h4 h5
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
-  · rw [h6, PTree.nodes_expand]
-  · rw [h7, PTree.positions_expand]
-  · rw [h8, PTree.runs_expand]
-  · rw [buildPat_sets he h1 h3, PTree.length_sets]
-  · rw [buildPat_sets he h1 h3, PTree.sum_sets]
+  · rw [h6, PTree.nodes_counted]
+  · rw [h7, PTree.positions_counted]
+  · rw [h8, PTree.runs_counted]
+  · rw [buildPat_sets he h1 h3, PTree.sets_expand, PTree.positions_counted]; exact PTree.length_sets _
+  · rw [buildPat_sets he h1 h3, PTree.sets_expand, PTree.runs_counted]; exact PTree.sum_sets _
 
 /-! ## The names of a file -/
 
@@ -894,7 +944,7 @@ theorem loadPat_ok {env : Env} {named : Array PTree} (he : EnvOk env named) {off
     {s s' : LoadSt FileSt} {P : PDef} {use : Use} (h : loadPat env off body conds s = .ok (P, use) s') :
     let t := treeOf env named body
     Counted P.facts t ∧ P.core.sets = t.sets ∧
-      use.nodes = t.expand.nodes ∧ use.positions = t.expand.positions ∧ use.runs = t.expand.runs := by
+      use.nodes = t.counted.nodes ∧ use.positions = t.counted.positions ∧ use.runs = t.counted.runs := by
   unfold loadPat at h
   obtain ⟨⟨facts, caps, bound⟩, _, h1, h⟩ := bind_ok h
   dsimp only at h

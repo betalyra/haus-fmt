@@ -16,7 +16,7 @@ counted and built into types.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Never, TypeAlias, TypeVar
@@ -65,7 +65,7 @@ from ._types import (
 
 PRELUDE_GENERIC: Mapping[str, int] = {"Array": 1, "Map": 1, "Maybe": 1, "Result": 2, "Secret": 1, "Stream": 1}
 """The prelude's types with parameters, and how many."""
-_MAX_SECRETS = 128
+_MAX_SECRETS = 4
 """How many `Secret`s may stand directly around each other (spec §14)."""
 _MOVED_TYPES = {
     **dict.fromkeys(("Money", "Currency"), "@haus-fmt/money"),
@@ -179,26 +179,35 @@ def _applied(d: Def) -> str:
 
 
 class _Checker:
-    def __init__(self, defs: Sequence[Def], runner: bool) -> None:
+    def __init__(self, defs: Sequence[Def], cost: LoadCost, runner: bool) -> None:
         self.defs = defs
+        self.cost = cost
         self.runner = runner
+        self.sizes: dict[int, int] = {}
+        """How many members each record and variant has, spreads included, by the node's id."""
+        self.copying: dict[int, list[Spread]] = {}
+        """The spreads of each that copy something, for its instances: the others are not looked at again."""
         self.names: dict[int, tuple[str, ...]] = {}
         """The names of the members of each record and variant, spreads included, by the node's id."""
 
     def attempt(self, d: Def, step: Callable[[Def], object]) -> None:
         """A check of core §14. A batch runner reports none of their errors when loading (rules.md Appendix A)."""
+        at(self.cost, d)
         if not self.runner:
             step(d)
         elif d.bad is None:
             try:
                 step(d)
             except HausSchemaFileError as e:
+                if e.code == "step-budget":
+                    raise
                 d.bad = e.code
 
     # ── each definition by itself ──
 
     def check(self, d: Def) -> None:
         """Every name in `d` is known, and used with as many arguments as it takes."""
+        self.cost.step(len(d.decl.nodes))
         for n in d.decl.nodes:
             match n:
                 case VarNode(name, pos):
@@ -216,6 +225,7 @@ class _Checker:
                         )
                 case RecordNode(spreads=spreads) | VariantNode(spreads=spreads):
                     want = "record" if isinstance(n, RecordNode) else "variant"
+                    self.cost.step(len(spreads))
                     d.spreads += (self.spread(d, sp, want) for sp in spreads)
 
     def reference(self, d: Def, name: str, given: int, pos: int) -> None:
@@ -283,6 +293,7 @@ class _Checker:
         """What `node`, written in `d`, stands for."""
         secrets = 0
         while True:
+            self.cost.step(1)
             match node:
                 case VarNode(name):
                     return Head(d.params[name], d, secrets)
@@ -321,8 +332,13 @@ class _Checker:
         order: list[Def] = []
         done: set[Def] = set()
         open_: set[Def] = set()
+
+        def needs(d: Def) -> Iterator[Def]:
+            self.cost.step(1 + len(d.spreads) + len(d.through))
+            return iter((*d.spreads, *d.through))
+
         for start in self.defs:
-            work = [] if start in done else [(start, iter((*start.spreads, *start.through)))]
+            work = [] if start in done else [(start, needs(start))]
             open_.update(d for d, _ in work)
             while work:
                 d, rest = work[-1]
@@ -333,7 +349,7 @@ class _Checker:
                     order.append(d)
                 elif to not in open_:
                     open_.add(to)
-                    work.append((to, iter((*to.spreads, *to.through))))
+                    work.append((to, needs(to)))
                 elif to.bad is None:
                     self.attempt(to, self.fail_cycle)
         return order
@@ -345,14 +361,19 @@ class _Checker:
             d.decl.pos,
         )
 
-    def count(self, d: Def, sizes: dict[int, int]) -> None:
+    def count(self, d: Def) -> None:
         """`d.entries`, and the members of each record and variant in it (`sizes`), from those it spreads."""
+        sizes = self.sizes
         entries = len(d.decl.nodes)
+        self.cost.step(entries + len(d.spreads))
         for n in d.decl.nodes:
             if isinstance(n, RecordNode | VariantNode):
                 size = len(n.fields) if isinstance(n, RecordNode) else len(n.cases)
+                copying = self.copying[id(n)] = list[Spread]()
                 for sp in n.spreads:
-                    size += sizes[id(self.spread_struct(d, n, sp))]
+                    if copied := sizes[id(self.spread_struct(d, n, sp))]:
+                        copying.append(sp)
+                        size += copied
                 sizes[id(n)] = size = min(size, MANY)
                 entries += size
         d.entries = min(entries, MANY)
@@ -369,6 +390,7 @@ class _Checker:
 
     def members_once(self, d: Def) -> None:
         """No field and no tag twice, those that spreads copy included."""
+        self.cost.step(d.entries)
         for n in d.decl.nodes:
             if isinstance(n, RecordNode | VariantNode):
                 seen: dict[str, Spread | None] = {}
@@ -380,7 +402,7 @@ class _Checker:
 
     def member_names(self, d: Def, n: _StructNode) -> Iterator[tuple[str, Spread | None, int]]:
         own = [(f.key, f.pos) for f in n.fields] if isinstance(n, RecordNode) else [(c.tag, c.pos) for c in n.cases]
-        for m in in_order(own, n.spreads):
+        for m in in_order(own, self.copying[id(n)]):
             if isinstance(m, Spread):
                 for name in self.names[id(self.spread_struct(d, n, m))]:
                     yield name, m, m.pos
@@ -430,8 +452,10 @@ class _ParamEdge:
     pos: int
 
 
-def _param_edges(d: Def) -> list[_ParamEdge]:
+def _param_edges(d: Def, cost: LoadCost) -> list[_ParamEdge]:
     """The edges of the parameter graph from `d`'s parameters. Sets `d.occurring` on the way."""
+    at(cost, d)
+    cost.step(len(d.decl.nodes))
     edges: list[_ParamEdge] = []
     stack: list[tuple[int, ...]] = []  # the parameters that occur in each node read that isn't part of another yet
 
@@ -456,6 +480,7 @@ def _param_edges(d: Def) -> list[_ParamEdge]:
                 parts = take(sum(len(c.args) for c in cases))
             case _:
                 parts = []
+        cost.step(sum(map(len, parts)))
         inside = tuple(dict.fromkeys(p for part in parts for p in part))
         if isinstance(n, RecordNode | VariantNode):
             d.occurring[id(n)] = inside
@@ -466,7 +491,7 @@ def _param_edges(d: Def) -> list[_ParamEdge]:
 _N = TypeVar("_N")
 
 
-def components(nodes: Iterable[_N], edges: Callable[[_N], Iterable[_N]]) -> dict[_N, int]:
+def components(nodes: Iterable[_N], edges: Callable[[_N], Collection[_N]], cost: LoadCost) -> dict[_N, int]:
     """The strongly connected components of a graph: each node's number (Tarjan's algorithm, without recursion)."""
     index: dict[_N, int] = {}
     low: dict[_N, int] = {}
@@ -477,7 +502,9 @@ def components(nodes: Iterable[_N], edges: Callable[[_N], Iterable[_N]]) -> dict
     def visit(n: _N) -> None:
         index[n] = low[n] = len(index)
         stack.append(n)
-        work.append((n, iter(edges(n))))
+        out = edges(n)
+        cost.step(1 + len(out))
+        work.append((n, iter(out)))
 
     count = 0
     for start in nodes:
@@ -523,18 +550,18 @@ def _shortest_path(start: _N, goal: _N, edges: Callable[[_N], Sequence[_N]]) -> 
     return path[::-1]
 
 
-def _check_growth(defs: Sequence[Def]) -> None:
+def _check_growth(defs: Sequence[Def], cost: LoadCost) -> None:
     """§9.10, the expansive-cycle rule: a graph with one node per type parameter of every definition, and for
     each reference `B t1 … tn` in the body of `A`, an edge from each parameter of `A` that occurs in `ti` to the
     i-th parameter of `B`, expanding when `ti` isn't that parameter itself. An expanding edge on a cycle (both
     ends in one strongly connected component) means instances could grow without bound; without one there are
     finitely many. The first such edge (definitions and references in order) is reported.
     """
-    edges = [e for d in defs if d.params for e in _param_edges(d)]
+    edges = [e for d in defs if d.params for e in _param_edges(d, cost)]
     out: dict[_ParamNode, list[_ParamNode]] = {}
     for e in edges:
         out.setdefault(e.source, []).append(e.target)
-    component = components((e.source for e in edges), lambda n: out.get(n, ()))
+    component = components((e.source for e in edges), lambda n: out.get(n, ()), cost)
     growing = next((e for e in edges if e.expanding and component[e.source] == component[e.target]), None)
     if growing is None:
         return
@@ -592,8 +619,10 @@ _NO_PAYLOAD = NoPayload()
 class _Types:
     """Builds the type of each instance once, from its definition's nodes and its arguments."""
 
-    def __init__(self, cost: LoadCost) -> None:
+    def __init__(self, cost: LoadCost, copying: Mapping[int, Sequence[Spread]]) -> None:
         self.cost = cost
+        self.copying = copying
+        """The spreads that copy something in each record and variant, by the node's id."""
         self.instances: dict[tuple[object, ...], Instance] = {}
         """Every instance, by its definition and its arguments' keys."""
         self.numbers: dict[tuple[object, ...], int] = {}
@@ -637,6 +666,8 @@ class _Types:
             x.resolved = resolved
 
     def build(self, inst: Instance, d: Def, keys: tuple[_Key, ...]) -> Type:
+        at(self.cost, d)
+        self.cost.step(d.entries)
         stack: list[tuple[Type, _Key]] = []
 
         def take(n: int) -> list[tuple[Type, _Key]]:
@@ -685,7 +716,7 @@ class _Types:
     def record(self, n: RecordNode, types: list[Type], scope: Mapping[str, Def]) -> RecordType:
         own = [Field(f.key, f.optional, t, f.attributes) for f, t in zip(n.fields, types, strict=True)]
         fields: list[Field] = []
-        for m in in_order(own, n.spreads):
+        for m in in_order(own, self.copying[id(n)]):
             if isinstance(m, Spread):
                 copied = self.instance(scope[m.name]).resolved
                 assert isinstance(copied, RecordType)
@@ -701,7 +732,7 @@ class _Types:
         rest = iter(types)
         own = [Case(c.tag, _payload(c, tuple(next(rest) for _ in c.args)), c.attributes) for c in n.cases]
         cases: list[Case] = []
-        for m in in_order(own, n.spreads):
+        for m in in_order(own, self.copying[id(n)]):
             if isinstance(m, Spread):
                 copied = self.instance(scope[m.name]).resolved
                 assert isinstance(copied, VariantType)
@@ -719,7 +750,7 @@ class _Types:
         self.structs.append(t)
 
     def check_secrets(self) -> None:
-        """A `Secret` directly around another, also through names, nests at most 128 levels (spec §14)."""
+        """A `Secret` directly around another, also through names, nests at most 4 levels (spec §14)."""
         depth: dict[int, int] = {}
         for start, d in self.secrets:
             chain: list[Type] = []
@@ -727,6 +758,7 @@ class _Types:
             while isinstance(t, SecretType) and id(t) not in depth:
                 chain.append(t)
                 t = t.item.instance.resolved if isinstance(t.item, RefType) else t.item
+            self.cost.step(1 + len(chain))
             n = depth.get(id(t), 0)
             for x in reversed(chain):
                 n = depth[id(x)] = n + 1
@@ -743,6 +775,11 @@ def _payload(c: CaseNode, args: tuple[Type, ...]) -> Payload:
         # Never a record case, even where the argument given is a record (spec §15).
         return PositionalPayload(args, parameter=isinstance(c.args[0], VarNode))
     return PositionalPayload(args)
+
+
+def at(cost: LoadCost, d: Def) -> None:
+    """`d` is what is being loaded, where the meter's error is reported."""
+    cost.fail, cost.pos = d.unit.fail, d.decl.pos
 
 
 def too_large(d: Def, pos: int) -> Never:
@@ -810,7 +847,7 @@ def _needs(t: _Struct) -> Sequence[tuple[Type | PositionalPayload, ...]]:
             return [()]
 
 
-def _without_value(structs: Sequence[_Struct], instances: Iterable[Instance]) -> set[Instance]:
+def _without_value(structs: Sequence[_Struct], instances: Iterable[Instance], cost: LoadCost) -> set[Instance]:
     """The instances that no finite value has and that lead back to themselves."""
 
     def known(t: Type | PositionalPayload) -> bool:
@@ -822,8 +859,10 @@ def _without_value(structs: Sequence[_Struct], instances: Iterable[Instance]) ->
     left = list(structs)
     # In the order they were built most types are settled at once; what is left waits for what it needs.
     for _ in range(2):
+        cost.step(sum(map(_size, left)))
         left = [t for t in left if not _settles(t, known, having)]
     if left:
+        cost.step(2 * sum(map(_size, left)))
         _settle(left, having)
     empty = [i for i in instances if not known(i.ref)]
     if not empty:
@@ -836,11 +875,22 @@ def _without_value(structs: Sequence[_Struct], instances: Iterable[Instance]) ->
         return [i for i, _ in parts]
 
     nodes.update((id(i), i) for i in empty)
-    component = components([id(i) for i in empty], edges)
+    component = components([id(i) for i in empty], edges, cost)
     size: dict[int, int] = {}
     for c in component.values():
         size[c] = size.get(c, 0) + 1
     return {i for i in empty if size[component[id(i)]] > 1}
+
+
+def _size(t: _Struct) -> int:
+    """A structure and its parts."""
+    match t:
+        case PositionalPayload(items):
+            return 1 + len(items)
+        case RecordType(fields):
+            return 1 + len(fields)
+        case VariantType(cases):
+            return 1 + len(cases)
 
 
 def _settles(t: _Struct, known: Callable[[Type | PositionalPayload], bool], having: set[int]) -> bool:
@@ -894,7 +944,7 @@ class CompiledTypes:
 
     def warnings(self, units: Iterable[Unit]) -> Iterator[list[RawWarning]]:
         """What a tool should point out in each file besides its attributes (spec §14), in no order."""
-        empty = _without_value(self.types.structs, self.types.found)
+        empty = _without_value(self.types.structs, self.types.found, self.types.cost)
         recursive = {i.definition.id for i in empty}
         clashes: dict[int, str | None] = {}
         for unit in units:
@@ -905,6 +955,8 @@ class CompiledTypes:
         at so far, by their nodes, the field that has no schema-based JSON form."""
         out: list[RawWarning] = []
         for d in unit.own.values():
+            at(self.types.cost, d)
+            self.types.cost.step(d.entries + len(d.spreads))
             old = deprecation(d.decl.attributes) is not None
             if d.definition.id in recursive:
                 end = d.decl.name_pos + len(d.decl.name)
@@ -968,16 +1020,16 @@ def _note(name: str, used: Def) -> str:
 
 def compile_types(defs: Sequence[Def], cost: LoadCost, *, runner: bool = False) -> CompiledTypes:
     """Checks the definitions of every file of a schema (spec §14), and builds their types."""
-    checker = _Checker(defs, runner)
+    checker = _Checker(defs, cost, runner)
     for d in defs:
         checker.attempt(d, checker.check)
     good = [d for d in defs if d.bad is None]
     while True:
         try:
-            _check_growth(good)
+            _check_growth(good, cost)
             break
         except HausSchemaFileError as e:
-            if not runner:
+            if not runner or e.code == "step-budget":
                 raise
             for d in good:
                 if d.params:  # some of them grow: a batch runner compares none of them (rules.md Appendix A)
@@ -986,14 +1038,13 @@ def compile_types(defs: Sequence[Def], cost: LoadCost, *, runner: bool = False) 
     for d in good:
         checker.attempt(d, checker.find_head)
     order = [d for d in checker.spread_order() if d.bad is None]
-    sizes: dict[int, int] = {}
     for d in order:
-        checker.attempt(d, partial(checker.count, sizes=sizes))
+        checker.attempt(d, checker.count)
         if d.bad is None and not d.unit.is_standard and cost.add(d.entries):
             too_large(d, d.decl.pos)
     for d in order:
         checker.attempt(d, checker.members_once)
-    types = _Types(cost)
+    types = _Types(cost, checker.copying)
     instances = {d: types.instance(d) for d in defs if not d.params}
     for d in order:  # what a spread copies from is built before it
         if not d.params:

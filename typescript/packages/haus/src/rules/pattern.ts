@@ -6,6 +6,8 @@
  * ambiguity (two different paths for one text), which also gives its width,
  * and matched in one pass with the set of live positions.
  */
+import type { LoadCost } from "../load-cost.js"
+
 /** A set of code points: sorted, disjoint, inclusive ranges. */
 export type Range = readonly [number, number]
 
@@ -190,7 +192,7 @@ const EPS: Node = { k: "eps", kids: [], v: 0, empty: PLAIN, tags: NO_TAGS }
 const append = (a: Tags, b: Tags): Tags => (a.length === 0 ? b : b.length === 0 ? a : [...a, ...b])
 
 /** The nodes of a pattern's expansion, the last one the whole, and its positions' sets from 1 on. `tags`: keep the captures' tags. */
-function expansion(pattern: Pat, tags: boolean): { readonly nodes: readonly Node[]; readonly classes: readonly (readonly Range[])[] } {
+function expansion(pattern: Pat, tags: boolean, cost: LoadCost): { readonly nodes: readonly Node[]; readonly classes: readonly (readonly Range[])[] } {
   const nodes: Node[] = [EPS]
   const classes: (readonly Range[])[] = [[]]
   const add = (n: Node): number => nodes.push(n) - 1
@@ -222,6 +224,7 @@ function expansion(pattern: Pat, tags: boolean): { readonly nodes: readonly Node
       kids.push(id)
     }
     for (const p of parts) {
+      cost.step(1 + nodes[p]!.kids.length)
       if (nodes[p]!.k === "seq") for (const kid of nodes[p]!.kids) push(kid)
       else push(p)
     }
@@ -240,6 +243,7 @@ function expansion(pattern: Pat, tags: boolean): { readonly nodes: readonly Node
     const kids: number[] = []
     let eps: number | undefined
     for (const p of parts) {
+      cost.step(1 + nodes[p]!.kids.length)
       for (const id of nodes[p]!.k === "alt" ? nodes[p]!.kids : [p]) {
         if (nodes[id]!.k === "eps") eps ??= id
         else kids.push(id)
@@ -267,6 +271,7 @@ function expansion(pattern: Pat, tags: boolean): { readonly nodes: readonly Node
   const take = (n: number) => done.splice(done.length - n, n)
   while (work.length > 0) {
     const w = work.pop()!
+    cost.step(1)
     if (typeof w === "function") {
       w(done)
       continue
@@ -332,55 +337,74 @@ const eachBit = (row: Row, f: (i: number) => void): void => {
 }
 
 /**
- * The positions that may be read next from some place in the pattern: all of them, those reached by crossing
- * capture tags (`tagged`), and the tags for those, in groups that cross the same ones. An edge's tags are fixed by
- * its source and target (rules.md §9.6), so each tagged position is in one group.
+ * The positions that may be read next from some place in the pattern: all of them, and those reached by crossing
+ * capture tags (`tagged`). The tags aren't written out for each position: they are `tags`, then those of the one of
+ * `parts` that has the position (an edge's tags are fixed by its source and target, rules.md §9.6), and what stands
+ * further on in the pattern shares its parts.
  */
 interface Reach {
   readonly row: Row
   readonly tagged: Row | undefined
-  readonly groups: readonly { readonly tags: Tags; readonly row: Row }[]
+  readonly tags: Tags
+  readonly parts: readonly Reach[]
+  /** With `tags`: what is crossed to each position asked for so far. */
+  readonly links: Map<number, Link>
 }
+
+/** Tags crossed one after the other: the first, and those after it. */
+interface Link { readonly tag: number; readonly rest: Link | undefined }
+
+const link = (tags: Tags, rest: Link | undefined): Link | undefined => tags.reduceRight<Link | undefined>((after, tag) => ({ tag, rest: after }), rest)
+
+const untagged = (row: Row): Reach => ({ row, tagged: undefined, tags: NO_TAGS, parts: [], links: new Map() })
 
 const union = (a: Reach, b: Reach): Reach => ({
   row: orInto(a.row.slice(), b.row),
   tagged: a.tagged === undefined ? b.tagged : b.tagged === undefined ? a.tagged : orInto(a.tagged.slice(), b.tagged),
-  groups: a.groups.length === 0 ? b.groups : b.groups.length === 0 ? a.groups : [...a.groups, ...b.groups],
+  tags: NO_TAGS,
+  parts: [a, b].filter((x) => x.tagged !== undefined),
+  links: new Map(),
 })
 
 /** The same positions, reached after crossing `tags`. */
-const crossing = (tags: Tags, a: Reach): Reach => {
-  if (tags.length === 0) return a
-  const { tagged } = a
-  const plain = tagged === undefined ? a.row : a.row.map((x, w) => x & ~tagged[w]!)
-  return { row: a.row, tagged: a.row, groups: [{ tags, row: plain }, ...a.groups.map((g) => ({ tags: append(tags, g.tags), row: g.row }))] }
+const crossing = (tags: Tags, a: Reach): Reach =>
+  tags.length === 0 ? a : { row: a.row, tagged: a.row, tags, parts: a.tagged === undefined ? [] : [a], links: new Map() }
+
+/** What is crossed to the tagged position `q`. */
+function linkTo(reach: Reach, q: number): Link | undefined {
+  const way: Reach[] = []
+  let known: Link | undefined
+  for (let r: Reach | undefined = reach; r !== undefined && known === undefined; r = r.parts.find((p) => hasBit(p.tagged!, q))) {
+    known = r.links.get(q)
+    if (known === undefined && r.tags.length > 0) way.push(r)
+  }
+  for (let i = way.length - 1; i >= 0; i--) way[i]!.links.set(q, (known = link(way[i]!.tags, known)!))
+  return known
 }
 
 /** What follows a state: the positions read next, and whether the text may end there, crossing which tags. */
 interface After {
   readonly reach: Reach
-  readonly final: Tags | undefined
+  readonly final: boolean
+  readonly finalTags: Link | undefined
   /** The first and last words of `reach.row` that aren't 0. */
   readonly from: number
   readonly to: number
-  /** The tags of each edge taken so far, by target. */
-  readonly tags: Tags[]
   /**
    * Of a deterministic automaton: the one target for each atom, 0 for none, negative where the edge crosses tags. Made
    * when a match first gets here. All of them are at most P × (2R + 1) numbers, which the load cost of the use bounds.
    */
   next: Int16Array | undefined
 }
-const afterOf = (reach: Reach, final: Tags | undefined): After => {
+const afterOf = (reach: Reach, final: boolean, finalTags?: Link): After => {
   let [from, to] = [0, reach.row.length - 1]
   while (from <= to && reach.row[from] === 0) from++
   while (to >= from && reach.row[to] === 0) to--
-  return { reach, final, from, to, tags: [], next: undefined }
+  return { reach, final, finalTags, from, to, next: undefined }
 }
 
-/** The tags of the edge to position `q`. */
-const tagsTo = (after: After, q: number): Tags =>
-  (after.tags[q] ??= after.reach.groups.find((g) => hasBit(g.row, q))?.tags ?? NO_TAGS)
+/** The tags of the edge to position `q`, if it crosses some. */
+const tagsTo = ({ reach }: After, q: number): Link | undefined => (reach.tagged !== undefined && hasBit(reach.tagged, q) ? linkTo(reach, q) : undefined)
 
 // ── the position automaton ──────────────────────────────────
 
@@ -392,8 +416,9 @@ export interface Automaton {
   readonly words: number
   /** Atom boundaries: atom i is [bounds[i], bounds[i+1]), wholly inside or outside each set; at most 2R + 1 of them. */
   readonly bounds: Int32Array
-  /** The positions that read each atom. */
-  readonly reads: readonly Row[]
+  /** The positions that read each atom: a row of `words` for each. */
+  readonly reads: Row
+  readonly atoms: number
   /** The atom of each ASCII code point, -1 for none. */
   readonly ascii: Int16Array
   /** Capture offsets of a match: two for each slot. */
@@ -405,30 +430,32 @@ export interface Automaton {
   readonly witness: string | undefined
   /** The pattern's width (rules.md §7.5); 1 for an ambiguous one. */
   readonly width: number
-  readonly subsets: Subsets
+  /** Made when a match first needs them. */
+  subsets: Subsets | undefined
   /** Scratch space of `match`. */
   readonly mark: Int32Array
   stamp: number
   trail: Trail | undefined
 }
 
-/** The automaton of a pattern whose load cost is paid, checked for ambiguity. `slots`: its captures, 0 to leave their tags out. */
-export function automaton(pattern: Pat, slots: number): Automaton {
+/** The automaton of a pattern whose load cost is paid, checked for ambiguity. `slots`: its captures, 0 to leave their tags out. The steps are row operations. */
+export function automaton(pattern: Pat, slots: number, cost: LoadCost): Automaton {
   if (pattern.of.conflict) return unread(conflicting(pattern))
-  const { nodes, classes } = expansion(pattern, slots > 0)
+  const { nodes, classes } = expansion(pattern, slots > 0, cost)
   const n = classes.length
   const words = (n + 31) >>> 5
-  const nothing: Reach = { row: new Int32Array(words), tagged: undefined, groups: [] }
+  const nothing = untagged(new Int32Array(words))
 
   // Bottom up: the positions each node may start with.
   const first: Reach[] = new Array(nodes.length)
   nodes.forEach((x, id) => {
+    cost.step(1 + x.kids.length)
     switch (x.k) {
       case "eps": first[id] = nothing; return
       case "pos": {
         const row = new Int32Array(words)
         setBit(row, x.v)
-        first[id] = { row, tagged: undefined, groups: [] }
+        first[id] = untagged(row)
         return
       }
       case "opt": case "star": first[id] = first[x.kids[0]!]!; return
@@ -452,17 +479,18 @@ export function automaton(pattern: Pat, slots: number): Automaton {
   const follow: After[] = new Array(nodes.length)
   const after: After[] = new Array(n)
   const root = nodes.length - 1
-  follow[root] = afterOf(nothing, NO_TAGS)
+  follow[root] = afterOf(nothing, true)
   for (let id = root; id >= 0; id--) {
     const x = nodes[id]!
     const then = follow[id]
     if (then === undefined) continue // a part that was taken into another node
+    cost.step(1 + x.kids.length)
     switch (x.k) {
       case "eps": break
       case "pos": after[x.v] = then; break
       case "opt": case "alt": for (const k of x.kids) follow[k] = then; break
-      case "star": follow[x.kids[0]!] = afterOf(union(first[id]!, then.reach), then.final); break
-      case "cap": follow[x.kids[0]!] = slots > 0 ? afterOf(crossing([2 * x.v + 1], then.reach), then.final && append([2 * x.v + 1], then.final)) : then; break
+      case "star": follow[x.kids[0]!] = afterOf(union(first[id]!, then.reach), then.final, then.finalTags); break
+      case "cap": follow[x.kids[0]!] = slots > 0 ? afterOf(crossing([2 * x.v + 1], then.reach), then.final, then.final ? link([2 * x.v + 1], then.finalTags) : undefined) : then; break
       case "seq": {
         let next = then
         for (let i = x.kids.length - 1; i >= 0; i--) {
@@ -470,16 +498,16 @@ export function automaton(pattern: Pat, slots: number): Automaton {
           const kid = nodes[k]!
           if (kid.k !== "eps") follow[k] = next
           if (i === 0) break
-          if (kid.empty === NEVER) next = afterOf(first[k]!, undefined)
+          if (kid.empty === NEVER) next = afterOf(first[k]!, false)
           else if (kid.k !== "eps" || kid.tags.length > 0) {
             const rest = crossing(kid.tags, next.reach)
-            next = afterOf(kid.k === "eps" ? rest : union(first[k]!, rest), next.final && append(kid.tags, next.final))
+            next = afterOf(kid.k === "eps" ? rest : union(first[k]!, rest), next.final, next.final ? link(kid.tags, next.finalTags) : undefined)
           }
         }
       }
     }
   }
-  after[0] = afterOf(first[root]!, nodes[root]!.empty === NEVER ? undefined : nodes[root]!.tags)
+  after[0] = afterOf(first[root]!, nodes[root]!.empty !== NEVER, link(nodes[root]!.tags, undefined))
 
   // The boundaries of the sets cut the alphabet into atoms.
   const cuts = new Set<number>()
@@ -487,39 +515,48 @@ export function automaton(pattern: Pat, slots: number): Automaton {
   for (const rs of sets) for (const [lo, hi] of rs) cuts.add(lo).add(hi + 1)
   const bounds = Int32Array.from(cuts).sort()
   const atoms = Math.max(0, bounds.length - 1)
-  const reads = Array.from({ length: atoms }, () => new Int32Array(words))
-  for (let p = 1; p < n; p++) for (const [lo, hi] of classes[p]!) for (let t = atomOf(bounds, lo); t < atoms && bounds[t]! <= hi; t++) setBit(reads[t]!, p)
+  const reads = new Int32Array(atoms * words)
+  cost.step(atoms)
+  for (let p = 1; p < n; p++) {
+    let taken = 1
+    for (const [lo, hi] of classes[p]!) for (let t = atomOf(bounds, lo); t < atoms && bounds[t]! <= hi; t++, taken++) reads[t * words + (p >>> 5)]! |= 1 << (p & 31)
+    cost.step(taken)
+  }
 
-  const deterministic = isDeterministic(classes, after)
-  const found = deterministic ? { witness: undefined, width: 1 } : search(classes, after, bounds, reads)
+  const deterministic = isDeterministic(classes, after, cost)
+  const found = deterministic ? { witness: undefined, width: 1 } : search(classes, after, bounds, reads, cost)
   return {
-    classes, after, words, bounds, reads,
+    classes, after, words, bounds, reads, atoms,
     ascii: Int16Array.from({ length: 128 }, (_, c) => atomOf(bounds, c)),
     offsets: 2 * slots, maxLength: pattern.of.max, deterministic, ...found,
-    subsets: {
-      sets: [Int32Array.of(0)], end: [after[0]!.final === undefined ? -1 : 0], next: new Int32Array(atoms).fill(-2), step: new Int32Array(atoms), steps: [],
-      ids: new Map([["0", 0]]), cells: 1 + 2 * atoms,
-    },
+    subsets: undefined,
     mark: new Int32Array(n), stamp: 0, trail: undefined,
   }
 }
 
+/** The start state alone. */
+const startSet = ({ after, atoms }: Automaton): Subsets => ({
+  sets: [Int32Array.of(0)], end: [after[0]!.final ? 0 : -1], next: new Int32Array(atoms).fill(-2), step: new Int32Array(atoms), steps: [],
+  ids: new Map([["0", 0]]), cells: 1 + 2 * atoms,
+})
+
 /** The automaton of an ambiguous pattern that isn't built: it is never matched. */
 const unread = (witness: string): Automaton => ({
-  classes: [[]], after: [], words: 0, bounds: new Int32Array(0), reads: [], ascii: new Int16Array(0), offsets: 0, maxLength: 0, deterministic: true, witness, width: 1,
-  subsets: { sets: [], end: [], next: new Int32Array(0), step: new Int32Array(0), steps: [], ids: new Map(), cells: 0 }, mark: new Int32Array(0), stamp: 0, trail: undefined,
+  classes: [[]], after: [], words: 0, bounds: new Int32Array(0), reads: new Int32Array(0), atoms: 0, ascii: new Int16Array(0), offsets: 0, maxLength: 0, deterministic: true, witness, width: 1,
+  subsets: undefined, mark: new Int32Array(0), stamp: 0, trail: undefined,
 })
 
 /**
  * Whether every state has at most one edge per code point: the sets of its targets don't meet. Each different list
  * of targets is looked at once, its ranges sorted: time about the sum of their runs, which the load cost bounds.
  */
-function isDeterministic(classes: readonly (readonly Range[])[], after: readonly After[]): boolean {
+function isDeterministic(classes: readonly (readonly Range[])[], after: readonly After[], cost: LoadCost): boolean {
   for (const { reach } of new Set(after)) {
     const rs: Range[] = []
     eachBit(reach.row, (q) => {
       for (const range of classes[q]!) rs.push(range)
     })
+    cost.step(1 + rs.length)
     rs.sort((a, b) => a[0] - b[0])
     for (let i = 1; i < rs.length; i++) if (rs[i]![0] <= rs[i - 1]![1]) return false
   }
@@ -543,7 +580,7 @@ const atomOf = (bounds: ArrayLike<number>, c: number): number => {
 export function tagOnly(a: Automaton): boolean {
   const within = (rs: readonly Range[], allowed: readonly Range[]) => rs.every(([lo, hi]) => allowed.some(([a0, a1]) => lo >= a0 && hi <= a1))
   const start = a.after[0]
-  if (start === undefined || start.final !== undefined) return false
+  if (start === undefined || start.final) return false
   let ok = a.classes.every((rs) => within(rs, [...CLASSES.alnum!, [0x5f, 0x5f]]))
   eachBit(start.reach.row, (q) => {
     ok &&= within(a.classes[q]!, CLASSES.upper!)
@@ -620,7 +657,7 @@ const meet = (a: readonly Range[], b: readonly Range[]): number => {
 
 /** The ambiguity check (rules.md §9.6): a text with two readings, if there is one, else the width. */
 function search(
-  classes: readonly (readonly Range[])[], after: readonly After[], bounds: Int32Array, reads: readonly Row[],
+  classes: readonly (readonly Range[])[], after: readonly After[], bounds: Int32Array, reads: Row, cost: LoadCost,
 ): { readonly witness: string | undefined; readonly width: number } {
   // For each position, the positions whose sets meet its own: the or of the rows of its set's atoms, once for each set.
   const words = after[0]!.reach.row.length
@@ -628,18 +665,22 @@ function search(
   for (const rs of classes) {
     if (meets.has(rs)) continue
     const row = new Int32Array(words)
-    for (const [lo, hi] of rs) for (let t = atomOf(bounds, lo); t < reads.length && bounds[t]! <= hi; t++) orInto(row, reads[t]!)
+    let taken = 1
+    for (const [lo, hi] of rs) {
+      for (let t = atomOf(bounds, lo); t < bounds.length - 1 && bounds[t]! <= hi; t++, taken++) for (let w = 0; w < words; w++) row[w]! |= reads[t * words + w]!
+    }
+    cost.step(taken)
     meets.set(rs, row)
   }
   const targets = after.map((a) => a.reach.row)
-  const found = pairSearch(targets, classes.map((rs) => meets.get(rs)!), after.map((a) => a.final !== undefined))
-  if ("seen" in found) return { witness: undefined, width: degeneracy(found.seen) + 1 }
+  const found = pairSearch(targets, classes.map((rs) => meets.get(rs)!), after.map((a) => a.final), cost)
+  if ("seen" in found) return { witness: undefined, width: degeneracy(found.seen, cost) + 1 }
   // The characters of the pairs that lead to the stop, then where two paths meet, that state's and on to an end.
   const { xs, ys, from, at, meet: then } = found
   const cs: number[] = []
   for (let k = at; from[k]! >= 0; k = from[k]!) cs.push(meet(classes[xs[k]!]!, classes[ys[k]!]!))
   cs.reverse()
-  if (then >= 0) cs.push(classes[then]![0]![0], ...shortest(classes, after, then, (p) => after[p]!.final !== undefined))
+  if (then >= 0) cs.push(classes[then]![0]![0], ...shortest(classes, after, then, (p) => after[p]!.final))
   return { witness: fromCodePoints(cs), width: 1 }
 }
 
@@ -661,7 +702,7 @@ function search(
  * This function is the whole search: the Lean model proves the method (spec/lean, Proofs/MaskedSearch.lean), and a
  * change to it changes only this function.
  */
-function pairSearch(targets: readonly Row[], meets: readonly Row[], final: readonly boolean[]):
+function pairSearch(targets: readonly Row[], meets: readonly Row[], final: readonly boolean[], cost: LoadCost):
   | { readonly seen: readonly Row[] }
   | { readonly xs: readonly number[]; readonly ys: readonly number[]; readonly from: readonly number[]; readonly at: number; readonly meet: number } {
   const words = targets[0]!.length
@@ -675,6 +716,7 @@ function pairSearch(targets: readonly Row[], meets: readonly Row[], final: reado
     const [p, q] = [xs[i]!, ys[i]!]
     const [tp, tq, tk] = [targets[p]!, targets[q]!, taken[q]!]
     const [firstOfP, lastOfP, firstOfQ, lastOfQ] = [lo[p]!, hi[p]!, lo[q]!, hi[q]!]
+    let rows = 1
     if (p !== q) {
       for (let w = Math.max(firstOfP, firstOfQ); w <= lastOfP && w <= lastOfQ; w++) {
         const both = tp[w]! & tq[w]!
@@ -685,6 +727,7 @@ function pairSearch(targets: readonly Row[], meets: readonly Row[], final: reado
       let bx = tp[w]! & ~tk[w]!
       tk[w]! |= bx
       for (; bx !== 0; bx &= bx - 1) {
+        rows++
         const x = (w << 5) | lowest(bx)
         const [mx, sx] = [meets[x]!, seen[x]!]
         for (let v = firstOfQ; v <= lastOfQ; v++) {
@@ -700,17 +743,19 @@ function pairSearch(targets: readonly Row[], meets: readonly Row[], final: reado
         }
       }
     }
+    cost.step(rows)
   }
   return { seen }
 }
 
 /** The degeneracy of a graph (rules.md §7.5): the most neighbours a node has left when nodes with the fewest are taken away one by one. */
-function degeneracy(rows: readonly Row[]): number {
+function degeneracy(rows: readonly Row[], cost: LoadCost): number {
   const degree = rows.map((row, x) => {
     let n = 0
     eachBit(row, (y) => {
       if (y !== x) n++
     })
+    cost.step(1 + 2 * n) // now, and when x is taken away
     return n
   })
   const buckets: number[][] = []
@@ -758,7 +803,7 @@ interface Subsets {
   readonly ids: Map<string, number>
   cells: number
 }
-interface SubsetStep { readonly from: Int32Array; readonly tags: readonly Tags[] }
+interface SubsetStep { readonly from: Int32Array; readonly tags: readonly (Link | undefined)[] }
 const SUBSET_CELLS = 1 << 16
 /** The longest text (in code points) matched with captures by sets of states: its steps are kept, one per code point. */
 const TRAIL = 4096
@@ -797,7 +842,7 @@ const nextStamp = (a: Automaton) => {
 
 /** The target of each atom from a state of a deterministic automaton (`After.next`). */
 function targetsOf(a: Automaton, here: After): Int16Array {
-  const next = new Int16Array(a.reads.length)
+  const next = new Int16Array(a.atoms)
   eachBit(here.reach.row, (q) => {
     const to = here.reach.tagged !== undefined && hasBit(here.reach.tagged, q) ? -q : q
     for (const [lo, hi] of a.classes[q]!) for (let t = atomOf(a.bounds, lo); t < next.length && a.bounds[t]! <= hi; t++) next[t] = to
@@ -826,14 +871,12 @@ function onePath(a: Automaton, s: string, caps: Caps): Caps | undefined {
     if (q <= 0) {
       if (q === 0) return undefined
       q = -q
-      const tags = tagsTo(here, q)
-      for (let k = 0; k < tags.length; k++) caps[tags[k]!] = at
+      for (let tag = tagsTo(here, q); tag !== undefined; tag = tag.rest) caps[tag.tag] = at
     }
     here = after[q]!
   }
-  const { final } = here
-  if (final === undefined) return undefined
-  for (let k = 0; k < final.length; k++) caps[final[k]!] = s.length
+  if (!here.final) return undefined
+  for (let tag = here.finalTags; tag !== undefined; tag = tag.rest) caps[tag.tag] = s.length
   return caps
 }
 
@@ -842,8 +885,8 @@ const NO_TRAIL: Trail = { steps: new Int32Array(0), offsets: new Int32Array(0) }
 const FULL: unique symbol = Symbol("subsets full")
 
 /** Sets the offsets of `tags` that aren't set yet: a path followed from its end meets a tag's last crossing first. */
-const lastTags = (caps: Caps, tags: Tags, at: number) => {
-  for (let i = 0; i < tags.length; i++) if (caps[tags[i]!]! < 0) caps[tags[i]!] = at
+const lastTags = (caps: Caps, tags: Link | undefined, at: number) => {
+  for (let x = tags; x !== undefined; x = x.rest) if (caps[x.tag]! < 0) caps[x.tag] = at
 }
 
 /**
@@ -851,8 +894,8 @@ const lastTags = (caps: Caps, tags: Tags, at: number) => {
  * most `TRAIL`), and the one path of the text is followed back from the state that ends it.
  */
 function bySubsets(a: Automaton, s: string, caps: Caps): Caps | undefined | typeof FULL {
-  const { subsets: sets } = a
-  const atoms = a.reads.length
+  const sets = (a.subsets ??= startSet(a))
+  const { atoms } = a
   const keep = a.offsets > 0
   const { steps: trail, offsets } = keep ? (a.trail ??= { steps: new Int32Array(Math.min(a.maxLength, TRAIL)), offsets: new Int32Array(Math.min(a.maxLength, TRAIL)) }) : NO_TRAIL
   let { next, step } = sets
@@ -863,7 +906,7 @@ function bySubsets(a: Automaton, s: string, caps: Caps): Caps | undefined | type
     if (atom < 0 || points++ >= a.maxLength) return undefined
     const x = d * atoms + atom
     if (next[x] === -2) {
-      if (!subsetStep(a, d, atom)) return FULL
+      if (!subsetStep(a, sets, d, atom)) return FULL
       ;({ next, step } = sets)
     }
     d = next[x]!
@@ -878,7 +921,7 @@ function bySubsets(a: Automaton, s: string, caps: Caps): Caps | undefined | type
   if (k < 0) return undefined
   if (!keep) return caps
   caps.fill(-1)
-  lastTags(caps, a.after[sets.sets[d]![k]!]!.final!, s.length)
+  lastTags(caps, a.after[sets.sets[d]![k]!]!.finalTags, s.length)
   for (let m = n - 1; m >= 0; m--) {
     const { tags, from } = sets.steps[trail[m]!]!
     lastTags(caps, tags[k]!, offsets[m]!)
@@ -888,22 +931,20 @@ function bySubsets(a: Automaton, s: string, caps: Caps): Caps | undefined | type
 }
 
 /** Builds the step from set d on the atom; false when the cells kept would pass `SUBSET_CELLS`. */
-function subsetStep(a: Automaton, d: number, atom: number): boolean {
-  const { subsets: sets, mark } = a
-  const atoms = a.reads.length
+function subsetStep(a: Automaton, sets: Subsets, d: number, atom: number): boolean {
+  const { mark, atoms, reads, words } = a
   if (sets.cells >= SUBSET_CELLS) return false
-  const read = a.reads[atom]!
   const stamp = nextStamp(a)
   // Each state reached, with the index in set d of the state reaching it and the tags crossed.
-  const found: { readonly q: number; readonly k: number; readonly tags: Tags }[] = []
+  const found: { readonly q: number; readonly k: number; readonly tags: Link | undefined }[] = []
   sets.sets[d]!.forEach((p, k) => {
     const here = a.after[p]!
     for (let w = here.from; w <= here.to; w++) {
-      for (let bits = here.reach.row[w]! & read[w]!; bits !== 0; bits &= bits - 1) {
+      for (let bits = here.reach.row[w]! & reads[atom * words + w]!; bits !== 0; bits &= bits - 1) {
         const q = (w << 5) | lowest(bits)
         if (mark[q] === stamp) continue
         mark[q] = stamp
-        found.push({ q, k, tags: here.reach.tagged !== undefined && hasBit(here.reach.tagged, q) ? tagsTo(here, q) : NO_TAGS })
+        found.push({ q, k, tags: tagsTo(here, q) })
       }
     }
   })
@@ -915,7 +956,7 @@ function subsetStep(a: Automaton, d: number, atom: number): boolean {
   found.sort((f, g) => f.q - g.q)
   const key = found.map((f) => f.q).join(",")
   const known = sets.ids.get(key)
-  const silent = found.every((f, i) => f.k === i && f.tags.length === 0)
+  const silent = found.every((f, i) => f.k === i && f.tags === undefined)
   const cells = (silent ? 0 : 2 * found.length) + (known === undefined ? found.length + 2 * atoms : 0)
   if (sets.cells + cells > SUBSET_CELLS) {
     sets.cells = SUBSET_CELLS
@@ -924,7 +965,7 @@ function subsetStep(a: Automaton, d: number, atom: number): boolean {
   sets.cells += cells
   const to = known ?? sets.sets.push(Int32Array.from(found, (f) => f.q)) - 1
   if (known === undefined) {
-    sets.end.push(found.findIndex((f) => a.after[f.q]!.final !== undefined))
+    sets.end.push(found.findIndex((f) => a.after[f.q]!.final))
     sets.ids.set(key, to)
     if (sets.next.length < sets.sets.length * atoms) {
       // Room for twice the sets: the cells kept count each set's row once.
@@ -941,28 +982,28 @@ function subsetStep(a: Automaton, d: number, atom: number): boolean {
 }
 
 /** The tags a path crossed, the last first: paths that part share what they crossed before. */
-interface Crossed { readonly tags: Tags; readonly at: number; readonly before: Crossed | undefined }
+interface Crossed { readonly tags: Link; readonly at: number; readonly before: Crossed | undefined }
 
 /** A match state by state: the live positions, each with the tags its path crossed. */
 function byState(a: Automaton, s: string, caps: Caps): Caps | undefined {
-  const { mark } = a
+  const { mark, reads, words } = a
   let live: { readonly here: After; readonly crossed: Crossed | undefined }[] = [{ here: a.after[0]!, crossed: undefined }]
   let points = 0
   for (let i = 0; i < s.length; ) {
     const c = pointAt(s, i)
     const atom = atomAt(a, c)
     if (atom < 0 || ++points > a.maxLength) return undefined
-    const read = a.reads[atom]!
     const stamp = nextStamp(a)
     const next: typeof live = []
     for (const { here, crossed } of live) {
-      const { row, tagged } = here.reach
+      const { row } = here.reach
       for (let w = here.from; w <= here.to; w++) {
-        for (let bits = row[w]! & read[w]!; bits !== 0; bits &= bits - 1) {
+        for (let bits = row[w]! & reads[atom * words + w]!; bits !== 0; bits &= bits - 1) {
           const q = (w << 5) | lowest(bits)
           if (mark[q] === stamp) continue
           mark[q] = stamp
-          next.push({ here: a.after[q]!, crossed: tagged !== undefined && hasBit(tagged, q) ? { tags: tagsTo(here, q), at: i, before: crossed } : crossed })
+          const tags = tagsTo(here, q)
+          next.push({ here: a.after[q]!, crossed: tags === undefined ? crossed : { tags, at: i, before: crossed } })
         }
       }
     }
@@ -970,10 +1011,10 @@ function byState(a: Automaton, s: string, caps: Caps): Caps | undefined {
     live = next
     i += c > 0xffff ? 2 : 1
   }
-  const end = live.find((x) => x.here.final !== undefined)
+  const end = live.find((x) => x.here.final)
   if (end === undefined) return undefined
   caps.fill(-1)
-  lastTags(caps, end.here.final!, s.length)
+  lastTags(caps, end.here.finalTags, s.length)
   for (let x = end.crossed; x !== undefined; x = x.before) lastTags(caps, x.tags, x.at)
   return caps
 }

@@ -65,9 +65,13 @@ final class RulePatterns {
 
   /** A pattern, expanded: per slot, what it is; and the slots of the captures it writes itself. */
   static final class Expanded {
-    final RuleExpansion expansion = new RuleExpansion();
+    final RuleExpansion expansion;
     final List<Mark> marks = new ArrayList<>();
     final Map<String, Integer> captures = new HashMap<>();
+
+    private Expanded(LoadMeter meter) {
+      expansion = new RuleExpansion(meter);
+    }
   }
 
   /** A named pattern, checked. */
@@ -121,6 +125,7 @@ final class RulePatterns {
   /** Adds a character set, whose name is new; its runs are paid before they are copied and merged. */
   void define(RuleAst.CharsDef d, RuleProgram.Payer payer) {
     List<int[]> parts = new ArrayList<>();
+    kinds.meter.step(d.items().size());
     for (RuleAst.CItem item : d.items()) {
       int[] part;
       if (item.ref() != null) {
@@ -137,6 +142,7 @@ final class RulePatterns {
       }
       parts.add(part);
       payer.pay(part.length / 2, d.pos());
+      kinds.meter.step(part.length / 2);
     }
     set(d.name(), union(parts));
   }
@@ -198,6 +204,7 @@ final class RulePatterns {
   /** Checks a pattern as written, whose captures may not be named as {@code taken}. */
   Checked check(Pat p, Set<String> taken) {
     int n = p.nodes().size();
+    kinds.meter.step(n);
     // From the whole to its parts: whether they stand in a repetition, or in an option or alternative.
     boolean[] repeated = new boolean[n];
     boolean[] optional = new boolean[n];
@@ -314,12 +321,14 @@ final class RulePatterns {
         // One star after the copies, or the last copies in options.
         long copies = open ? LoadCost.plus(least, 1) : saturated(x.most);
         long more = open ? 1 : copies - least;
+        // `p*0` counts like `p*1`: what it repeats is written.
+        long counted = Math.max(copies, 1);
         long none = f.longest == 0 ? 0 : -1;
         return new Facts(least == 0 || f.empty, f.digits,
             open ? none : f.longest < 0 && copies > 0 ? -1 : LoadCost.times(copies, Math.max(0, f.longest)),
             open ? none : f.bound < 0 && copies > 0 ? -1 : LoadCost.times(copies, Math.max(0, f.bound)),
-            LoadCost.plus(LoadCost.plus(1, LoadCost.times(copies, f.nodes)), more),
-            LoadCost.times(copies, f.positions), LoadCost.times(copies, f.runs));
+            LoadCost.plus(LoadCost.plus(1, LoadCost.times(counted, f.nodes)), more),
+            LoadCost.times(counted, f.positions), LoadCost.times(counted, f.runs));
       }
     }
   }
@@ -366,14 +375,16 @@ final class RulePatterns {
 
   /** Expands a pattern that is checked and paid for; {@code of} gives the range of each integer capture written in it. */
   Expanded expand(Pat p, Map<PatNode, Range> of) {
-    Expanded out = new Expanded();
+    Expanded out = new Expanded(kinds.meter);
     RuleExpansion x = out.expansion;
     int[] start = new int[p.nodes().size()]; // where the run of each node starts
+    kinds.meter.step(start.length);
     for (int i = 0; i < start.length; i++) {
       PatNode n = p.nodes().get(i);
       start[i] = n.parts.length == 0 ? x.end() : start[n.parts[0]];
       switch (n.kind) {
         case LITERAL -> {
+          kinds.meter.step(n.text.length());
           n.text.codePoints().forEach(cp -> x.set(number(cp, cp)));
           x.seq(n.text.codePointCount(0, n.text.length()), start[i]);
         }

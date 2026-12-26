@@ -3,7 +3,7 @@ import Haus.Compiled.Proofs.Cost
 /-!
 # Checking a value stays within the budget (core §15, §9 item 8; rules.md §7.4, §7.5)
 
-`decode` pays from what the values and characters it meets bring in: 225
+`decode` pays from what the values and characters it meets bring in: 101
 steps for each value, 65 for each character. `Safe c x P g` says that `x`,
 given `c` steps to spend, ends without the meter's word and leaves `g` more
 than it found.
@@ -54,7 +54,7 @@ theorem Safe.throw {e : DErr} (h : e.code ≠ .stepBudget) (c : Nat) (P : α →
 theorem Safe.reject {code : Code} {reason : String} (h : code ≠ .stepBudget) (c : Nat) (P : α → Prop) (g : α → Nat) :
     Safe c (Compiled.reject code reason : DM α) P g := fun m hm => ⟨h, show m.steps ≤ m.bound by omega⟩
 
-theorem Safe.meet (v c : Nat) : Safe 0 (Compiled.meet v c) (fun _ => True) (fun _ => 224 * v + 64 * c) := by
+theorem Safe.meet (v c : Nat) : Safe 0 (Compiled.meet v c) (fun _ => True) (fun _ => 100 * v + 64 * c) := by
   intro m hm
   simp only [Compiled.meet, Compiled.spend, bind, EStateM.bind, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet, get, getThe, MonadStateOf.get,
     EStateM.get, set]
@@ -331,7 +331,7 @@ theorem Types.whnf_ok {T : Types} {F : Array Follow} (h : T.sound F = true) {p :
   | named e as => rw [hn] at h2; simp only [Bool.and_eq_true, decide_eq_true_eq] at h2; exact h2.1
   | _ => rw [same (by rw [hn]; simp) (by rw [hn]; simp)]; exact ⟨hp, Nat.le_refl _⟩
 
-/-- **At most 128 `Secret`s stand directly around a value** (core §14), and the type in them is a place. -/
+/-- **At most 4 `Secret`s stand directly around a value** (core §14), and the type in them is a place. -/
 theorem Types.secrets_ok {T : Types} {F : Array Follow} (h : T.sound F = true) : ∀ (n : Nat) {p : Pos}, T.isAt p = true →
     (T.secrets n p).1 ≤ T.secretsAt F p ∧ T.isAt (T.secrets n p).2 = true ∧ ((T.secrets n p).1 = 0 → n ≠ 0 → (T.secrets n p).2 = T.whnf p) := by
   intro n
@@ -622,7 +622,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
               dsimp only
               obtain ⟨res, n, g1, g2⟩ := hR.time tag r hr x
               have g2 : n ≤ 96 + 64 * tag.length + 64 * x.length := g2
-              refine (Safe.bind (c := n) (c' := 224 * 1 + 64 * (tag.length + x.length) - n) (Safe.gives g1 (Nat.le_refl _)) fun m _ => ?_).mono (by omega)
+              refine (Safe.bind (c := n) (c' := 100 * 1 + 64 * (tag.length + x.length) - n) (Safe.gives g1 (Nat.le_refl _)) fun m _ => ?_).mono (by omega)
                 (P := TagOf (.variant tag [.str x])) (g := fun x => demand w x + 64 * tagChars x) fun _ h => ⟨h, by omega⟩
               split
               · exact (Safe.reject (by simp) _ _ _).under _
@@ -641,7 +641,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
           subst htag
           split
           · next x =>
-            refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * x.length + (224 + 64 * "Uuid".length)) (c := 224 * [Value.str x].length + 64 * "Uuid".length) (c' := 0) ?_ fun _ _ => ?_
+            refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * x.length + (100 + 64 * "Uuid".length)) (c := 100 * [Value.str x].length + 64 * "Uuid".length) (c' := 0) ?_ fun _ _ => ?_
             · exact (Safe.meet 0 x.length).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by simp only [List.length_singleton]; omega⟩
             · have h3 : w [0] * x.length + uuid * x.length ≤ 64 * x.length := by rw [← Nat.add_mul]; exact Nat.mul_le_mul_right _ (S2 rfl)
               cases hr : R.uuid with
@@ -654,7 +654,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
                 dsimp only
                 obtain ⟨res, n, g1, g2⟩ := hR.uuidRule r hr x
                 have g2 : n ≤ 96 + 64 * "Uuid".length + uuid * x.length := g2
-                refine (Safe.bind (c := n) (c' := 64 * x.length + (224 + 64 * "Uuid".length) - n) (Safe.gives g1 (Nat.le_refl _)) fun m _ => ?_).mono (by omega)
+                refine (Safe.bind (c := n) (c' := 64 * x.length + (100 + 64 * "Uuid".length) - n) (Safe.gives g1 (Nat.le_refl _)) fun m _ => ?_).mono (by omega)
                   (P := TagOf (.variant "Uuid" [.str x])) (g := fun x => demand w x + 64 * tagChars x) fun _ h => ⟨h, by omega⟩
                 split
                 · exact Safe.reject (by simp) _ _ _
@@ -761,7 +761,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
         split
         · split
           · exact Safe.reject (by simp) _ _ _
-          · refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 224 * 0 + 64 * tag.length) (c' := 0) ((Safe.meet _ _).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
+          · refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 100 * 0 + 64 * tag.length) (c' := 0) ((Safe.meet _ _).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
             refine Safe.ret (fun t h => ?_) (by simp only [demand, tagChars]; omega)
             rcases h with ⟨xs, h⟩ | ⟨vs, h⟩ <;> cases h
             exact ⟨_, rfl⟩
@@ -800,7 +800,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
                 simp only [Bool.and_eq_true] at hql
                 have hfs := hql.2
                 rw [← Bool.and_eq_true] at hfs
-                refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 224 * 0 + 64 * tag.length) (c' := 0) ((Safe.meet _ _).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
+                refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 100 * 0 + 64 * tag.length) (c' := 0) ((Safe.meet _ _).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
                 refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 64 * tag.length) (c' := 0) (allThere_safe _ fields index' required fs) fun _ _ => ?_
                 refine Safe.bind (P := fun _ => True) (g := fun _ => 64 * tag.length) (c := 64 * tag.length) (c' := 0) ((recordFields_safe (shapeFields hfs).1 (shapeFields hfs).2 fs
                   fun f hf => IH f.2 (by have := sizeOf_field hf; simp at this ⊢; omega)).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun ys _ => ?_
@@ -813,7 +813,7 @@ theorem shape_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) {v : Valu
             · exact Safe.reject (by simp) _ _ _
             · next hlen =>
               have hlen : args.length = cases[i]!.args.size := by simpa using hlen
-              refine Safe.bind (P := fun _ => True) (g := fun ys => demandList w 0 ys + 64 * tag.length) (c := 224 * 0 + 64 * tag.length) (c' := 0)
+              refine Safe.bind (P := fun _ => True) (g := fun ys => demandList w 0 ys + 64 * tag.length) (c := 100 * 0 + 64 * tag.length) (c' := 0)
                 ((arguments_safe (w := w) args 0 (fun x hx => IH x (by have := List.sizeOf_lt_of_mem hx; simp; omega)) (by omega) hat
                   (S3 tag args closed cases index i rfl ⟨_, _, rfl⟩ hs hi)).mono (Nat.zero_le _) fun _ _ => ⟨trivial, by omega⟩) fun ys _ => ?_
               refine Safe.ret (fun t h => ?_) (by simp only [demand, tagChars]; omega)
@@ -842,8 +842,8 @@ theorem Types.whnf_same {p : Pos} (h1 : ∀ i, T.nodes[p.node]! ≠ .param i) (h
 
 /--
 **Decoding a value never needs more steps than its values and characters
-bring in**: 225 for each value and 65 for each character. A value takes one
-to meet it, at most 128 for the `Secret`s around it and at most 96 for the
+bring in**: 101 for each value and 65 for each character. A value takes one
+to meet it, at most 4 for the `Secret`s around it and at most 96 for the
 operations of its rule; a character one, and at most 64 for all the rules
 that read it.
 -/
@@ -855,13 +855,13 @@ theorem decode_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) : ∀ v,
     | succ n ih =>
       intro v hv p w hp hw
       rw [decode]
-      cases hsec : T.secrets 129 p with
+      cases hsec : T.secrets (maxSecrets + 1) p with
       | mk s q =>
-      obtain ⟨k1, k2, k3⟩ := Types.secrets_ok hT 129 hp
-      have k4 := Types.secrets_le hT hp 129
+      obtain ⟨k1, k2, k3⟩ := Types.secrets_ok hT (maxSecrets + 1) hp
+      have k4 := Types.secrets_le hT hp (maxSecrets + 1)
       rw [hsec] at k1 k2 k3 k4
       dsimp only at k1 k2 k3 k4 ⊢
-      have k4 : s ≤ 128 := k4
+      have k4 : s ≤ 4 := k4
       -- The rules that read what is in the value: none through a `Secret`.
       obtain ⟨w', hw'⟩ : ∃ w' : List Nat → Nat, w' = if s = 0 then w else fun _ => 0 := ⟨_, rfl⟩
       have hf0 : w' [] ≤ 64 := by rw [hw']; split; exact hw.root; exact Nat.zero_le _
@@ -1036,7 +1036,7 @@ theorem decode_safe (hT : T.sound F = true) (hR : RulesOk T R own uuid) : ∀ v,
               simp only [demand, tagChars]; exact h2
             | _ => exact Safe.ret trivial (Nat.zero_le _)
       refine (Safe.meet 1 0).andThen fun _ _ => ?_
-      refine Safe.bind (P := fun _ => True) (g := fun _ => 96) (c := 224 * 1 + 64 * 0) (c' := 0) ((Safe.spend s).mono (by omega) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
+      refine Safe.bind (P := fun _ => True) (g := fun _ => 96) (c := 100 * 1 + 64 * 0) (c' := 0) ((Safe.spend s).mono (by omega) fun _ _ => ⟨trivial, by omega⟩) fun _ _ => ?_
       have hr : Safe 96 (do let x ← shape T R q v; ruleAt T R q x; return x : DM Typed) (fun _ => True) (demand w') := by
         refine hshape.andThen fun x hx => ?_
         refine Safe.bind (P := fun _ => True) (g := fun _ => demand w' x) (c := demand (fun r => w' r + own2 r) x + 64 * tagChars x + 96) (c' := 0) ((hrule x hx).mono ?_ fun _ _ => ⟨trivial, ?_⟩) fun _ _ => ?_

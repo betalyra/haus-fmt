@@ -9,7 +9,7 @@
  * it without codecs, its parts already checked), or undefined.
  */
 import { quoteText } from "../chars.js"
-import { LoadCost, overBudget } from "../load-cost.js"
+import { overBudget, type LoadCost } from "../load-cost.js"
 import { run, sub, type Task } from "../task.js"
 import type { Value } from "../value.js"
 import { BUILTINS, codeOf, invalid, isFloat, kindOf, type Capture, type Code, type Fn, type Interval, type Kind, type Scope } from "./expr.js"
@@ -143,7 +143,8 @@ interface NamedPattern {
   readonly conditions: readonly PatternCondition[]
   /** Without captures and conditions: the pattern itself. */
   readonly plain: Pat | undefined
-  readonly auto: Automaton
+  /** For the uses that only name it; not that of one position, which can be as large as its set and is made at once. */
+  readonly auto: Automaton | undefined
   /** The entries of its conditions and ranges, those of the patterns it uses included, which each use pays (rules.md §7.2). */
   readonly entries: number
   /** The bound that a condition `len(c) <= n` puts on it (rules.md §9.2). */
@@ -160,8 +161,6 @@ interface Defs {
   /** Functions some definition calls, directly or through another: a function none calls is an error. */
   readonly used: Set<Fn>
   readonly ranges: Map<PatAst, CaptureRange>
-  /** The repetitions of the file's patterns, as made. */
-  readonly repeated: Map<PatAst, Pat>
   readonly uses: Use[]
   readonly costs: Map<string, RuleCost>
   /** The current definition's errors of the later steps, the first of each step. */
@@ -229,7 +228,7 @@ function sizeOf(ast: PatAst, defs: Defs): Size {
     }
     case "rep": {
       const s = sizeOf(ast.p, defs)
-      const copies = ast.max ?? ast.min + 1
+      const copies = Math.max(1, ast.max ?? ast.min + 1) // `p*0` counts like `p*1`
       const own = ast.star ? 1 : ast.max === undefined ? 2 : 1 + Math.max(0, ast.max - ast.min)
       return { nodes: own + times(s.nodes, copies), positions: times(s.positions, copies), runs: times(s.runs, copies) }
     }
@@ -263,25 +262,24 @@ const TOP: Place = { repeated: false, absent: false, paid: false }
  * match in post-order. A task, since named patterns use each other in chains of any length (rules.md §7.6).
  */
 function* resolve(ast: PatAst, scope: Scope, m: Match, place: Place, defs: Defs): Task<Pat> {
+  defs.cost.step(1)
+  const literal = (s: string): Pat => {
+    defs.cost.step(s.length)
+    return text(s)
+  }
   switch (ast.k) {
-    case "str": return text(ast.text)
+    case "str": return literal(ast.text)
     case "range": return chars(charRange(ast.lo, ast.hi))
     case "seq": case "alt": {
       const inside = ast.k === "alt" ? { ...place, absent: true } : place
       const items: Pat[] = []
-      for (const p of ast.items) items.push(p.k === "str" ? text(p.text) : yield* sub(resolve(p, scope, m, inside, defs)))
+      for (const p of ast.items) items.push(p.k === "str" ? literal(p.text) : yield* sub(resolve(p, scope, m, inside, defs)))
       return ast.k === "seq" ? sequence(items) : alternative(items)
     }
     case "opt": return opt(yield* sub(resolve(ast.p, scope, m, { ...place, absent: true }, defs)))
     case "rep": {
-      // Nothing in it binds or checks, so it is the same in every use of a named pattern: made once, as `p*0`, which
-      // counts one node for each use, may have a long `p`.
-      const known = defs.repeated.get(ast)
-      if (known !== undefined) return known
       if (ast.max !== undefined && ast.max < ast.min) invalid(`*${ast.min}..${ast.max} counts down`)
-      const made = rep(yield* sub(resolve(ast.p, scope, m, { ...place, repeated: true }, defs)), ast.min, ast.max)
-      defs.repeated.set(ast, made)
-      return made
+      return rep(yield* sub(resolve(ast.p, scope, m, { ...place, repeated: true }, defs)), ast.min, ast.max)
     }
     case "ref": {
       const set = CLASSES[ast.name] ?? defs.classes.get(ast.name)
@@ -340,9 +338,9 @@ function captureRange(name: string, at: PatAst, ends: readonly [Expr, Expr], p: 
   const tooWide = (why: string) => defer(defs, INTERVALS, "rule-invalid", why)
   const [lo, hi] = ends.map((end): bigint => {
     const code = codeOf(end, defs.fns, () => false)
-    if (kindOf(code, new Map(), defs.used, tooWide) !== "int") invalid("a range's ends are constant integers")
+    if (kindOf(code, new Map(), defs.used, tooWide, defs.cost) !== "int") invalid("a range's ends are constant integers")
     payConditions(defs, code.nodes)
-    const program = new Program(tooWide)
+    const program = new Program(tooWide, defs.cost)
     const root = program.compile(code, new Map(), new Map(), (nodes) => payConditions(defs, nodes))
     return defs.deferred.has(INTERVALS) ? 0n : (program.constant(root) as bigint)
   }) as [bigint, bigint]
@@ -369,14 +367,14 @@ const MAX_SLOTS = LIMITS.caseOperations
 
 /**
  * Pays a use of a pattern, before anything of it is expanded, and gives its pattern and automaton, checked for
- * ambiguity (reported after sizes). `whole`: the named pattern it only names, whose automaton is the same.
+ * ambiguity (reported after sizes): that of the named pattern, if it only names one.
  */
 function usePattern(ast: PatAst, scope: Scope, m: Match, of: Use["of"], defs: Defs, finish: (body: Pat) => Pat = (p) => p): { readonly pat: Pat; readonly auto: Automaton; readonly size: Size } {
   const size = sizeOf(ast, defs)
   pay(defs, size.nodes, times(size.positions, size.positions + size.runs))
   const pat = finish(run(resolve(ast, scope, m, TOP, defs)))
   const named = ast.k === "ref" ? defs.patterns.get(ast.name) : undefined
-  const auto = named?.auto ?? automaton(pat, m.slots <= MAX_SLOTS ? m.slots : 0)
+  const auto = named?.auto ?? automaton(pat, m.slots <= MAX_SLOTS ? m.slots : 0, defs.cost)
   if (auto.witness !== undefined) defer(defs, PATTERNS, "rule-invalid", `the pattern is ambiguous: ${quoteWitness(auto.witness)} has two readings`)
   defs.uses.push({ of, ...size, width: auto.width })
   return { pat, auto, size }
@@ -407,6 +405,7 @@ function matcher(ast: PatAst, msg: string | undefined, scope: Scope, program: Pr
   return {
     pat, auto,
     test: (evaluators) => {
+      defs.cost.step(m.checks.length)
       // A condition written twice in one named pattern is checked once: the first gives the message.
       const seen = new Set<string>()
       const checks = m.checks.filter((c) => c.k === "range" || (!seen.has(`${c.at} ${c.root}`) && seen.add(`${c.at} ${c.root}`)))
@@ -554,7 +553,7 @@ function caseClause(id: string, args: readonly Arg[], c: Extract<Clause, { k: "c
   const bound: Bound = { args: [], values: [] }
   bind(c.binder, args, 0, [], [], scope, bound)
   const tooWide = (why: string) => defer(defs, INTERVALS, "rule-invalid", why)
-  const program = new Program(tooWide)
+  const program = new Program(tooWide, defs.cost)
   program.operations = bound.values.length
   const bounds = lengthBounds(c.conds)
   const calls: Calls = new Map()
@@ -574,11 +573,11 @@ function caseClause(id: string, args: readonly Arg[], c: Extract<Clause, { k: "c
       return (evaluators) => [isStep(index, limit, test(evaluators))]
     }
     const code = codeOf(e, defs.fns, (n) => scope.has(n))
-    if (kindOf(code, scope, defs.used, tooWide) !== "bool") invalid(`"${quoteText(src)}" is not a condition`)
+    if (kindOf(code, scope, defs.used, tooWide, defs.cost) !== "bool") invalid(`"${quoteText(src)}" is not a condition`)
     payConditions(defs, code.nodes)
     const root = program.compile(code, scope, calls, (nodes) => payConditions(defs, nodes))
     program.need(root)
-    const floats = floatNames(code, scope)
+    const floats = floatNames(code, scope, defs.cost)
     for (const index of floats) needed.add(index)
     program.operations += floats.length
     const why = msg ?? FIXED.cond
@@ -646,7 +645,8 @@ const limitSteps = (steps: number, tag: string, defs: Defs): void => {
 }
 
 /** The float arguments a condition names (rules.md §6.6): a NaN among them rejects the value, whatever the condition says. */
-const floatNames = (code: Code, scope: Scope): readonly number[] => {
+const floatNames = (code: Code, scope: Scope, cost: LoadCost): readonly number[] => {
+  cost.step(code.nodes)
   const found = new Set<number>()
   for (const i of code.list) {
     const v = i.o === "name" ? scope.get(i.name) : undefined
@@ -661,7 +661,7 @@ const floatNames = (code: Code, scope: Scope): readonly number[] => {
  */
 function tagClause(name: string, id: string, clause: Extract<Clause, { k: "tag" }>, defs: Defs): Checked<TagCheck> {
   checkText(clause.msg, defs)
-  const program = new Program((why) => defer(defs, INTERVALS, "rule-invalid", why))
+  const program = new Program((why) => defer(defs, INTERVALS, "rule-invalid", why), defs.cost)
   const { auto, test } = matcher(clause.p, clause.msg, new Map(), program, 0, 0, id, defs)
   if (program.operations > LIMITS.tagOperations) defer(defs, SIZE, "rule-too-large", `the tag clause of ${quoteText(name)} takes ${program.operations} operations for one value, more than ${LIMITS.tagOperations} (rules.md §7.4)`)
   if (auto.witness === undefined && !tagOnly(auto)) defer(defs, PATTERNS, "rule-invalid", `the tag pattern of ${quoteText(name)} accepts texts that aren't tags ([A-Z][A-Za-z0-9_]*)`)
@@ -766,6 +766,7 @@ function defineType(item: TypeItem, defs: Defs): TypeDef {
 function checkExamples(item: TypeItem, defs: Defs, runExamples: boolean): void {
   if (item.rule === undefined || defs.deferred.size > 0) return
   for (const x of item.rule.examples) {
+    defs.cost.step(1 + x.text.length) // decoding it has a meter of its own
     const d = item.decodeExample(x.value)
     if ("error" in d) return defer(defs, EXAMPLES, "rule-invalid", `${quoteText(item.name)}: the example ${quoteText(x.text)} doesn't have the type's shape: ${d.error}`)
     if (!runExamples) continue
@@ -785,7 +786,9 @@ function classRanges(item: Definition & { readonly k: "class" }, defs: Defs): re
     return CLASSES[x.name] ?? defs.classes.get(x.name) ?? invalid(`no character set ${quoteText(x.name)} defined before its use`)
   }
   const parts = item.items.map(one)
-  pay(defs, parts.reduce((n, runs) => n + runs.length, 0))
+  const runs = parts.reduce((n, runs) => n + runs.length, 0)
+  pay(defs, runs)
+  defs.cost.step(runs * Math.ceil(1 + Math.log2(parts.length)))
   return unionRanges(parts)
 }
 
@@ -795,7 +798,7 @@ function definePattern(item: Definition & { readonly k: "pattern" }, defs: Defs)
   const same = item.p.k === "ref" && item.conds.length === 0 ? defs.patterns.get(item.p.name) : undefined
   const before = defs.paid
   const tooWide = (why: string) => defer(defs, INTERVALS, "rule-invalid", why)
-  const program = new Program(tooWide)
+  const program = new Program(tooWide, defs.cost)
   const m: Match = { index: 0, argument: 0, program, slots: 0, checks: [], msg: undefined }
   const scope: Scope = new Map()
   const conditions: PatternCondition[] = []
@@ -806,18 +809,19 @@ function definePattern(item: Definition & { readonly k: "pattern" }, defs: Defs)
       checkText(msg, defs)
       if (e.k === "is") invalid("`is` stands only in a type's clause, not in a named pattern's where")
       const code = codeOf(e, defs.fns, (n) => scope.has(n))
-      if (kindOf(code, scope, defs.used, tooWide) !== "bool") invalid(`"${quoteText(src)}" is not a condition`)
+      if (kindOf(code, scope, defs.used, tooWide, defs.cost) !== "bool") invalid(`"${quoteText(src)}" is not a condition`)
       payConditions(defs, code.nodes)
       program.compile(code, scope, calls, (nodes) => payConditions(defs, nodes))
       conditions.push({ code, msg })
     }
     return conditions.length === 0 ? body : cap(m.slots++, body, bound)
   })
-  return same ?? { ast: item.p, size, conditions, plain: m.slots === 0 ? pat : undefined, auto, entries: defs.paid - before, bound }
+  return same ?? { ast: item.p, size, conditions, plain: m.slots === 0 ? pat : undefined, auto: size.positions > 1 ? auto : undefined, entries: defs.paid - before, bound }
 }
 
 function define(item: Item, defs: Defs, runExamples: boolean): void {
   defs.deferred.clear()
+  defs.cost.step(1)
   // Character sets, patterns and functions share one namespace; types have their own.
   const taken = item.k === "type"
     ? defs.types.has(item.name)
@@ -830,7 +834,7 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
     case "fn": {
       const params = new Map(item.params.map((p, i) => [p, i] as const))
       if (params.size !== item.params.length) invalid(`a parameter of ${quoteText(item.name)} is named twice`)
-      defs.fns.set(item.name, { name: item.name, params: params.size, code: codeOf(item.body, defs.fns, () => false, params), signature: undefined })
+      defs.fns.set(item.name, { name: item.name, id: defs.fns.size, params: params.size, code: codeOf(item.body, defs.fns, () => false, params), signature: undefined })
       break
     }
     case "pattern":
@@ -847,8 +851,8 @@ function define(item: Item, defs: Defs, runExamples: boolean): void {
 export interface CompileOptions {
   /** Run the examples (tools and tests); a runtime compile only checks their shape (rules.md §10). */
   readonly runExamples?: boolean
-  /** The schema's load cost so far (core §14), one budget for all its files. Without it, the file has a budget of its own. */
-  readonly cost?: LoadCost
+  /** The schema's load cost so far (core §14), one budget for all its files. */
+  readonly cost: LoadCost
 }
 
 /** Runs `f`, with an error of a rule placed at `pos`. */
@@ -865,10 +869,10 @@ const placed = <T>(pos: number, f: () => T): T => {
  * The load checks of one schema file's rules (rules.md §8), its definitions given in source order: the first
  * error, a PlacedRuleError at the definition it is about. Then a checker per type.
  */
-export function compileRules(items: readonly Item[], options: CompileOptions = {}): Rules {
+export function compileRules(items: readonly Item[], options: CompileOptions): Rules {
   const defs: Defs = {
-    fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), ranges: new Map(), repeated: new Map(), uses: [], costs: new Map(),
-    deferred: new Map(), cost: options.cost ?? new LoadCost(), paid: 0,
+    fns: new Map(), patterns: new Map(), classes: new Map(), types: new Map(), used: new Set(), ranges: new Map(), uses: [], costs: new Map(),
+    deferred: new Map(), cost: options.cost, paid: 0,
   }
   for (const item of items) placed(item.pos, () => define(item, defs, options.runExamples ?? false))
   const unused = items.find((item) => item.k === "fn" && !defs.used.has(defs.fns.get(item.name)!))
@@ -877,11 +881,13 @@ export function compileRules(items: readonly Item[], options: CompileOptions = {
 }
 
 /** The steps for each character of an argument that a clause reads, those of the types inside included (rules.md §7.5, "Every reader counts"). */
-export function stepsOf(read: Read, costs: ReadonlyMap<string, RuleCost>): number {
+export function stepsOf(read: Read, costs: ReadonlyMap<string, RuleCost>, cost?: LoadCost): number {
   let steps = read.steps
   read.through.forEach((type, k) => {
     const rest = read.path.slice(k + 1)
-    for (const r of costs.get(type)?.reads ?? []) if (r.path.length === rest.length && r.path.every((x, i) => x === rest[i])) steps += r.steps
+    const reads = costs.get(type)?.reads ?? []
+    cost?.step(1 + reads.length)
+    for (const r of reads) if (r.path.length === rest.length && r.path.every((x, i) => x === rest[i])) steps += r.steps
   })
   return steps
 }
@@ -890,16 +896,16 @@ export function stepsOf(read: Read, costs: ReadonlyMap<string, RuleCost>): numbe
  * The last step of loading (rules.md §8.1, item 4), when the rules of all files are compiled: the steps that nested
  * binders bring to one argument together. `costs` are those of every type of the schema.
  */
-export function checkNested(items: readonly Item[], costs: ReadonlyMap<string, RuleCost>): void {
+export function checkNested(items: readonly Item[], costs: ReadonlyMap<string, RuleCost>, cost: LoadCost): void {
   for (const item of items) {
     if (item.k !== "type") continue
     for (const read of costs.get(item.id)?.reads ?? []) {
-      const steps = read.through.length === 0 ? 0 : stepsOf(read, costs)
-      if (steps > LIMITS.steps) {
-        placed(item.pos, () => {
+      placed(item.pos, () => {
+        const steps = read.through.length === 0 ? 0 : stepsOf(read, costs, cost)
+        if (steps > LIMITS.steps) {
           throw new RuleError("rule-too-large", `the clause of ${quoteText(read.tag)} in ${quoteText(item.name)} brings the steps for each character of an argument to ${steps}, with the rules of the types inside, more than ${LIMITS.steps} (rules.md §7.5)`)
-        })
-      }
+        }
+      })
     }
   }
 }

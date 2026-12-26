@@ -14,6 +14,9 @@
  */
 import { describe, expect, it } from "vitest"
 import { alt, automaton, cap, CLASSES, chars, match, opt, rep, seq, star, text, type Pat, type Range } from "../src/rules/pattern.js"
+import { LoadCost } from "../src/load-cost.js"
+
+const UNMETERED = new LoadCost(Infinity)
 
 const N = Number(process.env.ENGINE_FUZZ_N ?? 3000)
 const SEED = Number(process.env.ENGINE_FUZZ_SEED ?? 7)
@@ -123,7 +126,7 @@ const show = (p: Pat): string => {
 
 /** What is wrong with the engine on one pattern, or undefined. */
 function problem(p: Pat, slots: number): string | undefined {
-  const a = automaton(p, slots)
+  const a = automaton(p, slots, UNMETERED)
   const witness = a.witness
   const ref = expand(p, { n: 0 })
   // An ambiguous pattern doesn't load: it is never matched.
@@ -148,7 +151,7 @@ describe("rules: the pattern engine against a reference", () => {
       const p = pattern(g, 3, false, slots)
       const why = problem(p, slots.n)
       if (why !== undefined) failures.push(`${show(p)}: ${why}`)
-      if (automaton(p, slots.n).witness !== undefined) ambiguous++
+      if (automaton(p, slots.n, UNMETERED).witness !== undefined) ambiguous++
       if (slots.n > 0) captured++
     }
     console.log(`engine fuzz: ${N} patterns (seed ${SEED}), ${captured} with captures, ${ambiguous} rejected as ambiguous, ${failures.length} failures`)

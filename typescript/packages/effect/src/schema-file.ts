@@ -33,7 +33,7 @@
  * `Haus.instantAsDateTime` and `Haus.zonedDateTimeAsDateTime`.
  */
 import {
-  definitionDoc, deprecatedDoc, describeType, nameCounter, parseSchemaFile, partsOf as typesIn, quoteText, reaching, writtenTypes, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
+  buildingCost, definitionDoc, deprecatedDoc, describeType, nameCounter, parseSchemaFile, partsOf as typesIn, quoteText, reaching, writtenTypes, type Builtin, type Case, type Definition, type Field, type Instance, type ParseSchemaOptions,
   type Payload, type SchemaFile, type StdType, type Type,
 } from "@haus-fmt/haus/internal"
 import { Schema } from "effect"
@@ -198,6 +198,8 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   const byId = options.codecs ? entries(options.codecs) : new Map<string, CodecEntry>()
   const built = new Map<Instance, Schema.Top>()
   const building = new Set<Instance>()
+  /** The meter of building them (spec §14, "A meter for loading"). */
+  const cost = buildingCost(file)
 
   /** A named type with its codec, if there is one. */
   const named = (id: string, base: Schema.Top): Schema.Top => {
@@ -254,8 +256,10 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     throw schemaErrorOf(`the codec for ${inst.definition.id} can't apply in the record case ${quoteText(tag)}: a record case's fields sit beside "_tag" in the host value (spec §15)`, "codec-unreachable")
   }
 
-  const fields = (fs: readonly Field[], field: (f: Field) => Schema.Top = (f) => build(f.type)): Schema.Struct.Fields =>
-    Object.fromEntries(fs.map((f) => [f.key, f.optional ? Schema.optionalKey(field(f)) : field(f)]))
+  const fields = (fs: readonly Field[], field: (f: Field) => Schema.Top = (f) => build(f.type)): Schema.Struct.Fields => {
+    cost.step(fs.length)
+    return Object.fromEntries(fs.map((f) => [f.key, f.optional ? Schema.optionalKey(field(f)) : field(f)]))
+  }
 
   /**
    * The fields of a record case by name, built once per record. A record
@@ -312,6 +316,7 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
     return part(schema)
   }
   const buildNew = (t: Exclude<Type, { kind: "ref" }>): Schema.Top => {
+    cost.step(1 + (t.kind === "variant" ? t.cases.length : 0))
     switch (t.kind) {
       case "builtin":
         // Every type of the prelude is a named type that codecs can replace (Haus.decimalAsBigDecimal, spec §13.4).
@@ -365,20 +370,24 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
         return closed(Schema.TaggedStruct(c.tag, fs))
       }
       case "positional":
+        cost.step(c.payload.items.length)
         return Schema.TaggedStruct(c.tag, { values: Schema.Tuple(c.payload.items.map((t) => build(t))) }).annotate({ [VALUES]: true })
     }
   }
 
   const schemas: Record<string, Schema.Codec<unknown>> = {}
   const streams = new Set<string>()
+  cost.metered(() => {
+    for (const d of file.definitions) if (d.params.length === 0) ref(d.template) // generic types have no schema of their own
+    for (let t = later.pop(); t !== undefined; t = later.pop()) build(t)
+  })
   for (const d of file.definitions) {
-    if (d.params.length > 0) continue // generic types have no schema of their own
+    if (d.params.length > 0) continue
     const schema = ref(d.template)
     if (!options.codecs) sources.set(schema, { file, name: d.name, rules: options.rules })
     Object.defineProperty(schemas, d.name, { value: schema as Schema.Codec<unknown>, enumerable: true })
     if (d.template.stream) streams.add(d.name)
   }
-  for (let t = later.pop(); t !== undefined; t = later.pop()) build(t)
   return { file, schemas, streams }
 }
 

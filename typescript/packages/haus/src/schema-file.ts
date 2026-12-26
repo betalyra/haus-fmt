@@ -934,12 +934,13 @@ function loadFiles(text: string, options: ParseSchemaOptions): readonly Unit[] {
         seen.add(p.name)
       }
       const params = decl.params.map((p) => p.name)
+      const paramAt = new Map(params.map((p, i) => [p, i] as const))
       const definition: Definition = {
         name: decl.name, id: `${id}#${decl.name}`, module: kind.root === true && options.id === undefined ? undefined : id, params,
         doc: decl.doc, source: text.slice(decl.docStart, decl.end).trim(), attributes: decl.attributes, offset: decl.pos,
         template: undefined as unknown as Instance, // set once the types are resolved
       }
-      const def: FileDef = { name: decl.name, params, body: decl.body, pos: decl.pos, unit, definition, decl }
+      const def: FileDef = { name: decl.name, params, paramAt, body: decl.body, pos: decl.pos, unit, definition, decl }
       unit.own.set(decl.name, def)
       unit.scope.set(decl.name, def)
     }
@@ -1032,25 +1033,26 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
   const units = loadFiles(text, options)
   const root = units[units.length - 1]!
   const defs = units.flatMap((unit) => [...unit.own.values()])
-  const cost = new LoadCost()
+  const cost = new LoadCost(units.reduce((n, unit) => n + unit.text.length, 0))
   const types = resolveTypes(defs, cost)
   for (const def of defs) (def.definition as { template: Instance }).template = types.template(def)
 
   // The rules of every file, once the types are resolved (rules.md §8), and last what they count together.
   const loaded = units.map((unit) => loadRules(unit, defs, cost))
   const costs = new Map(loaded.flatMap(({ rules }) => [...(rules?.costs ?? [])]))
-  units.forEach((unit, i) => inRules(unit, () => checkNested(loaded[i]!.items, costs)))
+  units.forEach((unit, i) => inRules(unit, () => checkNested(loaded[i]!.items, costs, cost)))
 
   const definitions = [...root.own.values()].map((d) => d.definition)
   const byName = new Map(definitions.map((d) => [d.name, d]))
   const imported = new Map([...root.scope].filter(([, d]) => d.unit !== root).map(([name, d]) => [name, d.definition]))
-  const files = schemaWarnings([root, ...units.filter((unit) => unit !== root && !unit.standard)], types)
+  const files = schemaWarnings([root, ...units.filter((unit) => unit !== root && !unit.standard)], types, cost)
   const file: SchemaFile = {
     definitions, imports: root.std, imported, id: options.id, typeIds: new Set(defs.map((d) => d.definition.id)),
     definition: (name) => byName.get(name) ?? imported.get(name), warnings: files[0]!.warnings, warningCount: files[0]!.warningCount, files,
   }
+  cost.at = undefined // it would keep the files' syntax
   reports.set(file, {
-    total: cost.total, entries: cost.entries, pairs: cost.pairs, costs,
+    cost, costs,
     types: units.filter((unit) => !unit.standard).flatMap((unit) => [...unit.own.values()].map((def) => ({ id: def.definition.id, entries: types.entries(def) }))),
     uses: units.flatMap((unit, i) => (unit.standard ? [] : [{ file: unit.id, uses: loaded[i]!.rules?.uses ?? [] }])),
   })
@@ -1061,7 +1063,7 @@ export function parseSchemaFile(text: string, options: ParseSchemaOptions = {}):
 export function typeCost(text: string): LoadCost | "over" | undefined {
   try {
     const [unit, ...more] = loadFiles(text, {})
-    const cost = new LoadCost()
+    const cost = new LoadCost(text.length)
     if (more.length === 0) resolveTypes([...unit!.own.values()], cost)
     return cost
   } catch (e) {
@@ -1076,12 +1078,12 @@ export function typeCost(text: string): LoadCost | "over" | undefined {
 const MAX_WARNINGS = 200
 
 /** The warnings about each file, in source order; of all of them, the first `MAX_WARNINGS`. */
-function schemaWarnings(units: readonly Unit[], types: Resolved): readonly FileWarnings[] {
-  const empty = new Set(uninhabited(types.instances).map((inst) => inst.definition))
+const schemaWarnings = (units: readonly Unit[], types: Resolved, cost: LoadCost): readonly FileWarnings[] => cost.metered(() => {
+  const empty = new Set(uninhabited(types.instances, cost).map((inst) => inst.definition))
   const ruled = types.through((def) => (def as FileDef).decl.rule !== undefined)
   let left = MAX_WARNINGS
   return units.map((unit) => {
-    const raw = warningsOf(unit, types, empty, ruled)
+    const raw = warningsOf(unit, types, empty, ruled, cost)
     // In source order, so that they are located in one pass over the text.
     const place = locator(unit.text)
     const warnings = raw.sort((a, b) => a.pos - b.pos).slice(0, left).map(({ kind, message, pos, end }) => {
@@ -1091,12 +1093,13 @@ function schemaWarnings(units: readonly Unit[], types: Resolved): readonly FileW
     left -= warnings.length
     return { id: unit.id, warnings, warningCount: raw.length }
   })
-}
+})
 
 /** What to point out in one file: `empty` are the types without a value, `ruled` whether a name leads to a type with a rule. */
-function warningsOf(unit: Unit, types: Resolved, empty: ReadonlySet<Definition>, ruled: (def: Def) => boolean): RawWarning[] {
+function warningsOf(unit: Unit, types: Resolved, empty: ReadonlySet<Definition>, ruled: (def: Def) => boolean, cost: LoadCost): RawWarning[] {
   const raw: RawWarning[] = [...unit.warnings]
   for (const def of unit.own.values()) {
+    cost.at = def
     if (empty.has(def.definition)) raw.push({ kind: "uninhabited-type", pos: def.decl.namePos, end: def.decl.namePos + def.name.length, message: () => `${quoteText(def.name)} has no value: each one would hold another without end; make a field optional, or the reference a Maybe or an Array` })
     // Not inside deprecated definitions: they go together.
     const deprecated = deprecation(def.definition.attributes) !== undefined
@@ -1105,6 +1108,7 @@ function warningsOf(unit: Unit, types: Resolved, empty: ReadonlySet<Definition>,
       if (deprecation(attributes) !== undefined) raw.push({ kind: "deprecated", pos, end: pos + name.length, message: () => deprecationNote(quoteText(name), attributes)! })
     }
     eachNode(def.body, (n) => {
+      cost.step(1 + (n.t === "record" || n.t === "variant" ? n.spreads.length : 0))
       if (n.t === "name") uses(n.name, n.pos)
       else if (n.t === "app") uses(n.head, n.pos)
       if (n.t !== "record" && n.t !== "variant") return
@@ -1146,11 +1150,11 @@ function loadRules(unit: Unit, all: readonly FileDef[], cost: LoadCost): LoadedR
   if (unit.definitions.length === 0 && defs.every((d) => d.decl.rule === undefined)) return { items: [], rules: undefined }
   // Examples are decoded by their type's shape, with the schemas without rules or codecs (rules.md §4.4).
   let plain: Builder | undefined
-  const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined)).ref(inst)
+  const shapeOf = (inst: Instance): h.AnySchema => (plain ??= builder(new Map(), () => undefined, undefined, cost)).ref(inst)
   const byDefinition = definitionsOf(all)
-  const items: RuleItem[] = [...defs.map((def) => typeItem(def, byDefinition, shapeOf)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
+  const items: RuleItem[] = [...defs.map((def) => typeItem(def, byDefinition, shapeOf, cost)), ...unit.definitions].sort((a, b) => a.pos - b.pos)
   // A standard module's rules are built in: they don't count for the schema (spec §14).
-  const rules = inRules(unit, () => compileRules(items, unit.standard ? {} : { cost }))
+  const rules = inRules(unit, () => compileRules(items, { cost: unit.standard ? new LoadCost(unit.text.length) : cost }))
   for (const def of defs) {
     const own = rules.types.get(def.name)?.own
     if (own !== undefined) (def.definition as { rule?: RuleCheck }).rule = own
@@ -1168,11 +1172,12 @@ const definitionsOf = (all: readonly FileDef[]): ByDefinition => {
 }
 
 /** A type of a file as the rule language sees it: where a rule may stand, the cases written in its variant, its rule, its examples' shape. */
-const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema): TypeItem => {
+const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => h.AnySchema, cost: LoadCost): TypeItem => {
   const { decl, definition } = def
   const { template: inst } = definition
   const misplaced = decl.params.length > 0 ? "has type parameters" : inst.stream ? "is a Stream" : !decl.direct ? "is not a variant written directly" : undefined
   const body = decl.rule === undefined ? undefined : inst.body
+  cost.step(1 + (body?.kind === "variant" ? body.cases.length : 0))
   const byTag = new Map(body?.kind === "variant" ? body.cases.map((c) => [c.tag, c] as const) : [])
   const cases = new Map(decl.body.t === "variant" ? decl.body.cases.flatMap((c) => (byTag.has(c.tag) ? [[c.tag, payloadArgs(byTag.get(c.tag)!.payload, all)] as const] : [])) : [])
   return {
@@ -1185,6 +1190,7 @@ const typeItem = (def: FileDef, all: ByDefinition, shapeOf: (inst: Instance) => 
     copied: new Set([...byTag.values()].filter((c) => c.payload.kind !== "none" && !cases.has(c.tag)).map((c) => c.tag)),
     rule: decl.rule,
     decodeExample: (value) => {
+      cost.at = def
       try {
         return { value: h.decode(shapeOf(inst), value) }
       } catch (e) {
@@ -1223,14 +1229,19 @@ export type { Node as SyntaxNode, ParsedFile, TypeDecl as SyntaxType }
 
 /** What the report of a schema file is made from. */
 interface Counted {
-  readonly total: number
-  readonly entries: number
-  readonly pairs: number
+  readonly cost: LoadCost
   readonly types: readonly { readonly id: string; readonly entries: number }[]
   readonly costs: ReadonlyMap<string, RuleCost>
   readonly uses: readonly { readonly file: string; readonly uses: Rules["uses"] }[]
 }
 const reports = new WeakMap<SchemaFile, Counted>()
+
+/** @internal The meter for building the schemas of a file that is loaded. */
+export const buildingCost = (file: SchemaFile): LoadCost => {
+  const cost = reports.get(file)?.cost.again() ?? new LoadCost(Infinity)
+  cost.at = { pos: 0, unit: { fail: (code, reason) => { throw new HausSchemaFileError(reason, 0, 1, 1, code) } } }
+  return cost
+}
 
 /**
  * What a schema costs to load and to check (spec §14, "The compile report"), in the format that all implementations
@@ -1239,8 +1250,8 @@ const reports = new WeakMap<SchemaFile, Counted>()
 export function compileReport(file: SchemaFile): string {
   const counted = reports.get(file)
   if (counted === undefined) throw new TypeError("compileReport takes a schema file as it was loaded (schema.file)")
-  const { costs } = counted
-  const lines = [`cost ${counted.total} ${counted.entries} ${counted.pairs}`]
+  const { cost, costs } = counted
+  const lines = [`cost ${cost.total} ${cost.entries} ${cost.pairs}`]
   for (const { id, entries } of counted.types) {
     const rule = costs.get(id)
     lines.push(`type ${id} ${entries} ${rule?.operations ?? 0}`)

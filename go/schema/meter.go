@@ -12,7 +12,7 @@ import (
 // keys and hex digit of its bytes, and once. Characters are counted as their
 // bytes of UTF-8, in the steps and in what they allow.
 const (
-	stepsPerValue     = 225
+	stepsPerValue     = 101
 	stepsPerCharacter = 65
 	stepsOnce         = 1024
 )
@@ -28,7 +28,7 @@ var lengthOf = hooks.Length.(func(haus.Value) int64)
 // steps pass what is surely allowed: 8 for each character of the canonical
 // form, whose length the value has (an escaped character, the longest, has 8
 // and allows 65; what else a value is written with has at most 7, and it
-// allows 225).
+// allows 101).
 type meter struct {
 	root    haus.Value
 	steps   int64

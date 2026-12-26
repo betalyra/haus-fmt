@@ -84,11 +84,7 @@ func (l *loader) compileRules() ([]fileRules, *fail) {
 		if !hasRules(unit.file) {
 			continue
 		}
-		cost := &l.cost
-		if unit.isStd {
-			cost = &loadCost{} // it doesn't count (spec §14)
-		}
-		c := newRuleChecker(u, unit.file, unitRules{l, u, nil}, cost)
+		c := newRuleChecker(u, unit.file, unitRules{l, u, nil}, l.budget, unit.isStd)
 		if f := c.run(); f != nil {
 			return nil, f
 		}
@@ -130,6 +126,9 @@ func (l *loader) sumSteps(files []fileRules) *fail {
 				// level, and binders nest at most 128 levels.
 				followers := make([][]follower, len(cc.nests)+1)
 				for n, nest := range cc.nests {
+					if !l.budget.step(1 + len(followers[nest.in])) {
+						return l.budget.exceeded(u, cc.src.pos)
+					}
 					var at []follower
 					for _, y := range followers[nest.in] {
 						if p, ok := y.clause.part(y.nest, nest.arg); ok && p.nest > 0 {
@@ -147,6 +146,9 @@ func (l *loader) sumSteps(files []fileRules) *fail {
 				}
 				for j := range cc.names {
 					n := &cc.names[j]
+					if !l.budget.step(1 + len(followers[n.in])) {
+						return l.budget.exceeded(u, cc.src.pos)
+					}
 					for _, y := range followers[n.in] {
 						p, _ := y.clause.part(y.nest, n.arg)
 						n.total = sadd(n.total, p.steps)
@@ -226,10 +228,11 @@ func (e unitRules) fitsShape(d int, v haus.Value) error {
 // that no type is to blame for ends it.
 func (l *loader) makeLeaving(leave unresolved) (core, end *fail) {
 	for {
-		g, order, f := newGraph(l.units, leave)
+		l.budget = l.newBudget()
+		g, order, f := newGraph(l.units, leave, l.budget)
 		if f == nil {
-			l.graph, l.cost = g, loadCost{}
-			l.insts, l.defOf, f = makeTypes(g, order, &l.cost)
+			l.graph = g
+			l.insts, l.defOf, f = makeTypes(g, order)
 		}
 		if f == nil {
 			return core, nil
@@ -238,7 +241,7 @@ func (l *loader) makeLeaving(leave unresolved) (core, end *fail) {
 			core = f
 		}
 		switch {
-		case f.def == nil || f.code == haus.CodeSchemaTooLarge:
+		case f.def == nil || f.code == haus.CodeSchemaTooLarge || f.code == haus.CodeStepBudget:
 			return core, f
 		case f.code == haus.CodeUnknownType || f.code == haus.CodeUnknownParameter:
 			leave.out[f.def.place] = true

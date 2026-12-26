@@ -118,7 +118,9 @@ final class SchemaLoader {
     private(set) var types: SchemaTypes!
     /// The definition of each instance.
     private(set) var definitionOf: [Int32] = []
-    var cost = LoadCost()
+    private(set) var cost = LoadCost(bytes: 0)
+    /// The steps that loading may take, whatever the schema: for tests.
+    var allowedSteps: Int?
     /// By file, what its rules cost to check.
     var rules: [FileRules] = []
 
@@ -194,9 +196,10 @@ final class SchemaLoader {
 
     /// Makes the types of the files loaded.
     func makeTypes(leaving leave: SchemaGraph.Unresolved = SchemaGraph.Unresolved()) throws(LoadFailure) {
-        let graph = try SchemaGraph(units, leaving: leave)
+        cost = LoadCost(bytes: units.reduce(0) { $0 + $1.text.count }, allowing: allowedSteps)
+        let graph = try SchemaGraph(units, leaving: leave, cost)
         let made = try TypeMaker(graph)
-        (self.graph, types, definitionOf, cost) = (graph, made.types, made.definitionOf, made.cost)
+        (self.graph, types, definitionOf) = (graph, made.types, made.definitionOf)
     }
 
     /// The instance of a definition without its parameters applied.

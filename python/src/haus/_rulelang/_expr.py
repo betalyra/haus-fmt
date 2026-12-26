@@ -245,16 +245,21 @@ def literals(e: Chain, invalid: Callable[[str, int], Never]) -> None:
 class Kinds:
     """Checks the kinds of expressions in a scope; `rule-invalid` at the first error, in source order."""
 
-    def __init__(self, functions: Mapping[str, Function], invalid: Callable[[str, int], Never]) -> None:
+    def __init__(
+        self, functions: Mapping[str, Function], invalid: Callable[[str, int], Never], step: Callable[[int], object]
+    ) -> None:
         self.functions = functions
         self.invalid = invalid
+        self.step = step
+        """Counts the work (core §14, "A meter for loading")."""
 
     def check_cond(self, e: Expr, env: Mapping[str, Var]) -> None:
-        k = run(self.kind(e, env))
+        k = self.kind_of(e, env)
         if k != COND:
             self.invalid(f"a condition is needed here, and this is {describe(k)}", e.pos)
 
     def kind_of(self, e: Expr, env: Mapping[str, Var]) -> Kind:
+        self.step(nodes(e))
         return run(self.kind(e, env))
 
     def capture(self, name: str, pos: int, env: Mapping[str, Var], what: str) -> Var:
@@ -331,6 +336,7 @@ class Kinds:
                     assert fn.kind is not None
                     return fn.kind
                 fn.param_kinds = given
+                self.step(fn.nodes)
                 params = {p: Var(k) for p, k in zip(fn.params, given, strict=True)}
                 result: Kind = yield self.kind(fn.body, params)
                 fn.kind = result
@@ -545,10 +551,14 @@ class Operations:
     """The operations of a file's rules, each compiled once. An expression that doesn't fit 64 bits (§6.5) is an error
     of a later step than the size of the rule: it is kept in `problems`, in source order."""
 
-    def __init__(self, functions: Mapping[str, Function], pay: Callable[[int, int], object]) -> None:
+    def __init__(
+        self, functions: Mapping[str, Function], pay: Callable[[int, int], object], step: Callable[[int], object]
+    ) -> None:
         self.functions = functions
         self.pay = pay
         """Counts a function's nodes towards the load cost before its body is compiled for a call, at a place."""
+        self.step = step
+        """Counts the work (core §14, "A meter for loading")."""
         self.made: dict[tuple[object, ...], Op] = {}
         self.sets: dict[int, tuple[int, tuple[Any, ...], frozenset[Any]]] = {}
         """Of each set written, by its id, the number of its elements' tuple, the tuple and the elements to look up."""
@@ -648,6 +658,7 @@ class Operations:
                 if (known := calls.get(key)) is None:
                     fn = self.functions[name]
                     self.pay(fn.nodes, pos)
+                    self.step(fn.nodes)
                     known = calls[key] = yield self.walk(fn.body, dict(zip(fn.params, given, strict=True)), calls)
                 return known
             case Chain(first, rest, pos):

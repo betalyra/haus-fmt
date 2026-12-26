@@ -187,7 +187,7 @@ interface Reader {
   readonly root: string
   readonly cwd: string
   readonly opened: Map<string, Opened>
-  readonly listings: Map<string, readonly string[] | undefined>
+  readonly listings: Map<string, ReadonlySet<string> | undefined>
   /** What it may still read and list. */
   readonly left: { bytes: number; entries: number }
   readonly onOpen: ((path: string) => void) | undefined
@@ -226,20 +226,21 @@ const listed = function* (dir: string, limit: number): Step<readonly string[] | 
 }
 
 /** The names in `dir`, listed once per read, and counted. */
-const list = function* (r: Reader, dir: string): Step<readonly string[] | undefined> {
+const list = function* (r: Reader, dir: string): Step<ReadonlySet<string> | undefined> {
   if (r.listings.has(dir)) return r.listings.get(dir)
-  const names = yield* listed(dir, r.left.entries)
-  if (names !== undefined) {
-    if (names.length > r.left.entries) throw new BuildTooLargeError("entries")
-    r.left.entries -= names.length
+  const all = yield* listed(dir, r.left.entries)
+  if (all !== undefined) {
+    if (all.length > r.left.entries) throw new BuildTooLargeError("entries")
+    r.left.entries -= all.length
   }
+  const names = all && new Set(all)
   r.listings.set(dir, names)
   return names
 }
 
 /** `dir` lists `name`, spelled so (spec §13.3, "Spelling"). */
 const has = function* (r: Reader, dir: string, name: string): Step<boolean> {
-  return (yield* list(r, dir))?.includes(name) ?? false
+  return (yield* list(r, dir))?.has(name) ?? false
 }
 
 /** What is at `path`, its last name not followed; from the listings where the file access can't say (a store without links). */
@@ -430,9 +431,10 @@ const folderIn = function* (r: Reader, folder: string): Step<Folder> {
   const packages: Package[] = []
   const skipped: string[] = []
   // Its entries have a limit of their own, and don't count among those of the other directories.
-  const names = r.listings.get(folder) ?? (yield* listed(folder, MAX_FOLDER_ENTRIES))
+  const all = r.listings.get(folder) ?? (yield* listed(folder, MAX_FOLDER_ENTRIES))
+  const names = all && new Set(all)
   if (names === undefined) throw new ModuleError("import-not-found", `the folder of packages ${shown(r, folder)} can't be listed`)
-  if (names.length > MAX_FOLDER_ENTRIES) throw new ModuleError("too-many-files", `the folder of packages ${shown(r, folder)} has more than ${MAX_FOLDER_ENTRIES} entries`)
+  if (names.size > MAX_FOLDER_ENTRIES) throw new ModuleError("too-many-files", `the folder of packages ${shown(r, folder)} has more than ${MAX_FOLDER_ENTRIES} entries`)
   r.listings.set(folder, names)
   for (const entry of [...names].sort()) {
     let dir: string | undefined
@@ -498,7 +500,7 @@ const walkDown = function* (r: Reader, dir: string, names: readonly string[], pa
     const quoted = `"${quoteText(name, Infinity)}"`
     const listed = yield* list(r, current)
     if (listed === undefined) return notFound(`${shown(r, current)} can't be listed, so how ${quoted} is spelled in it can't be checked`)
-    if (!listed.includes(name)) notFound(`its directory doesn't list ${quoted} with that spelling`)
+    if (!listed.has(name)) notFound(`its directory doesn't list ${quoted} with that spelling`)
     const at = join(current, name)
     const kind = yield* kindOrNone(r, at)
     if (kind === undefined) return notFound(`${quoted} can't be looked at`)
@@ -576,7 +578,7 @@ const sourcesAt = function* (path: string, cwd: string, options: ReadSourcesOpti
           if (!inside(root, d)) break
           const listed = yield* list(r, d)
           if (listed === undefined) throw new Error(`whether ${shown(r, d)} is a package's directory can't be checked (it can't be listed), so ${path} is not read`)
-          if (listed.includes(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
+          if (listed.has(MANIFEST)) throw new ModuleError("package-path", `${path} is in the package directory ${shown(r, d)}: import the package by its name`)
         }
         if (seen.has(target)) continue
         if (!opened.has(target) && opened.size >= MAX_FILES) throw new ModuleError("too-many-files", `more than ${MAX_FILES} schema files are imported`)

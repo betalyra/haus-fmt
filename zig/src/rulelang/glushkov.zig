@@ -17,6 +17,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Steps = @import("../steps.zig").Steps;
+
+/// What building an automaton fails with.
+pub const Error = Allocator.Error || Steps.Error;
 
 // ── character sets ───────────────────────────────────────────
 
@@ -164,6 +168,8 @@ pub const Template = struct {
 /// (`finish`).
 pub const Builder = struct {
     gpa: Allocator,
+    /// Counts the steps.
+    steps: *Steps,
     /// Holds the nodes' lists.
     scratch: std.heap.ArenaAllocator,
     nodes: std.ArrayList(XNode) = .empty,
@@ -171,8 +177,8 @@ pub const Builder = struct {
     lo: std.ArrayList(u32) = .empty,
     tags: std.ArrayList(Tag) = .empty,
 
-    pub fn init(gpa: Allocator) Builder {
-        return .{ .gpa = gpa, .scratch = .init(gpa) };
+    pub fn init(gpa: Allocator, steps: *Steps) Builder {
+        return .{ .gpa = gpa, .steps = steps, .scratch = .init(gpa) };
     }
 
     pub fn deinit(b: *Builder) void {
@@ -186,8 +192,9 @@ pub const Builder = struct {
         return b.scratch.allocator();
     }
 
-    fn add(b: *Builder, node: XNode, lo: u32) Allocator.Error!u32 {
+    fn add(b: *Builder, node: XNode, lo: u32) Error!u32 {
         const i: u32 = @intCast(b.nodes.items.len);
+        try b.steps.take(2); // itself, and as a part of another
         try b.nodes.append(b.gpa, node);
         try b.lo.append(b.gpa, @min(lo, i));
         return i;
@@ -200,7 +207,7 @@ pub const Builder = struct {
     }
 
     /// Adds `node`, whose children are in the builder, with its subtree.
-    fn addNode(b: *Builder, node: XNode) Allocator.Error!u32 {
+    fn addNode(b: *Builder, node: XNode) Error!u32 {
         const lo = switch (node) {
             .atom, .char, .empty => std.math.maxInt(u32),
             .seq, .alt => |ps| b.loOf(ps),
@@ -211,58 +218,67 @@ pub const Builder = struct {
     }
 
     /// The empty text.
-    pub fn empty(b: *Builder) Allocator.Error!u32 {
+    pub fn empty(b: *Builder) Error!u32 {
         return b.addNode(.empty);
     }
 
     /// One position reading `c`.
-    pub fn char(b: *Builder, c: u21) Allocator.Error!u32 {
+    pub fn char(b: *Builder, c: u21) Error!u32 {
         return b.addNode(.{ .char = c });
     }
 
     /// One position reading a character of `set`.
-    pub fn atom(b: *Builder, set: CharSet) Allocator.Error!u32 {
+    pub fn atom(b: *Builder, set: CharSet) Error!u32 {
         return b.addNode(.{ .atom = set });
     }
 
+    /// The empty text in place of `x`, the last part made, which is taken
+    /// away with all inside it: no copies of it (it has no tags,
+    /// rules.md §5.4).
+    pub fn none(b: *Builder, x: u32) Error!u32 {
+        b.nodes.shrinkRetainingCapacity(b.lo.items[x]);
+        b.lo.shrinkRetainingCapacity(b.lo.items[x]);
+        return b.empty();
+    }
+
     /// The parts one after the other.
-    pub fn seqOf(b: *Builder, parts: []const u32) Allocator.Error!u32 {
+    pub fn seqOf(b: *Builder, parts: []const u32) Error!u32 {
         if (parts.len == 0) return b.empty();
         if (parts.len == 1) return parts[0];
         return b.addNode(.{ .seq = try b.arena().dupe(u32, parts) });
     }
 
     /// One of the parts (at least one).
-    pub fn altOf(b: *Builder, parts: []const u32) Allocator.Error!u32 {
+    pub fn altOf(b: *Builder, parts: []const u32) Error!u32 {
         if (parts.len == 1) return parts[0];
         return b.addNode(.{ .alt = try b.arena().dupe(u32, parts) });
     }
 
-    pub fn seq(b: *Builder, x: u32, y: u32) Allocator.Error!u32 {
+    pub fn seq(b: *Builder, x: u32, y: u32) Error!u32 {
         return b.seqOf(&.{ x, y });
     }
 
-    pub fn alt(b: *Builder, x: u32, y: u32) Allocator.Error!u32 {
+    pub fn alt(b: *Builder, x: u32, y: u32) Error!u32 {
         return b.altOf(&.{ x, y });
     }
 
-    pub fn opt(b: *Builder, x: u32) Allocator.Error!u32 {
+    pub fn opt(b: *Builder, x: u32) Error!u32 {
         return b.addNode(.{ .opt = x });
     }
 
-    pub fn star(b: *Builder, x: u32) Allocator.Error!u32 {
+    pub fn star(b: *Builder, x: u32) Error!u32 {
         return b.addNode(.{ .star = x });
     }
 
     /// A new tag around x.
-    pub fn tag(b: *Builder, x: u32, t: Tag) Allocator.Error!u32 {
+    pub fn tag(b: *Builder, x: u32, t: Tag) Error!u32 {
         const id: u32 = @intCast(b.tags.items.len);
         try b.tags.append(b.gpa, t);
         return b.addNode(.{ .tag = .{ .child = x, .tag = id } });
     }
 
     /// `node` with its children moved by `shift` and its tag by `tag_base`.
-    fn shifted(b: *Builder, node: XNode, shift: u32, tag_base: u32) Allocator.Error!XNode {
+    fn shifted(b: *Builder, node: XNode, shift: u32, tag_base: u32) Error!XNode {
         const S = struct {
             fn all(a: Allocator, ps: []const u32, by: u32) Allocator.Error![]const u32 {
                 const out = try a.alloc(u32, ps.len);
@@ -286,7 +302,7 @@ pub const Builder = struct {
 
     /// A copy of the subtree of x with fresh positions (a repetition's
     /// copy: x has no tags, rules.md §5.4).
-    pub fn clone(b: *Builder, x: u32) Allocator.Error!u32 {
+    pub fn clone(b: *Builder, x: u32) Error!u32 {
         const from = b.lo.items[x];
         const base: u32 = @intCast(b.nodes.items.len);
         const shift = base - from;
@@ -300,7 +316,7 @@ pub const Builder = struct {
 
     /// A copy of a named pattern's template, with fresh positions and tags.
     /// Returns the fragment and the tag of the template's first tag.
-    pub fn instantiate(b: *Builder, t: *const Template) Allocator.Error!struct { u32, u32 } {
+    pub fn instantiate(b: *Builder, t: *const Template) Error!struct { u32, u32 } {
         const base: u32 = @intCast(b.nodes.items.len);
         const tag_base: u32 = @intCast(b.tags.items.len);
         for (t.tags) |tg| {
@@ -355,7 +371,7 @@ pub const Builder = struct {
     /// masked pair search. A part that is in no repetition can read the
     /// empty text with tags in one way only, so two such ways are found
     /// where they part, at an alternative or an option.
-    pub fn finish(b: *Builder, out: Allocator, root: u32, needed: ?[]const bool) Allocator.Error!?Finished {
+    pub fn finish(b: *Builder, out: Allocator, root: u32, needed: ?[]const bool) Error!?Finished {
         std.debug.assert(root + 1 == b.nodes.items.len and b.lo.items[root] == 0);
         var work_state = std.heap.ArenaAllocator.init(b.gpa);
         defer work_state.deinit();
@@ -370,6 +386,8 @@ pub const Builder = struct {
         const zero = try w.alloc(u64, words);
         @memset(zero, 0);
 
+        // Bottom up and top down, each node by itself and as a part.
+        try b.steps.take(4 * nodes.len);
         // ── bottom up ──
         // Reading the empty text: not, without tags, or with.
         const Empty = enum(u8) { none, plain, tagged };
@@ -474,8 +492,8 @@ pub const Builder = struct {
         const targets = try out.dupe(u64, kept.items);
         const extents = try out.alloc(Extent, targets.len / words);
         for (extents, 0..) |*x, r| x.* = .of(targets[r * words ..][0..words]);
-        const classes = try Classes.of(w, out, nodes, n, words);
-        const seen = try pairSearch(w, n, words, targets, extents, row_of, final, classes.meets) orelse return null;
+        const classes = try Classes.of(w, out, b.steps, nodes, n, words);
+        const seen = try pairSearch(w, b.steps, n, words, targets, extents, row_of, final, classes.meets) orelse return null;
         var a: Automaton = .{
             .words = words,
             .row_of = row_of,
@@ -488,19 +506,21 @@ pub const Builder = struct {
             .ascii = undefined,
         };
         for (&a.ascii_class, 0..) |*c, x| c.* = @intCast(a.classOf(@intCast(x)));
+        try b.steps.take(128 * extents.len);
         try a.fillAscii(out);
         if (needed) |list| try b.zones(w, out, &a, list, before, empties);
-        return .{ .automaton = a, .width = try width(w, n, words, seen), .only_tags = onlyTags(nodes, before, targets, row_of, final, words, try w.dupe(u64, zero)) };
+        return .{ .automaton = a, .width = try width(w, b.steps, n, words, seen), .only_tags = onlyTags(nodes, before, targets, row_of, final, words, try w.dupe(u64, zero)) };
     }
 
     /// Where a match changes zones, for the needed tags (`Automaton.zone`):
     /// a zone ends where such a tag starts or ends, and where a part around
     /// one does that may read the empty text with it.
-    fn zones(b: *Builder, w: Allocator, out: Allocator, a: *Automaton, needed: []const bool, before: []const u32, empties: anytype) Allocator.Error!void {
+    fn zones(b: *Builder, w: Allocator, out: Allocator, a: *Automaton, needed: []const bool, before: []const u32, empties: anytype) Error!void {
         var count: usize = 0;
         for (needed) |x| count += @intFromBool(x);
         if (count == 0) return;
         const nodes = b.nodes.items;
+        try b.steps.take(2 * nodes.len);
         const parent = try w.alloc(u32, nodes.len);
         for (nodes, 0..) |*node, i| for (node.children()) |c| {
             parent[c] = @intCast(i);
@@ -522,6 +542,7 @@ pub const Builder = struct {
             var x: u32 = @intCast(i);
             const whole = while (empties[x] != .none) {
                 if (x + 1 == nodes.len) break true;
+                try b.steps.take(1);
                 x = parent[x];
                 const xlo = before[b.lo.items[x]] + 1;
                 const xhi = before[x + 1] + 1;
@@ -603,7 +624,7 @@ const Classes = struct {
     rows: []const u64,
     meets: []const u64,
 
-    fn of(w: Allocator, out: Allocator, nodes: []const XNode, n: u32, words: usize) Allocator.Error!Classes {
+    fn of(w: Allocator, out: Allocator, steps: *Steps, nodes: []const XNode, n: u32, words: usize) Error!Classes {
         const sets = try w.alloc([]const Range, n);
         sets[0] = &.{};
         var p: u32 = 0;
@@ -622,6 +643,7 @@ const Classes = struct {
         };
         var bounds: std.ArrayList(u32) = .empty;
         try bounds.append(w, 0);
+        for (sets) |s| try steps.take(1 + s.len);
         for (sets) |s| for (s) |r| try bounds.appendSlice(w, &.{ r.lo, @as(u32, r.hi) + 1 });
         std.mem.sort(u32, bounds.items, {}, std.sort.asc(u32));
         var k: usize = 0;
@@ -635,6 +657,8 @@ const Classes = struct {
         @memset(rows, 0);
         for (sets, 0..) |s, x| for (s) |r| {
             var c = classIn(cuts, r.lo);
+            // Its classes are gone through again below.
+            try steps.take(2 * (classIn(cuts, r.hi) - c + 1));
             while (c < cuts.len and cuts[c] <= r.hi) : (c += 1) setBit(rows[c * words ..][0..words], @intCast(x));
         };
         const meets = try w.alloc(u64, n * words);
@@ -665,8 +689,9 @@ fn classIn(cuts: []const u32, cp: u32) usize {
 /// each position, the row of those that some text reaches together with it.
 /// Each `(x, q)` row is taken once (`taken[q]`), each pair found once
 /// (`seen`): at most `2(P + 1)²` row operations, each on the words that a
-/// row of targets has bits in only.
-fn pairSearch(w: Allocator, n: u32, words: usize, targets: []const u64, extents: []const Extent, row_of: []const u32, final: []const bool, meets: []const u64) Allocator.Error!?[]const u64 {
+/// row of targets has bits in only. The steps, a pair or an `x` taken each,
+/// are counted a few thousand at a time.
+fn pairSearch(w: Allocator, steps: *Steps, n: u32, words: usize, targets: []const u64, extents: []const Extent, row_of: []const u32, final: []const bool, meets: []const u64) Error!?[]const u64 {
     const taken = try w.alloc(u64, @as(usize, n) * words);
     @memset(taken, 0);
     const seen = try w.alloc(u64, @as(usize, n) * words);
@@ -674,7 +699,13 @@ fn pairSearch(w: Allocator, n: u32, words: usize, targets: []const u64, extents:
     const Pair = struct { p: u32, q: u32 };
     var work: std.ArrayList(Pair) = .empty;
     try work.append(w, .{ .p = 0, .q = 0 });
+    var taking: usize = 0;
     while (work.pop()) |pr| {
+        taking += 1;
+        if (taking >= 4096) {
+            try steps.take(taking);
+            taking = 0;
+        }
         const sp = extents[row_of[pr.p]];
         const sq = extents[row_of[pr.q]];
         if (sp.from >= sp.to or sq.from >= sq.to) continue;
@@ -690,6 +721,7 @@ fn pairSearch(w: Allocator, n: u32, words: usize, targets: []const u64, extents:
         for (tp, taken_q, sp.from..) |ts, *done, wi| {
             var xs = ts & ~done.*;
             done.* |= xs;
+            taking += @popCount(xs);
             while (xs != 0) {
                 const x: u32 = @intCast(wi * 64 + @ctz(xs));
                 xs &= xs - 1;
@@ -709,13 +741,14 @@ fn pairSearch(w: Allocator, n: u32, words: usize, targets: []const u64, extents:
             }
         }
     }
+    try steps.take(taking);
     return seen;
 }
 
 /// The width (rules.md §7.5): the degeneracy of the graph of the positions
 /// that are live together, plus 1. The positions wait in lists by how many
 /// neighbours they have left.
-fn width(w: Allocator, n: u32, words: usize, seen: []const u64) Allocator.Error!u32 {
+fn width(w: Allocator, steps: *Steps, n: u32, words: usize, seen: []const u64) Error!u32 {
     const left = try w.alloc(u32, n);
     const prev = try w.alloc(u32, n);
     const next = try w.alloc(u32, n);
@@ -741,6 +774,7 @@ fn width(w: Allocator, n: u32, words: usize, seen: []const u64) Allocator.Error!
         // A position is among its own (one path, taken twice).
         const own = seen[x * words + x / 64] >> @intCast(x % 64) & 1;
         left[x] = c - @as(u32, @intCast(own));
+        try steps.take(1 + left[x]);
         List.push(head, next, prev, left[x], @intCast(x));
     }
     var most: u32 = 0;
@@ -1078,12 +1112,13 @@ fn build(b: *Builder, out: Allocator, root: u32) !?Builder.Finished {
 
 test "readings: ambiguous and not" {
     const gpa = testing.allocator;
+    var steps: Steps = .{};
     var out_state = std.heap.ArenaAllocator.init(gpa);
     defer out_state.deinit();
     const out = out_state.allocator();
     // "a"* "a"*: ambiguous.
     {
-        var b = Builder.init(gpa);
+        var b = Builder.init(gpa, &steps);
         defer b.deinit();
         const x = try b.star(try b.char('a'));
         const y = try b.star(try b.char('a'));
@@ -1091,7 +1126,7 @@ test "readings: ambiguous and not" {
     }
     // digit* digit: unambiguous.
     {
-        var b = Builder.init(gpa);
+        var b = Builder.init(gpa, &steps);
         defer b.deinit();
         const x = try b.star(try b.atom(builtin.digit));
         const y = try b.atom(builtin.digit);
@@ -1106,10 +1141,11 @@ test "readings: ambiguous and not" {
 
 test "a long text with many live paths keeps few steps" {
     const gpa = testing.allocator;
+    var steps: Steps = .{};
     var out_state = std.heap.ArenaAllocator.init(gpa);
     defer out_state.deinit();
     // c* {x0: "a"} {x1: c} … {x7: c}, with c = "a" | "b"
-    var b = Builder.init(gpa);
+    var b = Builder.init(gpa, &steps);
     defer b.deinit();
     const c: CharSet = .{ .ranges = &.{.{ .lo = 'a', .hi = 'b' }} };
     var parts: [9]u32 = undefined;
@@ -1131,11 +1167,12 @@ test "a long text with many live paths keeps few steps" {
 
 test "the text of a tag, also one that reads nothing" {
     const gpa = testing.allocator;
+    var steps: Steps = .{};
     var out_state = std.heap.ArenaAllocator.init(gpa);
     defer out_state.deinit();
     const out = out_state.allocator();
     // ("a" {x: "é"*} "b" | "c") ({y: ""} "d")? {z: ""}
-    var b = Builder.init(gpa);
+    var b = Builder.init(gpa, &steps);
     defer b.deinit();
     const tag: Tag = .{ .capture = .{ .range = null, .top = null } };
     const a = try b.char('a');

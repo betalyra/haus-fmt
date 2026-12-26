@@ -17,6 +17,7 @@ import { compileSchemaFile } from "../../typescript/packages/haus/dist/index.js"
 import { Rng } from "./generate.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 import { schemaFile, type SchemaFileCase } from "./schema-check-gen.ts"
+import { noStepBudget } from "./step-budget.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 
@@ -151,7 +152,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
   /** results[case][runner] */
   const runAll = (cases: readonly Uint8Array[]): Outcome[][] => {
-    const byRunner = runners.map((r) => r.run(file, cases))
+    const byRunner = runners.map((r) => r.run(file, cases).map(noStepBudget))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
   /** Who disagrees with Lean on accepting or rejecting (crashes included): empty if all agree. */

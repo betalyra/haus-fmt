@@ -45,12 +45,16 @@ let instances () =
     (let schema = "type T = closed { " ^ join ", " 100 (Printf.sprintf "f%d: Int") ^ " }" in
      decodes schema "T" ("{ " ^ join ", " 100 (fun i -> Printf.sprintf "f%d: 1" (99 - i)) ^ " }")
      && not (decodes schema "T" ("{ " ^ join ", " 100 (fun i -> Printf.sprintf "f%d: 1" (100 - i)) ^ " }")));
-  ok "128 Secrets around one another load, 129 don't"
-    (code ("type S = " ^ join "" 128 (fun _ -> "Secret (") ^ "Int" ^ String.make 128 ')') = "ok"
-    && code (lines 128 (fun i -> Printf.sprintf "type S%d = Secret S%d" (i + 1) i) ^ "type S0 = Int\n") = "ok"
-    && code (lines 129 (fun i -> Printf.sprintf "type S%d = Secret S%d" (i + 1) i) ^ "type S0 = Int\n") = "type-too-deep")
+  ok "4 Secrets around one another load, 5 don't"
+    (code ("type S = " ^ join "" 4 (fun _ -> "Secret (") ^ "Int" ^ String.make 4 ')') = "ok"
+    && code (lines 4 (fun i -> Printf.sprintf "type S%d = Secret S%d" (i + 1) i) ^ "type S0 = Int\n") = "ok"
+    && code (lines 5 (fun i -> Printf.sprintf "type S%d = Secret S%d" (i + 1) i) ^ "type S0 = Int\n") = "type-too-deep")
 
 (* ── the work of loading ── *)
+
+let dead_spreads empty start spread last n =
+  Printf.sprintf "type E = %s\ntype G a = %s%s%s\n" empty start (join "" n (fun _ -> spread)) last
+  ^ lines n (fun i -> Printf.sprintf "type A%d = G B%d\ntype B%d = Int" i i i)
 
 (* Shapes with one big part, and with many small parts of two kinds. *)
 let shapes =
@@ -75,6 +79,16 @@ let shapes =
     ("a binder of many names",
       fun n -> let ones = join ", " n (fun _ -> "1") in
         "type T = closed < T" ^ join "" n (fun _ -> " Int8") ^ " >\n by \"x\"\n where T(" ^ join ", " n (Printf.sprintf "n%d") ^ "): n1 > 0\n ok T(" ^ ones ^ ")\n bad T(" ^ ones ^ ")\n");
+    ("instances of a type with spreads of no field", dead_spreads "{}" "{ " "...E, " "x: a }");
+    ("instances of a type with spreads of no case", dead_spreads "< >" "< " "...E | " "X a >");
+    ("parameters, each in a case of its own",
+      fun n -> "type G " ^ join " " n (Printf.sprintf "p%d") ^ " = < " ^ join " | " n (fun i -> Printf.sprintf "C%d p%d" i i) ^ " >");
+    ("calls of a function with a long name, in an argument that isn't needed",
+      fun n -> let g = String.make n 'g' in
+        rule ~before:(Printf.sprintf "fn %s(x) = x\nfn h(x) = %s(x)\nfn f(x) = 1\n" g g) ("f(" ^ join " + " n (Printf.sprintf "h(%d)") ^ ") == 1"));
+    ("parts repeated no times", fun n -> rule ("s is " ^ join " " n (fun _ -> "(\"a\" \"b\"*200)*0")));
+    ("integer captures inside each other",
+      fun n -> rule ("s is " ^ join "" 100 (Printf.sprintf "{c%d: ") ^ join " " n (fun _ -> "\"1\"") ^ join "" 100 (fun _ -> " in 0..9}")));
     ("sets of characters", fun n -> "chars c0 = \"a\"\n" ^ lines n (fun i -> Printf.sprintf "chars c%d = c%d | \"b\"" (i + 1) i));
   ]
 
@@ -107,7 +121,46 @@ let budget () =
   ok "a schema that costs far too much is refused at once" (code (records 20_000) = "schema-too-large" && time (records 20_000) < 0.5);
   let doubling = "type G0 a = { x: a }\n" ^ lines 60 (fun i -> Printf.sprintf "type G%d a = { l: G%d { p: a }, r: G%d { q: a } }" (i + 1) i i) ^ "type R = G60 Int\n" in
   ok "so are instances that double at each step" (code doubling = "schema-too-large" && time doubling < 2.);
-  ok "a pattern of 2^40 copies" (code (rule "s is (\"a\"*1099511627776)*1099511627776") = "schema-too-large")
+  ok "a pattern of 2^40 copies" (code (rule "s is (\"a\"*1099511627776)*1099511627776") = "schema-too-large");
+  List.iter
+    (fun (name, pattern) ->
+      ok (name ^ " counts before it is made (rules.md §7.3)") (code (rule ("s is " ^ pattern)) = "schema-too-large" && time (rule ("s is " ^ pattern)) < 0.5))
+    [
+      ("a count in p*0", "(\"a\"*0..99999999999)*0 \"x\"");
+      ("a long literal in p*0", "(\"" ^ String.make 1_000_000 'a' ^ "\")*0 \"x\"");
+      ("a part repeated no times, 4,000 times", join " " 4000 (fun _ -> "(\"a\"*255 \"a\"*255 \"a\"*255 \"a\"*255)*0"));
+    ];
+  let zero = rule "s is (\"a\"*0..200)*0 \"x\"" in
+  ok "p*0 reads nothing" (decodes zero "T" "T(\"x\")" && not (List.exists (fun s -> decodes zero "T" ("T(\"" ^ s ^ "\")")) [ ""; "a"; "ax" ]))
+
+(* ── the meter (spec §14) ── *)
+
+let meter () =
+  let with_steps n f =
+    Load_cost.fixed_steps := Some n;
+    Fun.protect ~finally:(fun () -> Load_cost.fixed_steps := None) f
+  in
+  let small = "type E = {}\ntype G a = { ...E, x: a }\ntype A = G Int\n" ^ rule "s is lower*0..3, len(s) > 0" in
+  ok "a small schema loads in few steps" (with_steps 1000 (fun () -> code small) = "ok");
+  let no = "fn no(x) = 1\nfn f(x) = x + 1\n" in
+  List.iter
+    (fun (name, text) -> ok ("the meter counts " ^ name) (code text = "ok" && with_steps 1000 (fun () -> code text) = "step-budget"))
+    [
+      ("names", "type A = { " ^ join ", " 400 (Printf.sprintf "f%d: Int") ^ " }");
+      ("spreads", "type E = {}\ntype A = { " ^ join ", " 500 (fun _ -> "...E") ^ " }");
+      ("instances", "type G a = { x: a, y: a }\n" ^ lines 100 (fun i -> Printf.sprintf "type A%d = G B%d type B%d = Int" i i i));
+      ("terms", rule ~before:no ("no(f(len(s))" ^ join "" 300 (fun _ -> " + 1") ^ ") == 1"));
+      ("calls", rule ~before:no ("no(" ^ join " + " 150 (Printf.sprintf "f(%d)") ^ ") == 1"));
+      ("character sets", "chars c = " ^ join " | " 200 (fun i -> Printf.sprintf "\"\\u{%X}\"" (0x4E00 + (2 * i))) ^ "\ntype T = Int");
+      ("named patterns", rule ~before:"pattern p = \"a\"\n" ("s is p " ^ join " " 1200 (fun _ -> "\"\"")));
+      ("positions", rule "s is \"b\"*0..400");
+      ("ambiguity", rule "s is lower* \"a\" lower*30");
+      ("examples", rule "len(s) == 0" ^ join "" 1100 (fun _ -> " ok T(\"\")"));
+    ];
+  let place text = with_steps 400 (fun () -> match Schema.check_text text with _ -> None | exception Error.Haus_error e -> Some (e.code, e.place)) in
+  let fields = "{ " ^ join ", " 400 (Printf.sprintf "f%d: Int") ^ " }" in
+  ok "and says where loading stopped, in the types" (place ("type A = Int\ntype B = " ^ fields) = Some ("step-budget", Error.At (2, 1)));
+  ok "and in the rules" (place ("type A = Int\n\n" ^ rule "s is \"b\"*0..400") = Some ("step-budget", Error.At (3, 1)))
 
 (* ── warnings ── *)
 
@@ -195,6 +248,7 @@ let () =
   linear ();
   stack ();
   budget ();
+  meter ();
   warnings ();
   imports ();
   matching ();

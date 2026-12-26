@@ -431,7 +431,7 @@ let parse (text : string) : file =
     if P.eof st then begin
       let defs = List.rev defs and tops = List.rev tops in
       check_names defs tops;
-      { imports = List.rev imports; defs; tops }
+      { imports = List.rev imports; defs; tops; bytes = String.length text }
     end
     else if at_word st "import" then begin
       let i = import st in

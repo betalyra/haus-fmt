@@ -61,10 +61,11 @@ let prelude_variant st cases =
   ty st (Variant (Types.make_variant ~closed:true ~tags:st.g.names (Array.of_list (List.map case cases))))
 
 (* What the instances need to know of the nodes. *)
-let facts (g : G.t) =
+let facts cost (g : G.t) =
   let n = Array.length g.nodes in
   let in_argument = Array.make n false and occurs = Array.make n [] in
   let mark = List.iter (fun a -> in_argument.(a) <- true) in
+  Load_cost.step cost n;
   for i = n - 1 downto 0 do
     match g.nodes.(i).kind with
     | G.Named (_, args) -> mark args
@@ -79,6 +80,7 @@ let facts (g : G.t) =
       match x.kind with
       | (Record _ | Variant _) when in_argument.(i) && g.defs.(x.def).info.arity > 0 ->
           let there = Tbl.create 4 in
+          Load_cost.step cost (i - start.(i));
           for k = start.(i) to i - 1 do
             match g.nodes.(k).kind with
             | Param p when not (Tbl.mem there p) ->
@@ -118,14 +120,15 @@ let apply st d (args : Types.ty list) ~at pos =
 
 (* The members of a record or variant: its own, and at the place of each
    spread those of the type it names, made before. *)
-let members st d written ~own ~copied ~name ~code ~what =
+let members st d n ~own ~copied ~name ~code ~what =
   st.shapes <- st.shapes + 1;
+  Load_cost.step st.cost st.g.shapes.(n).members;
   let check pos m =
     let n : Names.name = name m in
     if st.seen.(n.number) = st.shapes then G.reject d pos code (Printf.sprintf "the %s %s twice" what (Error.quote n.text));
     st.seen.(n.number) <- st.shapes
   in
-  written
+  st.g.copying.(n)
   |> List.map (fun m ->
          let pos, there =
            match m with
@@ -153,6 +156,8 @@ let make_body ?(template = false) st (inst : Types.inst) =
   let g = st.g in
   let d = inst.def.number in
   let x = g.defs.(d) in
+  Load_cost.at st.cost d x.src.typos;
+  Load_cost.step st.cost (x.root_end - x.first);
   let args = Array.of_list inst.args in
   let made = Array.make (x.root_end - x.first) unmade in
   let at n = made.(n - x.first) in
@@ -185,16 +190,16 @@ let make_body ?(template = false) st (inst : Types.inst) =
         | Maybe -> once [ -6; inner.tid ] (fun () -> prelude_variant st [ ("None", Nothing); ("Some", Args [| inner |]) ]))
     | Result (a, b) ->
         once [ -7; (at a).tid; (at b).tid ] (fun () -> prelude_variant st [ ("Err", Args [| at a |]); ("Ok", Args [| at b |]) ])
-    | Record (closed, written) ->
+    | Record (closed, _) ->
         once (-8 :: n :: given st.occurs.(n)) (fun () ->
             let own = function
               | G.Field f -> { Types.key = f.key; optional = f.optional; fdeprecated = f.dep; fty = at f.ty }
               | Case _ | Spread _ -> assert false
             in
-            members st d written ~own ~name:Types.field_name ~code:"duplicate-field" ~what:"field"
+            members st d n ~own ~name:Types.field_name ~code:"duplicate-field" ~what:"field"
               ~copied:(function Types.Record r -> r.fields | _ -> [||])
             |> fun fields -> ty st (Record (Types.make_record ~closed ~keys:g.names fields)))
-    | Variant (closed, written) ->
+    | Variant (closed, _) ->
         once (-9 :: n :: given st.occurs.(n)) (fun () ->
             let own = function
               | G.Case c ->
@@ -207,7 +212,7 @@ let make_body ?(template = false) st (inst : Types.inst) =
                   { Types.tag = c.tag; cdeprecated = c.dep; payload; cid = new_id st }
               | Field _ | Spread _ -> assert false
             in
-            members st d written ~own ~name:Types.case_name ~code:"duplicate-tag" ~what:"tag"
+            members st d n ~own ~name:Types.case_name ~code:"duplicate-tag" ~what:"tag"
               ~copied:(function Types.Variant v -> v.cases | _ -> [||])
             |> fun cases -> ty st (Variant (Types.make_variant ~closed ~tags:g.names cases)))
   in
@@ -232,6 +237,7 @@ let lead st (inst : Types.inst) =
   let rec go way (i : Types.inst) =
     if i.led then (way, i.last)
     else begin
+      Load_cost.step st.cost 1;
       if i.body == unmade then make_body st i;
       match i.body.shape with Named next -> go (i :: way) next | _ -> (i :: way, i)
     end
@@ -242,6 +248,9 @@ let lead st (inst : Types.inst) =
       i.last <- last;
       i.led <- true)
     way
+
+(* A type and its parts. *)
+let size (t : Types.ty) = 1 + match t.shape with Record r -> Array.length r.fields | Variant v -> Array.length v.cases | _ -> 1
 
 (* Marks the types that a Secret stands in: from each Secret up to the types
    around it, every type once. *)
@@ -259,6 +268,7 @@ let mark_secrets st =
   let looked = Array.make st.next_id false in
   let look (t : Types.ty) =
     by_id.(t.tid) <- Some t;
+    Load_cost.step st.cost (2 * size t);  (* here and on the way up *)
     match t.shape with
     | Builtin _ -> ()
     | Array x | Map x -> stands_in x.tid t.tid
@@ -300,7 +310,7 @@ type result = {
 (* The types of a schema. Every definition pays for its entries before
    anything is made, and every instance before it is. *)
 let make (g : G.t) (cost : Load_cost.t) : result =
-  let in_argument, occurs = facts g in
+  let in_argument, occurs = facts cost g in
   let st =
     {
       g;
@@ -349,7 +359,7 @@ let make (g : G.t) (cost : Load_cost.t) : result =
    "Types without a value"), each once: a least fixed point, in which each
    type waits for as many others as it needs a value of, and has one when the
    last of them does. *)
-let uninhabited (r : result) : Types.def list =
+let uninhabited cost (r : result) : Types.def list =
   let waits = Array.make r.ids 0 and waiting = Array.make r.ids [] and leads = Array.make r.ids [] in
   let has = Array.make r.ids false and ready = ref [] in
   let leads_to v w = leads.(v) <- w :: leads.(v) in
@@ -362,6 +372,7 @@ let uninhabited (r : result) : Types.def list =
   let made (t : Types.ty) = t.tid >= 0 in
   let look (t : Types.ty) =
     let v = t.tid in
+    Load_cost.step cost (2 * size t);  (* here and in the loop below *)
     (match t.shape with
     | Builtin _ -> ()
     | Array x | Map x -> if made x then leads_to v x.tid
@@ -404,7 +415,7 @@ let uninhabited (r : result) : Types.def list =
   let empty = List.filter (fun (i : Types.inst) -> i.body.tid >= 0 && not has.(i.body.tid)) r.insts in
   if empty = [] then []
   else begin
-    let back = Graph.on_cycle leads (Graph.components leads) in
+    let back = Graph.on_cycle leads (Graph.components cost leads) in
     let told = Tbl.create 8 in
     List.filter_map
       (fun (i : Types.inst) ->

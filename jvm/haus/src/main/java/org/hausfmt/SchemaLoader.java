@@ -127,13 +127,17 @@ final class SchemaLoader {
   private final ArrayDeque<Frame> frames = new ArrayDeque<>();
   private final Set<String> copies = new HashSet<>();
   private final SchemaWarnings warnings = new SchemaWarnings();
-  private final LoadCost cost = new LoadCost();
-  private final LoadCost standardCost = new LoadCost();
+  private final LoadMeter meter;
+  private final LoadCost cost;
+  private final LoadCost standardCost;
 
-  SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages) {
+  private SchemaLoader(Sources opts, SchemaFiles files, PackageRegistry packages, LoadMeter meter) {
     this.opts = opts;
     this.packages = packages;
     this.files = files;
+    this.meter = meter;
+    this.cost = new LoadCost(meter);
+    this.standardCost = new LoadCost(meter);
   }
 
   /**
@@ -154,7 +158,7 @@ final class SchemaLoader {
         given.addAll(src.packages);
       }
       PackageRegistry packages = new PackageRegistry(given, files, src.bytes);
-      return new SchemaLoader(src, files, packages).run(src.text, src.entry);
+      return new SchemaLoader(src, files, packages, new LoadMeter(LoadMeter.STEPS)).run(src.text, src.entry);
     } catch (HausException e) {
       throw files.inFile(e);
     }
@@ -211,7 +215,12 @@ final class SchemaLoader {
    * @throws Fail for its first mistake
    */
   static Loaded alone(String text, SchemaSyntax.File file) {
-    SchemaLoader l = new SchemaLoader(null, null, null);
+    return alone(text, file, new LoadMeter(LoadMeter.STEPS));
+  }
+
+  /** {@link #alone(String, SchemaSyntax.File)}, its steps counted by {@code meter}. */
+  static Loaded alone(String text, SchemaSyntax.File file, LoadMeter meter) {
+    SchemaLoader l = new SchemaLoader(null, null, null, meter);
     l.units.add(new Unit(text, file, null, TEXT_SCHEMA_ID, null, false));
     l.ownTypes(0);
     return l.loaded(l.compileUnits());
@@ -433,14 +442,16 @@ final class SchemaLoader {
     for (Unit u : units) {
       u.first = first;
       first += u.file.types.size();
+      meter.allow(u.text.length());
     }
-    SchemaGraph graph = new SchemaGraph(units, warnings);
+    SchemaGraph graph = new SchemaGraph(units, warnings, meter);
     graph.build();
-    SchemaInstances maker = new SchemaInstances(graph, cost, standardCost);
+    SchemaInstances maker = new SchemaInstances(graph, cost, standardCost, meter);
     List<Instance> instances = maker.make();
+    meter.at(0, 0);
     List<Typ> types = maker.types();
-    SchemaInstances.markJsonNull(types);
-    SchemaInstances.markSecrets(types);
+    maker.markJsonNull(types);
+    maker.markSecrets(types);
     warn(graph, instances, maker.uninhabited(types));
     return new Compiled(graph, instances, rules(graph, instances));
   }
@@ -471,11 +482,11 @@ final class SchemaLoader {
           return def.wrapped || def.ty.kind != SchemaSyntax.TyKind.VARIANT || !def.params.isEmpty() ? null : type;
         }
       };
-      RuleCheck.Rules rules = RuleCheck.check(unit.file, u, shapes, unit.standard ? standardCost : cost, steps);
+      RuleCheck.Rules rules = RuleCheck.check(unit.file, u, shapes, unit.standard ? standardCost : cost, meter, steps);
       rules.byType().forEach((def, rule) -> shapes.of(def).typeRule = rule);
       rules.certificates().forEach((name, c) -> all.put(unit.id + "#" + name, c));
     }
-    steps.sum();
+    steps.sum(meter);
     return all;
   }
 
@@ -492,6 +503,7 @@ final class SchemaLoader {
       if (n.members == null || def.standard) {
         continue;
       }
+      meter.step(1 + n.members.length);
       for (Member m : n.members) {
         if (m.spread >= 0) {
           // A type with a rule, also through an alias of it.

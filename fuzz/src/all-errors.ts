@@ -26,6 +26,7 @@ import { Rng } from "./generate.ts"
 import { caseRecord, Generator, onlyNamed, type Env, type RecordPayload, type Type } from "./schema-gen.ts"
 import { schemaTexts } from "./schema-runners.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
+import { STEP_BUDGET } from "./step-budget.ts"
 
 const root = new URL("../..", import.meta.url).pathname
 const SCHEMA_DIRS = [
@@ -120,6 +121,10 @@ export function parseOutcome(line: string): Outcome {
     return { kind: "crash", reason: `invalid JSON (${(e as Error).message}): ${line.slice(0, 200)}` }
   }
 }
+
+/** An outcome as it is judged: an issue `step-budget` is a crash. */
+export const judged = (o: Outcome): Outcome =>
+  o.kind === "ok" && o.issues.some((i) => i.code === STEP_BUDGET) ? { kind: "crash", reason: `CRASH: ${STEP_BUDGET}, a mistake in the binding` } : o
 
 function external(name: string, program: string, args: readonly string[]): AllErrorsRunner {
   const runRange = (file: string, cases: readonly AllErrorsCase[]): Outcome[] => {
@@ -721,7 +726,7 @@ export async function run(argv: readonly string[]): Promise<number> {
 
   const runBatch = (tag: string, cases: readonly AllErrorsCase[]): Outcome[][] => {
     const file = join(out, `${tag}.txt`)
-    const byRunner = runners.map((r) => r.run(file, cases))
+    const byRunner = runners.map((r) => r.run(file, cases).map(judged))
     return cases.map((_, i) => byRunner.map((rs) => rs[i]!))
   }
 

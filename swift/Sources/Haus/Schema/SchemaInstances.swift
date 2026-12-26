@@ -10,7 +10,7 @@
 // up among those there are, by the numbers of its parts.
 
 /// How many Secrets may stand directly around one another (spec §14).
-let maxSecrets = 128
+let maxSecrets = 4
 
 /// What a type in an argument is, by the numbers of its parts: two that are
 /// equal are one type.
@@ -39,10 +39,8 @@ struct TypeMaker {
     /// generic one its template, of which only the errors matter); those of
     /// generic types come after.
     let types = SchemaTypes()
-    /// What the schema costs.
-    private(set) var cost = LoadCost()
     /// What the standard modules cost, which doesn't count.
-    private var standardCost = LoadCost()
+    private let standardCost = LoadCost(bytes: 0)
     /// The definition of each instance.
     private(set) var definitionOf: [Int32] = []
     private var made: [Bool] = []
@@ -69,7 +67,7 @@ struct TypeMaker {
         g = graph
         seen = Array(repeating: 0, count: graph.names.list.count)
         for d in g.defs.indices { try pay(Int32(d), at: Int32(d), Int32(g.defs[d].source.pos)) }
-        findArguments()
+        try findArguments()
         for (d, def) in g.defs.enumerated() {
             _ = addInstance(Int32(d), def.source.params.map { types.add(.param($0)) })
         }
@@ -85,23 +83,24 @@ struct TypeMaker {
         }
         for i in types.instances.indices { try lead(i) }
         markJSONNull(maybes, count: types.nodes.count)
-        warn()
+        try warn()
     }
 
     /// Pays the entries of the definition `d`, used in the definition `at`.
     private mutating func pay(_ d: Int32, at: Int32, _ pos: Int32) throws(LoadFailure) {
         let def = g.defs[Int(d)]
-        let paid = def.standard ? standardCost.pay(def.entries) : cost.pay(def.entries)
+        let paid = (def.standard ? standardCost : g.cost).pay(def.entries)
         if !paid { throw g.fail(at, pos, .schemaTooLarge, tooCostly) }
     }
 
     /// Finds the nodes in arguments, and what occurs in the records and
     /// variants among them.
-    private mutating func findArguments() {
+    private mutating func findArguments() throws(LoadFailure) {
         inArgument = Array(repeating: false, count: g.nodes.count)
         // From the whole to its parts, which come before it.
         for n in g.nodes.indices.reversed() {
             let node = g.nodes[n]
+            try g.step(2 * (1 + node.args.count) + node.members.count, node.def)  // here and below
             let passesOn =
                 switch node.kind {
                 case .named: true
@@ -123,6 +122,7 @@ struct TypeMaker {
                 continue
             }
             var occurs: [Int32] = []
+            try g.step(n - Int(first[n]), node.def)
             for k in Int(first[n])..<n {
                 if case .param(let p) = g.nodes[k].kind, lastIn[p] != Int32(n) {
                     lastIn[p] = Int32(n)
@@ -163,6 +163,7 @@ struct TypeMaker {
         let def = g.defs[Int(d)]
         let isTemplate = i < g.defs.count && def.isGeneric
         guard !def.nodes.isEmpty else { return }  // left out: it keeps its reference to itself
+        try g.step(def.nodes.count, d)
         var body = Body(first: def.nodes.lowerBound)
         body.types.reserveCapacity(def.nodes.count)
         for n in def.nodes {
@@ -274,8 +275,10 @@ struct TypeMaker {
     private mutating func record(_ n: Int32, _ d: Int32, _ body: Body) throws(LoadFailure) -> RecordShape {
         shapes += 1
         var fields: [FieldType] = []
-        fields.reserveCapacity(g.shapes[Int(n)].members)
-        for i in g.nodes[Int(n)].members {
+        let made = g.shapes[Int(n)]
+        try g.step(made.members, d)
+        fields.reserveCapacity(made.members)
+        for i in made.own {
             let m = g.members[Int(i)]
             let from = fields.count
             switch m.kind {
@@ -301,8 +304,10 @@ struct TypeMaker {
     private mutating func variant(_ n: Int32, _ d: Int32, _ body: Body) throws(LoadFailure) -> VariantShape {
         shapes += 1
         var cases: [CaseType] = []
-        cases.reserveCapacity(g.shapes[Int(n)].members)
-        for i in g.nodes[Int(n)].members {
+        let made = g.shapes[Int(n)]
+        try g.step(made.members, d)
+        cases.reserveCapacity(made.members)
+        for i in made.own {
             let m = g.members[Int(i)]
             let from = cases.count
             switch m.kind {
@@ -348,6 +353,7 @@ struct TypeMaker {
             guard case .ref(let next) = at.body.kind, next !== at else { break }
             at = next
         }
+        try g.step(1 + way.count, definitionOf[i])
         for inst in way { inst.lead(to: at.last) }
     }
 
@@ -355,7 +361,7 @@ struct TypeMaker {
 
     /// Finds what to point out in the files once their types are made (spec
     /// §14, §16.3): a standard module's files are haus's own.
-    private func warn() {
+    private func warn() throws(LoadFailure) {
         for (u, unit) in g.units.enumerated() where !unit.isStandard {
             for a in unit.file.unknown {
                 g.notices.add(u, a.pos, .unknownAttribute) {
@@ -366,6 +372,7 @@ struct TypeMaker {
         for d in g.defs.indices where !g.defs[d].standard {
             let unit = g.defs[d].unit
             for n in g.defs[d].nodes {
+                try g.step(1 + g.nodes[Int(n)].members.count, Int32(d))
                 for i in g.nodes[Int(n)].members {
                     let m = g.members[Int(i)]
                     if case .spread(let of) = m.kind {
@@ -387,7 +394,7 @@ struct TypeMaker {
                 }
             }
         }
-        for d in uninhabited() where !g.defs[Int(d)].standard {
+        for d in try uninhabited() where !g.defs[Int(d)].standard {
             let def = g.defs[Int(d)]
             g.notices.add(def.unit, def.source.pos, .uninhabitedType) {
                 "no finite value has the type \(g.name(d)): each holds another one of it"
@@ -405,11 +412,14 @@ struct TypeMaker {
     /// A least fixed point: each type waits for as many others as it needs a
     /// value of, and has one when the last of them does. A payload that
     /// spreads copied is looked at once.
-    private func uninhabited() -> [Int32] {
+    private func uninhabited() throws(LoadFailure) -> [Int32] {
         var walk = ValueWalk(types: types.nodes.count, payloads: Int(payloads))
         let looked = types.instances.filter { $0.index >= g.defs.count || !g.defs[$0.index].isGeneric }
         for inst in looked { _ = walk.vertex(of: inst.body) }
-        while let v = walk.pending.popLast() { walk.look(at: v, types.nodes) }
+        while let v = walk.pending.popLast() {
+            walk.look(at: v, types.nodes)
+            try g.step(3 * (1 + walk.leads[Int(v)].count), 0)  // here and in the passes below
+        }
         walk.markSecrets()
         let has = walk.withValue()
         let empty = looked.filter { !has[Int(walk.vertex(of: $0.body))] }

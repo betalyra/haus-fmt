@@ -53,6 +53,7 @@ import { KNOWN_RULES } from "./known.ts"
 import { hasTwoReadings } from "./rule-ref.ts"
 import { RULE_RUNNERS } from "./rule-runners.ts"
 import { runProgram } from "./spawn.ts"
+import { saysStepBudget } from "./step-budget.ts"
 
 const { values: args } = parseArgs({
   options: {
@@ -384,6 +385,10 @@ for (let done = 0, b = 0; done < count && stopped === undefined; done += batch, 
     verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1)
     if (lines === undefined) report({ runner: primary.name, why: `${primary.name} crashed (no output, alone too)`, files: [f] })
     cases += Math.max(0, (lines?.length ?? 1) - 1)
+    runners.forEach((o, i) => {
+      const line = results[i]!.lines.get(k)?.find(saysStepBudget)
+      if (line !== undefined) report({ runner: o.name, why: `step-budget: a mistake in the binding, whatever the others say: ${line}`, files: [f] })
+    })
     runners.forEach((o, i) => {
       if (o === primary || results[i]!.unknown.has(k)) return
       const theirs = linesOf(results[i]!, k)

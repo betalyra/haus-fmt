@@ -68,15 +68,15 @@ class SchemaLoadTest {
     }
   }
 
-  /** At most 128 Secrets directly around one another, also where generic types double them at each name. */
+  /** At most 4 Secrets directly around one another, also where generic types double them at each name. */
   @Test
   void secretsAroundSecrets() {
     String doubled = "type S0 a = Secret a\n" + lines(1, 60, i -> "type S" + i + " a = S" + (i - 1) + " (S" + (i - 1) + " a)");
     loads(doubled, null); // not in a generic definition by itself
-    loads(doubled + "type R = S7 Int", null);
-    loads(doubled + "type R = S7 (Secret Int)", ErrorCode.TYPE_TOO_DEEP);
+    loads(doubled + "type R = S2 Int", null);
+    loads(doubled + "type R = S2 (Secret Int)", ErrorCode.TYPE_TOO_DEEP);
     loads(doubled + "type R = S59 Int", ErrorCode.TYPE_TOO_DEEP);
-    loads(doubled + "type R = S7 (Array (S7 Int))", null); // an element between them starts the count again
+    loads(doubled + "type R = S2 (Array (S2 Int))", null); // an element between them starts the count again
   }
 
   /** The cost is checked before anything is copied (spec §14, "The load cost"). */

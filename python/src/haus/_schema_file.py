@@ -429,7 +429,7 @@ class _Checker:
         self.core_error: ErrorCode | None = None
         """In a batch runner, the code of the first error of core §14, which it doesn't report when loading."""
         self.loader = _Loader(resolver, runner=runner)
-        self.cost = LoadCost(limited=limited)
+        self.cost = LoadCost(0, _Place("").fail, limited=limited)
         """What the schema costs to load: one budget for every file, each once (spec §14)."""
         self.rules: list[tuple[Unit, FileRules]] = []
         """The rules of each file."""
@@ -437,17 +437,18 @@ class _Checker:
     def check(self, text: str, key: str | None, id: str | None) -> SchemaFile:
         root = self.loader.load(text, key, id)
         units = self.loader.loaded
+        self.cost.characters = sum(len(u.text) for u in units)
         types = compile_types([d for u in units for d in u.own.values()], self.cost, runner=self.runner)
         self.core_error = next((d.bad for d in root.own.values() if d.bad is not None), None)
-        shapes = _Shapes(types)
+        shapes = _Shapes(types, self.cost)
         for unit in units:
-            budget = LoadCost(limited=False) if unit.is_standard else self.cost
+            budget = LoadCost(len(unit.text), unit.fail, limited=False) if unit.is_standard else self.cost
             self.rules.append((unit, load_rules(self.definitions(unit, types, shapes), unit.fail, budget)))
         steps: dict[tuple[str, tuple[int, ...]], int] = {}
         for _, rules in self.rules:
             steps.update(rules.own_steps)
         for _, rules in self.rules:
-            rules.add_nested_steps(steps)
+            rules.add_nested_steps(steps, self.cost)
         imported = [u for u in units if u is not root and not u.is_standard]
         (warnings, *others), left_out = (((),), 0) if self.runner else _warnings([root, *imported], types)
         return SchemaFile(
@@ -460,6 +461,7 @@ class _Checker:
             {rule.type: rule for _, rules in self.rules for rule in rules.compiled},
             {u.id or "": w for u, w in zip(imported, others, strict=False) if w},
             left_out,
+            self.cost.again(_Place("").fail),
         )
 
     def definitions(self, unit: Unit, types: CompiledTypes, shapes: _Shapes) -> list[TypeInfo | RuleDef]:
@@ -526,11 +528,11 @@ class _Checker:
 class _Shapes:
     """What rules need to know of the shapes of types."""
 
-    def __init__(self, types: CompiledTypes) -> None:
+    def __init__(self, types: CompiledTypes, cost: LoadCost) -> None:
         from ._decode import Builder
 
         self.definitions = {inst: d for d, inst in types.instances.items()}
-        self.builder = Builder({}, None)
+        self.builder = Builder({}, None, cost.step)
         """The decoders of the shapes, for examples: rules not applied."""
 
     def cases(self, inst: Instance) -> Mapping[str, CaseShape]:

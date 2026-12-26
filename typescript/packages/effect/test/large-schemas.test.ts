@@ -24,6 +24,12 @@ describe("large schemas", () => {
     expect(Effect.runSync(Haus.encode(Root)(value, { style: "compact" }))).toBe(text)
   }, 60_000)
 
+  it("the work of building is metered: a case needs a copy of the fields of the record it names (spec §14)", () => {
+    const cases = (n: number) => `type R = { ${list(n, (i) => `f${i}?: Int, `)} }\ntype Root = < ${list(n, (i) => `C${i} R | `)} X >\n`
+    expect(Object.keys(compileText(cases(300)).schemas)).toEqual(["R", "Root"])
+    expect(() => compileText(cases(2500))).toThrow(expect.objectContaining({ code: "step-budget" }))
+  }, 60_000)
+
   it("the declarations write a large shared type once", () => {
     const { file } = compileText(`type R0 = { x: Int }\n` + list(128, (i) => `type R${i + 1} = { a: { ...R${i} }, b: { ...R${i} } }\n`))
     const declarations = Haus.schemaDeclarations(file)

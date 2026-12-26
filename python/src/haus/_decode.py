@@ -115,10 +115,10 @@ T = TypeVar("T")
 V = TypeVar("V")
 H = TypeVar("H")
 
-STEPS_PER_VALUE: Final = 225
+STEPS_PER_VALUE: Final = 101
 STEPS_PER_CHARACTER: Final = 65
 STEPS_ONCE: Final = 1024
-"""The most steps a decode may take (spec §9.8, §15): for each value of the input (itself, 128 `Secret`s and the 96
+"""The most steps a decode may take (spec §9.8, §15): for each value of the input (itself, 4 `Secret`s and the 96
 operations of a rule), for each character of it (itself and 64 steps of rules), and once."""
 
 
@@ -1404,7 +1404,7 @@ class _Secret(_Around):
         self._layers: tuple[int, _Node] | None = None
 
     def layers(self) -> tuple[int, _Node]:
-        """How many secrets are directly inside each other from this one on (at most 128, spec §14), and the node of
+        """How many secrets are directly inside each other from this one on (at most 4, spec §14), and the node of
         what the innermost holds."""
         if self._layers is None:
             count, node = 1, self.item
@@ -2319,13 +2319,16 @@ class Builder:
     def __init__(
         self,
         codecs: Mapping[str, Codec[Any]],
-        rules: Mapping[str, CompiledRule] | None = None,
+        rules: Mapping[str, CompiledRule] | None,
+        step: Callable[[int], object],
         *,
         _for_rules: bool = False,
     ) -> None:
         self.codecs = codecs
         self.rules: Mapping[str, CompiledRule] = rules or {}
         """The rules of the schema's types (rules.md), by type id."""
+        self.step = step
+        """Counts the work (spec §14, "A meter for loading")."""
         self._for_rules = _for_rules
         self._plain: Builder | None = None
         self.named: dict[_Instance, _Node] = {}
@@ -2356,7 +2359,9 @@ class Builder:
                 todo.append(node)
             # Between two names there can be nodes that neither table has: a rule in a codec.
             while True:
+                self.step(1)
                 for part in node.parts():
+                    self.step(1)
                     # The arguments of a case, which its copies share, are gone through for the first that has them.
                     if isinstance(part, tuple) and id(part) not in around:
                         for x in part:
@@ -2409,7 +2414,7 @@ class Builder:
         if not self.codecs and self._for_rules:
             return self
         if self._plain is None:
-            self._plain = Builder({}, self.rules, _for_rules=True)
+            self._plain = Builder({}, self.rules, self.step, _for_rules=True)
         return self._plain
 
     def ruled(self, node: _Node, inst: _Instance) -> _Node:
@@ -2456,15 +2461,18 @@ class Builder:
         return node
 
     def fill(self, t: Type, node: _Node) -> None:
+        self.step(1)
         match t:
             case ArrayType(item) | MapType(item) | MaybeType(item) | SecretType(item):
                 assert isinstance(node, _Around)
                 node.item = self.node(item)
             case RecordType(fields):
                 assert isinstance(node, _Record)
+                self.step(len(fields))
                 node.fill(tuple(map(self.field, fields)))
             case VariantType(cases):
                 assert isinstance(node, _Variant)
+                self.step(len(cases))
                 node.fill({c.tag: self.payload(c.payload) for c in cases})
             case _:
                 pass
@@ -2485,6 +2493,7 @@ class Builder:
                 if p.record is not None:  # a record case by name: the named type's node, with its codecs (spec §15)
                     return _RecordCase(self.node(items[0]))
                 if (known := self.arguments.get(id(p))) is None:
+                    self.step(len(items))
                     known = self.arguments[id(p)] = tuple(map(self.node, items))
                 return known
 

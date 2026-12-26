@@ -460,15 +460,15 @@ theorem decode_meets : ∀ v, DecodeMeets T R v := by
       rw [decode]
       dsimp only
       refine (Meets.meet 1 0).andThen (v2 := (measure v).1 - 1) (c2 := (measure v).2) (fun _ => (Meets.spend _).then0 fun _ => ?_) (by omega) (by omega)
-      have hr : Meets (do let x ← shape T R (T.secrets 129 p).2 v; ruleAt T R (T.secrets 129 p).2 x; return x : DM Typed) ((measure v).1 - 1) (measure v).2 :=
+      have hr : Meets (do let x ← shape T R (T.secrets (maxSecrets + 1) p).2 v; ruleAt T R (T.secrets (maxSecrets + 1) p).2 x; return x : DM Typed) ((measure v).1 - 1) (measure v).2 :=
         (shape_meets (fun x hx => ih x (by omega)) _).andThen (fun x => (ruleAt_meets _ x).then0 fun _ => .pure _) (Nat.le_refl _) (Nat.le_refl _)
-      by_cases h0 : ((T.secrets 129 p).1 == 0) = true
+      by_cases h0 : ((T.secrets (maxSecrets + 1) p).1 == 0) = true
       · simp only [h0, ↓reduceIte]; exact hr
       · simp only [h0, Bool.false_eq_true, ↓reduceIte]
         intro m
         have := hr m
         dsimp only
-        cases hx : (do let x ← shape T R (T.secrets 129 p).2 v; ruleAt T R (T.secrets 129 p).2 x; return x : DM Typed) m with
+        cases hx : (do let x ← shape T R (T.secrets (maxSecrets + 1) p).2 v; ruleAt T R (T.secrets (maxSecrets + 1) p).2 x; return x : DM Typed) m with
         | ok x m' => rw [hx] at this; exact this
         | error e m' =>
           rw [hx] at this

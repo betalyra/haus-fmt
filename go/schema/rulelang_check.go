@@ -41,12 +41,13 @@ type ruleEnv interface {
 
 // ruleChecker checks and compiles the rules of one file.
 type ruleChecker struct {
-	u     int // the file's unit, for errors
-	f     *file
-	env   ruleEnv
-	cost  *loadCost
-	names map[string]bool // the character sets, patterns and functions defined so far
-	types map[string]bool // and the types
+	u        int // the file's unit, for errors
+	f        *file
+	env      ruleEnv
+	budget   *loadBudget
+	standard bool            // the file is a standard module, whose cost doesn't count
+	names    map[string]bool // the character sets, patterns and functions defined so far
+	types    map[string]bool // and the types
 
 	charSets map[string]charSet
 	singles  map[rng]charSet
@@ -70,8 +71,8 @@ type ruleChecker struct {
 	valueList []int32
 }
 
-func newRuleChecker(u int, f *file, env ruleEnv, cost *loadCost) *ruleChecker {
-	return &ruleChecker{u: u, f: f, env: env, cost: cost, names: map[string]bool{}, types: map[string]bool{},
+func newRuleChecker(u int, f *file, env ruleEnv, budget *loadBudget, standard bool) *ruleChecker {
+	return &ruleChecker{u: u, f: f, env: env, budget: budget, standard: standard, names: map[string]bool{}, types: map[string]bool{},
 		charSets: map[string]charSet{}, singles: map[rng]charSet{}, pats: map[string]*patInfo{}, fns: map[string]int32{},
 		setOf: map[string]int32{}, lookups: map[lookupKey]*lookupSet{}, rules: map[int]*typeRule{}}
 }
@@ -89,8 +90,23 @@ func (c *ruleChecker) tooLarge(pos int, format string, args ...any) *fail {
 	return failIn(c.u, pos, haus.CodeRuleTooLarge, format, args...)
 }
 
-func (c *ruleChecker) tooCostly(pos int) *fail {
+// pay pays entries and pairs for what is at pos, before it is made.
+func (c *ruleChecker) pay(pos int, entries, pairs int64) *fail {
+	if c.budget.pay(c.standard, entries, pairs) {
+		return nil
+	}
 	return failIn(c.u, pos, haus.CodeSchemaTooLarge, "%s", tooCostly)
+}
+
+// entries is how many entries the file's budget paid so far.
+func (c *ruleChecker) entries() int64 { return c.budget.of(c.standard).entries }
+
+// step counts n steps of loading what is at pos.
+func (c *ruleChecker) step(pos, n int) *fail {
+	if c.budget.step(n) {
+		return nil
+	}
+	return c.budget.exceeded(c.u, pos)
 }
 
 func (c *ruleChecker) later(pos int, format string, args ...any) {
@@ -183,8 +199,11 @@ func (c *ruleChecker) charsDef(d *charsDef) *fail {
 			}
 			item = charSet{{r, r}}
 		}
-		if !c.cost.pay(int64(len(item)), 0) {
-			return c.tooCostly(d.pos)
+		if f := c.pay(d.pos, int64(len(item)), 0); f != nil {
+			return f
+		}
+		if f := c.step(d.pos, 1+len(item)); f != nil {
+			return f
 		}
 		ranges = append(ranges, item...)
 	}
@@ -349,8 +368,8 @@ func (c *ruleChecker) ranges(caps []*capInfo) *fail {
 		}
 		var ends [2]int64
 		for i, e := range cp.ends {
-			if !c.cost.pay(e.size, 0) {
-				return c.tooCostly(cp.pos)
+			if f := c.pay(cp.pos, e.size, 0); f != nil {
+				return f
 			}
 			b := c.newBuilder()
 			v, f := b.compile(e, nil)
@@ -412,12 +431,12 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 			return f
 		}
 	}
-	if !c.cost.pay(sum.nodes, sum.pairs()) {
-		return c.tooCostly(d.pos)
+	if f := c.pay(d.pos, sum.nodes, sum.pairs()); f != nil {
+		return f
 	}
-	before := c.cost.entries
-	if !c.cost.pay(sum.entries, 0) {
-		return c.tooCostly(d.pos)
+	before := c.entries()
+	if f := c.pay(d.pos, sum.entries, 0); f != nil {
+		return f
 	}
 	if f := c.ranges(x.list); f != nil {
 		return f
@@ -428,15 +447,15 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 		vars[i] = b.add(captureValue(cp, 0))
 	}
 	for i := range np.conds {
-		if !c.cost.pay(np.conds[i].expr.size, 0) {
-			return c.tooCostly(d.pos)
+		if f := c.pay(d.pos, np.conds[i].expr.size, 0); f != nil {
+			return f
 		}
 		if _, f := b.compile(np.conds[i].expr, vars); f != nil {
 			return f
 		}
 	}
 	use := patternUse{of: d.name, nodes: sum.nodes, positions: sum.positions, runs: sum.runs}
-	sum.entries = c.cost.entries - before
+	sum.entries = c.entries() - before
 	sum.bound = boundOf(d.body, sum.bound, lenBounds(d.conds))
 	if len(d.conds) > 0 {
 		sum.tagged = true
@@ -450,6 +469,9 @@ func (c *ruleChecker) patDef(d *patDef) *fail {
 	// 5. Ambiguity.
 	np.expansion = &expansion{}
 	np.expansion.root = c.expand(np.expansion, d.body)
+	if f := c.budget.exceeded(c.u, d.body.pos); f != nil {
+		return f
+	}
 	_, width, f := c.automaton(np.expansion, d.body.pos)
 	if f != nil {
 		return f
@@ -472,8 +494,12 @@ func captureValue(cp *capInfo, owner int32) value {
 // has two readings.
 func (c *ruleChecker) automaton(x *expansion, pos int) (*automaton, int64, *fail) {
 	if !x.ambiguous {
-		a := x.build()
-		if width, ambiguous := a.width(x.sets); !ambiguous {
+		a := x.build(c.budget)
+		width, ambiguous := a.width(x.sets, c.budget)
+		if f := c.budget.exceeded(c.u, pos); f != nil {
+			return nil, 0, f
+		}
+		if !ambiguous {
 			return a, width, nil
 		}
 	}
@@ -578,12 +604,23 @@ func (c *ruleChecker) typeDef(d int) *fail {
 		}
 	}
 	// 6. Examples: they are not run.
+	if f := c.step(r.pos, len(r.examples)); f != nil {
+		return f
+	}
 	for _, ex := range r.examples {
 		if err := c.env.fitsShape(d, ex.value); err != nil {
 			return c.invalid(ex.pos, "the example is no value of the type: %s", messageOf(err))
 		}
 	}
+	for _, cl := range clauses { // whose values are gone through to give them their slots
+		if f := c.step(cl.src.pos, len(cl.b.values)+len(cl.conds)+len(cl.names)); f != nil {
+			return f
+		}
+	}
 	c.rules[d] = c.compileRule(clauses)
+	if f := c.budget.exceeded(c.u, r.pos); f != nil {
+		return f
+	}
 	c.certs = append(c.certs, certify(d, clauses))
 	return nil
 }
@@ -616,6 +653,9 @@ func (c *ruleChecker) place(d int, clauses []*clauseCheck) *fail {
 	vt := c.env.ruleVariant(d)
 	if vt == nil {
 		return c.invalid(r.pos, "the type's shape doesn't resolve")
+	}
+	if f := c.step(r.pos, len(t.cases)+len(clauses)); f != nil {
+		return f
 	}
 	written := make(map[string]bool, len(t.cases)) // false once it has a clause
 	for _, cs := range t.cases {
@@ -794,8 +834,8 @@ func (c *ruleChecker) clauseSize(cl *clauseCheck) *fail {
 			return f
 		}
 		if x.pat == nil {
-			if !c.cost.pay(x.expr.size, 0) {
-				return c.tooCostly(x.pos)
+			if f := c.pay(x.pos, x.expr.size, 0); f != nil {
+				return f
 			}
 			from := int32(len(b.values))
 			v, f := b.compile(x.expr, cl.vars)
@@ -843,8 +883,12 @@ func (c *ruleChecker) clauseSize(cl *clauseCheck) *fail {
 // of the named patterns it uses, each use with operands of its own.
 func (c *ruleChecker) compileIs(cl *clauseCheck, x *condition) (condParts, *fail) {
 	b := cl.b
-	if !c.cost.pay(sadd(x.sum.nodes, x.sum.entries), x.sum.pairs()) || !cl.src.tag && !c.cost.pay(1, 0) {
-		return condParts{}, c.tooCostly(x.pat.pos)
+	nodes := sadd(x.sum.nodes, x.sum.entries)
+	if !cl.src.tag {
+		nodes = sadd(nodes, 1) // the is itself
+	}
+	if f := c.pay(x.pat.pos, nodes, x.sum.pairs()); f != nil {
+		return condParts{}, f
 	}
 	if f := c.ranges(x.caps.list); f != nil {
 		return condParts{}, f
@@ -852,6 +896,9 @@ func (c *ruleChecker) compileIs(cl *clauseCheck, x *condition) (condParts, *fail
 	b.values[cl.vars[x.subject]].used = true
 	e := &expansion{}
 	e.root = c.expand(e, x.pat)
+	if f := c.step(x.pat.pos, 1+len(e.tags)); f != nil {
+		return condParts{}, f
+	}
 	p := condParts{expansion: e, tags: make([]int32, len(e.tags)), uses: make([][]condParts, len(e.tags))}
 	envs := make([][]int32, len(e.tags))
 	own := make([]int32, len(x.caps.list))
@@ -1065,8 +1112,8 @@ func (c *ruleChecker) compileClause(cl *clauseCheck) *crule {
 				is.texts = append(is.texts, captureSlot{tag: int32(t), slot: v.slot, present: v.present, reads: v.used})
 			}
 		}
-		p.auto.cross(p.expansion, wanted)
-		p.auto.makeDFA(sadd(smul(entryCost, x.sum.nodes), x.sum.pairs()))
+		p.auto.cross(p.expansion, wanted, c.budget)
+		p.auto.makeDFA(sadd(smul(entryCost, x.sum.nodes), x.sum.pairs()), c.budget)
 		r.conds = append(r.conds, ccond{is: is, other: x.other})
 	}
 	return r

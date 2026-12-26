@@ -132,7 +132,7 @@ let names ctx ?(variable = fun _ -> None) ?(parameter = fun _ -> None) () =
 (* The scope and kinds of a condition, or of an end of a range (§8.2). *)
 let expression ctx ?variable ~want (e : expr) =
   let f = flatten (names ctx ?variable ()) e in
-  if kind_of f <> want then invalid e.epos (if want = Condition then "a condition is of kind condition" else "a capture's range is of integers");
+  if kind_of ctx.cost f <> want then invalid e.epos (if want = Condition then "a condition is of kind condition" else "a capture's range is of integers");
   f
 
 let check_text p = function
@@ -150,6 +150,7 @@ let nothing_found taken = { list = []; count = 0; too_long = None; taken }
 (* Checks the scope and kinds of a pattern and sums it up. It recurses as deep
    as the pattern nests as written, at most 128 levels (§7.6). *)
 let rec summarize ctx found ~repeated ~optional (x : pat) : sum =
+  Load_cost.step ctx.cost 1;
   let go = summarize ctx found ~repeated in
   match x.p with
   | PStr s ->
@@ -177,10 +178,10 @@ let rec summarize ctx found ~repeated ~optional (x : pat) : sum =
   | PCount (_, n, Some m) when m < n -> invalid x.ppos "a reversed count"
   | PCount (y, n, m) -> (
       let s = summarize ctx found ~repeated:true ~optional y in
-      let copies = match m with Some m -> m | None -> n +! 1 in
+      let copies = match m with Some m -> max 1 m (* p*0 counts like p*1 *) | None -> n +! 1 in
       let s' = { s with positions = copies *! s.positions; runs = copies *! s.runs; empty = s.empty || n = 0 } in
       match m with
-      | Some m -> { s' with nodes = 1 +! (m *! s.nodes) +! (m - n); longest = times m s.longest; bound = times m s.bound }
+      | Some m -> { s' with nodes = 1 +! (copies *! s.nodes) +! (m - n); longest = times m s.longest; bound = times m s.bound }
       | None -> starred { s' with nodes = 2 +! (copies *! s.nodes) })
   | PCap (name, y, range) ->
       if repeated then invalid x.ppos "a capture inside a repetition";
@@ -244,10 +245,13 @@ let bound_of (p : pat) sum bounds = match p.p with PCap (n, _, _) -> least sum.b
 
 (* The expansion of a pattern (§5.5), paid for before. *)
 let rec expand ctx captures (x : pat) : tag Auto.expansion =
+  Load_cost.step ctx.cost 1;
   let go = expand ctx captures in
   let all f start l = List.fold_left (fun a y -> f a (go y)) start l in
   match x.p with
-  | PStr s -> List.fold_left (fun a c -> Auto.seq a (Auto.position (Cset.single c))) Auto.nothing (List.of_seq (code_points_seq s))
+  | PStr s ->
+      Load_cost.step ctx.cost (String.length s);
+      List.fold_left (fun a c -> Auto.seq a (Auto.position (Cset.single c))) Auto.nothing (List.of_seq (code_points_seq s))
   | PRange (a, b) -> Auto.position (range_set x.ppos a b)
   | PRef n -> (
       match (set_of ctx n, Tbl.find_opt ctx.defs n) with
@@ -260,7 +264,11 @@ let rec expand ctx captures (x : pat) : tag Auto.expansion =
   | PParen y -> go y
   | POpt y -> Auto.opt (go y)
   | PStar y -> Auto.star (go y)
-  | PCount (y, n, m) -> if m = Some 0 then Auto.nothing else Auto.count (go y) n m
+  | PCount (_, _, Some 0) -> Auto.nothing
+  | PCount (y, n, m) ->
+      let one = go y in
+      if one.positions > 0 then Load_cost.step ctx.cost (Option.value m ~default:n);
+      Auto.count one n m
   | PCap (n, y, _) -> Auto.capture (Capture (Tbl.find_opt captures n |> Option.get)) (go y)
 
 and code_points_seq s =
@@ -302,9 +310,10 @@ let capture_kind c = if c.integer = None then Text else Integer
 let capture_value b ~owner c = captured b ~owner ~interval:c.range (capture_kind c)
 
 (* The automaton of a pattern and its width; no text has two readings. *)
-let automaton pos layout =
-  let auto = Auto.build layout in
-  match Auto.width_of auto with
+let automaton ctx pos layout =
+  let step = Load_cost.step ctx.cost in
+  let auto = Auto.build ~step layout in
+  match Auto.width_of ~step auto with
   | Some width -> (auto, width)
   | None -> invalid pos "an ambiguous pattern: some text has two readings (rules.md §5.5)"
 
@@ -331,7 +340,10 @@ let load_chars ctx (d : charsdef) =
         set)
       d.items
   in
-  define ctx d.cdpos d.cname (Set (Cset.of_ranges (List.concat_map Fun.id sets)))
+  let runs = List.concat_map Fun.id sets in
+  let n = List.length runs in
+  Load_cost.step ctx.cost (n * lookup_operations n);  (* they are sorted *)
+  define ctx d.cdpos d.cname (Set (Cset.of_ranges runs))
 
 let load_fn ctx (d : fndef) =
   check_new ctx d.fpos d.fname;
@@ -396,7 +408,7 @@ let load_pattern ctx (d : patdef) =
   check_later ctx;
   (* 5. ambiguity *)
   let expansion = expansion ctx captures d.pbody in
-  let _, width = automaton d.pbody.ppos (Auto.lay_out expansion) in
+  let _, width = automaton ctx d.pbody.ppos (Auto.lay_out ~step:(Load_cost.step ctx.cost) expansion) in
   ctx.uses <- (d.pname, { counted = sum; width }) :: ctx.uses;
   let sum =
     {
@@ -589,7 +601,7 @@ let size_clause ctx x =
         Load_cost.pay ctx.cost pat.ppos (sum.nodes +! sum.entries +! own_node) ~pairs:(pairs sum);
         work_out_ranges ctx captures;
         (variable subject).used <- true;
-        let layout = Auto.lay_out (expansion ctx captures pat) in
+        let layout = Auto.lay_out ~step:(Load_cost.step ctx.cost) (expansion ctx captures pat) in
         (* the captures as operands: the clause's own, and those of each use *)
         let of_use = Tbl.create 4 in
         let values =
@@ -625,6 +637,7 @@ let size_clause ctx x =
       (function Compiled_expr c -> [ c.result ] | Compiled_is i -> List.concat_map (List.map (fun c -> c.result)) (Array.to_list i.conditions))
       parts
   in
+  Load_cost.step ctx.cost (4 * b.count);  (* here, for the steps, and for the slots *)
   need b results;
   let operations = !operations +! count_operations b in
   if operations > limit then too_many ();
@@ -851,7 +864,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
              (fun part compiled ->
                match (part, compiled) with
                | Is_part { pat; sum; subject; _ }, Compiled_is { layout; _ } ->
-                   let auto, width = automaton pat.ppos layout in
+                   let auto, width = automaton ctx pat.ppos layout in
                    if x.tag_of_case = None && not (Auto.only_tags auto) then
                      invalid pat.ppos "a tag clause's pattern accepts more than tags, [A-Z][A-Za-z0-9_]*";
                    [ (auto, { counted = sum; width }, subject) ]
@@ -873,6 +886,7 @@ let load_type ctx (a : Schema_ast.def) (d : Types.def) (r : rule) : tag E.rule *
   (* 6. examples *)
   List.iter
     (fun (x : example) ->
+      Load_cost.step ctx.cost 1;  (* decoding it has a meter of its own *)
       if Result.is_error (Decode.decode_value ~rules:false d x.value) then
         invalid x.xpos "an example that is not a value of the type's shape")
     r.examples;
@@ -931,11 +945,14 @@ let load ~cost ?(place = fun _ -> ()) (types : (Schema_ast.def * Types.def) list
           costs := cost :: !costs)
         a.rule
     in
-    let load_top = function Chars (c, _) -> load_chars ctx c | Fn (f, _) -> load_fn ctx f | Rule_ast.Pattern (p, _) -> load_pattern ctx p in
-    List.map (fun ((a : Schema_ast.def), d) -> (a.seq, fun () -> load_def (a, d))) types
-    @ List.map (function (Fn (_, i) | Rule_ast.Pattern (_, i) | Chars (_, i)) as t -> (i, fun () -> load_top t)) tops
-    |> List.sort (fun (a, _) (b, _) -> Int.compare a b)
-    |> List.iter (fun (_, go) -> go ());
+    let load_top = function
+      | Chars (c, i) -> (i, c.cdpos, fun () -> load_chars ctx c)
+      | Fn (f, i) -> (i, f.fpos, fun () -> load_fn ctx f)
+      | Rule_ast.Pattern (p, i) -> (i, p.pdpos, fun () -> load_pattern ctx p)
+    in
+    List.map (fun ((a : Schema_ast.def), d) -> (a.seq, a.typos, fun () -> load_def (a, d))) types @ List.map load_top tops
+    |> List.sort (fun (a, _, _) (b, _, _) -> Int.compare a b)
+    |> List.iter (fun (_, pos, go) -> Load_cost.placed cost pos go);
     List.iter (fun ((f : fn), p) -> if not f.called then invalid p ("the function " ^ f.fname ^ " is never called")) (List.rev ctx.functions);
     { types = List.rev !costs; patterns = List.rev ctx.uses; compiled = List.rev !compiled }
   end
@@ -955,7 +972,7 @@ let places (c : clause_cost) =
 (* Adds to the steps of each argument those of the clauses of the types
    inside that read it too; raises [too_large] at the clause that brings a
    sum above the limit. [files] are the files' types with rules, in order. *)
-let sum_steps (files : (type_cost list * ((unit -> unit) -> unit)) list) =
+let sum_steps cost (files : (type_cost list * ((unit -> unit) -> unit)) list) =
   let clauses = Tbl.create 16 in
   List.iter
     (fun (types, _) ->
@@ -972,6 +989,7 @@ let sum_steps (files : (type_cost list * ((unit -> unit) -> unit)) list) =
     let readers = Array.make (Array.length c.nests + 1) [] in
     Array.iteri
       (fun i (n : nest) ->
+        Load_cost.step cost (1 + List.length readers.(n.inside));
         let further =
           List.filter_map
             (fun (at, inner) -> match Tbl.find_opt (Lazy.force at) (inner, n.at) with Some (Binder j) -> Some (at, j) | _ -> None)
@@ -987,6 +1005,7 @@ let sum_steps (files : (type_cost list * ((unit -> unit) -> unit)) list) =
     Array.map
       (fun (n : bound) ->
         (* an argument that this clause doesn't read is the other clauses' *)
+        Load_cost.step cost (1 + List.length readers.(n.inside));
         if n.steps = 0 then 0
         else
           List.fold_left
@@ -1000,7 +1019,14 @@ let sum_steps (files : (type_cost list * ((unit -> unit) -> unit)) list) =
         (fun t ->
           List.map
             (fun c ->
-              let sums = if Array.length c.nests = 0 then Array.map (fun (n : bound) -> n.steps) c.names else add c in
+              let sums =
+                if Array.length c.nests = 0 then Array.map (fun (n : bound) -> n.steps) c.names
+                else begin
+                  let sums = ref [||] in
+                  in_file (fun () -> Load_cost.placed cost c.cpos (fun () -> sums := add c));
+                  !sums
+                end
+              in
               Array.iter
                 (fun sum ->
                   if sum > max_steps then

@@ -248,7 +248,7 @@ def nodeFacts (env : Env) (facts : Array PFacts) : PNode → PFacts
     { f with nodes := sat (f.nodes + 1) }
   | .alt as =>
     let f : PFacts := match as.toList with
-      | [] => default
+      | [] => PFacts.unit
       | a :: as => as.foldl (fun (f : PFacts) a => f.alt facts[a]!) facts[a]!
     { f with nodes := sat (f.nodes + 1) }
   | .cap _ a r =>
@@ -352,7 +352,7 @@ def sizePat (env : Env) (f : PFacts) (caps : Array Cap) (off : Nat) : RM (Array 
   if caps.any (·.long) then tooLarge env.unit off s!"an integer capture of more than {maxDigits} digits"
   charge (f.nodes + f.condEntries) env.unit off
   chargePairs f.pairs env.unit off
-  -- Its core is made of the nodes charged here, when the whole needs them.
+  -- Its core is made of the nodes charged here: every node written is one of them, also in a `p*0` (`coreSize_le`).
   tick f.nodes
   let mut out : Array (Option (Int × Int)) := Array.mkEmpty caps.size
   let mut unfit : Option String := none
@@ -434,81 +434,6 @@ where
       let c := nodeCore env cores next n
       let (next, checks, caps) ← buildNode env ranges next checks caps n
       go ns (cores.push c) next checks caps
-
-/-! ### Only what the whole needs
-
-A `p*0` is the empty text, and counts as one node whatever `p` is (rules.md
-§7.3), so nothing pays for `p`: `("a"*0..99999999999)*0` costs next to nothing.
-The compiled code makes the core of a node only when the whole needs it, and a
-`p*0` needs none; `buildPat_eq_later`: the same core, checks and tags. The nodes
-that are made are those that were charged, whose steps `sizePat` counts. -/
-
-/-- `nodeCore`, made when it is needed. -/
-def nodeLater (env : Env) (cores : Array (Thunk Core)) (t : Nat) : PNode → Thunk Core
-  | .lit s => Thunk.mk fun _ => litC s
-  | .range a b => Thunk.mk fun _ => .sym 0 [(runOf a b).getD (0, 0)]
-  | .name n => Thunk.mk fun _ => nodeCore env #[] t (.name n)
-  | .group a => cores[a]!
-  | .opt a => let c := cores[a]!; Thunk.mk fun _ => optC c.get
-  | .star a => let c := cores[a]!; Thunk.mk fun _ => starC c.get
-  | .count a lo hi =>
-    if lo == 0 && hi == some 0 then Thunk.pure .eps
-    else let c := cores[a]!; Thunk.mk fun _ => countC c.get lo hi
-  | .seq as => let cs := as.map fun a => cores[a]!; Thunk.mk fun _ => seqsC (cs.map Thunk.get)
-  | .alt as => let cs := as.map fun a => cores[a]!; Thunk.mk fun _ => altsC (cs.map Thunk.get)
-  | .cap _ a _ => let c := cores[a]!; Thunk.mk fun _ => .tag t c.get
-
-def buildLaterGo (env : Env) (ranges : Array (Option (Int × Int))) : List PNode → Array (Thunk Core) → Nat → Array PCheck → Array Nat → RM Built
-  | [], cores, next, checks, caps => return { core := cores.back!.get, checks, caps, tags := next }
-  | n :: ns, cores, next, checks, caps => do
-    tick
-    let c := nodeLater env cores next n
-    let (next, checks, caps) ← buildNode env ranges next checks caps n
-    buildLaterGo env ranges ns (cores.push c) next checks caps
-
-def buildPatLater (env : Env) (p : Pat) (ranges : Array (Option (Int × Int))) (first : Nat := 0) : RM Built :=
-  buildLaterGo env ranges p.toList (Array.mkEmpty p.size) first #[] #[]
-
-theorem get_later (cores : Array (Thunk Core)) (a : Nat) : (cores[a]!).get = (cores.map Thunk.get)[a]! := by
-  by_cases h : a < cores.size
-  · rw [getElem!_pos cores a h, getElem!_pos (cores.map Thunk.get) a (by simpa using h)]; simp
-  · rw [getElem!_neg cores a h, getElem!_neg (cores.map Thunk.get) a (by simpa using h)]; rfl
-
-theorem countC_zero (c : Core) : countC c 0 (some 0) = .eps := by cases c <;> rfl
-
-theorem nodeLater_get (env : Env) (cores : Array (Thunk Core)) (t : Nat) (n : PNode) : (nodeLater env cores t n).get = nodeCore env (cores.map Thunk.get) t n := by
-  cases n with
-  | lit | range | name => rfl
-  | group a => exact get_later cores a
-  | opt a => exact congrArg optC (get_later cores a)
-  | star a => exact congrArg starC (get_later cores a)
-  | cap x a r => exact congrArg (Core.tag t) (get_later cores a)
-  | count a lo hi =>
-    simp only [nodeLater, nodeCore]
-    split
-    · next h =>
-      simp only [Bool.and_eq_true, beq_iff_eq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact (countC_zero _).symm
-    · exact congrArg (countC · lo hi) (get_later cores a)
-  | seq as =>
-    show seqsC ((as.map fun a => cores[a]!).map Thunk.get) = _
-    rw [Array.map_map]; exact congrArg seqsC (Array.map_congr_left fun a _ => get_later cores a)
-  | alt as =>
-    show altsC ((as.map fun a => cores[a]!).map Thunk.get) = _
-    rw [Array.map_map]; exact congrArg altsC (Array.map_congr_left fun a _ => get_later cores a)
-
-theorem buildLaterGo_eq (env : Env) (ranges : Array (Option (Int × Int))) : ∀ (ns : List PNode) (cores : Array (Thunk Core)) (next : Nat) (checks : Array PCheck) (caps : Array Nat),
-    buildLaterGo env ranges ns cores next checks caps = buildPat.go env ranges ns (cores.map Thunk.get) next checks caps
-  | [], cores, next, checks, caps => by
-    simp only [buildLaterGo, buildPat.go, Array.back!, get_later, Array.size_map]
-  | n :: ns, cores, next, checks, caps => by
-    simp only [buildLaterGo, buildPat.go, buildLaterGo_eq env ranges ns, Array.map_push, nodeLater_get]
-
-@[csimp] theorem buildPat_eq_later : @buildPat = @buildPatLater := by
-  funext env p ranges first
-  simp only [buildPat, buildPatLater, buildLaterGo_eq]
-  simp
 
 /-- The tags of a pattern, in order, before `acc`. -/
 def tagList : Core → List Nat → List Nat

@@ -50,9 +50,11 @@ final class SchemaGraph {
     int secrets;
     int secretsParam = -1;
     // A record or variant: how many members it has after its spreads, and the first of its fields
-    // that schema-based JSON has another use for (spec §16.3).
+    // that schema-based JSON has another use for (spec §16.3); and how many of those written bring
+    // one or more, which stand first, before the spreads of types without members.
     long size;
     String reserved;
+    int filled;
 
     Node(Kind kind, int def, int pos) {
       this.kind = kind;
@@ -141,11 +143,13 @@ final class SchemaGraph {
 
   private final List<? extends Unit> units;
   private final SchemaWarnings warnings;
+  private final LoadMeter meter;
 
   /** Declares the types of the files: their definitions are numbered file by file, in source order. */
-  SchemaGraph(List<? extends Unit> units, SchemaWarnings warnings) {
+  SchemaGraph(List<? extends Unit> units, SchemaWarnings warnings, LoadMeter meter) {
     this.units = units;
     this.warnings = warnings;
+    this.meter = meter;
     for (int u = 0; u < units.size(); u++) {
       Unit unit = units.get(u);
       for (TypeDef t : unit.types()) {
@@ -159,6 +163,8 @@ final class SchemaGraph {
   void build() {
     for (int d = 0; d < defs.size(); d++) {
       new Reader(d).read();
+      at(d);
+      meter.step(1 + defs.get(d).type.params.size() + defs.get(d).end - defs.get(d).start);
     }
     follow(true);
     follow(false);
@@ -167,6 +173,11 @@ final class SchemaGraph {
     for (int d : order) {
       size(d);
     }
+  }
+
+  /** Steps are counted for the definition {@code def} from here on. */
+  void at(int def) {
+    meter.at(defs.get(def).unit, defs.get(def).type.pos);
   }
 
   Fail fail(int def, int pos, ErrorCode code, String reason) {
@@ -389,6 +400,7 @@ final class SchemaGraph {
       stack[0] = start;
       state[start] = 1;
       while (top >= 0) {
+        meter.step(1);
         int needs = follow(nodes.get(stack[top]), secrets, state);
         if (needs < 0) {
           state[stack[top--]] = 2;
@@ -439,7 +451,7 @@ final class SchemaGraph {
   }
 
   /** The most {@code Secret}s that may stand directly around one another (spec §14). */
-  static final int MAX_SECRETS = 128;
+  static final int MAX_SECRETS = 4;
 
   /** The sum of two counts of Secrets, saturating above {@link #MAX_SECRETS}: generic types can double it at each name. */
   static int secrets(int a, int b) {
@@ -484,8 +496,10 @@ final class SchemaGraph {
     List<Expanding> expanding = new ArrayList<>();
     for (int d = 0; d < first.length; d++) {
       Def def = defs.get(d);
+      at(d);
       for (int i = def.start; def.generic() && i < def.end; i++) {
         Node n = nodes.get(i);
+        meter.step(1 + n.parts.length);
         if (n.kind == Kind.PARAM) {
           flow[i] = first[d] + n.to;
           continue;
@@ -504,6 +518,7 @@ final class SchemaGraph {
         int[] into = {-1, -1};
         int owns = d;
         inside(n, k -> {
+          meter.step(1);
           int from = flow[k];
           if (from < 0 || from == into[0] && into[1] < 0) {
             return;
@@ -523,7 +538,7 @@ final class SchemaGraph {
         flow[i] = into[1] >= 0 ? into[1] : into[0];
       }
     }
-    int[] component = components(edges);
+    int[] component = components(edges, meter);
     Expanding worst = null;
     for (Expanding e : expanding) {
       // The first as they are written: the outermost reference of a definition first.
@@ -618,7 +633,7 @@ final class SchemaGraph {
       }
       edges.add(needs);
     }
-    int[] component = components(edges);
+    int[] component = components(edges, meter);
     int[] order = new int[defs.size()];
     Arrays.fill(order, -1);
     int cycle = Integer.MAX_VALUE;
@@ -642,18 +657,26 @@ final class SchemaGraph {
   /** Counts the members of each record and variant of a definition after its spreads, and its entries. */
   private void size(int d) {
     Def def = defs.get(d);
+    at(d);
     def.size = def.end - def.start;
     for (int i = def.start; i < def.end; i++) {
       Node n = nodes.get(i);
       if (n.members == null) {
         continue;
       }
-      for (Member m : n.members) {
+      meter.step(1 + n.members.length);
+      // Those that bring a member or more, and after them the spreads that bring none.
+      int filled = 0;
+      for (int k = 0; k < n.members.length; k++) {
+        Member m = n.members[k];
         String reserved = "_tag".equals(m.text) || "_args".equals(m.text) ? m.text : null;
         if (m.spread >= 0) {
           Node from = nodes.get(nodes.get(defs.get(m.spread).root).end);
           if (from.kind != n.kind || from.members == null || defs.get(from.def).standard) {
             throw notSpread(d, m.pos, shown(m.spread), n.kind);
+          }
+          if (from.size == 0) {
+            continue;
           }
           n.size = LoadCost.plus(n.size, from.size);
           reserved = from.reserved;
@@ -661,7 +684,10 @@ final class SchemaGraph {
           n.size++;
         }
         n.reserved = n.reserved == null ? reserved : n.reserved;
+        n.members[k] = n.members[filled];
+        n.members[filled++] = m;
       }
+      n.filled = filled;
       def.size = LoadCost.plus(def.size, n.size);
     }
   }
@@ -670,8 +696,11 @@ final class SchemaGraph {
    * The strongly connected component of each vertex of a graph (Tarjan's algorithm, with a stack of
    * its own). An edge between two components leads to the smaller number.
    */
-  static int[] components(List<List<Integer>> edges) {
+  static int[] components(List<List<Integer>> edges, LoadMeter meter) {
     int n = edges.size();
+    for (List<Integer> e : edges) {
+      meter.step(1 + e.size());
+    }
     int[] index = new int[n];
     int[] low = new int[n];
     int[] component = new int[n];

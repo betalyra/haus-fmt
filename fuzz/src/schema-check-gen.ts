@@ -281,6 +281,12 @@ const MISTAKES: readonly ((r: Rng, f: Parts) => void)[] = [
     ])
     f.texts.splice(r.int(f.texts.length + 1), 0, t)
   },
+  // `Secret`s directly around each other at the limit (4), written so, through a name or through a parameter
+  (r, f) => {
+    const n = 2 + r.int(5), k = 1 + r.int(n - 1)
+    const secrets = (n: number, of: string) => `${"Secret (".repeat(n)}${of}${")".repeat(n)}`
+    f.texts.push(r.pick([`type Q = ${secrets(n, "Int")}`, `type Q = ${secrets(k, "R")}\ntype R = ${secrets(n - k, "Int")}`, `type Q a = ${secrets(k, "a")}\ntype R = { x: Q (${secrets(n - k, "Int")}) }`, `type Q = ${secrets(k, `Maybe (${secrets(n - k, "Int")})`)}`]))
+  },
   // nesting at the limit (128)
   (r, f) => {
     const n = r.pick([126, 127, 128, 129, 200])

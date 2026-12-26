@@ -93,6 +93,7 @@ type graph struct {
 	// Secrets, which are counted.
 	ends, secrets []end
 	shapes        []shape // per record and variant node: what it has after its spreads
+	budget        *loadBudget
 	leave         unresolved
 	notices       notices
 }
@@ -129,7 +130,10 @@ type end struct{ node, param, secrets int32 }
 
 // shape is what a record or variant has after its spreads.
 type shape struct {
-	members  int64
+	members int64
+	// filled is how many of the members written bring one or more: these
+	// stand first, and the spreads of types without members after them.
+	filled   int32
 	reserved string // its first field that schema-based JSON has another use for (spec §16.3)
 }
 
@@ -140,8 +144,8 @@ type unresolved struct{ out, any map[int]bool }
 // newGraph reads the types of the files, with every rule of spec §14 that
 // needs no instance checked, and gives the order in which types are made:
 // each definition after those it spreads and those its names stand for.
-func newGraph(units []*unit, leave unresolved) (*graph, []int32, *fail) {
-	g := &graph{units: units, leave: leave, names: &names{number: map[string]int32{}}}
+func newGraph(units []*unit, leave unresolved, budget *loadBudget) (*graph, []int32, *fail) {
+	g := &graph{units: units, leave: leave, budget: budget, names: &names{number: map[string]int32{}}}
 	for u, unit := range units {
 		g.firstOf = append(g.firstOf, len(g.defs))
 		for place, src := range unit.file.types {
@@ -150,6 +154,9 @@ func newGraph(units []*unit, leave unresolved) (*graph, []int32, *fail) {
 	}
 	for d := range g.defs {
 		if f := g.read(int32(d)); f != nil {
+			return nil, nil, f
+		}
+		if f := g.step(int32(d), 1+len(g.defs[d].src.params)+int(g.defs[d].last-g.defs[d].first)); f != nil {
 			return nil, nil, f
 		}
 	}
@@ -177,10 +184,23 @@ func (g *graph) fail(d int32, pos int, code haus.ErrorCode, format string, args 
 	return f
 }
 
+// step counts n steps of loading the definition d.
+func (g *graph) step(d int32, n int) *fail {
+	if g.budget.step(n) {
+		return nil
+	}
+	return g.budget.exceeded(g.defs[d].unit, g.defs[d].src.pos)
+}
+
 // generic reports whether a definition has parameters.
 func (g *graph) generic(d int32) bool { return len(g.defs[d].src.params) > 0 }
 
 func (g *graph) membersOf(n *node) []memberNode { return g.members[n.first:n.last] }
+
+// filled are the members of the record or variant n that bring one or more.
+func (g *graph) filled(n int32) []memberNode {
+	return g.membersOf(&g.nodes[n])[:g.shapes[n].filled]
+}
 
 // ── reading ──────────────────────────────────────────────────
 
@@ -445,6 +465,9 @@ func (g *graph) follow(secrets bool) ([]end, *fail) {
 		for len(stack) > 0 {
 			n := stack[len(stack)-1]
 			x := &g.nodes[n]
+			if f := g.step(x.def, 1); f != nil {
+				return nil, f
+			}
 			e := end{node: n, param: -1}
 			first := int32(-1) // the node it needs first
 			switch {
@@ -534,6 +557,7 @@ func (g *graph) growth() *fail {
 		x := &g.nodes[n]
 		v := int32(-1)
 		joined := false
+		turns := 1 + len(x.args)
 		join := func(k int32) {
 			w := vertex[k]
 			switch {
@@ -564,11 +588,18 @@ func (g *graph) growth() *fail {
 			}
 		}
 		for i := x.first; i < x.last; i++ {
+			turns += 1 + len(g.members[i].args)
 			for _, a := range g.members[i].args {
 				join(a)
 			}
 		}
+		if f := g.step(x.def, turns); f != nil {
+			return f
+		}
 		vertex[n] = v
+	}
+	if f := g.step(0, edgesOf(edges)); f != nil {
+		return f
 	}
 	component := components(edges)
 	for _, p := range passes {
@@ -634,6 +665,16 @@ func shortest(edges [][]int32, component []int32, from, to int32) []int32 {
 		way[i], way[j] = way[j], way[i]
 	}
 	return way
+}
+
+// edgesOf is how many vertices and edges a graph has, the edges of vertex v
+// in edges[v].
+func edgesOf(edges [][]int32) int {
+	n := len(edges)
+	for _, e := range edges {
+		n += len(e)
+	}
+	return n
 }
 
 // components returns the strongly connected component of each vertex of a
@@ -728,6 +769,9 @@ func (g *graph) order() ([]int32, *fail) {
 			n = g.nodes[n].args[p]
 		}
 	}
+	if f := g.step(0, edgesOf(edges)); f != nil {
+		return nil, f
+	}
 	component := components(edges)
 	size := make([]int32, len(g.defs))
 	for _, c := range component {
@@ -761,7 +805,11 @@ func (g *graph) sizes(order []int32) *fail {
 				continue
 			}
 			s := &g.shapes[n]
-			for _, m := range g.membersOf(node) {
+			members := g.membersOf(node)
+			if f := g.step(d, 1+len(members)); f != nil {
+				return f
+			}
+			for i, m := range members {
 				reserved := ""
 				switch m.kind {
 				case mSpread:
@@ -774,6 +822,9 @@ func (g *graph) sizes(order []int32) *fail {
 						return g.fail(d, m.pos, haus.CodeInvalidSpread, "%s is not a %s, so it can't be spread here",
 							quote(g.defs[m.ref].src.name), want)
 					}
+					if g.shapes[e].members == 0 {
+						continue
+					}
 					s.members = sadd(s.members, g.shapes[e].members)
 					reserved = g.shapes[e].reserved
 				default:
@@ -785,6 +836,8 @@ func (g *graph) sizes(order []int32) *fail {
 				if s.reserved == "" {
 					s.reserved = reserved
 				}
+				members[i], members[s.filled] = members[s.filled], members[i]
+				s.filled++
 			}
 			x.entries = sadd(x.entries, s.members)
 		}

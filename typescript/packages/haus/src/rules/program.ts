@@ -5,6 +5,7 @@
  * character of its arguments; and the evaluator of a condition (§9.4).
  */
 import { compareDecimals, decimalId, decimalOf, type Literal, type NumberLiteral, type TextLiteral } from "./literal.js"
+import type { LoadCost } from "../load-cost.js"
 import { I64, isComparedOnly, isFloat, type Argument, type Capture, type Code, type ComparedOnly, type Fn, type Instruction, type Interval, type Kind, type Scope } from "./expr.js"
 import type { LiteralSet } from "./syntax.js"
 
@@ -55,7 +56,7 @@ export class Program {
   readonly steps = new Map<number, number>()
 
   /** `tooWide` is told of an integer that may leave 64 bits. */
-  constructor(private readonly tooWide: (why: string) => void) {}
+  constructor(private readonly tooWide: (why: string) => void, private readonly cost: LoadCost) {}
 
   step(argument: number, count: number): void {
     this.steps.set(argument, (this.steps.get(argument) ?? 0) + count)
@@ -90,6 +91,7 @@ export class Program {
    * compiled once for `calls`; `pay` is given the nodes of its function's body before.
    */
   compile(code: Code, scope: Scope, calls: Calls, pay: (nodes: number) => void): number {
+    this.cost.step(code.nodes)
     const stack: number[] = []
     const frames: { readonly list: readonly Instruction[]; at: number; readonly args: readonly number[]; readonly call: string }[] = [{ list: code.list, at: 0, args: [], call: "" }]
     for (;;) {
@@ -106,11 +108,12 @@ export class Program {
         continue
       }
       const args = stack.splice(stack.length - i.count, i.count)
-      const call = `${i.fn.name}(${args.join()})`
+      const call = `${i.fn.id}(${args.join()})`
       const known = calls.get(call)
       if (known !== undefined) stack.push(known)
       else {
         pay(i.fn.code.nodes)
+        this.cost.step(i.fn.code.nodes)
         frames.push({ list: i.fn.code.list, at: 0, args, call })
       }
     }
@@ -172,6 +175,7 @@ export class Program {
     const work = [root]
     while (work.length > 0) {
       const id = work.pop()!
+      this.cost.step(1)
       const uses = this.uses.get(id)
       this.uses.set(id, (uses ?? 0) + 1)
       if (uses !== undefined) continue
@@ -187,6 +191,7 @@ export class Program {
 
   /** The value of an expression of literals only, once its integers are known to fit 64 bits. */
   constant(root: number): unknown {
+    this.cost.step(root + 1)
     const values: unknown[] = []
     for (let id = 0; id <= root; id++) {
       const x = this.all[id]!
@@ -219,6 +224,7 @@ export class Program {
   private wide(root: number): boolean {
     const seen = new Set([root])
     for (const id of seen) {
+      this.cost.step(1)
       const x = this.all[id]!
       if (isWide(x)) return true
       // A literal compared with a compared-only number is taken as that type's (`comparable`).
@@ -236,6 +242,7 @@ export class Program {
       const known = built.get(id)
       if (known !== undefined) return known
       const x = this.all[id]!
+      this.cost.step(x.o === "ins" ? x.set.items.length : 1)
       let b = this.chain(x, single, go, mode) ?? operation(x, x.on.map(go), x.on.map((k) => this.all[k]!), mode)
       if (!("c" in b) && !single(id) && !LEAVES.has(x.o)) b = { f: kept(b.f) }
       built.set(id, b)

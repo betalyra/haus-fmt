@@ -153,7 +153,7 @@ INVALID = {
     "duplicate-import": "Date is imported twice",
     "duplicate-tag-spread": "tag X appears twice (from ...B)",
     "duplicate-type": "type A is defined twice",
-    "expanded-depth-too-deep": "Secrets nested directly deeper than 128 levels",
+    "expanded-depth-too-deep": "Secrets nested directly deeper than 4 levels",
     "growing-array": "L passes its parameter a to itself inside a bigger type: instances could grow",
     "growing-mutual-recursion": "A passes its parameter a to B inside a bigger type, and it comes back (A → B → A)",
     "growing-self-recursion": "T passes its parameter a to itself inside a bigger type: instances could grow",
@@ -264,7 +264,9 @@ INVALID = {
     "rule-text-too-long": "a text of a rule (by, otherwise) of 513 characters, over 512",
     "schema-too-large-instances": "the schema costs too much to load: D2 brings it above the budget",
     "schema-too-large": "the schema costs too much to load: R brings it above the budget",
-    "secrets-too-deep-in-instance": "Secrets nested directly deeper than 128 levels",
+    "secrets-too-deep-in-instance": "Secrets nested directly deeper than 4 levels",
+    "secrets-too-deep-argument": "Secrets nested directly deeper than 4 levels",
+    "secrets-too-deep-written": "Secrets nested directly deeper than 4 levels",
 }
 
 

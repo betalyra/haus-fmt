@@ -7,7 +7,7 @@
 //! ([`rulelang`](crate::rulelang)), every part paid from one load budget
 //! ([`cost`](crate::cost)) before it is made.
 
-use crate::cost::{Budget, Cost};
+use crate::cost::{Budget, Cost, STEPS};
 use crate::files::{self, FileCache, Found, MAX_FILES, Together};
 use crate::graph::{Graph, Notices, Source, Unresolved, Wrong};
 use crate::instances::{self, Types};
@@ -599,7 +599,7 @@ impl<'a> Loader<'a> {
                 })
             })
             .collect::<Result<Vec<_>>>();
-        let compiled = compile(&self.units, &Unresolved::default()).map_err(|w| self.lift(w.fail))?;
+        let compiled = compile(&self.units, &Unresolved::default(), STEPS).map_err(|w| self.lift(w.fail))?;
         Ok(Schema { packages: packages?, ..compiled })
     }
 
@@ -969,12 +969,17 @@ impl<'a> Loader<'a> {
 /// itself: its imports are not resolved, and `leave` are its definitions
 /// whose types don't resolve.
 pub(crate) fn compile_alone(text: &str, file: syntax::File, leave: &Unresolved) -> Result<Schema, Wrong> {
+    compile(&[alone(text, file)], leave, STEPS)
+}
+
+/// A file by itself, its imports not resolved.
+fn alone(text: &str, file: syntax::File) -> Unit {
     let mut own = HashMap::new();
     for (d, def) in file.types.iter().enumerate() {
         own.entry(def.name.clone()).or_insert(d);
     }
     let scope = own.iter().map(|(name, &d)| (name.clone(), (0, d))).collect();
-    let unit = Unit {
+    Unit {
         text: text.to_owned(),
         file,
         path: None,
@@ -986,14 +991,15 @@ pub(crate) fn compile_alone(text: &str, file: syntax::File, leave: &Unresolved) 
         std: HashMap::new(),
         standard: false,
         loading: false,
-    };
-    compile(&[unit], leave)
+    }
 }
 
 /// The schema of the files `units`, the root first: every rule of spec §14
 /// checked, its types made, and the rules of its files loaded (spec/rules.md
-/// §8), all within one load budget.
-fn compile(units: &[Unit], leave: &Unresolved) -> Result<Schema, Wrong> {
+/// §8), all within one load budget, which allows `steps` steps for each byte
+/// of the files and each unit of the cost.
+fn compile(units: &[Unit], leave: &Unresolved, steps: u64) -> Result<Schema, Wrong> {
+    let budget = Budget::new(units.iter().map(|u| u.text.len()).sum(), steps);
     let sources: Vec<Source> = (units.iter())
         .map(|u| Source {
             file: &u.file,
@@ -1003,10 +1009,9 @@ fn compile(units: &[Unit], leave: &Unresolved) -> Result<Schema, Wrong> {
             standard: u.standard,
         })
         .collect();
-    let (graph, order) = Graph::new(&sources, leave)?;
-    let mut budget = Budget::default();
-    let types = instances::types(&graph, &order, &mut budget)?;
-    let notices = notices(&graph, &types, units);
+    let (graph, order) = Graph::new(&sources, leave, &budget)?;
+    let types = instances::types(&graph, &order, &budget)?;
+    let notices = notices(&graph, &types, units, &budget)?;
     let mut schema = Schema {
         types: types.types,
         instances: types.instances,
@@ -1027,10 +1032,10 @@ fn compile(units: &[Unit], leave: &Unresolved) -> Result<Schema, Wrong> {
     for (i, d) in schema.definitions.iter().enumerate() {
         schema.by_name.entry(d.name.clone()).or_insert(i);
     }
-    let rules = rules(units, &graph, &schema, leave, &mut budget)?;
+    let rules = rules(units, &graph, &schema, leave, &budget)?;
     let counted = graph.defs.iter().filter(|def| !def.standard);
     schema.costs.definitions = counted.map(|def| (def.id.clone(), def.size)).collect();
-    schema.costs.schema = budget.schema;
+    schema.costs.schema = budget.paid(false);
     if rules.iter().any(Option::is_some) {
         schema.type_rules.resize(graph.defs.len(), None);
     }
@@ -1062,7 +1067,7 @@ fn rules(
     graph: &Graph,
     schema: &Schema,
     leave: &Unresolved,
-    budget: &mut Budget,
+    budget: &Budget,
 ) -> Result<Vec<Option<Compiled>>, Wrong> {
     let mut of_unit = vec![vec![]; units.len()];
     (0..).zip(&graph.defs).for_each(|(d, def)| of_unit[def.unit].push(d));
@@ -1086,20 +1091,20 @@ fn rules(
         let mut items: Vec<(usize, Item)> = types.chain(definitions).collect();
         items.sort_by_key(|(pos, _)| *pos);
         let items: Vec<Item> = items.into_iter().map(|(_, item)| item).collect();
-        let loader = Rules::new(&file.rules.ast, graph, schema, budget.of(u.standard), &mut steps);
+        let loader = Rules::new(&file.rules.ast, graph, schema, budget, u.standard, &mut steps);
         out[unit] = Some(loader.load(&items).map_err(|e| wrong(unit, e))?);
     }
     // Every reader counts, also of a type loaded after one that takes it apart (§7.5).
     for (unit, compiled) in out.iter_mut().enumerate() {
         for c in compiled.iter_mut().flat_map(|c| &mut c.certificates) {
-            steps.sum(c).map_err(|e| wrong(unit, e))?;
+            steps.sum(c, budget).map_err(|e| wrong(unit, e))?;
         }
     }
     Ok(out)
 }
 
 /// What to point out about a schema's files (spec §14, "Warnings").
-fn notices(graph: &Graph, types: &Types, units: &[Unit]) -> Notices {
+fn notices(graph: &Graph, types: &Types, units: &[Unit], budget: &Budget) -> Result<Notices, Wrong> {
     let mut out = graph.notices.clone();
     // A standard module is haus's own.
     for (unit, u) in units.iter().enumerate().filter(|(_, u)| !u.standard) {
@@ -1114,6 +1119,7 @@ fn notices(graph: &Graph, types: &Types, units: &[Unit]) -> Notices {
     };
     for n in 0..graph.nodes.len() as u32 {
         let d = graph.node(n).def;
+        graph.step(d, 1 + graph.members(n).len(), budget)?;
         for m in graph.members(n) {
             match m {
                 // A type with a rule, also through an alias of it.
@@ -1144,13 +1150,13 @@ fn notices(graph: &Graph, types: &Types, units: &[Unit]) -> Notices {
             }
         }
     }
-    for d in instances::uninhabited(graph, types) {
+    for d in instances::uninhabited(graph, types, budget)? {
         let def = graph.def(d);
         add(d, def.pos, Code::UninhabitedType, &|| {
             format!("no value has the type {}: each would hold another one, without end", quote(&def.name))
         });
     }
-    out
+    Ok(out)
 }
 
 /// The files as a schema gives them: their definitions and their warnings.
@@ -1195,4 +1201,85 @@ fn files_of(units: &[Unit], graph: &Graph, notices: &Notices) -> Vec<SchemaFile>
         }
     };
     units.iter().enumerate().map(file).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The code of the error that `text` has, with so many steps for each byte and each unit of the cost.
+    fn code(text: &str, steps: u64) -> Option<&'static str> {
+        let file = syntax::parse(text).unwrap_or_else(|e| panic!("{e}"));
+        compile(&[alone(text, file)], &Unresolved::default(), steps).err().map(|e| e.fail.code.as_str())
+    }
+
+    /// Another letter for each `i`.
+    fn letter(i: usize) -> char {
+        char::from_u32('一' as u32 + i as u32).unwrap_or_default()
+    }
+
+    /// `n` positions that any of them may follow.
+    fn one_of(n: usize) -> String {
+        format!("pattern p = ({} \"a\")*", lines(n, |i| format!("\"{}\" | ", letter(i))))
+    }
+
+    fn rule(conditions: &str) -> String {
+        format!("type T = closed < T String > by \"t\" where T(s): {conditions} ok T(\"x\") bad T(\"y\")\n")
+    }
+
+    fn lines(n: usize, line: impl Fn(usize) -> String) -> String {
+        (0..n).map(line).collect()
+    }
+
+    /// Without any steps for the text and the cost, large schemas stop at
+    /// the meter, whichever part of loading takes the steps.
+    #[test]
+    fn every_part_of_loading_is_metered() {
+        let shapes = [
+            ("types", lines(20_000, |i| format!("type T{i} = {{ a: Int }}\n"))),
+            ("spreads", format!("type E = {{}}\ntype T = {{ {} }}", "...E, ".repeat(70_000))),
+            (
+                "members copied",
+                format!("type R = {{ {} }}\n", lines(500, |i| format!("f{i}: Int, ")))
+                    + &lines(200, |i| format!("type T{i} = {{ ...R }}\n")),
+            ),
+            (
+                "instances",
+                format!("type G a = {{ {} }}\n", lines(500, |i| format!("f{i}: a, ")))
+                    + &lines(100, |i| format!("type A{i} = {{}}\ntype B{i} = G A{i}\n")),
+            ),
+            ("character sets", format!("chars c = {}\ntype T = Int", "\"a\" | ".repeat(70_000) + "\"a\"")),
+            ("copies of a pattern", format!("pattern p = ({} \"a\")*200\ntype T = Int", "\"\" ".repeat(500))),
+            ("positions", one_of(400) + "\ntype T = Int"),
+            // Arguments that nothing needs.
+            ("an expression", "fn f(a) = 1 < 2\n".to_owned() + &rule(&format!("f({} 1)", "1 + ".repeat(20_000)))),
+            (
+                "calls",
+                "fn f(a) = 1 < 2\nfn g(a) = a + 1\n".to_owned()
+                    + &rule(&format!("f({} 1)", lines(5_000, |i| format!("g({i}) + ")))),
+            ),
+            ("examples", rule("s == \"x\"") + &"  ok T(\"x\")\n".repeat(70_000)),
+        ];
+        for (name, text) in shapes {
+            assert_eq!(code(&text, 0), Some("step-budget"), "{name}");
+            assert_eq!(code(&text, STEPS), None, "{name}");
+        }
+    }
+
+    /// The shapes with the most steps for their text and cost take less than half of what they may.
+    #[test]
+    fn no_schema_that_loads_exceeds_the_meter() {
+        let empty = lines(95, |i| format!("{{c{i}: \"{}\"?}} \"{}\"? ", letter(2 * i), letter(2 * i + 1)));
+        let shapes = [
+            lines(20, |i| rule(&format!("s is {empty}")).replace('T', &format!("T{i}"))),
+            one_of(1_500),
+            // A set of many runs, read by one position in each of many patterns.
+            format!("chars c = {}\"a\"\n", lines(2_000, |i| format!("\"{}\" | ", letter(2 * i))))
+                + &lines(200, |i| format!("pattern p{i} = c\n")),
+            "pattern p = (\"a\" | \"b\")*1300 \"a\"".to_owned(),
+        ];
+        for text in shapes {
+            assert_eq!(code(&(text + "\ntype U = Int"), STEPS / 2), None);
+        }
+    }
 }

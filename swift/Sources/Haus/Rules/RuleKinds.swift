@@ -455,6 +455,7 @@ extension RuleChecker {
     /// The kind of an expression (§6.1, §6.2). A function's first call fixes
     /// its parameters' kinds, and has its body looked at, once.
     func kind(of f: FlatExpr, _ variables: [RuleVariable] = []) throws(SchemaFailure) -> RuleKind {
+        try step(f.size, at: f.nodes.last?.pos ?? 0)
         struct Call {
             let expr: FlatExpr
             /// The function whose body it is.
@@ -492,6 +493,7 @@ extension RuleChecker {
                         + "at its first call"
                 } else {
                     functions[Int(n.a)].kinds = given
+                    try step(functions[Int(n.a)].body.size, at: n.pos)
                     calls.append(
                         Call(expr: functions[Int(n.a)].body, function: n.a, base: kinds.count, params: given))
                     continue

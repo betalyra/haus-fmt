@@ -121,7 +121,7 @@ let max_warnings = 200
 (* The warnings that a graph gives beside those found while it was read:
    spreads that drop a rule, cases without a schema-based JSON form, and
    types without a value. *)
-let later_warnings (g : Graph.t) (r : Instances.result) notice =
+let later_warnings cost (g : Graph.t) (r : Instances.result) notice =
   let add d pos code message =
     let x = g.defs.(d) in
     if not x.info.standard then notice { Graph.unit_ = x.in_unit; pos; code; message }
@@ -138,13 +138,18 @@ let later_warnings (g : Graph.t) (r : Instances.result) notice =
             add n.def pos "no-json-form" (fun () -> "the case " ^ quote tag.text ^ " has a field _tag or _args: no schema-based JSON form")
         | _ -> ()
       in
-      match n.kind with Record (_, ms) | Variant (_, ms) -> List.iter member ms | _ -> ())
+      match n.kind with
+      | Record (_, ms) | Variant (_, ms) ->
+          Load_cost.at cost n.def g.defs.(n.def).src.typos;
+          Load_cost.step cost (List.length ms);
+          List.iter member ms
+      | _ -> ())
     g.nodes;
   List.iter
     (fun (d : Types.def) ->
       add d.number g.defs.(d.number).src.npos "uninhabited-type" (fun () ->
           quote d.name ^ " has no value: each would hold another one, without end"))
-    (Instances.uninhabited r)
+    (Instances.uninhabited cost r)
 
 (* The first [max_warnings], file by file and in source order, with their
    messages, and how many more there are. *)
@@ -209,18 +214,26 @@ let compile_with (std_time : std_time) (sources : source array) : checked =
   in
   let notices = ref [] in
   let notice n = notices := n :: !notices in
-  let cost = Load_cost.create () in
+  let cost = Load_cost.create (Array.fold_left (fun n (s : source) -> n + s.parsed.bytes) 0 sources) in
   let unit_of d =
     let rec go u d = let n = List.length sources.(u).parsed.defs in if d < n then u else go (u + 1) (d - n) in
     go 0 d
   in
+  let rejected def error =
+    sources.(unit_of def).in_file (fun () -> raise (Error.Haus_error error));
+    raise (Error.Haus_error error)
+  in
+  (* a part of the loading that goes through the types of all files *)
+  let of_types go =
+    try go () with
+    | Graph.Rejected { def; error } -> rejected def error
+    | Load_cost.Too_many_steps ->
+        rejected cost.def { code = "step-budget"; message = Load_cost.too_many_steps; place = Error.At (fst cost.pos, snd cost.pos) }
+  in
   let g, types =
-    try
-      let g = Graph.make ~notice units in
-      (g, Instances.make g cost)
-    with Graph.Rejected { def; error } ->
-      sources.(unit_of def).in_file (fun () -> raise (Error.Haus_error error));
-      raise (Error.Haus_error error)
+    of_types (fun () ->
+        let g = Graph.make ~notice cost units in
+        (g, Instances.make g cost))
   in
   let of_unit = Array.make (Array.length units) [] in
   for d = Array.length g.defs - 1 downto 0 do
@@ -232,14 +245,14 @@ let compile_with (std_time : std_time) (sources : source array) : checked =
       (fun u (s : source) ->
         let result = ref Rule_load.no_rules in
         (* a standard module's cost doesn't count (§14) *)
-        s.in_file (fun () -> result := Rule_load.load ~cost:(if s.standard then Load_cost.create () else cost) of_unit.(u) s.parsed.tops);
+        s.in_file (fun () -> result := Rule_load.load ~cost:(if s.standard then Load_cost.create s.parsed.bytes else cost) of_unit.(u) s.parsed.tops);
         !result)
       sources
   in
   let sums =
-    Rule_load.sum_steps (List.map2 (fun (r : Rule_load.file_rules) (s : source) -> (r.types, s.in_file)) (Array.to_list rules) (Array.to_list sources))
+    Rule_load.sum_steps cost (List.map2 (fun (r : Rule_load.file_rules) (s : source) -> (r.types, s.in_file)) (Array.to_list rules) (Array.to_list sources))
   in
-  later_warnings g types notice;
+  of_types (fun () -> later_warnings cost g types notice);
   let warnings, warnings_left_out = keep_warnings !notices in
   let by_place = Array.map Array.of_list of_unit in
   let file u (s : source) =
@@ -366,9 +379,9 @@ let rules_of_file (parsed : A.file) =
   Tbl.iter (fun n place -> Tbl.replace scope n (Graph.Def { unit_ = 0; place })) first;
   let units = [| { Graph.file = parsed; prefix = "./schema"; package = None; standard = false; scope } |] in
   let rec types () =
-    let cost = Load_cost.create () in
+    let cost = Load_cost.create parsed.bytes in
     match
-      let g = Graph.make ~any:(Array.get any) ~closed_empty:true ~notice:ignore units in
+      let g = Graph.make ~any:(Array.get any) ~closed_empty:true ~notice:ignore cost units in
       ignore (Instances.make g cost);
       g
     with
@@ -387,5 +400,5 @@ let rules_of_file (parsed : A.file) =
     if undefined.(d) && a.rule <> None then fail a.typos "rule-invalid" (quote a.name ^ " names a type that this file doesn't define")
   in
   let rules = Rule_load.load ~cost ~place (Array.to_list (Array.map (fun (x : Graph.def) -> (x.src, x.info)) g.defs)) parsed.tops in
-  ignore (Rule_load.sum_steps [ (rules.types, fun f -> f ()) ]);
+  ignore (Rule_load.sum_steps cost [ (rules.types, fun f -> f ()) ]);
   rules.compiled

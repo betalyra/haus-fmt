@@ -490,7 +490,7 @@ def from_schema_file(file: SchemaFile, *, codecs: Iterable[Codec[Any]] = ()) -> 
     """The decoders of a checked schema file, with its rules (`file.rules`, by type id) and `codecs`."""
     given = tuple(codecs)
     by_id = _codec_table(file, given)
-    builder = _decode.Builder(by_id, file.rules)
+    builder = _decode.Builder(by_id, file.rules, (lambda _: None) if file.cost is None else file.cost.again().step)
     types: dict[str, SchemaType] = {}
     for name, inst in file.instances.items():
         types[name] = SchemaType(name, inst.definition.id, inst.stream, builder.build(inst))

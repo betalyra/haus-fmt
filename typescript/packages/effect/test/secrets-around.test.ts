@@ -82,9 +82,9 @@ describe("a plain value where the type has a Secret is refused as a secret is, b
   })
 })
 
-/** Core §15, "The cost of decoding": no schema that loads fails its step budget, with a `Secret` 128 deep (the most) and a rule at every value. */
+/** Core §15, "The cost of decoding": no schema that loads fails its step budget, with `Secret`s 4 deep (the most) and a rule at every value. */
 describe("secrets directly around one another", () => {
-  const schema = `type H a = ${"Secret (".repeat(64)}a${")".repeat(64)}
+  const schema = `type H a = Secret (Secret a)
 type Named = closed < Named String >
   by "test"
   where Named(s): len(s) in 1..3
@@ -104,7 +104,7 @@ type Tree = H (H (Array Tree))
     const text = `[${'Named("abc"),'.repeat(500)}]`
     const items = Effect.runSync(Haus.decode(schemas["Items"]! as unknown as Schema.Codec<ReadonlyArray<unknown>>)(text))
     expect(items).toHaveLength(500)
-    expect(content(items[499], 128)).toEqual({ _tag: "Named", values: ["abc"] })
+    expect(content(items[499], 4)).toEqual({ _tag: "Named", values: ["abc"] })
     const encoded = Haus.encode(schemas["Items"]! as unknown as Schema.Codec<ReadonlyArray<unknown>>)(items, { style: "minimised", revealSecrets: true })
     expect(Effect.runSync(encoded)).toBe(`[${Array(500).fill('Named("abc")').join(",")}]`)
   })
@@ -114,7 +114,7 @@ type Tree = H (H (Array Tree))
     const Tree = schemas["Tree"]! as unknown as Schema.Codec<unknown>
     const text = "[".repeat(10) + "]".repeat(10)
     const tree = Effect.runSync(Haus.decode(Tree)(text))
-    expect(content(tree, 128)).toHaveLength(1)
+    expect(content(tree, 4)).toHaveLength(1)
     expect(Effect.runSync(Haus.encode(Tree)(tree, { style: "minimised", revealSecrets: true }))).toBe(text)
   })
 

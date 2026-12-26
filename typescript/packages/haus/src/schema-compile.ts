@@ -36,7 +36,7 @@ import { unusedCodecs, type CodecWarning } from "./codec-ids.js"
 import { HausConfigError, HausRuleRejectedError } from "./errors.js"
 import * as h from "./schema.js"
 import { builder, isEnum, type Builder, type Codec, type RuleCheck } from "./schema-build.js"
-import { deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type Payload, type SchemaFile, type Type } from "./schema-file.js"
+import { buildingCost, deprecation, parseSchemaFile, type Attribute, type Builtin, type Definition, type Field, type Instance, type ParseSchemaOptions, type Payload, type SchemaFile, type Type } from "./schema-file.js"
 import { writtenTypes } from "./shared-types.js"
 import { UUID_ID } from "./uuid.js"
 import type { Value } from "./value.js"
@@ -107,15 +107,16 @@ export const fromSchemaFile = (file: SchemaFile, options: FromSchemaFileOptions 
   const byId = codecsById(options.codecs ?? [])
   // Rules and codecs target named types without arguments, by id.
   const ruleFor = (inst: Instance): RuleCheck | undefined => (inst.args.length === 0 ? inst.definition.rule : undefined)
+  const cost = buildingCost(file)
   // The schemas without codecs or host unwraps: what every rule is handed (rules.md §2.3).
-  const plain = builder(new Map(), ruleFor, undefined, false, false)
-  const engine = byId.size === 0 && !file.typeIds.has(UUID_ID) ? plain : builder(byId, ruleFor, plain, false, true)
+  const plain = builder(new Map(), ruleFor, undefined, cost, false, false)
+  const engine = byId.size === 0 && !file.typeIds.has(UUID_ID) ? plain : builder(byId, ruleFor, plain, cost, false, true)
 
   // As `plain`, but a part decoded for its own rule is kept for the rules around it (`RuleSession`).
   let remembering: Builder | undefined
   const ruleOf = (inst: Instance): RuleOfValue | undefined => {
     if (ruleFor(inst) === undefined) return undefined
-    const schema = (remembering ??= builder(new Map(), ruleFor, undefined, true)).ref(inst)
+    const schema = (remembering ??= builder(new Map(), ruleFor, undefined, cost, true)).ref(inst)
     return (value, session = h.ruleSession()) => {
       try {
         schema.decode(value, h.At.nested(session, 0))

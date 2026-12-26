@@ -132,7 +132,7 @@ theorem FileEnv.ok {u : Nat} {ds : List Def} {env : Env} {named : Array PTree} (
 def Use.counts (u : Use) : Nat × Nat × Nat := (u.nodes, u.positions, u.runs)
 
 /-- `N`, `P` and `R` of rules.md §7.3, on the expansion. -/
-def PTree.counts (t : PTree) : Nat × Nat × Nat := (t.expand.nodes, t.expand.positions, t.expand.runs)
+def PTree.counts (t : PTree) : Nat × Nat × Nat := (t.counted.nodes, t.counted.positions, t.counted.runs)
 
 /-- A condition that matches a pattern. -/
 def Cond.pattern? (c : Cond) : Option Pat := match c.body with
@@ -418,7 +418,7 @@ theorem loadRule_counts {env : Env} {named : Array PTree} (he : EnvOk env named)
       have hc := scopePat_counts he h5
       rw [← h6] at hc
       obtain ⟨e1, e2, e3⟩ := hc.exact h7 h8
-      simp only [Function.comp_apply, PTree.counts, PTree.nodes_expand, PTree.positions_expand, PTree.runs_expand, e1, e2, e3]
+      simp only [Function.comp_apply, PTree.counts, PTree.nodes_counted, PTree.positions_counted, PTree.runs_counted, e1, e2, e3]
   exact hl kinded.toList fun _ h => h
 
 /--

@@ -560,7 +560,7 @@ class _Twice(_decode._Around):
 
 
 def test_the_meter_stops_a_decoder_that_repeats_its_work(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spec §9.8: `step-budget` above 225 steps a value and 65 a character, and 1024 once."""
+    """Spec §9.8: `step-budget` above 101 steps a value and 65 a character, and 1024 once."""
     monkeypatch.setattr(_accel, "native", None)
     limits = haus.DEFAULT_LIMITS
     array, twice = _decode._Array(), _Twice()
@@ -578,7 +578,7 @@ def test_the_meter_stops_a_decoder_that_repeats_its_work(monkeypatch: pytest.Mon
             with pytest.raises(HausDecodeError) as e:
                 call()
             assert e.value.code == "step-budget"
-            assert f"more than {1024 + 225 * levels} steps" in e.value.reason
+            assert f"more than {1024 + 101 * levels} steps" in e.value.reason
 
 
 def test_decoding_a_value_that_contains_itself_ends() -> None:
@@ -592,7 +592,7 @@ def test_decoding_a_value_that_contains_itself_ends() -> None:
 
 
 def test_the_costliest_schema_stays_within_the_meter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spec §15: 128 secrets around each value, and a rule that takes about what one may: 95 operations for a value,
+    """Spec §15: 4 secrets around each value, and a rule that takes about what one may: 95 operations for a value,
     and steps for each character."""
     contexts: list[_decode._Context] = []
     over_budget = _decode._At.over_budget
@@ -603,7 +603,7 @@ def test_the_costliest_schema_stays_within_the_meter(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(_accel, "native", None)
     monkeypatch.setattr(_decode._At, "over_budget", counting)
-    secrets = "Secret (" * 64 + "{}" + ")" * 64
+    secrets = "Secret (Secret {})"
     conditions = ", ".join(f"n mod {i + 2} >= 0" for i in range(47))
     schema = compile_schema(f"""
         type T = Array ({secrets.format("S")})
@@ -618,7 +618,7 @@ def test_the_costliest_schema_stays_within_the_meter(monkeypatch: pytest.MonkeyP
     schema["T"].parse(text)
     values, characters = map(sum, zip(*_decode._count_values(haus.parse(text)), strict=True))
     assert (values, characters) == (1 + 300, sum(1 + len(str(n)) + n for n in range(100)))
-    assert 100 * (128 + 95 + 3) < contexts[0].steps <= 225 * values + 65 * characters
+    assert 100 * (4 + 95 + 1) < contexts[0].steps <= 101 * values + 65 * characters
 
 
 def test_a_wide_type_costs_what_is_in_the_data() -> None:

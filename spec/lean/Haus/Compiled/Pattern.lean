@@ -88,7 +88,7 @@ structure PFacts where
   ops : Nat
   /-- Its captures and its uses of named patterns with conditions: the tags its automaton crosses. -/
   tags : Nat
-  deriving Repr, Inhabited
+  deriving Repr
 
 /-- `P × (P + R)`: what checking a use for ambiguity costs. -/
 def PFacts.pairs (f : PFacts) : Nat := f.positions * (f.positions + f.runs)
@@ -96,6 +96,9 @@ def PFacts.pairs (f : PFacts) : Nat := f.positions * (f.positions + f.runs)
 def PFacts.unit : PFacts :=
   { nodes := 0, positions := 0, runs := 0, nullable := true, digits := true, longest := some 0, bound := some 0,
     tagged := false, condEntries := 0, ops := 0, tags := 0 }
+
+/-- For a part that isn't there, which no pattern that is read has: a node, like every other part. -/
+instance : Inhabited PFacts := ⟨{ PFacts.unit with nodes := 1 }⟩
 
 def PFacts.one (runs : Nat) (digits : Bool) : PFacts :=
   { PFacts.unit with nodes := 1, positions := 1, runs, nullable := false, digits, longest := some 1, bound := some 1 }
@@ -114,14 +117,21 @@ def PFacts.opt (a : PFacts) : PFacts := { a with nodes := sat (a.nodes + 1), nul
 def PFacts.star (a : PFacts) : PFacts :=
   { a with nodes := sat (a.nodes + 1), nullable := true, longest := Len.star a.longest, bound := Len.star a.longest }
 
-/-- `p*lo..hi`, `p*lo..` (rules.md §7.3): `m` copies, the last `m − n` in options; or `n`, and a star of one more. -/
+/--
+`p*lo..hi`, `p*lo..` (rules.md §7.3): `m` copies, the last `m − n` in options;
+or `n`, and a star of one more. `p*0` counts like `p*1`, so that every part
+that is written counts at least once. Its conditions are counted as often (a
+repetition has none: `scopeNode`).
+-/
 def PFacts.count (a : PFacts) (lo : Nat) : Option Nat → PFacts
   | some hi =>
-    { a with nodes := sat (1 + hi * a.nodes + (hi - lo)), positions := sat (hi * a.positions), runs := sat (hi * a.runs),
+    { a with nodes := sat (1 + max 1 hi * a.nodes + (hi - lo)), positions := sat (max 1 hi * a.positions), runs := sat (max 1 hi * a.runs),
+             condEntries := sat (max 1 hi * a.condEntries),
              nullable := lo == 0 || a.nullable, longest := Len.times hi a.longest, bound := Len.times hi a.bound }
   | none =>
     { a with nodes := sat (1 + lo * a.nodes + 1 + a.nodes), positions := sat ((lo + 1) * a.positions),
-             runs := sat ((lo + 1) * a.runs), nullable := lo == 0 || a.nullable, longest := Len.star a.longest,
+             runs := sat ((lo + 1) * a.runs), condEntries := sat ((lo + 1) * a.condEntries),
+             nullable := lo == 0 || a.nullable, longest := Len.star a.longest,
              bound := Len.star a.longest }
 
 /-! ## Expanding (rules.md §5.5) -/

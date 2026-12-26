@@ -244,8 +244,8 @@ const NESTING_PER_LEVEL = 8
  * and runaway schemas: the depth itself is checked on the value (`checkDepth`).
  */
 const maxNesting = (maxDepth: number): number => Math.max(2048, NESTING_PER_LEVEL * maxDepth)
-/** Steps for each value that is converted (core §15, "The cost of decoding"): 1 for itself, 128 for the secrets around it, 96 for a rule. */
-const STEPS_PER_VALUE = 225
+/** Steps for each value that is converted (core §15, "The cost of decoding"): 1 for itself, 4 for the secrets around it, 96 for a rule. */
+const STEPS_PER_VALUE = 101
 
 /** The nesting limit of a call (spec §7): `maxDepth`, 256 by default. */
 const depthOf = (limits: h.Limits): number => limits.maxDepth ?? MAX_DEPTH

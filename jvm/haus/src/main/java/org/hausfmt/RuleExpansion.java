@@ -38,6 +38,11 @@ final class RuleExpansion {
   private int[] first = new int[8];
   private int size;
   private int slots;
+  private final LoadMeter meter;
+
+  RuleExpansion(LoadMeter meter) {
+    this.meter = meter;
+  }
 
   /** Where the next part will start. */
   int end() {
@@ -107,6 +112,7 @@ final class RuleExpansion {
   /** Adds a copy of the nodes of {@code o} from {@code from} to {@code to}, whole parts. */
   private void copy(RuleExpansion o, int from, int to) {
     int n = to - from;
+    meter.step(n);
     room(n);
     System.arraycopy(o.kind, from, kind, size, n);
     System.arraycopy(o.arg, from, arg, size, n);
@@ -123,17 +129,19 @@ final class RuleExpansion {
    */
   void repeat(int start, int least, int most) {
     int part = size - start;
-    boolean reads = false;
-    for (int i = start; i < size; i++) {
-      reads |= kind[i] == SET;
+    int set = start; // the first node that reads something
+    while (set < size && kind[set] != SET) {
+      set++;
     }
-    if (most == 0 || !reads) {
+    meter.step(set - start);
+    if (most == 0 || set == size) {
       // Nothing but the empty text, however often.
       size = start;
       seq(0, start);
       return;
     }
     int copies = most < 0 ? least + 1 : most;
+    meter.step(2L * copies); // the options and sequences around them
     for (int i = 1; i < copies; i++) {
       copy(this, start, start + part);
     }
@@ -172,6 +180,7 @@ final class RuleExpansion {
   Built automaton(List<int[]> sets, boolean match) throws Ambiguous {
     Tree tree = new Tree(match);
     Edges edges = new Edges(tree);
+    meter.step(size);
     // The sets it reads, each once.
     Map<Integer, Integer> numbers = new HashMap<>();
     List<int[]> own = new ArrayList<>();
@@ -185,10 +194,15 @@ final class RuleExpansion {
         reads[p++] = n == null ? own.size() - 1 : n;
       }
     }
+    meter.step(own.stream().mapToInt(set -> set.length).sum()); // the ends of their runs
     Alphabet alphabet = new Alphabet(own, reads);
     Rows together = edges.search(alphabet, own, reads);
     int width = degeneracy(together) + 1;
-    return new Built(match ? new RuleAutomaton(alphabet, edges.follow, edges.tags(), edges.finals, slots) : null, width);
+    if (match) {
+      meter.step(tree.sequences.size);
+      meter.step(RuleAutomaton.cells(edges.follow.length, alphabet.count())); // the table of steps
+    }
+    return new Built(match ? new RuleAutomaton(alphabet, edges.follow, tree.sequences.tags(), edges.finals, slots) : null, width);
   }
 
   /** Whether the pattern accepts only tags, {@code [A-Z][A-Za-z0-9_]*} (§4.3): every position is on some accepted text. */
@@ -282,34 +296,56 @@ final class RuleExpansion {
   // ── Tags crossed ──
 
   /** No tags. */
-  private static final int NONE = -1;
+  private static final int NONE = RuleAutomaton.Tags.NONE;
 
   /**
    * Sequences of tags, each a tag and the sequence after it: they share their ends, and two that are
    * equal have one number. A tag is the opening (2·slot) or the closing (2·slot + 1) of a slot.
    */
   private static final class Sequences {
-    final List<int[]> all = new ArrayList<>();
-    final Map<Long, Integer> numbers = new HashMap<>();
+    private int[] tag = new int[8];
+    private int[] rest = new int[8];
+    // Those that go on with a sequence, and first those of one tag, are a list: its first by the number
+    // of that sequence plus 1, and the one after each; 0 for none, else a number plus 1. They are few,
+    // as a clause has at most 96 slots (rules.md §7.4).
+    private int[] onto = new int[9];
+    private int[] beside = new int[8];
+    int size;
 
-    int before(int tag, int rest) {
-      Integer known = numbers.putIfAbsent((long) tag << 32 | rest & 0xffffffffL, all.size());
-      if (known == null) {
-        all.add(new int[] {tag, rest});
-        return all.size() - 1;
+    /** The sequence of a tag, then those of {@code after}. */
+    int before(int first, int after) {
+      for (int i = onto[after + 1]; i != 0; i = beside[i - 1]) {
+        if (tag[i - 1] == first) {
+          return i - 1;
+        }
       }
-      return known;
+      if (size == tag.length) {
+        tag = Arrays.copyOf(tag, 2 * size);
+        rest = Arrays.copyOf(rest, 2 * size);
+        beside = Arrays.copyOf(beside, 2 * size);
+        onto = Arrays.copyOf(onto, 2 * size + 1);
+      }
+      tag[size] = first;
+      rest[size] = after;
+      beside[size] = onto[after + 1];
+      onto[after + 1] = size + 1;
+      return size++;
     }
 
-    int[] list(int at) {
+    /** Them all, as an automaton has them. */
+    RuleAutomaton.Tags tags() {
+      return new RuleAutomaton.Tags(Arrays.copyOf(tag, size), Arrays.copyOf(rest, size));
+    }
+
+    private int[] list(int at) {
       int n = 0;
-      for (int i = at; i != NONE; i = all.get(i)[1]) {
+      for (int i = at; i != NONE; i = rest[i]) {
         n++;
       }
       int[] out = new int[n];
       n = 0;
-      for (int i = at; i != NONE; i = all.get(i)[1]) {
-        out[n++] = all.get(i)[0];
+      for (int i = at; i != NONE; i = rest[i]) {
+        out[n++] = tag[i];
       }
       return out;
     }
@@ -419,6 +455,7 @@ final class RuleExpansion {
 
     Tree(boolean tagged) throws Ambiguous {
       this.tagged = tagged;
+      meter.step(2L * size); // each node by itself, and as a part of another
       int count = 0;
       for (int i = 0; i < size; i++) {
         count += kind[i] == SET ? 1 : 0;
@@ -457,6 +494,9 @@ final class RuleExpansion {
     }
 
     private int add(Node n) {
+      if (n.crossing != Crossing.NOTHING) {
+        meter.step(n.crossing.states.length);
+      }
       nodes.add(n);
       return nodes.size() - 1;
     }
@@ -549,11 +589,11 @@ final class RuleExpansion {
   private record After(int row, Crossing crossing, boolean ends, int tags) {}
 
   /** The edges of the automaton: per state, what follows it, and the tags to the end of the text. */
-  private static final class Edges {
+  private final class Edges {
     final Follow[] follow;
-    final int[][] finals;
+    /** Per state, the sequence of tags crossed to the end of the text; {@link RuleAutomaton#ENDLESS} if it can't end there. */
+    final int[] finals;
     private final Sequences sequences;
-    private final Map<Integer, Integer> crossed = new HashMap<>(); // the sequences edges cross, by number
 
     Edges(Tree t) {
       int states = t.positions + 1;
@@ -562,6 +602,7 @@ final class RuleExpansion {
       After[] after = new After[states];
       of[t.root] = new After(0, Crossing.NOTHING, true, NONE);
       this.sequences = t.sequences;
+      meter.step(2L * t.nodes.size());
       for (int i = t.root; i >= 0; i--) {
         After a = of[i];
         Node n = t.nodes.get(i);
@@ -587,6 +628,7 @@ final class RuleExpansion {
               int close = sequences.before(2 * n.arg + 1, NONE);
               a = new After(a.row, sequences.prefix(close, rows, a.row, a.crossing), a.ends,
                   a.ends ? sequences.join(close, a.tags) : NONE);
+              meter.step(a.crossing.states.length);
             }
             of[n.parts[0]] = a;
           }
@@ -608,25 +650,25 @@ final class RuleExpansion {
       rows.merge(row, t.firsts, root.first);
       after[0] = new After(row, root.crossing, root.empty, root.emptyTags);
       follow = new Follow[states];
-      finals = new int[states][];
+      finals = new int[states];
       Map<After, Follow> done = new HashMap<>();
       for (int s = 0; s < states; s++) {
         After a = after[s];
-        finals[s] = a.ends ? sequences.list(a.tags) : null;
+        finals[s] = a.ends ? a.tags : RuleAutomaton.ENDLESS;
+        meter.step(1);
         follow[s] = done.computeIfAbsent(a, x -> {
-          int[] tags = new int[x.crossing.tags.length];
-          for (int c = 0; c < tags.length; c++) {
-            Integer number = crossed.putIfAbsent(x.crossing.tags[c], crossed.size());
-            tags[c] = number == null ? crossed.size() - 1 : number;
-          }
+          meter.step(rows.words);
           return Follow.of(Arrays.copyOfRange(rows.bits, x.row * rows.words, (x.row + 1) * rows.words),
-              x.crossing.states, tags);
+              x.crossing.states, x.crossing.tags);
         });
       }
     }
 
     /** What may follow what stands before {@code part}, whose end {@code a} may follow. */
     private After before(Node part, After a, Rows rows, Tree t) {
+      if (part.crossing != Crossing.NOTHING || a.crossing != Crossing.NOTHING) {
+        meter.step(part.crossing.states.length + a.crossing.states.length);
+      }
       if (!part.empty) {
         int row = rows.add();
         rows.merge(row, t.firsts, part.first);
@@ -640,13 +682,6 @@ final class RuleExpansion {
         rows.merge(row, t.firsts, part.first);
       }
       return new After(row, part.crossing.and(through), a.ends, a.ends ? sequences.join(part.emptyTags, a.tags) : NONE);
-    }
-
-    /** The sequences of tags that edges cross, by their numbers in {@link #follow}. */
-    int[][] tags() {
-      int[][] out = new int[crossed.size()][];
-      crossed.forEach((sequence, number) -> out[number] = sequences.list(sequence));
-      return out;
     }
 
     // ── Ambiguity ──
@@ -666,12 +701,14 @@ final class RuleExpansion {
       // Per set, the row of the states whose sets meet it: those that read one of its groups.
       Rows meets = new Rows(sets.size(), states);
       int[] last = new int[sets.size()];
+      meter.step(alphabet.count());
       for (int g = 1; g < alphabet.count(); g++) {
         for (int w = 0; w < words; w++) {
           for (long b = alphabet.rows[g * words + w]; b != 0; b &= b - 1) {
             int set = reads[(w << 6 | Long.numberOfTrailingZeros(b)) - 1];
             if (last[set] != g) {
               last[set] = g;
+              meter.step(1);
               for (int k = 0; k < words; k++) {
                 meets.bits[set * words + k] |= alphabet.rows[g * words + k];
               }
@@ -683,7 +720,13 @@ final class RuleExpansion {
       Rows seen = new Rows(states, states);
       int[] pairs = new int[96]; // x, y, and the pair they were found from
       int found = 1;
+      long steps = 0; // a pair or an x taken each, counted a few thousand at a time
       for (int i = 0; i < found; i++) {
+        steps++;
+        if (steps >= 4096) {
+          meter.step(steps);
+          steps = 0;
+        }
         int p = pairs[3 * i];
         int q = pairs[3 * i + 1];
         Follow fp = follow[p];
@@ -698,6 +741,7 @@ final class RuleExpansion {
         for (int w = fp.from(); w < fp.to(); w++) {
           long xs = tp[w] & ~taken[q * words + w];
           taken[q * words + w] |= xs;
+          steps += Long.bitCount(xs);
           for (; xs != 0; xs &= xs - 1) {
             int x = w << 6 | Long.numberOfTrailingZeros(xs);
             int meet = reads[x - 1] * words;
@@ -713,7 +757,7 @@ final class RuleExpansion {
                 pairs[3 * found] = x;
                 pairs[3 * found + 1] = y;
                 pairs[3 * found++ + 2] = i;
-                if (x != y && finals[x] != null && finals[y] != null) {
+                if (x != y && finals[x] != RuleAutomaton.ENDLESS && finals[y] != RuleAutomaton.ENDLESS) {
                   throw new Ambiguous(text(pairs, found - 1, 0, sets, reads));
                 }
               }
@@ -721,6 +765,7 @@ final class RuleExpansion {
           }
         }
       }
+      meter.step(steps);
       return seen;
     }
 
@@ -737,7 +782,7 @@ final class RuleExpansion {
         int[] back = new int[follow.length];
         ArrayDeque<Integer> queue = new ArrayDeque<>(List.of(meet));
         back[meet] = -1;
-        while (finals[queue.getFirst()] == null) {
+        while (finals[queue.getFirst()] == RuleAutomaton.ENDLESS) {
           int p = queue.poll();
           for (int w = 0; w < follow[p].targets().length; w++) {
             for (long b = follow[p].targets()[w]; b != 0; b &= b - 1) {
@@ -783,7 +828,7 @@ final class RuleExpansion {
    * The degeneracy of the graph whose rows these are (§7.5): a vertex with the fewest neighbours left
    * is taken away, again and again, and the largest number of neighbours any had then is given.
    */
-  private static int degeneracy(Rows rows) {
+  private int degeneracy(Rows rows) {
     int n = rows.count;
     int words = rows.words;
     long[] left = new long[words];
@@ -795,13 +840,16 @@ final class RuleExpansion {
     for (int head = n; head < next.length; head++) {
       next[head] = previous[head] = head;
     }
+    long steps = n;
     for (int v = 0; v < n; v++) {
       for (int w = 0; w < words; w++) {
         degree[v] += Long.bitCount(rows.bits[v * words + w]);
       }
       degree[v] -= rows.has(v, v) ? 1 : 0;
+      steps += degree[v];
       link(v, n + degree[v], next, previous);
     }
+    meter.step(steps);
     int most = 0;
     for (int d = 0, taken = 0; taken < n; taken++) {
       while (next[n + d] == n + d) {

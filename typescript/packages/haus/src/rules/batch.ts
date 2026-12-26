@@ -12,7 +12,7 @@
  * A schema binding loads rules with its schemas instead (schema-file.ts).
  */
 import { quoteText } from "../chars.js"
-import { overBudget } from "../load-cost.js"
+import { LoadCost, overBudget } from "../load-cost.js"
 import { formatPath, HausRuleRejectedError, HausSchemaFileError, HausSyntaxError, isValueDecodeError, type ErrorCode } from "../errors.js"
 import * as h from "../schema.js"
 import { compileSchemaFile, type CompiledSchemaFile } from "../schema-compile.js"
@@ -175,21 +175,21 @@ const shapes = (types: readonly SyntaxType[]) => {
  * The codes a batch runner reports: the rule language's (`number-too-long` for a number of a rule, rules.md §3.2),
  * and `schema-syntax` for every other error of reading (rules.md Appendix A).
  */
-const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example", "schema-too-large"])
+const RULE_CODES: ReadonlySet<ErrorCode> = new Set<ErrorCode>(["schema-syntax", "number-too-long", "rule-invalid", "rule-too-large", "rule-example", "schema-too-large", "step-budget"])
 
 export type Loaded = { readonly ok: true; readonly rules: Rules } | { readonly ok: false; readonly error: { readonly code: ErrorCode; readonly message: string } }
 
 /** Reads one schema file's rules for the batch format: every load check, then a checker per type. Never reads a file itself. */
-export function loadRules(text: string, options: CompileOptions = {}): Loaded {
+export function loadRules(text: string, options: Omit<CompileOptions, "cost"> = {}): Loaded {
   try {
     const { types, definitions } = parseSchemaSyntax(text)
     const typeItem = shapes(types)
     const items: Item[] = [...types.map(typeItem), ...definitions].sort((a, b) => a.pos - b.pos)
     // The file's types count in the same budget (core §14), where they resolve.
-    const cost = options.cost ?? typeCost(text)
+    const cost = typeCost(text) ?? new LoadCost(text.length)
     if (cost === "over") return { ok: false, error: { code: "schema-too-large", message: overBudget } }
-    const rules = compileRules(items, { ...options, ...(cost === undefined ? {} : { cost }) })
-    checkNested(items, rules.costs)
+    const rules = compileRules(items, { ...options, cost })
+    checkNested(items, rules.costs, cost)
     return { ok: true, rules }
   } catch (e) {
     if (e instanceof PlacedRuleError) return { ok: false, error: { code: e.code, message: e.message } }

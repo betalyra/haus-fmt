@@ -264,6 +264,36 @@ SCHEMAS: dict[str, tuple[int, Callable[[int], str]]] = {
             _each(n, lambda i: '""', ", "),
         ),
     ),
+    "instances of a type with spreads of no field": (
+        1000,
+        lambda n: (
+            f"type E = {{}}\ntype G a = {{ {'...E, ' * n}x: a }}\n"
+            + _each(n, lambda i: f"type A{i} = G B{i}\ntype B{i} = Int\n")
+        ),
+    ),
+    "instances of a type with spreads of no case": (
+        1000,
+        lambda n: (
+            f"type E = < >\ntype G a = < {'...E | ' * n}X a >\n"
+            + _each(n, lambda i: f"type A{i} = G B{i}\ntype B{i} = Int\n")
+        ),
+    ),
+    "parameters, each in a case of its own": (
+        1000,
+        lambda n: f"type G {_each(n, lambda i: f'p{i}', ' ')} = < {_each(n, lambda i: f'C{i} p{i}', ' | ')} >\n",
+    ),
+    "calls in an argument that isn't needed": (
+        1000,
+        lambda n: (
+            f"fn {'g' * n}(x) = x\nfn f(x) = 1\nfn h(x) = {'g' * n}(x)\n"
+            + _type("T", f"f({_each(n, lambda i: f'h({i})', ' + ')}) == 1")
+        ),
+    ),
+    "integer captures inside each other": (
+        1000,
+        lambda n: _type("T", "s is " + _each(100, lambda i: f"{{a{i}: ") + '"1" ' * n + "in 0..9}" * 100),
+    ),
+    "parts repeated no times": (1000, lambda n: _type("T", "s is " + '("a" "b"*200)*0 ' * n)),
     "examples": (1000, lambda n: _type("T", "len(s) > 0") + _each(n, lambda i: f'  ok T("{i}")\n')),
 }
 

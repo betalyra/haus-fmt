@@ -73,6 +73,7 @@ final class SchemaInstances {
   /** What the schema's files cost, and what the standard modules' do, which doesn't count. */
   private final LoadCost cost;
   private final LoadCost standard;
+  private final LoadMeter meter;
 
   /** The instance of each definition by its number (its template, if it is generic), then those of generic types. */
   private final List<Instance> instances = new ArrayList<>();
@@ -91,10 +92,11 @@ final class SchemaInstances {
   private final int[] seen;
   private int shapes;
 
-  SchemaInstances(SchemaGraph graph, LoadCost cost, LoadCost standard) {
+  SchemaInstances(SchemaGraph graph, LoadCost cost, LoadCost standard, LoadMeter meter) {
     this.graph = graph;
     this.cost = cost;
     this.standard = standard;
+    this.meter = meter;
     this.seen = new int[graph.names.size()];
     this.inArgument = new boolean[graph.nodes.size()];
     this.occurs = new int[inArgument.length][];
@@ -155,6 +157,7 @@ final class SchemaInstances {
       SchemaGraph.inside(nodes.get(i), k -> start[0] = Math.min(start[0], first[k]));
       first[i] = start[0];
       if (nodes.get(i).members != null && inArgument[i] && graph.defs.get(nodes.get(i).def).generic()) {
+        meter.step(i - first[i]);
         int[] found = new int[i - first[i]];
         int count = 0;
         for (int k = first[i]; k < i; k++) {
@@ -190,10 +193,13 @@ final class SchemaInstances {
     Def def = graph.defs.get(inst.def);
     // A template: nothing is decoded with it, so it applies no generic types.
     boolean template = def.generic() && instances.get(inst.def) == inst;
+    graph.at(inst.def);
+    meter.step(1 + inst.args.length);
     Typ[] types = new Typ[def.end - def.start];
     for (int i = 0; i < types.length; i++) {
       int at = def.start + i;
       Node n = graph.nodes.get(at);
+      meter.step(1 + n.parts.length + (occurs[at] == null ? 0 : occurs[at].length));
       boolean argument = inArgument[at];
       Typ[] parts = new Typ[n.parts.length];
       for (int p = 0; p < parts.length; p++) {
@@ -282,10 +288,12 @@ final class SchemaInstances {
    */
   private Typ shape(Node n, Typ[] types, int start) {
     shapes++;
+    meter.step(n.filled + n.size);
     boolean record = n.kind == Kind.RECORD;
     Object[] all = record ? new FieldType[(int) n.size] : new CaseType[(int) n.size];
     int count = 0;
-    for (Member m : n.members) {
+    for (int k = 0; k < n.filled; k++) {
+      Member m = n.members[k];
       int from = count;
       if (m.spread >= 0) {
         // The spread types are made already: they come before in the order.
@@ -321,6 +329,7 @@ final class SchemaInstances {
     if (m.parts.length == 0) {
       return new CaseType(m.text, m.name, Payload.NONE, null, null, null, m.deprecated);
     }
+    meter.step(m.parts.length);
     Typ[] items = new Typ[m.parts.length];
     for (int i = 0; i < items.length; i++) {
       items[i] = types[m.parts[i] - start];
@@ -339,6 +348,7 @@ final class SchemaInstances {
     List<Instance> way = new ArrayList<>();
     Instance at = inst;
     while (at.head == null) {
+      meter.step(1);
       make(at);
       if (at.body.kind == Kind.REF && at.body != at.ref) {
         way.add(at);
@@ -359,12 +369,13 @@ final class SchemaInstances {
    * null, and it doesn't reach itself through Maybe, Secret and names only. So a chain of Maybes that
    * ends in another type alternates from its end, and one that ends in a cycle has null nowhere on it.
    */
-  static void markJsonNull(Iterable<Typ> types) {
+  void markJsonNull(List<Typ> types) {
     Map<Typ, Integer> state = new IdentityHashMap<>(); // 1: on the way, 2: decided
     for (Typ start : types) {
       List<Typ> way = new ArrayList<>();
       Typ t = start.kind == Kind.MAYBE ? start : null;
       while (t != null && !state.containsKey(t)) {
+        meter.step(1);
         state.put(t, 1);
         way.add(t);
         t = maybeInside(t.elem);
@@ -384,7 +395,7 @@ final class SchemaInstances {
     }
   }
 
-  /** The Maybe that a type is, through names and Secrets (at most 128 of them stand together); null if none. */
+  /** The Maybe that a type is, through names and Secrets (at most 4 of them stand together); null if none. */
   private static Typ maybeInside(Typ t) {
     Typ x = t.resolve();
     while (x.kind == Kind.SECRET) {
@@ -399,13 +410,14 @@ final class SchemaInstances {
    * Marks the types a Secret stands in, from the Secrets outwards: each type, and the arguments of
    * each case, which copies of the case share, is looked at once.
    */
-  static void markSecrets(List<Typ> types) {
+  void markSecrets(List<Typ> types) {
     if (types.stream().noneMatch(t -> t.kind == Kind.SECRET)) {
       return;
     }
     Map<Object, List<Object>> around = new IdentityHashMap<>();
     Map<Object, Boolean> reached = new IdentityHashMap<>();
     for (Typ t : types) {
+      meter.step(2 * turns(t)); // and once more from its parts to it
       switch (t.kind) {
         case ARRAY, MAP, MAYBE, SECRET -> standsIn(t.elem, t, around);
         case RECORD -> {
@@ -420,6 +432,7 @@ final class SchemaInstances {
             }
             around.computeIfAbsent(c.items, k -> new ArrayList<>()).add(t);
             if (reached.putIfAbsent(c.items, false) == null) {
+              meter.step(2 * c.items.length);
               for (Typ x : c.items) {
                 standsIn(x, c.items, around);
               }
@@ -451,6 +464,11 @@ final class SchemaInstances {
     around.computeIfAbsent(part.resolve(), k -> new ArrayList<>()).add(whole);
   }
 
+  /** How many members a pass over a type goes through, and the type. */
+  private static int turns(Typ t) {
+    return 1 + (t.kind == Kind.RECORD ? t.rec.fields.length : t.kind == Kind.VARIANT ? t.vrt.cases.length : 0);
+  }
+
   // ── Types without a value (spec §14) ──
 
   /** The types that instances reach, each once: a visit of their bodies, with a list. Copies of a case share its arguments. */
@@ -464,6 +482,7 @@ final class SchemaInstances {
     }
     for (int i = 0; i < out.size(); i++) {
       Typ t = out.get(i);
+      meter.step(turns(t));
       switch (t.kind) {
         case ARRAY, MAP, MAYBE, SECRET -> reach(t.elem, found, out);
         case RECORD -> {
@@ -474,6 +493,7 @@ final class SchemaInstances {
         case VARIANT -> {
           for (CaseType c : t.vrt.cases) {
             if (c.payload != Payload.NONE && found.putIfAbsent(c.items, true) == null) {
+              meter.step(c.items.length);
               for (Typ x : c.items) {
                 reach(x, found, out);
               }
@@ -527,6 +547,7 @@ final class SchemaInstances {
     ArrayDeque<Vertex> have = new ArrayDeque<>();
     for (Typ t : types) {
       Vertex v = of.get(t);
+      meter.step(2 * turns(t)); // and once more from what it waits for
       switch (t.kind) {
         case REF -> v.needs(of.get(t.inst.body));
         case SECRET -> v.needs(of.get(t.elem));
@@ -546,6 +567,7 @@ final class SchemaInstances {
               Vertex args = of.get(c.items);
               if (args == null) {
                 args = vertex(c.items, of, all);
+                meter.step(2 * c.items.length);
                 for (Typ x : c.items) {
                   args.needs(of.get(x));
                 }
@@ -594,7 +616,7 @@ final class SchemaInstances {
     for (Vertex v : all) {
       edges.add(v.leads);
     }
-    int[] component = SchemaGraph.components(edges);
+    int[] component = SchemaGraph.components(edges, meter);
     int[] size = new int[component.length];
     for (int c : component) {
       size[c]++;

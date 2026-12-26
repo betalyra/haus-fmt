@@ -218,11 +218,12 @@ and 'tag layout = {
 
 and 'tag node = { x : 'tag expansion; at : int; first_tag : int; mutable left : int; mutable right : int }
 
-let lay_out x =
+let lay_out ~step x =
   let nodes = ref [] and count = ref 0 and tags = ref [] in
   let rec go = function
     | [] -> ()
     | (x, at, first_tag, owner, link) :: rest ->
+        step 1;
         let n = !count in
         incr count;
         let node = { x; at; first_tag; left = -1; right = -1 } in
@@ -314,8 +315,9 @@ let each_class bounds f (set : Cset.t) =
     set
 
 (* The automaton of an expansion whose cost is paid. *)
-let build layout =
+let build ~step layout =
   let nodes = layout.nodes in
+  step (2 * Array.length nodes);
   let x = nodes.(0).x in
   let states = x.positions + 1 in
   let width = words states in
@@ -327,14 +329,14 @@ let build layout =
     |> List.sort_uniq Int.compare |> Array.of_list
   in
   let reads = Array.make (Array.length bounds * width) 0 in
-  Array.iteri (fun i s -> each_class bounds (fun k -> set_bit reads (k * width) (i + 1)) s) sets;
+  Array.iteri (fun i s -> step 1; each_class bounds (fun k -> step 1; set_bit reads (k * width) (i + 1)) s) sets;
   { states; width; targets; final; sets; bounds; reads; layout }
 
 (* ── ambiguity and width (§5.5, §7.5) ── *)
 
 (* For each state, the row of the positions whose sets meet its own (§9.6's
    note, the second part): one row for each set that is written. *)
-let meets a =
+let meets ~step a =
   let rows = ref [] in
   Array.init a.states (fun s ->
       if s = 0 then [||]
@@ -344,7 +346,7 @@ let meets a =
         | Some row -> row
         | None ->
             let row = Array.make a.width 0 in
-            each_class a.bounds (fun k -> for w = 0 to a.width - 1 do row.(w) <- row.(w) lor a.reads.((k * a.width) + w) done) set;
+            each_class a.bounds (fun k -> step 1; for w = 0 to a.width - 1 do row.(w) <- row.(w) lor a.reads.((k * a.width) + w) done) set;
             rows := (set, row) :: !rows;
             row)
 
@@ -368,9 +370,9 @@ exception Two_readings
    pair found once. A row operation looks only at the words between the
    first and last of T(p) or T(q) that aren't zero. Raises [Two_readings]
    when two paths meet, or both may end; else gives [seen]. *)
-let pair_search a =
+let pair_search ~step a =
   let { states; width; targets; final; _ } = a in
-  let meets = meets a in
+  let meets = meets ~step a in
   let span = spans targets ~count:states ~width in
   let taken = Array.make (states * width) 0 and seen = Array.make (states * width) 0 in
   let todo = Stack.create () in
@@ -384,12 +386,14 @@ let pair_search a =
       for w = max p_from q_from to min p_to q_to - 1 do
         if Array.get targets (tp + w) land Array.get targets (tq + w) <> 0 then raise Two_readings
       done;
+    let rows = ref 1 in
     for w = p_from to p_to - 1 do
       let fresh = targets.(tp + w) land lnot taken.(tq + w) in
       if fresh <> 0 then begin
         taken.(tq + w) <- taken.(tq + w) lor fresh;
         each_bit (w * word_bits)
           (fun x ->
+            incr rows;
             let m = meets.(x) and sx = x * width in
             for v = q_from to q_to - 1 do
               let ys = Array.get targets (tq + v) land Array.get m v land lnot (Array.get seen (sx + v)) in
@@ -404,7 +408,8 @@ let pair_search a =
             done)
           fresh
       end
-    done
+    done;
+    step !rows
   done;
   seen
 
@@ -415,13 +420,14 @@ let popcount =
 (* The degeneracy of the graph with a row of neighbours for each state: take
    away, again and again, one with the fewest neighbours left; the largest
    number any had then. *)
-let degeneracy rows ~states ~width =
+let degeneracy ~step rows ~states ~width =
   let degree =
     Array.init states (fun v ->
         let n = ref (if has_bit rows (v * width) v then -1 else 0) in
         for w = 0 to width - 1 do n := !n + popcount rows.((v * width) + w) done;
         !n)
   in
+  step (Array.fold_left ( + ) states degree);
   let by_degree = Array.make (states + 1) [] in
   let put v = by_degree.(degree.(v)) <- v :: by_degree.(degree.(v)) in
   for v = 0 to states - 1 do put v done;
@@ -443,10 +449,10 @@ let degeneracy rows ~states ~width =
   go 0 0
 
 (* The width of a pattern (§7.5), or [None] if some text has two readings. *)
-let width_of a =
+let width_of ~step a =
   if a.layout.nodes.(0).x.ambiguous then None
   else if a.states = 1 then Some 1
-  else match pair_search a with seen -> Some (degeneracy seen ~states:a.states ~width:a.width + 1) | exception Two_readings -> None
+  else match pair_search ~step a with seen -> Some (degeneracy ~step seen ~states:a.states ~width:a.width + 1) | exception Two_readings -> None
 
 (* Whether the pattern accepts tags only (§4.3): not the empty text, a first
    character of [A-Z], then [A-Za-z0-9_]. *)
