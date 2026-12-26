@@ -51,6 +51,7 @@ const LANGS = [
   ["swift", "Swift"],
   ["ocaml", "OCaml"],
   ["roc", "Roc"],
+  ["blood", "Blood"],
 ] as const
 
 const args = process.argv.slice(2)

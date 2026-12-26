@@ -84,8 +84,8 @@ measure_swift() { swift run -c release --skip-build --package-path bench/speed/s
 build_ocaml() { cd bench/speed/ocaml && dune build --profile release ./speed.exe; }
 measure_ocaml() { cd bench/speed/ocaml && ./_build/default/speed.exe; }
 
-build_blood() { mkdir -p bench/speed/blood/build && (cd blood && blood build bench -o ../bench/speed/blood/build/speed); }
-measure_blood() { cd bench/speed/blood && ./build/speed; }
+build_blood() { mkdir -p bench/speed/blood/build && (cd blood && blood build bench --release -o ../bench/speed/blood/build/speed); }
+measure_blood() { HAUS_BENCH_MACHINE=$(sh bench/speed/machine.sh) bench/speed/blood/build/speed; }
 
 # Roc loads no schema at run time: its decoders are generated from the corpus's (with Rust's haus-gen).
 build_roc() {
@@ -171,6 +171,7 @@ writeFileSync(process.argv[2], JSON.stringify({
     ocaml: sh("ocamlopt -version"),
     yojson: sh("opam list --switch=haus --short --columns=version yojson"),
     roc: sh("roc version")?.split(" ").at(-1) ?? null,
+    blood: sh("blood --version")?.split(" ")[1] ?? null,
     rustc: sh("rustc --version"),
     go: sh("go version"),
     uv: sh("uv --version"),

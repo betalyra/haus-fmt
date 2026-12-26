@@ -137,7 +137,7 @@ export const Machine = Schema.Struct({
   cores: Schema.Finite,
   memory_gb: Schema.Finite,
   os: Schema.String,
-  /** `node v26.13.1`, `bun 1.4.0`, `rustc 1.99.0 (…)`, `go1.27.4`, `java 25.0.1+8-LTS (…)`, `zig 0.17.1 (fast)`, `swift 6.4.2 (release)`, `ocaml 5.4.0 (ocamlopt)`, `roc 0.1.0 (speed)`. */
+  /** `node v26.13.1`, `bun 1.4.0`, `rustc 1.99.0 (…)`, `go1.27.4`, `java 25.0.1+8-LTS (…)`, `zig 0.17.1 (fast)`, `swift 6.4.2 (release)`, `ocaml 5.4.0 (ocamlopt)`, `roc 0.1.0 (speed)`, `blood 0.0.23 (release)`. */
   runtime: Schema.String,
   /** Garbage collected before each task (false where there is no collector: Rust; Go's testing collects before each run, JMH between iterations). */
   gc: Schema.Boolean,
@@ -145,7 +145,7 @@ export const Machine = Schema.Struct({
 export type Machine = typeof Machine.Type
 
 /** The languages with a speed benchmark (bench/speed/<lang>/), in report order. */
-export const LANGS = ["typescript", "rust", "go", "python", "jvm", "zig", "swift", "ocaml", "roc"] as const
+export const LANGS = ["typescript", "rust", "go", "python", "jvm", "zig", "swift", "ocaml", "roc", "blood"] as const
 export const Lang = Schema.Literals(LANGS)
 export type Lang = typeof Lang.Type
 
@@ -155,7 +155,8 @@ export type Lang = typeof Lang.Type
  * (bench/speed/rust), speed-go.json (bench/speed/go), speed-python.json
  * (bench/speed/py), speed-jvm.json (bench/speed/jvm), speed-zig.json
  * (bench/speed/zig), speed-swift.json (bench/speed/swift), speed-ocaml.json
- * (bench/speed/ocaml), speed-roc.json (bench/speed/roc; haus rows only).
+ * (bench/speed/ocaml), speed-roc.json (bench/speed/roc; haus rows only), speed-blood.json
+ * (blood/bench).
  */
 export const SpeedOut = Schema.Struct({
   lang: Lang,

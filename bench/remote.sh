@@ -61,11 +61,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# Swift and Roc are only installed with a checksum in bench/Dockerfile: checked before a server is rented.
+# Swift, Roc and Blood are only installed with a checksum in bench/Dockerfile: checked before a server is rented.
 case $type in cax*) arch=ARM64 ;; *) arch=AMD64 ;; esac
-for tool in swift:SWIFT roc:ROC; do
+for tool in swift:SWIFT roc:ROC blood:BLOOD; do
   lang=${tool%%:*} sum=${tool#*:}_SHA256_$arch
-  case ,${langs:-swift,roc}, in *,"$lang",*) ;; *) continue ;; esac
+  case ,${langs:-swift,roc,blood}, in *,"$lang",*) ;; *) continue ;; esac
   git show HEAD:bench/Dockerfile | grep -E "^ARG $sum=[0-9a-f]{64}\$" >/dev/null || {
     echo "bench/Dockerfile (as committed) has no $sum: see \"Swift, OCaml and Roc in the image\" in bench/README.md, or leave $lang out with --langs" >&2
     exit 1
