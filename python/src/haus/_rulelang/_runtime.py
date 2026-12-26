@@ -14,7 +14,7 @@ from uuid import UUID
 
 from .._host import Tagged, Unknown
 from ._automaton import Automaton, Matcher
-from ._expr import ABSENT, Compiler, Op, Program, Values, result
+from ._expr import ABSENT, Compiler, Instruction, Op, Program, Values, failure
 
 DOES_NOT_MATCH = "does not match"
 OUT_OF_RANGE = "a capture is out of its range"
@@ -34,27 +34,25 @@ class Condition:
     """The float arguments written in the condition: a NaN fails it (§6.6)."""
 
 
-_Ready: TypeAlias = tuple[Program, str | None, tuple[int, ...]]
-"""A condition's program, its `otherwise`, and the places of its float arguments."""
-
-
 @dataclass(slots=True)
 class Conditions:
     """The conditions of a clause or a named pattern, whose programs share what they work out (§7.2)."""
 
-    conditions: Sequence[Condition]
+    blocks: Sequence[Sequence[Condition]]
+    """In source order; those with no `is` between them are one block, and one program."""
     places: Mapping[Op, int]
     """The place in the values of each argument and capture that they read."""
-    made: tuple[Values, Sequence[_Ready]] | None = None
+    made: tuple[Values, Sequence[Program]] | None = None
 
-    def ready(self) -> tuple[Values, Sequence[_Ready]]:
-        """The values that a check starts from, on a list of its own, and the conditions as programs on them."""
+    def ready(self) -> tuple[Values, Sequence[Program]]:
+        """The values that a check starts from, on a list of its own, and the program of each block on them."""
         if self.made is None:
             compiler = Compiler(self.places)
-            programs = [
-                (compiler.program(c.root), c.otherwise, tuple(self.places[x] for x in c.floats))
-                for c in self.conditions
-            ]
+            programs: list[Program] = []
+            for block in self.blocks:
+                code: list[Instruction] = []
+                checks = [(compiler.condition(c.root, c.floats, code), c.otherwise) for c in block]
+                programs.append(Program(code, checks))
             self.made = compiler.values, programs
         values, programs_ = self.made
         return values.copy(), programs_
@@ -156,12 +154,12 @@ class CompiledPattern:
                     return otherwise or OUT_OF_RANGE, {}
                 values[tag] = value
                 continue
-            v, conditions = check.conditions.ready()
+            v, programs = check.conditions.ready()
             for t, place in check.captures:
                 v[place] = values.get(t, ABSENT)
-            for program, own, _ in conditions:
-                if not result(program, v):
-                    return own or otherwise or DOES_NOT_HOLD, {}
+            for program in programs:
+                if (message := failure(program, v, otherwise or DOES_NOT_HOLD)) is not None:
+                    return message, {}
         return None, values
 
 
@@ -201,7 +199,7 @@ class CompiledClause:
     reads: Sequence[Read]
     """The arguments read, at the first places of the values."""
     steps: Sequence[IsStep | int]
-    """Its conditions in source order: an `is`, or an expression by its number in `expressions`."""
+    """Its conditions in source order: an `is`, or a block of expressions by its number in `expressions`."""
     expressions: Conditions = field(default_factory=lambda: Conditions((), {}))
 
     def run(self, value: Tagged) -> int | str:
@@ -209,7 +207,7 @@ class CompiledClause:
         payloads = [_payload(value)] if self.reads else []  # a record case is read by none
         for source, index in self.payloads:
             payloads.append(_payload(payloads[source][index]))
-        v, conditions = self.expressions.ready()
+        v, programs = self.expressions.ready()
         steps = self.operations
         for place, read in enumerate(self.reads):
             x = payloads[read.payload][read.index]
@@ -223,10 +221,8 @@ class CompiledClause:
                     return message
                 for tag, place in step.captures:
                     v[place] = captured.get(tag, ABSENT)
-            else:
-                program, otherwise, floats = conditions[step]
-                if any(v[place] != v[place] for place in floats) or not result(program, v):
-                    return otherwise or DOES_NOT_HOLD
+            elif (message := failure(programs[step], v, DOES_NOT_HOLD)) is not None:
+                return message
         return steps
 
 
@@ -239,10 +235,10 @@ def _characters(x: object) -> int:
 
 
 def _payload(x: object) -> tuple[object, ...]:
-    if isinstance(x, UUID):
-        return (UUID.__str__(x),)
-    assert isinstance(x, Tagged) and isinstance(x.payload, tuple)
-    return x.payload
+    if isinstance(x, Tagged) and isinstance(payload := x.payload, tuple):
+        return payload
+    assert isinstance(x, UUID)
+    return (UUID.__str__(x),)
 
 
 @dataclass(frozen=True, slots=True)

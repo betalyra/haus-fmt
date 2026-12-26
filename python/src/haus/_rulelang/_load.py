@@ -649,7 +649,7 @@ class _Loader:
             entries,
             tally,
             wide,
-            Conditions(conditions, places) if conditions else None,
+            Conditions((conditions,), places) if conditions else None,
             reads,
         )
 
@@ -915,7 +915,8 @@ class _CaseRule:
         payloads, reads = self.reached(read)
         bounds = _len_bounds(c.conds)
         steps: list[IsStep | int] = []
-        ises, expressions = iter(zip(self.uses, self.automata, strict=True)), iter(range(len(self.conditions)))
+        blocks: list[list[Condition]] = []
+        ises, expressions = iter(zip(self.uses, self.automata, strict=True)), iter(self.conditions)
         for cond in c.conds:
             if isinstance(cond, IsCond):
                 use, automaton = next(ises)
@@ -925,8 +926,11 @@ class _CaseRule:
                 text = places[self.arguments[self.number[cond.name]]]
                 steps.append(IsStep(text, pattern, cond.otherwise, placed))
             else:
-                steps.append(next(expressions))
-        return CompiledClause(self.tally.total, payloads, reads, steps, Conditions(self.conditions, places))
+                if not steps or isinstance(steps[-1], IsStep):
+                    steps.append(len(blocks))
+                    blocks.append([])
+                blocks[-1].append(next(expressions))
+        return CompiledClause(self.tally.total, payloads, reads, steps, Conditions(blocks, places))
 
     def reached(self, arguments: Sequence[int]) -> tuple[list[tuple[int, int]], list[Read]]:
         """The payloads that the arguments read are in, each after the one it is in, and the arguments."""
