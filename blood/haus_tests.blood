@@ -58,6 +58,8 @@ test "the scans for a string stop and for the end of a word agree with the tests
             data[at] = b.to_u8()
             let want: u64 = if is_string_stop(b.to_u8()) { at } else { 41 }
             assert find_string_stop(data.view_of(), 0, 41) == want
+            let ascii_end: u64 = if b >= 0x80 { at } else { want }
+            assert find_ascii_stop(data.view_of(), 0, 41) == ascii_end
             let word_end: u64 = if is_word_byte(b.to_u8()) { 41 } else { at }
             assert find_word_end(data.view_of(), 0, 41) == word_end
         }
@@ -101,7 +103,7 @@ test "a repeated key is found among few keys, many and crafted ones" {
     let n: u64 = 0
     while keys.len() < 200 {
         let k = "k${n}"
-        if (std.hash.xxh64(k, 0) & 0xFFF) == 0 {
+        if (key_hash(k) & 0xFFF) == 0 {
             keys.push(move k)
         }
         n += 1
@@ -128,4 +130,32 @@ test "a repeated key is found among few keys, many and crafted ones" {
         }
     }
     assert sizes == checked
+}
+
+test "a repeated key is found in a record like the one before it" {
+    let many = std.bytes.Bytes.new()
+    for i in 0u64..40 {
+        many.push_str("k${i}:0,")
+    }
+    let long = many.to_str()?
+    let cases: Vec<(str, u64)> = [
+        ("[{a:1,b:2,c:3},{a:1,b:2,a:4}]", 25),
+        ("[{a:1,b:2,c:3},{a:1,c:2,b:3,c:4}]", 29),
+        ("[{a:1,b:2,c:3},{a:1,x:2,b:3,x:4}]", 29),
+        ("[{a:1},{a:1,b:2,a:3}]", 17),
+        ("[{a:{b:1,c:2}},{a:{b:1,c:2,b:3}}]", 28),
+        ("[T{a:1,b:2},T{a:1,b:2,b:3}]", 23),
+        ("{a:1,b:2},{a:1,a:2}", 16),
+        ("[{${long}},{${long}k20:1}]", 2 * long.len() + 6),
+    ]
+    for case in cases {
+        let (text, column) = case
+        let twice = try parse_all(text)
+        assert twice is .Err(Error { code: "duplicate-key", place: .At { line: 1, column: c }, .. }) && c == column
+    }
+    // Fields left out, added or in another order are no repeated keys.
+    for text in ["[{a:1,b:2,c:3},{c:1,a:2}]", "[{a:1,b:2,c:3},{b:1,x:2,c:3}]", "[{a:[1,2]},{a:{b:1}},{a:T(1)},{a:[]},{}]", "[{${long}},{z:0,${long}}]"] {
+        let v = parse(text)?
+        assert canonical(parse(canonical(v))?) == canonical(v)
+    }
 }

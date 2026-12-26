@@ -77,6 +77,7 @@ priv fn Cursor.adv(mut c: Cursor, data: [u8]) {
     cursor_adv(mut c, data)
 }
 
+@inline(never)
 priv fn describe_at(c: Cursor, data: [u8]) -> str {
     if c.eof() {
         return "the end of the input"
@@ -172,7 +173,15 @@ priv fn skip_block_comment(mut c: Cursor, data: [u8]) fails { Error } {
     }
 }
 
+@inline
 priv fn skip_ws(mut c: Cursor, data: [u8]) fails { Error } {
+    if c.pos < c.stop && (data[c.pos] <= ' ' || data[c.pos] == '/') {
+        skip_ws_run(mut c, data)?
+    }
+}
+
+@inline(never)
+priv fn skip_ws_run(mut c: Cursor, data: [u8]) fails { Error } {
     while !c.eof() {
         let b = c.peek(data)
         if b == ' ' || b == '\t' {
@@ -203,6 +212,7 @@ priv fn skip_ws(mut c: Cursor, data: [u8]) fails { Error } {
 
 // ── strings ──
 
+@inline(never)
 priv fn parse_escape(mut c: Cursor, data: [u8], mut out: std.bytes.Bytes, line_end: u64) fails { Error } {
     let el = c.line
     let ec = c.col
@@ -258,8 +268,13 @@ priv fn parse_escape(mut c: Cursor, data: [u8], mut out: std.bytes.Bytes, line_e
 
 priv fn plain_run(mut c: Cursor, data: [u8], stop: u64) -> u64 {
     let from = c.pos
-    let p = find_string_stop(data, from, stop)
-    c.col += utf8_count(data, from, p)
+    let p = find_ascii_stop(data, from, stop)
+    c.col += p - from
+    if p < stop && data[p] >= 0x80 {
+        let ascii_end = p
+        p = find_string_stop(data, ascii_end, stop)
+        c.col += utf8_count(data, ascii_end, p)
+    }
     c.pos = p
     from
 }
@@ -287,6 +302,13 @@ priv fn parse_basic_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
         c.adv1()
         return utf8_text(data, from, end_pos)
     }
+    parse_string_rest(mut c, data, from, sl, sc)?
+}
+
+/// The rest of the string that starts at `from`, on `sl`:`sc`, from its first
+/// character that isn't plain.
+@inline(never)
+priv fn parse_string_rest(mut c: Cursor, data: [u8], from: u64, sl: u64, sc: u64) -> str fails { Error } {
     let out = std.bytes.Bytes.with_capacity((c.pos - from) * 2 + 16)
     out.push_bytes(data[from..c.pos])
     while true {
@@ -313,9 +335,10 @@ priv fn parse_basic_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
 }
 
 priv fn is_triple_quote(c: Cursor, data: [u8]) -> bool {
-    c.byte_at(data, c.pos + 1) == 34 && c.byte_at(data, c.pos + 2) == 34
+    c.pos + 2 < c.stop && data[c.pos + 1] == '"' && data[c.pos + 2] == '"'
 }
 
+@inline(never)
 priv fn parse_block_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
     let sl = c.line
     let sc = c.col
@@ -459,6 +482,7 @@ priv fn parse_block_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
 
 // ── byte strings ──
 
+@inline(never)
 priv fn parse_bytes_literal(mut c: Cursor, data: [u8]) -> Vec<u8> fails { Error } {
     let sl = c.line
     let sc = c.col
@@ -501,8 +525,6 @@ priv fn parse_bytes_literal(mut c: Cursor, data: [u8]) -> Vec<u8> fails { Error 
 // ── numbers and words ──
 
 priv fn parse_number_value(mut c: Cursor, data: [u8]) -> Value fails { Error } {
-    let sl = c.line
-    let sc = c.col
     let p = c.pos
     let plain = plain_number_end(data, p, c.stop)
     if plain > p && plain - p <= c.lim.max_number_length {
@@ -510,6 +532,15 @@ priv fn parse_number_value(mut c: Cursor, data: [u8]) -> Value fails { Error } {
         c.col += plain - p
         return Value.Number(utf8_text(data, p, plain))
     }
+    parse_other_number(mut c, data)?
+}
+
+/// A number that isn't written in its normal form, or isn't one.
+@inline(never)
+priv fn parse_other_number(mut c: Cursor, data: [u8]) -> Value fails { Error } {
+    let sl = c.line
+    let sc = c.col
+    let p = c.pos
     let .Some(lit) = scan_number(data, p, c.stop) else {
         fail Error.at("invalid-number", sl, sc, "not a number literal")
     }
@@ -545,12 +576,44 @@ priv fn is_bare_tag(v: Value) -> bool {
     }
 }
 
-priv fn open_level(c: Cursor, depth: u64) fails { Error } {
-    if depth + 1 > c.lim.max_depth {
-        fail Error.at("nesting-too-deep", c.line, c.col, "nested deeper than ${c.lim.max_depth} levels")
+@cold
+priv fn unclosed(line: u64, col: u64) -> Error {
+    Error.at("unclosed-bracket", line, col, "a bracket that is never closed")
+}
+
+@cold
+priv fn expected(c: Cursor, data: [u8], code: str, what: str) -> Error {
+    Error.at(code, c.line, c.col, "expected ${what}, found ${describe_at(c, data)}")
+}
+
+@cold
+priv fn too_deep(c: Cursor) -> Error {
+    Error.at("nesting-too-deep", c.line, c.col, "nested deeper than ${c.lim.max_depth} levels")
+}
+
+@cold
+priv fn repeated_key(line: u64, col: u64, k: str) -> Error {
+    Error.at("duplicate-key", line, col, "the key ${quote_text(k)} twice")
+}
+
+@cold
+priv fn lowercase_word(line: u64, col: u64, w: str) -> Error {
+    if w == "null" {
+        Error.at("null-literal", line, col, "haus has no null: write None (with a Maybe type), or leave the field out")
+    } else if w == "true" || w == "false" {
+        Error.at("boolean-literal", line, col, "booleans are the tags True and False")
+    } else {
+        Error.at("bare-identifier", line, col, "a lowercase word where a value should be: ${quote_text(w)}")
     }
 }
 
+priv fn open_level(c: Cursor, depth: u64) fails { Error } {
+    if depth + 1 > c.lim.max_depth {
+        fail too_deep(c)
+    }
+}
+
+@cold
 priv fn after_value(c: Cursor, data: [u8], prev_bare_tag: bool) fails { Error } {
     let b = c.peek(data)
     if b == ')' || b == ']' || b == '}' {
@@ -562,22 +625,60 @@ priv fn after_value(c: Cursor, data: [u8], prev_bare_tag: bool) fails { Error } 
     fail Error.at("missing-comma", c.line, c.col, "expected ',' between values, found ${describe_at(c, data)}")
 }
 
-priv fn parse_entries(mut c: Cursor, data: [u8], depth: u64, closer: u8, ol: u64, oc: u64) -> Vec<Value> fails { Error } {
-    let items: Vec<Value> = []
+// `like` is the value before this one in an array, or what stands in the same
+// place inside it. Data repeats its shape, so its lengths and keys are a guess
+// that is checked.
+
+/// The most entries that room is taken for before they are read. A long value
+/// can be the guess for a short one on each level it is nested in, so more would
+/// let a small text take much memory.
+priv const MAX_ROOM: u64 = 32
+
+/// The room to take for as many entries as the guess has.
+priv fn room_like(entries: u64) -> u64 {
+    std.num.min(entries, MAX_ROOM)
+}
+
+priv fn entries_of(like: Option<view Value>) -> Option<view Vec<Value>> {
+    match like {
+        .Some(.Array(xs)) | .Some(.Variant { tag: _, args: xs }) => .Some(xs)
+        _ => .None
+    }
+}
+
+priv fn fields_of(like: Option<view Value>) -> Option<view Vec<Field>> {
+    match like {
+        .Some(.Record(fs)) => .Some(fs)
+        _ => .None
+    }
+}
+
+priv fn first_of(like: Option<view Vec<Value>>) -> Option<view Value> {
+    if like is .Some(xs) && !xs.is_empty() { .Some(xs[0]) } else { .None }
+}
+
+priv fn parse_entries(mut c: Cursor, data: [u8], depth: u64, closer: u8, ol: u64, oc: u64, like: Option<view Vec<Value>>) -> Vec<Value> fails { Error } {
+    if !c.eof() && c.peek(data) == closer {
+        c.adv1()
+        return []
+    }
+    let items: Vec<Value> = Vec.with_capacity(if like is .Some(xs) { room_like(xs.len()) } else { 0 })
     while true {
         if c.eof() {
-            fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
+            fail unclosed(ol, oc)
         }
         if c.peek(data) == closer {
             c.adv1()
             break
         }
-        let v = parse_value(mut c, data, depth)?
+        let n = items.len()
+        let guess: Option<view Value> = if n > 0 { .Some(items[n - 1]) } else { first_of(like) }
+        let v = parse_value_like(mut c, data, depth, guess)?
         let bare = is_bare_tag(v)
         items.push(move v)
         skip_ws(mut c, data)?
         if c.eof() {
-            fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
+            fail unclosed(ol, oc)
         }
         let b = c.peek(data)
         if b == closer {
@@ -593,17 +694,42 @@ priv fn parse_entries(mut c: Cursor, data: [u8], depth: u64, closer: u8, ol: u64
     move items
 }
 
-priv fn parse_array(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Error } {
+priv fn parse_array(mut c: Cursor, data: [u8], depth: u64, like: Option<view Value>) -> Value fails { Error } {
     let ol = c.line
     let oc = c.col
     open_level(c, depth)?
     c.adv1()
     skip_ws(mut c, data)?
-    let items = parse_entries(mut c, data, depth + 1, ']', ol, oc)?
+    let items = parse_entries(mut c, data, depth + 1, ']', ol, oc, entries_of(like))?
     Value.Array(move items)
 }
 
-priv fn parse_key(mut c: Cursor, data: [u8], before: [Field], mut seen: KeysSeen) -> str fails { Error } {
+/// The fields of `like` looked at to find a key: this many may be left out in a row.
+priv const FIELDS_AHEAD: u64 = 8
+
+/// The place in `like` after the field with the key `k`, found from `at` on, or `.None`.
+priv fn place_after(like: Option<view Vec<Field>>, at: u64, k: str) -> Option<u64> {
+    if like is .Some(fs) {
+        for i in at..std.num.min(at + FIELDS_AHEAD, fs.len()) {
+            if fs[i].key == k {
+                return .Some(i + 1)
+            }
+        }
+    }
+    .None
+}
+
+/// A record's next key. `at` is the place in `like` after the key before, and
+/// becomes the place after this one, or `.None` once a key isn't found.
+/// Until then the keys are some of `like`'s in its order, so all different.
+priv fn parse_key(
+    mut c: Cursor,
+    data: [u8],
+    before: [Field],
+    mut seen: KeysSeen,
+    like: Option<view Vec<Field>>,
+    mut at: Option<u64>,
+) -> str fails { Error } {
     let kl = c.line
     let kc = c.col
     let b = c.peek(data)
@@ -618,46 +744,60 @@ priv fn parse_key(mut c: Cursor, data: [u8], before: [Field], mut seen: KeysSeen
     } else if b >= 'A' && b <= 'Z' {
         fail Error.at("uppercase-key", kl, kc, "a key starts with a lowercase letter or '_': quote it, or it's a tag")
     } else {
-        fail Error.at("expected-key", kl, kc, "expected a key, found ${describe_at(c, data)}")
+        fail expected(c, data, "expected-key", "a key")
     }
-    if key_repeats(mut seen, before, k) {
-        fail Error.at("duplicate-key", kl, kc, "the key ${quote_text(k)} twice")
+    if at is .Some(from) {
+        at = place_after(like, from, k)
+    }
+    if at.is_none() && key_repeats(mut seen, before, k) {
+        fail repeated_key(kl, kc, k)
     }
     move k
 }
 
-priv fn parse_record(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Error } {
+priv fn parse_record(mut c: Cursor, data: [u8], depth: u64, like_value: Option<view Value>) -> Value fails { Error } {
     let ol = c.line
     let oc = c.col
     open_level(c, depth)?
     c.adv1()
     skip_ws(mut c, data)?
+    if !c.eof() && c.peek(data) == '}' {
+        c.adv1()
+        return Value.Record([])
+    }
     let seen = no_keys_seen()
-    let fields: Vec<Field> = []
+    let like = fields_of(like_value)
+    let at: Option<u64> = .Some(0)
+    let fields: Vec<Field> = Vec.with_capacity(if like is .Some(fs) { room_like(fs.len()) } else { 0 })
     while true {
         if c.eof() {
-            fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
+            fail unclosed(ol, oc)
         }
         if c.peek(data) == '}' {
             c.adv1()
             break
         }
-        let k = parse_key(mut c, data, fields.view_of(), mut seen)?
+        let k = parse_key(mut c, data, fields.view_of(), mut seen, like, mut at)?
         skip_ws(mut c, data)?
         if c.eof() || c.peek(data) != ':' {
-            fail Error.at("missing-colon", c.line, c.col, "expected ':' after a key, found ${describe_at(c, data)}")
+            fail expected(c, data, "missing-colon", "':' after a key")
         }
         c.adv1()
         skip_ws(mut c, data)?
         if c.eof() {
-            fail Error.at("expected-value", c.line, c.col, "expected a value, found the end of the input")
+            fail expected(c, data, "expected-value", "a value")
         }
-        let v = parse_value(mut c, data, depth + 1)?
+        let guess: Option<view Value> = if at is .Some(after) && like is .Some(fs) {
+            .Some(fs[after - 1].value)
+        } else {
+            .None
+        }
+        let v = parse_value_like(mut c, data, depth + 1, guess)?
         let bare = is_bare_tag(v)
         fields.push(Field { key: move k, value: move v })
         skip_ws(mut c, data)?
         if c.eof() {
-            fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
+            fail unclosed(ol, oc)
         }
         let b = c.peek(data)
         if b == '}' {
@@ -673,7 +813,7 @@ priv fn parse_record(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Err
     Value.Record(move fields)
 }
 
-priv fn parse_variant(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Error } {
+priv fn parse_variant(mut c: Cursor, data: [u8], depth: u64, like: Option<view Value>) -> Value fails { Error } {
     let tag = parse_word(mut c, data)
     let save_pos = c.pos
     let save_col = c.col
@@ -689,11 +829,11 @@ priv fn parse_variant(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Er
         if !c.eof() && c.peek(data) == ')' {
             fail Error.at("empty-payload", pl, pc, "empty parentheses after a tag: write the tag alone")
         }
-        let args = parse_entries(mut c, data, depth + 1, ')', pl, pc)?
+        let args = parse_entries(mut c, data, depth + 1, ')', pl, pc, entries_of(like))?
         Value.Variant { tag: move tag, args: move args }
     } else if !c.eof() && c.peek(data) == '{' {
-        let rec = parse_record(mut c, data, depth)?
-        let args: Vec<Value> = []
+        let rec = parse_record(mut c, data, depth, first_of(entries_of(like)))?
+        let args: Vec<Value> = Vec.with_capacity(1)
         args.push(move rec)
         Value.Variant { tag: move tag, args: move args }
     } else {
@@ -704,11 +844,15 @@ priv fn parse_variant(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Er
 }
 
 priv fn parse_value(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Error } {
+    parse_value_like(mut c, data, depth, .None)?
+}
+
+priv fn parse_value_like(mut c: Cursor, data: [u8], depth: u64, like: Option<view Value>) -> Value fails { Error } {
     let b = c.peek(data)
     if b == '{' {
-        parse_record(mut c, data, depth)?
+        parse_record(mut c, data, depth, like)?
     } else if b == '[' {
-        parse_array(mut c, data, depth)?
+        parse_array(mut c, data, depth, like)?
     } else if b == '"' {
         if is_triple_quote(c, data) {
             Value.String(parse_block_string(mut c, data)?)
@@ -722,20 +866,14 @@ priv fn parse_value(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Erro
     } else if b == '+' || b == '.' {
         fail Error.at("invalid-number", c.line, c.col, "a number starts with a digit or '-'")
     } else if b >= 'A' && b <= 'Z' {
-        parse_variant(mut c, data, depth)?
+        parse_variant(mut c, data, depth, like)?
     } else if (b >= 'a' && b <= 'z') || b == '_' {
         let wl = c.line
         let wc = c.col
         let w = parse_word(mut c, data)
-        if w == "null" {
-            fail Error.at("null-literal", wl, wc, "haus has no null: write None (with a Maybe type), or leave the field out")
-        } else if w == "true" || w == "false" {
-            fail Error.at("boolean-literal", wl, wc, "booleans are the tags True and False")
-        } else {
-            fail Error.at("bare-identifier", wl, wc, "a lowercase word where a value should be: ${quote_text(w)}")
-        }
+        fail lowercase_word(wl, wc, w)
     } else {
-        fail Error.at("expected-value", c.line, c.col, "expected a value, found ${describe_at(c, data)}")
+        fail expected(c, data, "expected-value", "a value")
     }
 }
 
@@ -819,7 +957,9 @@ pub fn parse_all_bytes_with(data: [u8], lim: Limits) -> Vec<Value> fails { Error
     skip_ws(mut c, data)?
     let items: Vec<Value> = []
     while !c.eof() {
-        let v = parse_value(mut c, data, 0)?
+        let n = items.len()
+        let guess: Option<view Value> = if n > 0 { .Some(items[n - 1]) } else { .None }
+        let v = parse_value_like(mut c, data, 0, guess)?
         let bare = is_bare_tag(v)
         items.push(move v)
         skip_ws(mut c, data)?

@@ -73,6 +73,33 @@ priv fn check_mem_cell(
     }
 }
 
+/// Long lists that are the guess for the length of a short one on each level.
+priv fn mem_guesses(n: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(n)
+    out.push_byte('[')
+    while out.len() < n {
+        for _ in 0..8 {
+            out.push_byte('[')
+        }
+        for _ in 0..32 {
+            out.push_str("1,")
+        }
+        for level in 0..8 {
+            out.push_str("],")
+            for _ in 0..level {
+                out.push_byte('[')
+            }
+            out.push_str("[1]")
+            for _ in 0..level {
+                out.push_byte(']')
+            }
+        }
+        out.push_byte(',')
+    }
+    out.push_byte(']')
+    out.to_str() ?? ""
+}
+
 test "memory: worst-case shapes stay within per-character heap budget" {
     let n: u64 = 100000
     let big_str_buf = std.bytes.Bytes.with_capacity(n)
@@ -90,6 +117,7 @@ test "memory: worst-case shapes stay within per-character heap budget" {
     let cells: Vec<(str, str, str, u64, u64)> = [
         ("ints", "type Root = Array Int\n", mem_repeat_array("1", n), 200, 200),
         ("any", "type Root = Array Any\n", mem_repeat_array("1", n), 200, 260),
+        ("guesses", "type Root = Array Any\n", mem_guesses(n), 240, 260),
         ("records", "type Root = Array { a: Int }\n", mem_repeat_array("{a:1}", n), 320, 320),
         ("absent", move absent_schema, mem_repeat_array("{}", n), 240, 240),
         ("variants", "type Root = Array < A | B >\n", mem_repeat_array("A", n), 280, 300),
