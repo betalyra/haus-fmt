@@ -31,7 +31,7 @@ from typing import Final, Protocol
 
 from . import _accel
 from ._errors import NO_ROOM_TO_WRITE, PathKey, needs_room
-from ._scan import ESCAPED, key_text, quote
+from ._scan import is_plain, key_text, quote
 from ._value import Array, Number, Record, String, Value, Variant, changed, recorded
 
 _Children = Iterator[tuple[str, Value]]
@@ -129,7 +129,6 @@ def _write(value: Value, path: tuple[PathKey, ...], operand: str, sink: Callable
     so one that contains itself would hold them again at each level."""
     out: list[str] = []
     write = out.append
-    escaped = ESCAPED.search
     stack: list[tuple[_Children, str]] = []
     children: _Children = iter((("", value),))
     closer = ""
@@ -151,7 +150,7 @@ def _write(value: Value, path: tuple[PathKey, ...], operand: str, sink: Callable
             # The most common first.
             if type(v) is String:
                 s = v.value
-                write(f'"{s}"' if escaped(s) is None else quote(s))
+                write(f'"{s}"' if is_plain(s) else quote(s))
                 continue
             if type(v) is Number:
                 write(v.text)

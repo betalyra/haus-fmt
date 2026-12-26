@@ -17,6 +17,7 @@ import pytest
 
 import haus
 from haus import Array, Bytes, HausEncodeError, Limits, Number, Record, String, Value, Variant
+from haus._scan import ESCAPED, is_plain, quoted_length
 from haus._value import array_unchecked, record_unchecked, string_unchecked, variant_unchecked
 from haus.schema import Secret, Some, Tagged, Unknown, compile_schema
 
@@ -600,6 +601,34 @@ def test_a_wide_record_that_contains_itself_takes_little_memory(tagged: bool) ->
         assert tracemalloc.get_traced_memory()[1] < 30_000_000
     finally:
         tracemalloc.stop()
+
+
+def test_a_plain_string_has_nothing_to_escape() -> None:
+    """`is_plain` may refuse a string that needs no escape, never the other way round; the length is exact for both."""
+    for c in map(chr, range(sys.maxunicode + 1)):
+        assert not (is_plain(c) and (ESCAPED.search(c) or "\ud800" <= c <= "\udfff"))
+    for text in ("", "plain é", 'a"b', "a\\b", "a\nb\x7f", "\u2028\u202e", "no-break\u00a0space"):
+        assert quoted_length(text) == len(haus.canonical(String(text)))
+
+
+def test_the_text_limit_is_exact_for_each_scalar_in_a_container() -> None:
+    schema = compile_schema("type R = { x: String, y: Float64 }\ntype A = Array Bool\ntype M = Map Int")
+    values: list[tuple[str, object]] = [
+        ("R", {"x": "abc", "y": 1.5}),
+        ("R", {"x": 'a"\n', "y": float("inf")}),
+        ("A", (True, False)),
+        ("M", {"a": 1, "b-c": -(10**30)}),
+    ]
+    for name, value in values:
+        t = schema[name]
+        text = t.canonical(value)
+        assert t.canonical(value, limits=Limits(max_text_length=len(text) + 2)) == text
+        for most in range(2, len(text) + 2):
+            short = Limits(max_text_length=most)
+            assert node_error(lambda t=t, value=value, short=short: t.encode(value, limits=short)) == (  # type: ignore[misc]
+                "text-too-long",
+                (),
+            )
 
 
 def test_encoders_with_a_schema_have_the_text_limit_too() -> None:

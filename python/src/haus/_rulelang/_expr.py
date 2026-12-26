@@ -13,6 +13,7 @@ import operator
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import partial
 from math import ceil, log2
 from typing import Any, Literal, Never, TypeAlias, cast
 
@@ -759,22 +760,39 @@ Values: TypeAlias = list[Any]
 Instruction: TypeAlias = tuple[Callable[[Any, Any], Any] | None, int, int, int, int]
 """`(function, place, a, b, c)`: puts `function` of the values at `a` and `b` at `place`; without a function, the value
 at `b` if the one at `a` is true, and else the one at `c`."""
-Program: TypeAlias = tuple[Sequence[Instruction], int]
-"""Instructions in the order to run them, and the place of the result."""
+
+
+@dataclass(frozen=True, slots=True)
+class Program:
+    """Conditions that are checked one after the other, with nothing between them."""
+
+    code: Sequence[Instruction]
+    """The operations of all of them, in the order to run them."""
+    checks: Sequence[tuple[int, str | None]]
+    """The place of each condition's result, and its `otherwise`."""
 
 
 class Compiler:
     """Compiles the conditions of a clause, in order, to programs on the same values: an operation that several take is
-    worked out by the first one that needs it. Both sides of `and`, `or` and `if` are worked out, which can't fail."""
+    worked out by the first one that needs it. Both sides of `and`, `or` and `if` are worked out, and all the conditions
+    of a program before the first is checked, which can't fail."""
 
     def __init__(self, inputs: Mapping[Op, int]) -> None:
         self.places = dict(inputs)
         self.values: Values = [None] * len(inputs)
         """What a check starts from: the constants at their places, None at the others."""
 
-    def program(self, root: Op) -> Program:
-        """The instructions that `root` needs and that no program before did, and the place of its result."""
-        code: list[Instruction] = []
+    def condition(self, root: Op, floats: Iterable[Op], code: list[Instruction]) -> int:
+        """Adds the instructions of a condition; the place of its result. A NaN among `floats`, which isn't equal to
+        itself, fails it (§6.6)."""
+        place = self.operand(root, code)
+        for x in floats:
+            number = self.put(code, operator.eq, self.places[x], self.places[x])
+            place = self.put(code, _untyped.and_, number, place)
+        return place
+
+    def operand(self, root: Op, code: list[Instruction]) -> int:
+        """Adds the instructions that `root` needs and that no program has yet; the place of its result."""
         stack = [root]
         while stack:
             x = stack[-1]
@@ -786,18 +804,22 @@ class Compiler:
                 stack.extend(reversed(waiting))
             else:
                 self.places[x] = self.operation(x, [self.places[a] for a in x.args], code)
-        return tuple(code), self.places[root]
+        return self.places[root]
 
     def constant(self, value: object) -> int:
         self.values.append(value)
         return len(self.values) - 1
 
+    def put(
+        self, code: list[Instruction], function: Callable[[Any, Any], Any] | None, a: int, b: int, c: int = 0
+    ) -> int:
+        """Adds an instruction; the place of its result."""
+        code.append((function, place := self.constant(None), a, b, c))
+        return place
+
     def operation(self, x: Op, args: Sequence[int], code: list[Instruction]) -> int:
         """Adds the instructions of an operation on the values at `args`; the place of its result."""
-
-        def put(function: Callable[[Any, Any], Any] | None, a: int, b: int, c: int = 0) -> int:
-            code.append((function, place := self.constant(None), a, b, c))
-            return place
+        put = partial(self.put, code)
 
         match x.code:
             case "has":
@@ -824,12 +846,15 @@ class Compiler:
                 return put(_INFIX[infix], *args)
 
 
-def result(program: Program, v: Values) -> Any:
-    """Runs a program on its clause's values, which it changes, and gives its result."""
-    code, root = program
-    for function, place, a, b, c in code:
+def failure(program: Program, v: Values, otherwise: str) -> str | None:
+    """Runs a program on its clause's values, which it changes: the message of the first condition that doesn't hold,
+    `otherwise` if it has none of its own; None if all hold."""
+    for function, place, a, b, c in program.code:
         if function is not None:
             v[place] = function(v[a], v[b])
         else:
             v[place] = v[b] if v[a] else v[c]
-    return v[root]
+    for place, own in program.checks:
+        if not v[place]:
+            return own or otherwise
+    return None

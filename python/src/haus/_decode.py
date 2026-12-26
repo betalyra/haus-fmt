@@ -66,7 +66,7 @@ from ._limits import Limits
 from ._number import INTEGER, built_number, int_text, number_limit_issue, to_int
 from ._parser import native_limits
 from ._rulelang import CompiledRule
-from ._scan import TAG, key_length, quote_for_message, quoted_length
+from ._scan import TAG, is_plain, key_length, quote_for_message, quoted_length
 from ._schema_file import (
     ArrayType,
     BuiltinType,
@@ -155,6 +155,7 @@ class _Context:
         "json",
         "limits",
         "max_steps",
+        "max_written",
         "reveal_secrets",
         "steps",
         "written",
@@ -183,6 +184,8 @@ class _Context:
         its input, so only a small part of it is counted."""
         self.written = 0
         """Encoding: the characters of the canonical form of what is written so far (spec §7.2)."""
+        self.max_written = limits.max_text_length - 2
+        """The most of them, with room for the comma and the line break after a value of a stream."""
         self.ancestors: set[int] = set()
         """Encoding: the ids of the containers on the current path, to detect values that contain themselves."""
         self.checked: dict[tuple[int, int, int], tuple[object, object]] | None = None
@@ -285,7 +288,7 @@ class _At:
         counted. Above the text limit, `text-too-long` at the value given (spec §7.2)."""
         ctx = self.ctx
         ctx.written += characters
-        if ctx.written + 2 > ctx.limits.max_text_length:
+        if ctx.written > ctx.max_written:
             top = self
             while top.parent is not None:
                 top = top.parent
@@ -628,6 +631,14 @@ class _Node:
         `_MISS`: for anything else, and for every error, `decode` with the place is called."""
         return _MISS
 
+    has_quick_encode = False
+    """The same for `quick_encode`."""
+
+    def quick_encode(self, x: object, ctx: _Context) -> object:
+        """A scalar's usual value encoded without its place, its characters counted (the caller checks the text limit),
+        or `_MISS`, nothing counted: `encode` with the place is called."""
+        return _MISS
+
     def parts(self) -> Iterable[_Node | tuple[_Node, ...]]:
         """The nodes of the types directly in it; the arguments of a case as the one tuple that its copies share."""
         return ()
@@ -695,6 +706,14 @@ def _expected(node: _Node) -> str:
     return " ".join((*words, _short(node.expected, 40)) if words else (node.expected,))
 
 
+_QuickEncode = Callable[[object, _Context], object]
+"""A node's `quick_encode`."""
+
+
+def _quick_encode(node: _Node) -> _QuickEncode | None:
+    return node.quick_encode if node.has_quick_encode else None
+
+
 _Encoded: TypeAlias = Value | Later
 _Written: TypeAlias = "Json | Later"
 
@@ -712,6 +731,7 @@ def _go_on(part: Later, add: Callable[[Any], object], f: Callable[..., Any], *ar
 class _String(_Node):
     __slots__ = ()
     has_quick = True
+    has_quick_encode = True
 
     def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is not String:
@@ -719,6 +739,12 @@ class _String(_Node):
         text = v.value
         ctx.steps += 1 + len(text)
         return text
+
+    def quick_encode(self, x: object, ctx: _Context) -> object:
+        if type(x) is not str or not is_plain(x):
+            return _MISS
+        ctx.written += len(x) + 2
+        return string_unchecked(x)
 
     def decode(self, v: Value, at: _At) -> object:
         if isinstance(v, String):
@@ -772,12 +798,19 @@ _BOOLS: Final[Mapping[str, object]] = {"True": True, "False": False}
 class _Bool(_Node):
     __slots__ = ()
     has_quick = True
+    has_quick_encode = True
 
     def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is Variant and not v.args:
             ctx.steps += 5
             return _BOOLS.get(v.tag, _MISS)
         return _MISS
+
+    def quick_encode(self, x: object, ctx: _Context) -> object:
+        if type(x) is not bool:
+            return _MISS
+        ctx.written += 4 if x else 5
+        return _TRUE if x else _FALSE
 
     def decode(self, v: Value, at: _At) -> object:
         at.step(4)
@@ -815,6 +848,7 @@ class _Int(_Node):
 
     __slots__ = ("high", "low")
     has_quick = True
+    has_quick_encode = True
 
     def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is not Number or not INTEGER.fullmatch(text := v.text):
@@ -824,6 +858,17 @@ class _Int(_Node):
             return to_int(text)
         # A literal longer than the bounds' can't be in range.
         return n if len(text) <= 21 and self.low <= (n := int(text)) <= self.high else _MISS
+
+    def quick_encode(self, x: object, ctx: _Context) -> object:
+        if type(x) is not int or x.bit_length() > 64:
+            return _MISS
+        if self.low is not None and self.high is not None and not self.low <= x <= self.high:
+            return _MISS
+        text = str(x)
+        if len(text) > ctx.limits.max_number_length:
+            return _MISS
+        ctx.written += len(text)
+        return number_unchecked(text)
 
     def __init__(self, name: str, low: int | None = None, high: int | None = None) -> None:
         super().__init__(name)
@@ -911,6 +956,7 @@ class _Float(_Node):
 
     __slots__ = ("kind",)
     has_quick = True
+    has_quick_encode = True
 
     def quick(self, v: Value, ctx: _Context) -> object:
         if type(v) is not Number:
@@ -918,6 +964,13 @@ class _Float(_Node):
         ctx.steps += 1 + len(v.text)
         x = to_float32(v.text) if self.kind == "Float32" else to_float64(v.text)
         return _MISS if x is None else x
+
+    def quick_encode(self, x: object, ctx: _Context) -> object:
+        if type(x) is not float or self.kind != "Float64" or not math.isfinite(x):
+            return _MISS
+        text = float_text(x, "Float64")
+        ctx.written += len(text)
+        return number_unchecked(text)
 
     def __init__(self, kind: FloatKind) -> None:
         super().__init__(kind)
@@ -1114,22 +1167,31 @@ _Write = Callable[[object, _At], Any]
 """A node's `encode` or `write_json`, for one part of a container."""
 
 
-def _each_item(x: object, at: _At, node: _Node, write: _Write) -> list[Any] | Later:
-    """`write` applied to each element of a list or tuple, for `node`."""
+def _each_item(x: object, at: _At, node: _Node, write: _Write, quick: _QuickEncode | None = None) -> list[Any] | Later:
+    """`write` applied to each element of a list or tuple, for `node`: after `quick`, if there is one."""
     xs = _sequence(x, at, "a list or tuple", node=node)
     at.container()
     at.wrote(len(xs) + 1 if xs else 2)
     at.enter(x)
-    return _write_items(enumerate(xs), [], x, at, write)
+    return _write_items(enumerate(xs), [], x, at, write, quick)
 
 
 def _write_items(
-    rest: Iterator[tuple[int, object]], out: list[Any], x: object, at: _At, write: _Write
+    rest: Iterator[tuple[int, object]],
+    out: list[Any],
+    x: object,
+    at: _At,
+    write: _Write,
+    quick: _QuickEncode | None,
 ) -> list[Any] | Later:
+    ctx = at.ctx
     for i, y in rest:
-        z = write(y, at.child(i))
-        if type(z) is Later:
-            return _go_on(z, out.append, _write_items, rest, out, x, at, write)
+        if quick is None or (z := quick(y, ctx)) is _MISS:
+            z = write(y, at.child(i))
+            if type(z) is Later:
+                return _go_on(z, out.append, _write_items, rest, out, x, at, write, quick)
+        elif ctx.written > ctx.max_written:
+            at.wrote(0)
         out.append(z)
     at.leave(x)
     return out
@@ -1164,7 +1226,7 @@ class _Array(_Around):
         if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         start = at.ctx.written
-        items = _each_item(x, at, self, self.item.encode)
+        items = _each_item(x, at, self, self.item.encode, _quick_encode(self.item))
         return then(items, lambda items: array_unchecked(tuple(items), at.shape(start)))
 
     def read_json(self, j: Json, at: _At) -> object:
@@ -1189,24 +1251,35 @@ class _Array(_Around):
         return _each_item(x, at, self, self.item.write_json)
 
 
-def _each_entry(x: object, at: _At, node: _Node, write: _Write) -> dict[str, Any] | Later:
-    """`write` applied to each value of a mapping with string keys, for `node`."""
+def _each_entry(
+    x: object, at: _At, node: _Node, write: _Write, quick: _QuickEncode | None = None
+) -> dict[str, Any] | Later:
+    """`write` applied to each value of a mapping with string keys, for `node`: after `quick`, if there is one."""
     entries = _mapping(x, at, "a mapping", node=node)
     at.container()
     at.wrote(2)
     at.enter(x)
-    return _write_entries(iter(entries.items()), {}, x, at, write)
+    return _write_entries(iter(entries.items()), {}, x, at, write, quick)
 
 
 def _write_entries(
-    rest: Iterator[tuple[object, object]], out: dict[str, Any], x: object, at: _At, write: _Write
+    rest: Iterator[tuple[object, object]],
+    out: dict[str, Any],
+    x: object,
+    at: _At,
+    write: _Write,
+    quick: _QuickEncode | None,
 ) -> dict[str, Any] | Later:
+    ctx = at.ctx
     for k, y in rest:
         key = _checked_string(k, at, "string keys")
         at.wrote(key_length(key) + (2 if out else 1))  # with its colon, and the comma before it
-        z = write(y, at.child(key))
-        if type(z) is Later:
-            return _go_on(z, partial(out.__setitem__, key), _write_entries, rest, out, x, at, write)
+        if quick is None or (z := quick(y, ctx)) is _MISS:
+            z = write(y, at.child(key))
+            if type(z) is Later:
+                return _go_on(z, partial(out.__setitem__, key), _write_entries, rest, out, x, at, write, quick)
+        elif ctx.written > ctx.max_written:
+            at.wrote(0)
         out[key] = z
     at.leave(x)
     return out
@@ -1245,7 +1318,7 @@ class _Map(_Around):
         if at.depth >= _SEGMENT and at.splits():
             return at.later(self.encode, x)
         start = at.ctx.written
-        entries = _each_entry(x, at, self, self.item.encode)
+        entries = _each_entry(x, at, self, self.item.encode, _quick_encode(self.item))
         return then(entries, lambda out: record_unchecked(out, at.shape(start)))
 
     def read_json(self, j: Json, at: _At) -> object:
@@ -1511,9 +1584,9 @@ class _Field:
 _Reader = tuple[str, bool, Callable[[Any, "_At"], Any], Callable[[Any, _Context], object] | None]
 """How a record's field is read: its key, whether it is optional, its node's method for the direction, and the node's
 `quick` when decoding (both bound)."""
-_FieldWriter = tuple[str, bool, Callable[[Any, "_At"], Any], int]
-"""How a record's field is written: its key, whether it is optional, its node's method for the direction (bound), and
-`_Field.written`."""
+_FieldWriter = tuple[str, bool, Callable[[Any, "_At"], Any], _QuickEncode | None, int]
+"""How a record's field is written: its key, whether it is optional, its node's method for the direction, the node's
+`quick_encode` when encoding (both bound), and `_Field.written`."""
 _E = TypeVar("_E", _Reader, _FieldWriter)
 
 
@@ -1550,7 +1623,7 @@ class _Record(_Node):
 
     @cached_property
     def encoders(self) -> Sequence[_FieldWriter]:
-        return [(f.key, f.optional, f.node.encode, f.written) for f in self.fields]
+        return [(f.key, f.optional, f.node.encode, _quick_encode(f.node), f.written) for f in self.fields]
 
     @cached_property
     def json_readers(self) -> Sequence[_Reader]:
@@ -1558,7 +1631,7 @@ class _Record(_Node):
 
     @cached_property
     def json_writers(self) -> Sequence[_FieldWriter]:
-        return [(f.key, f.optional, f.node.write_json, f.written) for f in self.fields]
+        return [(f.key, f.optional, f.node.write_json, None, f.written) for f in self.fields]
 
     def looked_at(self, given: Mapping[Any, object], fields: Sequence[_E]) -> Sequence[_E]:
         """The fields of the type to look at for a record with the keys of `given`, in the type's order: all of them,
@@ -1623,13 +1696,17 @@ class _Record(_Node):
     def _write_fields(
         self, x: object, given: Mapping[object, object], at: _At, rest: Iterator[_FieldWriter], out: dict[str, Any]
     ) -> dict[str, Any] | Later:
-        child = at.child
-        for key, optional, write, written in rest:
+        ctx, child = at.ctx, at.child
+        for key, optional, write, quick, written in rest:
             if key in given:
-                at.wrote(written if out else written - 1)
-                y = write(given[key], child(key))
-                if type(y) is Later:
-                    return _go_on(y, partial(out.__setitem__, key), self._write_fields, x, given, at, rest, out)
+                ctx.written += written if out else written - 1
+                y = _MISS if quick is None else quick(given[key], ctx)
+                if ctx.written > ctx.max_written:
+                    at.wrote(0)
+                if y is _MISS:
+                    y = write(given[key], child(key))
+                    if type(y) is Later:
+                        return _go_on(y, partial(out.__setitem__, key), self._write_fields, x, given, at, rest, out)
                 out[key] = y
             elif not optional:
                 at.fail(f"missing field '{quote_for_message(key)}'")

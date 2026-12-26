@@ -16,7 +16,7 @@ from ._host import Tagged
 from ._schema_file import HausSchemaFileError, SchemaFile, read_rules_file
 from .schema import Schema, from_schema_file
 
-_HEX = re.compile(r"(?:[0-9a-f]{2})*")
+_HEX_DIGITS = re.compile(r"[0-9a-f]*")
 NOT_A_TYPE = "not a type of these rules"
 
 
@@ -60,7 +60,7 @@ def case(file: SchemaFile, line: str, decoders: Callable[[], Schema]) -> str:
     """The outcome of one case line: `ok`, `no HEX`, `at PATH HEX` or `err CODE`."""
     fields = line.split(" ")
     first, hex_text = fields[0], fields[1] if len(fields) > 1 else ""
-    if not _HEX.fullmatch(hex_text):
+    if len(hex_text) % 2 or not _HEX_DIGITS.fullmatch(hex_text):
         return "err bad-hex"
     try:
         text = bytes.fromhex(hex_text).decode("utf-8")
