@@ -125,12 +125,14 @@ done
 remote 'cloud-init status --wait >/dev/null; docker --version'
 
 say "building the image (10 to 15 minutes; each step as it starts and ends)"
-# Of the build's output only the steps, and what couldn't be installed; all of it if the build fails.
+# Of the build's output only the steps, and what couldn't be installed; the end of it if the build
+# fails. In the words of both of Docker's builders: "Step 5/40 : RUN …", and BuildKit's "#5 [2/9] RUN …".
 git show "$commit:bench/Dockerfile" | remote 'cat > /Dockerfile
   set -o pipefail
-  docker build --progress=plain -t haus-bench - < /Dockerfile 2>&1 | tee /build.log |
-    { grep --line-buffered -E "^#[0-9]+ (\[|DONE|ERROR)|^#[0-9]+ [0-9.]+ bench/Dockerfile:" || true; } ||
-    { tail -n 100 /build.log; exit 1; }'
+  step="^(Step [0-9]+/|#[0-9]+ (\[|DONE|ERROR)|(#[0-9]+ [0-9.]+ )?bench/Dockerfile:)"
+  docker build -t haus-bench - < /Dockerfile 2>&1 | tee /build.log | while IFS= read -r line; do
+    if [[ $line =~ $step ]]; then printf "%(%H:%M:%S)T %s\n" -1 "${line:0:110}"; fi
+  done || { tail -n 100 /build.log; exit 1; }'
 
 # A commit's checkout on the server: /work/<commit>.
 ship() {
