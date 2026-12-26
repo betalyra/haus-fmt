@@ -275,7 +275,7 @@ priv fn rules_of_batch_file(parsed: SchemaFile) -> Map<str, CompiledRule> fails 
     for d in 0..n {
         pairs.push((d, d))
     }
-    let cost = sc.cost
+    let cost = sc.cost.clone()
     let fr = load_file_rules_with_place(sc, parsed, pairs.view_of(), again.view_of(), undef.view_of(), mut cost)?
     let _ = sum_rule_steps(sc, fr.types.view_of())?
     move fr.by_name

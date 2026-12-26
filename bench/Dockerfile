@@ -31,6 +31,9 @@ ARG OCAML_VERSION=5.4.0
 ARG DUNE_VERSION=3.25.0
 ARG DIGESTIF_VERSION=1.4.2
 ARG YOJSON_VERSION=3.0.0
+ARG BLOOD_VERSION=0.0.23
+ARG BLOOD_SHA256_AMD64=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
+ARG BLOOD_SHA256_ARM64=d91624e00ac7560d213b17b6e0e44bd147710971a15a4fbd6985bf6efb506d7e
 
 # git: bench fetch reads each corpus's pinned commit from its repository (shallow, blob-less).
 RUN apt-get update \
@@ -129,6 +132,17 @@ RUN sh -ec ' \
     opam exec --switch=haus -- ocamlopt -version' \
  || echo "bench/Dockerfile: OCaml is not installed" >&2
 ENV OPAM_SWITCH_PREFIX=/opt/opam/haus OCAMLPATH=/opt/opam/haus/lib PATH=/opt/opam/haus/bin:$PATH
+
+# Blood (the release build, SHA-256 checked against the pinned digest above).
+ENV PATH=/opt/blood:$PATH
+RUN sh -ec ' \
+    case $(dpkg --print-architecture) in \
+      amd64) platform=linux-x86_64; sum=$BLOOD_SHA256_AMD64 ;; \
+      arm64) platform=linux-arm64; sum=$BLOOD_SHA256_ARM64 ;; \
+    esac; \
+    checked "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-$platform.tar.gz" "$sum" /opt/blood; \
+    blood --version' \
+ || echo "bench/Dockerfile: Blood is not installed" >&2
 
 # Caches outside the mounted checkout, so a run leaves only results in it (pnpm reads
 # its store from npm_config_store_dir and PNPM_STORE_DIR, depending on the version).

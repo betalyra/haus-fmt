@@ -183,7 +183,7 @@ priv fn RuleLoadCtx.new(cost: LoadCost) -> RuleLoadCtx {
         captures: []
         literals: LiteralTable.new()
         arena: ExpArena.new()
-        cost
+        cost: cost.clone()
         uses: []
         later: .None
     }
@@ -374,6 +374,7 @@ priv fn summarize_pat(
     optional: bool,
     x: RulePat,
 ) -> PatSum fails { Error } {
+    ctx.cost.step(x.pos.line, x.pos.col, 1)?
     match x.node {
         .Str(s) => {
             let bs = std.bytes.of_str(s)
@@ -592,6 +593,7 @@ priv fn expand_pat(
     by_name: Map<str, u64>,
     x: RulePat,
 ) -> u64 fails { Error } {
+    ctx.cost.step(x.pos.line, x.pos.col, 1)?
     match x.node {
         .Str(s) => {
             let acc = ctx.arena.empty_id
@@ -1163,7 +1165,14 @@ priv fn compile_one_cond(
     CompiledCond { from, upto: b.values.len(), result, message: c.otherwise.clone() }
 }
 
-priv fn size_clause(mut ctx: RuleLoadCtx, x: LoadingClause) -> SizedClause fails { Error } {
+priv fn shown_clause(type_name: str, x: LoadingClause) -> str {
+    match x.tag_of_case {
+        .None => "the tag clause of ${quote_name(type_name)}"
+        .Some(tag) => "the clause of ${quote_name(tag)}"
+    }
+}
+
+priv fn size_clause(mut ctx: RuleLoadCtx, type_name: str, x: LoadingClause) -> SizedClause fails { Error } {
     let limit = if x.tag_of_case.is_none() { RULE_MAX_TAG_OPERATIONS } else { RULE_MAX_CASE_OPERATIONS }
     let b = ProgBuilder.new()
     let vlen = if x.scope.size > 0 { x.scope.size } else { 1 }
@@ -1195,7 +1204,7 @@ priv fn size_clause(mut ctx: RuleLoadCtx, x: LoadingClause) -> SizedClause fails
                 check_opt_text_length(pos, otherwise)?
                 operations = sat_add(operations, sat_add(1, sum.operations))
                 if operations > limit {
-                    fail rule_too_large(x.position, "a clause of more than ${limit} operations for one value")
+                    fail rule_too_large(x.position, "${shown_clause(type_name, x)} takes more than ${limit} operations for one value (rules.md §7.4)")
                 }
                 let own_node: u64 = if x.tag_of_case.is_none() { 0 } else { 1 }
                 ctx.cost.pay(pat.pos.line, pat.pos.col, sat_add(sat_add(sum.nodes, sum.entries), own_node), pat_sum_pairs(sum))?
@@ -1270,10 +1279,11 @@ priv fn size_clause(mut ctx: RuleLoadCtx, x: LoadingClause) -> SizedClause fails
             }
         }
     }
+    ctx.cost.step(x.position.line, x.position.col, sat_mul(4, b.values.len()))?
     mark_needed_values(mut b, results.view_of())
     let total_ops = sat_add(operations, count_program_operations(b))
     if total_ops > limit {
-        fail rule_too_large(x.position, "a clause of more than ${limit} operations for one value")
+        fail rule_too_large(x.position, "${shown_clause(type_name, x)} takes ${total_ops} operations for one value, at most ${limit} (rules.md §7.4)")
     }
     SizedClause { builder: move b, variables: move variables, parts: move parts, operations: total_ops }
 }
@@ -1791,7 +1801,7 @@ priv fn load_type_rule(
     check_opt_text_length(r.by_pos, .Some(r.by.clone()))?
     let sized_list: Vec<SizedClause> = Vec.with_capacity(clauses.len())
     for c in clauses {
-        sized_list.push(size_clause(mut ctx, c)?)
+        sized_list.push(size_clause(mut ctx, a.name, c)?)
     }
 
     // 4. intervals
@@ -1821,7 +1831,8 @@ priv fn load_type_rule(
         for bi in 0..clauses[ci].bound_names.len() {
             clauses[ci].bound_names[bi].steps = step_adds[bi]
             if step_adds[bi] > RULE_MAX_STEPS {
-                fail rule_too_large(clauses[ci].position, "a clause of ${step_adds[bi]} steps for each character of an argument, more than ${RULE_MAX_STEPS}")
+                let target = if clauses[ci].tag_of_case.is_none() { "the tag" } else { "an argument" }
+                fail rule_too_large(clauses[ci].position, "${shown_clause(a.name, clauses[ci])} takes ${step_adds[bi]} steps for each character of ${target}, at most ${RULE_MAX_STEPS} (rules.md §7.5)")
             }
         }
         clause_autos.push(move autos)
@@ -1970,6 +1981,7 @@ pub fn load_file_rules_with_place(
                     }
                 }
                 if d.rule is .Some(r) {
+                    ctx.cost.enter(.Some(def_idx), d.name, 0)
                     let (cr, tc) = load_type_rule(mut ctx, schema, d, def_idx, r)?
                     compiled.insert(def_idx, cr.clone())
                     by_name.insert(d.name.clone(), move cr)
@@ -1978,9 +1990,15 @@ pub fn load_file_rules_with_place(
             }
             .Top { top_idx, .. } => {
                 match file.tops[top_idx] {
-                    .Chars { def, .. } => load_chars_def(mut ctx, def)?
+                    .Chars { def, .. } => {
+                        ctx.cost.enter(.None, def.name, 0)
+                        load_chars_def(mut ctx, def)?
+                    }
                     .Fn { def, .. } => load_fn_def(mut ctx, def)?
-                    .Pattern { def, .. } => load_pattern_def(mut ctx, def)?
+                    .Pattern { def, .. } => {
+                        ctx.cost.enter(.None, def.name, 0)
+                        load_pattern_def(mut ctx, def)?
+                    }
                 }
             }
         }
@@ -2100,7 +2118,8 @@ pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<
             }
             for s in sums {
                 if s > RULE_MAX_STEPS {
-                    fail rule_too_large(c.cpos, "with the rules of the types inside, ${s} steps for each character of an argument, more than ${RULE_MAX_STEPS}")
+                    let tag_name = c.tag ?? ""
+                    fail rule_too_large(c.cpos, "the clause of ${quote_name(tag_name)} and those of the types inside take ${s} steps for each character of an argument, at most ${RULE_MAX_STEPS} (rules.md §7.5)")
                 }
             }
             t_out.push(move sums)

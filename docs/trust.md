@@ -127,6 +127,7 @@ This is the most memory that a value held in our tests, read with or without a s
 | TypeScript | 86 | 1.4 GB | 90 MB |
 | OCaml | 156 | 2.6 GB | 160 MB |
 | Zig | 245 | 4.1 GB | 260 MB |
+| Blood | 280 | 4.7 GB | 290 MB |
 
 While a text is being read, memory can briefly be two to three times as high. A test in each of these bindings fails when a value starts to hold much more than this. Roc has no such test; its whole process took about 220 bytes for each character in the benchmark.
 

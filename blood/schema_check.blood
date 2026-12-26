@@ -898,8 +898,10 @@ priv fn builtin_key_name(b: BuiltinKind) -> str {
 
 priv fn pay_def(mut st: InstCtx, d: u64, pos: SrcPos) fails { Error } {
     if !st.defs[d].info.standard {
+        st.cost.enter(.Some(d), st.defs[d].src_name, 0)
         st.cost.pay(pos.line, pos.col, st.entries[d], 0)?
     }
+    st.cost.step(pos.line, pos.col, st.entries[d])?
 }
 
 priv fn make_prelude_variant(mut st: InstCtx, kind: CompiledVariantKind, tags: [str], payloads: [CompiledPayload]) -> u64 {
@@ -942,6 +944,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
 
     for n in first..root_end {
         let node = st.nodes[n].clone()
+        st.cost.step(node.pos.line, node.pos.col, 1)?
         let in_arg = st.in_argument[n] && !template
         let tid: u64 = match node.kind {
             .Basic(b) => {
@@ -1699,13 +1702,15 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
 
     let seen_size = rctx.names.count + 8
     let notices = move rctx.notices
+    let init_cost = LoadCost.with_bytes(rctx.nodes.len() * 16)
+    init_cost.step(1, 1, rctx.nodes.len())?
     let ist = InstCtx {
         defs: move gdefs
         nodes: move rctx.nodes
         ends: move ends
         secrets: move secrets
         entries: move entries
-        cost: LoadCost.new()
+        cost: move init_cost
         types: []
         insts: []
         next_cid: 0
@@ -1876,7 +1881,7 @@ pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> Compiled
         cost: ist.cost
     }
 
-    let cost = compiled.cost
+    let cost = compiled.cost.clone()
     let all_type_costs: Vec<TypeRuleCost> = []
     let all_rules: Map<u64, CompiledRule> = Map.new()
     for u in 0..files.len() {

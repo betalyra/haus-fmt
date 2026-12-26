@@ -11,7 +11,7 @@
 #   BENCH_QUICK=1 bench/run.sh                     # each harness's quick mode, to check the script (bench/.out/run-quick/)
 #
 # Environment: BENCH_SOURCES (default github-rest,kubernetes,geojson),
-# BENCH_LANGS (default typescript,rust,go,python,jvm,zig,swift,ocaml,roc), BENCH_ROUNDS (default 1), BENCH_QUICK, BENCH_COMMIT (the commit the checkout
+# BENCH_LANGS (default typescript,rust,go,python,jvm,zig,swift,ocaml,roc,blood), BENCH_ROUNDS (default 1), BENCH_QUICK, BENCH_COMMIT (the commit the checkout
 # is; git rev-parse HEAD when it is a git checkout), BENCH_MACHINE (what the
 # machine is, e.g. "hetzner ccx23 fsn1").
 set -euo pipefail
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 
 sources=${BENCH_SOURCES:-github-rest,kubernetes,geojson}
 rounds=${BENCH_ROUNDS:-1}
-langs=${BENCH_LANGS:-typescript,rust,go,python,jvm,zig,swift,ocaml,roc}
+langs=${BENCH_LANGS:-typescript,rust,go,python,jvm,zig,swift,ocaml,roc,blood}
 quick=${BENCH_QUICK:-}
 commit=${BENCH_COMMIT:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}
 machine=${BENCH_MACHINE:-$(uname -n)}
@@ -83,6 +83,9 @@ measure_swift() { swift run -c release --skip-build --package-path bench/speed/s
 
 build_ocaml() { cd bench/speed/ocaml && dune build --profile release ./speed.exe; }
 measure_ocaml() { cd bench/speed/ocaml && ./_build/default/speed.exe; }
+
+build_blood() { mkdir -p bench/speed/blood/build && (cd blood && blood build bench -o ../bench/speed/blood/build/speed); }
+measure_blood() { cd bench/speed/blood && ./build/speed; }
 
 # Roc loads no schema at run time: its decoders are generated from the corpus's (with Rust's haus-gen).
 build_roc() {
