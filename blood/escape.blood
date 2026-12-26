@@ -1,0 +1,188 @@
+namespace haus
+
+pub fn is_word_byte(b: u8) -> bool {
+    (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+pub fn is_tag(s: str) -> bool {
+    let n = s.len()
+    if n == 0 {
+        return false
+    }
+    let b0 = s.byte(0)
+    if b0 < 'A' || b0 > 'Z' {
+        return false
+    }
+    for i in 1..n {
+        if !is_word_byte(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+pub fn is_ident(s: str) -> bool {
+    let n = s.len()
+    if n == 0 {
+        return false
+    }
+    let b0 = s.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || b0 == '_') {
+        return false
+    }
+    for i in 1..n {
+        if !is_word_byte(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+/// Characters written as \u{...} in every canonical string: controls, bidi,
+/// and U+2028 / U+2029 (spec §11, §12).
+pub fn needs_u_escape(cp: u32) -> bool {
+    is_control(cp) || is_bidi(cp) || cp == 0x2028 || cp == 0x2029
+}
+
+pub fn is_string_stop(b: u8) -> bool {
+    b < 0x20 || b == '"' || b == '\\' || b == 0x7F || b == 0xC2 || b == 0xE2
+}
+
+priv fn hex_upper(v: u32) -> u8 {
+    if v < 10 {
+        '0' + v.to_u8()
+    } else {
+        'A' + (v - 10).to_u8()
+    }
+}
+
+priv fn hex_lower(v: u8) -> u8 {
+    if v < 10 {
+        '0' + v
+    } else {
+        'a' + v - 10
+    }
+}
+
+pub fn push_u_escape(mut out: std.bytes.Bytes, cp: u32) {
+    out.push_str("\\u{")
+    if cp == 0 {
+        out.push_byte('0')
+    } else {
+        loop (s: u32 = 20, started: bool = false) {
+            let nib = (cp >> s) & 0xF
+            let next_started = started || nib != 0 || s == 0
+            if next_started {
+                out.push_byte(hex_upper(nib))
+            }
+            if s == 0 {
+                break
+            }
+            continue(s - 4, next_started)
+        }
+    }
+    out.push_byte('}')
+}
+
+/// Append `s` as a canonical quoted string `"..."` into `out`.
+pub fn push_escaped_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let i: u64 = 0
+    while i < n {
+        let start = i
+        while i < n && !is_string_stop(view[i]) {
+            i += 1
+        }
+        if i > start {
+            out.push_bytes(view[start..i])
+        }
+        if i < n {
+            let b = view[i]
+            let size = utf8_lead_len(b)
+            if b == '"' {
+                out.push_str("\\\"")
+            } else if b == '\\' {
+                out.push_str("\\\\")
+            } else if b == '\n' {
+                out.push_str("\\n")
+            } else if b == '\r' {
+                out.push_str("\\r")
+            } else if b == '\t' {
+                out.push_str("\\t")
+            } else {
+                let cp = utf8_decode(view, i)
+                if needs_u_escape(cp) {
+                    push_u_escape(mut out, cp)
+                } else {
+                    out.push_bytes(view[i..i + size])
+                }
+            }
+            i += size
+        }
+    }
+    out.push_byte('"')
+}
+
+/// Append a record key: bare if it is an identifier, otherwise quoted.
+pub fn push_key(mut out: std.bytes.Bytes, k: str) {
+    if is_ident(k) {
+        out.push_str(k)
+    } else {
+        push_escaped_str(mut out, k)
+    }
+}
+
+/// Append `data` as lowercase hex digits.
+pub fn push_hex_bytes(mut out: std.bytes.Bytes, data: [u8]) {
+    for b in data {
+        out.push_byte(hex_lower(b >> 4))
+        out.push_byte(hex_lower(b & 0xF))
+    }
+}
+
+/// Character count of `push_escaped_str` output (for text-length limit checks).
+pub fn escaped_str_len(s: str) -> u64 {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let count: u64 = 2
+    let i: u64 = 0
+    while i < n {
+        let b = view[i]
+        if !is_string_stop(b) {
+            if (b & 0xC0) != 0x80 {
+                count += 1
+            }
+            i += 1
+        } else {
+            let size = utf8_lead_len(b)
+            if b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t' {
+                count += 2
+            } else {
+                let cp = utf8_decode(view, i)
+                if !needs_u_escape(cp) {
+                    count += 1
+                } else if cp < 0x10 {
+                    count += 5
+                } else if cp < 0x100 {
+                    count += 6
+                } else {
+                    count += 8
+                }
+            }
+            i += size
+        }
+    }
+    count
+}
+
+pub fn key_canonical_len(k: str) -> u64 {
+    if is_ident(k) {
+        k.len()
+    } else {
+        escaped_str_len(k)
+    }
+}

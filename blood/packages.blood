@@ -1,0 +1,1044 @@
+namespace haus
+
+// Schema packages and multi-file schema resolution (spec §13.3, spec/packages.md 0.3).
+// Pure (`caps: []`) over an in-memory `MemTree` or explicit `SchemaPackage` values.
+
+@derive(Copy, Eq)
+pub struct PackageLimits {
+    pub manifest: u64 = 65536
+    pub schema_file: u64 = 1048576
+    pub folder_entries: u64 = 4096
+    pub schema_files: u64 = 256
+    pub texts: u64 = 16777216
+    pub listed_entries: u64 = 1048576
+}
+
+pub fn PackageLimits.default() -> PackageLimits {
+    PackageLimits {}
+}
+
+pub struct SchemaPackage {
+    pub name: str
+    pub version: str
+    pub major: str
+    pub manifest: str
+    pub schema: str
+    pub rules_field: bool
+    pub where_from: str
+    pub official: bool
+    pub by_dir: bool
+}
+
+pub struct SkippedPackage {
+    pub display: str
+    pub name: Option<str>
+    pub reason: str
+}
+
+pub struct GivenPackages {
+    pub direct: Vec<SchemaPackage>
+    pub found: Vec<SchemaPackage>
+    pub skipped: Vec<SkippedPackage>
+}
+
+pub fn GivenPackages.empty() -> GivenPackages {
+    GivenPackages { direct: [], found: [], skipped: [] }
+}
+
+pub struct CompiledBuild {
+    pub schema: CompiledSchema
+    pub reached: Vec<SchemaPackage>
+}
+
+// ── Semver & package name validation ──
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn is_semver_ident_char(b: u8) -> bool {
+    is_ascii_digit(b) || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-'
+}
+
+priv fn is_semver_numeric(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    if s.len() > 1 && s.byte(0) == '0' {
+        return false
+    }
+    for i in 0..s.len() {
+        if !is_ascii_digit(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_semver_ident(s: str, pre: bool) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let all_digits = true
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_semver_ident_char(b) {
+            return false
+        }
+        if !is_ascii_digit(b) {
+            all_digits = false
+        }
+    }
+    if pre && all_digits {
+        is_semver_numeric(s)
+    } else {
+        true
+    }
+}
+
+pub fn is_semver(v: str) -> bool {
+    let dash: Option<u64> = for i in 0..v.len() { if v.byte(i) == '-' { break .Some(i) } } else { .None }
+    let plus: Option<u64> = for i in 0..v.len() { if v.byte(i) == '+' { break .Some(i) } } else { .None }
+    let core_end: u64 = match (dash, plus) {
+        (.Some(i), .Some(j)) => if i < j { i } else { j }
+        (.Some(i), .None) => i
+        (.None, .Some(j)) => j
+        (.None, .None) => v.len()
+    }
+    let core = v[0..core_end].clone()
+    let parts = std.text.split(core, ".")
+    if parts.len() != 3 {
+        return false
+    }
+    if !is_semver_numeric(parts[0]) || !is_semver_numeric(parts[1]) || !is_semver_numeric(parts[2]) {
+        return false
+    }
+    if core_end == v.len() {
+        return true
+    }
+    let rest = v[core_end..v.len()].clone()
+    let (pre_opt, build_opt): (Option<str>, Option<str>) = if rest.byte(0) == '-' {
+        let rp: Option<u64> = for i in 1..rest.len() { if rest.byte(i) == '+' { break .Some(i) } } else { .None }
+        match rp {
+            .Some(j) => (.Some(rest[1..j].clone()), .Some(rest[j + 1..rest.len()].clone()))
+            .None => (.Some(rest[1..rest.len()].clone()), .None)
+        }
+    } else {
+        (.None, .Some(rest[1..rest.len()].clone()))
+    }
+    if pre_opt is .Some(pre) {
+        for p in std.text.split(pre, ".") {
+            if !is_semver_ident(p, true) {
+                return false
+            }
+        }
+    }
+    if build_opt is .Some(bld) {
+        for p in std.text.split(bld, ".") {
+            if !is_semver_ident(p, false) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn major_of_version(v: str) -> str {
+    for i in 0..v.len() {
+        if v.byte(i) == '.' {
+            return v[0..i].clone()
+        }
+    }
+    v.clone()
+}
+
+priv fn is_valid_pkg_seg(s: str) -> bool {
+    if s.is_empty() || s == "node_modules" {
+        return false
+    }
+    let b0 = s.byte(0)
+    if !((b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9')) {
+        return false
+    }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_valid_package_name(n: str) -> bool {
+    if n.len() > 214 || n.is_empty() || n.byte(0) != '@' {
+        return false
+    }
+    let slash: Option<u64> = for i in 1..n.len() { if n.byte(i) == '/' { break .Some(i) } } else { .None }
+    let .Some(si) = slash else {
+        return false
+    }
+    let org = n[1..si]
+    let pkg = n[si + 1..n.len()]
+    is_valid_pkg_seg(org) && is_valid_pkg_seg(pkg)
+}
+
+priv fn is_official_name(n: str) -> bool {
+    n == "@haus-fmt/money" || n == "@haus-fmt/geo" || n == "@haus-fmt/net"
+}
+
+priv fn parse_manifest(lim: PackageLimits, reserved: bool, where_from: str, text: str) -> (str, str, bool) fails { Error } {
+    if text.len() > lim.manifest {
+        fail Error.nowhere("package-manifest", "${where_from}: the manifest is larger than ${lim.manifest} bytes")
+    }
+    let bs = std.bytes.of_str(text)
+    let vals = match try parse_all_bytes(bs.view_of()) {
+        .Ok(vs) => move vs
+        .Err(e) => fail Error.nowhere("package-manifest", "${where_from}: the manifest is no haus value: ${e.message}")
+    }
+    if vals.len() != 1 {
+        fail Error.nowhere("package-manifest", "${where_from}: a manifest is one record { name, version }")
+    }
+    let .Record(fs) = vals[0] else {
+        fail Error.nowhere("package-manifest", "${where_from}: a manifest is one record { name, version }")
+    }
+    let name_opt: Option<str> = .None
+    let ver_opt: Option<str> = .None
+    let has_rules = false
+    for f in fs {
+        if f.key == "name" {
+            if f.value is .String(s) {
+                name_opt = .Some(s.clone())
+            }
+        } else if f.key == "version" {
+            if f.value is .String(s) {
+                ver_opt = .Some(s.clone())
+            }
+        } else if f.key == "rules" {
+            has_rules = true
+        }
+    }
+    let .Some(name) = name_opt else {
+        fail Error.nowhere("package-manifest", "${where_from}: the manifest has no name string")
+    }
+    if !is_valid_package_name(name) {
+        fail Error.nowhere("package-manifest", "${where_from}: the name ${quote_text(name)} is no package name: @org/name in lowercase, at most 214 characters")
+    }
+    if reserved && name.starts_with("@haus-fmt/") && !is_official_name(name) {
+        fail Error.nowhere("package-manifest", "${where_from}: the name ${quote_text(name)} is in the scope @haus-fmt/, which is reserved for official packages")
+    }
+    let .Some(version) = ver_opt else {
+        fail Error.nowhere("package-manifest", "${where_from}: the manifest has no version string")
+    }
+    if !is_semver(version) {
+        fail Error.nowhere("package-manifest", "${where_from}: the version ${quote_text(version)} is no semantic version (1.2.0)")
+    }
+    (move name, move version, has_rules)
+}
+
+pub fn make_package(lim: PackageLimits, where_from: str, manifest: str, schema: str) -> SchemaPackage fails { Error } {
+    let (name, version, rules_field) = parse_manifest(lim, true, where_from, manifest)?
+    let major = major_of_version(version)
+    SchemaPackage {
+        name: move name
+        version: move version
+        major: move major
+        manifest: manifest.clone()
+        schema: schema.clone()
+        rules_field
+        where_from: where_from.clone()
+        official: false
+        by_dir: false
+    }
+}
+
+pub fn official_packages() -> Vec<SchemaPackage> {
+    let lim = PackageLimits.default()
+    let raw: Vec<(str, str)> = [
+        (MONEY_MANIFEST, MONEY_SCHEMA),
+        (GEO_MANIFEST, GEO_SCHEMA),
+        (NET_MANIFEST, NET_SCHEMA),
+    ]
+    let out: Vec<SchemaPackage> = []
+    for pair in raw {
+        let (m, s) = pair
+        if (try make_package(lim, "built in", m, s)) is .Ok(p) {
+            let pp = p
+            pp.official = true
+            out.push(move pp)
+        }
+    }
+    move out
+}
+
+// ── Lenient package.json version reader ──
+
+priv fn read_package_json_version(text: str) -> Option<str> {
+    let bs = std.bytes.of_str(text)
+    let lim = Limits.default()
+    let j: Option<JsonValue> = try parse_json_bytes(bs.view_of(), lim)
+    let .Some(.Obj(ms)) = j else {
+        return .None
+    }
+    for m in ms {
+        if m.key == "version" {
+            if m.value is .Str(v) {
+                return .Some(v.clone())
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+// ── In-memory file tree (pure, caps: []) ──
+
+pub enum MemEntry {
+    File(str)
+    Link(str)
+}
+
+pub struct MemTree {
+    pub entries: Map<str, MemEntry>
+}
+
+pub fn MemTree.new() -> MemTree {
+    MemTree { entries: Map.new() }
+}
+
+pub fn MemTree.add_file(mut t: MemTree, path: str, content: str) {
+    t.entries.insert(norm_rel_path(path), .File(content.clone()))
+}
+
+pub fn MemTree.add_link(mut t: MemTree, path: str, target: str) {
+    t.entries.insert(norm_rel_path(path), .Link(target.clone()))
+}
+
+priv fn norm_rel_path(p: str) -> str {
+    let parts = std.text.split(p, "/")
+    let kept: Vec<str> = []
+    for seg in parts {
+        if seg.is_empty() || seg == "." {
+            continue
+        }
+        kept.push(seg.clone())
+    }
+    std.text.join(kept, "/")
+}
+
+priv fn dir_of_path(p: str) -> str {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == '/' {
+            return p[0..i].clone()
+        }
+    }
+    ""
+}
+
+priv fn base_of_path(p: str) -> str {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == '/' {
+            return p[i + 1..p.len()].clone()
+        }
+    }
+    p.clone()
+}
+
+priv fn join_rel(dir: str, name: str) -> str {
+    if dir.is_empty() { name.clone() } else { "${dir}/${name}" }
+}
+
+priv fn mem_list_dir(tree: MemTree, dir: str) -> Vec<str> {
+    let prefix = if dir.is_empty() { "" } else { "${dir}/" }
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for k in tree.entries.keys() {
+        if prefix.is_empty() || k.starts_with(prefix) {
+            let rest = k[prefix.len()..k.len()]
+            if rest.is_empty() {
+                continue
+            }
+            let slash: Option<u64> = for i in 0..rest.len() { if rest.byte(i) == '/' { break .Some(i) } } else { .None }
+            let child = match slash {
+                .Some(si) => rest[0..si]
+                .None => rest
+            }
+            if seen.insert(child.clone()) {
+                out.push(child.clone())
+            }
+        }
+    }
+    out.sort()
+    move out
+}
+
+priv fn mem_is_dir(tree: MemTree, dir: str) -> bool {
+    if dir.is_empty() {
+        return true
+    }
+    if tree.entries.lookup(dir).is_some() {
+        return false
+    }
+    let prefix = "${dir}/"
+    for k in tree.entries.keys() {
+        if k.starts_with(prefix) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn mem_is_link(tree: MemTree, path: str) -> bool {
+    match tree.entries.lookup(path) {
+        .Some(.Link(_)) => true
+        _ => false
+    }
+}
+
+priv fn is_valid_path_name(n: str) -> bool {
+    if n.is_empty() {
+        return false
+    }
+    let b0 = n.byte(0)
+    let first_ok = (b0 >= 'A' && b0 <= 'Z') || (b0 >= 'a' && b0 <= 'z') || (b0 >= '0' && b0 <= '9') || b0 == '_' || b0 == '-'
+    if !first_ok {
+        return false
+    }
+    for i in 1..n.len() {
+        let b = n.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+priv fn file_id_from_rel(rel: str) -> str {
+    if rel.ends_with(".schema.haus") {
+        "./${rel[0..rel.len() - 12]}"
+    } else {
+        "./${rel}"
+    }
+}
+
+priv fn resolve_link_target(link_path: str, target: str) -> str {
+    let base = dir_of_path(link_path)
+    let segs: Vec<str> = if base.is_empty() { [] } else { std.text.split(base, "/") }
+    for part in std.text.split(target, "/") {
+        if part.is_empty() || part == "." {
+            continue
+        }
+        if part == ".." {
+            if !segs.is_empty() {
+                segs.truncate(segs.len() - 1)
+            }
+        } else {
+            segs.push(part.clone())
+        }
+    }
+    std.text.join(segs, "/")
+}
+
+priv fn mem_real_dir(tree: MemTree, path: str) -> str {
+    let cur = norm_rel_path(path)
+    let hops: u64 = 0
+    while hops < 16 {
+        let segs = std.text.split(cur, "/")
+        let walk = ""
+        let expanded = false
+        for i in 0..segs.len() {
+            walk = join_rel(walk, segs[i])
+            if tree.entries.lookup(walk) is .Some(.Link(target)) {
+                let resolved = resolve_link_target(walk, target)
+                let rem: Vec<str> = if resolved.is_empty() { [] } else { [move resolved] }
+                for j in i + 1..segs.len() {
+                    rem.push(segs[j].clone())
+                }
+                cur = norm_rel_path(std.text.join(rem, "/"))
+                expanded = true
+                hops += 1
+                break
+            }
+        }
+        if !expanded {
+            break
+        }
+    }
+    move cur
+}
+
+pub fn read_package_from_mem(tree: MemTree, lim: PackageLimits, dir: str, display: str) -> SchemaPackage fails { Error } {
+    let ndir = mem_real_dir(tree, dir)
+    if !mem_is_dir(tree, ndir) {
+        fail Error.nowhere("import-not-found", "${display} can't be listed")
+    }
+    let mf_path = join_rel(ndir, "package.haus")
+    let manifest = match tree.entries.lookup(mf_path) {
+        .Some(.File(s)) => s.clone()
+        .Some(.Link(_)) => fail Error.nowhere("package-path", "${display}/package.haus is a symbolic link: it is not read")
+        .None => fail Error.nowhere("import-not-found", "${display} has no package.haus")
+    }
+    let (name, version, rules_field) = parse_manifest(lim, true, "${display}/package.haus", manifest)?
+    let sc_path = join_rel(ndir, "schema.haus")
+    let schema = match tree.entries.lookup(sc_path) {
+        .Some(.File(s)) => {
+            if s.len() > lim.schema_file {
+                fail Error.nowhere("file-too-large", "${display}/schema.haus is larger than ${lim.schema_file} bytes")
+            }
+            s.clone()
+        }
+        .Some(.Link(_)) => fail Error.nowhere("package-path", "${display}/schema.haus is a symbolic link: it is not read")
+        .None => fail Error.nowhere("import-not-found", "${display} has no schema.haus")
+    }
+    let pj_path = join_rel(ndir, "package.json")
+    if tree.entries.lookup(pj_path) is .Some(.File(pj_text)) {
+        if read_package_json_version(pj_text) is .Some(v) {
+            if v != version {
+                let shown = if is_semver(v) { v.clone() } else { "a version that is no semantic version" }
+                fail Error.nowhere("package-version", "${display}: package.haus says ${version}, the package.json next to it ${shown}")
+            }
+        }
+    }
+    let major = major_of_version(version)
+    SchemaPackage {
+        name: move name
+        version: move version
+        major: move major
+        manifest: move manifest
+        schema: move schema
+        rules_field
+        where_from: display.clone()
+        official: false
+        by_dir: true
+    }
+}
+
+pub fn read_folder_from_mem(tree: MemTree, lim: PackageLimits, folder: str) -> (Vec<SchemaPackage>, Vec<SkippedPackage>) fails { Error } {
+    let nfolder = mem_real_dir(tree, folder)
+    if !mem_is_dir(tree, nfolder) {
+        fail Error.nowhere("import-not-found", "the folder of packages ${quote_text(folder)} can't be found")
+    }
+    let last = base_of_path(nfolder)
+    let entries = mem_list_dir(tree, nfolder)
+    if entries.len() > lim.folder_entries {
+        fail Error.nowhere("too-many-files", "the folder ${quote_text(last)} has more than ${lim.folder_entries} entries")
+    }
+    let pkgs: Vec<SchemaPackage> = []
+    let skipped: Vec<SkippedPackage> = []
+    for e in entries {
+        let sub = mem_real_dir(tree, join_rel(nfolder, e))
+        if !mem_is_dir(tree, sub) {
+            continue
+        }
+        let mf_path = join_rel(sub, "package.haus")
+        if tree.entries.lookup(mf_path).is_none() {
+            continue
+        }
+        let display = "${quote_text(last)}/${quote_text(e)}"
+        match try read_package_from_mem(tree, lim, sub, display) {
+            .Ok(p) => {
+                let pp = p
+                pp.by_dir = false
+                pkgs.push(move pp)
+            }
+            .Err(err) => {
+                let pname: Option<str> = match tree.entries.lookup(mf_path) {
+                    .Some(.File(mf)) => {
+                        match try parse_manifest(lim, true, display, mf) {
+                            .Ok((n, _, _)) => .Some(move n)
+                            .Err(_) => .None
+                        }
+                    }
+                    _ => .None
+                }
+                skipped.push(SkippedPackage { display: move display, name: move pname, reason: err.message.clone() })
+            }
+        }
+    }
+    (move pkgs, move skipped)
+}
+
+// ── Registry & Compilation ──
+
+priv fn same_package(a: SchemaPackage, b: SchemaPackage) -> bool {
+    a.manifest == b.manifest && a.schema == b.schema
+}
+
+priv fn build_registry(given: GivenPackages) -> Map<str, SchemaPackage> fails { Error } {
+    let officials = official_packages()
+    let off_map: Map<str, SchemaPackage> = Map.new()
+    for o in officials {
+        off_map.insert(o.name.clone(), o.clone())
+    }
+    let reg: Map<str, SchemaPackage> = Map.new()
+    let by_dir_names: Set<str> = Set.new()
+
+    for p in given.direct {
+        if off_map.get_view(p.name) is .Some(o) {
+            if !same_package(o, p) {
+                fail Error.nowhere("duplicate-package", "${quote_text(p.name)}, given as ${p.where_from}, is not the built-in official package ${quote_text(o.name)}: an official package can't be replaced")
+            }
+        }
+        if reg.get_view(p.name) is .Some(q) {
+            if !same_package(q, p) {
+                fail Error.nowhere("duplicate-package", "two packages named ${quote_text(p.name)}: ${quote_text(q.version)} (${q.where_from}) and ${quote_text(p.version)} (${p.where_from})")
+            }
+        } else {
+            reg.insert(p.name.clone(), p.clone())
+        }
+        if p.by_dir {
+            by_dir_names.insert(p.name.clone())
+        }
+    }
+    for p in given.found {
+        if by_dir_names.contains(p.name) {
+            continue
+        }
+        if off_map.get_view(p.name) is .Some(o) {
+            if !same_package(o, p) {
+                fail Error.nowhere("duplicate-package", "${quote_text(p.name)}, given as ${p.where_from}, is not the built-in official package ${quote_text(o.name)}: an official package can't be replaced")
+            }
+        }
+        if reg.get_view(p.name) is .Some(q) {
+            if !same_package(q, p) {
+                fail Error.nowhere("duplicate-package", "two packages named ${quote_text(p.name)}: ${quote_text(q.version)} (${q.where_from}) and ${quote_text(p.version)} (${p.where_from})")
+            }
+        } else {
+            reg.insert(p.name.clone(), p.clone())
+        }
+    }
+    for o in officials {
+        if !reg.contains(o.name) {
+            reg.insert(o.name.clone(), o.clone())
+        }
+    }
+    move reg
+}
+
+priv enum LoadingKind {
+    AppFile { dir: str }
+    PkgFile { pkg_name: str }
+    StdFile
+    TextFile
+}
+
+priv struct LoadingUnit {
+    file: SchemaFile
+    prefix: str
+    standard: bool
+    kind: LoadingKind
+    imports: Vec<ResolvedImport>
+    complete: bool
+    error_prefix: str
+    error_pos: Option<SrcPos>
+}
+
+priv fn make_error_prefix(parent_prefix: str, label: str) -> str {
+    if parent_prefix.is_empty() {
+        label.clone()
+    } else {
+        "${parent_prefix}: ${label}"
+    }
+}
+
+priv fn wrap_parse_err(eprefix: str, epos: Option<SrcPos>, e: Error) -> Error {
+    if eprefix.is_empty() {
+        return e.clone()
+    }
+    match (e.place, epos) {
+        (.At { line, column }, .Some(ep)) => Error.at(e.code, ep.line, ep.col, "${eprefix} (${line}:${column}): ${e.message}")
+        _ => e.clone()
+    }
+}
+
+priv fn resolve_path_segments(root_dir: str, cur_dir: str, import_path: str) -> Result<(str, str), (str, str)> {
+    let root_segs: Vec<str> = if root_dir.is_empty() { [] } else { std.text.split(root_dir, "/") }
+    let cur_segs: Vec<str> = if cur_dir.is_empty() { [] } else { std.text.split(cur_dir, "/") }
+    let depth = cur_segs.len() - root_segs.len()
+
+    let names = std.text.split(import_path, "/")
+    let ups: u64 = 0
+    let down: Vec<str> = []
+    for n in names {
+        if n == ".." {
+            ups += 1
+        } else if n != "." && !n.is_empty() {
+            down.push(n.clone())
+        }
+    }
+    let rel_cur: Vec<str> = []
+    for i in root_segs.len()..cur_segs.len() {
+        rel_cur.push(cur_segs[i].clone())
+    }
+    let shown_parts: Vec<str> = []
+    if ups <= rel_cur.len() {
+        for i in 0..rel_cur.len() - ups {
+            shown_parts.push(rel_cur[i].clone())
+        }
+    } else {
+        for _ in 0..ups - rel_cur.len() {
+            shown_parts.push("..")
+        }
+    }
+    for d in down {
+        shown_parts.push(d.clone())
+    }
+    let shown = "${quote_text(import_path)} (${std.text.join(shown_parts, "/")}.schema.haus)"
+
+    if ups > depth {
+        return .Err(("import-outside-root", "the import ${shown} goes above the build's root"))
+    }
+    let target_segs: Vec<str> = []
+    for i in 0..cur_segs.len() - ups {
+        target_segs.push(cur_segs[i].clone())
+    }
+    for d in down {
+        target_segs.push(d.clone())
+    }
+    let target = "${std.text.join(target_segs, "/")}.schema.haus"
+    .Ok((move target, move shown))
+}
+
+priv fn relative_from(root_dir: str, path: str) -> str {
+    if root_dir.is_empty() {
+        path.clone()
+    } else if path.starts_with("${root_dir}/") {
+        path[root_dir.len() + 1..path.len()].clone()
+    } else {
+        path.clone()
+    }
+}
+
+/// Compile a schema from an in-memory `MemTree` with given packages and optional `root_dir`.
+pub fn compile_from_mem(
+    tree: MemTree,
+    lim: PackageLimits,
+    given_in: GivenPackages,
+    entry_file: str,
+    root_opt: Option<str>,
+) -> CompiledBuild fails { Error } {
+    let nentry = mem_real_dir(tree, entry_file)
+    if tree.entries.lookup(nentry).is_none() {
+        fail Error.nowhere("import-not-found", "the schema file ${quote_text(entry_file)} can't be found")
+    }
+    let entry_dir = dir_of_path(nentry)
+    let root_dir = match root_opt {
+        .None => entry_dir.clone()
+        .Some(r) => {
+            let nr = mem_real_dir(tree, r)
+            if !mem_is_dir(tree, nr) {
+                fail Error.nowhere("import-outside-root", "the root option names no directory")
+            }
+            if !nr.is_empty() && entry_dir != nr && !entry_dir.starts_with("${nr}/") {
+                fail Error.nowhere("import-outside-root", "the root option doesn't contain the entry file")
+            }
+            move nr
+        }
+    }
+    let rel_entry = relative_from(root_dir, nentry)
+    for seg in std.text.split(rel_entry, "/") {
+        if !is_valid_path_name(seg) {
+            fail Error.nowhere("import-not-found", "the entry file's path has invalid path name ${quote_text(seg)}")
+        }
+    }
+
+    let given = given_in.clone()
+    let start_pkg: Option<SchemaPackage> = if base_of_path(nentry) == "schema.haus" {
+        let mf_path = join_rel(entry_dir, "package.haus")
+        if tree.entries.lookup(mf_path).is_some() {
+            let disp = if entry_dir.is_empty() { "." } else { entry_dir.clone() }
+            let p = read_package_from_mem(tree, lim, entry_dir, disp)?
+            given.direct.push(p.clone())
+            .Some(move p)
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+
+    let reg = build_registry(given)?
+    let units: Vec<LoadingUnit> = []
+    let pkg_unit: Map<str, u64> = Map.new()
+    let file_unit: Map<str, u64> = Map.new()
+    let uuid_unit: Option<u64> = .None
+    let reached: Vec<SchemaPackage> = []
+    let schema_file_count: u64 = 0
+
+    // Open entry unit (index 0)
+    if start_pkg is .Some(p) {
+        if p.rules_field {
+            fail Error.nowhere("package-manifest", "${quote_text(p.name)} (${p.where_from}) has the field rules of packages.md 0.2 in its package.haus: remove the field")
+        }
+        let parsed = parse_schema_file(p.schema)?
+        units.push(LoadingUnit {
+            file: move parsed
+            prefix: "${p.name}@${p.major}"
+            standard: false
+            kind: .PkgFile { pkg_name: p.name.clone() }
+            imports: []
+            complete: false
+            error_prefix: ""
+            error_pos: .None
+        })
+        pkg_unit.insert(p.name.clone(), 0)
+        reached.push(move p)
+        schema_file_count = 1
+    } else {
+        let text = match tree.entries.lookup(nentry) {
+            .Some(.File(s)) => {
+                if s.len() > lim.schema_file {
+                    fail Error.nowhere("file-too-large", "${rel_entry} is larger than ${lim.schema_file} bytes")
+                }
+                s.clone()
+            }
+            .Some(.Link(_)) => fail Error.nowhere("import-not-found", "${rel_entry} is a symbolic link")
+            .None => fail Error.nowhere("import-not-found", "${rel_entry} is not a regular file")
+        }
+        let parsed = parse_schema_file(text)?
+        units.push(LoadingUnit {
+            file: move parsed
+            prefix: file_id_from_rel(rel_entry)
+            standard: false
+            kind: .AppFile { dir: entry_dir.clone() }
+            imports: []
+            complete: false
+            error_prefix: ""
+            error_pos: .None
+        })
+        file_unit.insert(nentry.clone(), 0)
+        schema_file_count = 1
+    }
+
+    // Iterative DFS over imports
+    let stack: Vec<(u64, u64)> = [(0, 0)]
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let (u, imp_i) = stack[top]
+        if imp_i >= units[u].file.imports.len() {
+            units[u].complete = true
+            stack.truncate(top)
+            continue
+        }
+        stack[top] = (u, imp_i + 1)
+        let imp = units[u].file.imports[imp_i].clone()
+        let parent_eprefix = units[u].error_prefix.clone()
+        let parent_epos = units[u].error_pos
+        let next_epos: Option<SrcPos> = match parent_epos {
+            .Some(ep) => .Some(ep)
+            .None => .Some(imp.pos)
+        }
+
+        match imp.module_ref {
+            .Std(mname) => {
+                if mname == "time" {
+                    units[u].imports.push(.StdTime)
+                } else if mname == "uuid" {
+                    match uuid_unit {
+                        .Some(tu) => units[u].imports.push(.Unit(tu))
+                        .None => {
+                            let parsed = parse_schema_file(STD_UUID_SCHEMA)?
+                            let tu = units.len()
+                            units.push(LoadingUnit {
+                                file: move parsed
+                                prefix: "std/uuid"
+                                standard: true
+                                kind: .StdFile
+                                imports: []
+                                complete: true
+                                error_prefix: make_error_prefix(parent_eprefix, "std/uuid")
+                                error_pos: next_epos
+                            })
+                            uuid_unit = .Some(tu)
+                            units[u].imports.push(.Unit(tu))
+                        }
+                    }
+                } else if mname == "money" {
+                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("unknown-module", imp.pos.line, imp.pos.col, "std/money is no standard module any more: import @haus-fmt/money (Money) instead"))
+                } else {
+                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("unknown-module", imp.pos.line, imp.pos.col, "no standard module std/${quote_text(mname)}"))
+                }
+            }
+            .Package { name, major } => {
+                let p_opt = reg.lookup(name)
+                let .Some(p) = p_opt else {
+                    let sk_msgs: Vec<str> = []
+                    for s in given.skipped {
+                        let matches = match s.name {
+                            .None => true
+                            .Some(sn) => sn == name
+                        }
+                        if matches && sk_msgs.len() < 5 {
+                            sk_msgs.push("${s.display} (${s.reason})")
+                        }
+                    }
+                    let note = if !sk_msgs.is_empty() {
+                        "; skipped in the folders given: ${std.text.join(sk_msgs, ", ")}"
+                    } else if name == "@haus-fmt/uuid" {
+                        ": it became the standard module std/uuid, so import std/uuid instead"
+                    } else {
+                        ""
+                    }
+                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "no package ${quote_text(name)} was given to the build${note}"))
+                }
+                if major is .Some(m) {
+                    if m != p.major {
+                        fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-version", imp.pos.line, imp.pos.col, "the import asks for ${quote_text(name)}@${quote_text(m)}, and the package given is ${quote_text(name)} ${quote_text(p.version)}"))
+                    }
+                }
+                match pkg_unit.lookup(name) {
+                    .Some(tu) => {
+                        if !units[tu].complete {
+                            fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-cycle", imp.pos.line, imp.pos.col, "the packages import each other in a cycle, through ${quote_text(name)}"))
+                        }
+                        units[u].imports.push(.Unit(tu))
+                    }
+                    .None => {
+                        if p.rules_field {
+                            fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-manifest", imp.pos.line, imp.pos.col, "${quote_text(p.name)} (${p.where_from}) has the field rules of packages.md 0.2 in its package.haus: remove the field"))
+                        }
+                        if p.schema.len() > lim.schema_file {
+                            fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("file-too-large", imp.pos.line, imp.pos.col, "the schema of ${quote_text(p.name)} is larger than ${lim.schema_file} bytes"))
+                        }
+                        if schema_file_count >= lim.schema_files {
+                            fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("too-many-files", imp.pos.line, imp.pos.col, "the schema reaches more than ${lim.schema_files} schema files"))
+                        }
+                        schema_file_count += 1
+                        let epref = make_error_prefix(parent_eprefix, "${quote_text(p.name)}'s schema.haus")
+                        let parsed = match try parse_schema_file(p.schema) {
+                            .Ok(pf) => move pf
+                            .Err(e) => fail wrap_parse_err(epref, next_epos, e)
+                        }
+                        let tu = units.len()
+                        units.push(LoadingUnit {
+                            file: move parsed
+                            prefix: "${p.name}@${p.major}"
+                            standard: false
+                            kind: .PkgFile { pkg_name: p.name.clone() }
+                            imports: []
+                            complete: false
+                            error_prefix: move epref
+                            error_pos: next_epos
+                        })
+                        pkg_unit.insert(p.name.clone(), tu)
+                        reached.push(p.clone())
+                        units[u].imports.push(.Unit(tu))
+                        stack.push((tu, 0))
+                    }
+                }
+            }
+            .Path(rel_p) => {
+                match units[u].kind {
+                    .PkgFile { pkg_name } => {
+                        fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-path", imp.pos.line, imp.pos.col, "${quote_text(pkg_name)}'s schema.haus has the relative import ${quote_text(rel_p)}: a package imports other packages by name, never files"))
+                    }
+                    .TextFile => {
+                        fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-unavailable", imp.pos.line, imp.pos.col, "this schema is a text without files: only standard modules and packages can be imported"))
+                    }
+                    .StdFile => ()
+                    .AppFile { dir } => {
+                        let (target, shown) = match resolve_path_segments(root_dir, dir, rel_p) {
+                            .Ok(pair) => move pair
+                            .Err((code, msg)) => fail wrap_parse_err(parent_eprefix, parent_epos, Error.at(code, imp.pos.line, imp.pos.col, msg))
+                        }
+                        // Check symlinks along every path segment & file existence
+                        let segs = std.text.split(target, "/")
+                        let walk = ""
+                        for si in 0..segs.len() {
+                            walk = join_rel(walk, segs[si])
+                            if mem_is_link(tree, walk) {
+                                fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "${shown}: ${quote_text(segs[si])} is a symbolic link, which a relative import never follows"))
+                            }
+                        }
+                        let t_text = match tree.entries.lookup(target) {
+                            .Some(.File(s)) => s.clone()
+                            _ => fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-not-found", imp.pos.line, imp.pos.col, "${shown}: no such file"))
+                        }
+                        // Check if target is inside a package directory (walking up to root_dir)
+                        let check_dir = dir_of_path(target)
+                        while true {
+                            let pkg_mf = join_rel(check_dir, "package.haus")
+                            if tree.entries.lookup(pkg_mf).is_some() {
+                                fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("package-path", imp.pos.line, imp.pos.col, "${shown} is in a package's directory: import the package by name"))
+                            }
+                            if check_dir == root_dir || check_dir.is_empty() {
+                                break
+                            }
+                            check_dir = dir_of_path(check_dir)
+                        }
+                        match file_unit.lookup(target) {
+                            .Some(tu) => {
+                                if !units[tu].complete {
+                                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("import-cycle", imp.pos.line, imp.pos.col, "the schema files import each other in a cycle, through ${shown}"))
+                                }
+                                units[u].imports.push(.Unit(tu))
+                            }
+                            .None => {
+                                if t_text.len() > lim.schema_file {
+                                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("file-too-large", imp.pos.line, imp.pos.col, "${shown} is larger than ${lim.schema_file} bytes"))
+                                }
+                                if schema_file_count >= lim.schema_files {
+                                    fail wrap_parse_err(parent_eprefix, parent_epos, Error.at("too-many-files", imp.pos.line, imp.pos.col, "the schema reaches more than ${lim.schema_files} schema files"))
+                                }
+                                schema_file_count += 1
+                                let epref = make_error_prefix(parent_eprefix, quote_text(rel_p))
+                                let parsed = match try parse_schema_file(t_text) {
+                                    .Ok(pf) => move pf
+                                    .Err(e) => fail wrap_parse_err(epref, next_epos, e)
+                                }
+                                let tu = units.len()
+                                let t_rel = relative_from(root_dir, target)
+                                units.push(LoadingUnit {
+                                    file: move parsed
+                                    prefix: file_id_from_rel(t_rel)
+                                    standard: false
+                                    kind: .AppFile { dir: dir_of_path(target) }
+                                    imports: []
+                                    complete: false
+                                    error_prefix: move epref
+                                    error_pos: next_epos
+                                })
+                                file_unit.insert(target.clone(), tu)
+                                units[u].imports.push(.Unit(tu))
+                                stack.push((tu, 0))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let sunits: Vec<SchemaUnit> = Vec.with_capacity(units.len())
+    for u in units {
+        sunits.push(SchemaUnit {
+            file: u.file.clone()
+            prefix: u.prefix.clone()
+            standard: u.standard
+            imports: u.imports.clone()
+            error_prefix: u.error_prefix.clone()
+            error_pos: u.error_pos
+        })
+    }
+    let compiled = compile_schema_units(sunits.view_of(), false)?
+    reached.sort_by { a, b =>
+        if a.name < b.name { Ordering.Less } else if a.name > b.name { Ordering.Greater } else { Ordering.Equal }
+    }
+    CompiledBuild { schema: move compiled, reached: move reached }
+}
+
+/// Compile a schema text with explicit packages (no relative file imports).
+pub fn compile_text_with_packages(
+    text: str,
+    given: GivenPackages,
+    lim: PackageLimits,
+) -> CompiledBuild fails { Error } {
+    let tree = MemTree.new()
+    tree.add_file("schema.haus", text)
+    compile_from_mem(tree, lim, given, "schema.haus", .None)?
+}

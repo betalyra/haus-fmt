@@ -39,6 +39,8 @@ export const JVM = join(root, "fuzz/.build/jvm-runner/bin/jvm-runner")
 export const ZIG = join(root, "zig/zig-out/bin/zig-runner")
 /** The OCaml runner (ocaml/fuzz/runner.ml, a clean-room test implementation built by dune): the parser, stream reader, canonical form, formatter and writers. */
 export const OCAML = join(root, "ocaml/_build/default/fuzz/runner.exe")
+/** The Blood runner (blood/fuzz, built by `blood build haus.fuzz.main`): the parser and canonical form. */
+export const BLOOD = join(root, "fuzz/.build/blood-runner")
 
 /** JSON with object keys sorted, so field order doesn't matter. */
 export function normalize(json: string): string {
@@ -177,6 +179,8 @@ export const runners: readonly Runner[] = [
   external("zig-stream", ZIG, ["--stream"], { codes: true }),
   external("ocaml", OCAML, [], { codes: true }),
   external("ocaml-stream", OCAML, ["--stream"], { codes: true }),
+  external("blood", BLOOD, [], { codes: true }),
+  external("blood-stream", BLOOD, ["--stream"], { codes: true }),
 ]
 
 /**
@@ -194,6 +198,7 @@ export const canonicalRunners: readonly Runner[] = [
   external("jvm", JVM, ["--canonical"], { codes: true }),
   external("zig", ZIG, ["--canonical"], { codes: true }),
   external("ocaml", OCAML, ["--canonical"], { codes: true }),
+  external("blood", BLOOD, ["--canonical"], { codes: true }),
 ]
 
 /** The runners in use: the parsers, or with `--canonical` the canonical forms. */

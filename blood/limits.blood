@@ -1,0 +1,47 @@
+namespace haus
+
+pub const DEFAULT_MAX_DEPTH: u64 = 256
+pub const DEFAULT_MAX_NUMBER_LENGTH: u64 = 1000
+pub const DEFAULT_MAX_EXPONENT: u64 = 6144
+pub const DEFAULT_MAX_TEXT_LENGTH: u64 = 16777216
+pub const MAX_SUPPORTED_DEPTH: u64 = 100000
+
+@derive(Copy, Eq)
+pub struct Limits {
+    pub max_depth: u64 = DEFAULT_MAX_DEPTH
+    pub max_number_length: u64 = DEFAULT_MAX_NUMBER_LENGTH
+    pub max_exponent: u64 = DEFAULT_MAX_EXPONENT
+    pub max_text_length: u64 = DEFAULT_MAX_TEXT_LENGTH
+}
+
+pub fn Limits.default() -> Limits {
+    Limits {}
+}
+
+/// Largest h such that 16^h <= 10^(max_number_length - 1) (spec §7).
+pub fn Limits.hex_digits(lim: Limits) -> u64 {
+    let n = lim.max_number_length
+    if n < 1 {
+        return 0
+    }
+    let log10_16: f64 = 1.2041199826559248
+    let target = (n - 1).to_f64()
+    let h: u64 = (target / log10_16).to_u64()
+    while h > 0 && h.to_f64() * log10_16 > target + 1e-9 {
+        h -= 1
+    }
+    while (h + 1).to_f64() * log10_16 <= target + 1e-9 {
+        h += 1
+    }
+    h
+}
+
+pub fn Limits.validate(lim: Limits) fails { Error } {
+    if lim.max_depth > MAX_SUPPORTED_DEPTH {
+        fail Error {
+            code: "unsupported-depth"
+            message: "depth limit ${lim.max_depth}: this binding supports nesting depths up to ${MAX_SUPPORTED_DEPTH}"
+            place: .Nowhere
+        }
+    }
+}

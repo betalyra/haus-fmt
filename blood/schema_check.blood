@@ -1,0 +1,1926 @@
+namespace haus
+
+priv const MAX_SECRETS: u64 = 4
+priv const MAX_WARNINGS: u64 = 200
+priv const UNMADE_TID: u64 = 18446744073709551615
+
+priv enum ScopeTarget {
+    Time(str)
+    Def { unit_idx: u64, place: u64 }
+}
+
+@derive(Copy, Eq)
+priv enum WrapKind {
+    Array
+    Map
+    Maybe
+    Secret
+}
+
+priv struct GField {
+    key_id: u64
+    key: str
+    optional: bool
+    dep: Option<Deprecated>
+    ty: u64
+    pos: SrcPos
+}
+
+priv struct GCase {
+    tag_id: u64
+    tag: str
+    dep: Option<Deprecated>
+    args: Vec<u64>
+    pos: SrcPos
+}
+
+priv enum GMember {
+    Field(GField)
+    Case(GCase)
+    Spread { def_idx: u64, pos: SrcPos }
+}
+
+priv enum GNodeKind {
+    Basic(BuiltinKind)
+    Bool
+    Param(u64)
+    Wrap { wrap: WrapKind, inner: u64 }
+    Result { err_ty: u64, ok_ty: u64 }
+    Named { def_idx: u64, args: Vec<u64> }
+    Record { closed: bool, members: Vec<GMember> }
+    Variant { closed: bool, members: Vec<GMember> }
+    Stream
+}
+
+priv struct GNode {
+    kind: GNodeKind
+    def_idx: u64
+    pos: SrcPos
+}
+
+priv struct GDef {
+    in_unit: u64
+    src_name: str
+    src_name_pos: SrcPos
+    src_type_pos: SrcPos
+    has_rule: bool
+    info: CompiledDef
+    first: u64
+    root_end: u64
+    root: u64
+}
+
+@derive(Copy, Eq)
+priv struct GEnd {
+    node: u64
+    param: Option<u64>
+    secrets: u64
+}
+
+@derive(Copy, Eq)
+priv struct GShape {
+    members: u64
+    reserved: bool
+}
+
+priv struct RawNotice {
+    unit_idx: u64
+    pos: SrcPos
+    code: str
+    message: str
+}
+
+priv struct NameTable {
+    by_text: Map<str, u64>
+    count: u64
+}
+
+priv fn NameTable.new() -> NameTable {
+    NameTable { by_text: Map.new(), count: 0 }
+}
+
+priv fn NameTable.intern(mut nt: NameTable, s: str) -> u64 {
+    if nt.by_text.lookup(s) is .Some(id) {
+        return id
+    }
+    let id = nt.count
+    nt.count += 1
+    nt.by_text.insert(s.clone(), id)
+    id
+}
+
+// ── prelude & std/time ──
+
+priv fn lookup_builtin(n: str) -> Option<BuiltinKind> {
+    if n == "String" {
+        .Some(.String)
+    } else if n == "Bytes" {
+        .Some(.Bytes)
+    } else if n == "Int" {
+        .Some(.Int(IntKind { name: "Int", lo: .None, hi: .None }))
+    } else if n == "Int8" {
+        .Some(.Int(IntKind { name: "Int8", lo: .Some("-128"), hi: .Some("127") }))
+    } else if n == "Int16" {
+        .Some(.Int(IntKind { name: "Int16", lo: .Some("-32768"), hi: .Some("32767") }))
+    } else if n == "Int32" {
+        .Some(.Int(IntKind { name: "Int32", lo: .Some("-2147483648"), hi: .Some("2147483647") }))
+    } else if n == "Int64" {
+        .Some(.Int(IntKind { name: "Int64", lo: .Some("-9223372036854775808"), hi: .Some("9223372036854775807") }))
+    } else if n == "UInt8" {
+        .Some(.Int(IntKind { name: "UInt8", lo: .Some("0"), hi: .Some("255") }))
+    } else if n == "UInt16" {
+        .Some(.Int(IntKind { name: "UInt16", lo: .Some("0"), hi: .Some("65535") }))
+    } else if n == "UInt32" {
+        .Some(.Int(IntKind { name: "UInt32", lo: .Some("0"), hi: .Some("4294967295") }))
+    } else if n == "UInt64" {
+        .Some(.Int(IntKind { name: "UInt64", lo: .Some("0"), hi: .Some("18446744073709551615") }))
+    } else if n == "Float32" {
+        .Some(.Float32)
+    } else if n == "Float64" {
+        .Some(.Float64)
+    } else if n == "Decimal" {
+        .Some(.Decimal)
+    } else if n == "Any" {
+        .Some(.Any)
+    } else {
+        .None
+    }
+}
+
+priv fn lookup_wrap(n: str) -> Option<WrapKind> {
+    if n == "Array" {
+        .Some(.Array)
+    } else if n == "Map" {
+        .Some(.Map)
+    } else if n == "Maybe" {
+        .Some(.Maybe)
+    } else if n == "Secret" {
+        .Some(.Secret)
+    } else {
+        .None
+    }
+}
+
+priv fn is_prelude_name(n: str) -> bool {
+    lookup_builtin(n).is_some() || lookup_wrap(n).is_some() || n == "Bool" || n == "Result" || n == "Stream"
+}
+
+priv fn is_std_time_type(n: str) -> bool {
+    n == "Date" || n == "Time" || n == "DateTime" || n == "Instant"
+        || n == "ZonedDateTime" || n == "Duration" || n == "YearMonth" || n == "TimeZone"
+}
+
+// ── attributes ──
+
+priv fn deprecated_of_attrs(attrs: [SchemaAttr]) -> Option<Deprecated> {
+    for a in attrs {
+        if a.name == "deprecated" {
+            let adv: Option<str> = match a.args {
+                .Some(xs) => {
+                    if xs.len() == 1 && xs[0] is .String(s) {
+                        .Some(s.clone())
+                    } else {
+                        .None
+                    }
+                }
+                .None => .None
+            }
+            return .Some(Deprecated { advice: move adv })
+        }
+    }
+    .None
+}
+
+priv fn check_attrs(
+    unit_idx: u64,
+    standard: bool,
+    attrs: [SchemaAttr],
+    mut notices: Vec<RawNotice>,
+) fails { Error } {
+    let seen_dep = false
+    for a in attrs {
+        if a.name == "deprecated" {
+            if seen_dep {
+                fail Error.at("attribute-twice", a.pos.line, a.pos.col, "@deprecated twice")
+            }
+            if a.args is .Some(xs) {
+                let ok = xs.len() == 1 && xs[0] is .String(s) && is_plain_text(s) && !is_long_text(s)
+                if !ok {
+                    fail Error.at("attribute-arguments", a.pos.line, a.pos.col, "@deprecated takes nothing, or one string of at most 512 characters without control or bidirectional ones")
+                }
+            }
+            seen_dep = true
+        } else {
+            if !standard {
+                notices.push(RawNotice {
+                    unit_idx
+                    pos: a.pos
+                    code: "unknown-attribute"
+                    message: "an attribute this version of haus doesn't define: @${quote_text(a.name)}"
+                })
+            }
+        }
+    }
+}
+
+// ── Tarjan SCC (iterative) ──
+
+priv fn tarjan_scc(edges: [Vec<u64>]) -> Vec<u64> {
+    let n = edges.len()
+    let index = Vec.filled<i64>(n, -1)
+    let low = Vec.filled<i64>(n, 0)
+    let comp = Vec.filled<i64>(n, -1)
+    let visited: i64 = 0
+    let comp_count: i64 = 0
+    let tarjan_stack: Vec<u64> = []
+    // Call stack: (vertex, next edge index)
+    let call_v: Vec<u64> = []
+    let call_e: Vec<u64> = []
+
+    for start in 0..n {
+        if index[start] >= 0 {
+            continue
+        }
+        index[start] = visited
+        low[start] = visited
+        visited += 1
+        tarjan_stack.push(start)
+        call_v.push(start)
+        call_e.push(0)
+
+        while !call_v.is_empty() {
+            let top = call_v.len() - 1
+            let v = call_v[top]
+            let ei = call_e[top]
+            if ei < edges[v].len() {
+                call_e[top] = ei + 1
+                let w = edges[v][ei]
+                if index[w] < 0 {
+                    index[w] = visited
+                    low[w] = visited
+                    visited += 1
+                    tarjan_stack.push(w)
+                    call_v.push(w)
+                    call_e.push(0)
+                } else if comp[w] < 0 {
+                    if index[w] < low[v] {
+                        low[v] = index[w]
+                    }
+                }
+            } else {
+                call_v.truncate(top)
+                call_e.truncate(top)
+                if top > 0 {
+                    let parent = call_v[top - 1]
+                    if low[v] < low[parent] {
+                        low[parent] = low[v]
+                    }
+                }
+                if low[v] == index[v] {
+                    while !tarjan_stack.is_empty() {
+                        let last = tarjan_stack.len() - 1
+                        let w = tarjan_stack[last]
+                        tarjan_stack.truncate(last)
+                        comp[w] = comp_count
+                        if w == v {
+                            break
+                        }
+                    }
+                    comp_count += 1
+                }
+            }
+        }
+    }
+
+    let out: Vec<u64> = Vec.with_capacity(n)
+    for c in comp {
+        out.push(c.to_u64())
+    }
+    move out
+}
+
+priv fn on_cycle_flags(edges: [Vec<u64>], comp: [u64]) -> Vec<bool> {
+    let n = edges.len()
+    let size = Vec.filled<u64>(n, 0)
+    for c in comp {
+        size[c] += 1
+    }
+    let out = Vec.filled<bool>(n, false)
+    for v in 0..n {
+        if size[comp[v]] > 1 {
+            out[v] = true
+        } else {
+            for w in edges[v] {
+                if w == v {
+                    out[v] = true
+                    break
+                }
+            }
+        }
+    }
+    move out
+}
+
+// ── Graph construction & checks ──
+
+priv struct ReadCtx {
+    names: NameTable
+    first_of: Vec<u64>
+    infos: Vec<CompiledDef>
+    notices: Vec<RawNotice>
+    nodes: Vec<GNode>
+    closed_empty: bool
+}
+
+priv fn read_ty(
+    mut ctx: ReadCtx,
+    unit_idx: u64,
+    standard: bool,
+    def_idx: u64,
+    def_deprecated: bool,
+    scope: Map<str, ScopeTarget>,
+    params: Map<str, u64>,
+    t: SchemaTy,
+) -> u64 fails { Error } {
+    match t {
+        .Param { name, pos } => {
+            let .Some(pi) = params.lookup(name) else {
+                fail Error.at("unknown-parameter", pos.line, pos.col, "unknown parameter ${quote_text(name)}: declare it after the type's name")
+            }
+            let id = ctx.nodes.len()
+            ctx.nodes.push(GNode { kind: .Param(pi), def_idx, pos })
+            id
+        }
+        .Name { name, pos, args } => {
+            if scope.lookup(name) is .Some(target) {
+                match target {
+                    .Time(tname) => {
+                        if !args.is_empty() {
+                            fail Error.at("wrong-arity", pos.line, pos.col, "${quote_text(name)} takes 0 arguments, not ${args.len()}")
+                        }
+                        let id = ctx.nodes.len()
+                        ctx.nodes.push(GNode { kind: .Basic(.Time(tname.clone())), def_idx, pos })
+                        id
+                    }
+                    .Def { unit_idx: tu, place: tp } => {
+                        let target_idx = ctx.first_of[tu] + tp
+                        let target_arity = ctx.infos[target_idx].arity
+                        if args.len() != target_arity {
+                            fail Error.at("wrong-arity", pos.line, pos.col, "${quote_text(name)} takes ${target_arity} arguments, not ${args.len()}")
+                        }
+                        if ctx.infos[target_idx].is_stream {
+                            fail Error.at("misplaced-stream", pos.line, pos.col, "${quote_text(name)} is a Stream: a stream is a whole file")
+                        }
+                        if !standard && !def_deprecated {
+                            if ctx.infos[target_idx].deprecated is .Some(dep) {
+                                let tname = quote_text(ctx.infos[target_idx].name)
+                                let msg = match dep.advice {
+                                    .Some(why) if !why.is_empty() => "${tname} is deprecated: ${why}"
+                                    _ => "${tname} is deprecated"
+                                }
+                                ctx.notices.push(RawNotice { unit_idx, pos, code: "deprecated", message: move msg })
+                            }
+                        }
+                        let arg_ids: Vec<u64> = Vec.with_capacity(args.len())
+                        for a in args {
+                            arg_ids.push(read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, a)?)
+                        }
+                        let id = ctx.nodes.len()
+                        ctx.nodes.push(GNode { kind: .Named { def_idx: target_idx, args: move arg_ids }, def_idx, pos })
+                        id
+                    }
+                }
+            } else if lookup_wrap(name) is .Some(wk) {
+                if args.len() != 1 {
+                    fail Error.at("wrong-arity", pos.line, pos.col, "${quote_text(name)} takes 1 argument, not ${args.len()}")
+                }
+                let inner = read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, args[0])?
+                let id = ctx.nodes.len()
+                ctx.nodes.push(GNode { kind: .Wrap { wrap: wk, inner }, def_idx, pos })
+                id
+            } else if lookup_builtin(name) is .Some(bk) {
+                if !args.is_empty() {
+                    fail Error.at("wrong-arity", pos.line, pos.col, "${quote_text(name)} takes 0 arguments, not ${args.len()}")
+                }
+                let id = ctx.nodes.len()
+                ctx.nodes.push(GNode { kind: .Basic(move bk), def_idx, pos })
+                id
+            } else if name == "Bool" {
+                if !args.is_empty() {
+                    fail Error.at("wrong-arity", pos.line, pos.col, "'Bool' takes 0 arguments, not ${args.len()}")
+                }
+                let id = ctx.nodes.len()
+                ctx.nodes.push(GNode { kind: .Bool, def_idx, pos })
+                id
+            } else if name == "Result" {
+                if args.len() != 2 {
+                    fail Error.at("wrong-arity", pos.line, pos.col, "'Result' takes 2 arguments, not ${args.len()}")
+                }
+                let err_ty = read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, args[0])?
+                let ok_ty = read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, args[1])?
+                let id = ctx.nodes.len()
+                ctx.nodes.push(GNode { kind: .Result { err_ty, ok_ty }, def_idx, pos })
+                id
+            } else if name == "Stream" {
+                if args.len() != 1 {
+                    fail Error.at("wrong-arity", pos.line, pos.col, "'Stream' takes 1 argument, not ${args.len()}")
+                }
+                fail Error.at("misplaced-stream", pos.line, pos.col, "Stream is only the whole type of a definition")
+            } else {
+                fail Error.at("unknown-type", pos.line, pos.col, "unknown type ${quote_text(name)}")
+            }
+        }
+        .Record(rec) => {
+            let members: Vec<GMember> = Vec.with_capacity(rec.members.len())
+            for m in rec.members {
+                match m {
+                    .Field(f) => {
+                        check_attrs(unit_idx, standard, f.attrs.view_of(), mut ctx.notices)?
+                        let fty = read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, f.ty)?
+                        let key_id = ctx.names.intern(f.key)
+                        members.push(.Field(GField {
+                            key_id
+                            key: f.key.clone()
+                            optional: f.optional
+                            dep: deprecated_of_attrs(f.attrs.view_of())
+                            ty: fty
+                            pos: f.pos
+                        }))
+                    }
+                    .Spread(sp) => {
+                        let target_idx = resolve_spread_target(mut ctx, unit_idx, standard, def_deprecated, scope, sp, "record")?
+                        members.push(.Spread { def_idx: target_idx, pos: sp.pos })
+                    }
+                }
+            }
+            let id = ctx.nodes.len()
+            ctx.nodes.push(GNode { kind: .Record { closed: rec.closed, members: move members }, def_idx, pos: rec.pos })
+            id
+        }
+        .Variant(var) => {
+            if var.closed && var.alts.is_empty() && !ctx.closed_empty {
+                fail Error.at("closed-empty-variant", var.pos.line, var.pos.col, "closed < > accepts nothing")
+            }
+            let members: Vec<GMember> = Vec.with_capacity(var.alts.len())
+            for a in var.alts {
+                match a {
+                    .Case(cs) => {
+                        check_attrs(unit_idx, standard, cs.attrs.view_of(), mut ctx.notices)?
+                        let cargs: Vec<u64> = Vec.with_capacity(cs.args.len())
+                        for ca in cs.args {
+                            cargs.push(read_ty(mut ctx, unit_idx, standard, def_idx, def_deprecated, scope, params, ca)?)
+                        }
+                        let tag_id = ctx.names.intern(cs.tag)
+                        members.push(.Case(GCase {
+                            tag_id
+                            tag: cs.tag.clone()
+                            dep: deprecated_of_attrs(cs.attrs.view_of())
+                            args: move cargs
+                            pos: cs.pos
+                        }))
+                    }
+                    .Spread(sp) => {
+                        let target_idx = resolve_spread_target(mut ctx, unit_idx, standard, def_deprecated, scope, sp, "variant")?
+                        members.push(.Spread { def_idx: target_idx, pos: sp.pos })
+                    }
+                }
+            }
+            let id = ctx.nodes.len()
+            ctx.nodes.push(GNode { kind: .Variant { closed: var.closed, members: move members }, def_idx, pos: var.pos })
+            id
+        }
+    }
+}
+
+priv fn resolve_spread_target(
+    mut ctx: ReadCtx,
+    unit_idx: u64,
+    standard: bool,
+    def_deprecated: bool,
+    scope: Map<str, ScopeTarget>,
+    sp: SchemaSpread,
+    want: str,
+) -> u64 fails { Error } {
+    if scope.lookup(sp.name) is .Some(target) {
+        match target {
+            .Time(_) => fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} is a type of a standard module, which can't be spread")
+            .Def { unit_idx: tu, place: tp } => {
+                let target_idx = ctx.first_of[tu] + tp
+                let x = ctx.infos[target_idx]
+                if x.standard {
+                    fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} is a type of a standard module, which can't be spread")
+                }
+                if x.arity > 0 {
+                    fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} has parameters: only a type without parameters can be spread")
+                }
+                if x.is_stream {
+                    fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} is a Stream, which can't be spread into a ${want}")
+                }
+                if !standard && !def_deprecated {
+                    if x.deprecated is .Some(dep) {
+                        let tname = quote_text(x.name)
+                        let msg = match dep.advice {
+                            .Some(why) if !why.is_empty() => "${tname} is deprecated: ${why}"
+                            _ => "${tname} is deprecated"
+                        }
+                        ctx.notices.push(RawNotice { unit_idx, pos: sp.pos, code: "deprecated", message: move msg })
+                    }
+                }
+                target_idx
+            }
+        }
+    } else if is_prelude_name(sp.name) {
+        fail Error.at("invalid-spread", sp.pos.line, sp.pos.col, "${quote_text(sp.name)} is a prelude type, which can't be spread")
+    } else {
+        fail Error.at("unknown-type", sp.pos.line, sp.pos.col, "unknown type ${quote_text(sp.name)}")
+    }
+}
+
+priv fn follow_nodes(defs: [GDef], nodes: [GNode], count_secrets: bool) -> Vec<GEnd> fails { Error } {
+    let n = nodes.len()
+    let out = Vec.filled<GEnd>(n, GEnd { node: 0, param: .None, secrets: 0 })
+    // 0 = unvisited, 1 = on stack, 2 = done
+    let state = Vec.filled<u8>(n, 0)
+    let stack: Vec<u64> = []
+
+    for start in 0..n {
+        if state[start] == 2 {
+            continue
+        }
+        state[start] = 1
+        stack.push(start)
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let cur = stack[top]
+            let resolved: Option<GEnd> = .None
+            let need: Option<u64> = .None
+
+            match nodes[cur].kind {
+                .Param(pi) => {
+                    resolved = .Some(GEnd { node: cur, param: .Some(pi), secrets: 0 })
+                }
+                .Named { def_idx, args } => {
+                    let root = defs[def_idx].root
+                    if state[root] != 2 {
+                        need = .Some(root)
+                    } else {
+                        match out[root].param {
+                            .None => resolved = .Some(out[root])
+                            .Some(pi) => {
+                                let arg = args[pi]
+                                if state[arg] != 2 {
+                                    need = .Some(arg)
+                                } else {
+                                    let s = out[arg].secrets + out[root].secrets
+                                    let capped = if s > MAX_SECRETS + 1 { MAX_SECRETS + 1 } else { s }
+                                    resolved = .Some(GEnd { node: out[arg].node, param: out[arg].param, secrets: capped })
+                                }
+                            }
+                        }
+                    }
+                }
+                .Wrap { wrap: .Secret, inner } if count_secrets => {
+                    if state[inner] != 2 {
+                        need = .Some(inner)
+                    } else {
+                        let s = out[inner].secrets + 1
+                        let capped = if s > MAX_SECRETS + 1 { MAX_SECRETS + 1 } else { s }
+                        resolved = .Some(GEnd { node: out[inner].node, param: out[inner].param, secrets: capped })
+                    }
+                }
+                _ => {
+                    resolved = .Some(GEnd { node: cur, param: .None, secrets: 0 })
+                }
+            }
+
+            if resolved is .Some(e) {
+                out[cur] = e
+                state[cur] = 2
+                stack.truncate(top)
+            } else if need is .Some(nxt) {
+                if state[nxt] == 1 {
+                    let d = nodes[nxt].def_idx
+                    let p = defs[d].src_type_pos
+                    fail Error.at("unguarded-recursion", p.line, p.col, "${quote_text(defs[d].src_name)} refers to itself without a record field, array element or variant payload in between")
+                }
+                state[nxt] = 1
+                stack.push(nxt)
+            }
+        }
+    }
+    move out
+}
+
+priv fn node_parts(kind: GNodeKind) -> Vec<u64> {
+    match kind {
+        .Wrap { wrap: _, inner } => [inner]
+        .Result { err_ty, ok_ty } => [err_ty, ok_ty]
+        .Named { def_idx: _, args } => args.clone()
+        .Record { closed: _, members } | .Variant { closed: _, members } => {
+            let out: Vec<u64> = []
+            for m in members {
+                match m {
+                    .Field(f) => out.push(f.ty)
+                    .Case(c) => {
+                        for a in c.args {
+                            out.push(a)
+                        }
+                    }
+                    .Spread { .. } => ()
+                }
+            }
+            move out
+        }
+        .Basic(_) | .Bool | .Param(_) | .Stream => []
+    }
+}
+
+priv fn check_growing_recursion(defs: [GDef], nodes: [GNode]) fails { Error } {
+    let first = Vec.filled<u64>(defs.len(), 0)
+    let total_params: u64 = 0
+    for d in 0..defs.len() {
+        first[d] = total_params
+        total_params += defs[d].info.arity
+    }
+    if total_params == 0 {
+        return ()
+    }
+    let total_v = total_params + nodes.len()
+    let edges: Vec<Vec<u64>> = Vec.with_capacity(total_v)
+    for _ in 0..total_v {
+        edges.push([])
+    }
+    let vertex = Vec.filled<i64>(nodes.len(), -1)
+    let pass_v: Vec<u64> = []
+    let pass_w: Vec<u64> = []
+    let pass_n: Vec<u64> = []
+
+    for n in 0..nodes.len() {
+        let own = total_params + n
+        if nodes[n].kind is .Named { def_idx, args } {
+            for i in 0..args.len() {
+                let a = args[i]
+                if vertex[a] >= 0 {
+                    let src_v = vertex[a].to_u64()
+                    let target = first[def_idx] + i
+                    edges[src_v].push(target)
+                    if !(nodes[a].kind is .Param(_)) {
+                        pass_v.push(src_v)
+                        pass_w.push(target)
+                        pass_n.push(n)
+                    }
+                }
+            }
+        }
+        match nodes[n].kind {
+            .Param(pi) => vertex[n] = (first[nodes[n].def_idx] + pi).to_i64()
+            _ => {
+                let ps = node_parts(nodes[n].kind)
+                let cur: i64 = -1
+                for a in ps {
+                    let w = vertex[a]
+                    if w < 0 || w == cur {
+                        continue
+                    } else if cur < 0 {
+                        cur = w
+                    } else {
+                        if cur != own.to_i64() {
+                            edges[cur.to_u64()].push(own)
+                        }
+                        edges[w.to_u64()].push(own)
+                        cur = own.to_i64()
+                    }
+                }
+                vertex[n] = cur
+            }
+        }
+    }
+
+    let comp = tarjan_scc(edges.view_of())
+    for i in 0..pass_n.len() {
+        if comp[pass_v[i]] == comp[pass_w[i]] {
+            let x = nodes[pass_n[i]]
+            fail Error.at("growing-recursion", x.pos.line, x.pos.col, "${quote_text(defs[x.def_idx].src_name)} passes a parameter, inside a bigger type, along a cycle back to itself")
+        }
+    }
+}
+
+priv fn compute_order(defs: [GDef], nodes: [GNode], ends: [GEnd]) -> Vec<u64> fails { Error } {
+    let nd = defs.len()
+    let edges: Vec<Vec<u64>> = Vec.with_capacity(nd)
+    for _ in 0..nd {
+        edges.push([])
+    }
+    for x in nodes {
+        match x.kind {
+            .Record { closed: _, members } | .Variant { closed: _, members } => {
+                for m in members {
+                    if m is .Spread { def_idx, pos: _ } {
+                        edges[x.def_idx].push(def_idx)
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    for d in 0..nd {
+        let cur = defs[d].root
+        while true {
+            match nodes[cur].kind {
+                .Named { def_idx: e, args } => {
+                    edges[d].push(e)
+                    match ends[defs[e].root].param {
+                        .Some(pi) => cur = args[pi]
+                        .None => break
+                    }
+                }
+                _ => break
+            }
+        }
+    }
+    let comp = tarjan_scc(edges.view_of())
+    let cyclic = on_cycle_flags(edges.view_of(), comp.view_of())
+    let order = Vec.filled<u64>(nd, 0)
+    for d in 0..nd {
+        if cyclic[d] {
+            let p = defs[d].src_type_pos
+            fail Error.at("spread-cycle", p.line, p.col, "${quote_text(defs[d].src_name)} spreads itself, directly or through another type")
+        }
+        order[comp[d]] = d
+    }
+    move order
+}
+
+priv fn compute_sizes(
+    defs: [GDef],
+    nodes: [GNode],
+    ends: [GEnd],
+    order: [u64],
+) -> (Vec<GShape>, Vec<u64>) fails { Error } {
+    let shapes = Vec.filled<GShape>(nodes.len(), GShape { members: 0, reserved: false })
+    let entries = Vec.filled<u64>(defs.len(), 0)
+    for d in order {
+        let x = defs[d]
+        let ent = x.root_end - x.first
+        for n in x.first..x.root_end {
+            match nodes[n].kind {
+                .Record { closed: _, members } => {
+                    let count: u64 = 0
+                    let res = false
+                    for m in members {
+                        match m {
+                            .Field(f) => {
+                                count = sat_add(count, 1)
+                                if f.key == "_tag" || f.key == "_args" {
+                                    res = true
+                                }
+                            }
+                            .Spread { def_idx, pos } => {
+                                let e = ends[defs[def_idx].root].node
+                                let ok = nodes[e].kind is .Record { .. } && !defs[nodes[e].def_idx].info.standard
+                                if !ok {
+                                    fail Error.at("invalid-spread", pos.line, pos.col, "${quote_text(defs[def_idx].src_name)} is no record, so it can't be spread here")
+                                }
+                                count = sat_add(count, shapes[e].members)
+                                if shapes[e].reserved {
+                                    res = true
+                                }
+                            }
+                            .Case(_) => ()
+                        }
+                    }
+                    shapes[n] = GShape { members: count, reserved: res }
+                }
+                .Variant { closed: _, members } => {
+                    let count: u64 = 0
+                    let res = false
+                    for m in members {
+                        match m {
+                            .Case(_) => count = sat_add(count, 1)
+                            .Spread { def_idx, pos } => {
+                                let e = ends[defs[def_idx].root].node
+                                let ok = nodes[e].kind is .Variant { .. } && !defs[nodes[e].def_idx].info.standard
+                                if !ok {
+                                    fail Error.at("invalid-spread", pos.line, pos.col, "${quote_text(defs[def_idx].src_name)} is no variant, so it can't be spread here")
+                                }
+                                count = sat_add(count, shapes[e].members)
+                                if shapes[e].reserved {
+                                    res = true
+                                }
+                            }
+                            .Field(_) => ()
+                        }
+                    }
+                    shapes[n] = GShape { members: count, reserved: res }
+                }
+                _ => ()
+            }
+            ent = sat_add(ent, shapes[n].members)
+        }
+        entries[d] = ent
+    }
+    (move shapes, move entries)
+}
+
+priv fn is_record_node(nodes: [GNode], ends: [GEnd], n: u64) -> bool {
+    let e = ends[n]
+    e.param.is_none() && nodes[e.node].kind is .Record { .. }
+}
+
+// ── Instance building ──
+
+priv struct InstCtx {
+    defs: Vec<GDef>
+    nodes: Vec<GNode>
+    ends: Vec<GEnd>
+    secrets: Vec<GEnd>
+    entries: Vec<u64>
+    cost: LoadCost
+    types: Vec<CompiledTy>
+    insts: Vec<CompiledInst>
+    next_cid: u64
+    todo: Vec<u64>
+    own: Vec<u64>
+    terms: Map<str, u64>
+    around: Map<u64, u64>
+    basics: Map<str, u64>
+    in_argument: Vec<bool>
+    occurs: Vec<Vec<u64>>
+    seen: Vec<u64>
+    shape_gen: u64
+    names: NameTable
+}
+
+priv fn InstCtx.add_ty(mut st: InstCtx, move shape: CompiledShape) -> u64 {
+    let tid = st.types.len()
+    st.types.push(CompiledTy { tid, shape: move shape, secret_inside: false })
+    tid
+}
+
+priv fn InstCtx.add_inst(mut st: InstCtx, def_idx: u64, move args: Vec<u64>) -> u64 {
+    let iid = st.insts.len()
+    st.insts.push(CompiledInst { iid, def_idx, args: move args, body: UNMADE_TID, last: iid, led: false })
+    iid
+}
+
+priv fn InstCtx.resolve_ty(st: InstCtx, tid: u64) -> u64 {
+    match st.types[tid].shape {
+        .Named(iid) => {
+            let last = st.insts[iid].last
+            st.insts[last].body
+        }
+        _ => tid
+    }
+}
+
+priv fn key_of_ints(tag: str, xs: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(tag)
+    for x in xs {
+        out.push_byte(':')
+        out.push_u64(x)
+    }
+    out.to_str() ?? tag
+}
+
+priv fn builtin_key_name(b: BuiltinKind) -> str {
+    match b {
+        .String => "String"
+        .Bytes => "Bytes"
+        .Int(k) => k.name.clone()
+        .Float64 => "Float64"
+        .Float32 => "Float32"
+        .Decimal => "Decimal"
+        .Any => "Any"
+        .Time(tag) => "std/time#${tag}"
+    }
+}
+
+priv fn pay_def(mut st: InstCtx, d: u64, pos: SrcPos) fails { Error } {
+    if !st.defs[d].info.standard {
+        st.cost.pay(pos.line, pos.col, st.entries[d], 0)?
+    }
+}
+
+priv fn make_prelude_variant(mut st: InstCtx, kind: CompiledVariantKind, tags: [str], payloads: [CompiledPayload]) -> u64 {
+    let cases: Vec<CompiledCase> = Vec.with_capacity(tags.len())
+    for i in 0..tags.len() {
+        let tid = st.names.intern(tags[i])
+        let cid = st.next_cid
+        st.next_cid += 1
+        cases.push(CompiledCase {
+            tag_id: tid
+            tag: tags[i].clone()
+            deprecated: .None
+            payload: payloads[i].clone()
+            cid
+        })
+    }
+    st.add_ty(.Variant(CompiledVariant { closed: true, kind, cases: move cases }))
+}
+
+priv fn apply_def(mut st: InstCtx, d: u64, move args: Vec<u64>, pos: SrcPos) -> u64 fails { Error } {
+    let key = key_of_ints("A${d}", args.view_of())
+    if st.terms.lookup(key) is .Some(tid) {
+        return tid
+    }
+    pay_def(mut st, d, pos)?
+    let iid = st.add_inst(d, move args)
+    st.todo.push(iid)
+    let tid = st.add_ty(.Named(iid))
+    st.terms.insert(move key, tid)
+    tid
+}
+
+priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error } {
+    let d = st.insts[iid].def_idx
+    let first = st.defs[d].first
+    let root_end = st.defs[d].root_end
+    let root = st.defs[d].root
+    let inst_args = st.insts[iid].args.clone()
+    let made = Vec.filled<u64>(root_end - first, UNMADE_TID)
+
+    for n in first..root_end {
+        let node = st.nodes[n].clone()
+        let in_arg = st.in_argument[n] && !template
+        let tid: u64 = match node.kind {
+            .Basic(b) => {
+                let bk = builtin_key_name(b)
+                if st.basics.lookup(bk) is .Some(existing) {
+                    existing
+                } else {
+                    let t = st.add_ty(.Builtin(move b))
+                    st.basics.insert(move bk, t)
+                    t
+                }
+            }
+            .Bool => {
+                if st.terms.lookup("Bool") is .Some(existing) {
+                    existing
+                } else {
+                    let t = make_prelude_variant(mut st, .Bool, ["False", "True"], [.Nothing, .Nothing])
+                    st.terms.insert("Bool", t)
+                    t
+                }
+            }
+            .Param(pi) => inst_args[pi]
+            .Stream => UNMADE_TID
+            .Named { def_idx: e, args: nargs } => {
+                if st.defs[e].info.arity == 0 {
+                    st.own[e]
+                } else if template {
+                    UNMADE_TID
+                } else {
+                    let eval_args: Vec<u64> = Vec.with_capacity(nargs.len())
+                    for a in nargs {
+                        eval_args.push(made[a - first])
+                    }
+                    apply_def(mut st, e, move eval_args, node.pos)?
+                }
+            }
+            .Wrap { wrap, inner } => {
+                let it = made[inner - first]
+                match wrap {
+                    .Array => {
+                        let k = "Arr:${it}"
+                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                            ex
+                        } else {
+                            let t = st.add_ty(.Array(it))
+                            if in_arg {
+                                st.terms.insert(move k, t)
+                            }
+                            t
+                        }
+                    }
+                    .Map => {
+                        let k = "Map:${it}"
+                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                            ex
+                        } else {
+                            let t = st.add_ty(.Map(it))
+                            if in_arg {
+                                st.terms.insert(move k, t)
+                            }
+                            t
+                        }
+                    }
+                    .Secret => {
+                        let k = "Sec:${it}"
+                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                            ex
+                        } else {
+                            let t = st.add_ty(.Secret(it))
+                            if in_arg {
+                                st.terms.insert(move k, t)
+                            }
+                            t
+                        }
+                    }
+                    .Maybe => {
+                        let k = "May:${it}"
+                        if in_arg && st.terms.lookup(k) is .Some(ex) {
+                            ex
+                        } else {
+                            let t = make_prelude_variant(mut st, .Maybe, ["None", "Some"], [.Nothing, .Args([it])])
+                            if in_arg {
+                                st.terms.insert(move k, t)
+                            }
+                            t
+                        }
+                    }
+                }
+            }
+            .Result { err_ty, ok_ty } => {
+                let et = made[err_ty - first]
+                let ot = made[ok_ty - first]
+                let k = "Res:${et}:${ot}"
+                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                    ex
+                } else {
+                    let t = make_prelude_variant(mut st, .Normal, ["Err", "Ok"], [.Args([et]), .Args([ot])])
+                    if in_arg {
+                        st.terms.insert(move k, t)
+                    }
+                    t
+                }
+            }
+            .Record { closed, members } => {
+                let occ_ids: Vec<u64> = []
+                for p in st.occurs[n] {
+                    occ_ids.push(inst_args[p])
+                }
+                let k = key_of_ints("Rec:${n}", occ_ids.view_of())
+                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                    ex
+                } else {
+                    st.shape_gen += 1
+                    let gen = st.shape_gen
+                    let fields: Vec<CompiledField> = []
+                    let required: u64 = 0
+                    for m in members {
+                        match m {
+                            .Field(f) => {
+                                if st.seen[f.key_id] == gen {
+                                    fail Error.at("duplicate-field", f.pos.line, f.pos.col, "the field ${quote_text(f.key)} twice")
+                                }
+                                st.seen[f.key_id] = gen
+                                if !f.optional {
+                                    required += 1
+                                }
+                                fields.push(CompiledField {
+                                    key_id: f.key_id
+                                    key: f.key.clone()
+                                    optional: f.optional
+                                    deprecated: f.dep.clone()
+                                    ty: made[f.ty - first]
+                                })
+                            }
+                            .Spread { def_idx: sd, pos } => {
+                                let resolved = st.resolve_ty(st.own[sd])
+                                if st.types[resolved].shape is .Record(rec) {
+                                    for cf in rec.fields {
+                                        if st.seen[cf.key_id] == gen {
+                                            fail Error.at("duplicate-field", pos.line, pos.col, "the field ${quote_text(cf.key)} twice")
+                                        }
+                                        st.seen[cf.key_id] = gen
+                                        if !cf.optional {
+                                            required += 1
+                                        }
+                                        fields.push(cf.clone())
+                                    }
+                                }
+                            }
+                            .Case(_) => ()
+                        }
+                    }
+                    let t = st.add_ty(.Record(CompiledRecord { closed, fields: move fields, required }))
+                    if in_arg {
+                        st.terms.insert(move k, t)
+                    }
+                    t
+                }
+            }
+            .Variant { closed, members } => {
+                let occ_ids: Vec<u64> = []
+                for p in st.occurs[n] {
+                    occ_ids.push(inst_args[p])
+                }
+                let k = key_of_ints("Var:${n}", occ_ids.view_of())
+                if in_arg && st.terms.lookup(k) is .Some(ex) {
+                    ex
+                } else {
+                    st.shape_gen += 1
+                    let gen = st.shape_gen
+                    let cases: Vec<CompiledCase> = []
+                    for m in members {
+                        match m {
+                            .Case(cs) => {
+                                if st.seen[cs.tag_id] == gen {
+                                    fail Error.at("duplicate-tag", cs.pos.line, cs.pos.col, "the tag ${quote_text(cs.tag)} twice")
+                                }
+                                st.seen[cs.tag_id] = gen
+                                let payload: CompiledPayload = if cs.args.is_empty() {
+                                    .Nothing
+                                } else if cs.args.len() == 1 && is_record_node(st.nodes.view_of(), st.ends.view_of(), cs.args[0]) {
+                                    .Fields(made[cs.args[0] - first])
+                                } else {
+                                    let ca: Vec<u64> = Vec.with_capacity(cs.args.len())
+                                    for a in cs.args {
+                                        ca.push(made[a - first])
+                                    }
+                                    .Args(move ca)
+                                }
+                                let cid = st.next_cid
+                                st.next_cid += 1
+                                cases.push(CompiledCase {
+                                    tag_id: cs.tag_id
+                                    tag: cs.tag.clone()
+                                    deprecated: cs.dep.clone()
+                                    payload: move payload
+                                    cid
+                                })
+                            }
+                            .Spread { def_idx: sd, pos } => {
+                                let resolved = st.resolve_ty(st.own[sd])
+                                if st.types[resolved].shape is .Variant(v) {
+                                    for cc in v.cases {
+                                        if st.seen[cc.tag_id] == gen {
+                                            fail Error.at("duplicate-tag", pos.line, pos.col, "the tag ${quote_text(cc.tag)} twice")
+                                        }
+                                        st.seen[cc.tag_id] = gen
+                                        cases.push(cc.clone())
+                                    }
+                                }
+                            }
+                            .Field(_) => ()
+                        }
+                    }
+                    let t = st.add_ty(.Variant(CompiledVariant { closed, cases: move cases }))
+                    if in_arg {
+                        st.terms.insert(move k, t)
+                    }
+                    t
+                }
+            }
+        }
+        made[n - first] = tid
+        if !template {
+            let se = st.secrets[n]
+            let extra: u64 = match se.param {
+                .Some(pi) => st.around.lookup(inst_args[pi]) ?? 0
+                .None => 0
+            }
+            let total_sec = se.secrets + extra
+            if total_sec > MAX_SECRETS {
+                let p = st.defs[d].src_type_pos
+                fail Error.at("type-too-deep", p.line, p.col, "more than ${MAX_SECRETS} Secrets directly around one another")
+            }
+            if total_sec > 0 && st.in_argument[n] {
+                st.around.insert(tid, total_sec)
+            }
+        }
+    }
+    st.insts[iid].body = made[root - first]
+}
+
+priv fn lead_inst(mut st: InstCtx, start_iid: u64) fails { Error } {
+    let way: Vec<u64> = []
+    let cur = start_iid
+    while !st.insts[cur].led {
+        way.push(cur)
+        if st.insts[cur].body == UNMADE_TID {
+            make_inst_body(mut st, cur, false)?
+        }
+        let body = st.insts[cur].body
+        match st.types[body].shape {
+            .Named(nxt) => cur = nxt
+            _ => break
+        }
+    }
+    let last = if st.insts[cur].led { st.insts[cur].last } else { cur }
+    for w in way {
+        st.insts[w].last = last
+        st.insts[w].led = true
+    }
+}
+
+priv fn mark_secrets_inside(mut st: InstCtx) {
+    let nt = st.types.len()
+    let ntotal = nt + st.next_cid
+    let around: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
+    for _ in 0..ntotal {
+        around.push([])
+    }
+    let marked = Vec.filled<bool>(ntotal, false)
+    let waiting: Vec<u64> = []
+    let looked = Vec.filled<bool>(st.next_cid, false)
+
+    for tid in 0..nt {
+        match st.types[tid].shape {
+            .Builtin(_) => ()
+            .Array(x) | .Map(x) => {
+                if x < nt {
+                    around[x].push(tid)
+                }
+            }
+            .Secret(_) => {
+                if !marked[tid] {
+                    marked[tid] = true
+                    waiting.push(tid)
+                }
+            }
+            .Named(iid) => {
+                let b = st.insts[iid].body
+                if b < nt {
+                    around[b].push(tid)
+                }
+            }
+            .Record(rec) => {
+                for f in rec.fields {
+                    if f.ty < nt {
+                        around[f.ty].push(tid)
+                    }
+                }
+            }
+            .Variant(var) => {
+                for c in var.cases {
+                    let cnode = nt + c.cid
+                    around[cnode].push(tid)
+                    if !looked[c.cid] {
+                        looked[c.cid] = true
+                        match c.payload {
+                            .Nothing => ()
+                            .Fields(x) => {
+                                if x < nt {
+                                    around[x].push(cnode)
+                                }
+                            }
+                            .Args(xs) => {
+                                for x in xs {
+                                    if x < nt {
+                                        around[x].push(cnode)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    while !waiting.is_empty() {
+        let last = waiting.len() - 1
+        let cur = waiting[last]
+        waiting.truncate(last)
+        if cur < nt {
+            st.types[cur].secret_inside = true
+        }
+        for parent in around[cur] {
+            if !marked[parent] {
+                marked[parent] = true
+                waiting.push(parent)
+            }
+        }
+    }
+}
+
+priv fn find_uninhabited(st: InstCtx) -> Vec<u64> {
+    let nt = st.types.len()
+    let ntotal = nt + st.next_cid
+    let waits = Vec.filled<u64>(ntotal, 0)
+    let waiting: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
+    let leads: Vec<Vec<u64>> = Vec.with_capacity(ntotal)
+    for _ in 0..ntotal {
+        waiting.push([])
+        leads.push([])
+    }
+    let has = Vec.filled<bool>(ntotal, false)
+    let ready: Vec<u64> = []
+    let case_done = Vec.filled<bool>(st.next_cid, false)
+
+    for v in 0..nt {
+        match st.types[v].shape {
+            .Builtin(_) => ()
+            .Array(x) | .Map(x) => {
+                if x < nt {
+                    leads[v].push(x)
+                }
+            }
+            .Secret(x) => {
+                if x < nt {
+                    waits[v] += 1
+                    waiting[x].push(v)
+                    leads[v].push(x)
+                }
+            }
+            .Named(iid) => {
+                let b = st.insts[iid].body
+                if b < nt {
+                    waits[v] += 1
+                    waiting[b].push(v)
+                    leads[v].push(b)
+                }
+            }
+            .Record(rec) => {
+                for f in rec.fields {
+                    if f.ty < nt {
+                        if f.optional {
+                            leads[v].push(f.ty)
+                        } else {
+                            waits[v] += 1
+                            waiting[f.ty].push(v)
+                            leads[v].push(f.ty)
+                        }
+                    }
+                }
+            }
+            .Variant(var) => {
+                let has_empty_case = false
+                for c in var.cases {
+                    match c.payload {
+                        .Nothing => has_empty_case = true
+                        .Fields(x) => {
+                            if x < nt {
+                                waiting[x].push(v)
+                                leads[v].push(x)
+                            }
+                        }
+                        .Args(xs) => {
+                            let cnode = nt + c.cid
+                            if !case_done[c.cid] {
+                                case_done[c.cid] = true
+                                for x in xs {
+                                    if x < nt {
+                                        waits[cnode] += 1
+                                        waiting[x].push(cnode)
+                                        leads[cnode].push(x)
+                                    }
+                                }
+                                if waits[cnode] == 0 {
+                                    ready.push(cnode)
+                                }
+                            }
+                            waiting[cnode].push(v)
+                            leads[v].push(cnode)
+                        }
+                    }
+                }
+                if var.closed && !has_empty_case {
+                    waits[v] = 1
+                }
+            }
+        }
+        if waits[v] == 0 {
+            ready.push(v)
+        }
+    }
+
+    while !ready.is_empty() {
+        let last = ready.len() - 1
+        let v = ready[last]
+        ready.truncate(last)
+        if !has[v] {
+            has[v] = true
+            for w in waiting[v] {
+                if waits[w] > 0 {
+                    waits[w] -= 1
+                    if waits[w] == 0 {
+                        ready.push(w)
+                    }
+                }
+            }
+        }
+    }
+
+    let empty_insts: Vec<u64> = []
+    for i in 0..st.insts.len() {
+        let b = st.insts[i].body
+        if b < nt && !has[b] {
+            empty_insts.push(i)
+        }
+    }
+    if empty_insts.is_empty() {
+        return []
+    }
+    let comp = tarjan_scc(leads.view_of())
+    let back = on_cycle_flags(leads.view_of(), comp.view_of())
+    let told = Vec.filled<bool>(st.defs.len(), false)
+    let out: Vec<u64> = []
+    for iid in empty_insts {
+        let b = st.insts[iid].body
+        let d = st.insts[iid].def_idx
+        if back[b] && !told[d] {
+            told[d] = true
+            out.push(d)
+        }
+    }
+    move out
+}
+
+// ── Public schema checker (single file + std/time & std/uuid) ──
+
+/// Check a single `.schema.haus` file from raw bytes (only `std/time` and `std/uuid`
+/// imports allowed without a package resolver; spec §14).
+pub fn check_schema_bytes(data: [u8]) -> CompiledSchema fails { Error } {
+    let parsed = parse_schema_bytes(data)?
+    check_schema_file(parsed)?
+}
+
+pub fn check_schema_text(text: str) -> CompiledSchema fails { Error } {
+    let bs = std.bytes.of_str(text)
+    check_schema_bytes(bs.view_of())?
+}
+
+pub fn check_schema_file(parsed: SchemaFile) -> CompiledSchema fails { Error } {
+    check_schema_file_opts(parsed, false)?
+}
+
+pub fn check_schema_file_opts(parsed: SchemaFile, closed_empty: bool) -> CompiledSchema fails { Error } {
+    let need_uuid = false
+    let resolved: Vec<ResolvedImport> = Vec.with_capacity(parsed.imports.len())
+    for imp in parsed.imports {
+        match imp.module_ref {
+            .Std(mname) => {
+                if mname == "time" {
+                    resolved.push(.StdTime)
+                } else if mname == "uuid" {
+                    need_uuid = true
+                    resolved.push(.Unit(1))
+                } else if mname == "money" {
+                    fail Error.at("unknown-module", imp.pos.line, imp.pos.col, "std/money is no standard module any more: import @haus-fmt/money (Money) instead")
+                } else {
+                    fail Error.at("unknown-module", imp.pos.line, imp.pos.col, "no standard module std/${quote_text(mname)}: the standard modules are std/time and std/uuid")
+                }
+            }
+            .Package { .. } | .Path(_) => {
+                fail Error.at("import-unavailable", imp.pos.line, imp.pos.col, "this schema is read without a module resolver: only standard modules can be imported")
+            }
+        }
+    }
+
+    let units: Vec<SchemaUnit> = [SchemaUnit {
+        file: parsed.clone()
+        prefix: "./schema"
+        standard: false
+        imports: move resolved
+    }]
+    if need_uuid {
+        let uuid_file = parse_schema_file(STD_UUID_SCHEMA)?
+        units.push(SchemaUnit {
+            file: move uuid_file
+            prefix: "std/uuid"
+            standard: true
+            imports: []
+        })
+    }
+    compile_schema_units(units.view_of(), closed_empty)?
+}
+
+priv fn wrap_unit_error(unit: SchemaUnit, e: Error) -> Error {
+    if unit.error_prefix.is_empty() {
+        return e.clone()
+    }
+    match (e.place, unit.error_pos) {
+        (.At { line, column }, .Some(ep)) => {
+            Error.at(e.code, ep.line, ep.col, "${unit.error_prefix} (${line}:${column}): ${e.message}")
+        }
+        _ => e.clone()
+    }
+}
+
+/// Compile a pre-resolved graph of schema units (entry at index 0).
+pub fn compile_schema_units(units: [SchemaUnit], closed_empty: bool) -> CompiledSchema fails { Error } {
+    let files: Vec<SchemaFile> = Vec.with_capacity(units.len())
+    let prefixes: Vec<str> = Vec.with_capacity(units.len())
+    let standards: Vec<bool> = Vec.with_capacity(units.len())
+    let need_time = false
+    for u in 0..units.len() {
+        files.push(units[u].file.clone())
+        prefixes.push(units[u].prefix.clone())
+        standards.push(units[u].standard)
+        for ri in units[u].imports {
+            if ri is .StdTime {
+                need_time = true
+            }
+        }
+    }
+
+    // Export map for each unit (first def by name).
+    let exports: Vec<Map<str, u64>> = Vec.with_capacity(units.len())
+    for u in 0..units.len() {
+        let em: Map<str, u64> = Map.new()
+        for place in 0..files[u].defs.len() {
+            let dname = files[u].defs[place].name
+            if !em.contains(dname) {
+                em.insert(dname.clone(), place)
+            }
+        }
+        exports.push(move em)
+    }
+
+    // Build scopes for each unit.
+    let scopes: Vec<Map<str, ScopeTarget>> = Vec.with_capacity(files.len())
+    for u in 0..files.len() {
+        let scope: Map<str, ScopeTarget> = Map.new()
+        for imp_i in 0..files[u].imports.len() {
+            let imp = files[u].imports[imp_i]
+            let target = units[u].imports[imp_i]
+            for np in imp.names {
+                if scope.contains(np.name) {
+                    fail wrap_unit_error(units[u], Error.at("duplicate-import", np.pos.line, np.pos.col, "the type ${quote_text(np.name)} is imported twice"))
+                }
+                match target {
+                    .StdTime => {
+                        if !is_std_time_type(np.name) {
+                            fail wrap_unit_error(units[u], Error.at("unknown-import", np.pos.line, np.pos.col, "the module has no type ${quote_text(np.name)}"))
+                        }
+                        scope.insert(np.name.clone(), .Time(np.name.clone()))
+                    }
+                    .Unit(target_u) => {
+                        match exports[target_u].lookup(np.name) {
+                            .Some(place) => scope.insert(np.name.clone(), .Def { unit_idx: target_u, place })
+                            .None => fail wrap_unit_error(units[u], Error.at("unknown-import", np.pos.line, np.pos.col, "the module has no type ${quote_text(np.name)}"))
+                        }
+                    }
+                }
+            }
+        }
+        for place in 0..files[u].defs.len() {
+            let d = files[u].defs[place]
+            if is_prelude_name(d.name) && !standards[u] {
+                fail wrap_unit_error(units[u], Error.at("redefine-prelude", d.type_pos.line, d.type_pos.col, "${d.name} is a prelude type, which schemas can't redefine"))
+            }
+            if scope.contains(d.name) {
+                fail wrap_unit_error(units[u], Error.at("duplicate-type", d.type_pos.line, d.type_pos.col, "the type ${quote_text(d.name)} is defined twice, or imported and defined"))
+            }
+            let seen_p: Set<str> = Set.new()
+            for prm in d.params {
+                if prm.name.byte(0) == '_' {
+                    fail wrap_unit_error(units[u], Error.at("invalid-parameter", prm.pos.line, prm.pos.col, "a type parameter starts with '_': ${quote_text(prm.name)}"))
+                }
+                if !seen_p.insert(prm.name.clone()) {
+                    fail wrap_unit_error(units[u], Error.at("invalid-parameter", prm.pos.line, prm.pos.col, "the parameter ${quote_text(prm.name)} twice"))
+                }
+            }
+            scope.insert(d.name.clone(), .Def { unit_idx: u, place })
+        }
+        scopes.push(move scope)
+    }
+
+    // Build GDef heads and read all nodes.
+    let first_of: Vec<u64> = Vec.with_capacity(files.len())
+    let infos: Vec<CompiledDef> = []
+    let num: u64 = 0
+    for u in 0..files.len() {
+        first_of.push(num)
+        for d in files[u].defs {
+            let is_st = d.body is .Name { name: "Stream", .. }
+            let one_pl = match d.body {
+                .Variant(v) => v.closed && !d.paren && d.params.is_empty()
+                _ => false
+            }
+            infos.push(CompiledDef {
+                number: num
+                id: "${prefixes[u]}#${d.name}"
+                name: d.name.clone()
+                arity: d.params.len()
+                is_stream: is_st
+                standard: standards[u]
+                deprecated: deprecated_of_attrs(d.attrs.view_of())
+                one_place: one_pl
+                own_inst: .None
+            })
+            num += 1
+        }
+    }
+
+    let rctx = ReadCtx {
+        names: NameTable.new()
+        first_of: move first_of
+        infos: move infos
+        notices: []
+        nodes: []
+        closed_empty
+    }
+    let gdefs: Vec<GDef> = Vec.with_capacity(num)
+    for u in 0..files.len() {
+        for place in 0..files[u].defs.len() {
+            let d_idx = rctx.first_of[u] + place
+            let src = files[u].defs[place]
+            let first = rctx.nodes.len()
+            let params: Map<str, u64> = Map.new()
+            for pi in 0..src.params.len() {
+                params.insert(src.params[pi].name.clone(), pi)
+            }
+            check_attrs(u, standards[u], src.attrs.view_of(), mut rctx.notices)?
+            let def_dep = rctx.infos[d_idx].deprecated.is_some()
+            let root: u64 = match src.body {
+                .Name { name: "Stream", pos, args } if rctx.infos[d_idx].is_stream => {
+                    if args.len() != 1 {
+                        fail Error.at("wrong-arity", pos.line, pos.col, "'Stream' takes 1 argument, not ${args.len()}")
+                    }
+                    let item = read_ty(mut rctx, u, standards[u], d_idx, def_dep, scopes[u], params, args[0])?
+                    rctx.nodes.push(GNode { kind: .Stream, def_idx: d_idx, pos })
+                    item
+                }
+                _ => read_ty(mut rctx, u, standards[u], d_idx, def_dep, scopes[u], params, src.body)?
+            }
+            let root_end = rctx.nodes.len()
+            gdefs.push(GDef {
+                in_unit: u
+                src_name: src.name.clone()
+                src_name_pos: src.name_pos
+                src_type_pos: src.type_pos
+                has_rule: src.rule.is_some()
+                info: rctx.infos[d_idx].clone()
+                first
+                root_end
+                root
+            })
+        }
+    }
+
+    let secrets = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), true)?
+    let ends = follow_nodes(gdefs.view_of(), rctx.nodes.view_of(), false)?
+    check_growing_recursion(gdefs.view_of(), rctx.nodes.view_of())?
+    let order = compute_order(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of())?
+    let (shapes, entries) = compute_sizes(gdefs.view_of(), rctx.nodes.view_of(), ends.view_of(), order.view_of())?
+
+    // Facts for instance sharing: in_argument & occurs.
+    let nn = rctx.nodes.len()
+    let in_argument = Vec.filled<bool>(nn, false)
+    let occurs: Vec<Vec<u64>> = Vec.with_capacity(nn)
+    for _ in 0..nn {
+        occurs.push([])
+    }
+    let idx = nn
+    while idx > 0 {
+        idx -= 1
+        match rctx.nodes[idx].kind {
+            .Named { def_idx: _, args } => {
+                for a in args {
+                    in_argument[a] = true
+                }
+            }
+            .Wrap { .. } | .Result { .. } if in_argument[idx] => {
+                for a in node_parts(rctx.nodes[idx].kind) {
+                    in_argument[a] = true
+                }
+            }
+            _ => ()
+        }
+    }
+    let start_of: Vec<u64> = Vec.with_capacity(nn)
+    for i in 0..nn {
+        start_of.push(i)
+    }
+    for i in 0..nn {
+        for a in node_parts(rctx.nodes[i].kind) {
+            if start_of[a] < start_of[i] {
+                start_of[i] = start_of[a]
+            }
+        }
+        if (rctx.nodes[i].kind is .Record { .. } || rctx.nodes[i].kind is .Variant { .. })
+            && in_argument[i]
+            && gdefs[rctx.nodes[i].def_idx].info.arity > 0
+        {
+            let seen_occ: Set<u64> = Set.new()
+            for k in start_of[i]..i {
+                if rctx.nodes[k].kind is .Param(pi) {
+                    if seen_occ.insert(pi) {
+                        occurs[i].push(pi)
+                    }
+                }
+            }
+        }
+    }
+
+    let seen_size = rctx.names.count + 8
+    let notices = move rctx.notices
+    let ist = InstCtx {
+        defs: move gdefs
+        nodes: move rctx.nodes
+        ends: move ends
+        secrets: move secrets
+        entries: move entries
+        cost: LoadCost.new()
+        types: []
+        insts: []
+        next_cid: 0
+        todo: []
+        own: Vec.filled<u64>(num, UNMADE_TID)
+        terms: Map.new()
+        around: Map.new()
+        basics: Map.new()
+        in_argument: move in_argument
+        occurs: move occurs
+        seen: Vec.filled<u64>(seen_size, 0)
+        shape_gen: 0
+        names: move rctx.names
+    }
+
+    // Pay for all definitions up front.
+    for d in 0..ist.defs.len() {
+        pay_def(mut ist, d, ist.defs[d].src_type_pos)?
+    }
+    let own_iids: Vec<u64> = Vec.with_capacity(ist.defs.len())
+    for d in 0..ist.defs.len() {
+        let arity = ist.defs[d].info.arity
+        let dummy = Vec.filled<u64>(arity, UNMADE_TID)
+        let iid = ist.add_inst(d, move dummy)
+        if arity == 0 {
+            ist.defs[d].info.own_inst = .Some(iid)
+        }
+        own_iids.push(iid)
+        let tid = ist.add_ty(.Named(iid))
+        ist.own[d] = tid
+    }
+
+    for d in order {
+        if ist.defs[d].info.arity > 0 {
+            make_inst_body(mut ist, own_iids[d], true)?
+        } else {
+            lead_inst(mut ist, own_iids[d])?
+        }
+    }
+    let todo_i: u64 = 0
+    while todo_i < ist.todo.len() {
+        let iid = ist.todo[todo_i]
+        todo_i += 1
+        if ist.insts[iid].body == UNMADE_TID {
+            make_inst_body(mut ist, iid, false)?
+        }
+    }
+    for iid in 0..ist.insts.len() {
+        if ist.defs[ist.insts[iid].def_idx].info.arity == 0 || iid >= own_iids.len() {
+            lead_inst(mut ist, iid)?
+        }
+    }
+    mark_secrets_inside(mut ist)
+
+    // Later warnings: spread-drops-rule, no-json-form, uninhabited-type.
+    for n in 0..ist.nodes.len() {
+        let nd = ist.nodes[n].def_idx
+        if ist.defs[nd].info.standard {
+            continue
+        }
+        let u = ist.defs[nd].in_unit
+        match ist.nodes[n].kind {
+            .Record { closed: _, members } | .Variant { closed: _, members } => {
+                for m in members {
+                    match m {
+                        .Spread { def_idx: sd, pos } => {
+                            let target_d = ist.nodes[ist.ends[ist.defs[sd].root].node].def_idx
+                            if ist.defs[target_d].has_rule {
+                                notices.push(RawNotice {
+                                    unit_idx: u
+                                    pos
+                                    code: "spread-drops-rule"
+                                    message: "a spread copies the tags of ${quote_text(ist.defs[sd].src_name)}, not its rule: to keep it, use the type in a payload"
+                                })
+                            }
+                        }
+                        .Case(cs) => {
+                            if cs.args.len() == 1 && is_record_node(ist.nodes.view_of(), ist.ends.view_of(), cs.args[0]) {
+                                let rn = ist.ends[cs.args[0]].node
+                                if shapes[rn].reserved {
+                                    notices.push(RawNotice {
+                                        unit_idx: u
+                                        pos: cs.pos
+                                        code: "no-json-form"
+                                        message: "the case ${quote_text(cs.tag)} has a field _tag or _args: no schema-based JSON form"
+                                    })
+                                }
+                            }
+                        }
+                        .Field(_) => ()
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+
+    let uninhab = find_uninhabited(ist)
+    for d in uninhab {
+        if !ist.defs[d].info.standard {
+            notices.push(RawNotice {
+                unit_idx: ist.defs[d].in_unit
+                pos: ist.defs[d].src_name_pos
+                code: "uninhabited-type"
+                message: "${quote_text(ist.defs[d].src_name)} has no value: each would hold another one, without end"
+            })
+        }
+    }
+
+    // Sort and cap warnings at MAX_WARNINGS.
+    let w_idxs: Vec<u64> = Vec.with_capacity(notices.len())
+    for i in 0..notices.len() {
+        w_idxs.push(i)
+    }
+    w_idxs.sort_by { a, b =>
+        let na = notices[a]
+        let nb = notices[b]
+        if na.unit_idx < nb.unit_idx {
+            Ordering.Less
+        } else if na.unit_idx > nb.unit_idx {
+            Ordering.Greater
+        } else if na.pos.line < nb.pos.line {
+            Ordering.Less
+        } else if na.pos.line > nb.pos.line {
+            Ordering.Greater
+        } else if na.pos.col < nb.pos.col {
+            Ordering.Less
+        } else if na.pos.col > nb.pos.col {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+
+    let warnings: Vec<SchemaWarning> = []
+    let kept: u64 = if w_idxs.len() > MAX_WARNINGS { MAX_WARNINGS } else { w_idxs.len() }
+    for i in 0..kept {
+        let nt = notices[w_idxs[i]]
+        if nt.unit_idx == 0 {
+            warnings.push(SchemaWarning {
+                code: nt.code.clone()
+                line: nt.pos.line
+                col: nt.pos.col
+                message: nt.message.clone()
+            })
+        }
+    }
+    let left_out = w_idxs.len() - kept
+
+    let out_defs: Vec<CompiledDef> = Vec.with_capacity(ist.defs.len())
+    let entry_defs: Map<str, u64> = Map.new()
+    for d in 0..ist.defs.len() {
+        if ist.defs[d].in_unit == 0 {
+            entry_defs.insert(ist.defs[d].src_name.clone(), d)
+        }
+        out_defs.push(ist.defs[d].info.clone())
+    }
+
+    let compiled = CompiledSchema {
+        defs: move out_defs
+        insts: move ist.insts
+        types: move ist.types
+        entry_defs: move entry_defs
+        rules: Map.new()
+        time_rules: Map.new()
+        warnings: move warnings
+        warnings_left_out: left_out
+        cost: ist.cost
+    }
+
+    let cost = compiled.cost
+    let all_type_costs: Vec<TypeRuleCost> = []
+    let all_rules: Map<u64, CompiledRule> = Map.new()
+    for u in 0..files.len() {
+        let pairs: Vec<(u64, u64)> = Vec.with_capacity(files[u].defs.len())
+        let base = rctx.first_of[u]
+        for place in 0..files[u].defs.len() {
+            pairs.push((place, base + place))
+        }
+        let fr = if standards[u] {
+            let std_cost = LoadCost.new()
+            match try load_file_rules(compiled, files[u], pairs.view_of(), mut std_cost) {
+                .Ok(r) => move r
+                .Err(e) => fail wrap_unit_error(units[u], e)
+            }
+        } else {
+            match try load_file_rules(compiled, files[u], pairs.view_of(), mut cost) {
+                .Ok(r) => move r
+                .Err(e) => fail wrap_unit_error(units[u], e)
+            }
+        }
+        for tc in fr.types {
+            all_type_costs.push(tc.clone())
+        }
+        for pair in pairs {
+            let (_, di) = pair
+            if fr.compiled.get_view(di) is .Some(cr) {
+                all_rules.insert(di, cr.to_owned())
+            }
+        }
+    }
+    let _ = sum_rule_steps(compiled, all_type_costs.view_of())?
+
+    compiled.rules = move all_rules
+    compiled.cost = cost
+    if need_time {
+        let time_file = parse_schema_file(STD_TIME_SCHEMA)?
+        let time_sc = check_schema_file_opts(time_file, false)?
+        let tr: Map<str, CompiledRule> = Map.new()
+        for di in 0..time_sc.defs.len() {
+            if time_sc.rules.get_view(di) is .Some(cr) {
+                tr.insert(time_sc.defs[di].name.clone(), cr.to_owned())
+            }
+        }
+        compiled.time_rules = move tr
+    }
+    move compiled
+}

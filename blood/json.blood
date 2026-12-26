@@ -1,0 +1,122 @@
+namespace haus
+
+pub fn write_json_string(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte('"')
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let i: u64 = 0
+    while i < n {
+        let b = view[i]
+        let size = utf8_lead_len(b)
+        if b == '"' {
+            out.push_str("\\\"")
+        } else if b == '\\' {
+            out.push_str("\\\\")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == 0x08 {
+            out.push_str("\\b")
+        } else if b == 0x0C {
+            out.push_str("\\f")
+        } else if b < 0x20 || b == 0x7F {
+            out.push_str("\\u")
+            out.push_hex(b.to_u64(), 4, .Lower)
+        } else if b == 0xC2 || b == 0xE2 {
+            let cp = utf8_decode(view, i)
+            if needs_u_escape(cp) {
+                out.push_str("\\u")
+                out.push_hex(cp.to_u64(), 4, .Lower)
+            } else {
+                out.push_bytes(view[i..i + size])
+            }
+        } else {
+            out.push_bytes(view[i..i + size])
+        }
+        i += size
+    }
+    out.push_byte('"')
+}
+
+priv fn write_json_value(mut out: std.bytes.Bytes, v: Value, prefix: str) {
+    match v {
+        .String(s) => write_json_string(mut out, s)
+        .Number(n) => {
+            out.push_str("{\"${prefix}num\":")
+            write_json_string(mut out, n)
+            out.push_byte('}')
+        }
+        .Bytes(bs) => {
+            out.push_str("{\"${prefix}bytes\":\"")
+            push_hex_bytes(mut out, bs.view_of())
+            out.push_str("\"}")
+        }
+        .Array(xs) => {
+            out.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_json_value(mut out, xs[i], prefix)
+            }
+            out.push_byte(']')
+        }
+        .Record(fs) => {
+            out.push_str("{\"${prefix}rec\":{")
+            for i in 0..fs.len() {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_json_string(mut out, fs[i].key)
+                out.push_byte(':')
+                write_json_value(mut out, fs[i].value, prefix)
+            }
+            out.push_str("}}")
+        }
+        .Variant { tag, args } => {
+            out.push_str("{\"${prefix}tag\":")
+            write_json_string(mut out, tag)
+            if !args.is_empty() {
+                out.push_str(",\"${prefix}args\":[")
+                for i in 0..args.len() {
+                    if i > 0 {
+                        out.push_byte(',')
+                    }
+                    write_json_value(mut out, args[i], prefix)
+                }
+                out.push_byte(']')
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// Encode `v` in the self-describing JSON representation (spec §16.2).
+pub fn write_self_describing_json(mut out: std.bytes.Bytes, v: Value) {
+    write_json_value(mut out, v, "_")
+}
+
+/// Encode `v` in the fuzzer protocol's JSON representation (no `_` prefix).
+pub fn write_fuzz_json(mut out: std.bytes.Bytes, v: Value) {
+    write_json_value(mut out, v, "")
+}
+
+pub fn to_self_describing_json(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    write_self_describing_json(mut out, v)
+    out.to_str() ?? ""
+}
+
+/// Self-describing JSON envelope matching `test-suite/valid/*.jsonl`:
+/// `{"_haus":1,"_value":...}`
+pub fn to_envelope_json(v: Value) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"_haus\":1,\"_value\":")
+    write_self_describing_json(mut out, v)
+    out.push_byte('}')
+    out.to_str() ?? ""
+}

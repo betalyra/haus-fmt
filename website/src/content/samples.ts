@@ -270,6 +270,23 @@ const value = try haus.decoding.encode(arena, root, thread, .{});
 std.debug.print("{s}\\n", .{try haus.stringify(arena, value, .{ .layout = .compact })});
 `;
 
+/** Blood binding (blood/, caps: []). */
+export const codeBlood = `
+let schema = haus.check_schema_bytes(schema_bytes)?
+let root = schema.entry_defs.lookup("Root") ?? 0
+let raw = haus.parse(text)?
+
+// checked against its schema; pure caps: [] library
+let thread = haus.decode_value_with(schema, schema.rules, root, raw, haus.Limits.default(), true)?
+// thread is Decoded.Case { tag: "Comment", args: [Decoded.Rec(fields)], .. }
+// author  → Decoded.Str(str)
+// likes   → Decoded.Int(str)        exact digits, no size limit
+// replies → Decoded.Arr(Vec<Decoded>)
+
+let out = haus.encode_decoded(thread, false, haus.Limits.default())?
+std.sys.Stdio.println(haus.stringify(out, haus.FormatOptions.compact()))?
+`;
+
 /** After zig/examples/c/quickstart.c: libhaus and haus.h, built from zig/. */
 export const codeC = `
 #include "haus.h"

@@ -1,0 +1,234 @@
+namespace haus
+
+priv fn draw_small_string(mut t: std.Tape) -> str {
+    let n = t.pick(8)
+    let out = std.bytes.Bytes.with_capacity(n)
+    for _ in 0..n {
+        let kind = t.pick(6)
+        if kind == 0 {
+            out.push_byte('a' + t.pick(26).to_u8())
+        } else if kind == 1 {
+            out.push_byte('0' + t.pick(10).to_u8())
+        } else if kind == 2 {
+            out.push_byte('"')
+        } else if kind == 3 {
+            out.push_byte('\\')
+        } else if kind == 4 {
+            out.push_byte('\n')
+        } else {
+            // Valid non-ASCII / control / bidi scalar to stress escaping
+            let pick_cp = t.pick(4)
+            if pick_cp == 0 {
+                let _ = out.push_scalar(0x0001)
+            } else if pick_cp == 1 {
+                let _ = out.push_scalar(0x202E)
+            } else if pick_cp == 2 {
+                let _ = out.push_scalar(0x00E9)
+            } else {
+                let _ = out.push_scalar(0x1F600)
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn draw_ident_or_key(mut t: std.Tape) -> str {
+    if t.pick(4) == 0 {
+        return draw_small_string(mut t)
+    }
+    let len = 1 + t.pick(6)
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_byte('a' + t.pick(26).to_u8())
+    for _ in 1..len {
+        let k = t.pick(3)
+        if k == 0 {
+            out.push_byte('a' + t.pick(26).to_u8())
+        } else if k == 1 {
+            out.push_byte('0' + t.pick(10).to_u8())
+        } else {
+            out.push_byte('_')
+        }
+    }
+    out.to_str() ?? "k"
+}
+
+priv fn draw_tag(mut t: std.Tape) -> str {
+    let len = 1 + t.pick(5)
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_byte('A' + t.pick(26).to_u8())
+    for _ in 1..len {
+        out.push_byte('a' + t.pick(26).to_u8())
+    }
+    out.to_str() ?? "T"
+}
+
+priv fn draw_number(mut t: std.Tape) -> str {
+    let out = std.bytes.Bytes.new()
+    if t.pick(2) == 1 {
+        out.push_byte('-')
+    }
+    let lead = t.pick(10)
+    if lead == 0 {
+        out.push_byte('0')
+    } else {
+        out.push_byte('0' + lead.to_u8())
+        let extra = t.pick(5)
+        for _ in 0..extra {
+            out.push_byte('0' + t.pick(10).to_u8())
+        }
+    }
+    if t.pick(3) == 0 {
+        out.push_byte('.')
+        let flen = 1 + t.pick(4)
+        for _ in 0..flen {
+            out.push_byte('0' + t.pick(10).to_u8())
+        }
+    }
+    if t.pick(4) == 0 {
+        out.push_byte('e')
+        if t.pick(2) == 1 {
+            out.push_byte('-')
+        }
+        let exp = 1 + t.pick(100)
+        out.push_u64(exp)
+    }
+    out.to_str() ?? "0"
+}
+
+priv fn draw_value(mut t: std.Tape, depth: u64) -> Value {
+    let max_kind: u64 = if depth == 0 { 3 } else { 6 }
+    let kind = t.pick(max_kind)
+    if kind == 0 {
+        Value.Number(draw_number(mut t))
+    } else if kind == 1 {
+        Value.String(draw_small_string(mut t))
+    } else if kind == 2 {
+        let len = t.pick(6)
+        let bs: Vec<u8> = Vec.with_capacity(len)
+        for _ in 0..len {
+            bs.push(t.pick(256).to_u8())
+        }
+        Value.Bytes(move bs)
+    } else if kind == 3 {
+        let len = t.pick(4)
+        let xs: Vec<Value> = Vec.with_capacity(len)
+        for _ in 0..len {
+            xs.push(draw_value(mut t, depth - 1))
+        }
+        Value.Array(move xs)
+    } else if kind == 4 {
+        let len = t.pick(4)
+        let seen: Set<str> = Set.new()
+        let fs: Vec<Field> = Vec.with_capacity(len)
+        for _ in 0..len {
+            let k = draw_ident_or_key(mut t)
+            if seen.insert(k.clone()) {
+                let v = draw_value(mut t, depth - 1)
+                fs.push(Field { key: move k, value: move v })
+            }
+        }
+        Value.Record(move fs)
+    } else {
+        let tag = draw_tag(mut t)
+        let arity = t.pick(3)
+        let args: Vec<Value> = Vec.with_capacity(arity)
+        for _ in 0..arity {
+            args.push(draw_value(mut t, depth - 1))
+        }
+        Value.Variant { tag: move tag, args: move args }
+    }
+}
+
+test "property: canonical round-trips through parse and hash" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let v = draw_value(mut t, 3)
+    let can = canonical(v)
+    let parsed = parse(can)?
+    assert equals(parsed, v)
+    assert canonical(parsed) == can
+    assert hash(parsed) == hash(v)
+}
+
+test "property: equals and compare satisfy ordering laws" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let a = draw_value(mut t, 2)
+    let b = draw_value(mut t, 2)
+    assert equals(a, a)
+    assert equals(a, b) == equals(b, a)
+    let ab = compare(a, b)
+    let ba = compare(b, a)
+    assert equals(a, b) == (ab == Ordering.Equal)
+    match ab {
+        .Less => assert ba == Ordering.Greater
+        .Equal => assert ba == Ordering.Equal
+        .Greater => assert ba == Ordering.Less
+    }
+}
+
+test "property: parser handles arbitrary bytes without trapping" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let len = t.pick(48)
+    let raw: Vec<u8> = Vec.with_capacity(len)
+    for _ in 0..len {
+        raw.push(t.pick(256).to_u8())
+    }
+    let res = try parse_all_bytes(raw.view_of())
+    match res {
+        .Ok(vs) => {
+            for v in vs {
+                let can = canonical(v)
+                let reparsed = parse(can)?
+                assert canonical(reparsed) == can
+            }
+        }
+        .Err(err) => {
+            assert !err.code.is_empty()
+        }
+    }
+}
+
+test "property: load cost never overflows and enforces budget" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let cost = LoadCost.new()
+    let steps = 1 + t.pick(12)
+    let failed = false
+    for _ in 0..steps {
+        let prev = cost.total()
+        let entries = t.pick(200000)
+        let pairs = t.pick(4000000)
+        let res = try cost.pay(1, 1, entries, pairs)
+        let now = cost.total()
+        assert now >= prev
+        assert now <= LOAD_COST_SAT
+        match res {
+            .Ok(()) => {
+                assert now <= LOAD_COST_BUDGET
+            }
+            .Err(err) => {
+                assert err.code == "schema-too-large"
+                assert now > LOAD_COST_BUDGET
+                failed = true
+                break
+            }
+        }
+    }
+    if !failed {
+        assert cost.total() <= LOAD_COST_BUDGET
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn check_hot_scanners_zero_alloc(data: [u8]) -> bool {
+    let valid = utf8_is_valid(data)
+    let _ = utf8_count(data, 0, data.len())
+    let _ = is_tag("Money")
+    let _ = is_ident("price_eur")
+    let cost = LoadCost.new()
+    let _ = try cost.pay(1, 1, 10, 64)
+    valid && cost.total() == 384
+}
+
+test "budget: hot scanners and load cost allocate zero heap memory" {
+    let sample: [u8] = [123, 32, 97, 58, 32, 49, 44, 32, 98, 58, 32, 34, 104, 105, 34, 32, 125]
+    assert check_hot_scanners_zero_alloc(sample)
+}

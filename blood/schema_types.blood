@@ -1,0 +1,149 @@
+namespace haus
+
+pub struct IntKind {
+    pub name: str
+    pub lo: Option<str>
+    pub hi: Option<str>
+}
+
+pub enum BuiltinKind {
+    String
+    Bytes
+    Int(IntKind)
+    Float64
+    Float32
+    Decimal
+    Any
+    Time(str)
+}
+
+pub struct Deprecated {
+    pub advice: Option<str>
+}
+
+pub struct CompiledField {
+    pub key_id: u64
+    pub key: str
+    pub optional: bool
+    pub deprecated: Option<Deprecated>
+    pub ty: u64
+}
+
+pub enum CompiledPayload {
+    Nothing
+    Fields(u64)
+    Args(Vec<u64>)
+}
+
+pub struct CompiledCase {
+    pub tag_id: u64
+    pub tag: str
+    pub deprecated: Option<Deprecated>
+    pub payload: CompiledPayload
+    pub cid: u64
+}
+
+pub struct CompiledRecord {
+    pub closed: bool
+    pub fields: Vec<CompiledField>
+    pub required: u64
+}
+
+@derive(Copy, Eq)
+pub enum CompiledVariantKind {
+    Normal
+    Bool
+    Maybe
+}
+
+pub struct CompiledVariant {
+    pub closed: bool
+    pub kind: CompiledVariantKind = .Normal
+    pub cases: Vec<CompiledCase>
+}
+
+pub enum CompiledShape {
+    Builtin(BuiltinKind)
+    Array(u64)
+    Map(u64)
+    Secret(u64)
+    Record(CompiledRecord)
+    Variant(CompiledVariant)
+    Named(u64)
+}
+
+pub struct CompiledTy {
+    pub tid: u64
+    pub shape: CompiledShape
+    pub secret_inside: bool
+}
+
+pub struct CompiledInst {
+    pub iid: u64
+    pub def_idx: u64
+    pub args: Vec<u64>
+    pub body: u64
+    pub last: u64
+    pub led: bool
+}
+
+pub struct CompiledDef {
+    pub number: u64
+    pub id: str
+    pub name: str
+    pub arity: u64
+    pub is_stream: bool
+    pub standard: bool
+    pub deprecated: Option<Deprecated>
+    pub one_place: bool
+    pub own_inst: Option<u64>
+}
+
+@derive(Eq)
+pub struct SchemaWarning {
+    pub code: str
+    pub line: u64
+    pub col: u64
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub enum ResolvedImport {
+    StdTime
+    Unit(u64)
+}
+
+pub struct SchemaUnit {
+    pub file: SchemaFile
+    pub prefix: str
+    pub standard: bool
+    pub imports: Vec<ResolvedImport>
+    pub error_prefix: str = ""
+    pub error_pos: Option<SrcPos> = .None
+}
+
+pub struct CompiledSchema {
+    pub defs: Vec<CompiledDef>
+    pub insts: Vec<CompiledInst>
+    pub types: Vec<CompiledTy>
+    pub entry_defs: Map<str, u64>
+    pub rules: Map<u64, CompiledRule>
+    pub time_rules: Map<str, CompiledRule>
+    pub warnings: Vec<SchemaWarning>
+    pub warnings_left_out: u64
+    pub cost: LoadCost
+}
+
+pub fn CompiledSchema.resolve(s: CompiledSchema, tid: u64) -> u64 {
+    match s.types[tid].shape {
+        .Named(iid) => {
+            let last = s.insts[iid].last
+            s.insts[last].body
+        }
+        _ => tid
+    }
+}
+
+pub fn CompiledSchema.find(s: CompiledSchema, name: str) -> Option<u64> {
+    s.entry_defs.lookup(name)
+}

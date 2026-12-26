@@ -1,0 +1,244 @@
+namespace haus
+
+priv fn stream_field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn value_to_bytes(v: Value) -> Vec<u8> {
+    match v {
+        .String(s) => std.bytes.of_str(s)
+        .Bytes(bs) => bs.clone()
+        _ => []
+    }
+}
+
+priv fn values_equal_list(a: [Value], b: [Value]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if !equals(a[i], b[i]) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn run_stream_chunks(
+    data: [u8],
+    chunks: [u64],
+    lim: Limits,
+    strict: bool,
+) -> (Vec<Value>, Option<Error>) {
+    let r = StreamReader.with_options(lim, strict) catch {
+        e => return ([], .Some(move e))
+    }
+    let out: Vec<Value> = []
+    let pos: u64 = 0
+    for sz in chunks {
+        if pos >= data.len() {
+            break
+        }
+        let end = if pos + sz > data.len() { data.len() } else { pos + sz }
+        let res = try r.push(data[pos..end], mut out)
+        if res is .Err(e) {
+            return (move out, .Some(move e))
+        }
+        pos = end
+    }
+    if pos < data.len() {
+        let res = try r.push(data[pos..data.len()], mut out)
+        if res is .Err(e) {
+            return (move out, .Some(move e))
+        }
+    }
+    let fin = try r.finish(mut out)
+    if fin is .Err(e) {
+        return (move out, .Some(move e))
+    }
+    (move out, .None)
+}
+
+priv fn check_stream_outcome(
+    got_vals: [Value],
+    got_err: Option<Error>,
+    expect_ok: Option<Vec<Value>>,
+    expect_err_code: Option<str>,
+    expect_before: Option<Vec<Value>>,
+    expect_line: Option<u64>,
+    expect_col: Option<u64>,
+) {
+    if expect_ok is .Some(want) {
+        assert got_err.is_none()
+        assert values_equal_list(got_vals, want.view_of())
+    } else if expect_err_code is .Some(code) {
+        assert got_err is .Some(_)
+        if got_err is .Some(e) {
+            assert e.code == code
+            if code != "invalid-utf8" {
+                if expect_line is .Some(el) && expect_col is .Some(ec) {
+                    assert e.place == .At { line: el, column: ec }
+                }
+            }
+        }
+        if expect_before is .Some(before) {
+            assert values_equal_list(got_vals, before.view_of())
+        }
+    }
+}
+
+test "conformance: stream/document.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/stream/document.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for item in cases {
+            let .Record(fs) = item else {
+                assert false
+                continue
+            }
+            let .Some(text_v) = stream_field_get(fs.view_of(), "text") else {
+                assert false
+                continue
+            }
+            let .Some(res_v) = stream_field_get(fs.view_of(), "result") else {
+                assert false
+                continue
+            }
+            let data = value_to_bytes(text_v)
+            let parsed = try parse_bytes(data.view_of())
+            match res_v {
+                .Variant { tag: "Ok", args } => {
+                    assert args.len() == 1
+                    assert parsed is .Ok(_)
+                    if parsed is .Ok(v) {
+                        assert equals(v, args[0])
+                    }
+                }
+                .Variant { tag: "Err", args } => {
+                    assert args.len() == 1
+                    let want_code = match args[0] {
+                        .String(s) => s.clone()
+                        _ => ""
+                    }
+                    assert parsed is .Err(_)
+                    if parsed is .Err(e) {
+                        assert e.code == want_code
+                    }
+                }
+                _ => assert false
+            }
+        }
+    }
+}
+
+test "conformance: stream/limits.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/stream/limits.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        assert cases.len() > 0
+        for item in cases {
+            let .Record(fs) = item else {
+                assert false
+                continue
+            }
+            let .Some(text_v) = stream_field_get(fs.view_of(), "text") else {
+                assert false
+                continue
+            }
+            let .Some(max_v) = stream_field_get(fs.view_of(), "maxValueLength") else {
+                assert false
+                continue
+            }
+            let .Some(res_v) = stream_field_get(fs.view_of(), "result") else {
+                assert false
+                continue
+            }
+            let data = value_to_bytes(text_v)
+            let max_len: u64 = match max_v {
+                .Number(n) => std.num.parse_u64(n) ?? 0
+                _ => 0
+            }
+            let strict = match stream_field_get(fs.view_of(), "strict") {
+                .Some(.Variant { tag: "True", args }) => args.is_empty()
+                _ => false
+            }
+            let expect_ok: Option<Vec<Value>> = match res_v {
+                .Variant { tag: "Ok", args } => {
+                    if args.len() == 1 && args[0] is .Array(xs) {
+                        .Some(xs.clone())
+                    } else {
+                        .None
+                    }
+                }
+                _ => .None
+            }
+            let expect_err_code: Option<str> = match res_v {
+                .Variant { tag: "Err", args } => {
+                    if args.len() == 1 && args[0] is .String(s) {
+                        .Some(s.clone())
+                    } else {
+                        .None
+                    }
+                }
+                _ => .None
+            }
+            let expect_before: Option<Vec<Value>> = match stream_field_get(fs.view_of(), "before") {
+                .Some(.Array(xs)) => .Some(xs.clone())
+                _ => .None
+            }
+            let expect_line: Option<u64> = match stream_field_get(fs.view_of(), "line") {
+                .Some(.Number(n)) => .Some(std.num.parse_u64(n) ?? 0)
+                _ => .None
+            }
+            let expect_col: Option<u64> = match stream_field_get(fs.view_of(), "column") {
+                .Some(.Number(n)) => .Some(std.num.parse_u64(n) ?? 0)
+                _ => .None
+            }
+
+            let lim = Limits { max_text_length: max_len }
+
+            // 1. Whole input in one chunk
+            let (v1, e1) = run_stream_chunks(data.view_of(), [data.len()], lim, strict)
+            check_stream_outcome(v1.view_of(), e1, expect_ok, expect_err_code, expect_before, expect_line, expect_col)
+
+            // 2. One byte at a time
+            let ones = Vec.filled<u64>(data.len(), 1)
+            let (v2, e2) = run_stream_chunks(data.view_of(), ones.view_of(), lim, strict)
+            check_stream_outcome(v2.view_of(), e2, expect_ok, expect_err_code, expect_before, expect_line, expect_col)
+
+            // 3. Split at every byte boundary
+            for cut in 0..=data.len() {
+                let (v3, e3) = run_stream_chunks(data.view_of(), [cut, data.len() - cut], lim, strict)
+                check_stream_outcome(v3.view_of(), e3, expect_ok, expect_err_code, expect_before, expect_line, expect_col)
+            }
+
+            // 4. Optional `whole` expectation (parse_all_bytes with default limits)
+            if stream_field_get(fs.view_of(), "whole") is .Some(whole_v) {
+                let whole_res = try parse_all_bytes(data.view_of())
+                match whole_v {
+                    .Variant { tag: "Ok", args } => {
+                        assert args.len() == 1
+                        assert whole_res is .Ok(_)
+                        if whole_res is .Ok(vs) && args[0] is .Array(want) {
+                            assert values_equal_list(vs.view_of(), want.view_of())
+                        }
+                    }
+                    .Variant { tag: "Err", args } => {
+                        assert args.len() == 1
+                        assert whole_res is .Err(_)
+                        if whole_res is .Err(e) && args[0] is .String(code) {
+                            assert e.code == code
+                        }
+                    }
+                    _ => assert false
+                }
+            }
+        }
+    }
+}

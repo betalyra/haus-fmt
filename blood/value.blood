@@ -1,0 +1,183 @@
+namespace haus
+
+pub struct Field {
+    pub key: str
+    pub value: Value
+}
+
+pub enum Value {
+    Number(str)
+    String(str)
+    Bytes(Vec<u8>)
+    Array(Vec<Value>)
+    Record(Vec<Field>)
+    Variant { tag: str, args: Vec<Value> }
+}
+
+/// Nesting depth of a value (spec §7.3).
+/// Scalars and bare tags have depth 0; `Tag { ... }` counts as 1 level with its record.
+pub fn Value.depth(v: Value) -> u64 {
+    match v {
+        .Number(_) | .String(_) | .Bytes(_) => 0
+        .Array(xs) => {
+            let best: u64 = 0
+            for x in xs {
+                let d = x.depth()
+                if d > best {
+                    best = d
+                }
+            }
+            1 + best
+        }
+        .Record(fs) => {
+            let best: u64 = 0
+            for f in fs {
+                let d = f.value.depth()
+                if d > best {
+                    best = d
+                }
+            }
+            1 + best
+        }
+        .Variant { tag: _, args } => {
+            if args.is_empty() {
+                0
+            } else if args.len() == 1 && args[0] is .Record(_) {
+                args[0].depth()
+            } else {
+                let best: u64 = 0
+                for a in args {
+                    let d = a.depth()
+                    if d > best {
+                        best = d
+                    }
+                }
+                1 + best
+            }
+        }
+    }
+}
+
+/// Character length of the canonical form of `v` (spec §7.2, §12).
+pub fn Value.canonical_len(v: Value) -> u64 {
+    match v {
+        .Number(n) => n.len()
+        .String(s) => escaped_str_len(s)
+        .Bytes(bs) => 3 + 2 * bs.len()
+        .Array(xs) => {
+            if xs.is_empty() {
+                2
+            } else {
+                let sum: u64 = 1
+                for x in xs {
+                    sum += x.canonical_len() + 1
+                }
+                sum
+            }
+        }
+        .Record(fs) => {
+            if fs.is_empty() {
+                2
+            } else {
+                let sum: u64 = 1
+                for f in fs {
+                    sum += key_canonical_len(f.key) + 1 + f.value.canonical_len() + 1
+                }
+                sum
+            }
+        }
+        .Variant { tag, args } => {
+            if args.is_empty() {
+                tag.len()
+            } else if args.len() == 1 && args[0] is .Record(_) {
+                tag.len() + args[0].canonical_len()
+            } else {
+                let sum: u64 = tag.len() + 1
+                for a in args {
+                    sum += a.canonical_len() + 1
+                }
+                sum
+            }
+        }
+    }
+}
+
+priv fn check_built_value(v: Value, lim: Limits) fails { Error } {
+    let most = if lim.max_text_length >= 2 { lim.max_text_length - 2 } else { 0 }
+    if v.canonical_len() > most {
+        fail Error.nowhere("text-too-long", "written out, the value would be longer than ${lim.max_text_length} characters")
+    }
+    if v.depth() > lim.max_depth {
+        fail Error.nowhere("nesting-too-deep", "the value would be nested deeper than ${lim.max_depth} levels")
+    }
+}
+
+pub fn Value.number(text: str) -> Value fails { Error } {
+    Value.number_with(text, Limits.default())?
+}
+
+pub fn Value.number_with(text: str, lim: Limits) -> Value fails { Error } {
+    let norm = normalize_number(text, lim)?
+    let v = Value.Number(move norm)
+    check_built_value(v, lim)?
+    move v
+}
+
+pub fn Value.string(s: str) -> Value fails { Error } {
+    Value.string_with(s, Limits.default())?
+}
+
+pub fn Value.string_with(s: str, lim: Limits) -> Value fails { Error } {
+    let v = Value.String(s.clone())
+    check_built_value(v, lim)?
+    move v
+}
+
+pub fn Value.bytes(move bs: Vec<u8>) -> Value fails { Error } {
+    Value.bytes_with(move bs, Limits.default())?
+}
+
+pub fn Value.bytes_with(move bs: Vec<u8>, lim: Limits) -> Value fails { Error } {
+    let v = Value.Bytes(move bs)
+    check_built_value(v, lim)?
+    move v
+}
+
+pub fn Value.array(move xs: Vec<Value>) -> Value fails { Error } {
+    Value.array_with(move xs, Limits.default())?
+}
+
+pub fn Value.array_with(move xs: Vec<Value>, lim: Limits) -> Value fails { Error } {
+    let v = Value.Array(move xs)
+    check_built_value(v, lim)?
+    move v
+}
+
+pub fn Value.record(move fields: Vec<Field>) -> Value fails { Error } {
+    Value.record_with(move fields, Limits.default())?
+}
+
+pub fn Value.record_with(move fields: Vec<Field>, lim: Limits) -> Value fails { Error } {
+    let seen: Set<str> = Set.new()
+    for f in fields {
+        if !seen.insert(f.key.clone()) {
+            fail Error.nowhere("duplicate-key", "the key ${quote_text(f.key)} twice")
+        }
+    }
+    let v = Value.Record(move fields)
+    check_built_value(v, lim)?
+    move v
+}
+
+pub fn Value.variant(tag: str, move args: Vec<Value>) -> Value fails { Error } {
+    Value.variant_with(tag, move args, Limits.default())?
+}
+
+pub fn Value.variant_with(tag: str, move args: Vec<Value>, lim: Limits) -> Value fails { Error } {
+    if !is_tag(tag) {
+        fail Error.nowhere("invalid-tag", "not a tag: ${quote_text(tag)}")
+    }
+    let v = Value.Variant { tag: tag.clone(), args: move args }
+    check_built_value(v, lim)?
+    move v
+}

@@ -1,0 +1,144 @@
+namespace haus.fuzz
+
+priv fn pad5(i: u64) -> str {
+    let s = std.text.show(i)
+    let out = std.bytes.Bytes.with_capacity(5)
+    let pad = if s.len() < 5 { 5 - s.len() } else { 0 }
+    for _ in 0..pad {
+        out.push_byte('0')
+    }
+    out.push_str(s)
+    out.to_str() ?? s
+}
+
+priv fn chunk_size(case_idx: u64, k: u64) -> u64 {
+    let m = (case_idx + k) % 7
+    if m == 0 {
+        1
+    } else if m == 1 {
+        2
+    } else if m == 2 {
+        3
+    } else if m == 3 {
+        5
+    } else if m == 4 {
+        8
+    } else if m == 5 {
+        13
+    } else {
+        64
+    }
+}
+
+priv fn parse_stream_case(data: [u8], case_idx: u64) -> Vec<haus.Value> fails { haus.Error } {
+    let r = haus.StreamReader.new()
+    let out: Vec<haus.Value> = []
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < data.len() {
+        let sz = chunk_size(case_idx, k)
+        let end = if at + sz > data.len() { data.len() } else { at + sz }
+        r.push(data[at..end], mut out)?
+        at = end
+        k += 1
+    }
+    r.finish(mut out)?
+    move out
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let canonical_mode = false
+    let stream_mode = false
+    let rules_mode = false
+    let idx: u64 = 0
+    if idx < args.len() && args[idx] == "--canonical" {
+        canonical_mode = true
+        idx += 1
+    } else if idx < args.len() && args[idx] == "--stream" {
+        stream_mode = true
+        idx += 1
+    } else if idx < args.len() && args[idx] == "--rules" {
+        rules_mode = true
+        idx += 1
+    }
+    if idx + 2 != args.len() {
+        std.sys.Stdio.eprintln("usage: blood-runner [--canonical|--stream|--rules] DIR N")
+        return 2
+    }
+    let dir = args[idx]
+    let count = std.num.parse_u64(args[idx + 1])?
+    let out = std.bytes.Bytes.with_capacity(65536)
+
+    if rules_mode {
+        for i in 0..count {
+            let rpath = "${dir}/${pad5(i)}.rules"
+            let cpath = "${dir}/${pad5(i)}.cases"
+            let rraw = std.sys.Fs.read(rpath)?
+            let craw = std.sys.Fs.read_text(cpath)?
+            let lines = haus.run_rule_batch_section(i, rraw.view_of(), craw)
+            for l in lines {
+                out.push_str(l)
+                out.push_byte('\n')
+            }
+        }
+        std.sys.Stdio.write_out(out.view_of())?
+        return 0
+    }
+
+    for i in 0..count {
+        let path = "${dir}/${pad5(i)}.haus"
+        let raw = std.sys.Fs.read(path)?
+        let res = if stream_mode {
+            try parse_stream_case(raw.view_of(), i)
+        } else {
+            try haus.parse_all_bytes(raw.view_of())
+        }
+        match res {
+            .Ok(values) => {
+                out.push_str("ok [")
+                for j in 0..values.len() {
+                    if j > 0 {
+                        out.push_byte(',')
+                    }
+                    if canonical_mode {
+                        let c = haus.canonical(values[j])
+                        haus.write_json_string(mut out, c)
+                    } else {
+                        haus.write_fuzz_json(mut out, values[j])
+                    }
+                }
+                out.push_str("]\n")
+            }
+            .Err(err) => {
+                let (line, col) = match err.place {
+                    .At { line, column } => (line, column)
+                    .Path(_) | .Nowhere => (0u64, 0u64)
+                }
+                out.push_str("err ")
+                out.push_u64(line)
+                out.push_byte(' ')
+                out.push_u64(col)
+                out.push_byte(' ')
+                out.push_str(err.code)
+                out.push_byte(' ')
+                out.push_str(err.message)
+                out.push_byte('\n')
+            }
+        }
+        if out.len() >= 65536 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        std.sys.Stdio.write_out(out.view_of())?
+    }
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        run_cli()?
+    }
+}

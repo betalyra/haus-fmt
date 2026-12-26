@@ -1,0 +1,941 @@
+namespace haus
+
+@derive(Copy, Eq)
+pub enum Style {
+    Pretty
+    Compact
+    Minimised
+}
+
+pub const MAX_INDENT: u64 = 16
+
+@derive(Copy, Eq)
+pub struct FormatOptions {
+    pub indent: u64 = 2
+    pub width: u64 = 80
+    pub stream: bool = false
+}
+
+pub fn FormatOptions.default() -> FormatOptions {
+    FormatOptions {}
+}
+
+pub fn FormatOptions.validate(opts: FormatOptions) fails { Error } {
+    if opts.indent > MAX_INDENT {
+        fail Error.nowhere("invalid-options", "indent above ${MAX_INDENT}")
+    }
+}
+
+priv struct Out {
+    buf: std.bytes.Bytes
+    limited: bool
+    limit: u64
+    items: bool
+    item: u64
+    chars: u64
+    counted: u64
+}
+
+priv fn Out.new(limited: bool, limit: u64, items: bool) -> Out {
+    Out {
+        buf: std.bytes.Bytes.with_capacity(256)
+        limited
+        limit
+        items
+        item: 0
+        chars: 0
+        counted: 0
+    }
+}
+
+priv fn Out.count(mut o: Out) fails { Error } {
+    if !o.limited {
+        o.counted = o.buf.len()
+        return ()
+    }
+    let n = o.buf.len()
+    if n > o.counted {
+        let view = o.buf.view_of()
+        for i in o.counted..n {
+            if (view[i] & 0xC0) != 0x80 {
+                o.chars += 1
+            }
+        }
+        o.counted = n
+        if o.chars > o.limit {
+            let p = if o.items { "$[${o.item}]" } else { "$" }
+            fail Error.at_path("text-too-long", p, "the text written is longer than ${o.limit} characters")
+        }
+    }
+}
+
+priv fn Out.sync(mut o: Out) fails { Error } {
+    if o.buf.len() - o.counted >= 16384 {
+        o.count()?
+    }
+}
+
+priv fn Out.finish(mut o: Out) -> str fails { Error } {
+    o.count()?
+    o.buf.to_str() ?? ""
+}
+
+priv fn Out.comma(mut o: Out) fails { Error } {
+    if o.items {
+        o.count()?
+        o.buf.push_byte(',')
+        o.counted = o.buf.len()
+        o.chars = 0
+        o.item += 1
+    } else {
+        o.buf.push_byte(',')
+    }
+}
+
+priv fn Out.spaces(mut o: Out, n: u64) fails { Error } {
+    for _ in 0..n {
+        o.buf.push_byte(' ')
+    }
+    o.sync()?
+}
+
+/// Write a source spelling, escaping raw U+2028 and U+2029 (spec §11).
+priv fn push_spelling(mut buf: std.bytes.Bytes, s: str) {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let i: u64 = 0
+    while i < n {
+        let start = i
+        while i < n && view[i] != 0xE2 {
+            i += 1
+        }
+        if i > start {
+            buf.push_bytes(view[start..i])
+        }
+        if i < n {
+            if i + 2 < n && view[i + 1] == 0x80 && (view[i + 2] == 0xA8 || view[i + 2] == 0xA9) {
+                let cp: u32 = if view[i + 2] == 0xA8 { 0x2028 } else { 0x2029 }
+                push_u_escape(mut buf, cp)
+                i += 3
+            } else {
+                buf.push_byte(view[i])
+                i += 1
+            }
+        }
+    }
+}
+
+priv fn write_scalar(mut o: Out, v: Value, spelling: Spelling) fails { Error } {
+    match spelling {
+        .Source(src) => {
+            if v is .String(_) {
+                push_spelling(mut o.buf, src)
+            } else {
+                o.buf.push_str(src)
+            }
+        }
+        .Block | .Generated => {
+            match v {
+                .String(s) => push_escaped_str(mut o.buf, s)
+                .Bytes(bs) => {
+                    o.buf.push_str("x\"")
+                    push_hex_bytes(mut o.buf, bs.view_of())
+                    o.buf.push_byte('"')
+                }
+                .Number(n) => o.buf.push_str(n)
+                .Array(_) | .Record(_) | .Variant { .. } => ()
+            }
+        }
+    }
+    o.sync()?
+}
+
+priv fn write_block_line(mut o: Out, line: [u8]) fails { Error } {
+    let n = line.len()
+    let last_blank = n > 0 && (line[n - 1] == ' ' || line[n - 1] == '\t')
+    let body = if last_blank { n - 1 } else { n }
+    let i: u64 = 0
+    while i < body {
+        let start = i
+        while i < body && !is_string_stop(line[i]) {
+            i += 1
+        }
+        if i > start {
+            o.buf.push_bytes(line[start..i])
+        }
+        if i < body {
+            let b = line[i]
+            let size = utf8_lead_len(b)
+            if b == '"' {
+                if i + 2 < n && line[i + 1] == '"' && line[i + 2] == '"' {
+                    o.buf.push_str("\\\"")
+                } else {
+                    o.buf.push_byte('"')
+                }
+            } else if b == '\\' {
+                o.buf.push_str("\\\\")
+            } else if b == '\r' {
+                o.buf.push_str("\\r")
+            } else if b == '\t' {
+                o.buf.push_byte('\t')
+            } else {
+                let cp = utf8_decode(line, i)
+                if needs_u_escape(cp) {
+                    push_u_escape(mut o.buf, cp)
+                } else {
+                    o.buf.push_bytes(line[i..i + size])
+                }
+            }
+            i += size
+        }
+        o.sync()?
+    }
+    if last_blank {
+        if line[n - 1] == '\t' {
+            o.buf.push_str("\\t")
+        } else {
+            o.buf.push_str("\\u{20}")
+        }
+    }
+}
+
+priv fn write_block_string(mut o: Out, ind: u64, s: str) fails { Error } {
+    o.buf.push_str("\"\"\"\n")
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let from: u64 = 0
+    while true {
+        let upto = from
+        while upto < n && view[upto] != '\n' {
+            upto += 1
+        }
+        if upto > from {
+            o.spaces(ind)?
+            write_block_line(mut o, view[from..upto])?
+        }
+        o.buf.push_byte('\n')
+        o.sync()?
+        if upto >= n {
+            break
+        }
+        from = upto + 1
+    }
+    o.spaces(ind)?
+    o.buf.push_str("\"\"\"")
+    o.sync()?
+}
+
+priv fn expand_built(v: Value) -> CstNode {
+    match v {
+        .Number(_) | .String(_) | .Bytes(_) => .Scalar { value: v.clone(), spelling: .Generated }
+        .Array(xs) => {
+            let items: Vec<CstItem> = Vec.with_capacity(xs.len())
+            for x in xs {
+                items.push(CstItem { node: .Built(x.clone()), gap: [] })
+            }
+            .Arr { lead: [], items: move items }
+        }
+        .Record(fs) => {
+            let fields: Vec<CstField> = Vec.with_capacity(fs.len())
+            for f in fs {
+                fields.push(CstField {
+                    key: f.key.clone()
+                    before_colon: []
+                    after_colon: []
+                    value: .Built(f.value.clone())
+                    gap: []
+                })
+            }
+            .Rec { lead: [], fields: move fields }
+        }
+        .Variant { tag, args } => {
+            if args.is_empty() {
+                .Tag(tag.clone())
+            } else if args.len() == 1 && args[0] is .Record(fs) {
+                let fields: Vec<CstField> = Vec.with_capacity(fs.len())
+                for f in fs {
+                    fields.push(CstField {
+                        key: f.key.clone()
+                        before_colon: []
+                        after_colon: []
+                        value: .Built(f.value.clone())
+                        gap: []
+                    })
+                }
+                .Payload { tag: tag.clone(), lead: [], fields: move fields }
+            } else {
+                let items: Vec<CstItem> = Vec.with_capacity(args.len())
+                for a in args {
+                    items.push(CstItem { node: .Built(a.clone()), gap: [] })
+                }
+                .Args { tag: tag.clone(), lead: [], items: move items }
+            }
+        }
+    }
+}
+
+/// Normalize one level of a CST node: expand `.Built` and rewrite `Tag({ ... })`
+/// as `Tag { ... }` with parenthesis comments moved inside the braces (spec §11).
+priv fn look_node(n: CstNode) -> CstNode {
+    let base = match n {
+        .Built(v) => expand_built(v)
+        _ => n.clone()
+    }
+    match base {
+        .Args { tag, lead, items } => {
+            if items.len() == 1 && items[0].node is .Rec { lead: flead, fields } {
+                let new_fields: Vec<CstField> = []
+                for f in fields {
+                    new_fields.push(f.clone())
+                }
+                let new_lead: Vec<Trivia> = []
+                for t in lead {
+                    new_lead.push(t.clone())
+                }
+                for t in flead {
+                    new_lead.push(t.clone())
+                }
+                if new_fields.is_empty() {
+                    for t in items[0].gap {
+                        new_lead.push(t.clone())
+                    }
+                } else {
+                    let last_idx = new_fields.len() - 1
+                    for t in items[0].gap {
+                        new_fields[last_idx].gap.push(t.clone())
+                    }
+                }
+                .Payload { tag: tag.clone(), lead: move new_lead, fields: move new_fields }
+            } else {
+                .Args { tag: tag.clone(), lead: lead.clone(), items: items.clone() }
+            }
+        }
+        _ => move base
+    }
+}
+
+// ── single-line layouts (Compact / Minimised) ──
+
+priv fn write_inline_record(mut o: Out, min: bool, fields: [CstField]) fails { Error } {
+    if fields.is_empty() {
+        o.buf.push_str("{}")
+        return ()
+    }
+    o.buf.push_str(if min { "{" } else { "{ " })
+    for i in 0..fields.len() {
+        if i > 0 {
+            o.buf.push_str(if min { "," } else { ", " })
+        }
+        push_key(mut o.buf, fields[i].key)
+        o.buf.push_str(if min { ":" } else { ": " })
+        write_inline(mut o, min, fields[i].value)?
+    }
+    o.buf.push_str(if min { "}" } else { " }" })
+    o.sync()?
+}
+
+priv fn write_inline(mut o: Out, min: bool, n: CstNode) fails { Error } {
+    let cur = look_node(n)
+    match cur {
+        .Scalar { value, spelling } => write_scalar(mut o, value, spelling)?
+        .Arr { lead: _, items } => {
+            o.buf.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 {
+                    o.buf.push_str(if min { "," } else { ", " })
+                }
+                write_inline(mut o, min, items[i].node)?
+            }
+            o.buf.push_byte(']')
+            o.sync()?
+        }
+        .Rec { lead: _, fields } => write_inline_record(mut o, min, fields.view_of())?
+        .Tag(t) => {
+            o.buf.push_str(t)
+            o.sync()?
+        }
+        .Payload { tag, lead: _, fields } => {
+            o.buf.push_str(tag)
+            if !min {
+                o.buf.push_byte(' ')
+            }
+            write_inline_record(mut o, min, fields.view_of())?
+        }
+        .Args { tag, lead: _, items } => {
+            o.buf.push_str(tag)
+            o.buf.push_byte('(')
+            for i in 0..items.len() {
+                if i > 0 {
+                    o.buf.push_str(if min { "," } else { ", " })
+                }
+                write_inline(mut o, min, items[i].node)?
+            }
+            o.buf.push_byte(')')
+            o.sync()?
+        }
+        .Built(_) => ()
+    }
+}
+
+// ── pretty layout ──
+
+priv fn has_comment(tr: [Trivia]) -> bool {
+    for t in tr {
+        if t is .Comment(_) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn split_trailing(gap: [Trivia]) -> (Vec<str>, Vec<Trivia>) {
+    let trail: Vec<str> = []
+    let i: u64 = 0
+    while i < gap.len() {
+        match gap[i] {
+            .Comma => i += 1
+            .Comment(c) => {
+                trail.push(c.clone())
+                i += 1
+                if c.contains("\n") {
+                    break
+                }
+            }
+            .Nl => break
+        }
+    }
+    let rest: Vec<Trivia> = []
+    while i < gap.len() {
+        rest.push(gap[i].clone())
+        i += 1
+    }
+    (move trail, move rest)
+}
+
+priv fn leading_comments(tr: [Trivia]) -> (Vec<(str, bool)>, bool) {
+    let acc: Vec<(str, bool)> = []
+    let blank = false
+    let run: u64 = 0
+    for t in tr {
+        match t {
+            .Nl => {
+                run += 1
+                if run >= 2 {
+                    blank = true
+                }
+            }
+            .Comma => run = 0
+            .Comment(c) => {
+                acc.push((c.clone(), blank))
+                blank = false
+                run = 0
+            }
+        }
+    }
+    (move acc, blank)
+}
+
+priv struct FitBuf {
+    buf: std.bytes.Bytes
+    budget: u64
+    cap: u64
+    width: u64
+    counted: u64
+}
+
+priv fn FitBuf.check(mut fb: FitBuf) -> bool {
+    let n = fb.buf.len()
+    let view = fb.buf.view_of()
+    for i in fb.counted..n {
+        if (view[i] & 0xC0) != 0x80 {
+            fb.width += 1
+        }
+    }
+    fb.counted = n
+    fb.width <= fb.budget
+}
+
+priv fn fit_node(mut fb: FitBuf, in_array: bool, n: CstNode) -> bool {
+    // Early reject non-empty records or huge built containers before expanding.
+    match n {
+        .Args { tag: _, lead: _, items } => {
+            if items.len() == 1 && items[0].node is .Rec { lead: _, fields } && !fields.is_empty() {
+                return false
+            }
+        }
+        .Built(v) => {
+            match v {
+                .Record(fs) => {
+                    if !fs.is_empty() {
+                        return false
+                    }
+                }
+                .Variant { tag: _, args } => {
+                    if args.len() == 1 && args[0] is .Record(fs) && !fs.is_empty() {
+                        return false
+                    }
+                    if args.len() > fb.budget {
+                        return false
+                    }
+                }
+                .Array(xs) => {
+                    if xs.len() > fb.budget {
+                        return false
+                    }
+                }
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+
+    let cur = look_node(n)
+    match cur {
+        .Scalar { value, spelling } => {
+            match (value, spelling) {
+                (.String(s), .Source(src)) => {
+                    if src.len() > fb.cap || s.contains("\n") {
+                        return false
+                    }
+                    push_spelling(mut fb.buf, src)
+                }
+                (.String(s), _) => {
+                    if s.len() > fb.cap || s.contains("\n") {
+                        return false
+                    }
+                    push_escaped_str(mut fb.buf, s)
+                }
+                (_, .Source(src)) => {
+                    if src.len() > fb.cap {
+                        return false
+                    }
+                    fb.buf.push_str(src)
+                }
+                (.Number(num), _) => {
+                    if num.len() > fb.cap {
+                        return false
+                    }
+                    fb.buf.push_str(num)
+                }
+                (.Bytes(bs), _) => {
+                    if bs.len() > fb.cap {
+                        return false
+                    }
+                    fb.buf.push_str("x\"")
+                    push_hex_bytes(mut fb.buf, bs.view_of())
+                    fb.buf.push_byte('"')
+                }
+                _ => ()
+            }
+        }
+        .Arr { lead, items } => {
+            if in_array || has_comment(lead.view_of()) {
+                return false
+            }
+            fb.buf.push_byte('[')
+            if !fb.check() {
+                return false
+            }
+            for i in 0..items.len() {
+                if has_comment(items[i].gap.view_of()) {
+                    return false
+                }
+                if i > 0 {
+                    fb.buf.push_str(", ")
+                }
+                if !fit_node(mut fb, true, items[i].node) {
+                    return false
+                }
+            }
+            fb.buf.push_byte(']')
+        }
+        .Rec { lead, fields } => {
+            if in_array || !fields.is_empty() || has_comment(lead.view_of()) {
+                return false
+            }
+            fb.buf.push_str("{}")
+        }
+        .Payload { tag, lead, fields } => {
+            if in_array || !fields.is_empty() || has_comment(lead.view_of()) {
+                return false
+            }
+            if tag.len() + 3 > fb.cap {
+                return false
+            }
+            fb.buf.push_str(tag)
+            fb.buf.push_str(" {}")
+        }
+        .Tag(t) => {
+            if t.len() > fb.cap {
+                return false
+            }
+            fb.buf.push_str(t)
+        }
+        .Args { tag, lead, items } => {
+            if has_comment(lead.view_of()) || tag.len() > fb.cap {
+                return false
+            }
+            fb.buf.push_str(tag)
+            fb.buf.push_byte('(')
+            if !fb.check() {
+                return false
+            }
+            for i in 0..items.len() {
+                if has_comment(items[i].gap.view_of()) {
+                    return false
+                }
+                if i > 0 {
+                    fb.buf.push_str(", ")
+                }
+                if !fit_node(mut fb, in_array, items[i].node) {
+                    return false
+                }
+            }
+            fb.buf.push_byte(')')
+        }
+        .Built(_) => ()
+    }
+    fb.check()
+}
+
+priv fn inline_fits(budget: u64, n: CstNode) -> Option<str> {
+    let cap: u64 = if budget > 1000000000 { 4000000004 } else { 4 * budget + 4 }
+    let fb = FitBuf {
+        buf: std.bytes.Bytes.with_capacity(64)
+        budget
+        cap
+        width: 0
+        counted: 0
+    }
+    if fit_node(mut fb, false, n) {
+        .Some(fb.buf.to_str() ?? "")
+    } else {
+        .None
+    }
+}
+
+priv struct Entry {
+    ekey: Option<str>
+    moved: Vec<Trivia>
+    node: CstNode
+    gap: Vec<Trivia>
+}
+
+priv struct PrettyState {
+    options: FormatOptions
+    o: Out
+    broke: bool
+}
+
+priv fn entries_from_items(items: [CstItem]) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(items.len())
+    for it in items {
+        out.push(Entry {
+            ekey: .None
+            moved: []
+            node: it.node.clone()
+            gap: it.gap.clone()
+        })
+    }
+    move out
+}
+
+priv fn entries_from_fields(fields: [CstField]) -> Vec<Entry> {
+    let out: Vec<Entry> = Vec.with_capacity(fields.len())
+    for f in fields {
+        let moved: Vec<Trivia> = []
+        for t in f.before_colon {
+            moved.push(t.clone())
+        }
+        for t in f.after_colon {
+            moved.push(t.clone())
+        }
+        out.push(Entry {
+            ekey: .Some(f.key.clone())
+            moved: move moved
+            node: f.value.clone()
+            gap: f.gap.clone()
+        })
+    }
+    move out
+}
+
+priv fn render_container(mut p: PrettyState, ind: u64, closer: str, lead: [Trivia], entries: [Entry]) fails { Error } {
+    p.broke = true
+    p.o.buf.push_byte('\n')
+    render_body(mut p, ind + p.options.indent, false, lead, entries)?
+    p.o.spaces(ind)?
+    p.o.buf.push_str(closer)
+    p.o.sync()?
+}
+
+priv fn render_record(mut p: PrettyState, ind: u64, lead: [Trivia], fields: [CstField]) fails { Error } {
+    p.o.buf.push_byte('{')
+    if fields.is_empty() && !has_comment(lead) {
+        p.o.buf.push_byte('}')
+        p.o.sync()?
+    } else {
+        let es = entries_from_fields(fields)
+        render_container(mut p, ind, "}", lead, es.view_of())?
+    }
+}
+
+priv fn render_node(mut p: PrettyState, ind: u64, used: u64, tail: u64, n: CstNode) fails { Error } {
+    let cur = look_node(n)
+    match cur {
+        .Scalar { value: .String(s), spelling: _ } if s.contains("\n") => {
+            p.broke = true
+            write_block_string(mut p.o, ind + p.options.indent, s)?
+        }
+        .Scalar { value, spelling } => write_scalar(mut p.o, value, spelling)?
+        .Tag(t) => {
+            p.o.buf.push_str(t)
+            p.o.sync()?
+        }
+        .Arr { lead, items } => {
+            if items.is_empty() && !has_comment(lead.view_of()) {
+                p.o.buf.push_str("[]")
+                p.o.sync()?
+            } else {
+                let fitted: Option<str> = if used + tail <= p.options.width {
+                    inline_fits(p.options.width - used - tail, cur)
+                } else {
+                    .None
+                }
+                if fitted is .Some(txt) {
+                    p.o.buf.push_str(txt)
+                    p.o.sync()?
+                } else {
+                    p.o.buf.push_byte('[')
+                    let es = entries_from_items(items.view_of())
+                    render_container(mut p, ind, "]", lead.view_of(), es.view_of())?
+                }
+            }
+        }
+        .Args { tag, lead, items } => {
+            let fitted: Option<str> = if used + tail <= p.options.width {
+                inline_fits(p.options.width - used - tail, cur)
+            } else {
+                .None
+            }
+            if fitted is .Some(txt) {
+                p.o.buf.push_str(txt)
+                p.o.sync()?
+            } else {
+                p.o.buf.push_str(tag)
+                p.o.buf.push_byte('(')
+                let es = entries_from_items(items.view_of())
+                render_container(mut p, ind, ")", lead.view_of(), es.view_of())?
+            }
+        }
+        .Rec { lead, fields } => render_record(mut p, ind, lead.view_of(), fields.view_of())?
+        .Payload { tag, lead, fields } => {
+            p.o.buf.push_str(tag)
+            p.o.buf.push_byte(' ')
+            render_record(mut p, ind, lead.view_of(), fields.view_of())?
+        }
+        .Built(_) => ()
+    }
+}
+
+priv fn has_moved_blank(tr: [Trivia]) -> bool {
+    let run: u64 = 0
+    for t in tr {
+        match t {
+            .Nl => {
+                run += 1
+                if run >= 2 {
+                    return true
+                }
+            }
+            .Comma => run = 0
+            .Comment(_) => return false
+        }
+    }
+    false
+}
+
+priv fn render_body(mut p: PrettyState, ind: u64, top: bool, lead: [Trivia], entries: [Entry]) fails { Error } {
+    let first = true
+    let n = entries.len()
+    let comma = !top || n > 1 || p.options.stream
+    let force = false
+    let pre: Vec<Trivia> = []
+    for t in lead {
+        pre.push(t.clone())
+    }
+
+    for i in 0..n {
+        let e = entries[i]
+        let (comments, entry_blank) = leading_comments(pre.view_of())
+        for cpair in comments {
+            let (ctext, bl) = cpair
+            let f = force
+            force = false
+            if (bl || f) && !first {
+                p.o.buf.push_byte('\n')
+            }
+            first = false
+            p.o.spaces(ind)?
+            p.o.buf.push_str(ctext)
+            p.o.buf.push_byte('\n')
+            p.o.sync()?
+        }
+
+        let moved_comments: Vec<str> = []
+        for t in e.moved {
+            if t is .Comment(ctext) {
+                moved_comments.push(ctext.clone())
+            }
+        }
+        if !moved_comments.is_empty() {
+            let key_blank = has_moved_blank(e.moved.view_of())
+            let f = force
+            force = false
+            let bl = entry_blank || key_blank || f
+            for j in 0..moved_comments.len() {
+                if j == 0 && bl && !first {
+                    p.o.buf.push_byte('\n')
+                }
+                first = false
+                p.o.spaces(ind)?
+                p.o.buf.push_str(moved_comments[j])
+                p.o.buf.push_byte('\n')
+                p.o.sync()?
+            }
+            first = false
+        } else {
+            let f = force
+            force = false
+            if (entry_blank || f) && !first {
+                p.o.buf.push_byte('\n')
+            }
+            first = false
+        }
+
+        p.o.spaces(ind)?
+        let used: u64 = match e.ekey {
+            .Some(k) => {
+                push_key(mut p.o.buf, k)
+                p.o.buf.push_str(": ")
+                ind + key_canonical_len(k) + 2
+            }
+            .None => ind
+        }
+        if top {
+            p.broke = false
+        }
+        let tail: u64 = if comma { 1 } else { 0 }
+        render_node(mut p, ind, used, tail, e.node)?
+        if comma {
+            if top {
+                p.o.comma()?
+            } else {
+                p.o.buf.push_byte(',')
+            }
+        }
+        let (trail, rest) = split_trailing(e.gap.view_of())
+        for ct in trail {
+            p.o.buf.push_byte(' ')
+            p.o.buf.push_str(ct)
+        }
+        p.o.buf.push_byte('\n')
+        p.o.sync()?
+        if top && p.broke && i + 1 < n {
+            force = true
+        }
+        pre = move rest
+    }
+
+    let (end_comments, _) = leading_comments(pre.view_of())
+    for cpair in end_comments {
+        let (ctext, bl) = cpair
+        if bl && !first {
+            p.o.buf.push_byte('\n')
+        }
+        first = false
+        p.o.spaces(ind)?
+        p.o.buf.push_str(ctext)
+        p.o.buf.push_byte('\n')
+        p.o.sync()?
+    }
+}
+
+priv fn format_doc(doc: CstDoc, style: Style, opts: FormatOptions, lim: Limits, limited: bool) -> str fails { Error } {
+    opts.validate()?
+    let o = Out.new(limited, lim.max_text_length, opts.stream)
+    match style {
+        .Pretty => {
+            let p = PrettyState { options: opts, o: move o, broke: false }
+            let es = entries_from_items(doc.items.view_of())
+            render_body(mut p, 0, true, doc.lead.view_of(), es.view_of())?
+            p.o.finish()?
+        }
+        .Compact | .Minimised => {
+            let min = style == .Minimised
+            let commas = doc.items.len() > 1 || opts.stream
+            for it in doc.items {
+                write_inline(mut o, min, it.node)?
+                if commas {
+                    o.comma()?
+                }
+                o.buf.push_byte('\n')
+                o.sync()?
+            }
+            o.finish()?
+        }
+    }
+}
+
+/// Format raw haus UTF-8 bytes in `style` with custom options and limits (spec §11).
+pub fn format_bytes_with(data: [u8], style: Style, opts: FormatOptions, lim: Limits) -> str fails { Error } {
+    opts.validate()?
+    let doc = parse_cst_bytes(data, lim, style == .Pretty, opts.stream)?
+    format_doc(doc, style, opts, lim, true)?
+}
+
+pub fn format_with(text: str, style: Style, opts: FormatOptions, lim: Limits) -> str fails { Error } {
+    let bs = std.bytes.of_str(text)
+    format_bytes_with(bs.view_of(), style, opts, lim)?
+}
+
+pub fn format(text: str, style: Style) -> str fails { Error } {
+    format_with(text, style, FormatOptions.default(), Limits.default())?
+}
+
+/// Write a single haus value in `style` (spec §11).
+pub fn stringify_with(v: Value, style: Style, opts: FormatOptions, lim: Limits) -> str fails { Error } {
+    opts.validate()?
+    let o = Out.new(style == .Pretty, lim.max_text_length, false)
+    match style {
+        .Pretty => {
+            let p = PrettyState { options: opts, o: move o, broke: false }
+            render_node(mut p, 0, 0, 0, .Built(v.clone()))?
+            p.o.finish()?
+        }
+        .Compact | .Minimised => {
+            write_inline(mut o, style == .Minimised, .Built(v.clone()))?
+            o.finish()?
+        }
+    }
+}
+
+pub fn stringify(v: Value, style: Style) -> str fails { Error } {
+    stringify_with(v, style, FormatOptions.default(), Limits.default())?
+}
+
+/// Write a list of top-level haus values as a file in `style` (spec §11).
+pub fn stringify_all_with(vs: [Value], style: Style, opts: FormatOptions, lim: Limits) -> str fails { Error } {
+    let items: Vec<CstItem> = Vec.with_capacity(vs.len())
+    for v in vs {
+        items.push(CstItem { node: .Built(v.clone()), gap: [] })
+    }
+    let doc = CstDoc { lead: [], items: move items }
+    format_doc(doc, style, opts, lim, style == .Pretty)?
+}
+
+pub fn stringify_all(vs: [Value], style: Style) -> str fails { Error } {
+    stringify_all_with(vs, style, FormatOptions.default(), Limits.default())?
+}

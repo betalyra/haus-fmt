@@ -1,0 +1,332 @@
+namespace haus
+
+priv fn jm_field_get(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn jm_str_field(fs: [Field], name: str) -> str {
+    match jm_field_get(fs, name) {
+        .Some(.String(s)) => s.clone()
+        _ => ""
+    }
+}
+
+test "conformance: json/import.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/json/import.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        let failures: Vec<str> = []
+        let lim = Limits.default()
+        for idx in 0..cases.len() {
+            match cases[idx] {
+                .Variant { tag: "Read", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let .Some(want) = jm_field_get(fs.view_of(), "output") else { continue }
+                    let bs = std.bytes.of_str(jtxt)
+                    match try import_json_bytes(bs.view_of(), lim) {
+                        .Err(e) => failures.push("import[${idx}] Read: err ${e.code}: ${e.message}")
+                        .Ok(got) => {
+                            if !equals(got, want) {
+                                failures.push("import[${idx}] Read: got=${canonical(got)} want=${canonical(want)}")
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Err", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let want_code = jm_str_field(fs.view_of(), "code")
+                    let bs = std.bytes.of_str(jtxt)
+                    match try import_json_bytes(bs.view_of(), lim) {
+                        .Ok(_) => failures.push("import[${idx}] Err: expected ${want_code}, got Ok")
+                        .Err(e) => {
+                            if e.code != want_code {
+                                failures.push("import[${idx}] Err: got ${e.code}, want ${want_code}")
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
+
+test "conformance: json/self-describing.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/json/self-describing.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        let failures: Vec<str> = []
+        let lim = Limits.default()
+        for idx in 0..cases.len() {
+            match cases[idx] {
+                .Variant { tag: "Ok", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let .Some(input) = jm_field_get(fs.view_of(), "input") else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let written = to_haus_json(input)
+                    let jbs = std.bytes.of_str(jtxt)
+                    let wbs = std.bytes.of_str(written)
+                    let j_want = parse_json_bytes(jbs.view_of(), lim)?
+                    let j_got = parse_json_bytes(wbs.view_of(), lim)?
+                    if !json_equals(j_got, j_want) {
+                        failures.push("sd[${idx}] Ok write: got=${written} want=${jtxt}")
+                    }
+                    match try from_haus_json_bytes(jbs.view_of(), lim) {
+                        .Err(e) => failures.push("sd[${idx}] Ok read: err ${e.code} at ${e.path}: ${e.message}")
+                        .Ok(got) => {
+                            if !equals(got, input) {
+                                failures.push("sd[${idx}] Ok read: got=${canonical(got)} want=${canonical(input)}")
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Err", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let want_code = jm_str_field(fs.view_of(), "code")
+                    let want_path = jm_str_field(fs.view_of(), "path")
+                    let bs = std.bytes.of_str(jtxt)
+                    match try from_haus_json_bytes(bs.view_of(), lim) {
+                        .Ok(_) => failures.push("sd[${idx}] Err: expected ${want_code}, got Ok")
+                        .Err(e) => {
+                            if e.code != want_code {
+                                failures.push("sd[${idx}] Err: got ${e.code}, want ${want_code}")
+                            }
+                            if !want_path.is_empty() && e.path != want_path {
+                                failures.push("sd[${idx}] Err path: got ${e.path}, want ${want_path}")
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
+
+test "conformance: json/lines.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let raw = std.sys.Fs.read("../test-suite/json/lines.cases.haus")?
+        let cases = parse_all_bytes(raw.view_of())?
+        let failures: Vec<str> = []
+        for idx in 0..cases.len() {
+            let lim = Limits.default()
+            match cases[idx] {
+                .Variant { tag: "Ok", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let .Some(want) = jm_field_get(fs.view_of(), "output") else { continue }
+                    if jm_field_get(fs.view_of(), "maxTextLength") is .Some(.Number(n)) {
+                        let m: Option<u64> = try std.num.parse_u64(n)
+                        if m is .Some(v) {
+                            lim.max_text_length = v
+                        }
+                    }
+                    let bs = std.bytes.of_str(jtxt)
+                    match try from_haus_json_lines(bs.view_of(), lim) {
+                        .Err(e) => failures.push("lines[${idx}] Ok: err ${e.code} at ${e.path}: ${e.message}")
+                        .Ok(vals) => {
+                            if !equals(.Array(move vals), want) {
+                                failures.push("lines[${idx}] Ok: output mismatch")
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Err", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let want_code = jm_str_field(fs.view_of(), "code")
+                    let want_path = jm_str_field(fs.view_of(), "path")
+                    if jm_field_get(fs.view_of(), "maxTextLength") is .Some(.Number(n)) {
+                        let m: Option<u64> = try std.num.parse_u64(n)
+                        if m is .Some(v) {
+                            lim.max_text_length = v
+                        }
+                    }
+                    let bs = std.bytes.of_str(jtxt)
+                    match try from_haus_json_lines(bs.view_of(), lim) {
+                        .Ok(_) => failures.push("lines[${idx}] Err: expected ${want_code}, got Ok")
+                        .Err(e) => {
+                            if e.code != want_code {
+                                failures.push("lines[${idx}] Err: got ${e.code}, want ${want_code}")
+                            }
+                            if !want_path.is_empty() && e.path != want_path {
+                                failures.push("lines[${idx}] Err path: got ${e.path}, want ${want_path}")
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
+
+test "conformance: json/schema-based.cases.haus" {
+    provide { std.sys.SystemFs } {
+        let sraw = std.sys.Fs.read("../test-suite/json/schema-based.schema.haus")?
+        let schema = check_schema_bytes(sraw.view_of())?
+        let craw = std.sys.Fs.read("../test-suite/json/schema-based.cases.haus")?
+        let cases = parse_all_bytes(craw.view_of())?
+        let failures: Vec<str> = []
+        let lim = Limits.default()
+
+        for idx in 0..cases.len() {
+            match cases[idx] {
+                .Variant { tag: "Ok", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let tname = jm_str_field(fs.view_of(), "type")
+                    let .Some(input) = jm_field_get(fs.view_of(), "input") else { continue }
+                    let want_out = match jm_field_get(fs.view_of(), "output") {
+                        .Some(v) => move v
+                        .None => input.clone()
+                    }
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let secrets_want: Vec<str> = []
+                    if jm_field_get(fs.view_of(), "secrets") is .Some(.Array(xs)) {
+                        for x in xs {
+                            if x is .String(s) { secrets_want.push(s.clone()) }
+                        }
+                    }
+                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                        failures.push("sb[${idx}]: unknown type ${tname}")
+                        continue
+                    }
+                    match try decode_value_with(schema, schema.rules, di, input, lim, true) {
+                        .Err(e) => failures.push("sb[${idx}] Ok(${tname}) decode: ${e.code} at ${e.path}")
+                        .Ok(dec) => {
+                            if !secrets_want.is_empty() {
+                                match try to_schema_json(schema, di, dec, false, lim) {
+                                    .Ok(_) => failures.push("sb[${idx}] Ok(${tname}): expected cannot-encode without reveal")
+                                    .Err(e) => {
+                                        if e.code != "cannot-encode" {
+                                            failures.push("sb[${idx}] Ok(${tname}): expected cannot-encode, got ${e.code}")
+                                        }
+                                    }
+                                }
+                            }
+                            match try to_schema_json(schema, di, dec, !secrets_want.is_empty(), lim) {
+                                .Err(e) => failures.push("sb[${idx}] Ok(${tname}) write: ${e.code} at ${e.path}: ${e.message}")
+                                .Ok(jgot) => {
+                                    let jbs = std.bytes.of_str(jtxt)
+                                    let jwant = parse_json_bytes(jbs.view_of(), lim)?
+                                    if !json_equals(jgot, jwant) {
+                                        failures.push("sb[${idx}] Ok(${tname}) write: got=${stringify_json(jgot)} want=${jtxt}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let jbs = std.bytes.of_str(jtxt)
+                    match try from_schema_json_bytes(schema, di, jbs.view_of(), lim) {
+                        .Err(e) => failures.push("sb[${idx}] Ok(${tname}) read: ${e.code} at ${e.path}: ${e.message}")
+                        .Ok(dec2) => {
+                            match try encode_decoded(dec2, !secrets_want.is_empty(), lim) {
+                                .Err(e) => failures.push("sb[${idx}] Ok(${tname}) re-encode: ${e.code}")
+                                .Ok(v2) => {
+                                    if !equals(v2, want_out) {
+                                        failures.push("sb[${idx}] Ok(${tname}) read: got=${canonical(v2)} want=${canonical(want_out)}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Read", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let tname = jm_str_field(fs.view_of(), "type")
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let .Some(want_out) = jm_field_get(fs.view_of(), "output") else { continue }
+                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                        failures.push("sb[${idx}]: unknown type ${tname}")
+                        continue
+                    }
+                    let jbs = std.bytes.of_str(jtxt)
+                    match try from_schema_json_bytes(schema, di, jbs.view_of(), lim) {
+                        .Err(e) => failures.push("sb[${idx}] Read(${tname}): ${e.code} at ${e.path}: ${e.message}")
+                        .Ok(dec) => {
+                            match try encode_decoded(dec, true, lim) {
+                                .Err(e) => failures.push("sb[${idx}] Read(${tname}) enc: ${e.code}")
+                                .Ok(v) => {
+                                    if !equals(v, want_out) {
+                                        failures.push("sb[${idx}] Read(${tname}): got=${canonical(v)} want=${canonical(want_out)}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .Variant { tag: "Err", args } if args.len() == 1 => {
+                    let .Record(fs) = args[0] else { continue }
+                    let tname = jm_str_field(fs.view_of(), "type")
+                    let jtxt = jm_str_field(fs.view_of(), "json")
+                    let want_code = jm_str_field(fs.view_of(), "code")
+                    let want_path = jm_str_field(fs.view_of(), "path")
+                    let hides: Vec<str> = []
+                    if jm_field_get(fs.view_of(), "hides") is .Some(.Array(xs)) {
+                        for x in xs {
+                            if x is .String(s) { hides.push(s.clone()) }
+                        }
+                    }
+                    let .Some(di) = schema.entry_defs.lookup(tname) else {
+                        failures.push("sb[${idx}]: unknown type ${tname}")
+                        continue
+                    }
+                    if !jtxt.is_empty() {
+                        let jbs = std.bytes.of_str(jtxt)
+                        match try from_schema_json_bytes(schema, di, jbs.view_of(), lim) {
+                            .Ok(_) => failures.push("sb[${idx}] Err(${tname}): expected ${want_code}, got Ok")
+                            .Err(e) => {
+                                if e.code != want_code {
+                                    failures.push("sb[${idx}] Err(${tname}): got ${e.code} at ${e.path}, want ${want_code}")
+                                }
+                                if !want_path.is_empty() && e.path != want_path {
+                                    failures.push("sb[${idx}] Err(${tname}) path: got ${e.path}, want ${want_path}")
+                                }
+                                for h in hides {
+                                    if std.text.contains(e.message, h) {
+                                        failures.push("sb[${idx}] Err(${tname}): leaked secret '${h}'")
+                                    }
+                                }
+                            }
+                        }
+                    } else if jm_field_get(fs.view_of(), "input") is .Some(input) {
+                        match try decode_value_with(schema, schema.rules, di, input, lim, true) {
+                            .Err(e) => {
+                                if e.code != want_code {
+                                    failures.push("sb[${idx}] ErrWrite(${tname}) dec: got ${e.code}, want ${want_code}")
+                                }
+                            }
+                            .Ok(dec) => {
+                                match try to_schema_json(schema, di, dec, true, lim) {
+                                    .Ok(_) => failures.push("sb[${idx}] ErrWrite(${tname}): expected ${want_code}, got Ok")
+                                    .Err(e) => {
+                                        if e.code != want_code {
+                                            failures.push("sb[${idx}] ErrWrite(${tname}): got ${e.code}, want ${want_code}")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
