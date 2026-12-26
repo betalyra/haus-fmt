@@ -180,6 +180,7 @@ export const runners: readonly Runner[] = [
   external("ocaml", OCAML, [], { codes: true }),
   external("ocaml-stream", OCAML, ["--stream"], { codes: true }),
   external("blood", BLOOD, [], { codes: true }),
+  external("blood-stream", BLOOD, ["--stream"], { codes: true }),
 ]
 
 /**

@@ -73,9 +73,10 @@ roc() {
 ocaml() { (cd ocaml && command dune build fuzz/runner.exe fuzz/rule_runner.exe); }
 
 # The Blood runner (blood/fuzz): fuzz/.build/blood-runner.
+# Default BLOOD_CPU=generic so CI-built binaries run across different runner CPUs.
 blood() {
   mkdir -p fuzz/.build
-  (cd blood && command blood build haus.fuzz.main -o ../fuzz/.build/blood-runner)
+  (cd blood && BLOOD_CPU="${BLOOD_CPU:-generic}" command blood build haus.fuzz.main -o ../fuzz/.build/blood-runner)
 }
 
 parts=${*:-lean rust typescript python go zig swift jvm roc ocaml}

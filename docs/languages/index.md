@@ -32,6 +32,6 @@ Every library reads and writes the same haus. They all run one [conformance suit
 - **Host-type codecs for the official packages** (`Money` as a currency amount, `LatLng` as a point): Effect, Rust, Go, Java and Kotlin.
 - **Every error of a file at once**, with positions, as an editor shows them: TypeScript (`checkText`), Rust (`haus-fmt-schema`), Go (`CheckText`), Zig (`decoding.check`) and C (`haus_check_text`). The others stop at the first error.
 - **Host types.** What `Int`, `Decimal`, `Maybe` and `Date` become in each language: [Host types in each language](/docs/types#host-types-in-each-language).
-- **Core-only bindings.** [Blood](/docs/languages/blood) currently implements the haus 1.0 core (parser, limits, error codes and positions, canonical form, SHA-256 hashing, equality/order, self-describing JSON, and spec §14 load-cost accounting); streaming, formatting, schemas and the rule language are planned.
+- **Core-only bindings.** [Blood](/docs/languages/blood) currently implements the haus 1.0 core, streaming (`StreamReader`), and all three formatter layouts (`Pretty`, `Compact`, `Minimised`), plus canonical form, SHA-256 hashing, self-describing JSON, and spec §14 load-cost accounting; schemas and the rule language are planned.
 
 The [examples](https://github.com/betalyra/haus-fmt/tree/main/examples) are the same in every language: `quickstart` reads a comment thread with its schema, `order` decodes an order with money, a location and codecs. Each page links to its language's copy.

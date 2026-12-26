@@ -732,13 +732,57 @@ priv fn check_text_bytes(data: [u8], lim: Limits) fails { Error } {
     }
 }
 
+priv fn check_version_directive(c: Cursor, data: [u8]) fails { Error } {
+    if c.pos + 5 <= c.stop && data[c.pos] == '#' && data[c.pos + 1] == 'h' && data[c.pos + 2] == 'a' && data[c.pos + 3] == 'u' && data[c.pos + 4] == 's' {
+        fail Error.at("version-directive", c.line, c.col, "this file starts with #haus: it needs a newer version of haus")
+    }
+}
+
 priv fn check_start(mut c: Cursor, data: [u8]) fails { Error } {
     if utf8_has_bom(data, c.pos, c.stop) {
         c.pos += 3
         c.col += 1
     }
-    if c.pos + 5 <= c.stop && data[c.pos] == '#' && data[c.pos + 1] == 'h' && data[c.pos + 2] == 'a' && data[c.pos + 3] == 'u' && data[c.pos + 4] == 's' {
-        fail Error.at("version-directive", c.line, c.col, "this file starts with #haus: it needs a newer version of haus")
+    check_version_directive(c, data)?
+}
+
+/// Parse one top-level stream item from `data[start_pos..stop]` starting at `(line, col)`.
+/// Returns `(value_opt, had_comma, next_line, next_col)`.
+pub fn parse_stream_item(
+    data: [u8],
+    start_pos: u64,
+    stop: u64,
+    line: u64,
+    col: u64,
+    first: bool,
+    lim: Limits,
+) -> (Option<Value>, bool, u64, u64) fails { Error } {
+    let c = Cursor {
+        pos: start_pos
+        stop
+        line
+        col
+        lim
+        hex_limit: lim.hex_digits()
+    }
+    if first {
+        check_version_directive(c, data)?
+    }
+    skip_ws(mut c, data)?
+    if c.eof() {
+        return (.None, false, c.line, c.col)
+    }
+    let v = parse_value(mut c, data, 0)?
+    let bare = is_bare_tag(v)
+    skip_ws(mut c, data)?
+    if c.eof() {
+        (.Some(move v), false, c.line, c.col)
+    } else if c.peek(data) == ',' {
+        c.adv1()
+        (.Some(move v), true, c.line, c.col)
+    } else {
+        after_value(c, data, bare)?
+        (.None, false, c.line, c.col)
     }
 }
 

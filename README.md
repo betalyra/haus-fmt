@@ -72,7 +72,7 @@ The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 | [`swift/`](swift) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and typed decoding (Codable), examples |
 | [`jvm/`](jvm) | Java core and Kotlin wrapper (JVM, Android): parser, formatter, streams, canonical form, hashing, JSON, schemas, the official rules' codecs, typed codecs (records, Kotlin data classes), examples |
 | [`zig/`](zig) | Written from the spec and the suites only, to check them: parser, formatter, streams, canonical form and hashing, JSON, schemas and packages, codecs (std/time, the official rules), a C ABI (`libhaus`, `haus.h`), examples |
-| [`blood/`](blood) | Core parser, canonical form and SHA-256 hashing, equality and order, self-describing JSON, spec §14 load-cost accounting, `caps: []` sandboxing, refinement contracts and `std.Tape` property fuzzing (Blood `v0.0.23`) |
+| [`blood/`](blood) | Core parser, streaming (`StreamReader`), formatter (`Pretty`, `Compact`, `Minimised`), canonical form and SHA-256 hashing, equality and order, self-describing JSON, spec §14 load-cost accounting, `caps: []` sandboxing, refinement contracts and `std.Tape` property fuzzing (Blood `v0.0.23`) |
 | [`extensions/`](extensions) | Official schema packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) |
 | [`editors/vscode/`](editors/vscode) | The VS Code extension |
 | [`fuzz/`](fuzz) | Differential fuzzing of all implementations against each other and `haus-ref` |

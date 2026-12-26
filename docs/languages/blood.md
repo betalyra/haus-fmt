@@ -7,7 +7,7 @@ Parse haus into Blood `Value`s with zero ambient capabilities (`caps: []`), comp
 
 The binding is built against [Blood](https://github.com/anomalyco/blood) `v0.0.23` (pre-alpha).
 
-> **Current scope:** The Blood binding implements the **haus 1.0 core** (parser, spec §7 limits, exact error codes and positions, canonical form, SHA-256 hashing, equality and ordering, self-describing JSON, and spec §14 load-cost accounting). Streaming, pretty formatting, `.schema.haus` decoding, and the rule language are not yet implemented.
+> **Current scope:** The Blood binding implements the **haus 1.0 core**, **streaming** (`StreamReader`), and **all three formatter layouts** (`Pretty`, `Compact`, `Minimised`, plus `stringify` / `stringify_all`), along with spec §7 limits, exact error codes and positions, canonical form, SHA-256 hashing, equality and ordering, self-describing JSON, and spec §14 load-cost accounting. `.schema.haus` decoding and the rule language are not yet implemented.
 
 ## Install
 
