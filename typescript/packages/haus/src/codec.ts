@@ -78,6 +78,16 @@ const step = (cx: Context): void => {
 /** A schema that can't be compiled; compiling gives up. */
 export class NotCompilable extends Error {}
 
+/** What `make` gives for each item of a list, made once for each list: one that is being made is found, not yet full. */
+const shared = <A, B>(known: Map<readonly A[], B[]>, items: readonly A[], make: (item: A) => B): readonly B[] => {
+  let made = known.get(items)
+  if (made === undefined) {
+    known.set(items, (made = []))
+    for (const item of items) made.push(make(item))
+  }
+  return made
+}
+
 export type RecursiveShape = Extract<Shape, { kind: "recursive" }>
 export type RecordShape = Extract<Shape, { kind: "record" }>
 
@@ -562,6 +572,8 @@ export class ReadCompiler {
     }
   }
 
+  /** The readers of a case's arguments, once for each list: the copies of a case that is spread share it. */
+  private readonly arguments = new Map<readonly AnySchema[], Read[]>()
   private case(c: CaseShape): CaseRead {
     switch (c.kind) {
       case "unit":
@@ -572,13 +584,13 @@ export class ReadCompiler {
         return (r, cx, depth, tag) => recordPayload(r, cx, depth, r.payload(tag), fields, tag)
       }
       case "tuple": {
-        const items = c.items.map((s) => this.read(s))
-        const n = items.length
+        const n = c.items.length
         if (n === 0) return (r, _cx, _depth, tag) => (r.payload(tag) === NO_PAYLOAD ? { _tag: tag, values: [] } : fail())
         if (n === 1) {
-          const item = items[0]!
+          const item = this.read(c.items[0]!)
           return (r, cx, depth, tag) => ({ _tag: tag, values: [oneArgument(r, cx, depth + 1, r.payload(tag), item)] })
         }
+        const items = shared(this.arguments, c.items, (s) => this.read(s))
         return (r, cx, depth, tag) => {
           if (r.payload(tag) !== ARGS) fail()
           const values: unknown[] = []
@@ -1191,6 +1203,8 @@ export class WriteCompiler {
     }
   }
 
+  /** The writers of a case's arguments, once for each list, as its readers. */
+  private readonly arguments = new Map<readonly AnySchema[], Write[]>()
   private case(c: CaseShape): CaseWrite {
     switch (c.kind) {
       case "unit":
@@ -1220,7 +1234,7 @@ export class WriteCompiler {
             item(w, (values as readonly unknown[])[0], cx, depth + 1)
           }
         }
-        const items = c.items.map((s) => this.write(s))
+        const items = shared(this.arguments, c.items, (s) => this.write(s))
         return (w, a, cx, depth, tag) => {
           const values = a.values
           if (!Array.isArray(values) || values.length !== n) fail()
