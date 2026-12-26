@@ -78,8 +78,7 @@ const BINDING_TOOLS: Readonly<Record<string, (main: Command) => Tools>> = {
     hash: none("the runner has no --build"),
   }),
   roc: (main) => ({
-    // Not roc/scripts/rule-runner.sh, which asks cargo first whether the load side (Rust's) is up to date.
-    ...standard(main, ["sh", "-c", '"$0" "$2" "$3" | "$1" "$2" "$3"', join(root, "rust/target/release/examples/rule_compile"), join(root, "fuzz/.build/roc-rules-runner")]),
+    ...standard(main, RULE_RUNNERS.roc!(root)),
     load: none("haus-gen reads the schema files"),
     imports: none("haus-gen reads the schema files"),
     "all-errors": NO_CHECKER,

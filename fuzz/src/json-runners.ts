@@ -23,7 +23,7 @@ import {
   canonical, compileSchemaFile, fromHausJson, HausDecodeError, HausEncodeError, HausRuleRejectedError, HausSyntaxError, importJson, parseAll, toHausJson,
 } from "../../typescript/packages/haus/dist/index.js"
 import * as h from "../../typescript/packages/haus/dist/schema.js"
-import { parseOutcome, type Outcome } from "./schema-runners.ts"
+import { parseOutcome, ROC_WITHOUT, without, type Outcome } from "./schema-runners.ts"
 import { runProgram, timeoutFor } from "./spawn.ts"
 
 export type Mode = "write" | "read" | "haus-json-write" | "haus-json-read" | "import"
@@ -90,7 +90,10 @@ const LEAN_FLAGS: Record<Mode, string> = {
 export const lean = (types: string) =>
   external("lean", (mode, file) => [join(root, "spec/lean/.lake/build/bin/haus-ref"), typed(mode) ? [LEAN_FLAGS[mode], types, file] : [LEAN_FLAGS[mode], file]], true)
 export const rust = () => external("rust", (mode, file) => [join(root, "fuzz/schema-rust/target/release/json_runner"), [mode, file]], true)
-export const roc = () => external("roc", (mode, file) => [join(root, "fuzz/.build/roc-json-runner"), [mode, file]], true)
+export const roc = (): JsonRunner => {
+  const all = external("roc", (mode, file) => [join(root, "fuzz/.build/roc-json-runner"), [mode, file]], true)
+  return { name: all.name, run: without<[Mode, string], JsonCase>(ROC_WITHOUT, all.run) }
+}
 export const python = () =>
   external("python", (mode, file) => [join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/json_runner.py"), mode, file]], true)
 export const go = () => external("go", (mode, file) => [join(root, "fuzz/.build/go-runner"), ["--json", mode, file]], true)

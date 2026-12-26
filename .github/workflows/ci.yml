@@ -637,8 +637,9 @@ jobs:
         include:
           - { name: Linux, os: ubuntu-latest, container: "swift:6.4" }
           - { name: macOS, os: macos-latest }
-          # The oldest Swift the package takes (swift-tools-version in Package.swift): it builds and its
-          # tests pass; formatting and warnings, which differ by version, are the other two's.
+          # The oldest Swift the package takes (swift-tools-version in Package.swift): it builds, and the
+          # examples and the rules suite pass. Not `swift test`: that compiler crashes on the tests' macros.
+          # Formatting and warnings, which differ by version, are the other two's.
           - { name: minimum version, os: ubuntu-latest, container: "swift:6.0", minimum: true }
     defaults:
       run:
@@ -654,6 +655,7 @@ jobs:
       - name: Build
         run: swift build ${{ !matrix.minimum && '-Xswiftc -warnings-as-errors' || '' }}
       - name: Test
+        if: ${{ !matrix.minimum }}
         run: swift test --skip RuleLoadCostTests
       # The rule-load timing tests (time limits) alone, with no other suite running beside them:
       # side by side on the shared runner, a case that takes 4 s took 19 s.
@@ -673,14 +675,14 @@ jobs:
         run: swift build -c release -Xswiftc -warnings-as-errors
       # The rules suite (test-suite/rules) through the batch runner of the rule
       # language; `swift test` runs it in process on both systems.
-      - if: matrix.name == 'macOS'
+      - if: matrix.name == 'macOS' || matrix.minimum
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Rules suite
-        if: matrix.name == 'macOS'
+        if: matrix.name == 'macOS' || matrix.minimum
         run: |
-          swift build -c release --product haus-rule-runner -Xswiftc -warnings-as-errors
+          swift build -c release --product haus-rule-runner ${{ !matrix.minimum && '-Xswiftc -warnings-as-errors' || '' }}
           cd .. && node test-suite/rules/check.ts -- swift/.build/release/haus-rule-runner
       - name: Build the root manifest (Package.swift, for SwiftPM users)
         working-directory: .
@@ -1102,11 +1104,11 @@ jobs:
           - { mode: time, run: "node fuzz/src/time.ts", pr: 1000000, nightly: 20000000 }
           # Values of money, geo and std/uuid, each decoded with its schema by every rule-language engine CI builds
           # (TypeScript's always), compared with Lean's model line by line; the count is per schema.
-          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml", pr: 30000, nightly: 700000 }
+          - { mode: rules, run: "node fuzz/src/rules.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc", pr: 30000, nightly: 700000 }
           # Generated rules files (2% worst-case ones, fuzz/src/rule-hostile.ts) through every rule-language engine CI
           # builds (TypeScript's always), compared line by line, each run under rule-diff.ts's time limit (a cost bug
           # every engine shares).
-          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml", pr: 2000, nightly: 30000 }
+          - { mode: rule-diff, run: "node fuzz/src/rule-diff.ts --runners lean,rust,python,go,zig,swift,jvm,ocaml,roc", pr: 2000, nightly: 30000 }
           - { mode: schema, run: "node fuzz/src/main.ts --schema", pr: 20000, nightly: 500000 }
           - { mode: json, run: "node fuzz/src/main.ts --json", pr: 4000, nightly: 50000 }
           - { mode: format, run: "node fuzz/src/main.ts --format", pr: 5000, nightly: 100000 }
