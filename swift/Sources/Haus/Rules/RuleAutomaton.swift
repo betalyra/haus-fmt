@@ -292,21 +292,64 @@ extension RuleChecker {
 // ── the expansion ───────────────────────────────────────────────
 
 /// The most tags (captures, and uses of named patterns with conditions) that
-/// are told apart: a clause that uses a pattern has at most 64 operations,
-/// and each tag is one.
-let maxTags = 64
+/// are told apart: each is an operation of the clause that uses the pattern.
+let maxTags = maxCaseOperations
 
-/// The tags opened and closed at one place of a text, a bit each.
+/// A set of tags, a bit for each number: two words, for up to 128 of them.
+struct TagSet: Hashable, Sendable {
+    private var low: UInt64 = 0
+    private var high: UInt64 = 0
+
+    init() {}
+
+    /// The set of one tag; empty for one past ``maxTags``, which no clause
+    /// can have.
+    init(_ tag: Int) {
+        guard tag < maxTags else { return }
+        if tag < 64 { low = 1 << UInt64(tag) } else { high = 1 << UInt64(tag - 64) }
+    }
+
+    static func |= (a: inout TagSet, b: TagSet) { (a.low, a.high) = (a.low | b.low, a.high | b.high) }
+
+    static func | (a: TagSet, b: TagSet) -> TagSet {
+        var a = a
+        a |= b
+        return a
+    }
+
+    static func & (a: TagSet, b: TagSet) -> TagSet {
+        var a = a
+        (a.low, a.high) = (a.low & b.low, a.high & b.high)
+        return a
+    }
+
+    /// The tags with n added to their numbers. (Swift's shifts give 0 for
+    /// 64 and more, and go the other way for a negative n.)
+    func shifted(_ n: Int) -> TagSet {
+        var moved = TagSet()
+        moved.low = low << n
+        moved.high = high << n | low >> (64 - n)
+        return moved
+    }
+
+    @inline(__always)
+    func forEach(_ body: (Int) -> Void) {
+        forEachBit(low, body)
+        forEachBit(high) { body(64 + $0) }
+    }
+}
+
+/// The tags opened and closed at one place of a text.
 struct TagEvents: Hashable, Sendable {
-    var open: UInt64 = 0
-    var closed: UInt64 = 0
+    var open = TagSet()
+    var closed = TagSet()
 
     static func | (a: TagEvents, b: TagEvents) -> TagEvents {
         TagEvents(open: a.open | b.open, closed: a.closed | b.closed)
     }
 
     /// The events of the tags with n added to their numbers.
-    fileprivate func shifted(_ n: Int) -> TagEvents { TagEvents(open: open << n, closed: closed << n) }
+    fileprivate func shifted(_ n: Int) -> TagEvents { TagEvents(open: open.shifted(n), closed: closed.shifted(n)) }
 }
 
 /// A capture, or a use of a named pattern with conditions. Their numbers go
@@ -442,11 +485,8 @@ struct Expansion {
     fileprivate mutating func tag(_ t: PatternTag, _ a: Int32) -> Int32 {
         let n = tagCount
         tagCount += 1
-        var own = TagEvents()
-        if n < maxTags {
-            tags.append(t)
-            own = TagEvents(open: 1 << n, closed: 1 << n)
-        }
+        if n < maxTags { tags.append(t) }
+        let own = TagEvents(open: TagSet(n), closed: TagSet(n))
         let x = emptyReading(a)
         return add(
             Part(

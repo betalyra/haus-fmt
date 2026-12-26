@@ -69,9 +69,9 @@ private def differs (n : Nat) : String := " and ".intercalate ((List.range n).ma
 #guard counts "String" "len(s) < 5, f(s) > 0" "\"a\"" "\"\"" "fn f(x) = len(x) + len(x)\n" == "4 1"
 #guard counts "String" "s is {c: lower}, len(c) == 1" "\"a\"" "\"\"" == "4 2"
 #guard counts "Bytes" "len(s) < 5" "x\"00\"" "x\"000000000000\"" == "2 0"
--- At most 64 operations for a case clause.
-#guard counts "String" ("not (" ++ differs 32 ++ ")") "\"0\"" "\"x\"" == "64 32"
-#guard counts "String" ("not not (" ++ differs 32 ++ ")") "\"x\"" "\"0\"" == "rule-too-large"
+-- At most 96 operations for a case clause.
+#guard counts "String" ("not (" ++ differs 48 ++ ")") "\"0\"" "\"x\"" == "96 48"
+#guard counts "String" ("not not (" ++ differs 48 ++ ")") "\"x\"" "\"0\"" == "rule-too-large"
 
 /-- A type with a tag clause of `caps` captures, 1 + `caps` operations, and a case clause on the tag with `ops` conditions of one operation. -/
 private def both (caps ops : Nat) : String :=
@@ -87,6 +87,6 @@ private def both (caps ops : Nat) : String :=
 
 -- At most 32 for a tag clause, on its own: the case clause that also runs on the bare tag takes no step, as it rests on literals.
 #guard both 31 0 == "32 94" && both 32 0 == "rule-too-large"
-#guard both 31 64 == "64 94" && both 31 65 == "rule-too-large"
+#guard both 31 96 == "96 94" && both 31 97 == "rule-too-large"
 
 end Haus.Compiled

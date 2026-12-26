@@ -3055,9 +3055,9 @@ mod tests {
         };
         assert_eq!(code(&rule("s is \"a\" | \"a\"")).as_deref(), Some("rule-invalid"));
         let sums = |n: usize| (0..n).map(|i| format!("len(s) != {i}")).collect::<Vec<_>>().join(" and ");
-        // 32 comparisons, 31 `and`s and one `len`.
-        generate(&rule(&sums(32)), "M", "m", &[], &Packages::none()).unwrap();
-        assert_eq!(code(&rule(&sums(33))).as_deref(), Some("rule-too-large"));
+        // 48 comparisons, 47 `and`s and one `len`.
+        generate(&rule(&sums(48)), "M", "m", &[], &Packages::none()).unwrap();
+        assert_eq!(code(&rule(&sums(49))).as_deref(), Some("rule-too-large"));
     }
 
     #[test]

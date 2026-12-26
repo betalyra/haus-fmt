@@ -239,10 +239,10 @@ type T = closed < T String >
 === expected
 00021 load err rule-too-large
 
-=== rules 64 not: 66 operations
+=== rules 95 not: 97 operations
 type T = closed < T String >
   by "test"
-  where T(s): not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not (len(s) > 0)
+  where T(s): not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not not (len(s) > 0)
   ok  T("a")
   bad T("b")
 === expected
@@ -3442,83 +3442,7 @@ type T = closed < T String >
 === expected
 00039 load err rule-too-large
 
-=== rules nested binders are operations too: 62 of them, a len and a comparison
-type B0 = closed < B0 String >
-type B1 = closed < B1 B0 >
-type B2 = closed < B2 B1 >
-type B3 = closed < B3 B2 >
-type B4 = closed < B4 B3 >
-type B5 = closed < B5 B4 >
-type B6 = closed < B6 B5 >
-type B7 = closed < B7 B6 >
-type B8 = closed < B8 B7 >
-type B9 = closed < B9 B8 >
-type B10 = closed < B10 B9 >
-type B11 = closed < B11 B10 >
-type B12 = closed < B12 B11 >
-type B13 = closed < B13 B12 >
-type B14 = closed < B14 B13 >
-type B15 = closed < B15 B14 >
-type B16 = closed < B16 B15 >
-type B17 = closed < B17 B16 >
-type B18 = closed < B18 B17 >
-type B19 = closed < B19 B18 >
-type B20 = closed < B20 B19 >
-type B21 = closed < B21 B20 >
-type B22 = closed < B22 B21 >
-type B23 = closed < B23 B22 >
-type B24 = closed < B24 B23 >
-type B25 = closed < B25 B24 >
-type B26 = closed < B26 B25 >
-type B27 = closed < B27 B26 >
-type B28 = closed < B28 B27 >
-type B29 = closed < B29 B28 >
-type B30 = closed < B30 B29 >
-type B31 = closed < B31 B30 >
-type B32 = closed < B32 B31 >
-type B33 = closed < B33 B32 >
-type B34 = closed < B34 B33 >
-type B35 = closed < B35 B34 >
-type B36 = closed < B36 B35 >
-type B37 = closed < B37 B36 >
-type B38 = closed < B38 B37 >
-type B39 = closed < B39 B38 >
-type B40 = closed < B40 B39 >
-type B41 = closed < B41 B40 >
-type B42 = closed < B42 B41 >
-type B43 = closed < B43 B42 >
-type B44 = closed < B44 B43 >
-type B45 = closed < B45 B44 >
-type B46 = closed < B46 B45 >
-type B47 = closed < B47 B46 >
-type B48 = closed < B48 B47 >
-type B49 = closed < B49 B48 >
-type B50 = closed < B50 B49 >
-type B51 = closed < B51 B50 >
-type B52 = closed < B52 B51 >
-type B53 = closed < B53 B52 >
-type B54 = closed < B54 B53 >
-type B55 = closed < B55 B54 >
-type B56 = closed < B56 B55 >
-type B57 = closed < B57 B56 >
-type B58 = closed < B58 B57 >
-type B59 = closed < B59 B58 >
-type B60 = closed < B60 B59 >
-type B61 = closed < B61 B60 >
-type T = closed < T B61 >
-  by "test"
-  where T(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
-  ok  T(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
-  bad T(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
-=== cases
-=T 542842363128423630284235392842353828423537284235362842353528423534284235332842353228423531284235302842343928423438284234372842343628423435284234342842343328423432284234312842343028423339284233382842333728423336284233352842333428423333284233322842333128423330284232392842323828423237284232362842323528423234284232332842323228423231284232302842313928423138284231372842313628423135284231342842313328423132284231312842313028423928423828423728423628423528423428423328423228423128423028226122292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
-=T 5428423631284236302842353928423538284235372842353628423535284235342842353328423532284235312842353028423439284234382842343728423436284234352842343428423433284234322842343128423430284233392842333828423337284233362842333528423334284233332842333228423331284233302842323928423238284232372842323628423235284232342842323328423232284232312842323028423139284231382842313728423136284231352842313428423133284231322842313128423130284239284238284237284236284235284234284233284232284231284230282222292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
-=== expected
-00040 load ok
-00040 0 ok
-00040 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
-
-=== rules ... 63
+=== rules nested binders are operations too: 94 of them, a len and a comparison
 type B0 = closed < B0 String >
 type B1 = closed < B1 B0 >
 type B2 = closed < B2 B1 >
@@ -3582,11 +3506,151 @@ type B59 = closed < B59 B58 >
 type B60 = closed < B60 B59 >
 type B61 = closed < B61 B60 >
 type B62 = closed < B62 B61 >
-type T = closed < T B62 >
+type B63 = closed < B63 B62 >
+type B64 = closed < B64 B63 >
+type B65 = closed < B65 B64 >
+type B66 = closed < B66 B65 >
+type B67 = closed < B67 B66 >
+type B68 = closed < B68 B67 >
+type B69 = closed < B69 B68 >
+type B70 = closed < B70 B69 >
+type B71 = closed < B71 B70 >
+type B72 = closed < B72 B71 >
+type B73 = closed < B73 B72 >
+type B74 = closed < B74 B73 >
+type B75 = closed < B75 B74 >
+type B76 = closed < B76 B75 >
+type B77 = closed < B77 B76 >
+type B78 = closed < B78 B77 >
+type B79 = closed < B79 B78 >
+type B80 = closed < B80 B79 >
+type B81 = closed < B81 B80 >
+type B82 = closed < B82 B81 >
+type B83 = closed < B83 B82 >
+type B84 = closed < B84 B83 >
+type B85 = closed < B85 B84 >
+type B86 = closed < B86 B85 >
+type B87 = closed < B87 B86 >
+type B88 = closed < B88 B87 >
+type B89 = closed < B89 B88 >
+type B90 = closed < B90 B89 >
+type B91 = closed < B91 B90 >
+type B92 = closed < B92 B91 >
+type B93 = closed < B93 B92 >
+type T = closed < T B93 >
   by "test"
-  where T(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
-  ok  T(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
-  bad T(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  where T(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(s))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("a")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("")))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+=== cases
+=T 54284239332842393228423931284239302842383928423838284238372842383628423835284238342842383328423832284238312842383028423739284237382842373728423736284237352842373428423733284237322842373128423730284236392842363828423637284236362842363528423634284236332842363228423631284236302842353928423538284235372842353628423535284235342842353328423532284235312842353028423439284234382842343728423436284234352842343428423433284234322842343128423430284233392842333828423337284233362842333528423334284233332842333228423331284233302842323928423238284232372842323628423235284232342842323328423232284232312842323028423139284231382842313728423136284231352842313428423133284231322842313128423130284239284238284237284236284235284234284233284232284231284230282261222929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
+=T 542842393328423932284239312842393028423839284238382842383728423836284238352842383428423833284238322842383128423830284237392842373828423737284237362842373528423734284237332842373228423731284237302842363928423638284236372842363628423635284236342842363328423632284236312842363028423539284235382842353728423536284235352842353428423533284235322842353128423530284234392842343828423437284234362842343528423434284234332842343228423431284234302842333928423338284233372842333628423335284233342842333328423332284233312842333028423239284232382842323728423236284232352842323428423233284232322842323128423230284231392842313828423137284231362842313528423134284231332842313228423131284231302842392842382842372842362842352842342842332842322842312842302822222929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929292929
+=== expected
+00040 load ok
+00040 0 ok
+00040 1 no 6120636f6e646974696f6e20646f6573206e6f7420686f6c64
+
+=== rules ... 95
+type B0 = closed < B0 String >
+type B1 = closed < B1 B0 >
+type B2 = closed < B2 B1 >
+type B3 = closed < B3 B2 >
+type B4 = closed < B4 B3 >
+type B5 = closed < B5 B4 >
+type B6 = closed < B6 B5 >
+type B7 = closed < B7 B6 >
+type B8 = closed < B8 B7 >
+type B9 = closed < B9 B8 >
+type B10 = closed < B10 B9 >
+type B11 = closed < B11 B10 >
+type B12 = closed < B12 B11 >
+type B13 = closed < B13 B12 >
+type B14 = closed < B14 B13 >
+type B15 = closed < B15 B14 >
+type B16 = closed < B16 B15 >
+type B17 = closed < B17 B16 >
+type B18 = closed < B18 B17 >
+type B19 = closed < B19 B18 >
+type B20 = closed < B20 B19 >
+type B21 = closed < B21 B20 >
+type B22 = closed < B22 B21 >
+type B23 = closed < B23 B22 >
+type B24 = closed < B24 B23 >
+type B25 = closed < B25 B24 >
+type B26 = closed < B26 B25 >
+type B27 = closed < B27 B26 >
+type B28 = closed < B28 B27 >
+type B29 = closed < B29 B28 >
+type B30 = closed < B30 B29 >
+type B31 = closed < B31 B30 >
+type B32 = closed < B32 B31 >
+type B33 = closed < B33 B32 >
+type B34 = closed < B34 B33 >
+type B35 = closed < B35 B34 >
+type B36 = closed < B36 B35 >
+type B37 = closed < B37 B36 >
+type B38 = closed < B38 B37 >
+type B39 = closed < B39 B38 >
+type B40 = closed < B40 B39 >
+type B41 = closed < B41 B40 >
+type B42 = closed < B42 B41 >
+type B43 = closed < B43 B42 >
+type B44 = closed < B44 B43 >
+type B45 = closed < B45 B44 >
+type B46 = closed < B46 B45 >
+type B47 = closed < B47 B46 >
+type B48 = closed < B48 B47 >
+type B49 = closed < B49 B48 >
+type B50 = closed < B50 B49 >
+type B51 = closed < B51 B50 >
+type B52 = closed < B52 B51 >
+type B53 = closed < B53 B52 >
+type B54 = closed < B54 B53 >
+type B55 = closed < B55 B54 >
+type B56 = closed < B56 B55 >
+type B57 = closed < B57 B56 >
+type B58 = closed < B58 B57 >
+type B59 = closed < B59 B58 >
+type B60 = closed < B60 B59 >
+type B61 = closed < B61 B60 >
+type B62 = closed < B62 B61 >
+type B63 = closed < B63 B62 >
+type B64 = closed < B64 B63 >
+type B65 = closed < B65 B64 >
+type B66 = closed < B66 B65 >
+type B67 = closed < B67 B66 >
+type B68 = closed < B68 B67 >
+type B69 = closed < B69 B68 >
+type B70 = closed < B70 B69 >
+type B71 = closed < B71 B70 >
+type B72 = closed < B72 B71 >
+type B73 = closed < B73 B72 >
+type B74 = closed < B74 B73 >
+type B75 = closed < B75 B74 >
+type B76 = closed < B76 B75 >
+type B77 = closed < B77 B76 >
+type B78 = closed < B78 B77 >
+type B79 = closed < B79 B78 >
+type B80 = closed < B80 B79 >
+type B81 = closed < B81 B80 >
+type B82 = closed < B82 B81 >
+type B83 = closed < B83 B82 >
+type B84 = closed < B84 B83 >
+type B85 = closed < B85 B84 >
+type B86 = closed < B86 B85 >
+type B87 = closed < B87 B86 >
+type B88 = closed < B88 B87 >
+type B89 = closed < B89 B88 >
+type B90 = closed < B90 B89 >
+type B91 = closed < B91 B90 >
+type B92 = closed < B92 B91 >
+type B93 = closed < B93 B92 >
+type B94 = closed < B94 B93 >
+type T = closed < T B94 >
+  by "test"
+  where T(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(s)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))): len(s) > 0
+  ok  T(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0("a"))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
+  bad T(B94(B93(B92(B91(B90(B89(B88(B87(B86(B85(B84(B83(B82(B81(B80(B79(B78(B77(B76(B75(B74(B73(B72(B71(B70(B69(B68(B67(B66(B65(B64(B63(B62(B61(B60(B59(B58(B57(B56(B55(B54(B53(B52(B51(B50(B49(B48(B47(B46(B45(B44(B43(B42(B41(B40(B39(B38(B37(B36(B35(B34(B33(B32(B31(B30(B29(B28(B27(B26(B25(B24(B23(B22(B21(B20(B19(B18(B17(B16(B15(B14(B13(B12(B11(B10(B9(B8(B7(B6(B5(B4(B3(B2(B1(B0(""))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))
 === expected
 00041 load err rule-too-large
 

@@ -35,7 +35,7 @@ struct SuiteTests {
     func invalid(_ name: String) throws {
         let file = Self.invalidFiles.appendingPathComponent(name)
         let code = readText(file.appendingPathExtension("error")).trimmingCharacters(in: .whitespacesAndNewlines)
-        let error = #expect(throws: HausError.self) { try parseAll(bytes: read(file.appendingPathExtension("haus"))) }
+        let error = thrown(HausError.self) { try parseAll(bytes: read(file.appendingPathExtension("haus"))) }
         #expect(error?.code.rawValue == code)
         #expect((error?.position?.line ?? 0) >= 1 && (error?.position?.column ?? 0) >= 1)
     }
@@ -216,7 +216,7 @@ struct FormatSuiteTests {
             }
             return
         }
-        #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
+        thrown(FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
         // Rejected: in a process of its own, so that a formatter that traps on
         // the options fails this case and not the whole run. Exit code 0:
         // rejected (thrown); 2: formatted anyway; a signal: it trapped.

@@ -293,12 +293,12 @@ func TestRuleChain(t *testing.T) {
 		return "type T = closed < T String >\n  by \"t\"\n  where T(s): len(s)" + strings.Repeat(" + -1", terms) +
 			" > 0 otherwise \"m\"\n  ok T(\"a\")\n  bad T(\"b\")\n"
 	}
-	s := mustSchema(t, chain(62))
+	s := mustSchema(t, chain(94))
 	ty := mustType(t, s, "T")
-	if _, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 63) + `")`)); err != nil {
+	if _, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 95) + `")`)); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 62) + `")`))
+	_, err := ty.Parse([]byte(`T("` + strings.Repeat("a", 94) + `")`))
 	wantRejected(t, err, "$", "./schema#T", "m")
 	_, err = schema.Parse([]byte(chain(20_000)))
 	var e *haus.Error

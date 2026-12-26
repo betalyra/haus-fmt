@@ -194,7 +194,7 @@ conditions, and `N` entries and `P × (P + R)` for each use of a pattern. A
 schema, all its files together, loads at most 2²⁴ (`schema.Cost`), else
 `schema-too-large`. The conditions of a clause compile to one program in which
 equal operations are one, so each is computed at most once for a value: at
-most 64 operations for a value and 64 steps for each character. A pattern is
+most 96 operations for a value and 64 steps for each character. A pattern is
 matched in one pass by its position automaton, kept as rows of bits (what may
 follow each position, and who reads each class of characters), with a table
 for ASCII; its captures are read off the places where the match went from one

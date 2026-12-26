@@ -6,12 +6,12 @@
 /// steps pass what is surely allowed: 8 for each character of the canonical
 /// form, whose length the value has (an escaped character, the longest, has 8
 /// and allows 65; what else a value is written with has at most 7, and it
-/// allows 193).
+/// allows 225).
 struct Meter {
     /// The most steps for each value of the input, for each character of its
     /// strings, numbers, tags and keys and hex digit of its bytes (counted as
     /// bytes of UTF-8, in the steps and in what they allow), and once.
-    static let perValue: Int64 = 193
+    static let perValue: Int64 = 225
     static let perCharacter: Int64 = 65
     static let once: Int64 = 1024
 

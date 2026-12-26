@@ -18,7 +18,7 @@ import (
 // The limits of a clause (§7.1).
 const (
 	maxTagOperations  = 32
-	maxCaseOperations = 64
+	maxCaseOperations = 96
 	maxSteps          = 64
 )
 
@@ -1038,18 +1038,18 @@ func (c *ruleChecker) compileClause(cl *clauseCheck) *crule {
 		is := &cis{text: values[cl.vars[x.subject]].slot, auto: p.auto, bound: boundOf(x.pat, x.sum.bound, bounds)}
 		var wanted events
 		for t, tag := range p.expansion.tags {
-			bit := uint64(1) << t
+			bit := oneTag(t)
 			switch {
 			case tag.named != nil:
-				wanted.closed |= bit
+				wanted.closed = wanted.closed.or(bit)
 				check := postCheck{tag: int32(t), slot: -1, present: -1}
 				for j, cd := range p.uses[t] {
 					check.conds = append(check.conds, expression(cd, tag.named.conds[j].other))
 				}
 				is.after = append(is.after, check)
 			case tag.cap.integer:
-				wanted.open |= bit
-				wanted.closed |= bit
+				wanted.open = wanted.open.or(bit)
+				wanted.closed = wanted.closed.or(bit)
 				v := &values[p.tags[t]]
 				is.after = append(is.after, postCheck{tag: int32(t), integer: true, lo: tag.cap.lo, hi: tag.cap.hi,
 					slot: v.slot, present: v.present})
@@ -1058,9 +1058,9 @@ func (c *ruleChecker) compileClause(cl *clauseCheck) *crule {
 				if !v.used && !v.asked {
 					continue
 				}
-				wanted.closed |= bit
+				wanted.closed = wanted.closed.or(bit)
 				if v.used {
-					wanted.open |= bit
+					wanted.open = wanted.open.or(bit)
 				}
 				is.texts = append(is.texts, captureSlot{tag: int32(t), slot: v.slot, present: v.present, reads: v.used})
 			}

@@ -5,7 +5,7 @@ import Haus.Compiled.Proofs.Building
 # Every schema that loads checks every value within the budget (core §9 item 8, §15; rules.md §7.4, §7.5)
 
 `Schema.decode_within`: for each schema that `load` accepts, each of its
-types and each value, decoding with every rule checked takes at most 193
+types and each value, decoding with every rule checked takes at most 225
 steps for each value and 65 for each character of the input, and never ends
 with `step-budget`.
 -/
@@ -430,7 +430,7 @@ theorem Schema.typeOf_at {S : Compiled.Schema} {F : Array Follow} (h : S.types.s
 theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit}
     (hs : s.cost ≤ loadBudget) (h : loadUnits std units lenient s = .ok S s') {p : Pos} (hp : S.types.isAt p = true) (v : Value) :
     (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧
-    (S.decode p v).2.steps ≤ 193 * (S.decode p v).2.values + 65 * (S.decode p v).2.chars ∧
+    (S.decode p v).2.steps ≤ 225 * (S.decode p v).2.values + 65 * (S.decode p v).2.chars ∧
     (S.decode p v).2.values ≤ (measure v).1 ∧ (S.decode p v).2.chars ≤ (measure v).2 := by
   obtain ⟨F, hF⟩ := loadUnits_sound hu hs h
   obtain ⟨own, hR⟩ := Schema.rulesOk hstd h
@@ -450,19 +450,19 @@ theorem Schema.decode_safe {std : Thunk StdRules} (hstd : StdOk std.get) {units 
     exact ⟨fun e' he => (by cases he; exact h1), h3, by dsimp only; omega, by dsimp only; omega⟩
 
 /--
-**Checking takes at most 193 steps for each value and 65 for each character**
+**Checking takes at most 225 steps for each value and 65 for each character**
 (core §9 item 8, §15, "The cost of decoding"; rules.md §7.4, §7.5, §9.6).
 For every schema that `loadUnits` accepts, its files any that the parser
 gives (`parse_parsed`), started as `load` starts it or with any cost within the budget, each of
 its types and each value `v`: decoding `v`, every rule of the schema, of its
 packages and of the standard modules checked, never ends with `step-budget`,
-and takes at most `193 · values + 65 · characters` steps, the values and
+and takes at most `225 · values + 65 · characters` steps, the values and
 characters being those of `v` (`measure`), with no allowance. It is so
 whether `v` is accepted or not.
 -/
 theorem Schema.decode_within {units : Array SUnit} (hu : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {S : Compiled.Schema} {s s' : LoadSt Unit} (hs : s.cost ≤ loadBudget)
     (h : loadUnits stdRules units lenient s = .ok S s') {name : String} {p : Pos} {stream : Bool} (hp : S.typeOf name = some (p, stream)) (v : Value) :
-    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
+    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 225 * (measure v).1 + 65 * (measure v).2 := by
   obtain ⟨F, hF⟩ := loadUnits_sound hu hs h
   obtain ⟨h1, h2, h3, h4⟩ := Schema.decode_safe (std := stdRules) stdOk hu hs h (Schema.typeOf_at hF hp) v
   exact ⟨h1, by omega⟩
@@ -470,7 +470,7 @@ theorem Schema.decode_within {units : Array SUnit} (hu : ∀ u ∈ units, u.file
 /-- `Schema.decode_within` for a schema given as one text (`loadText`). -/
 theorem decode_text_within {text : Text} {S : Compiled.Schema} (h : loadText text = .ok S) {name : String} {p : Pos} {stream : Bool}
     (hp : S.typeOf name = some (p, stream)) (v : Value) :
-    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (measure v).1 + 65 * (measure v).2 := by
+    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 225 * (measure v).1 + 65 * (measure v).2 := by
   unfold loadText loadTextWith at h
   obtain ⟨file, hf, h⟩ := except_bind h
   obtain ⟨imports, _, h⟩ := except_bind h

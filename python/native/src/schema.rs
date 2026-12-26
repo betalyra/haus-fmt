@@ -1120,7 +1120,7 @@ impl<'v> Input<'v> {
             })?,
             Shape::Number(_) | Shape::String(_) | Shape::Bytes(_) => {}
         }
-        Ok(shape.characters()?.saturating_mul(65).saturating_add(193))
+        Ok(shape.characters()?.saturating_mul(65).saturating_add(225))
     }
 }
 

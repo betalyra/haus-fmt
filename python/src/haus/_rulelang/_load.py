@@ -95,7 +95,7 @@ from ._trampoline import Step, run
 
 MAX_DIGITS = 18
 MAX_TAG_OPERATIONS = 32
-MAX_CASE_OPERATIONS = 64
+MAX_CASE_OPERATIONS = 96
 """The operations of a tag clause and of a case clause for one value (§7.4)."""
 MAX_STEPS = 64
 """The steps for each character of an argument or a tag (§7.5)."""

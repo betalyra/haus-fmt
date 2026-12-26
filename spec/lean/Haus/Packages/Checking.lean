@@ -56,10 +56,10 @@ theorem schemaUnits_parsed {tree : Tree} {base : Path} {o : Outcome} {units : Ar
         exact Compiled.parse_parsed hf
     · cases h
 
-/-- **Checking takes at most 193 steps for each value and 65 for each character** with a schema of any number of files and packages. -/
+/-- **Checking takes at most 225 steps for each value and 65 for each character** with a schema of any number of files and packages. -/
 theorem loadAll_within {tree : Tree} {base : Path} {o : Outcome} {S : Compiled.Schema} (h : loadAll tree base o = .ok S) {name : String} {p : Compiled.Pos} {stream : Bool}
     (hp : S.typeOf name = some (p, stream)) (v : Value) :
-    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 193 * (Compiled.measure v).1 + 65 * (Compiled.measure v).2 := by
+    (∀ e, (S.decode p v).1 = .error e → e.code ≠ .stepBudget) ∧ (S.decode p v).2.steps ≤ 225 * (Compiled.measure v).1 + 65 * (Compiled.measure v).2 := by
   unfold loadAll at h
   obtain ⟨_, _, h⟩ := Compiled.except_bind h
   dsimp only at h

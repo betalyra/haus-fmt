@@ -13,7 +13,7 @@ or a tag is a lookup by its number, and a missing field is found by counting
 
 It is metered as core §9 item 8 asks: `spend` counts the steps of core §15
 as they are taken, `meet` the values and characters of the input, and more
-than 193 steps for each value and 65 for each character is `step-budget`.
+than 225 steps for each value and 65 for each character is `step-budget`.
 The function that is counted is the function that runs.
 `Compiled/Proofs/Checking.lean` proves that no schema that loads needs more.
 -/
@@ -39,7 +39,10 @@ structure Met where
   deriving Repr, Inhabited
 
 /-- What no schema that loads needs more than (core §9 item 8). -/
-def Met.bound (m : Met) : Nat := 193 * m.values + 65 * m.chars
+def Met.bound (m : Met) : Nat := 225 * m.values + 65 * m.chars
+
+-- One step to meet a value, its `Secret`s and the operations of its rule; one to meet a character, and those of all rules that read it.
+#guard 225 == 1 + maxSecrets + maxCaseOps && 65 == 1 + maxSteps
 
 abbrev DM := EStateM DErr Met
 

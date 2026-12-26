@@ -31,12 +31,12 @@ struct StreamTests {
         reader.push(before)
         while try reader.next() != nil {}
         reader.push([UInt8](repeating: 0x80, count: 1 << 16))
-        let error = #expect(throws: HausError.self) { try reader.next() }
+        let error = thrown(HausError.self) { try reader.next() }
         #expect(error?.code == .invalidUtf8)
         #expect(error?.position == SourcePosition(line: 1, column: before.unicodeScalars.count + 1))
         // Nothing more is read, and the error stays.
         reader.push("1,")
-        #expect((#expect(throws: HausError.self) { try reader.next() })?.code == .invalidUtf8)
+        #expect((thrown(HausError.self) { try reader.next() })?.code == .invalidUtf8)
     }
 
     /// Errors come in the order of the input: the values before the bad byte,
@@ -124,7 +124,7 @@ struct StreamTests {
     func endsEarly(_ text: String, _ code: HausError.Code, _ column: Int) {
         var reader = StreamReader()
         reader.push(text)
-        let error = #expect(throws: HausError.self) { try reader.next() }
+        let error = thrown(HausError.self) { try reader.next() }
         #expect(error?.code == code)
         #expect(error?.position == SourcePosition(line: 1, column: column))
     }
@@ -202,7 +202,7 @@ struct StreamTests {
         var values = HausValues(chunks).makeAsyncIterator()
         #expect(try await values.next() == 1)
         #expect(try await values.next() == "")
-        await #expect(throws: Lost.self) { try await values.next() }
+        await thrown(Lost.self) { try await values.next() }
         #expect(try await values.next() == nil)
     }
 

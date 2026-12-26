@@ -273,7 +273,7 @@ ErrorCode := [].{
 	rule_invalid : Str
 	rule_invalid = "rule-invalid"
 
-	## `rule-too-large` (schema-files): A rule beyond a limit of the rule language (rules.md §7.1), computed when the schema is loaded: a tag clause that takes more than 32 operations for one value, or a case clause more than 64 (a set counts 1 and the logarithm of its elements), a string, tag or number of which rules take more than 64 steps for each character (patterns with many ways open at once, many conditions on one string, or large sets looked up often), a pattern, expression or binder nested more than 128 levels deep as written, an integer capture of more than 18 digits, a `by` or `otherwise` text of more than 512 characters. A schema whose rules cost too much to load, all together, is `schema-too-large`. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
+	## `rule-too-large` (schema-files): A rule beyond a limit of the rule language (rules.md §7.1), computed when the schema is loaded: a tag clause that takes more than 32 operations for one value, or a case clause more than 96 (a set counts 1 and the logarithm of its elements), a string, tag or number of which rules take more than 64 steps for each character (patterns with many ways open at once, many conditions on one string, or large sets looked up often), a pattern, expression or binder nested more than 128 levels deep as written, an integer capture of more than 18 digits, a `by` or `otherwise` text of more than 512 characters. A schema whose rules cost too much to load, all together, is `schema-too-large`. Reported at (informative): What it is about: the definition, the clause, the condition or the pattern.
 	rule_too_large : Str
 	rule_too_large = "rule-too-large"
 
@@ -421,7 +421,7 @@ ErrorCode := [].{
 	value_changed : Str
 	value_changed = "value-changed"
 
-	## `step-budget` (decoding): Decoding or encoding took more steps than any schema that loads can need for the input, 193 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Reported at: `$`: the whole decode or encode.
+	## `step-budget` (decoding): Decoding or encoding took more steps than any schema that loads can need for the input, 225 for each value and 65 for each character (§9.8, §15): a mistake in the binding, or in a decoder the application composed itself. Reported at: `$`: the whole decode or encode.
 	step_budget : Str
 	step_budget = "step-budget"
 

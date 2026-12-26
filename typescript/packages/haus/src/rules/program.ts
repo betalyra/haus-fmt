@@ -228,7 +228,7 @@ export class Program {
     return false
   }
 
-  /** Operations as closures; one that several take keeps its value for the run. A clause has at most 64, so this recursion is shallow. */
+  /** Operations as closures; one that several take keeps its value for the run. A clause has at most 96, so this recursion is shallow. */
   private builder(mode: Mode): (id: number) => Built {
     const built = new Map<number, Built>()
     const single = (id: number) => this.uses.get(id) === 1

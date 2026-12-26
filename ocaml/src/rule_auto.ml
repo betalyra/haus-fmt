@@ -32,18 +32,47 @@ end
 
 (* ── tags ── *)
 
+(* The bits of an integer that a set of numbers uses. *)
+let word_bits = 62
+
 (* The most tags (captures, and uses of named patterns with conditions) that
-   are told apart, a bit of an integer each: a clause that uses a pattern
-   has at most 64 operations, the `is` itself is one, and so is each tag. *)
-let max_tags = 63
+   are told apart. Each is an operation of the clause that uses the pattern,
+   so a clause that loads has fewer ([Rule_load] checks that at its limit). *)
+let max_tags = 2 * word_bits
+
+(* Sets of tags, a bit for each number. *)
+module Tags = struct
+  type t = { low : int; high : int }
+
+  let none = { low = 0; high = 0 }
+  let is_none s = s.low = 0 && s.high = 0
+
+  (* The set of the tag [n], or empty from [max_tags] on. *)
+  let one n =
+    if n < word_bits then { low = 1 lsl n; high = 0 }
+    else if n < max_tags then { low = 0; high = 1 lsl (n - word_bits) }
+    else none
+
+  let union a b = { low = a.low lor b.low; high = a.high lor b.high }
+  let inter a b = { low = a.low land b.low; high = a.high land b.high }
+  let compare a b = match Int.compare a.low b.low with 0 -> Int.compare a.high b.high | c -> c
+
+  (* The tags with [n] added to their numbers. [max_int] is the bits of a word. *)
+  let shift n s =
+    if n < word_bits then
+      { low = (s.low lsl n) land max_int; high = ((s.high lsl n) land max_int) lor (s.low lsr (word_bits - n)) }
+    else if n < max_tags then { low = 0; high = (s.low lsl (n - word_bits)) land max_int }
+    else none
+end
 
 (* The tags opened and closed at one place of a text. *)
-type events = { opened : int; closed : int }
+type events = { opened : Tags.t; closed : Tags.t }
 
-let no_events = { opened = 0; closed = 0 }
-let both a b = { opened = a.opened lor b.opened; closed = a.closed lor b.closed }
-let bit n = if n < max_tags then 1 lsl n else 0
-let shift n e = if n = 0 then e else if n >= max_tags then no_events else { opened = e.opened lsl n; closed = e.closed lsl n }
+let no_events = { opened = Tags.none; closed = Tags.none }
+let both a b = { opened = Tags.union a.opened b.opened; closed = Tags.union a.closed b.closed }
+let only ~wanted e = { opened = Tags.inter e.opened wanted.opened; closed = Tags.inter e.closed wanted.closed }
+let is_nothing e = Tags.is_none e.opened && Tags.is_none e.closed
+let shift n e = if n = 0 then e else { opened = Tags.shift n e.opened; closed = Tags.shift n e.closed }
 
 (* ── the expansion (§5.5) ── *)
 
@@ -121,7 +150,7 @@ let alt a b =
 let star a = match a.part with Empty | Star _ -> a | _ -> { a with part = Star a; empty = Some no_events }
 
 let tag part a =
-  let own = bit a.tags in
+  let own = Tags.one a.tags in
   let empty = Option.map (both { opened = own; closed = own }) a.empty in
   { a with part; tags = a.tags + 1; empty; crosses = empty <> None }
 
@@ -141,7 +170,6 @@ let count p n m =
 
 (* ── rows of bits, 62 to a word ── *)
 
-let word_bits = 62
 let words n = (n + word_bits - 1) / word_bits
 let set_bit row at i = row.(at + (i / word_bits)) <- row.(at + (i / word_bits)) lor (1 lsl (i mod word_bits))
 let has_bit row at i = row.(at + (i / word_bits)) land (1 lsl (i mod word_bits)) <> 0
@@ -442,7 +470,7 @@ let between c a p q = Int32.to_int (Bytes.get_int32_ne c.between (4 * ((p * a.st
 module Events = Map.Make (struct
   type t = events
 
-  let compare a b = match Int.compare a.opened b.opened with 0 -> Int.compare a.closed b.closed | c -> c
+  let compare a b = match Tags.compare a.opened b.opened with 0 -> Tags.compare a.closed b.closed | c -> c
 end)
 
 (* As [link], with lists of the states and the tags on the way to them. Only
@@ -450,7 +478,7 @@ end)
 let cross a ~wanted =
   let numbers = ref (Events.singleton no_events 0) and list = ref [ no_events ] in
   let number e =
-    let e = { opened = e.opened land wanted.opened; closed = e.closed land wanted.closed } in
+    let e = only ~wanted e in
     match Events.find_opt e !numbers with
     | Some n -> n
     | None ->
@@ -461,7 +489,7 @@ let cross a ~wanted =
   in
   let nodes = a.layout.nodes in
   let n = Array.length nodes in
-  let behind e l = if e.opened land wanted.opened = 0 && e.closed land wanted.closed = 0 then l else List.map (fun (s, f) -> (s, both e f)) l in
+  let behind e l = if is_nothing (only ~wanted e) then l else List.map (fun (s, f) -> (s, both e f)) l in
   let stamp = Array.make a.states 0 and round = ref 0 in
   (* a star leads back into itself: a state is in both lists with the same tags *)
   let join p q =
@@ -473,7 +501,7 @@ let cross a ~wanted =
         List.rev_append (List.rev p) (List.filter (fun (s, _) -> stamp.(s) <> !round) q)
   in
   let empty_of i = match nodes.(i).x.empty with Some e -> Some (shift nodes.(i).first_tag e) | None -> None in
-  let own i = bit (nodes.(i).first_tag + nodes.(i).x.tags - 1) in
+  let own i = Tags.one (nodes.(i).first_tag + nodes.(i).x.tags - 1) in
   let first = Array.make n [] in
   for i = n - 1 downto 0 do
     let x = nodes.(i) in
@@ -484,7 +512,7 @@ let cross a ~wanted =
       | Seq _ -> ( match empty_of x.left with Some e -> join first.(x.left) (behind e first.(x.right)) | None -> first.(x.left))
       | Alt _ -> join first.(x.left) first.(x.right)
       | Opt _ | Star _ | Closed _ -> first.(x.left)
-      | Capture _ | Use _ -> behind { opened = own i; closed = 0 } first.(x.left))
+      | Capture _ | Use _ -> behind { no_events with opened = own i } first.(x.left))
   done;
   let between = Bytes.make (4 * a.states * a.states) '\000' and at_end = Array.make a.states 0 in
   let put p l = List.iter (fun (q, e) -> Bytes.set_int32_ne between (4 * ((p * a.states) + q)) (Int32.of_int (number e))) l in
@@ -510,7 +538,7 @@ let cross a ~wanted =
     | Star _ -> give x.left (join first.(x.left) after.(i)) ends.(i)
     | Opt _ | Closed _ -> give x.left after.(i) ends.(i)
     | Capture _ | Use _ ->
-        let e = { opened = 0; closed = own i } in
+        let e = { no_events with closed = own i } in
         give x.left (behind e after.(i)) (Option.map (both e) ends.(i))
   done;
   put 0 first.(0);
@@ -631,7 +659,7 @@ let make_dfa a tagged ~cost =
 (* What matches a pattern whose cost is [cost]: only the tags of [wanted] are
    noted. *)
 let matcher auto ~wanted ~cost =
-  let tagged = if wanted.opened = 0 && wanted.closed = 0 then None else Some (cross auto ~wanted) in
+  let tagged = if is_nothing wanted then None else Some (cross auto ~wanted) in
   { auto; tagged; dfa = make_dfa auto tagged ~cost }
 
 (* ── matching (§9.2) ── *)
@@ -657,8 +685,10 @@ let note (marks : marks) e ~byte ~char =
       put (mask lsr 1) (at + 4)
     end
   in
-  put e.opened 0;
-  put e.closed 2
+  put e.opened.low 0;
+  put e.opened.high (4 * word_bits);
+  put e.closed.low 2;
+  put e.closed.high ((4 * word_bits) + 2)
 
 (* The places where a path crossed tags, the last first: paths share what
    they have in common, and those of a path that ends are let go. *)

@@ -7,7 +7,7 @@
 
 /// The limits of a clause (§7.1).
 private let maxTagOperations = 32
-private let maxCaseOperations = 64
+let maxCaseOperations = 96
 let maxRuleSteps = 64
 
 /// A named pattern, summed up where it is defined.
@@ -813,7 +813,7 @@ final class RuleChecker {
         var captures: [CompiledMatch.Capture] = []
         var after: [CompiledMatch.After] = []
         for (t, tag) in part.expansion.tags.enumerated() {
-            let bit: UInt64 = 1 << UInt64(t)
+            let bit = TagSet(t)
             switch tag.kind {
             case .use(let n):
                 wanted.closed |= bit

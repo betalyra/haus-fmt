@@ -1,5 +1,6 @@
 import Foundation
 import Haus
+import Testing
 
 /// The root of the repository: the conformance suite and the spec are there.
 let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -42,6 +43,35 @@ struct SeededGenerator: RandomNumberGenerator {
 extension Result {
     /// The error, if it is one.
     var failure: Failure? { if case .failure(let error) = self { error } else { nil } }
+}
+
+/// The error that `body` throws, an issue unless it is an `E`: `#expect(throws:)`, which gives the error only from
+/// Swift 6.1 on, for the oldest Swift that the package takes.
+@discardableResult
+func thrown<E: Error, T>(
+    _ type: E.Type, _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation,
+    _ body: () throws -> T
+) -> E? {
+    do {
+        _ = try body()
+        Issue.record(comment ?? "no error, expected \(type)", sourceLocation: sourceLocation)
+    } catch let error as E {
+        return error
+    } catch {
+        Issue.record(comment ?? "\(error), expected \(type)", sourceLocation: sourceLocation)
+    }
+    return nil
+}
+
+/// ``thrown(_:_:sourceLocation:_:)`` for a body that waits.
+@discardableResult
+func thrown<E: Error, T>(
+    _ type: E.Type, _ comment: Comment? = nil, sourceLocation: SourceLocation = #_sourceLocation,
+    isolation: isolated (any Actor)? = #isolation, _ body: () async throws -> T
+) async -> E? {
+    let result: Result<T, any Error>
+    do { result = .success(try await body()) } catch { result = .failure(error) }
+    return thrown(type, comment, sourceLocation: sourceLocation) { _ = try result.get() }
 }
 
 /// Whether the file exists.

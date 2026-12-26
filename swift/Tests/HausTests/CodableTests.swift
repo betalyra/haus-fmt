@@ -101,9 +101,9 @@ struct CodableTests {
         #expect(order.level == .debug)
         // The secret is refused, at the secret, unless the program reveals secrets (spec §15).
         for error in [
-            #expect(throws: HausError.self) { try type.encode(order) },
-            #expect(throws: HausError.self) { try type.toJSON(order) },
-            #expect(throws: HausError.self) { try type.stringify(order) },
+            thrown(HausError.self) { try type.encode(order) },
+            thrown(HausError.self) { try type.toJSON(order) },
+            thrown(HausError.self) { try type.stringify(order) },
         ] {
             #expect(
                 error?.code == .cannotEncode && error?.path == "$.key" && error?.message.contains("hunter2") == false)
@@ -126,9 +126,9 @@ struct CodableTests {
         }
         // Without `case unknown`, an unknown tag can't be kept.
         let status = try Self.schema.type("Shape")
-        let error = #expect(throws: HausError.self) { try status.decode(Status.self, fromText: "Hexagon") }
+        let error = thrown(HausError.self) { try status.decode(Status.self, fromText: "Hexagon") }
         #expect(error?.code == .unknownTag)
-        let missing = #expect(throws: HausError.self) { try status.decode(Status.self, fromText: "Circle(1)") }
+        let missing = thrown(HausError.self) { try status.decode(Status.self, fromText: "Circle(1)") }
         #expect(missing?.code == .typeMismatch)
     }
 
@@ -164,26 +164,26 @@ struct CodableTests {
     @Test func errorsArePlaced() throws {
         let type = try Self.schema.type("Order")
         // The schema's own errors, as without Swift types.
-        let schemaError = #expect(throws: HausError.self) {
+        let schemaError = thrown(HausError.self) {
             try type.decode(Order.self, fromText: Self.orderText.replacingOccurrences(of: "-5", with: "300"))
         }
         #expect(schemaError?.code == .outOfRange)
         #expect(schemaError?.path == "$.small")
         // A Swift type that doesn't fit.
         struct Narrow: Codable { let tags: [Int] }
-        let mismatch = #expect(throws: HausError.self) { try type.decode(Narrow.self, fromText: Self.orderText) }
+        let mismatch = thrown(HausError.self) { try type.decode(Narrow.self, fromText: Self.orderText) }
         #expect(mismatch?.code == .typeMismatch)
         #expect(mismatch?.path == "$.tags[0]")
         struct NeedsNote: Codable { let note: String }
-        let missing = #expect(throws: HausError.self) { try type.decode(NeedsNote.self, fromText: Self.orderText) }
+        let missing = thrown(HausError.self) { try type.decode(NeedsNote.self, fromText: Self.orderText) }
         #expect(missing?.code == .missingField)
         #expect(missing?.path == "$")
         struct Plain: Codable { let key: String }
-        let secret = #expect(throws: HausError.self) { try type.decode(Plain.self, fromText: Self.orderText) }
+        let secret = thrown(HausError.self) { try type.decode(Plain.self, fromText: Self.orderText) }
         #expect(secret?.code == .typeMismatch)
         #expect(secret?.path == "$.key")
         struct Wrong: Codable { let key: Secret<Int> }
-        let inside = #expect(throws: HausError.self) { try type.decode(Wrong.self, fromText: Self.orderText) }
+        let inside = thrown(HausError.self) { try type.decode(Wrong.self, fromText: Self.orderText) }
         #expect(inside?.code == .invalidSecret)
         #expect(inside?.path == "$.key")
         #expect(!(inside?.json.contains("hunter2") ?? true))
@@ -192,7 +192,7 @@ struct CodableTests {
     @Test func floats() throws {
         let type = try Self.schema.type("Floats")
         #expect(
-            #expect(throws: HausError.self) { try type.decode([Double].self, fromText: "[1e400]") }?.code == .outOfRange
+            thrown(HausError.self) { try type.decode([Double].self, fromText: "[1e400]") }?.code == .outOfRange
         )
         let values = try type.decode([Double].self, fromText: "[NaN, NegInfinity, 0.1, -0]")
         #expect(values[0].isNaN && values[1] == -.infinity && values[2] == 0.1 && values[3].sign == .minus)
@@ -224,7 +224,7 @@ struct CodableTests {
         let bill = try schema.type("Bill")
         #expect(try bill.decode(Bill.self, fromText: "{ total: Money(44.40, EUR) }") == Bill(total: Cents(cents: 4440)))
         #expect(try bill.encode(Bill(total: Cents(cents: 4440))) == parse("{ total: Money(44.40, EUR) }"))
-        let rejected = #expect(throws: HausError.self) {
+        let rejected = thrown(HausError.self) {
             try bill.decode(Bill.self, fromText: "{ total: Money(44.405, EUR) }")
         }
         #expect(rejected?.code == .codecRejected)
@@ -234,7 +234,7 @@ struct CodableTests {
         #expect(rejected?.type == "./schema#Money")
         #expect((rejected?.underlyingError as? HausCodecError).map { "\($0)" } == "not two decimal places")
         #expect(rejected?.json.contains(#""type":"./schema#Money""#) == true)
-        let elsewhere = #expect(throws: HausError.self) {
+        let elsewhere = thrown(HausError.self) {
             try schema.type("Money").decode(Cents.Base.self, fromText: "1")
         }
         #expect(elsewhere?.code == .typeMismatch)
@@ -251,7 +251,7 @@ struct CodableTests {
         }
         struct Bill: Codable { let total: Strict }
         let schema = try HausSchema(parsing: "type Bill = { total: Decimal }")
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try schema.type("Bill").encode(Bill(total: Strict(hausBase: HausNumber(1))))
         }
         #expect(error?.code == HausError.Code.cannotEncode && error?.path == "$.total", "\(String(describing: error))")
@@ -271,13 +271,13 @@ struct CodableTests {
         for shown in Self.shown(decoded) + Self.shown(decoded["key"]) + Self.shown(["a": decoded]) {
             #expect(!shown.contains("hunter2"), "\(shown)")
         }
-        #expect(throws: EncodingError.self) { try JSONEncoder().encode(decoded) }
+        thrown(EncodingError.self) { try JSONEncoder().encode(decoded) }
         // With the schema too, a secret is refused (spec §15), at the secret, unless revealed.
         for error in [
-            #expect(throws: HausError.self) { try type.encode(decoded) },
-            #expect(throws: HausError.self) { try type.toJSON(decoded) },
-            #expect(throws: HausError.self) { try type.toJSONLines([decoded]) },
-            #expect(throws: HausError.self) { try type.encode(parse(#"{ name: "a", key: "hunter2" }"#)) },
+            thrown(HausError.self) { try type.encode(decoded) },
+            thrown(HausError.self) { try type.toJSON(decoded) },
+            thrown(HausError.self) { try type.toJSONLines([decoded]) },
+            thrown(HausError.self) { try type.encode(parse(#"{ name: "a", key: "hunter2" }"#)) },
         ] {
             #expect(error?.code == .cannotEncode && error?.message.contains("hunter2") == false)
             #expect(error?.path?.hasSuffix(".key") == true, "\(String(describing: error))")
@@ -285,7 +285,7 @@ struct CodableTests {
         #expect(try type.encode(decoded, revealSecrets: true) == parse(#"{ name: "a", key: "hunter2" }"#))
         #expect(try stringify(type.encode(decoded, revealSecrets: true)).contains(#""hunter2""#))
         #expect(try type.toJSON(decoded, revealSecrets: true) == #"{"name":"a","key":"hunter2"}"#)
-        #expect(throws: EncodingError.self) { try JSONEncoder().encode(["key": Secret("hunter2")]) }
+        thrown(EncodingError.self) { try JSONEncoder().encode(["key": Secret("hunter2")]) }
     }
 
     /// What Swift shows of a value: interpolated, for debugging, dumped.
@@ -357,7 +357,7 @@ struct CodableTests {
                 #expect(try type.toJSON(decoded, revealSecrets: true) == json)
             }
             // A field of a Swift type: a HausValue would show the secret.
-            let plain = #expect(throws: HausError.self) { try type.decode([String: HausValue].self, fromText: haus) }
+            let plain = thrown(HausError.self) { try type.decode([String: HausValue].self, fromText: haus) }
             #expect(plain?.description.contains("sk-") == false, "\(String(describing: plain))")
             let kept = try type.decode([String: DecodedValue].self, fromText: haus)
             #expect(kept.values.allSatisfy { $0.hasSecrets }, "\(haus)")
@@ -365,7 +365,7 @@ struct CodableTests {
         }
         // A String at a Maybe (Secret String), or at the secret, isn't given either.
         for text in [#"{ maybe: Some("sk-1") }"#, #"{ nested: "sk-1" }"#] {
-            let error = #expect(throws: HausError.self) { try type.decode([String: String].self, fromText: text) }
+            let error = thrown(HausError.self) { try type.decode([String: String].self, fromText: text) }
             #expect(error?.code == .typeMismatch && error?.description.contains("sk-") == false)
         }
     }
@@ -383,9 +383,9 @@ struct CodableTests {
             (#"{ box: Two("sk-1") }"#, #"{"box":{"_tag":"Two","values":["sk-1"]}}"#),
         ] {
             for error in [
-                #expect(throws: HausError.self) { try type.decode(parse(haus)) },
-                #expect(throws: HausError.self) { try type.encode(parse(haus), revealSecrets: true) },
-                #expect(throws: HausError.self) { try type.fromJSON(json) },
+                thrown(HausError.self) { try type.decode(parse(haus)) },
+                thrown(HausError.self) { try type.encode(parse(haus), revealSecrets: true) },
+                thrown(HausError.self) { try type.fromJSON(json) },
             ] {
                 let text = "\(error?.description ?? "") \(error?.json ?? "")"
                 #expect(!text.contains("sk-1") && !text.contains("Sk1") && !text.contains("1771"), "\(haus): \(text)")
@@ -396,7 +396,7 @@ struct CodableTests {
     @Test func streams() throws {
         let events = try Self.schema.type("Events")
         #expect(try events.decodeAll(Status.self, from: parseAll("Pending, Cancelled,")) == [.pending, .cancelled])
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try events.decodeAll(Level.self, from: parseAll("Pending, Shipped { tracking: \"x\" },"))
         }
         #expect(error?.path?.hasPrefix("$[") == true)
@@ -429,7 +429,7 @@ struct CodableTests {
         // Non-normalized spellings and invalid literals are rejected (no normalizing).
         for bad in ["1E+05", "1e+5", "1e05", "1e-0", "1_000", "0xFF", "0b101", "01", ".5", "+1", "1.", "", "abc"] {
             #expect(HausNumber(rawValue: bad) == nil, "\(bad)")
-            let err = #expect(throws: HausError.self, "\(bad)") { try HausNumber.make(bad) }
+            let err = thrown(HausError.self, "\(bad)") { try HausNumber.make(bad) }
             #expect(err?.code == .invalidNumber, "\(bad)")
         }
     }
@@ -503,7 +503,7 @@ struct CodableTests {
 
         // Invalid spellings rejected by init(_:), make(_:), and init?(rawValue:).
         #expect(HausDate(rawValue: "2026-02-29") == nil)
-        #expect((#expect(throws: HausError.self) { try HausDate("2026-02-29") })?.code == .invalidTime)
+        #expect((thrown(HausError.self) { try HausDate("2026-02-29") })?.code == .invalidTime)
         #expect(HausTime(rawValue: "23:59:60") == nil)
         #expect(HausDateTime(rawValue: "2026-11-09T14:30:00Z") == nil)
         #expect(HausInstant(rawValue: "2026-11-09T14:30:00-00:00") == nil)
@@ -514,18 +514,18 @@ struct CodableTests {
 
         // Plain String is rejected for std/time fields (distinct default host types).
         struct PlainDate: Codable { let date: String }
-        let strErr = #expect(throws: HausError.self) { try allType.decode(PlainDate.self, fromText: text) }
+        let strErr = thrown(HausError.self) { try allType.decode(PlainDate.self, fromText: text) }
         #expect(strErr?.code == .typeMismatch && strErr?.path == "$.date")
 
         // Mismatched std/time wrapper is rejected.
         struct WrongTime: Codable { let date: HausInstant }
-        let wrongErr = #expect(throws: HausError.self) { try allType.decode(WrongTime.self, fromText: text) }
+        let wrongErr = thrown(HausError.self) { try allType.decode(WrongTime.self, fromText: text) }
         #expect(wrongErr?.code == .typeMismatch && wrongErr?.path == "$.date")
 
         // Foundation JSONEncoder/JSONDecoder round-trip and validation.
         let json = try JSONEncoder().encode(try HausDate("2026-11-13"))
         #expect(try JSONDecoder().decode(HausDate.self, from: json) == HausDate("2026-11-13"))
-        #expect(throws: HausError.self) { try JSONDecoder().decode(HausDate.self, from: Data(#""2026-02-29""#.utf8)) }
+        thrown(HausError.self) { try JSONDecoder().decode(HausDate.self, from: Data(#""2026-02-29""#.utf8)) }
     }
 
     @Test func uuidDefaultHostType() throws {
@@ -579,7 +579,7 @@ struct CodableTests {
 
         // Plain String is rejected for std/uuid#Uuid.
         struct PlainId: Codable { let id: String }
-        let err = #expect(throws: HausError.self) { try itemType.decode(PlainId.self, fromText: text) }
+        let err = thrown(HausError.self) { try itemType.decode(PlainId.self, fromText: text) }
         #expect(err?.code == .typeMismatch && err?.path == "$.id")
     }
 
@@ -601,11 +601,11 @@ struct CodableTests {
         #expect(encodedPrices == (try parse("{ a: 19.9, b: 0, c: 1500 }")))
 
         // Out-of-range exponent rejected with codec-rejected; NaN rejected on encode with cannot-encode.
-        let overflow = #expect(throws: HausError.self) {
+        let overflow = thrown(HausError.self) {
             try pricesType.decode(Prices.self, fromText: "{ a: 1e200, b: 0, c: 0 }")
         }
         #expect(overflow?.code == .codecRejected && overflow?.path == "$.a" && overflow?.type == "prelude#Decimal")
-        let nanErr = #expect(throws: HausError.self) {
+        let nanErr = thrown(HausError.self) {
             try pricesType.encode(Prices(a: .nan, b: 0, c: 0))
         }
         #expect(nanErr?.code == .cannotEncode && nanErr?.path == "$.a")
@@ -643,7 +643,7 @@ struct CodableTests {
                     """#)))
 
         // Dates outside 0000-9999 are rejected on encode with cannot-encode.
-        let outOfRange = #expect(throws: HausError.self) {
+        let outOfRange = thrown(HausError.self) {
             try logType.encode(
                 Log(
                     at: Date(timeIntervalSince1970: 300_000_000_000),
@@ -666,12 +666,12 @@ struct CodableTests {
             // Kept in a list, so that freeing them doesn't recurse either.
             var chains = [Chain([])]
             for _ in 0..<100_000 { chains.append(Chain([chains[chains.count - 1]])) }
-            let error = #expect(throws: HausError.self) { try schema.type("Chain").encode(chains[100_000]) }
+            let error = thrown(HausError.self) { try schema.type("Chain").encode(chains[100_000]) }
             #expect(error?.code == .nestingTooDeep)
             while !chains.isEmpty { chains.removeLast() }
             var list = List.nil
             for i in 0..<300 { list = .cons(i, list) }
-            let inList = #expect(throws: HausError.self) { try schema.type("List").encode(list) }
+            let inList = thrown(HausError.self) { try schema.type("List").encode(list) }
             #expect(inList?.code == .nestingTooDeep)
         }
     }
@@ -687,13 +687,13 @@ struct CodableTests {
         var tree = Tree([])
         for _ in 0..<40 { tree = Tree([tree, tree]) }
         let type = try HausSchema(parsing: "type Tree = { kids: Array Tree }").type("Tree")
-        let error = #expect(throws: HausError.self) { try type.encode(tree, limits: Limits(maxTextLength: 1000)) }
+        let error = thrown(HausError.self) { try type.encode(tree, limits: Limits(maxTextLength: 1000)) }
         #expect(error?.code == .textTooLong)
         #expect(error?.path == "$")
         let small = Tree([Tree([]), Tree([])])
         let most = Limits(maxTextLength: canonical(try parse("{ kids: [{ kids: [] }, { kids: [] }] }")).count + 2)
         #expect(throws: Never.self) { try type.encode(small, limits: most) }
-        #expect(throws: HausError.self) {
+        thrown(HausError.self) {
             try type.encode(small, limits: Limits(maxTextLength: most.maxTextLength - 1))
         }
     }

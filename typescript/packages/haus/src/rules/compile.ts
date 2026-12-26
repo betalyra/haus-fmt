@@ -20,7 +20,7 @@ import { RuleError, WORDS, type Binder, type ClassItem, type Clause, type Cond, 
 export { RuleError }
 
 /** The limits of rules.md §7.1 that are checked here. */
-export const LIMITS = { tagOperations: 32, caseOperations: 64, steps: 64, digits: 18, text: 512 } as const
+export const LIMITS = { tagOperations: 32, caseOperations: 96, steps: 64, digits: 18, text: 512 } as const
 
 /** The steps of rules.md §8.2 whose errors wait for the earlier steps of the same definition (steps 1–2 fail at once). */
 const SIZE = 3

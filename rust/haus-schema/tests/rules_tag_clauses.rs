@@ -160,7 +160,7 @@ fn tag_clause_operations() {
     loads(&file(7, "{a: \"\"} {b: \"\"} {c: \"\"}"));
     let more = "{a: \"\"} {b: \"\"} {c: \"\"} {e: \"\"}";
     fails(&file(7, more), Code::TooLarge, "a tag clause takes more than 32 operations");
-    // Each clause by itself: beside this one, a case clause has all of its own 64.
+    // Each clause by itself: beside this one, a case clause has all of its own 96.
     let both = |terms: usize| {
         format!(
             "type T = < T String | U > by \"t\" where tag is upper {{x: \"\"}} \
@@ -168,8 +168,8 @@ fn tag_clause_operations() {
             " + 1".repeat(terms)
         )
     };
-    loads(&both(62));
-    fails(&both(63), Code::TooLarge, "a case clause takes more than 64 operations");
+    loads(&both(94));
+    fails(&both(95), Code::TooLarge, "a case clause takes more than 96 operations");
 }
 
 #[test]

@@ -13,18 +13,18 @@
 //! ```
 //! let input = haus::meter::Input::of(&haus::parse_one("T(1, 2)").unwrap());
 //! assert_eq!((input.values, input.characters), (3, 3));
-//! assert_eq!(input.most_steps(), 193 * 3 + 65 * 3 + 1024);
-//! assert_eq!(haus::meter::exceeded(1798).code, haus::ErrorCode::StepBudget);
+//! assert_eq!(input.most_steps(), 225 * 3 + 65 * 3 + 1024);
+//! assert_eq!(haus::meter::exceeded(1894).code, haus::ErrorCode::StepBudget);
 //! ```
 
 use crate::{DecodeError, ErrorCode, Json, Value};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// The most steps of a decode: for each value of the input (itself, the 64
+/// The most steps of a decode: for each value of the input (itself, the 96
 /// operations of a clause and 128 `Secret`s), for each of its characters
 /// (itself and the 64 steps of rules), and once.
-pub(crate) const VALUE: u64 = 193;
+pub(crate) const VALUE: u64 = 225;
 pub(crate) const CHARACTER: u64 = 65;
 pub(crate) const ONCE: u64 = 1024;
 

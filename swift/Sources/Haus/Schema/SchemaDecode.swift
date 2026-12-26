@@ -408,8 +408,8 @@ struct SchemaWalker {
         guard args.count == 1, case .string(let text) = args[0] else {
             throw fail(.typeMismatch, #"write \#(name)("…") with one string"#)
         }
-        // Its rule: at most 64 operations, and 64 steps for each character (spec §15).
-        try count(65 + 65 * Int64(text.utf8.count))
+        // Its rule: at most 96 operations, and 64 steps for each character (spec §15).
+        try count(97 + 65 * Int64(text.utf8.count))
         if let why = timeError(name, text) {
             path.append(.index(0))
             throw fail(.invalidTime, why)

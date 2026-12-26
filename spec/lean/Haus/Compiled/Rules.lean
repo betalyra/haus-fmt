@@ -132,7 +132,7 @@ structure TRule where
 
 /-- The operations of a tag clause and of a case clause, each on its own (rules.md §7.4). -/
 def maxTagOps : Nat := 32
-def maxCaseOps : Nat := 64
+def maxCaseOps : Nat := 96
 def maxOps (isTag : Bool) : Nat := if isTag then maxTagOps else maxCaseOps
 def maxSteps : Nat := 64
 def maxDigits : Nat := 18

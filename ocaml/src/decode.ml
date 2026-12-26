@@ -111,7 +111,7 @@ let rec codecs cfg (i : inst) =
    character of its strings, numbers, tags and keys and hex digit of its
    bytes, and once. Characters are counted as their bytes of UTF-8, in the
    steps and in what they allow. *)
-let steps_per_value = 193
+let steps_per_value = 225
 let steps_per_character = 65
 let steps_once = 1024
 
@@ -197,7 +197,7 @@ let hint ctx code path =
 (* Counts [n] steps. The input is counted only when they are more than it
    surely allows: 8 for each character of the canonical form, whose length the
    value has. (An escaped character, the longest, has 8 and allows 65; what
-   else a value is written with has at most 7, and it allows 193.) *)
+   else a value is written with has at most 7, and it allows 225.) *)
 let count ctx path n =
   ctx.steps <- ctx.steps + n;
   if ctx.steps > ctx.most && not ctx.counted then begin

@@ -162,13 +162,13 @@ class RuleLanguageTest {
   }
 
   @Test
-  void aChainOf64OperationsLoadsAndEvaluates() {
+  void aChainOf96OperationsLoadsAndEvaluates() {
     // len(s) + -1 + … > 0 with t terms takes t + 2 operations (rules.md §7.4).
-    String terms = " + -1".repeat(62);
+    String terms = " + -1".repeat(94);
     Schema s = Schema.parse("type T = closed < T String >\n  by \"test\"\n  where T(s): len(s)" + terms
         + " > 0 otherwise \"short\"\n  ok T(\"a\")\n  bad T(\"b\")\n");
-    assertEquals(Haus.parse("T(\"" + "a".repeat(63) + "\")"), s.decode("T", Haus.parse("T(\"" + "a".repeat(63) + "\")")).value());
-    HausException x = fails(ErrorCode.RULE_REJECTED, () -> s.decode("T", Haus.parse("T(\"" + "a".repeat(62) + "\")")));
+    assertEquals(Haus.parse("T(\"" + "a".repeat(95) + "\")"), s.decode("T", Haus.parse("T(\"" + "a".repeat(95) + "\")")).value());
+    HausException x = fails(ErrorCode.RULE_REJECTED, () -> s.decode("T", Haus.parse("T(\"" + "a".repeat(94) + "\")")));
     assertEquals("short", x.reason());
     fails(ErrorCode.RULE_TOO_LARGE, () -> Schema.parse("type T = closed < T String >\n  by \"test\"\n  where T(s): len(s)"
         + terms + " + -1 > 0\n  ok T(\"a\")\n  bad T(\"b\")\n"));

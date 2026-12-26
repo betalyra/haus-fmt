@@ -61,7 +61,7 @@
 //!   computed there, once, so that it takes no time when a value is checked
 //!   (§7.2, "Literals of the schema"), and one that only one side of an `if`,
 //!   `and` or `or` needs is skipped where that side isn't. The count is
-//!   before that, and the limits, 32 for a tag clause and 64 for a case
+//!   before that, and the limits, 32 for a tag clause and 96 for a case
 //!   clause, are the caller's to check.
 //! - An operand of an operation is a literal, an argument, a capture or an
 //!   operation added before; those of one operation are of the kinds §6.2
