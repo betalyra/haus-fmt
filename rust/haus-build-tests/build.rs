@@ -40,6 +40,9 @@
 //! forest.schema.haus uses a package's (packages/forest), each without and
 //! with a codec inside (deep.schema.haus also with one whose base has a
 //! hand-written `Decode`): tests/deep_rules.rs decodes them nested deep.
+//!
+//! nested.schema.haus has a type that nests in every way a type can:
+//! tests/deep_payload.rs reads and writes large values with it at 200 levels.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -84,6 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     haus_build::Config::new()
         .codec("@haus-test/forest@1#Price", "crate::CountedPrice")
         .compile_as("forest.schema.haus", "forest_coded")?;
+    haus_build::Config::new().compile_as("nested.schema.haus", "nested")?;
 
     let suite = Path::new(&env::var("CARGO_MANIFEST_DIR")?).join("../../test-suite/schema");
     println!("cargo::rerun-if-changed={}", suite.display());

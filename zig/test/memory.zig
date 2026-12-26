@@ -4,7 +4,7 @@
 //! fuzz/src/worst.ts. Run by `zig build test`.
 //!
 //! The limits are at most twice what was measured. To measure again, run
-//! this program: it prints what each cell holds.
+//! this program: it prints what each cell holds. It runs deep_payload.zig too.
 
 const std = @import("std");
 const haus = @import("haus");
@@ -219,6 +219,9 @@ pub fn main(init: std.process.Init) !void {
     try run.load("load-instances", 4_047_936, try instances(arena));
     try run.load("load-ranges", 4_234_842, try ranges(arena));
     try run.load("load-calls", 3_328_256, try calls(arena));
+
+    // Not about memory: the time of deep values.
+    run.failures += try @import("deep_payload.zig").run(run.gpa, init.io, run.out);
 
     try stdout.interface.flush();
     if (run.failures > 0) std.process.exit(1);
