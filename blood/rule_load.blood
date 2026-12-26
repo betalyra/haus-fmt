@@ -1,0 +1,2111 @@
+namespace haus
+
+// Rule loader & compiler (rules.md §7–§8):
+// Loads `chars`, `fn`, `pattern`, and type `by` rules in source order,
+// checking place, scope/kinds, size/LoadCost, intervals, ambiguity/degeneracy,
+// per-character step bounds, and examples, then produces `CompiledRule`s.
+
+pub const RULE_MAX_TAG_OPERATIONS: u64 = 32
+pub const RULE_MAX_CASE_OPERATIONS: u64 = 96
+pub const RULE_MAX_STEPS: u64 = 64
+pub const RULE_MAX_DIGITS: u64 = 18
+
+// ── Errors ──
+
+priv fn rule_invalid(pos: SrcPos, msg: str) -> Error {
+    Error.at("rule-invalid", pos.line, pos.col, msg)
+}
+
+priv fn rule_too_large(pos: SrcPos, msg: str) -> Error {
+    Error.at("rule-too-large", pos.line, pos.col, msg)
+}
+
+priv fn quote_name(s: str) -> str {
+    "\"${s}\""
+}
+
+// ── Patterns, as counted (§7.3) ──
+
+priv struct LoadedCapture {
+    cname: str
+    place: u64
+    integer: Option<(FlatExpr, FlatExpr)>
+    may_be_absent: bool
+    cpos: SrcPos
+    lo: i64
+    hi: i64
+}
+
+@derive(Eq)
+pub struct PatSum {
+    pub nodes: u64
+    pub positions: u64
+    pub runs: u64
+    pub operations: u64
+    pub entries: u64
+    pub longest: Option<u64>
+    pub bound: Option<u64>
+    pub tagged: bool
+    pub digits: bool
+    pub empty: bool
+}
+
+priv fn pat_sum_leaf() -> PatSum {
+    PatSum {
+        nodes: 1
+        positions: 0
+        runs: 0
+        operations: 0
+        entries: 0
+        longest: .Some(0)
+        bound: .Some(0)
+        tagged: false
+        digits: true
+        empty: true
+    }
+}
+
+priv fn pat_sum_one_char(set: Cset) -> PatSum {
+    PatSum {
+        nodes: 1
+        positions: 1
+        runs: set.ranges.len()
+        operations: 0
+        entries: 0
+        longest: .Some(1)
+        bound: .Some(1)
+        tagged: false
+        digits: set.within(cset_digit())
+        empty: false
+    }
+}
+
+priv fn pat_sum_pairs(s: PatSum) -> u64 {
+    sat_mul(s.positions, sat_add(s.positions, s.runs))
+}
+
+priv fn opt_add_sat(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(sat_add(x, y))
+        _ => .None
+    }
+}
+
+priv fn opt_max(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(if x > y { x } else { y })
+        _ => .None
+    }
+}
+
+priv fn opt_least(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (.Some(x), .Some(y)) => .Some(if x < y { x } else { y })
+        (.None, x) => x
+        (x, .None) => x
+    }
+}
+
+priv fn opt_times(n: u64, x: Option<u64>) -> Option<u64> {
+    if n == 0 {
+        .Some(0)
+    } else {
+        match x {
+            .Some(v) => .Some(sat_mul(n, v))
+            .None => .None
+        }
+    }
+}
+
+priv fn pat_sum_starred(s: PatSum) -> PatSum {
+    let longest: Option<u64> = match s.longest {
+        .Some(0) => .Some(0)
+        _ => .None
+    }
+    let out = s
+    out.longest = longest
+    out.bound = longest
+    out
+}
+
+priv struct LoadedCondition {
+    expr: FlatExpr
+    otherwise: Option<str>
+    pos: SrcPos
+}
+
+priv struct NamedPat {
+    name: str
+    sum: PatSum
+    captures: Vec<u64>
+    conditions: Vec<LoadedCondition>
+    expansion: u64
+}
+
+@derive(Copy, Eq)
+priv enum RuleNamedDef {
+    Set(u64)
+    Pattern(u64)
+    Fn(u64)
+}
+
+@derive(Eq)
+pub struct PatUse {
+    pub counted: PatSum
+    pub width: u64
+}
+
+// ── Loader context ──
+
+priv struct RuleLoadCtx {
+    defs: Map<str, RuleNamedDef>
+    sets: Vec<Cset>
+    patterns: Vec<NamedPat>
+    fns: Vec<RuleFn>
+    fn_by_name: Map<str, u64>
+    fn_pos: Vec<SrcPos>
+    captures: Vec<LoadedCapture>
+    literals: LiteralTable
+    arena: ExpArena
+    cost: LoadCost
+    uses: Vec<(str, PatUse)>
+    later: Option<(str, SrcPos)>
+}
+
+priv fn RuleLoadCtx.new(cost: LoadCost) -> RuleLoadCtx {
+    RuleLoadCtx {
+        defs: Map.new()
+        sets: []
+        patterns: []
+        fns: []
+        fn_by_name: Map.new()
+        fn_pos: []
+        captures: []
+        literals: LiteralTable.new()
+        arena: ExpArena.new()
+        cost
+        uses: []
+        later: .None
+    }
+}
+
+priv fn RuleLoadCtx.note_later(mut ctx: RuleLoadCtx, why: str, pos: SrcPos) {
+    if ctx.later.is_none() {
+        ctx.later = .Some((why.clone(), pos))
+    }
+}
+
+priv fn RuleLoadCtx.absorb_builder_later(mut ctx: RuleLoadCtx, b: ProgBuilder) {
+    if ctx.later.is_none() {
+        if b.later_err is .Some((why, pos)) {
+            ctx.later = .Some((why.clone(), pos))
+        }
+    }
+}
+
+priv fn RuleLoadCtx.check_later(ctx: RuleLoadCtx) fails { Error } {
+    if ctx.later is .Some((why, pos)) {
+        fail rule_invalid(pos, why)
+    }
+}
+
+// ── Character helpers ──
+
+priv fn str_code_points(s: str) -> Vec<u32> {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < n {
+        out.push(utf8_decode(view, i))
+        i += utf8_lead_len(view[i])
+    }
+    move out
+}
+
+priv fn one_code_point(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 4 {
+        return .None
+    }
+    let cps = str_code_points(s)
+    if cps.len() == 1 {
+        .Some(cps[0])
+    } else {
+        .None
+    }
+}
+
+priv fn builtin_cset(name: str) -> Option<Cset> {
+    if name == "digit" {
+        .Some(cset_digit())
+    } else if name == "upper" {
+        .Some(cset_upper())
+    } else if name == "lower" {
+        .Some(cset_lower())
+    } else if name == "alpha" {
+        .Some(cset_alpha())
+    } else if name == "alnum" {
+        .Some(cset_alnum())
+    } else {
+        .None
+    }
+}
+
+priv fn ctx_set_of(ctx: RuleLoadCtx, name: str) -> Option<Cset> {
+    if builtin_cset(name) is .Some(s) {
+        return .Some(move s)
+    }
+    match ctx.defs.lookup(name) {
+        .Some(.Set(idx)) => .Some(ctx.sets[idx].clone())
+        _ => .None
+    }
+}
+
+priv fn char_class(c: u32) -> i32 {
+    if c >= 48 && c <= 57 {
+        0
+    } else if c >= 97 && c <= 122 {
+        1
+    } else if c >= 65 && c <= 90 {
+        2
+    } else if c >= 128 {
+        3
+    } else {
+        -1
+    }
+}
+
+priv fn range_cset(pos: SrcPos, a: str, b: str) -> Cset fails { Error } {
+    match (one_code_point(a), one_code_point(b)) {
+        (.Some(x), .Some(y)) => {
+            let cx = char_class(x)
+            let cy = char_class(y)
+            if cx < 0 || cx != cy {
+                fail rule_invalid(pos, "a range's ends are both digits, lowercase or uppercase ASCII letters, or both outside ASCII")
+            }
+            if x > y {
+                fail rule_invalid(pos, "a reversed range of characters")
+            }
+            Cset.range(x, y)
+        }
+        _ => fail rule_invalid(pos, "a range's ends are one character each")
+    }
+}
+
+// ── Expressions, text checks, scopes ──
+
+priv fn check_expression(
+    mut ctx: RuleLoadCtx,
+    vars: Map<str, ScopeVar>,
+    want: ExprKind,
+    e: RuleExpr,
+) -> FlatExpr fails { Error } {
+    let empty_params: Map<str, u64> = Map.new()
+    let f = flatten_expr(mut ctx.literals, vars, empty_params, ctx.fn_by_name, mut ctx.fns, e)?
+    let k = kind_of_flat(ctx.literals, mut ctx.fns, f)?
+    if k != want {
+        let msg = if want == .Condition {
+            "a condition is of kind condition"
+        } else {
+            "a capture's range is of integers"
+        }
+        fail rule_invalid(e.pos, msg)
+    }
+    move f
+}
+
+priv fn check_opt_plain_text(pos: SrcPos, s: Option<str>) fails { Error } {
+    if s is .Some(t) {
+        if !is_plain_text(t) {
+            fail rule_invalid(pos, "a text holds a control or bidirectional character, U+2028 or U+2029")
+        }
+    }
+}
+
+priv fn check_opt_text_length(pos: SrcPos, s: Option<str>) fails { Error } {
+    if s is .Some(t) {
+        if is_long_text(t) {
+            fail rule_too_large(pos, "a text longer than ${RULE_MAX_TEXT} characters")
+        }
+    }
+}
+
+// ── Pattern summarization ──
+
+priv struct FoundCaps {
+    list: Vec<u64>
+    count: u64
+    too_long: Option<SrcPos>
+    taken: Set<str>
+}
+
+priv fn is_all_ascii_digits(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn join_sums(start: PatSum, sums: [PatSum], is_alt: bool) -> PatSum {
+    let acc = start
+    for s in sums {
+        acc.nodes = sat_add(acc.nodes, s.nodes)
+        acc.positions = sat_add(acc.positions, s.positions)
+        acc.runs = sat_add(acc.runs, s.runs)
+        acc.operations = sat_add(acc.operations, s.operations)
+        acc.entries = sat_add(acc.entries, s.entries)
+        acc.longest = if is_alt { opt_max(acc.longest, s.longest) } else { opt_add_sat(acc.longest, s.longest) }
+        acc.bound = if is_alt { opt_max(acc.bound, s.bound) } else { opt_add_sat(acc.bound, s.bound) }
+        acc.tagged = acc.tagged || s.tagged
+        acc.digits = acc.digits && s.digits
+        acc.empty = if is_alt { acc.empty || s.empty } else { acc.empty && s.empty }
+    }
+    acc
+}
+
+priv fn summarize_pat(
+    mut ctx: RuleLoadCtx,
+    mut found: FoundCaps,
+    repeated: bool,
+    optional: bool,
+    x: RulePat,
+) -> PatSum fails { Error } {
+    match x.node {
+        .Str(s) => {
+            let bs = std.bytes.of_str(s)
+            let n = utf8_count(bs.view_of(), 0, bs.len())
+            PatSum {
+                nodes: sat_add(1, n)
+                positions: n
+                runs: n
+                operations: 0
+                entries: 0
+                longest: .Some(n)
+                bound: .Some(n)
+                tagged: false
+                digits: is_all_ascii_digits(s)
+                empty: n == 0
+            }
+        }
+        .Range { lo, hi } => {
+            let cs = range_cset(x.pos, lo, hi)?
+            pat_sum_one_char(cs)
+        }
+        .Ref(name) => {
+            if ctx_set_of(ctx, name) is .Some(cs) {
+                pat_sum_one_char(cs)
+            } else if ctx.defs.lookup(name) is .Some(.Pattern(pidx)) {
+                let ps = ctx.patterns[pidx].sum
+                if repeated && ps.tagged {
+                    fail rule_invalid(x.pos, "the pattern ${name} has captures or conditions, inside a repetition")
+                }
+                ps
+            } else {
+                fail rule_invalid(x.pos, "${quote_name(name)} is no character set or pattern defined before")
+            }
+        }
+        .Seq(items) => {
+            let sums: Vec<PatSum> = Vec.with_capacity(items.len())
+            for it in items {
+                sums.push(summarize_pat(mut ctx, mut found, repeated, optional, it)?)
+            }
+            join_sums(pat_sum_leaf(), sums.view_of(), false)
+        }
+        .Alt(items) => {
+            if items.is_empty() {
+                return pat_sum_leaf()
+            }
+            let sums: Vec<PatSum> = Vec.with_capacity(items.len())
+            for it in items {
+                sums.push(summarize_pat(mut ctx, mut found, repeated, true, it)?)
+            }
+            let start = pat_sum_leaf()
+            start.longest = sums[0].longest
+            start.bound = sums[0].bound
+            start.empty = sums[0].empty
+            join_sums(start, sums.view_of(), true)
+        }
+        .Paren(inner) => summarize_pat(mut ctx, mut found, repeated, optional, inner.view())?
+        .Opt(inner) => {
+            let s = summarize_pat(mut ctx, mut found, repeated, true, inner.view())?
+            let out = s
+            out.nodes = sat_add(out.nodes, 1)
+            out.empty = true
+            out
+        }
+        .Star(inner) => {
+            let s = summarize_pat(mut ctx, mut found, true, optional, inner.view())?
+            let out = s
+            out.nodes = sat_add(out.nodes, 1)
+            out.empty = true
+            pat_sum_starred(out)
+        }
+        .Count { inner, min, max } => {
+            if max is .Some(m) {
+                if m < min {
+                    fail rule_invalid(x.pos, "a reversed count")
+                }
+            }
+            let s = summarize_pat(mut ctx, mut found, true, optional, inner.view())?
+            let copies = match max {
+                .Some(m) => m
+                .None => sat_add(min, 1)
+            }
+            let out = s
+            out.positions = sat_mul(copies, s.positions)
+            out.runs = sat_mul(copies, s.runs)
+            out.empty = s.empty || min == 0
+            match max {
+                .Some(m) => {
+                    out.nodes = sat_add(sat_add(1, sat_mul(m, s.nodes)), m - min)
+                    out.longest = opt_times(m, s.longest)
+                    out.bound = opt_times(m, s.bound)
+                    out
+                }
+                .None => {
+                    out.nodes = sat_add(2, sat_mul(copies, s.nodes))
+                    pat_sum_starred(out)
+                }
+            }
+        }
+        .Cap { name, inner, range } => {
+            if repeated {
+                fail rule_invalid(x.pos, "a capture inside a repetition")
+            }
+            if found.taken.contains(name) {
+                fail rule_invalid(x.pos, "the name ${name} is bound twice")
+            }
+            found.taken.insert(name.clone())
+            let place = found.count
+            found.count = place + 1
+            let s = summarize_pat(mut ctx, mut found, repeated, optional, inner.view())?
+            let empty_vars: Map<str, ScopeVar> = Map.new()
+            let integer: Option<(FlatExpr, FlatExpr)> = match range {
+                .Some((ea, eb)) => {
+                    if !s.digits || s.empty {
+                        fail rule_invalid(x.pos, "an integer capture reads digits only, and not the empty text")
+                    }
+                    let fits = match s.longest {
+                        .Some(n) => n <= RULE_MAX_DIGITS
+                        .None => false
+                    }
+                    if !fits && found.too_long.is_none() {
+                        found.too_long = .Some(x.pos)
+                    }
+                    let fa = check_expression(mut ctx, empty_vars, .Integer, ea.view())?
+                    let fb = check_expression(mut ctx, empty_vars, .Integer, eb.view())?
+                    .Some((move fa, move fb))
+                }
+                .None => .None
+            }
+            let cap_ops: u64 = if integer.is_none() { 1 } else { 2 }
+            let cid = ctx.captures.len()
+            ctx.captures.push(LoadedCapture {
+                cname: name.clone()
+                place
+                integer: move integer
+                may_be_absent: optional
+                cpos: x.pos
+                lo: 0
+                hi: 0
+            })
+            found.list.push(cid)
+            let out = s
+            out.nodes = sat_add(out.nodes, 1)
+            out.operations = sat_add(out.operations, cap_ops)
+            out.tagged = true
+            out
+        }
+    }
+}
+
+priv fn sum_pattern(
+    mut ctx: RuleLoadCtx,
+    mut taken: Set<str>,
+    p: RulePat,
+) -> (PatSum, Vec<u64>, Option<SrcPos>) fails { Error } {
+    let found = FoundCaps { list: [], count: 0, too_long: .None, taken: taken.clone() }
+    let s = summarize_pat(mut ctx, mut found, false, false, p)?
+    taken = move found.taken
+    // found.list is already ordered by place? No, inner captures are pushed after outer!
+    // Sort by place ascending.
+    let caps = found.list
+    caps.sort_by { a, b =>
+        let pa = ctx.captures[a].place
+        let pb = ctx.captures[b].place
+        if pa < pb {
+            Ordering.Less
+        } else if pa > pb {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    (s, move caps, found.too_long)
+}
+
+// ── Length bounds (§9.2) ──
+
+priv fn collect_length_bounds(conds: [RuleCond]) -> Map<str, u64> {
+    let t: Map<str, u64> = Map.new()
+    for c in conds {
+        if c.node is .Expr(e) {
+            if e.node is .Cmp { op: .Le, lhs, rhs } {
+                if lhs.view().node is .Len(args) && args.len() == 1 {
+                    if args[0].node is .Name(n) {
+                        if rhs.view().node is .Num(lit) && lit.fraction.is_none() {
+                            let bound: u64 = if lit.digits.len() > 15 {
+                                LOAD_COST_SAT
+                            } else {
+                                let p: Option<u64> = try std.num.parse_u64(lit.digits)
+                                p ?? LOAD_COST_SAT
+                            }
+                            let cur = match t.lookup(n) {
+                                .Some(b) => if b < bound { b } else { bound }
+                                .None => bound
+                            }
+                            t.insert(n.clone(), cur)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    move t
+}
+
+priv fn bound_of_pat(p: RulePat, sum: PatSum, bounds: Map<str, u64>) -> Option<u64> {
+    match p.node {
+        .Cap { name, .. } => opt_least(sum.bound, bounds.lookup(name))
+        _ => sum.bound
+    }
+}
+
+// ── Pattern expansion (§5.5) ──
+
+priv fn expand_pat(
+    mut ctx: RuleLoadCtx,
+    by_name: Map<str, u64>,
+    x: RulePat,
+) -> u64 fails { Error } {
+    match x.node {
+        .Str(s) => {
+            let acc = ctx.arena.empty_id
+            for cp in str_code_points(s) {
+                let p = ctx.arena.position(Cset.single(cp))
+                acc = ctx.arena.seq(acc, p)
+            }
+            acc
+        }
+        .Range { lo, hi } => {
+            let cs = range_cset(x.pos, lo, hi)?
+            ctx.arena.position(move cs)
+        }
+        .Ref(name) => {
+            if ctx_set_of(ctx, name) is .Some(cs) {
+                ctx.arena.position(move cs)
+            } else if ctx.defs.lookup(name) is .Some(.Pattern(pidx)) {
+                let exp = ctx.patterns[pidx].expansion
+                if ctx.patterns[pidx].conditions.is_empty() {
+                    ctx.arena.closed(exp)
+                } else {
+                    ctx.arena.use_pat(pidx * 2 + 1, exp)
+                }
+            } else {
+                ctx.arena.empty_id
+            }
+        }
+        .Seq(items) => {
+            let acc = ctx.arena.empty_id
+            for it in items {
+                let sub = expand_pat(mut ctx, by_name, it)?
+                acc = ctx.arena.seq(acc, sub)
+            }
+            acc
+        }
+        .Alt(items) => {
+            if items.is_empty() {
+                return ctx.arena.empty_id
+            }
+            let acc = expand_pat(mut ctx, by_name, items[0])?
+            for i in 1..items.len() {
+                let sub = expand_pat(mut ctx, by_name, items[i])?
+                acc = ctx.arena.alt(acc, sub)
+            }
+            acc
+        }
+        .Paren(inner) => expand_pat(mut ctx, by_name, inner.view())?
+        .Opt(inner) => {
+            let sub = expand_pat(mut ctx, by_name, inner.view())?
+            ctx.arena.opt(sub)
+        }
+        .Star(inner) => {
+            let sub = expand_pat(mut ctx, by_name, inner.view())?
+            ctx.arena.star(sub)
+        }
+        .Count { inner, min, max } => {
+            if max is .Some(0) {
+                ctx.arena.empty_id
+            } else {
+                let sub = expand_pat(mut ctx, by_name, inner.view())?
+                ctx.arena.count(sub, min, max)
+            }
+        }
+        .Cap { name, inner, .. } => {
+            let cid = by_name.lookup(name) ?? 0
+            let sub = expand_pat(mut ctx, by_name, inner.view())?
+            ctx.arena.capture(cid * 2, sub)
+        }
+    }
+}
+
+priv fn expand_pattern(mut ctx: RuleLoadCtx, caps: [u64], p: RulePat) -> u64 fails { Error } {
+    let by_name: Map<str, u64> = Map.new()
+    for cid in caps {
+        by_name.insert(ctx.captures[cid].cname.clone(), cid)
+    }
+    expand_pat(mut ctx, by_name, p)?
+}
+
+// ── Ranges & captures ──
+
+priv fn check_int_value(ctx: RuleLoadCtx, mut b: ProgBuilder, pos: SrcPos, vid: u64) {
+    if b.values[vid].from is .OfLiteral(lid) {
+        if literal_integer(ctx.literals.list[lid]).is_none() {
+            if b.later_err.is_none() {
+                b.later_err = .Some(("an integer beyond 64 bits", pos))
+            }
+        }
+    }
+}
+
+priv fn work_out_ranges(mut ctx: RuleLoadCtx, caps: [u64]) fails { Error } {
+    let empty_vars: Vec<u64> = []
+    for cid in caps {
+        let cpos = ctx.captures[cid].cpos
+        let range_opt = ctx.captures[cid].integer.clone()
+        if range_opt is .Some((fa, fb)) {
+            ctx.cost.pay(cpos.line, cpos.col, fa.size, 0)?
+            let ba = ProgBuilder.new()
+            let va = compile_flat(mut ba, ctx.literals, mut ctx.cost, ctx.fns.view_of(), fa, empty_vars.view_of())?
+            check_int_value(ctx, mut ba, cpos, va)
+            ctx.absorb_builder_later(ba)
+            let lo = ba.values[va].known ?? 0
+
+            ctx.cost.pay(cpos.line, cpos.col, fb.size, 0)?
+            let bb = ProgBuilder.new()
+            let vb = compile_flat(mut bb, ctx.literals, mut ctx.cost, ctx.fns.view_of(), fb, empty_vars.view_of())?
+            check_int_value(ctx, mut bb, cpos, vb)
+            ctx.absorb_builder_later(bb)
+            let hi = bb.values[vb].known ?? 0
+
+            if lo > hi {
+                ctx.note_later("an empty range", cpos)
+            }
+            ctx.captures[cid].lo = lo
+            ctx.captures[cid].hi = hi
+        }
+    }
+}
+
+priv fn capture_kind(c: LoadedCapture) -> ExprKind {
+    if c.integer.is_none() { .Text } else { .Integer }
+}
+
+priv fn build_checked_auto(arena: ExpArena, pos: SrcPos, move layout: AutoLayout) -> (Automaton, u64) fails { Error } {
+    let auto = build_automaton(arena, move layout)
+    match automaton_width(auto) {
+        .Some(w) => (move auto, w)
+        .None => fail rule_invalid(pos, "an ambiguous pattern: some text has two readings (rules.md §5.5)")
+    }
+}
+
+// ── Top-level definitions (§8.2) ──
+
+priv fn check_new_def(ctx: RuleLoadCtx, pos: SrcPos, name: str) fails { Error } {
+    if ctx.defs.lookup(name).is_some() {
+        fail rule_invalid(pos, "the name ${name} is defined twice")
+    }
+}
+
+priv fn load_chars_def(mut ctx: RuleLoadCtx, d: RuleCharsDef) fails { Error } {
+    check_new_def(ctx, d.pos, d.name)?
+    let all_ranges: Vec<(u32, u32)> = []
+    for it in d.items {
+        let cs = match it.node {
+            .Char(s) => {
+                match one_code_point(s) {
+                    .Some(cp) => Cset.single(cp)
+                    .None => fail rule_invalid(it.pos, "a character set's item is one character")
+                }
+            }
+            .Range { lo, hi } => range_cset(it.pos, lo, hi)?
+            .Name(n) => {
+                match ctx_set_of(ctx, n) {
+                    .Some(s) => move s
+                    .None => fail rule_invalid(it.pos, "${quote_name(n)} is no character set defined before")
+                }
+            }
+        }
+        ctx.cost.pay(d.pos.line, d.pos.col, cs.ranges.len(), 0)?
+        for r in cs.ranges {
+            all_ranges.push(r)
+        }
+    }
+    let idx = ctx.sets.len()
+    ctx.sets.push(Cset.of_ranges(move all_ranges))
+    ctx.defs.insert(d.name.clone(), .Set(idx))
+}
+
+priv fn load_fn_def(mut ctx: RuleLoadCtx, d: RuleFnDef) fails { Error } {
+    check_new_def(ctx, d.pos, d.name)?
+    let params: Map<str, u64> = Map.new()
+    for i in 0..d.params.len() {
+        let p = d.params[i]
+        if params.lookup(p.name).is_some() {
+            fail rule_invalid(p.pos, "the parameter ${p.name} twice")
+        }
+        params.insert(p.name.clone(), i)
+    }
+    let empty_vars: Map<str, ScopeVar> = Map.new()
+    let body = flatten_expr(mut ctx.literals, empty_vars, params, ctx.fn_by_name, mut ctx.fns, d.body)?
+    let idx = ctx.fns.len()
+    ctx.fns.push(RuleFn {
+        name: d.name.clone()
+        number: idx
+        arity: d.params.len()
+        body: move body
+        kinds: .None
+        called: false
+    })
+    ctx.fn_pos.push(d.pos)
+    ctx.fn_by_name.insert(d.name.clone(), idx)
+    ctx.defs.insert(d.name.clone(), .Fn(idx))
+}
+
+priv struct RuleScope {
+    by_name: Map<str, ScopeVar>
+    size: u64
+}
+
+priv fn RuleScope.new() -> RuleScope {
+    RuleScope { by_name: Map.new(), size: 0 }
+}
+
+priv fn RuleScope.add(mut sc: RuleScope, name: str, kind: ExprKind, capture: bool, absent: bool) {
+    sc.by_name.insert(name.clone(), ScopeVar { place: sc.size, kind, capture, absent })
+    sc.size += 1
+}
+
+priv fn RuleScope.add_captures(mut sc: RuleScope, ctx: RuleLoadCtx, caps: [u64]) {
+    for cid in caps {
+        let c = ctx.captures[cid]
+        sc.add(c.cname, capture_kind(c), true, c.may_be_absent)
+    }
+}
+
+priv fn load_condition(mut ctx: RuleLoadCtx, sc: RuleScope, c: RuleCond, e: RuleExpr) -> LoadedCondition fails { Error } {
+    let expr = check_expression(mut ctx, sc.by_name, .Condition, e)?
+    check_opt_plain_text(c.pos, c.otherwise)?
+    LoadedCondition { expr: move expr, otherwise: c.otherwise.clone(), pos: c.pos }
+}
+
+priv fn load_pattern_def(mut ctx: RuleLoadCtx, d: RulePatDef) fails { Error } {
+    check_new_def(ctx, d.pos, d.name)?
+    // 2. scope and kinds
+    let taken: Set<str> = Set.new()
+    let (sum0, captures, too_long) = sum_pattern(mut ctx, mut taken, d.body)?
+    let sc = RuleScope.new()
+    sc.add_captures(ctx, captures.view_of())
+    let conditions: Vec<LoadedCondition> = Vec.with_capacity(d.conds.len())
+    for c in d.conds {
+        match c.node {
+            .Is { .. } => fail rule_invalid(c.pos, "a named pattern's conditions are expressions: an is has no place there")
+            .Expr(e) => conditions.push(load_condition(mut ctx, sc, c, e)?)
+        }
+    }
+    // 3. size, as if the pattern were used alone
+    if too_long is .Some(p) {
+        fail rule_too_large(p, "an integer capture of more than ${RULE_MAX_DIGITS} digits")
+    }
+    for c in conditions {
+        check_opt_text_length(c.pos, c.otherwise)?
+    }
+    ctx.cost.pay(d.pos.line, d.pos.col, sum0.nodes, pat_sum_pairs(sum0))?
+    let before = ctx.cost.entries
+    ctx.cost.pay(d.pos.line, d.pos.col, sum0.entries, 0)?
+    work_out_ranges(mut ctx, captures.view_of())?
+    let b = ProgBuilder.new()
+    let cap_vals: Vec<u64> = Vec.with_capacity(captures.len())
+    for cid in captures {
+        let c = ctx.captures[cid]
+        cap_vals.push(b.add_captured(0, c.lo, c.hi, capture_kind(c)))
+    }
+    for c in conditions {
+        ctx.cost.pay(c.pos.line, c.pos.col, c.expr.size, 0)?
+        let _ = compile_flat(mut b, ctx.literals, mut ctx.cost, ctx.fns.view_of(), c.expr, cap_vals.view_of())?
+    }
+    ctx.absorb_builder_later(b)
+    let entries = ctx.cost.entries - before
+    // 4. intervals
+    ctx.check_later()?
+    // 5. ambiguity
+    let expansion = expand_pattern(mut ctx, captures.view_of(), d.body)?
+    let layout = lay_out_expansion(ctx.arena, expansion)
+    let (_, width) = build_checked_auto(ctx.arena, d.body.pos, move layout)?
+    ctx.uses.push((d.name.clone(), PatUse { counted: sum0.clone(), width }))
+    let sum = sum0
+    sum.entries = entries
+    sum.bound = bound_of_pat(d.body, sum0, collect_length_bounds(d.conds.view_of()))
+    sum.tagged = sum0.tagged || !conditions.is_empty()
+    sum.operations = sat_add(sum0.operations, if conditions.is_empty() { 0 } else { 1 })
+    let pidx = ctx.patterns.len()
+    ctx.patterns.push(NamedPat {
+        name: d.name.clone()
+        sum
+        captures: move captures
+        conditions: move conditions
+        expansion
+    })
+    ctx.defs.insert(d.name.clone(), .Pattern(pidx))
+}
+
+// ── Types with rules ──
+
+@derive(Copy, Eq)
+pub struct BoundNest {
+    pub inside: u64
+    pub at: u64
+    pub of_def: u64
+}
+
+pub struct BoundArg {
+    pub bname: str
+    pub inside: u64
+    pub at: u64
+    pub kind: ExprKind
+    pub lo: i64
+    pub hi: i64
+    pub steps: u64
+}
+
+priv enum ClausePart {
+    IsPart {
+        subject: u64
+        pat: RulePat
+        sum: PatSum
+        captures: Vec<u64>
+        otherwise: Option<str>
+        pos: SrcPos
+        too_long: Option<SrcPos>
+    }
+    ExprPart(LoadedCondition)
+}
+
+pub struct ClauseCost {
+    pub tag: Option<str>
+    pub cpos: SrcPos
+    pub operations: u64
+    pub names: Vec<BoundArg>
+    pub nests: Vec<BoundNest>
+    pub clause_uses: Vec<PatUse>
+}
+
+pub struct TypeRuleCost {
+    pub of_def: u64
+    pub clauses: Vec<ClauseCost>
+}
+
+priv fn int_kind_interval(name: str) -> Option<(i64, i64)> {
+    if name == "Int8" {
+        .Some((-128, 127))
+    } else if name == "Int16" {
+        .Some((-32768, 32767))
+    } else if name == "Int32" {
+        .Some((-2147483648, 2147483647))
+    } else if name == "Int64" {
+        .Some((-9223372036854775807 - 1, 9223372036854775807))
+    } else if name == "UInt8" {
+        .Some((0, 255))
+    } else if name == "UInt16" {
+        .Some((0, 65535))
+    } else if name == "UInt32" {
+        .Some((0, 4294967295))
+    } else {
+        .None
+    }
+}
+
+priv fn argument_kind(schema: CompiledSchema, tid: u64) -> Option<(ExprKind, i64, i64)> {
+    match schema.types[tid].shape {
+        .Builtin(.String) => .Some((.Text, 0, 0))
+        .Builtin(.Bytes) => .Some((.Bytes, 0, 0))
+        .Builtin(.Int(k)) => {
+            match int_kind_interval(k.name) {
+                .Some((lo, hi)) => .Some((.Integer, lo, hi))
+                .None => {
+                    let ck: ComparedKind = if k.name == "UInt64" { .Uint64 } else { .AnyInt }
+                    .Some((.OnlyCompared(ck), 0, 0))
+                }
+            }
+        }
+        .Builtin(.Decimal) => .Some((.OnlyCompared(.Decimal), 0, 0))
+        .Builtin(.Float32) => .Some((.OnlyCompared(.Float32), 0, 0))
+        .Builtin(.Float64) => .Some((.OnlyCompared(.Float64), 0, 0))
+        .Array(_) | .Map(_) => .Some((.Collection, 0, 0))
+        _ => .None
+    }
+}
+
+priv fn case_arguments(c: CompiledCase) -> Vec<u64> {
+    match c.payload {
+        .Nothing => []
+        .Fields(t) => [t]
+        .Args(l) => l.clone()
+    }
+}
+
+priv fn one_case_of_ty(schema: CompiledSchema, tid: u64) -> Option<(u64, CompiledCase)> {
+    if schema.types[tid].shape is .Named(iid) {
+        let inst = schema.insts[iid]
+        let def_idx = inst.def_idx
+        if schema.defs[def_idx].one_place {
+            if schema.types[inst.body].shape is .Variant(v) {
+                if v.cases.len() == 1 {
+                    return .Some((def_idx, v.cases[0].clone()))
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn fit_binder_rec(
+    schema: CompiledSchema,
+    b: RuleBinder,
+    c: CompiledCase,
+    inside: u64,
+    mut names: Vec<BoundArg>,
+    mut nests: Vec<BoundNest>,
+    mut taken: Set<str>,
+) fails { Error } {
+    let args = case_arguments(c)
+    let subs: Vec<RuleSub> = match b.subs {
+        .Some(l) => l.clone()
+        .None => []
+    }
+    if subs.len() != args.len() {
+        fail rule_invalid(b.pos, "the case ${quote_name(b.tag)} has ${args.len()} arguments")
+    }
+    for at in 0..subs.len() {
+        let t = args[at]
+        match subs[at] {
+            .Skip(_) => ()
+            .Name { name, pos } => {
+                if taken.contains(name) {
+                    fail rule_invalid(pos, "the name ${name} is bound twice")
+                }
+                taken.insert(name.clone())
+                match argument_kind(schema, t) {
+                    .Some((kind, lo, hi)) => {
+                        names.push(BoundArg { bname: name.clone(), inside, at, kind, lo, hi, steps: 0 })
+                    }
+                    .None => fail rule_invalid(pos, "the argument bound to ${name} is of a type a rule can't read: skip it with _")
+                }
+            }
+            .Bind(inner) => {
+                match one_case_of_ty(schema, t) {
+                    .Some((def_idx, cc)) if cc.tag == inner.tag => {
+                        nests.push(BoundNest { inside, at, of_def: def_idx })
+                        let nest_num = nests.len()
+                        fit_binder_rec(schema, inner, cc, nest_num, mut names, mut nests, mut taken)?
+                    }
+                    _ => fail rule_invalid(inner.pos, "the argument isn't a type with the one case ${quote_name(inner.tag)}")
+                }
+            }
+        }
+    }
+}
+
+priv struct LoadingClause {
+    clause: RuleClause
+    tag_of_case: Option<str>
+    position: SrcPos
+    bound_names: Vec<BoundArg>
+    nested: Vec<BoundNest>
+    taken: Set<str>
+    scope: RuleScope
+    parts: Vec<ClausePart>
+}
+
+priv fn place_clause(
+    schema: CompiledSchema,
+    own: Map<str, CompiledCase>,
+    clause: RuleClause,
+) -> LoadingClause fails { Error } {
+    match clause {
+        .Tag { pos, .. } => {
+            LoadingClause {
+                clause: clause.clone()
+                tag_of_case: .None
+                position: pos
+                bound_names: [BoundArg { bname: "", inside: 0, at: 0, kind: .Text, lo: 0, hi: 0, steps: 0 }]
+                nested: []
+                taken: Set.new()
+                scope: RuleScope.new()
+                parts: []
+            }
+        }
+        .Case { binder, pos, .. } => {
+            let c = match own.lookup(binder.tag) {
+                .Some(cc) => cc
+                .None => fail rule_invalid(binder.pos, "the type has no case ${quote_name(binder.tag)} of its own")
+            }
+            let names: Vec<BoundArg> = []
+            let nests: Vec<BoundNest> = []
+            let taken: Set<str> = Set.new()
+            fit_binder_rec(schema, binder, c, 0, mut names, mut nests, mut taken)?
+            LoadingClause {
+                clause: clause.clone()
+                tag_of_case: .Some(binder.tag.clone())
+                position: pos
+                bound_names: move names
+                nested: move nests
+                taken: move taken
+                scope: RuleScope.new()
+                parts: []
+            }
+        }
+    }
+}
+
+priv fn scope_clause(mut ctx: RuleLoadCtx, mut x: LoadingClause) fails { Error } {
+    match x.clause {
+        .Tag { pat, otherwise, pos } => {
+            x.scope.size = 1
+            let (sum, captures, too_long) = sum_pattern(mut ctx, mut x.taken, pat)?
+            check_opt_plain_text(pos, otherwise)?
+            x.scope.add_captures(ctx, captures.view_of())
+            x.parts.push(.IsPart { subject: 0, pat: pat.clone(), sum, captures: move captures, otherwise: otherwise.clone(), pos, too_long })
+        }
+        .Case { conds, .. } => {
+            for n in x.bound_names {
+                x.scope.add(n.bname, n.kind, false, false)
+            }
+            for c in conds {
+                match c.node {
+                    .Expr(e) => {
+                        let lc = load_condition(mut ctx, x.scope, c, e)?
+                        x.parts.push(.ExprPart(move lc))
+                    }
+                    .Is { name: subject, pat } => {
+                        match x.scope.by_name.lookup(subject) {
+                            .Some(sv) if sv.kind == .Text && !sv.capture => {
+                                let (sum, captures, too_long) = sum_pattern(mut ctx, mut x.taken, pat)?
+                                check_opt_plain_text(c.pos, c.otherwise)?
+                                x.scope.add_captures(ctx, captures.view_of())
+                                x.parts.push(.IsPart {
+                                    subject: sv.place
+                                    pat: pat.clone()
+                                    sum
+                                    captures: move captures
+                                    otherwise: c.otherwise.clone()
+                                    pos: c.pos
+                                    too_long
+                                })
+                            }
+                            _ => fail rule_invalid(c.pos, "is stands on a binder name of a String, not ${quote_name(subject)}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── Sizing & compiling a clause ──
+
+priv struct CompiledCond {
+    from: u64
+    upto: u64
+    result: u64
+    message: Option<str>
+}
+
+priv enum CompiledPart {
+    CompiledIs {
+        layout: AutoLayout
+        captures: Vec<Option<u64>>
+        conditions: Vec<Vec<CompiledCond>>
+    }
+    CompiledExpr(CompiledCond)
+}
+
+priv struct SizedClause {
+    builder: ProgBuilder
+    variables: Vec<u64>
+    parts: Vec<CompiledPart>
+    operations: u64
+}
+
+priv fn compile_one_cond(
+    mut ctx: RuleLoadCtx,
+    mut b: ProgBuilder,
+    c: LoadedCondition,
+    var_ids: [u64],
+) -> CompiledCond fails { Error } {
+    let from = b.values.len()
+    let result = compile_flat(mut b, ctx.literals, mut ctx.cost, ctx.fns.view_of(), c.expr, var_ids)?
+    CompiledCond { from, upto: b.values.len(), result, message: c.otherwise.clone() }
+}
+
+priv fn size_clause(mut ctx: RuleLoadCtx, x: LoadingClause) -> SizedClause fails { Error } {
+    let limit = if x.tag_of_case.is_none() { RULE_MAX_TAG_OPERATIONS } else { RULE_MAX_CASE_OPERATIONS }
+    let b = ProgBuilder.new()
+    let vlen = if x.scope.size > 0 { x.scope.size } else { 1 }
+    let variables: Vec<u64> = Vec.filled<u64>(vlen, 0)
+    for i in 0..x.bound_names.len() {
+        let n = x.bound_names[i]
+        variables[i] = b.add_argument(i.to_i64(), n.lo, n.hi, n.kind)
+    }
+    let operations: u64 = x.nested.len()
+    let next_var: u64 = x.bound_names.len()
+    let parts: Vec<CompiledPart> = Vec.with_capacity(x.parts.len())
+
+    for p in x.parts {
+        match p {
+            .ExprPart(c) => {
+                check_opt_text_length(c.pos, c.otherwise)?
+                ctx.cost.pay(c.pos.line, c.pos.col, c.expr.size, 0)?
+                operations = sat_add(operations, c.expr.floats.len())
+                for sv in c.expr.floats {
+                    b.values[variables[sv.place]].used = true
+                }
+                let cc = compile_one_cond(mut ctx, mut b, c, variables.view_of())?
+                parts.push(.CompiledExpr(move cc))
+            }
+            .IsPart { subject, pat, sum, captures, otherwise, pos, too_long } => {
+                if too_long is .Some(tp) {
+                    fail rule_too_large(tp, "an integer capture of more than ${RULE_MAX_DIGITS} digits")
+                }
+                check_opt_text_length(pos, otherwise)?
+                operations = sat_add(operations, sat_add(1, sum.operations))
+                if operations > limit {
+                    fail rule_too_large(x.position, "a clause of more than ${limit} operations for one value")
+                }
+                let own_node: u64 = if x.tag_of_case.is_none() { 0 } else { 1 }
+                ctx.cost.pay(pat.pos.line, pat.pos.col, sat_add(sat_add(sum.nodes, sum.entries), own_node), pat_sum_pairs(sum))?
+                work_out_ranges(mut ctx, captures.view_of())?
+                b.values[variables[subject]].used = true
+                let exp_id = expand_pattern(mut ctx, captures.view_of(), pat)?
+                let layout = lay_out_expansion(ctx.arena, exp_id)
+                let of_use: Map<str, u64> = Map.new()
+                let tag_caps: Vec<Option<u64>> = Vec.with_capacity(layout.tag_of.len())
+                for ts in layout.tag_of {
+                    if (ts.tag_data & 1) == 0 {
+                        let cid = ts.tag_data >> 1
+                        let c = ctx.captures[cid]
+                        let vid = b.add_captured(subject.to_i64(), c.lo, c.hi, capture_kind(c))
+                        if ts.owner is .Some(ow) {
+                            of_use.insert("${ow}:${c.place}", vid)
+                        }
+                        tag_caps.push(.Some(vid))
+                    } else {
+                        tag_caps.push(.None)
+                    }
+                }
+                for cid in captures {
+                    let place = ctx.captures[cid].place
+                    if of_use.lookup("-1:${place}") is .Some(vid) {
+                        variables[next_var + place] = vid
+                    }
+                }
+                next_var += captures.len()
+                let saved_calls = b.calls.clone()
+                b.paid = true
+                let tag_conds: Vec<Vec<CompiledCond>> = Vec.with_capacity(layout.tag_of.len())
+                for use_idx in 0..layout.tag_of.len() {
+                    let ts = layout.tag_of[use_idx]
+                    if (ts.tag_data & 1) == 1 {
+                        let pidx = ts.tag_data >> 1
+                        b.calls = Map.new()
+                        let p_cap_count = ctx.patterns[pidx].captures.len()
+                        let p_vars: Vec<u64> = Vec.filled<u64>(p_cap_count, 0)
+                        for ci in 0..p_cap_count {
+                            p_vars[ci] = of_use.lookup("${use_idx}:${ci}") ?? 0
+                        }
+                        let cond_list: Vec<CompiledCond> = []
+                        let p_conds = ctx.patterns[pidx].conditions.clone()
+                        for pc in p_conds {
+                            cond_list.push(compile_one_cond(mut ctx, mut b, pc, p_vars.view_of())?)
+                        }
+                        tag_conds.push(move cond_list)
+                    } else {
+                        tag_conds.push([])
+                    }
+                }
+                b.calls = move saved_calls
+                b.paid = false
+                parts.push(.CompiledIs { layout: move layout, captures: move tag_caps, conditions: move tag_conds })
+            }
+        }
+    }
+
+    ctx.absorb_builder_later(b)
+
+    let results: Vec<u64> = []
+    for p in parts {
+        match p {
+            .CompiledExpr(c) => results.push(c.result)
+            .CompiledIs { conditions, .. } => {
+                for cl in conditions {
+                    for c in cl {
+                        results.push(c.result)
+                    }
+                }
+            }
+        }
+    }
+    mark_needed_values(mut b, results.view_of())
+    let total_ops = sat_add(operations, count_program_operations(b))
+    if total_ops > limit {
+        fail rule_too_large(x.position, "a clause of more than ${limit} operations for one value")
+    }
+    SizedClause { builder: move b, variables: move variables, parts: move parts, operations: total_ops }
+}
+
+// ── Lowering a sized clause into EvalClause ──
+
+priv struct SlotPool {
+    ints: u64
+    texts: u64
+    decimals: u64
+    floats: u64
+    const_ints: Vec<i64>
+    const_texts: Vec<EvalText>
+    const_decimals: Vec<RuleDecimal>
+    const_floats: Vec<f64>
+}
+
+priv fn SlotPool.new() -> SlotPool {
+    SlotPool {
+        ints: 1
+        texts: 0
+        decimals: 0
+        floats: 0
+        const_ints: []
+        const_texts: []
+        const_decimals: []
+        const_floats: []
+    }
+}
+
+priv fn domain_of_kind(k: ExprKind) -> EvalDomain {
+    match k {
+        .Text => .Texts
+        .OnlyCompared(.Float32) | .OnlyCompared(.Float64) => .Floats
+        .OnlyCompared(_) => .Decimals
+        _ => .Ints
+    }
+}
+
+priv fn SlotPool.new_slot(mut pool: SlotPool, d: EvalDomain) -> i64 {
+    match d {
+        .Ints => {
+            let s = pool.ints
+            pool.ints += 1
+            s.to_i64()
+        }
+        .Texts => {
+            let s = pool.texts
+            pool.texts += 1
+            s.to_i64()
+        }
+        .Decimals => {
+            let s = pool.decimals
+            pool.decimals += 1
+            s.to_i64()
+        }
+        .Floats => {
+            let s = pool.floats
+            pool.floats += 1
+            s.to_i64()
+        }
+    }
+}
+
+priv fn float_of_decimal(d: RuleDecimal) -> f64 {
+    let sign = if d.neg { "-" } else { "" }
+    let digs = if d.digits.is_empty() { "0" } else { d.digits }
+    let s = "${sign}0.${digs}e${d.point}"
+    let parsed: Option<f64> = try std.num.parse_f64(s)
+    (parsed ?? 0.0) + 0.0
+}
+
+priv fn SlotPool.keep_int(mut pool: SlotPool, v: i64) -> i64 {
+    pool.const_ints.push(v)
+    -(pool.const_ints.len().to_i64())
+}
+
+priv fn SlotPool.keep_text(mut pool: SlotPool, move t: EvalText) -> i64 {
+    pool.const_texts.push(move t)
+    -(pool.const_texts.len().to_i64())
+}
+
+priv fn SlotPool.keep_decimal(mut pool: SlotPool, move d: RuleDecimal) -> i64 {
+    pool.const_decimals.push(move d)
+    -(pool.const_decimals.len().to_i64())
+}
+
+priv fn SlotPool.keep_float(mut pool: SlotPool, f: f64) -> i64 {
+    pool.const_floats.push(f)
+    -(pool.const_floats.len().to_i64())
+}
+
+priv fn pool_operand(mut pool: SlotPool, lits: LiteralTable, d: EvalDomain, v: ProgValue) -> i64 {
+    if d == .Ints {
+        if v.known is .Some(n) {
+            return pool.keep_int(n)
+        }
+    }
+    if v.from is .OfLiteral(lid) {
+        let lit = lits.list[lid]
+        match (d, lit.content) {
+            (.Texts, .Text { s, chars }) => pool.keep_text(EvalText { s: s.clone(), chars: chars.to_i64(), literal: lid.to_i64() })
+            (.Decimals, .Number { dec, .. }) => pool.keep_decimal(dec.clone())
+            (.Floats, .Number { dec, .. }) => pool.keep_float(float_of_decimal(dec))
+            _ => v.slot
+        }
+    } else {
+        v.slot
+    }
+}
+
+priv fn build_eval_set(lits: LiteralTable, d: EvalDomain, s: FlatSet) -> EvalSet {
+    let out = eval_set_empty()
+    match d {
+        .Ints => {
+            let ints: Vec<i64> = []
+            for elem in s.elements {
+                let (lid, _) = elem
+                if lits.list[lid].content is .Number { whole: .Some(w), .. } {
+                    ints.push(w)
+                }
+            }
+            ints.sort()
+            let uniq: Vec<i64> = []
+            for x in ints {
+                if uniq.is_empty() || uniq[uniq.len() - 1] != x {
+                    uniq.push(x)
+                }
+            }
+            out.ints = move uniq
+        }
+        .Decimals => {
+            let decs: Vec<RuleDecimal> = []
+            for elem in s.elements {
+                let (lid, _) = elem
+                if lits.list[lid].content is .Number { dec, .. } {
+                    decs.push(dec.clone())
+                }
+            }
+            decs.sort_by { a, b => compare_rule_decimal(a, b) }
+            let uniq: Vec<RuleDecimal> = []
+            for x in decs {
+                if uniq.is_empty() || compare_rule_decimal(uniq[uniq.len() - 1], x) != Ordering.Equal {
+                    uniq.push(x.clone())
+                }
+            }
+            out.decimals = move uniq
+        }
+        .Floats => {
+            let fs: Vec<f64> = []
+            for elem in s.elements {
+                let (lid, _) = elem
+                if lits.list[lid].content is .Number { dec, .. } {
+                    fs.push(float_of_decimal(dec))
+                }
+            }
+            fs.sort_by { a, b =>
+                if a < b { Ordering.Less } else if a > b { Ordering.Greater } else { Ordering.Equal }
+            }
+            let uniq: Vec<f64> = []
+            for x in fs {
+                if uniq.is_empty() || uniq[uniq.len() - 1] != x {
+                    uniq.push(x)
+                }
+            }
+            out.floats = move uniq
+        }
+        .Texts => {
+            let l_ids: Vec<u64> = []
+            for elem in s.elements {
+                let (lid, _) = elem
+                l_ids.push(lid)
+                if lits.list[lid].content is .Text { s: ts, .. } {
+                    out.texts.insert(ts.clone())
+                }
+            }
+            l_ids.sort()
+            let uniq: Vec<u64> = []
+            for x in l_ids {
+                if uniq.is_empty() || uniq[uniq.len() - 1] != x {
+                    uniq.push(x)
+                }
+            }
+            out.literals = move uniq
+        }
+    }
+    move out
+}
+
+priv fn instr_operands(op: EvalOp, a: u64, b: u64, c: u64) -> Vec<u64> {
+    match op {
+        .Neg | .Not | .Len | .In | .Has => [a]
+        .If | .Range => [a, b, c]
+        _ => [a, b]
+    }
+}
+
+priv fn lower_instruction(mut pool: SlotPool, lits: LiteralTable, values: [ProgValue], v: ProgValue) -> Option<EvalInstr> {
+    if !v.used || v.known.is_some() {
+        return .None
+    }
+    let .Operation { op, a, b, c, set } = v.from else {
+        return .None
+    }
+    let ops = instr_operands(op, a, b, c)
+    let domain: EvalDomain = if op == .If {
+        .Ints
+    } else {
+        let found_oc: Option<ExprKind> = for oid in ops {
+            if values[oid].vkind is .OnlyCompared(_) {
+                break .Some(values[oid].vkind)
+            }
+        } else {
+            .None
+        }
+        match found_oc {
+            .Some(k) => domain_of_kind(k)
+            .None => {
+                let all_text = for oid in ops {
+                    if values[oid].vkind != .Text {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                if all_text { .Texts } else { .Ints }
+            }
+        }
+    }
+    let va = values[a]
+    let vb = values[b]
+    let vc = values[c]
+    let (a_op, b_op, c_op) = match op {
+        .Has => (va.present, 0i64, 0i64)
+        .Default => (pool_operand(mut pool, lits, domain, va), pool_operand(mut pool, lits, domain, vb), va.present)
+        .Neg | .Not | .Len | .In => (pool_operand(mut pool, lits, domain, va), 0i64, 0i64)
+        .If | .Range => (
+            pool_operand(mut pool, lits, domain, va),
+            pool_operand(mut pool, lits, domain, vb),
+            pool_operand(mut pool, lits, domain, vc),
+        )
+        _ => (pool_operand(mut pool, lits, domain, va), pool_operand(mut pool, lits, domain, vb), 0i64)
+    }
+    let eset = match set {
+        .Some(fs) => build_eval_set(lits, domain, fs)
+        .None => eval_set_empty()
+    }
+    .Some(EvalInstr {
+        op
+        dom: domain
+        a: a_op
+        b: b_op
+        c: c_op
+        dst: v.slot.to_u64()
+        set: move eset
+    })
+}
+
+priv fn kind_read(k: ExprKind) -> EvalArgKind {
+    match k {
+        .Text => .Text
+        .Bytes => .ByteString
+        .Collection => .Collection
+        .OnlyCompared(.Float32) | .OnlyCompared(.Float64) => .Float
+        .OnlyCompared(_) => .Number
+        _ => .Int64
+    }
+}
+
+priv fn compile_clause(
+    ctx: RuleLoadCtx,
+    x: LoadingClause,
+    move sized: SizedClause,
+    move autos: Vec<Automaton>,
+) -> EvalClause {
+    let pool = SlotPool.new()
+    let b = sized.builder
+    for i in 0..b.values.len() {
+        if b.values[i].asked && b.values[i].from is .Captured {
+            b.values[i].present = pool.new_slot(.Ints)
+        }
+        if !(b.values[i].from is .OfLiteral(_)) {
+            if b.values[i].used && b.values[i].known.is_none() {
+                let d = domain_of_kind(b.values[i].vkind)
+                b.values[i].slot = pool.new_slot(d)
+            }
+        }
+    }
+
+    // Build nested binder read plans bottom-up
+    let nest_count = x.nested.len()
+    let inside_reads: Vec<Vec<(u64, EvalRead)>> = []
+    for _ in 0..nest_count + 1 {
+        inside_reads.push([])
+    }
+    for i in 0..x.bound_names.len() {
+        let n = x.bound_names[i]
+        let v = b.values[sized.variables[i]]
+        if v.used {
+            inside_reads[n.inside].push((n.at, .Value { kind: kind_read(n.kind), slot: v.slot.to_u64(), steps: n.steps }))
+        }
+    }
+    let idx = nest_count
+    while idx > 0 {
+        idx -= 1
+        let n = x.nested[idx]
+        if !inside_reads[idx + 1].is_empty() {
+            let child_list = inside_reads[idx + 1].clone()
+            child_list.sort_by { a, b =>
+                let (aa, _) = a
+                let (bb, _) = b
+                if aa < bb { Ordering.Less } else if aa > bb { Ordering.Greater } else { Ordering.Equal }
+            }
+            let binds: Vec<EvalBind> = []
+            let before: u64 = 0
+            for item in child_list {
+                let (at, rd) = item
+                binds.push(EvalBind { skip: at - before, read: move rd })
+                before = at
+            }
+            inside_reads[n.inside].push((n.at, .Nested(move binds)))
+        }
+    }
+    let top_list = inside_reads[0].clone()
+    top_list.sort_by { a, b =>
+        let (aa, _) = a
+        let (bb, _) = b
+        if aa < bb { Ordering.Less } else if aa > bb { Ordering.Greater } else { Ordering.Equal }
+    }
+    let top_binds: Vec<EvalBind> = []
+    let before0: u64 = 0
+    for item in top_list {
+        let (at, rd) = item
+        top_binds.push(EvalBind { skip: at - before0, read: move rd })
+        before0 = at
+    }
+
+    let code: Vec<EvalInstr> = []
+    let bounds: Map<str, u64> = match x.clause {
+        .Case { conds, .. } => collect_length_bounds(conds.view_of())
+        .Tag { .. } => Map.new()
+    }
+
+    let steps: Vec<EvalStep> = []
+    let auto_idx: u64 = 0
+    for pi in 0..x.parts.len() {
+        match (x.parts[pi], sized.parts[pi]) {
+            (.ExprPart(lc), .CompiledExpr(cc)) => {
+                let nans: Vec<u64> = []
+                for sv in lc.expr.floats {
+                    nans.push(b.values[sized.variables[sv.place]].slot.to_u64())
+                }
+                let from = code.len()
+                for vi in cc.from..cc.upto {
+                    if lower_instruction(mut pool, ctx.literals, b.values.view_of(), b.values[vi]) is .Some(ins) {
+                        code.push(move ins)
+                    }
+                }
+                let upto = code.len()
+                let res = pool_operand(mut pool, ctx.literals, .Ints, b.values[cc.result])
+                steps.push(.Condition(EvalCondition { from, upto, result: res, nans: move nans, otherwise: cc.message.clone() }))
+            }
+            (.IsPart { subject, pat, sum, otherwise, .. }, .CompiledIs { layout, captures, conditions }) => {
+                let wanted = TagEvents.none()
+                let texts: Vec<EvalTaken> = []
+                let after: Vec<EvalAfter> = []
+                for tag in 0..layout.tag_of.len() {
+                    let ts = layout.tag_of[tag]
+                    let own = TagSet.one(tag)
+                    if (ts.tag_data & 1) == 0 {
+                        let cid = ts.tag_data >> 1
+                        let cap = ctx.captures[cid]
+                        if captures[tag] is .Some(vid) {
+                            let v = b.values[vid]
+                            if cap.integer.is_some() {
+                                wanted = TagEvents.both(wanted, TagEvents { opened: own, closed: own })
+                                after.push(.InRange { tag, lo: cap.lo, hi: cap.hi, slot: v.slot, present: v.present })
+                            } else if v.used || v.asked {
+                                let opened = if v.used { own } else { TagSet.none() }
+                                wanted = TagEvents.both(wanted, TagEvents { opened, closed: own })
+                                texts.push(EvalTaken { tag, slot: v.slot, present: v.present })
+                            }
+                        }
+                    } else {
+                        wanted = TagEvents.both(wanted, TagEvents { opened: TagSet.none(), closed: own })
+                        let conds: Vec<EvalCondition> = []
+                        for cc in conditions[tag] {
+                            let from = code.len()
+                            for vi in cc.from..cc.upto {
+                                if lower_instruction(mut pool, ctx.literals, b.values.view_of(), b.values[vi]) is .Some(ins) {
+                                    code.push(move ins)
+                                }
+                            }
+                            let upto = code.len()
+                            let res = pool_operand(mut pool, ctx.literals, .Ints, b.values[cc.result])
+                            conds.push(EvalCondition { from, upto, result: res, nans: [], otherwise: cc.message.clone() })
+                        }
+                        after.push(.Holds { tag, conditions: move conds })
+                    }
+                }
+                let auto = autos[auto_idx].clone()
+                auto_idx += 1
+                let matcher = make_matcher(ctx.arena, move auto, wanted)
+                let bound: Option<u64> = if x.tag_of_case.is_none() {
+                    .None
+                } else {
+                    bound_of_pat(pat, sum, bounds)
+                }
+                let text_slot = b.values[sized.variables[subject]].slot.to_u64()
+                steps.push(.Is(EvalIs {
+                    text: text_slot
+                    matcher: move matcher
+                    bound
+                    texts: move texts
+                    after: move after
+                    message: otherwise.clone()
+                }))
+            }
+            _ => ()
+        }
+    }
+
+    let tag_steps: u64 = match x.clause {
+        .Tag { .. } => if x.bound_names.is_empty() { 0 } else { x.bound_names[0].steps }
+        .Case { .. } => 0
+    }
+
+    EvalClause {
+        binds: move top_binds
+        steps: move steps
+        code: move code
+        ints: pool.ints
+        texts: pool.texts
+        decimals: pool.decimals
+        floats: pool.floats
+        const_ints: move pool.const_ints
+        const_texts: move pool.const_texts
+        const_decimals: move pool.const_decimals
+        const_floats: move pool.const_floats
+        operations: sized.operations
+        tag_steps
+    }
+}
+
+// ── A type's rule ──
+
+priv fn load_type_rule(
+    mut ctx: RuleLoadCtx,
+    schema: CompiledSchema,
+    a: SchemaDef,
+    def_idx: u64,
+    r: RuleDef,
+) -> (CompiledRule, TypeRuleCost) fails { Error } {
+    // 1. place
+    let direct = (a.body is .Variant(_)) && !a.paren
+    if !direct {
+        fail rule_invalid(r.by_pos, "a rule stands only on a variant written directly as the type")
+    }
+    if !a.params.is_empty() {
+        fail rule_invalid(r.by_pos, "a rule on a type with parameters")
+    }
+    if r.clauses.is_empty() {
+        fail rule_invalid(r.by_pos, "by without a clause")
+    }
+    let has_ok = for ex in r.examples { if ex.ok { break true } } else { false }
+    if !has_ok {
+        fail rule_invalid(r.by_pos, "a rule without an ok example")
+    }
+    let has_bad = for ex in r.examples { if !ex.ok { break true } } else { false }
+    if !has_bad {
+        fail rule_invalid(r.by_pos, "a rule without a bad example")
+    }
+
+    let own: Map<str, CompiledCase> = Map.new()
+    if a.body is .Variant(v_ast) {
+        if schema.defs[def_idx].own_inst is .Some(oiid) {
+            let body_tid = schema.insts[oiid].body
+            if schema.types[body_tid].shape is .Variant(cv) {
+                for alt in v_ast.alts {
+                    if alt is .Case(ca) {
+                        for cc in cv.cases {
+                            if cc.tag == ca.tag {
+                                own.insert(ca.tag.clone(), cc.clone())
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let seen: Set<str> = Set.new()
+    let clauses: Vec<LoadingClause> = Vec.with_capacity(r.clauses.len())
+    for c in r.clauses {
+        let (key, pos) = match c {
+            .Tag { pos: p, .. } => ("", p)
+            .Case { binder, .. } => (binder.tag.clone(), binder.pos)
+        }
+        if seen.contains(key) {
+            let msg = if key.is_empty() { "two tag clauses" } else { "two clauses for the case ${quote_name(key)}" }
+            fail rule_invalid(pos, msg)
+        }
+        seen.insert(move key)
+        clauses.push(place_clause(schema, own, c)?)
+    }
+
+    // 2. scope and kinds
+    check_opt_plain_text(r.by_pos, .Some(r.by.clone()))?
+    for i in 0..clauses.len() {
+        scope_clause(mut ctx, mut clauses[i])?
+    }
+
+    // 3. size
+    check_opt_text_length(r.by_pos, .Some(r.by.clone()))?
+    let sized_list: Vec<SizedClause> = Vec.with_capacity(clauses.len())
+    for c in clauses {
+        sized_list.push(size_clause(mut ctx, c)?)
+    }
+
+    // 4. intervals
+    ctx.check_later()?
+
+    // 5. patterns, then the steps for each character
+    let clause_autos: Vec<Vec<Automaton>> = Vec.with_capacity(clauses.len())
+    let clause_uses_all: Vec<Vec<PatUse>> = Vec.with_capacity(clauses.len())
+    for ci in 0..clauses.len() {
+        let autos: Vec<Automaton> = []
+        let uses: Vec<PatUse> = []
+        let step_adds: Vec<u64> = Vec.filled<u64>(clauses[ci].bound_names.len(), 0)
+        for pi in 0..clauses[ci].parts.len() {
+            if clauses[ci].parts[pi] is .IsPart { pat, sum, subject, .. } {
+                if sized_list[ci].parts[pi] is .CompiledIs { layout, .. } {
+                    let (auto, width) = build_checked_auto(ctx.arena, pat.pos, layout.clone())?
+                    if clauses[ci].tag_of_case.is_none() && !automaton_only_tags(auto) {
+                        fail rule_invalid(pat.pos, "a tag clause's pattern accepts more than tags, [A-Z][A-Za-z0-9_]*")
+                    }
+                    step_adds[subject] = sat_add(step_adds[subject], sat_mul(2, width))
+                    autos.push(move auto)
+                    uses.push(PatUse { counted: sum, width })
+                }
+            }
+        }
+        add_program_steps(sized_list[ci].builder, mut step_adds)
+        for bi in 0..clauses[ci].bound_names.len() {
+            clauses[ci].bound_names[bi].steps = step_adds[bi]
+            if step_adds[bi] > RULE_MAX_STEPS {
+                fail rule_too_large(clauses[ci].position, "a clause of ${step_adds[bi]} steps for each character of an argument, more than ${RULE_MAX_STEPS}")
+            }
+        }
+        clause_autos.push(move autos)
+        clause_uses_all.push(move uses)
+    }
+
+    // 6. examples (shape check with rules disabled)
+    let no_rules: Map<u64, CompiledRule> = Map.new()
+    let lim = Limits.default()
+    for ex in r.examples {
+        let dec: Option<Decoded> = try decode_value_with(schema, no_rules, def_idx, ex.value, lim, false)
+        if dec.is_none() {
+            fail rule_invalid(ex.pos, "an example that is not a value of the type's shape")
+        }
+    }
+
+    let tag_clause: Option<EvalClause> = .None
+    let cases: Map<str, EvalClause> = Map.new()
+    let cost_clauses: Vec<ClauseCost> = Vec.with_capacity(clauses.len())
+    for ci in 0..clauses.len() {
+        let ops = sized_list[ci].operations
+        cost_clauses.push(ClauseCost {
+            tag: clauses[ci].tag_of_case.clone()
+            cpos: clauses[ci].position
+            operations: ops
+            names: clauses[ci].bound_names.clone()
+            nests: clauses[ci].nested.clone()
+            clause_uses: clause_uses_all[ci].clone()
+        })
+        let ec = compile_clause(ctx, clauses[ci], sized_list[ci].clone(), clause_autos[ci].clone())
+        match clauses[ci].tag_of_case {
+            .None => tag_clause = .Some(move ec)
+            .Some(t) => cases.insert(t.clone(), move ec)
+        }
+    }
+
+    (
+        CompiledRule { tag_clause: move tag_clause, cases: move cases },
+        TypeRuleCost { of_def: def_idx, clauses: move cost_clauses },
+    )
+}
+
+// ── File-level loader ──
+
+pub struct FileRules {
+    pub types: Vec<TypeRuleCost>
+    pub patterns: Vec<(str, PatUse)>
+    pub compiled: Map<u64, CompiledRule>
+    pub by_name: Map<str, CompiledRule>
+}
+
+pub fn empty_file_rules() -> FileRules {
+    FileRules {
+        types: []
+        patterns: []
+        compiled: Map.new()
+        by_name: Map.new()
+    }
+}
+
+@derive(Copy)
+priv enum LoadItem {
+    Def { ast_idx: u64, def_idx: u64, seq: u64 }
+    Top { top_idx: u64, seq: u64 }
+}
+
+priv fn load_item_seq(it: LoadItem) -> u64 {
+    match it {
+        .Def { seq, .. } => seq
+        .Top { seq, .. } => seq
+    }
+}
+
+/// Load and compile all rules of a single schema file, charging `cost`.
+/// `type_pairs` maps each `(SchemaDef index, CompiledSchema def_idx)` in source order.
+/// When `again` and `undef` are non-empty (parallel to `file.defs`), checks
+/// duplicate definitions and undefined references in source order (rules.md Appendix A).
+pub fn load_file_rules_with_place(
+    schema: CompiledSchema,
+    file: SchemaFile,
+    type_pairs: [(u64, u64)],
+    again: [bool],
+    undef: [bool],
+    mut cost: LoadCost,
+) -> FileRules fails { Error } {
+    let check_place = !again.is_empty()
+    let any_rule = !file.tops.is_empty() || (for pair in type_pairs {
+        let (ai, _) = pair
+        if file.defs[ai].rule.is_some() {
+            break true
+        }
+    } else {
+        false
+    })
+    if !any_rule && !check_place {
+        return empty_file_rules()
+    }
+    if !any_rule && check_place {
+        for pair in type_pairs {
+            let (ai, _) = pair
+            let d = file.defs[ai]
+            if again[ai] {
+                fail rule_invalid(d.type_pos, "the type ${quote_name(d.name)} is defined twice")
+            }
+            if undef[ai] && d.rule.is_some() {
+                fail rule_invalid(d.type_pos, "${quote_name(d.name)} names a type that this file doesn't define")
+            }
+        }
+        return empty_file_rules()
+    }
+
+    let ctx = RuleLoadCtx.new(cost)
+    let items: Vec<LoadItem> = []
+    for pair in type_pairs {
+        let (ai, di) = pair
+        items.push(.Def { ast_idx: ai, def_idx: di, seq: file.defs[ai].seq })
+    }
+    for ti in 0..file.tops.len() {
+        let seq = match file.tops[ti] {
+            .Fn { seq: s, .. } => s
+            .Pattern { seq: s, .. } => s
+            .Chars { seq: s, .. } => s
+        }
+        items.push(.Top { top_idx: ti, seq })
+    }
+    items.sort_by { a, b =>
+        let sa = load_item_seq(a)
+        let sb = load_item_seq(b)
+        if sa < sb { Ordering.Less } else if sa > sb { Ordering.Greater } else { Ordering.Equal }
+    }
+
+    let type_costs: Vec<TypeRuleCost> = []
+    let compiled: Map<u64, CompiledRule> = Map.new()
+    let by_name: Map<str, CompiledRule> = Map.new()
+
+    for it in items {
+        match it {
+            .Def { ast_idx, def_idx, .. } => {
+                let d = file.defs[ast_idx]
+                if check_place {
+                    if again[ast_idx] {
+                        fail rule_invalid(d.type_pos, "the type ${quote_name(d.name)} is defined twice")
+                    }
+                    if undef[ast_idx] && d.rule.is_some() {
+                        fail rule_invalid(d.type_pos, "${quote_name(d.name)} names a type that this file doesn't define")
+                    }
+                }
+                if d.rule is .Some(r) {
+                    let (cr, tc) = load_type_rule(mut ctx, schema, d, def_idx, r)?
+                    compiled.insert(def_idx, cr.clone())
+                    by_name.insert(d.name.clone(), move cr)
+                    type_costs.push(move tc)
+                }
+            }
+            .Top { top_idx, .. } => {
+                match file.tops[top_idx] {
+                    .Chars { def, .. } => load_chars_def(mut ctx, def)?
+                    .Fn { def, .. } => load_fn_def(mut ctx, def)?
+                    .Pattern { def, .. } => load_pattern_def(mut ctx, def)?
+                }
+            }
+        }
+    }
+
+    for fi in 0..ctx.fns.len() {
+        if !ctx.fns[fi].called {
+            fail rule_invalid(ctx.fn_pos[fi], "the function ${ctx.fns[fi].name} is never called")
+        }
+    }
+
+    cost = ctx.cost
+    FileRules {
+        types: move type_costs
+        patterns: move ctx.uses
+        compiled: move compiled
+        by_name: move by_name
+    }
+}
+
+pub fn load_file_rules(
+    schema: CompiledSchema,
+    file: SchemaFile,
+    type_pairs: [(u64, u64)],
+    mut cost: LoadCost,
+) -> FileRules fails { Error } {
+    let empty: Vec<bool> = []
+    load_file_rules_with_place(schema, file, type_pairs, empty.view_of(), empty.view_of(), mut cost)?
+}
+
+// ── Multi-clause step summing (§7.5, "Every reader counts") ──
+
+@derive(Copy, Eq)
+priv enum AtPlace {
+    Binder(u64)
+    Name(u64)
+}
+
+priv fn clause_places(c: ClauseCost) -> Map<str, AtPlace> {
+    let m: Map<str, AtPlace> = Map.new()
+    for i in 0..c.nests.len() {
+        let n = c.nests[i]
+        m.insert("${n.inside}:${n.at}", .Binder(i + 1))
+    }
+    for n in c.names {
+        m.insert("${n.inside}:${n.at}", .Name(n.steps))
+    }
+    move m
+}
+
+/// Sum per-character steps across nested binders for all types with rules.
+/// Fails with `rule-too-large` at the first clause that exceeds `RULE_MAX_STEPS`.
+pub fn sum_rule_steps(schema: CompiledSchema, types: [TypeRuleCost]) -> Vec<Vec<Vec<u64>>> fails { Error } {
+    let clause_map: Map<str, Map<str, AtPlace>> = Map.new()
+    for t in types {
+        for c in t.clauses {
+            if c.tag is .Some(tag) {
+                clause_map.insert("${t.of_def}:${tag}", clause_places(c))
+            }
+        }
+    }
+
+    let out: Vec<Vec<Vec<u64>>> = Vec.with_capacity(types.len())
+    for t in types {
+        let t_out: Vec<Vec<u64>> = Vec.with_capacity(t.clauses.len())
+        for c in t.clauses {
+            let sums: Vec<u64> = Vec.with_capacity(c.names.len())
+            if c.nests.is_empty() {
+                for n in c.names {
+                    sums.push(n.steps)
+                }
+            } else {
+                let readers: Vec<Vec<(str, u64)>> = []
+                for _ in 0..c.nests.len() + 1 {
+                    readers.push([])
+                }
+                for i in 0..c.nests.len() {
+                    let n = c.nests[i]
+                    let list: Vec<(str, u64)> = []
+                    // Own clause on n.of_def
+                    if schema.defs[n.of_def].own_inst is .Some(oiid) {
+                        let body_tid = schema.insts[oiid].body
+                        if schema.types[body_tid].shape is .Variant(cv) && cv.cases.len() == 1 {
+                            let ck = "${n.of_def}:${cv.cases[0].tag}"
+                            if clause_map.lookup(ck).is_some() {
+                                list.push((move ck, 0))
+                            }
+                        }
+                    }
+                    // Further readers from parent
+                    for pair in readers[n.inside] {
+                        let (ck, inner) = pair
+                        if clause_map.lookup(ck) is .Some(pm) {
+                            if pm.lookup("${inner}:${n.at}") is .Some(.Binder(j)) {
+                                list.push((ck.clone(), j))
+                            }
+                        }
+                    }
+                    readers[i + 1] = move list
+                }
+                for n in c.names {
+                    if n.steps == 0 {
+                        sums.push(0)
+                    } else {
+                        let s = n.steps
+                        for pair in readers[n.inside] {
+                            let (ck, inner) = pair
+                            if clause_map.lookup(ck) is .Some(pm) {
+                                if pm.lookup("${inner}:${n.at}") is .Some(.Name(ns)) {
+                                    s = sat_add(s, ns)
+                                }
+                            }
+                        }
+                        sums.push(s)
+                    }
+                }
+            }
+            for s in sums {
+                if s > RULE_MAX_STEPS {
+                    fail rule_too_large(c.cpos, "with the rules of the types inside, ${s} steps for each character of an argument, more than ${RULE_MAX_STEPS}")
+                }
+            }
+            t_out.push(move sums)
+        }
+        out.push(move t_out)
+    }
+    move out
+}

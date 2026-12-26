@@ -1,0 +1,1056 @@
+namespace haus
+
+priv const RULE_MAX_DEPTH: u64 = 128
+
+priv fn rp_syntax(c: Cursor, msg: str) fails { Error } {
+    fail Error.at("schema-syntax", c.line, c.col, msg)
+}
+
+priv fn rp_pos(c: Cursor) -> SrcPos {
+    SrcPos { line: c.line, col: c.col }
+}
+
+priv fn rp_at(c: Cursor, data: [u8], ch: u8) -> bool {
+    !cursor_eof(c) && cursor_peek(c, data) == ch
+}
+
+priv fn rp_byte(c: Cursor, data: [u8], k: u64) -> i32 {
+    cursor_byte_at(c, data, c.pos + k)
+}
+
+priv fn rp_is_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn rp_is_lower(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || b == '_'
+}
+
+priv fn rp_at_word(c: Cursor, data: [u8], w: str) -> bool {
+    let n = w.len()
+    if c.pos + n > c.stop {
+        return false
+    }
+    for i in 0..n {
+        if data[c.pos + i] != w.byte(i) {
+            return false
+        }
+    }
+    c.pos + n >= c.stop || !is_word_byte(data[c.pos + n])
+}
+
+priv fn rule_peek_word(c: Cursor, data: [u8]) -> str {
+    let i = c.pos
+    while i < c.stop && is_word_byte(data[i]) {
+        i += 1
+    }
+    let out = std.bytes.Bytes.with_capacity(i - c.pos)
+    out.push_bytes(data[c.pos..i])
+    out.to_str() ?? ""
+}
+
+priv fn rp_expect(mut c: Cursor, data: [u8], ch: u8, what: str) fails { Error } {
+    if rp_at(c, data, ch) {
+        cursor_adv1(mut c)
+    } else {
+        rp_syntax(c, "expected ${what}, found ${describe_at(c, data)}")?
+    }
+}
+
+priv fn rp_expect_word(mut c: Cursor, data: [u8], w: str) fails { Error } {
+    if rp_at_word(c, data, w) {
+        for _ in 0..w.len() {
+            cursor_adv1(mut c)
+        }
+    } else {
+        rp_syntax(c, "expected '${w}', found ${describe_at(c, data)}")?
+    }
+}
+
+priv fn rp_deeper(c: Cursor, depth: u64) -> u64 fails { Error } {
+    if depth + 1 > RULE_MAX_DEPTH {
+        fail Error.at("rule-too-large", c.line, c.col, "nested deeper than ${RULE_MAX_DEPTH} levels")
+    }
+    depth + 1
+}
+
+priv fn rp_name(mut c: Cursor, data: [u8]) -> NamedPos fails { Error } {
+    if cursor_eof(c) || !rp_is_lower(cursor_peek(c, data)) {
+        rp_syntax(c, "expected a name, found ${describe_at(c, data)}")?
+    }
+    let p = rp_pos(c)
+    let w = parse_word(mut c, data)
+    if !valid_rule_name(w) {
+        fail Error.at("schema-syntax", p.line, p.col, "${quote_text(w)} is no name: it is a word or a built-in character set")
+    }
+    NamedPos { name: move w, pos: p }
+}
+
+priv fn rp_str(mut c: Cursor, data: [u8]) -> str fails { Error } {
+    if !rp_at(c, data, '"') {
+        rp_syntax(c, "expected a string, found ${describe_at(c, data)}")?
+    }
+    parse_basic_string(mut c, data)?
+}
+
+priv fn rp_digits(mut c: Cursor, data: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(8)
+    while !cursor_eof(c) {
+        if rp_at(c, data, '_') {
+            let nb = rp_byte(c, data, 1)
+            if nb >= 48 && nb <= 57 {
+                cursor_adv1(mut c)
+            } else {
+                break
+            }
+        }
+        if !cursor_eof(c) && is_digit_byte(cursor_peek(c, data)) {
+            out.push_byte(cursor_peek(c, data))
+            cursor_adv1(mut c)
+        } else {
+            break
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn rp_nat(mut c: Cursor, data: [u8], allow_fraction: bool) -> RuleLit fails { Error } {
+    if cursor_eof(c) || !is_digit_byte(cursor_peek(c, data)) {
+        rp_syntax(c, "expected a number, found ${describe_at(c, data)}")?
+    }
+    let l0 = c.line
+    let c0 = c.col
+    let p0 = c.pos
+    let whole = if cursor_peek(c, data) == '0' {
+        cursor_adv1(mut c)
+        "0"
+    } else {
+        rp_digits(mut c, data)
+    }
+    let frac: Option<str> = if allow_fraction && rp_at(c, data, '.') {
+        let nb = rp_byte(c, data, 1)
+        if nb >= 48 && nb <= 57 {
+            cursor_adv1(mut c)
+            .Some(rp_digits(mut c, data))
+        } else {
+            .None
+        }
+    } else {
+        .None
+    }
+    if c.pos - p0 > 1000 {
+        fail Error.at("number-too-long", l0, c0, "a number longer than 1000 characters")
+    }
+    if !cursor_eof(c) {
+        let b = cursor_peek(c, data)
+        if is_digit_byte(b) || b == '_' || (b == '.' && rp_byte(c, data, 1) != 46) {
+            rp_syntax(c, "a number can't be followed by ${describe_at(c, data)}")?
+        }
+    }
+    RuleLit { digits: move whole, fraction: move frac }
+}
+
+priv fn rp_count_of(lit: RuleLit) -> u64 {
+    if lit.digits.len() > 12 {
+        RULE_COUNT_CAP
+    } else {
+        let v = std.num.parse_u64(lit.digits) ?? RULE_COUNT_CAP
+        if v > RULE_COUNT_CAP { RULE_COUNT_CAP } else { v }
+    }
+}
+
+priv fn rp_set_lit(mut c: Cursor, data: [u8]) -> RuleSetLit fails { Error } {
+    if rp_at(c, data, '"') {
+        .Str(rp_str(mut c, data)?)
+    } else if rp_at(c, data, '-') {
+        cursor_adv1(mut c)
+        .Num { neg: true, lit: rp_nat(mut c, data, true)? }
+    } else {
+        .Num { neg: false, lit: rp_nat(mut c, data, true)? }
+    }
+}
+
+// ── expressions (§3.3) ──
+
+priv fn rp_expr(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    if rp_at_word(c, data, "if") {
+        let d = rp_deeper(c, depth)?
+        rp_expect_word(mut c, data, "if")?
+        skip_ws(mut c, data)?
+        let cond = rp_expr(mut c, data, d)?
+        skip_ws(mut c, data)?
+        rp_expect_word(mut c, data, "then")?
+        skip_ws(mut c, data)?
+        let then_e = rp_expr(mut c, data, d)?
+        skip_ws(mut c, data)?
+        rp_expect_word(mut c, data, "else")?
+        skip_ws(mut c, data)?
+        let else_e = rp_expr(mut c, data, d)?
+        RuleExpr {
+            node: .If { cond: Box.new(move cond), then_e: Box.new(move then_e), else_e: Box.new(move else_e) }
+            pos: p
+        }
+    } else {
+        rp_disj(mut c, data, depth)?
+    }
+}
+
+priv fn rp_disj(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_conj(mut c, data, depth)?
+    let items: Vec<RuleExpr> = []
+    let has_more = false
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at_word(c, data, "or") {
+            if !has_more {
+                items.push(first.clone())
+                has_more = true
+            }
+            rp_expect_word(mut c, data, "or")?
+            skip_ws(mut c, data)?
+            items.push(rp_conj(mut c, data, depth)?)
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if !has_more {
+        move first
+    } else {
+        RuleExpr { node: .Or(move items), pos: p }
+    }
+}
+
+priv fn rp_conj(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_neg(mut c, data, depth)?
+    let items: Vec<RuleExpr> = []
+    let has_more = false
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at_word(c, data, "and") {
+            if !has_more {
+                items.push(first.clone())
+                has_more = true
+            }
+            rp_expect_word(mut c, data, "and")?
+            skip_ws(mut c, data)?
+            items.push(rp_neg(mut c, data, depth)?)
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if !has_more {
+        move first
+    } else {
+        RuleExpr { node: .And(move items), pos: p }
+    }
+}
+
+priv fn rp_neg(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    if rp_at_word(c, data, "not") {
+        let p = rp_pos(c)
+        let d = rp_deeper(c, depth)?
+        rp_expect_word(mut c, data, "not")?
+        skip_ws(mut c, data)?
+        let inner = rp_neg(mut c, data, d)?
+        RuleExpr { node: .Not(Box.new(move inner)), pos: p }
+    } else {
+        rp_cmp(mut c, data, depth)?
+    }
+}
+
+priv fn rp_cmp(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    let lhs = rp_sum(mut c, data, depth)?
+    let sp = c.pos
+    let sl = c.line
+    let sc = c.col
+    skip_ws(mut c, data)?
+    let b0 = rp_byte(c, data, 0)
+    let b1 = rp_byte(c, data, 1)
+    if b0 == 61 && b1 == 61 {
+        cursor_adv1(mut c)
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Eq, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if b0 == 33 && b1 == 61 {
+        cursor_adv1(mut c)
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Ne, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if b0 == 60 && b1 == 61 {
+        cursor_adv1(mut c)
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Le, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if b0 == 62 && b1 == 61 {
+        cursor_adv1(mut c)
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Ge, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if b0 == 60 {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Lt, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if b0 == 62 {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let rhs = rp_sum(mut c, data, depth)?
+        RuleExpr { node: .Cmp { op: .Gt, lhs: Box.new(move lhs), rhs: Box.new(move rhs) }, pos: p }
+    } else if rp_at_word(c, data, "in") {
+        rp_expect_word(mut c, data, "in")?
+        skip_ws(mut c, data)?
+        if rp_at(c, data, '{') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            let items: Vec<RuleSetLit> = []
+            while true {
+                items.push(rp_set_lit(mut c, data)?)
+                skip_ws(mut c, data)?
+                if rp_at(c, data, ',') {
+                    cursor_adv1(mut c)
+                    skip_ws(mut c, data)?
+                } else {
+                    rp_expect(mut c, data, '}', "',' or '}' in a set")?
+                    break
+                }
+            }
+            RuleExpr { node: .Set { val: Box.new(move lhs), items: move items }, pos: p }
+        } else {
+            let lo = rp_sum(mut c, data, depth)?
+            skip_ws(mut c, data)?
+            if !(rp_at(c, data, '.') && rp_byte(c, data, 1) == 46) {
+                rp_syntax(c, "expected '..', found ${describe_at(c, data)}")?
+            }
+            cursor_adv1(mut c)
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            let hi = rp_sum(mut c, data, depth)?
+            RuleExpr { node: .Range { val: Box.new(move lhs), lo: Box.new(move lo), hi: Box.new(move hi) }, pos: p }
+        }
+    } else {
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+        move lhs
+    }
+}
+
+priv fn rp_sum(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_term(mut c, data, depth)?
+    let steps: Vec<RuleChainStep> = []
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, '+') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            steps.push(RuleChainStep { op: .Add, rhs: rp_term(mut c, data, depth)? })
+        } else if rp_at(c, data, '-') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            steps.push(RuleChainStep { op: .Sub, rhs: rp_term(mut c, data, depth)? })
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if steps.is_empty() {
+        move first
+    } else {
+        RuleExpr { node: .Chain { first: Box.new(move first), steps: move steps }, pos: p }
+    }
+}
+
+priv fn rp_term(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_unary(mut c, data, depth)?
+    let steps: Vec<RuleChainStep> = []
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, '*') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            steps.push(RuleChainStep { op: .Mul, rhs: rp_unary(mut c, data, depth)? })
+        } else if rp_at_word(c, data, "div") {
+            rp_expect_word(mut c, data, "div")?
+            skip_ws(mut c, data)?
+            steps.push(RuleChainStep { op: .Div, rhs: rp_unary(mut c, data, depth)? })
+        } else if rp_at_word(c, data, "mod") {
+            rp_expect_word(mut c, data, "mod")?
+            skip_ws(mut c, data)?
+            steps.push(RuleChainStep { op: .Mod, rhs: rp_unary(mut c, data, depth)? })
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if steps.is_empty() {
+        move first
+    } else {
+        RuleExpr { node: .Chain { first: Box.new(move first), steps: move steps }, pos: p }
+    }
+}
+
+priv fn rp_args(mut c: Cursor, data: [u8], depth: u64) -> Vec<RuleExpr> fails { Error } {
+    rp_expect(mut c, data, '(', "'('")?
+    skip_ws(mut c, data)?
+    let out: Vec<RuleExpr> = []
+    if rp_at(c, data, ')') {
+        cursor_adv1(mut c)
+        return move out
+    }
+    while true {
+        out.push(rp_expr(mut c, data, depth)?)
+        skip_ws(mut c, data)?
+        if rp_at(c, data, ',') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+        } else {
+            rp_expect(mut c, data, ')', "',' or ')'")?
+            break
+        }
+    }
+    move out
+}
+
+priv fn rp_unary(mut c: Cursor, data: [u8], depth: u64) -> RuleExpr fails { Error } {
+    let p = rp_pos(c)
+    if cursor_eof(c) {
+        rp_syntax(c, "expected an expression, found the end of the input")?
+    }
+    let b = cursor_peek(c, data)
+    if b == '-' {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        if !cursor_eof(c) && is_digit_byte(cursor_peek(c, data)) {
+            let num_e = RuleExpr { node: .Num(rp_nat(mut c, data, true)?), pos: p }
+            RuleExpr { node: .Neg(Box.new(move num_e)), pos: p }
+        } else {
+            let d = rp_deeper(c, depth)?
+            let inner = rp_unary(mut c, data, d)?
+            RuleExpr { node: .Neg(Box.new(move inner)), pos: p }
+        }
+    } else if is_digit_byte(b) {
+        RuleExpr { node: .Num(rp_nat(mut c, data, true)?), pos: p }
+    } else if b == '"' {
+        RuleExpr { node: .Str(rp_str(mut c, data)?), pos: p }
+    } else if b == '(' {
+        let d = rp_deeper(c, depth)?
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let inner = rp_expr(mut c, data, d)?
+        skip_ws(mut c, data)?
+        rp_expect(mut c, data, ')', "')'")?
+        RuleExpr { node: .Paren(Box.new(move inner)), pos: p }
+    } else if rp_is_lower(b) {
+        let w = rule_peek_word(c, data)
+        if w == "len" || w == "has" {
+            rp_expect_word(mut c, data, w)?
+            skip_ws(mut c, data)?
+            if !rp_at(c, data, '(') {
+                rp_syntax(c, "${w} stands only as a call: ${w}(…)")?
+            }
+            let d = rp_deeper(c, depth)?
+            let xs = rp_args(mut c, data, d)?
+            if w == "len" {
+                RuleExpr { node: .Len(move xs), pos: p }
+            } else {
+                RuleExpr { node: .Has(move xs), pos: p }
+            }
+        } else {
+            let np = rp_name(mut c, data)?
+            let sp = c.pos
+            let sl = c.line
+            let sc = c.col
+            skip_ws(mut c, data)?
+            if rp_at(c, data, '(') {
+                let d = rp_deeper(c, depth)?
+                let xs = rp_args(mut c, data, d)?
+                RuleExpr { node: .Call { name: move np.name, args: move xs }, pos: p }
+            } else if rp_at(c, data, '?') && rp_byte(c, data, 1) == 63 {
+                cursor_adv1(mut c)
+                cursor_adv1(mut c)
+                skip_ws(mut c, data)?
+                let fb = rp_set_lit(mut c, data)?
+                RuleExpr { node: .Default { name: move np.name, fallback: move fb }, pos: p }
+            } else {
+                c.pos = sp
+                c.line = sl
+                c.col = sc
+                RuleExpr { node: .Name(move np.name), pos: p }
+            }
+        }
+    } else {
+        rp_syntax(c, "expected an expression, found ${describe_at(c, data)}")?
+        RuleExpr { node: .Str(""), pos: p }
+    }
+}
+
+// ── patterns (§3.3, §5) ──
+
+priv fn rp_part_starts(c: Cursor, data: [u8]) -> bool {
+    if cursor_eof(c) {
+        return false
+    }
+    let b = cursor_peek(c, data)
+    if b == '"' || b == '(' || b == '{' {
+        true
+    } else if rp_is_lower(b) {
+        valid_rule_pname(rule_peek_word(c, data))
+    } else {
+        false
+    }
+}
+
+priv fn rp_pattern(mut c: Cursor, data: [u8], depth: u64) -> RulePat fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_pseq(mut c, data, depth)?
+    let items: Vec<RulePat> = []
+    let has_more = false
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, '|') {
+            if !has_more {
+                items.push(first.clone())
+                has_more = true
+            }
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            items.push(rp_pseq(mut c, data, depth)?)
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if !has_more {
+        move first
+    } else {
+        RulePat { node: .Alt(move items), pos: p }
+    }
+}
+
+priv fn rp_pseq(mut c: Cursor, data: [u8], depth: u64) -> RulePat fails { Error } {
+    let p = rp_pos(c)
+    let first = rp_prep(mut c, data, depth)?
+    let items: Vec<RulePat> = []
+    let has_more = false
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_part_starts(c, data) {
+            if !has_more {
+                items.push(first.clone())
+                has_more = true
+            }
+            items.push(rp_prep(mut c, data, depth)?)
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    if !has_more {
+        move first
+    } else {
+        RulePat { node: .Seq(move items), pos: p }
+    }
+}
+
+priv fn rp_prep(mut c: Cursor, data: [u8], depth: u64) -> RulePat fails { Error } {
+    let p = rp_pos(c)
+    let x = rp_pprim(mut c, data, depth)?
+    if rp_at(c, data, '?') {
+        cursor_adv1(mut c)
+        RulePat { node: .Opt(Box.new(move x)), pos: p }
+    } else if rp_at(c, data, '*') {
+        cursor_adv1(mut c)
+        if !cursor_eof(c) && is_digit_byte(cursor_peek(c, data)) {
+            let nl = rp_nat(mut c, data, false)?
+            let n = rp_count_of(nl)
+            if rp_at(c, data, '.') && rp_byte(c, data, 1) == 46 {
+                cursor_adv1(mut c)
+                cursor_adv1(mut c)
+                if !cursor_eof(c) && is_digit_byte(cursor_peek(c, data)) {
+                    let ml = rp_nat(mut c, data, false)?
+                    let m = rp_count_of(ml)
+                    let rn = n
+                    let rm = m
+                    if n >= RULE_COUNT_CAP && m >= RULE_COUNT_CAP {
+                        rn = RULE_COUNT_CAP + 1
+                        if ml.digits.len() > nl.digits.len() || (ml.digits.len() == nl.digits.len() && ml.digits > nl.digits) {
+                            rm = RULE_COUNT_CAP + 2
+                        } else if ml.digits.len() < nl.digits.len() || (ml.digits.len() == nl.digits.len() && ml.digits < nl.digits) {
+                            rm = RULE_COUNT_CAP
+                        } else {
+                            rm = RULE_COUNT_CAP + 1
+                        }
+                    }
+                    RulePat { node: .Count { inner: Box.new(move x), min: rn, max: .Some(rm) }, pos: p }
+                } else {
+                    RulePat { node: .Count { inner: Box.new(move x), min: n, max: .None }, pos: p }
+                }
+            } else {
+                RulePat { node: .Count { inner: Box.new(move x), min: n, max: .Some(n) }, pos: p }
+            }
+        } else {
+            RulePat { node: .Star(Box.new(move x)), pos: p }
+        }
+    } else {
+        move x
+    }
+}
+
+priv fn rp_pprim(mut c: Cursor, data: [u8], depth: u64) -> RulePat fails { Error } {
+    let p = rp_pos(c)
+    if cursor_eof(c) {
+        rp_syntax(c, "expected a pattern, found the end of the input")?
+    }
+    let b = cursor_peek(c, data)
+    if b == '"' {
+        let a = rp_str(mut c, data)?
+        if rp_at(c, data, '.') && rp_byte(c, data, 1) == 46 {
+            cursor_adv1(mut c)
+            cursor_adv1(mut c)
+            if !rp_at(c, data, '"') {
+                rp_syntax(c, "expected a string right after '..', found ${describe_at(c, data)}")?
+            }
+            let hi = rp_str(mut c, data)?
+            RulePat { node: .Range { lo: move a, hi: move hi }, pos: p }
+        } else {
+            RulePat { node: .Str(move a), pos: p }
+        }
+    } else if b == '(' {
+        let d = rp_deeper(c, depth)?
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let inner = rp_pattern(mut c, data, d)?
+        skip_ws(mut c, data)?
+        rp_expect(mut c, data, ')', "')'")?
+        RulePat { node: .Paren(Box.new(move inner)), pos: p }
+    } else if b == '{' {
+        let d = rp_deeper(c, depth)?
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let np = rp_name(mut c, data)?
+        skip_ws(mut c, data)?
+        rp_expect(mut c, data, ':', "':' after a capture's name")?
+        skip_ws(mut c, data)?
+        let inner = rp_pattern(mut c, data, d)?
+        skip_ws(mut c, data)?
+        let range: Option<(Box<RuleExpr>, Box<RuleExpr>)> = if rp_at_word(c, data, "in") {
+            rp_expect_word(mut c, data, "in")?
+            skip_ws(mut c, data)?
+            let lo = rp_sum(mut c, data, d)?
+            skip_ws(mut c, data)?
+            if !(rp_at(c, data, '.') && rp_byte(c, data, 1) == 46) {
+                rp_syntax(c, "expected '..', found ${describe_at(c, data)}")?
+            }
+            cursor_adv1(mut c)
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            let hi = rp_sum(mut c, data, d)?
+            skip_ws(mut c, data)?
+            .Some((Box.new(move lo), Box.new(move hi)))
+        } else {
+            .None
+        }
+        rp_expect(mut c, data, '}', "'}'")?
+        RulePat { node: .Cap { name: move np.name, inner: Box.new(move inner), range: move range }, pos: p }
+    } else if rp_is_lower(b) {
+        let w = rule_peek_word(c, data)
+        if !valid_rule_pname(w) {
+            rp_syntax(c, "expected a pattern, found the word ${w}")?
+        }
+        let rw = parse_word(mut c, data)
+        RulePat { node: .Ref(move rw), pos: p }
+    } else {
+        rp_syntax(c, "expected a pattern, found ${describe_at(c, data)}")?
+        RulePat { node: .Str(""), pos: p }
+    }
+}
+
+// ── conditions, clauses, rules (§3.3, §4) ──
+
+priv fn rp_otherwise(mut c: Cursor, data: [u8]) -> Option<str> fails { Error } {
+    let sp = c.pos
+    let sl = c.line
+    let sc = c.col
+    skip_ws(mut c, data)?
+    if rp_at_word(c, data, "otherwise") {
+        rp_expect_word(mut c, data, "otherwise")?
+        skip_ws(mut c, data)?
+        .Some(rp_str(mut c, data)?)
+    } else {
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+        .None
+    }
+}
+
+priv fn rp_cond(mut c: Cursor, data: [u8]) -> RuleCond fails { Error } {
+    let p = rp_pos(c)
+    let is_pat_cond = false
+    if !cursor_eof(c) && rp_is_lower(cursor_peek(c, data)) {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        let _ = parse_word(mut c, data)
+        skip_ws(mut c, data)?
+        is_pat_cond = rp_at_word(c, data, "is")
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+    }
+    let node: RuleCondNode = if is_pat_cond {
+        let np = rp_name(mut c, data)?
+        skip_ws(mut c, data)?
+        rp_expect_word(mut c, data, "is")?
+        skip_ws(mut c, data)?
+        .Is { name: move np.name, pat: rp_pattern(mut c, data, 0)? }
+    } else {
+        .Expr(rp_expr(mut c, data, 0)?)
+    }
+    let ow = rp_otherwise(mut c, data)?
+    RuleCond { node: move node, otherwise: move ow, pos: p }
+}
+
+priv fn rp_stop_clause(c: Cursor, data: [u8]) -> bool {
+    rp_at_word(c, data, "where") || rp_at_word(c, data, "ok") || rp_at_word(c, data, "bad")
+}
+
+priv fn rp_stop_def(c: Cursor, data: [u8]) -> bool {
+    rp_at_word(c, data, "type")
+        || rp_at_word(c, data, "fn")
+        || rp_at_word(c, data, "pattern")
+        || rp_at_word(c, data, "chars")
+        || rp_at_word(c, data, "import")
+        || rp_at(c, data, '@')
+}
+
+priv fn rp_conds(mut c: Cursor, data: [u8], for_clause: bool) -> Vec<RuleCond> fails { Error } {
+    let out: Vec<RuleCond> = []
+    while true {
+        out.push(rp_cond(mut c, data)?)
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, ',') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            let stop = if for_clause { rp_stop_clause(c, data) } else { rp_stop_def(c, data) }
+            if cursor_eof(c) || stop {
+                break
+            }
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    move out
+}
+
+priv fn rp_binder(mut c: Cursor, data: [u8], depth: u64) -> RuleBinder fails { Error } {
+    if cursor_eof(c) || !rp_is_upper(cursor_peek(c, data)) {
+        rp_syntax(c, "expected a tag, found ${describe_at(c, data)}")?
+    }
+    let p = rp_pos(c)
+    let tag = parse_word(mut c, data)
+    let sp = c.pos
+    let sl = c.line
+    let sc = c.col
+    skip_ws(mut c, data)?
+    if rp_at(c, data, '(') {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let subs: Vec<RuleSub> = []
+        while true {
+            let nb = rp_byte(c, data, 1)
+            if rp_at(c, data, '_') && (nb < 0 || !is_word_byte(nb.to_u8())) {
+                let qp = rp_pos(c)
+                cursor_adv1(mut c)
+                subs.push(.Skip(qp))
+            } else if !cursor_eof(c) && rp_is_upper(cursor_peek(c, data)) {
+                let d = rp_deeper(c, depth)?
+                subs.push(.Bind(rp_binder(mut c, data, d)?))
+            } else {
+                let np = rp_name(mut c, data)?
+                subs.push(.Name { name: move np.name, pos: np.pos })
+            }
+            skip_ws(mut c, data)?
+            if rp_at(c, data, ',') {
+                cursor_adv1(mut c)
+                skip_ws(mut c, data)?
+            } else {
+                rp_expect(mut c, data, ')', "',' or ')' in a binder")?
+                break
+            }
+        }
+        RuleBinder { tag: move tag, pos: p, subs: .Some(move subs) }
+    } else {
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+        RuleBinder { tag: move tag, pos: p, subs: .None }
+    }
+}
+
+priv fn is_kept_example_code(code: str) -> bool {
+    code == "number-too-long" || code == "exponent-too-large" || code == "nesting-too-deep"
+        || code == "unterminated-string" || code == "string-line-break" || code == "control-character"
+        || code == "bidi-control" || code == "invalid-escape" || code == "invalid-unicode-escape"
+        || code == "unterminated-comment" || code == "stray-slash" || code == "lone-carriage-return"
+        || code == "unterminated-block-string" || code == "block-string-opening"
+        || code == "block-string-closing" || code == "block-string-indent"
+}
+
+priv fn rp_examples_of(mut c: Cursor, data: [u8], mut out: Vec<RuleExample>) fails { Error } {
+    let ok = rp_at_word(c, data, "ok")
+    rp_expect_word(mut c, data, if ok { "ok" } else { "bad" })?
+    skip_ws(mut c, data)?
+    while true {
+        let p = rp_pos(c)
+        if cursor_eof(c) {
+            rp_syntax(c, "expected an example's value, found the end of the input")?
+        }
+        let v_res = try parse_value(mut c, data, 0)
+        let v = match v_res {
+            .Ok(val) => move val
+            .Err(e) => {
+                if is_kept_example_code(e.code) {
+                    fail move e
+                }
+                fail Error {
+                    code: "schema-syntax"
+                    message: "an example that is no haus value: ${e.message}"
+                    place: e.place.clone()
+                }
+            }
+        }
+        out.push(RuleExample { ok, value: move v, pos: p })
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, ',') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            if cursor_eof(c) || rp_at(c, data, ',') || rp_at_word(c, data, "ok") || rp_at_word(c, data, "bad") {
+                rp_syntax(c, "a comma after an example's last value")?
+            }
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+}
+
+priv fn rp_clause(mut c: Cursor, data: [u8]) -> RuleClause fails { Error } {
+    let p = rp_pos(c)
+    rp_expect_word(mut c, data, "where")?
+    skip_ws(mut c, data)?
+    if rp_at_word(c, data, "tag") {
+        rp_expect_word(mut c, data, "tag")?
+        skip_ws(mut c, data)?
+        rp_expect_word(mut c, data, "is")?
+        skip_ws(mut c, data)?
+        let pat = rp_pattern(mut c, data, 0)?
+        let ow = rp_otherwise(mut c, data)?
+        .Tag { pat: move pat, otherwise: move ow, pos: p }
+    } else {
+        let b = rp_binder(mut c, data, 0)?
+        skip_ws(mut c, data)?
+        rp_expect(mut c, data, ':', "':' after a binder")?
+        skip_ws(mut c, data)?
+        let cs = rp_conds(mut c, data, true)?
+        .Case { binder: move b, conds: move cs, pos: p }
+    }
+}
+
+priv fn rule_parse_rule(mut c: Cursor, data: [u8]) -> RuleDef fails { Error } {
+    let bp = rp_pos(c)
+    rp_expect_word(mut c, data, "by")?
+    skip_ws(mut c, data)?
+    let by = rp_str(mut c, data)?
+    let clauses: Vec<RuleClause> = []
+    while true {
+        skip_ws(mut c, data)?
+        if rp_at_word(c, data, "where") {
+            clauses.push(rp_clause(mut c, data)?)
+        } else {
+            break
+        }
+    }
+    skip_ws(mut c, data)?
+    if !(rp_at_word(c, data, "ok") || rp_at_word(c, data, "bad")) {
+        rp_syntax(c, "expected a clause or an example, found ${describe_at(c, data)}")?
+    }
+    let examples: Vec<RuleExample> = []
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at_word(c, data, "ok") || rp_at_word(c, data, "bad") {
+            rp_examples_of(mut c, data, mut examples)?
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    RuleDef { by: move by, by_pos: bp, clauses: move clauses, examples: move examples }
+}
+
+priv fn rule_parse_fndef(mut c: Cursor, data: [u8]) -> RuleFnDef fails { Error } {
+    let p = rp_pos(c)
+    rp_expect_word(mut c, data, "fn")?
+    skip_ws(mut c, data)?
+    let np = rp_name(mut c, data)?
+    skip_ws(mut c, data)?
+    rp_expect(mut c, data, '(', "'(' after a function's name")?
+    skip_ws(mut c, data)?
+    let params: Vec<NamedPos> = []
+    if rp_at(c, data, ')') {
+        cursor_adv1(mut c)
+    } else {
+        while true {
+            params.push(rp_name(mut c, data)?)
+            skip_ws(mut c, data)?
+            if rp_at(c, data, ',') {
+                cursor_adv1(mut c)
+                skip_ws(mut c, data)?
+            } else {
+                rp_expect(mut c, data, ')', "',' or ')' in a function's parameters")?
+                break
+            }
+        }
+    }
+    skip_ws(mut c, data)?
+    rp_expect(mut c, data, '=', "'='")?
+    skip_ws(mut c, data)?
+    let body = rp_expr(mut c, data, 0)?
+    RuleFnDef { name: move np.name, pos: p, params: move params, body: move body }
+}
+
+priv fn rule_parse_patdef(mut c: Cursor, data: [u8]) -> RulePatDef fails { Error } {
+    let p = rp_pos(c)
+    rp_expect_word(mut c, data, "pattern")?
+    skip_ws(mut c, data)?
+    let np = rp_name(mut c, data)?
+    skip_ws(mut c, data)?
+    rp_expect(mut c, data, '=', "'='")?
+    skip_ws(mut c, data)?
+    let body = rp_pattern(mut c, data, 0)?
+    let sp = c.pos
+    let sl = c.line
+    let sc = c.col
+    skip_ws(mut c, data)?
+    let conds: Vec<RuleCond> = if rp_at_word(c, data, "where") {
+        rp_expect_word(mut c, data, "where")?
+        skip_ws(mut c, data)?
+        rp_conds(mut c, data, false)?
+    } else {
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+        []
+    }
+    RulePatDef { name: move np.name, pos: p, body: move body, conds: move conds }
+}
+
+priv fn rp_citem(mut c: Cursor, data: [u8]) -> RuleCItem fails { Error } {
+    let q = rp_pos(c)
+    if rp_at(c, data, '"') {
+        let a = rp_str(mut c, data)?
+        if rp_at(c, data, '.') && rp_byte(c, data, 1) == 46 {
+            cursor_adv1(mut c)
+            cursor_adv1(mut c)
+            if !rp_at(c, data, '"') {
+                rp_syntax(c, "expected a string right after '..', found ${describe_at(c, data)}")?
+            }
+            let hi = rp_str(mut c, data)?
+            RuleCItem { node: .Range { lo: move a, hi: move hi }, pos: q }
+        } else {
+            RuleCItem { node: .Char(move a), pos: q }
+        }
+    } else if !cursor_eof(c) && rp_is_lower(cursor_peek(c, data)) && valid_rule_pname(rule_peek_word(c, data)) {
+        RuleCItem { node: .Name(parse_word(mut c, data)), pos: q }
+    } else {
+        rp_syntax(c, "expected a character, a range or a character set, found ${describe_at(c, data)}")?
+        RuleCItem { node: .Char(""), pos: q }
+    }
+}
+
+priv fn rule_parse_charsdef(mut c: Cursor, data: [u8]) -> RuleCharsDef fails { Error } {
+    let p = rp_pos(c)
+    rp_expect_word(mut c, data, "chars")?
+    skip_ws(mut c, data)?
+    let np = rp_name(mut c, data)?
+    skip_ws(mut c, data)?
+    rp_expect(mut c, data, '=', "'='")?
+    skip_ws(mut c, data)?
+    let items: Vec<RuleCItem> = []
+    items.push(rp_citem(mut c, data)?)
+    while true {
+        let sp = c.pos
+        let sl = c.line
+        let sc = c.col
+        skip_ws(mut c, data)?
+        if rp_at(c, data, '|') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            items.push(rp_citem(mut c, data)?)
+        } else {
+            c.pos = sp
+            c.line = sl
+            c.col = sc
+            break
+        }
+    }
+    RuleCharsDef { name: move np.name, pos: p, items: move items }
+}

@@ -9,7 +9,7 @@ priv struct Cursor {
     hex_limit: u64
 }
 
-priv fn Cursor.new(stop: u64, lim: Limits) -> Cursor {
+priv fn cursor_new(stop: u64, lim: Limits) -> Cursor {
     Cursor {
         pos: 0
         stop
@@ -20,15 +20,15 @@ priv fn Cursor.new(stop: u64, lim: Limits) -> Cursor {
     }
 }
 
-priv fn Cursor.eof(c: Cursor) -> bool {
+priv fn cursor_eof(c: Cursor) -> bool {
     c.pos >= c.stop
 }
 
-priv fn Cursor.peek(c: Cursor, data: [u8]) -> u8 {
+priv fn cursor_peek(c: Cursor, data: [u8]) -> u8 {
     data[c.pos]
 }
 
-priv fn Cursor.byte_at(c: Cursor, data: [u8], i: u64) -> i32 {
+priv fn cursor_byte_at(c: Cursor, data: [u8], i: u64) -> i32 {
     if i < c.stop {
         data[i].to_i32()
     } else {
@@ -36,12 +36,12 @@ priv fn Cursor.byte_at(c: Cursor, data: [u8], i: u64) -> i32 {
     }
 }
 
-priv fn Cursor.adv1(mut c: Cursor) {
+priv fn cursor_adv1(mut c: Cursor) {
     c.pos += 1
     c.col += 1
 }
 
-priv fn Cursor.adv(mut c: Cursor, data: [u8]) {
+priv fn cursor_adv(mut c: Cursor, data: [u8]) {
     let b = data[c.pos]
     if b == '\n' {
         c.pos += 1
@@ -51,6 +51,30 @@ priv fn Cursor.adv(mut c: Cursor, data: [u8]) {
         c.pos += utf8_lead_len(b)
         c.col += 1
     }
+}
+
+priv fn Cursor.new(stop: u64, lim: Limits) -> Cursor {
+    cursor_new(stop, lim)
+}
+
+priv fn Cursor.eof(c: Cursor) -> bool {
+    cursor_eof(c)
+}
+
+priv fn Cursor.peek(c: Cursor, data: [u8]) -> u8 {
+    cursor_peek(c, data)
+}
+
+priv fn Cursor.byte_at(c: Cursor, data: [u8], i: u64) -> i32 {
+    cursor_byte_at(c, data, i)
+}
+
+priv fn Cursor.adv1(mut c: Cursor) {
+    cursor_adv1(mut c)
+}
+
+priv fn Cursor.adv(mut c: Cursor, data: [u8]) {
+    cursor_adv(mut c, data)
 }
 
 priv fn describe_at(c: Cursor, data: [u8]) -> str {
@@ -320,6 +344,7 @@ priv fn parse_block_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
     }
 
     let content = c.pos
+    let content_line = c.line
     // 1. Find the first three unescaped quotes.
     let close_opt: Option<u64> = .None
     let scan_i = content
@@ -353,8 +378,8 @@ priv fn parse_block_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
     for k in line_start..close {
         let ch = data[k]
         if ch != ' ' && ch != '\t' {
-            let (cl, cc) = utf8_position(data, close)
-            fail Error.at("block-string-closing", cl, cc, "text before a block string's closing quotes on their line")
+            let (rel_line, cc) = utf8_position(data[content..close], close - content)
+            fail Error.at("block-string-closing", content_line + rel_line - 1, cc, "text before a block string's closing quotes on their line")
         }
     }
 

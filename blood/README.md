@@ -1,20 +1,15 @@
 # haus for Blood
 
-A [haus](https://haus-fmt.org) 1.0 core parser, canonicalizer, SHA-256 hasher, comparator, and self-describing JSON encoder written in [Blood](https://github.com/anomalyco/blood) (`v0.0.23`).
+A complete [haus](https://haus-fmt.org) 1.0 implementation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.23`), with zero ambient capabilities (`caps: []`), compile-time `requires`/`ensures` contracts, and built-in property fuzzing.
 
 ## Modules
 
-- `limits.blood` — Default and configurable spec §7 limits (`Limits`, `hex_digits`).
-- `error.blood` — Structured `Error` with `Place` (`At { line, column }`, `Path`, `Nowhere`) and spec §9 error text quoting.
-- `utf8.blood` — Strict UTF-8 validation, decoding, BOM detection, and 1-based code-point line/column tracking.
-- `escape.blood` — Canonical string, key, and hex byte escaping and canonical length calculation.
-- `number.blood` — Decimal, hex (`0x`), and binary (`0b`) scanning, 32-bit chunked big-integer radix-to-decimal conversion, and normalization.
-- `value.blood` — `Value` data model (`Number`, `String`, `Bytes`, `Array`, `Record`, `Variant`) and validated constructors.
-- `parser.blood` — `parse`, `parse_all`, `parse_bytes`, `parse_all_bytes` (plus `*_with` limit variants).
-- `canonical.blood` — `canonical`, `write_canonical`, `hash`, `hash_all` (SHA-256), `equals`, and `compare`.
-- `json.blood` — Self-describing JSON encoding (`to_self_describing_json`, `to_envelope_json`).
-- `conformance_tests.blood` — Shared `../test-suite/` conformance runner (`valid/`, `invalid/`, `positions/`, `equality/`).
-- `haus_tests.blood` — Unit tests for parsing, constructors, normalization, and hashing.
+- **Core:** `limits.blood`, `error.blood`, `utf8.blood`, `escape.blood`, `number.blood`, `value.blood`, `parser.blood`, `canonical.blood`, `json.blood`, `load_cost.blood`.
+- **Streaming & Formatter:** `stream.blood` (`StreamReader`), `cst.blood`, `format.blood` (`Pretty`, `Compact`, `Minimised`, `stringify`, `stringify_all`).
+- **Schemas & Rule Engine:** `rule_ast.blood`, `schema_ast.blood`, `rule_parser.blood`, `schema_parser.blood`, `schema_types.blood`, `schema_check.blood`, `rule_auto.blood`, `rule_eval.blood`, `rule_program.blood`, `rule_builder.blood`, `rule_load.blood`, `rule_batch.blood`.
+- **Decoding, JSON & Packages:** `decoded.blood`, `decode.blood`, `official.blood` (`std/time`, `std/uuid`, `@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`), `json_map.blood`, `packages.blood`.
+- **Tests & Verification:** `conformance_tests.blood`, `haus_tests.blood`, `stream_tests.blood`, `format_tests.blood`, `schema_invalid_tests.blood`, `schema_decode_tests.blood`, `json_map_tests.blood`, `packages_tests.blood`, `verify_tests.blood`.
+- **Fuzz & Rule Batch Runner (`blood/fuzz/`):** `fuzz/main.blood` (supports parser, `--canonical`, `--stream`, and `--rules`).
 
 ## Running
 
@@ -23,4 +18,12 @@ cd blood
 blood check
 blood lint
 blood test
+blood test -k 'property:' --fuzz 500
+```
+
+Run the 847-section rules conformance suite from the repository root:
+
+```sh
+blood build blood/fuzz -o fuzz/.build/blood-runner
+node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules
 ```

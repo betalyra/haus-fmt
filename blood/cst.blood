@@ -367,6 +367,7 @@ priv fn cst_block_string(mut c: CstCursor, data: [u8]) -> str fails { Error } {
         fail Error.at("block-string-opening", c.line, c.col, "text after a block string's opening quotes")
     }
     let content = c.pos
+    let content_line = c.line
     let close_opt: Option<u64> = .None
     let scan_i = content
     while scan_i < c.stop {
@@ -396,8 +397,8 @@ priv fn cst_block_string(mut c: CstCursor, data: [u8]) -> str fails { Error } {
     for k in line_start..close {
         let ch = data[k]
         if ch != ' ' && ch != '\t' {
-            let (cl, cc) = utf8_position(data, close)
-            fail Error.at("block-string-closing", cl, cc, "text before a block string's closing quotes on their line")
+            let (rel_line, cc) = utf8_position(data[content..close], close - content)
+            fail Error.at("block-string-closing", content_line + rel_line - 1, cc, "text before a block string's closing quotes on their line")
         }
     }
     let out = std.bytes.Bytes.with_capacity(64)

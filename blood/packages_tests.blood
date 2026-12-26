@@ -1,0 +1,204 @@
+namespace haus
+
+priv fn pk_field(fs: [Field], name: str) -> Option<Value> {
+    for f in fs {
+        if f.key == name {
+            return .Some(f.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn pk_str(fs: [Field], name: str) -> str {
+    match pk_field(fs, name) {
+        .Some(.String(s)) => s.clone()
+        _ => ""
+    }
+}
+
+priv fn pk_str_list(fs: [Field], name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if pk_field(fs, name) is .Some(.Array(xs)) {
+        for x in xs {
+            if x is .String(s) {
+                out.push(s.clone())
+            }
+        }
+    }
+    move out
+}
+
+priv fn run_package_suite(path: str) -> (u64, Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, Error } {
+    let raw = std.sys.Fs.read(path)?
+    let cases = parse_all_bytes(raw.view_of())?
+    let ran: u64 = 0
+    let failures: Vec<str> = []
+    let lim = PackageLimits.default()
+
+    for idx in 0..cases.len() {
+        let .Variant { tag: "Case", args } = cases[idx] else { continue }
+        if args.len() != 1 { continue }
+        let .Record(fs) = args[0] else { continue }
+        let cname = pk_str(fs.view_of(), "name")
+        let root_file = pk_str(fs.view_of(), "root")
+
+        // Skip cases requiring OS-level FIFOs or chmod permissions in pure MemTree
+        let skip_os = false
+        let tree = MemTree.new()
+        if pk_field(fs.view_of(), "files") is .Some(.Array(items)) {
+            for it in items {
+                match it {
+                    .Variant { tag: "File", args: fa } if fa.len() == 2 => {
+                        if fa[0] is .String(p) && fa[1] is .String(c) {
+                            tree.add_file(p, c)
+                        }
+                    }
+                    .Variant { tag: "Package", args: fa } if fa.len() == 4 => {
+                        if fa[0] is .String(dir) && fa[1] is .String(pn) && fa[2] is .String(pv) && fa[3] is .String(sc) {
+                            tree.add_file("${dir}/package.haus", "{ name: \"${pn}\", version: \"${pv}\" }\n")
+                            tree.add_file("${dir}/schema.haus", sc)
+                        }
+                    }
+                    .Variant { tag: "Link", args: fa } if fa.len() == 2 => {
+                        if fa[0] is .String(p) && fa[1] is .String(t) {
+                            tree.add_link(p, t)
+                        }
+                    }
+                    .Variant { tag: "Large", args: fa } if fa.len() == 2 => {
+                        if fa[0] is .String(p) && fa[1] is .Number(ns) {
+                            let sz: Option<u64> = try std.num.parse_u64(ns)
+                            let n = sz ?? 0
+                            let b = std.bytes.Bytes.with_capacity(n)
+                            for _ in 0..n { b.push_byte(' ') }
+                            tree.add_file(p, b.to_str() ?? "")
+                        }
+                    }
+                    .Variant { tag: "Npm", args: fa } if fa.len() == 2 => {
+                        if fa[0] is .String(dir) && fa[1] is .Record(nfs) {
+                            let jms: Vec<JsonMember> = []
+                            for nf in nfs {
+                                if nf.value is .String(sv) {
+                                    jms.push(JsonMember { key: nf.key.clone(), value: .Str(sv.clone()) })
+                                }
+                            }
+                            tree.add_file("${dir}/package.json", stringify_json(.Obj(move jms)))
+                        }
+                    }
+                    .Variant { tag: "Fifo", .. } | .Variant { tag: "Mode", .. } => {
+                        skip_os = true
+                    }
+                    _ => ()
+                }
+            }
+        }
+        if skip_os {
+            continue
+        }
+
+        let pkg_dirs: Vec<str> = []
+        let folder_dirs: Vec<str> = []
+        let root_opt: Option<str> = match pk_field(fs.view_of(), "rootDir") {
+            .Some(.String(r)) => .Some(r.clone())
+            _ => .None
+        }
+        if pk_field(fs.view_of(), "mode") is .Some(.Variant { tag: "Explicit", args: ma }) && ma.len() == 1 {
+            if ma[0] is .Record(mfs) {
+                pkg_dirs = pk_str_list(mfs.view_of(), "packages")
+                folder_dirs = pk_str_list(mfs.view_of(), "folders")
+                if pk_field(mfs.view_of(), "root") is .Some(.String(r)) {
+                    root_opt = .Some(r.clone())
+                }
+            }
+        }
+
+        ran += 1
+        let given = GivenPackages.empty()
+        let prep_err: Option<Error> = .None
+        for pd in pkg_dirs {
+            match try read_package_from_mem(tree, lim, pd, pd) {
+                .Ok(p) => given.direct.push(move p)
+                .Err(e) => {
+                    prep_err = .Some(move e)
+                    break
+                }
+            }
+        }
+        if prep_err.is_none() {
+            for fd in folder_dirs {
+                match try read_folder_from_mem(tree, lim, fd) {
+                    .Ok((ps, sks)) => {
+                        for p in ps { given.found.push(p.clone()) }
+                        for s in sks { given.skipped.push(s.clone()) }
+                    }
+                    .Err(e) => {
+                        prep_err = .Some(move e)
+                        break
+                    }
+                }
+            }
+        }
+
+        let res: Result<CompiledBuild, Error> = match prep_err {
+            .Some(e) => .Err(move e)
+            .None => try compile_from_mem(tree, lim, given, root_file, root_opt)
+        }
+
+        match pk_field(fs.view_of(), "expect") {
+            .Some(.Variant { tag: "Ok", args: ea }) if ea.len() == 1 => {
+                let .Record(efs) = ea[0] else { continue }
+                let want_pkgs = pk_str_list(efs.view_of(), "packages")
+                match res {
+                    .Err(e) => failures.push("${cname}: expected Ok, got err ${e.code}: ${e.message}")
+                    .Ok(bld) => {
+                        let got_pkgs: Vec<str> = []
+                        for p in bld.reached {
+                            got_pkgs.push("${p.name}@${p.version}")
+                        }
+                        if got_pkgs != want_pkgs {
+                            failures.push("${cname}: packages got=[${std.text.join(got_pkgs, ", ")}] want=[${std.text.join(want_pkgs, ", ")}]")
+                        }
+                    }
+                }
+            }
+            .Some(.Variant { tag: "Err", args: ea }) if ea.len() == 1 => {
+                let .Record(efs) = ea[0] else { continue }
+                let want_code = pk_str(efs.view_of(), "code")
+                let mentions = pk_str_list(efs.view_of(), "mentions")
+                match res {
+                    .Ok(_) => failures.push("${cname}: expected Err(${want_code}), got Ok")
+                    .Err(e) => {
+                        if e.code != want_code {
+                            failures.push("${cname}: got err ${e.code} (${e.message}), want ${want_code}")
+                        } else {
+                            for m in mentions {
+                                if !std.text.contains(e.message, m) {
+                                    failures.push("${cname}: err message missing '${m}': ${e.message}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => ()
+        }
+    }
+    (ran, move failures)
+}
+
+test "conformance: packages/rules.haus" {
+    provide { std.sys.SystemFs } {
+        let (ran, failures) = run_package_suite("../test-suite/packages/rules.haus")?
+        assert ran >= 20
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}
+
+test "conformance: packages/cases.haus" {
+    provide { std.sys.SystemFs } {
+        let (ran, failures) = run_package_suite("../test-suite/packages/cases.haus")?
+        assert ran >= 90
+        let summary = std.text.join(failures, "\n")
+        assert summary == ""
+    }
+}

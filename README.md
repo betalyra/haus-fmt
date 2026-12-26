@@ -45,7 +45,7 @@ New kinds of events can show up later: a reader that only cares about users just
 
 - **Try it in the browser:** the [playground](https://haus-fmt.org/play) needs nothing installed.
 - **VS Code:** install **haus** from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=betalyra.haus), or run `code --install-extension betalyra.haus`. You get highlighting, errors as you type, types on hover, formatting and schema inference.
-- **In your code:** libraries for [TypeScript](typescript/packages/haus) (with an [Effect adapter](typescript/packages/effect) and [typed imports](typescript/packages/import)), [Rust](rust), [Python](python), [Go](go), [Swift](swift), [Java and Kotlin](jvm), [Zig](zig) (with a C ABI), [Roc](roc) and [Blood](blood) (core parser), on npm, crates.io, PyPI, Maven Central and the other registries. See [Install](https://haus-fmt.org/docs/install).
+- **In your code:** libraries for [TypeScript](typescript/packages/haus) (with an [Effect adapter](typescript/packages/effect) and [typed imports](typescript/packages/import)), [Rust](rust), [Python](python), [Go](go), [Swift](swift), [Java and Kotlin](jvm), [Zig](zig) (with a C ABI), [Roc](roc) and [Blood](blood), on npm, crates.io, PyPI, Maven Central and the other registries. See [Install](https://haus-fmt.org/docs/install).
 - **On the command line:** `brew install betalyra/tap/haus` (or `cargo install haus-fmt-cli`) checks files against their schemas, formats them and hashes them.
 
 ## Learn more
@@ -72,7 +72,7 @@ The documentation lives at [haus-fmt.org/docs](https://haus-fmt.org/docs):
 | [`swift/`](swift) | Parser, formatter, streams, canonical form and hashing, JSON, schemas and typed decoding (Codable), examples |
 | [`jvm/`](jvm) | Java core and Kotlin wrapper (JVM, Android): parser, formatter, streams, canonical form, hashing, JSON, schemas, the official rules' codecs, typed codecs (records, Kotlin data classes), examples |
 | [`zig/`](zig) | Written from the spec and the suites only, to check them: parser, formatter, streams, canonical form and hashing, JSON, schemas and packages, codecs (std/time, the official rules), a C ABI (`libhaus`, `haus.h`), examples |
-| [`blood/`](blood) | Core parser, streaming (`StreamReader`), formatter (`Pretty`, `Compact`, `Minimised`), canonical form and SHA-256 hashing, equality and order, self-describing JSON, spec §14 load-cost accounting, `caps: []` sandboxing, refinement contracts and `std.Tape` property fuzzing (Blood `v0.0.23`) |
+| [`blood/`](blood) | Full haus 1.0 implementation: parser, streaming (`StreamReader`), formatter (`Pretty`, `Compact`, `Minimised`), canonical form and SHA-256 hashing, schemas, rule engine, `std/time` and `std/uuid`, JSON mappings (§16.1–§16.3 + JSON Lines), packages and official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`), `caps: []` sandboxing, refinement contracts and `std.Tape` property fuzzing (Blood `v0.0.23`) |
 | [`extensions/`](extensions) | Official schema packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`) |
 | [`editors/vscode/`](editors/vscode) | The VS Code extension |
 | [`fuzz/`](fuzz) | Differential fuzzing of all implementations against each other and `haus-ref` |
@@ -90,7 +90,7 @@ cd go && go test ./...                            # Go
 cd swift && swift test                            # Swift
 cd jvm && ./gradlew build                         # Java and Kotlin
 cd zig && zig build test examples                 # Zig, the C ABI and its examples
-cd blood && blood check && blood lint && blood test # Blood core parser and conformance suite
+cd blood && blood check && blood lint && blood test # Blood full conformance suite
 cd spec/lean && lake build --wfail                # the proofs and haus-ref
 ```
 

@@ -1,0 +1,1773 @@
+namespace haus
+
+// JSON mappings (spec §16):
+// - Strict I-JSON (RFC 8259 + RFC 7493) parser & serializer preserving exact number text
+// - §16.1 JSON import without schema
+// - §16.2 Self-describing JSON (with & without envelope) + JSON Lines streams
+// - §16.3 Schema-based JSON (reading & writing with CompiledSchema)
+
+pub struct JsonMember {
+    pub key: str
+    pub value: JsonValue
+}
+
+pub enum JsonValue {
+    Null
+    Bool(bool)
+    Str(str)
+    Num(str)
+    Arr(Vec<JsonValue>)
+    Obj(Vec<JsonMember>)
+}
+
+pub fn json_equals(a: JsonValue, b: JsonValue) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true
+        (.Bool(x), .Bool(y)) => x == y
+        (.Str(x), .Str(y)) => x == y
+        (.Num(x), .Num(y)) => x == y
+        (.Arr(xs), .Arr(ys)) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            for i in 0..xs.len() {
+                if !json_equals(xs[i], ys[i]) {
+                    return false
+                }
+            }
+            true
+        }
+        (.Obj(xs), .Obj(ys)) => {
+            if xs.len() != ys.len() {
+                return false
+            }
+            let by_k: Map<str, u64> = Map.new()
+            for i in 0..ys.len() {
+                by_k.insert(ys[i].key.clone(), i)
+            }
+            for m in xs {
+                match by_k.lookup(m.key) {
+                    .Some(yi) => {
+                        if !json_equals(m.value, ys[yi].value) {
+                            return false
+                        }
+                    }
+                    .None => return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn write_json_val(mut out: std.bytes.Bytes, j: JsonValue) {
+    match j {
+        .Null => out.push_str("null")
+        .Bool(true) => out.push_str("true")
+        .Bool(false) => out.push_str("false")
+        .Str(s) => write_json_string(mut out, s)
+        .Num(n) => out.push_str(n)
+        .Arr(xs) => {
+            out.push_byte('[')
+            for i in 0..xs.len() {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_json_val(mut out, xs[i])
+            }
+            out.push_byte(']')
+        }
+        .Obj(ms) => {
+            out.push_byte('{')
+            for i in 0..ms.len() {
+                if i > 0 {
+                    out.push_byte(',')
+                }
+                write_json_string(mut out, ms[i].key)
+                out.push_byte(':')
+                write_json_val(mut out, ms[i].value)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+pub fn stringify_json(j: JsonValue) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    write_json_val(mut out, j)
+    out.to_str() ?? ""
+}
+
+// ── Strict I-JSON Parser (RFC 8259 + RFC 7493) ──
+
+@derive(Copy)
+priv struct JsonParser {
+    pos: u64
+    lim: Limits
+    reject_controls: bool
+}
+
+priv fn jp_skip_ws(data: [u8], mut p: JsonParser) {
+    while p.pos < data.len() {
+        let b = data[p.pos]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+            p.pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+priv fn jp_fail(data: [u8], at: u64, code: str, msg: str) -> Error {
+    let (line, col) = utf8_position(data, at)
+    Error.at(code, line, col, msg)
+}
+
+priv fn jp_hex4(data: [u8], at: u64) -> u32 fails { Error } {
+    if at + 4 > data.len() {
+        fail jp_fail(data, at, "invalid-unicode-escape", "expected four hex digits after \\u")
+    }
+    let val: u32 = 0
+    for i in 0..4 {
+        let b = data[at + i]
+        let d: u32 = if b >= '0' && b <= '9' {
+            (b - '0').to_u32()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a' + 10).to_u32()
+        } else if b >= 'A' && b <= 'F' {
+            (b - 'A' + 10).to_u32()
+        } else {
+            fail jp_fail(data, at, "invalid-unicode-escape", "expected four hex digits after \\u")
+        }
+        val = (val << 4) | d
+    }
+    val
+}
+
+priv fn jp_push_utf8(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 {
+        out.push_byte(cp.to_u8())
+    } else if cp < 0x800 {
+        out.push_byte((0xC0 | (cp >> 6)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else if cp < 0x10000 {
+        out.push_byte((0xE0 | (cp >> 12)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (cp >> 18)).to_u8())
+        out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+    }
+}
+
+priv fn jp_string(data: [u8], mut p: JsonParser) -> str fails { Error } {
+    let open = p.pos
+    p.pos += 1
+    let out = std.bytes.Bytes.with_capacity(16)
+    while p.pos < data.len() {
+        let b = data[p.pos]
+        if b == '"' {
+            p.pos += 1
+            return out.to_str() ?? ""
+        }
+        if b == '\\' {
+            let at = p.pos
+            p.pos += 1
+            if p.pos >= data.len() {
+                fail jp_fail(data, at, "invalid-escape", "invalid escape at end of input")
+            }
+            let e = data[p.pos]
+            p.pos += 1
+            if e == '"' { out.push_byte('"') }
+            else if e == '\\' { out.push_byte('\\') }
+            else if e == '/' { out.push_byte('/') }
+            else if e == 'b' { out.push_byte(8) }
+            else if e == 'f' { out.push_byte(12) }
+            else if e == 'n' { out.push_byte('\n') }
+            else if e == 'r' { out.push_byte('\r') }
+            else if e == 't' { out.push_byte('\t') }
+            else if e == 'u' {
+                let hi = jp_hex4(data, p.pos)?
+                p.pos += 4
+                if hi >= 0xD800 && hi <= 0xDFFF {
+                    if hi <= 0xDBFF && p.pos + 2 <= data.len() && data[p.pos] == '\\' && data[p.pos + 1] == 'u' {
+                        let lo = jp_hex4(data, p.pos + 2)?
+                        if lo >= 0xDC00 && lo <= 0xDFFF {
+                            p.pos += 6
+                            let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                            jp_push_utf8(mut out, cp)
+                        } else {
+                            fail jp_fail(data, at, "unpaired-surrogate", "unpaired surrogate in JSON string")
+                        }
+                    } else {
+                        fail jp_fail(data, at, "unpaired-surrogate", "unpaired surrogate in JSON string")
+                    }
+                } else {
+                    jp_push_utf8(mut out, hi)
+                }
+            } else {
+                fail jp_fail(data, at, "invalid-escape", "invalid escape in JSON string")
+            }
+        } else if b < 0x20 {
+            fail jp_fail(data, p.pos, "control-character", "raw control character in JSON string")
+        } else if b < 0x80 {
+            if p.reject_controls && b == 0x7F {
+                fail jp_fail(data, p.pos, "control-character", "raw DEL control character in JSON string")
+            }
+            out.push_byte(b)
+            p.pos += 1
+        } else {
+            let cp = utf8_decode(data, p.pos)
+            let len = utf8_lead_len(b)
+            if p.reject_controls {
+                if is_bidi(cp) {
+                    fail jp_fail(data, p.pos, "bidi-control", "raw bidi control in JSON string")
+                }
+                if cp >= 0x80 && cp <= 0x9F {
+                    fail jp_fail(data, p.pos, "control-character", "raw C1 control character in JSON string")
+                }
+            }
+            for i in 0..len {
+                out.push_byte(data[p.pos + i])
+            }
+            p.pos += len
+        }
+    }
+    fail jp_fail(data, open, "unterminated-string", "unterminated JSON string")
+}
+
+priv fn check_json_number_limits(text: str, lim: Limits) -> Option<(str, str)> {
+    if text.len() > lim.max_number_length {
+        return .Some(("number-too-long", "number literal longer than ${lim.max_number_length} characters"))
+    }
+    let e_pos: Option<u64> = for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 'e' || b == 'E' {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    if e_pos is .Some(ei) {
+        let j = ei + 1
+        if j < text.len() && (text.byte(j) == '+' || text.byte(j) == '-') {
+            j += 1
+        }
+        while j < text.len() && text.byte(j) == '0' {
+            j += 1
+        }
+        let rem = text[j..text.len()]
+        if rem.len() > 15 {
+            return .Some(("exponent-too-large", "exponent larger than ${lim.max_exponent}"))
+        }
+        let ev: u64 = if rem.is_empty() {
+            0
+        } else {
+            let parsed: Option<u64> = try std.num.parse_u64(rem)
+            parsed ?? (lim.max_exponent + 1)
+        }
+        if ev > lim.max_exponent {
+            return .Some(("exponent-too-large", "exponent larger than ${lim.max_exponent}"))
+        }
+    }
+    .None
+}
+
+priv fn jp_number(data: [u8], mut p: JsonParser) -> str fails { Error } {
+    let start = p.pos
+    if p.pos < data.len() && data[p.pos] == '-' {
+        p.pos += 1
+    }
+    if p.pos >= data.len() {
+        fail jp_fail(data, start, "json-syntax", "expected a JSON value")
+    }
+    if data[p.pos] == '0' {
+        p.pos += 1
+    } else if data[p.pos] >= '1' && data[p.pos] <= '9' {
+        while p.pos < data.len() && data[p.pos] >= '0' && data[p.pos] <= '9' {
+            p.pos += 1
+        }
+    } else {
+        fail jp_fail(data, start, "json-syntax", "expected a JSON value")
+    }
+    if p.pos < data.len() && data[p.pos] == '.' {
+        p.pos += 1
+        let d0 = p.pos
+        while p.pos < data.len() && data[p.pos] >= '0' && data[p.pos] <= '9' {
+            p.pos += 1
+        }
+        if p.pos == d0 {
+            fail jp_fail(data, start, "json-syntax", "expected digits after decimal point")
+        }
+    }
+    if p.pos < data.len() && (data[p.pos] == 'e' || data[p.pos] == 'E') {
+        p.pos += 1
+        if p.pos < data.len() && (data[p.pos] == '+' || data[p.pos] == '-') {
+            p.pos += 1
+        }
+        let e0 = p.pos
+        while p.pos < data.len() && data[p.pos] >= '0' && data[p.pos] <= '9' {
+            p.pos += 1
+        }
+        if p.pos == e0 {
+            fail jp_fail(data, start, "json-syntax", "expected digits in exponent")
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(p.pos - start)
+    for i in start..p.pos {
+        out.push_byte(data[i])
+    }
+    let text = out.to_str() ?? ""
+    if check_json_number_limits(text, p.lim) is .Some((code, msg)) {
+        fail jp_fail(data, start, code, msg)
+    }
+    move text
+}
+
+priv fn jp_word(data: [u8], mut p: JsonParser, word: str) fails { Error } {
+    if p.pos + word.len() > data.len() {
+        fail jp_fail(data, p.pos, "json-syntax", "unexpected token")
+    }
+    for i in 0..word.len() {
+        if data[p.pos + i] != word.byte(i) {
+            fail jp_fail(data, p.pos, "json-syntax", "unexpected token")
+        }
+    }
+    p.pos += word.len()
+}
+
+priv fn jp_value(data: [u8], mut p: JsonParser, depth: u64, max_json_depth: u64) -> JsonValue fails { Error } {
+    if p.pos >= data.len() {
+        fail jp_fail(data, p.pos, "json-syntax", "unexpected end of input")
+    }
+    let b = data[p.pos]
+    if b == '"' {
+        .Str(jp_string(data, mut p)?)
+    } else if b == 't' {
+        jp_word(data, mut p, "true")?
+        .Bool(true)
+    } else if b == 'f' {
+        jp_word(data, mut p, "false")?
+        .Bool(false)
+    } else if b == 'n' {
+        jp_word(data, mut p, "null")?
+        .Null
+    } else if b == '[' {
+        if depth >= max_json_depth {
+            fail jp_fail(data, p.pos, "nesting-too-deep", "nesting deeper than ${p.lim.max_depth} levels")
+        }
+        p.pos += 1
+        jp_skip_ws(data, mut p)
+        let items: Vec<JsonValue> = []
+        if p.pos < data.len() && data[p.pos] == ']' {
+            p.pos += 1
+            return .Arr(move items)
+        }
+        while true {
+            jp_skip_ws(data, mut p)
+            items.push(jp_value(data, mut p, depth + 1, max_json_depth)?)
+            jp_skip_ws(data, mut p)
+            if p.pos >= data.len() {
+                fail jp_fail(data, p.pos, "json-syntax", "expected ',' or ']'")
+            }
+            let c = data[p.pos]
+            if c == ',' {
+                p.pos += 1
+            } else if c == ']' {
+                p.pos += 1
+                break
+            } else {
+                fail jp_fail(data, p.pos, "json-syntax", "expected ',' or ']'")
+            }
+        }
+        .Arr(move items)
+    } else if b == '{' {
+        if depth >= max_json_depth {
+            fail jp_fail(data, p.pos, "nesting-too-deep", "nesting deeper than ${p.lim.max_depth} levels")
+        }
+        p.pos += 1
+        jp_skip_ws(data, mut p)
+        let members: Vec<JsonMember> = []
+        if p.pos < data.len() && data[p.pos] == '}' {
+            p.pos += 1
+            return .Obj(move members)
+        }
+        let seen: Set<str> = Set.new()
+        while true {
+            jp_skip_ws(data, mut p)
+            let kat = p.pos
+            if p.pos >= data.len() || data[p.pos] != '"' {
+                fail jp_fail(data, p.pos, "json-syntax", "expected a member name")
+            }
+            let key = jp_string(data, mut p)?
+            if !seen.insert(key.clone()) {
+                fail jp_fail(data, kat, "duplicate-key", "duplicate member name ${quote_text(key)}")
+            }
+            jp_skip_ws(data, mut p)
+            if p.pos >= data.len() || data[p.pos] != ':' {
+                fail jp_fail(data, p.pos, "json-syntax", "expected ':'")
+            }
+            p.pos += 1
+            jp_skip_ws(data, mut p)
+            let val = jp_value(data, mut p, depth + 1, max_json_depth)?
+            members.push(JsonMember { key: move key, value: move val })
+            jp_skip_ws(data, mut p)
+            if p.pos >= data.len() {
+                fail jp_fail(data, p.pos, "json-syntax", "expected ',' or '}'")
+            }
+            let c = data[p.pos]
+            if c == ',' {
+                p.pos += 1
+            } else if c == '}' {
+                p.pos += 1
+                break
+            } else {
+                fail jp_fail(data, p.pos, "json-syntax", "expected ',' or '}'")
+            }
+        }
+        .Obj(move members)
+    } else {
+        .Num(jp_number(data, mut p)?)
+    }
+}
+
+priv fn parse_json_inner(
+    data: [u8],
+    lim: Limits,
+    max_json_depth: u64,
+    reject_controls: bool,
+    allow_bom: bool,
+) -> JsonValue fails { Error } {
+    if utf8_first_invalid(data) is .Some(at) {
+        fail jp_fail(data, at, "invalid-utf8", "invalid UTF-8")
+    }
+    let start: u64 = if allow_bom && data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+    if data.len() - start > lim.max_text_length && utf8_count(data, start, data.len()) > lim.max_text_length {
+        fail Error.at("text-too-long", 1, 1, "JSON text longer than ${lim.max_text_length} characters")
+    }
+    let p = JsonParser { pos: start, lim, reject_controls }
+    jp_skip_ws(data, mut p)
+    let v = jp_value(data, mut p, 0, max_json_depth)?
+    jp_skip_ws(data, mut p)
+    if p.pos < data.len() {
+        fail jp_fail(data, p.pos, "json-syntax", "unexpected trailing characters after JSON value")
+    }
+    move v
+}
+
+pub fn parse_json_bytes(data: [u8], lim: Limits) -> JsonValue fails { Error } {
+    parse_json_inner(data, lim, lim.max_depth, false, true)?
+}
+
+// ── Number normalization helpers for JSON ──
+
+priv fn is_json_number_text(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    if i < n && s.byte(i) == '-' {
+        i += 1
+    }
+    if i >= n {
+        return false
+    }
+    if s.byte(i) == '0' {
+        i += 1
+    } else if s.byte(i) >= '1' && s.byte(i) <= '9' {
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' {
+            i += 1
+        }
+    } else {
+        return false
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        let d0 = i
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' {
+            i += 1
+        }
+        if i == d0 {
+            return false
+        }
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < n && (s.byte(i) == '+' || s.byte(i) == '-') {
+            i += 1
+        }
+        let e0 = i
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' {
+            i += 1
+        }
+        if i == e0 {
+            return false
+        }
+    }
+    i == n
+}
+
+priv fn is_small_integer_text(s: str) -> bool {
+    let n = s.len()
+    let i: u64 = 0
+    if i < n && s.byte(i) == '-' {
+        i += 1
+    }
+    if i >= n {
+        return false
+    }
+    if s.byte(i) == '0' {
+        return i + 1 == n
+    }
+    if s.byte(i) < '1' || s.byte(i) > '9' {
+        return false
+    }
+    while i < n {
+        let b = s.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+priv fn normalize_json_number(s: str) -> str {
+    let e_pos: Option<u64> = for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 'e' || b == 'E' {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(ei) = e_pos else {
+        return s.clone()
+    }
+    let mant = s[0..ei]
+    let j = ei + 1
+    let neg = j < s.len() && s.byte(j) == '-'
+    if j < s.len() && (s.byte(j) == '+' || s.byte(j) == '-') {
+        j += 1
+    }
+    while j < s.len() && s.byte(j) == '0' {
+        j += 1
+    }
+    let exp = if j >= s.len() { "0" } else { s[j..s.len()] }
+    if neg && exp != "0" {
+        "${mant}e-${exp}"
+    } else {
+        "${mant}e${exp}"
+    }
+}
+
+priv fn is_normalized_haus_number(s: str) -> bool {
+    is_json_number_text(s) && normalize_json_number(s) == s
+}
+
+priv fn err_at_path(code: str, path: [PathStep], msg: str) -> DecodeError {
+    DecodeError { code: code.clone(), path: format_path(path, false), message: msg.clone(), detail: .None }
+}
+
+priv fn syn_to_dec(e: Error) -> DecodeError {
+    DecodeError { code: e.code.clone(), path: "$", message: e.message.clone(), detail: .None }
+}
+
+// ── §16.1: JSON import ──
+
+priv fn import_json_rec(j: JsonValue, lim: Limits, depth: u64, mut path: Vec<PathStep>) -> Value fails { DecodeError } {
+    match j {
+        .Null => .Variant { tag: "None", args: [] }
+        .Bool(true) => .Variant { tag: "True", args: [] }
+        .Bool(false) => .Variant { tag: "False", args: [] }
+        .Str(s) => .String(s.clone())
+        .Num(n) => {
+            if check_json_number_limits(n, lim) is .Some((code, msg)) {
+                fail err_at_path(code, path.view_of(), msg)
+            }
+            .Number(normalize_json_number(n))
+        }
+        .Arr(xs) => {
+            if depth >= lim.max_depth {
+                fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+            }
+            let out: Vec<Value> = Vec.with_capacity(xs.len())
+            for i in 0..xs.len() {
+                path.push(.Idx(i))
+                out.push(import_json_rec(xs[i], lim, depth + 1, mut path)?)
+                path.truncate(path.len() - 1)
+            }
+            .Array(move out)
+        }
+        .Obj(ms) => {
+            if depth >= lim.max_depth {
+                fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+            }
+            let out: Vec<Field> = Vec.with_capacity(ms.len())
+            for m in ms {
+                path.push(.Key(m.key.clone()))
+                let v = import_json_rec(m.value, lim, depth + 1, mut path)?
+                path.truncate(path.len() - 1)
+                out.push(Field { key: m.key.clone(), value: move v })
+            }
+            .Record(move out)
+        }
+    }
+}
+
+pub fn import_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeError } {
+    let j = match try parse_json_inner(data, lim, lim.max_depth, false, true) {
+        .Ok(v) => move v
+        .Err(e) => fail syn_to_dec(e)
+    }
+    let path: Vec<PathStep> = []
+    import_json_rec(j, lim, 0, mut path)?
+}
+
+// ── §16.2: Self-describing JSON ──
+
+priv fn bytes_to_lower_hex(bs: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bs.len() * 2)
+    let hex = "0123456789abcdef"
+    for b in bs {
+        let u = b.to_u64()
+        out.push_byte(hex.byte(u >> 4))
+        out.push_byte(hex.byte(u & 15))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn lower_hex_to_bytes(s: str) -> Option<Vec<u8>> {
+    if (s.len() & 1) != 0 {
+        return .None
+    }
+    let out: Vec<u8> = Vec.with_capacity(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        let a = s.byte(i)
+        let b = s.byte(i + 1)
+        let hi: u8 = if a >= '0' && a <= '9' { a - '0' } else if a >= 'a' && a <= 'f' { a - 'a' + 10 } else { return .None }
+        let lo: u8 = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        out.push((hi << 4) | lo)
+        i += 2
+    }
+    .Some(move out)
+}
+
+pub fn haus_json_of_value(v: Value) -> JsonValue {
+    match v {
+        .String(s) => .Str(s.clone())
+        .Number(n) => .Obj([JsonMember { key: "_num", value: .Str(n.clone()) }])
+        .Bytes(bs) => .Obj([JsonMember { key: "_bytes", value: .Str(bytes_to_lower_hex(bs.view_of())) }])
+        .Array(xs) => {
+            let out: Vec<JsonValue> = Vec.with_capacity(xs.len())
+            for x in xs {
+                out.push(haus_json_of_value(x))
+            }
+            .Arr(move out)
+        }
+        .Record(fs) => {
+            let ms: Vec<JsonMember> = Vec.with_capacity(fs.len())
+            for f in fs {
+                ms.push(JsonMember { key: f.key.clone(), value: haus_json_of_value(f.value) })
+            }
+            .Obj([JsonMember { key: "_rec", value: .Obj(move ms) }])
+        }
+        .Variant { tag, args } => {
+            if args.is_empty() {
+                .Obj([JsonMember { key: "_tag", value: .Str(tag.clone()) }])
+            } else {
+                let js: Vec<JsonValue> = Vec.with_capacity(args.len())
+                for a in args {
+                    js.push(haus_json_of_value(a))
+                }
+                .Obj([
+                    JsonMember { key: "_tag", value: .Str(tag.clone()) },
+                    JsonMember { key: "_args", value: .Arr(move js) },
+                ])
+            }
+        }
+    }
+}
+
+pub fn to_haus_json_value(v: Value) -> JsonValue {
+    .Obj([
+        JsonMember { key: "_haus", value: .Num("1") },
+        JsonMember { key: "_value", value: haus_json_of_value(v) },
+    ])
+}
+
+pub fn to_haus_json(v: Value) -> str {
+    stringify_json(to_haus_json_value(v))
+}
+
+priv fn obj_find(ms: [JsonMember], k: str) -> Option<u64> {
+    for i in 0..ms.len() {
+        if ms[i].key == k {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn value_of_haus_json_rec(
+    j: JsonValue,
+    lim: Limits,
+    depth: u64,
+    payload: bool,
+    mut path: Vec<PathStep>,
+) -> Value fails { DecodeError } {
+    let inner = if payload { depth } else { depth + 1 }
+    match j {
+        .Str(s) => .String(s.clone())
+        .Arr(xs) => {
+            if !payload && depth >= lim.max_depth {
+                fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+            }
+            let out: Vec<Value> = Vec.with_capacity(xs.len())
+            for i in 0..xs.len() {
+                path.push(.Idx(i))
+                out.push(value_of_haus_json_rec(xs[i], lim, inner, false, mut path)?)
+                path.truncate(path.len() - 1)
+            }
+            .Array(move out)
+        }
+        .Obj(ms) => {
+            if ms.len() == 1 && ms[0].key == "_num" {
+                path.push(.Key("_num"))
+                let .Str(text) = ms[0].value else {
+                    fail err_at_path("haus-json-number", path.view_of(), "\"_num\" must be a normalized number literal")
+                }
+                if !is_normalized_haus_number(text) {
+                    fail err_at_path("haus-json-number", path.view_of(), "\"_num\" must be a normalized number literal")
+                }
+                if check_json_number_limits(text, lim) is .Some((code, msg)) {
+                    fail err_at_path(code, path.view_of(), msg)
+                }
+                path.truncate(path.len() - 1)
+                return .Number(text.clone())
+            }
+            if ms.len() == 1 && ms[0].key == "_bytes" {
+                path.push(.Key("_bytes"))
+                let .Str(hex) = ms[0].value else {
+                    fail err_at_path("haus-json-bytes", path.view_of(), "\"_bytes\" must be lowercase hex")
+                }
+                let .Some(bs) = lower_hex_to_bytes(hex) else {
+                    fail err_at_path("haus-json-bytes", path.view_of(), "\"_bytes\" must be lowercase hex")
+                }
+                path.truncate(path.len() - 1)
+                return .Bytes(move bs)
+            }
+            if ms.len() == 1 && ms[0].key == "_rec" {
+                path.push(.Key("_rec"))
+                let .Obj(fs) = ms[0].value else {
+                    fail err_at_path("haus-json-form", path.view_of(), "\"_rec\" must be an object")
+                }
+                if !payload && depth >= lim.max_depth {
+                    fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+                }
+                let out: Vec<Field> = Vec.with_capacity(fs.len())
+                for f in fs {
+                    path.push(.Key(f.key.clone()))
+                    let v = value_of_haus_json_rec(f.value, lim, inner, false, mut path)?
+                    path.truncate(path.len() - 1)
+                    out.push(Field { key: f.key.clone(), value: move v })
+                }
+                path.truncate(path.len() - 1)
+                return .Record(move out)
+            }
+            let has_tag = obj_find(ms.view_of(), "_tag")
+            let has_args = obj_find(ms.view_of(), "_args")
+            if has_tag is .Some(ti) && (ms.len() == 1 || (ms.len() == 2 && has_args.is_some())) {
+                let .Str(tag) = ms[ti].value else {
+                    fail err_at_path("invalid-tag", path.view_of(), "\"_tag\" must be a string")
+                }
+                if !is_valid_tag(tag) {
+                    fail err_at_path("invalid-tag", path.view_of(), "\"_tag\" must be a tag name")
+                }
+                let .Some(ai) = has_args else {
+                    return .Variant { tag: tag.clone(), args: [] }
+                }
+                path.push(.Key("_args"))
+                let .Arr(xs) = ms[ai].value else {
+                    fail err_at_path("haus-json-form", path.view_of(), "\"_args\" must be a non-empty array")
+                }
+                if xs.is_empty() {
+                    fail err_at_path("haus-json-form", path.view_of(), "\"_args\" must be a non-empty array")
+                }
+                if !payload && depth >= lim.max_depth {
+                    fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+                }
+                let single_rec = xs.len() == 1 && (match xs[0] {
+                    .Obj(oms) => obj_find(oms.view_of(), "_rec").is_some()
+                    _ => false
+                })
+                let out: Vec<Value> = Vec.with_capacity(xs.len())
+                for i in 0..xs.len() {
+                    path.push(.Idx(i))
+                    out.push(value_of_haus_json_rec(xs[i], lim, depth + 1, single_rec, mut path)?)
+                    path.truncate(path.len() - 1)
+                }
+                path.truncate(path.len() - 1)
+                return .Variant { tag: tag.clone(), args: move out }
+            }
+            fail err_at_path("haus-json-form", path.view_of(), "not a self-describing JSON form")
+        }
+        _ => fail err_at_path("haus-json-form", path.view_of(), "not a self-describing JSON form")
+    }
+}
+
+priv fn unwrap_envelope(j: JsonValue, mut path: Vec<PathStep>) -> JsonValue fails { DecodeError } {
+    let .Obj(ms) = j else {
+        fail err_at_path("haus-json-form", path.view_of(), "expected self-describing JSON envelope")
+    }
+    let hi = obj_find(ms.view_of(), "_haus")
+    let vi = obj_find(ms.view_of(), "_value")
+    if ms.len() != 2 || hi.is_none() || vi.is_none() {
+        fail err_at_path("haus-json-form", path.view_of(), "expected self-describing JSON envelope {\"_haus\": 1, \"_value\": …}")
+    }
+    let h_idx = hi ?? 0
+    let v_idx = vi ?? 0
+    if !(ms[h_idx].value is .Num("1")) {
+        path.push(.Key("_haus"))
+        fail err_at_path("haus-json-version", path.view_of(), "expected \"_haus\": 1")
+    }
+    ms[v_idx].value.clone()
+}
+
+pub fn from_haus_json_bytes(data: [u8], lim: Limits) -> Value fails { DecodeError } {
+    let max_jdepth = 4 * lim.max_depth + 1
+    let j = match try parse_json_inner(data, lim, max_jdepth, true, true) {
+        .Ok(v) => move v
+        .Err(e) => fail syn_to_dec(e)
+    }
+    let path: Vec<PathStep> = []
+    let inner = unwrap_envelope(j, mut path)?
+    path.push(.Key("_value"))
+    value_of_haus_json_rec(inner, lim, 0, false, mut path)?
+}
+
+pub fn from_haus_json_lines(data: [u8], lim: Limits) -> Vec<Value> fails { DecodeError } {
+    if utf8_first_invalid(data) is .Some(at) {
+        fail syn_to_dec(jp_fail(data, at, "invalid-utf8", "invalid UTF-8"))
+    }
+    let start: u64 = if data.len() >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF { 3 } else { 0 }
+    if start >= data.len() {
+        return []
+    }
+    let out: Vec<Value> = []
+    let max_jdepth = 4 * lim.max_depth + 1
+    let pos = start
+    let idx: u64 = 0
+    while pos < data.len() {
+        let nl = pos
+        while nl < data.len() && data[nl] != '\n' {
+            nl += 1
+        }
+        let end = if nl > pos && data[nl - 1] == '\r' { nl - 1 } else { nl }
+        if end == pos {
+            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "empty line in JSON Lines", detail: .None }
+        }
+        if end - pos >= 3 && data[pos] == 0xEF && data[pos + 1] == 0xBB && data[pos + 2] == 0xBF {
+            fail DecodeError { code: "json-syntax", path: "$[${idx}]", message: "BOM on non-initial line", detail: .None }
+        }
+        if end - pos > lim.max_text_length && utf8_count(data, pos, end) > lim.max_text_length {
+            fail DecodeError { code: "text-too-long", path: "$[${idx}]", message: "line longer than ${lim.max_text_length} characters", detail: .None }
+        }
+        let line_slice = data[pos..end]
+        let j = match try parse_json_inner(line_slice, lim, max_jdepth, true, false) {
+            .Ok(v) => move v
+            .Err(e) => fail syn_to_dec(e)
+        }
+        let path: Vec<PathStep> = [.Idx(idx)]
+        let inner = unwrap_envelope(j, mut path)?
+        path.push(.Key("_value"))
+        let v = value_of_haus_json_rec(inner, lim, 0, false, mut path)?
+        out.push(move v)
+        idx += 1
+        if nl < data.len() {
+            pos = nl + 1
+            if pos == data.len() {
+                break
+            }
+        } else {
+            break
+        }
+    }
+    move out
+}
+
+// ── Base64 (RFC 4648 §4, strict padding) ──
+
+priv fn base64_encode(bs: [u8]) -> str {
+    let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.with_capacity(((bs.len() + 2) / 3) * 4)
+    let i: u64 = 0
+    while i < bs.len() {
+        let rem = bs.len() - i
+        let b0 = bs[i].to_u64()
+        let b1: u64 = if rem > 1 { bs[i + 1].to_u64() } else { 0 }
+        let b2: u64 = if rem > 2 { bs[i + 2].to_u64() } else { 0 }
+        let x = (b0 << 16) | (b1 << 8) | b2
+        out.push_byte(alpha.byte((x >> 18) & 63))
+        out.push_byte(alpha.byte((x >> 12) & 63))
+        out.push_byte(if rem > 1 { alpha.byte((x >> 6) & 63) } else { '=' })
+        out.push_byte(if rem > 2 { alpha.byte(x & 63) } else { '=' })
+        i += 3
+    }
+    out.to_str() ?? ""
+}
+
+priv fn base64_val(b: u8) -> i32 {
+    if b >= 'A' && b <= 'Z' { (b - 'A').to_i32() }
+    else if b >= 'a' && b <= 'z' { (b - 'a' + 26).to_i32() }
+    else if b >= '0' && b <= '9' { (b - '0' + 52).to_i32() }
+    else if b == '+' { 62 }
+    else if b == '/' { 63 }
+    else { -1 }
+}
+
+priv fn base64_decode(s: str) -> Option<Vec<u8>> {
+    let n = s.len()
+    if (n & 3) != 0 {
+        return .None
+    }
+    if n == 0 {
+        return .Some([])
+    }
+    let pad: u64 = if s.byte(n - 1) == '=' {
+        if s.byte(n - 2) == '=' { 2 } else { 1 }
+    } else {
+        0
+    }
+    let out: Vec<u8> = Vec.with_capacity((n / 4) * 3 - pad)
+    let i: u64 = 0
+    while i < n {
+        let last = i + 4 == n
+        let a = base64_val(s.byte(i))
+        let b = base64_val(s.byte(i + 1))
+        let c = if last && pad == 2 { 0 } else { base64_val(s.byte(i + 2)) }
+        let d = if last && pad >= 1 { 0 } else { base64_val(s.byte(i + 3)) }
+        if a < 0 || b < 0 || c < 0 || d < 0 {
+            return .None
+        }
+        if last && ((pad == 2 && (b & 15) != 0) || (pad == 1 && (c & 3) != 0)) {
+            return .None
+        }
+        let x = (a.to_u64() << 18) | (b.to_u64() << 12) | (c.to_u64() << 6) | d.to_u64()
+        out.push(((x >> 16) & 255).to_u8())
+        if !(last && pad == 2) {
+            out.push(((x >> 8) & 255).to_u8())
+        }
+        if !(last && pad >= 1) {
+            out.push((x & 255).to_u8())
+        }
+        i += 4
+    }
+    .Some(move out)
+}
+
+// ── §16.3: Schema-based JSON ──
+
+priv fn is_quoted_int_name(name: str) -> bool {
+    name == "Int" || name == "UInt" || name == "Int64" || name == "UInt64"
+}
+
+priv fn is_bounded_quoted_int(name: str) -> bool {
+    name == "Int64" || name == "UInt64"
+}
+
+priv fn is_uuid_tid(schema: CompiledSchema, tid: u64) -> bool {
+    if schema.types[tid].shape is .Named(iid) {
+        let last = schema.insts[iid].last
+        let def_idx = schema.insts[last].def_idx
+        schema.defs[def_idx].id == "std/uuid#Uuid"
+    } else {
+        false
+    }
+}
+
+priv fn is_unit_case(c: CompiledCase) -> bool {
+    match c.payload {
+        .Nothing => true
+        .Args(xs) => xs.is_empty()
+        .Fields(_) => false
+    }
+}
+
+priv fn is_closed_enum(v: CompiledVariant) -> bool {
+    if !v.closed || v.kind != .Normal {
+        return false
+    }
+    for c in v.cases {
+        if !is_unit_case(c) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether a type's schema-based JSON can be `null` (spec §16.3).
+priv fn schema_can_be_null(schema: CompiledSchema, start_tid: u64) -> bool {
+    let chain: Vec<(u64, bool)> = []
+    let seen: Map<u64, u64> = Map.new()
+    let cur = start_tid
+    let end = false
+    while true {
+        let rtid = schema.resolve(cur)
+        if seen.lookup(rtid) is .Some(cycle_idx) {
+            // Cycle of only Maybe/Secret links: nodes in the cycle are tagged (false),
+            // while nodes leading into the cycle compute from end = false.
+            chain.truncate(cycle_idx)
+            end = false
+            break
+        }
+        match schema.types[rtid].shape {
+            .Secret(inner) => {
+                seen.insert(rtid, chain.len())
+                chain.push((rtid, false))
+                cur = inner
+            }
+            .Variant(v) if v.kind == .Maybe => {
+                seen.insert(rtid, chain.len())
+                chain.push((rtid, true))
+                // Some(T) is cases[1]
+                let inner = match v.cases[1].payload {
+                    .Args(xs) => xs[0]
+                    _ => rtid
+                }
+                cur = inner
+            }
+            _ => {
+                end = false
+                break
+            }
+        }
+    }
+    let i = chain.len()
+    while i > 0 {
+        i -= 1
+        let (_, is_maybe) = chain[i]
+        if is_maybe {
+            end = !end
+        }
+    }
+    end
+}
+
+priv fn describe_json_val(j: JsonValue) -> str {
+    match j {
+        .Null => "null"
+        .Bool(true) => "true"
+        .Bool(false) => "false"
+        .Str(s) => quote_text(s)
+        .Num(n) => n.clone()
+        .Arr(_) => "an array"
+        .Obj(_) => "an object"
+    }
+}
+
+priv fn kind_of_json(j: JsonValue) -> str {
+    match j {
+        .Null => "null"
+        .Bool(_) => "a boolean"
+        .Str(_) => "a string"
+        .Num(_) => "a number"
+        .Arr(_) => "an array"
+        .Obj(_) => "an object"
+    }
+}
+
+priv fn to_schema_json_rec(
+    schema: CompiledSchema,
+    tid: u64,
+    v: Value,
+    mut path: Vec<PathStep>,
+) -> JsonValue fails { DecodeError } {
+    if is_uuid_tid(schema, tid) {
+        if v is .Variant { tag: "Uuid", args } && args.len() == 1 && args[0] is .String(s) {
+            return .Str(s.clone())
+        }
+        fail err_at_path("type-mismatch", path.view_of(), "expected Uuid(\"…\")")
+    }
+    let rtid = schema.resolve(tid)
+    match schema.types[rtid].shape {
+        .Secret(inner) => {
+            match try to_schema_json_rec(schema, inner, v, mut path) {
+                .Ok(j) => move j
+                .Err(_) => fail err_at_path("invalid-secret", path.view_of(), "invalid secret value")
+            }
+        }
+        .Builtin(bk) => {
+            match bk {
+                .String => {
+                    let .String(s) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a string") }
+                    .Str(s.clone())
+                }
+                .Bytes => {
+                    let .Bytes(bs) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected bytes") }
+                    .Str(base64_encode(bs.view_of()))
+                }
+                .Int(ik) => {
+                    let .Number(n) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a number") }
+                    if is_quoted_int_name(ik.name) {
+                        .Str(n.clone())
+                    } else {
+                        .Num(n.clone())
+                    }
+                }
+                .Float64 | .Float32 => {
+                    match v {
+                        .Number(n) => .Num(n.clone())
+                        .Variant { tag: "NaN", args } if args.is_empty() => .Str("NaN")
+                        .Variant { tag: "Infinity", args } if args.is_empty() => .Str("Infinity")
+                        .Variant { tag: "NegInfinity", args } if args.is_empty() => .Str("-Infinity")
+                        _ => fail err_at_path("type-mismatch", path.view_of(), "expected a float")
+                    }
+                }
+                .Decimal => {
+                    let .Number(n) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a number") }
+                    .Str(n.clone())
+                }
+                .Any => haus_json_of_value(v)
+                .Time(tag) => {
+                    if v is .Variant { tag: vt, args } && vt == tag && args.len() == 1 && args[0] is .String(s) {
+                        .Str(s.clone())
+                    } else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected ${tag}(\"…\")")
+                    }
+                }
+            }
+        }
+        .Array(elem) => {
+            let .Array(xs) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected an array") }
+            let out: Vec<JsonValue> = Vec.with_capacity(xs.len())
+            for i in 0..xs.len() {
+                path.push(.Idx(i))
+                out.push(to_schema_json_rec(schema, elem, xs[i], mut path)?)
+                path.truncate(path.len() - 1)
+            }
+            .Arr(move out)
+        }
+        .Map(val_ty) => {
+            let .Record(fs) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a record") }
+            let ms: Vec<JsonMember> = Vec.with_capacity(fs.len())
+            for f in fs {
+                path.push(.Key(f.key.clone()))
+                let jv = to_schema_json_rec(schema, val_ty, f.value, mut path)?
+                path.truncate(path.len() - 1)
+                ms.push(JsonMember { key: f.key.clone(), value: move jv })
+            }
+            .Obj(move ms)
+        }
+        .Record(rec) => {
+            let .Record(fs) = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a record") }
+            let f_map: Map<str, u64> = Map.new()
+            for f in rec.fields {
+                f_map.insert(f.key.clone(), f.ty)
+            }
+            let ms: Vec<JsonMember> = Vec.with_capacity(fs.len())
+            for f in fs {
+                if f_map.lookup(f.key) is .Some(ftid) {
+                    path.push(.Key(f.key.clone()))
+                    let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
+                    path.truncate(path.len() - 1)
+                    ms.push(JsonMember { key: f.key.clone(), value: move jv })
+                } else {
+                    fail err_at_path("unknown-field", path.view_of(), "field ${quote_text(f.key)} is not in record")
+                }
+            }
+            .Obj(move ms)
+        }
+        .Variant(var) => {
+            let .Variant { tag, args } = v else { fail err_at_path("type-mismatch", path.view_of(), "expected a variant") }
+            if var.kind == .Bool {
+                if args.is_empty() && tag == "True" { return .Bool(true) }
+                if args.is_empty() && tag == "False" { return .Bool(false) }
+                fail err_at_path("type-mismatch", path.view_of(), "expected True or False")
+            }
+            if var.kind == .Maybe {
+                let inner_tid = match var.cases[1].payload {
+                    .Args(xs) => xs[0]
+                    _ => rtid
+                }
+                let uses_null = schema_can_be_null(schema, rtid)
+                if tag == "None" && args.is_empty() {
+                    return if uses_null { .Null } else { .Obj([JsonMember { key: "_tag", value: .Str("None") }]) }
+                }
+                if tag == "Some" && args.len() == 1 {
+                    if uses_null {
+                        return to_schema_json_rec(schema, inner_tid, args[0], mut path)?
+                    } else {
+                        path.push(.Key("value"))
+                        let jv = to_schema_json_rec(schema, inner_tid, args[0], mut path)?
+                        path.truncate(path.len() - 1)
+                        return .Obj([
+                            JsonMember { key: "_tag", value: .Str("Some") },
+                            JsonMember { key: "value", value: move jv },
+                        ])
+                    }
+                }
+                fail err_at_path("type-mismatch", path.view_of(), "expected None or Some(…)")
+            }
+            let found_case: Option<u64> = for i in 0..var.cases.len() {
+                if var.cases[i].tag == tag {
+                    break .Some(i)
+                }
+            } else {
+                .None
+            }
+            let .Some(ci) = found_case else {
+                if var.closed {
+                    fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(tag)}")
+                }
+                if args.is_empty() {
+                    return .Obj([JsonMember { key: "_tag", value: .Str(tag.clone()) }])
+                }
+                let jargs: Vec<JsonValue> = Vec.with_capacity(args.len())
+                for a in args {
+                    jargs.push(haus_json_of_value(a))
+                }
+                return .Obj([
+                    JsonMember { key: "_tag", value: .Str(tag.clone()) },
+                    JsonMember { key: "_args", value: .Arr(move jargs) },
+                ])
+            }
+            if is_closed_enum(var) {
+                if !args.is_empty() {
+                    fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} takes no payload")
+                }
+                return .Str(tag.clone())
+            }
+            let c = var.cases[ci]
+            match c.payload {
+                .Nothing => {
+                    if !args.is_empty() {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} takes no payload")
+                    }
+                    .Obj([JsonMember { key: "_tag", value: .Str(tag.clone()) }])
+                }
+                .Fields(rec_tid) => {
+                    if args.len() != 1 {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} takes a record payload")
+                    }
+                    let .Record(fs) = args[0] else {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} takes a record payload")
+                    }
+                    let rr = schema.resolve(rec_tid)
+                    let .Record(rec) = schema.types[rr].shape else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a record")
+                    }
+                    let f_map: Map<str, u64> = Map.new()
+                    for f in rec.fields {
+                        if f.key == "_tag" || f.key == "_args" {
+                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
+                        }
+                        f_map.insert(f.key.clone(), f.ty)
+                    }
+                    let ms: Vec<JsonMember> = [JsonMember { key: "_tag", value: .Str(tag.clone()) }]
+                    for f in fs {
+                        if f.key == "_tag" || f.key == "_args" {
+                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
+                        }
+                        if f_map.lookup(f.key) is .Some(ftid) {
+                            path.push(.Key(f.key.clone()))
+                            let jv = to_schema_json_rec(schema, ftid, f.value, mut path)?
+                            path.truncate(path.len() - 1)
+                            ms.push(JsonMember { key: f.key.clone(), value: move jv })
+                        } else {
+                            fail err_at_path("unknown-field", path.view_of(), "field ${quote_text(f.key)} is not in record")
+                        }
+                    }
+                    .Obj(move ms)
+                }
+                .Args(atys) => {
+                    if args.len() != atys.len() {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} takes ${atys.len()} argument(s)")
+                    }
+                    if atys.is_empty() {
+                        return .Obj([JsonMember { key: "_tag", value: .Str(tag.clone()) }])
+                    }
+                    if atys.len() == 1 {
+                        path.push(.Key("value"))
+                        let jv = to_schema_json_rec(schema, atys[0], args[0], mut path)?
+                        path.truncate(path.len() - 1)
+                        return .Obj([
+                            JsonMember { key: "_tag", value: .Str(tag.clone()) },
+                            JsonMember { key: "value", value: move jv },
+                        ])
+                    }
+                    path.push(.Key("values"))
+                    let vals: Vec<JsonValue> = Vec.with_capacity(args.len())
+                    for i in 0..args.len() {
+                        path.push(.Idx(i))
+                        vals.push(to_schema_json_rec(schema, atys[i], args[i], mut path)?)
+                        path.truncate(path.len() - 1)
+                    }
+                    path.truncate(path.len() - 1)
+                    .Obj([
+                        JsonMember { key: "_tag", value: .Str(tag.clone()) },
+                        JsonMember { key: "values", value: .Arr(move vals) },
+                    ])
+                }
+            }
+        }
+        .Named(_) => fail err_at_path("type-mismatch", path.view_of(), "unresolved named type")
+    }
+}
+
+/// Write a decoded value as schema-based JSON (spec §16.3).
+pub fn to_schema_json(
+    schema: CompiledSchema,
+    def_idx: u64,
+    dec: Decoded,
+    reveal_secrets: bool,
+    lim: Limits,
+) -> JsonValue fails { DecodeError } {
+    let tid = match item_tid_of_def(schema, def_idx) {
+        .Ok(t) => t
+        .Err(e) => fail move e
+    }
+    let v = encode_decoded(dec, reveal_secrets, lim)?
+    let path: Vec<PathStep> = []
+    to_schema_json_rec(schema, tid, v, mut path)?
+}
+
+priv fn check_only_members(ms: [JsonMember], allowed: [str], tag: str, mut path: Vec<PathStep>) fails { DecodeError } {
+    for m in ms {
+        if m.key == "_tag" {
+            continue
+        }
+        let ok = for a in allowed {
+            if a == m.key {
+                break true
+            }
+        } else {
+            false
+        }
+        if !ok {
+            path.push(.Key(m.key.clone()))
+            fail err_at_path("unexpected-member", path.view_of(), "unexpected member ${quote_text(m.key)} for ${quote_text(tag)}")
+        }
+    }
+}
+
+priv fn read_tag_member(secret_inside: bool, ms: [JsonMember], path: [PathStep]) -> str fails { DecodeError } {
+    let .Some(ti) = obj_find(ms, "_tag") else {
+        fail err_at_path("missing-member", path, "expected a member \"_tag\"")
+    }
+    let .Str(tag) = ms[ti].value else {
+        let found = if secret_inside { kind_of_json(ms[ti].value) } else { describe_json_val(ms[ti].value) }
+        fail err_at_path("invalid-tag", path, "\"_tag\" must be a string, found ${found}")
+    }
+    if !is_valid_tag(tag) {
+        let found = if secret_inside { "a string" } else { describe_json_val(ms[ti].value) }
+        fail err_at_path("invalid-tag", path, "\"_tag\" is not a tag name: ${found}")
+    }
+    tag.clone()
+}
+
+priv fn from_schema_json_rec(
+    schema: CompiledSchema,
+    tid: u64,
+    j: JsonValue,
+    lim: Limits,
+    depth: u64,
+    mut path: Vec<PathStep>,
+    mut hpath: Vec<PathStep>,
+    mut pmap: Map<str, str>,
+) -> Value fails { DecodeError } {
+    pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
+    if depth > 4 * lim.max_depth + 1 {
+        fail err_at_path("nesting-too-deep", path.view_of(), "nesting deeper than ${lim.max_depth} levels")
+    }
+    let secret_inside = schema.types[tid].secret_inside
+    if is_uuid_tid(schema, tid) {
+        let .Str(s) = j else {
+            let found = if secret_inside { kind_of_json(j) } else { describe_json_val(j) }
+            fail err_at_path("type-mismatch", path.view_of(), "expected a Uuid string, found ${found}")
+        }
+        hpath.push(.Idx(0))
+        pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
+        hpath.truncate(hpath.len() - 1)
+        return .Variant { tag: "Uuid", args: [.String(s.clone())] }
+    }
+    let rtid = schema.resolve(tid)
+    let r_secret = secret_inside || schema.types[rtid].secret_inside
+    match schema.types[rtid].shape {
+        .Secret(inner) => {
+            match try from_schema_json_rec(schema, inner, j, lim, depth, mut path, mut hpath, mut pmap) {
+                .Ok(v) => move v
+                .Err(_) => fail err_at_path("invalid-secret", path.view_of(), "expected a Secret value (not shown)")
+            }
+        }
+        .Builtin(bk) => {
+            match bk {
+                .String => {
+                    let .Str(s) = j else {
+                        let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a string, found ${found}")
+                    }
+                    .String(s.clone())
+                }
+                .Bytes => {
+                    let .Str(s) = j else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a base64 string")
+                    }
+                    let .Some(bs) = base64_decode(s) else {
+                        fail err_at_path("invalid-base64", path.view_of(), "expected base64 with padding")
+                    }
+                    .Bytes(move bs)
+                }
+                .Int(ik) => {
+                    if !is_quoted_int_name(ik.name) {
+                        let .Num(n) = j else {
+                            fail err_at_path("type-mismatch", path.view_of(), "expected a number")
+                        }
+                        if check_json_number_limits(n, lim) is .Some((code, msg)) {
+                            fail err_at_path(code, path.view_of(), msg)
+                        }
+                        .Number(normalize_json_number(n))
+                    } else {
+                        let .Str(s) = j else {
+                            fail err_at_path("type-mismatch", path.view_of(), "expected a whole number in a string")
+                        }
+                        if !is_small_integer_text(s) {
+                            let code = if is_json_number_text(s) { "not-an-integer" } else { "invalid-number" }
+                            fail err_at_path(code, path.view_of(), "expected a whole number in a string")
+                        }
+                        if check_json_number_limits(s, lim) is .Some((code, msg)) {
+                            if is_bounded_quoted_int(ik.name) {
+                                fail err_at_path("out-of-range", path.view_of(), "integer out of range")
+                            }
+                            fail err_at_path(code, path.view_of(), msg)
+                        }
+                        .Number(normalize_json_number(s))
+                    }
+                }
+                .Float64 | .Float32 => {
+                    match j {
+                        .Num(n) => {
+                            if check_json_number_limits(n, lim) is .Some((code, msg)) {
+                                fail err_at_path(code, path.view_of(), msg)
+                            }
+                            .Number(normalize_json_number(n))
+                        }
+                        .Str("NaN") => .Variant { tag: "NaN", args: [] }
+                        .Str("Infinity") => .Variant { tag: "Infinity", args: [] }
+                        .Str("-Infinity") => .Variant { tag: "NegInfinity", args: [] }
+                        _ => fail err_at_path("type-mismatch", path.view_of(), "expected a float")
+                    }
+                }
+                .Decimal => {
+                    let .Str(s) = j else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a decimal string")
+                    }
+                    if !is_json_number_text(s) {
+                        fail err_at_path("invalid-number", path.view_of(), "expected a number literal in the string")
+                    }
+                    let norm = normalize_json_number(s)
+                    if check_json_number_limits(norm, lim) is .Some((code, msg)) {
+                        fail err_at_path(code, path.view_of(), msg)
+                    }
+                    .Number(move norm)
+                }
+                .Any => value_of_haus_json_rec(j, lim, 0, false, mut path)?
+                .Time(tag) => {
+                    let .Str(s) = j else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a ${tag} string")
+                    }
+                    hpath.push(.Idx(0))
+                    pmap.insert(format_path(hpath.view_of(), false), format_path(path.view_of(), false))
+                    hpath.truncate(hpath.len() - 1)
+                    .Variant { tag: tag.clone(), args: [.String(s.clone())] }
+                }
+            }
+        }
+        .Array(elem) => {
+            let .Arr(xs) = j else {
+                let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                fail err_at_path("type-mismatch", path.view_of(), "expected an array, found ${found}")
+            }
+            let out: Vec<Value> = Vec.with_capacity(xs.len())
+            for i in 0..xs.len() {
+                path.push(.Idx(i))
+                hpath.push(.Idx(i))
+                out.push(from_schema_json_rec(schema, elem, xs[i], lim, depth + 1, mut path, mut hpath, mut pmap)?)
+                hpath.truncate(hpath.len() - 1)
+                path.truncate(path.len() - 1)
+            }
+            .Array(move out)
+        }
+        .Map(val_ty) => {
+            let .Obj(ms) = j else {
+                let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                fail err_at_path("type-mismatch", path.view_of(), "expected an object, found ${found}")
+            }
+            let out: Vec<Field> = Vec.with_capacity(ms.len())
+            for m in ms {
+                path.push(.Key(m.key.clone()))
+                hpath.push(.Key(m.key.clone()))
+                let v = from_schema_json_rec(schema, val_ty, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
+                hpath.truncate(hpath.len() - 1)
+                path.truncate(path.len() - 1)
+                out.push(Field { key: m.key.clone(), value: move v })
+            }
+            .Record(move out)
+        }
+        .Record(rec) => {
+            let .Obj(ms) = j else {
+                let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                fail err_at_path("type-mismatch", path.view_of(), "expected an object, found ${found}")
+            }
+            let f_map: Map<str, u64> = Map.new()
+            for f in rec.fields {
+                f_map.insert(f.key.clone(), f.ty)
+            }
+            let out: Vec<Field> = []
+            for m in ms {
+                if f_map.lookup(m.key) is .Some(ftid) {
+                    path.push(.Key(m.key.clone()))
+                    hpath.push(.Key(m.key.clone()))
+                    let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
+                    hpath.truncate(hpath.len() - 1)
+                    path.truncate(path.len() - 1)
+                    out.push(Field { key: m.key.clone(), value: move v })
+                } else if rec.closed {
+                    path.push(.Key(m.key.clone()))
+                    fail err_at_path("unknown-field", path.view_of(), "unexpected member ${quote_text(m.key)}")
+                }
+            }
+            .Record(move out)
+        }
+        .Variant(var) => {
+            if var.kind == .Bool {
+                match j {
+                    .Bool(true) => return .Variant { tag: "True", args: [] }
+                    .Bool(false) => return .Variant { tag: "False", args: [] }
+                    _ => fail err_at_path("type-mismatch", path.view_of(), "expected true or false")
+                }
+            }
+            if var.kind == .Maybe {
+                let inner_tid = match var.cases[1].payload {
+                    .Args(xs) => xs[0]
+                    _ => rtid
+                }
+                if schema_can_be_null(schema, rtid) {
+                    if j is .Null {
+                        return .Variant { tag: "None", args: [] }
+                    }
+                    hpath.push(.Idx(0))
+                    let v = from_schema_json_rec(schema, inner_tid, j, lim, depth, mut path, mut hpath, mut pmap)?
+                    hpath.truncate(hpath.len() - 1)
+                    return .Variant { tag: "Some", args: [move v] }
+                }
+                let .Obj(ms) = j else {
+                    let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                    fail err_at_path("type-mismatch", path.view_of(), "expected a tagged Maybe object, found ${found}")
+                }
+                let tag = read_tag_member(r_secret, ms.view_of(), path.view_of())?
+                if tag == "None" {
+                    let empty_allow: Vec<str> = []
+                    check_only_members(ms.view_of(), empty_allow.view_of(), tag, mut path)?
+                    return .Variant { tag: "None", args: [] }
+                }
+                if tag == "Some" {
+                    let allow: Vec<str> = ["value"]
+                    check_only_members(ms.view_of(), allow.view_of(), tag, mut path)?
+                    let .Some(vi) = obj_find(ms.view_of(), "value") else {
+                        fail err_at_path("missing-member", path.view_of(), "'Some' needs a member \"value\"")
+                    }
+                    path.push(.Key("value"))
+                    hpath.push(.Idx(0))
+                    let v = from_schema_json_rec(schema, inner_tid, ms[vi].value, lim, depth + 1, mut path, mut hpath, mut pmap)?
+                    hpath.truncate(hpath.len() - 1)
+                    path.truncate(path.len() - 1)
+                    return .Variant { tag: "Some", args: [move v] }
+                }
+                fail err_at_path("unknown-tag", path.view_of(), "expected \"_tag\": \"None\" or \"Some\"")
+            }
+            if is_closed_enum(var) {
+                let .Str(s) = j else {
+                    fail err_at_path("type-mismatch", path.view_of(), "expected an enum tag string")
+                }
+                if !is_valid_tag(s) {
+                    fail err_at_path("invalid-tag", path.view_of(), "not a tag name")
+                }
+                let exists = for c in var.cases { if c.tag == s { break true } } else { false }
+                if !exists {
+                    fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${quote_text(s)}")
+                }
+                return .Variant { tag: s.clone(), args: [] }
+            }
+            let .Obj(ms) = j else {
+                let found = if r_secret { kind_of_json(j) } else { describe_json_val(j) }
+                fail err_at_path("type-mismatch", path.view_of(), "expected an object with \"_tag\", found ${found}")
+            }
+            let tag = read_tag_member(r_secret, ms.view_of(), path.view_of())?
+            let found_case: Option<u64> = for i in 0..var.cases.len() {
+                if var.cases[i].tag == tag {
+                    break .Some(i)
+                }
+            } else {
+                .None
+            }
+            let .Some(ci) = found_case else {
+                if var.closed {
+                    let found = if r_secret { "a tag" } else { quote_text(tag) }
+                    fail err_at_path("unknown-tag", path.view_of(), "unknown tag ${found}")
+                }
+                // Unknown case of an open variant
+                let other_count = ms.len() - 1
+                if other_count == 0 {
+                    return .Variant { tag: move tag, args: [] }
+                }
+                if other_count == 1 {
+                    if obj_find(ms.view_of(), "_args") is .Some(ai) {
+                        path.push(.Key("_args"))
+                        let .Arr(xs) = ms[ai].value else {
+                            fail err_at_path("haus-json-form", path.view_of(), "\"_args\" must be a non-empty array")
+                        }
+                        if xs.is_empty() {
+                            fail err_at_path("haus-json-form", path.view_of(), "\"_args\" must be a non-empty array")
+                        }
+                        let args: Vec<Value> = Vec.with_capacity(xs.len())
+                        for i in 0..xs.len() {
+                            path.push(.Idx(i))
+                            args.push(value_of_haus_json_rec(xs[i], lim, 0, false, mut path)?)
+                            path.truncate(path.len() - 1)
+                        }
+                        path.truncate(path.len() - 1)
+                        return .Variant { tag: move tag, args: move args }
+                    }
+                }
+                let fs: Vec<Field> = []
+                for m in ms {
+                    if m.key == "_tag" {
+                        continue
+                    }
+                    path.push(.Key(m.key.clone()))
+                    let v = import_json_rec(m.value, lim, 0, mut path)?
+                    path.truncate(path.len() - 1)
+                    fs.push(Field { key: m.key.clone(), value: move v })
+                }
+                return .Variant { tag: move tag, args: [.Record(move fs)] }
+            }
+            let c = var.cases[ci]
+            match c.payload {
+                .Nothing => {
+                    let empty_allow: Vec<str> = []
+                    check_only_members(ms.view_of(), empty_allow.view_of(), tag, mut path)?
+                    .Variant { tag: move tag, args: [] }
+                }
+                .Fields(rec_tid) => {
+                    let rr = schema.resolve(rec_tid)
+                    let .Record(rec) = schema.types[rr].shape else {
+                        fail err_at_path("type-mismatch", path.view_of(), "expected a record")
+                    }
+                    let f_map: Map<str, u64> = Map.new()
+                    for f in rec.fields {
+                        if f.key == "_tag" || f.key == "_args" {
+                            fail err_at_path("no-json-form", path.view_of(), "${quote_text(tag)} has a reserved field ${f.key}")
+                        }
+                        f_map.insert(f.key.clone(), f.ty)
+                    }
+                    let out: Vec<Field> = []
+                    for m in ms {
+                        if m.key == "_tag" {
+                            continue
+                        }
+                        if f_map.lookup(m.key) is .Some(ftid) {
+                            path.push(.Key(m.key.clone()))
+                            hpath.push(.Key(m.key.clone()))
+                            let v = from_schema_json_rec(schema, ftid, m.value, lim, depth + 1, mut path, mut hpath, mut pmap)?
+                            hpath.truncate(hpath.len() - 1)
+                            path.truncate(path.len() - 1)
+                            out.push(Field { key: m.key.clone(), value: move v })
+                        } else if rec.closed {
+                            path.push(.Key(m.key.clone()))
+                            fail err_at_path("unknown-field", path.view_of(), "unexpected member ${quote_text(m.key)}")
+                        }
+                    }
+                    .Variant { tag: move tag, args: [.Record(move out)] }
+                }
+                .Args(atys) => {
+                    if atys.is_empty() {
+                        let empty_allow: Vec<str> = []
+                        check_only_members(ms.view_of(), empty_allow.view_of(), tag, mut path)?
+                        return .Variant { tag: move tag, args: [] }
+                    }
+                    if atys.len() == 1 {
+                        let allow: Vec<str> = ["value"]
+                        check_only_members(ms.view_of(), allow.view_of(), tag, mut path)?
+                        let .Some(vi) = obj_find(ms.view_of(), "value") else {
+                            fail err_at_path("missing-member", path.view_of(), "${quote_text(tag)} needs a member \"value\"")
+                        }
+                        path.push(.Key("value"))
+                        hpath.push(.Idx(0))
+                        let v = from_schema_json_rec(schema, atys[0], ms[vi].value, lim, depth + 1, mut path, mut hpath, mut pmap)?
+                        hpath.truncate(hpath.len() - 1)
+                        path.truncate(path.len() - 1)
+                        return .Variant { tag: move tag, args: [move v] }
+                    }
+                    let allow: Vec<str> = ["values"]
+                    check_only_members(ms.view_of(), allow.view_of(), tag, mut path)?
+                    let .Some(vi) = obj_find(ms.view_of(), "values") else {
+                        fail err_at_path("missing-member", path.view_of(), "${quote_text(tag)} needs a member \"values\"")
+                    }
+                    let .Arr(xs) = ms[vi].value else {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} needs \"values\", an array of ${atys.len()}")
+                    }
+                    if xs.len() != atys.len() {
+                        fail err_at_path("wrong-payload", path.view_of(), "${quote_text(tag)} needs \"values\", an array of ${atys.len()}")
+                    }
+                    path.push(.Key("values"))
+                    let out: Vec<Value> = Vec.with_capacity(xs.len())
+                    for i in 0..xs.len() {
+                        path.push(.Idx(i))
+                        hpath.push(.Idx(i))
+                        out.push(from_schema_json_rec(schema, atys[i], xs[i], lim, depth + 2, mut path, mut hpath, mut pmap)?)
+                        hpath.truncate(hpath.len() - 1)
+                        path.truncate(path.len() - 1)
+                    }
+                    path.truncate(path.len() - 1)
+                    .Variant { tag: move tag, args: move out }
+                }
+            }
+        }
+        .Named(_) => fail err_at_path("type-mismatch", path.view_of(), "unresolved named type")
+    }
+}
+
+/// Read schema-based JSON bytes and decode against `def_idx` (spec §16.3).
+pub fn from_schema_json_bytes(
+    schema: CompiledSchema,
+    def_idx: u64,
+    data: [u8],
+    lim: Limits,
+) -> Decoded fails { DecodeError } {
+    let tid = match item_tid_of_def(schema, def_idx) {
+        .Ok(t) => t
+        .Err(e) => fail move e
+    }
+    let max_jdepth = 4 * lim.max_depth + 1
+    let j = match try parse_json_inner(data, lim, max_jdepth, false, true) {
+        .Ok(v) => move v
+        .Err(e) => fail syn_to_dec(e)
+    }
+    let path: Vec<PathStep> = []
+    let hpath: Vec<PathStep> = []
+    let pmap: Map<str, str> = Map.new()
+    let v = from_schema_json_rec(schema, tid, j, lim, 0, mut path, mut hpath, mut pmap)?
+    match try decode_value_with(schema, schema.rules, def_idx, v, lim, true) {
+        .Ok(d) => move d
+        .Err(e) => {
+            let mapped = match pmap.lookup(e.path) {
+                .Some(jp) => jp.clone()
+                .None => e.path.clone()
+            }
+            fail DecodeError { code: e.code.clone(), path: move mapped, message: e.message.clone(), detail: e.detail.clone() }
+        }
+    }
+}

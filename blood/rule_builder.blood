@@ -1,0 +1,568 @@
+namespace haus
+
+pub enum ProgFrom {
+    Argument
+    Captured
+    OfLiteral(u64)
+    Operation { op: EvalOp, a: u64, b: u64, c: u64, set: Option<FlatSet> }
+}
+
+pub struct ProgValue {
+    pub id: u64
+    pub from: ProgFrom
+    pub vkind: ExprKind
+    pub owner: i64
+    pub lo: i64
+    pub hi: i64
+    pub known: Option<i64>
+    pub used: bool
+    pub asked: bool
+    pub slot: i64
+    pub present: i64
+}
+
+pub struct ProgBuilder {
+    pub values: Vec<ProgValue>
+    pub operations: Map<str, u64>
+    pub calls: Map<str, u64>
+    pub paid: bool
+    pub later_err: Option<(str, SrcPos)>
+}
+
+pub fn ProgBuilder.new() -> ProgBuilder {
+    ProgBuilder {
+        values: []
+        operations: Map.new()
+        calls: Map.new()
+        paid: false
+        later_err: .None
+    }
+}
+
+priv fn ProgBuilder.note_later(mut b: ProgBuilder, msg: str, pos: SrcPos) {
+    if b.later_err.is_none() {
+        b.later_err = .Some((msg.clone(), pos))
+    }
+}
+
+pub fn ProgBuilder.add_argument(mut b: ProgBuilder, owner: i64, lo: i64, hi: i64, kind: ExprKind) -> u64 {
+    let id = b.values.len()
+    b.values.push(ProgValue {
+        id
+        from: .Argument
+        vkind: kind
+        owner
+        lo
+        hi
+        known: .None
+        used: false
+        asked: false
+        slot: -1
+        present: -1
+    })
+    id
+}
+
+pub fn ProgBuilder.add_captured(mut b: ProgBuilder, owner: i64, lo: i64, hi: i64, kind: ExprKind) -> u64 {
+    let id = b.values.len()
+    b.values.push(ProgValue {
+        id
+        from: .Captured
+        vkind: kind
+        owner
+        lo
+        hi
+        known: .None
+        used: false
+        asked: false
+        slot: -1
+        present: -1
+    })
+    id
+}
+
+pub fn ProgBuilder.of_literal(mut b: ProgBuilder, lits: LiteralTable, lit_id: u64) -> u64 {
+    let key = "L:${lit_id}"
+    if b.operations.lookup(key) is .Some(id) {
+        return id
+    }
+    let id = b.values.len()
+    let lit = lits.list[lit_id]
+    match lit.content {
+        .Text { .. } => {
+            b.values.push(ProgValue {
+                id
+                from: .OfLiteral(lit_id)
+                vkind: .Text
+                owner: -1
+                lo: 0
+                hi: 0
+                known: .None
+                used: false
+                asked: false
+                slot: -1
+                present: -1
+            })
+        }
+        .Number { .. } => {
+            let v = literal_integer(lit) ?? 0
+            b.values.push(ProgValue {
+                id
+                from: .OfLiteral(lit_id)
+                vkind: .Integer
+                owner: -1
+                lo: v
+                hi: v
+                known: .Some(v)
+                used: false
+                asked: false
+                slot: -1
+                present: -1
+            })
+        }
+    }
+    b.operations.insert(move key, id)
+    id
+}
+
+// ── Checked 64-bit interval arithmetic (§6.5) ──
+
+priv const I64_MIN: i64 = -9223372036854775807 - 1
+
+@overflow(wrap)
+priv fn checked_add_i64(a: i64, b: i64) -> Option<i64> {
+    let s = a + b
+    let same_sign = (a >= 0) == (b >= 0)
+    if same_sign && (a >= 0) != (s >= 0) {
+        .None
+    } else {
+        .Some(s)
+    }
+}
+
+priv fn checked_neg_i64(a: i64) -> Option<i64> {
+    if a == I64_MIN {
+        .None
+    } else {
+        .Some(-a)
+    }
+}
+
+@overflow(wrap)
+priv fn checked_sub_i64(a: i64, b: i64) -> Option<i64> {
+    if b == I64_MIN {
+        if a < 0 { .Some(a - b) } else { .None }
+    } else {
+        checked_add_i64(a, -b)
+    }
+}
+
+@overflow(wrap)
+priv fn checked_mul_i64(a: i64, b: i64) -> Option<i64> {
+    if a == 0 || b == 0 {
+        return .Some(0)
+    }
+    if (a == -1 && b == I64_MIN) || (b == -1 && a == I64_MIN) {
+        return .None
+    }
+    let p = a * b
+    if p / b == a { .Some(p) } else { .None }
+}
+
+priv fn interval_of_op(op: EvalOp, a: ProgValue, b: ProgValue, c: ProgValue) -> Option<(i64, i64)> {
+    match op {
+        .Neg => {
+            let .Some(lo) = checked_neg_i64(a.hi) else { return .None }
+            let .Some(hi) = checked_neg_i64(a.lo) else { return .None }
+            .Some((lo, hi))
+        }
+        .Add => {
+            let .Some(lo) = checked_add_i64(a.lo, b.lo) else { return .None }
+            let .Some(hi) = checked_add_i64(a.hi, b.hi) else { return .None }
+            .Some((lo, hi))
+        }
+        .Sub => {
+            let .Some(lo) = checked_sub_i64(a.lo, b.hi) else { return .None }
+            let .Some(hi) = checked_sub_i64(a.hi, b.lo) else { return .None }
+            .Some((lo, hi))
+        }
+        .Mul => {
+            let .Some(x) = checked_mul_i64(a.lo, b.lo) else { return .None }
+            let .Some(y) = checked_mul_i64(a.hi, b.hi) else { return .None }
+            let lo = if x < y { x } else { y }
+            let hi = if x > y { x } else { y }
+            .Some((lo, hi))
+        }
+        .Div => .Some((floor_div_i64(a.lo, b.lo), floor_div_i64(a.hi, b.lo)))
+        .Mod => .Some((0, b.lo - 1))
+        .Len => .Some((0, RULE_MAX_LEN.to_i64()))
+        .If if b.vkind == .Integer => {
+            let lo = if b.lo < c.lo { b.lo } else { c.lo }
+            let hi = if b.hi > c.hi { b.hi } else { c.hi }
+            .Some((lo, hi))
+        }
+        .Default if a.vkind == .Integer => {
+            let lo = if a.lo < b.lo { a.lo } else { b.lo }
+            let hi = if a.hi > b.hi { a.hi } else { b.hi }
+            .Some((lo, hi))
+        }
+        _ => .Some((0, 0))
+    }
+}
+
+priv fn op_tag_num(op: EvalOp) -> u64 {
+    match op {
+        .Neg => 0, .Add => 1, .Sub => 2, .Mul => 3, .Div => 4, .Mod => 5
+        .Eq => 6, .Ne => 7, .Lt => 8, .Le => 9, .Gt => 10, .Ge => 11
+        .Not => 12, .And => 13, .Or => 14, .If => 15, .Range => 16
+        .Len => 17, .Has => 18, .Default => 19, .In => 20
+    }
+}
+
+priv fn op_operands(op: EvalOp, a: u64, b: u64, c: u64) -> Vec<u64> {
+    match op {
+        .Neg | .Not | .Len | .Has | .In => [a]
+        .If | .Range => [a, b, c]
+        _ => [a, b]
+    }
+}
+
+priv fn fold_op(lits: LiteralTable, op: EvalOp, a: ProgValue, b: ProgValue, c: ProgValue, set: Option<FlatSet>) -> Option<i64> {
+    match op {
+        .In => {
+            let .Some(fs) = set else { return .None }
+            if a.from is .OfLiteral(lid) {
+                let hit = for elem in fs.elements {
+                    let (eid, _) = elem
+                    if eid == lid { break true }
+                } else {
+                    false
+                }
+                return .Some(if hit { 1 } else { 0 })
+            }
+            if a.known is .Some(kv) {
+                let hit = for elem in fs.elements {
+                    let (eid, _) = elem
+                    match lits.list[eid].content {
+                        .Number { dec: _, whole: .Some(w) } if w == kv => break true
+                        _ => ()
+                    }
+                } else {
+                    false
+                }
+                return .Some(if hit { 1 } else { 0 })
+            }
+            .None
+        }
+        .Len => {
+            if a.from is .OfLiteral(lid) {
+                if lits.list[lid].content is .Text { s: _, chars } {
+                    return .Some(chars.to_i64())
+                }
+            }
+            .None
+        }
+        .Eq | .Ne => {
+            if a.from is .OfLiteral(la) && b.from is .OfLiteral(lb) {
+                if lits.list[la].content is .Text { .. } && lits.list[lb].content is .Text { .. } {
+                    let eq = la == lb
+                    let res = if op == .Eq { eq } else { !eq }
+                    return .Some(if res { 1 } else { 0 })
+                }
+            }
+            match (a.known, b.known) {
+                (.Some(x), .Some(y)) if a.vkind != .Text && b.vkind != .Text => .Some(eval_int_op(op, x, y, 0))
+                _ => .None
+            }
+        }
+        .Has | .Default => .None
+        _ => match (a.known, b.known, c.known) {
+            (.Some(x), .Some(y), .Some(z)) if a.vkind != .Text && b.vkind != .Text => .Some(eval_int_op(op, x, y, z))
+            _ => .None
+        }
+    }
+}
+
+pub fn ProgBuilder.add_op(
+    mut b: ProgBuilder,
+    lits: LiteralTable,
+    op: EvalOp,
+    pos: SrcPos,
+    ax: u64,
+    by: u64,
+    cz: u64,
+    move set: Option<FlatSet>,
+) -> u64 {
+    let xs = op_operands(op, ax, by, cz)
+    let key = match set {
+        .Some(fs) => "O:${op_tag_num(op)}:${ax}:${fs.number}"
+        .None => key_of_ints("O:${op_tag_num(op)}", xs.view_of())
+    }
+    if b.operations.lookup(key) is .Some(id) {
+        return id
+    }
+    let compared = for vid in xs {
+        if b.values[vid].vkind is .OnlyCompared(_) {
+            break true
+        }
+    } else {
+        false
+    }
+    let beyond = for vid in xs {
+        if b.values[vid].from is .OfLiteral(lid) {
+            if lits.list[lid].content is .Number { .. } && literal_integer(lits.list[lid]).is_none() {
+                break true
+            }
+        }
+    } else {
+        false
+    }
+    let va = b.values[ax]
+    let vb = b.values[by]
+    let vc = b.values[cz]
+    let iv: Option<(i64, i64)> = if !compared && beyond { Option.None } else { interval_of_op(op, va, vb, vc) }
+    if iv.is_none() {
+        b.note_later("an integer that may not fit 64 bits", pos)
+    }
+    let (lo, hi) = iv ?? (0i64, 0i64)
+    let vkind = match op {
+        .Neg | .Add | .Sub | .Mul | .Div | .Mod | .Len => ExprKind.Integer
+        .If => vb.vkind
+        .Default => va.vkind
+        _ => ExprKind.Condition
+    }
+    let owner: i64 = if op == .Default { va.owner } else { -1 }
+    let known: Option<i64> = if compared || iv.is_none() { Option.None } else { fold_op(lits, op, va, vb, vc, set) }
+    let id = b.values.len()
+    b.values.push(ProgValue {
+        id
+        from: .Operation { op, a: ax, b: by, c: cz, set: move set }
+        vkind
+        owner
+        lo
+        hi
+        known
+        used: false
+        asked: false
+        slot: -1
+        present: -1
+    })
+    b.operations.insert(move key, id)
+    id
+}
+
+priv struct CallFrame {
+    code: FlatExpr
+    results: Vec<u64>
+    given: Vec<u64>
+    key: str
+    at: u64
+}
+
+/// Compile a flattened expression into `b`, charging `cost` for distinct function calls.
+pub fn compile_flat(
+    mut b: ProgBuilder,
+    lits: LiteralTable,
+    mut cost: LoadCost,
+    fns: [RuleFn],
+    f: FlatExpr,
+    var_ids: [u64],
+) -> u64 fails { Error } {
+    let stack: Vec<CallFrame> = [CallFrame {
+        code: f.clone()
+        results: Vec.filled<u64>(f.nodes.len(), 0)
+        given: []
+        key: ""
+        at: 0
+    }]
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        if stack[top].at == stack[top].code.nodes.len() {
+            let v = stack[top].results[stack[top].at - 1]
+            let key = stack[top].key.clone()
+            stack.truncate(top)
+            if stack.is_empty() {
+                return v
+            }
+            b.calls.insert(move key, v)
+            let ptop = stack.len() - 1
+            let idx = stack[ptop].at
+            stack[ptop].results[idx] = v
+            stack[ptop].at = idx + 1
+        } else {
+            let idx = stack[top].at
+            let node = stack[top].code.nodes[idx].clone()
+            let pos = if top == 0 { node.pos } else { stack[0].code.nodes[stack[0].at].pos }
+            match node.what {
+                .Literal { lit_id, fraction: _ } => {
+                    stack[top].results[idx] = b.of_literal(lits, lit_id)
+                    stack[top].at = idx + 1
+                }
+                .Parameter(pi) => {
+                    stack[top].results[idx] = stack[top].given[pi]
+                    stack[top].at = idx + 1
+                }
+                .Variable(v) => {
+                    stack[top].results[idx] = var_ids[v.place]
+                    stack[top].at = idx + 1
+                }
+                .Group(a) => {
+                    stack[top].results[idx] = stack[top].results[a]
+                    stack[top].at = idx + 1
+                }
+                .Unary { op, a } => {
+                    let ra = stack[top].results[a]
+                    stack[top].results[idx] = b.add_op(lits, op, pos, ra, ra, ra, .None)
+                    stack[top].at = idx + 1
+                }
+                .Binary { op, a, b: b_idx } => {
+                    let ra = stack[top].results[a]
+                    let rb = stack[top].results[b_idx]
+                    stack[top].results[idx] = b.add_op(lits, op, pos, ra, rb, ra, .None)
+                    stack[top].at = idx + 1
+                }
+                .Ternary { op, a, b: b_idx, c: c_idx } => {
+                    let ra = stack[top].results[a]
+                    let rb = stack[top].results[b_idx]
+                    let rc = stack[top].results[c_idx]
+                    stack[top].results[idx] = b.add_op(lits, op, pos, ra, rb, rc, .None)
+                    stack[top].at = idx + 1
+                }
+                .InSet { a, set } => {
+                    let ra = stack[top].results[a]
+                    stack[top].results[idx] = b.add_op(lits, .In, pos, ra, ra, ra, .Some(move set))
+                    stack[top].at = idx + 1
+                }
+                .Has(v) => {
+                    let rv = var_ids[v.place]
+                    stack[top].results[idx] = b.add_op(lits, .Has, pos, rv, rv, rv, .None)
+                    stack[top].at = idx + 1
+                }
+                .Default { var, lit_id, fraction: _ } => {
+                    let rv = var_ids[var.place]
+                    let rl = b.of_literal(lits, lit_id)
+                    stack[top].results[idx] = b.add_op(lits, .Default, pos, rv, rl, rv, .None)
+                    stack[top].at = idx + 1
+                }
+                .Call { fn_idx, args } => {
+                    let given: Vec<u64> = Vec.with_capacity(args.len())
+                    for a in args {
+                        let rv = stack[top].results[a]
+                        if b.values[rv].from is .OfLiteral(lid) {
+                            if lits.list[lid].content is .Number { .. } && literal_integer(lits.list[lid]).is_none() {
+                                b.note_later("an integer beyond 64 bits", pos)
+                            }
+                        }
+                        given.push(rv)
+                    }
+                    let key = key_of_ints("C:${fns[fn_idx].number}", given.view_of())
+                    if b.calls.lookup(key) is .Some(cached) {
+                        stack[top].results[idx] = cached
+                        stack[top].at = idx + 1
+                    } else {
+                        if !b.paid {
+                            cost.pay(pos.line, pos.col, fns[fn_idx].body.size, 0)?
+                        }
+                        let body = fns[fn_idx].body.clone()
+                        let nlen = body.nodes.len()
+                        stack.push(CallFrame {
+                            code: move body
+                            results: Vec.filled<u64>(nlen, 0)
+                            given: move given
+                            key: move key
+                            at: 0
+                        })
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+pub fn mark_needed_values(mut b: ProgBuilder, results: [u64]) {
+    for r in results {
+        b.values[r].used = true
+    }
+    let i = b.values.len()
+    while i > 0 {
+        i -= 1
+        if !b.values[i].used {
+            continue
+        }
+        match b.values[i].from {
+            .Operation { op: .Has, a, .. } => {
+                b.values[a].asked = true
+            }
+            .Operation { op: .Default, a, b: b_idx, .. } => {
+                b.values[a].asked = true
+                b.values[a].used = true
+                b.values[b_idx].used = true
+            }
+            .Operation { op, a, b: b_idx, c: c_idx, .. } => {
+                for x in op_operands(op, a, b_idx, c_idx) {
+                    b.values[x].used = true
+                }
+            }
+            _ => ()
+        }
+    }
+}
+
+pub fn count_program_operations(b: ProgBuilder) -> u64 {
+    let n: u64 = 0
+    for v in b.values {
+        if v.used {
+            if v.from is .Operation { set, .. } {
+                n += match set {
+                    .Some(s) => s.lookup
+                    .None => 1
+                }
+            }
+        }
+    }
+    n
+}
+
+pub fn add_program_steps(b: ProgBuilder, mut steps: Vec<u64>) {
+    for v in b.values {
+        if !v.used {
+            continue
+        }
+        let .Operation { op, a, b: b_idx, c: c_idx, set } = v.from else {
+            continue
+        }
+        let candidates: Vec<u64> = match op {
+            .Eq | .Ne | .Lt | .Le | .Gt | .Ge => [a, b_idx]
+            .Range => [a, b_idx, c_idx]
+            .In => [a]
+            .Len => if b.values[a].from is .Argument && b.values[a].vkind == .Text { [a] } else { [] }
+            _ => []
+        }
+        let weight: u64 = if op == .In {
+            match set {
+                .Some(s) => s.lookup
+                .None => 1
+            }
+        } else {
+            1
+        }
+        let seen_owners: Set<u64> = Set.new()
+        for cid in candidates {
+            let cv = b.values[cid]
+            if cv.owner >= 0 {
+                let reads = match cv.vkind {
+                    .Text | .OnlyCompared(.AnyInt) | .OnlyCompared(.Decimal) => true
+                    .OnlyCompared(.Uint64) => op == .In
+                    _ => false
+                }
+                if reads {
+                    let ow = cv.owner.to_u64()
+                    if seen_owners.insert(ow) && ow < steps.len() {
+                        steps[ow] += weight
+                    }
+                }
+            }
+        }
+    }
+}

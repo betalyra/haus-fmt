@@ -1,0 +1,86 @@
+namespace haus
+
+pub struct SchemaAttr {
+    pub name: str
+    pub pos: SrcPos
+    pub args: Option<Vec<Value>>
+}
+
+pub struct SchemaSpread {
+    pub name: str
+    pub pos: SrcPos
+}
+
+pub struct SchemaField {
+    pub key: str
+    pub pos: SrcPos
+    pub optional: bool
+    pub attrs: Vec<SchemaAttr>
+    pub ty: SchemaTy
+}
+
+pub enum SchemaMember {
+    Field(SchemaField)
+    Spread(SchemaSpread)
+}
+
+pub struct SchemaRecord {
+    pub closed: bool
+    pub members: Vec<SchemaMember>
+    pub pos: SrcPos
+}
+
+pub struct SchemaCase {
+    pub tag: str
+    pub pos: SrcPos
+    pub attrs: Vec<SchemaAttr>
+    pub args: Vec<SchemaTy>
+}
+
+pub enum SchemaAlt {
+    Case(SchemaCase)
+    Spread(SchemaSpread)
+}
+
+pub struct SchemaVariant {
+    pub closed: bool
+    pub alts: Vec<SchemaAlt>
+    pub pos: SrcPos
+}
+
+pub enum SchemaTy {
+    Name { name: str, pos: SrcPos, args: Vec<SchemaTy> }
+    Param { name: str, pos: SrcPos }
+    Record(SchemaRecord)
+    Variant(SchemaVariant)
+}
+
+pub struct SchemaDef {
+    pub name: str
+    pub name_pos: SrcPos
+    pub type_pos: SrcPos
+    pub params: Vec<NamedPos>
+    pub body: SchemaTy
+    pub attrs: Vec<SchemaAttr>
+    pub paren: bool
+    pub rule: Option<RuleDef>
+    pub seq: u64
+}
+
+pub enum ModuleRef {
+    Std(str)
+    Package { name: str, major: Option<str> }
+    Path(str)
+}
+
+pub struct SchemaImport {
+    pub pos: SrcPos
+    pub module_ref: ModuleRef
+    pub names: Vec<NamedPos>
+}
+
+pub struct SchemaFile {
+    pub imports: Vec<SchemaImport>
+    pub defs: Vec<SchemaDef>
+    pub tops: Vec<RuleTop>
+}

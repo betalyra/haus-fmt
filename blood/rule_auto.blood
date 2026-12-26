@@ -1,0 +1,1307 @@
+namespace haus
+
+/// Sorted, disjoint, non-adjacent Unicode code point ranges.
+pub struct Cset {
+    pub ranges: Vec<(u32, u32)>
+}
+
+pub fn Cset.range(lo: u32, hi: u32) -> Cset {
+    Cset { ranges: [(lo, hi)] }
+}
+
+pub fn Cset.single(c: u32) -> Cset {
+    Cset { ranges: [(c, c)] }
+}
+
+pub fn Cset.of_ranges(move rs: Vec<(u32, u32)>) -> Cset {
+    if rs.is_empty() {
+        return Cset { ranges: [] }
+    }
+    rs.sort_by { a, b =>
+        let (a0, a1) = a
+        let (b0, b1) = b
+        if a0 < b0 {
+            Ordering.Less
+        } else if a0 > b0 {
+            Ordering.Greater
+        } else if a1 < b1 {
+            Ordering.Less
+        } else if a1 > b1 {
+            Ordering.Greater
+        } else {
+            Ordering.Equal
+        }
+    }
+    let out: Vec<(u32, u32)> = []
+    for r in rs {
+        let (lo, hi) = r
+        if out.is_empty() {
+            out.push((lo, hi))
+        } else {
+            let last_idx = out.len() - 1
+            let (plo, phi) = out[last_idx]
+            if lo <= phi + 1 {
+                let nh = if hi > phi { hi } else { phi }
+                out[last_idx] = (plo, nh)
+            } else {
+                out.push((lo, hi))
+            }
+        }
+    }
+    Cset { ranges: move out }
+}
+
+pub fn Cset.within(a: Cset, b: Cset) -> bool {
+    for r in a.ranges {
+        let (lo, hi) = r
+        let ok = for br in b.ranges {
+            let (blo, bhi) = br
+            if blo <= lo && hi <= bhi {
+                break true
+            }
+        } else {
+            false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+pub fn cset_digit() -> Cset { Cset.range(48, 57) }
+pub fn cset_upper() -> Cset { Cset.range(65, 90) }
+pub fn cset_lower() -> Cset { Cset.range(97, 122) }
+pub fn cset_alpha() -> Cset { Cset { ranges: [(65, 90), (97, 122)] } }
+pub fn cset_alnum() -> Cset { Cset { ranges: [(48, 57), (65, 90), (97, 122)] } }
+pub fn cset_in_tags() -> Cset { Cset.of_ranges([(48, 57), (65, 90), (95, 95), (97, 122)]) }
+
+// ── 128-bit tag sets ──
+
+pub const AUTO_WORD_BITS: u64 = 64
+pub const AUTO_MAX_TAGS: u64 = 128
+
+@derive(Copy, Eq)
+pub struct TagSet {
+    pub low: u64
+    pub high: u64
+}
+
+pub fn TagSet.none() -> TagSet {
+    TagSet { low: 0, high: 0 }
+}
+
+pub fn TagSet.is_none(s: TagSet) -> bool {
+    s.low == 0 && s.high == 0
+}
+
+pub fn TagSet.one(n: u64) -> TagSet {
+    if n < 64 {
+        TagSet { low: 1u64 << n, high: 0 }
+    } else if n < 128 {
+        TagSet { low: 0, high: 1u64 << (n - 64) }
+    } else {
+        TagSet.none()
+    }
+}
+
+pub fn TagSet.union(a: TagSet, b: TagSet) -> TagSet {
+    TagSet { low: a.low | b.low, high: a.high | b.high }
+}
+
+pub fn TagSet.inter(a: TagSet, b: TagSet) -> TagSet {
+    TagSet { low: a.low & b.low, high: a.high & b.high }
+}
+
+pub fn TagSet.shift(n: u64, s: TagSet) -> TagSet {
+    if n == 0 {
+        s
+    } else if n < 64 {
+        TagSet {
+            low: s.low << n
+            high: (s.high << n) | (s.low >> (64 - n))
+        }
+    } else if n < 128 {
+        TagSet { low: 0, high: s.low << (n - 64) }
+    } else {
+        TagSet.none()
+    }
+}
+
+@derive(Copy, Eq)
+pub struct TagEvents {
+    pub opened: TagSet
+    pub closed: TagSet
+}
+
+pub fn TagEvents.none() -> TagEvents {
+    TagEvents { opened: TagSet.none(), closed: TagSet.none() }
+}
+
+pub fn TagEvents.both(a: TagEvents, b: TagEvents) -> TagEvents {
+    TagEvents {
+        opened: TagSet.union(a.opened, b.opened)
+        closed: TagSet.union(a.closed, b.closed)
+    }
+}
+
+pub fn TagEvents.only(e: TagEvents, wanted: TagEvents) -> TagEvents {
+    TagEvents {
+        opened: TagSet.inter(e.opened, wanted.opened)
+        closed: TagSet.inter(e.closed, wanted.closed)
+    }
+}
+
+pub fn TagEvents.is_nothing(e: TagEvents) -> bool {
+    e.opened.is_none() && e.closed.is_none()
+}
+
+pub fn TagEvents.shift(n: u64, e: TagEvents) -> TagEvents {
+    if n == 0 {
+        e
+    } else {
+        TagEvents { opened: TagSet.shift(n, e.opened), closed: TagSet.shift(n, e.closed) }
+    }
+}
+
+// ── Pattern expansion arena (§5.5) ──
+
+pub enum ExpPart {
+    Empty
+    Position(Cset)
+    Seq { left: u64, right: u64 }
+    Alt { left: u64, right: u64 }
+    Opt(u64)
+    Star(u64)
+    Capture { tag_data: u64, inner: u64 }
+    Use { tag_data: u64, inner: u64 }
+    Closed(u64)
+}
+
+pub struct Expansion {
+    pub part: ExpPart
+    pub positions: u64
+    pub tags: u64
+    pub empty: Option<TagEvents>
+    pub crosses: bool
+    pub ambiguous: bool
+}
+
+pub struct ExpArena {
+    pub nodes: Vec<Expansion>
+    pub empty_id: u64
+}
+
+pub fn ExpArena.new() -> ExpArena {
+    let empty = Expansion {
+        part: .Empty
+        positions: 0
+        tags: 0
+        empty: .Some(TagEvents.none())
+        crosses: false
+        ambiguous: false
+    }
+    ExpArena { nodes: [move empty], empty_id: 0 }
+}
+
+pub fn ExpArena.position(mut a: ExpArena, move set: Cset) -> u64 {
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Position(move set)
+        positions: 1
+        tags: 0
+        empty: .None
+        crosses: false
+        ambiguous: false
+    })
+    id
+}
+
+pub fn ExpArena.seq(mut a: ExpArena, left: u64, right: u64) -> u64 {
+    if a.nodes[left].part is .Empty {
+        return right
+    }
+    if a.nodes[right].part is .Empty {
+        return left
+    }
+    let l = a.nodes[left]
+    let r = a.nodes[right]
+    let empty: Option<TagEvents> = match (l.empty, r.empty) {
+        (.Some(e), .Some(f)) => .Some(TagEvents.both(e, TagEvents.shift(l.tags, f)))
+        _ => .None
+    }
+    let crosses = empty.is_some() && (l.crosses || r.crosses)
+    let ambiguous = l.ambiguous || r.ambiguous
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Seq { left, right }
+        positions: l.positions + r.positions
+        tags: l.tags + r.tags
+        empty
+        crosses
+        ambiguous
+    })
+    id
+}
+
+pub fn ExpArena.opt(mut a: ExpArena, inner: u64) -> u64 {
+    let x = a.nodes[inner]
+    if x.empty.is_some() {
+        if x.crosses {
+            let id = a.nodes.len()
+            let mut_copy = x.clone()
+            mut_copy.ambiguous = true
+            a.nodes.push(move mut_copy)
+            id
+        } else {
+            inner
+        }
+    } else {
+        let id = a.nodes.len()
+        a.nodes.push(Expansion {
+            part: .Opt(inner)
+            positions: x.positions
+            tags: x.tags
+            empty: .Some(TagEvents.none())
+            crosses: false
+            ambiguous: x.ambiguous
+        })
+        id
+    }
+}
+
+pub fn ExpArena.alt(mut a: ExpArena, left: u64, right: u64) -> u64 {
+    if a.nodes[left].part is .Empty {
+        return a.opt(right)
+    }
+    if a.nodes[right].part is .Empty {
+        return a.opt(left)
+    }
+    let l = a.nodes[left]
+    let r = a.nodes[right]
+    let crosses = l.crosses || r.crosses
+    let twice = l.empty.is_some() && r.empty.is_some() && crosses
+    let empty: Option<TagEvents> = if l.empty.is_some() {
+        l.empty
+    } else {
+        match r.empty {
+            .Some(e) => .Some(TagEvents.shift(l.tags, e))
+            .None => .None
+        }
+    }
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Alt { left, right }
+        positions: l.positions + r.positions
+        tags: l.tags + r.tags
+        empty
+        crosses
+        ambiguous: l.ambiguous || r.ambiguous || twice
+    })
+    id
+}
+
+pub fn ExpArena.star(mut a: ExpArena, inner: u64) -> u64 {
+    if a.nodes[inner].part is .Empty || a.nodes[inner].part is .Star(_) {
+        return inner
+    }
+    let x = a.nodes[inner]
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Star(inner)
+        positions: x.positions
+        tags: x.tags
+        empty: .Some(TagEvents.none())
+        crosses: false
+        ambiguous: x.ambiguous
+    })
+    id
+}
+
+pub fn ExpArena.capture(mut a: ExpArena, tag_data: u64, inner: u64) -> u64 {
+    let x = a.nodes[inner]
+    let own = TagSet.one(x.tags)
+    let ev = TagEvents { opened: own, closed: own }
+    let empty: Option<TagEvents> = match x.empty {
+        .Some(e) => .Some(TagEvents.both(ev, e))
+        .None => .None
+    }
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Capture { tag_data, inner }
+        positions: x.positions
+        tags: x.tags + 1
+        empty
+        crosses: empty.is_some()
+        ambiguous: x.ambiguous
+    })
+    id
+}
+
+pub fn ExpArena.use_pat(mut a: ExpArena, tag_data: u64, inner: u64) -> u64 {
+    let x = a.nodes[inner]
+    let own = TagSet.one(x.tags)
+    let ev = TagEvents { opened: own, closed: own }
+    let empty: Option<TagEvents> = match x.empty {
+        .Some(e) => .Some(TagEvents.both(ev, e))
+        .None => .None
+    }
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Use { tag_data, inner }
+        positions: x.positions
+        tags: x.tags + 1
+        empty
+        crosses: empty.is_some()
+        ambiguous: x.ambiguous
+    })
+    id
+}
+
+pub fn ExpArena.closed(mut a: ExpArena, inner: u64) -> u64 {
+    let x = a.nodes[inner]
+    if x.tags == 0 {
+        return inner
+    }
+    let id = a.nodes.len()
+    a.nodes.push(Expansion {
+        part: .Closed(inner)
+        positions: x.positions
+        tags: x.tags
+        empty: x.empty
+        crosses: x.crosses
+        ambiguous: x.ambiguous
+    })
+    id
+}
+
+pub fn ExpArena.count(mut a: ExpArena, inner: u64, min: u64, max: Option<u64>) -> u64 {
+    if a.nodes[inner].part is .Empty {
+        return a.empty_id
+    }
+    let first = a.empty_id
+    for _ in 0..min {
+        first = a.seq(first, inner)
+    }
+    match max {
+        .None => {
+            let st = a.star(inner)
+            a.seq(first, st)
+        }
+        .Some(m) => {
+            let opt_chain = a.empty_id
+            let rem = if m > min { m - min } else { 0 }
+            for _ in 0..rem {
+                let s = a.seq(inner, opt_chain)
+                opt_chain = a.opt(s)
+            }
+            a.seq(first, opt_chain)
+        }
+    }
+}
+
+// ── Bitset row helpers (64 bits per word) ──
+
+priv fn word_count(n: u64) -> u64 {
+    (n + 63) / 64
+}
+
+priv fn row_set_bit(mut rows: Vec<u64>, base: u64, bit: u64) {
+    let idx = base + bit / 64
+    rows[idx] = rows[idx] | (1u64 << (bit % 64))
+}
+
+priv fn row_has_bit(rows: [u64], base: u64, bit: u64) -> bool {
+    (rows[base + bit / 64] & (1u64 << (bit % 64))) != 0
+}
+
+priv fn popcount_u64(x: u64) -> u64 {
+    let v = x
+    let c: u64 = 0
+    while v != 0 {
+        v = v & (v - 1)
+        c += 1
+    }
+    c
+}
+
+priv fn ctz_u64(x: u64) -> u64 {
+    let v = x
+    let n: u64 = 0
+    if (v & 0xFFFFFFFF) == 0 { n += 32; v = v >> 32 }
+    if (v & 0xFFFF) == 0 { n += 16; v = v >> 16 }
+    if (v & 0xFF) == 0 { n += 8; v = v >> 8 }
+    if (v & 0xF) == 0 { n += 4; v = v >> 4 }
+    if (v & 0x3) == 0 { n += 2; v = v >> 2 }
+    if (v & 0x1) == 0 { n += 1 }
+    n
+}
+
+// ── Layout & Automaton ──
+
+@derive(Copy, Eq)
+pub struct LayoutNode {
+    pub exp_id: u64
+    pub at: u64
+    pub first_tag: u64
+    pub left: i64
+    pub right: i64
+}
+
+@derive(Copy, Eq)
+pub struct TagSlot {
+    pub tag_data: u64
+    pub owner: Option<i64>
+}
+
+pub struct AutoLayout {
+    pub nodes: Vec<LayoutNode>
+    pub tag_of: Vec<TagSlot>
+}
+
+pub struct Automaton {
+    pub states: u64
+    pub width: u64
+    pub targets: Vec<u64>
+    pub final_st: Vec<bool>
+    pub sets: Vec<Cset>
+    pub bounds: Vec<u32>
+    pub reads: Vec<u64>
+    pub layout: AutoLayout
+    pub ambiguous: bool
+}
+
+@derive(Copy, Eq)
+priv struct LayTask {
+    exp_id: u64
+    at: u64
+    first_tag: u64
+    owner: Option<i64>
+    parent: i64
+    is_right: bool
+}
+
+pub fn lay_out_expansion(arena: ExpArena, root_id: u64) -> AutoLayout {
+    let nodes: Vec<LayoutNode> = []
+    let raw_tags: Vec<(u64, u64, Option<i64>)> = []
+    let stack: Vec<LayTask> = [LayTask {
+        exp_id: root_id
+        at: 0
+        first_tag: 0
+        owner: .Some(-1)
+        parent: -1
+        is_right: false
+    }]
+
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let task = stack[top]
+        stack.truncate(top)
+        let idx = nodes.len()
+        nodes.push(LayoutNode {
+            exp_id: task.exp_id
+            at: task.at
+            first_tag: task.first_tag
+            left: -1
+            right: -1
+        })
+        if task.parent >= 0 {
+            let pidx = task.parent.to_u64()
+            if task.is_right {
+                nodes[pidx].right = idx.to_i64()
+            } else {
+                nodes[pidx].left = idx.to_i64()
+            }
+        }
+        let exp = arena.nodes[task.exp_id]
+        match exp.part {
+            .Empty | .Position(_) => ()
+            .Seq { left, right } | .Alt { left, right } => {
+                let la = arena.nodes[left]
+                // Push right first so left is popped first
+                stack.push(LayTask {
+                    exp_id: right
+                    at: task.at + la.positions
+                    first_tag: task.first_tag + la.tags
+                    owner: task.owner
+                    parent: idx.to_i64()
+                    is_right: true
+                })
+                stack.push(LayTask {
+                    exp_id: left
+                    at: task.at
+                    first_tag: task.first_tag
+                    owner: task.owner
+                    parent: idx.to_i64()
+                    is_right: false
+                })
+            }
+            .Opt(inner) | .Star(inner) => {
+                stack.push(LayTask {
+                    exp_id: inner
+                    at: task.at
+                    first_tag: task.first_tag
+                    owner: task.owner
+                    parent: idx.to_i64()
+                    is_right: false
+                })
+            }
+            .Closed(inner) => {
+                stack.push(LayTask {
+                    exp_id: inner
+                    at: task.at
+                    first_tag: task.first_tag
+                    owner: .None
+                    parent: idx.to_i64()
+                    is_right: false
+                })
+            }
+            .Capture { tag_data, inner } => {
+                let inner_tags = arena.nodes[inner].tags
+                let tag_num = task.first_tag + inner_tags
+                if tag_num < AUTO_MAX_TAGS {
+                    raw_tags.push((tag_num, tag_data, task.owner))
+                }
+                stack.push(LayTask {
+                    exp_id: inner
+                    at: task.at
+                    first_tag: task.first_tag
+                    owner: task.owner
+                    parent: idx.to_i64()
+                    is_right: false
+                })
+            }
+            .Use { tag_data, inner } => {
+                let inner_tags = arena.nodes[inner].tags
+                let own = task.first_tag + inner_tags
+                if own < AUTO_MAX_TAGS {
+                    raw_tags.push((own, tag_data, task.owner))
+                }
+                stack.push(LayTask {
+                    exp_id: inner
+                    at: task.at
+                    first_tag: task.first_tag
+                    owner: .Some(own.to_i64())
+                    parent: idx.to_i64()
+                    is_right: false
+                })
+            }
+        }
+    }
+
+    raw_tags.sort_by { a, b =>
+        let (a0, _, _) = a
+        let (b0, _, _) = b
+        if a0 < b0 { Ordering.Less } else if a0 > b0 { Ordering.Greater } else { Ordering.Equal }
+    }
+    let tag_of: Vec<TagSlot> = Vec.with_capacity(raw_tags.len())
+    for rt in raw_tags {
+        let (_, td, ow) = rt
+        tag_of.push(TagSlot { tag_data: td, owner: ow })
+    }
+    AutoLayout { nodes: move nodes, tag_of: move tag_of }
+}
+
+priv fn class_in_bounds(bounds: [u32], c: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = bounds.len()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if bounds[mid] <= c {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn or_rows(a: [u64], b: [u64], width: u64) -> Vec<u64> {
+    if a.is_empty() {
+        return b.to_vec()
+    }
+    if b.is_empty() {
+        return a.to_vec()
+    }
+    let out = Vec.with_capacity<u64>(width)
+    for w in 0..width {
+        out.push(a[w] | b[w])
+    }
+    move out
+}
+
+pub fn build_automaton(arena: ExpArena, move layout: AutoLayout) -> Automaton {
+    let n = layout.nodes.len()
+    let root_exp = arena.nodes[layout.nodes[0].exp_id]
+    let states = root_exp.positions + 1
+    let width = word_count(states)
+    let targets = Vec.filled<u64>(states * width, 0)
+    let final_st = Vec.filled<bool>(states, false)
+
+    let first: Vec<Vec<u64>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        first.push([])
+    }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let ln = layout.nodes[i]
+        let exp = arena.nodes[ln.exp_id]
+        match exp.part {
+            .Empty => ()
+            .Position(_) => {
+                let row = Vec.filled<u64>(width, 0)
+                row_set_bit(mut row, 0, ln.at + 1)
+                first[i] = move row
+            }
+            .Seq { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                if arena.nodes[layout.nodes[li].exp_id].empty.is_some() {
+                    first[i] = or_rows(first[li].view_of(), first[ri].view_of(), width)
+                } else {
+                    first[i] = first[li].clone()
+                }
+            }
+            .Alt { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                first[i] = or_rows(first[li].view_of(), first[ri].view_of(), width)
+            }
+            .Opt(_) | .Star(_) | .Capture { .. } | .Use { .. } | .Closed(_) => {
+                let li = ln.left.to_u64()
+                first[i] = first[li].clone()
+            }
+        }
+    }
+
+    let after: Vec<Vec<u64>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        after.push([])
+    }
+    let ends = Vec.filled<bool>(n, false)
+    ends[0] = true
+
+    for idx in 0..n {
+        let ln = layout.nodes[idx]
+        let exp = arena.nodes[ln.exp_id]
+        match exp.part {
+            .Empty => ()
+            .Position(_) => {
+                let st_id = ln.at + 1
+                if !after[idx].is_empty() {
+                    for w in 0..width {
+                        targets[st_id * width + w] = after[idx][w]
+                    }
+                }
+                final_st[st_id] = ends[idx]
+            }
+            .Seq { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                after[ri] = after[idx].clone()
+                ends[ri] = ends[idx]
+                if arena.nodes[layout.nodes[ri].exp_id].empty.is_some() {
+                    after[li] = or_rows(first[ri].view_of(), after[idx].view_of(), width)
+                    ends[li] = ends[idx]
+                } else {
+                    after[li] = first[ri].clone()
+                    ends[li] = false
+                }
+            }
+            .Alt { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                after[li] = after[idx].clone()
+                ends[li] = ends[idx]
+                after[ri] = after[idx].clone()
+                ends[ri] = ends[idx]
+            }
+            .Star(_) => {
+                let li = ln.left.to_u64()
+                after[li] = or_rows(first[li].view_of(), after[idx].view_of(), width)
+                ends[li] = ends[idx]
+            }
+            .Opt(_) | .Capture { .. } | .Use { .. } | .Closed(_) => {
+                let li = ln.left.to_u64()
+                after[li] = after[idx].clone()
+                ends[li] = ends[idx]
+            }
+        }
+    }
+    if !first[0].is_empty() {
+        for w in 0..width {
+            targets[w] = first[0][w]
+        }
+    }
+    final_st[0] = root_exp.empty.is_some()
+
+    let sets: Vec<Cset> = Vec.with_capacity(root_exp.positions)
+    for _ in 0..root_exp.positions {
+        sets.push(Cset { ranges: [] })
+    }
+    let raw_bounds: Vec<u32> = [0]
+    for ln in layout.nodes {
+        if arena.nodes[ln.exp_id].part is .Position(cs) {
+            sets[ln.at] = cs.clone()
+            for r in cs.ranges {
+                let (lo, hi) = r
+                raw_bounds.push(lo)
+                raw_bounds.push(hi + 1)
+            }
+        }
+    }
+    raw_bounds.sort()
+    let bounds: Vec<u32> = []
+    for b in raw_bounds {
+        if bounds.is_empty() || bounds[bounds.len() - 1] != b {
+            bounds.push(b)
+        }
+    }
+
+    let reads = Vec.filled<u64>(bounds.len() * width, 0)
+    for pi in 0..sets.len() {
+        for r in sets[pi].ranges {
+            let (lo, hi) = r
+            let k = class_in_bounds(bounds.view_of(), lo)
+            while k < bounds.len() && bounds[k] <= hi {
+                row_set_bit(mut reads, k * width, pi + 1)
+                k += 1
+            }
+        }
+    }
+
+    Automaton {
+        states
+        width
+        targets: move targets
+        final_st: move final_st
+        sets: move sets
+        bounds: move bounds
+        reads: move reads
+        layout: move layout
+        ambiguous: root_exp.ambiguous
+    }
+}
+
+/// Check ambiguity & compute width of `a` (rules.md §5.5, §7.5).
+/// Returns `.None` if some text has two readings.
+pub fn automaton_width(a: Automaton) -> Option<u64> {
+    if a.ambiguous {
+        return .None
+    }
+    if a.states <= 1 {
+        return .Some(1)
+    }
+    let states = a.states
+    let width = a.width
+
+    // Build meets[s] for each state s >= 1
+    let meets: Vec<Vec<u64>> = Vec.with_capacity(states)
+    meets.push([])
+    for s in 1..states {
+        let row = Vec.filled<u64>(width, 0)
+        for r in a.sets[s - 1].ranges {
+            let (lo, hi) = r
+            let k = class_in_bounds(a.bounds.view_of(), lo)
+            while k < a.bounds.len() && a.bounds[k] <= hi {
+                for w in 0..width {
+                    row[w] = row[w] | a.reads[k * width + w]
+                }
+                k += 1
+            }
+        }
+        meets.push(move row)
+    }
+
+    // Spans of non-zero words in targets
+    let span_from = Vec.filled<u64>(states, 0)
+    let span_to = Vec.filled<u64>(states, 0)
+    for s in 0..states {
+        let at = s * width
+        let last = width
+        while last > 0 && a.targets[at + last - 1] == 0 {
+            last -= 1
+        }
+        let first: u64 = 0
+        while first < last && a.targets[at + first] == 0 {
+            first += 1
+        }
+        span_from[s] = first
+        span_to[s] = last
+    }
+
+    // Pair search
+    let taken = Vec.filled<u64>(states * width, 0)
+    let seen = Vec.filled<u64>(states * width, 0)
+    let todo: Vec<u64> = [0]
+
+    while !todo.is_empty() {
+        let top = todo.len() - 1
+        let pair = todo[top]
+        todo.truncate(top)
+        let p = pair / states
+        let q = pair % states
+        let pf = span_from[p]
+        let pt = span_to[p]
+        let qf = span_from[q]
+        let qt = span_to[q]
+        let tp = p * width
+        let tq = q * width
+
+        if p != q {
+            let lo = if pf > qf { pf } else { qf }
+            let hi = if pt < qt { pt } else { qt }
+            for w in lo..hi {
+                if (a.targets[tp + w] & a.targets[tq + w]) != 0 {
+                    return .None
+                }
+            }
+        }
+        for w in pf..pt {
+            let fresh = a.targets[tp + w] & (~taken[tq + w])
+            if fresh != 0 {
+                taken[tq + w] = taken[tq + w] | fresh
+                let rem_x = fresh
+                while rem_x != 0 {
+                    let bit_x = ctz_u64(rem_x)
+                    rem_x = rem_x & (rem_x - 1)
+                    let x = w * 64 + bit_x
+                    let sx = x * width
+                    for v in qf..qt {
+                        let ys = a.targets[tq + v] & meets[x][v] & (~seen[sx + v])
+                        let rem_y = ys
+                        while rem_y != 0 {
+                            let bit_y = ctz_u64(rem_y)
+                            rem_y = rem_y & (rem_y - 1)
+                            let y = v * 64 + bit_y
+                            row_set_bit(mut seen, sx, y)
+                            row_set_bit(mut seen, y * width, x)
+                            if x != y && a.final_st[x] && a.final_st[y] {
+                                return .None
+                            }
+                            todo.push(x * states + y)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Degeneracy of `seen` graph + 1
+    let degree = Vec.filled<u64>(states, 0)
+    for v in 0..states {
+        let deg: u64 = 0
+        for w in 0..width {
+            deg += popcount_u64(seen[v * width + w])
+        }
+        if row_has_bit(seen.view_of(), v * width, v) && deg > 0 {
+            deg -= 1
+        }
+        degree[v] = deg
+    }
+    let by_deg: Vec<Vec<u64>> = Vec.with_capacity(states + 1)
+    for _ in 0..=states {
+        by_deg.push([])
+    }
+    for v in 0..states {
+        by_deg[degree[v]].push(v)
+    }
+    let gone = Vec.filled<bool>(states, false)
+    let most: u64 = 0
+    let d: u64 = 0
+    while d <= states {
+        if by_deg[d].is_empty() {
+            d += 1
+            continue
+        }
+        let last = by_deg[d].len() - 1
+        let v = by_deg[d][last]
+        by_deg[d].truncate(last)
+        if gone[v] || degree[v] != d {
+            continue
+        }
+        gone[v] = true
+        if d > most {
+            most = d
+        }
+        for w in 0..width {
+            let word = seen[v * width + w]
+            while word != 0 {
+                let b = ctz_u64(word)
+                word = word & (word - 1)
+                let nb = w * 64 + b
+                if !gone[nb] && degree[nb] > 0 {
+                    degree[nb] -= 1
+                    by_deg[degree[nb]].push(nb)
+                }
+            }
+        }
+        if d > 0 {
+            d -= 1
+        }
+    }
+    .Some(most + 1)
+}
+
+pub fn automaton_only_tags(a: Automaton) -> bool {
+    if a.final_st[0] {
+        return false
+    }
+    let in_tags = cset_in_tags()
+    for s in a.sets {
+        if !s.within(in_tags) {
+            return false
+        }
+    }
+    let upper = cset_upper()
+    for w in 0..a.width {
+        let word = a.targets[w]
+        while word != 0 {
+            let b = ctz_u64(word)
+            word = word & (word - 1)
+            let st = w * 64 + b
+            if st > 0 && !a.sets[st - 1].within(upper) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// ── Tag crossings & one-pass matcher ──
+
+pub struct Crossed {
+    pub events: Vec<TagEvents>
+    pub between: Vec<u32>
+    pub at_end: Vec<u32>
+}
+
+priv fn events_key(e: TagEvents) -> str {
+    "${e.opened.low}:${e.opened.high}:${e.closed.low}:${e.closed.high}"
+}
+
+priv fn intern_events(mut list: Vec<TagEvents>, mut map: Map<str, u32>, e: TagEvents, wanted: TagEvents) -> u32 {
+    let f = TagEvents.only(e, wanted)
+    let k = events_key(f)
+    if map.lookup(k) is .Some(id) {
+        return id
+    }
+    let id = list.len().to_u32()
+    list.push(f)
+    map.insert(move k, id)
+    id
+}
+
+pub fn compute_crossed(arena: ExpArena, a: Automaton, wanted: TagEvents) -> Crossed {
+    let ev_list: Vec<TagEvents> = [TagEvents.none()]
+    let ev_map: Map<str, u32> = Map.new()
+    ev_map.insert(events_key(TagEvents.none()), 0)
+
+    let nodes = a.layout.nodes
+    let n = nodes.len()
+    let first: Vec<Vec<(u64, TagEvents)>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        first.push([])
+    }
+
+    let i = n
+    while i > 0 {
+        i -= 1
+        let ln = nodes[i]
+        let exp = arena.nodes[ln.exp_id]
+        match exp.part {
+            .Empty => ()
+            .Position(_) => first[i] = [(ln.at + 1, TagEvents.none())]
+            .Seq { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                let le = arena.nodes[nodes[li].exp_id].empty
+                if le is .Some(ev) {
+                    let sh = TagEvents.shift(nodes[li].first_tag, ev)
+                    let res = first[li].clone()
+                    let seen_s = Vec.filled<bool>(a.states, false)
+                    for pair in res {
+                        let (s, _) = pair
+                        seen_s[s] = true
+                    }
+                    for pair in first[ri] {
+                        let (s, fe) = pair
+                        if !seen_s[s] {
+                            res.push((s, TagEvents.both(sh, fe)))
+                        }
+                    }
+                    first[i] = move res
+                } else {
+                    first[i] = first[li].clone()
+                }
+            }
+            .Alt { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                let res = first[li].clone()
+                let seen_s = Vec.filled<bool>(a.states, false)
+                for pair in res {
+                    let (s, _) = pair
+                    seen_s[s] = true
+                }
+                for pair in first[ri] {
+                    let (s, fe) = pair
+                    if !seen_s[s] {
+                        res.push((s, fe))
+                    }
+                }
+                first[i] = move res
+            }
+            .Opt(_) | .Star(_) | .Closed(_) => {
+                first[i] = first[ln.left.to_u64()].clone()
+            }
+            .Capture { .. } | .Use { .. } => {
+                let own = TagSet.one(ln.first_tag + exp.tags - 1)
+                let ev = TagEvents { opened: own, closed: TagSet.none() }
+                let li = ln.left.to_u64()
+                let res: Vec<(u64, TagEvents)> = Vec.with_capacity(first[li].len())
+                for pair in first[li] {
+                    let (s, fe) = pair
+                    res.push((s, TagEvents.both(ev, fe)))
+                }
+                first[i] = move res
+            }
+        }
+    }
+
+    let between = Vec.filled<u32>(a.states * a.states, 0)
+    let at_end = Vec.filled<u32>(a.states, 0)
+    let after: Vec<Vec<(u64, TagEvents)>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        after.push([])
+    }
+    let ends: Vec<Option<TagEvents>> = Vec.filled<Option<TagEvents>>(n, .None)
+    ends[0] = .Some(TagEvents.none())
+
+    for idx in 0..n {
+        let ln = nodes[idx]
+        let exp = arena.nodes[ln.exp_id]
+        match exp.part {
+            .Empty => ()
+            .Position(_) => {
+                let p = ln.at + 1
+                for pair in after[idx] {
+                    let (q, ev) = pair
+                    between[p * a.states + q] = intern_events(mut ev_list, mut ev_map, ev, wanted)
+                }
+                if ends[idx] is .Some(ev) {
+                    at_end[p] = intern_events(mut ev_list, mut ev_map, ev, wanted)
+                }
+            }
+            .Seq { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                after[ri] = after[idx].clone()
+                ends[ri] = ends[idx]
+                let re = arena.nodes[nodes[ri].exp_id].empty
+                if re is .Some(ev) {
+                    let sh = TagEvents.shift(nodes[ri].first_tag, ev)
+                    let res = first[ri].clone()
+                    let seen_s = Vec.filled<bool>(a.states, false)
+                    for pair in res {
+                        let (s, _) = pair
+                        seen_s[s] = true
+                    }
+                    for pair in after[idx] {
+                        let (s, fe) = pair
+                        if !seen_s[s] {
+                            res.push((s, TagEvents.both(sh, fe)))
+                        }
+                    }
+                    after[li] = move res
+                    ends[li] = match ends[idx] {
+                        .Some(e2) => .Some(TagEvents.both(sh, e2))
+                        .None => .None
+                    }
+                } else {
+                    after[li] = first[ri].clone()
+                    ends[li] = .None
+                }
+            }
+            .Alt { .. } => {
+                let li = ln.left.to_u64()
+                let ri = ln.right.to_u64()
+                after[li] = after[idx].clone()
+                ends[li] = ends[idx]
+                after[ri] = after[idx].clone()
+                ends[ri] = ends[idx]
+            }
+            .Star(_) => {
+                let li = ln.left.to_u64()
+                let res = first[li].clone()
+                let seen_s = Vec.filled<bool>(a.states, false)
+                for pair in res {
+                    let (s, _) = pair
+                    seen_s[s] = true
+                }
+                for pair in after[idx] {
+                    let (s, fe) = pair
+                    if !seen_s[s] {
+                        res.push((s, fe))
+                    }
+                }
+                after[li] = move res
+                ends[li] = ends[idx]
+            }
+            .Opt(_) | .Closed(_) => {
+                let li = ln.left.to_u64()
+                after[li] = after[idx].clone()
+                ends[li] = ends[idx]
+            }
+            .Capture { .. } | .Use { .. } => {
+                let own = TagSet.one(ln.first_tag + exp.tags - 1)
+                let ev = TagEvents { opened: TagSet.none(), closed: own }
+                let li = ln.left.to_u64()
+                let res: Vec<(u64, TagEvents)> = Vec.with_capacity(after[idx].len())
+                for pair in after[idx] {
+                    let (s, fe) = pair
+                    res.push((s, TagEvents.both(ev, fe)))
+                }
+                after[li] = move res
+                ends[li] = match ends[idx] {
+                    .Some(e2) => .Some(TagEvents.both(ev, e2))
+                    .None => .None
+                }
+            }
+        }
+    }
+
+    for pair in first[0] {
+        let (q, ev) = pair
+        between[q] = intern_events(mut ev_list, mut ev_map, ev, wanted)
+    }
+    if arena.nodes[nodes[0].exp_id].empty is .Some(ev) {
+        let sh = TagEvents.shift(nodes[0].first_tag, ev)
+        at_end[0] = intern_events(mut ev_list, mut ev_map, sh, wanted)
+    }
+
+    Crossed { events: move ev_list, between: move between, at_end: move at_end }
+}
+
+pub struct PatternMatcher {
+    pub auto: Automaton
+    pub tagged: Option<Crossed>
+}
+
+pub fn make_matcher(arena: ExpArena, move auto: Automaton, wanted: TagEvents) -> PatternMatcher {
+    let tagged: Option<Crossed> = if wanted.is_nothing() {
+        .None
+    } else {
+        .Some(compute_crossed(arena, auto, wanted))
+    }
+    PatternMatcher { auto: move auto, tagged: move tagged }
+}
+
+priv fn note_events(mut marks: Vec<i64>, e: TagEvents, byte_pos: u64, char_pos: u64) {
+    let bp = byte_pos.to_i64()
+    let cp = char_pos.to_i64()
+    let m1 = e.opened.low
+    while m1 != 0 {
+        let b = ctz_u64(m1)
+        m1 = m1 & (m1 - 1)
+        marks[4 * b] = bp
+        marks[4 * b + 1] = cp
+    }
+    let m2 = e.opened.high
+    while m2 != 0 {
+        let b = ctz_u64(m2)
+        m2 = m2 & (m2 - 1)
+        let t = 64 + b
+        marks[4 * t] = bp
+        marks[4 * t + 1] = cp
+    }
+    let m3 = e.closed.low
+    while m3 != 0 {
+        let b = ctz_u64(m3)
+        m3 = m3 & (m3 - 1)
+        marks[4 * b + 2] = bp
+        marks[4 * b + 3] = cp
+    }
+    let m4 = e.closed.high
+    while m4 != 0 {
+        let b = ctz_u64(m4)
+        m4 = m4 & (m4 - 1)
+        let t = 64 + b
+        marks[4 * t + 2] = bp
+        marks[4 * t + 3] = cp
+    }
+}
+
+@derive(Copy, Eq)
+priv struct TrailEntry {
+    events: TagEvents
+    byte_pos: u64
+    char_pos: u64
+}
+
+/// Run `m` on UTF-8 string `s`, recording tag byte/char spans in `marks`
+/// (4 `i64` slots per tag: open_byte, open_char, close_byte, close_char; -1 if absent).
+pub fn run_matcher(m: PatternMatcher, s: str, mut marks: Vec<i64>) -> bool {
+    let data = std.bytes.of_str(s)
+    let view = data.view_of()
+    let n = view.len()
+    let a = m.auto
+
+    let live_states: Vec<u64> = [0]
+    let live_trails: Vec<Vec<TrailEntry>> = [[]]
+    let byte_i: u64 = 0
+    let char_i: u64 = 0
+
+    while byte_i < n {
+        let cp = utf8_decode(view, byte_i)
+        let cls = class_in_bounds(a.bounds.view_of(), cp)
+        let read_base = cls * a.width
+        let next_states: Vec<u64> = []
+        let next_trails: Vec<Vec<TrailEntry>> = []
+
+        for li in 0..live_states.len() {
+            let p = live_states[li]
+            let at = p * a.width
+            for w in 0..a.width {
+                let word = a.targets[at + w] & a.reads[read_base + w]
+                while word != 0 {
+                    let b = ctz_u64(word)
+                    word = word & (word - 1)
+                    let q = w * 64 + b
+                    let tr = live_trails[li].clone()
+                    if m.tagged is .Some(cr) {
+                        let ev_idx = cr.between[p * a.states + q]
+                        if ev_idx != 0 {
+                            tr.push(TrailEntry { events: cr.events[ev_idx.to_u64()], byte_pos: byte_i, char_pos: char_i })
+                        }
+                    }
+                    next_states.push(q)
+                    next_trails.push(move tr)
+                }
+            }
+        }
+        if next_states.is_empty() {
+            return false
+        }
+        live_states = move next_states
+        live_trails = move next_trails
+        byte_i += utf8_lead_len(view[byte_i])
+        char_i += 1
+    }
+
+    for li in 0..live_states.len() {
+        let p = live_states[li]
+        if a.final_st[p] {
+            if m.tagged is .Some(cr) {
+                let ev_idx = cr.at_end[p]
+                note_events(mut marks, cr.events[ev_idx.to_u64()], byte_i, char_i)
+                for te in live_trails[li] {
+                    note_events(mut marks, te.events, te.byte_pos, te.char_pos)
+                }
+            }
+            return true
+        }
+    }
+    false
+}
