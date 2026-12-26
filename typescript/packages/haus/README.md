@@ -120,8 +120,9 @@ const schema = Result.flatMap(sources, Schema.compile)   // Result<Schema, HausE
 ```
 
 A `Files` is two methods that may answer at once or with a Promise: `read(path, limit)`
-(a regular file's bytes, or `undefined`) and `list(dir)` (a directory's names, for the
-spelling checks of imports). A file system adds `kind` (`lstat`) and `realPath`. Over `fetch`:
+(a regular file's bytes, or `undefined`) and `list(dir, limit)` (a directory's names, for
+the spelling checks of imports). `limit` is what the read takes at most: a longer file or
+list may be cut one after it. A file system adds `kind` (`lstat`) and `realPath`. Over `fetch`:
 
 ```ts
 const at = (path: string) => new URL(path.replace(/^\/+/, ""), "https://example.com/schemas/")
@@ -135,7 +136,9 @@ const fetched = await Sources.read("order.schema.haus", remote)
 The read (spec §13.3) is written once, whatever the file access: relative imports
 stay inside the build's root, each name is spelled as its directory lists it, a
 package's files are `package.haus` and `schema.haus`, sizes are checked, and
-messages show relative paths. `nodeFiles` adds what only a real file system
+messages show relative paths. One read takes at most 256 schema files, 16 MiB of
+all its files together, 4096 entries of a folder of packages and 1,048,576 of the
+other directories it lists; it stops there (`too-many-files`). `nodeFiles` adds what only a real file system
 needs: no link followed at the last name, regular files only, the file opened
 the one `lstat` saw, no blocking.
 

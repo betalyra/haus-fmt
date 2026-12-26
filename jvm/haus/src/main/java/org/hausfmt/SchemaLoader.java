@@ -382,7 +382,9 @@ final class SchemaLoader {
       throw lift(failIn(u, pos, ErrorCode.IMPORT_CYCLE, "import cycle: " + shown + " imports this file again"));
     }
     boolean copied = known != null && copyPath != null && copies.add(copyPath);
-    if ((known == null || copied) && units.size() + copies.size() > SchemaFiles.MAX_FILES - (copied ? 0 : 1)) {
+    // The standard modules, built in, are none of the schema's files.
+    int count = units.size() - stdUnits.size() + copies.size();
+    if ((known == null || copied) && count > SchemaFiles.MAX_FILES - (copied ? 0 : 1)) {
       throw lift(failIn(u, pos, ErrorCode.TOO_MANY_FILES, "more than " + SchemaFiles.MAX_FILES + " schema files are imported"));
     }
     if (known != null) {

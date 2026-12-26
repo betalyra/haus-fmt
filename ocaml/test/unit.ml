@@ -582,6 +582,115 @@ let () =
   ok "an entry name that isn't a path name is import-not-found"
     (code (fun () -> entry "bad name.schema.haus") = "import-not-found");
 
+  (* the limits of a build's files together (core §13.3, "Files and limits"),
+     checked before the work they guard *)
+  let open Packages in
+  let sub name = Unix.mkdir (Filename.concat dir name) 0o755 in
+  let at name = Filename.concat dir name in
+  let build ?(limits = default_limits) ?(given = no_packages) f () = Packages.compile ~limits ~given (Entry { file = at f; root = None }) in
+  let line f = match place f with Some (Error.At (l, _)) -> l | _ -> 0 in
+  let padded text size = text ^ "\n//" ^ String.make (size - String.length text - 3) 'x' in
+  let manifest i = Printf.sprintf {|{ name: "@acme/p%d", version: "1.0.0" }|} i in
+  let imports n = String.concat "" (List.init n (fun i -> Printf.sprintf "import ./f%d (T%d)\n" i i)) in
+  let mib = 1024 * 1024 in
+  sub "sum";
+  for i = 0 to 14 do write (Printf.sprintf "sum/f%d.schema.haus" i) (padded (Printf.sprintf "type T%d = Int" i) mib) done;
+  sub "sum/dir.schema.haus";
+  let entry_text = imports 15 ^ "import ./last (L)\nimport std/uuid (Uuid)\ntype Root = L" in
+  let last over = padded "type L = Int" (mib - String.length entry_text + over) in
+  write "sum/a.schema.haus" entry_text;
+  write "sum/last.schema.haus" (last 0);
+  ok "16 MiB of files load" (code (build "sum/a.schema.haus") = "ok");
+  let small = Packages.make ~manifest:(manifest 0) ~schema:"type T = Int" () in
+  ok "a package given counts, imported or not"
+    (code (build ~given:{ no_packages with direct = [ small ] } "sum/a.schema.haus") = "too-many-files");
+  write "sum/last.schema.haus" (last 1);
+  ok "a byte more is too-many-files, at the import"
+    (code (build "sum/a.schema.haus") = "too-many-files" && line (build "sum/a.schema.haus") = 16);
+  (* the directory by the name of a file would be import-not-found *)
+  write "sum/b.schema.haus" (imports 15 ^ "import ./last (L)\nimport ./dir (D)\ntype Root = L\n" ^ String.make 100 ' ');
+  ok "nothing is read after the file over the limit"
+    (code (build "sum/b.schema.haus") = "too-many-files"
+    && code (build ~limits:{ default_limits with texts = 17 * mib } "sum/b.schema.haus") = "import-not-found");
+  write "sum/last.schema.haus" (String.make (mib + 1) ' ');
+  ok "a file over its own limit too is file-too-large" (code (build "sum/a.schema.haus") = "file-too-large");
+  (* the temporary directory stays: not its 16 MiB *)
+  for i = 0 to 14 do write (Printf.sprintf "sum/f%d.schema.haus" i) "" done;
+  let whole = padded "type Root = Int" (16 * mib) in
+  ok "a schema text counts"
+    (code (fun () -> Packages.compile (Text whole)) = "ok" && code (fun () -> Packages.compile (Text (whole ^ "x"))) = "too-many-files");
+  let values = List.init 16 (fun i -> Packages.make ~manifest:(manifest i) ~schema:(padded "type T = Int" mib) ()) in
+  let given direct = code (fun () -> Packages.compile ~given:{ no_packages with direct } (Text "type Root = Int")) in
+  ok "package values count, each once"
+    (given (List.tl values @ List.tl values) = "ok" && given values = "too-many-files");
+
+  (* packages read: each file and each entry counts *)
+  let files = [ ("package.haus", manifest 0); ("package.json", {|{"version":"1.0.0"}|}); ("schema.haus", "type T = Int") ] in
+  let size = List.fold_left (fun n (_, t) -> n + String.length t) 0 files in
+  sub "few"; sub "few/p";
+  List.iter (fun (n, t) -> write ("few/p/" ^ n) t) files;
+  let small_limits texts listed_entries = { default_limits with texts; listed_entries } in
+  let ways =
+    [
+      ("read_dir", fun limits -> ignore (read_dir ~limits ~display:"p" (at "few/p")));
+      ("read_tree", fun limits -> ignore (read_tree ~limits ~display:"p" (files_tree files)));
+      ("read_folder", fun limits -> match read_folder ~limits (at "few") with [ _ ], [] -> () | _ -> failwith "skipped");
+    ]
+  in
+  List.iter
+    (fun (name, read) ->
+      let code texts entries = code (fun () -> read (small_limits texts entries)) in
+      ok (name ^ ": the limits of a build") (code size 3 = "ok" && code (size - 1) 3 = "too-many-files" && code size 2 = "too-many-files"))
+    ways;
+  let asked = ref [] and listed = ref 0 in
+  let counted =
+    {
+      entries = (fun ~limit -> listed := limit; Some (List.map fst files));
+      read = (fun ~limit n -> asked := (n, limit) :: !asked; (files_tree files).read ~limit n);
+    }
+  in
+  let c = code (fun () -> read_tree ~limits:(small_limits 60 3) ~display:"p" counted) in
+  let after_manifest = 60 - String.length (manifest 0) in
+  let after_schema = after_manifest - String.length "type T = Int" in
+  ok "a tree is asked for no more than the build may read"
+    (c = "too-many-files" && !listed = 3
+    && List.rev !asked = [ ("package.haus", 60); ("schema.haus", after_manifest); ("package.json", after_schema) ]);
+
+  (* the entries of the directories an import is looked up in *)
+  sub "wide"; sub "wide/sub";
+  for i = 1 to 30 do write (Printf.sprintf "wide/sub/%d" i) "" done;
+  write "wide/a.schema.haus" "import ./sub/x (X)\ntype Root = X";
+  write "wide/sub/x.schema.haus" "type X = Int";
+  let wide n = code (build ~limits:{ default_limits with listed_entries = n } "wide/a.schema.haus") in
+  ok "the entries of the directories listed count together" (wide 33 = "ok" && wide 32 = "too-many-files" && wide 1 = "too-many-files");
+  ok "a directory is listed no further than the entry over the limit"
+    (Option.map List.length (list_dir ~limit:10 (at "wide/sub")) = Some 11);
+
+  (* the number of schema files: after the checks of the path, before the
+     file is opened (core §13.3, packages.relative.check-order) *)
+  sub "many"; sub "many/p"; sub "many/dir.schema.haus";
+  for i = 0 to 254 do write (Printf.sprintf "many/f%d.schema.haus" i) (Printf.sprintf "type T%d = Int\ntype U%d = Int" i i) done;
+  write "many/late.schema.haus" "type L = Int";
+  write "many/large.schema.haus" (String.make (mib + 1) ' ');
+  write "many/p/package.haus" (manifest 0);
+  write "many/p/x.schema.haus" "type X = Int";
+  let one = { no_packages with direct = [ small ] } in
+  List.iter
+    (fun (import, want) ->
+      write "many/a.schema.haus" ("import std/uuid (Uuid)\n" ^ imports 255 ^ import ^ "\ntype Root = Uuid");
+      let got = code (build ~given:one "many/a.schema.haus") in
+      ok (Printf.sprintf "%s after 256 files: %s, not %s" import want got) (got = want))
+    [
+      ("import ./f0 (U0)", "ok");
+      ("import ./late (L)", "too-many-files");
+      ("import ./dir (L)", "too-many-files");
+      ("import ./large (L)", "too-many-files");
+      ("import @acme/p0 (T)", "too-many-files");
+      ("import ../late (L)", "import-outside-root");
+      ("import ./missing (L)", "import-not-found");
+      ("import ./p/x (X)", "package-path");
+    ];
+
   (* R8 distinct default host types (private string, strict exact-spelling constructors) *)
   ok "Host.Decimal accepts exact normalized spellings"
     (Result.is_ok (Host.Decimal.make "19.90")

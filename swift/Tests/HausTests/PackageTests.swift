@@ -469,6 +469,134 @@ struct SchemaFileTests {
         #expect(chain?.position?.line == 1)
     }
 
+    /// At the limit of files a file read already is still found, and a
+    /// standard module, built in, is no file.
+    @Test func standardModulesAreNoFiles() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let last = SchemaFileLimits.maxFiles - 1  // beside the entry file
+        for i in 1...last { try root.file("f\(i).schema.haus", "type T\(i) = Int\ntype U\(i) = Int") }
+        let imports = (1...last).map { "import ./f\($0) (T\($0))\n" }.joined()
+        let uuid = "import std/uuid (Uuid)\n"
+        for text in [uuid + imports, imports + uuid] {
+            try root.file("a.schema.haus", text + "import ./f1 (U1)\ntype Root = Uuid")
+            #expect(throws: Never.self) { try Self.compile(root.path + "/a.schema.haus") }
+        }
+    }
+
+    /// `text` with a comment after it, `size` bytes together.
+    private static func padded(_ text: String, _ size: Int) -> String {
+        text + "\n//" + String(repeating: "x", count: size - text.utf8.count - 3)
+    }
+
+    private static func manifest(_ i: Int) -> String { #"{ name: "@acme/p\#(i)", version: "1.0.0" }"# }
+
+    /// The texts of a build have at most ``SchemaFileLimits/maxTexts`` bytes
+    /// together (spec §13.3, packages.limits.total-bytes), read or given, and
+    /// reading stops there.
+    @Test func theTextsOfABuildAreCountedTogether() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let n = SchemaFileLimits.maxTexts / SchemaFileLimits.maxFile - 1  // and the entry file and the last one
+        for i in 1...n { try root.file("f\(i).schema.haus", Self.padded("type T\(i) = Int", SchemaFileLimits.maxFile)) }
+        try FileManager.default.createDirectory(
+            atPath: root.path + "/dir.schema.haus", withIntermediateDirectories: false)
+        let imports = (1...n).map { "import ./f\($0) (T\($0))\n" }.joined() + "import ./last (L)\n"
+        let entry = imports + "import std/uuid (Uuid)\ntype Root = L"
+        try root.file("a.schema.haus", entry)
+        let last = SchemaFileLimits.maxFile - entry.utf8.count
+        try root.file("last.schema.haus", Self.padded("type L = Int", last))
+        #expect(throws: Never.self) { try Self.compile(root.path + "/a.schema.haus") }
+        // Packages count too, imported or not, each once.
+        let small = try HausPackage(manifest: Self.manifest(0), schema: "type T = Int")
+        let sources = try HausSources.read(root.path + "/a.schema.haus")
+        let given = thrown(HausError.self) { try HausSchema.compile(sources.with(package: small)) }
+        #expect(given?.code == .tooManyFiles)
+
+        // One byte over: at the import of that file, which isn't read; the one after it is never reached.
+        try root.file("last.schema.haus", Self.padded("type L = Int", last + 1))
+        try root.file("b.schema.haus", imports + "import ./dir (D)\ntype Root = L     /**/")
+        let error = thrown(HausError.self) { try Self.compile(root.path + "/a.schema.haus") }
+        #expect(error?.code == .tooManyFiles && error?.position?.line == n + 1, "\(String(describing: error))")
+        let read = try HausSources.read(root.path + "/b.schema.haus").relative
+        #expect(read.count == n + 1)
+        // Over its own limit too, it is too large itself.
+        try root.file("last.schema.haus", Self.padded("type L = Int", SchemaFileLimits.maxFile + 1))
+        #expect(thrown(HausError.self) { try Self.compile(root.path + "/a.schema.haus") }?.code == .fileTooLarge)
+
+        // A text, and packages given as values.
+        let whole = Self.padded("type A = Int", SchemaFileLimits.maxTexts)
+        #expect(throws: Never.self) { try HausSchema(parsing: whole) }
+        #expect(thrown(HausError.self) { try HausSchema(parsing: whole + "x") }?.code == .tooManyFiles)
+        let packages = try (0...n).map {
+            try HausPackage(manifest: Self.manifest($0), schema: Self.padded("type T = Int", SchemaFileLimits.maxFile))
+        }
+        let text = HausSources(text: "type A = Int")
+        let twice = Array(packages[1...]) + [packages[1], packages[2].with(dependencies: [packages[3]])]
+        #expect(throws: Never.self) { try HausSchema.compile(text.with(packages: twice)) }
+        #expect(
+            thrown(HausError.self) { try HausSchema.compile(text.with(packages: packages)) }?.code == .tooManyFiles)
+    }
+
+    /// The packages of a folder count together: over the limit reading ends,
+    /// and no package is skipped for it.
+    @Test func thePackagesOfAFolderAreCountedTogether() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        let n = SchemaFileLimits.maxTexts / SchemaFileLimits.maxFile
+        for i in 1..<n {
+            try root.file("s/p\(i)/package.haus", Self.manifest(i))
+            try root.file("s/p\(i)/schema.haus", Self.padded("type T = Int", SchemaFileLimits.maxFile))
+        }
+        let within = try HausPackage.read(folder: root.path + "/s")
+        #expect(within.count == n - 1 && within.allSatisfy { $0.skipped == nil })
+        try root.file("s/q/package.haus", Self.manifest(n))
+        try root.file("s/q/package.json", #"{ "version": "1.0.0" }"#)
+        try root.file("s/q/schema.haus", Self.padded("type T = Int", SchemaFileLimits.maxFile))
+        #expect(thrown(HausError.self) { try HausPackage.read(folder: root.path + "/s") }?.code == .tooManyFiles)
+        let tree = URL(fileURLWithPath: realPath(root.path)!)
+        #expect(thrown(HausError.self) { try HausPackage.read(folder: "s", in: tree) }?.code == .tooManyFiles)
+
+        // With small limits: each file of a package counts, and one more byte is too many.
+        let files = [
+            "package.haus": Self.manifest(7), "package.json": #"{ "version": "1.0.0" }"#,
+            "schema.haus": "type T = Int",
+        ]
+        for (name, text) in files { try root.file("t/p/\(name)", text) }
+        let size = files.values.reduce(0) { $0 + $1.utf8.count }
+        let dir = realPath(root.path + "/t")!
+        for (texts, entries, fits) in [(size, 3, true), (size - 1, 3, false), (size, 2, false), (10, 3, false)] {
+            let files = SchemaFiles(root: dir, left: BuildBudget(texts: texts, entries: entries))
+            let read = Result { () throws(HausError) in
+                try HausPackage.readPackages(["p"], in: dir, tree: nil, files: files)
+            }
+            switch read {
+            case .success(let packages): #expect(fits && packages.first?.name == "@acme/p7")
+            case .failure(let error): #expect(!fits && error.code == .tooManyFiles)
+            }
+            #expect(files.left.texts >= 0 && files.left.entries >= 0)
+        }
+    }
+
+    /// The entries of the directories listed are limited together (spec
+    /// §13.3, packages.limits.directory-entries): listing stops at the one
+    /// over the limit.
+    @Test func theEntriesListedAreCountedTogether() throws {
+        let root = try TemporaryTree()
+        defer { root.remove() }
+        for i in 1...30 { try root.file("sub/\(i)", "") }
+        try root.file("sub/x.schema.haus", "type X = Int")
+        let path = realPath(root.path)!
+        // One in the root, 31 in `sub`.
+        for (entries, code) in [(32, nil), (31, HausError.Code.tooManyFiles), (0, .tooManyFiles)] {
+            let files = SchemaFiles(root: path, left: BuildBudget(entries: entries))
+            let result = Result { () throws(HausError) in
+                try openRelative("./sub/x", from: path + "/a.schema.haus", fromPackage: false, files: files)
+            }
+            if case .failure(let error) = result { #expect(error.code == code) } else { #expect(code == nil) }
+        }
+    }
+
     /// The checks before a file is opened come before the limit of files
     /// (spec §13.3, packages.relative.check-order): it is in a package's directory, a link, or not there.
     @Test func theLimitComesAfterTheChecksOfTheName() throws {
@@ -507,11 +635,11 @@ struct SchemaFileTests {
         // What was read by one spelling isn't what the other gives.
         let files = SchemaFiles(root: root.path)
         try root.file("\(nfc).schema.haus", "1")
-        guard case .bytes(let first) = files.read(root.path + "/\(nfc).schema.haus", .schema) else {
+        guard case .bytes(let first) = try files.read(root.path + "/\(nfc).schema.haus", .schema) else {
             Issue.record("not read"); return
         }
         try root.file("\(nfd).schema.haus", "2")
-        guard case .bytes(let second) = files.read(root.path + "/\(nfd).schema.haus", .schema) else {
+        guard case .bytes(let second) = try files.read(root.path + "/\(nfd).schema.haus", .schema) else {
             Issue.record("not read"); return
         }
         #expect(first == Array("1".utf8) && second == Array("2".utf8))
@@ -526,10 +654,10 @@ struct SchemaFileTests {
         defer { root.remove() }
         try root.file("d/x.schema.haus", "type X = Int")
         let files = SchemaFiles(root: root.path)
-        let before = try #require(files.listing(root.path + "/d"))
+        let before = try #require(try files.listing(root.path + "/d"))
         try root.file("d/y.schema.haus", "type Y = Int")
-        #expect(files.listing(root.path + "/d") == before)
-        #expect(!files.lists(root.path + "/d", "y.schema.haus"))
+        let after = try files.listing(root.path + "/d")
+        #expect(after == before && after?.contains(CodePointKey(string: "y.schema.haus")) == false)
         let error = thrown(HausError.self) {
             try openRelative("./y", from: root.path + "/d/a.schema.haus", fromPackage: false, files: files)
         }
@@ -537,7 +665,8 @@ struct SchemaFileTests {
         // Another directory put in its place is another one, and is listed.
         try FileManager.default.moveItem(atPath: root.path + "/d", toPath: root.path + "/old")
         try root.file("d/z.schema.haus", "type Z = Int")
-        #expect(files.lists(root.path + "/d", "z.schema.haus"))
+        let replaced = try files.lists(root.path + "/d", "z.schema.haus")
+        #expect(replaced)
     }
 
     /// Bundles that share dependencies (diamonds) are walked once each

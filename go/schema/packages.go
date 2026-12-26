@@ -187,8 +187,8 @@ func ReadPackage(dir string) (Package, error) {
 //	pkg, err := schema.ReadPackageFS(money, "money")
 func ReadPackageFS(fsys fs.FS, dir string) (Package, error) {
 	t := newTree(fsys)
-	if !t.isDir(dir) {
-		return Package{}, notFound("%s is not a directory of the file tree (reached without links)", quote(dir))
+	if err := t.dir(dir); err != nil {
+		return Package{}, err
 	}
 	at := t.at(dir)
 	d, err := readPackage(at, newFileCache(""), at.dir)
@@ -202,13 +202,18 @@ func ReadPackageFS(fsys fs.FS, dir string) (Package, error) {
 }
 
 // readPackage reads the package at: its manifest and the version beside it
-// (errors), and its schema (an error kept in schemaErr).
+// (errors), and its schema (an error kept in schemaErr, but for one of the
+// whole build, tooMany).
 func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 	m, text, err := files.manifest(at)
 	if err != nil {
 		return nil, err
 	}
-	if version, ok := files.lenientVersion(at); ok && version != m.Version {
+	version, ok, err := files.lenientVersion(at)
+	if err != nil {
+		return nil, err
+	}
+	if ok && version != m.Version {
 		if isSemver(version) {
 			return nil, newError(haus.CodePackageVersion, "the package.haus of %s says version %s, its package manager %s (%s)",
 				m.Name, quote(m.Version), quote(version), dir)
@@ -220,6 +225,9 @@ func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 	d.schemaText, d.schemaErr = files.schemaText(at, SchemaFile, kindPackageSchema, func() string {
 		return fmt.Sprintf("%s has no %s next to its manifest (%s)", m.Name, SchemaFile, dir)
 	})
+	if tooMany(d.schemaErr) {
+		return nil, d.schemaErr
+	}
 	return d, nil
 }
 
@@ -227,10 +235,11 @@ func readPackage(at place, files *fileCache, dir string) (*pkgData, error) {
 // subdirectories (or links to directories) that have a package.haus, not
 // deeper, each as [ReadPackage] reads one. A folder that can't be read is
 // import-not-found, one with more than [MaxFolderEntries] entries
-// too-many-files. A subdirectory whose manifest is invalid, or whose
-// package.json gives another version, is in the list as a value whose
-// [Package.Skipped] says why: a compile uses no package from it, and an
-// import that isn't found names it by the last name of the folder's real
+// too-many-files, and so is one whose packages have more than [MaxTexts]
+// bytes of files or [MaxEntries] entries together. A subdirectory whose
+// manifest is invalid, or whose package.json gives another version, is in
+// the list as a value whose [Package.Skipped] says why: a compile uses no
+// package from it, and an import that isn't found names it by the last name of the folder's real
 // path and its own (schemas/broken), however the folder was given. A
 // package found in a folder doesn't replace one given by its directory.
 func ReadPackages(folder string) ([]Package, error) {
@@ -256,17 +265,21 @@ func ReadPackages(folder string) ([]Package, error) {
 	files := newFileCache(filepath.Dir(resolvedFolder))
 	var out []Package
 	for _, n := range names {
-		dir := filepath.Join(resolvedFolder, n)
-		if !files.hasManifest(dir) {
+		resolved, err := realPath(filepath.Join(resolvedFolder, n))
+		if err != nil {
+			continue // a link to nothing
+		}
+		isPackage, err := files.hasManifest(resolved)
+		if err != nil {
+			return nil, inFile(err, shown(base))
+		}
+		if !isPackage {
 			continue
 		}
 		shownDir := filepath.Join(base, n)
-		resolved, err := realPath(dir)
-		var d *pkgData
-		if err == nil {
-			d, err = readPackage(onDisk(resolved), files, shown(shownDir))
-		} else {
-			err = &haus.Error{Code: haus.CodeImportNotFound, Message: errorText(err), File: shown(shownDir)}
+		d, err := readPackage(onDisk(resolved), files, shown(shownDir))
+		if tooMany(err) {
+			return nil, inFile(err, shown(base))
 		}
 		out = append(out, folderEntry(d, err, shownDir))
 	}
@@ -278,16 +291,16 @@ func ReadPackages(folder string) ([]Package, error) {
 // subdirectories (not links) that have a package.haus.
 func ReadPackagesFS(fsys fs.FS, folder string) ([]Package, error) {
 	t := newTree(fsys)
-	if !t.isDir(folder) {
-		return nil, notFound("%s is not a directory of the file tree (reached without links)", quote(folder))
+	if err := t.dir(folder); err != nil {
+		return nil, err
 	}
 	base := path.Base(folder)
-	// Listed once, at most MaxFolderEntries + 1 entries read (tree.list): its
-	// subdirectories' lookups use the same listing.
-	l := t.list(path.Clean(folder))
+	// Listed once: its subdirectories' lookups use the same listing.
+	l := t.listFolder(path.Clean(folder), newError(haus.CodeTooManyFiles,
+		"the folder of packages %s has more than %d entries", quote(folder), MaxFolderEntries))
 	switch {
-	case errors.Is(l.err, errTooManyEntries):
-		return nil, newError(haus.CodeTooManyFiles, "the folder of packages %s has more than %d entries", quote(folder), MaxFolderEntries)
+	case tooMany(l.err):
+		return nil, l.err
 	case l.err != nil:
 		return nil, notFound("%s: %s", quote(folder), errorText(l.err))
 	}
@@ -298,11 +311,18 @@ func ReadPackagesFS(fsys fs.FS, folder string) ([]Package, error) {
 		if !x.Type().IsDir() {
 			continue
 		}
-		if _, ok, err := t.entry(path.Join(inner, ManifestFile)); err != nil || !ok {
+		_, ok, err := t.entry(path.Join(inner, ManifestFile))
+		if tooMany(err) {
+			return nil, err
+		}
+		if err != nil || !ok {
 			continue
 		}
 		at := t.at(inner)
 		d, err := readPackage(at, files, at.dir)
+		if tooMany(err) {
+			return nil, err
+		}
 		out = append(out, folderEntry(d, err, path.Join(base, x.Name())))
 	}
 	return out, nil
@@ -332,11 +352,12 @@ func lastNames(dir string) string {
 // lenientVersion returns the version of the package.json beside the manifest
 // of a package read from files, if it gives one. Such a package.json only
 // gives a version: one that can't be read (a link, not a regular file, too
-// large, not JSON) is ignored, and is no error (spec/packages.md §4).
-func (c *fileCache) lenientVersion(at place) (version string, ok bool) {
-	v, _ := c.packageJSON(at)
+// large, not JSON) is ignored, and is no error (spec/packages.md §4), but
+// for one over what the build may read or list together.
+func (c *fileCache) lenientVersion(at place) (version string, ok bool, err error) {
+	v, _, err := c.packageJSON(at)
 	version, ok = member(v, "version").(string)
-	return version, ok
+	return version, ok, err
 }
 
 // member returns the member key of a JSON object (the last one, as
@@ -376,8 +397,10 @@ type registry struct {
 // checks one package per name: two with one name are duplicate-package
 // unless their texts are the same, but that a package given by its
 // directory or as a value comes before one found in a folder; a package
-// with an official package's name must be the built-in one.
-func newRegistry(given []Package) (*registry, error) {
+// with an official package's name must be the built-in one. The texts of the
+// packages given count among those of the build (left), each once, but for
+// those built in.
+func newRegistry(given []Package, left *budget) (*registry, error) {
 	r := &registry{byName: map[string]*pkgData{}, opened: map[string]*source{}}
 	for name, d := range official {
 		r.byName[name] = d
@@ -396,6 +419,16 @@ func newRegistry(given []Package) (*registry, error) {
 		}
 	}
 	collect(given)
+	counted := map[string]bool{}
+	for _, d := range all {
+		if d.official || counted[d.key] {
+			continue
+		}
+		counted[d.key] = true
+		if err := left.take(len(d.manifestText) + len(d.schemaText)); err != nil {
+			return nil, err
+		}
+	}
 	// Packages given by their directories or as values first: they come
 	// before those found in folders.
 	slices.SortStableFunc(all, func(a, b *pkgData) int {

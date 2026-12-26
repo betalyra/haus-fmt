@@ -169,14 +169,15 @@ type loader struct {
 	// reading is set when the sources are read (ReadSources): only the
 	// files of relative imports are read and parsed, and nothing is checked
 	// that a compile checks.
-	reading bool
-	units   []*unit
-	byPath  map[string]int
-	reached map[string]*reached
-	baseDir string // the build's root: the ids of files outside packages are their paths from it
-	hasBase bool
-	files   *fileCache
-	copies  map[string]bool
+	reading  bool
+	units    []*unit
+	stdUnits int // how many of them are standard modules
+	byPath   map[string]int
+	reached  map[string]*reached
+	baseDir  string // the build's root: the ids of files outside packages are their paths from it
+	hasBase  bool
+	files    *fileCache
+	copies   map[string]bool
 	// pending are the files whose imports are being resolved, each imported
 	// by the one before.
 	pending []importing
@@ -534,6 +535,7 @@ func (l *loader) stdModule(name string, u, pos int) (int, error) {
 	dep, err := l.load(stdText(name), path, "", "std/"+name, &origin{unit: u, pos: pos, label: "std/" + name})
 	if err == nil {
 		l.units[dep].isStd = true
+		l.stdUnits++
 	}
 	return dep, err
 }
@@ -611,6 +613,7 @@ func (l *loader) importFrom(u, pos int, module, label, from string) (int, error)
 	if strings.HasPrefix(name, "@") {
 		found, err = l.reg.open(name)
 	} else {
+		l.files.full = l.filesRead() >= MaxFiles
 		found, err = l.files.openRelative(name, from, l.units[u].pkg)
 	}
 	if err != nil {
@@ -647,8 +650,14 @@ func (l *loader) importFrom(u, pos int, module, label, from string) (int, error)
 		}
 		return cached, nil
 	}
-	if len(l.units)+len(l.copies) >= MaxFiles {
-		return 0, at(haus.CodeTooManyFiles, "more than %d schema files are imported", MaxFiles)
+	if l.filesRead() >= MaxFiles {
+		return 0, at(errFiles.Code, "%s", errFiles.Message)
+	}
+	if !l.reading && found.pkg == nil {
+		// Counted here: reading counts its files as it reads them, and the packages given are counted already.
+		if err := l.files.left.take(len(found.text)); err != nil {
+			return 0, at(codeOf(err), "can't import %s: %s", label, messageOf(err))
+		}
 	}
 	o := &origin{unit: u, pos: pos, label: label}
 	if found.pkg != nil {
@@ -658,6 +667,10 @@ func (l *loader) importFrom(u, pos int, module, label, from string) (int, error)
 	}
 	return l.load(found.text, path, "", l.appID(path), o)
 }
+
+// filesRead is how many schema files the build has, copies of packages
+// included: the standard modules, built in, are none.
+func (l *loader) filesRead() int { return len(l.units) - l.stdUnits + len(l.copies) }
 
 func allDigits(s string) bool {
 	for i := 0; i < len(s); i++ {
@@ -676,8 +689,8 @@ func (l *loader) copyImports(u, pos int, label string, original int, copyPath st
 		return nil
 	}
 	l.copies[copyPath] = true
-	if len(l.units)+len(l.copies) > MaxFiles {
-		return l.lift(failIn(u, pos, haus.CodeTooManyFiles, "more than %d schema files are imported", MaxFiles))
+	if l.filesRead() > MaxFiles {
+		return l.lift(failIn(u, pos, errFiles.Code, "%s", errFiles.Message))
 	}
 	l.pending = append(l.pending, importing{unit: u, imports: l.units[original].file.imports, copy: true,
 		from: copyPath, label: label, pos: pos})

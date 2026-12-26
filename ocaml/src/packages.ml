@@ -17,9 +17,24 @@ let fail_at (l, c) code msg = Error.raise_at code l c msg
 
 (* ── limits (§13.3, "Files and limits") ── *)
 
-type limits = { manifest : int; schema_file : int; folder_entries : int; schema_files : int }
+type limits = {
+  manifest : int;
+  schema_file : int;
+  folder_entries : int;
+  schema_files : int;
+  texts : int;  (** the bytes of all the schema files, manifests and package.json files of a build together, read or given *)
+  listed_entries : int;  (** the entries of all the directories a build lists, folders of packages left out *)
+}
 
-let default_limits = { manifest = 64 * 1024; schema_file = 1024 * 1024; folder_entries = 4096; schema_files = 256 }
+let default_limits =
+  {
+    manifest = 64 * 1024;
+    schema_file = 1024 * 1024;
+    folder_entries = 4096;
+    schema_files = 256;
+    texts = 16 * 1024 * 1024;
+    listed_entries = 1024 * 1024;
+  }
 
 (* ── package values (packages.md §3) ── *)
 
@@ -127,7 +142,7 @@ let officials =
 
 (* ── files (§13.3, "Files read", "Spelling") ── *)
 
-type read = Read of string | Missing | Link | Not_regular | Too_large
+type read = Read of string | Missing | Link | Not_regular | Too_large of int  (** its size, as far as it is known *)
 
 (* A regular file, opened without following a link at its last name and
    without blocking; its type and identity checked on the opened file.
@@ -165,30 +180,109 @@ let read_regular ?expect ~limit (path : string) : read =
                 match (expect, opened_path fd) with Some e, Some got -> got <> e | _ -> false
               in
               if fst.st_kind <> Unix.S_REG || fst.st_dev <> st.st_dev || fst.st_ino <> st.st_ino || moved then Not_regular
-              else if fst.st_size > limit then Too_large
+              else if fst.st_size > limit then Too_large fst.st_size
               else begin
                 let b = Buffer.create (max 16 fst.st_size) in
                 let chunk = Bytes.create 65536 in
                 let rec go total =
-                  let n = Unix.read fd chunk 0 (Bytes.length chunk) in
-                  if n > 0 then begin
+                  (* at most one byte past the limit, for a file that grew *)
+                  let n = Unix.read fd chunk 0 (min (Bytes.length chunk) (limit + 1 - total)) in
+                  if total + n > limit then Too_large (total + n)
+                  else if n > 0 then begin
                     Buffer.add_subbytes b chunk 0 n;
-                    if total + n > limit then raise Exit;
                     go (total + n)
                   end
+                  else Read (Buffer.contents b)
                 in
-                match go 0 with () -> Read (Buffer.contents b) | exception Exit -> Too_large
+                go 0
               end)
           with Unix.Unix_error _ -> Missing))
 
-(* The names a directory lists, or [None] when it can't be listed. *)
-let list_dir path = match Sys.readdir path with a -> Some (Array.to_list a) | exception Sys_error _ -> None
+(* The names a directory lists, read one at a time and at most [limit + 1]
+   of them, or [None] when it can't be listed. *)
+let list_dir ~limit path =
+  match Unix.opendir path with
+  | exception Unix.Unix_error _ -> None
+  | d ->
+      Fun.protect ~finally:(fun () -> try Unix.closedir d with Unix.Unix_error _ -> ()) @@ fun () ->
+      let rec go acc n =
+        if n > limit then Some acc
+        else
+          match Unix.readdir d with
+          | exception End_of_file -> Some acc
+          | exception Unix.Unix_error _ -> None
+          | "." | ".." -> go acc n
+          | e -> go (e :: acc) (n + 1)
+      in
+      go [] 0
 
-let lists path name = match list_dir path with Some l -> List.mem name l | None -> false
 let is_link path = match Unix.lstat path with st -> st.st_kind = Unix.S_LNK | exception Unix.Unix_error _ -> false
 let is_dir path = match Unix.stat path with st -> st.st_kind = Unix.S_DIR | exception Unix.Unix_error _ -> false
 
 let real path = match Unix.realpath path with p -> Some p | exception Unix.Unix_error _ -> None
+
+(* What a build has read, counted together (§13.3, "Files and limits"): it
+   stops at the byte or the entry over a limit, too-many-files, before the
+   rest is read. *)
+type build = {
+  limits : limits;
+  mutable texts_left : int;
+  mutable entries_left : int;
+  listings : (string, (string, unit) Hashtbl.t option) Hashtbl.t;  (** what each directory lists, by its path *)
+}
+
+(* A build over a limit of all its files together, with the message: no
+   package is skipped for it, as for a mistake of its own. *)
+exception Over of string
+
+let over_nowhere f = try f () with Over msg -> fail_nowhere "too-many-files" msg
+
+let new_build limits =
+  { limits; texts_left = limits.texts; entries_left = limits.listed_entries; listings = Hashtbl.create 16 }
+
+(* Counts a text of [n] bytes, read or given. *)
+let count_text b n =
+  if n > b.texts_left then raise (Over (Printf.sprintf "the files of the build have more than %d bytes together" b.limits.texts));
+  b.texts_left <- b.texts_left - n
+
+(* What [read] gives of a file of at most [limit] bytes, counted. A file over
+   its own limit too is too large itself. *)
+let read_counted b ~limit (read : limit:int -> read) : read =
+  match read ~limit:(min limit b.texts_left) with
+  | Read t ->
+      count_text b (String.length t);
+      Read t
+  | Too_large size when size <= limit ->
+      count_text b size;
+      Too_large size
+  | r -> r
+
+(* The names that [list] gives of a directory, counted. *)
+let list_counted b (list : limit:int -> string list option) =
+  let names = list ~limit:b.entries_left in
+  let n = List.length (Option.value names ~default:[]) in
+  if n > b.entries_left then
+    raise (Over (Printf.sprintf "the directories to look names up in have more than %d entries together" b.limits.listed_entries));
+  b.entries_left <- b.entries_left - n;
+  names
+
+(* Whether the directory [dir] (a real path), listed once, lists a name;
+   [None] when it can't be listed. *)
+let listed b dir : (string -> bool) option =
+  let names =
+    match Hashtbl.find_opt b.listings dir with
+    | Some l -> l
+    | None ->
+        let set names =
+          let t = Hashtbl.create 16 in
+          List.iter (fun n -> Hashtbl.replace t n ()) names;
+          t
+        in
+        let l = Option.map set (list_counted b (fun ~limit -> list_dir ~limit dir)) in
+        Hashtbl.replace b.listings dir l;
+        l
+  in
+  Option.map (fun t name -> Hashtbl.mem t name) names
 
 (* A path's names, from a real (absolute) path. *)
 let segments p = String.split_on_char '/' p |> List.filter (( <> ) "")
@@ -288,15 +382,16 @@ let json_version (text : string) : string option =
 type skipped = { sdisplay : string; sname : string option; sreason : string }
 
 (* A package's files as code provides them (packages.md §2, "file-tree"):
-   the names its top lists, [None] when it can't be listed, and a file at
-   its top read under a limit. A directory on disk is one ([dir_tree]); a
-   tree that holds no links ([files_tree]) is another. *)
-type tree = { entries : unit -> string list option; read : limit:int -> string -> read }
+   the names its top lists, [None] when it can't be listed, of which [limit
+   + 1] are enough, and a file at its top read under a limit. A directory on
+   disk is one ([dir_tree]); a tree that holds no links ([files_tree]) is
+   another. *)
+type tree = { entries : limit:int -> string list option; read : limit:int -> string -> read }
 
 let dir_tree (dir : string) : tree =
   let rdir = real dir in
   {
-    entries = (fun () -> list_dir dir);
+    entries = (fun ~limit -> list_dir ~limit dir);
     read =
       (fun ~limit name ->
         read_regular ?expect:(Option.map (fun d -> Filename.concat d name) rdir) ~limit (Filename.concat dir name));
@@ -305,39 +400,40 @@ let dir_tree (dir : string) : tree =
 (* A tree of plain files, by name: no links, every file regular. *)
 let files_tree (files : (string * string) list) : tree =
   {
-    entries = (fun () -> Some (List.map fst files));
+    entries = (fun ~limit:_ -> Some (List.map fst files));
     read =
       (fun ~limit name ->
         match List.assoc_opt name files with
         | None -> Missing
-        | Some t -> if String.length t > limit then Too_large else Read t);
+        | Some t -> if String.length t > limit then Too_large (String.length t) else Read t);
   }
 
-(* The package of a tree; [display] names it in messages. A package given
-   as a tree, as one given by its directory, is used instead of a copy of
-   its name found in a folder (packages.md §2, "tree-wins"). *)
-let read_tree ?(limits = default_limits) ~display (t : tree) : pkg =
-  let entries = match t.entries () with Some l -> l | None -> fail_nowhere "import-not-found" (display ^ " can't be listed") in
-  if not (List.mem "package.haus" entries) then fail_nowhere "import-not-found" (display ^ " has no package.haus");
+(* The package of a tree whose top [has] a name, read for the build [b].
+   [named] gets the name of its manifest once that is read. *)
+let read_package b ~display ?(named = ignore) ~(has : string -> bool) (t : tree) : pkg =
+  let limits = b.limits in
+  let read ~limit name = read_counted b ~limit (fun ~limit -> t.read ~limit name) in
+  if not (has "package.haus") then fail_nowhere "import-not-found" (display ^ " has no package.haus");
   let manifest =
-    match t.read ~limit:limits.manifest "package.haus" with
+    match read ~limit:limits.manifest "package.haus" with
     | Read t -> t
     | Link -> fail_nowhere "package-path" (display ^ "/package.haus is a symbolic link: it is not read")
     | Not_regular | Missing -> fail_nowhere "package-path" (display ^ "/package.haus is not a regular file: it is not read")
-    | Too_large -> fail_nowhere "package-manifest" (Printf.sprintf "%s/package.haus is larger than %d bytes" display limits.manifest)
+    | Too_large _ -> fail_nowhere "package-manifest" (Printf.sprintf "%s/package.haus is larger than %d bytes" display limits.manifest)
   in
   let name, version, rules_field = parse_manifest ~limits ~where:(display ^ "/package.haus") manifest in
-  if not (List.mem "schema.haus" entries) then fail_nowhere "import-not-found" (display ^ " has no schema.haus");
+  named name;
+  if not (has "schema.haus") then fail_nowhere "import-not-found" (display ^ " has no schema.haus");
   let schema =
-    match t.read ~limit:limits.schema_file "schema.haus" with
+    match read ~limit:limits.schema_file "schema.haus" with
     | Read t -> t
     | Link -> fail_nowhere "package-path" (display ^ "/schema.haus is a symbolic link: it is not read")
     | Not_regular | Missing -> fail_nowhere "package-path" (display ^ "/schema.haus is not a regular file: it is not read")
-    | Too_large -> fail_nowhere "file-too-large" (Printf.sprintf "%s/schema.haus is larger than %d bytes" display limits.schema_file)
+    | Too_large _ -> fail_nowhere "file-too-large" (Printf.sprintf "%s/schema.haus is larger than %d bytes" display limits.schema_file)
   in
   (* the version of a package.json beside it, read leniently *)
-  (if List.mem "package.json" entries then
-     match t.read ~limit:(1024 * 1024) "package.json" with
+  (if has "package.json" then
+     match read ~limit:(1024 * 1024) "package.json" with
      | Read t -> (
          match json_version t with
          | Some v when v <> version ->
@@ -348,48 +444,51 @@ let read_tree ?(limits = default_limits) ~display (t : tree) : pkg =
      | _ -> ());
   { name; version; major = major_of version; manifest; schema; rules_field; where = display; official = false; by_dir = true }
 
+(* The package of a tree; [display] names it in messages. A package given
+   as a tree, as one given by its directory, is used instead of a copy of
+   its name found in a folder (packages.md §2, "tree-wins"). *)
+let read_tree ?(limits = default_limits) ~display (t : tree) : pkg =
+  over_nowhere @@ fun () ->
+  let b = new_build limits in
+  match list_counted b t.entries with
+  | None -> fail_nowhere "import-not-found" (display ^ " can't be listed")
+  | Some entries -> read_package b ~display ~has:(fun n -> List.mem n entries) t
+
 (* The package in directory [dir]. *)
 let read_dir ?limits ~display (dir : string) : pkg = read_tree ?limits ~display (dir_tree dir)
 
 (* A folder whose subdirectories with a package.haus are packages; the
-   others' broken ones are skipped, named by the folder's real last name. *)
+   others' broken ones are skipped, named by the folder's real last name.
+   They count together: over what a build may read or list, reading ends. *)
 let read_folder ?(limits = default_limits) (folder : string) : pkg list * skipped list =
   let rp = match real folder with Some p -> p | None -> fail_nowhere "import-not-found" ("the folder of packages " ^ Error.quote folder ^ " can't be found") in
   let last = Filename.basename rp in
   (* listed one entry at a time, stopping past the limit: a folder of a
      million entries costs no more than one of 4097 (§13.3) *)
   let entries =
-    match Unix.opendir rp with
-    | exception Unix.Unix_error _ -> fail_nowhere "import-not-found" (Error.quote last ^ " can't be listed")
-    | d ->
-        Fun.protect ~finally:(fun () -> try Unix.closedir d with Unix.Unix_error _ -> ()) @@ fun () ->
-        let rec go acc n =
-          match Unix.readdir d with
-          | exception End_of_file -> acc
-          | exception Unix.Unix_error _ -> fail_nowhere "import-not-found" (Error.quote last ^ " can't be listed")
-          | "." | ".." -> go acc n
-          | e ->
-              if n + 1 > limits.folder_entries then
-                fail_nowhere "too-many-files"
-                  (Printf.sprintf "the folder %s has more than %d entries" (Error.quote last) limits.folder_entries);
-              go (e :: acc) (n + 1)
-        in
-        List.sort compare (go [] 0)
+    match list_dir ~limit:limits.folder_entries rp with
+    | None -> fail_nowhere "import-not-found" (Error.quote last ^ " can't be listed")
+    | Some l when List.length l > limits.folder_entries ->
+        fail_nowhere "too-many-files" (Printf.sprintf "the folder %s has more than %d entries" (Error.quote last) limits.folder_entries)
+    | Some l -> List.sort compare l
   in
+  let b = new_build limits in
   let pkgs = ref [] and skipped = ref [] in
-  List.iter
-    (fun e ->
-      let dir = Filename.concat rp e in
-      if is_dir dir && lists dir "package.haus" then
-        let display = Error.quote last ^ "/" ^ Error.quote e in
-        match read_dir ~limits ~display dir with
-        | p -> pkgs := { p with by_dir = false } :: !pkgs
-        | exception Error.Haus_error err ->
-            let name = match read_regular ~limit:limits.manifest (Filename.concat dir "package.haus") with
-              | Read t -> (try let n, _, _ = parse_manifest ~limits ~where:display t in Some n with _ -> None)
-              | _ -> None in
-            skipped := { sdisplay = display; sname = name; sreason = err.message } :: !skipped)
-    entries;
+  over_nowhere (fun () ->
+      List.iter
+        (fun e ->
+          match real (Filename.concat rp e) with
+          | Some dir when is_dir dir -> (
+              match listed b dir with
+              | Some has when has "package.haus" -> (
+                  let display = Error.quote last ^ "/" ^ Error.quote e in
+                  let name = ref None in
+                  match read_package b ~display ~named:(fun n -> name := Some n) ~has (dir_tree dir) with
+                  | p -> pkgs := { p with by_dir = false } :: !pkgs
+                  | exception Error.Haus_error err -> skipped := { sdisplay = display; sname = !name; sreason = err.message } :: !skipped)
+              | _ -> ())
+          | _ -> ())
+        entries);
   (List.rev !pkgs, List.rev !skipped)
 
 (* ── compiling (packages.md §3, §7) ── *)
@@ -495,7 +594,7 @@ type start =
   | Start_file of { entry_real : string; root_real : string }
   | Start_package of pkg  (** a package's schema.haus given as the entry file (§13.3, "entry-package") *)
 
-let start ~limits (source : source) : start =
+let start b (source : source) : start =
   match source with
   | Text text -> Start_text text
   | Entry { file; root } ->
@@ -522,14 +621,38 @@ let start ~limits (source : source) : start =
                  "the entry file's path from the root has the name %s, which is no path name as an import spells it ([A-Za-z0-9_-] then [A-Za-z0-9_.-]): the file is not read"
                  (Error.quote n)))
         (segments (relative ~base:root_real entry_real));
-      if Filename.basename entry_real = "schema.haus" && lists entry_dir "package.haus" then
-        (* named, in messages, by its path from the root's parent *)
-        Start_package (read_dir ~limits ~display:(Error.escape (relative ~base:(Filename.dirname root_real) entry_dir)) entry_dir)
-      else Start_file { entry_real; root_real }
+      let package_beside =
+        if Filename.basename entry_real <> "schema.haus" then None
+        else match listed b entry_dir with Some has when has "package.haus" -> Some has | _ -> None
+      in
+      (match package_beside with
+      | Some has ->
+          (* named, in messages, by its path from the root's parent *)
+          let display = Error.escape (relative ~base:(Filename.dirname root_real) entry_dir) in
+          Start_package (read_package b ~display ~has (dir_tree entry_dir))
+      | None -> Start_file { entry_real; root_real })
+
+(* Counts the texts of the packages given to a compile, each package once. *)
+let count_given b (g : given) =
+  let counted : (string, pkg list) Hashtbl.t = Hashtbl.create 16 in
+  let count p =
+    let same q = q.manifest == p.manifest && q.schema == p.schema in
+    let before = Option.value (Hashtbl.find_opt counted p.name) ~default:[] in
+    if not (p.official || List.exists same before) then begin
+      Hashtbl.replace counted p.name (p :: before);
+      count_text b (String.length p.manifest + String.length p.schema)
+    end
+  in
+  List.iter count g.direct;
+  List.iter count g.found
 
 let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string * Decode.codec) list = [])
     (source : source) : compiled =
-  let start = start ~limits source in
+  over_nowhere @@ fun () ->
+  let b = new_build limits in
+  let start = start b source in
+  (match start with Start_text text -> count_text b (String.length text) | Start_file _ | Start_package _ -> ());
+  count_given b given;
   (* the entry file's package is one of the schema's: a package given with
      its name is the same one or a second (duplicate-package) *)
   let given = match start with Start_package p -> { given with direct = p :: given.direct } | _ -> given in
@@ -541,6 +664,16 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
     incr count;
     opened := x :: !opened;
     x
+  in
+  (* the schema files so far, the standard modules left out, which are built
+     in: asked before a file is opened for the import [i] *)
+  let schema_files = ref 0 in
+  let one_more_file (i : A.import option) =
+    if !schema_files >= limits.schema_files then begin
+      let msg = Printf.sprintf "the schema reaches more than %d schema files" limits.schema_files in
+      match i with Some i -> fail_at i.ipos "too-many-files" msg | None -> fail_nowhere "too-many-files" msg
+    end;
+    incr schema_files
   in
   (* the file opened for a key, a package's name or a path; one still open is
      a cycle, which [cycle] reports *)
@@ -588,6 +721,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
               fail_at i.ipos "file-too-large" (Printf.sprintf "the schema of %s is larger than %d bytes" (Error.quote p.name) limits.schema_file);
             open_package ~at:(x, i, Error.quote p.name ^ "'s schema.haus") p))
   and open_package ?at p =
+    one_more_file (Option.map (fun (_, i, _) -> i) at);
     let x = open_file ?at ~package:(p.name, p.major) ~prefix:(p.name ^ "@" ^ p.major) ~find:(in_package p) p.schema in
     reached := p :: !reached;
     x
@@ -615,6 +749,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
   let entry =
     match start with
     | Start_text text ->
+        one_more_file None;
         (* a schema text with no file name has the id ./schema (§13.3) *)
         open_app ~prefix:"./schema" text ~path:(fun _ j _ ->
             fail_at j.ipos "import-unavailable" "this schema is a text without files: only standard modules and packages can be imported")
@@ -629,30 +764,12 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
         x
     | Start_file { entry_real; root_real } ->
         let files : (string, loading) Hashtbl.t = Hashtbl.create 16 in
-        let listings = Hashtbl.create 16 in
-        (* whether a directory lists a name; each is listed once *)
-        let listed dir =
-          let names =
-            match Hashtbl.find_opt listings dir with
-            | Some l -> l
-            | None ->
-                let set = Option.map (fun l -> let t = Hashtbl.create 16 in List.iter (fun n -> Hashtbl.replace t n ()) l; t) (list_dir dir) in
-                Hashtbl.replace listings dir set;
-                set
-          in
-          Option.map (fun t name -> Hashtbl.mem t name) names
-        in
-        let count = ref 0 in
         let read_schema ~display ~(at : A.import option) path =
-          incr count;
-          if !count > limits.schema_files then
-            (match at with
-            | Some j -> fail_at j.ipos "too-many-files" (Printf.sprintf "the schema reaches more than %d schema files" limits.schema_files)
-            | None -> fail_nowhere "too-many-files" "too many schema files");
+          one_more_file at;
           let err code msg = match at with Some j -> fail_at j.ipos code msg | None -> fail_nowhere code msg in
-          match read_regular ~expect:path ~limit:limits.schema_file path with
+          match read_counted b ~limit:limits.schema_file (fun ~limit -> read_regular ~expect:path ~limit path) with
           | Read t -> t
-          | Too_large -> err "file-too-large" (Printf.sprintf "%s is larger than %d bytes: it is not read" display limits.schema_file)
+          | Too_large _ -> err "file-too-large" (Printf.sprintf "%s is larger than %d bytes: it is not read" display limits.schema_file)
           | Link -> err "import-not-found" (display ^ " is a symbolic link, which a relative import never follows")
           | Not_regular | Missing -> err "import-not-found" (display ^ " is not a regular file")
         in
@@ -662,6 +779,8 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           let text = read_schema ~display ~at:(Option.map (fun (_, j, _) -> j) at) path in
           open_app ?at ~prefix text ~path:(relative_import (Filename.dirname path))
         and relative_import dir x (j : A.import) (p : string) =
+          try follow_import dir x j p with Over msg -> fail_at j.ipos "too-many-files" (Error.quote p ^ ": " ^ msg)
+        and follow_import dir x (j : A.import) (p : string) =
           let names = String.split_on_char '/' p in
           let ups = List.length (List.filter (( = ) "..") names) in
           let down = List.filter (fun n -> n <> "." && n <> "..") names in
@@ -685,14 +804,14 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
             | [] -> d
             | [ last ] ->
                 let fname = last ^ ".schema.haus" in
-                (match listed d with
+                (match listed b d with
                 | None -> not_found "a directory on its path can't be listed"
                 | Some has -> if not (has fname) then not_found "its directory lists no such file");
                 let f = Filename.concat d fname in
                 if is_link f then not_found "the file is a symbolic link, which a relative import never follows";
                 f
             | n :: rest ->
-                (match listed d with
+                (match listed b d with
                 | None -> not_found "a directory on its path can't be listed"
                 | Some has -> if not (has n) then not_found ("no directory " ^ Error.quote n));
                 let sub = Filename.concat d n in
@@ -703,7 +822,7 @@ let compile ?(limits = default_limits) ?(given = no_packages) ?(codecs : (string
           let target = walk base down in
           (* 3. a target in a package's directory: from its directory up to the root *)
           let rec up d =
-            (match listed d with
+            (match listed b d with
             | None -> not_found "whether it is in a package's directory can't be checked"
             | Some has ->
                 if has "package.haus" then

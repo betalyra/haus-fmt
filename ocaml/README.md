@@ -120,8 +120,12 @@ spellings and the file checks of §13.3.
   `std/uuid` (§13.2).
 - A package given by its directory or as a tree is used instead of one of its
   name found in a folder; a package value replaces none (two of one name with
-  other files are `duplicate-package`). A folder of packages is listed one
-  entry at a time and refused past 4096 entries.
+  other files are `duplicate-package`).
+- Reading stops at the limits of §13.3, `too-many-files`, which `~limits`
+  (`Packages.limits`) can raise: 256 schema files, 16 MiB of all files
+  together (those given as values too), 4096 entries in a folder of packages,
+  and 1,048,576 in the other directories a build lists. Directories are read
+  one entry at a time.
 - A package's `schema.haus` given as the entry file (its directory lists
   `package.haus`) is that package's schema, read as `read_dir` reads it: its
   types have the package's ids (`@acme/orders@1#Order`), it is among the

@@ -63,7 +63,9 @@ public struct HausSources: Sendable {
     /// may be reached through links. Packages are not read here: give them
     /// with ``with(package:)``. An error of a relative import is reported
     /// when the schema is compiled, at the import. Reading stops at
-    /// ``SchemaFileLimits/maxFiles`` files: the import of one more is
+    /// ``SchemaFileLimits/maxFiles`` files, ``SchemaFileLimits/maxTexts`` bytes
+    /// of them together, or ``SchemaFileLimits/maxEntries`` entries of the
+    /// directories listed: the import that needs one more is
     /// `too-many-files`.
     public static func read(_ path: String, root: String? = nil) throws(HausError) -> HausSources {
         guard let entry = realPath(path) else { throw HausError(.importNotFound, "\(shown(path)): \(systemError())") }

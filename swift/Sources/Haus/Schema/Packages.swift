@@ -46,6 +46,8 @@ final class PackageData: Sendable {
         }
     }
 
+    var isBuiltIn: Bool { if case .builtIn = origin { true } else { false } }
+
     func sameTexts(_ other: PackageData) -> Bool {
         manifestText == other.manifestText && schemaText == other.schemaText
     }
@@ -150,7 +152,7 @@ extension HausPackage {
     /// a manifest is `import-not-found`.
     public static func read(_ directory: String) throws(HausError) -> HausPackage {
         let resolved = try resolve(directory, tree: nil, files: display(directory, tree: nil))
-        return try readPackage(resolved, tree: nil, origin: .directory(resolved))
+        return try readPackage(resolved, files: display(resolved, tree: nil), origin: .directory(resolved))
     }
 
     /// Reads the packages in `folder` (spec/packages.md §2): its
@@ -160,7 +162,9 @@ extension HausPackage {
     /// another version, is skipped: a value with ``skipped``, named when an
     /// import isn't found. A folder that can't be read is `import-not-found`,
     /// one with more than ``SchemaFileLimits/maxFolderEntries`` entries
-    /// `too-many-files`.
+    /// `too-many-files`, and so is one whose packages have more than
+    /// ``SchemaFileLimits/maxTexts`` bytes of files or
+    /// ``SchemaFileLimits/maxEntries`` entries together.
     public static func read(folder: String) throws(HausError) -> [HausPackage] {
         try readFolder(folder, tree: nil)
     }
@@ -173,8 +177,9 @@ extension HausPackage {
     public static func read(_ directory: String, in tree: URL) throws(HausError) -> HausPackage {
         let base = try treeBase(tree)
         let dir = try inTree(base, directory)
-        let resolved = try resolve(dir, tree: base, files: display(dir, tree: base))
-        return try readPackage(resolved, tree: base, origin: .directory(resolved))
+        let files = display(dir, tree: base)
+        let resolved = try resolve(dir, tree: base, files: files)
+        return try readPackage(resolved, files: files, origin: .directory(resolved))
     }
 
     /// Reads the packages in the folder `folder` of the file tree `tree`,
@@ -214,27 +219,40 @@ extension HausPackage {
             throw HausError(
                 .tooManyFiles, "\(files.show(folder)): the folder of packages has more than \(limit) entries")
         }
-        let entries = names.filter { files.hasManifest(FilePath.join(real, $0)) }.sorted(by: precedes)
-        return entries.map { name in
-            let dir = FilePath.join(real, name)
+        return try readPackages(names, in: real, tree: tree, files: files)
+    }
+
+    /// Reads the packages among the subdirectories `names` of the folder
+    /// `folder` (a real path), all through `files`: their texts and entries
+    /// count together, and over a limit of the whole build (`too-many-files`)
+    /// reading ends, and no package is skipped for it.
+    static func readPackages(
+        _ names: [String], in folder: String, tree: String?, files: SchemaFiles
+    ) throws(HausError) -> [HausPackage] {
+        var packages: [HausPackage] = []
+        for name in names.sorted(by: precedes) {
+            let dir = FilePath.join(folder, name)
+            guard try files.hasManifest(dir) else { continue }
             do throws(HausError) {
                 let resolved = try resolve(dir, tree: tree, files: files)
-                return try readPackage(resolved, tree: tree, origin: .folder(resolved), lenient: true)
+                packages.append(try readPackage(resolved, files: files, origin: .folder(resolved), lenient: true))
             } catch {
-                return HausPackage(skipped: Skipped(shown: FilePath.join(FilePath.base(real), name), error: error))
+                if error.code == .tooManyFiles { throw error }
+                packages.append(
+                    HausPackage(skipped: Skipped(shown: FilePath.join(FilePath.base(folder), name), error: error)))
             }
         }
+        return packages
     }
 
     /// Reads the package in `dir`, a real path; in a folder (`lenient`) a
     /// package.json with another version is `package-version` without the
     /// directory, as the package is skipped.
-    private static func readPackage(_ dir: String, tree: String?, origin: PackageData.Origin, lenient: Bool = false)
-        throws(HausError) -> HausPackage
-    {
-        let files = display(dir, tree: tree)
+    static func readPackage(
+        _ dir: String, files: SchemaFiles, origin: PackageData.Origin, lenient: Bool = false
+    ) throws(HausError) -> HausPackage {
         let (manifest, manifestText) = try files.manifest(dir)
-        if let version = lenientVersion(dir, files: files), version != manifest.version {
+        if let version = try lenientVersion(dir, files: files), version != manifest.version {
             let other =
                 isSemanticVersion(version)
                 ? "the package.json next to it \(quoteFromFile(version))"
@@ -285,9 +303,15 @@ private func inTree(_ base: String, _ relative: String) throws(HausError) -> Str
 /// The version of the package.json beside the manifest of a package given
 /// explicitly (`dir` is its real path), if it gives one. Such a package.json
 /// only gives a version: one that can't be read (a link, not a regular file,
-/// too large, not JSON) is ignored, and is no error (spec/packages.md §4).
-func lenientVersion(_ dir: String, files: SchemaFiles) -> String? {
-    (try? files.packageJSON(FilePath.join(dir, "package.json")))??.version
+/// too large, not JSON) is ignored, and is no error (spec/packages.md §4),
+/// but for one over a limit of the whole build (`too-many-files`).
+func lenientVersion(_ dir: String, files: SchemaFiles) throws(HausError) -> String? {
+    do throws(HausError) {
+        return try files.packageJSON(FilePath.join(dir, "package.json"))?.version
+    } catch {
+        if error.code == .tooManyFiles { throw error }
+        return nil
+    }
 }
 
 // ── the rules field of draft 0.2 (spec/packages.md §4) ──────────
@@ -311,6 +335,8 @@ struct PackageRegistry {
     /// The subdirectories of folders that were skipped: named when an import
     /// isn't found.
     private(set) var unreadable: [HausPackage.Skipped] = []
+    /// The bytes of the packages given, each once, those built in left out.
+    private(set) var size = 0
 
     /// The official packages and `given` (with the packages bundles hold).
     /// Two packages with one name are `duplicate-package`, unless their
@@ -323,6 +349,7 @@ struct PackageRegistry {
         // Each package value once: a bundle given twice, or reached through two
         // bundles (a diamond), is walked once, not once per path to it.
         var seen = Set<ObjectIdentifier>()
+        var counted = Set<ObjectIdentifier>()
         var i = 0
         while i < pending.count {
             let p = pending[i]
@@ -330,7 +357,11 @@ struct PackageRegistry {
             guard seen.insert(ObjectIdentifier(p.identity)).inserted else { continue }
             pending += p.dependencies
             if let skipped = p.skippedEntry { unreadable.append(skipped) }
-            if let data = p.data { try merge(p, data, files: files) }
+            guard let data = p.data else { continue }
+            if !data.isBuiltIn, counted.insert(ObjectIdentifier(data)).inserted {
+                size += data.manifestText.count + data.schemaText.count
+            }
+            try merge(p, data, files: files)
         }
     }
 

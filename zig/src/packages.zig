@@ -99,6 +99,12 @@ pub const Options = struct {
     max_file: usize = 1024 * 1024,
     max_folder_entries: usize = 4096,
     max_schema_files: usize = 256,
+    /// Bytes of all the texts of a build together: schema files, manifests
+    /// and `package.json` files, read or given, those built in left out.
+    max_total_bytes: usize = 16 * 1024 * 1024,
+    /// Entries of all the directories a build lists to check how names are
+    /// spelled, together; the folders of packages have a limit of their own.
+    max_listed_entries: usize = 1024 * 1024,
     diagnostic: ?*Diagnostic = null,
 };
 
@@ -174,6 +180,12 @@ pub const Build = struct {
     root_dir: []const u8 = "",
     files: std.StringHashMapUnmanaged(*FileState) = .empty,
     schema_files: usize = 0,
+    /// The bytes read or given so far, and the entries listed.
+    total_bytes: usize = 0,
+    listed_entries: usize = 0,
+    /// A limit of the whole build was met: the build ends, no package is
+    /// skipped for it.
+    over: bool = false,
     /// Packages by the real path of their directory.
     by_dir: std.StringHashMapUnmanaged(*Pkg) = .empty,
     /// The first package of each name that was used.
@@ -334,8 +346,42 @@ pub const Build = struct {
     /// where a handle can't be told from another one's (Windows).
     fn listingOf(b: *Build, handle: Io.Dir, path: []const u8) Error!?Names {
         const gop = try b.open_listings.getOrPut(b.arena(), try b.dirKey(handle, path));
-        if (!gop.found_existing) gop.value_ptr.* = try files.listOpen(b.io, b.arena(), handle);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = files.listOpen(b.io, b.arena(), handle, b.options.max_listed_entries -| b.listed_entries) catch |e| switch (e) {
+                error.TooManyEntries => {
+                    b.over = true;
+                    return b.fail(.@"too-many-files", "the directories to look names up in have more than {d} entries together", .{b.options.max_listed_entries});
+                },
+                error.OutOfMemory => return error.OutOfMemory,
+            };
+            if (gop.value_ptr.*) |names| b.listed_entries += names.sorted.len;
+        }
         return gop.value_ptr.*;
+    }
+
+    /// Counts a text of `size` bytes, read or given.
+    fn count(b: *Build, size: usize) Error!void {
+        if (size > b.options.max_total_bytes -| b.total_bytes) return b.tooManyBytes();
+        b.total_bytes += size;
+    }
+
+    fn tooManyBytes(b: *Build) Error {
+        b.over = true;
+        return b.fail(.@"too-many-files", "the files of the build have more than {d} bytes together", .{b.options.max_total_bytes});
+    }
+
+    /// Reads the regular file `name` in `dir`, of at most `limit` bytes and
+    /// those the build may still read, and counts it. A file over both is
+    /// too large itself.
+    fn readCounted(b: *Build, dir: Io.Dir, name: []const u8, limit: usize) Error!Read {
+        const left = b.options.max_total_bytes -| b.total_bytes;
+        const got = try files.readRegular(b.io, b.arena(), dir, name, @min(limit, left));
+        switch (got) {
+            .bytes => |t| try b.count(t.len),
+            .too_large => |size| if (size <= limit) return b.tooManyBytes(),
+            else => {},
+        }
+        return got;
     }
 
     fn dirKey(b: *Build, handle: Io.Dir, path: []const u8) Error![]const u8 {
@@ -363,7 +409,7 @@ pub const Build = struct {
     fn readIn(b: *Build, dir: []const u8, name: []const u8, limit: usize) Error!Read {
         if (!try b.listed(dir, name)) return .missing;
         const path = try std.fs.path.join(b.arena(), &.{ dir, name });
-        return files.readRegular(b.io, b.arena(), Io.Dir.cwd(), path, limit);
+        return b.readCounted(Io.Dir.cwd(), path, limit);
     }
 
     /// Reads a file of a package (`package.haus`, `schema.haus`,
@@ -380,14 +426,15 @@ pub const Build = struct {
         switch (tree.source) {
             .files => |list| {
                 for (list) |f| if (std.mem.eql(u8, f.name, name)) {
-                    if (f.bytes.len > limit) return .too_large;
+                    if (f.bytes.len > limit) return .{ .too_large = f.bytes.len };
+                    try b.count(f.bytes.len);
                     return .{ .bytes = f.bytes };
                 };
                 return .missing;
             },
             .dir => |dir| {
                 if (!try b.listedIn(dir, id, name)) return .missing;
-                return files.readRegular(b.io, b.arena(), dir, name, limit);
+                return b.readCounted(dir, name, limit);
             },
         }
     }
@@ -578,7 +625,7 @@ pub const Build = struct {
         try b.checkRoom();
         // Its last name is opened in the last directory's handle, not
         // followed.
-        const text = switch (try files.readRegular(b.io, b.arena(), handle, file_name, b.options.max_file)) {
+        const text = switch (try b.readCounted(handle, file_name, b.options.max_file)) {
             .bytes => |t| t,
             .too_large => return b.fail(.@"file-too-large", "{s} imports {s}, which is larger than {d} bytes; it is not read", .{ from, what, b.options.max_file }),
             else => return b.fail(.@"import-not-found", "{s} imports {s}: it is not a regular file; it is not read", .{ from, what }),
@@ -736,6 +783,8 @@ pub const Build = struct {
         try b.setManifest(p, v.manifest);
         p.shown = try std.fmt.allocPrint(b.arena(), "{s} (a value)", .{p.name});
         if (v.schema.len > b.options.max_file) return b.fail(.@"file-too-large", "the schema of {s} is larger than {d} bytes", .{ b.quote(p.name), b.options.max_file });
+        try b.count(v.manifest.len);
+        try b.count(v.schema.len);
         p.schema_text = v.schema;
         try b.by_dir.put(b.arena(), p.dir, p);
         try b.addExplicit(p);
@@ -843,6 +892,10 @@ pub const Build = struct {
             const p = b.openPackage(real, null, shown) catch |e| switch (e) {
                 error.Haus => {
                     b.options.diagnostic = saved;
+                    if (b.over) {
+                        if (saved) |out| out.* = inner;
+                        return e;
+                    }
                     try b.skipped.append(b.arena(), shown);
                     continue;
                 },
@@ -1063,7 +1116,7 @@ pub fn build(gpa: Allocator, io: Io, entry: []const u8, options: Options) Error!
     // is never opened.
     b.root_dir = try b.checkRoot(real, real_root);
     try b.checkEntryNames(real);
-    const text = b.readBefore(real) orelse switch (try files.readRegular(io, b.arena(), Io.Dir.cwd(), real, options.max_file)) {
+    const text = b.readBefore(real) orelse switch (try b.readCounted(Io.Dir.cwd(), real, options.max_file)) {
         .bytes => |t| t,
         .too_large => return b.fail(.@"file-too-large", "the schema file {s} is larger than {d} bytes", .{ b.quotePath(b.displayReal(real)), options.max_file }),
         else => return b.fail(.@"import-not-found", "the schema file {s} is not a regular file", .{b.quotePath(b.displayReal(real))}),
@@ -1627,6 +1680,170 @@ test "the limit of schema files is checked before the next one is opened" {
         try testing.expectEqual(unlimited, d.code);
         try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .packages = &.{ids}, .max_file = 128, .max_schema_files = 2, .diagnostic = &d }));
         try testing.expectEqual(Code.@"too-many-files", d.code);
+    }
+}
+
+/// Builds `entry` with `options`: the code of its error (null if it loads).
+fn codeOfBuild(entry: []const u8, options: Options) !?Code {
+    var d: Diagnostic = .{};
+    var with = options;
+    with.diagnostic = &d;
+    const b = build(std.testing.allocator, std.testing.io, entry, with) catch |e| switch (e) {
+        error.Haus => return d.code,
+        else => return e,
+    };
+    b.deinit();
+    return null;
+}
+
+/// The path of `name` in the test's directory `tmp`, in `arena`.
+fn testPath(arena: Allocator, tmp: std.testing.TmpDir, name: []const u8) ![]const u8 {
+    return tmp.dir.realPathFileAlloc(std.testing.io, name, arena);
+}
+
+test "the texts of a build are limited together, whatever they are read from" {
+    const testing = std.testing;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    const manifest = "{ name: \"@acme/ids\", version: \"1.0.0\" }";
+    const schema = "type Id = Int";
+    const beside = "{ \"version\": \"1.0.0\" }";
+    const app = "import ./x (X)\nimport @acme/ids (Id)\nimport std/uuid (Uuid)\nimport @haus-fmt/money (Money)\ntype Root = Id";
+    const x = "type X = Int";
+    try tmp.dir.createDirPath(io, "schemas/ids");
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/package.haus", .data = manifest });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/package.json", .data = beside });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/schema.haus", .data = schema });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app.schema.haus", .data = app });
+    try tmp.dir.writeFile(io, .{ .sub_path = "x.schema.haus", .data = x });
+    const entry = try testPath(arena, tmp, "app.schema.haus");
+    const folder = try testPath(arena, tmp, "schemas");
+    const dir = try testPath(arena, tmp, "schemas/ids");
+    const value: Package = .make(manifest, schema);
+    const tree: Tree = .{ .shown = "ids", .source = .{ .files = &.{
+        .{ .name = "package.haus", .bytes = manifest }, .{ .name = "package.json", .bytes = beside }, .{ .name = "schema.haus", .bytes = schema },
+    } } };
+    const files_size = app.len + x.len + manifest.len + beside.len + schema.len;
+    for ([_]Options{ .{ .packages = &.{dir} }, .{ .folders = &.{folder} }, .{ .trees = &.{tree} }, .{ .values = &.{ &value, &value } } }, [_]usize{ files_size, files_size, files_size, files_size - beside.len }) |given, size| {
+        var options = given;
+        options.max_total_bytes = size;
+        try testing.expectEqual(null, try codeOfBuild(entry, options));
+        options.max_total_bytes = size - 1;
+        try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, options)).?);
+        // The folder's package isn't skipped for it: the build ends there.
+        options.max_total_bytes = manifest.len - 1;
+        try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, options)).?);
+    }
+    // A file over its own limit too is too large itself.
+    try testing.expectEqual(Code.@"file-too-large", (try codeOfBuild(entry, .{ .max_file = 20, .max_total_bytes = 10 })).?);
+    // Nothing after the text over the limit is read: `x` can't be.
+    try tmp.dir.createDirPath(io, "y.schema.haus");
+    try tmp.dir.writeFile(io, .{ .sub_path = "b.schema.haus", .data = "import ./x (X)\nimport ./y (Y)\ntype Root = X" });
+    const b = try testPath(arena, tmp, "b.schema.haus");
+    try testing.expectEqual(Code.@"import-not-found", (try codeOfBuild(b, .{})).?);
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(b, .{ .max_total_bytes = 50 })).?);
+}
+
+test "a build reads no file past the limit of its texts" {
+    const testing = std.testing;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    // 16 files of 1 MiB, and a directory by the name of a file.
+    const mib = 1024 * 1024;
+    const large = try arena.alloc(u8, mib);
+    var imports: std.ArrayList(u8) = .empty;
+    for (0..16) |i| {
+        @memset(large, ' ');
+        _ = try std.fmt.bufPrint(large, "type T{d} = Int", .{i});
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "f{d}.schema.haus", .{i}), .data = large });
+        try imports.print(arena, "import ./f{d} (T{d})\n", .{ i, i });
+    }
+    try tmp.dir.createDirPath(io, "dir.schema.haus");
+    try imports.appendSlice(arena, "import ./dir (D)\ntype Root = T0");
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.schema.haus", .data = imports.items });
+    const entry = try testPath(arena, tmp, "a.schema.haus");
+    var d: Diagnostic = .{};
+    try testing.expectError(error.Haus, build(testing.allocator, io, entry, .{ .diagnostic = &d }));
+    try testing.expectEqual(Code.@"too-many-files", d.code);
+    try testing.expect(std.mem.indexOf(u8, d.message(), "16777216 bytes together") != null);
+    // The entry file and 15 of them are read, not the 16th; the 17th, which
+    // can't be, is never reached.
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, .{ .max_total_bytes = 16 * mib + imports.items.len - 1 })).?);
+    try testing.expectEqual(Code.@"import-not-found", (try codeOfBuild(entry, .{ .max_total_bytes = 16 * mib + imports.items.len })).?);
+}
+
+test "the entries of the directories a build lists are limited together" {
+    const testing = std.testing;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    try tmp.dir.createDirPath(io, "app/sub");
+    try tmp.dir.createDirPath(io, "schemas/ids");
+    for (0..30) |i| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "app/sub/{d}", .{i}), .data = "" });
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "schemas/ids/{d}", .{i}), .data = "" });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "app/a.schema.haus", .data = "import ./sub/x (X)\ntype Root = X" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "app/sub/x.schema.haus", .data = "type X = Int" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "schemas/ids/schema.haus", .data = "type Id = Int" });
+    const entry = try testPath(arena, tmp, "app/a.schema.haus");
+    const folder = try testPath(arena, tmp, "schemas");
+    // 2 in `app`, 31 in `sub`.
+    try testing.expectEqual(null, try codeOfBuild(entry, .{ .max_listed_entries = 33 }));
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, .{ .max_listed_entries = 32 })).?);
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, .{ .max_listed_entries = 1 })).?);
+    // And 32 in the package's directory; the folder has its own limit.
+    try testing.expectEqual(null, try codeOfBuild(entry, .{ .folders = &.{folder}, .max_folder_entries = 1, .max_listed_entries = 65 }));
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, .{ .folders = &.{folder}, .max_listed_entries = 64 })).?);
+    try testing.expectEqual(Code.@"too-many-files", (try codeOfBuild(entry, .{ .folders = &.{folder}, .max_listed_entries = 31 })).?);
+}
+
+test "the limit of schema files: a file read already is found, std/uuid is none, the checks of the path come first" {
+    const testing = std.testing;
+    const io = testing.io;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = testing.tmpDir(.{});
+    defer {
+        tmp.dir.close(io);
+        tmp.parent_dir.close(io);
+    }
+    var imports: std.ArrayList(u8) = .empty;
+    try imports.appendSlice(arena, "import std/uuid (Uuid)\n");
+    for (0..255) |i| {
+        try tmp.dir.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(arena, "f{d}.schema.haus", .{i}), .data = try std.fmt.allocPrint(arena, "type T{d} = Int\ntype U{d} = Int", .{ i, i }) });
+        try imports.print(arena, "import ./f{d} (T{d})\n", .{ i, i });
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "late.schema.haus", .data = "type L = Int" });
+    try tmp.dir.createDirPath(io, "dir.schema.haus");
+    try tmp.dir.createDirPath(io, "p");
+    try tmp.dir.writeFile(io, .{ .sub_path = "p/package.haus", .data = "{ name: \"@acme/ids\", version: \"1.0.0\" }" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "p/x.schema.haus", .data = "type X = Int" });
+    for ([_][]const u8{ "import ./f0 (U0)", "import ./late (L)", "import ./dir (L)", "import ../late (L)", "import ./missing (L)", "import ./p/x (X)" }, [_]?Code{ null, .@"too-many-files", .@"too-many-files", .@"import-outside-root", .@"import-not-found", .@"package-path" }) |last, code| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "a.schema.haus", .data = try std.fmt.allocPrint(arena, "{s}{s}\ntype Root = Uuid", .{ imports.items, last }) });
+        try testing.expectEqual(code, try codeOfBuild(try testPath(arena, tmp, "a.schema.haus"), .{}));
     }
 }
 

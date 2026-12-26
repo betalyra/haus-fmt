@@ -8,7 +8,7 @@
 //! ([`cost`](crate::cost)) before it is made.
 
 use crate::cost::{Budget, Cost};
-use crate::files::{self, FileCache, Found};
+use crate::files::{self, FileCache, Found, MAX_FILES, Together};
 use crate::graph::{Graph, Notices, Source, Unresolved, Wrong};
 use crate::instances::{self, Types};
 use crate::locate::positions;
@@ -29,7 +29,6 @@ use std::sync::{Arc, OnceLock};
 /// `schema.schema.haus` at the root would have (spec §13.3,
 /// packages.identity.text-schema).
 pub const TEXT_SCHEMA_ID: &str = "./schema";
-pub(crate) const MAX_FILES: usize = 256;
 
 /// At most this many warnings are reported for one schema, all its files
 /// together (spec §14, schema.warnings.cap): how many more there are is
@@ -832,6 +831,7 @@ impl<'a> Loader<'a> {
             }
             _ => (module, None),
         };
+        self.files.set_files(self.schema_files());
         let found = match (name.starts_with('@'), self.sources) {
             (true, _) => files::package(self.options.packages, name, from.as_deref(), &mut self.files),
             (false, None) => files::file(name, from.as_deref(), self.units[unit].package.as_deref(), &mut self.files),
@@ -883,9 +883,9 @@ impl<'a> Loader<'a> {
             }
             return Ok(cached);
         }
-        if self.units.len() + self.copies.len() >= MAX_FILES {
-            let reason = format!("more than {MAX_FILES} schema files are imported");
-            return Err(self.lift(at(Code::TooManyFiles, reason)));
+        // A file given as a value: one read from files was refused before it was opened.
+        if self.schema_files() >= MAX_FILES {
+            return Err(self.lift(at(Code::TooManyFiles, Together::Files.error().reason().to_owned())));
         }
         let origin = Some((unit, pos, label.to_owned()));
         match found.package {
@@ -910,12 +910,18 @@ impl<'a> Loader<'a> {
         if !self.copies.insert(copy.clone()) {
             return Ok(());
         }
-        if self.units.len() + self.copies.len() > MAX_FILES {
-            let reason = format!("more than {MAX_FILES} schema files are imported");
+        if self.schema_files() > MAX_FILES {
+            let reason = Together::Files.error().reason().to_owned();
             return Err(self.lift(Fail { unit, pos, code: Code::TooManyFiles, reason }));
         }
         self.todo.push(Task::Copy { unit, pos, label: label.to_owned(), original, copy, next: 0 });
         Ok(())
+    }
+
+    /// How many schema files the schema has, copies of packages included;
+    /// the standard modules, built in, are none.
+    fn schema_files(&self) -> usize {
+        self.units.len() - self.standard.len() + self.copies.len()
     }
 
     /// The first import of a package from the one at `next` on of the copy

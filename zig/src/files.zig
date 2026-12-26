@@ -41,8 +41,9 @@ pub const Read = union(enum) {
     /// A directory, a FIFO, a device or a socket, or a file that can't be
     /// opened or read: not read.
     not_regular,
-    /// Larger than the limit: not read past it.
-    too_large,
+    /// Larger than the limit, not read past it: its size, as far as it is
+    /// known.
+    too_large: u64,
     bytes: []const u8,
 };
 
@@ -153,7 +154,7 @@ fn readUnix(arena: Allocator, dir: Io.Dir, name: []const u8, limit: usize) Alloc
     defer _ = posix.system.close(fd);
     const after = identify(fd, "", fd) orelse return .not_regular;
     if (after.kind != .file or after.dev != before.dev or after.ino != before.ino) return .not_regular;
-    if (after.size > limit) return .too_large;
+    if (after.size > limit) return .{ .too_large = after.size };
     // At most the limit and one byte, whatever the size said.
     const buf = try arena.alloc(u8, @as(usize, @intCast(after.size)) + 1);
     var n: usize = 0;
@@ -162,7 +163,7 @@ fn readUnix(arena: Allocator, dir: Io.Dir, name: []const u8, limit: usize) Alloc
         if (got == 0) break;
         n += got;
     }
-    if (n > limit) return .too_large;
+    if (n > limit) return .{ .too_large = n };
     if (n == buf.len) {
         // The file grew after the `fstat`: read on up to the limit.
         var more: std.ArrayList(u8) = .fromOwnedSlice(buf);
@@ -172,7 +173,7 @@ fn readUnix(arena: Allocator, dir: Io.Dir, name: []const u8, limit: usize) Alloc
             if (got == 0) break;
             more.items.len += got;
         }
-        if (more.items.len > limit) return .too_large;
+        if (more.items.len > limit) return .{ .too_large = more.items.len };
         return .{ .bytes = more.items };
     }
     return .{ .bytes = buf[0..n] };
@@ -196,10 +197,10 @@ fn readPortable(io: Io, arena: Allocator, dir: Io.Dir, name: []const u8, limit: 
     defer file.close(io);
     const after = file.stat(io) catch return .not_regular;
     if (after.kind != .file or after.inode != before.inode) return .not_regular;
-    if (after.size > limit) return .too_large;
+    if (after.size > limit) return .{ .too_large = after.size };
     const buf = try arena.alloc(u8, @as(usize, @intCast(after.size)) + 1);
     const n = file.readPositionalAll(io, buf, 0) catch return .not_regular;
-    if (n > limit or n == buf.len) return .too_large;
+    if (n > limit or n == buf.len) return .{ .too_large = n };
     return .{ .bytes = buf[0..n] };
 }
 
@@ -230,18 +231,23 @@ fn lessName(_: void, a: []const u8, b: []const u8) bool {
 
 /// The names `dir` lists, or null when it can't be listed (spec §13.3,
 /// "Spelling": a name is not found in a directory that can't be listed).
-pub fn list(io: Io, arena: Allocator, dir: Io.Dir, sub_path: []const u8) Allocator.Error!?Names {
+pub fn list(io: Io, arena: Allocator, dir: Io.Dir, sub_path: []const u8, limit: usize) ListError!?Names {
     var d = dir.openDir(io, sub_path, .{ .iterate = true }) catch return null;
     defer d.close(io);
-    return listOpen(io, arena, d);
+    return listOpen(io, arena, d, limit);
 }
 
-/// The names the open directory `dir` lists, read through its handle (it
-/// was opened with `.iterate = true`), or null when it can't be listed.
-pub fn listOpen(io: Io, arena: Allocator, dir: Io.Dir) Allocator.Error!?Names {
+/// More entries than the limit: listing stopped at the first over it.
+pub const ListError = Allocator.Error || error{TooManyEntries};
+
+/// The names the open directory `dir` lists, at most `limit`, read through
+/// its handle (it was opened with `.iterate = true`), or null when it can't
+/// be listed.
+pub fn listOpen(io: Io, arena: Allocator, dir: Io.Dir, limit: usize) ListError!?Names {
     var names: std.ArrayList([]const u8) = .empty;
     var it = dir.iterate();
     while (it.next(io) catch return null) |entry| {
+        if (names.items.len == limit) return error.TooManyEntries;
         try names.append(arena, try arena.dupe(u8, entry.name));
     }
     std.mem.sort([]const u8, names.items, {}, lessName);
@@ -295,7 +301,9 @@ test "a regular file is read, a link and a directory are not" {
     if (tmp.dir.symLink(io, "sub", "dirlink", .{ .is_directory = true })) {
         try testing.expect(kindAt(io, tmp.dir, "dirlink") == .link);
     } else |_| {}
-    const names = (try list(io, arena, tmp.dir, ".")).?;
+    const names = (try list(io, arena, tmp.dir, ".", 100)).?;
+    try testing.expect((try list(io, arena, tmp.dir, ".", names.sorted.len)) != null);
+    try testing.expectError(error.TooManyEntries, list(io, arena, tmp.dir, ".", names.sorted.len - 1));
     try testing.expect(names.contains("a.txt") and names.contains("sub") and !names.contains("A.txt"));
     // Opened in the directory, without following a link.
     var sub = openDirIn(io, tmp.dir, "sub").?;
@@ -331,7 +339,7 @@ test "a directory that can't be listed lists nothing" {
     try testing.expectEqual(@as(std.posix.mode_t, 0o311), @backingInt(st.permissions) & 0o777);
     const euid = if (native_os == .linux) std.os.linux.geteuid() else std.c.geteuid();
     if (euid == 0) return error.SkipZigTest; // permissions don't stop root
-    try testing.expect(try list(io, arena, tmp.dir, "sub") == null);
+    try testing.expect(try list(io, arena, tmp.dir, "sub", 100) == null);
     // Its files can still be read by name.
     try testing.expect(try readRegular(io, arena, tmp.dir, "sub/x", 10) == .bytes);
 }

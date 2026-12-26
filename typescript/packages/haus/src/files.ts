@@ -29,8 +29,12 @@ export interface Files {
    * may be given cut after `limit + 1` bytes: it is too large either way.
    */
   read(path: string, limit: number): Uint8Array | undefined | Promise<Uint8Array | undefined>
-  /** The names in the directory `dir`, or undefined when there is none (the spelling checks of imports). */
-  list(dir: string): readonly string[] | undefined | Promise<readonly string[] | undefined>
+  /**
+   * The names in the directory `dir`, or undefined when there is none (the
+   * spelling checks of imports). Of a directory with more than `limit`
+   * names, `limit + 1` are enough: it has too many either way.
+   */
+  list(dir: string, limit: number): readonly string[] | undefined | Promise<readonly string[] | undefined>
   /** What is at `path`, its last name not followed; undefined when nothing. Default: from `list`, a store without links. */
   kind?(path: string): FileKind | undefined | Promise<FileKind | undefined>
   /** The real path of `path` (no links, absolute), or undefined when it doesn't exist. Default: `path` itself. */
@@ -42,7 +46,7 @@ export interface Files {
 /** `Files` that answer at once: what `Sources.readSync` takes (`nodeFiles`, `Files.fromMap`). */
 export interface FilesSync extends Files {
   read(path: string, limit: number): Uint8Array | undefined
-  list(dir: string): readonly string[] | undefined
+  list(dir: string, limit: number): readonly string[] | undefined
   kind?(path: string): FileKind | undefined
   realPath?(path: string): string | undefined
 }

@@ -249,6 +249,8 @@ class _Loader:
         twice and `closed < >` with a rule left to the rule checks (`rule-invalid`)."""
         self.loaded: list[Unit] = []
         """Every file, once loaded, the files it imports before it."""
+        self.files = 0
+        """The schema files so far (spec §13.3, packages.limits.schema-files)."""
         self.units: dict[str, Unit] = {}
         self.open: list[_File] = []
         """The files being loaded, each imported by the one before it."""
@@ -277,13 +279,17 @@ class _Loader:
                 self.loaded.append(file.unit)
         return root
 
-    def start(self, place: _Place, key: str | None, id: str | None) -> Unit:
-        """Reads a file and puts it among those being loaded."""
-        if len(self.loaded) + len(self.open) >= MAX_FILES:
-            place.fail("too-many-files", f"more than {MAX_FILES} schema files are imported", 0)
+    def start(self, place: _Place, key: str | None, id: str | None, *, standard: bool = False) -> Unit:
+        """Reads a file and puts it among those being loaded. A `standard` module, built in, is none of the
+        schema's files."""
+        if not standard:
+            if self.files >= MAX_FILES:
+                place.fail("too-many-files", f"more than {MAX_FILES} schema files are imported", 0)
+            self.files += 1
         parser = SchemaParser(place.text, place.fail, runner=self.runner)
         imports, types = parser.parse_file()
         unit = Unit(place.importer is None, id, place.text, place.fail, parser.warnings, items=parser.items)
+        unit.is_standard = standard
         if key is not None:
             self.units[key] = unit
         self.open.append(_File(unit, place, key, types, iter(imports if not self.runner else ())))
@@ -308,7 +314,7 @@ class _Loader:
                 return _STD_TIME_UNIT
             key = f"\0{module}"
             if (cached := self.units.get(key)) is None:
-                self.start(_Place(std_schema(module), file.place, module, imp.pos), key, module).is_standard = True
+                self.start(_Place(std_schema(module), file.place, module, imp.pos), key, module, standard=True)
             return cached
         if not _PACKAGE_OR_FILE.match(module):
             fail(

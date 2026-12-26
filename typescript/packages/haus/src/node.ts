@@ -129,13 +129,13 @@ const read = (path: string, limit: number): Uint8Array | undefined => {
   }
 }
 
-/** The names in the directory `dir`, or undefined when it can't be listed. */
-const list = (dir: string): readonly string[] | undefined => {
+/** The names in the directory `dir`, read one by one, at most `limit + 1` of them; undefined when it can't be listed. */
+const list = (dir: string, limit: number): readonly string[] | undefined => {
   try {
     const d = opendirSync(dir)
     try {
       const names: string[] = []
-      for (let e = d.readSync(); e !== null; e = d.readSync()) names.push(e.name)
+      for (let e = d.readSync(); e !== null && names.length <= limit; e = d.readSync()) names.push(e.name)
       return names
     } finally {
       d.closeSync()

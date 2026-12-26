@@ -103,6 +103,10 @@ final class SchemaLoader {
     private var importing: [Importing] = []
     /// The copies of packages whose imports have been checked.
     private var copies = Set<CodePointKey>()
+    /// How many of `units` are standard modules, which are built in.
+    private var standardModules = 0
+    /// The schema files so far, copies of packages included.
+    private var schemaFiles: Int { units.count - standardModules + copies.count }
 
     /// The files read, and the packages given.
     let sources: HausSources
@@ -164,6 +168,9 @@ final class SchemaLoader {
     /// as text), with its imports, and makes its types and rules.
     func run(_ text: [UInt8], path: String?) throws(HausError) {
         let package = sources.package
+        // The texts of the build: here the entry file, unless it is among the packages, and every package given;
+        // then each file an import reaches.
+        try files.count(registry.size + (package == nil ? text.count : 0))
         // Its manifest is checked as when the package is imported (spec §13.3, packages.identity.entry-package).
         if let package, hasRulesField(package.manifestText) {
             throw HausError(
@@ -310,6 +317,7 @@ final class SchemaLoader {
         let path = "\u{0}" + imp.module
         if let loaded = byPath[CodePointKey(string: path)] { return loaded }
         guard let text = standardModule(imp.module.dropFirst(4)) else { fatalError("not a standard module") }
+        standardModules += 1
         return try load(
             Array(text.utf8), path: path, id: imp.module, isPackage: true, isStandard: true,
             origin: Origin(unit: u, pos: imp.pos, label: imp.module))
@@ -392,12 +400,17 @@ final class SchemaLoader {
                     + "a package's rules are written in its schema.haus, in the rule language (spec/packages.md §4, §6)"
             )
         }
-        guard units.count + copies.count < SchemaFileLimits.maxFiles else {
+        guard schemaFiles < SchemaFileLimits.maxFiles else {
             let e = files.tooManyFiles()
             throw at(e.code, e.message)
         }
         let origin = Origin(unit: u, pos: pos, label: label)
         guard let p = found.package else {
+            do throws(HausError) {
+                try files.count(found.text.count)
+            } catch {
+                throw at(error.code, "can't import \(label): \(error.message)")
+            }
             return try load(found.text, path: path, id: appID(path), isPackage: false, origin: origin)
         }
         reached[p.manifest.name] = Reached(path: path, package: p, text: found.text)
@@ -438,7 +451,7 @@ final class SchemaLoader {
         _ u: Int, pos: Int, label: String, original: Int, copyPath: String
     ) throws(HausError) {
         guard copies.insert(CodePointKey(string: copyPath)).inserted else { return }
-        guard units.count + copies.count <= SchemaFileLimits.maxFiles else {
+        guard schemaFiles <= SchemaFileLimits.maxFiles else {
             let e = files.tooManyFiles()
             throw fail(u, pos, e.code, e.message)
         }

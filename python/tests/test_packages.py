@@ -646,6 +646,40 @@ def test_a_schema_reaches_at_most_256_files(tmp_path: Path) -> None:
     assert (info.value.code, info.value.line, info.value.column) == ("too-many-files", 256, 1)
 
 
+def test_one_file_too_many_is_not_opened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spec §13.3, packages.relative.check-order: the limit of files comes after the checks of the path, before the
+    file is opened. A file read already is still found, and std/uuid, built in, is none of the files."""
+    full = many_files(tmp_path, 256).read_text("utf-8").removesuffix("type Root = Int")
+    write(tmp_path / "f1.schema.haus", "type T1 = Int\ntype U1 = Int")
+    write(tmp_path / "late.schema.haus", "type L = Int")
+    write(tmp_path / "large.schema.haus", " " * (1024 * 1024 + 1))
+    (tmp_path / "dir.schema.haus").mkdir()
+    write(tmp_path / "p" / "package.haus", '{ name: "@acme/p", version: "1.0.0" }')
+    write(tmp_path / "p" / "x.schema.haus", "type X = Int")
+    opened = count_opens(monkeypatch)
+    for last, want in (
+        ("import ./f1 (U1)", None),
+        ("import ./late (L)", "too-many-files"),
+        ("import ./large (L)", "too-many-files"),
+        ("import ./dir (L)", "too-many-files"),
+        ("import ../late (L)", "import-outside-root"),
+        ("import ./missing (L)", "import-not-found"),
+        ("import ./p/x (X)", "package-path"),
+    ):
+        entry = tmp_path / "entry.schema.haus"
+        write(entry, f"import std/uuid (Uuid)\n{full}{last}\ntype Root = Uuid")
+        opened.clear()
+        if want is None:
+            load_schema(entry)
+        else:
+            with pytest.raises(HausSchemaFileError) as info:
+                load_schema(entry)
+            assert info.value.code == want, last
+        assert len(opened) == 256, last
+    write(tmp_path / "entry.schema.haus", f"{full}import std/uuid (Uuid)\ntype Root = Uuid")
+    load_schema(tmp_path / "entry.schema.haus")
+
+
 def test_a_chain_of_256_files(tmp_path: Path) -> None:
     """Reading follows imports without recursion. The compile's own loader recurses along them, a few Python frames
     per file, so it still needs a recursion limit above the default, which haus leaves to the application."""
