@@ -155,7 +155,7 @@ export type Lang = typeof Lang.Type
  * (bench/speed/rust), speed-go.json (bench/speed/go), speed-python.json
  * (bench/speed/py), speed-jvm.json (bench/speed/jvm), speed-zig.json
  * (bench/speed/zig), speed-swift.json (bench/speed/swift), speed-ocaml.json
- * (bench/speed/ocaml), speed-roc.json (bench/speed/roc; haus rows only), speed-blood.json
+ * (ocaml/bench), speed-roc.json (bench/speed/roc; haus rows only), speed-blood.json
  * (blood/bench).
  */
 export const SpeedOut = Schema.Struct({

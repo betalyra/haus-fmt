@@ -1,6 +1,6 @@
 namespace haus.bench.speed
 
-// Speed benchmark for the Blood haus binding (matching bench/speed/ocaml/).
+// Speed benchmark for the Blood haus binding (matching ocaml/bench/).
 // Reads the exported corpus at $HAUS_BENCH_OUT/<source>/corpus and writes
 // $HAUS_BENCH_OUT/<source>/speed-blood.json in the shared SpeedRow schema.
 // $HAUS_BENCH_MACHINE is what bench/speed/machine.sh prints: four lines.

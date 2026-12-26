@@ -81,8 +81,8 @@ measure_zig() { zig build --build-file bench/speed/zig/build.zig run; }
 build_swift() { swift build -c release --package-path bench/speed/swift; }
 measure_swift() { swift run -c release --skip-build --package-path bench/speed/swift haus-bench-speed; }
 
-build_ocaml() { cd bench/speed/ocaml && dune build --profile release ./speed.exe; }
-measure_ocaml() { cd bench/speed/ocaml && ./_build/default/speed.exe; }
+build_ocaml() { cd ocaml && dune build --profile release bench/speed.exe; }
+measure_ocaml() { cd bench/speed && ../../ocaml/_build/default/bench/speed.exe; }
 
 build_blood() { mkdir -p bench/speed/blood/build && (cd blood && blood build bench --release -o ../bench/speed/blood/build/speed); }
 measure_blood() { HAUS_BENCH_MACHINE=$(sh bench/speed/machine.sh) bench/speed/blood/build/speed; }

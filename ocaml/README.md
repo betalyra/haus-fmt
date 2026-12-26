@@ -192,6 +192,7 @@ file checks of packages).
 ```sh
 cd ocaml
 dune build                    # library (src/), tests (test/), fuzz runner (fuzz/)
+dune build bench/speed.exe    # the speed benchmark (../bench/README.md), which needs Yojson
 dune test                     # the conformance suite, unit tests, loading, the memory held and the rules suite
 ./_build/default/test/suite.exe   # the suite alone, pass counts per directory (VERBOSE=1 for every failure)
 ./_build/default/test/rules_bench.exe 1   # the time of std/time's rules, for each type

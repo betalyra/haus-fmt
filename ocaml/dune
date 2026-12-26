@@ -1,0 +1,7 @@
+; What `dune build` builds: all but bench/, which needs Yojson.
+(alias
+ (name default)
+ (deps
+  (alias_rec src/all)
+  (alias_rec test/all)
+  (alias_rec fuzz/all)))

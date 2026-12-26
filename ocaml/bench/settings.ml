@@ -1,5 +1,5 @@
-(* The settings, from the environment (HAUS_BENCH_*, ../../README.md): the
-   other languages' names. The benchmark is run in its own directory. *)
+(* The settings, from the environment (HAUS_BENCH_*, bench/README.md): the
+   other languages' names. The benchmark is run in bench/speed/. *)
 
 open Haus
 
@@ -40,7 +40,7 @@ type t = {
 
 (* The names of the corpus sources in the manifest, in its order. *)
 let manifest_sources () =
-  let path = "../../sources.haus" in
+  let path = "../sources.haus" in
   List.map (text path "name") (items path "corpus" (read_value path))
 
 let from_env () =
@@ -60,7 +60,7 @@ let from_env () =
     sources;
   let quick = match Sys.getenv_opt "HAUS_BENCH_QUICK" with None | Some ("" | "0") -> false | Some _ -> true in
   {
-    out = Option.value (Sys.getenv_opt "HAUS_BENCH_OUT") ~default:"../../.out";
+    out = Option.value (Sys.getenv_opt "HAUS_BENCH_OUT") ~default:"../.out";
     sources;
     time_ms = milliseconds "HAUS_BENCH_TIME_MS" (if quick then 300 else 3000);
     warmup_ms = milliseconds "HAUS_BENCH_WARMUP_MS" (if quick then 100 else 1000);
