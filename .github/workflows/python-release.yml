@@ -50,6 +50,8 @@ jobs:
     outputs:
       # The versions to publish, a line each: NAME VERSION. Empty: nothing to publish.
       new: ${{ steps.build.outputs.new }}
+      # The files, as sha256sum lists them.
+      sha256: ${{ steps.sums.outputs.sha256 }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -73,6 +75,12 @@ jobs:
             new="$new$name $version"$'\n'
           done
           { echo "new<<END"; printf %s "$new"; echo "END"; } >> "$GITHUB_OUTPUT"
+      - name: Checksums
+        id: sums
+        if: steps.build.outputs.new != ''
+        working-directory: dist
+        run: |
+          { echo "sha256<<END"; sha256sum *.whl *.tar.gz; echo "END"; } | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: steps.build.outputs.new != ''
         with:
@@ -89,6 +97,13 @@ jobs:
     needs: build
     if: needs.build.outputs.new != ''
     runs-on: ${{ matrix.os }}
+    # Each platform sets its own: its wheel, as sha256sum lists it.
+    outputs:
+      linux-x86_64: ${{ steps.sums.outputs.linux-x86_64 }}
+      linux-aarch64: ${{ steps.sums.outputs.linux-aarch64 }}
+      macos-arm64: ${{ steps.sums.outputs.macos-arm64 }}
+      macos-x86_64: ${{ steps.sums.outputs.macos-x86_64 }}
+      windows-x64: ${{ steps.sums.outputs.windows-x64 }}
     strategy:
       fail-fast: true
       matrix:
@@ -114,6 +129,16 @@ jobs:
           maturin-version: "1.16.0"
           rust-toolchain: stable
           args: --release --locked --out dist
+      - name: Checksum
+        id: sums
+        shell: bash
+        working-directory: python/dist
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          # macOS may have no sha256sum; on Windows it writes a * before the name.
+          sum=$( (command -v sha256sum > /dev/null && sha256sum *.whl || shasum -a 256 *.whl) | tr -d '*')
+          echo "$NAME=$sum" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: wheel-${{ matrix.name }}
@@ -159,7 +184,7 @@ jobs:
   # the pure wheel and the sdist, and the native wheels once all of them are
   # built and tested; `skip-existing` lets a re-run finish a partial upload.
   publish:
-    needs: [build, test-wheels]
+    needs: [build, wheels, test-wheels]
     if: github.ref == 'refs/heads/main' && !inputs.dry-run && needs.build.outputs.new != ''
     runs-on: ubuntu-latest
     environment: pypi
@@ -175,6 +200,16 @@ jobs:
           pattern: wheel-*
           path: dist/
           merge-multiple: true
+      # The files are those that were built, whatever ran since.
+      - name: Check the checksums
+        working-directory: dist
+        env:
+          BUILT: ${{ needs.build.outputs.sha256 }}
+          WHEELS: ${{ toJSON(needs.wheels.outputs) }}
+        run: |
+          { echo "$BUILT"; jq -r '.[]' <<< "$WHEELS"; } > "$RUNNER_TEMP/sha256"
+          sha256sum --check --strict "$RUNNER_TEMP/sha256"
+          [ "$(ls | sort)" = "$(awk '{ print $2 }' "$RUNNER_TEMP/sha256" | sort)" ] || { echo "not the files that were built:"; ls; exit 1; }
       # Per version the sdist, the pure wheel and the five native ones, and nothing else.
       - name: Check the files
         env:

@@ -29,6 +29,14 @@ static int eq(const char *p, size_t len, const char *want) {
     return p != NULL && len == strlen(want) && memcmp(p, want, len) == 0;
 }
 
+/* Whether the `len` bytes at `p`, which no zero byte ends, contain `want`. */
+static int has(const char *p, size_t len, const char *want) {
+    size_t n = strlen(want);
+    for (size_t i = 0; i + n <= len; i++)
+        if (memcmp(p + i, want, n) == 0) return 1;
+    return 0;
+}
+
 static int code_is(const haus_error *err, const char *code) {
     return strcmp(err->code, code) == 0;
 }
@@ -775,7 +783,7 @@ static void refused(const haus_type *t, const haus_value *v, const char *path) {
         int status = how == 0 ? haus_encode(t, v, 0, &enc, &e, &err) : haus_type_to_json(t, v, 0, &out, &len, &err);
         CHECK(status == HAUS_ERROR && code_is(&err, "cannot-encode") && strcmp(err.path, path) == 0);
         CHECK(strstr(err.message, "hunter2") == NULL);
-        CHECK(haus_error_json(&err, &json, &len) == HAUS_OK && strstr(json, "hunter2") == NULL);
+        CHECK(haus_error_json(&err, &json, &len) == HAUS_OK && !has(json, len, "hunter2"));
         haus_free(json, len);
     }
 }
@@ -977,7 +985,7 @@ static void test_rules(const char *examples, const char *tests) {
     char *json = NULL;
     size_t json_len = 0;
     CHECK(haus_error_json(&err, &json, &json_len) == HAUS_OK);
-    CHECK(json != NULL && strstr(json, "\"path\":\"$.distance\",\"type\":\"@acme/units@2#Meters\",\"docs\"") != NULL);
+    CHECK(json != NULL && has(json, json_len, "\"path\":\"$.distance\",\"type\":\"@acme/units@2#Meters\",\"docs\""));
     haus_free(json, json_len);
     /* The check-only mode checks it too, with the type. */
     haus_issues *issues = NULL;
