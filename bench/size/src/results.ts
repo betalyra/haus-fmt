@@ -137,7 +137,7 @@ export const Machine = Schema.Struct({
   cores: Schema.Finite,
   memory_gb: Schema.Finite,
   os: Schema.String,
-  /** `node v26.13.1`, `bun 1.4.0`, `rustc 1.99.0 (…)`, `go1.27.4`, `java 25.0.1+8-LTS (…)`, `zig 0.17.1 (fast)`. */
+  /** `node v26.13.1`, `bun 1.4.0`, `rustc 1.99.0 (…)`, `go1.27.4`, `java 25.0.1+8-LTS (…)`, `zig 0.17.1 (fast)`, `swift 6.4.2 (release)`, `ocaml 5.4.0 (ocamlopt)`, `roc 0.1.0 (speed)`. */
   runtime: Schema.String,
   /** Garbage collected before each task (false where there is no collector: Rust; Go's testing collects before each run, JMH between iterations). */
   gc: Schema.Boolean,
@@ -145,7 +145,7 @@ export const Machine = Schema.Struct({
 export type Machine = typeof Machine.Type
 
 /** The languages with a speed benchmark (bench/speed/<lang>/), in report order. */
-export const LANGS = ["typescript", "rust", "go", "python", "jvm", "zig"] as const
+export const LANGS = ["typescript", "rust", "go", "python", "jvm", "zig", "swift", "ocaml", "roc"] as const
 export const Lang = Schema.Literals(LANGS)
 export type Lang = typeof Lang.Type
 
@@ -154,7 +154,8 @@ export type Lang = typeof Lang.Type
  * language: speed-typescript.json (bench/speed/ts), speed-rust.json
  * (bench/speed/rust), speed-go.json (bench/speed/go), speed-python.json
  * (bench/speed/py), speed-jvm.json (bench/speed/jvm), speed-zig.json
- * (bench/speed/zig).
+ * (bench/speed/zig), speed-swift.json (bench/speed/swift), speed-ocaml.json
+ * (bench/speed/ocaml), speed-roc.json (bench/speed/roc; haus rows only).
  */
 export const SpeedOut = Schema.Struct({
   lang: Lang,
@@ -172,7 +173,8 @@ export const SpeedOut = Schema.Struct({
    * sorts members, which isn't counted); Go, the same with encoding/json
    * through `any` (numbers as float64); Python, json.loads → json.dumps
    * gives another document (numbers as float); JVM, the same with Jackson's
-   * `JsonNode` tree (floating-point numbers as double).
+   * `JsonNode` tree (floating-point numbers as double); Swift, the same with
+   * JSONSerialization; OCaml, the same with Yojson. Roc: 0, no JSON is read.
    */
   jsonNotStable: Schema.Finite,
   /**
@@ -218,8 +220,10 @@ export interface ResultsFile<S extends Schema.Codec<any, any>> {
 
 export const CORPUS = { file: "corpus.json", schema: CorpusOut } as const satisfies ResultsFile<typeof CorpusOut>
 export const TOKENS = { file: "tokens.json", schema: TokensOut } as const satisfies ResultsFile<typeof TokensOut>
-/** A language's speed results: `speed-typescript.json`, `speed-rust.json`, `speed-go.json`, `speed-python.json`, `speed-jvm.json`, `speed-zig.json`. */
+/** A language's speed results: `speed-typescript.json`, `speed-rust.json`, `speed-go.json`, `speed-python.json`, `speed-jvm.json`, `speed-zig.json`, `speed-swift.json`, `speed-ocaml.json`, `speed-roc.json`. */
 export const speedFile = (lang: Lang) => ({ file: `speed-${lang}.json`, schema: SpeedOut, indent: 2 }) as const satisfies ResultsFile<typeof SpeedOut>
+/** The languages that bench/run.sh asked for and couldn't measure, and why ("its build failed"). */
+export const SPEED_FAILED = { file: "speed-failed.json", schema: Schema.Record(Schema.String, Schema.String) } as const
 export const COMPRESSION = { file: "compression.json", schema: CompressionOut, indent: 2 } as const satisfies ResultsFile<typeof CompressionOut>
 
 /**

@@ -37,6 +37,8 @@ interface Run {
   readonly cpus: string | null
   readonly memory: string | null
   readonly toolchains: Readonly<Record<string, string | null>>
+  /** The languages the run couldn't measure, and why. */
+  readonly failed?: Readonly<Record<string, string>>
 }
 
 const LANGS = [
@@ -46,6 +48,9 @@ const LANGS = [
   ["python", "Python"],
   ["jvm", "Java / Kotlin"],
   ["zig", "Zig"],
+  ["swift", "Swift"],
+  ["ocaml", "OCaml"],
+  ["roc", "Roc"],
 ] as const
 
 const args = process.argv.slice(2)
@@ -54,6 +59,8 @@ const dirs = args.filter((a) => !a.startsWith("--"))
 if (dirs.length === 0) throw new Error("usage: node bench/summary.ts <results directory>... [--print]")
 const runOf = (dir: string) => JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as Run
 const roundsOf = (dir: string) => readdirSync(dir).filter((d) => /^round-\d+$/.test(d)).sort()
+/** The rounds that have results of `lang` for `source`: a language can fail in a later one. */
+const roundsWith = (dir: string, source: string, lang: string) => roundsOf(dir).filter((r) => existsSync(join(dir, r, source, `speed-${lang}.json`)))
 /** The last of the given runs that measured `lang`. */
 const dirOf = (lang: string): string | undefined =>
   dirs.findLast((dir) => roundsOf(dir).some((r) => readdirSync(join(dir, r)).some((src) => existsSync(join(dir, r, src, `speed-${lang}.json`)))))
@@ -70,9 +77,12 @@ const typedWrite = (impl: string) => /typed|Go types|fast-json-stringify/.test(i
 /** The haus rows shown: one writer layout is enough (compact and minimised take the same time). */
 const shown = (r: Row) => r.input === "per doc" && !r.impl.includes("compact")
 
+const taskName = (h: Row): string =>
+  h.group === "write" ? (typedWrite(h.impl) ? "write with the schema" : "write") : h.group === "typed" ? "parse with the schema" : "parse"
+
 /** Each haus task against each JSON task of its group, per document; the ratio per round. */
 const pairs = (dir: string, lang: string, source: string) => {
-  const byRound = roundsOf(dir).map((r) => load(dir, r, source, lang).rows)
+  const byRound = roundsWith(dir, source, lang).map((r) => load(dir, r, source, lang).rows)
   const first = byRound[0]!
   const out: { task: string; haus: string; json: string; ratios: number[]; usPerDoc: number }[] = []
   first.forEach((h, i) => {
@@ -80,18 +90,23 @@ const pairs = (dir: string, lang: string, source: string) => {
     first.forEach((j, k) => {
       if (j.format !== "json" || j.input !== "per doc" || j.group !== h.group) return
       if (h.group === "write" && typedWrite(h.impl) !== typedWrite(j.impl)) return
-      const task = h.group === "write" ? (typedWrite(h.impl) ? "write with the schema" : "write") : h.group === "typed" ? "parse with the schema" : "parse"
-      out.push({ task, haus: h.impl, json: j.impl, ratios: byRound.map((rows) => rows[i]!.mean_ms / rows[k]!.mean_ms), usPerDoc: h.us_per_doc })
+      out.push({ task: taskName(h), haus: h.impl, json: j.impl, ratios: byRound.map((rows) => rows[i]!.mean_ms / rows[k]!.mean_ms), usPerDoc: h.us_per_doc })
     })
   })
   return out
+}
+
+/** A language without a JSON library to compare with: haus's µs per document, the median of the rounds. */
+const alone = (dir: string, lang: string, source: string) => {
+  const byRound = roundsWith(dir, source, lang).map((r) => load(dir, r, source, lang).rows)
+  return byRound[0]!.flatMap((h, i) => (shown(h) ? [{ task: taskName(h), haus: h.impl, us: median(byRound.map((rows) => rows[i]!.us_per_doc)) }] : []))
 }
 
 /** How much the rounds differ: per task, the largest relative distance from the median of its rounds. */
 const noise = (dir: string, lang: string): { median: number; p90: number } => {
   const d: number[] = []
   for (const source of runOf(dir).sources) {
-    const byRound = roundsOf(dir).map((r) => load(dir, r, source, lang).rows)
+    const byRound = roundsWith(dir, source, lang).map((r) => load(dir, r, source, lang).rows)
     byRound[0]!.forEach((_, i) => {
       const xs = byRound.map((rows) => rows[i]!.mean_ms)
       const m = median(xs)
@@ -102,6 +117,8 @@ const noise = (dir: string, lang: string): { median: number; p90: number } => {
   return { median: median(d), p90: d[Math.min(d.length - 1, Math.floor(d.length * 0.9))]! }
 }
 
+/** The tasks as the tables list them. */
+const ORDER = ["parse", "parse with the schema", "write", "write with the schema"]
 const ratio = (x: number) => `${x < 10 ? x.toFixed(2) : x.toFixed(1)}×`
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`
 const model = (run: Run) => (run.cpu ?? "").split("\n").find((l) => l.startsWith("Model name:"))?.replace("Model name:", "").trim() ?? "unknown CPU"
@@ -125,6 +142,18 @@ for (const { lang, title, dir } of measured) {
   const sources = runOf(dir).sources
   const n = noise(dir, lang)
   lines.push(`### ${title}`, "", `Rounds differ by ${pct(n.median)} for the median task, ${pct(n.p90)} at the 90th percentile.`, "")
+  if (load(dir, roundsWith(dir, sources[0]!, lang)[0]!, sources[0]!, lang).rows.every((r) => r.format === "haus")) {
+    lines.push("There is no JSON library to compare with: µs per document.", "")
+    lines.push(`| Task | haus | ${sources.join(" | ")} |`, `|---|---|${sources.map(() => "---:").join("|")}|`)
+    const bySource = sources.map((s) => alone(dir, lang, s))
+    // A source can lack a task (Roc's typed ones), so the rows are those of all sources.
+    const rows = new Map(bySource.flat().map((r) => [r.haus, r.task]))
+    for (const [haus, task] of [...rows].sort((a, b) => ORDER.indexOf(a[1]) - ORDER.indexOf(b[1]))) {
+      lines.push(`| ${task} | ${haus} | ${bySource.map((s) => s.find((r) => r.haus === haus)?.us.toFixed(2) ?? "").join(" | ")} |`)
+    }
+    lines.push("")
+    continue
+  }
   lines.push(`| Task | haus | against | ${sources.join(" | ")} |`, `|---|---|---|${sources.map(() => "---:").join("|")}|`)
   const bySource = sources.map((s) => pairs(dir, lang, s))
   bySource[0]!.forEach((p, i) => {
@@ -135,6 +164,10 @@ for (const { lang, title, dir } of measured) {
     lines.push(`| ${p.task} | ${p.haus} | ${p.json} | ${cells.join(" | ")} |`)
   })
   lines.push("")
+}
+for (const [lang, title] of LANGS) {
+  const reason = dirs.map((dir) => runOf(dir).failed?.[lang]).findLast((x) => x !== undefined)
+  if (reason !== undefined && !measured.some((l) => l.lang === lang)) lines.push(`### ${title}`, "", `Not measured: ${reason}.`, "")
 }
 const tables = lines.join("\n")
 

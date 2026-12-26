@@ -1,0 +1,6 @@
+; haus is a link to ../../../ocaml: dune only builds what is below its root.
+(vendored_dirs haus)
+
+(executable
+ (name speed)
+ (libraries haus yojson unix))

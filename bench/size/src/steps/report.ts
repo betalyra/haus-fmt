@@ -7,7 +7,7 @@
  * Reads each source's corpus.json (convert) and, when present, tokens.json
  * (tokens), compression.json (compress) and every language's
  * speed-<lang>.json (bench/speed/ts: the speed step; bench/speed/rust: cargo
- * bench; bench/speed/go, bench/speed/jvm and bench/speed/zig: their runners). Results of another convert run (another sample) are left out, with
+ * bench; bench/speed/go, jvm, zig, swift, ocaml and roc: their runners). Results of another convert run (another sample) are left out, with
  * a warning. Sources are never merged.
  *
  * Size and token ratios are haus / JSON: below 1 means haus is smaller.
@@ -20,7 +20,7 @@
  */
 import { arr, format, normalizeNumber, num, rec, str, variant, type Value } from "@haus-fmt/haus/internal"
 import { Console, Effect, Option } from "effect"
-import { COMPRESSION, CORPUS, LANGS, Results, speedFile, TOKENS, type CompressionOut, type CorpusOut, type Form, type Lang, type SpeedOut, type SpeedRow, type TokensOut } from "../results.ts"
+import { COMPRESSION, CORPUS, LANGS, Results, SPEED_FAILED, speedFile, TOKENS, type CompressionOut, type CorpusOut, type Form, type Lang, type SpeedOut, type SpeedRow, type TokensOut } from "../results.ts"
 import { streamText, type CompressedForm } from "../compress.ts"
 import { selectSources, type Selection } from "../sources.ts"
 import { countBy, fixed3, mean, pct, ratio, sum, table, tally, utf8Length, type Ratio } from "../stats.ts"
@@ -70,7 +70,7 @@ export const unions = (decisions: Readonly<Record<string, number>>): string => {
 const sameDocuments = (corpus: CorpusOut, ids: readonly string[]): boolean =>
   ids.length === corpus.documents.length && ids.every((id, i) => id === corpus.documents[i]!.id)
 
-const LANG_NAMES: Record<Lang, string> = { typescript: "TypeScript", rust: "Rust", go: "Go", python: "Python", jvm: "JVM", zig: "Zig" }
+const LANG_NAMES: Record<Lang, string> = { typescript: "TypeScript", rust: "Rust", go: "Go", python: "Python", jvm: "JVM", zig: "Zig", swift: "Swift", ocaml: "OCaml", roc: "Roc" }
 
 /**
  * haus's time against a JSON task's time on the same documents, from haus's
@@ -103,6 +103,9 @@ const JSON_NOTES: Record<Lang, (n: number) => string> = {
   python: (n) => `json.loads → json.dumps wrote ${n} documents back as another document (numbers as float).`,
   jvm: (n) => `Jackson's \`JsonNode\` tree wrote ${n} documents back as another document (floating-point numbers as double).`,
   zig: (n) => `std.json's \`Value\` wrote ${n} documents back as another document (numbers as i64 or f64).`,
+  swift: (n) => `JSONSerialization wrote ${n} documents back as another document (floating-point numbers as Double).`,
+  ocaml: (n) => `Yojson wrote ${n} documents back as another document (floating-point numbers as float).`,
+  roc: () => "No JSON to compare with: Roc's `Json` only reads JSON into a program's own types.",
 }
 
 const SAMPLE_NOTES: Record<Lang, string> = {
@@ -112,7 +115,13 @@ const SAMPLE_NOTES: Record<Lang, string> = {
   python: "p75 and p99 are over the samples (each the mean of a batch of calls). The Python binding has no compact or minimised writer yet: haus's write is `haus.canonical` (minimised, keys sorted). ",
   jvm: "p75 and p99 are over the samples (each the mean of one JMH iteration, of every round); bytes allocated are JMH's gc profiler's (gc.alloc.rate.norm), the number of allocations isn't counted. ",
   zig: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
+  swift: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
+  ocaml: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data). ",
+  roc: "p75 and p99 are over the samples (each the mean of a batch of calls). gh-archive is not measured (personal data); a source whose schema `haus-gen roc` refuses has no typed tasks. ",
 }
+
+/** The languages without a garbage collector. */
+const COUNTED: ReadonlySet<Lang> = new Set(["rust", "zig", "swift", "roc"])
 
 /** The schema-compiled JSON writers of the typed write, where a language has them. */
 const JSON_WRITERS: Partial<Record<Lang, string>> = { typescript: "fast-json-stringify", python: "pydantic or msgspec" }
@@ -127,7 +136,7 @@ export const speedTable = (sp: SpeedOut): string[] => {
   return [
     `### ${LANG_NAMES[sp.lang]}`,
     "",
-    `${m.cpu} (${m.cores} cores, ${m.memory_gb} GB), ${m.os}, ${m.runtime}` + (sp.lang !== "rust" && sp.lang !== "zig" ? `, GC between tasks: ${m.gc ? "yes" : "no"}` : "") +
+    `${m.cpu} (${m.cores} cores, ${m.memory_gb} GB), ${m.os}, ${m.runtime}` + (!COUNTED.has(sp.lang) ? `, GC between tasks: ${m.gc ? "yes" : "no"}` : "") +
       `. ${sp.harness}, ${sp.options.time_ms} ms per task after ${sp.options.warmup_ms} ms warm-up.` +
       (sp.options.quick ? " **Quick run: a harness check, not a measurement.**" : ""),
     `${SAMPLE_NOTES[sp.lang]}${JSON_NOTES[sp.lang](sp.jsonNotStable)}`,
@@ -222,13 +231,14 @@ export interface Report {
 }
 
 /** The report of a convert run, with the token counts and speed results that belong to it. Pure. */
-export const renderReport = (corpus: CorpusOut, tokensRead: Option.Option<TokensOut>, speedRead: readonly SpeedOut[], compressionRead: Option.Option<CompressionOut> = Option.none()): Report => {
+export const renderReport = (corpus: CorpusOut, tokensRead: Option.Option<TokensOut>, speedRead: readonly SpeedOut[], compressionRead: Option.Option<CompressionOut> = Option.none(), failed: Readonly<Record<string, string>> = {}): Report => {
   const current = <T extends { readonly documents: readonly string[] }>(what: string, results: Option.Option<T>) => ({
     value: Option.filter(results, (r) => sameDocuments(corpus, r.documents)),
     warnings: Option.isSome(results) && !sameDocuments(corpus, results.value.documents) ? [`warning: ${what} are from another convert run; run them again (left out)`] : [],
   })
   const tokens = current("token counts", tokensRead)
-  const speeds = speedRead.map((sp) => current(`${LANG_NAMES[sp.lang]} speed results`, Option.some(sp)))
+  // A language that failed has at most the results of an earlier run.
+  const speeds = speedRead.filter((sp) => !(sp.lang in failed)).map((sp) => current(`${LANG_NAMES[sp.lang]} speed results`, Option.some(sp)))
   const speed = speeds.flatMap((sp) => Option.toArray(sp.value))
   const compression = current("compressed sizes", compressionRead)
 
@@ -349,13 +359,15 @@ export const renderReport = (corpus: CorpusOut, tokensRead: Option.Option<Tokens
     },
   })
 
-  const speedSection = speed.length === 0 ? [] : [
+  const notMeasured = LANGS.filter((lang) => lang in failed)
+  const speedSection = speed.length === 0 && notMeasured.length === 0 ? [] : [
     "## Speed",
     "",
-    "Each language's own benchmark, on the same documents (the files convert exports to `corpus/`): parse (text → the binding's generic value), typed (parse and decode with the document's schema; in TypeScript also JSON.parse + a validator of the same schema, in Go also encoding/json and goccy/go-json into Go types generated from it, in Python pydantic and msgspec models of it), write (value → text; in TypeScript also typed: fast-json-stringify, h.stringify; in Go typed: the Go types, Type.Format; in Python typed: pydantic, msgspec, SchemaType.canonical; on the JVM typed: SchemaType.encode + Haus.write, and the canonical form beside Jackson writing members sorted; in Zig typed: decoding.encode + stringify). MB/s is against each format's own bytes; \"vs JSON\" says how much faster or slower haus is than the language's plain JSON task of the same input (its parse for parse and typed, its write for write: JSON.parse and JSON.stringify, serde_json, encoding/json into and from `any`, json.loads and json.dumps, Jackson, std.json into and from `std.json.Value`), \"≈ equal\" within 5%.",
+    "Each language's own benchmark, on the same documents (the files convert exports to `corpus/`): parse (text → the binding's generic value), typed (parse and decode with the document's schema; in TypeScript also JSON.parse + a validator of the same schema, in Go also encoding/json and goccy/go-json into Go types generated from it, in Python pydantic and msgspec models of it), write (value → text; in TypeScript also typed: fast-json-stringify, h.stringify; in Go typed: the Go types, Type.Format; in Python typed: pydantic, msgspec, SchemaType.canonical; on the JVM typed: SchemaType.encode + Haus.write, and the canonical form beside Jackson writing members sorted; in Zig, Swift, OCaml and Roc typed: the decoded value encoded and written). MB/s is against each format's own bytes; \"vs JSON\" says how much faster or slower haus is than the language's plain JSON task of the same input (its parse for parse and typed, its write for write: JSON.parse and JSON.stringify, serde_json, encoding/json into and from `any`, json.loads and json.dumps, Jackson, std.json into and from `std.json.Value`, JSONSerialization, Yojson.Safe; Roc has none), \"≈ equal\" within 5%.",
     "",
     ...(speed.length > 1 ? speedSummary(speed) : []),
     ...speed.flatMap(speedTable),
+    ...notMeasured.flatMap((lang) => [`### ${LANG_NAMES[lang]}`, "", `**Not measured:** ${failed[lang]} (the run's log says more).`, ""]),
   ]
 
   const results = {
@@ -389,7 +401,8 @@ export const report = Effect.fn("bench.report")(function* (options: { readonly s
     Effect.gen(function* () {
       const corpus = yield* results.read(s.name, CORPUS, "convert")
       const speeds = yield* Effect.forEach(LANGS, (lang) => results.readOptional(s.name, speedFile(lang)))
-      return renderReport(corpus, yield* results.readOptional(s.name, TOKENS), speeds.flatMap(Option.toArray), yield* results.readOptional(s.name, COMPRESSION))
+      const failed = Option.getOrElse(yield* results.readOptional(s.name, SPEED_FAILED), () => ({}))
+      return renderReport(corpus, yield* results.readOptional(s.name, TOKENS), speeds.flatMap(Option.toArray), yield* results.readOptional(s.name, COMPRESSION), failed)
     }))
   yield* Effect.forEach(reports.flatMap((r) => r.warnings), Console.error, { discard: true })
   const markdown = reports.map((r) => r.markdown).join("\n")
