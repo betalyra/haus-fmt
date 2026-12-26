@@ -805,7 +805,7 @@ jobs:
       # The rules suite (test-suite/rules) through the Blood batch runner.
       - name: Rules suite
         working-directory: .
-        run: blood build blood/fuzz -o fuzz/.build/blood-runner && node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules
+        run: sh fuzz/build.sh blood && node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules
 
   jvm:
     name: JVM (Java and Kotlin, JDK ${{ matrix.java }})
