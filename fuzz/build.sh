@@ -72,10 +72,16 @@ roc() {
 # (src/rule-diff.ts): ocaml/_build/default/fuzz/rule_runner.exe. Needs OCaml 5 with dune and digestif.
 ocaml() { (cd ocaml && command dune build fuzz/runner.exe fuzz/rule_runner.exe); }
 
+# The Blood runner (blood/fuzz): fuzz/.build/blood-runner.
+blood() {
+  mkdir -p fuzz/.build
+  (cd blood && command blood build haus.fuzz.main -o ../fuzz/.build/blood-runner)
+}
+
 parts=${*:-lean rust typescript python go zig swift jvm roc ocaml}
 for part in $parts; do
   case $part in
-    lean | rust | typescript | python | go | zig | swift | jvm | roc | ocaml) $part ;;
+    lean | rust | typescript | python | go | zig | swift | jvm | roc | ocaml | blood) $part ;;
     *) echo "fuzz/build.sh: unknown part '$part'" >&2; exit 2 ;;
   esac
 done

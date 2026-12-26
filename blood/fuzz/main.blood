@@ -1,0 +1,81 @@
+namespace haus.fuzz
+
+priv fn pad5(i: u64) -> str {
+    let s = std.text.show(i)
+    let out = std.bytes.Bytes.with_capacity(5)
+    let pad = if s.len() < 5 { 5 - s.len() } else { 0 }
+    for _ in 0..pad {
+        out.push_byte('0')
+    }
+    out.push_str(s)
+    out.to_str() ?? s
+}
+
+priv fn run_cli() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let args = std.os.args()
+    let canonical_mode = false
+    let idx: u64 = 0
+    if idx < args.len() && args[idx] == "--canonical" {
+        canonical_mode = true
+        idx += 1
+    }
+    if idx + 2 != args.len() {
+        std.sys.Stdio.eprintln("usage: blood-runner [--canonical] DIR N")
+        return 2
+    }
+    let dir = args[idx]
+    let count = std.num.parse_u64(args[idx + 1])?
+    let out = std.bytes.Bytes.with_capacity(65536)
+
+    for i in 0..count {
+        let path = "${dir}/${pad5(i)}.haus"
+        let raw = std.sys.Fs.read(path)?
+        let res = try haus.parse_all_bytes(raw.view_of())
+        match res {
+            .Ok(values) => {
+                out.push_str("ok [")
+                for j in 0..values.len() {
+                    if j > 0 {
+                        out.push_byte(',')
+                    }
+                    if canonical_mode {
+                        let c = haus.canonical(values[j])
+                        haus.write_json_string(mut out, c)
+                    } else {
+                        haus.write_fuzz_json(mut out, values[j])
+                    }
+                }
+                out.push_str("]\n")
+            }
+            .Err(err) => {
+                let (line, col) = match err.place {
+                    .At { line, column } => (line, column)
+                    .Path(_) | .Nowhere => (0u64, 0u64)
+                }
+                out.push_str("err ")
+                out.push_u64(line)
+                out.push_byte(' ')
+                out.push_u64(col)
+                out.push_byte(' ')
+                out.push_str(err.code)
+                out.push_byte(' ')
+                out.push_str(err.message)
+                out.push_byte('\n')
+            }
+        }
+        if out.len() >= 65536 {
+            std.sys.Stdio.write_out(out.view_of())?
+            out.clear()
+        }
+    }
+    if !out.is_empty() {
+        std.sys.Stdio.write_out(out.view_of())?
+    }
+    0
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host } {
+        run_cli()?
+    }
+}

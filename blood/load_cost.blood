@@ -1,0 +1,52 @@
+namespace haus
+
+/// Schema load cost budget (spec §14, "The load cost"):
+/// 32 per compiled schema entry plus P * (P + R) per pattern use (rules.md §7.3).
+/// Paid before the work it represents so one budget bounds all loading work.
+pub const LOAD_COST_BUDGET: u64 = 16777216
+pub const LOAD_COST_PER_ENTRY: u64 = 32
+pub const LOAD_COST_SAT: u64 = 1125899906842624
+
+/// Saturating addition bounded by `LOAD_COST_SAT` (rules.md §7.1).
+pub fn sat_add(a: u64, b: u64) -> u64 ensures { r => r <= LOAD_COST_SAT } {
+    if a >= LOAD_COST_SAT || b >= LOAD_COST_SAT - a {
+        LOAD_COST_SAT
+    } else {
+        a + b
+    }
+}
+
+/// Saturating multiplication bounded by `LOAD_COST_SAT` (rules.md §7.1).
+pub fn sat_mul(a: u64, b: u64) -> u64 ensures { r => r <= LOAD_COST_SAT } {
+    if a == 0 || b == 0 {
+        0
+    } else if a > LOAD_COST_SAT / b {
+        LOAD_COST_SAT
+    } else {
+        a * b
+    }
+}
+
+@derive(Copy, Eq)
+pub struct LoadCost {
+    pub entries: u64 = 0
+    pub pairs: u64 = 0
+}
+
+pub fn LoadCost.new() -> LoadCost {
+    LoadCost {}
+}
+
+pub fn LoadCost.total(c: LoadCost) -> u64 ensures { r => r <= LOAD_COST_SAT } {
+    sat_add(sat_mul(LOAD_COST_PER_ENTRY, c.entries), c.pairs)
+}
+
+/// Charge `entries` and `pairs` against `c`; fails with `schema-too-large`
+/// if total cost exceeds `LOAD_COST_BUDGET`.
+pub fn LoadCost.pay(mut c: LoadCost, line: u64, column: u64, entries: u64, pairs: u64) fails { Error } {
+    c.entries = sat_add(c.entries, entries)
+    c.pairs = sat_add(c.pairs, pairs)
+    if c.total() > LOAD_COST_BUDGET {
+        fail Error.at("schema-too-large", line, column, "the schema costs more to load than ${LOAD_COST_BUDGET} (spec §14)")
+    }
+}
