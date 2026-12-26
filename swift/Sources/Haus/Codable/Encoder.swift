@@ -19,9 +19,9 @@ func encodeValue<T: Encodable>(_ x: T, _ encoder: SchemaEncoder) throws -> HausV
 }
 
 /// `x` at a `Maybe` or a `Secret`, a ``DecodedValue``, a ``HausValue``, a
-/// ``HausNumber``, a `std/time` wrapper (`HausDate`, …), or a
-/// `std/uuid#Uuid` (`UUID`); nil for the others. It fails for a value deeper
-/// than the depth limit, before that is asked for its parts.
+/// ``HausNumber``, or a `std/uuid#Uuid` (`UUID`); nil for the others, whose
+/// conformance encodes them (that of the `std/time` wrappers too). It fails
+/// for a value deeper than the depth limit, before that is asked for its parts.
 @inline(never)
 func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue? {
     guard e.depth <= e.state.limits.maxDepth else { throw e.tooDeep() }
@@ -34,27 +34,50 @@ func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue
         if !e.state.codecs.isEmpty, let node = e.node, let v = try encodeWithCodec(x, e, node) { return v }
         if T.self == HausValue.self { return x as? HausValue }
         if T.self == HausNumber.self { return (x as? HausNumber).map(HausValue.number) }
-        if let t = x as? any HausTimeCoding {
-            return .unchecked(HausTag(valid: type(of: t).hausTimeType), [.string(t.rawValue)])
-        }
         if T.self == UUID.self, let u = x as? UUID, e.node?.isStdUuid == true {
             return .unchecked(HausTag(valid: "Uuid"), [.string(u.uuidString.lowercased())])
         }
-        return nil
+        return try plainItems(x, e)
     }
+}
+
+/// The array of strings, `Double`s or `Int`s `x`, where the schema has an
+/// array of just these and no codecs: as its conformance would write it, but
+/// without an encoder for each item. Nil for any other.
+private func plainItems<T>(_ x: T, _ e: SchemaEncoder) throws -> HausValue? {
+    guard case .array(let element)? = e.node?.resolved.kind, case .builtin(let type) = element.resolved.kind,
+        e.state.codecs.isEmpty, e.depth < e.state.limits.maxDepth
+    else { return nil }
+    let items: [HausValue]
+    switch type {
+    case .string where T.self == [String].self:
+        items = (x as? [String] ?? []).map { .string($0) }
+    case .float64 where T.self == [Double].self:
+        items = (x as? [Double] ?? []).map { floatValue($0, .bits64) }
+    case _ where type.isInteger && T.self == [Int].self:
+        items = (x as? [Int] ?? []).map { .number(HausNumber($0)) }
+    default: return nil
+    }
+    return try e.withinText(.unchecked(items))
 }
 
 /// `x` at a `Maybe`: `None` for a nil `Optional`, `Some(…)` otherwise.
 @inline(never)
 func encodeMaybe<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ element: SchemaNode) throws -> HausValue {
     guard let optional = x as? any OptionalCoding else { return try some(x, e, element) }
-    guard let wrapped = optional.wrapped as? any Encodable else { return .tag("None") }
+    guard let wrapped = optional.wrapped as? any Encodable else { return .maybeNone }
     return try some(wrapped, e, element)
 }
 
 /// `Some(x)`, `x` written with the `Maybe`'s element type.
 func some<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ element: SchemaNode) throws -> HausValue {
-    .unchecked("Some", [try encodeValue(x, SchemaEncoder(element, e.state, at: e, .index(0), nil))])
+    .maybeSome([try encodeValue(x, SchemaEncoder(element, e.state, at: e, .index(0), nil))])
+}
+
+extension HausValue {
+    /// `None` and `Some(…)`, whose tags needn't be checked.
+    fileprivate static var maybeNone: HausValue { .unchecked(HausTag(valid: "None"), []) }
+    fileprivate static func maybeSome(_ args: [HausValue]) -> HausValue { .unchecked(HausTag(valid: "Some"), args) }
 }
 
 /// `x` at a `Secret a`: refused, whatever it is, unless secrets are revealed
@@ -117,10 +140,10 @@ extension Place {
 /// The value of a scalar at the type `n`; nil at a `Secret`, which needs a ``Secret``.
 func scalarOf(_ s: Scalar, _ n: SchemaNode?) throws(HausError) -> HausValue? {
     let kind = n?.resolved.kind
-    if case .maybe(let element)? = kind { return try scalarOf(s, element).map { .unchecked("Some", [$0]) } }
+    if case .maybe(let element)? = kind { return try scalarOf(s, element).map { .maybeSome([$0]) } }
     switch (s, kind) {
     case (_, .secret?): return nil
-    case (.bool(let b), _): return .tag(b ? "True" : "False")
+    case (.bool(let b), _): return .unchecked(HausTag(valid: b ? "True" : "False"), [])
     case (.string(let tag), .variant?): return .tag(try HausTag(tag))
     case (.string(let s), _): return .string(s)
     case (.integer(let n), _): return .number(n)
@@ -188,7 +211,7 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
 
     func encodeNil() throws {
         switch node?.resolved.kind {
-        case nil, .builtin(.any)?: stored = .value(.tag("None"))
+        case nil, .builtin(.any)?: stored = .value(.maybeNone)
         default: throw place.fail(.typeMismatch, "nil for \(node?.described ?? "a value"), which isn't a Maybe")
         }
     }
@@ -213,6 +236,29 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
     func encode(_ value: UInt64) throws { try scalar(.integer(HausNumber(value))) }
     func encode<T: Encodable>(_ value: T) throws { stored = .value(try encodeValue(value, again)) }
 
+    /// The string, `Double` or `Int` `x` at `step`, whose type is `node`: as
+    /// an encoder of its own would write it. Nil for any other `x`, and at a
+    /// `Maybe`, a `Secret` and where the schema has codecs.
+    @inline(never)
+    func plain<T>(_ x: T, _ node: SchemaNode?, at step: PathStep?) throws -> HausValue? {
+        let scalar: Scalar
+        if T.self == String.self, let s = x as? String {
+            scalar = .string(s)
+        } else if T.self == Double.self, let d = x as? Double {
+            scalar = .double(d)
+        } else if T.self == Int.self, let i = x as? Int {
+            scalar = .integer(HausNumber(i))
+        } else {
+            return nil
+        }
+        switch node?.resolved.kind {
+        case .maybe?, .secret?: return nil
+        default: break
+        }
+        guard state.codecs.isEmpty, depth < state.limits.maxDepth else { return nil }
+        return try scalarValue(scalar, node, state, at: step)
+    }
+
     // ── the value written ───────────────────────────────────────
 
     /// The value the containers wrote.
@@ -222,7 +268,7 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
         case .nothing: throw place.fail(.typeMismatch, "the Swift value wrote nothing")
         case .value(let v): return v
         case .items(let box): return try withinText(box.value)
-        case .fields(let box): return try withinText(fieldsValue(box))
+        case .fields(let box): return try withinText(box.value(state, at: self))
         }
     }
 
@@ -234,25 +280,9 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
     /// A container built, within the text limit (spec §7.2): Swift objects
     /// can share parts, and one that is written again and again is stopped
     /// here, not once all of it is written. At `$`, the value given.
-    private func withinText(_ v: HausValue) throws(HausError) -> HausValue {
+    func withinText(_ v: HausValue) throws(HausError) -> HausValue {
         try v.extent.checkLength(state.limits, path: "$")
         return v
-    }
-
-    /// The value of a keyed container: a record, or a variant.
-    @inline(never)
-    func fieldsValue(_ box: FieldsBox) throws -> HausValue {
-        if let chosen = box.chosen { return try chosen.value(state, at: place) }
-        switch box.types {
-        case .variant(let shape):
-            // A struct for a variant of one case: its payload.
-            guard shape.cases.count == 1 else {
-                throw place.fail(.typeMismatch, "a struct for \(shape.tagList): only a variant of one case can be one")
-            }
-            return try Chosen(tag: shape.cases[0].tag, shape.cases[0], box).value(state, at: place)
-        case .shape(let shape): return .record(try box.record(filling: shape))
-        default: return .record(try box.record(filling: nil))
-        }
     }
 }
 
@@ -282,75 +312,121 @@ enum FieldTypes {
         }
     }
 
-    /// The type and the step of the entry `key`.
-    func entry(_ key: String) -> (node: SchemaNode?, step: PathStep?) {
+    /// The type and the step of the entry `key`, a record's looked for from
+    /// `next` on first, which is then the place after it.
+    func entry(_ key: String, _ next: inout Int) -> (node: SchemaNode?, step: PathStep?) {
         switch self {
-        case .shape(let shape): (shape.field(key)?.type, .key(key))
-        case .element(let element): (element, .key(key))
+        case .shape(let shape):
+            guard let i = shape.place(key, likely: next) else { return (nil, .key(key)) }
+            next = i + 1
+            return (shape.fields[i].type, .key(key))
+        case .element(let element): return (element, .key(key))
         case .each(let items):
-            argumentIndex(key, items.count).map { (items[$0], .index($0)) } ?? (nil, .key(key))
+            guard let i = argumentIndex(key, items.count) else { return (nil, .key(key)) }
+            return (items[i], .index(i))
         case .variant(let shape):
-            shape.cases.count == 1 ? FieldTypes(of: shape.cases[0]).entry(key) : (nil, .key(key))
-        case .untyped: (nil, .key(key))
+            return shape.cases.count == 1 ? FieldTypes(of: shape.cases[0]).entry(key, &next) : (nil, .key(key))
+        case .untyped: return (nil, .key(key))
         }
     }
 }
 
 /// What a keyed container wrote.
 final class FieldsBox {
-    enum Entry {
-        case value(HausValue)
-        case encoder(SchemaEncoder)
-    }
-
-    let types: FieldTypes
-    private(set) var fields: [(key: String, entry: Entry)] = []
-    /// Where each key is in `fields`, once they are too many to go through.
-    private var places: [CodePointKey: Int] = [:]
+    private let types: FieldTypes
+    private var fields: [HausRecord.Field] = []
+    /// Where each key is in `fields`.
+    private var index = KeyIndex()
+    /// The encoders of nested containers, whose values are not in their
+    /// places in `fields` yet.
+    private var open: [Int: SchemaEncoder] = [:]
+    /// Where the field after the one written last is in the type: a Swift
+    /// type mostly writes them in order.
+    private var next = 0
     /// The case a Swift enum chose (`nestedContainer(keyedBy:forKey:)`).
     var chosen: Chosen?
 
     init(_ types: FieldTypes) { self.types = types }
 
-    func set(_ key: String, _ entry: Entry) {
-        if let i = place(of: key) {
-            fields[i].entry = entry
-            return
+    var count: Int { fields.count }
+    var keys: some Sequence<String> { fields.lazy.map(\.key) }
+
+    /// The type and the step of the entry `key`.
+    func entry(_ key: String) -> (node: SchemaNode?, step: PathStep?) {
+        types.entry(key, &next)
+    }
+
+    /// The case of a Swift enum's key: a case of the variant, `unknown`, or
+    /// for a variant the type doesn't describe, a tag.
+    func choice(_ name: String, _ state: CodingState) -> Chosen? {
+        switch types {
+        case .variant(let shape):
+            if let c = state.caseOf(name, in: shape) { return Chosen(tag: c.tag, c, FieldsBox(FieldTypes(of: c))) }
+        case .untyped:
+            break
+        default:
+            return nil
         }
-        fields.append((key, entry))
-        if !places.isEmpty {
-            places[CodePointKey(string: key)] = fields.count - 1
-        } else if fields.count > 8 {
-            for (i, field) in fields.enumerated() { places[CodePointKey(string: field.key)] = i }
+        return Chosen(tag: name == "unknown" ? nil : tagName(name), nil, FieldsBox(.untyped))
+    }
+
+    func set(_ key: String, _ value: HausValue) {
+        if index.insert(key, after: fields) {
+            fields.append((key, value))
+        } else if let i = index.find(key, in: fields) {
+            fields[i].value = value
+            open[i] = nil
         }
     }
 
-    private func place(of key: String) -> Int? {
-        guard places.isEmpty else { return places[CodePointKey(string: key)] }
-        return fields.firstIndex { sameCodePoints($0.key, key) }
+    /// Sets the entry `key` to what `encoder` will have written.
+    func set(_ key: String, _ encoder: SchemaEncoder) {
+        set(key, .maybeNone)
+        open[index.find(key, in: fields) ?? 0] = encoder
+    }
+
+    /// Puts the values of nested containers in their places.
+    private func finishOpen() throws {
+        guard !open.isEmpty else { return }
+        for (i, encoder) in open.sorted(by: { $0.key < $1.key }) { fields[i].value = try encoder.finish() }
+        open = [:]
     }
 
     func value(_ i: Int) throws -> HausValue {
-        switch fields[i].entry {
-        case .value(let v): v
-        case .encoder(let encoder): try encoder.finish()
+        try open[i]?.finish() ?? fields[i].value
+    }
+
+    /// The value written: a record, or a variant.
+    func value(_ state: CodingState, at place: Place) throws -> HausValue {
+        if let chosen { return try chosen.value(state, at: place) }
+        switch types {
+        case .variant(let shape):
+            // A struct for a variant of one case: its payload.
+            guard shape.cases.count == 1 else {
+                throw place.fail(.typeMismatch, "a struct for \(shape.tagList): only a variant of one case can be one")
+            }
+            return try Chosen(tag: shape.cases[0].tag, shape.cases[0], self).value(state, at: place)
+        case .shape(let shape): return .record(try record(filling: shape))
+        default: return .record(try record(filling: nil))
         }
     }
 
     /// The fields as a record; with a shape, a `Maybe` field not written is `None`.
     func record(filling shape: RecordShape?) throws -> HausRecord {
-        var out: [HausRecord.Field] = try fields.indices.map { (fields[$0].key, try value($0)) }
-        for field in shape?.fields ?? [] where !field.optional {
-            if case .maybe = field.type.resolved.kind, place(of: field.key) == nil {
-                out.append((field.key, .tag("None")))
+        try finishOpen()
+        guard let shape else { return HausRecord(fields, index) }
+        for i in shape.fields.indices where !shape.fields[i].optional {
+            if case .maybe = shape.fields[i].type.resolved.kind {
+                let key = shape.fields[i].key
+                if index.insert(key, after: fields) { fields.append((key, .maybeNone)) }
             }
         }
-        return HausRecord(distinct: out)
+        return HausRecord(fields, index)
     }
 
     /// The written entry called `key`.
-    func entry(_ key: String) throws -> HausValue? {
-        try place(of: key).map(value)
+    func written(_ key: String) throws -> HausValue? {
+        try index.find(key, in: fields).map(value)
     }
 }
 
@@ -370,7 +446,7 @@ struct Chosen {
     /// The variant, at `place`. A Swift case name that makes no tag fails
     /// with `invalid-tag` (spec §11).
     func value(_ state: CodingState, at place: Place) throws -> HausValue {
-        guard let name = tag else { return try payload.entry("_0") ?? .tag("None") }
+        guard let name = tag else { return try payload.written("_0") ?? .tag("None") }
         let tag: HausTag
         do {
             tag = try HausTag(name)
@@ -381,13 +457,13 @@ struct Chosen {
         case .none?: return .tag(tag)
         case .positional(let items)?: return .unchecked(tag, try arguments(items.count))
         case .record?, .named?:
-            if let whole = try payload.entry("_0") { return .unchecked(tag, [whole]) }
+            if let whole = try payload.written("_0") { return .unchecked(tag, [whole]) }
             return .unchecked(tag, [.record(try payload.record(filling: self.case?.record))])
         case nil:
             // A tag the type doesn't list: positional if every key is `_i`.
-            if payload.fields.isEmpty { return .tag(tag) }
-            if payload.fields.allSatisfy({ $0.key.hasPrefix("_") }) {
-                return .unchecked(tag, try arguments(payload.fields.count))
+            if payload.count == 0 { return .tag(tag) }
+            if payload.keys.allSatisfy({ $0.hasPrefix("_") }) {
+                return .unchecked(tag, try arguments(payload.count))
             }
             return .unchecked(tag, [.record(try payload.record(filling: nil))])
         }
@@ -395,8 +471,8 @@ struct Chosen {
 
     /// The `n` arguments of a positional case: `_0`, `_1`…, or the one labelled argument.
     func arguments(_ n: Int) throws -> [HausValue] {
-        if n == 1, payload.fields.count == 1 { return [try payload.value(0)] }
-        return try (0..<n).compactMap { try payload.entry("_\($0)") }
+        if n == 1, payload.count == 1 { return [try payload.value(0)] }
+        return try (0..<n).compactMap { try payload.written("_\($0)") }
     }
 }
 
@@ -414,14 +490,14 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
     var codingPath: [any CodingKey] { encoder.codingPath }
 
     mutating func scalar(_ s: Scalar, _ key: Key) throws {
-        let (node, step) = box.types.entry(key.stringValue)
-        box.set(key.stringValue, .value(try encoder.place.scalarValue(s, node, encoder.state, at: step)))
+        let (node, step) = box.entry(key.stringValue)
+        box.set(key.stringValue, try encoder.place.scalarValue(s, node, encoder.state, at: step))
     }
 
     /// `nil` for a field: `None` for a `Maybe`, and otherwise no field.
     mutating func encodeNil(forKey key: Key) throws {
-        guard case .maybe? = box.types.entry(key.stringValue).node?.resolved.kind else { return }
-        box.set(key.stringValue, .value(.tag("None")))
+        guard case .maybe? = box.entry(key.stringValue).node?.resolved.kind else { return }
+        box.set(key.stringValue, .maybeNone)
     }
 
     mutating func encode(_ value: Bool, forKey key: Key) throws { try scalar(.bool(value), key) }
@@ -441,13 +517,16 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
 
     /// ``encodeValue(_:_:_:_:)``, inline: one frame per level.
     mutating func encode<T: Encodable>(_ value: T, forKey key: Key) throws {
-        let child = fieldEncoder(key)
+        let name = key.stringValue
+        let (node, step) = box.entry(name)
+        if let v = try encoder.plain(value, node, at: step) { return box.set(name, v) }
+        let child = SchemaEncoder(node, encoder.state, at: encoder, step, key)
         if let special = try encodeSpecial(value, child) {
-            return box.set(key.stringValue, .value(special))
+            return box.set(name, special)
         }
         do {
             try value.encode(to: child)
-            box.set(key.stringValue, .value(try child.finish()))
+            box.set(name, try child.finish())
         } catch {
             throw child.place.converted(error)
         }
@@ -456,7 +535,7 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
     /// An encoder for the field `key`.
     @inline(never)
     func fieldEncoder(_ key: Key) -> SchemaEncoder {
-        let (node, step) = box.types.entry(key.stringValue)
+        let (node, step) = box.entry(key.stringValue)
         return SchemaEncoder(node, encoder.state, at: encoder, step, key)
     }
 
@@ -471,33 +550,17 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
             } else {
                 try encodeValue(value, child)
             }
-        box.set(key.stringValue, .value(v))
+        box.set(key.stringValue, v)
     }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type, forKey key: Key)
         -> KeyedEncodingContainer<NestedKey>
     {
-        if let chosen = choose(key.stringValue) {
+        if let chosen = box.choice(key.stringValue, encoder.state) {
             box.chosen = chosen
             return KeyedEncodingContainer(SchemaKeyedEncoding<NestedKey>(encoder, chosen.payload))
         }
         return child(key).container(keyedBy: keyType)
-    }
-
-    /// The case of a Swift enum's key: a case of the variant, `unknown`, or
-    /// for a variant the type doesn't describe, a tag.
-    func choose(_ name: String) -> Chosen? {
-        switch box.types {
-        case .variant(let shape):
-            if let tag = encoder.state.tag(name, in: shape), let c = shape.caseOf(tag) {
-                return Chosen(tag: tag, c, FieldsBox(FieldTypes(of: c)))
-            }
-        case .untyped:
-            break
-        default:
-            return nil
-        }
-        return Chosen(tag: name == "unknown" ? nil : tagName(name), nil, FieldsBox(.untyped))
     }
 
     mutating func nestedUnkeyedContainer(forKey key: Key) -> any UnkeyedEncodingContainer {
@@ -511,7 +574,7 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
     /// An encoder for the field `key`, whose value it gives when the record is made.
     func child(_ key: Key) -> SchemaEncoder {
         let child = fieldEncoder(key)
-        box.set(key.stringValue, .encoder(child))
+        box.set(key.stringValue, child)
         return child
     }
 }
@@ -523,7 +586,10 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
 final class ItemsBox {
     let element: SchemaNode?
     let isBytes: Bool
-    var items: [FieldsBox.Entry] = []
+    var items: [HausValue] = []
+    /// The encoders of nested containers, whose values are not in their
+    /// places in `items` yet.
+    var open: [(at: Int, encoder: SchemaEncoder)] = []
     var bytes: [UInt8] = []
 
     init(_ resolved: SchemaNode?) {
@@ -545,13 +611,8 @@ final class ItemsBox {
     var value: HausValue {
         get throws {
             if isBytes { return .bytes(bytes) }
-            return .unchecked(
-                try items.map {
-                    switch $0 {
-                    case .value(let v): v
-                    case .encoder(let encoder): try encoder.finish()
-                    }
-                })
+            for (i, encoder) in open { items[i] = try encoder.finish() }
+            return .unchecked(items)
         }
     }
 }
@@ -570,12 +631,12 @@ struct SchemaUnkeyedEncoding: UnkeyedEncodingContainer {
 
     mutating func append(_ s: Scalar) throws {
         guard !box.isBytes else { throw encoder.place.fail(.typeMismatch, "only UInt8 values make a byte string") }
-        box.items.append(.value(try encoder.place.scalarValue(s, box.element, encoder.state, at: .index(box.count))))
+        box.items.append(try encoder.place.scalarValue(s, box.element, encoder.state, at: .index(box.count)))
     }
 
     mutating func encodeNil() throws {
         guard !box.isBytes else { throw encoder.place.fail(.typeMismatch, "nil in a byte string") }
-        box.items.append(.value(.tag("None")))
+        box.items.append(.maybeNone)
     }
 
     mutating func encode(_ value: Bool) throws { try append(.bool(value)) }
@@ -605,7 +666,8 @@ struct SchemaUnkeyedEncoding: UnkeyedEncodingContainer {
             }
             return box.bytes.append(byte)
         }
-        box.items.append(.value(try encodeValue(value, itemEncoder())))
+        let v = try encoder.plain(value, box.element, at: .index(box.count)) ?? encodeValue(value, itemEncoder())
+        box.items.append(v)
     }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy keyType: NestedKey.Type)
@@ -620,7 +682,8 @@ struct SchemaUnkeyedEncoding: UnkeyedEncodingContainer {
 
     func child() -> SchemaEncoder {
         let child = itemEncoder()
-        box.items.append(.encoder(child))
+        box.open.append((box.items.count, child))
+        box.items.append(.maybeNone)
         return child
     }
 
