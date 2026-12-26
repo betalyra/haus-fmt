@@ -84,7 +84,7 @@ export default defineConfig({
         starlightLlmsTxt({
           projectName: 'haus',
           description:
-            'haus is a data format for humans: records, variants instead of null, exact numbers, dates and times, streams of values, and optional schemas. It has bindings for TypeScript, Effect, Rust, Python, Go, Swift, Java and Kotlin, Roc, and Zig (with a C ABI).',
+            'haus is a data format for humans: records, variants instead of null, exact numbers, dates and times, streams of values, and optional schemas. It has bindings for TypeScript, Effect, Rust, Python, Go, Swift, Java and Kotlin, Roc, Zig (with a C ABI), and Blood (core parser).',
           rawContent: true,
           // The cheat sheet right after the welcome page, so agents read it first.
           promote: ['index*', 'docs', 'docs/cheat-sheet'],
@@ -118,6 +118,7 @@ export default defineConfig({
             { label: 'Java and Kotlin', slug: 'docs/languages/jvm' },
             { label: 'Roc', slug: 'docs/languages/roc' },
             { label: 'Zig and C', slug: 'docs/languages/zig' },
+            { label: 'Blood', slug: 'docs/languages/blood' },
           ],
         },
         {
