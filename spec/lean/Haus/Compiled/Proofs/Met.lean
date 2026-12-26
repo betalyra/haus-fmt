@@ -18,42 +18,45 @@ def metAfter {α : Type} : EStateM.Result DErr Met α → Met
   | .ok _ m => m
   | .error _ m => m
 
-/-- `x` meets at most `v` values and `c` characters. -/
-def Meets {α : Type} (x : DM α) (v c : Nat) : Prop := ∀ m, (metAfter (x m)).values ≤ m.values + v ∧ (metAfter (x m)).chars ≤ m.chars + c
+/-- `x` meets at most `v` values and `c` characters, and its steps stay within what is met. -/
+def Meets {α : Type} (x : DM α) (v c : Nat) : Prop := ∀ m, (metAfter (x m)).values ≤ m.values + v ∧ (metAfter (x m)).chars ≤ m.chars + c ∧
+  (m.steps ≤ m.bound → (metAfter (x m)).steps ≤ (metAfter (x m)).bound)
 
 section
 variable {α β : Type}
 
 theorem Meets.mono {x : DM α} {v c v' c' : Nat} (h : Meets x v c) (hv : v ≤ v') (hc : c ≤ c') : Meets x v' c' := fun m => by
-  have := h m; omega
+  have := h m; exact ⟨by omega, by omega, this.2.2⟩
 
-theorem Meets.pure (a : α) : Meets (Pure.pure a : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _⟩
-theorem Meets.throw (e : DErr) : Meets (throw e : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _⟩
-theorem Meets.reject (code : Code) (reason : String) : Meets (Compiled.reject code reason : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _⟩
+theorem Meets.pure (a : α) : Meets (Pure.pure a : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _, id⟩
+theorem Meets.throw (e : DErr) : Meets (throw e : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _, id⟩
+theorem Meets.reject (code : Code) (reason : String) : Meets (Compiled.reject code reason : DM α) 0 0 := fun _ => ⟨Nat.le_refl _, Nat.le_refl _, id⟩
 
 theorem Meets.spend (n : Nat) : Meets (Compiled.spend n) 0 0 := by
   intro m
   simp only [Compiled.spend, bind, EStateM.bind, get, getThe, MonadStateOf.get, EStateM.get, set]
-  split <;> exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+  split
+  · exact ⟨Nat.le_refl _, Nat.le_refl _, id⟩
+  · next h => exact ⟨Nat.le_refl _, Nat.le_refl _, fun _ => Nat.le_of_not_lt h⟩
 
 theorem Meets.meet (v c : Nat) : Meets (Compiled.meet v c) v c := by
   intro m
   have := Meets.spend (v + c) { m with values := m.values + v, chars := m.chars + c }
   simp only [Compiled.meet, bind, EStateM.bind, modify, modifyGet, MonadStateOf.modifyGet, EStateM.modifyGet]
-  exact this
+  exact ⟨this.1, this.2.1, fun h => this.2.2 (by unfold Met.bound at *; dsimp only; omega)⟩
 
 theorem Meets.bind {x : DM α} {f : α → DM β} {v c v' c' : Nat} (h : Meets x v c) (h' : ∀ a, Meets (f a) v' c') : Meets (x >>= f) (v + v') (c + c') := by
   intro m
   have h1 := h m
   simp only [Bind.bind, EStateM.bind]
   cases hx : x m with
-  | error e m1 => rw [hx] at h1; simp only [metAfter] at h1 ⊢; omega
+  | error e m1 => rw [hx] at h1; simp only [metAfter] at h1 ⊢; exact ⟨by omega, by omega, h1.2.2⟩
   | ok a m1 =>
     rw [hx] at h1
     have h2 := h' a m1
     simp only [metAfter] at h1
     dsimp only
-    omega
+    exact ⟨by omega, by omega, fun h => h2.2.2 (h1.2.2 h)⟩
 
 /-- One after the other, within what there is. -/
 theorem Meets.andThen {x : DM α} {f : α → DM β} {v c v1 c1 v2 c2 : Nat} (h : Meets x v1 c1) (h' : ∀ a, Meets (f a) v2 c2)
@@ -477,5 +480,13 @@ theorem decode_meets : ∀ v, DecodeMeets T R v := by
   exact fun v => key _ v (Nat.lt_succ_self _)
 
 end
+
+/-- **Decoding stays within its meter**, whatever the rules are: at most 101 steps for each value, and 65 for each character. -/
+theorem decode_steps (T : Types) (R : Ruled) (p : Pos) (v : Value) : (metAfter (decode T R p v {})).steps ≤ 101 * (measure v).1 + 65 * (measure v).2 := by
+  obtain ⟨h1, h2, h3⟩ := decode_meets (T := T) (R := R) v p {}
+  have := h3 (Nat.le_refl _)
+  unfold Met.bound at this
+  dsimp only at h1 h2
+  omega
 
 end Haus.Compiled

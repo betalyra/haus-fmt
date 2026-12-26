@@ -444,7 +444,7 @@ theorem compileTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pa
       (fun e t => e.code ≠ .outOfFuel ∧ t.work ≤ s.work + 6401 * allWeight units + 456 * t.entries + 1 ∧ t.cost ≤ loadBudget) := by
   unfold compileTypes
   refine Exec.bind ((buildTypes_runs hp lenient h0 hc).mono ?_ fun e t h => ⟨h.1, by have := h.2.work; omega, h.2.cost⟩)
-  rintro ⟨T, S⟩ t ⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _, hs⟩, hpaid⟩
+  rintro ⟨T, S⟩ t ⟨⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _, hs⟩, _⟩, hpaid⟩
   have hw := hpaid.work
   dsimp only at he hs ⊢
   subst he
@@ -453,5 +453,21 @@ theorem compileTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pa
   have ew : typeWeight units.toList = allWeight units := rfl
   refine Exec.takes (tellUnits_takes units.toList 0) (fun e v he hv => ⟨he, by have := hv.work; have := hv.entries; omega, by rw [hv.cost, hu.cost]; exact hpaid.cost⟩) fun _ v _ hv => ?_
   exact Exec.pure ⟨⟨S, hl.sound⟩, by have := hv.work; have := hv.entries; omega, by rw [hv.cost, hu.cost]; exact hpaid.cost⟩
+
+/-- The definitions that are compiled are written in the files. -/
+theorem compileTypes_defs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Parsed) {lenient : Bool} {s t : LoadSt TSt} {T : Types} (h0 : s.data = {}) (hc : s.cost ≤ loadBudget) (h : compileTypes units lenient s = .ok T t) : T.defs.size ≤ allWeight units := by
+  unfold compileTypes at h
+  simp only [Bind.bind, EStateM.bind] at h
+  cases hb : buildTypes units lenient s with
+  | error e t1 => rw [hb] at h; cases h
+  | ok r t1 =>
+    have h1 := ((buildTypes_runs hp lenient h0 hc).ok hb).1.2
+    rw [hb] at h
+    dsimp only at h
+    split at h
+    · split at h
+      · cases h; exact h1
+      · cases h
+    · cases h
 
 end Haus.Compiled

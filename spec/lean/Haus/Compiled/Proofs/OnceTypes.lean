@@ -378,7 +378,7 @@ theorem compileTypes_once {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pa
   unfold compileTypes at h
   obtain ⟨⟨T', S⟩, t1, h1, h⟩ := bind_ok h
   have h2 := buildTypes_once hp hw lenient hc h1
-  obtain ⟨⟨R, F, defs, st, st', closed, shapes, he, hl, -, -⟩, -⟩ := (buildTypes_runs hp lenient h0 hc).ok h1
+  obtain ⟨⟨⟨R, F, defs, st, st', closed, shapes, he, hl, -, -⟩, -⟩, -⟩ := (buildTypes_runs hp lenient h0 hc).ok h1
   dsimp only at he h
   subst he
   obtain ⟨_, t2, h3, h⟩ := bind_ok h

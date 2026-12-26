@@ -33,6 +33,8 @@ elab "#rests_on_lean " names:ident* : command => do
   Haus.Compiled.parse_parsed Haus.Compiled.parse_weighs
   Haus.Compiled.buildTypes_runs Haus.Compiled.compileTypes_runs Haus.Compiled.compileTypes_text Haus.Compiled.compileTypes_sound
   Haus.Compiled.loadChars_costs Haus.Compiled.loadFn_costs Haus.Compiled.loadPat_costs Haus.Compiled.loadDefs_text
+  Haus.Compiled.valueLoop_same Haus.Compiled.useChecks_runs Haus.Compiled.loadPat_fits Haus.Compiled.loadRule_runs Haus.Compiled.loadRules_runs
+  Haus.Compiled.loadUnits_runs Haus.Compiled.loadUnits_linear Haus.Compiled.loadUnits_constant Haus.Compiled.loadText_linear
 
 -- The compiled schema: everything written counts, and what is built was counted.
 #rests_on_lean

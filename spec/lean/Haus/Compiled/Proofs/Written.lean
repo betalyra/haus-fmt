@@ -339,7 +339,11 @@ theorem scopePat_names {env : Env} {p : Pat} {bound taken : Std.HashSet String} 
   have e1 : t1.data = t.data := by
     unfold scopeMarks at h1
     obtain ⟨⟨r, o⟩, t2, g1, g2⟩ := bind_ok h1
-    obtain ⟨_, rfl⟩ := pure_ok g2
+    obtain rfl : t2 = t1 := by
+      dsimp only at g2
+      split at g2
+      · exact (pure_ok g2).2
+      · cases g2
     rw [Std.Legacy.Range.forIn_eq_forIn_range'] at g1
     refine forIn_data (fun a b s r s' hr => ?_) _ _ _ _ _ g1
     obtain ⟨_, t3, k1, k2⟩ := bind_ok hr

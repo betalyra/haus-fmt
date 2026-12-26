@@ -321,7 +321,7 @@ theorem kindOf_costs {n k : Nat} {body : Array RNode} (h : BodyFits n k body) (s
   · rintro _ t ⟨h1, h2⟩
     have h3 := h2.entries; have h4 := h2.pairs
     simp only [owed, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil] at h1
-    exact ⟨trivial, by rw [h3, h4]; omega, h2.fit, by rw [h2.size]; exact Nat.le_refl _⟩
+    exact ⟨trivial, by rw [h3, h4]; omega, h2.fit, by rw [h2.size]; exact Nat.le_refl _, .same h3 h4⟩
   · rintro _ t ⟨h1, h3, h4⟩
     simp only [owed, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil] at h1
     unfold Spent

@@ -301,7 +301,23 @@ def scopeNode (env : Env) (rep opt : Array Bool) (off : Nat) (facts : Array PFac
     let long := r.isSome && !(f.longest.any (· ≤ maxDigits))
     return (caps.push { name := x, node := i, present := !opt[i]!, range, long }, bound)
 
-/-- From the whole to its parts: the nodes that stand in a repetition, and those in an option or alternative. -/
+/-- The parts of a node of a pattern. -/
+def PNode.kids : PNode → List Nat
+  | .lit _ | .range _ _ | .name _ => []
+  | .group a | .opt a | .star a | .count a _ _ | .cap _ a _ => [a]
+  | .seq as | .alt as => as.toList
+
+/-- Whether the nodes are one pattern, as the reader writes it: the parts of each are before it, and every node but the last is a part of another. -/
+def patOk (p : Pat) : Bool :=
+  let used := p.foldl (fun used n => n.kids.foldl (fun used a => used.set! a true) used) (Array.replicate p.size false)
+  (p.mapIdx fun i n => n.kids.all (· < i)).all id && (p.mapIdx fun i _ => used[i]! || i + 1 == p.size).all id
+
+/--
+From the whole to its parts: the nodes that stand in a repetition, and those
+in an option or alternative. That the nodes are one pattern, so that all that
+its named patterns bring with them counts, is checked here, in linear time;
+`outOfFuel`, which never comes, would say that they aren't.
+-/
 def scopeMarks (p : Pat) : RM (Array Bool × Array Bool) := do
   let mut rep : Array Bool := Array.replicate p.size false
   let mut opt : Array Bool := Array.replicate p.size false
@@ -318,7 +334,7 @@ def scopeMarks (p : Pat) : RM (Array Bool × Array Bool) := do
       | .star a | .count a _ _ => mark (rep, opt) a true true
       | .seq as => as.foldl (fun st a => mark st a r o) (rep, opt)
       | .alt as => as.foldl (fun st a => mark st a r true) (rep, opt)
-  return (rep, opt)
+  if patOk p then return (rep, opt) else throw { code := .outOfFuel, reason := "a pattern that is no tree" }
 
 /--
 Scope and kinds of a pattern (rules.md §8.2): its names, ranges, counts and

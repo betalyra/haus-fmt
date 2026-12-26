@@ -39,6 +39,11 @@ theorem Exec.mono {x : M σ α} {Q' : α → LoadSt σ → Prop} {E' : Err → L
   · exact hQ _ _ h
   · exact hE _ _ h
 
+/-- Both of what holds after `x`. -/
+theorem Exec.and {x : M σ α} {Q' : α → LoadSt σ → Prop} {E' : Err → LoadSt σ → Prop} (h : Exec x s Q E) (h' : Exec x s Q' E') : Exec x s (fun a t => Q a t ∧ Q' a t) fun e t => E e t ∧ E' e t := by
+  unfold Exec at *
+  cases hx : x s <;> rw [hx] at h h' <;> exact ⟨h, h'⟩
+
 theorem Exec.throw {e : Err} (h : E e s) : Exec (throw e : M σ α) s Q E := h
 
 theorem Exec.ok {x : M σ α} {a : α} {t : LoadSt σ} (h : Exec x s Q E) (hx : x s = .ok a t) : Q a t := by

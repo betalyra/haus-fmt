@@ -22,7 +22,7 @@ theorem compileTypes_sound {units : Array SUnit} (hu : ∀ u ∈ units, u.file.P
     (h : compileTypes units lenient s = .ok T s') : ∃ F, T.sound F = true := by
   unfold compileTypes at h
   obtain ⟨⟨T', S⟩, t, h1, h⟩ := bind_ok h
-  obtain ⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _⟩, _⟩ := (buildTypes_runs hu lenient h0 hs).ok h1
+  obtain ⟨⟨⟨R, F, defs, st, st', closed, shapes, he, hl, _⟩, _⟩, _⟩ := (buildTypes_runs hu lenient h0 hs).ok h1
   dsimp only at h he
   obtain ⟨_, _, _, h⟩ := bind_ok h
   obtain ⟨_, _, _, h⟩ := bind_ok h
