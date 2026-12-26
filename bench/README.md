@@ -3,7 +3,7 @@
 A first, small benchmark of haus against JSON:
 
 1. **Size, tokens and compression**: bytes, LLM tokens and compressed bytes of the same documents as JSON and as haus. These depend only on the text, which is the same in every binding (canonical form and layouts are fuzzed byte for byte against the Lean reference), so they are measured once, in TypeScript (`size/`).
-2. **Speed**: parsing and writing with each binding against its language's JSON library, per language (`speed/<lang>/`): TypeScript against `JSON.parse` and `JSON.stringify`, and haus's typed parse and write against JSON with a validator or writer built from the same schema (Zod, Ajv, TypeBox, fast-json-stringify; `speed/ts/`), Rust against `serde_json` (`speed/rust/`), Go against `encoding/json` and goccy/go-json, into `any` and into Go types generated from the same schema (`speed/go/`), Python against `json` and orjson, and its typed parse and write against pydantic and msgspec models generated from the same schema (`speed/py/`), the JVM against Jackson (`speed/jvm/`), Zig against `std.json` (`speed/zig/`). Every language reads the same documents, which `convert` exports as plain files.
+2. **Speed**: parsing and writing with each binding against its language's JSON library, per language (`speed/<lang>/`): TypeScript against `JSON.parse` and `JSON.stringify`, and haus's typed parse and write against JSON with a validator or writer built from the same schema (Zod, Ajv, TypeBox, fast-json-stringify; `speed/ts/`), Rust against `serde_json` (`speed/rust/`), Go against `encoding/json` and goccy/go-json, into `any` and into Go types generated from the same schema (`speed/go/`), Python against `json` and orjson, and its typed parse and write against pydantic and msgspec models generated from the same schema (`speed/py/`), the JVM against Jackson (`speed/jvm/`), Zig against `std.json` (`speed/zig/`), Swift against Foundation's `JSONSerialization` (`speed/swift/`), OCaml against Yojson (`speed/ocaml/`), and Roc alone, as it has no JSON library that reads any JSON (`speed/roc/`). Every language reads the same documents, which `convert` exports as plain files.
 
 ```
 bench/
@@ -17,6 +17,10 @@ bench/
     py/                   Python speed: its own uv project, outside python/ (json, orjson, pydantic, msgspec)
     jvm/                  JVM speed: JMH (its own Gradle build, outside jvm/'s)
     zig/                  Zig speed: its own timer (its own Zig package, outside zig/'s; std.json)
+    swift/                Swift speed: its own timer (its own Swift package, outside swift/; Foundation's JSONSerialization)
+    ocaml/                OCaml speed: its own timer (its own dune project, outside ocaml/; Yojson)
+    roc/                  Roc speed: its own timer (its own app, outside roc/; gen.ts generates the decoders)
+    machine.sh            the machine, as the results of the last three record it
   .data/                  downloads (git-ignored)
   .out/<source>/          results (git-ignored); corpus/ is the exported corpus every language's speed benchmark reads
 ```
@@ -64,6 +68,9 @@ Or step by step:
 | speed (Python) | `pnpm --filter haus-bench speed-py`, or `uv run python -m haus_bench_speed` in `bench/speed/py/` | ~15 min (19 tasks × ~3.5 s × 7 sources, and building and checking the models) | `bench/.out/<source>/speed-python.json` |
 | speed (JVM) | `pnpm --filter haus-bench speed-jvm`, or `../../../jvm/gradlew run` in `bench/speed/jvm/` | ~20 min (14 tasks × 7 sources, a fork of ~12 s each: start, reading the corpus, 2 s of warm-up, 3 s measured, a collection between iterations; `HAUS_BENCH_ROUNDS=3` ~1 hour); `HAUS_BENCH_QUICK=1` ~10 min | `bench/.out/<source>/speed-jvm.json` |
 | speed (Zig) | `pnpm --filter haus-bench speed-zig`, or `zig build run` in `bench/speed/zig/` | ~5 min (12 tasks × 4 s × 6 sources, and the first build; gh-archive not measured) | `bench/.out/<source>/speed-zig.json` |
+| speed (Swift) | `pnpm --filter haus-bench speed-swift`, or `swift run -c release` in `bench/speed/swift/` | ~5 min (12 tasks × 4 s × 6 sources), and ~1 min for the first build; gh-archive not measured | `bench/.out/<source>/speed-swift.json` |
+| speed (OCaml) | `pnpm --filter haus-bench speed-ocaml`, or as [below](#running-it) in `bench/speed/ocaml/` | ~5 min (12 tasks × 4 s × 6 sources, and the first build); gh-archive not measured | `bench/.out/<source>/speed-ocaml.json` |
+| speed (Roc) | `pnpm --filter haus-bench speed-roc`, or as [below](#running-it) in `bench/speed/roc/` | ~3 min (at most 8 tasks × 4 s × 6 sources), and ~2 min for the build with the decoders of `kubernetes` and `geojson`; gh-archive not measured | `bench/speed/roc/gen/` (the decoders, git-ignored); `bench/.out/<source>/speed-roc.json` |
 | report | `pnpm --filter haus-bench report` | < 1 s | prints the tables (every language's speed results that are there); `bench/.out/results.md`, `bench/.out/results.haus` (one section, one record per source) |
 
 `convert` and `speed` build `@haus-fmt/haus` and `@haus-fmt/effect` first: they measure the built `dist/`, which git ignores, so after switching branches an old build would otherwise be measured. When running `main.node.ts` directly (Bun, Deno), run `prepare-haus` first.
@@ -138,6 +145,45 @@ HAUS_BENCH_QUICK=1 zig build run                                # 10 samples in 
 HAUS_BENCH_TASKS=parse-doc-json,parse-doc-haus zig build run    # only these tasks; no results written
 HAUS_BENCH_TIME_MS=1000 HAUS_BENCH_WARMUP_MS=300 HAUS_BENCH_TAG=after ./zig-out/bin/haus-bench-speed   # shorter settings; results as speed-zig.after.json (for comparing two builds; the report reads speed-zig.json only)
 ```
+
+Swift, OCaml and Roc, with the same `HAUS_BENCH_*` settings as Zig (`OUT`, `SOURCES`, `QUICK`, `TASKS`, `TIME_MS`, `WARMUP_MS`, `TAG`). OCaml's and Roc's programs are run in their own directories:
+
+```sh
+cd bench/speed/swift      # Swift 6.4
+swift run -c release      # writes speed-swift.json
+
+cd bench/speed/ocaml      # OCaml 5.4: opam install dune digestif yojson
+dune build --profile release ./speed.exe && ./_build/default/speed.exe    # (dune's default profile doesn't inline across modules)
+
+cd bench/speed/roc        # Roc 0.1.0, and Rust for haus-gen
+node gen.ts               # the decoders of the sources with an exported corpus (again after each convert)
+mkdir -p build && roc build --output=build/speed main.roc && ./build/speed
+```
+
+### On a server
+
+`bench/remote.sh` rents a server, builds `bench/Dockerfile` there and runs `bench/run.sh` (the speed of every language) and, with `--worst`, `bench/worst.sh` (the dearest inputs). `--langs` picks languages: `typescript,rust,go,python,jvm,zig,swift,ocaml,roc`, which is also the default. A language that can't be built or whose benchmark fails doesn't stop the others: the report says "Not measured" with the reason, and `run.json` has it in `failed`. To add a language, give `run.sh` a `build_<lang>` and a `measure_<lang>`, `worst.sh` a case, and the report its name (`LANGS` in `size/src/results.ts`, `LANG_NAMES` in `size/src/steps/report.ts`, `LANGS` in `summary.ts`).
+
+```sh
+op run --env-file=bench/remote.env -- bench/remote.sh --quick --worst --langs swift,ocaml,roc   # only checks that these three work
+```
+
+#### Swift, OCaml and Roc in the image
+
+Swift and Roc are archives that are only unpacked if they have the SHA-256 given in `bench/Dockerfile` (`SWIFT_SHA256_AMD64`, `ROC_SHA256_AMD64`, and `_ARM64` for an ARM server). Without one the language is left out of the image, and `remote.sh` stops before it rents a server for it. To fill them in, or for a new version:
+
+```sh
+# Swift publishes no SHA-256, but signs its archives: check the signature, then take the sum.
+base=https://download.swift.org/swift-6.4.2-release/debian12/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE-debian12.tar.gz   # arm64: debian12-aarch64, twice
+curl -fLO "$base" && curl -fLO "$base.sig"
+curl -fsSL https://swift.org/keys/all-keys.asc | gpg --import
+gpg --verify swift-6.4.2-RELEASE-debian12.tar.gz.sig && shasum -a 256 swift-6.4.2-RELEASE-debian12.tar.gz
+
+# Roc: GitHub shows the SHA-256 of each file of a release.
+gh api repos/roc-lang/roc/releases/tags/0.1.0 --jq '.assets[] | .name + " " + .digest'
+```
+
+OCaml comes through Debian's `opam`, which checks each package against the checksum in opam's repository; the versions (`OCAML_VERSION`, `DUNE_VERSION`, `DIGESTIF_VERSION`, `YOJSON_VERSION`) are pinned in the Dockerfile.
 
 ### Node, Bun and Deno
 
@@ -765,6 +811,47 @@ Parse and write on the corpus and per document, the typed tasks as listed. The t
 Timing: per task, warm-up for `warmup_ms`, then 30 samples (10 with `HAUS_BENCH_QUICK`), each a batch of equal size, sized from the warm-up so that all samples take about `time_ms`; the mean is the total time over the total calls, p75 and p99 are over the samples (each the mean of its batch). Every output's size goes through `std.mem.doNotOptimizeAway` and, once untimed, into the checksum. The checks before timing are Rust's, in Zig: every haus document parses to a value that `stringify` (minimised) writes back as the same text, its pretty text reads as the same value (`haus.equals`), it decodes with its type and the typed write reads back and decodes, `all.haus` reads as the documents' values and is what `stringifyAll` writes for them; `std.json` reads every JSON document and `all.json`. `jsonNotStable` counts the documents `std.json` writes back through its `Value` as another document by haus's equality (`haus.json.importJson` of both texts: exact numbers, member order aside). Results: `speed-zig.json`, the shape of the others (`lang: "zig"`, `zig 0.17.1 (fast)` as `machine.runtime`).
 
 **`gh-archive` is not measured in Zig**: its documents are public GitHub events with user names in them, and the benchmark's corpora are to have an open-source licence and no personal data. The runner leaves it out of the default sources and refuses it in `HAUS_BENCH_SOURCES`.
+
+### Speed (Swift)
+
+`bench/speed/swift/`, a package of its own, which takes the binding through the repository's root `Package.swift`, as SwiftPM users do. No other dependencies: the JSON baseline is Foundation, the timer `ContinuousClock`. The checks before the timing, the tasks and the samples are [Zig's](#speed-zig):
+
+| Task | JSON | haus |
+|---|---|---|
+| parse | `JSONSerialization.jsonObject(with: Data)` | `parse` (per document), `parseAll` (the corpus): `String` → `HausValue`, no schema |
+| typed | (the plain parse) | `parse` + `SchemaType.decode` with the document's type (per document), `parseAll` + `SchemaType.decode` of each (the corpus) |
+| write | `JSONSerialization.data(withJSONObject:)`, with `/` as it is | `stringify` minimised and compact, `stringifyAll` minimised (the corpus as a stream) |
+| write, typed | | `SchemaType.encode` of the decoded value + `stringify` minimised (per document) |
+
+`JSONEncoder` and `JSONDecoder` aren't measured: they need Swift types for each source's schema, and `Codable` has none for its parts without a type (GeoJSON's properties) and its unions, so hand-written code would be measured, not Foundation. `JSONSerialization` gives `NSNumber`s (a number with a fraction is a `Double`), where haus keeps every number's text. Foundation on Linux isn't Apple's: compare the two systems' numbers with care.
+
+### Speed (OCaml)
+
+`bench/speed/ocaml/`, a dune project of its own. dune only builds what is below its root, so `haus` in it is a link to `ocaml/`. The JSON baseline is [Yojson](https://github.com/ocaml-community/yojson) (`Yojson.Safe`), a dependency of the benchmark only. The checks, the tasks and the samples are [Zig's](#speed-zig):
+
+| Task | JSON | haus |
+|---|---|---|
+| parse | `Yojson.Safe.from_string` | `Parser.parse` (per document), `Parser.parse_all` (the corpus) |
+| typed | (the plain parse) | `Parser.parse` + `Decode.decode_value` with the document's type (per document), `Parser.parse_all` + `Decode.decode_value` of each (the corpus) |
+| write | `Yojson.Safe.to_string` | `Layout.write` minimised and compact, `Layout.write_all` minimised (the corpus as a stream) |
+| write, typed | | `Decode.encode` of the decoded value + `Layout.write` minimised (per document) |
+
+There is no typed JSON task: `ppx_deriving_yojson` would need OCaml types for each schema. The heap is compacted before each task, and the collector runs as it does while timing. The binding reads no JSON, so `jsonNotStable` compares Yojson's texts as haus values built from `Yojson.Raw`, which keeps each number's text.
+
+### Speed (Roc)
+
+`bench/speed/roc/`, an app of its own on basic-cli. Roc's builtin `Json` reads JSON into the types of a program and has no type for any JSON, so there is nothing fair to compare `Value.parse` with: the haus tasks stand alone, in MB/s and µs per document (the package's own `JsonValue` isn't used as a baseline, as it is haus code too).
+
+| Task | haus |
+|---|---|
+| parse | `Value.parse` (per document), `Value.parse_all` (the corpus) |
+| typed | `Decode.one` with the type's generated decoder (per document), `Value.parse_all` + the decoder of each (the corpus) |
+| write | `Encode.minimised` and `Encode.to_str` (compact), `Encode.stream_minimised` (the corpus) |
+| write, typed | the type's generated encoder + `Encode.minimised` (per document) |
+
+Roc loads no schema at run time. `gen.ts` generates the decoders of each source's schema with `haus-gen roc` before the build, and a module that picks one by the number of the document's type. The typed tasks give Roc records and tags, as Rust's generated types would, not a generic decoded value. **`github-rest` has no typed tasks**: `haus-gen roc` refuses its schema (two types would get the same Roc name). The other sources that the server measures, `kubernetes` and `geojson`, have one type each.
+
+**`gh-archive` is not measured** in these three languages, for the reason given for Zig.
 
 ## Caveats
 

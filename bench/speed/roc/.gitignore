@@ -1,0 +1,3 @@
+# The decoders that gen.ts writes for the corpus, and the program.
+gen/
+build/

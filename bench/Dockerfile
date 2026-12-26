@@ -18,6 +18,19 @@ ARG ZIG_VERSION=0.17.1
 # The JDK's feature release: the newest Temurin build of it (the run records the exact version).
 ARG JDK_FEATURE=25
 ARG PYTHON_VERSION=3.14
+# Swift, OCaml and Roc. An archive is unpacked only if it has the checksum given here
+# (bench/README.md, "Swift, OCaml and Roc in the image": how to find and check it). With
+# none, the image is built without that language, and bench/run.sh says so in its row.
+ARG SWIFT_VERSION=6.4.2
+ARG SWIFT_SHA256_AMD64=25fb98a4a9c91cf88c81e35098cca1f165ae3ca295d9b776eea9aaa31bed7ed9
+ARG SWIFT_SHA256_ARM64=
+ARG ROC_VERSION=0.1.0
+ARG ROC_SHA256_AMD64=40f3e43f762dbf18597201739a6f645badcd05edbf9ea353805c5453a9336cfd
+ARG ROC_SHA256_ARM64=635c38a0128fdc77cfe4f225ecd2e213e24f04fe65e3ccbafea5ca20e041d01f
+ARG OCAML_VERSION=5.4.0
+ARG DUNE_VERSION=3.25.0
+ARG DIGESTIF_VERSION=1.4.2
+ARG YOJSON_VERSION=3.0.0
 
 # git: bench fetch reads each corpus's pinned commit from its repository (shallow, blob-less).
 RUN apt-get update \
@@ -62,6 +75,60 @@ RUN arch=$(dpkg --print-architecture) \
  && mkdir -p /opt/zig \
  && curl -fsSL "https://ziglang.org/download/${ZIG_VERSION}/zig-${zig}-linux-${ZIG_VERSION}.tar.xz" \
     | tar -xJ -C /opt/zig --strip-components=1
+
+# checked URL SHA256 DIR: downloads an archive and unpacks it if it has this checksum.
+RUN printf '%s\n' '#!/bin/sh' 'set -eu' \
+    '[ -n "$2" ] || { echo "no checksum for $1 in bench/Dockerfile" >&2; exit 1; }' \
+    'curl -fsSL -o /tmp/archive.tar.gz "$1"' \
+    'echo "$2  /tmp/archive.tar.gz" | sha256sum -c -' \
+    'mkdir -p "$3"' \
+    'tar -xzf /tmp/archive.tar.gz -C "$3"' \
+    'rm /tmp/archive.tar.gz' > /usr/local/bin/checked \
+ && chmod +x /usr/local/bin/checked
+
+# These three are allowed to fail: a language that can't be installed must not keep the
+# others from being measured. (`sh -ec`: each command's failure ends its own step only.)
+
+# Swift (the official build for Debian 12, which runs on 13), with what it links against.
+ENV PATH=/opt/swift/usr/bin:$PATH
+RUN sh -ec ' \
+    case $(dpkg --print-architecture) in \
+      amd64) platform=debian12; sum=$SWIFT_SHA256_AMD64 ;; \
+      arm64) platform=debian12-aarch64; sum=$SWIFT_SHA256_ARM64 ;; \
+    esac; \
+    name=swift-$SWIFT_VERSION-RELEASE; \
+    checked "https://download.swift.org/swift-$SWIFT_VERSION-release/$platform/$name/$name-$platform.tar.gz" "$sum" /opt/swift-archive; \
+    mv "/opt/swift-archive/$name-$platform" /opt/swift; \
+    apt-get install -y --no-install-recommends binutils-gold libcurl4-openssl-dev libedit2 libncurses6 libsqlite3-dev \
+      libxml2-dev libz3-dev tzdata zlib1g-dev; \
+    swift --version' \
+ || echo "bench/Dockerfile: Swift is not installed" >&2
+
+# Roc (the release build). The directory with the binary is found, as .github/install-roc.sh does.
+ENV PATH=/opt/roc/bin:$PATH
+RUN sh -ec ' \
+    case $(dpkg --print-architecture) in \
+      amd64) platform=linux_x86_64; sum=$ROC_SHA256_AMD64 ;; \
+      arm64) platform=linux_arm64; sum=$ROC_SHA256_ARM64 ;; \
+    esac; \
+    checked "https://github.com/roc-lang/roc/releases/download/$ROC_VERSION/roc-$platform-$ROC_VERSION.tar.gz" "$sum" /opt/roc-archive; \
+    bin=$(find /opt/roc-archive -type f -name roc -perm -u+x | head -n 1); \
+    mkdir -p /opt/roc; \
+    mv "$(dirname "$bin")" /opt/roc/bin; \
+    roc version' \
+ || echo "bench/Dockerfile: Roc is not installed" >&2
+
+# OCaml through Debian's opam, which checks every package against the checksum in its
+# repository; Yojson is the JSON library that the benchmark compares with.
+ENV OPAMROOT=/opt/opam OPAMYES=1 OPAMROOTISOK=1
+RUN sh -ec ' \
+    apt-get install -y --no-install-recommends opam unzip bzip2 rsync; \
+    opam init --bare --disable-sandboxing --no-setup; \
+    opam switch create haus "ocaml-base-compiler.$OCAML_VERSION"; \
+    opam install --switch=haus "dune.$DUNE_VERSION" "digestif.$DIGESTIF_VERSION" "yojson.$YOJSON_VERSION"; \
+    opam exec --switch=haus -- ocamlopt -version' \
+ || echo "bench/Dockerfile: OCaml is not installed" >&2
+ENV OPAM_SWITCH_PREFIX=/opt/opam/haus OCAMLPATH=/opt/opam/haus/lib PATH=/opt/opam/haus/bin:$PATH
 
 # Caches outside the mounted checkout, so a run leaves only results in it (pnpm reads
 # its store from npm_config_store_dir and PNPM_STORE_DIR, depending on the version).

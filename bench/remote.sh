@@ -12,16 +12,16 @@
 # HCLOUD_TOKEN="op://<vault>/<item>/<field>"). What is
 # measured is the commit HEAD points to (git archive): uncommitted changes are
 # not shipped. Servers and SSH keys carry the label bench=haus; leftovers of an
-# earlier run are deleted first. A run takes about 30 minutes per round plus
-# about 10 for the server, the image and the builds.
+# earlier run are deleted first. A run takes about 40 minutes per round plus
+# about 20 for the server, the image (OCaml is compiled for it) and the builds.
 #
 # Options: --type (default ccx23), --location (fsn1), --image (ubuntu-24.04),
 # --rounds (1), --sources (run.sh's default), --langs (run.sh's BENCH_LANGS, e.g.
-# python: only these languages), --before COMMIT (measure that commit first, on
+# python or swift,ocaml,roc: only these languages), --before COMMIT (measure that commit first, on
 # the same server, to compare: another round's time), --worst (bench/worst.sh
-# after the speed benchmark, at HEAD: the dearest inputs, about 20 minutes),
+# after the speed benchmark, at HEAD: the dearest inputs, about 30 minutes),
 # --only-worst (that alone), --quick (each harness's quick
-# mode, about 15 minutes in all: checks the whole pipeline on a fresh server
+# mode, about 25 minutes in all: checks the whole pipeline on a fresh server
 # before a real run; its results go to bench/.out/remote-quick/, not
 # bench/results/), --keep (leave the server running, to look at it; delete it
 # by hand with `hcloud server delete <name>`).
@@ -59,6 +59,17 @@ while [ $# -gt 0 ]; do
     --keep) keep=1; shift ;;
     *) echo "unknown option $1 (see the comment at the top of $0)" >&2; exit 2 ;;
   esac
+done
+
+# Swift and Roc are only installed with a checksum in bench/Dockerfile: checked before a server is rented.
+case $type in cax*) arch=ARM64 ;; *) arch=AMD64 ;; esac
+for tool in swift:SWIFT roc:ROC; do
+  lang=${tool%%:*} sum=${tool#*:}_SHA256_$arch
+  case ,${langs:-swift,roc}, in *,"$lang",*) ;; *) continue ;; esac
+  git show HEAD:bench/Dockerfile | grep -E "^ARG $sum=[0-9a-f]{64}\$" >/dev/null || {
+    echo "bench/Dockerfile (as committed) has no $sum: see \"Swift, OCaml and Roc in the image\" in bench/README.md, or leave $lang out with --langs" >&2
+    exit 1
+  }
 done
 : "${HCLOUD_TOKEN:?HCLOUD_TOKEN is not set: run through op run (see the top of this script)}"
 command -v hcloud >/dev/null || { echo "hcloud is not installed (brew install hcloud)" >&2; exit 1; }
