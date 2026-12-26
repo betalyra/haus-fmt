@@ -81,6 +81,8 @@ describe("Schema.compile and typed decoding", () => {
     expect(json).toBe(`{"id":"1","total":{"_tag":"Money","values":["19.90",{"_tag":"EUR"}]},"placed":"2026-11-07T10:00:00+01:00"}`)
     expect(ok(Schema.fromJson(schema, Order)(json))).toEqual(order)
     expect(failure(Schema.stringify(schema, Order)(order, { indent: -1 })).code).toBeUndefined()
+    expect(failure(Schema.stringify(schema, Order)(order, { indent: 17 })).message).toMatch(/indent must be at most 16, not 17/)
+    expect(Schema.stringify(schema, Order)(order, { indent: 16 })._tag).toBe("Success")
   })
 
   it("is a Standard Schema per type", () => {

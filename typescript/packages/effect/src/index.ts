@@ -623,7 +623,7 @@ export const encodeValue = <S extends Schema.Top, const C extends ReadonlyArray<
       // Errors are at their place in `value`, the host object (a conversion's, in the value Effect encoded from it).
       fromSync(() => checkEncodable(value, s.ast, limits), conversionErrorOf(inHost(ast, value))).pipe(
         Effect.flatMap(() => withinStack(encode(value, { errors: "first" }), isObject(value))),
-        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode"))),
+        Effect.mapError((e) => (isValueError(e) ? e : issueError(e, inHost(ast, value), "encode", revealSecrets !== true))),
         Effect.flatMap((encoded) => fromSync(() => encoding(limits, () => toValue(encoded), revealSecrets === true), encodeErrorOf(inHost(ast, encoded)))),
       ),
     ) as Effect.Effect<Value, HausSchemaError | HausLimitsError, S["EncodingServices"]>

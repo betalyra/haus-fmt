@@ -71,6 +71,76 @@ fn revealing_and_encoding_give_the_secrets_in_full() {
     assert_eq!(canonical(&encoded), canonical(&haus::parse_one(&token).unwrap()));
 }
 
+/// A plain value where the type has a `Secret` is a secret too: it is refused
+/// at the outermost `Secret`, and no part of the error shows it.
+#[test]
+fn a_plain_value_at_a_secret_is_refused() {
+    let schema = Schema::parse(
+        r#"type Field = { n: Int, k: Secret String }
+type List = Array (Secret String)
+type Keys = Map (Secret String)
+type Perhaps = Maybe (Secret String)
+type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+type Box a = { value: a }
+type Generic = Box (Secret String)
+type Tree = { k?: Secret String, kids: Array Tree }
+type Name = Secret String
+type Named = { k: Name }
+type Twice = Secret Name
+type Whole = Secret { hunter2: Secret String }
+type Open = { inner: Whole }
+type Items = Stream Name
+type Failing = { n: Int, k: Secret Int }"#,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let cases = [
+        ("Field", r#"{ n: 1, k: "hunter2" }"#, "$.k"),
+        ("List", r#"["hunter2"]"#, "$[0]"),
+        ("Keys", r#"{ a: "hunter2" }"#, "$.a"),
+        ("Perhaps", r#"Some("hunter2")"#, "$[0]"),
+        ("Args", r#"Pair(1, "hunter2")"#, "$[1]"),
+        ("Args", r#"Login { k: "hunter2" }"#, "$.k"),
+        ("Generic", r#"{ value: "hunter2" }"#, "$.value"),
+        ("Tree", r#"{ kids: [{ kids: [] }, { k: "hunter2", kids: [] }] }"#, "$.kids[1].k"),
+        ("Named", r#"{ k: "hunter2" }"#, "$.k"),
+        ("Twice", r#""hunter2""#, "$"),
+        ("Whole", r#"{ hunter2: "hunter2" }"#, "$"),
+        ("Open", r#"{ inner: { hunter2: "hunter2" } }"#, "$.inner"),
+        ("Items", r#""hunter2""#, "$"),
+        // Not what the type takes: still nothing of it.
+        ("Failing", r#"{ n: 1, k: "hunter2" }"#, "$.k"),
+    ];
+    let refused = |name: &str, value: &Decoded, path: &str| {
+        let e = schema.encode(name, value).unwrap_err();
+        assert_eq!((e.code, e.whole_path_string().as_str()), (haus::ErrorCode::CannotEncode, path), "{name}: {e}");
+        let shown = format!("{e} {e:?} {} {}", e.to_json(), e.hint());
+        assert!(!shown.contains("hunter2"), "{name}: {shown}");
+    };
+    let reveal = haus_schema::EncodeOptions { reveal_secrets: true, ..Default::default() };
+    for (name, text, path) in cases {
+        let value = haus::parse_one(text).unwrap();
+        refused(name, &Decoded::Value(value.clone()), path);
+        if name != "Failing" {
+            assert_eq!(schema.encode_with(name, &Decoded::Value(value.clone()), &reveal).unwrap(), value);
+        }
+    }
+    // Partly hidden: inside a plain record where the type has a `Secret`,
+    // whose keys are part of the secret, and beside a plain one.
+    const TEXT: &str = "\"hunter2\"";
+    let plain = || Decoded::Value(haus::parse_one(TEXT).unwrap());
+    let secret = || Decoded::Secret(haus::Secret::new(haus::parse_one(TEXT).unwrap()));
+    let record =
+        |fields: Vec<(&str, Decoded)>| Decoded::Record(fields.into_iter().map(|(k, x)| (k.to_owned(), x)).collect());
+    refused("Whole", &record(vec![("hunter2", secret())]), "$");
+    refused("Open", &record(vec![("inner", record(vec![("hunter2", secret())]))]), "$.inner");
+    refused("List", &Decoded::Array(vec![plain()]), "$[0]");
+    refused("List", &Decoded::Array(vec![plain(), secret()]), "$[1]");
+    // Hidden where the type has no `Secret`.
+    refused("Field", &record(vec![("n", secret()), ("k", plain())]), "$.n");
+    let login = Decoded::Variant { tag: haus::Tag::new("Login").unwrap(), args: vec![record(vec![("k", secret())])] };
+    refused("Args", &login, "$.k");
+}
+
 #[test]
 fn a_value_without_secrets_is_a_plain_value() {
     let schema = Schema::parse("type Root = { id: Int, tags: Array String }").unwrap();

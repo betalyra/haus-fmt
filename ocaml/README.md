@@ -90,7 +90,8 @@ canonical form, hashing, `equals` and `compare` take any depth.
   (`~cut:false` gives that for texts too).
 - **Encoding.** `Decode.encode` writes a decoded tree back as a value. It
   checks what it writes as the constructors of `Value` do, but doesn't know the
-  type, so it checks no rules.
+  type, so it checks no rules, and can't tell that a plain value in a tree built
+  in code stands where the type has a `Secret`: hold it in one (`Secret`).
 - **Secrets.** A `Secret` is held in a closure. `Decoded.to_string` and
   `Decoded.pp` show `<redacted>`, at any depth, `encode` refuses it without
   `~reveal_secrets:true`, and comparing, hashing or marshalling a tree with one

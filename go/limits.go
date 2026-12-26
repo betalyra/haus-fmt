@@ -18,11 +18,14 @@ const MaxSupportedDepth = 10000
 // encoders with a schema and by the constructors of values: the functions of
 // this package that build one apply the defaults, a [Builder] its own. A
 // field that is zero (or negative) takes its default, so Limits{MaxDepth:
-// 64} only lowers the depth limit. [DefaultLimits] returns the defaults.
+// 64} only lowers the depth limit. A negative MaxDepth is rejected with the
+// code unsupported-depth, as one above [MaxSupportedDepth] is.
+// [DefaultLimits] returns the defaults.
 type Limits struct {
 	// MaxDepth is the deepest nesting of records, arrays and payloads, counted
 	// on the text as written (spec §7). Default 256; at most
-	// [MaxSupportedDepth].
+	// [MaxSupportedDepth]. A limit of 0, for values without nesting only, can't
+	// be set.
 	MaxDepth int
 	// MaxNumberLength is the most characters in one number literal, sign,
 	// separators and exponent included. Default 1000. It also limits hex
@@ -77,9 +80,9 @@ func (l Limits) resolve() (Limits, error) {
 		MaxExponent:     pick(l.MaxExponent, d.MaxExponent),
 		MaxTextLength:   pick(l.MaxTextLength, d.MaxTextLength),
 	}
-	if r.MaxDepth > MaxSupportedDepth {
+	if l.MaxDepth < 0 || r.MaxDepth > MaxSupportedDepth {
 		return r, newError(CodeUnsupportedDepth,
-			fmt.Sprintf("MaxDepth %d is more than the supported maximum, %d", r.MaxDepth, MaxSupportedDepth))
+			fmt.Sprintf("MaxDepth %d is outside the supported range, 0 (the default) to %d", l.MaxDepth, MaxSupportedDepth))
 	}
 	return r, nil
 }

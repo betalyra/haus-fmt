@@ -261,8 +261,8 @@ func resolveLimits(l haus.Limits) (haus.Limits, error) {
 		MaxExponent:     pick(l.MaxExponent, d.MaxExponent),
 		MaxTextLength:   pick(l.MaxTextLength, d.MaxTextLength),
 	}
-	if r.MaxDepth > haus.MaxSupportedDepth {
-		return r, newError(haus.CodeUnsupportedDepth, "MaxDepth %d is more than the supported maximum, %d", r.MaxDepth, haus.MaxSupportedDepth)
+	if l.MaxDepth < 0 || r.MaxDepth > haus.MaxSupportedDepth {
+		return r, newError(haus.CodeUnsupportedDepth, "MaxDepth %d is outside the supported range, 0 (the default) to %d", l.MaxDepth, haus.MaxSupportedDepth)
 	}
 	return r, nil
 }

@@ -1429,13 +1429,13 @@ fn floatValue(arena: Allocator, comptime F: type, x: F) Allocator.Error!Value {
 /// spec §15 "Hiding"): `encode` writes it with its schema, and
 /// `toValueRevealed` is the explicit call that gives it out too.
 pub fn toValue(arena: Allocator, d: Decoded, diag: ?*Diagnostic) Error!Value {
-    return valueAt(arena, d, diag, &Path.root, .refuse);
+    return plainValue(arena, d, diag, .refuse);
 }
 
 /// `toValue` with every `Secret`'s value written in full: an explicit
 /// call, like `Decoded.reveal`.
 pub fn toValueRevealed(arena: Allocator, d: Decoded, diag: ?*Diagnostic) Error!Value {
-    return valueAt(arena, d, diag, &Path.root, .write);
+    return plainValue(arena, d, diag, .write);
 }
 
 /// How the walks below treat a `Secret`: refuse it (a writer without the
@@ -1470,7 +1470,50 @@ noinline fn refuseSecret(arena: Allocator, diag: ?*Diagnostic, path: *const Path
 /// secret").
 const secret_refused = "a Secret is not written unless the encoder is told to reveal secrets (reveal_secrets); the value is not shown";
 
-fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, mode: SecretMode) Error!Value {
+/// A walk over a decoded result that makes the value it is written as. The
+/// result is the program's: its parts can be shared, or contain themselves,
+/// so an encoder bounds the parts (each is written as a character at least)
+/// and how deep they are, which bounds the recursion.
+const Values = struct {
+    arena: Allocator,
+    diag: ?*Diagnostic,
+    /// The parts that may still come, for an encoder with the limits.
+    left: u64 = std.math.maxInt(u64),
+    limits: ?v.Limits = null,
+    /// Where the walk started, for an error about the whole value.
+    root: *const Path = &Path.root,
+
+    inline fn enter(w: *Values, depth: u32) Error!void {
+        const limits = w.limits orelse return;
+        if (w.left == 0 or depth > partsDeep(limits)) return w.over(depth);
+        w.left -= 1;
+    }
+
+    /// The most levels of parts of a value within the depth limit: a level
+    /// of the value has two at most, a variant and its record, and between
+    /// them stand hosts and secrets.
+    fn partsDeep(limits: v.Limits) u32 {
+        return 2 * limits.max_depth + 1 + limits.max_depth + 128;
+    }
+
+    noinline fn over(w: *Values, depth: u32) Error {
+        var c: Ctx = .{ .arena = w.arena, .diag = w.diag, .hints = null };
+        const limits = w.limits.?;
+        if (depth > partsDeep(limits)) return c.fail(.@"nesting-too-deep", w.root, "nesting deeper than {d} levels", .{limits.max_depth});
+        return c.fail(.@"text-too-long", w.root, "the value is written as more than {d} characters", .{limits.max_text_length});
+    }
+};
+
+/// The value `d` is written as, without limits.
+fn plainValue(arena: Allocator, d: Decoded, diag: ?*Diagnostic, mode: SecretMode) Error!Value {
+    var w: Values = .{ .arena = arena, .diag = diag };
+    return valueAt(&w, d, &Path.root, mode, 0);
+}
+
+fn valueAt(w: *Values, d: Decoded, path: *const Path, mode: SecretMode, depth: u32) Error!Value {
+    const arena = w.arena;
+    const diag = w.diag;
+    try w.enter(depth);
     return switch (d) {
         .int, .decimal => |s| .{ .number = s },
         .float64 => |x| floatValue(arena, f64, x),
@@ -1482,7 +1525,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             const out = try arena.alloc(Value, items.len);
             for (items, 0..) |x, i| {
                 const p = path.index(i);
-                out[i] = try valueAt(arena, x, diag, if (mode == .inside) path else &p, mode);
+                out[i] = try valueAt(w, x, if (mode == .inside) path else &p, mode, depth + 1);
             }
             break :blk .{ .array = out };
         },
@@ -1490,7 +1533,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             const out = try arena.alloc(v.Field, entries.len);
             for (entries, 0..) |e, i| {
                 const p = path.key(e.key);
-                out[i] = .{ .key = e.key, .value = try valueAt(arena, e.value, diag, if (mode == .inside) path else &p, mode) };
+                out[i] = .{ .key = e.key, .value = try valueAt(w, e.value, if (mode == .inside) path else &p, mode, depth + 1) };
             }
             break :blk .{ .record = out };
         },
@@ -1499,7 +1542,7 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
             for (t.args, 0..) |x, i| {
                 // A record payload is at the variant's place (§15).
                 const p = path.index(i);
-                out[i] = try valueAt(arena, x, diag, if ((t.args.len == 1 and x == .record) or mode == .inside) path else &p, mode);
+                out[i] = try valueAt(w, x, if ((t.args.len == 1 and x == .record) or mode == .inside) path else &p, mode, depth + 1);
             }
             break :blk .{ .variant = .{ .tag = t.tag, .args = out } };
         },
@@ -1507,23 +1550,79 @@ fn valueAt(arena: Allocator, d: Decoded, diag: ?*Diagnostic, path: *const Path, 
         .any => |x| x,
         .secret => |s| switch (mode) {
             .refuse, .refuse_encode => refuseSecret(arena, diag, path, mode),
-            .write => revealed(arena, s, diag, path),
-            .inside => valueAt(arena, s.reveal(), diag, path, .inside),
+            .write => revealed(w, s, path, depth),
+            .inside => valueAt(w, s.reveal(), path, .inside, depth + 1),
         },
         .time => |t| blk: {
             const args = try arena.alloc(Value, 1);
             args[0] = .{ .string = t.text };
             break :blk .{ .variant = .{ .tag = t.kind.typeName(), .args = args } };
         },
-        .host => |h| valueAt(arena, try encodeHost(arena, h, diag, path, mode), diag, path, mode),
+        .host => |h| valueAt(w, try encodeHost(arena, h, diag, path, mode), path, mode, depth + 1),
     };
+}
+
+/// Refuses the first secret of `d`, a value of the type `t` where that is
+/// known: what is held in a `Secret`, and whatever stands where the type has
+/// one (spec §15, "Encoding a secret"). It is at the outermost `Secret`: a
+/// path into it could show a key of it.
+fn refuseSecrets(arena: Allocator, t: ?*const Type, d: Decoded, diag: ?*Diagnostic, path: *const Path) Error!void {
+    if (d == .secret or (t != null and t.?.isSecret())) return refuseSecret(arena, diag, path, .refuse_encode);
+    switch (d) {
+        .array => |items| for (items, 0..) |x, i| {
+            try refuseSecrets(arena, partType(t, .item), x, diag, &path.index(i));
+        },
+        .map, .record => |entries| for (entries) |e| {
+            try refuseSecrets(arena, partType(t, .{ .key = e.key }), e.value, diag, &path.key(e.key));
+        },
+        .variant => |x| for (x.args, 0..) |y, i| {
+            const at = path.index(i);
+            // A record payload is at the variant's place (§15).
+            const same = x.args.len == 1 and y == .record;
+            try refuseSecrets(arena, partType(t, .{ .argument = .{ .tag = x.tag, .index = i } }), y, diag, if (same) path else &at);
+        },
+        .host => |h| {
+            const x = encodeHost(arena, h, null, path, .inside) catch |e| return if (e == error.OutOfMemory) e;
+            try refuseSecrets(arena, t, x, diag, path);
+        },
+        else => {},
+    }
+}
+
+fn partType(t: ?*const Type, part: Type.Part) ?*const Type {
+    return if (t) |x| x.ofPart(part) else null;
+}
+
+/// The value `d`, of the type `t`, is written as: within the limits, and
+/// without a secret unless `options` reveals them.
+fn valueToWrite(arena: Allocator, t: *const Type, d: Decoded, options: EncodeOptions, path: *const Path, index: ?usize) Error!Value {
+    return writable(arena, d, options, path, index) catch |e| {
+        // What is wrong may be in a secret that isn't held in one. A value
+        // that is too large may have no end, and its error shows nothing of it.
+        if (options.diagnostic) |dg| if (e == error.Haus and !options.reveal_secrets) switch (dg.code) {
+            .@"text-too-long", .@"nesting-too-deep" => {},
+            else => try refuseSecrets(arena, t, d, dg, path),
+        };
+        return e;
+    };
+}
+
+fn writable(arena: Allocator, d: Decoded, options: EncodeOptions, path: *const Path, index: ?usize) Error!Value {
+    var w: Values = .{ .arena = arena, .diag = options.diagnostic, .left = options.limits.max_text_length, .limits = options.limits, .root = path };
+    const val = try valueAt(&w, d, path, if (options.reveal_secrets) .write else .refuse_encode, 0);
+    // The limits of values built in code (§9 item 8): checked as written.
+    const write: canonical.WriteOptions = .{ .limits = options.limits, .diagnostic = options.diagnostic };
+    if (index) |i| try canonical.checkWritableAt(arena, val, write, i) else try canonical.checkWritable(arena, val, write);
+    return val;
 }
 
 /// The value a `Secret` holds. One built in code that is no haus value (a
 /// tag that isn't one) is `invalid-secret` here: the writer's own check
 /// would show it.
-noinline fn revealed(arena: Allocator, s: Decoded.Hidden, diag: ?*Diagnostic, path: *const Path) Error!Value {
-    const val = try valueAt(arena, s.reveal(), diag, path, .inside);
+noinline fn revealed(w: *Values, s: Decoded.Hidden, path: *const Path, depth: u32) Error!Value {
+    const arena = w.arena;
+    const diag = w.diag;
+    const val = try valueAt(w, s.reveal(), path, .inside, depth + 1);
     const max = std.math.maxInt(u32);
     const limits: v.Limits = .{ .max_number_length = max, .max_exponent = max, .max_text_length = max };
     canonical.checkWritable(arena, val, .{ .limits = limits }) catch |e| switch (e) {
@@ -1603,9 +1702,7 @@ pub const EncodeOptions = struct {
 /// secret) unless `options.reveal_secrets` is set.
 pub fn encode(arena: Allocator, def: *const Def, d: Decoded, options: EncodeOptions) Error!Value {
     try @import("root.zig").checkLimits(options.limits, options.diagnostic);
-    const val = try valueAt(arena, d, options.diagnostic, &Path.root, if (options.reveal_secrets) .write else .refuse_encode);
-    // The limits of values built in code (§9 item 8): checked as written.
-    try canonical.checkWritable(arena, val, .{ .limits = options.limits, .diagnostic = options.diagnostic });
+    const val = try valueToWrite(arena, whole(def), d, options, &Path.root, null);
     var inner: Diagnostic = .{};
     // A value at a `Secret`'s place that isn't held in one (built in code)
     // is refused there too.
@@ -1657,7 +1754,7 @@ pub fn reachesRule(arena: Allocator, def: *const Def) Allocator.Error!bool {
 /// Runs the codecs of `options` on a result decoded without them, such as
 /// `json.fromJson`'s: the result `decode` would have given with them.
 pub fn applyCodecs(arena: Allocator, def: *const Def, d: Decoded, options: DecodeOptions) Error!Decoded {
-    return decode(arena, def, try valueAt(arena, d, options.diagnostic, &Path.root, .write), options);
+    return decode(arena, def, try plainValue(arena, d, options.diagnostic, .write), options);
 }
 
 // ── texts and streams ────────────────────────────────────────
@@ -1786,8 +1883,7 @@ pub fn encodeText(arena: Allocator, def: *const Def, d: Decoded, options: Encode
     const out = try arena.alloc(Value, d.array.len);
     for (d.array, 0..) |x, i| {
         const p = Path.root.index(i);
-        out[i] = try valueAt(arena, x, options.diagnostic, &p, if (options.reveal_secrets) .write else .refuse_encode);
-        try canonical.checkWritableAt(arena, out[i], .{ .limits = options.limits, .diagnostic = options.diagnostic }, i);
+        out[i] = try valueToWrite(arena, item, x, options, &p, i);
         _ = decodeType(arena, item, out[i], .{ .diagnostic = options.diagnostic, .limits = options.limits, .codecs = options.codecs, .base = &p, .refuse_secrets = !options.reveal_secrets }) catch |e| switch (e) {
             error.Haus => {
                 if (options.diagnostic) |dg| if (dg.code != .@"invalid-secret") {
@@ -2155,6 +2251,111 @@ test "a secret is hidden: printing, inspecting, std.json and writers without the
     try t.expectError(error.Haus, encodeText(a, ls.get("L").?, items, .{ .diagnostic = &diag }));
     try t.expectEqualStrings("$[0]", diag.path());
     _ = try encodeText(a, ls.get("L").?, items, .{ .reveal_secrets = true });
+}
+
+test "a plain value where the type has a Secret is refused" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a,
+        \\type Field = { n: Int, k: Secret String }
+        \\type List = Array (Secret String)
+        \\type Keys = Map (Secret String)
+        \\type Perhaps = Maybe (Secret String)
+        \\type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+        \\type Box a = { value: a }
+        \\type Generic = Box (Secret String)
+        \\type Tree = { k?: Secret String, kids: Array Tree }
+        \\type Name = Secret String
+        \\type Named = { k: Name }
+        \\type Twice = Secret Name
+        \\type Inner = { i: Secret (Map (Secret String)) }
+        \\type Raw = { k: Secret Any }
+        \\type Items = Stream Name
+    , .{});
+    const plain: Decoded = .{ .string = "hunter2" };
+    const hidden: Decoded = .{ .secret = .of(&plain) };
+    const k: Decoded = .{ .record = &.{.{ .key = "k", .value = plain }} };
+    const kids: Decoded = .{ .array = &.{ .{ .record = &.{.{ .key = "kids", .value = .{ .array = &.{} } }} }, .{ .record = &.{ .{ .key = "k", .value = plain }, .{ .key = "kids", .value = .{ .array = &.{} } } } } } };
+    const cases = [_]struct { []const u8, Decoded, []const u8 }{
+        .{ "Field", .{ .record = &.{ .{ .key = "n", .value = .{ .int = "1" } }, .{ .key = "k", .value = plain } } }, "$.k" },
+        .{ "List", .{ .array = &.{plain} }, "$[0]" },
+        .{ "Keys", .{ .map = &.{.{ .key = "a", .value = plain }} }, "$.a" },
+        .{ "Perhaps", .{ .variant = .{ .tag = "Some", .args = &.{plain} } }, "$[0]" },
+        .{ "Args", .{ .variant = .{ .tag = "Pair", .args = &.{ .{ .int = "1" }, plain } } }, "$[1]" },
+        .{ "Args", .{ .variant = .{ .tag = "Login", .args = &.{k} } }, "$.k" },
+        .{ "Generic", .{ .record = &.{.{ .key = "value", .value = plain }} }, "$.value" },
+        .{ "Tree", .{ .record = &.{.{ .key = "kids", .value = kids }} }, "$.kids[1].k" },
+        .{ "Named", k, "$.k" },
+        .{ "Twice", plain, "$" },
+        .{ "Twice", hidden, "$" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{.{ .key = "hunter2", .value = plain }} } }} }, "$.i" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{.{ .key = "hunter2", .value = hidden }} } }} }, "$.i" },
+        // Values that couldn't be written either: not said, as it would show them.
+        .{ "Named", .{ .record = &.{.{ .key = "k", .value = .{ .int = "hunter2" } }} }, "$.k" },
+        .{ "Raw", .{ .record = &.{.{ .key = "k", .value = .{ .any = .{ .variant = .{ .tag = "hunter2" } } } }} }, "$.k" },
+        .{ "Inner", .{ .record = &.{.{ .key = "i", .value = .{ .map = &.{ .{ .key = "hunter2", .value = plain }, .{ .key = "hunter2", .value = plain } } } }} }, "$.i" },
+        // Hidden where the type has no `Secret`.
+        .{ "Field", .{ .record = &.{ .{ .key = "n", .value = hidden }, .{ .key = "k", .value = plain } } }, "$.n" },
+    };
+    const json = @import("json.zig");
+    for (cases) |c| {
+        const def = s.get(c[0]).?;
+        var diag: Diagnostic = .{};
+        for (0..3) |how| {
+            diag = .{};
+            switch (how) {
+                0 => try t.expectError(error.Haus, encode(a, def, c[1], .{ .diagnostic = &diag })),
+                1 => try t.expectError(error.Haus, encodeText(a, def, c[1], .{ .diagnostic = &diag })),
+                else => try t.expectError(error.Haus, json.toJson(a, def, c[1], .{ .diagnostic = &diag })),
+            }
+            try t.expectEqual(Code.@"cannot-encode", diag.code);
+            try t.expectEqualStrings(c[2], diag.path());
+            const shown = try std.fmt.allocPrint(a, "{f}", .{&diag});
+            try t.expect(std.mem.indexOf(u8, shown, "hunter2") == null);
+        }
+    }
+    var diag: Diagnostic = .{};
+    try t.expectError(error.Haus, encodeText(a, s.get("Items").?, .{ .array = &.{plain} }, .{ .diagnostic = &diag }));
+    try t.expectEqualStrings("$[0]", diag.path());
+}
+
+test "a result with shared parts, or one that contains itself, is encoded within the limits" {
+    const t = std.testing;
+    var arena_state = std.heap.ArenaAllocator.init(t.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const s = try schema_mod.load(a, "type T = { k: Any }\ntype L = Stream Any", .{});
+    // Written out, 2^59 numbers.
+    var parts: [60]Decoded = undefined;
+    var pairs: [60][2]Decoded = undefined;
+    parts[0] = .{ .int = "1" };
+    for (1..60) |i| {
+        pairs[i] = .{ parts[i - 1], parts[i - 1] };
+        parts[i] = .{ .array = &pairs[i] };
+    }
+    var itself = [_]Decoded{ .{ .int = "1" }, undefined };
+    itself[1] = .{ .array = &itself };
+    var secret: Decoded = undefined;
+    secret = .{ .secret = .of(&secret) };
+    const limits: v.Limits = .{ .max_text_length = 10_000 };
+    var diag: Diagnostic = .{};
+    for ([_]struct { Decoded, Code }{
+        .{ parts[59], .@"text-too-long" },
+        .{ itself[1], .@"nesting-too-deep" },
+        .{ secret, .@"nesting-too-deep" },
+    }) |c| for ([_]bool{ false, true }) |reveal| {
+        if (c[0] == .secret and !reveal) continue; // refused before it is looked into
+        const options: EncodeOptions = .{ .diagnostic = &diag, .limits = limits, .reveal_secrets = reveal };
+        const whole_value: Decoded = .{ .record = &.{.{ .key = "k", .value = c[0] }} };
+        try t.expectError(error.Haus, encode(a, s.get("T").?, whole_value, options));
+        try t.expectEqual(c[1], diag.code);
+        try t.expectEqualStrings("$", diag.path());
+        try t.expectError(error.Haus, encodeText(a, s.get("L").?, .{ .array = &.{ .{ .int = "1" }, c[0] } }, options));
+        try t.expectEqual(c[1], diag.code);
+        try t.expectEqualStrings("$[1]", diag.path());
+    };
 }
 
 test "float spelling" {

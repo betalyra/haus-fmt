@@ -52,8 +52,10 @@ public final class JsonLinesReader<T> extends ValueReader<T> {
         end++;
       }
       boolean whole = end < valid || eof && !invalid;
-      // The carriage return of a line's end isn't counted; at the end of a piece, it may be one.
-      int counted = end > pos && buf[end - 1] == '\r' ? end - 1 : end;
+      // The carriage return of a line's end isn't counted; at the end of a piece, it may be one,
+      // but not before a byte that isn't UTF-8.
+      boolean cut = invalid && end == valid;
+      int counted = !cut && end > pos && buf[end - 1] == '\r' ? end - 1 : end;
       if (over(counted)) {
         throw tooLong("a line of more than " + lim.maxTextLength() + " characters");
       }
@@ -68,8 +70,9 @@ public final class JsonLinesReader<T> extends ValueReader<T> {
       fill();
     }
     boolean fed = end < valid;
-    if (!fed && start == len) {
-      return null;
+    int bom = index == 0 && Scan.isBom(buf, start, valid) ? Scan.BOM_BYTES.length : 0;
+    if (!fed && start + bom == len) {
+      return null; // a byte order mark alone is no line
     }
     int from = start;
     int to = end > from && buf[end - 1] == '\r' ? end - 1 : end;

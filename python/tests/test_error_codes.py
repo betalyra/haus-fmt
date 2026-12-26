@@ -276,10 +276,19 @@ def test_schema_file_errors_and_warnings_have_codes() -> None:
 
 
 def test_limits_that_cant_be_used_have_a_code() -> None:
-    with pytest.raises(haus.HausLimitsError) as info:
-        haus.Limits(max_depth=100_000)
-    assert info.value.code == "unsupported-depth"
-    assert "line" not in info.value.to_json()
+    for depth in (100_000, -1):
+        with pytest.raises(haus.HausLimitsError) as info:
+            haus.Limits(max_depth=depth)
+        assert info.value.code == "unsupported-depth"
+        assert "line" not in info.value.to_json()
+
+
+def test_a_depth_limit_of_0_is_for_values_without_nesting() -> None:
+    flat = haus.Limits(max_depth=0)
+    assert haus.parse("1", limits=flat) == haus.Number("1")
+    with pytest.raises(haus.HausSyntaxError) as info:
+        haus.parse("[]", limits=flat)
+    assert info.value.code == "nesting-too-deep"
 
 
 def test_codes_of_the_catalogue_examples() -> None:

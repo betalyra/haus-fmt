@@ -26,8 +26,10 @@ const number = @import("number.zig");
 /// apply the number limits and the depth limit of spec §7 in `limits`; the
 /// canonical form, hashing, equality and order don't (spec §12).
 ///
-/// The text limit here counts characters without what escapes add, so that
-/// a value that was parsed within a limit is always written with it.
+/// The length a writer allows is 8 times the text limit (spec §11,
+/// "Plain-data values"): a parsed value is written at most that much longer
+/// than its text (§7.2), so one parsed within a limit is always written with
+/// it. Only the pretty layout, whose own text has the limit, refuses one.
 pub const WriteOptions = struct {
     limits: Limits = .{},
     diagnostic: ?*Diagnostic = null,
@@ -73,18 +75,39 @@ pub const Checker = struct {
     /// The value's index in a stream written or in `hashAll`: the text
     /// limit's place is then `$[i]`, else `$` (errors.md).
     index: ?usize = null,
-    /// The characters written so far, escapes counted as what they stand
-    /// for, and numbers as the shorter hex literals they may come from.
+    /// The most characters the value may be written with.
+    max: u64,
+    /// Whether the characters are those of the canonical form; else what
+    /// escapes add isn't counted, for a layout whose block strings need none.
+    canonical: bool = true,
+    /// The characters written so far.
     length: u64 = 0,
+
+    /// The checker of a writer (spec §11, "Plain-data values").
+    pub fn init(options: WriteOptions, writer: bool, index: ?usize) Checker {
+        return .{ .options = options, .writer = writer, .index = index, .max = options.limits.max_text_length *| 8 };
+    }
+
+    /// The checker of the pretty layout, whose text is at least as long as
+    /// what is counted here, and has the text limit.
+    pub fn pretty(options: WriteOptions, index: ?usize) Checker {
+        return .{ .options = options, .writer = true, .index = index, .max = options.limits.max_text_length, .canonical = false };
+    }
+
+    /// The checker of a value that is built (spec §7.2, "Length"): a comma
+    /// and a line break may follow it.
+    fn built(options: WriteOptions, index: ?usize) Checker {
+        return .{ .options = options, .writer = true, .index = index, .max = options.limits.max_text_length -| 2 };
+    }
 
     pub fn add(c: *Checker, n: u64) Error!void {
         c.length += n;
-        if (c.length > c.options.limits.max_text_length) return c.tooLong();
+        if (c.length > c.max) return c.tooLong();
     }
 
     fn tooLong(c: *Checker) Error {
         if (c.options.diagnostic) |d| {
-            failValue(d, .@"text-too-long", "the value is written as more than {d} characters", .{c.options.limits.max_text_length}) catch {};
+            failValue(d, .@"text-too-long", "the value is written as more than {d} characters", .{c.max}) catch {};
             var buf: [32]u8 = undefined;
             d.setPath(if (c.index) |i| std.fmt.bufPrint(&buf, "$[{d}]", .{i}) catch "$" else "$");
         }
@@ -95,12 +118,17 @@ pub const Checker = struct {
     /// sits in).
     pub fn visit(c: *Checker, val: Value, depth: u32) Error!void {
         try c.add(switch (val) {
-            .number => |n| n.len - n.len / 6,
-            .string => |s| 2 + (v.utf8Characters(s) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a string that isn't UTF-8", .{})),
+            .number => |n| n.len,
+            .string => |s| blk: {
+                const characters = v.utf8Characters(s) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a string that isn't UTF-8", .{});
+                break :blk if (c.canonical) quotedLength(s) else 2 + characters;
+            },
             .bytes => |b| 3 + 2 * b.len,
             .array => |xs| 2 + (xs.len -| 1),
             .record => |fs| 2 + (fs.len -| 1),
-            .variant => |x| x.tag.len + if (x.args.len == 0) 0 else 1 + x.args.len,
+            .variant => |x| x.tag.len + if (x.args.len == 0) 0 else 1 + x.args.len +
+                // The commas of a record payload, which has no visit of its own.
+                if (x.args.len == 1 and x.args[0] == .record) x.args[0].record.len -| 1 else 0,
         });
         const diag = c.options.diagnostic;
         const limits = c.options.limits;
@@ -140,7 +168,7 @@ pub const Checker = struct {
     fn checkKeys(c: *Checker, fields: []const Field) Error!void {
         for (fields) |f| {
             const characters = v.utf8Characters(f.key) orelse return failValue(c.options.diagnostic, .@"cannot-encode", "a record key that isn't UTF-8", .{});
-            try c.add(1 + characters);
+            try c.add(1 + if (c.canonical) keyLength(f.key) else characters);
         }
     }
 
@@ -243,9 +271,20 @@ pub fn appendUnicodeEscape(gpa: Allocator, out: *std.ArrayList(u8), cp: u21) All
 
 /// The characters of `appendQuoted`'s result.
 pub fn quotedLength(s: []const u8) u64 {
+    const V = @Vector(16, u8);
     var n: u64 = 2;
     var i: usize = 0;
     while (i < s.len) {
+        // Sixteen characters written as they are.
+        while (i + 16 <= s.len) {
+            const x: V = s[i..][0..16].*;
+            const plain = (x -% @as(V, @splat(0x20))) < @as(V, @splat(0x7F - 0x20));
+            const escaped = (x == @as(V, @splat('"'))) | (x == @as(V, @splat('\\')));
+            if (!@reduce(.And, plain) or @reduce(.Or, escaped)) break;
+            i += 16;
+            n += 16;
+        }
+        if (i == s.len) break;
         const c = s[i];
         if (c >= 0x20 and c < 0x7F) {
             n += if (c == '"' or c == '\\') 2 else 1;
@@ -288,6 +327,8 @@ const Frame = struct {
     values: []const Value = &.{},
     fields: []const Field = &.{},
     record: bool,
+    /// Where the parts are, in the value.
+    at: usize,
     next: usize = 0,
     close: u8,
 };
@@ -295,7 +336,10 @@ const Frame = struct {
 /// Writes the canonical form with a stack of its own rather than the call
 /// stack: the canonical form has no depth limit (spec §12), so a value built
 /// in code can be nested deeper than a call stack holds. Each frame is one
-/// level of spec §7, so the stack's height is the depth a writer checks.
+/// level of spec §7, so the stack's height is the depth a writer checks. A
+/// value that contains itself has no end: it is found by comparing each frame
+/// with one below it, `mark`, which is moved up when the stack has doubled
+/// (Brent's algorithm), before the stack is large.
 fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker: *Checker, sink: ?*std.Io.Writer) SinkError!void {
     var stack: std.ArrayList(Frame) = .empty;
     defer {
@@ -303,9 +347,19 @@ fn writeCanonical(gpa: Allocator, out: *std.ArrayList(u8), root: Value, checker:
         stack.deinit(gpa);
     }
     try openValue(gpa, out, root, checker, &stack);
+    var mark: usize = 0;
+    var height: usize = 0;
     while (stack.items.len > 0) {
         try passOn(out, sink);
         const top = &stack.items[stack.items.len - 1];
+        if (stack.items.len > height) {
+            const below = &stack.items[mark];
+            const same = below.at == top.at and below.record == top.record and
+                below.values.len == top.values.len and below.fields.len == top.fields.len;
+            if (same and mark + 1 < stack.items.len and top.values.len + top.fields.len > 0) return checker.tooLong();
+            if (stack.items.len > 2 * mark + 1) mark = stack.items.len - 1;
+        } else mark = @min(mark, stack.items.len - 1);
+        height = stack.items.len;
         const len = if (top.record) top.fields.len else top.values.len;
         if (top.next == len) {
             try out.append(gpa, top.close);
@@ -338,7 +392,7 @@ fn openValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value, checker: *Chec
         },
         .array => |items| {
             try out.append(gpa, '[');
-            try stack.append(gpa, .{ .values = items, .record = false, .close = ']' });
+            try stack.append(gpa, .{ .values = items, .record = false, .at = @intFromPtr(items.ptr), .close = ']' });
         },
         .record => |fields| try openRecord(gpa, out, fields, checker, stack),
         .variant => |x| {
@@ -348,7 +402,7 @@ fn openValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value, checker: *Chec
                 try openRecord(gpa, out, x.args[0].record, checker, stack);
             } else if (x.args.len > 0) {
                 try out.append(gpa, '(');
-                try stack.append(gpa, .{ .values = x.args, .record = false, .close = ')' });
+                try stack.append(gpa, .{ .values = x.args, .record = false, .at = @intFromPtr(x.args.ptr), .close = ')' });
             }
         },
     }
@@ -357,29 +411,28 @@ fn openValue(gpa: Allocator, out: *std.ArrayList(u8), val: Value, checker: *Chec
 fn openRecord(gpa: Allocator, out: *std.ArrayList(u8), fields: []const Field, checker: *Checker, stack: *std.ArrayList(Frame)) Error!void {
     try stack.ensureUnusedCapacity(gpa, 1);
     const sorted = try sortedFields(gpa, fields, checker.options.diagnostic);
-    stack.appendAssumeCapacity(.{ .fields = sorted, .record = true, .close = '}' });
+    stack.appendAssumeCapacity(.{ .fields = sorted, .record = true, .at = @intFromPtr(fields.ptr), .close = '}' });
     try out.append(gpa, '{');
 }
 
 /// Appends the canonical form of a value (spec §12).
 pub fn appendCanonical(gpa: Allocator, out: *std.ArrayList(u8), val: Value, options: WriteOptions) Error!void {
-    var checker = Checker{ .options = options };
+    var checker = Checker.init(options, false, null);
     writeCanonical(gpa, out, val, &checker, null) catch |e| return unsunk(e);
 }
 
 /// Appends the canonical text of a value, checked as a writer checks it
 /// (every limit of spec §7): for writers that write the value in another
-/// form and check it this way first (self-describing JSON). `index` is the
-/// value's place in a stream, for the text limit's `$[i]`.
-pub fn appendChecked(gpa: Allocator, out: *std.ArrayList(u8), val: Value, options: WriteOptions, index: ?usize) Error!void {
-    var checker = Checker{ .options = options, .writer = true, .index = index };
+/// form and check it this way first (self-describing JSON).
+pub fn appendChecked(gpa: Allocator, out: *std.ArrayList(u8), val: Value, options: WriteOptions) Error!void {
+    var checker = Checker.init(options, true, null);
     writeCanonical(gpa, out, val, &checker, null) catch |e| return unsunk(e);
 }
 
-/// Checks a value as `appendChecked` does (every limit of spec §7, what a
-/// value built in code can get wrong), without writing it. The walk finds
-/// the same mistakes; when there is one, `appendChecked` runs to report it
-/// as it does (it checks a record's fields in key order).
+/// Checks a value that an encoder builds: every limit of spec §7, its length
+/// among them (§7.2), and what a value built in code can get wrong. When the
+/// walk finds a mistake, the value is written to report it (which checks a
+/// record's fields in key order).
 pub fn checkWritable(gpa: Allocator, val: Value, options: WriteOptions) Error!void {
     return checkWritableAt(gpa, val, options, null);
 }
@@ -388,7 +441,7 @@ pub fn checkWritable(gpa: Allocator, val: Value, options: WriteOptions) Error!vo
 pub fn checkWritableAt(gpa: Allocator, val: Value, options: WriteOptions, index: ?usize) Error!void {
     // The walk recurses once per level: only within the depth this binding supports.
     if (options.limits.max_depth <= Limits.supported_depth) {
-        var checker = Checker{ .options = .{ .limits = options.limits }, .writer = true };
+        var checker = Checker.built(.{ .limits = options.limits }, index);
         if (checkTree(gpa, &checker, val, 0)) |_| return else |e| switch (e) {
             error.OutOfMemory => return e,
             error.Haus => {},
@@ -396,7 +449,8 @@ pub fn checkWritableAt(gpa: Allocator, val: Value, options: WriteOptions, index:
     }
     var sink: std.ArrayList(u8) = .empty;
     defer sink.deinit(gpa);
-    try appendChecked(gpa, &sink, val, options, index);
+    var checker = Checker.built(options, index);
+    writeCanonical(gpa, &sink, val, &checker, null) catch |e| return unsunk(e);
 }
 
 fn checkTree(gpa: Allocator, checker: *Checker, val: Value, depth: u32) Error!void {
@@ -429,7 +483,7 @@ pub fn canonical(gpa: Allocator, val: Value, options: WriteOptions) Error![]u8 {
 pub fn canonicalTo(gpa: Allocator, sink: *std.Io.Writer, val: Value, options: WriteOptions) SinkError!void {
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    var checker = Checker{ .options = options };
+    var checker = Checker.init(options, false, null);
     try writeCanonical(gpa, &out, val, &checker, sink);
     try sink.writeAll(out.items);
 }
@@ -473,7 +527,7 @@ fn hashValues(gpa: Allocator, values: []const Value, options: WriteOptions, inde
     for (values, 0..) |val, i| {
         out.clearRetainingCapacity();
         if (i > 0) try out.append(gpa, ',');
-        var checker = Checker{ .options = options, .index = if (indexed) i else null };
+        var checker = Checker.init(options, false, if (indexed) i else null);
         writeCanonical(gpa, &out, val, &checker, &h.writer) catch |e| return unsunk(e);
         h.sha.update(out.items);
     }
@@ -555,6 +609,87 @@ test "the canonical form has only the text limit" {
     const long = try canonical(gpa, .{ .number = "1e99999" }, .{});
     defer gpa.free(long);
     try std.testing.expectEqualStrings("1e99999", long);
+}
+
+fn repeated(comptime s: []const u8, comptime n: usize) []const u8 {
+    comptime var out: []const u8 = "";
+    inline for (0..n) |_| out = out ++ s;
+    return out;
+}
+
+test "a value parsed within a text limit is written with it, up to 8 times as long" {
+    @setEvalBranchQuota(10_000);
+    const gpa = std.testing.allocator;
+    const root = @import("root.zig");
+    const write = @import("write.zig");
+    var d: Diagnostic = .{};
+    for ([_][]const u8{
+        comptime "0x" ++ repeated("F", 829), // 999 decimal digits
+        comptime "[" ++ repeated("0xFFFFFFFFFFFFFFFF,", 40) ++ "]",
+        comptime "\"" ++ repeated("\u{2028}", 300) ++ "\"", // each written as \u{2028}
+        comptime "{ \"\u{2028}\": \"\"\"\n\"\"" ++ repeated("\t", 99) ++ "\n\"\"\" }",
+        "T { a: 1, b: 2, c: 3 }",
+    }) |text| {
+        const limits: Limits = .{ .max_text_length = v.countCodePoints(text) };
+        const options: WriteOptions = .{ .limits = limits, .diagnostic = &d };
+        const parsed = try root.parseAll(gpa, text, .{ .limits = limits, .diagnostic = &d });
+        defer parsed.deinit();
+        const val = parsed.value[0];
+        const c = try canonical(gpa, val, options);
+        defer gpa.free(c);
+        _ = try hash(gpa, val, options);
+        try std.testing.expect(try equals(gpa, val, val, options));
+        gpa.free(try write.stringify(gpa, val, .{ .layout = .minimised, .write = options }));
+        gpa.free(try write.stringify(gpa, val, .{ .layout = .compact, .write = options }));
+        gpa.free(try @import("json.zig").toHausJson(gpa, val, options));
+        // Counted as it is written: at 8 times the limit, and one over.
+        const eighth = std.math.divCeil(u64, v.countCodePoints(c), 8) catch unreachable;
+        gpa.free(try canonical(gpa, val, .{ .limits = .{ .max_text_length = eighth } }));
+        try std.testing.expectError(error.Haus, canonical(gpa, val, .{ .limits = .{ .max_text_length = eighth - 1 }, .diagnostic = &d }));
+        try std.testing.expectEqual(Code.@"text-too-long", d.code);
+    }
+}
+
+test "a depth limit of 0 is for values without nesting" {
+    const gpa = std.testing.allocator;
+    const root = @import("root.zig");
+    var d: Diagnostic = .{};
+    const flat: Limits = .{ .max_depth = 0 };
+    const one = try root.parseAll(gpa, "1", .{ .limits = flat });
+    one.deinit();
+    try std.testing.expectError(error.Haus, root.parseAll(gpa, "[]", .{ .limits = flat, .diagnostic = &d }));
+    try std.testing.expectEqual(Code.@"nesting-too-deep", d.code);
+}
+
+test "a value that contains itself is text-too-long" {
+    const gpa = std.testing.allocator;
+    const write = @import("write.zig");
+    var items = [_]Value{ .{ .number = "1" }, .{ .array = &.{} }, undefined };
+    items[2] = .{ .array = &items };
+    // Through three containers, after some that don't belong to the cycle.
+    var fields = [_]Field{.{ .key = "a", .value = undefined }};
+    const args = [_]Value{.{ .array = &.{.{ .record = &fields }} }};
+    fields[0].value = .{ .variant = .{ .tag = "T", .args = &args } };
+    const outside = Value{ .array = &.{ .{ .array = &.{.{ .number = "1" }} }, .{ .variant = .{ .tag = "U", .args = &.{.{ .record = &fields }} } } } };
+    var d: Diagnostic = .{};
+    const options: WriteOptions = .{ .diagnostic = &d };
+    for ([_]Value{ items[2], outside }) |val| {
+        try std.testing.expectError(error.Haus, canonical(gpa, val, options));
+        try std.testing.expectEqual(Code.@"text-too-long", d.code);
+        try std.testing.expectError(error.Haus, hash(gpa, val, options));
+        try std.testing.expectEqual(Code.@"text-too-long", d.code);
+        // Writers have a depth limit too, which it is over sooner.
+        for ([_]write.Layout{ .pretty, .compact, .minimised }) |layout| {
+            try std.testing.expectError(error.Haus, write.stringify(gpa, val, .{ .layout = layout, .write = options }));
+            try std.testing.expectEqual(Code.@"nesting-too-deep", d.code);
+        }
+    }
+    // The same parts side by side, and one slice inside another, are no cycle.
+    const pair = [_]Value{ .{ .array = items[0..2] }, .{ .array = items[0..2] } };
+    const two = Value{ .array = &.{ .{ .array = &pair }, .{ .array = pair[0..1] } } };
+    const c = try canonical(gpa, two, options);
+    defer gpa.free(c);
+    try std.testing.expectEqualStrings("[[[1,[]],[1,[]]],[[1,[]]]]", c);
 }
 
 test "the canonical form of a value deeper than a call stack" {

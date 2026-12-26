@@ -38,7 +38,7 @@ export type FormatStyle = "pretty" | "compact" | "minimised"
 export interface FormatOptions {
   /** The layout (spec §11): `"pretty"` (default), `"compact"` or `"minimised"`. */
   readonly style?: FormatStyle
-  /** Spaces per indentation level (default 2). */
+  /** Spaces per indentation level (default 2, at most 16). */
   readonly indent?: number
   /**
    * Line width for scalar arrays like `["a", "b"]` and positional payloads like
@@ -138,9 +138,14 @@ const lineFormatter = (options: FormatOptions, values: readonly Value[], at: (i:
   return options.style === "minimised" ? (minimisedFormatter ??= new Formatter({ style: "minimised" })) : (compactFormatter ??= new Formatter({ style: "compact" }))
 }
 
-/** Why an indent or width is not one (spec §11): a whole number of at least 0, taken literally (0 means 0). */
+/** The largest indent (spec §11). */
+const MAX_INDENT = 16
+
+/** Why an indent or width is not one (spec §11): a whole number of at least 0, taken literally (0 means 0), and an indent at most 16. */
 export const wholeOptionIssue = (name: "indent" | "width", n: unknown): string | undefined =>
-  typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? undefined : `${name} must be a whole number of at least 0, not ${String(n)}`
+  !(typeof n === "number" && Number.isSafeInteger(n) && n >= 0) ? `${name} must be a whole number of at least 0, not ${String(n)}`
+  : name === "indent" && n > MAX_INDENT ? `indent must be at most ${MAX_INDENT}, not ${n}`
+  : undefined
 
 /** An indent or width as given; anything else is a misuse of the API (options are checked when made): a `RangeError`. */
 const wholeOption = (name: "indent" | "width", n: number): number => {

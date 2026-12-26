@@ -717,7 +717,7 @@ final class Binder {
 
       @Override
       Value write(Object x, Path path) {
-        return Value.Number.parse(cast(x, BigDecimal.class, path).toString());
+        return Value.Number.parse(cast(x, BigDecimal.class, path).toString(), Limits.DEFAULT);
       }
     };
 

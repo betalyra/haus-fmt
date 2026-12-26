@@ -290,6 +290,10 @@ let () =
 
   (* limits and options *)
   ok "unsupported depth" (code (fun () -> Limits.make ~max_depth:(Limits.max_supported_depth + 1) ()) = "unsupported-depth");
+  ok "negative depth" (code (fun () -> Limits.make ~max_depth:(-1) ()) = "unsupported-depth");
+  let flat = Limits.make ~max_depth:0 () in
+  ok "depth 0" (List.length (Parser.parse_all ~limits:flat "1") = 1);
+  ok "depth 0, nested" (code (fun () -> Parser.parse_all ~limits:flat "[]") = "nesting-too-deep");
   ok "hex limit 829" (Limits.hex_digits Limits.default = 829);
   ok "negative indent rejected" (match Layout.options ~indent:(-1) () with _ -> false | exception Invalid_argument _ -> true);
   let lim = Limits.make ~max_depth:Limits.max_supported_depth () in

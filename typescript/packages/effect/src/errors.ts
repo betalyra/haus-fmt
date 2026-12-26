@@ -12,7 +12,7 @@ import {
   type HausError as CoreHausError, type Path, type Value,
 } from "@haus-fmt/haus/internal"
 import { Data, Option, Schema, SchemaAST } from "effect"
-import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, secretMessage } from "./convert.js"
+import { ConversionError, holdsSecret, isRedacted, NOT_SHOWN, SECRET_REFUSED, secretMessage } from "./convert.js"
 
 /** The error codes of spec §17. */
 const Code = Schema.Literals(Object.keys(ERROR_CODES) as ReadonlyArray<ErrorCode>)
@@ -602,11 +602,12 @@ const EXPECTED = /^Expected [^\n]*?(?=, got )/
 /**
  * An Effect schema error as a HausSchemaError, with the code the core gives
  * the same value (spec §17): decoding `input`, or encoding (`cannot-encode`).
- * Anything inside a Secret is `invalid-secret`, at the secret's place.
+ * Anything inside a Secret is `invalid-secret`, at the secret's place; when
+ * `refusing`, an encoder without `revealSecrets`, `cannot-encode`.
  */
-export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode"): HausSchemaError | HausCodecRejected =>
+export const issueError = (e: { readonly message: string; readonly issue: unknown }, source: Source, mode: "decode" | "encode", refusing = false): HausSchemaError | HausCodecRejected =>
   Option.match(secretIssue(e.issue), {
-    onSome: ({ path, message }) => located(message, "invalid-secret", path, source),
+    onSome: ({ path, message }) => (refusing ? located(SECRET_REFUSED, "cannot-encode", path, source) : located(message, "invalid-secret", path, source)),
     onNone: () => {
       const rejected = mode === "decode" ? codecRejection(e.issue) : undefined
       if (rejected !== undefined) {

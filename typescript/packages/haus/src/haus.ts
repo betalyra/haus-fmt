@@ -111,7 +111,7 @@ export interface WriteOptions {
   readonly _tag: "WriteOptions"
   /** `"pretty"` (default), `"compact"` or `"minimised"`. */
   readonly style: FormatStyle
-  /** Spaces per indentation level, pretty (default 2). */
+  /** Spaces per indentation level, pretty (default 2, at most 16). */
   readonly indent: number
   /** The width up to which positional payloads stay inline, pretty (default 80). */
   readonly width: number

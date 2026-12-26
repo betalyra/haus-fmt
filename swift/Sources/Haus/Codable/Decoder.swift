@@ -661,3 +661,6 @@ func argumentIndex(_ name: String, _ count: Int) -> Int? {
 
 /// The message for a Swift type other than ``Secret`` at a `Secret a`.
 let secretNeeded = "a Secret a needs the Swift type Secret (spec §15)"
+
+/// The message of an encoder that isn't told to reveal secrets, at one.
+let secretRefused = "a Secret is written only with revealSecrets (spec §15)"

@@ -763,6 +763,72 @@ static void test_misplaced_secret(void) {
     haus_schema_free(schema);
 }
 
+/* `v`, of the type `t`, is refused at the secret at `path`, and nothing of
+ * the error shows it. */
+static void refused(const haus_type *t, const haus_value *v, const char *path) {
+    haus_error err;
+    haus_doc *enc = NULL;
+    const haus_value *e = NULL;
+    char *out = NULL, *json = NULL;
+    size_t len = 0;
+    for (int how = 0; how < 2; how++) {
+        int status = how == 0 ? haus_encode(t, v, 0, &enc, &e, &err) : haus_type_to_json(t, v, 0, &out, &len, &err);
+        CHECK(status == HAUS_ERROR && code_is(&err, "cannot-encode") && strcmp(err.path, path) == 0);
+        CHECK(strstr(err.message, "hunter2") == NULL);
+        CHECK(haus_error_json(&err, &json, &len) == HAUS_OK && strstr(json, "hunter2") == NULL);
+        haus_free(json, len);
+    }
+}
+
+/* A plain value where the type has a Secret is refused as a HAUS_SECRET is. */
+static void test_plain_secret(void) {
+    static const char *const cases[][3] = {
+        {"Field", "{ n: 1, k: \"hunter2\" }", "$.k"},
+        {"List", "[\"hunter2\"]", "$[0]"},
+        {"Keys", "{ a: \"hunter2\" }", "$.a"},
+        {"Perhaps", "Some(\"hunter2\")", "$[0]"},
+        {"Args", "Pair(1, \"hunter2\")", "$[1]"},
+        {"Args", "Login { k: \"hunter2\" }", "$.k"},
+        {"Tree", "{ kids: [{ kids: [] }, { k: \"hunter2\", kids: [] }] }", "$.kids[1].k"},
+        {"Twice", "\"hunter2\"", "$"},
+        {"Inner", "{ i: { hunter2: \"hunter2\" } }", "$.i"},
+        /* Not what the type takes: still only refused. */
+        {"Wrong", "{ k: \"hunter2\" }", "$.k"},
+    };
+    haus_error err;
+    haus_schema *schema = NULL;
+    haus_doc *doc = NULL, *hidden = NULL, *built = NULL;
+    const haus_value *v = NULL, *secret = NULL;
+    CHECK(haus_schema_load(S("type Field = { n: Int, k: Secret String }\n"
+                             "type List = Array (Secret String)\n"
+                             "type Keys = Map (Secret String)\n"
+                             "type Perhaps = Maybe (Secret String)\n"
+                             "type Args = < Pair Int (Secret String) | Login { k: Secret String } >\n"
+                             "type Tree = { k?: Secret String, kids: Array Tree }\n"
+                             "type Name = Secret String\n"
+                             "type Twice = Secret Name\n"
+                             "type Inner = { i: Secret (Map (Secret String)) }\n"
+                             "type Wrong = { k: Secret Int }"),
+                           &schema, &err) == HAUS_OK);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        CHECK(haus_parse(cases[i][1], strlen(cases[i][1]), &doc, &v, &err) == HAUS_OK);
+        refused(haus_schema_type(schema, cases[i][0]), v, cases[i][2]);
+        haus_doc_free(doc);
+    }
+    /* A HAUS_SECRET in a plain value where the type has a Secret: its keys
+     * are part of that. */
+    CHECK(haus_decode_text(haus_schema_type(schema, "Name"), S("\"hunter2\""), &hidden, &secret, &err) == HAUS_OK);
+    built = haus_doc_new();
+    haus_field key = {S("hunter2"), secret};
+    CHECK(haus_new_record(built, &key, 1, &v, &err) == HAUS_OK);
+    haus_field inner = {S("i"), v};
+    CHECK(haus_new_record(built, &inner, 1, &v, &err) == HAUS_OK);
+    refused(haus_schema_type(schema, "Inner"), v, "$.i");
+    haus_doc_free(built);
+    haus_doc_free(hidden);
+    haus_schema_free(schema);
+}
+
 /* A path longer than haus_error holds, from an encoder too. */
 static void test_long_path(void) {
     haus_error err;
@@ -961,6 +1027,7 @@ int main(int argc, char **argv) {
     test_text_limit();
     test_sinks();
     test_misplaced_secret();
+    test_plain_secret();
     test_long_path();
     test_warnings_left_out();
     test_build(argv[1], argv[2], argv[3]);

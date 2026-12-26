@@ -345,10 +345,11 @@ public sealed interface Value
       this.literal = literal;
     }
 
-    static Number parse(String literal) {
+    /** The number of a literal in any spelling; {@code lim} is for the caller to check on it. */
+    static Number parse(String literal, Limits lim) {
       byte[] bytes = Source.utf8(literal);
       try {
-        Numbers.Scanned n = Numbers.scan(bytes, 0, bytes.length, null);
+        Numbers.Scanned n = Numbers.built(bytes, lim);
         if (n.end() != bytes.length) {
           throw new SyntaxError(
               n.end(), ErrorCode.INVALID_NUMBER, "not a number literal: " + Quoting.forMessage(literal));

@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import inspect
+import io
 import json
 import logging
 import pickle
@@ -306,6 +307,67 @@ def test_a_secret_is_written_only_with_reveal_secrets() -> None:
         assert e.value.code == "cannot-encode" and e.value.path[-1] == "key" and "sk-1" not in str(e.value)
     assert t.canonical(config, reveal_secrets=True) == '{key:"sk-1",name:"a",pins:{a:1}}'
     assert t.to_json(config, reveal_secrets=True) == '{"name":"a","key":"sk-1","pins":{"a":"1"}}'
+
+
+PLAIN_SECRETS = compile_schema("""
+    type Field = { n: Int, k: Secret String }
+    type List = Array (Secret String)
+    type Keys = Map (Secret String)
+    type Perhaps = Maybe (Secret String)
+    type Args = < Pair Int (Secret String) | Login { k: Secret String } >
+    type Box a = { value: a }
+    type Generic = Box (Secret String)
+    type Tree = { k?: Secret String, kids: Array Tree }
+    type Name = Secret String
+    type Named = { k: Name }
+    type Twice = Secret Name
+    type Open = { inner: Secret { hunter2: Secret String } }
+""")
+
+
+LEAF: dict[str, list[object]] = {"kids": []}
+PLAIN_CASES: tuple[tuple[str, object, str], ...] = (
+    ("Field", {"n": 1, "k": "hunter2"}, "$.k"),
+    ("List", ["hunter2"], "$[0]"),
+    ("List", ["hunter2", Secret("hunter2")], "$[0]"),
+    ("Keys", {"a": "hunter2"}, "$.a"),
+    ("Perhaps", Some("hunter2"), "$[0]"),
+    ("Args", Tagged("Pair", (1, "hunter2")), "$[1]"),
+    ("Args", Tagged("Login", {"k": "hunter2"}), "$.k"),
+    ("Generic", {"value": "hunter2"}, "$.value"),
+    ("Tree", {"kids": [LEAF, {"k": "hunter2", **LEAF}]}, "$.kids[1].k"),
+    ("Named", {"k": "hunter2"}, "$.k"),
+    ("Twice", "hunter2", "$"),
+    ("Twice", Secret("hunter2"), "$"),
+    ("Open", {"inner": {"hunter2": "hunter2"}}, "$.inner"),
+    ("Open", {"inner": {"hunter2": Secret("hunter2")}}, "$.inner"),
+    ("Open", {"inner": Secret({"hunter2": "hunter2"})}, "$.inner"),
+    # Hidden where the type has no `Secret`.
+    ("Field", {"n": Secret("hunter2"), "k": Secret("hunter2")}, "$.n"),
+)
+
+
+@pytest.mark.parametrize(("name", "value", "path"), PLAIN_CASES)
+def test_a_plain_value_at_a_secret_is_refused(name: str, value: object, path: str) -> None:
+    """Spec §15: what stands where the type has a `Secret` is one, wrapped or not. No writer writes it, and the error,
+    at the outermost `Secret`, shows no part of it."""
+    t = PLAIN_SECRETS[name]
+    written = io.StringIO()
+    writes: tuple[tuple[Callable[[], object], str], ...] = (
+        (lambda: t.encode(value), path),
+        (lambda: t.canonical(value), path),
+        (lambda: t.to_json(value), path),
+        (lambda: t.write_json(value, written), path),
+        (lambda: list(t.encode_all([value])), "$[0]" + path[1:]),
+        (lambda: list(t.to_json_lines([value])), "$[0]" + path[1:]),
+        (lambda: PLAIN_SECRETS.encode(name, value), path),
+    )
+    for write, at in writes:
+        with pytest.raises(HausEncodeError) as e:
+            write()
+        assert (e.value.code, format_path(e.value.path)) == ("cannot-encode", at)
+        assert "hunter2" not in "".join(traceback.format_exception(e.value, limit=0)) + repr(e.value) + e.value.hint
+    assert written.getvalue() == ""
 
 
 def test_a_copied_secret_is_a_secret() -> None:

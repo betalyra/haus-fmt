@@ -200,7 +200,7 @@ struct SchemaWalker {
     mutating func secret(_ v: HausValue, _ item: SchemaNode) throws(HausError) -> HausValue? {
         if encoding && !revealSecrets {
             // Nothing of what was given: it may be the secret itself.
-            throw fail(.cannotEncode, "a Secret is written only with revealSecrets (spec §15)")
+            throw fail(.cannotEncode, secretRefused)
         }
         // Secrets directly around one another, at most ``maxSecrets``, take no stack.
         var inner = item

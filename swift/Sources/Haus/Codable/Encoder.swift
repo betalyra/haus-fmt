@@ -56,9 +56,12 @@ func some<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ element: SchemaNode) throw
     .unchecked("Some", [try encodeValue(x, SchemaEncoder(element, e.state, at: e, .index(0), nil))])
 }
 
-/// `x` at a `Secret a`: it must be a ``Secret``, whose errors don't show the value.
+/// `x` at a `Secret a`: refused, whatever it is, unless secrets are revealed
+/// (spec §15, "Encoding a secret"); then it must be a ``Secret``, whose
+/// errors don't show the value.
 @inline(never)
 func encodeSecret<T: Encodable>(_ x: T, _ e: SchemaEncoder, _ item: SchemaNode) throws -> HausValue {
+    guard e.state.revealSecrets else { throw e.fail(.cannotEncode, secretRefused) }
     guard x is any SecretCoding else { throw e.fail(.typeMismatch, secretNeeded) }
     let inside = SchemaEncoder(item, e.state, at: e, nil, nil)
     inside.secret = true
@@ -81,17 +84,32 @@ enum Scalar {
 
 extension Place {
     /// The value of a scalar at the type `n`, at this place or `step` below
-    /// it: a `Secret` needs a ``Secret`` (`type-mismatch`), and a string for
-    /// a variant must be a tag (`invalid-tag`).
-    func scalarValue(_ s: Scalar, _ n: SchemaNode?, at step: PathStep? = nil) throws(HausError) -> HausValue {
+    /// it: a `Secret` needs a ``Secret`` (`type-mismatch`), or is refused where
+    /// secrets aren't revealed, and a string for a variant must be a tag
+    /// (`invalid-tag`).
+    func scalarValue(
+        _ s: Scalar, _ n: SchemaNode?, _ state: CodingState, at step: PathStep? = nil
+    ) throws(HausError) -> HausValue {
         let v: HausValue?
         do {
             v = try scalarOf(s, n)
         } catch {
             throw fail(error.code, error.message, at: step)
         }
-        guard let v else { throw fail(.typeMismatch, secretNeeded, at: step) }
+        guard let v else { throw plainSecret(n, state, at: step) }
         return v
+    }
+
+    /// The error of a scalar at a `Secret`, in the `Maybe`s of the type `n`.
+    private func plainSecret(_ n: SchemaNode?, _ state: CodingState, at step: PathStep?) -> HausError {
+        var secret = step.map { Place(self, $0, nil) } ?? self
+        var kind = n?.resolved.kind
+        while case .maybe(let element)? = kind {
+            secret = Place(secret, .index(0), nil)
+            kind = element.resolved.kind
+        }
+        return state.revealSecrets
+            ? secret.fail(.typeMismatch, secretNeeded) : secret.fail(.cannotEncode, secretRefused)
     }
 }
 
@@ -175,7 +193,7 @@ final class SchemaEncoder: Place, Encoder, SingleValueEncodingContainer {
     }
 
     func scalar(_ s: Scalar) throws {
-        stored = .value(try place.scalarValue(s, node))
+        stored = .value(try place.scalarValue(s, node, state))
     }
 
     func encode(_ value: Bool) throws { try scalar(.bool(value)) }
@@ -396,7 +414,7 @@ struct SchemaKeyedEncoding<Key: CodingKey>: KeyedEncodingContainerProtocol {
 
     mutating func scalar(_ s: Scalar, _ key: Key) throws {
         let (node, step) = box.types.entry(key.stringValue)
-        box.set(key.stringValue, .value(try encoder.place.scalarValue(s, node, at: step)))
+        box.set(key.stringValue, .value(try encoder.place.scalarValue(s, node, encoder.state, at: step)))
     }
 
     /// `nil` for a field: `None` for a `Maybe`, and otherwise no field.
@@ -551,7 +569,7 @@ struct SchemaUnkeyedEncoding: UnkeyedEncodingContainer {
 
     mutating func append(_ s: Scalar) throws {
         guard !box.isBytes else { throw encoder.place.fail(.typeMismatch, "only UInt8 values make a byte string") }
-        box.items.append(.value(try encoder.place.scalarValue(s, box.element, at: .index(box.count))))
+        box.items.append(.value(try encoder.place.scalarValue(s, box.element, encoder.state, at: .index(box.count))))
     }
 
     mutating func encodeNil() throws {

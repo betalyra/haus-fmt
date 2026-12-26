@@ -3,6 +3,7 @@ package haus
 import (
 	"bytes"
 	"errors"
+	"io"
 	"math"
 	"strings"
 	"testing"
@@ -153,5 +154,51 @@ func TestFloatSpelling(t *testing.T) {
 	}
 	if f, ok := (Number{lit: "1e400"}).Float64(); ok {
 		t.Errorf("1e400: %v", f)
+	}
+}
+
+// TestJSONLinesTextLimit: each line has the text limit, without its line end
+// and the byte order mark at the start of the stream (spec §16, "Streams"),
+// however the input is cut.
+func TestJSONLinesTextLimit(t *testing.T) {
+	for _, c := range []struct {
+		text      string
+		n         int // values before the error
+		code      ErrorCode
+		line, col int
+	}{
+		{"123\n456\r\n789\r", 3, "", 0, 0},
+		{"\uFEFF123\n4\n", 2, "", 0, 0},
+		{"\uFEFF", 0, "", 0, 0},
+		{"1\n1234\n?", 1, CodeTextTooLong, 2, 1},
+		{"1\n123 \r\n", 1, CodeTextTooLong, 2, 1},
+		{"\uFEFF1234\n", 0, CodeTextTooLong, 1, 2},
+		{"1\n123\xff\n", 1, CodeInvalidUTF8, 2, 4},
+		{"1\n1234\xff\n", 1, CodeTextTooLong, 2, 1},
+		// Before a byte that isn't UTF-8, a carriage return is no line end.
+		{"1\n12\r\xff\n", 1, CodeInvalidUTF8, 2, 4},
+		{"1\n123\r\xff\n", 1, CodeTextTooLong, 2, 1},
+		{"\uFEFF123\xff\n", 0, CodeInvalidUTF8, 1, 5},
+		{"\uFEFF1234\xff\n", 0, CodeTextTooLong, 1, 2},
+	} {
+		for how, r := range map[string]io.Reader{"whole": strings.NewReader(c.text), "by byte": iotest.OneByteReader(strings.NewReader(c.text))} {
+			n := 0
+			var e *Error
+			for _, err := range ReadImportJSONLines(r, JSONLinesOptions{Limits: Limits{MaxTextLength: 3}}) {
+				if err != nil {
+					if !errors.As(err, &e) {
+						t.Fatalf("%q (%s): %v", c.text, how, err)
+					}
+					break
+				}
+				n++
+			}
+			if e == nil {
+				e = &Error{}
+			}
+			if n != c.n || e.Code != c.code || e.Line != c.line || e.Column != c.col {
+				t.Errorf("%q (%s): got %d values, then %q at %d:%d, want %d, then %q at %d:%d", c.text, how, n, e.Code, e.Line, e.Column, c.n, c.code, c.line, c.col)
+			}
+		}
 	}
 }

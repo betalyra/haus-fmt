@@ -121,11 +121,11 @@ type T = closed < T String | U String >
   bad T("")
 === cases
 T 61 "a"
-U 
+=T 5528222229 U("")
 === expected
 00009 load ok
 00009 0 ok
-00009 1 no 6e6f7420612074797065206f662074686573652072756c6573
+00009 1 ok
 
 === rules a set of 1 counts 1: 96 operations
 type T = closed < T String >

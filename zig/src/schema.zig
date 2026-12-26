@@ -152,6 +152,34 @@ pub const Type = struct {
     pub fn structure(t: *const Type) *const Type {
         return if (t.kind == .named) t.kind.named.end.body else t;
     }
+
+    /// Whether it is a `Secret`, through names.
+    pub fn isSecret(t: *const Type) bool {
+        const s = t.structure();
+        return s.kind == .builtin and s.kind.builtin.type == .Secret;
+    }
+
+    /// Which part of a value: an array's item, the entry `key` of a record
+    /// or map, or the `index`-th argument of the variant `tag`.
+    pub const Part = union(enum) {
+        item,
+        key: []const u8,
+        argument: struct { tag: []const u8, index: usize },
+    };
+
+    /// The type of a part of a value of this type; null where it has none.
+    pub fn ofPart(t: *const Type, part: Part) ?*const Type {
+        switch (t.structure().kind) {
+            .builtin => |b| if (b.type == .Array and part == .item or b.type == .Map and part == .key) return b.arg,
+            .record => |r| if (part == .key) if (r.shape.find(part.key, 0)) |i| return r.types[i],
+            .variant => |x| if (part == .argument) if (x.shape.find(part.argument.tag)) |i| {
+                const args = x.payloads[i].args;
+                if (part.argument.index < args.len) return args[part.argument.index];
+            },
+            else => {},
+        }
+        return null;
+    }
 };
 
 /// The prelude's types without parameters, by `Builtin`.

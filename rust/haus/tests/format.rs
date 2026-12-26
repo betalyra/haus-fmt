@@ -354,6 +354,12 @@ fn format_options() {
                 limits: Limits { max_text_length: max.unwrap_or(defaults.limits.max_text_length), ..defaults.limits },
                 ..defaults
             };
+            // Options that `check` refuses are a misuse of `format`, which panics.
+            if options.check().is_err() {
+                let refused = std::panic::catch_unwind(|| haus::format(input, &options)).is_err();
+                let ok = expected.is_none() && refused;
+                return (!ok).then(|| format!("{input:?} {options:?}: refused: {refused}, expected {expected:?}"));
+            }
             match (haus::format(input, &options), expected) {
                 (Ok(out), Some(Some(text))) if out == **text => None,
                 (Err(e), Some(None)) if e.code() == Some(haus::ErrorCode::TextTooLong) => None,

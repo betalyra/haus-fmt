@@ -25,7 +25,7 @@
  */
 import { quoteText } from "./chars.js"
 import { decodeErrorAt, HausConfigError, HausPackageError, isHausError, isValueDecodeError, type ErrorCode, type HausError } from "./errors.js"
-import type { FormatOptions } from "./format.js"
+import { wholeOptionIssue, type FormatOptions } from "./format.js"
 import { OFFICIAL } from "./official.js"
 import { checkSchemaText, Package, rulesFieldProblem, sameTexts, shownPackage, utf8Length } from "./package.js"
 import { withDefaults } from "./parser.js"
@@ -662,7 +662,10 @@ const stringify: {
 } = dual3((schema: Schema<unknown, unknown>, type: Type | StreamType, value: unknown, options?: WriteSchemaOptions) =>
   run(() => {
     const o = options ?? {}
-    for (const k of ["indent", "width"] as const) if (o[k] !== undefined && !(Number.isSafeInteger(o[k]) && o[k]! >= 0)) throw new HausConfigError(`${k} must be a whole number of at least 0, not ${String(o[k])}`)
+    for (const k of ["indent", "width"] as const) {
+      const issue = o[k] === undefined ? undefined : wholeOptionIssue(k, o[k])
+      if (issue !== undefined) throw new HausConfigError(issue)
+    }
     const s = engineSchema(schema, type)
     if (type._tag === "StreamType") return h.formatAll(s, value as Iterable<unknown>, { ...o, stream: true })
     return h.stringify(s, value, o)

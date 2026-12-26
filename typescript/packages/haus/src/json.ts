@@ -10,7 +10,7 @@
  * and in `h.toJson` / `h.fromJson` for schemas.
  */
 import { codePoints, hex4, isBidiControl, quoteText, TAG } from "./chars.js"
-import { decodeErrorAt, decodeTooDeep, encodeTooDeep, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
+import { decodeErrorAt, decodeTooDeep, encodeTooDeep, errorCode, guardStack, HausDecodeError, HausEncodeError, HausSyntaxError, locate, START, type ErrorCode, type ErrorDetails, type Origin, type Path, type Problem, type ValueDecodeError } from "./errors.js"
 import { toHex } from "./format.js"
 import { isNormalizedNumber, numberLimitIssue } from "./number.js"
 import { defineOwn } from "./own.js"
@@ -779,6 +779,8 @@ export async function* readLines<T>(
     origin = { offset: origin.offset + whole.length + 1, line: origin.line + 1, column: 1 }
     return value
   }
+  /** Whether the open line starts the stream with a byte order mark, which isn't counted. */
+  const marked = () => origin.offset === 0 && pending[0]?.charCodeAt(0) === 0xfeff
   const push = function* (chunk: string): Generator<T> {
     let start = 0
     for (let nl = chunk.indexOf("\n"); nl >= 0; nl = chunk.indexOf("\n", start)) {
@@ -792,10 +794,20 @@ export async function* readLines<T>(
     pending.push(chunk.slice(start))
     // An open line is held only up to the limit, a byte order mark and a carriage return that may be its end aside.
     held += codePoints(chunk) - (start === 0 ? 0 : codePoints(chunk.slice(0, start)))
-    if (held > limits.maxTextLength + 2) line(pending.join(""))
+    if (held - (marked() ? 1 : 0) - (chunk.endsWith("\r") ? 1 : 0) > limits.maxTextLength) line(pending.join(""))
   }
-  for await (const text of texts(source)) yield* push(text)
-  if (pending.length > 0) {
+  try {
+    for await (const text of texts(source)) yield* push(text)
+  } catch (error) {
+    // Before a byte that isn't UTF-8, a carriage return is no line end: it is counted.
+    if (errorCode(error) === "invalid-utf8") {
+      const [text, at] = marked() ? [pending.join("").slice(1), { offset: 1, line: 1, column: 2 }] : [pending.join(""), origin]
+      checkText(text, limits, at)
+    }
+    throw error
+  }
+  // A byte order mark alone is no line.
+  if (held > (marked() ? 1 : 0)) {
     if (options.requireTerminator) {
       throw new HausSyntaxError("JSON Lines: the stream ended without a line feed after the last value (truncated?)", origin.offset, origin.line, origin.column, "stream-truncated")
     }

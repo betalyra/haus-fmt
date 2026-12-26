@@ -61,10 +61,10 @@ public struct Limits: Sendable, Hashable {
 
     /// The limits, if this binding supports them.
     func checked() throws(HausError) -> Limits {
-        guard maxDepth <= Self.maxSupportedDepth else {
+        guard (0...Self.maxSupportedDepth).contains(maxDepth) else {
             throw HausError(
                 .unsupportedDepth,
-                "maxDepth \(maxDepth) is more than the supported maximum, \(Self.maxSupportedDepth)")
+                "maxDepth \(maxDepth) is outside the supported range, 0 to \(Self.maxSupportedDepth)")
         }
         return self
     }

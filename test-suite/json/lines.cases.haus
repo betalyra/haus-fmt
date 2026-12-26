@@ -16,6 +16,7 @@ Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\r\n{\"_haus\": 1, \"_value\": {\"_
 Ok { json: "\u{FEFF}{\"_haus\": 1, \"_value\": \"a\"}\n", output: ["a"] },
 Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n  {\"_haus\": 1, \"_value\": \"b\"}  \n", output: ["a", "b"] },
 Ok { json: "", output: [] },
+Ok { json: "\u{FEFF}", output: [] },
 
 // ── an empty line, or a byte order mark after the start, is no JSON text ──
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n\n{\"_haus\": 1, \"_value\": \"b\"}\n", code: "json-syntax" },

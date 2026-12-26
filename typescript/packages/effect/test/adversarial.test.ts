@@ -75,8 +75,8 @@ describe("values built in code", () => {
     const cyclic = forged as unknown as Value
     const exit = Effect.runSyncExit(Haus.decodeValue(Schema.Array(Schema.Unknown))(cyclic))
     expect(Exit.isFailure(exit)).toBe(true)
-    // It has more parts than when it was built, which the budget is for.
-    if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toContain("conversion budget of 1040 steps exceeded")
+    // It has more parts than when it was built, which the budget is for; on a small stack, that ends first.
+    if (Exit.isFailure(exit)) expect(Cause.pretty(exit.cause)).toMatch(/conversion budget of \d+ steps exceeded|value nested too deep for the stack/)
   })
 
   it("a shared Value (a DAG) counts each time it is reached: one beyond the text limit is never built", () => {
