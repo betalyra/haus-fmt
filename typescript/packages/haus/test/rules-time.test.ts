@@ -254,9 +254,9 @@ describe("rules: load checks", () => {
     rejects(`pattern p = ((("" "")*255)*255)*255`, "schema-too-large", "16777216")
     const caps = (n: number) => Array.from({ length: n }, (_, i) => `{c${i}: "x"}`).join(" ")
     accepts(`pattern p = ${caps(100)}`)
-    // `is` and 63 captures are 64 operations.
-    accepts(T(`s is ${caps(63)}`, "x".repeat(63), "x"))
-    rejects(T(`s is ${caps(64)}`), "rule-too-large", "65 operations")
+    // `is` and 95 captures are 96 operations.
+    accepts(T(`s is ${caps(95)}`, "x".repeat(95), "x"))
+    rejects(T(`s is ${caps(96)}`), "rule-too-large", "97 operations")
     // Nesting is that of the text: a reference or a call is no level more, whatever is inside.
     rejects(`pattern p = ${"(".repeat(129)}"x"${")".repeat(129)}`, "rule-too-large", "nesting")
     accepts(`pattern p = ${"(".repeat(128)}"x"${")".repeat(128)}`)
@@ -268,10 +268,10 @@ describe("rules: load checks", () => {
     const parens = (n: number) => `${"(".repeat(n)}len(s)${")".repeat(n)}`
     accepts(chained(1, parens(126)))
     rejects(chained(1, parens(127)), "rule-too-large", "nesting")
-    // A doubling chain is one operation for each function: `is`, f1 to f59 and `>` on `len`, 62 in all; f62 brings 65.
+    // A doubling chain is one operation for each function: `len`, `*`, f1 to f94 and `>` are 97.
     const doubling = (n: number) => `fn f0(x) = x\n${Array.from({ length: n }, (_, i) => `fn f${i + 1}(x) = f${i}(x) + f${i}(x)`).join("\n")}`
     accepts(`${doubling(9)}\n${T("f9(len(s) mod 10) > 1", "a", "")}`)
-    rejects(`${doubling(62)}\n${T("f62(0 * len(s)) > 1")}`, "rule-too-large", "65 operations")
+    rejects(`${doubling(94)}\n${T("f94(0 * len(s)) > 1")}`, "rule-too-large", "97 operations")
     // A size error comes before an ambiguity in the same definition.
     rejects(`pattern p = {a: digit*19 in 0..9} digit* digit*`, "rule-too-large", "more than 18 digits")
   })
@@ -377,14 +377,14 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
     const rule = (cond: string) => T(cond, "a", "")
     // `len`, n sums and the comparison.
     const ones = (n: number, one: string) => rule(`len(s)${Array.from({ length: n }, () => ` + ${one}`).join("")} > -${n}`)
-    accepts(ones(62, "-1"))
-    rejects(ones(63, "-1"), "rule-too-large", "65 operations")
-    accepts(ones(61, "-(1)"))
-    rejects(ones(62, "-(1)"), "rule-too-large", "65 operations")
+    accepts(ones(94, "-1"))
+    rejects(ones(95, "-1"), "rule-too-large", "97 operations")
+    accepts(ones(93, "-(1)"))
+    rejects(ones(94, "-(1)"), "rule-too-large", "97 operations")
     const set = (n: number) => `len(s) in {${Array.from({ length: n }, (_, i) => i + 1).join(", ")}}`
     // `len`, 11 for a set of 1024, and one for each sum and the comparison.
-    accepts(rule(`${set(1024)}, len(s)${" + 1".repeat(51)} > 1`))
-    rejects(rule(`${set(1025)}, len(s)${" + 1".repeat(51)} > 1`), "rule-too-large", "65 operations")
+    accepts(rule(`${set(1024)}, len(s)${" + 1".repeat(83)} > 1`))
+    rejects(rule(`${set(1025)}, len(s)${" + 1".repeat(83)} > 1`), "rule-too-large", "97 operations")
   })
   it("every nesting shape beyond 128 levels is found while the file is read, in source order with the syntax errors", () => {
     const around = (n: number, open: string, inner: string, close: string) => `${open.repeat(n)}${inner}${close.repeat(n)}`
@@ -404,7 +404,7 @@ describe("rules: the Lean clean room's proofs (phase 2)", () => {
     const chained = (op: string, n: number, ok: string, bad: string) => T(`s is {x: "a"}? "b"?, ${Array.from({ length: n }, () => "has(x)").join(` ${op} `)}`, ok, bad)
     accepts(chained("and", 50, "a", "b"))
     accepts(chained("or", 50, "ab", "b"))
-    rejects(chained("or", 70, "ab", "b"), "rule-too-large", "operations")
+    rejects(chained("or", 100, "ab", "b"), "rule-too-large", "operations")
   })
 })
 

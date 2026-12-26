@@ -310,15 +310,15 @@ fn conditions_share_the_names_they_see() {
 /// A comparison of an argument with itself reads it once, in the certificate (rules.md §7.5) and in the meter.
 #[test]
 fn the_most_comparisons_of_one_number_are_within_the_meter() {
-    // Three comparisons, and three with an `or` and one more.
+    // Six comparisons that read it, and 58 more: 64 steps for each character.
     let own = ["a == a", "a <= a", "a >= a", "a != a or 1 < 2", "a < a or 1 < 2", "a > a or 1 < 2"].join(", ");
     let schema = |n: usize| {
         let others = list(n, |i| format!("a > {i}"));
         format!("type T = closed < T Decimal > by \"x\" where T(a): {own}, {others} ok T(1) bad T(1)")
     };
     let longest = haus::parse_one(&format!("T(99.{})", "9".repeat(997))).unwrap();
-    assert!(load(&schema(54)).decode("T", &longest).is_ok());
-    assert_eq!(Schema::parse(&schema(55)).unwrap_err().code(), Some(Code::RuleTooLarge));
+    assert!(load(&schema(58)).decode("T", &longest).is_ok());
+    assert_eq!(Schema::parse(&schema(59)).unwrap_err().code(), Some(Code::RuleTooLarge));
 }
 
 /// A `UInt64` has at most 20 digits: comparing it is one operation, whatever

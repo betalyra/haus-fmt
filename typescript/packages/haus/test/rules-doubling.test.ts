@@ -31,7 +31,7 @@ describe("rules: a doubling function chain", () => {
     ["f60(0) in a capture range's lower end", file(60, "s is {d: digit in f60(0)..9}"), "ok"],
     ["f60(len(s)) in a condition: 2^59 times the length leaves 64 bits", file(60, "f60(len(s)) == 1"), "rule-invalid"],
     ["f39(len(s)) in a condition", file(39, "f39(len(s)) == 1"), "ok"],
-    ["f80(0 * len(s)): 82 operations", file(80, "f80(0 * len(s)) == 1"), "rule-too-large"],
+    ["f100(0 * len(s)): 102 operations", file(100, "f100(0 * len(s)) == 1"), "rule-too-large"],
   ]
   it.each(cases)("%s", (_, text, code) => {
     const start = performance.now()

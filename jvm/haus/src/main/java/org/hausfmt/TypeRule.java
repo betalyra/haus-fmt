@@ -14,7 +14,7 @@ import org.hausfmt.RuleAst.Op;
  * concurrent use; each check has a frame of its own.
  *
  * <p>The conditions of a clause are one list of operations (§7.2), each on literals, arguments,
- * captures and the results of operations before it, run at most once each: a loop over at most 64 of
+ * captures and the results of operations before it, run at most once each: a loop over at most 96 of
  * them (§7.4), however deep a condition nests. Integers are exact: the load's 64-bit check (§6.5)
  * bounds them for every text within the default limits, and beyond those they are big integers.
  */

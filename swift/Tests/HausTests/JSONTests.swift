@@ -81,7 +81,7 @@ struct JSONSuiteTests {
         case "Read":
             #expect(try Haus.importJSON(text) == c.fields["output"])
         case "Err":
-            c.check(#expect(throws: HausError.self) { try Haus.importJSON(text) })
+            c.check(thrown(HausError.self) { try Haus.importJSON(text) })
         default:
             Issue.record("unknown case \(c.tag)")
         }
@@ -97,7 +97,7 @@ struct JSONSuiteTests {
             let written = toHausJSON(input)
             #expect(sameJSON(written, text), "\(written)")
         case "Err":
-            c.check(#expect(throws: HausError.self) { try fromHausJSON(text) })
+            c.check(thrown(HausError.self) { try fromHausJSON(text) })
         default:
             Issue.record("unknown case \(c.tag)")
         }
@@ -172,13 +172,13 @@ struct JSONTests {
     }
 
     @Test func errorsHavePositions() {
-        let error = #expect(throws: HausError.self) { try importJSON("[1,\n  2,]") }
+        let error = thrown(HausError.self) { try importJSON("[1,\n  2,]") }
         #expect(error?.code == .jsonSyntax)
         #expect(error?.position == SourcePosition(line: 2, column: 5))
     }
 
     @Test func formErrorsHavePaths() {
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try fromHausJSON(#"{"_haus": 1, "_value": {"_rec": {"price": {"_num": "1E5"}}}}"#)
         }
         #expect(error?.code == .hausJsonNumber)
@@ -198,7 +198,7 @@ struct JSONTests {
     /// first character counted, before its syntax and a later invalid byte.
     @Test func textLimit() throws {
         let deep = String(repeating: "[", count: 5) + String(repeating: "]", count: 5)
-        #expect(throws: HausError.self) { try importJSON(deep, limits: Limits(maxDepth: 4)) }
+        thrown(HausError.self) { try importJSON(deep, limits: Limits(maxDepth: 4)) }
         #expect((try? importJSON(deep, limits: Limits(maxDepth: 5))) != nil)
         let type = try HausSchema(parsing: "type M = Map String").type("M")
         let text = Array(#"{"é":"a"}"#.utf8)
@@ -214,12 +214,12 @@ struct JSONTests {
                 (text + [0x20], HausError.Code.textTooLong, 1), ([0xEF, 0xBB, 0xBF] + text + [0x2C], .textTooLong, 2),
                 (text + [0x20, 0xFF], .textTooLong, 1), (text + [0xFF], .invalidUtf8, 10),
             ] {
-                let error = #expect(throws: HausError.self, "\(name)") { try read(bytes) }
+                let error = thrown(HausError.self, "\(name)") { try read(bytes) }
                 #expect(error?.code == code, "\(name)")
                 #expect(error?.position == SourcePosition(line: 1, column: column), "\(name)")
             }
         }
-        let own = #expect(throws: HausError.self) {
+        let own = thrown(HausError.self) {
             try fromHausJSON(toHausJSON("abc"), limits: Limits(maxTextLength: 20))
         }
         #expect(own?.code == .textTooLong)
@@ -233,7 +233,7 @@ struct JSONTests {
             (#""\ud83d\ud83d\ude00""#, .unpairedSurrogate), (#""\ud83dx""#, .unpairedSurrogate),
             (#""\ud83d\u12""#, .invalidUnicodeEscape),
         ] {
-            #expect((#expect(throws: HausError.self) { try importJSON(text) })?.code == code, "\(text)")
+            #expect((thrown(HausError.self) { try importJSON(text) })?.code == code, "\(text)")
         }
     }
 
@@ -241,12 +241,12 @@ struct JSONTests {
         let text = "\u{FEFF}{\"_haus\":1,\"_value\":{\"_num\":\"1\"}}\r\n{\"_haus\":1,\"_value\":\"x\"}"
         #expect(try fromHausJSONLines(text) == [1, "x"])
         #expect(try importJSONLines("1\n[2]\n") == [1, .array([2])])
-        let empty = #expect(throws: HausError.self) { try importJSONLines("1\n\n2\n") }
+        let empty = thrown(HausError.self) { try importJSONLines("1\n\n2\n") }
         #expect(empty?.code == .jsonSyntax)
         #expect(empty?.position == SourcePosition(line: 2, column: 1))
-        let bom = #expect(throws: HausError.self) { try importJSONLines("1\n\u{FEFF}2\n") }
+        let bom = thrown(HausError.self) { try importJSONLines("1\n\u{FEFF}2\n") }
         #expect(bom?.code == .jsonSyntax)
-        let path = #expect(throws: HausError.self) {
+        let path = thrown(HausError.self) {
             try fromHausJSONLines("{\"_haus\":1,\"_value\":\"a\"}\n{\"_haus\":1,\"_value\":{\"_num\":\"01\"}}\n")
         }
         #expect(path?.path == "$[1]._value._num")
@@ -298,12 +298,12 @@ struct JSONTests {
         // Without a line end: refused before the line is.
         var reader = JSONLinesReader(.import, limits: Limits(maxTextLength: 3))
         reader.push("[1, ")
-        #expect((#expect(throws: HausError.self) { try reader.next() })?.code == .textTooLong)
+        #expect((thrown(HausError.self) { try reader.next() })?.code == .textTooLong)
         // An invalid byte is an error of its line, after the lines before it.
         reader = JSONLinesReader(.import)
         reader.push(Array("1\n\"é".utf8) + [0xFF, 0x0A, 0x32, 0x0A])
         #expect(try reader.next() == 1)
-        let invalid = #expect(throws: HausError.self) { try reader.next() }
+        let invalid = thrown(HausError.self) { try reader.next() }
         #expect(invalid?.code == .invalidUtf8)
         #expect(invalid?.position == SourcePosition(line: 2, column: 3))
     }

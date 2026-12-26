@@ -366,9 +366,9 @@ check_clause = |program, clause, args| {
 			_ => n
 		},
 	)
-	# 64 steps for the value and for each character it reads (§7.4, §7.5), and
+	# 96 steps for the value and 64 for each character it reads (§7.4, §7.5), and
 	# the fixed number more that spec §9.8 allows.
-	env = { program, clause, args, allowed: 1024 + 64 * (1 + characters) }
+	env = { program, clause, args, allowed: 1024 + 96 + 64 * characters }
 	var $state = {
 		spans: [],
 		ints: [],

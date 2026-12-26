@@ -59,10 +59,10 @@ fn a_set_counts_its_logarithm() {
     assert_eq!(counts(&rule("UInt64", "a in 1..3, a != 2, a == a")), (3, vec![]));
     // The same set of the same value is one operation, also when its numbers are written in another way.
     assert_eq!(counts(&rule("Decimal", "a in { 1, 2 }, a in { 1.0, 2.00 }")), (2, vec![2]));
-    // Four sets of 4,000 elements, and a fifth.
+    // Six sets of 4,000 elements, and a seventh.
     let sets = |n: usize| (0..n).map(|i| format!("a + {i} in {}", set(4000, |x| x.to_string()))).collect::<Vec<_>>();
-    assert_eq!(counts(&rule("Int8", &sets(4).join(", "))), (56, vec![]));
-    assert_eq!(error(&rule("Int8", &sets(5).join(", "))).0, Some(Code::RuleTooLarge));
+    assert_eq!(counts(&rule("Int8", &sets(6).join(", "))), (84, vec![]));
+    assert_eq!(error(&rule("Int8", &sets(7).join(", "))).0, Some(Code::RuleTooLarge));
 }
 
 #[test]
@@ -105,11 +105,11 @@ fn each_clause_is_counted_by_itself() {
             sum("n", second)
         )
     };
-    assert_eq!(counts(&clauses(32, 64, 64)), (64, vec![2]));
+    assert_eq!(counts(&clauses(32, 96, 96)), (96, vec![2]));
     assert_eq!(counts(&clauses(32, 3, 4)).0, 32);
-    assert_eq!(error(&clauses(33, 64, 64)), (Some(Code::RuleTooLarge), Some((3, 3))));
-    assert_eq!(error(&clauses(32, 65, 64)), (Some(Code::RuleTooLarge), Some((4, 3))));
-    assert_eq!(error(&clauses(32, 64, 65)), (Some(Code::RuleTooLarge), Some((5, 3))));
+    assert_eq!(error(&clauses(33, 96, 96)), (Some(Code::RuleTooLarge), Some((3, 3))));
+    assert_eq!(error(&clauses(32, 97, 96)), (Some(Code::RuleTooLarge), Some((4, 3))));
+    assert_eq!(error(&clauses(32, 96, 97)), (Some(Code::RuleTooLarge), Some((5, 3))));
 }
 
 /// A clause of a case without a payload is worked out when it is loaded.

@@ -66,7 +66,7 @@ struct LoadCostTests {
         let fits = #"{ p: { x: { v: { y: 1 } }, z: 2 }, q: { x: { v: { y: "a" } }, z: "b" } }"#
         #expect(throws: Never.self) { try t.decode(parse(fits)) }
         let wrong = #"{ p: { x: { v: { y: 1 } }, z: 2 }, q: { x: { v: { y: 1 } }, z: "b" } }"#
-        #expect(throws: HausError.self) { try t.decode(parse(wrong)) }
+        thrown(HausError.self) { try t.decode(parse(wrong)) }
     }
 
     // ── warnings ────────────────────────────────────────────────
@@ -148,7 +148,7 @@ struct LoadCostTests {
             to: dir.appendingPathComponent("f\(last).schema.haus"), atomically: true, encoding: .utf8)
         // Each file but the last imports a T that the next one doesn't define.
         try onStack(kibibytes: 512) { () throws in
-            let error = #expect(throws: HausError.self) {
+            let error = thrown(HausError.self) {
                 try HausSchema.compile(HausSources.read(dir.appendingPathComponent("f0.schema.haus").path))
             }
             #expect(error?.code == .unknownImport)
@@ -215,7 +215,8 @@ struct LoadCostTests {
         let (sum, captures) = try checker.sum(root, taken: &taken)
         let expansion = checker.expand(root, captures)
         let (automaton, _) = try checker.automaton(expansion, 0)
-        let wanted = TagEvents(open: .max, closed: .max)
+        let every = expansion.tags.indices.reduce(TagSet()) { $0 | TagSet($1) }
+        let wanted = TagEvents(open: every, closed: every)
         let quick = PatternMatcher(automaton, expansion, wanted: wanted, cost: 1000 * sum.nodes)
         let onRows = PatternMatcher(automaton, expansion, wanted: wanted, cost: 0)
         func marks(_ m: PatternMatcher, _ text: [UInt8]) -> [Int]? {

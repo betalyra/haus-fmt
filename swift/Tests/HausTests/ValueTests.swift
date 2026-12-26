@@ -28,7 +28,7 @@ struct ValueTests {
         #expect(r[nfc] == 1)
         #expect(r[nfd] == 2)
         #expect(try HausRecord([(nfc, 1), (nfd, 2)]).count == 2)
-        #expect(throws: HausError.self) { try HausRecord([(nfc, 1), (nfc, 2)]) }
+        thrown(HausError.self) { try HausRecord([(nfc, 1), (nfc, 2)]) }
         // A record with an NFC key isn't one with the NFD key.
         #expect(HausValue.record(try HausRecord([(nfc, 1)])) != .record(try HausRecord([(nfd, 1)])))
     }
@@ -38,11 +38,11 @@ struct ValueTests {
         let many = (0..<40).map { (key: "k\($0)", value: HausValue(integerLiteral: $0)) }
         let r = try HausRecord(many + [(nfc, 1), (nfd, 2)])
         #expect(r[nfc] == 1 && r[nfd] == 2 && r["k39"] == 39 && r["k40"] == nil)
-        #expect(throws: HausError.self) { try HausRecord(many + [("k3", 0)]) }
+        thrown(HausError.self) { try HausRecord(many + [("k3", 0)]) }
         let text =
             "{" + many.map { "\($0.key): \($0.value)" }.joined(separator: ", ") + ", \"\(nfc)\": 1, \"\(nfd)\": 2 }"
         #expect(try parse(text) == .record(r))
-        let error = #expect(throws: HausError.self) {
+        let error = thrown(HausError.self) {
             try parse("{" + many.map { "\($0.key): 1" }.joined(separator: ", ") + ", k7: 2 }")
         }
         #expect(error?.code == .duplicateKey)
@@ -55,7 +55,7 @@ struct ValueTests {
         let fields = keys.map { (key: $0, value: HausValue(integerLiteral: 1)) }
         let r = try HausRecord(fields)
         #expect(keys.allSatisfy { r[$0] == 1 } && r["aaaaaaaa999999zzzzzzzz"] == nil)
-        let error = #expect(throws: HausError.self) { try HausRecord(fields + [(keys[1234], 2)]) }
+        let error = thrown(HausError.self) { try HausRecord(fields + [(keys[1234], 2)]) }
         #expect(error?.code == .duplicateKey)
     }
 
@@ -101,7 +101,7 @@ struct ValueTests {
         #expect(try HausNumber("1e-0").literal == "1e0")
         #expect(HausNumber(Int64.min).literal == "-9223372036854775808")
         for bad in ["", "01", "1.", "+1", ".5", "1_", "0X1", "1 ", "abc"] {
-            let error = #expect(throws: HausError.self) { try HausNumber(bad) }
+            let error = thrown(HausError.self) { try HausNumber(bad) }
             #expect(error?.code == .invalidNumber, "\(bad)")
         }
     }
@@ -128,7 +128,7 @@ struct ValueTests {
             ("-" + hex + "f", .numberTooLong), (hex + "ff", .numberTooLong),
             ("0b" + String(repeating: "1", count: 3322), .numberTooLong),
         ] {
-            #expect(#expect(throws: HausError.self) { try HausNumber(text) }?.code == code, "\(text.prefix(20))")
+            #expect(thrown(HausError.self) { try HausNumber(text) }?.code == code, "\(text.prefix(20))")
             #expect(HausNumber(rawValue: text) == nil)
         }
         #expect(try HausNumber("0b" + String(repeating: "1", count: 3321)).literal.count == 1000)
@@ -138,8 +138,8 @@ struct ValueTests {
     /// which takes time quadratic in it (spec §7, "Work").
     @Test(.timeLimit(.minutes(1))) func longLiteralsAreRefusedBeforeTheyAreConverted() {
         for text in ["0x" + String(repeating: "f", count: 400_000), "0b" + String(repeating: "1", count: 400_000)] {
-            #expect(#expect(throws: HausError.self) { try HausNumber(text) }?.code == .numberTooLong)
-            #expect(#expect(throws: HausError.self) { try HausNumber.make(text) }?.code == .numberTooLong)
+            #expect(thrown(HausError.self) { try HausNumber(text) }?.code == .numberTooLong)
+            #expect(thrown(HausError.self) { try HausNumber.make(text) }?.code == .numberTooLong)
         }
     }
 
@@ -157,7 +157,7 @@ struct ValueTests {
         for (name, most, double) in doublings {
             var v: HausValue = 1
             var levels = 0
-            let error = #expect(throws: HausError.self, "\(name)") {
+            let error = thrown(HausError.self, "\(name)") {
                 while levels < 40 {
                     v = try double(v)
                     levels += 1
@@ -184,14 +184,14 @@ struct ValueTests {
         ]
         for (name, most, build) in builds {
             #expect(throws: Never.self, "\(name)") { try build(most) }
-            #expect(#expect(throws: HausError.self, "\(name)") { try build(most + 1) }?.code == .textTooLong, "\(name)")
+            #expect(thrown(HausError.self, "\(name)") { try build(most + 1) }?.code == .textTooLong, "\(name)")
         }
         // The cases that can't fail: refused by the first container, or encoder.
         let long = HausValue.string(text(limit))
         #expect(canonical(long).utf8.count == limit + 2)
-        #expect(#expect(throws: HausError.self) { try HausValue.array([long]) }?.code == .textTooLong)
-        #expect(#expect(throws: HausError.self) { try HausRecord([("a", long)]) }?.code == .textTooLong)
-        #expect(#expect(throws: HausError.self) { try checkValue(long) }?.code == .textTooLong)
+        #expect(thrown(HausError.self) { try HausValue.array([long]) }?.code == .textTooLong)
+        #expect(thrown(HausError.self) { try HausRecord([("a", long)]) }?.code == .textTooLong)
+        #expect(thrown(HausError.self) { try checkValue(long) }?.code == .textTooLong)
     }
 
     /// A program can build values with other limits than the default ones
@@ -210,12 +210,12 @@ struct ValueTests {
             ({ .number(try HausNumber("1000", limits: small)) }, .numberTooLong),
             ({ try .array([], limits: Limits(maxDepth: 257)) }, .unsupportedDepth),
         ] as [(() throws -> HausValue, HausError.Code)] {
-            #expect(#expect(throws: HausError.self) { try build() }?.code == code)
+            #expect(thrown(HausError.self) { try build() }?.code == code)
         }
         let nines = String(repeating: "9", count: 2000)
         let long = HausValue.number(try HausNumber(nines, limits: Limits(maxNumberLength: 2000)))
         #expect(try HausValue.array([long]).extent.length == 2002)
-        #expect(throws: HausError.self) { try HausNumber(nines) }
+        thrown(HausError.self) { try HausNumber(nines) }
     }
 
     /// The containers' own types: collections of values, equal as haus values are.
@@ -268,7 +268,7 @@ struct ValueTests {
         let (some, shipped) = ("Some_1", "Shipped")
         #expect(try HausTag(some).name == "Some_1")
         for bad in ["", "lower", "_A", "1A", "A-B", "Ä", "A b"] {
-            let error = #expect(throws: HausError.self) { try HausTag(bad) }
+            let error = thrown(HausError.self) { try HausTag(bad) }
             #expect(error?.code == .invalidTag, "\(bad)")
         }
         let tag: HausTag = "Shipped"

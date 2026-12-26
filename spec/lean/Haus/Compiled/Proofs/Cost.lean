@@ -812,7 +812,7 @@ theorem RuleParts.cost {env : Env} {callN : String → List Inl → Inl} {T : Ty
         have := t5' (by simpa using he)
         exact ⟨r2', n1 + n2, t1'.bind t3', by omega⟩
 
-/-- The operations that a rule's compile report gives are at most 64, whichever of its clauses is the longest. -/
+/-- The operations that a rule's compile report gives are at most 96, whichever of its clauses is the longest. -/
 theorem RuleParts.ops_le {env : Env} {callN : String → List Inl → Inl} {T : Types} {k : Nat} {r : Rule} {R : TRule} (h : RuleParts D env callN T k r R) :
     R.ops ≤ maxCaseOps := by
   obtain ⟨_, _, _, _, c3, _, r0, _⟩ := h.made

@@ -551,7 +551,7 @@ about the function that runs:
 5. **C5, check** ✅ (`Compiled/Proofs/Binding.lean`, `Cost.lean`,
    `Budget.lean`, `Met.lean`, `Checking.lean`). `Schema.decode_within`: for
    every schema that `loadUnits` accepts, each type and each value, no
-   `step-budget`, and `steps ≤ 193 · values + 65 · characters` of the input,
+   `step-budget`, and `steps ≤ 225 · values + 65 · characters` of the input,
    with no allowance. The parts: `chars_le` (whose characters a value has),
    `patClause_weigh` and `rootsChars_le` (the steps for each character),
    `RuleParts.cost` (one rule), `bindersOf_ok` and `leads_total` (binder paths

@@ -259,10 +259,10 @@ fn unused_functions() {
 /// The table of rules.md §7.1, on both sides of each limit.
 #[test]
 fn the_limits() {
-    // Operations of a case clause for one value: 64.
+    // Operations of a case clause for one value: 96.
     let terms = |n: usize| clause(&format!("len(s){} > 0", " + 1".repeat(n)));
-    loads(&terms(62));
-    fails(&terms(63), Code::TooLarge, "a case clause takes more than 64 operations");
+    loads(&terms(94));
+    fails(&terms(95), Code::TooLarge, "a case clause takes more than 96 operations");
     // Steps for each character: 64.
     let from_the_end = |n: usize| format!("chars c = \"a\" | \"b\"\n{}", clause(&format!("s is c* \"a\" c*{n}")));
     loads(&from_the_end(30));
@@ -318,8 +318,8 @@ fn nesting() {
     };
     loads(&unread(127));
     fails(&unread(128), Code::TooLarge, "128 levels");
-    loads(&nested("not ", "s == \"a\"", "", 63));
-    fails(&nested("not ", "s == \"a\"", "", 64), Code::TooLarge, "operations");
+    loads(&nested("not ", "s == \"a\"", "", 95));
+    fails(&nested("not ", "s == \"a\"", "", 96), Code::TooLarge, "operations");
     // `len(…)`, `has(…)` and a call are a level each, with or without arguments.
     loads(&nested("(", "len(s) > 0", ")", 127));
     fails(&nested("(", "len(s) > 0", ")", 128), Code::TooLarge, "128 levels");
@@ -395,8 +395,8 @@ fn equal_calls_are_one() {
     assert!(start.elapsed().as_millis() < 500, "took {:?}", start.elapsed());
     // Each term is an operation of its own, and each comparison; the length is one.
     let sum = |n: i64| (1..=n).map(|i| format!("len(s) + {i} > 0")).collect::<Vec<_>>().join(", ");
-    loads(&clause(&sum(31)));
-    fails(&clause(&sum(32)), Code::TooLarge, "operations");
+    loads(&clause(&sum(47)));
+    fails(&clause(&sum(48)), Code::TooLarge, "operations");
     // A set of 20,000: 16 operations, and the length.
     let set: Vec<String> = (0..20_000).map(|i| i.to_string()).collect();
     loads(&clause(&format!("len(s) in {{ {} }}", set.join(", "))));
@@ -436,14 +436,14 @@ fn a_literal_with_a_fraction_and_the_same_without() {
 #[test]
 fn captures_are_operations() {
     let captures = |n: usize| (0..n).map(|i| format!("{{c{i}: \"a\"}}")).collect::<Vec<_>>().join(" ");
-    loads(&clause(&format!("s is {}", captures(63))));
-    fails(&clause(&format!("s is {}", captures(64))), Code::TooLarge, "operations");
+    loads(&clause(&format!("s is {}", captures(95))));
+    fails(&clause(&format!("s is {}", captures(96))), Code::TooLarge, "operations");
     // A named pattern nobody uses may have any number.
     loads(&format!("pattern p = {}", captures(500)));
     // Its captures, its use, its condition: 4 for each use of p.
     let p = "pattern p = {a: \"a\"} {b: \"b\"} where a == \"a\"\n";
-    loads(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 15].join(" ")))));
-    fails(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 16].join(" ")))), Code::TooLarge, "operations");
+    loads(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 23].join(" ")))));
+    fails(&format!("{p}{}", clause(&format!("s is {}", vec!["p"; 24].join(" ")))), Code::TooLarge, "operations");
 }
 
 #[test]

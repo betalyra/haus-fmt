@@ -138,7 +138,7 @@ extension SchemaWalker {
         case (.builtin(let b), _):
             return .done(try readBuiltin(j, b, t))
         case (.time(let name), .string(let s)):
-            try count(65 + 64 * Int64(s.utf8.count))
+            try count(97 + 64 * Int64(s.utf8.count))
             if let why = timeError(name, s) { throw fail(.invalidTime, why) }
             return .done(.unchecked(HausTag(valid: name), [j]))
         case (.time, _):

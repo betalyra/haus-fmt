@@ -809,7 +809,7 @@ cost stays below. Every limit is fixed, the same in every binding:
 | Limit | Value | Loads | Doesn't | Code |
 |---|---|---|---|---|
 | operations of a tag clause for one value (§7.4) | 32 | `tag is {c1: "A"} {c2: "A"} … {c31: "A"}` | 32 captures | `rule-too-large` |
-| operations of a case clause for one value (§7.4) | 64 | `len(s) + 1 + … + 1 > 0` with 62 terms `1` | 63 terms | `rule-too-large` |
+| operations of a case clause for one value (§7.4) | 96 | `len(s) + 1 + … + 1 > 0` with 94 terms `1` | 95 terms | `rule-too-large` |
 | steps for each character of a string, a tag or a number (§7.5) | 64 | `s is c* "a" c*30`, with `chars c = "a" \| "b"` | `s is c* "a" c*31` | `rule-too-large` |
 | load cost of a schema, all its files together (core §14, §7.2, §7.3) | 2²⁴ | 7 uses of a pattern of 1024 literal characters, its definition included | 8 uses | `schema-too-large` |
 | nesting of a pattern, an expression or a binder, as written (§7.6) | 128 | `len(s) > ((…5…))` with 128 parentheses | 129 | `rule-too-large` |
@@ -1017,7 +1017,7 @@ MUST take no work when a value is checked, however many there are: in
 `where T(a, b, c): a > 0`, `b` and `c` aren't looked at.
 
 <!-- rule: rules.cost.operations-limit -->
-A tag clause takes at most 32 operations and a case clause at most 64, else
+A tag clause takes at most 32 operations and a case clause at most 96, else
 `rule-too-large`. Each clause is counted by itself, also when a type has
 several: one value is checked by one of them only. A type with a tag clause
 rejects a value with a payload at once, without matching its tag (§9.1), so
@@ -1026,7 +1026,7 @@ of a case with a payload only in a type without a tag clause.
 <!-- rule: rules.cost.payloadless-clause -->
 A clause for a case without payload (`where None: 1 < 2`) names nothing of a
 value, so its conditions hold for all of them or for none. It has the limit of
-64, and a binding works it out when it loads the schema: when a value is
+96, and a binding works it out when it loads the schema: when a value is
 checked it takes no operation, so none is added to those of a tag clause.
 
 A part of a value that has a type with a rule of its own is a value of its
@@ -1435,7 +1435,7 @@ them, describe the shape only.
 
 <!-- rule: rules.check.linear -->
 Checking a value takes the steps of core §15 ("The cost of decoding"): the
-operations of the clause that checks it, at most 32 for a tag clause and 64
+operations of the clause that checks it, at most 32 for a tag clause and 96
 for a case clause (§7.4), and at most 64 for each character of its strings and
 numbers (§7.5). A binding MUST NOT take more than a constant times that.
 <!-- rule: rules.check.needed-work-only -->

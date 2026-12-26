@@ -1301,7 +1301,7 @@ pub fn fromJson(arena: Allocator, gpa: Allocator, def: *const Def, text: []const
     const j = try readJson(arena, gpa, text, .{ .strict_controls = false, .max_depth = 4 * options.limits.max_depth + 1 }, options);
     var r: JsonReader = .{ .arena = arena, .diag = options.diagnostic, .options = options };
     const d = try r.read(if (def.stream) def.body else &def.node, j, &Path.root);
-    if (r.steps > 1024 + 257 * @as(u64, text.len)) return r.fail(.@"step-budget", &Path.root, "decoding took more steps than the input allows", .{});
+    if (r.steps > 1024 + 289 * @as(u64, text.len)) return r.fail(.@"step-budget", &Path.root, "decoding took more steps than the input allows", .{});
     // The limits apply to the value the result encodes to (§16 "Limits").
     try checkDepth(try decode_mod.toValueRevealed(arena, d, options.diagnostic), options.limits, options.diagnostic);
     return d;

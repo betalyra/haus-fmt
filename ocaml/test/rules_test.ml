@@ -98,15 +98,15 @@ let nesting () =
     [ 129; 2000; 100_000 ];
   (* operator chains of any length, without recursing per operator *)
   let chain n = "len(s)" ^ String.concat "" (List.init n (fun _ -> " + -1")) ^ " > 0" in
-  ok "a chain of 64 operations loads" (load_code (rule_with (chain 62)) = "ok");
-  ok "a chain of 65 operations: rule-too-large" (load_code (rule_with (chain 63)) = "rule-too-large");
+  ok "a chain of 96 operations loads" (load_code (rule_with (chain 94)) = "ok");
+  ok "a chain of 97 operations: rule-too-large" (load_code (rule_with (chain 95)) = "rule-too-large");
   ok "a chain of 200,000 terms: rule-too-large" (load_code (rule_with (chain 200_000)) = "rule-too-large");
-  let schema = Schema.check_text (rule_with (chain 62)) in
+  let schema = Schema.check_text (rule_with (chain 94)) in
   let d = Option.get (Schema.find schema "T") in
-  let long = String.make 63 'x' and short = String.make 62 'x' in
+  let long = String.make 95 'x' and short = String.make 94 'x' in
   let decode s = Decode.decode_value d (Value.variant "T" [ Value.string s ]) in
-  ok "a chain of 64 operations evaluates: holds" (Result.is_ok (decode long));
-  ok "a chain of 64 operations evaluates: fails" (match decode short with Error e -> e.code = "rule-rejected" | Ok _ -> false)
+  ok "a chain of 96 operations evaluates: holds" (Result.is_ok (decode long));
+  ok "a chain of 96 operations evaluates: fails" (match decode short with Error e -> e.code = "rule-rejected" | Ok _ -> false)
 
 (* ── decode paths (§9.1, §9.5) ── *)
 

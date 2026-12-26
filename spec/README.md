@@ -428,7 +428,7 @@ When an input has several mistakes, which is reported is not fixed (§17), excep
      <!-- rule: security.decode.depth-limit -->
    - limit the nesting depth while decoding and encoding (default 256, as in §7), including for values built in code rather than parsed;
      <!-- rule: security.decode.work-budget -->
-   - meter the work of each decode: count the steps of §15 ("The cost of decoding") as they are taken, and stop with `step-budget` when they pass 193 for each value and 65 for each character of the input. No schema that loads needs more (§14), so this error means a mistake in the binding, or in a decoder the application composed (one that decodes a value twice), caught before it grows with the input.
+   - meter the work of each decode: count the steps of §15 ("The cost of decoding") as they are taken, and stop with `step-budget` when they pass 225 for each value and 65 for each character of the input. No schema that loads needs more (§14), so this error means a mistake in the binding, or in a decoder the application composed (one that decodes a value twice), caught before it grows with the input.
      <!-- rule: security.decode.work-step -->
      A decoder MAY add steps in blocks (all operations of a rule at once), and MAY allow a decode a fixed number of steps more, at most 1024. It MAY count the values and characters of the input before it decodes, or as it first meets them, and MAY count the bytes of their UTF-8 in place of characters, if it does so both in the steps and in what it allows. A value decoded twice counts its steps twice, and itself once;
      <!-- rule: security.encode.cycles-and-work -->
@@ -490,7 +490,7 @@ Schema packages are versioned separately, with the rules of §13.3.
 
 - **Data:** a text given whole of more than 16 Mi characters, also one that a formatter or the pretty layout would write; a value of a stream, or one built in code, between 16 Mi and 64 Mi; a JSON text or a line of JSON Lines of more than 16 Mi. (A larger limit can be set for each.) An `indent` above 16.
 - **Schemas:** `Secret`s directly around each other more than 128 deep, through names; a load cost over the budget, such as a chain of more than about 1,000 records that each spread the one before; more than 16 MiB of schema text in one build, or imports beside more than 1,048,576 directory entries; a `@deprecated` text of more than 512 characters, or with a control or bidirectional character.
-- **Rules:** more than 32 operations of a tag clause or 64 of a case clause for one value, where a set counts the logarithm of its elements; more than 64 steps for one character, such as more than 32 `is` on one string, or a pattern that keeps more than 32 positions live (`c* "a" c*31`).
+- **Rules:** more than 32 operations of a tag clause or 96 of a case clause for one value, where a set counts the logarithm of its elements; more than 64 steps for one character, such as more than 32 `is` on one string, or a pattern that keeps more than 32 positions live (`c* "a" c*31`).
 - **Packages:** a package given by its directory whose `package.json` has another version is always an error.
 - **Behaviour:** a stream reader reports errors item by item (§6); long keys are cut in the path that a message shows (§15); checks stop at 200 errors, and report at most 200 hints and 200 warnings.
 - **Codes:** `text-too-long` replaces `value-too-long`, `string-too-long`, `key-too-long`, `tag-too-long` and `too-many-nodes`; `schema-too-large` is new and replaces `rule-too-large` for the load budget, and `growing-recursion` and `type-too-deep` for schemas that are only too big.
@@ -1335,14 +1335,14 @@ A schema binding (§13.1) decodes a value with a type. The result is a value of 
 |---|---|
 | a value, at any depth | 1, and 1 for each `Secret` directly around it (at most 128, §14) |
 | a character of a string, a number, a tag or a key, and a hex digit of bytes | 1 |
-| the rule of a value's type | one for each operation of the clause that checks it: at most 64 for each value, 32 for one checked by a tag clause ([`rules.md`](rules.md) §7.4) |
+| the rule of a value's type | one for each operation of the clause that checks it: at most 96 for each value, 32 for one checked by a tag clause ([`rules.md`](rules.md) §7.4) |
 | matching, comparing and measuring a string, a tag or a number in rules | at most 64 for each of its characters, all the rules that read it together ([`rules.md`](rules.md) §7.5) |
 
 Looking up a field or a tag is part of reading its name. Nothing else may take work that grows: not the number of names a type goes through before it says what it is, not the number of fields or cases it lists. A record with 60,000 optional fields costs no more to decode from `{}` than one with a single field: an implementation goes through the fields that are there, finds that a required one is missing by counting those present, and works out which only for the error.
 <!-- rule: decode.cost.bound -->
-So for every schema that loads, decoding a value takes at most 193 · *v* + 65 · *c* steps (1 for the value, 128 for `Secret`s and 64 for the rule; 1 for reading a character and 64 for rules). *v* is the number of values it is made of: itself and every element, field value and argument in it, at any depth, a record payload counted as a value (`T(1, 2)` and `T { a: 1 }` are 3 values each). *c* is the number of characters of the second row of the table, in all of them. The numbers are this specification's, not the schema's. The meter of §9 item 8 enforces them.
+So for every schema that loads, decoding a value takes at most 225 · *v* + 65 · *c* steps (1 for the value, 128 for `Secret`s and 96 for the rule; 1 for reading a character and 64 for rules). *v* is the number of values it is made of: itself and every element, field value and argument in it, at any depth, a record payload counted as a value (`T(1, 2)` and `T { a: 1 }` are 3 values each). *c* is the number of characters of the second row of the table, in all of them. The numbers are this specification's, not the schema's. The meter of §9 item 8 enforces them.
 
-> **Note.** A value with a rule has a tag, and something separates it from the next, so within the default text limit that is at most about 2.2 × 10⁹ steps for one text. Most data takes a few steps for each character; only a schema written to be as expensive as the limits allow comes near the bound.
+> **Note.** A value with a rule has a tag, and something separates it from the next, so within the default text limit that is at most about 2.4 × 10⁹ steps for one text. Most data takes a few steps for each character; only a schema written to be as expensive as the limits allow comes near the bound.
 
 <!-- rule: decode.cost.own-codecs -->
 What a codec of the application does (§13.4) isn't counted, and is the application's own. One that calls itself for a nested value without end is a mistake in the application: a binding needn't find it, and the call MAY end in the host's own error (a stack overflow, JavaScript's `RangeError`), which some hosts can't tell from nesting that is too deep.

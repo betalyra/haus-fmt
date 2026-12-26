@@ -306,7 +306,7 @@ pub const does_not_hold = "a condition does not hold";
 
 /// The most operations of a clause (§7.4), and so the most registers of
 /// its programs, captures and binder names it reads.
-pub const max_operations = 64;
+pub const max_operations = 96;
 
 /// A capture's value in a match.
 const Capture = struct {

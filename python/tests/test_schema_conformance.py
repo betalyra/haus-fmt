@@ -259,7 +259,7 @@ INVALID = {
     "rule-example-string-line-break": "line break in string",
     "rule-example-unterminated-comment": "unterminated block comment",
     "rule-example-unterminated-string": "unterminated string",
-    "rule-operations": "the clause takes 65 operations for a value, over 64",
+    "rule-operations": "the clause takes 97 operations for a value, over 96",
     "rule-steps": "the clause takes 66 steps for each character of s, over 64",
     "rule-text-too-long": "a text of a rule (by, otherwise) of 513 characters, over 512",
     "schema-too-large-instances": "the schema costs too much to load: D2 brings it above the budget",

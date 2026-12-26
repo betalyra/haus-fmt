@@ -149,17 +149,17 @@ fn errors_cost_no_more_than_they_say() {
 /// spec §14) stays within the meter of spec §9.8.
 #[test]
 fn no_schema_that_loads_exceeds_the_meter() {
-    // 64 steps for each character, 64 operations, inside 128 Secrets.
+    // 64 steps for each character, 96 operations, inside 128 Secrets.
     let secrets = lines(127, |i| format!("type S{i} = Secret S{}\n", i + 1));
     let schema = load(&format!(
         "chars c = \"a\" | \"b\"\n\
          type T = closed < T String >\n  by \"t\"\n  where T(s): s is c* \"a\" c*29, len(s){} > 0, s != \"\"\n  \
          ok T(\"{}\")\n  bad T(\"\")\n{secrets}type S127 = Secret T\ntype Root = Array S0",
-        " + 1".repeat(60),
+        " + 1".repeat(92),
         "a".repeat(31)
     ));
     let cost = schema.report();
-    assert!(cost.contains(&"type ./schema#T 3 64".to_owned()), "{cost:?}");
+    assert!(cost.contains(&"type ./schema#T 3 96".to_owned()), "{cost:?}");
     assert!(cost.contains(&"argument ./schema#T T $[0] 64".to_owned()), "{cost:?}");
     for (items, length) in [(1, 31), (1, 200_000), (2_000, 31), (3, 5_000)] {
         let item = value(&format!("T(\"{}\")", "a".repeat(length)));

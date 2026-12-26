@@ -60,20 +60,20 @@ struct DepthTests {
         let deepest = Self.nested(#"{"a": ["#, "]}", Self.depth / 2, "null")
         try onStack(kibibytes: 512) { () throws in
             #expect(try importJSON(deepest) != .tag("None"))
-            let error = #expect(throws: HausError.self) { try importJSON("[" + deepest + "]") }
+            let error = thrown(HausError.self) { try importJSON("[" + deepest + "]") }
             #expect(error?.code == .nestingTooDeep)
         }
     }
 
     @Test func oneLevelTooDeep() throws {
         let tooDeep = Self.nested("T { a: ", " }", Self.depth + 1, "Leaf")
-        #expect(#expect(throws: HausError.self) { try parse(tooDeep) }?.code == .nestingTooDeep)
+        #expect(thrown(HausError.self) { try parse(tooDeep) }?.code == .nestingTooDeep)
         let json = Self.nested(
             #"{"_tag": "T", "_args": [{"_rec": {"a": "#, "}}]}", Self.depth + 1, #"{"_tag": "Leaf"}"#)
-        let read = #expect(throws: HausError.self) { try fromHausJSON(#"{"_haus": 1, "_value": \#(json)}"#) }
+        let read = thrown(HausError.self) { try fromHausJSON(#"{"_haus": 1, "_value": \#(json)}"#) }
         #expect(read?.code == .nestingTooDeep)
         #expect(
-            #expect(throws: HausError.self) { try parse("1", limits: Limits(maxDepth: Self.depth + 1)) }?.code
+            thrown(HausError.self) { try parse("1", limits: Limits(maxDepth: Self.depth + 1)) }?.code
                 == .unsupportedDepth)
     }
 
@@ -90,7 +90,7 @@ struct DepthTests {
                 ("record", { try .record(["a": 1, "b": v]) }), ("HausRecord", { .record(try HausRecord([("a", v)])) }),
             ]
             for (name, build) in builds {
-                #expect(#expect(throws: HausError.self, "\(name)") { try build() }?.code == .nestingTooDeep, "\(name)")
+                #expect(thrown(HausError.self, "\(name)") { try build() }?.code == .nestingTooDeep, "\(name)")
             }
         }
         // `T { … }` is one level, and an empty container one.
@@ -100,7 +100,7 @@ struct DepthTests {
         v = try .array([])
         for _ in 1..<Self.depth { v = try .array([v]) }
         #expect(v == deepest)
-        #expect(throws: HausError.self) { try .array([v]) as HausValue }
+        thrown(HausError.self) { try .array([v]) as HausValue }
         #expect(try parse(stringify(v)) == v)
     }
 

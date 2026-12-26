@@ -34,7 +34,7 @@ use std::sync::Arc;
 /// The most operations of a tag clause for one value, and of a case clause
 /// (§7.4). A value is checked by one of them only.
 const MAX_TAG_OPERATIONS: u64 = 32;
-const MAX_CASE_OPERATIONS: u64 = 64;
+const MAX_CASE_OPERATIONS: u64 = 96;
 /// The most steps for each character of a string, a tag or a number (§7.5).
 const MAX_STEPS: u64 = 64;
 /// The most digits of an integer capture (§5.4).

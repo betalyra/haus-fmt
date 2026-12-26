@@ -44,7 +44,7 @@ import org.hausfmt.TypeRule.Condition;
 final class RuleCheck {
   /** The most operations of a tag clause and of a case clause for one value (§7.4). */
   private static final int TAG_OPERATIONS = 32;
-  private static final int CASE_OPERATIONS = 64;
+  private static final int CASE_OPERATIONS = 96;
 
   /** What a file's rules need of its types, which the schema loader made. */
   interface Shapes {

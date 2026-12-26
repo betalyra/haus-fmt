@@ -350,10 +350,10 @@ def test_text_nests_128_levels_and_reads_without_the_call_stack(name: str) -> No
 
 def test_operator_chains_of_any_length() -> None:
     """A chain is read and compiled in loops; its operations are limited, not its nodes (rules.md §7.4)."""
-    rule = parse_schema_file(rule_text("len(s)" + " + -1" * 62 + ' > 0 otherwise "m"')).rules["T"]
-    assert rule.check(Tagged("T", ("a" * 63,))) is None
-    assert rule.check(Tagged("T", ("a" * 62,))) == "m"
-    assert load_error(rule_text("len(s)" + "+1" * 63 + " > 0")).code == "rule-too-large"
+    rule = parse_schema_file(rule_text("len(s)" + " + -1" * 94 + ' > 0 otherwise "m"')).rules["T"]
+    assert rule.check(Tagged("T", ("a" * 95,))) is None
+    assert rule.check(Tagged("T", ("a" * 94,))) == "m"
+    assert load_error(rule_text("len(s)" + "+1" * 95 + " > 0")).code == "rule-too-large"
     assert load_error(rule_text("len(s)" + "+1" * 20_000 + " > 0")).code == "rule-too-large"
     assert load_error(rule_text("len(s) > 0" + " or 1 > 0" * 100_000)).code == "rule-too-large"
 
@@ -728,8 +728,8 @@ def test_a_clause_s_programs_have_each_operation_once() -> None:
 
 
 def test_the_largest_clause_is_checked_in_a_loop() -> None:
-    """62 operations nested in each other, checked with few frames free."""
-    where = "(" * 60 + "len(s)" + "".join(f" + {i})" for i in range(1, 61)) + " > 1"
+    """96 operations nested in each other, checked with few frames free."""
+    where = "(" * 94 + "len(s)" + "".join(f" + {i})" for i in range(1, 95)) + " > 1"
     rule = parse_schema_file(rule_text(where)).rules["T"]
 
     def down(n: int) -> str | None:

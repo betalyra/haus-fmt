@@ -273,17 +273,41 @@ func (c *ruleChecker) sumCapture(p *pat, x *captures, inRep, optional bool) (pat
 // ── the expansion ────────────────────────────────────────────
 
 // maxTags is the most tags (captures, and uses of named patterns with
-// conditions) that are told apart: a clause that uses a pattern has at most
-// 64 operations, and each tag is one.
-const maxTags = 64
+// conditions) that are told apart: each is an operation of the clause that
+// uses the pattern.
+const maxTags = maxCaseOperations
 
-// events are the tags opened and closed at one place of a text, a bit each.
-type events struct{ open, closed uint64 }
+// tagSet is a set of tags, a bit for each number.
+type tagSet [2]uint64
 
-func (e events) or(f events) events { return events{e.open | f.open, e.closed | f.closed} }
+const _ = uint(128 - maxTags) // a tagSet has a bit for each tag
+
+// oneTag is the set of the tag n, or empty from maxTags on.
+func oneTag(n int) (s tagSet) {
+	if n < maxTags {
+		s[n>>6] = 1 << (n & 63)
+	}
+	return s
+}
+
+func (s tagSet) or(t tagSet) tagSet  { return tagSet{s[0] | t[0], s[1] | t[1]} }
+func (s tagSet) and(t tagSet) tagSet { return tagSet{s[0] & t[0], s[1] & t[1]} }
+
+// shift is the set of the tags with n added to their numbers.
+func (s tagSet) shift(n int) tagSet {
+	if n >= 64 {
+		return tagSet{0, s[0] << (n - 64)}
+	}
+	return tagSet{s[0] << n, s[1]<<n | s[0]>>(64-n)}
+}
+
+// events are the tags opened and closed at one place of a text.
+type events struct{ open, closed tagSet }
+
+func (e events) or(f events) events { return events{e.open.or(f.open), e.closed.or(f.closed)} }
 
 // shift is the events of the tags with n added to their numbers.
-func (e events) shift(n int) events { return events{e.open << n, e.closed << n} }
+func (e events) shift(n int) events { return events{e.open.shift(n), e.closed.shift(n)} }
 
 type partKind uint8
 
@@ -421,15 +445,13 @@ func (x *expansion) star(a int32) int32 {
 func (x *expansion) tag(t tagInfo, a int32) int32 {
 	n := x.count
 	x.count++
-	var own events
 	if n < maxTags {
 		x.tags = append(x.tags, t)
-		own = events{1 << n, 1 << n}
 	}
 	ev, _, ok := x.empty(a)
 	p := part{kind: partTag, a: a, b: int32(n), empty: ok, tagged: ok}
 	if ok {
-		p.ev = ev.or(own)
+		p.ev = ev.or(events{oneTag(n), oneTag(n)})
 	}
 	if a == noPart || x.parts[a].kind == partNone {
 		p.kind = partNone

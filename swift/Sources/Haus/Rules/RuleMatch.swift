@@ -81,7 +81,7 @@ struct TagCrossings {
                 if x.parts[a].isEmpty { first[i] = joined(first[a], behind(x.parts[a].events, first[b])) }
             case .alt: first[i] = joined(first[a], first[b])
             case .opt, .star: first[i] = first[a]
-            case .tag: first[i] = behind(TagEvents(open: Self.bit(p.b)), first[a])
+            case .tag: first[i] = behind(TagEvents(open: TagSet(b)), first[a])
             case .nothing: break
             }
         }
@@ -110,7 +110,7 @@ struct TagCrossings {
             case .opt: (after[a], ends[a]) = (after[i], ends[i])
             case .star: (after[a], ends[a]) = (joined(first[a], after[i]), ends[i])
             case .tag:
-                let closing = TagEvents(closed: Self.bit(p.b))
+                let closing = TagEvents(closed: TagSet(b))
                 (after[a], ends[a]) = (behind(closing, after[i]), behind(closing, ends[i]))
             case .nothing: break
             }
@@ -119,9 +119,6 @@ struct TagCrossings {
         let root = x.parts[Int(x.root)]
         if root.isEmpty { atEnd[0] = number(root.events) }
     }
-
-    /// The bit of a tag; none for one past ``maxTags``, which no clause can have.
-    private static func bit(_ tag: Int32) -> UInt64 { tag < maxTags ? 1 << UInt64(tag) : 0 }
 
     private mutating func number(_ e: TagEvents) -> Int32 {
         let e = TagEvents(open: e.open & wanted.open, closed: e.closed & wanted.closed)
@@ -326,8 +323,8 @@ final class PatternMatcher: Sendable {
     private func note(_ n: Int32, _ mark: TextMark, _ marks: UnsafeMutableBufferPointer<TextMark>) {
         guard n != 0 else { return }
         let e = events[Int(n)]
-        forEachBit(e.open) { marks[2 * $0] = mark }
-        forEachBit(e.closed) { marks[2 * $0 + 1] = mark }
+        e.open.forEach { marks[2 * $0] = mark }
+        e.closed.forEach { marks[2 * $0 + 1] = mark }
     }
 
     /// Matches a text in one pass (§9.2, "The match"): whether the pattern

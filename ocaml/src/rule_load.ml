@@ -18,9 +18,12 @@ let ( *! ) = Load_cost.( *! )
 (* ── limits (§7.1) ── *)
 
 let max_tag_operations = 32
-let max_case_operations = 64
+let max_case_operations = 96
 let max_steps = 64
 let max_digits = 18
+
+(* An `is` and its tags are operations. *)
+let () = assert (max_case_operations - 1 <= Auto.max_tags)
 
 (* ── patterns, as counted (§7.3) ── *)
 
@@ -755,12 +758,12 @@ let compile_clause x b variables parts operations (matchers : tag Auto.auto list
         let nans = List.map (fun (v : variable) -> (Option.get variables.(v.place)).slot) c.expr.floats in
         (matchers, E.Condition (condition ~nans k))
     | Is_part { subject; pat; sum; otherwise; _ }, Compiled_is { layout; captures; conditions } ->
-        let opened = ref 0 and closed = ref 0 and texts = ref [] and after = ref [] in
+        let wanted = ref Auto.no_events and texts = ref [] and after = ref [] in
         Array.iteri
           (fun tag (what, _) ->
             let want ~open_ =
-              closed := !closed lor Auto.bit tag;
-              if open_ then opened := !opened lor Auto.bit tag
+              let own = Auto.Tags.one tag in
+              wanted := Auto.both !wanted { closed = own; opened = (if open_ then own else Auto.Tags.none) }
             in
             match (what, captures.(tag)) with
             | Capture { integer = Some _; range = lo, hi; _ }, Some v ->
@@ -777,7 +780,7 @@ let compile_clause x b variables parts operations (matchers : tag Auto.auto list
           layout.tag_of;
         let auto, rest = match matchers with m :: rest -> (m, rest) | [] -> assert false in
         let cost = (Load_cost.per_entry *! sum.nodes) +! pairs sum in
-        let matcher = Auto.matcher auto ~wanted:{ opened = !opened; closed = !closed } ~cost in
+        let matcher = Auto.matcher auto ~wanted:!wanted ~cost in
         let bound = if x.tag_of_case = None then None else bound_of pat sum bounds in
         ( rest,
           E.Is { text = (Option.get variables.(subject)).slot; matcher; bound; texts = List.rev !texts; after = List.rev !after; message = otherwise } )

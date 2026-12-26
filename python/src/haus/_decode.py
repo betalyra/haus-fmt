@@ -115,10 +115,10 @@ T = TypeVar("T")
 V = TypeVar("V")
 H = TypeVar("H")
 
-STEPS_PER_VALUE: Final = 193
+STEPS_PER_VALUE: Final = 225
 STEPS_PER_CHARACTER: Final = 65
 STEPS_ONCE: Final = 1024
-"""The most steps a decode may take (spec §9.8, §15): for each value of the input (itself, 128 `Secret`s and the 64
+"""The most steps a decode may take (spec §9.8, §15): for each value of the input (itself, 128 `Secret`s and the 96
 operations of a rule), for each character of it (itself and 64 steps of rules), and once."""
 
 

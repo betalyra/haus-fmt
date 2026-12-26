@@ -31,7 +31,7 @@ final class Decoder {
    * tags, and hex digit of its bytes (spec §15, "The cost of decoding"). A character is a UTF-16
    * unit here, in the steps and in what they allow.
    */
-  private static final int STEPS_PER_VALUE = 193;
+  private static final int STEPS_PER_VALUE = 225;
 
   private static final int STEPS_PER_CHARACTER = 65;
 

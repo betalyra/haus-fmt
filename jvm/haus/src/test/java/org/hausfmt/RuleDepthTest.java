@@ -100,9 +100,9 @@ class RuleDepthTest {
       // A pattern 128 levels deep: 127 groups around a capture.
       only("aa", Schema.parse(rule("T(s): s is " + "(".repeat(127) + "{c: \"a\"*1..3}" + ")".repeat(127)
           + ", len(c) == 2 otherwise \"two\"")), "aaa", "two");
-      // An expression 128 levels deep, and 64 operations inside one another.
+      // An expression 128 levels deep, 96 operations inside one another, and 64 of two levels each.
       only("a", Schema.parse(rule("T(s): " + "(".repeat(127) + "len(s) == 1" + ")".repeat(127) + " otherwise \"one\"")), "ab", "one");
-      only("aa", Schema.parse(rule("T(s): " + "not ".repeat(62) + "len(s) > 1")), "a", "a condition does not hold");
+      only("aa", Schema.parse(rule("T(s): " + "not ".repeat(94) + "len(s) > 1")), "a", "a condition does not hold");
       only("aa", Schema.parse(rule("T(s): len(s) > " + "-(".repeat(62) + "1" + ")".repeat(62))), "a", "a condition does not hold");
     });
   }

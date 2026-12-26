@@ -67,10 +67,10 @@ export interface Limits extends Partial<ValueLimits> {
 
 const DEFAULT_MAX_DEPTH = 256
 /**
- * The most steps that a schema which loads takes to decode a value (spec §15, "The cost of decoding"): 193 for each
- * value in it (1 to visit it, 128 `Secret`s, 64 operations of a rule), 65 for each character, and a fixed allowance.
+ * The most steps that a schema which loads takes to decode a value (spec §15, "The cost of decoding"): 225 for each
+ * value in it (1 to visit it, 128 `Secret`s, 96 operations of a rule), 65 for each character, and a fixed allowance.
  */
-const [STEPS_PER_VALUE, STEPS_PER_CHARACTER, SPARE_STEPS] = [193, 65, 1024]
+const [STEPS_PER_VALUE, STEPS_PER_CHARACTER, SPARE_STEPS] = [225, 65, 1024]
 
 /** @internal The state of one decode or encode call, shared by every place in it. */
 export interface Context {

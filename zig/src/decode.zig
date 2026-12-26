@@ -965,7 +965,7 @@ fn CtxOf(comptime all_mode: bool) type {
                 .array, .record => 0,
             };
             c.steps += 1 + read;
-            c.allowed += 193 + 65 * @as(u64, read);
+            c.allowed += 225 + 65 * @as(u64, read);
         }
 
         fn decode(c: *Self, t0: *const Type, val: Value, path: *const Path) Error!Decoded {

@@ -93,7 +93,7 @@ in a comment how they are built.
 | `money.batch` | 2 | 2 / 0 | 33 | `schemas/money.schema.haus`: 22 `@`/`String` lines; its 11 examples as `=` lines |
 | `geo.batch` | 1 | 1 / 0 | 42 | `schemas/geo.schema.haus`, `=` lines: its 19 examples, the vector failing at `$[1]`, NaN, `-0`, infinities, errors |
 | `net.batch` | 2 | 2 / 0 | 285 | `schemas/net.schema.haus`: 206 `String` lines (hand-picked from RFC 3986, RFC 4291, WHATWG HTML and RFC 5321, length first included); its 79 examples as `=` lines |
-| `limits-operations.batch` | 58 | 33 / 25 | 51 | operations of a clause (§7.4): 32 for a tag clause, 64 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads) |
+| `limits-operations.batch` | 63 | 38 / 25 | 97 | operations of a clause (§7.4): 32 for a tag clause, 96 for a case clause, each by itself; what one is (sets by their size, `NaN`, nested binders), and what isn't (shared and unneeded expressions, names nothing reads); more than 64 captures and uses of named patterns told apart, for an engine that keeps them as bits of a word |
 | `limits-steps.batch` | 44 | 26 / 18 | 41 | steps for each character (§7.5): width, comparisons, sets, `len`, the sum through nested binders |
 | `limits-load-cost.batch` | 35 | 17 / 18 | 28 | the load cost (core §14, §7.2, §7.3): pairs at 2²⁴ and one entry over, one for each kind of entry; ambiguous empty readings (`({c1: ""} \| "") … ({c31: ""} \| "") "a"`) |
 | `no-limit.batch` | 26 | 22 / 4 | 20 | what has no limit of its own (§7.1): positions, counts, nodes, captures, examples, runs, parameters |
@@ -117,16 +117,16 @@ in a comment how they are built.
 | `values.batch` | 20 | 20 / 0 | 208 | whole values (`=` lines, Appendix A "Whole values"): nested binders, NaN, `-0`, infinities, `Decimal`, compared-only literal bounds, `len` on `Bytes`, integer types at their bounds, parts' rules at their places, `Secret`, tag clauses, shape and syntax errors |
 | `clean-rooms.batch` | 44 | 20 / 24 | 31 | decisions from the clean rooms: the `len` bound and parentheses, digits only as written, named patterns with conditions through others, float set literals, `"""` in patterns, chained `*`, `len` of a literal and condition nodes in capture range ends, undefined types in a runner, kind errors in function bodies, arguments passed on to unused parameters, `closed < >` without a rule in a runner, two empty readings with the same tags before a position (`("" \| "") "a"`) |
 | `limits-extra.batch` | 9 | 5 / 4 | 5 | deep binders, 4097 runs, 33 parameters, hundreds of `is`, Decimals of extreme exponents |
-| **Total** | **732** | **370 / 362** | **1493** (476 `=`) | |
+| **Total** | **737** | **375 / 362** | **1539** (476 `=`) | |
 
 ## Where the expected output comes from
 
 The hand-written files were written from `spec/rules.md` first, and only then
 run: where a runner disagreed, the case was checked against the text again,
 and either the case was wrong (a few slips: `len` adds a level under `not`,
-an example that didn't fit its shape; fixed) or the runner is
-(below, "Known failures"). Each limit is tested at its edge and one over,
-mostly with the text's own examples (`len(s) + 1 + …` with 62 and 63 terms,
+an example that didn't fit its shape; fixed) or the runner was
+fixed. Each limit is tested at its edge and one over,
+mostly with the text's own examples (`len(s) + 1 + …` with 94 and 95 terms,
 `c* "a" c*30`), and through each way of reaching it that counts differently (a
 set, a capture, a nested binder, an unused argument, an instance, a spread).
 
@@ -163,18 +163,7 @@ every step but size reports `rule-invalid`, so the batch format can't see it.
 
 ## Known failures
 
-The three runners were built and run on every file (`cargo build --release
---manifest-path rust/Cargo.toml -p haus-fmt-schema --example rule_runner`, `cd spec/lean && lake build
-haus-rulelang`, `cd typescript/packages/haus && npx tsc -p
-tsconfig.build.json`).
-
-**Lean** and **Rust** were run on every file. They count 128 operations for a
-tag clause and a case clause together, one for a set whatever its size, and
-nothing for the `len` of a text, and they report the steps summed through nested
-binders in the place of the outer type: so each fails 37 sections of
-`limits-operations`, `limits-steps`, `limits-nesting` and `error-order`. Rust
-also gives `schema-syntax` for a number of 1001 characters in an example
-(`batch-format`). The other bindings have the limits of an earlier draft.
+None: every binding and the Lean model pass every section.
 
 ## Regressions
 

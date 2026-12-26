@@ -1,7 +1,7 @@
 //! The operations of a clause's conditions (spec/rules.md §7.2), and running
 //! them: a list, each on literals, arguments, captures and the results of
 //! operations before it, run once each and in order. So a check is a loop
-//! over at most 64 operations (§7.4), however deep a condition nests, and
+//! over at most 96 operations (§7.4), however deep a condition nests, and
 //! nothing in it can fail (§9.4).
 
 use super::literals::{Literals, Parts, Set};

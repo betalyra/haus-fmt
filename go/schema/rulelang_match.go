@@ -50,8 +50,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 	a.events = []events{{}}
 	numbers := map[events]int32{{}: 0}
 	number := func(e events) int32 {
-		e.open &= wanted.open
-		e.closed &= wanted.closed
+		e = events{e.open.and(wanted.open), e.closed.and(wanted.closed)}
 		n, ok := numbers[e]
 		if !ok {
 			n = int32(len(a.events))
@@ -95,7 +94,6 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		}
 		return out
 	}
-	tagOf := func(p *part) events { return events{1 << p.b, 1 << p.b} }
 	first := make([][]entered, len(x.parts))
 	for i := range x.parts {
 		p := &x.parts[i]
@@ -112,7 +110,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		case partOpt, partStar:
 			first[i] = first[p.a]
 		case partTag:
-			first[i] = behind(events{open: tagOf(p).open}, first[p.a])
+			first[i] = behind(events{open: oneTag(int(p.b))}, first[p.a])
 		}
 	}
 	a.crossed = make([]int32, a.states*a.states)
@@ -151,7 +149,7 @@ func (a *automaton) cross(x *expansion, wanted events) {
 		case partStar:
 			after[p.a], ends[p.a] = or(first[p.a], after[i]), ends[i]
 		case partTag:
-			closing := events{closed: tagOf(p).closed}
+			closing := events{closed: oneTag(int(p.b))}
 			after[p.a], ends[p.a] = behind(closing, after[i]), atEnd(closing, ends[i])
 		}
 	}
@@ -326,11 +324,13 @@ func (a *automaton) run(text string, marks []mark) ([]mark, bool) {
 
 // setMarks notes the place where the tags e are crossed.
 func setMarks(marks []mark, e events, m mark) {
-	for w := e.open; w != 0; w &= w - 1 {
-		marks[2*bits.TrailingZeros64(w)] = m
-	}
-	for w := e.closed; w != 0; w &= w - 1 {
-		marks[2*bits.TrailingZeros64(w)+1] = m
+	for i := range e.open {
+		for w := e.open[i]; w != 0; w &= w - 1 {
+			marks[2*(i*64+bits.TrailingZeros64(w))] = m
+		}
+		for w := e.closed[i]; w != 0; w &= w - 1 {
+			marks[2*(i*64+bits.TrailingZeros64(w))+1] = m
+		}
 	}
 }
 

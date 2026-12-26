@@ -8,35 +8,35 @@ struct APITests {
     @Test func parseOneValue() throws {
         #expect(try parse("19.90") == .number(try HausNumber("19.90")))
         #expect(try parse(bytes: Array("[1, 2]".utf8)) == .array([1, 2]))
-        #expect((#expect(throws: HausError.self) { try parse("1, 2") })?.code == .notOneValue)
-        #expect((#expect(throws: HausError.self) { try parse("") })?.code == .notOneValue)
+        #expect((thrown(HausError.self) { try parse("1, 2") })?.code == .notOneValue)
+        #expect((thrown(HausError.self) { try parse("") })?.code == .notOneValue)
         #expect(try parseAll("Log { a: 1 },\nHeartbeat,\n") == [.tag("Log", .record(["a": 1])), .tag("Heartbeat")])
     }
 
     @Test func errorsHavePositionsInCodePoints() {
-        let error = #expect(throws: HausError.self) { try parse("{ ok: true }") }
+        let error = thrown(HausError.self) { try parse("{ ok: true }") }
         #expect(error?.code == .booleanLiteral)
         #expect(error?.position == SourcePosition(line: 1, column: 7))
         // An emoji is one column; a byte order mark is one too (spec §8).
-        let emoji = #expect(throws: HausError.self) { try parse("[\"😀\", x]") }
+        let emoji = thrown(HausError.self) { try parse("[\"😀\", x]") }
         #expect(emoji?.position == SourcePosition(line: 1, column: 7))
-        let bom = #expect(throws: HausError.self) { try parse("\u{FEFF}{ a }") }
+        let bom = thrown(HausError.self) { try parse("\u{FEFF}{ a }") }
         #expect(bom?.position == SourcePosition(line: 1, column: 6))
-        let crlf = #expect(throws: HausError.self) { try parse("{\r\n  a: ,\r\n}") }
+        let crlf = thrown(HausError.self) { try parse("{\r\n  a: ,\r\n}") }
         #expect(crlf?.position == SourcePosition(line: 2, column: 6))
     }
 
     @Test func invalidUTF8() {
-        let error = #expect(throws: HausError.self) { try parseAll(bytes: [0x22, 0x61, 0xFF, 0x22]) }
+        let error = thrown(HausError.self) { try parseAll(bytes: [0x22, 0x61, 0xFF, 0x22]) }
         #expect(error?.code == .invalidUtf8)
         #expect(error?.position == SourcePosition(line: 1, column: 3))
         for bad: [UInt8] in [[0xC0, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xE2, 0x82]] {
-            #expect((#expect(throws: HausError.self) { try parseAll(bytes: bad) })?.code == .invalidUtf8)
+            #expect((thrown(HausError.self) { try parseAll(bytes: bad) })?.code == .invalidUtf8)
         }
     }
 
     @Test func errorJSON() {
-        let error = #expect(throws: HausError.self) { try parse("Heartbeat\n{ a: 1 }") }
+        let error = thrown(HausError.self) { try parse("Heartbeat\n{ a: 1 }") }
         #expect(error?.code == .payloadNewline)
         #expect(
             error?.json
@@ -51,10 +51,10 @@ struct APITests {
         #expect(Limits().maxHexDigits == 829)
         let deep = String(repeating: "[", count: 65) + String(repeating: "]", count: 65)
         #expect(
-            (#expect(throws: HausError.self) { try parse(deep, limits: Limits(maxDepth: 64)) })?.code == .nestingTooDeep
+            (thrown(HausError.self) { try parse(deep, limits: Limits(maxDepth: 64)) })?.code == .nestingTooDeep
         )
         #expect(throws: Never.self) { try parse(deep, limits: Limits(maxDepth: 65)) }
-        let unsupported = #expect(throws: HausError.self) {
+        let unsupported = thrown(HausError.self) {
             try parse("1", limits: Limits(maxDepth: Limits.maxSupportedDepth + 1))
         }
         #expect(unsupported?.code == .unsupportedDepth)
@@ -73,7 +73,7 @@ struct APITests {
             (Array("[1,,2]".utf8), HausError.Code.textTooLong, 1), (Array("\u{FEFF}1,2,3,".utf8), .textTooLong, 2),
             (Array("\"éé".utf8) + [0xFF], .invalidUtf8, 4), (Array("\"ééééé".utf8) + [0xFF], .textTooLong, 1),
         ] {
-            let error = #expect(throws: HausError.self) { try parseAll(bytes: text, limits: five) }
+            let error = thrown(HausError.self) { try parseAll(bytes: text, limits: five) }
             #expect(error?.code == code)
             #expect(error?.position == SourcePosition(line: 1, column: column))
         }
@@ -148,13 +148,13 @@ struct APITests {
             { () throws in _ = try type.encode(shared, limits: Limits(maxTextLength: 38)) },
             { () throws in _ = try type.toJSON(shared, limits: Limits(maxTextLength: 38)) },
         ] {
-            let error = #expect(throws: HausError.self) { try write() }
+            let error = thrown(HausError.self) { try write() }
             #expect(error?.code == .textTooLong && error?.path == "$")
         }
         #expect(throws: Never.self) { try type.decode(shared, limits: Limits(maxTextLength: 1)) }
         let text = try HausSchema(parsing: "type S = String").type("S")
         let long = HausValue.string(String(repeating: "x", count: 16 << 20))
-        #expect((#expect(throws: HausError.self) { try text.encode(long) })?.code == .textTooLong)
+        #expect((thrown(HausError.self) { try text.encode(long) })?.code == .textTooLong)
     }
 
     /// Writing is total: a value that exists is written, whatever limits it was
@@ -171,13 +171,13 @@ struct APITests {
         let text = canonical(big)
         #expect(text.utf8.count == 3000 + 15 + long.utf8.count + 6)
         #expect(try parse(text, limits: large) == big)
-        #expect(throws: HausError.self) { try parse(text) }
+        thrown(HausError.self) { try parse(text) }
         #expect(try stringify(big, FormatOptions(layout: .minimised)) == text + "\n")
-        #expect((#expect(throws: HausError.self) { try stringify(big) })?.code == .textTooLong)
+        #expect((thrown(HausError.self) { try stringify(big) })?.code == .textTooLong)
         #expect(try stringify(big, FormatOptions(limits: large)).utf8.count > long.utf8.count)
         #expect(toHausJSON(big).utf8.count > long.utf8.count)
         // Put into a container with the default limits, its length counts and its numbers don't.
-        #expect(#expect(throws: HausError.self) { try HausValue.array([big]) }?.code == .textTooLong)
+        #expect(thrown(HausError.self) { try HausValue.array([big]) }?.code == .textTooLong)
         #expect(throws: Never.self) { try HausValue.array([big[0]!, big[1]!]) }
     }
 
@@ -189,7 +189,7 @@ struct APITests {
             ("[[[]]]", .nestingTooDeep, "$[0][0]"), ("[A { a: [1] }]", .nestingTooDeep, "$[0].a"),
             ("[\"\(String(repeating: "x", count: 35))\"]", .textTooLong, "$"),
         ] {
-            let error = #expect(throws: HausError.self, "\(text)") { try checkValue(parse(text), limits: small) }
+            let error = thrown(HausError.self, "\(text)") { try checkValue(parse(text), limits: small) }
             #expect(error?.code == code, "\(text)")
             #expect(error?.path == path, "\(text)")
         }
@@ -197,7 +197,7 @@ struct APITests {
             try checkValue(parse("[A { a: \"\(String(repeating: "x", count: 27))\" }]"), limits: small)
         }
         #expect(
-            (#expect(throws: HausError.self) {
+            (thrown(HausError.self) {
                 try checkValue(.string(String(repeating: "x", count: 37)), limits: small)
             })?.code == .textTooLong)
     }
@@ -234,7 +234,7 @@ struct APITests {
             }
             #expect(try String(decoding: all, as: UTF8.self) == whole(), "\(name)")
             #expect(longest < 1 << 17, "\(name): a piece of \(longest) bytes")
-            #expect(throws: Full.self, "\(name)") {
+            thrown(Full.self, "\(name)") {
                 try write { _ in
                     calls += 1
                     throw Full()
@@ -274,15 +274,15 @@ struct APITests {
         let seven = Limits(maxTextLength: 7)
         #expect(try format(long, FormatOptions(stream: true, limits: seven)) == long)
         #expect(
-            (#expect(throws: HausError.self) { try format(long, FormatOptions(limits: seven)) })?.code == .textTooLong)
+            (thrown(HausError.self) { try format(long, FormatOptions(limits: seven)) })?.code == .textTooLong)
         // Indentation stops at the limit, whatever it would come to.
         let deep =
             String(repeating: "[", count: 255) + String(repeating: "{ a: 1 }, ", count: 5_000)
             + String(repeating: "]", count: 255)
         #expect(
-            (#expect(throws: HausError.self) { try format(deep, FormatOptions(indent: 16)) })?.code == .textTooLong)
+            (thrown(HausError.self) { try format(deep, FormatOptions(indent: 16)) })?.code == .textTooLong)
         #expect(
-            (#expect(throws: HausError.self) { try stringify(parse(deep), FormatOptions(indent: 16)) })?.code
+            (thrown(HausError.self) { try stringify(parse(deep), FormatOptions(indent: 16)) })?.code
                 == .textTooLong)
     }
 
@@ -335,11 +335,11 @@ struct APITests {
         #expect(
             try format("{ a: Point(1, 2) }", FormatOptions(width: 0)) == "{\n  a: Point(\n    1,\n    2,\n  ),\n}\n")
         for (indent, width) in [(2, -1), (-1, 80), (-2, 40), (Int.min, 80), (2, Int.min)] {
-            let error = #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
+            let error = thrown(FormatOptionsError.self) { try FormatOptions(indent: indent, width: width) }
             #expect(error?.message.contains("must be 0 or more") == true)
         }
         #expect(throws: Never.self) { try FormatOptions(indent: 16, width: .max) }
-        #expect(throws: FormatOptionsError.self) { try FormatOptions(indent: 17) }
+        thrown(FormatOptionsError.self) { try FormatOptions(indent: 17) }
         #expect(FormatOptions().indent == 2 && FormatOptions().width == 80)
     }
 
@@ -366,11 +366,11 @@ struct APITests {
         reader.push("1, 2, [3,,], 4")
         #expect(try reader.next() == 1)
         #expect(try reader.next() == 2)
-        let error = #expect(throws: HausError.self) { try reader.next() }
+        let error = thrown(HausError.self) { try reader.next() }
         #expect(error?.code == .expectedValue)
         #expect(error?.position == SourcePosition(line: 1, column: 10))
         // Sticky.
-        #expect((#expect(throws: HausError.self) { try reader.next() })?.code == .expectedValue)
+        #expect((thrown(HausError.self) { try reader.next() })?.code == .expectedValue)
     }
 
     @Test func streamOverAsyncChunks() async throws {
@@ -386,6 +386,6 @@ struct APITests {
             continuation.yield(Array("1, 2".utf8))
             continuation.finish()
         }
-        await #expect(throws: HausError.self) { for try await _ in HausValues(truncated, strict: true) {} }
+        await thrown(HausError.self) { for try await _ in HausValues(truncated, strict: true) {} }
     }
 }
