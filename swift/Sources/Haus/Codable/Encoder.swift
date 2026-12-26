@@ -25,18 +25,19 @@ func encodeValue<T: Encodable>(_ x: T, _ encoder: SchemaEncoder) throws -> HausV
 @inline(never)
 func encodeSpecial<T: Encodable>(_ x: T, _ e: SchemaEncoder) throws -> HausValue? {
     guard e.depth <= e.state.limits.maxDepth else { throw e.tooDeep() }
-    if let decoded = x as? DecodedValue { return decoded.held }
+    // The types are compared first: a cast that fails costs more.
+    if T.self == DecodedValue.self { return (x as? DecodedValue)?.held }
     switch e.node?.resolved.kind {
     case .maybe(let element)?: return try encodeMaybe(x, e, element)
     case .secret(let item)?: return try encodeSecret(x, e, item)
     default:
         if !e.state.codecs.isEmpty, let node = e.node, let v = try encodeWithCodec(x, e, node) { return v }
-        if let v = x as? HausValue { return v }
-        if let n = x as? HausNumber { return .number(n) }
+        if T.self == HausValue.self { return x as? HausValue }
+        if T.self == HausNumber.self { return (x as? HausNumber).map(HausValue.number) }
         if let t = x as? any HausTimeCoding {
             return .unchecked(HausTag(valid: type(of: t).hausTimeType), [.string(t.rawValue)])
         }
-        if let u = x as? UUID, e.node?.isStdUuid == true {
+        if T.self == UUID.self, let u = x as? UUID, e.node?.isStdUuid == true {
             return .unchecked(HausTag(valid: "Uuid"), [.string(u.uuidString.lowercased())])
         }
         return nil

@@ -1,7 +1,6 @@
 /// The parts of a container that decode one level deeper, each at a step of
-/// the path, and how the decoded parts make the container's value. A class,
-/// so that the frames of the recursion that pass it on hold a reference.
-final class Parts {
+/// the path, and how the decoded parts make the container's value.
+struct Parts {
     /// Where the parts are.
     enum Source {
         /// Elements or arguments, at `[i]`.
@@ -14,47 +13,38 @@ final class Parts {
     enum Types {
         /// One type for all: the elements of an array, the entries of a map.
         case all(SchemaNode)
-        /// A type per part: the arguments of a case, the fields of a record;
-        /// nil for a field that is dropped.
-        case each([SchemaNode?])
-    }
-
-    /// What the decoded parts make.
-    enum Result {
-        case array
-        /// A record of the fields kept.
-        case record
-        /// The variant `tag` with the parts as its arguments.
-        case variant(HausTag)
-        /// The variant `tag` with the fields kept as its record payload.
-        case payload(HausTag)
+        /// A type per part: the arguments of a case.
+        case each([SchemaNode])
+        /// The type of each field of a record by its place in the shape; -1
+        /// for one that is dropped, if some are.
+        case fields(RecordShape, [Int32], dropsSome: Bool)
     }
 
     /// The steps of the parts in the path.
     enum Steps {
         /// `[i]` for items, `.key` for fields.
         case natural
-        /// The one part's step instead: `"value"` in JSON.
-        case member(PathStep)
+        /// `.value` for the one part, a member in JSON.
+        case value
+        /// `.values[i]`, in JSON.
+        case values
         /// No step for the one part: the JSON of a `Maybe` that writes `None` as `null`.
         case none
     }
 
     let source: Source
     let types: Types
-    let result: Result
+    /// What the decoded parts make: without a tag an array or a record of
+    /// the fields kept, with one the variant that has them as its arguments
+    /// or its record payload.
+    let tag: HausTag?
     let steps: Steps
-    /// A step before the parts' own: the `"values"` of a payload in JSON.
-    let prefix: PathStep?
 
-    init(
-        _ source: Source, _ types: Types, _ result: Result, steps: Steps = .natural, prefix: PathStep? = nil
-    ) {
+    init(_ source: Source, _ types: Types, tag: HausTag? = nil, steps: Steps = .natural) {
         self.source = source
         self.types = types
-        self.result = result
+        self.tag = tag
         self.steps = steps
-        self.prefix = prefix
     }
 
     var count: Int {
@@ -64,12 +54,21 @@ final class Parts {
         }
     }
 
-    func step(_ i: Int) -> PathStep? {
-        switch (steps, source) {
-        case (.member(let step), _): step
-        case (.none, _): nil
-        case (.natural, .items): .index(i)
-        case (.natural, .fields(let r)): .key(r[i].key)
+    /// The step to item or field `i`.
+    func step(_ i: Int) -> PathStep {
+        switch source {
+        case .items: .index(i)
+        case .fields(let r): .key(r[i].key)
+        }
+    }
+
+    /// The steps of the path to part `i`.
+    func path(_ i: Int) -> [PathStep] {
+        switch steps {
+        case .natural: [step(i)]
+        case .value: [.key("value")]
+        case .values: [.key("values"), step(i)]
+        case .none: []
         }
     }
 
@@ -78,8 +77,15 @@ final class Parts {
         switch types {
         case .all(let t): t
         case .each(let types): types[i]
+        case .fields(let shape, let places, _): places[i] < 0 ? nil : shape.fields[Int(places[i])].type
         }
     }
+
+    /// Whether some parts are dropped.
+    private var dropsSome: Bool { if case .fields(_, _, true) = types { true } else { false } }
+
+    /// Whether there is a part that isn't dropped.
+    var keepsSome: Bool { (0..<count).contains { type($0) != nil } }
 
     func item(_ i: Int) -> HausValue {
         switch source {
@@ -89,18 +95,11 @@ final class Parts {
     }
 
     /// The parts' values as given.
-    private var values: [HausValue] {
+    fileprivate var values: [HausValue] {
         switch source {
         case .items(let items): items
         case .fields(let r): r.fields.map(\.value)
         }
-    }
-
-    /// Sets the result of part `i`, starting the results as the parts' values.
-    @inline(never)
-    func set(_ results: inout [HausValue]?, _ i: Int, _ y: HausValue) {
-        if results == nil { results = values }
-        results?[i] = y
     }
 
     /// The container's value from the decoded parts (nil where a part is
@@ -108,19 +107,39 @@ final class Parts {
     /// another value, nothing dropped, and not `fresh` (read from JSON).
     @inline(never)
     func assemble(_ results: [HausValue]?, fresh: Bool) -> HausValue? {
-        let dropsSome = if case .each(let types) = types { types.contains { $0 == nil } } else { false }
+        let dropsSome = self.dropsSome
         if results == nil && !dropsSome && !fresh { return nil }
         let values = results ?? self.values
-        func record() -> HausRecord {
-            guard case .fields(let r) = source else { return HausRecord() }
-            guard dropsSome else { return HausRecord(keysOf: r, values: values) }
-            return HausRecord(distinct: r.indices.filter { type($0) != nil }.map { (r[$0].key, values[$0]) })
+        switch source {
+        case .items:
+            return tag.map { .unchecked($0, values) } ?? .unchecked(values)
+        case .fields(let r):
+            let kept =
+                dropsSome
+                ? HausRecord(distinct: r.indices.filter { type($0) != nil }.map { (r[$0].key, values[$0]) })
+                : HausRecord(keysOf: r, values: values)
+            return tag.map { .unchecked($0, [.record(kept)]) } ?? .record(kept)
         }
-        switch result {
-        case .array: return .unchecked(values)
-        case .record: return .record(record())
-        case .variant(let tag): return .unchecked(tag, values)
-        case .payload(let tag): return .unchecked(tag, [.record(record())])
-        }
+    }
+}
+
+/// A container whose parts are being decoded.
+struct OpenParts {
+    let parts: Parts
+    /// The part being decoded.
+    var at = 0
+    /// The parts' values decoded so far, and as given after them; nil while
+    /// all are unchanged.
+    private(set) var results: [HausValue]?
+
+    init(_ parts: Parts) { self.parts = parts }
+
+    /// The steps of the path to the part being decoded.
+    var path: [PathStep] { parts.path(at) }
+
+    /// Sets the value of the part being decoded.
+    mutating func set(_ y: HausValue) {
+        if results == nil { results = parts.values }
+        results?[at] = y
     }
 }

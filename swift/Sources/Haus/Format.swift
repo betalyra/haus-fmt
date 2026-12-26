@@ -151,7 +151,7 @@ public func hasComments(_ text: String, limits: Limits = Limits()) throws(HausEr
 /// indentation can make it many times longer than the value.
 public func stringify(_ value: HausValue, _ options: FormatOptions = FormatOptions()) throws(HausError) -> String {
     let file = ValueFile(value, options)
-    return try Output.text(limit: file.limit) { file.write(to: &$0) }
+    return try Output.text(limit: file.limit, size: file.size) { file.write(to: &$0) }
 }
 
 /// Gives `sink` the text that ``stringify(_:_:)`` returns, in pieces of
@@ -176,7 +176,7 @@ public func stringify(
 public func stringifyAll(_ values: [HausValue], _ options: FormatOptions = FormatOptions()) throws(HausError) -> String
 {
     let file = ValueFile(all: values, options)
-    return try Output.text(limit: file.limit, perItem: options.stream) { file.write(to: &$0) }
+    return try Output.text(limit: file.limit, perItem: options.stream, size: file.size) { file.write(to: &$0) }
 }
 
 /// Gives `sink` the text that ``stringifyAll(_:_:)`` returns, in pieces. See
@@ -206,6 +206,12 @@ private struct ValueFile {
 
     /// The text limit: only the pretty layout has one.
     var limit: Int? { options.layout == .pretty ? options.limits.maxTextLength : nil }
+
+    /// The characters of the text in the minimised layout; 0 in the others,
+    /// which are longer.
+    var size: Int {
+        options.layout == .minimised ? values.reduce(0) { $0 + Int($1.extent.length) + 2 } : 0
+    }
 
     func write(to out: inout Output) {
         guard options.layout != .pretty else {

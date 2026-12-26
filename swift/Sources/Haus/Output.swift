@@ -44,11 +44,13 @@ struct Output {
     }
 
     /// The text that `write` writes. `text-too-long` if it has more than
-    /// `limit` characters, or with `perItem` an item of it has.
+    /// `limit` characters, or with `perItem` an item of it has. It has about
+    /// `size` bytes.
     static func text(
-        limit: Int?, perItem: Bool = false, _ write: (inout Output) throws(HausError) -> Void
+        limit: Int?, perItem: Bool = false, size: Int = 0, _ write: (inout Output) throws(HausError) -> Void
     ) throws(HausError) -> String {
         var out = Output(sink: nil, limit: limit, perItem: perItem)
+        out.bytes.reserveCapacity(size)
         try write(&out)
         out.pass()
         if let tooLong = out.tooLong { throw tooLong }
@@ -160,8 +162,10 @@ struct Output {
 
     /// Text as it is.
     mutating func text(_ s: String) {
-        withUTF8(s) { b in inPieces(b) { $1 += $0 } }
+        withUTF8(s) { b in text(b) }
     }
+
+    private mutating func text(_ b: Bytes) { inPieces(b) { $1 += $0 } }
 
     /// `s` in quotes, with the fewest escapes of `escape`.
     mutating func quoted(_ s: String, escaping escape: Escaping = Haus.escape) {
@@ -192,7 +196,12 @@ struct Output {
 
     /// The key of a record: bare if it is an identifier.
     mutating func key(_ key: String) {
-        if isIdentifier(key) { text(key) } else { quoted(key) }
+        let isBare = withUTF8(key) { b in
+            guard isIdentifier(b) else { return false }
+            text(b)
+            return true
+        }
+        if !isBare { quoted(key) }
     }
 
     mutating func spaces(_ n: Int) { bytes += repeatElement(ASCII.space, count: n) }

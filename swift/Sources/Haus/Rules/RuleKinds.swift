@@ -17,6 +17,8 @@ struct ExactDecimal: Hashable, Sendable {
     private(set) var digits: [UInt8] = []
     private(set) var point = 0
 
+    static let zero = ExactDecimal("0")
+
     /// Reads a number in decimal, as it is written: `-12.5e3`.
     init(_ literal: String) {
         var isFraction = false

@@ -132,23 +132,21 @@ enum Special: Equatable {
 struct ByteClass: OptionSet {
     let rawValue: UInt8
 
-    /// `[A-Za-z0-9_]`: a byte of identifiers and tags.
-    static let ident = ByteClass(rawValue: 1 << 0)
     /// `[0-9A-Fa-f]`.
-    static let hexDigit = ByteClass(rawValue: 1 << 1)
+    static let hexDigit = ByteClass(rawValue: 1 << 0)
     /// The first bytes of the ``Special`` characters: `"`, `\`, the C0
     /// controls and DEL themselves, and the lead bytes of the others (`C2`
     /// of U+0080–U+00BF, `E2` of U+2000–U+2FFF). Plain text has none of them
     /// but as the start of another character of those two blocks (`°`, `€`).
-    static let stringStop = ByteClass(rawValue: 1 << 2)
+    static let stringStop = ByteClass(rawValue: 1 << 1)
     /// The bytes that end a run of comment text: the C0 controls but tab (the
     /// line feed and carriage return included), DEL, and the lead bytes of C1
     /// and bidi controls.
-    static let textStop = ByteClass(rawValue: 1 << 3)
+    static let textStop = ByteClass(rawValue: 1 << 2)
     /// ``textStop``, `*` and `/`: the end of a run in a block comment.
-    static let commentStop = ByteClass(rawValue: 1 << 4)
+    static let commentStop = ByteClass(rawValue: 1 << 3)
     /// ``textStop`` and `\`: the end of a run in a line of a block string.
-    static let blockStringStop = ByteClass(rawValue: 1 << 5)
+    static let blockStringStop = ByteClass(rawValue: 1 << 4)
 }
 
 /// The class of each byte.
@@ -159,7 +157,6 @@ let byteClasses: [ByteClass] = (0...255).map { (i: Int) -> ByteClass in
     let lead = leads.contains(c)
     let control = c0Controls.contains(UInt32(c)) || UInt32(c) == del
     var classes: ByteClass = []
-    if isLower(c) || isUpper(c) || isDigit(c) || c == ASCII.underscore { classes.insert(.ident) }
     if hexValue(c) != nil { classes.insert(.hexDigit) }
     if control || lead || c == ASCII.quote || c == ASCII.backslash { classes.insert(.stringStop) }
     if (control && c != ASCII.tab) || lead { classes.formUnion([.textStop, .commentStop, .blockStringStop]) }
@@ -193,23 +190,31 @@ func skip(_ b: Bytes, from i: Int, to end: Int, until stop: ByteClass) -> Int {
     return i
 }
 
-/// Where the identifier bytes (`[A-Za-z0-9_]`) from `i` end.
+/// Whether `c` is a byte of identifiers and tags: `[A-Za-z0-9_]`.
+@inline(__always)
+func isIdent(_ c: UInt8) -> Bool { isLower(c | 0x20) || isDigit(c) || c == ASCII.underscore }
+
+/// Where the identifier bytes from `i` end.
 func identEnd(_ b: Bytes, from i: Int) -> Int {
     var i = i
-    while i < b.count && classOf(b[i]).contains(.ident) { i += 1 }
+    while i < b.count && isIdent(b[i]) { i += 1 }
     return i
 }
 
 /// Whether `s` is a bare key: `[a-z_][A-Za-z0-9_]*`.
-func isIdentifier(_ s: String) -> Bool {
-    guard let first = s.utf8.first, first == ASCII.underscore || isLower(first) else { return false }
-    return s.utf8.allSatisfy { classOf($0).contains(.ident) }
+func isIdentifier(_ s: String) -> Bool { withUTF8(s, isIdentifier) }
+
+func isIdentifier(_ b: Bytes) -> Bool {
+    guard let first = b.first, first == ASCII.underscore || isLower(first) else { return false }
+    return identEnd(b, from: 1) == b.count
 }
 
 /// Whether `s` is a tag: `[A-Z][A-Za-z0-9_]*`.
 func isTag(_ s: String) -> Bool {
-    guard let first = s.utf8.first, isUpper(first) else { return false }
-    return s.utf8.allSatisfy { classOf($0).contains(.ident) }
+    withUTF8(s) { b in
+        guard let first = b.first, isUpper(first) else { return false }
+        return identEnd(b, from: 1) == b.count
+    }
 }
 
 func isLower(_ c: UInt8) -> Bool { c &- UInt8(ascii: "a") < 26 }
@@ -268,7 +273,7 @@ func nextSpecial(_ b: Bytes, from i: Int, to end: Int) -> (at: Int, special: Spe
     var i = i
     while true {
         i = skipPlainASCII(b, from: i, to: end)
-        // Then at most eight bytes, one at a time, up to the next stop byte.
+        // Not ASCII, or the end is near: at most eight bytes, one at a time.
         i = skip(b, from: i, to: min(i + 8, end), until: .stringStop)
         guard i < end else { return nil }
         if classOf(b[i]).contains(.stringStop) {
@@ -287,19 +292,20 @@ private let ones: UInt64 = 0x0101_0101_0101_0101
 /// The high bit of each byte of a word.
 private let high: UInt64 = 0x8080_8080_8080_8080
 
-/// Whether one of the eight bytes of `x` is zero.
+/// The high bits of the bytes of `x` that are below `n`, at most 0x80, or
+/// not ASCII. A bit above the lowest one may be set for another byte.
 @inline(__always)
-private func hasZero(_ x: UInt64) -> Bool { (x &- ones) & ~x & high != 0 }
+private func below(_ n: UInt64, _ x: UInt64) -> UInt64 { ((x &- ones &* n) | x) & high }
 
-/// Whether one of the eight bytes of `x` might end a run of plain string
-/// text: not ASCII, a control character, `"`, `\` or DEL.
+/// The high bits of the bytes of `x` that might end a run of plain string
+/// text: not ASCII, a control character, `"`, `\` or DEL. The lowest one is
+/// exact; one above it may be set for another byte.
 @inline(__always)
-private func mayStop(_ x: UInt64) -> Bool {
-    x & high != 0
-        || (x &- ones &* 0x20) & high != 0
-        || hasZero(x ^ (ones &* UInt64(ASCII.quote)))
-        || hasZero(x ^ (ones &* UInt64(ASCII.backslash)))
-        || hasZero(x ^ (ones &* UInt64(del)))
+private func stops(_ x: UInt64) -> UInt64 {
+    below(0x20, x)
+        | below(1, x ^ (ones &* UInt64(ASCII.quote)))
+        | below(1, x ^ (ones &* UInt64(ASCII.backslash)))
+        | below(1, x ^ (ones &* UInt64(del)))
 }
 
 /// The eight bytes at `i` as a little-endian word (the first byte lowest).
@@ -308,12 +314,16 @@ private func word(_ b: Bytes, at i: Int) -> UInt64 {
     UnsafeRawPointer(b.baseAddress! + i).loadUnaligned(as: UInt64.self).littleEndian
 }
 
-/// Past the blocks of eight bytes of plain ASCII string text from `i` (see
-/// ``mayStop(_:)``), up to the first block that might hold a stop byte.
+/// Past the plain ASCII string text from `i`, eight bytes at a time: to the
+/// first byte of ``stops(_:)``, or to the last few bytes before `end`.
 @inline(__always)
 private func skipPlainASCII(_ b: Bytes, from i: Int, to end: Int) -> Int {
     var i = i
-    while i + 8 <= end && !mayStop(word(b, at: i)) { i += 8 }
+    while i + 8 <= end {
+        let bits = stops(word(b, at: i))
+        if bits != 0 { return i + bits.trailingZeroBitCount / 8 }
+        i += 8
+    }
     return i
 }
 

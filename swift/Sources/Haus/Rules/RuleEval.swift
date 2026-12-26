@@ -245,7 +245,7 @@ final class CompiledClause: Sendable {
 
     /// Runs `body` with fresh slots.
     func withFrame(_ body: (Frame) -> String?) -> String? {
-        var decimals = [ExactDecimal](repeating: ExactDecimal("0"), count: slots.decimals)
+        var decimals = [ExactDecimal](repeating: .zero, count: slots.decimals)
         return withUnsafeTemporaryAllocation(of: Int64.self, capacity: slots.integers + 1) { integers in
             integers.initialize(repeating: 0)
             return withUnsafeTemporaryAllocation(of: TextSlot.self, capacity: slots.texts) { texts in

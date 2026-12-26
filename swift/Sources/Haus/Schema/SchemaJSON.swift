@@ -144,13 +144,13 @@ extension SchemaWalker {
         case (.time, _):
             throw jsonMismatch(j, t, "a string")
         case (.array(let element), .array(let items)):
-            return .parts(Parts(.items(items.elements), .all(element), .array))
+            return .parts(Parts(.items(items.elements), .all(element)))
         case (.array, _):
             throw jsonMismatch(j, t, "an array")
         case (.map(let element), .record(let r)):
             return .parts(try entries(r, element))
         case (.record(let shape), .record(let r)):
-            return .parts(Parts(.fields(r), try types(of: r, shape), .record))
+            return .parts(Parts(.fields(r), try types(of: r, shape)))
         case (.map, _), (.record, _):
             throw jsonMismatch(j, t, "an object")
         case (.maybe(let element), _):
@@ -268,7 +268,7 @@ extension SchemaWalker {
         if rt.jsonNull {
             if case .variant("None", _) = j { return .done(.tag("None")) }
             // Some(x) is one level deeper than the JSON shows.
-            return .parts(Parts(.items([j]), .each([element]), .variant("Some"), steps: .none))
+            return .parts(Parts(.items([j]), .all(element), tag: "Some", steps: .none))
         }
         guard case .record(let r) = j else {
             throw jsonMismatch(j, t, #"{"_tag": "None"} or {"_tag": "Some", "value": …}"#)
@@ -279,7 +279,7 @@ extension SchemaWalker {
             return .done(.tag("None"))
         case "Some":
             let x = try member(r, "value")
-            return .parts(Parts(.items([x]), .each([element]), .variant("Some"), steps: .member(.key("value"))))
+            return .parts(Parts(.items([x]), .all(element), tag: "Some", steps: .value))
         case let tag:
             let shown = t.holdsSecret ? "the tag found (not shown)" : quoteForMessage(tag)
             throw fail(.unknownTag, "\(shown) is not allowed here: expected None or Some")
@@ -309,8 +309,7 @@ extension SchemaWalker {
     mutating func onlyMembers(_ r: HausRecord, _ name: String?) throws(HausError) {
         for (key, _) in r.fields where !sameCodePoints(key, "_tag") && !(name.map { sameCodePoints(key, $0) } ?? false)
         {
-            path.append(.key(key))
-            throw fail(.unexpectedMember, "unexpected member \(quoteForMessage(key))")
+            throw fail(.unexpectedMember, "unexpected member \(quoteForMessage(key))", at: .key(key))
         }
     }
 
@@ -338,15 +337,15 @@ extension SchemaWalker {
             return .done(.tag(c.hausTag))
         case .record(let fields):
             // The record's fields beside "_tag", at the variant's level and place.
-            return .parts(Parts(.fields(r), try types(of: r, fields, payload: true), .payload(c.hausTag)))
+            return .parts(Parts(.fields(r), try types(of: r, fields, payload: true), tag: c.hausTag))
         case .named(let named):
             return .payload(tag: c.hausTag, .record(withoutTag(r)), named)
         case .positional(let items) where items.count == 1:
             let x = try member(r, "value")
-            return .parts(Parts(.items([x]), .each(items), .variant(c.hausTag), steps: .member(.key("value"))))
+            return .parts(Parts(.items([x]), .each(items), tag: c.hausTag, steps: .value))
         case .positional(let items):
             let args = try values(try member(r, "values"), items, tag, t)
-            return .parts(Parts(.items(args), .each(items), .variant(c.hausTag), prefix: .key("values")))
+            return .parts(Parts(.items(args), .each(items), tag: c.hausTag, steps: .values))
         }
     }
 
@@ -485,7 +484,8 @@ struct SchemaJSONWriter {
     /// open record ignores it).
     @inline(never)
     private mutating func start(_ opened: Opened, _ i: Int, to out: inout Output) -> SchemaNode? {
-        guard let type = opened.parts.type(i), let step = opened.parts.step(i) else { return nil }
+        guard let type = opened.parts.type(i) else { return nil }
+        let step = opened.parts.step(i)
         if opened.written > 0 || opened.commaFirst { out.append(ASCII.comma) }
         opened.written += 1
         if opened.keyed, case .key(let key) = step {
@@ -500,7 +500,13 @@ struct SchemaJSONWriter {
 
     /// The fields of a record, with their types.
     private func fields(_ r: HausRecord, _ shape: RecordShape) -> Parts {
-        Parts(.fields(r), .each(r.fields.map { shape.field($0.key)?.type }), .record)
+        var next = 0
+        let places = r.fields.map { field -> Int32 in
+            guard let place = shape.place(field.key, likely: next) else { return -1 }
+            next = place + 1
+            return Int32(place)
+        }
+        return Parts(.fields(r), .fields(shape, places, dropsSome: places.contains(-1)))
     }
 
     /// Writes a scalar whole, or a container up to its parts, which it returns.
@@ -522,10 +528,10 @@ struct SchemaJSONWriter {
         switch (rt.kind, v) {
         case (.array(let element), .array(let items)):
             out.append(ASCII.openBracket)
-            return Opened(Parts(.items(items.elements), .all(element), .array), close: "]")
+            return Opened(Parts(.items(items.elements), .all(element)), close: "]")
         case (.map(let element), .record(let r)):
             out.append(ASCII.openBrace)
-            return Opened(Parts(.fields(r), .all(element), .record), keyed: true, close: "}")
+            return Opened(Parts(.fields(r), .all(element)), keyed: true, close: "}")
         case (.record(let shape), .record(let r)):
             out.append(ASCII.openBrace)
             return Opened(fields(r, shape), keyed: true, close: "}")
@@ -575,7 +581,7 @@ struct SchemaJSONWriter {
             out += (rt.jsonNull ? "null" : #"{"_tag":"None"}"#).utf8
             return nil
         case .variant(_, let args) where args.count == 1:
-            let some = Parts(.items(args.elements), .each([element]), .array)
+            let some = Parts(.items(args.elements), .all(element))
             if rt.jsonNull { return Opened(some, close: "") }
             out += #"{"_tag":"Some","value":"#.utf8
             return Opened(some, close: "}")
@@ -614,7 +620,7 @@ struct SchemaJSONWriter {
             return Opened(fields(r, shape), keyed: true, commaFirst: true, close: "}")
         case .positional(let items):
             out += (items.count == 1 ? #","value":"# : #","values":["#).utf8
-            return Opened(Parts(.items(args), .each(items), .array), close: items.count == 1 ? "}" : "]}")
+            return Opened(Parts(.items(args), .each(items)), close: items.count == 1 ? "}" : "]}")
         }
     }
 }

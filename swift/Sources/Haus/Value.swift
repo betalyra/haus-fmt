@@ -451,11 +451,14 @@ struct RecordBuilder {
     }
 
     /// Adds the field of the key ``isNew(_:)`` added.
-    mutating func append(_ key: String, _ value: HausValue) {
+    mutating func append(_ key: String, _ value: consuming HausValue) {
         parts.add(key: key)
         parts.add(value)
         fields.append((key, value))
     }
+
+    /// The value of the field added last.
+    var last: HausValue? { fields.last?.value }
 
     var record: HausRecord { HausRecord(unique: fields, index: index, parts: parts) }
 }
