@@ -27,5 +27,5 @@ pub trait Ruled {
 /// `tag("text")`, for its rule to check: of any length, which the rule bounds.
 pub(crate) fn tagged(tag: &str, text: &str) -> Value {
     let text = Value::String(Text::from_checked(text.to_owned()));
-    Value::Variant { tag: Tag::from_valid(tag.to_owned()), args: List::from_checked(vec![text]) }
+    Value::Variant { tag: Tag::from_valid(tag.to_owned()), args: List::from_checked([text]) }
 }

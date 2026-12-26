@@ -451,17 +451,18 @@ written in decimal, an integer of any size with all its digits, also one
 built in code or parsed with a larger `max_number_length`. A number built
 from another spelling (`Number::new("1E+05")`) is normalized already, so it
 hashes as the value parsed from it. No limit applies: a value deeper or
-longer than a writer's limits still has a canonical form. Nor does the node
-limit of spec §7: a `Value` owns its parts, so it can't share them and
-expand when written; its canonical form is linear in the memory it takes.
+longer than a writer's limits still has a canonical form. The copies of a
+value share its parts, so a value built of copies can be much longer than
+the memory it takes; its length, checked where it is built, bounds what it
+is written with.
 `equals` compares the values themselves, records whatever the order of
 their keys, without writing their canonical forms.
 
 A `Value` or `haus::Json` built in code may nest any depth (spec §7): the
-canonical form, `==`, `clone` and dropping it take a stack on the heap, not
-one call per level, and `{:?}` shows the first `haus::DEBUG_DEPTH` (64)
-levels, then `…` (the writers recurse, and stop at the depth limit). Tested
-with a million levels in a 512 KiB thread. As `Value` and `Json` implement
+canonical form, `==` and dropping it take a stack on the heap, not one call
+per level, as does `clone` of a `Json` (a clone of a `Value` shares its
+parts), and `{:?}` shows the first `haus::DEBUG_DEPTH` (64) levels, then `…`
+(the writers recurse, and stop at the depth limit). Tested with a million levels in a 512 KiB thread. As `Value` and `Json` implement
 `Drop`, take their parts out with a reference
 (`if let Value::Array(items) = &mut v { std::mem::take(items) }`) rather than
 by moving them out of a `match`. Types that haus-fmt-build generates for a

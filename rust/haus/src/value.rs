@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A haus value.
@@ -48,13 +49,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// value are reached through shared references only, so a container's
 /// recorded depth and length always match its parts, and the safety net of spec §11
 /// (`value-changed`, for a value changed after it was built) never fires in
-/// Rust. A value built in code nests at most the depth limit (256 by
-/// default); one parsed at most the parser's limit, which is at most
-/// [`crate::MAX_SUPPORTED_DEPTH`]. Dropping, cloning and comparing with `==`
+/// Rust. So the copies of a container share its parts: cloning one takes the
+/// same time however much is in it (a record that [`Record::insert`] added to
+/// shares its fields once it is made a value with `From`). A value built in code nests at most the
+/// depth limit (256 by default); one parsed at most the parser's limit, which
+/// is at most [`crate::MAX_SUPPORTED_DEPTH`]. Dropping and comparing with `==`
 /// take a heap stack rather than recursion. `==` compares the values as they
 /// are: the same kind, text, tag, keys in the same order and equal parts;
 /// [`crate::equals`] is haus equality (spec §2), for which key order doesn't
 /// matter. `{:?}` shows the first [`crate::DEBUG_DEPTH`] levels, then `…`.
+#[derive(Clone)]
 pub enum Value {
     /// A number literal, normalized (spec §2): `19.90`, `-1e10`, `255`.
     Number(Number),
@@ -131,11 +135,10 @@ impl Value {
     pub fn variant_with(tag: &str, args: Vec<Value>, limits: &Limits) -> Result<Value, ValueError> {
         supported(limits)?;
         let tag = Tag::with_limits(tag, limits)?;
-        // `Tag { … }` is as deep as its record, `Tag(…)` one more than its arguments.
-        if args_depth(&args) > limits.max_depth {
+        let value = Value::Variant { tag, args: List::from_checked(args) };
+        if value.depth() > limits.max_depth {
             return Err(too_deep(limits));
         }
-        let value = Value::Variant { tag, args: List::from_checked(args) };
         check_length(value.written(), limits)?;
         Ok(value)
     }
@@ -262,7 +265,7 @@ impl Value {
                 _ => (tag.len() as u64, Container::List(args)),
             },
         };
-        match container.extent().written() {
+        match container.recorded() {
             Some(n) => Ok(tag + n),
             None => Err((tag, container)),
         }
@@ -277,13 +280,28 @@ impl Value {
         }
     }
 
-    /// Moves this value's parts onto `stack`, leaving it without parts.
-    fn move_parts(&mut self, stack: &mut Vec<Value>) {
+    /// Drops the containers in this value.
+    #[inline(never)]
+    fn drop_nested(&mut self) {
+        let mut stack = Vec::new();
+        self.take_nested(&mut stack);
+        while let Some(mut v) = stack.pop() {
+            v.take_nested(&mut stack);
+        }
+    }
+
+    /// Takes the parts that have parts of their own onto `stack`, if no other
+    /// copy of the value shares them.
+    fn take_nested(&mut self, stack: &mut Vec<Value>) {
+        // A container of one level has no containers in it.
         match self {
-            Value::Array(items) | Value::Variant { args: items, .. } => stack.append(&mut items.items),
-            Value::Record(r) => {
-                r.keys = None;
-                stack.extend(r.fields.drain(..).map(|(_, v)| v));
+            Value::Array(items) | Value::Variant { args: items, .. } if items.depth() > 1 => {
+                let parts = items.0.unshared().unwrap_or_default().iter_mut();
+                stack.extend(parts.filter(|v| v.has_parts()).map(Part::take));
+            }
+            Value::Record(r) if r.depth() > 1 => {
+                let fields = r.unshared().unwrap_or_default().iter_mut();
+                stack.extend(fields.map(|(_, v)| v).filter(|v| v.has_parts()).map(Part::take));
             }
             _ => {}
         }
@@ -317,7 +335,7 @@ impl From<List> for Value {
 
 impl From<Record> for Value {
     fn from(r: Record) -> Value {
-        Value::Record(r)
+        Value::Record(r.finished())
     }
 }
 
@@ -404,22 +422,17 @@ impl IntoValue for &String {
     }
 }
 
-/// Without recursion: a value nested deeper than one level hands its parts to
-/// a stack, which takes theirs in turn, so each part is dropped without parts.
+/// Without recursion: a value hands the parts that have parts themselves to
+/// a stack, which takes theirs in turn, so each is dropped without parts.
+/// Parts that a copy shares are left to it. Only when two threads drop the
+/// last two copies at once can neither take them; that value's parts are then
+/// dropped inside it, at most [`MAX_SUPPORTED_DEPTH`] levels.
 impl Drop for Value {
+    #[inline]
     fn drop(&mut self) {
-        let nested = match self {
-            Value::Array(items) | Value::Variant { args: items, .. } => items.iter().any(Value::has_parts),
-            Value::Record(r) => r.values().any(Value::has_parts),
-            _ => false,
-        };
-        if !nested {
-            return;
-        }
-        let mut stack = Vec::new();
-        self.move_parts(&mut stack);
-        while let Some(mut v) = stack.pop() {
-            v.move_parts(&mut stack);
+        // Most values have no containers in them.
+        if self.depth() > 1 {
+            self.drop_nested();
         }
     }
 }
@@ -468,7 +481,7 @@ struct FieldsAt<'a>(&'a Record, usize);
 
 impl fmt::Debug for FieldsAt<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_map().entries(self.0.fields.iter().map(|(k, v)| (k, DebugAt(v, self.1)))).finish()
+        f.debug_map().entries(self.0.iter().map(|(k, v)| (k, DebugAt(v, self.1)))).finish()
     }
 }
 
@@ -519,70 +532,6 @@ impl PartialEq for Value {
 }
 
 impl Eq for Value {}
-
-/// A copy, without recursion: containers are rebuilt from a stack of the ones
-/// being copied, each finished when its last part is.
-impl Clone for Value {
-    fn clone(&self) -> Value {
-        /// A container being copied: what it records, its parts so far, and the ones left.
-        enum Frame<'a> {
-            Array(Extent, Vec<Value>, std::slice::Iter<'a, Value>),
-            Variant(&'a Tag, Extent, Vec<Value>, std::slice::Iter<'a, Value>),
-            Record(Extent, Vec<(String, Value)>, std::slice::Iter<'a, (String, Value)>),
-        }
-        /// A copy of a value without parts, or the frame that copies its parts.
-        fn start(v: &Value) -> Result<Value, Frame<'_>> {
-            match v {
-                Value::Number(n) => Ok(Value::Number(n.clone())),
-                Value::String(s) => Ok(Value::String(s.clone())),
-                Value::Bytes(b) => Ok(Value::Bytes(b.clone())),
-                Value::Array(items) => {
-                    Err(Frame::Array(items.extent.clone(), Vec::with_capacity(items.len()), items.iter()))
-                }
-                Value::Variant { tag, args } => {
-                    Err(Frame::Variant(tag, args.extent.clone(), Vec::with_capacity(args.len()), args.iter()))
-                }
-                Value::Record(r) => Err(Frame::Record(r.extent.clone(), Vec::with_capacity(r.len()), r.iter())),
-            }
-        }
-        let mut stack = match start(self) {
-            Ok(v) => return v,
-            Err(frame) => vec![frame],
-        };
-        loop {
-            let top = stack.last_mut().expect("a frame is open");
-            let next = match top {
-                Frame::Array(_, _, rest) | Frame::Variant(_, _, _, rest) => rest.next(),
-                Frame::Record(_, done, rest) => rest.next().map(|(k, v)| {
-                    done.push((k.clone(), Value::Number(Number::from(0))));
-                    v
-                }),
-            };
-            let copy = match next {
-                Some(part) => match start(part) {
-                    Ok(v) => v,
-                    Err(frame) => {
-                        stack.push(frame);
-                        continue;
-                    }
-                },
-                None => match stack.pop().expect("a frame is open") {
-                    Frame::Array(extent, done, _) => Value::Array(List { items: done, extent }),
-                    Frame::Variant(tag, extent, done, _) => {
-                        Value::Variant { tag: tag.clone(), args: List { items: done, extent } }
-                    }
-                    Frame::Record(extent, done, _) => Value::Record(Record { fields: done, keys: None, extent }),
-                },
-            };
-            // A finished part: the next part of the container below, or the copy.
-            match stack.last_mut() {
-                None => return copy,
-                Some(Frame::Array(_, done, _) | Frame::Variant(_, _, done, _)) => done.push(copy),
-                Some(Frame::Record(_, done, _)) => done.last_mut().expect("its key was pushed").1 = copy,
-            }
-        }
-    }
-}
 
 // ── limits ────────────────────────────────────────────────────
 
@@ -669,6 +618,86 @@ impl Clone for Extent {
     }
 }
 
+/// The parts of a container, and what it records of itself. Its copies share
+/// the parts, since a value doesn't change once it is built.
+#[derive(Clone)]
+struct Shared<T> {
+    /// None if there are none: an empty container has no allocation.
+    parts: Option<Arc<[T]>>,
+    extent: Extent,
+}
+
+impl<T> Shared<T> {
+    /// No parts: `[]` and `{}`, one level and 2 characters.
+    const fn empty() -> Shared<T> {
+        Shared { parts: None, extent: Extent(AtomicU64::new(1 << 48 | 2)) }
+    }
+
+    fn new(parts: Arc<[T]>, extent: Extent) -> Shared<T> {
+        Shared { parts: Some(parts).filter(|parts| !parts.is_empty()), extent }
+    }
+
+    fn as_slice(&self) -> &[T] {
+        self.parts.as_deref().unwrap_or(&[])
+    }
+
+    /// The parts, to take them, if no other copy shares them.
+    fn unshared(&mut self) -> Option<&mut [T]> {
+        self.parts.as_mut().and_then(Arc::get_mut)
+    }
+}
+
+impl<T: Part> Shared<T> {
+    /// The parts: copied only if they are shared.
+    fn into_vec(mut self) -> Vec<T> {
+        match self.unshared() {
+            Some(parts) => parts.iter_mut().map(Part::take).collect(),
+            None => self.as_slice().to_vec(),
+        }
+    }
+}
+
+/// A part of a container.
+pub(crate) trait Part: Clone {
+    /// One without an allocation, for the place of a part that was taken.
+    fn empty() -> Self;
+
+    fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::empty())
+    }
+}
+
+impl Part for Value {
+    fn empty() -> Value {
+        Value::Array(List::empty())
+    }
+}
+
+impl Part for (String, Value) {
+    fn empty() -> (String, Value) {
+        (String::new(), Value::empty())
+    }
+}
+
+/// The parts that `make` makes of `items`, or its first error, after which it
+/// makes no more. They take one allocation, as `items` tells their number;
+/// collected as a `Result`, they would take a second one.
+pub(crate) fn try_parts<X, T: Part, E>(
+    items: impl IntoIterator<Item = X>,
+    mut make: impl FnMut(X) -> Result<T, E>,
+) -> Result<Arc<[T]>, E> {
+    let mut failed = None;
+    let part = |x| match failed {
+        None => make(x).unwrap_or_else(|e| {
+            failed = Some(e);
+            T::empty()
+        }),
+        Some(_) => T::empty(),
+    };
+    let parts = items.into_iter().map(part).collect();
+    failed.map_or(Ok(parts), Err)
+}
+
 /// A container to measure.
 #[derive(Clone, Copy)]
 enum Container<'a> {
@@ -677,10 +706,18 @@ enum Container<'a> {
 }
 
 impl<'a> Container<'a> {
-    fn extent(self) -> &'a Extent {
+    /// The characters it is written with, if they were recorded.
+    fn recorded(self) -> Option<u64> {
         match self {
-            Container::List(list) => &list.extent,
-            Container::Record(record) => &record.extent,
+            Container::List(list) => list.0.extent.written(),
+            Container::Record(record) => record.extent().written(),
+        }
+    }
+
+    fn record(self, written: u64) {
+        match self {
+            Container::List(list) => list.0.extent.record(written),
+            Container::Record(record) => record.extent().record(written),
         }
     }
 
@@ -694,13 +731,13 @@ impl<'a> Container<'a> {
     }
 
     fn written(self) -> u64 {
-        self.extent().written().unwrap_or_else(|| measure(self))
+        self.recorded().unwrap_or_else(|| measure(self))
     }
 
     fn part(self, i: usize) -> Option<&'a Value> {
         match self {
-            Container::List(list) => list.items.get(i),
-            Container::Record(record) => record.fields.get(i).map(|(_, v)| v),
+            Container::List(list) => list.get(i),
+            Container::Record(record) => record.as_slice().get(i).map(|(_, v)| v),
         }
     }
 }
@@ -708,27 +745,26 @@ impl<'a> Container<'a> {
 /// The characters `root` is written with, recorded in it and in every
 /// container inside it that wasn't measured yet: a stack rather than recursion.
 fn measure(root: Container) -> u64 {
-    // The containers being measured: the next part of each, and the characters so far.
-    let mut open = vec![(root, 0, root.own_length())];
+    // The container being measured, its next part, and the characters so far;
+    // and the same for the containers around it.
+    let (mut container, mut next, mut sum) = (root, 0, root.own_length());
+    let mut around = Vec::new();
     loop {
-        let (container, next, sum) = open.last_mut().expect("a container is open");
-        if let Some(part) = container.part(*next) {
-            *next += 1;
+        if let Some(part) = container.part(next) {
+            next += 1;
             match part.measured() {
-                Ok(n) => *sum += n,
+                Ok(n) => sum += n,
                 Err((tag, inner)) => {
-                    *sum += tag;
-                    open.push((inner, 0, inner.own_length()));
+                    around.push((container, next, sum + tag));
+                    (container, next, sum) = (inner, 0, inner.own_length());
                 }
             }
             continue;
         }
-        let written = *sum;
-        container.extent().record(written);
-        open.pop();
-        match open.last_mut() {
-            Some((_, _, sum)) => *sum += written,
-            None => return written,
+        container.record(sum);
+        match around.pop() {
+            Some((outer, part, before)) => (container, next, sum) = (outer, part, before + sum),
+            None => return sum,
         }
     }
 }
@@ -974,15 +1010,12 @@ impl TryFrom<&[u8]> for ByteString {
 /// assert_eq!(List::new(vec![deep]).unwrap_err().code, haus::ErrorCode::NestingTooDeep);
 /// ```
 #[derive(Clone)]
-pub struct List {
-    items: Vec<Value>,
-    extent: Extent,
-}
+pub struct List(Shared<Value>);
 
 /// The same values in the same order.
 impl PartialEq for List {
     fn eq(&self, other: &List) -> bool {
-        self.items == other.items
+        self.as_slice() == other.as_slice()
     }
 }
 
@@ -1012,14 +1045,15 @@ impl List {
 
     /// No values: `[]`, or a bare tag's payload.
     pub const fn empty() -> List {
-        List { items: Vec::new(), extent: Extent::new(1) }
+        List(Shared::empty())
     }
 
     /// Values whose depth was checked already (by the parser, or against an
     /// encoder's limits): the depth is recorded, the length when it is needed.
-    pub(crate) fn from_checked(items: Vec<Value>) -> List {
+    pub(crate) fn from_checked(items: impl Into<Arc<[Value]>>) -> List {
+        let items = items.into();
         let deepest = items.iter().map(Value::depth).max().unwrap_or(0);
-        List { items, extent: Extent::new(deepest + 1) }
+        List(Shared::new(items, Extent::new(deepest + 1)))
     }
 
     /// Parts of a value that was decoded, no deeper than it: decoding checks
@@ -1031,15 +1065,16 @@ impl List {
 
     /// How deep the values nest as an array: one more than the deepest.
     pub fn depth(&self) -> usize {
-        self.extent.depth()
+        self.0.extent.depth()
     }
 
     pub fn as_slice(&self) -> &[Value] {
-        &self.items
+        self.0.as_slice()
     }
 
+    /// The values, copied only if a copy of the list shares them.
     pub fn into_vec(self) -> Vec<Value> {
-        self.items
+        self.0.into_vec()
     }
 }
 
@@ -1053,20 +1088,20 @@ impl Default for List {
 impl Deref for List {
     type Target = [Value];
     fn deref(&self) -> &[Value] {
-        &self.items
+        self.as_slice()
     }
 }
 
 impl AsRef<[Value]> for List {
     fn as_ref(&self) -> &[Value] {
-        &self.items
+        self.as_slice()
     }
 }
 
 /// As a `Vec<Value>`.
 impl fmt::Debug for List {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&ItemsAt(&self.items, 1), f)
+        fmt::Debug::fmt(&ItemsAt(self, 1), f)
     }
 }
 
@@ -1081,7 +1116,7 @@ impl IntoIterator for List {
     type Item = Value;
     type IntoIter = std::vec::IntoIter<Value>;
     fn into_iter(self) -> Self::IntoIter {
-        self.items.into_iter()
+        self.into_vec().into_iter()
     }
 }
 
@@ -1089,7 +1124,7 @@ impl<'a> IntoIterator for &'a List {
     type Item = &'a Value;
     type IntoIter = std::slice::Iter<'a, Value>;
     fn into_iter(self) -> Self::IntoIter {
-        self.items.iter()
+        self.as_slice().iter()
     }
 }
 
@@ -1396,10 +1431,20 @@ impl PartialEq<Tag> for &str {
 /// assert!(r.insert("name", "Grace").is_err());
 /// assert!(Record::from_fields([("a", Value::from(1)), ("a", Value::from(2))]).is_err());
 /// ```
-pub struct Record {
-    pub(crate) fields: Vec<(String, Value)>,
-    /// The keys, chained, once [`Record::insert`] grew the record beyond a
-    /// few: each insert then compares its key with a few others only.
+pub struct Record(Fields);
+
+enum Fields {
+    /// Shared with the record's copies.
+    Shared(Shared<(String, Value)>),
+    /// While [`Record::insert`] adds to them.
+    Growing(Growing),
+}
+
+/// The fields of a record that grows, with room for more.
+struct Growing {
+    fields: Vec<(String, Value)>,
+    /// The keys, chained, once there are more than a few: each insert then
+    /// compares its key with a few others only.
     keys: Option<Box<Keys>>,
     extent: Extent,
 }
@@ -1407,7 +1452,7 @@ pub struct Record {
 impl Record {
     /// A record without fields.
     pub fn new() -> Record {
-        Record { fields: Vec::new(), keys: None, extent: Extent::new(1) }
+        Record(Fields::Shared(Shared::empty()))
     }
 
     /// A record of `fields`, in order. Fails if a key is there twice
@@ -1425,7 +1470,7 @@ impl Record {
         limits: &Limits,
     ) -> Result<Record, ValueError> {
         supported(limits)?;
-        let record = Record::distinct(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())?;
+        let record = Record::distinct(fields.into_iter().map(|(k, v)| (k.into(), v)).collect::<Arc<[_]>>())?;
         if record.depth() > limits.max_depth {
             return Err(too_deep(limits));
         }
@@ -1434,7 +1479,8 @@ impl Record {
     }
 
     /// Fields whose depth was checked, if no key is there twice.
-    pub(crate) fn distinct(fields: Vec<(String, Value)>) -> Result<Record, ValueError> {
+    pub(crate) fn distinct(fields: impl Into<Arc<[(String, Value)]>>) -> Result<Record, ValueError> {
+        let fields = fields.into();
         match first_repeated(&fields) {
             Some(i) => Err(duplicate_key(&fields[i].0)),
             None => Ok(Record::from_unique(fields)),
@@ -1444,9 +1490,46 @@ impl Record {
     /// Fields whose keys are known to be unique, and whose depth was checked
     /// (the parser, an encoder): the depth is recorded, the length when it
     /// is needed.
-    pub(crate) fn from_unique(fields: Vec<(String, Value)>) -> Record {
+    pub(crate) fn from_unique(fields: impl Into<Arc<[(String, Value)]>>) -> Record {
+        let fields = fields.into();
         let deepest = fields.iter().map(|(_, v)| v.depth()).max().unwrap_or(0);
-        Record { fields, keys: None, extent: Extent::new(deepest + 1) }
+        Record(Fields::Shared(Shared::new(fields, Extent::new(deepest + 1))))
+    }
+
+    /// The record with its fields shared by its copies: it grows no more.
+    fn finished(self) -> Record {
+        match self.0 {
+            Fields::Shared(_) => self,
+            Fields::Growing(growing) => Record(Fields::Shared(Shared::new(growing.fields.into(), growing.extent))),
+        }
+    }
+
+    /// The fields to add to, taken from the copies of the record if they share them.
+    fn growing(&mut self) -> &mut Growing {
+        if let Fields::Shared(shared) = &mut self.0 {
+            let shared = std::mem::replace(shared, Shared::empty());
+            let extent = shared.extent.clone();
+            self.0 = Fields::Growing(Growing { fields: shared.into_vec(), keys: None, extent });
+        }
+        match &mut self.0 {
+            Fields::Growing(growing) => growing,
+            Fields::Shared(_) => unreachable!("the fields grow"),
+        }
+    }
+
+    /// The fields, to take their values, if no other copy shares them.
+    fn unshared(&mut self) -> Option<&mut [(String, Value)]> {
+        match &mut self.0 {
+            Fields::Shared(shared) => shared.unshared(),
+            Fields::Growing(growing) => Some(&mut growing.fields),
+        }
+    }
+
+    fn extent(&self) -> &Extent {
+        match &self.0 {
+            Fields::Shared(shared) => &shared.extent,
+            Fields::Growing(growing) => &growing.extent,
+        }
     }
 
     /// Fields of a record that was decoded: their keys are unique, and it is
@@ -1474,40 +1557,43 @@ impl Record {
         limits: &Limits,
     ) -> Result<(), ValueError> {
         supported(limits)?;
-        let (key, value) = (key.into(), value.into_value()?);
-        if value.depth() + 1 > limits.max_depth {
+        // A record that grows is copied by `clone`: one inside another would be copied with it.
+        let (key, mut value) = (key.into(), value.into_value()?);
+        if let Value::Record(r) = &mut value {
+            *r = std::mem::take(r).finished();
+        }
+        let depth = value.depth() + 1;
+        if depth > limits.max_depth {
             return Err(too_deep(limits));
         }
-        let comma = u64::from(!self.fields.is_empty());
-        let written = Container::Record(self).written() + comma + key_length(&key) + 1 + value.written();
+        let before = Container::Record(self).written();
+        let growing = self.growing();
+        let comma = u64::from(!growing.fields.is_empty());
+        let written = before + comma + key_length(&key) + 1 + value.written();
         check_length(written, limits)?;
-        let new = match &mut self.keys {
-            Some(keys) => keys.insert(&self.fields, &key),
-            None if self.fields.len() < FEW => !self.fields.iter().any(|(k, _)| *k == key),
-            None => {
-                let mut keys = Box::new(Keys::of(&self.fields));
-                let new = keys.insert(&self.fields, &key);
-                self.keys = Some(keys);
-                new
-            }
+        let fields = &growing.fields;
+        let new = match &mut growing.keys {
+            Some(keys) => keys.insert(fields, &key),
+            None if fields.len() < FEW => !fields.iter().any(|(k, _)| *k == key),
+            None => growing.keys.insert(Box::new(Keys::of(fields))).insert(fields, &key),
         };
         if !new {
             return Err(duplicate_key(&key));
         }
-        self.extent = Extent::new(self.depth().max(value.depth() + 1));
-        self.extent.record(written);
-        self.fields.push((key, value));
+        growing.fields.push((key, value));
+        growing.extent = Extent::new(growing.extent.depth().max(depth));
+        growing.extent.record(written);
         Ok(())
     }
 
     /// How deep the record nests: one more than its deepest field.
     pub fn depth(&self) -> usize {
-        self.extent.depth()
+        self.extent().depth()
     }
 
     /// The value of field `key`.
     pub fn get(&self, key: &str) -> Option<&Value> {
-        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+        self.as_slice().iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     pub fn contains_key(&self, key: &str) -> bool {
@@ -1515,36 +1601,42 @@ impl Record {
     }
 
     pub fn len(&self) -> usize {
-        self.fields.len()
+        self.as_slice().len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
+        self.as_slice().is_empty()
     }
 
     /// The fields, in order.
     pub fn iter(&self) -> std::slice::Iter<'_, (String, Value)> {
-        self.fields.iter()
+        self.as_slice().iter()
     }
 
     /// The keys, in order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.fields.iter().map(|(k, _)| k.as_str())
+        self.as_slice().iter().map(|(k, _)| k.as_str())
     }
 
     /// The values, in order.
     pub fn values(&self) -> impl Iterator<Item = &Value> {
-        self.fields.iter().map(|(_, v)| v)
+        self.as_slice().iter().map(|(_, v)| v)
     }
 
     /// The fields, in order.
     pub fn as_slice(&self) -> &[(String, Value)] {
-        &self.fields
+        match &self.0 {
+            Fields::Shared(shared) => shared.as_slice(),
+            Fields::Growing(growing) => &growing.fields,
+        }
     }
 
-    /// The fields, in order.
-    pub fn into_fields(mut self) -> Vec<(String, Value)> {
-        std::mem::take(&mut self.fields)
+    /// The fields, in order, copied only if a copy of the record shares them.
+    pub fn into_fields(self) -> Vec<(String, Value)> {
+        match self.0 {
+            Fields::Shared(shared) => shared.into_vec(),
+            Fields::Growing(growing) => growing.fields,
+        }
     }
 }
 
@@ -1558,17 +1650,23 @@ fn duplicate_key(key: &str) -> ValueError {
     ValueError::new(ErrorCode::DuplicateKey, format!("duplicate key '{}'", shown(key)))
 }
 
-/// A copy of the fields (the chained keys are made again if needed).
+/// The copy shares the fields, unless [`Record::insert`] added to them: a
+/// record that grows is copied, field by field.
 impl Clone for Record {
     fn clone(&self) -> Record {
-        Record { fields: self.fields.clone(), keys: None, extent: self.extent.clone() }
+        match &self.0 {
+            Fields::Shared(shared) => Record(Fields::Shared(shared.clone())),
+            Fields::Growing(growing) => {
+                Record(Fields::Shared(Shared::new(growing.fields[..].into(), growing.extent.clone())))
+            }
+        }
     }
 }
 
 /// The same fields in the same order.
 impl PartialEq for Record {
     fn eq(&self, other: &Record) -> bool {
-        self.fields == other.fields
+        self.as_slice() == other.as_slice()
     }
 }
 
@@ -1608,6 +1706,6 @@ impl<'a> IntoIterator for &'a Record {
     type Item = &'a (String, Value);
     type IntoIter = std::slice::Iter<'a, (String, Value)>;
     fn into_iter(self) -> Self::IntoIter {
-        self.fields.iter()
+        self.as_slice().iter()
     }
 }

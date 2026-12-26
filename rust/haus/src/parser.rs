@@ -6,6 +6,7 @@ use crate::scan::{Special, ident_end, is_bidi, is_control, is_ident, longer, nex
 use crate::{ByteString, ErrorCode as Code, List, Number, Record, SyntaxError as Error, Tag, Text, Value};
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// The largest [`Limits::max_depth`] this binding supports (spec §7): the
 /// default, 256.
@@ -354,7 +355,7 @@ impl<'a> Parser<'a> {
     fn value(&mut self) -> R<Value> {
         match self.peek() {
             Some(b'{') => self.record(),
-            Some(b'[') => self.list(b']').map(|items| Value::Array(List::from_checked(items))),
+            Some(b'[') => self.list(b']').map(Value::Array),
             Some(b'"') if self.b[self.pos..].starts_with(b"\"\"\"") => {
                 self.block_string().map(|s| Value::String(Text::from_checked(s)))
             }
@@ -432,7 +433,7 @@ impl<'a> Parser<'a> {
         }
         self.pos += 1; // }
         self.depth -= 1;
-        Ok(Value::Record(Record::from_unique(self.fields.drain(base..).collect())))
+        Ok(Value::Record(Record::from_unique(self.fields.drain(base..).collect::<Arc<[_]>>())))
     }
 
     /// A field's key and the `:` after it, in the record whose fields start
@@ -484,7 +485,7 @@ impl<'a> Parser<'a> {
     }
 
     /// `open value, value, … close`, with an optional trailing comma.
-    fn list(&mut self, close: u8) -> R<Vec<Value>> {
+    fn list(&mut self, close: u8) -> R<List> {
         let start = self.pos;
         self.enter()?;
         self.pos += 1;
@@ -497,7 +498,7 @@ impl<'a> Parser<'a> {
         }
         self.pos += 1;
         self.depth -= 1;
-        Ok(self.items.drain(base..).collect())
+        Ok(List::from_checked(self.items.drain(base..).collect::<Arc<[_]>>()))
     }
 
     // The containers' steps that don't recurse are functions of their own,
@@ -585,11 +586,11 @@ impl<'a> Parser<'a> {
             }
             Some(_) => {
                 let record = self.record()?;
-                vec![record]
+                List::from_checked([record])
             }
-            None => Vec::new(),
+            None => List::empty(),
         };
-        Ok(Value::Variant { tag: Tag::from_valid(tag), args: List::from_checked(args) })
+        Ok(Value::Variant { tag: Tag::from_valid(tag), args })
     }
 
     /// After a tag: `(` or `{` if a payload starts here, at it. The payload
