@@ -336,6 +336,7 @@ type walker struct {
 	// issues is set when errors are the issues of a check: long keys in
 	// their paths are cut.
 	issues bool
+	slots  []int64 // for the types' rules (typeRule.check)
 }
 
 // errTwoPasses is what a writing walk gives up with where the value is
@@ -429,28 +430,30 @@ func (w *walker) writeScalar(v haus.Value, rt *typ) bool {
 	case haus.Variant:
 		w.b = append(w.b, v.Tag().String()...)
 	case haus.Number:
-		text := v.String()
-		if len(text) > w.lim.MaxNumberLength || strings.IndexByte(text, 'e') >= 0 {
+		if !w.shortNumber(v) {
 			return false
 		}
-		w.b = append(w.b, text...)
+		w.b = append(w.b, v.String()...)
 	}
 	return true
 }
 
 // plainScalar reports whether decoding v with rt (resolved) gives v itself
-// without looking deeper: a string as a String, a tag of an enum (Bool,
-// None of a Maybe), a number as a Decimal, as an integer that is written as
-// one (not -0) and in range, or as a float in its one spelling.
+// without looking deeper: a string or a tag alone as an Any, a string as a
+// String, a tag of an enum (Bool, None of a Maybe), a number as a Decimal, as
+// an integer that is written as one (not -0) and in range, or as a float in
+// its one spelling.
 func plainScalar(v haus.Value, rt *typ) bool {
 	switch v := v.(type) {
 	case haus.String:
-		return rt.kind == kString
+		return rt.kind == kString || rt.kind == kAny
 	case haus.Variant:
 		if v.Len() > 0 {
 			return false
 		}
 		switch rt.kind {
+		case kAny:
+			return true
 		case kBool:
 			return v.Tag().String() == "True" || v.Tag().String() == "False"
 		case kMaybe:
@@ -562,7 +565,7 @@ func (w *walker) value(v haus.Value, t *typ) (haus.Value, bool, error) {
 			// string is encoded as it is.
 			return nil, false, errTwoPasses
 		}
-		msg, bad, steps := inst.lang.check(out)
+		msg, bad, steps := inst.lang.check(out, &w.slots)
 		switch {
 		case bad && w.writing:
 			return nil, false, errTwoPasses
@@ -661,7 +664,9 @@ func (w *walker) resolved(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 				out.start(a.Len(), i, a.At)
 			}
 			out.set(i, y)
-			out.note(i, w)
+			if w.inside != nil {
+				out.note(i, w)
+			}
 		}
 		w.inside = out.secrets
 		if w.writing {
@@ -831,17 +836,20 @@ func (w *walker) builtin(v haus.Value, k kind, t *typ) (haus.Value, bool, error)
 // number checks a number being encoded, v, against the encoder's number
 // limits (a value built in code is within the default ones).
 func (w *walker) number(v haus.Value, n haus.Number) error {
-	if !w.encoding || w.parsed {
-		return nil
-	}
-	// Within the length limit and without an exponent, it passes.
-	if text := n.String(); len(text) <= w.lim.MaxNumberLength && strings.IndexByte(text, 'e') < 0 {
+	if !w.encoding || w.parsed || w.shortNumber(n) {
 		return nil
 	}
 	if err := haus.CheckValue(v, w.lim); err != nil {
 		return w.fail(codeOf(err), "%s", messageOf(err))
 	}
 	return nil
+}
+
+// shortNumber reports whether n is surely within the number limits: within
+// the length limit, and without an exponent.
+func (w *walker) shortNumber(n haus.Number) bool {
+	text := n.String()
+	return len(text) <= w.lim.MaxNumberLength && strings.IndexByte(text, 'e') < 0
 }
 
 // ranges are the ranges of the fixed-size integer types.
@@ -966,6 +974,14 @@ func (w *walker) raw(v haus.Value) (haus.Value, bool, error) {
 // rawLimits checks a raw value against the limits, its depth counted from
 // the walk's.
 func (w *walker) rawLimits(v haus.Value) error {
+	switch v := v.(type) {
+	case haus.String, haus.Bytes:
+		return nil // the limits of a walk have none for these (withoutText)
+	case haus.Number:
+		if w.shortNumber(v) {
+			return nil
+		}
+	}
 	lim := w.lim
 	room := lim.MaxDepth - w.depth
 	if room < 1 {
@@ -1077,7 +1093,9 @@ func (w *walker) mapEntries(v haus.Value, r haus.Record, elem *typ) (haus.Value,
 			out.start(fields, i)
 		}
 		out.add(k, y)
-		out.note(i, w)
+		if w.inside != nil {
+			out.note(i, w)
+		}
 	}
 	w.inside = out.secrets
 	if w.writing {
@@ -1177,7 +1195,9 @@ func (w *walker) record(v haus.Value, r haus.Record, rt *recordType) (haus.Value
 			out.start(fields, i)
 		}
 		out.add(k, y)
-		out.note(listed, w)
+		if w.inside != nil {
+			out.note(listed, w)
+		}
 		listed++
 	}
 	if required < len(rt.required) {
@@ -1268,7 +1288,9 @@ func (w *walker) variant(v haus.Value, rt, t *typ) (haus.Value, bool, error) {
 			out.start(x.Len(), i, x.Arg)
 		}
 		out.set(i, y)
-		out.note(i, w)
+		if w.inside != nil {
+			out.note(i, w)
+		}
 	}
 	w.inside = out.secrets
 	if w.writing {
@@ -1327,12 +1349,10 @@ func (x *items) set(i int, v haus.Value) {
 	}
 }
 
-// note notes the secrets in the i-th value, just decoded.
+// note notes the secrets in the i-th value, just decoded: w.inside, not nil.
 func (x *items) note(i int, w *walker) {
-	if w.inside != nil {
-		x.secrets = x.secrets.with(i, w.inside)
-		w.inside = nil
-	}
+	x.secrets = x.secrets.with(i, w.inside)
+	w.inside = nil
 }
 
 // entries is the fields decoded of a record, as [items] is of an array.
@@ -1353,11 +1373,10 @@ func (x *entries) add(k string, v haus.Value) {
 	}
 }
 
+// note is [items.note] for the i-th field.
 func (x *entries) note(i int, w *walker) {
-	if w.inside != nil {
-		x.secrets = x.secrets.with(i, w.inside)
-		w.inside = nil
-	}
+	x.secrets = x.secrets.with(i, w.inside)
+	w.inside = nil
 }
 
 func foundArgs(x haus.Variant, t *typ) string {

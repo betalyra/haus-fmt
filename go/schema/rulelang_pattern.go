@@ -771,14 +771,19 @@ func (a *automaton) links(x *expansion) {
 // classes cuts the code points into classes, and finds the states that read
 // each.
 func (a *automaton) classes(sets []charSet, budget *loadBudget) {
-	a.bounds = []rune{0}
 	seen := map[*rng]bool{} // a set is the same by where it is
+	var distinct []charSet
+	runs := 0
 	for _, s := range sets {
-		if seen[&s[0]] {
-			continue
+		if !seen[&s[0]] {
+			seen[&s[0]] = true
+			distinct = append(distinct, s)
+			runs += len(s)
 		}
-		seen[&s[0]] = true
-		budget.step(len(s))
+	}
+	budget.step(runs)
+	a.bounds = append(make([]rune, 0, 1+2*runs), 0)
+	for _, s := range distinct {
 		for _, r := range s {
 			a.bounds = append(a.bounds, r.lo, r.hi+1)
 		}
@@ -787,22 +792,41 @@ func (a *automaton) classes(sets []charSet, budget *loadBudget) {
 	a.bounds = slices.Compact(a.bounds)
 	a.reads = newBitRows(len(a.bounds), a.states)
 	for i, s := range sets {
-		if !budget.step(a.classesOf(s, func(class int) { a.reads.set(class, int32(i+1)) })) {
+		read := func(from, to int) {
+			for class := from; class < to; class++ {
+				a.reads.set(class, int32(i+1))
+			}
+		}
+		if !budget.step(a.classesOf(s, read)) {
 			return
 		}
 	}
 }
 
-// classesOf calls f with each class of a set, and gives how many there are.
-func (a *automaton) classesOf(s charSet, f func(class int)) (n int) {
+// classesOf calls f with the classes of each run of a set, from one to
+// another (exclusive), and gives how many there are.
+func (a *automaton) classesOf(s charSet, f func(from, to int)) (n int) {
+	to := 0
 	for _, r := range s {
-		class, _ := slices.BinarySearch(a.bounds, r.lo)
-		for ; class < len(a.bounds) && a.bounds[class] <= r.hi; class++ {
-			f(class)
-			n++
-		}
+		from := a.classFrom(to, r.lo)
+		to = a.classFrom(from+1, r.hi+1)
+		f(from, to)
+		n += to - from
 	}
 	return n
+}
+
+// classFrom is the class that starts at the code point r, one of the bounds
+// or the end of them all, given that it is not before the class at. It is
+// often one of the next two, as the runs of a set are in order.
+func (a *automaton) classFrom(at int, r rune) int {
+	for end := min(at+2, len(a.bounds)); at < end; at++ {
+		if a.bounds[at] >= r {
+			return at
+		}
+	}
+	next, _ := slices.BinarySearch(a.bounds[at:], r)
+	return at + next
 }
 
 // ── ambiguity ────────────────────────────────────────────────
@@ -826,9 +850,11 @@ func (a *automaton) meetRows(sets []charSet, budget *loadBudget) (rows bitRows, 
 	meets := newBitRows(len(distinct), a.states)
 	for n, s := range distinct {
 		row := meets.row(n)
-		or := func(class int) {
-			for w, word := range a.reads.row(class) {
-				row[w] |= word
+		or := func(from, to int) {
+			for class := from; class < to; class++ {
+				for w, word := range a.reads.row(class) {
+					row[w] |= word
+				}
 			}
 		}
 		if !budget.step(a.classesOf(s, or)) {

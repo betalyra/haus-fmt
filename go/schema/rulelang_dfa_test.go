@@ -1,9 +1,11 @@
 package schema
 
 import (
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -112,6 +114,41 @@ func TestDFAStdTime(t *testing.T) {
 					b = slices.Insert(b, i, pieces[rng.IntN(len(pieces))])
 				}
 				sameMatch(t, a, string(b))
+			}
+		}
+	}
+}
+
+// TestRows matches with patterns whose DFA would be too large, with rows of
+// one word and of several: after the "-"s, an "a" has to stand n characters
+// before the end.
+func TestRows(t *testing.T) {
+	const n = 30
+	for _, dashes := range []int{1, 30, 31, 32, 150} {
+		start := strings.Repeat("-", dashes)
+		a := automataOf(t, fmt.Appendf(nil, `chars c = "a".."z" | "é"
+type T = closed < T String >
+  by "a test"
+  where T(s): s is "-"*%d c* "a" c*%d
+  ok  T("%s")
+  bad T("a")
+`, dashes, n, start+strings.Repeat("a", n+1)))[0]
+		if a.dfa != nil {
+			t.Fatalf("%d: the pattern has a DFA", dashes)
+		}
+		rng := rand.New(rand.NewPCG(1, uint64(dashes)))
+		for range 2000 {
+			text := make([]rune, rng.IntN(3*n))
+			for i := range text {
+				text[i] = []rune("aaabéé")[rng.IntN(6)]
+			}
+			if len(text) > 0 && rng.IntN(8) == 0 {
+				text[rng.IntN(len(text))] = '+'
+			}
+			at := len(text) - n - 1
+			want := at >= 0 && text[at] == 'a' && !slices.Contains(text, '+')
+			if _, got := a.run(start+string(text), nil); got != want {
+				t.Fatalf("%d: %q matches: %v, want %v", dashes, string(text), got, want)
 			}
 		}
 	}

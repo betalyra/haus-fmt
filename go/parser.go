@@ -70,8 +70,8 @@ type parser struct {
 
 	// Scratch stacks, the innermost container's entries last: the fields
 	// of the records and the items of the arrays and payloads being read.
-	// A container's entries are copied out at its closer, into a slice of
-	// their exact length. used is the most entries either has held.
+	// A container's entries are taken out at its closer (popScratch). used is
+	// the most entries either has held.
 	fields []Field
 	items  []Value
 	used   int
@@ -80,7 +80,48 @@ type parser struct {
 	// or key read last as a "…" string. A container adds up its parts from
 	// it, so that nothing is looked at again to measure it.
 	read shape
+
+	// tags are the last tags without payload read, as values, at the places
+	// that lastTag gives: the same few come again and again, and share one
+	// value each. tagged is set if there are any.
+	tags   [lastTags]loneTag
+	tagged bool
 }
+
+// loneTag is a tag without payload, and its value.
+type loneTag struct {
+	name  string
+	value Value
+}
+
+const lastTags = 4 // a power of two
+
+// lastTag is the place in tags for a tag.
+func lastTag(name string) int {
+	return (len(name) + int(name[0]) + int(name[len(name)-1])) % lastTags
+}
+
+// loneTag returns the variant of the tag name alone.
+func (p *parser) loneTag(name string) Value {
+	last := &p.tags[lastTag(name)]
+	if last.name != name {
+		*last = loneTag{name, variantOf(name, nil, shape{})}
+		p.tagged = true
+	}
+	return last.value
+}
+
+// Values that need no memory of their own for each time they are read.
+var (
+	digits = func() (d [10]Value) {
+		for i := range d {
+			d[i] = Number{lit: "0123456789"[i : i+1]}
+		}
+		return d
+	}()
+	emptyArray  Value = Array{shape: shape{}.around(0)}
+	emptyRecord Value = Record{shape: shape{}.around(0)}
+)
 
 // parsers keeps parsers for reuse, so that their scratch stacks don't grow
 // anew for every text.
@@ -92,8 +133,7 @@ const maxPooledScratch = 4096
 
 func newParser(src string, lim Limits, keep bool) *parser {
 	p := parsers.Get().(*parser)
-	*p = parser{src: src, lim: lim, keep: keep, fileStart: true, line: 1, col: 1,
-		fields: p.fields[:0], items: p.items[:0]}
+	p.src, p.lim, p.keep, p.fileStart, p.line, p.col = src, lim, keep, true, 1, 1
 	return p
 }
 
@@ -106,21 +146,30 @@ func (p *parser) release() {
 	used := max(p.used, len(p.fields), len(p.items))
 	clear(p.fields[:min(used, cap(p.fields))])
 	clear(p.items[:min(used, cap(p.items))])
-	*p = parser{fields: p.fields[:0], items: p.items[:0]}
+	if p.tagged {
+		clear(p.tags[:])
+	}
+	p.src, p.pos, p.depth, p.used, p.read, p.tagged = "", 0, 0, 0, shape{}, false
+	p.fields, p.items = p.fields[:0], p.items[:0]
 	parsers.Put(p)
 }
 
 // popScratch takes a container's entries, from base, off a scratch stack,
 // as a slice of their exact length (nil for none), and records in used the
-// most entries the stack has held.
-func popScratch[T any](stack *[]T, base int, used *int) []T {
-	if len(*stack) == base {
+// most entries the stack has held. A long outermost container takes the stack
+// itself, which is too large to be kept: its entries are never held twice.
+func popScratch[T any](stack *[]T, base int, used *int, outermost bool) []T {
+	entries := (*stack)[base:]
+	switch {
+	case len(entries) == 0:
 		return nil
+	case outermost && base == 0 && len(entries) > maxPooledScratch:
+		*stack = nil
+		return slices.Clip(entries)
 	}
-	entries := slices.Clone((*stack)[base:])
 	*used = max(*used, len(*stack))
 	*stack = (*stack)[:base]
-	return entries
+	return slices.Clone(entries)
 }
 
 // fail returns an error at byte offset pos.
@@ -440,7 +489,13 @@ func (p *parser) value() (Value, *node, error) {
 	switch {
 	case c == '{':
 		r, n, err := p.record()
-		return r, n, err
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(r.fields) == 0 {
+			return emptyRecord, n, nil
+		}
+		return r, n, nil
 	case c == '[':
 		return p.array()
 	case c == '"':
@@ -465,7 +520,12 @@ func (p *parser) value() (Value, *node, error) {
 		}
 		p.pos = end
 		p.read = shape{length: lengthOfInt(len(norm))}
-		v := Number{lit: norm}
+		var v Value
+		if len(norm) == 1 {
+			v = digits[norm[0]-'0']
+		} else {
+			v = Number{lit: norm}
+		}
 		if p.keep {
 			return v, &node{val: v, text: s[start:end]}, nil
 		}
@@ -506,7 +566,7 @@ func (p *parser) record() (Record, *node, error) {
 	p.pos++
 	base := len(p.fields) // this record's fields are p.fields[base:]
 	var parts shape
-	var index map[string]int
+	var index *keyIndex
 	var syn *node
 	var g gap
 	gp := p.gap(&g)
@@ -526,7 +586,7 @@ func (p *parser) record() (Record, *node, error) {
 			p.pos++
 			p.depth--
 			p.read = parts.around(len(p.fields) - base)
-			r := Record{fields: popScratch(&p.fields, base, &p.used), index: index, shape: p.read}
+			r := Record{fields: popScratch(&p.fields, base, &p.used, p.depth == 0), index: index, shape: p.read}
 			if p.keep {
 				syn.val = r
 				syn.dangling, syn.sameLine, syn.closeNL = closeItems(prev, &g)
@@ -544,26 +604,9 @@ func (p *parser) record() (Record, *node, error) {
 		} else {
 			parts.holdKey(len(key))
 		}
-		// Duplicate keys: a scan for small records, a map for larger ones.
-		fields := p.fields[base:]
-		if index != nil {
-			if _, dup := index[key]; dup {
-				return Record{}, nil, p.duplicateKey(keyAt, key)
-			}
-			index[key] = len(fields)
-		} else {
-			for _, f := range fields {
-				if f.Key == key {
-					return Record{}, nil, p.duplicateKey(keyAt, key)
-				}
-			}
-			if len(fields)+1 >= indexFrom {
-				index = make(map[string]int, 2*indexFrom)
-				for i, f := range fields {
-					index[f.Key] = i
-				}
-				index[key] = len(fields)
-			}
+		same, slot := index.find(p.fields[base:], key)
+		if same >= 0 {
+			return Record{}, nil, p.duplicateKey(keyAt, key)
 		}
 		var it *item
 		if p.keep {
@@ -588,6 +631,7 @@ func (p *parser) record() (Record, *node, error) {
 			return Record{}, nil, err
 		}
 		p.fields = append(p.fields, Field{Key: key, Value: v})
+		index = index.add(p.fields[base:], slot)
 		parts.hold(p.read)
 		if p.keep {
 			// Comments between the key and the value move above the entry,
@@ -653,7 +697,10 @@ func (p *parser) array() (Value, *node, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	a := Array{items: vs, shape: p.read}
+	a := emptyArray
+	if len(vs) > 0 {
+		a = Array{items: vs, shape: p.read}
+	}
 	if p.keep {
 		syn.val = a
 	}
@@ -693,7 +740,7 @@ func (p *parser) sequence(closer byte) ([]Value, *node, error) {
 			p.pos++
 			p.depth--
 			p.read = parts.around(len(p.items) - base)
-			values := popScratch(&p.items, base, &p.used)
+			values := popScratch(&p.items, base, &p.used, p.depth == 0)
 			if p.keep {
 				syn.dangling, syn.sameLine, syn.closeNL = closeItems(prev, &g)
 			}
@@ -745,8 +792,8 @@ func (p *parser) variant() (Value, *node, error) {
 	}
 	if j >= len(s) || s[j] != '(' && s[j] != '{' {
 		p.pos = end
-		v := variantOf(tag, nil, shape{})
-		p.read = v.shape
+		v := p.loneTag(tag)
+		p.read = shape{length: lengthOfInt(len(tag))}
 		if p.keep {
 			return v, &node{val: v}, nil
 		}

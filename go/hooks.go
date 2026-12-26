@@ -7,7 +7,7 @@ import (
 )
 
 func init() {
-	hooks.RecordOwned = func(fields []Field) Record { return mkRecord(fields, nil) }
+	hooks.RecordOwned = mkRecord
 	hooks.RecordFields = func(r Record) []Field { return r.fields }
 	hooks.ArrayOwned = mkArray
 	hooks.VariantOwned = mkVariant
