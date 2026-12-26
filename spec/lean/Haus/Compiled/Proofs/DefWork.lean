@@ -6,8 +6,8 @@ import Haus.Compiled.Proofs.PatternWork
 `loadDefs_text`: the character sets, functions and named patterns of a file
 take at most a constant number of steps for each character of its text, with
 the logarithm of sorting its sets, and for what they are charged, whether
-loading ends or fails. It is for files whose types have no rules: the clauses
-of a type's rule are not proven yet (`PLAN.md`, C1).
+loading ends or fails. It is for files whose types have no rules; files with
+rules are in `FileLoading.lean` (`loadRules_runs`).
 -/
 
 set_option autoImplicit false
@@ -89,7 +89,7 @@ theorem loadDefs_runs {T : Types} {u : Nat} {file : File} {skip : Std.HashSet Na
     have go : ∀ (st0 : Defined), DefsOk u pre st0 named → st0.fns = st.fns → ∀ t, Took 1 s t →
         Exec (loadDef T u file skip ids k d st0 >>= fun st => loadDefs T u file skip ids ds (k + 1) st) t (fun _ t => PaidBy ((d :: ds).map (defCost L)).sum s t) (fun _ t => Spent ((d :: ds).map (defCost L)).sum s t) := by
       intro st0 h0 hfns t ht
-      have p1 : PaidBy 1 s t := ⟨by have := ht.work; rw [ht.data, ht.entries, ht.pairs]; omega, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _⟩
+      have p1 : PaidBy 1 s t := ⟨by have := ht.work; rw [ht.data, ht.entries, ht.pairs]; omega, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _, ht.later⟩
       refine Exec.bind ((loadDef_runs h0 p1.fit (fun f i hi => by rw [ht.data]; exact hf f i (by rw [← hfns]; exact hi)) (hd d List.mem_cons_self)).known.mono (fun st' t' g => ?_) fun _ t' g => (p1.then g).mono (by simp only [List.map_cons, List.sum_cons]; omega))
       obtain ⟨⟨g1, g2⟩, g3⟩ := g
       obtain ⟨named', h'⟩ := loadDef_ok h0 g3

@@ -150,7 +150,7 @@ def Types.Made (T : Types) (S : Array Follow) (t : LoadSt TSt) : Prop :=
     made R st ≤ R.nodes.size + t.entries ∧ sizesIn defs st' ≤ t.entries
 
 theorem buildTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Parsed) (lenient : Bool) {s : LoadSt TSt} (h0 : s.data = {}) (hc : s.cost ≤ loadBudget) :
-    Exec (buildTypes units lenient) s (fun r t => r.1.Made r.2 t ∧ PaidFor (allWeight units) s t) (fun e t => e.code ≠ .outOfFuel ∧ PaidFor (allWeight units) s t) := by
+    Exec (buildTypes units lenient) s (fun r t => (r.1.Made r.2 t ∧ r.1.defs.size ≤ allWeight units) ∧ PaidFor (allWeight units) s t) (fun e t => e.code ≠ .outOfFuel ∧ PaidFor (allWeight units) s t) := by
   have bad : ∀ {k : Nat} (e : Err) (t : LoadSt TSt), k ≤ 6400 * allWeight units → e.code ≠ .outOfFuel → Took k s t → e.code ≠ .outOfFuel ∧ PaidFor (allWeight units) s t := fun e t hk he ht =>
     ⟨he, by have := ht.work; omega, by rw [ht.cost]; exact hc⟩
   unfold buildTypes
@@ -234,8 +234,8 @@ theorem buildTypes_runs {units : Array SUnit} (hp : ∀ u ∈ units, u.file.Pars
   rintro shapes t13 ⟨⟨⟨count, f1⟩, f3⟩, f2⟩
   rw [hsum] at f2
   have w13 := f2.work; have e13 := f2.entries
-  refine Exec.get (Exec.pure ⟨⟨R, F, defs, t11.data, t12.data, closed, shapes, by unfold Laid.types; rw [f2.data], ⟨hM, hd.size, d1, c1.closed, c3, fun k hk => by rw [hd.get k hk]; exact f3 k hk, ⟨count, f1⟩⟩, by have := hB.made; omega,
-    by rw [sizesIn_same d1.insts fun k => (d1.same k).1]; omega⟩, by omega, ?_⟩)
+  refine Exec.get (Exec.pure ⟨⟨⟨R, F, defs, t11.data, t12.data, closed, shapes, by unfold Laid.types; rw [f2.data], ⟨hM, hd.size, d1, c1.closed, c3, fun k hk => by rw [hd.get k hk]; exact f3 k hk, ⟨count, f1⟩⟩, by have := hB.made; omega,
+    by rw [sizesIn_same d1.insts fun k => (d1.same k).1]; omega⟩, by show defs.size ≤ _; rw [hd.size]; omega⟩, by omega, ?_⟩)
   rw [f2.cost]; simp only [LoadSt.cost, d3, d4]; exact hB.cost
 
 end Haus.Compiled

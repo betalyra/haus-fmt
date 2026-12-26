@@ -119,10 +119,4 @@ theorem instances_paid (R : Resolved) (F : Facts) {s : LoadSt TSt} (h0 : s.data 
     have : sizesIn defs {} = 0 := rfl
     omega
 
-/-- Both of what holds after `x`. -/
-theorem Exec.and {σ α : Type} {x : M σ α} {s : LoadSt σ} {Q Q' : α → LoadSt σ → Prop} {E E' : Err → LoadSt σ → Prop} (h : Exec x s Q E) (h' : Exec x s Q' E') :
-    Exec x s (fun a t => Q a t ∧ Q' a t) (fun e t => E e t ∧ E' e t) := by
-  unfold Exec at *
-  cases hr : x s <;> rw [hr] at h h' <;> exact ⟨h, h'⟩
-
 end Haus.Compiled

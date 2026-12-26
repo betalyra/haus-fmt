@@ -519,20 +519,32 @@ about the function that runs:
    `autoOf_costs`, `loadPat_costs`. The rules they are proven with: `Costs`
    (text pays), `Gains` (a charge that pays for what comes after it).
 
-   **To do**, in this order:
-   - `loadRule`. The hard part is `useConds`: the conditions of a named
-     pattern are compiled again at each use, uncounted, as the use has paid
-     for them with the pattern's `condEntries`. It needs that a use makes as
-     many distinct calls as the definition did: the values of the two
-     programs are the same up to a renaming that is one to one. Then
-     `sizeItem` (`segment_runs` is there: each operation is found once in a
-     clause), `finish`, `patClause`, `bindersOf`.
-   - the examples: decoding takes at most `Met.bound` of what it meets, which
-     `Example.weight` has; then `stepsOk` and `loadUnits`: one theorem.
-   - that `outOfFuel` is unreachable for the rules, `resolveExp`'s check of
-     `bodySteps` included (at most 128 parentheses around a node, a fact of
-     the parser). The bounds above hold whether it is or not.
+   **Done, the rest of it** ✅ (`loadUnits_linear`, `loadUnits_constant`,
+   `Proofs/SchemaLoading.lean`): all of `loadUnits`, whether it ends or fails.
+   - `useConds`: the conditions of a named pattern are compiled again at each
+     use, uncounted. `valueLoop_same` (`Renaming.lean`): the two runs do the
+     same, their values numbered apart, one to one; so a use takes the steps
+     that the definition was charged for (`loadPat_fits`, `UseWork.lean`), and
+     the use is charged them as `condEntries` (`names_entries`,
+     `PatternTree.lean`).
+   - `loadRule` (`ClauseWork.lean`, `ClauseLoading.lean`, `RuleLoading.lean`):
+     `Settled` says what is paid and what is held for later: by a value of a
+     clause's program until a condition finds it, and by a match until its
+     automaton is made.
+   - the examples, `stepsOk` and the files (`FileLoading.lean`).
+
+   One change of the model: `scopeMarks` checks that the nodes of a pattern
+   are one tree (`patOk`), as `resolveExp` does for expressions. The parser
+   writes nothing else, but that isn't proven.
+
+   **To do**:
+   - that `outOfFuel` is unreachable for the rules: the checks of `patOk`,
+     `bodyOk`, `bodySteps` (at most 128 parentheses around a node) and of the
+     operations of a match, all facts of the parser, and the fuel of the
+     loops. The bounds above hold whether it is or not.
    - the steps the parser itself takes: `work` starts after it.
+   - a constant near what is measured: the proven one is 34,049,120, and
+     core §14 allows a meter 64.
 
    **Everything written counts** ✅ (`Proofs/Once.lean`,
    `Proofs/OnceTypes.lean`): each node of a pattern (`written_le`) and of a

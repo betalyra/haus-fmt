@@ -49,22 +49,38 @@ structure FnsFit (D : FileSt) : Prop where
   small : ∀ (i : Nat) F, D.fns[i]? = some F → 1 ≤ stepsOf F.body ∧ stepsOf F.body ≤ 300 * F.weight
   below : ∀ (i : Nat) F, D.fns[i]? = some F → ∀ n ∈ F.body, ∀ f as, n.call? = some (f, as) → f < i
 
+/-- `t` is a state after `s`: what is charged stays, and is within the budget. -/
+structure Later {σ : Type} (s t : LoadSt σ) : Prop where
+  entries : s.entries ≤ t.entries
+  pairs : s.pairs ≤ t.pairs
+  cost : s.cost ≤ loadBudget → t.cost ≤ loadBudget
+
+theorem Later.refl {σ : Type} (s : LoadSt σ) : Later s s := ⟨Nat.le_refl _, Nat.le_refl _, id⟩
+theorem Later.trans {σ : Type} {s t u : LoadSt σ} (h : Later s t) (h' : Later t u) : Later s u :=
+  ⟨Nat.le_trans h.entries h'.entries, Nat.le_trans h.pairs h'.pairs, fun h1 => h'.cost (h.cost h1)⟩
+theorem Later.same {σ : Type} {s t : LoadSt σ} (h1 : t.entries = s.entries) (h2 : t.pairs = s.pairs) : Later s t :=
+  ⟨Nat.le_of_eq h1.symm, Nat.le_of_eq h2.symm, fun h => by unfold LoadSt.cost at *; rw [h1, h2]; exact h⟩
+theorem Later.charge {σ : Type} {s : LoadSt σ} {i : Nat} (h : entryWeight * (s.entries + i) + s.pairs ≤ loadBudget) : Later s { s with entries := s.entries + i } :=
+  ⟨Nat.le_add_right _ _, Nat.le_refl _, fun _ => h⟩
+theorem Took.later {σ : Type} {k : Nat} {s t : LoadSt σ} (h : Took k s t) : Later s t := .same h.entries h.pairs
+
 /-- `t` is `s` after `k` steps, and 1000 for each entry and pair charged. -/
 structure PaidBy (k : Nat) (s t : LoadSt FileSt) : Prop where
   work : t.work + unkinded t.data + 1000 * (s.entries + s.pairs) ≤ s.work + unkinded s.data + k + 1000 * (t.entries + t.pairs)
   fit : FnsFit t.data
   fns : s.data.fns.size ≤ t.data.fns.size
+  later : Later s t
 
-theorem PaidBy.refl {k : Nat} {s : LoadSt FileSt} (h : FnsFit s.data) : PaidBy k s s := ⟨by omega, h, Nat.le_refl _⟩
+theorem PaidBy.refl {k : Nat} {s : LoadSt FileSt} (h : FnsFit s.data) : PaidBy k s s := ⟨by omega, h, Nat.le_refl _, .refl _⟩
 theorem PaidBy.trans {k m : Nat} {s t u : LoadSt FileSt} (h : PaidBy k s t) (h' : PaidBy m t u) : PaidBy (k + m) s u :=
-  ⟨by have := h.work; have := h'.work; omega, h'.fit, Nat.le_trans h.fns h'.fns⟩
-theorem PaidBy.mono {k m : Nat} {s t : LoadSt FileSt} (h : PaidBy k s t) (hk : k ≤ m) : PaidBy m s t := ⟨by have := h.work; omega, h.fit, h.fns⟩
+  ⟨by have := h.work; have := h'.work; omega, h'.fit, Nat.le_trans h.fns h'.fns, h.later.trans h'.later⟩
+theorem PaidBy.mono {k m : Nat} {s t : LoadSt FileSt} (h : PaidBy k s t) (hk : k ≤ m) : PaidBy m s t := ⟨by have := h.work; omega, h.fit, h.fns, h.later⟩
 
 /-- The steps of a run that failed: what is held doesn't matter after it. -/
-def Spent (k : Nat) (s t : LoadSt FileSt) : Prop := t.work + 1000 * (s.entries + s.pairs) ≤ s.work + unkinded s.data + k + 1000 * (t.entries + t.pairs)
+def Spent (k : Nat) (s t : LoadSt FileSt) : Prop := t.work + 1000 * (s.entries + s.pairs) ≤ s.work + unkinded s.data + k + 1000 * (t.entries + t.pairs) ∧ s.entries ≤ t.entries ∧ s.pairs ≤ t.pairs
 
-theorem PaidBy.spent {k : Nat} {s t : LoadSt FileSt} (h : PaidBy k s t) : Spent k s t := by have := h.work; unfold Spent; omega
-theorem PaidBy.then {k m : Nat} {s t u : LoadSt FileSt} (h : PaidBy k s t) (h' : Spent m t u) : Spent (k + m) s u := by have := h.work; unfold Spent at *; omega
+theorem PaidBy.spent {k : Nat} {s t : LoadSt FileSt} (h : PaidBy k s t) : Spent k s t := by have := h.work; have := h.later.entries; have := h.later.pairs; unfold Spent; omega
+theorem PaidBy.then {k m : Nat} {s t u : LoadSt FileSt} (h : PaidBy k s t) (h' : Spent m t u) : Spent (k + m) s u := by have := h.work; have := h.later.entries; have := h.later.pairs; unfold Spent at *; omega
 theorem Spent.mono {k m : Nat} {s t : LoadSt FileSt} (h : Spent k s t) (hk : k ≤ m) : Spent m s t := by unfold Spent at *; omega
 
 variable {α β : Type} {n k m : Nat} {P : α → Prop} {Q : β → Prop}
@@ -95,12 +111,12 @@ theorem Costs.bad_bind {u o : Nat} {r : String} {f : α → RM β} : Costs n (ba
 
 theorem Costs.tick {i : Nat} {f : Unit → RM β} (h : Costs n (f ()) m Q) : Costs n (Compiled.tick i >>= f) (i + m) Q := fun s hs hn =>
   Exec.tick fun t ht => by
-    have hp : PaidBy i s t := ⟨by have := ht.work; rw [ht.data, ht.entries, ht.pairs]; omega, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _⟩
+    have hp : PaidBy i s t := ⟨by have := ht.work; rw [ht.data, ht.entries, ht.pairs]; omega, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _, ht.later⟩
     exact (h t hp.fit (Nat.le_trans hn hp.fns)).mono (fun _ _ h' => ⟨h'.1, hp.trans h'.2⟩) fun _ _ h' => hp.then h'
 
 /-- What is charged pays for what comes after it. -/
 theorem Costs.charge {i u o : Nat} {f : Unit → RM β} (h : Costs n (f ()) (m + 1000 * i) Q) : Costs n (Compiled.charge i u o >>= f) m Q := fun s hs hn => by
-  refine Exec.charge (fun _ _ => (PaidBy.refl hs).spent) fun _ => (h { s with entries := s.entries + i } hs hn).mono (fun _ _ h' => ⟨h'.1, ?_, h'.2.fit, h'.2.fns⟩) fun _ _ h' => ?_
+  refine Exec.charge (fun _ _ => (PaidBy.refl hs).spent) fun hb => (h { s with entries := s.entries + i } hs hn).mono (fun _ _ h' => ⟨h'.1, ?_, h'.2.fit, h'.2.fns, Later.trans (.charge hb) h'.2.later⟩) fun _ _ h' => ?_
   · have := h'.2.work; dsimp only at this; omega
   · unfold Spent at *; dsimp only at h'; omega
 
@@ -113,7 +129,7 @@ theorem Costs.tables {g : LoadSt FileSt → α × LoadSt FileSt} (h : ∀ s, (g 
     Costs n (modifyGet g : RM α) 0 := fun s hs _ => by
   obtain ⟨h1, h2, h3, h4⟩ := h s
   show True ∧ PaidBy 0 s (g s).2
-  exact ⟨trivial, by rw [h1, h2, h3]; unfold unkinded toFindAll; rw [h4]; exact Nat.le_refl _, ⟨by rw [h4]; exact hs.small, by rw [h4]; exact hs.below⟩, by rw [h4]; exact Nat.le_refl _⟩
+  exact ⟨trivial, by rw [h1, h2, h3]; unfold unkinded toFindAll; rw [h4]; exact Nat.le_refl _, ⟨by rw [h4]; exact hs.small, by rw [h4]; exact hs.below⟩, by rw [h4]; exact Nat.le_refl _, .same h2 h3⟩
 
 theorem Costs.get {f : LoadSt FileSt → RM β} (h : ∀ s0 : LoadSt FileSt, Costs n (f s0) m Q) : Costs n (MonadState.get >>= f) m Q := fun s hs hn => h s s hs hn
 
@@ -186,7 +202,7 @@ theorem loadChars_costs (env : Env) (items : Array CItem) (off : Nat) : Costs n 
       · have : (b.2 - 1).log2 < 20 := (Nat.log2_lt (by omega)).mpr (by omega)
         omega
     have hm : b.2 * lookupSteps b.2 ≤ 1000 * b.2 := by rw [Nat.mul_comm 1000]; exact Nat.mul_le_mul_left _ hl
-    refine Exec.tick fun t ht => Exec.pure ⟨trivial, ?_, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _⟩
+    refine Exec.tick fun t ht => Exec.pure ⟨trivial, ?_, by rw [ht.data]; exact hs, by rw [ht.data]; exact Nat.le_refl _, Later.trans (.charge hb) ht.later⟩
     have h1 := ht.work; have h2 := ht.entries; have h3 := ht.pairs
     dsimp only at h1 h2 h3
     rw [ht.data, h2, h3]
@@ -300,7 +316,7 @@ theorem resolveNode_costs {sc : Scope} (hsc : ∀ (f : String) i, sc.fns.get? f 
         cases s.data.fns[j]? with
         | none => rfl
         | some F => simp only [Option.map_some]; split <;> rfl
-      refine show True ∧ PaidBy 0 s { s with data := { s.data with fns := s.data.fns.modify i fun F => { F with called := true } } } from ⟨trivial, ?_, ⟨fun j F hF => ?_, fun j F hF => ?_⟩, ?_⟩
+      refine show True ∧ PaidBy 0 s { s with data := { s.data with fns := s.data.fns.modify i fun F => { F with called := true } } } from ⟨trivial, ?_, ⟨fun j F hF => ?_, fun j F hF => ?_⟩, ?_, .same rfl rfl⟩
       · show s.work + unkinded { s.data with fns := s.data.fns.modify i fun F => { F with called := true } } + _ ≤ _
         rw [e]; exact Nat.le_refl _
       all_goals first
@@ -411,7 +427,7 @@ theorem loadFn_costs {env : Env} (henv : ∀ (f : String) i, env.fns.get? f = so
   dsimp only at h2 ⊢
   let F : Fn := { name, off := o, arity := ps.size, body, weight := w }
   show t2.data.fns.size < (t2.data.fns.push F).size ∧ PaidBy _ s { t2 with data := { t2.data with fnNodes := t2.data.fnNodes + body.size + 1, fns := t2.data.fns.push F } }
-  refine ⟨by simp, ?_, ⟨fun j G hG => ?_, fun j G hG => ?_⟩, by have := p.fns; simp; omega⟩
+  refine ⟨by simp, ?_, ⟨fun j G hG => ?_, fun j G hG => ?_⟩, by have := p.fns; simp; omega, p.later.trans (.same rfl rfl)⟩
   · have e1 : unkinded { t2.data with fnNodes := t2.data.fnNodes + body.size + 1, fns := t2.data.fns.push F } = unkinded t2.data + 2 * (stepsOf body + 1) := by
       simp [unkinded, toFindAll, Fn.toFind, F]; omega
     have := p.work; have := h2.fits.steps

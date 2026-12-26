@@ -143,17 +143,45 @@ theorem valueLoop_runs (u o : Nat) : ∀ (m : Nat) (fr : VFrame) (rest : List VF
             simp only [List.map_cons, List.sum_cons]
             exact ⟨by omega, g2.trans h1.data⟩
 
+/-- What a program charges is within the budget, and stays. -/
+theorem valueLoop_later (u o : Nat) (c : Bool) : ∀ (m : Nat) (frs : List VFrame) (P : Prog) (calls : Calls) (s : LoadSt FileSt), Exec (valueLoop u o c m frs P calls) s (fun _ t => Later s t ∧ t.pairs = s.pairs) fun _ t => Later s t ∧ t.pairs = s.pairs
+  | 0, _, _, _, _ => by unfold valueLoop; exact Exec.throw ⟨.refl _, rfl⟩
+  | _ + 1, [], _, _, _ => by unfold valueLoop; exact Exec.throw ⟨.refl _, rfl⟩
+  | m + 1, fr :: rest, P, calls, s => by
+    unfold valueLoop
+    refine Exec.tick fun t1 h1 => ?_
+    have go : ∀ {frs P calls} {t : LoadSt FileSt}, Later s t → t.pairs = s.pairs → Exec (valueLoop u o c m frs P calls) t (fun _ v => Later s v ∧ v.pairs = s.pairs) fun _ v => Later s v ∧ v.pairs = s.pairs :=
+      fun h e => (valueLoop_later u o c m _ _ _ _).mono (fun _ _ g => ⟨h.trans g.1, g.2.trans e⟩) fun _ _ g => ⟨h.trans g.1, g.2.trans e⟩
+    split
+    · refine Exec.get ?_
+      dsimp only
+      split
+      · refine Exec.tick fun t2 h2 => ?_
+        have h := h1.later.trans h2.later
+        have e := h2.pairs.trans h1.pairs
+        split
+        · exact go h e
+        · cases c with
+          | false => exact go h e
+          | true => exact Exec.charge (fun _ _ => ⟨h, e⟩) fun hb => go (h.trans (.charge hb)) e
+      · exact go h1.later h1.pairs
+    · dsimp only
+      split
+      · exact Exec.pure ⟨h1.later, h1.pairs⟩
+      · exact go h1.later h1.pairs
+
 /-- **The value of an expression**: its steps once; the calls it makes pay for theirs. -/
 theorem valueOf_costs {n k : Nat} {body : Array RNode} (h : BodyFits n k body) (P : Prog) (calls : Calls) (free : Array Bool) (slots : Array Nat) (u o : Nat) : Costs n (valueOf P calls body free slots u o) (k + 1) := fun s hs hn => by
   have hl : VFrame.left { call := none, body, free, slots } ≤ k + 1 := by
     have := h.steps; show stepsOf body + 1 ≤ _; omega
   have ht : Stacked s.data { call := none, body, free, slots } [] := ⟨fun r hr f as hc => Nat.lt_of_lt_of_le (h.calls r hr f as hc) hn, rfl⟩
   unfold valueOf
-  refine (valueLoop_runs u o _ _ [] P calls (k + 1) s hs ht (.inl hl)).mono ?_ ?_
-  · rintro _ t ⟨h1, h2⟩
+  refine ((valueLoop_runs u o _ _ [] P calls (k + 1) s hs ht (.inl hl)).and (valueLoop_later _ _ _ _ _ _ _ _)).mono ?_ ?_
+  · rintro _ t ⟨⟨h1, h2⟩, h3, _⟩
     simp only [List.map_nil, List.sum_nil] at h1
-    exact ⟨trivial, by rw [h2]; omega, by rw [h2]; exact hs, by rw [h2]; exact Nat.le_refl _⟩
-  · rintro _ t ⟨h1, h2⟩
+    exact ⟨trivial, by rw [h2]; omega, by rw [h2]; exact hs, by rw [h2]; exact Nat.le_refl _, h3⟩
+  · rintro _ t ⟨⟨h1, h2⟩, h3, _⟩
+    have := h3.entries; have := h3.pairs
     simp only [List.map_nil, List.sum_nil] at h1
     unfold Spent; omega
 

@@ -28,7 +28,7 @@ theorem Costs.known {x : RM α} (h : Costs n x k P) : Costs n x k fun a => P a �
 
 /-- `x` charges so much that `c` steps are left for what comes after it. -/
 def Gains (n : Nat) (x : RM α) (c : Nat) (P : α → Prop) : Prop :=
-  ∀ s, FnsFit s.data → n ≤ s.data.fns.size → Exec x s (fun a t => P a ∧ (t.work + unkinded t.data + 1000 * (s.entries + s.pairs) + c ≤ s.work + unkinded s.data + 1000 * (t.entries + t.pairs)) ∧ FnsFit t.data ∧ s.data.fns.size ≤ t.data.fns.size)
+  ∀ s, FnsFit s.data → n ≤ s.data.fns.size → Exec x s (fun a t => P a ∧ (t.work + unkinded t.data + 1000 * (s.entries + s.pairs) + c ≤ s.work + unkinded s.data + 1000 * (t.entries + t.pairs)) ∧ FnsFit t.data ∧ s.data.fns.size ≤ t.data.fns.size ∧ Later s t)
     (fun _ t => Spent 0 s t)
 
 theorem Gains.known {x : RM α} {c : Nat} (h : Gains n x c P) : Gains n x c fun a => P a ∧ ∃ s t, x s = .ok a t := fun s hs hn => by
@@ -39,8 +39,8 @@ theorem Gains.known {x : RM α} {c : Nat} (h : Gains n x c P) : Gains n x c fun 
   | error e t => rw [hx] at this; exact this
 
 theorem Gains.bind {x : RM α} {f : α → RM β} {c : Nat} (hx : Gains n x c P) (hf : ∀ a, P a → Costs n (f a) (m + c) Q) : Costs n (x >>= f) m Q := fun s hs hn =>
-  Exec.bind <| (hx s hs hn).mono (fun a t h => (hf a h.1 t h.2.2.1 (Nat.le_trans hn h.2.2.2)).mono
-      (fun _ _ h' => ⟨h'.1, by have := h.2.1; have := h'.2.work; omega, h'.2.fit, Nat.le_trans h.2.2.2 h'.2.fns⟩) fun _ _ h' => by have := h.2.1; unfold Spent at *; omega)
+  Exec.bind <| (hx s hs hn).mono (fun a t h => (hf a h.1 t h.2.2.1 (Nat.le_trans hn h.2.2.2.1)).mono
+      (fun _ _ h' => ⟨h'.1, by have := h.2.1; have := h'.2.work; omega, h'.2.fit, Nat.le_trans h.2.2.2.1 h'.2.fns, h.2.2.2.2.trans h'.2.later⟩) fun _ _ h' => by have := h.2.1; have := h.2.2.2.2.entries; have := h.2.2.2.2.pairs; unfold Spent at *; omega)
     fun _ _ h => h.mono (Nat.zero_le _)
 
 theorem Costs.tick_pure {i : Nat} {a : α} (h : P a) : Costs n (Compiled.tick i >>= fun _ => Pure.pure a) i P := (Costs.tick (f := fun _ => Pure.pure a) (m := 0) (Costs.pure h)).le (Nat.le_refl _)
@@ -48,13 +48,13 @@ theorem Costs.tick_pure {i : Nat} {a : α} (h : P a) : Costs n (Compiled.tick i 
 /-- A use's charges: the entries pay for the `m` steps of what comes after both, and four steps for each pair are left. -/
 theorem chargeBoth_gains {i j u o u' o' : Nat} {f : Unit → RM β} (h : Costs n (f ()) m Q) (hm : m ≤ 1000 * i) :
     Gains n (Compiled.charge i u o >>= fun _ => Compiled.chargePairs j u' o' >>= f) (4 * j) Q := fun s hs hn => by
-  refine Exec.charge (fun _ _ => (PaidBy.refl hs).spent) fun _ => Exec.bind ?_
+  refine Exec.charge (fun _ _ => (PaidBy.refl hs).spent) fun hb => Exec.bind ?_
   unfold chargePairs
   have hs1 : Spent 0 s { s with entries := s.entries + i } := by
-    show s.work + 1000 * (s.entries + s.pairs) ≤ s.work + unkinded s.data + 0 + 1000 * (s.entries + i + s.pairs); omega
-  refine Exec.get (Exec.ite (fun _ => Exec.throw hs1) fun _ => ?_)
+    unfold Spent; dsimp only; omega
+  refine Exec.get (Exec.ite (fun _ => Exec.throw hs1) fun hc => ?_)
   refine show Exec (f ()) { s with entries := s.entries + i, pairs := s.pairs + j } _ _ from
-    (h { s with entries := s.entries + i, pairs := s.pairs + j } hs hn).mono (fun _ _ h' => ⟨h'.1, ?_, h'.2.fit, h'.2.fns⟩) fun _ _ h' => ?_
+    (h { s with entries := s.entries + i, pairs := s.pairs + j } hs hn).mono (fun _ _ h' => ⟨h'.1, ?_, h'.2.fit, h'.2.fns, (Later.charge hb).trans (Later.trans (t := { s with entries := s.entries + i, pairs := s.pairs + j }) ⟨Nat.le_refl _, Nat.le_add_right _ _, fun _ => Nat.le_of_not_lt hc⟩ h'.2.later)⟩) fun _ _ h' => ?_
   · have := h'.2.work; dsimp only at this; omega
   · unfold Spent at *; dsimp only at h'; omega
 
@@ -145,7 +145,7 @@ theorem scopeGo_costs {env : Env} (he : FnsThere n env) (rep opt : Array Bool) (
 theorem scopeMarks_costs (p : Pat) : Costs n (scopeMarks p) p.size := by
   unfold scopeMarks
   simp only [Std.Legacy.Range.forIn_eq_forIn_range']
-  refine ((Costs.forIn (c := fun _ => 1) (fun _ => True) (fun i _ b _ => Costs.tick_pure ⟨_, rfl, trivial⟩) trivial).bind (m := 0) fun _ _ => .pure trivial).le ?_
+  refine ((Costs.forIn (c := fun _ => 1) (fun _ => True) (fun i _ b _ => Costs.tick_pure ⟨_, rfl, trivial⟩) trivial).bind (m := 0) fun _ _ => .ite (fun _ => .pure trivial) fun _ => .throw).le ?_
   rw [sum_map_one]; simp [Std.Legacy.Range.size]
 
 /-- **Scope and kinds of a pattern**: a constant for each node, character and node of its ranges. -/

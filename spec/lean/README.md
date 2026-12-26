@@ -186,6 +186,10 @@ imports. A schema that doesn't load is `error CODE`.
 | `parse_weighs` (Proofs/Weighing) | What a file holds (`File.weight`: definitions, nodes, members, arguments, conditions, strings, the values of examples) is at most `8 · characters + 1` |
 | `compileTypes_text` (Proofs/Loading) | Both together: at most `51208 · (characters + files) + 456 · entries + 1` steps for the types of a schema |
 | `loadDefs_text` (Proofs/DefWork), `kindOf_costs`, `valueOf_costs`, `loadPat_costs` | The character sets, functions and named patterns of a file: at most `1010 · W · (lookupSteps W + 12)` steps, `W = 8 · characters + 1`, and 1000 for each entry and pair charged, whether loading ends or fails; the logarithm is that of sorting the literals of a set (core §7.1). For files whose types have no rules |
+| `loadUnits_constant`, `loadText_linear` (Proofs/SchemaLoading) | **Loading a schema takes linear work**, whether it loads or not: at most `34049120 · (characters + files + load cost) + 1` steps for the whole of `loadUnits`, from the names of the types to the examples, for files with at most 2²⁵ characters in all (a build has at most 2²⁴ bytes, core §13.3). The constant is far from tight. `loadText_linear` says it of one text that loads |
+| `loadUnits_linear` (Proofs/SchemaLoading) | The same for files of any length: at most `791840 · (A + 2) · (characters + files + entries + pairs) + 1` steps, `A` a constant and the logarithm of sorting (`sortSteps`) |
+| `useChecks_runs`, `loadPat_fits` (Proofs/UseWork), `valueLoop_same` (Proofs/Renaming) | The conditions of a named pattern are compiled again for each use of it, and the entries that the use is charged for them pay: both runs make the same distinct calls, as their values are the same up to a renaming that is one to one |
+| `loadRule_runs` (Proofs/RuleLoading), `loadRules_runs` (Proofs/FileLoading), `decode_steps` (Proofs/Met) | The parts: the rule of a type; the rules of a file, their examples included, which decoding takes at most 101 steps for each value and 65 for each character of |
 | `written_le`, `coreSize_le`, `use_once` (Proofs/Once) | **Patterns: everything written counts.** Every node written in a pattern, but parentheses, is one of the `N` that its use is charged, also in the named patterns it uses and inside a `p*0`. What is built for the use is at most that: less than two nodes for each of the `N`, and one for each entry of the conditions its named patterns bring with them; at most `P` positions with `R` runs |
 | `resolveExp_count`, `ENode.count_pos` (Proofs/Once) | **Conditions: everything written counts.** An expression is charged one for each of its nodes, but parentheses (of `has(x)`, the name), and one for each literal of a set |
 | `compileTypes_once` (Proofs/OnceTypes) | **Types: everything written counts.** When the types of a schema compile, its load cost has an entry at least for each type expression, field and case written in any of its files, also in definitions nothing uses and in generic ones never applied. (A spread is none itself: the members it copies are.) |
@@ -193,9 +197,9 @@ imports. A schema that doesn't load is `error CODE`.
 `lake env lean Axioms.lean`, after `lake build`, fails if a main theorem is
 gone or rests on more than `propext`, `Classical.choice` and `Quot.sound`.
 
-**What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): that `work` is
-linear in the text and the cost for the clauses of a type's rule and its
-examples, and the steps the parser itself takes; that the cost doesn't depend on the order; what the ends of a
+**What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): the steps
+the parser itself takes, which `work` doesn't count, and that no loop over
+rules ends by its fuel; that the cost doesn't depend on the order; what the ends of a
 capture's range come to (`constant`).
 The theorems of "The rule language" below about `load`, kinds, sized
 evaluation, captures and length first, and those of `Haus/SchemaFile` about
