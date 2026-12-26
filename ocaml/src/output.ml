@@ -18,7 +18,11 @@ type t = {
   mutable counted : int;  (** the bytes of [b] that are counted *)
 }
 
-let make ?limit ?(items = false) sink =
+(* The most bytes that are set aside before anything is written. *)
+let max_size = 16 * 1024 * 1024
+
+(* [size]: about how many bytes will be written, for a text that is kept. *)
+let make ?limit ?(items = false) ?(size = 0) sink =
   let pass =
     Option.map
       (function
@@ -27,7 +31,8 @@ let make ?limit ?(items = false) sink =
         | Function f -> fun b -> f (Buffer.contents b))
       sink
   in
-  { b = Buffer.create 256; pass; limit; items; item = 0; chars = 0; counted = 0 }
+  let size = if Option.is_some sink then 256 else Int.max 256 (Int.min size max_size) in
+  { b = Buffer.create size; pass; limit; items; item = 0; chars = 0; counted = 0 }
 
 let pass_on o =
   match o.pass with
@@ -103,7 +108,12 @@ let in_parts o write s =
   go 0;
   sync o
 
-let text o s = in_parts o (fun b s from upto -> Buffer.add_substring b s from (upto - from)) s
+let text o s =
+  if String.length s <= piece then begin
+    Buffer.add_string o.b s;
+    sync o
+  end
+  else in_parts o (fun b s from upto -> Buffer.add_substring b s from (upto - from)) s
 
 let quoted o s =
   char o '"';

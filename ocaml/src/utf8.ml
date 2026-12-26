@@ -52,9 +52,13 @@ let decode s i =
 
 let add b cp = Buffer.add_utf_8_uchar b (Uchar.of_int cp)
 
+(* Eight bytes from an index on, which is checked. *)
+external word : string -> int -> int64 = "%caml_string_get64"
+
 (* Where the ASCII characters from [i] on end, before [stop]. *)
 let ascii_end s i stop =
   let i = ref i in
+  while !i + 8 <= stop && Int64.equal (Int64.logand (word s !i) 0x8080808080808080L) 0L do i := !i + 8 done;
   while !i < stop && Char.code (String.unsafe_get s !i) < 0x80 do incr i done;
   !i
 

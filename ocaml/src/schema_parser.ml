@@ -85,8 +85,8 @@ let attribute st : attr =
     let _ = P.ws st in
     if at st ')' then fail_pos ap "attribute-arguments" "empty parentheses after an attribute";
     if P.eof st then Error.raise_at "unclosed-bracket" l c "a bracket that is never closed";
-    let items = P.entries st 1 ')' l c in
-    { aname = name; apos = ap; args = Some (List.map (fun (n, _) -> Cst.value n) items) }
+    let items = P.Values.entries st 1 ')' l c in
+    { aname = name; apos = ap; args = Some items }
   end
   else { aname = name; apos = ap; args = None }
 

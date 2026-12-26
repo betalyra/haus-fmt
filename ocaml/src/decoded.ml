@@ -23,7 +23,7 @@ type t =
   | Time of string * string  (** a std/time value: its tag and its text *)
   | Hosted of string * t  (** a codec's host value (the runner's wrapper), by type id *)
 
-and secret = { reveal : unit -> t }
+and secret = { reveal : unit -> t } [@@unboxed]
 
 let reveal (s : secret) = s.reveal ()
 

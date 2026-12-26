@@ -28,7 +28,7 @@ type t = Decoded.t =
   | Time of string * string  (** a std/time value: its tag and its text *)
   | Hosted of string * t  (** a codec's host value (the runner's wrapper), by type id *)
 
-and secret = Decoded.secret = { reveal : unit -> t }
+and secret = Decoded.secret = { reveal : unit -> t } [@@unboxed]
 
 let reveal = Decoded.reveal
 
@@ -225,9 +225,13 @@ let kind (v : Value.t) =
 let found ty (v : Value.t) =
   match v with Variant (t, _, _) when not (resolve ty).secret_inside -> "the tag " ^ Error.quote t | _ -> kind v
 
+(* What decoding gives for a value that isn't valid, once its errors are
+   reported: this very block, which no other value is ([==]). *)
+let invalid = Int "invalid"
+
 let mismatch ctx path ty what v =
   error ctx "type-mismatch" path (fun () -> Printf.sprintf "expected %s, found %s" what (found ty v));
-  None
+  invalid
 
 (* Is the normalized literal a whole number (spec §15)? *)
 let is_whole n =
@@ -245,26 +249,19 @@ let compare_int a b =
   | true, false -> -1
   | false, true -> 1
 
-(* The parts of a value, decoded in order; [None] if one of them fails. *)
-let parts decode_part xs =
-  let ok = ref true in
-  let part i x = match decode_part i x with Some y -> y | None -> ok := false; Int "0" in
-  let out = List.mapi part xs in
-  if !ok then Some out else None
-
-let rec decode ctx (ty : ty) (v : Value.t) (path : step list) : t option =
+let rec decode ctx (ty : ty) (v : Value.t) (path : step list) : t =
   match ty.shape with
   | Named i -> (
       match decode ctx i.last.body v path with
-      | None -> None
-      | Some x -> (
+      | x when x == invalid -> invalid
+      | x -> (
           (* the type's rule, then the codecs of the names, from the inside
              out (rules.md §9.1): only the last name's type can have a rule *)
           match rejected ctx i.last.def x path with
           | Some message ->
               error ctx "rule-rejected" path ~detail:i.last.def.id (fun () -> message);
-              None
-          | None -> if ctx.cfg == no_config then Some x else hosted ctx (List.rev (codecs ctx.cfg i)) x path))
+              invalid
+          | None -> if ctx.cfg == no_config then x else hosted ctx (List.rev (codecs ctx.cfg i)) x path))
   | shape -> (
       (* a Secret takes a step, and its content the characters *)
       count ctx path (match shape with Secret _ -> 1 | _ -> 1 + characters v);
@@ -274,19 +271,27 @@ let rec decode ctx (ty : ty) (v : Value.t) (path : step list) : t option =
       | Record _, _ -> mismatch ctx path ty "a record" v
       | Variant x, Variant (tag, args, _) -> variant ctx ty x tag args path
       | Variant _, _ -> mismatch ctx path ty "a variant" v
-      | Array a, Array (xs, _) -> Option.map (fun l -> Arr l) (parts (fun i x -> decode ctx a x (I i :: path)) xs)
+      | Array a, Array (xs, _) ->
+          let rec items ok i out = function
+            | [] -> if ok then Arr (List.rev out) else invalid
+            | x :: rest ->
+                let y = decode ctx a x (I i :: path) in
+                items (ok && y != invalid) (i + 1) (y :: out) rest
+          in
+          items true 0 [] xs
       | Array _, _ -> mismatch ctx path ty "an array" v
       | Map a, Record (fs, _) ->
-          let ok = ref true in
-          let entry (k, x) =
-            count ctx path (String.length k);
-            match decode ctx a x (K k :: path) with Some y -> (k, y) | None -> ok := false; (k, Int "0")
+          let rec entries ok out = function
+            | [] -> if ok then Map (List.rev out) else invalid
+            | (k, x) :: rest ->
+                count ctx path (String.length k);
+                let y = decode ctx a x (K k :: path) in
+                entries (ok && y != invalid) ((k, y) :: out) rest
           in
-          let out = List.map entry fs in
-          if !ok then Some (Map out) else None
+          entries true [] fs
       | Map _, _ -> mismatch ctx path ty "a record (a Map)" v
       | Secret a, _ -> secret ctx a v path
-      | Named _, _ -> None)
+      | Named _, _ -> invalid)
 
 and rejected ctx def x path =
   match def.rule with
@@ -298,13 +303,13 @@ and rejected ctx def x path =
 
 and hosted ctx codecs x path =
   match codecs with
-  | [] -> Some x
+  | [] -> x
   | (id, c) :: rest -> (
       match c.cdecode x with
       | Ok x -> hosted ctx rest x path
       | Error why ->
           error ctx "codec-rejected" path ~detail:id (fun () -> why);
-          None)
+          invalid)
 
 (* An error inside a Secret is one at the secret, which says nothing of what
    is in it (spec §15). *)
@@ -315,21 +320,21 @@ and secret ctx a v path =
   | exception Hidden ->
       ctx.hiding <- outer;
       error ctx "invalid-secret" path (fun () -> "the value of a Secret isn't valid for its type (it isn't shown)");
-      None
+      invalid
   | x ->
       ctx.hiding <- outer;
-      Option.map (fun x -> Secret { reveal = (fun () -> x) }) x
+      if x == invalid then invalid else Secret { reveal = (fun () -> x) }
 
 and builtin ctx b ty v path =
   match (b, v) with
-  | BString, String s -> Some (Str s)
+  | BString, String s -> Str s
   | BString, _ -> mismatch ctx path ty "a string" v
-  | BBytes, Bytes s -> Some (Byt s)
+  | BBytes, Bytes s -> Byt s
   | BBytes, _ -> mismatch ctx path ty "a byte string" v
   | BInt k, Number n ->
       if not (is_whole n) then begin
         error ctx "not-an-integer" path (fun () -> "expected a whole number for " ^ k.iname ^ ", found " ^ Error.quote n);
-        None
+        invalid
       end
       else
         let n = if n = "-0" then "0" else n in
@@ -337,75 +342,83 @@ and builtin ctx b ty v path =
         let above = match k.hi with Some hi -> compare_int n hi > 0 | None -> false in
         if below || above then begin
           error ctx "out-of-range" path (fun () -> Printf.sprintf "%s is outside the range of %s" (Error.quote n) k.iname);
-          None
+          invalid
         end
-        else Some (Int n)
+        else Int n
   | BInt _, _ -> mismatch ctx path ty "a number" v
-  | (BFloat64 | BFloat32), _ -> (
-      let is32 = b = BFloat32 in
-      match v with
-      | Number n -> (
-          match if is32 then Floats.to_float32 n else Floats.to_float64 n with
-          | Floats.Finite x -> Some (Float (x, is32))
-          | Floats.Overflow ->
-              error ctx "out-of-range" path (fun () ->
-                  Printf.sprintf "%s is too large for %s" (Error.quote n) (if is32 then "Float32" else "Float64"));
-              None)
-      | Variant ("NaN", [], _) -> Some (Float (Float.nan, is32))
-      | Variant ("Infinity", [], _) -> Some (Float (Float.infinity, is32))
-      | Variant ("NegInfinity", [], _) -> Some (Float (Float.neg_infinity, is32))
-      | _ -> mismatch ctx path ty "a number, NaN, Infinity or NegInfinity" v)
-  | BDecimal, Number n -> Some (Dec n)
+  | BFloat64, _ -> float ctx ~is32:false ty v path
+  | BFloat32, _ -> float ctx ~is32:true ty v path
+  | BDecimal, Number n -> Dec n
   | BDecimal, _ -> mismatch ctx path ty "a number" v
-  | BAny, _ -> Some (Any v)
+  | BAny, _ -> Any v
   | BTime (tag, rule), Variant (t, [ String s ], _) when t = tag -> (
       let failed, steps = rule (Case (tag, [ Str s ], false)) in
       count ctx path (1 + String.length s + steps);
       match failed with
-      | None -> Some (Time (tag, s))
+      | None -> Time (tag, s)
       | Some why ->
           error ctx "invalid-time" (I 0 :: path) (fun () -> Printf.sprintf "not a %s: %s" tag why);
-          None)
+          invalid)
   | BTime (tag, _), _ -> mismatch ctx path ty (Printf.sprintf "%s(\"…\")" tag) v
 
+and float ctx ~is32 ty v path =
+  match v with
+  | Number n -> (
+      match if is32 then Floats.to_float32 n else Floats.to_float64 n with
+      | Floats.Finite x -> Float (x, is32)
+      | Floats.Overflow ->
+          error ctx "out-of-range" path (fun () ->
+              Printf.sprintf "%s is too large for %s" (Error.quote n) (if is32 then "Float32" else "Float64"));
+          invalid)
+  | Variant ("NaN", [], _) -> Float (Float.nan, is32)
+  | Variant ("Infinity", [], _) -> Float (Float.infinity, is32)
+  | Variant ("NegInfinity", [], _) -> Float (Float.neg_infinity, is32)
+  | _ -> mismatch ctx path ty "a number, NaN, Infinity or NegInfinity" v
+
 and record ctx (r : record) fs path =
-  let ok = ref true and required = ref 0 and place = ref 0 in
-  let entry (k, x) =
-    let at = !place in
-    incr place;
-    count ctx path (String.length k);
-    match field r ~hint:at k with
-    | Some f -> (
-        if not f.optional then incr required;
-        if f.fdeprecated <> None then hint ctx "deprecated" (fun () -> K k :: path);
-        match decode ctx f.fty x (K k :: path) with
-        | Some y -> Some (k, y)
-        | None -> ok := false; None)
-    | None ->
-        if r.closed then begin
-          error ctx "unknown-field" (K k :: path) (fun () -> "a field the closed record doesn't list: " ^ Error.quote k);
-          ok := false
+  let ok = ref true and required = ref 0 in
+  (* [at]: the place after that of the last field found *)
+  let rec entries at out = function
+    | [] -> List.rev out
+    | (k, x) :: rest ->
+        count ctx path (String.length k);
+        let i = field r ~hint:at k in
+        if i >= 0 then begin
+          let f = r.fields.(i) in
+          if not f.optional then incr required;
+          let here = K k :: path in
+          if Option.is_some f.fdeprecated then hint ctx "deprecated" (fun () -> here);
+          let y = decode ctx f.fty x here in
+          if y == invalid then ok := false;
+          entries (i + 1) ((k, y) :: out) rest
         end
-        else hint ctx "unlisted-field" (fun () -> K k :: path);
-        None
+        else begin
+          if r.closed then begin
+            error ctx "unknown-field" (K k :: path) (fun () -> "a field the closed record doesn't list: " ^ Error.quote k);
+            ok := false
+          end
+          else hint ctx "unlisted-field" (fun () -> K k :: path);
+          entries at out rest
+        end
   in
-  let out = List.filter_map entry fs in
+  let out = entries 0 [] fs in
   (* a record's keys are distinct (spec §1): it lacks a field only when fewer
      required ones were found than the type has *)
   if !required < r.required then begin
     ok := false;
     missing ctx r fs (r.required - !required) path
   end;
-  if !ok then Some (Rec out) else None
+  if !ok then Rec out else invalid
 
 (* The [n] required fields that [fs] lacks, each an error. *)
 and missing ctx (r : record) fs n path =
   if ctx.hiding then raise_notrace Hidden;
-  let present = List.fold_left (fun s (k, _) -> Keys.add k s) Keys.empty fs in
+  let present = Keys.create () in
+  List.iter (fun (k, _) -> ignore (Keys.add present k)) fs;
   let rec go i n =
     if n > 0 then begin
       let f = r.fields.(i) in
-      let lacks = (not f.optional) && not (Keys.mem f.key.text present) in
+      let lacks = (not f.optional) && not (Keys.mem present f.key.text) in
       if lacks then error ctx "missing-field" path (fun () -> "the record has no field " ^ Error.quote f.key.text);
       go (i + 1) (if lacks then n - 1 else n)
     end
@@ -418,29 +431,33 @@ and variant ctx ty (x : variant) tag args path =
       error ctx "unknown-tag" path (fun () ->
           if ty.secret_inside then "the tag of the variant isn't one of its type's (it isn't shown)"
           else "a tag the closed variant doesn't list: " ^ Error.quote tag);
-      None
+      invalid
   | None ->
       (* `< >` lists no tags: any tag is meant, so there is nothing to hint. *)
       if Array.length x.cases > 0 then hint ctx "unlisted-tag" (fun () -> path);
-      Some (Unknown (tag, args))
+      Unknown (tag, args)
   | Some c -> (
-      if c.cdeprecated <> None then hint ctx "deprecated" (fun () -> path);
+      if Option.is_some c.cdeprecated then hint ctx "deprecated" (fun () -> path);
       let wrong what =
         error ctx "wrong-payload" path (fun () ->
             if ty.secret_inside then "the payload of the variant isn't that of its tag (it isn't shown)"
             else Printf.sprintf "the tag %s takes %s" (Error.quote tag) (what ()));
-        None
+        invalid
       in
       match (c.payload, args) with
-      | Nothing, [] -> Some (Case (tag, [], false))
+      | Nothing, [] -> Case (tag, [], false)
       | Nothing, _ -> wrong (fun () -> "no payload")
-      | Fields a, [ (Record _ as r) ] -> Option.map (fun y -> Case (tag, [ y ], true)) (decode ctx a r path)
+      | Fields a, [ (Record _ as r) ] ->
+          let y = decode ctx a r path in
+          if y == invalid then invalid else Case (tag, [ y ], true)
       | Fields _, _ -> wrong (fun () -> "one record")
       | Args types, _ ->
           let n = Array.length types in
           if List.compare_length_with args n <> 0 then
             wrong (fun () -> if n = 1 then "1 argument" else Printf.sprintf "%d arguments" n)
-          else Option.map (fun l -> Case (tag, l, false)) (parts (fun i x -> decode ctx types.(i) x (I i :: path)) args))
+          else
+            let out = List.mapi (fun i x -> decode ctx types.(i) x (I i :: path)) args in
+            if List.memq invalid out then invalid else Case (tag, out, false))
 
 (* ── the type a value is decoded with ── *)
 
@@ -470,7 +487,9 @@ let value ctx (limits : Limits.t) ty v path =
     error ctx "nesting-too-deep" path (fun () -> Printf.sprintf "nested deeper than %d levels" limits.max_depth);
     None
   end
-  else decode ctx ty v path
+  else
+    let x = decode ctx ty v path in
+    if x == invalid then None else Some x
 
 let first_error ctx = List.find_map (function Err e -> Some e | _ -> None) ctx.issues
 
@@ -541,14 +560,13 @@ let encode ?(reveal_secrets = false) ?(limits = Limits.default) ?(path = []) (x 
     v
   in
   let keys p fields =
-    ignore
-      (List.fold_left
-         (fun seen (k, _) ->
-           if not (Utf8.is_valid k) then failed "cannot-encode" p "a key that isn't valid UTF-8";
-           if Keys.mem k seen then failed "duplicate-key" p ("the key " ^ Error.quote k ^ " twice");
-           count (Escape.key_length k + 2);
-           Keys.add k seen)
-         Keys.empty fields)
+    let seen = Keys.create () in
+    List.iter
+      (fun (k, _) ->
+        if not (Utf8.is_valid k) then failed "cannot-encode" p "a key that isn't valid UTF-8";
+        if not (Keys.add seen k) then failed "duplicate-key" p ("the key " ^ Error.quote k ^ " twice");
+        count (Escape.key_length k + 2))
+      fields
   in
   (* [depth]: the parts of the tree around [y], at most two for a level of the
      value. It bounds the recursion; the depth of the value is looked at when
@@ -570,7 +588,13 @@ let encode ?(reveal_secrets = false) ?(limits = Limits.default) ?(path = []) (x 
           count (String.length text);
           Value.Unsafe.variant text []
         end
-    | Str s -> scalar p Value.string s
+    | Str s ->
+        let n = if Utf8.is_valid s then Escape.string_length s else max_int in
+        if n > most then scalar p Value.string s
+        else begin
+          count n;
+          Value.Unsafe.string s
+        end
     | Byt s -> scalar p Value.bytes s
     | Arr l ->
         count 2;

@@ -39,6 +39,57 @@ let scalar o (v : Value.t) spelling =
 
 (* ── single-line layouts ── *)
 
+let rec inline_value ~min o (v : Value.t) =
+  match v with
+  | Number _ | String _ | Bytes _ -> scalar o v Generated
+  | Array (xs, _) ->
+      O.char o '[';
+      inline_values ~min o xs;
+      O.char o ']'
+  | Record (fs, _) -> inline_fields ~min o fs
+  | Variant (t, [], _) -> O.text o t
+  | Variant (t, [ Record (fs, _) ], _) ->
+      O.text o t;
+      if not min then O.char o ' ';
+      inline_fields ~min o fs
+  | Variant (t, args, _) ->
+      O.text o t;
+      O.char o '(';
+      inline_values ~min o args;
+      O.char o ')'
+
+and separator ~min o =
+  O.char o ',';
+  if not min then O.char o ' '
+
+and inline_values ~min o = function
+  | [] -> ()
+  | [ x ] -> inline_value ~min o x
+  | x :: rest ->
+      inline_value ~min o x;
+      separator ~min o;
+      inline_values ~min o rest
+
+and inline_fields ~min o = function
+  | [] -> O.text o "{}"
+  | first :: rest ->
+      let field (k, x) =
+        O.key o k;
+        O.char o ':';
+        if not min then O.char o ' ';
+        inline_value ~min o x
+      in
+      O.char o '{';
+      if not min then O.char o ' ';
+      field first;
+      List.iter
+        (fun f ->
+          separator ~min o;
+          field f)
+        rest;
+      if not min then O.char o ' ';
+      O.char o '}'
+
 let rec inline ~min o n =
   let list xs =
     List.iteri
@@ -47,7 +98,8 @@ let rec inline ~min o n =
         inline ~min o x)
       xs
   in
-  match look n with
+  match (match n with Built _ -> n | _ -> look n) with
+  | Built v -> inline_value ~min o v
   | Scalar (v, s) -> scalar o v s
   | Arr { items; _ } ->
       O.char o '[';
@@ -64,7 +116,6 @@ let rec inline ~min o n =
       O.char o '(';
       list items;
       O.char o ')'
-  | Built _ -> ()
 
 and inline_record ~min o f =
   match f.fields with
@@ -309,12 +360,12 @@ and body p ~ind ~top lead entries =
 
 (* ── files and values ── *)
 
-(* [limited]: whether the text limit applies. *)
-let output ?sink ~limited ~items (limits : Limits.t) =
-  O.make ?limit:(if limited then Some limits.max_text_length else None) ~items sink
+(* [limited]: whether the text limit applies; [size]: about what is written. *)
+let output ?sink ?size ~limited ~items (limits : Limits.t) =
+  O.make ?limit:(if limited then Some limits.max_text_length else None) ~items ?size sink
 
-let file ?sink ~limited ?(limits = Limits.default) ?(options = default_options) style (doc : items) =
-  let o = output ?sink ~limited ~items:options.stream limits in
+let file ?sink ?size ~limited ?(limits = Limits.default) ?(options = default_options) style (doc : items) =
+  let o = output ?sink ?size ~limited ~items:options.stream limits in
   (match style with
   | Pretty -> body { options; o; broke = false } ~ind:0 ~top:true doc.lead (entries_of doc.items)
   | Compact | Minimised ->
@@ -339,7 +390,7 @@ let format_to sink ?limits ?options style text =
   ignore (file ~sink ~limited:true ?limits ?options style (document ?limits ?options style text))
 
 let value ?sink ?(limits = Limits.default) ?(options = default_options) style v =
-  let o = output ?sink ~limited:(style = Pretty) ~items:false limits in
+  let o = output ?sink ~size:(Value.length v) ~limited:(style = Pretty) ~items:false limits in
   (match style with
   | Pretty -> render { options; o; broke = false } ~ind:0 ~used:0 ~tail:0 (Built v)
   | Compact | Minimised -> inline ~min:(style = Minimised) o (Built v));
@@ -349,7 +400,8 @@ let write ?limits ?options style v = value ?limits ?options style v
 let write_to sink ?limits ?options style v = ignore (value ~sink ?limits ?options style v)
 
 let values ?sink ?limits ?options style vs =
-  file ?sink ~limited:(style = Pretty) ?limits ?options style { lead = []; items = List.map (fun v -> (Built v, [])) vs }
+  let size = List.fold_left (fun sum v -> sum + Value.length v + 2) 0 vs in
+  file ?sink ~size ~limited:(style = Pretty) ?limits ?options style { lead = []; items = List.map (fun v -> (Built v, [])) vs }
 
 let write_all ?limits ?options style vs = values ?limits ?options style vs
 let write_all_to sink ?limits ?options style vs = ignore (values ~sink ?limits ?options style vs)

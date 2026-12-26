@@ -75,6 +75,20 @@ let to_decimal base (digits : string) =
   while !z < Bytes.length out - 1 && Bytes.get out !z = '0' do incr z done;
   Bytes.sub_string out !z (Bytes.length out - !z)
 
+(* The end of the decimal digits from [i] on, before [stop]. *)
+let rec digits_end s i stop = if i < stop && is_digit (String.unsafe_get s i) then digits_end s (i + 1) stop else i
+
+(* The end of the literal at [i], if it is a normalized one without an
+   exponent, as most are, and -1 if it is another one or none. *)
+let plain_end s i stop =
+  let first = if i < stop && s.[i] = '-' then i + 1 else i in
+  let point = digits_end s first stop in
+  if point = first || (s.[first] = '0' && point > first + 1) then -1
+  else
+    let fraction = point < stop && s.[point] = '.' in
+    let last = if fraction then digits_end s (point + 1) stop else point in
+    if (fraction && last = point + 1) || (last < stop && is_follow s.[last]) then -1 else last
+
 (* Scans a literal at [i] of [s], reading before [stop]. [None] when the text
    there is no number literal (`invalid-number`). *)
 let scan (s : string) (i : int) (stop : int) : literal option =
@@ -178,15 +192,10 @@ let exponent_exceeds digits max =
   String.length digits > String.length m
   || (String.length digits = String.length m && String.compare digits m > 0)
 
-(* Whether [s] is a normalized literal without an exponent: most are. *)
+(* Whether [s] is a normalized literal without an exponent. *)
 let is_plain s =
   let n = String.length s in
-  let rec digits i = if i < n && is_digit (String.unsafe_get s i) then digits (i + 1) else i in
-  let first = if n > 0 && s.[0] = '-' then 1 else 0 in
-  let point = digits first in
-  point > first
-  && (s.[first] <> '0' || point = first + 1)
-  && (point = n || (s.[point] = '.' && point + 1 < n && digits (point + 1) = n))
+  plain_end s 0 n = n
 
 (* The normalized literal of a number built from [text] (spec §7, "Values
    built in code": the limits checked on the normalized literal), or the
@@ -194,16 +203,17 @@ let is_plain s =
    binary literal whose decimal form is certainly too long is refused before
    it is converted. *)
 let normalize ?(max_length = 1000) ?(max_exponent = 6144) text : (string, string) result =
-  match if is_plain text then None else scan text 0 (String.length text) with
-  | None when is_plain text -> if String.length text > max_length then Error "number-too-long" else Ok text
-  | Some l when l.stop = String.length text ->
-      if surely_longer l max_length then Error "number-too-long"
-      else
-        let n = Lazy.force l.normalized in
-        if String.length n > max_length then Error "number-too-long"
-        else if exponent_exceeds l.exponent max_exponent then Error "exponent-too-large"
-        else Ok n
-  | _ -> Error "invalid-number"
+  if is_plain text then if String.length text > max_length then Error "number-too-long" else Ok text
+  else
+    match scan text 0 (String.length text) with
+    | Some l when l.stop = String.length text ->
+        if surely_longer l max_length then Error "number-too-long"
+        else
+          let n = Lazy.force l.normalized in
+          if String.length n > max_length then Error "number-too-long"
+          else if exponent_exceeds l.exponent max_exponent then Error "exponent-too-large"
+          else Ok n
+    | _ -> Error "invalid-number"
 
 (* The exponent digits of a normalized literal ("" when it has none). *)
 let exponent_of_normalized n =

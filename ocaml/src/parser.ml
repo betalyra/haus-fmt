@@ -1,4 +1,5 @@
-(* The parser of haus text (grammar.ebnf, spec §1–§8). *)
+(* The parser of haus text (grammar.ebnf, spec §1–§8). What it builds is a
+   [Builder]'s: values, or a syntax tree. *)
 
 open Cst
 
@@ -9,14 +10,14 @@ type st = {
   mutable line : int;
   mutable col : int;
   lim : Limits.t;
-  hex_limit : int;
+  hex_limit : int Lazy.t;
   keep : bool;  (** keep comments and line breaks (for the pretty layout) *)
   spell : bool;  (** keep the spelling of scalars (for the formatter) *)
 }
 
 let make ?(keep = false) ?(spell = false) ?(line = 1) ?(col = 1) ?(pos = 0) ?stop lim s =
   let stop = match stop with Some e -> e | None -> String.length s in
-  { s; pos; stop; line; col; lim; hex_limit = Limits.hex_digits lim; keep; spell }
+  { s; pos; stop; line; col; lim; hex_limit = lazy (Limits.hex_digits lim); keep; spell }
 
 (* The spelling of a scalar whose text started at [from]. *)
 let source st from = if st.spell then Source (String.sub st.s from (st.pos - from)) else Generated
@@ -56,8 +57,7 @@ let describe st =
       Printf.sprintf "U+%04X" c
     else "'" ^ Error.quote (String.sub st.s st.pos (Utf8.length_of_lead (Char.code (peek st)))) ^ "'"
 
-let is_ident_char c =
-  (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c = '_'
+let is_ident_char = Escape.is_word_char
 
 (* ── whitespace and comments ── *)
 
@@ -128,8 +128,7 @@ let block_comment st =
   go 1;
   comment_text st p
 
-(* Whitespace and comments; with [keep], the line breaks and comments read. *)
-let ws st =
+let trivia st =
   let acc = ref [] in
   let rec go () =
     if not (eof st) then
@@ -164,6 +163,10 @@ let ws st =
   in
   go ();
   List.rev !acc
+
+(* Whitespace and comments; with [keep], the line breaks and comments read. *)
+let[@inline] ws st =
+  if eof st then [] else match peek st with ' ' | '\t' | '\n' | '\r' | '/' -> trivia st | _ -> []
 
 (* ── strings ── *)
 
@@ -208,9 +211,10 @@ let escape st b line_end =
    those that [Escape.stops] doesn't have. *)
 let plain_run st stop =
   let from = st.pos in
-  let upto = Escape.run_end Escape.stops st.s from stop in
+  let ascii = Escape.plain_words_end st.s from stop in
+  let upto = Escape.run_end Escape.stops st.s ascii stop in
   st.pos <- upto;
-  st.col <- st.col + Utf8.count st.s from upto;
+  st.col <- st.col + (ascii - from) + Utf8.count st.s ascii upto;
   from
 
 (* A character in a [what] that [Escape.stops] has, other than quotes,
@@ -350,166 +354,277 @@ let bytes st =
 
 (* ── numbers, words ── *)
 
+(* A literal of [len] characters that ends at [stop], within the limits. *)
+let number_ends st len stop =
+  if len > st.lim.max_number_length then
+    fail st "number-too-long" (Printf.sprintf "a number literal longer than %d characters" st.lim.max_number_length);
+  st.pos <- stop;
+  st.col <- st.col + len
+
 let number st =
-  let l = st.line and c = st.col and p = st.pos in
-  match Number.scan st.s st.pos st.stop with
-  | None -> fail st "invalid-number" "not a number literal"
-  | Some lit ->
-      let len = lit.stop - p in
-      if len > st.lim.max_number_length then
-        fail_at "number-too-long" l c (Printf.sprintf "a number literal longer than %d characters" st.lim.max_number_length);
-      if lit.hex_digits > st.hex_limit then
-        fail_at "number-too-long" l c (Printf.sprintf "a hex literal with more than %d hex digits" st.hex_limit);
-      if Number.exponent_exceeds lit.exponent st.lim.max_exponent then
-        fail_at "exponent-too-large" l c (Printf.sprintf "an exponent larger than %d" st.lim.max_exponent);
-      st.pos <- lit.stop;
-      st.col <- st.col + len;
-      (* converted (a hex or binary literal) only now, within its limits *)
-      Scalar (Value.Unsafe.number (Lazy.force lit.normalized), source st p)
+  let p = st.pos in
+  let stop = Number.plain_end st.s p st.stop in
+  if stop >= 0 then begin
+    number_ends st (stop - p) stop;
+    Value.Unsafe.number (String.sub st.s p (stop - p))
+  end
+  else
+    match Number.scan st.s p st.stop with
+    | None -> fail st "invalid-number" "not a number literal"
+    | Some lit ->
+        let l = st.line and c = st.col in
+        number_ends st (lit.stop - p) lit.stop;
+        if lit.hex_digits > 0 && lit.hex_digits > Lazy.force st.hex_limit then
+          fail_at "number-too-long" l c (Printf.sprintf "a hex literal with more than %d hex digits" (Lazy.force st.hex_limit));
+        if Number.exponent_exceeds lit.exponent st.lim.max_exponent then
+          fail_at "exponent-too-large" l c (Printf.sprintf "an exponent larger than %d" st.lim.max_exponent);
+        (* converted (a hex or binary literal) only now, within its limits *)
+        Value.Unsafe.number (Lazy.force lit.normalized)
 
 let word st =
   let p = st.pos in
-  while (not (eof st)) && is_ident_char (peek st) do adv1 st done;
-  String.sub st.s p (st.pos - p)
+  let upto = Escape.word_end st.s p st.stop in
+  st.pos <- upto;
+  st.col <- st.col + (upto - p);
+  String.sub st.s p (upto - p)
 
 (* ── values ── *)
-
-let is_bare_tag = function Tag _ -> true | _ -> false
 
 let open_level st depth =
   if depth + 1 > st.lim.Limits.max_depth then
     fail st "nesting-too-deep" (Printf.sprintf "nested deeper than %d levels" st.lim.max_depth)
 
-(* After a value where a comma or a closer belongs. *)
-let after_value st prev =
-  match peek st with
-  | ')' | ']' | '}' -> fail st "unexpected-closer" ("a closing bracket that doesn't fit: " ^ describe st)
-  | ('(' | '{') when is_bare_tag prev ->
-      fail st "payload-newline" "a payload must start on its tag's line (or a comma is missing)"
-  | _ -> fail st "missing-comma" ("expected ',' between values, found " ^ describe st)
+(* What the parser builds of the parts of a text. The trivia are empty unless
+   the parser keeps them, and a spelling is [Generated] unless it keeps those. *)
+module type Builder = sig
+  type node
 
-let rec value st depth : node =
-  match peek st with
-  | '{' -> Rec (record st depth)
-  | '[' -> array st depth
-  | '"' ->
-      if is_triple st then
-        let v = block_string st in
-        Scalar (Value.Unsafe.string v, Block)
-      else
-        let from = st.pos in
-        let v = basic_string st in
-        Scalar (Value.Unsafe.string v, source st from)
-  | 'x' when byte_at st (st.pos + 1) = 34 ->
-      let from = st.pos in
-      let v = bytes st in
-      Scalar (Value.Unsafe.bytes v, source st from)
-  | '-' | '0' .. '9' -> number st
-  | '+' | '.' -> fail st "invalid-number" "a number starts with a digit or '-'"
-  | 'A' .. 'Z' -> variant st depth
-  | 'a' .. 'z' | '_' -> (
-      let l = st.line and c = st.col in
-      match word st with
-      | "null" -> fail_at "null-literal" l c "haus has no null: write None (with a Maybe type), or leave the field out"
-      | "true" | "false" -> fail_at "boolean-literal" l c "booleans are the tags True and False"
-      | w -> fail_at "bare-identifier" l c ("a lowercase word where a value should be: " ^ Error.quote w))
-  | _ -> fail st "expected-value" ("expected a value, found " ^ describe st)
+  (* an entry of an array, an argument list or a file *)
+  type item
+  type field
+  type fields
 
+  val scalar : Value.t -> spelling -> node
+  val tag : string -> node
+  val is_bare_tag : node -> bool
+  val item : node -> trivia list -> item
+  val array : trivia list -> item list -> node
+  val args : string -> trivia list -> item list -> node
 
-(* Entries up to [closer], after the opening bracket and its trivia. *)
-and entries st depth closer ol oc =
-  let rec go acc =
-    if eof st then fail_at "unclosed-bracket" ol oc "a bracket that is never closed"
-    else if peek st = closer then (adv1 st; List.rev acc)
-    else begin
-      let v = value st depth in
-      let t1 = ws st in
-      if eof st then fail_at "unclosed-bracket" ol oc "a bracket that is never closed"
-      else if peek st = closer then (adv1 st; List.rev ((v, t1) :: acc))
-      else if peek st = ',' then begin
-        adv1 st;
-        let t2 = ws st in
-        go ((v, if st.keep then t1 @ (Comma :: t2) else []) :: acc)
-      end
-      else after_value st v
-    end
-  in
-  go []
+  (* its key, the trivia around its colon, its value and the trivia after it *)
+  val field : string -> trivia list -> trivia list -> node -> trivia list -> field
 
-and array st depth =
-  let l = st.line and c = st.col in
-  open_level st depth;
-  adv1 st;
-  let lead = ws st in
-  let items = entries st (depth + 1) ']' l c in
-  Arr { lead; items }
+  (* the trivia before them, the characters of their keys in the canonical form, and them *)
+  val fields : trivia list -> int -> field list -> fields
 
-and key st seen =
-  let l = st.line and c = st.col in
-  let k =
+  val record : fields -> node
+  val payload : string -> fields -> node
+end
+
+module Make (B : Builder) = struct
+  (* After a value where a comma or a closer belongs. *)
+  let after_value st prev =
     match peek st with
+    | ')' | ']' | '}' -> fail st "unexpected-closer" ("a closing bracket that doesn't fit: " ^ describe st)
+    | ('(' | '{') when B.is_bare_tag prev ->
+        fail st "payload-newline" "a payload must start on its tag's line (or a comma is missing)"
+    | _ -> fail st "missing-comma" ("expected ',' between values, found " ^ describe st)
+
+  let rec value st depth : B.node =
+    match peek st with
+    | '{' -> B.record (record st depth)
+    | '[' -> array st depth
     | '"' ->
-        if is_triple st then fail st "block-string-key" "a block string can't be a record key";
-        basic_string st
-    | 'a' .. 'z' | '_' -> word st
-    | 'A' .. 'Z' -> fail st "uppercase-key" "a key starts with a lowercase letter or '_': quote it, or it's a tag"
-    | _ -> fail st "expected-key" ("expected a key, found " ^ describe st)
-  in
-  if Keys.mem k !seen then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
-  seen := Keys.add k !seen;
-  k
+        if is_triple st then
+          let v = block_string st in
+          B.scalar (Value.Unsafe.string v) Block
+        else
+          let from = st.pos in
+          let v = basic_string st in
+          B.scalar (Value.Unsafe.string v) (source st from)
+    | 'x' when byte_at st (st.pos + 1) = 34 ->
+        let from = st.pos in
+        let v = bytes st in
+        B.scalar (Value.Unsafe.bytes v) (source st from)
+    | '-' | '0' .. '9' ->
+        let from = st.pos in
+        let v = number st in
+        B.scalar v (source st from)
+    | '+' | '.' -> fail st "invalid-number" "a number starts with a digit or '-'"
+    | 'A' .. 'Z' -> variant st depth
+    | 'a' .. 'z' | '_' -> (
+        let l = st.line and c = st.col in
+        match word st with
+        | "null" -> fail_at "null-literal" l c "haus has no null: write None (with a Maybe type), or leave the field out"
+        | "true" | "false" -> fail_at "boolean-literal" l c "booleans are the tags True and False"
+        | w -> fail_at "bare-identifier" l c ("a lowercase word where a value should be: " ^ Error.quote w))
+    | _ -> fail st "expected-value" ("expected a value, found " ^ describe st)
 
-and record st depth =
-  let l = st.line and c = st.col in
-  open_level st depth;
-  adv1 st;
-  let flead = ws st in
-  let seen = ref Keys.empty in
-  let rec go acc =
-    if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
-    else if peek st = '}' then (adv1 st; List.rev acc)
-    else begin
-      let k = key st seen in
-      let before_colon = ws st in
-      if eof st || peek st <> ':' then fail st "missing-colon" ("expected ':' after a key, found " ^ describe st);
-      adv1 st;
-      let after_colon = ws st in
-      if eof st then fail st "expected-value" "expected a value, found the end of the input";
-      let v = value st (depth + 1) in
-      let f = { key = k; before_colon; after_colon; value = v } in
-      let t1 = ws st in
-      if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
-      else if peek st = '}' then (adv1 st; List.rev ((f, t1) :: acc))
-      else if peek st = ',' then begin
-        adv1 st;
-        let t2 = ws st in
-        go ((f, if st.keep then t1 @ (Comma :: t2) else []) :: acc)
+  (* Entries up to [closer], after the opening bracket and its trivia. *)
+  and entries st depth closer ol oc =
+    let rec go acc =
+      if eof st then fail_at "unclosed-bracket" ol oc "a bracket that is never closed"
+      else if peek st = closer then (adv1 st; List.rev acc)
+      else begin
+        let v = value st depth in
+        let t1 = ws st in
+        if eof st then fail_at "unclosed-bracket" ol oc "a bracket that is never closed"
+        else if peek st = closer then (adv1 st; List.rev (B.item v t1 :: acc))
+        else if peek st = ',' then begin
+          adv1 st;
+          let t2 = ws st in
+          go (B.item v (if st.keep then t1 @ (Comma :: t2) else []) :: acc)
+        end
+        else after_value st v
       end
-      else after_value st v
-    end
-  in
-  let fields = go [] in
-  { flead; fields }
+    in
+    go []
 
-and variant st depth =
-  let t = word st in
-  let save_pos = st.pos and save_col = st.col in
-  while (not (eof st)) && (peek st = ' ' || peek st = '\t') do adv1 st done;
-  if (not (eof st)) && peek st = '(' then begin
-    let pl = st.line and pc = st.col in
+  and array st depth =
+    let l = st.line and c = st.col in
     open_level st depth;
     adv1 st;
     let lead = ws st in
-    if (not (eof st)) && peek st = ')' then fail_at "empty-payload" pl pc "empty parentheses after a tag: write the tag alone";
-    let items = entries st (depth + 1) ')' pl pc in
-    Args (t, { lead; items })
-  end
-  else if (not (eof st)) && peek st = '{' then Payload (t, record st depth)
-  else begin
-    st.pos <- save_pos;
-    st.col <- save_col;
-    Tag t
-  end
+    let items = entries st (depth + 1) ']' l c in
+    B.array lead items
+
+  and key st seen =
+    let l = st.line and c = st.col in
+    let k =
+      match peek st with
+      | '"' ->
+          if is_triple st then fail st "block-string-key" "a block string can't be a record key";
+          basic_string st
+      | 'a' .. 'z' | '_' -> word st
+      | 'A' .. 'Z' -> fail st "uppercase-key" "a key starts with a lowercase letter or '_': quote it, or it's a tag"
+      | _ -> fail st "expected-key" ("expected a key, found " ^ describe st)
+    in
+    if not (Keys.add seen k) then fail_at "duplicate-key" l c ("the key " ^ Error.quote k ^ " twice");
+    k
+
+  and record st depth =
+    let l = st.line and c = st.col in
+    open_level st depth;
+    adv1 st;
+    let flead = ws st in
+    let seen = Keys.create () in
+    let keys = ref 0 in
+    let rec go acc =
+      if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
+      else if peek st = '}' then (adv1 st; List.rev acc)
+      else begin
+        let quoted = peek st = '"' in
+        let k = key st seen in
+        keys := !keys + if quoted then Escape.key_length k else String.length k;
+        let before_colon = ws st in
+        if eof st || peek st <> ':' then fail st "missing-colon" ("expected ':' after a key, found " ^ describe st);
+        adv1 st;
+        let after_colon = ws st in
+        if eof st then fail st "expected-value" "expected a value, found the end of the input";
+        let v = value st (depth + 1) in
+        let t1 = ws st in
+        if eof st then fail_at "unclosed-bracket" l c "a bracket that is never closed"
+        else if peek st = '}' then (adv1 st; List.rev (B.field k before_colon after_colon v t1 :: acc))
+        else if peek st = ',' then begin
+          adv1 st;
+          let t2 = ws st in
+          go (B.field k before_colon after_colon v (if st.keep then t1 @ (Comma :: t2) else []) :: acc)
+        end
+        else after_value st v
+      end
+    in
+    let fields = go [] in
+    B.fields flead !keys fields
+
+  and variant st depth =
+    let t = word st in
+    let save_pos = st.pos and save_col = st.col in
+    while (not (eof st)) && (peek st = ' ' || peek st = '\t') do adv1 st done;
+    if (not (eof st)) && peek st = '(' then begin
+      let pl = st.line and pc = st.col in
+      open_level st depth;
+      adv1 st;
+      let lead = ws st in
+      if (not (eof st)) && peek st = ')' then fail_at "empty-payload" pl pc "empty parentheses after a tag: write the tag alone";
+      let items = entries st (depth + 1) ')' pl pc in
+      B.args t lead items
+    end
+    else if (not (eof st)) && peek st = '{' then B.payload t (record st depth)
+    else begin
+      st.pos <- save_pos;
+      st.col <- save_col;
+      B.tag t
+    end
+
+  (* One top-level item of a stream: [ws] [value ws] then a comma or the end.
+     Returns the value, if any, and whether a comma ended it. *)
+  let item st =
+    let _ = ws st in
+    if eof st then (None, false)
+    else begin
+      let v = value st 0 in
+      let _ = ws st in
+      if eof st then (Some v, false)
+      else if peek st = ',' then (adv1 st; (Some v, true))
+      else after_value st v
+    end
+
+  (* The rest of a text, a file's items: the trivia before them, and them. *)
+  let items st =
+    let lead = ws st in
+    let rec go acc =
+      if eof st then List.rev acc
+      else begin
+        let v = value st 0 in
+        let t1 = ws st in
+        if eof st then List.rev (B.item v t1 :: acc)
+        else if peek st = ',' then begin
+          adv1 st;
+          let t2 = ws st in
+          go (B.item v (if st.keep then t1 @ (Comma :: t2) else []) :: acc)
+        end
+        else after_value st v
+      end
+    in
+    let items = go [] in
+    (lead, items)
+end
+
+module Values = Make (struct
+  type node = Value.t
+  type item = Value.t
+  type field = string * Value.t
+  type fields = Value.t
+
+  let scalar v _ = v
+  let tag t = Value.Unsafe.variant t []
+  let is_bare_tag : node -> bool = function Variant (_, [], _) -> true | _ -> false
+  let item v _ = v
+  let array _ xs = Value.Unsafe.array xs
+  let args t _ xs = Value.Unsafe.variant t xs
+  let field k _ _ v _ = (k, v)
+  let fields _ keys fs = Value.Unsafe.parsed_record ~keys fs
+  let record r = r
+  let payload t r = Value.Unsafe.variant t [ r ]
+end)
+
+module Tree = Make (struct
+  type node = Cst.node
+  type item = node * trivia list
+  type field = Cst.field * trivia list
+  type fields = Cst.fields
+
+  let scalar v spelling = Scalar (v, spelling)
+  let tag t = Tag t
+  let is_bare_tag = function Tag _ -> true | _ -> false
+  let item v gap = (v, gap)
+  let array lead items = Arr { lead; items }
+  let args t lead items = Args (t, { lead; items })
+  let field key before_colon after_colon value gap = ({ key; before_colon; after_colon; value }, gap)
+  let fields flead _ fields = { flead; fields }
+  let record f = Rec f
+  let payload t f = Payload (t, f)
+end)
 
 (* ── files ── *)
 
@@ -521,19 +636,6 @@ let start ?(bom = true) st =
   end;
   if (not (eof st)) && peek st = '#' && st.pos + 5 <= st.stop && String.sub st.s (st.pos + 1) 4 = "haus" then
     fail st "version-directive" "this file starts with #haus: it needs a newer version of haus"
-
-(* One top-level item of a stream: [ws] [value ws] then a comma or the end.
-   Returns the value, if any, and whether a comma ended it. *)
-let item st =
-  let _ = ws st in
-  if eof st then (None, false)
-  else begin
-    let v = value st 0 in
-    let _ = ws st in
-    if eof st then (Some v, false)
-    else if peek st = ',' then (adv1 st; (Some v, true))
-    else after_value st v
-  end
 
 let invalid_utf8 s i =
   let l, c = Utf8.position s i in
@@ -561,26 +663,15 @@ let document ?(limits = Limits.default) ?(keep = true) ?(spell = true) ?(checked
   if not checked then check_text limits s;
   let st = make ~keep ~spell limits s in
   start st;
-  let lead = ws st in
-  let rec go acc =
-    if eof st then List.rev acc
-    else begin
-      let v = value st 0 in
-      let t1 = ws st in
-      if eof st then List.rev ((v, t1) :: acc)
-      else if peek st = ',' then begin
-        adv1 st;
-        let t2 = ws st in
-        go ((v, if keep then t1 @ (Comma :: t2) else []) :: acc)
-      end
-      else after_value st v
-    end
-  in
-  let items = go [] in
+  let lead, items = Tree.items st in
   { lead; items }
 
 (* Every value of the text (as `parseAll`). *)
-let parse_all ?limits s = List.map (fun (n, _) -> Cst.value n) (document ?limits ~keep:false ~spell:false s).items
+let parse_all ?(limits = Limits.default) s =
+  check_text limits s;
+  let st = make limits s in
+  start st;
+  snd (Values.items st)
 
 (* The one value of a single document (as `parse`, spec §6). *)
 let parse ?limits s =

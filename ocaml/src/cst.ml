@@ -34,16 +34,6 @@ and field = {
   value : node;
 }
 
-let rec value (n : node) : Value.t =
-  match n with
-  | Scalar (v, _) -> v
-  | Arr { items; _ } -> Value.Unsafe.array (List.map (fun (n, _) -> value n) items)
-  | Rec { fields; _ } -> Value.Unsafe.record (List.map (fun (f, _) -> (f.key, value f.value)) fields)
-  | Tag t -> Value.Unsafe.variant t []
-  | Args (t, { items; _ }) -> Value.Unsafe.variant t (List.map (fun (n, _) -> value n) items)
-  | Payload (t, f) -> Value.Unsafe.variant t [ value (Rec f) ]
-  | Built v -> v
-
 (* One level of a value built in code: no comments, every scalar written from
    its value. The parts stay as they are, so that a value that shares parts
    isn't copied for each place. *)

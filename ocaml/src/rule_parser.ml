@@ -519,7 +519,7 @@ let examples_of st : example list =
     let p = pos st in
     if P.eof st then syntax st "expected an example's value, found the end of the input";
     let v =
-      try Cst.value (P.value st 0)
+      try P.Values.value st 0
       with Error.Haus_error e when not (List.mem e.code kept_codes) ->
         raise (Error.Haus_error { e with code = "schema-syntax"; message = "an example that is no haus value: " ^ e.message })
     in

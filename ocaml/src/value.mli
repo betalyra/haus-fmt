@@ -65,4 +65,7 @@ module Unsafe : sig
   val array : t list -> t
   val record : (string * t) list -> t
   val variant : string -> t list -> t
+
+  val parsed_record : keys:int -> (string * t) list -> t
+  (** [record], for keys that have [keys] characters in the canonical form. *)
 end

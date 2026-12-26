@@ -28,6 +28,16 @@
  (modules memory)
  (libraries haus))
 
+(executable
+ (name deep_payload)
+ (modules deep_payload)
+ (libraries haus unix))
+
+(executable
+ (name fast_path_test)
+ (modules fast_path_test)
+ (libraries haus))
+
 (rule
  (alias runtest)
  (action
@@ -52,3 +62,13 @@
  (alias runtest)
  (action
   (run %{exe:memory.exe})))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:deep_payload.exe})))
+
+(rule
+ (alias runtest)
+ (action
+  (run %{exe:fast_path_test.exe})))

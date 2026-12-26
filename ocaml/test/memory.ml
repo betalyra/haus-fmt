@@ -31,7 +31,7 @@ let data =
     cell "variants" "type Root = Array < A | B >\n" "A" 70. 70.;
     cell "strings" "type Root = Array String\n" "\"a\"" 25. 25.;
     cell "string" "type Root = Array String\n" (sp "\"%s\"" (String.make (characters - 5) 'a')) 2. 2.;
-    cell "secrets" "type S = Secret (Secret (Secret (Secret Int)))\ntype Root = Array S\n" "1" 50. 300.;
+    cell "secrets" "type S = Secret (Secret (Secret (Secret Int)))\ntype Root = Array S\n" "1" 50. 240.;
     cell "operations"
       (sp "type T = closed < T Int32 >\n  by \"worst\"\n  where T(a): %s\n  ok T(1)\n  bad T(2000)\ntype Root = Array T\n"
          (join ", " 48 (sp "a + %d < 1000")))
