@@ -14,6 +14,34 @@ final class Numbers {
   record Scanned(int end, String literal) {}
 
   /**
+   * The end of the literal at {@code s[pos]} if it is {@code int frac?} in decimal without
+   * separators, within the limits and followed by nothing that breaks the grammar: the most common
+   * ones, normalized as they are. -1 for any other, which {@link #scan} reads.
+   */
+  static int plainEnd(byte[] s, int pos, int end, Limits lim) {
+    int from = s[pos] == '-' ? pos + 1 : pos;
+    int i = digitsEnd(s, from, end);
+    if (i == from || s[from] == '0' && i > from + 1) {
+      return -1;
+    }
+    if (i < end && s[i] == '.') {
+      int point = i;
+      i = digitsEnd(s, point + 1, end);
+      if (i == point + 1) {
+        return -1;
+      }
+    }
+    return i < end && Scan.isWordByte(s[i]) || i - pos > lim.maxNumberLength() ? -1 : i;
+  }
+
+  private static int digitsEnd(byte[] s, int i, int end) {
+    while (i < end && Scan.isDigit(s[i])) {
+      i++;
+    }
+    return i;
+  }
+
+  /**
    * Reads the number literal that starts at {@code s[pos]} (a {@code -} or a digit, or a {@code +}
    * or {@code .} to report).
    *

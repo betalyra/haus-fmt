@@ -4,7 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayDeque;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -97,7 +96,7 @@ final class Canonical {
     Frame(Value.Record record) {
       this.items = null;
       this.record = record;
-      this.order = sortedOrder(record.unsafeKeys());
+      this.order = sortedOrder(record.unsafeKeys(), record.bareKeys());
       this.closer = '}';
     }
 
@@ -116,35 +115,27 @@ final class Canonical {
     while (true) {
       out.sync();
       Frame opened = null;
-      switch (v.kind()) {
-        case NUMBER:
-          b.append(((Value.Number) v).literal());
-          break;
-        case STRING:
-          out.quoted(((Value.Text) v).value());
-          break;
-        case BYTES:
-          out.bytes((Value.Bytes) v);
-          break;
-        case ARRAY:
-          b.append('[');
-          opened = new Frame(((Value.Array) v).unsafeItems(), ']');
-          break;
-        case RECORD:
+      if (v instanceof Value.Text t) {
+        out.quoted(t);
+      } else if (v instanceof Value.Number n) {
+        b.append(n.literal());
+      } else if (v instanceof Value.Record r) {
+        b.append('{');
+        opened = new Frame(r);
+      } else if (v instanceof Value.Array a) {
+        b.append('[');
+        opened = new Frame(a.unsafeItems(), ']');
+      } else if (v instanceof Value.Variant x) {
+        out.text(x.tag());
+        if (x.payload() != null) {
           b.append('{');
-          opened = new Frame((Value.Record) v);
-          break;
-        case VARIANT:
-          Value.Variant variant = (Value.Variant) v;
-          out.text(variant.tag());
-          if (variant.payload() != null) {
-            b.append('{');
-            opened = new Frame(variant.payload());
-          } else if (variant.size() > 0) {
-            b.append('(');
-            opened = new Frame(variant.unsafeArgs(), ')');
-          }
-          break;
+          opened = new Frame(x.payload());
+        } else if (x.size() > 0) {
+          b.append('(');
+          opened = new Frame(x.unsafeArgs(), ')');
+        }
+      } else {
+        out.bytes((Value.Bytes) v);
       }
       if (opened != null) {
         if (opened.size() == 0) {
@@ -281,40 +272,51 @@ final class Canonical {
     }
   }
 
-  /** Records with at most this many keys are sorted by insertion. */
-  private static final int INSERTION_SORT = 24;
+  /** Keys sorted by insertion before runs of them are merged. */
+  private static final int RUN = 8;
 
   /**
-   * The places of the keys in code point order. The keys of a record are distinct, so the order
-   * is the same however it is found: by insertion for a few keys (quadratic only in a bounded
-   * number), by the library's merge sort otherwise.
+   * The places of the keys in code point order: runs of a few keys sorted by insertion, then merged.
+   * {@code ascii}: whether all are known to be, whose order is that of their UTF-16 units.
    */
-  private static int[] sortedOrder(String[] keys) {
+  private static int[] sortedOrder(String[] keys, boolean ascii) {
     int n = keys.length;
     int[] order = new int[n];
-    for (int i = 0; i < n; i++) {
-      order[i] = i;
-    }
-    if (n <= INSERTION_SORT) {
-      for (int i = 1; i < n; i++) {
-        int x = order[i];
-        int j = i - 1;
-        while (j >= 0 && Scan.compareCodePoints(keys[order[j]], keys[x]) > 0) {
-          order[j + 1] = order[j];
-          j--;
+    for (int from = 0; from < n; from += RUN) {
+      for (int i = from; i < Math.min(n, from + RUN); i++) {
+        int j = i;
+        for (; j > from && compare(keys[order[j - 1]], keys[i], ascii) > 0; j--) {
+          order[j] = order[j - 1];
         }
-        order[j + 1] = x;
+        order[j] = i;
       }
-      return order;
     }
-    Integer[] boxed = new Integer[n];
-    for (int i = 0; i < n; i++) {
-      boxed[i] = i;
-    }
-    Arrays.sort(boxed, (x, y) -> Scan.compareCodePoints(keys[x], keys[y]));
-    for (int i = 0; i < n; i++) {
-      order[i] = boxed[i];
+    int[] merged = n > RUN ? new int[n] : null;
+    for (long run = RUN; run < n; run *= 2) {
+      for (long from = 0; from < n; from += 2 * run) {
+        merge(keys, ascii, order, merged, (int) from, (int) Math.min(n, from + run), (int) Math.min(n, from + 2 * run));
+      }
+      int[] swap = order;
+      order = merged;
+      merged = swap;
     }
     return order;
+  }
+
+  /** Merges the sorted {@code order[from..middle)} and {@code order[middle..to)} into the same places of {@code out}. */
+  private static void merge(String[] keys, boolean ascii, int[] order, int[] out, int from, int middle, int to) {
+    int i = from;
+    int j = middle;
+    if (middle == to || compare(keys[order[middle - 1]], keys[order[middle]], ascii) <= 0) {
+      System.arraycopy(order, from, out, from, to - from); // in order already
+      return;
+    }
+    for (int k = from; k < to; k++) {
+      out[k] = j == to || i < middle && compare(keys[order[i]], keys[order[j]], ascii) <= 0 ? order[i++] : order[j++];
+    }
+  }
+
+  private static int compare(String a, String b, boolean ascii) {
+    return ascii ? a.compareTo(b) : Scan.compareCodePoints(a, b);
   }
 }

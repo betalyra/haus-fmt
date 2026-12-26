@@ -74,7 +74,8 @@ public final class ValueBuilder {
 
   /** See {@link Value#string}. */
   public Value.Text string(String s) {
-    return checked(new Value.Text(encodable(Objects.requireNonNull(s, "value"), "string")));
+    boolean plain = Quoting.isPlain(Objects.requireNonNull(s, "value"));
+    return checked(new Value.Text(plain ? s : encodable(s, "string"), plain));
   }
 
   /** See {@link Value#bytes}. */
@@ -197,6 +198,13 @@ public final class ValueBuilder {
       x.length = saturated(x.tag().length() + payload);
     }
     return x.length;
+  }
+
+  /** {@link #lengthOf} with the line break after it, if that was worked out before; else 0. */
+  static int knownLength(Value v) {
+    int length = v instanceof Value.Record r ? r.length : v instanceof Value.Array a ? a.length
+        : v instanceof Value.Variant x ? x.length : 0;
+    return length == 0 || length > Limits.DEFAULT.maxTextLength() ? 0 : length + 1;
   }
 
   /** The length of values in brackets, with commas between them. */

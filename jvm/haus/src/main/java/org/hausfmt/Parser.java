@@ -41,10 +41,12 @@ final class Parser {
   // lives for one text. Made when they are first needed, as a stream has a parser for each value,
   // and many are small.
   private String[] keyStack = NO_KEYS;
-  private Value[] fieldStack = NO_ARGS;
+  private Value[] fieldStack = NO_VALUES;
   private int fieldTop;
-  private Value[] itemStack = NO_ARGS;
+  private Value[] itemStack = NO_VALUES;
   private int itemTop;
+  /** The keys and tags read; null for a short text. */
+  private final Words words;
   /** Decoded string bytes, when a string has escapes. */
   private byte[] buffer = NO_BYTES;
   /** The depth ({@link Value#depth}) of the value read last. */
@@ -58,8 +60,7 @@ final class Parser {
     }
   }
 
-  /** The arguments of a tag without payload, shared: an empty array never changes. */
-  private static final Value[] NO_ARGS = new Value[0];
+  private static final Value[] NO_VALUES = new Value[0];
 
   private static final String[] NO_KEYS = new String[0];
   private static final byte[] NO_BYTES = new byte[0];
@@ -80,6 +81,7 @@ final class Parser {
     this.s = src.bytes;
     this.pos = src.from;
     this.end = src.to;
+    this.words = Words.of(s, pos, end);
     this.lim = lim;
     this.keep = keep;
     this.fileStart = fileStart;
@@ -257,6 +259,13 @@ final class Parser {
 
   /** Skips whitespace and comments; records the comments and line breaks in g, if not null. */
   private void ws(Gap g) {
+    if (pos < end && s[pos] > ' ' && s[pos] != '/') {
+      return; // the common case in text without whitespace
+    }
+    blanks(g);
+  }
+
+  private void blanks(Gap g) {
     int i = pos;
     while (i < end) {
       switch (s[i]) {
@@ -382,7 +391,7 @@ final class Parser {
         node(it, v, null);
         return v;
       }
-      Value v = new Value.Text(basicString());
+      Value v = text();
       node(it, v, keep ? Scan.utf8(s, start, pos) : null);
       return v;
     }
@@ -401,9 +410,16 @@ final class Parser {
       }
     }
     if (c == '-' || c == '+' || c == '.' || Scan.isDigit(c)) {
-      Numbers.Scanned n = Numbers.scan(s, pos, end, lim);
-      pos = n.end();
-      Value v = new Value.Number(n.literal());
+      int plainEnd = Numbers.plainEnd(s, pos, end, lim);
+      Value v;
+      if (plainEnd >= 0) {
+        v = new Value.Number(Scan.ascii(s, pos, plainEnd));
+        pos = plainEnd;
+      } else {
+        Numbers.Scanned n = Numbers.scan(s, pos, end, lim);
+        v = new Value.Number(n.literal());
+        pos = n.end();
+      }
       node(it, v, keep ? Scan.ascii(s, start, pos) : null);
       return v;
     }
@@ -557,7 +573,7 @@ final class Parser {
     int c = s[i];
     if (Scan.isLower(c) || c == '_') {
       pos = Scan.wordEnd(s, i, end);
-      return Scan.ascii(s, i, pos);
+      return word(i, pos);
     }
     if (c == '"') {
       if (Scan.startsWith(s, i, end, "\"\"\"")) {
@@ -633,11 +649,18 @@ final class Parser {
     }
   }
 
+  private String word(int from, int to) {
+    return words == null ? Scan.ascii(s, from, to) : words.word(from, to);
+  }
+
+  private Value.Variant bareTag(int from, int to) {
+    return words == null ? Words.bare(Scan.ascii(s, from, to)) : words.bareTag(from, to);
+  }
+
   /** Reads a tag at {@code pos} and its payload, if one follows on the same line (spec §5). */
   private Value variant(Item it) {
     int start = pos;
     int tagEnd = Scan.wordEnd(s, start, end);
-    String tag = Scan.ascii(s, start, tagEnd);
     int j = tagEnd;
     while (j < end && (s[j] == ' ' || s[j] == '\t')) {
       j++;
@@ -645,10 +668,11 @@ final class Parser {
     if (j >= end || s[j] != '(' && s[j] != '{') {
       pos = tagEnd;
       height = 0;
-      Value v = new Value.Variant(tag, NO_ARGS, 0);
+      Value v = bareTag(start, tagEnd);
       node(it, v, null);
       return v;
     }
+    String tag = word(start, tagEnd);
     pos = j;
     if (s[j] == '{') {
       return record(it, tag);
@@ -669,6 +693,15 @@ final class Parser {
 
   // ── Strings ──
 
+  /** Whether the {@code "…"} string read last is ASCII without escapes, so written as it was read. */
+  private boolean plainString;
+
+  /** Reads a {@code "…"} string at {@code pos} as a value. */
+  private Value text() {
+    String value = basicString();
+    return new Value.Text(value, plainString);
+  }
+
   /** Reads a {@code "…"} string at {@code pos}. */
   private String basicString() {
     int start = pos;
@@ -678,13 +711,14 @@ final class Parser {
     boolean ascii = true; // no byte beyond ASCII so far
     int plain = i; // start of the current run of plain characters
     while (true) {
-      i = Scan.plainRun(s, i, end, Scan.STRING_STOP);
+      i = Scan.stringRun(s, i, end);
       if (i >= end) {
         throw fail(start, ErrorCode.UNTERMINATED_STRING, "a string without its closing '\"'");
       }
       int c = s[i];
       if (c == '"') {
         pos = i + 1;
+        plainString = ascii && !escaped;
         if (!escaped) {
           return ascii ? Scan.ascii(s, plain, i) : Scan.utf8(s, plain, i);
         }

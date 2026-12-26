@@ -431,11 +431,24 @@ public sealed interface Value
    */
   final class Text implements Value {
     private final String value;
+    private final boolean plain;
     /** {@link ValueBuilder#lengthOf}, once worked out; 0 before. */
     int length;
 
     Text(String value) {
+      this(value, false);
+    }
+
+    /** {@code plain}: whether it is known to be printable ASCII but {@code "} and {@code \\}. */
+    Text(String value, boolean plain) {
       this.value = Objects.requireNonNull(value, "value");
+      this.plain = plain;
+      this.length = plain ? value.length() + 2 : 0;
+    }
+
+    /** Whether it is known to be written as it is, between quotes: printable ASCII without {@code "} and {@code \\}. */
+    boolean plain() {
+      return plain;
     }
 
     @Override

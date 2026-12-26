@@ -175,6 +175,8 @@ final class TypeRule {
     final Object[] objects;
     final int[] lengths;
     final long[] meter;
+    /** Whether an integer beyond 64 bits was put into {@code objects}. */
+    private boolean beyond;
 
     Frame(Literal[] literals, int size, long[] meter) {
       this.literals = literals;
@@ -186,6 +188,18 @@ final class TypeRule {
 
     long integer(int x) {
       return x < 0 ? literals[~x].integer : numbers[x];
+    }
+
+    /** Whether the integer at {@code x} lies beyond 64 bits. */
+    boolean isWide(int x) {
+      return beyond && object(x) instanceof BigInteger;
+    }
+
+    /** Puts an integer that may lie beyond 64 bits. */
+    void wide(int to, BigInteger n) {
+      objects[to] = n;
+      numbers[to] = n.longValue();
+      beyond = true;
     }
 
     /** The integer, also one beyond 64 bits. */
@@ -227,17 +241,8 @@ final class TypeRule {
     int compare(String literal, int x) {
       String s = (String) objects[x];
       int from = (int) (numbers[x] >>> 32);
-      int length = (int) numbers[x] - from;
-      if (literal.length() != length) {
-        return literal.length() - length;
-      }
-      for (int i = 0; i < length; i++) {
-        int c = literal.charAt(i) - s.charAt(from + i);
-        if (c != 0) {
-          return c;
-        }
-      }
-      return 0;
+      int to = (int) numbers[x];
+      return literal.length() != to - from ? literal.length() - (to - from) : literal.compareTo(s.substring(from, to));
     }
 
     /** Whether two texts are equal: two literals are if they are the same one. */
@@ -305,7 +310,9 @@ final class TypeRule {
           // Of bytes, an array or a map, the number is the length already.
           long n = domain == Domain.TEXT ? f.characters(a) : f.numbers[a];
           f.numbers[to] = n;
-          f.objects[to] = n > LEN_MAX ? BigInteger.valueOf(n) : null;
+          if (n > LEN_MAX) {
+            f.wide(to, BigInteger.valueOf(n));
+          }
         }
         case HAS -> f.numbers[to] = f.objects[a] == ABSENT ? 0 : 1;
         case DEFAULT -> f.copy(f.objects[a] == ABSENT ? b : a, to);
@@ -320,7 +327,7 @@ final class TypeRule {
         case IN_SET -> {
           meter(f);
           // An integer beyond 64 bits is no element.
-          boolean wide = domain == Domain.INTEGER && f.object(a) instanceof BigInteger n && n.bitLength() > 63;
+          boolean wide = domain == Domain.INTEGER && f.isWide(a) && f.wide(a).bitLength() > 63;
           f.numbers[to] = !wide && set.holds(f, a) ? 1 : 0;
         }
         default -> {
@@ -344,7 +351,7 @@ final class TypeRule {
 
     private int compare(Frame f, int x, int y) {
       return switch (domain) {
-        case INTEGER -> f.object(x) instanceof BigInteger || f.object(y) instanceof BigInteger
+        case INTEGER -> f.isWide(x) || f.isWide(y)
             ? f.wide(x).compareTo(f.wide(y)) : Long.compare(f.integer(x), f.integer(y));
         // No NaN gets here: it fails the condition first (§6.6); and -0 equals 0.
         case FLOAT -> Double.compare(f.real(x) + 0.0, f.real(y) + 0.0);
@@ -366,7 +373,7 @@ final class TypeRule {
     }
 
     private void integer(Frame f) {
-      if (!(f.object(a) instanceof BigInteger) && !(f.object(b) instanceof BigInteger)) {
+      if (!f.isWide(a) && !f.isWide(b)) {
         long x = f.integer(a);
         long y = f.integer(b);
         try {
@@ -378,7 +385,6 @@ final class TypeRule {
             case MOD -> Math.floorMod(x, y);
             default -> Math.negateExact(x);
           };
-          f.objects[to] = null;
           return;
         } catch (ArithmeticException e) {
           // Beyond 64 bits, which only a length over the default text limit can lead to.
@@ -386,15 +392,14 @@ final class TypeRule {
       }
       BigInteger x = f.wide(a);
       BigInteger y = f.wide(b);
-      f.objects[to] = switch (op) {
+      f.wide(to, switch (op) {
         case ADD -> x.add(y);
         case SUB -> x.subtract(y);
         case MUL -> x.multiply(y);
         case DIV -> x.subtract(x.mod(y)).divide(y);
         case MOD -> x.mod(y);
         default -> x.negate();
-      };
-      f.numbers[to] = f.wide(to).longValue();
+      });
     }
   }
 

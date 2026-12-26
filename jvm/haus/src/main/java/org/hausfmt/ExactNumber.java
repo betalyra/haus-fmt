@@ -1,23 +1,28 @@
 package org.hausfmt;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+
 /**
  * The exact value of a decimal literal ({@code -12.50}, {@code 3e40}), taken apart once: its sign,
- * the place of its first digit that isn't zero, and its significant digits, which stay in the text.
+ * the place of its first digit that isn't zero, and its significant digits.
  * Two are compared by reading at most their digits, however far their exponents are apart
  * (spec/rules.md §9.6).
  */
 final class ExactNumber implements Comparable<ExactNumber> {
   private final boolean negative;
   private final String text;
-  /** The significant digits in the text, a point among them perhaps; none for zero. */
+  /** The significant digits, as characters, from here on, without a point; none for zero. */
+  private final byte[] digits;
   private final int from;
   private final int to;
   /** The place of the first of them: the number is 0.d₁d₂… × 10^place. */
   private final long place;
 
-  private ExactNumber(boolean negative, String text, int from, int to, long place) {
+  private ExactNumber(boolean negative, String text, byte[] digits, int from, int to, long place) {
     this.negative = negative;
     this.text = text;
+    this.digits = digits;
     this.from = from;
     this.to = to;
     this.place = place;
@@ -25,13 +30,14 @@ final class ExactNumber implements Comparable<ExactNumber> {
 
   /** The value of a decimal literal as haus writes it, normalized or not; no hex. */
   static ExactNumber of(String text) {
+    byte[] digits = text.getBytes(StandardCharsets.ISO_8859_1);
     int start = text.startsWith("-") || text.startsWith("+") ? 1 : 0;
     int point = -1;
     int first = -1;
     int last = -1;
     int end = start;
-    for (; end < text.length(); end++) {
-      char c = text.charAt(end);
+    for (; end < digits.length; end++) {
+      byte c = digits[end];
       if (c == 'e' || c == 'E') {
         break;
       }
@@ -43,7 +49,7 @@ final class ExactNumber implements Comparable<ExactNumber> {
       }
     }
     if (first < 0) {
-      return new ExactNumber(false, text, 0, 0, 0);
+      return new ExactNumber(false, text, digits, 0, 0, 0);
     }
     long exponent = 0;
     if (end < text.length()) {
@@ -53,11 +59,15 @@ final class ExactNumber implements Comparable<ExactNumber> {
     }
     int whole = point < 0 ? end : point;
     long place = first < whole ? whole - first : whole + 1 - first;
-    return new ExactNumber(text.charAt(0) == '-', text, first, last + 1, exponent + place);
+    if (first < point && point < last) {
+      System.arraycopy(digits, point + 1, digits, point, last - point); // over the point
+      last--;
+    }
+    return new ExactNumber(text.charAt(0) == '-', text, digits, first, last + 1, exponent + place);
   }
 
   ExactNumber negate() {
-    return zero() ? this : new ExactNumber(!negative, text, from, to, place);
+    return zero() ? this : new ExactNumber(!negative, text, digits, from, to, place);
   }
 
   /** The characters of the literal it was read from. */
@@ -69,15 +79,9 @@ final class ExactNumber implements Comparable<ExactNumber> {
     return to == 0;
   }
 
-  /** How many significant digits it has. */
-  private int digits() {
-    int point = text.indexOf('.', from);
-    return to - from - (point >= 0 && point < to ? 1 : 0);
-  }
-
   /** Whether it has no fraction. */
   boolean whole() {
-    return zero() || digits() <= place;
+    return zero() || to - from <= place;
   }
 
   /** Its value, if it is a whole number whose digits, without the sign, fit 64 bits; else null. */
@@ -90,12 +94,8 @@ final class ExactNumber implements Comparable<ExactNumber> {
     }
     long n = 0;
     try {
-      for (int i = from, d = 0; d < place; i++) {
-        if (i < to && text.charAt(i) == '.') {
-          continue;
-        }
-        n = Math.addExact(Math.multiplyExact(n, 10L), i < to ? text.charAt(i) - '0' : 0);
-        d++;
+      for (int i = 0; i < place; i++) {
+        n = Math.addExact(Math.multiplyExact(n, 10L), from + i < to ? digits[from + i] - '0' : 0);
       }
     } catch (ArithmeticException e) {
       return null;
@@ -129,24 +129,8 @@ final class ExactNumber implements Comparable<ExactNumber> {
     if (place != o.place) {
       return Long.compare(place, o.place);
     }
-    int i = from;
-    int j = o.from;
-    while (i < to && j < o.to) {
-      char a = text.charAt(i);
-      char b = o.text.charAt(j);
-      if (a == '.' || b == '.') {
-        i += a == '.' ? 1 : 0;
-        j += b == '.' ? 1 : 0;
-        continue;
-      }
-      if (a != b) {
-        return Character.compare(a, b);
-      }
-      i++;
-      j++;
-    }
-    // Neither ends in a zero, so the one with more digits is larger.
-    return Integer.compare(to - i, o.to - j);
+    // Neither ends in a zero, so of two that start alike the one with more digits is larger.
+    return Arrays.compare(digits, from, to, o.digits, o.from, o.to);
   }
 
   @Override
@@ -158,9 +142,7 @@ final class ExactNumber implements Comparable<ExactNumber> {
   public int hashCode() {
     int h = Long.hashCode(place) * 31 + sign();
     for (int i = from; i < to; i++) {
-      if (text.charAt(i) != '.') {
-        h = 31 * h + text.charAt(i);
-      }
+      h = 31 * h + digits[i];
     }
     return h;
   }
