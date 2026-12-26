@@ -778,3 +778,256 @@ type T = closed < T String >
   bad T("b")
 === expected
 00073 load err schema-syntax
+
+=== rules a word as a name: type (rules.md §3.1)
+fn type() = 1
+=== expected
+00074 load err schema-syntax
+
+=== rules a word as a name: fn (rules.md §3.1)
+fn fn() = 1
+=== expected
+00075 load err schema-syntax
+
+=== rules a word as a name: pattern (rules.md §3.1)
+fn pattern() = 1
+=== expected
+00076 load err schema-syntax
+
+=== rules a word as a name: where (rules.md §3.1)
+fn where() = 1
+=== expected
+00077 load err schema-syntax
+
+=== rules a word as a name: is (rules.md §3.1)
+fn is() = 1
+=== expected
+00078 load err schema-syntax
+
+=== rules a word as a name: otherwise (rules.md §3.1)
+fn otherwise() = 1
+=== expected
+00079 load err schema-syntax
+
+=== rules a word as a name: in (rules.md §3.1)
+fn in() = 1
+=== expected
+00080 load err schema-syntax
+
+=== rules a word as a name: by (rules.md §3.1)
+fn by() = 1
+=== expected
+00081 load err schema-syntax
+
+=== rules a word as a name: ok (rules.md §3.1)
+fn ok() = 1
+=== expected
+00082 load err schema-syntax
+
+=== rules a word as a name: bad (rules.md §3.1)
+fn bad() = 1
+=== expected
+00083 load err schema-syntax
+
+=== rules a word as a name: if (rules.md §3.1)
+fn if() = 1
+=== expected
+00084 load err schema-syntax
+
+=== rules a word as a name: then (rules.md §3.1)
+fn then() = 1
+=== expected
+00085 load err schema-syntax
+
+=== rules a word as a name: else (rules.md §3.1)
+fn else() = 1
+=== expected
+00086 load err schema-syntax
+
+=== rules a word as a name: and (rules.md §3.1)
+fn and() = 1
+=== expected
+00087 load err schema-syntax
+
+=== rules a word as a name: or (rules.md §3.1)
+fn or() = 1
+=== expected
+00088 load err schema-syntax
+
+=== rules a word as a name: not (rules.md §3.1)
+fn not() = 1
+=== expected
+00089 load err schema-syntax
+
+=== rules a word as a name: div (rules.md §3.1)
+fn div() = 1
+=== expected
+00090 load err schema-syntax
+
+=== rules a word as a name: mod (rules.md §3.1)
+fn mod() = 1
+=== expected
+00091 load err schema-syntax
+
+=== rules a word as a name: has (rules.md §3.1)
+fn has() = 1
+=== expected
+00092 load err schema-syntax
+
+=== rules a word as a name: len (rules.md §3.1)
+fn len() = 1
+=== expected
+00093 load err schema-syntax
+
+=== rules a built-in character set as a name: upper
+fn upper() = 1
+=== expected
+00094 load err schema-syntax
+
+=== rules a built-in character set as a name: lower
+fn lower() = 1
+=== expected
+00095 load err schema-syntax
+
+=== rules a built-in character set as a name: alpha
+fn alpha() = 1
+=== expected
+00096 load err schema-syntax
+
+=== rules closed is no word of the rule language
+fn closed(x) = x
+type T = closed < T String >
+  by "test"
+  where T(s): closed(len(s)) == 1 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61  "a"
+T 6162  "ab"
+=== expected
+00097 load ok
+00097 0 ok
+00097 1 no 6d
+
+=== rules a name may start with _ and hold capitals and digits
+fn _aB9(x) = x + 1
+type T = closed < T String >
+  by "test"
+  where T(s): _aB9(len(s)) == 2 otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61  "a"
+T
+=== expected
+00098 load ok
+00098 0 ok
+00098 1 no 6d
+
+=== rules a built-in character set as a type parameter
+type U digit = closed < U String >
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" otherwise "m"
+  ok  T("a")
+  bad T("b")
+=== expected
+00099 load err schema-syntax
+
+=== rules a number with two points
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1.5.2
+  ok  T("a")
+  bad T("b")
+=== expected
+00100 load err schema-syntax
+
+=== rules a number with an exponent
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) == 1e3
+  ok  T("a")
+  bad T("b")
+=== expected
+00101 load err schema-syntax
+
+=== rules an attribute ends a named pattern, its conditions and a type's examples
+pattern p = "a"
+@deprecated
+type U = closed < U >
+pattern q = {x: "a"} where x == "a",
+@deprecated type V = closed < V >
+type T = closed < T String >
+  by "test"
+  where T(s): s is p otherwise "p", s is q otherwise "q"
+  ok  T("a")
+  bad T("b")
+@deprecated
+type W = closed < W >
+=== cases
+T 61  "a"
+T 62  "b"
+=== expected
+00102 load ok
+00102 0 ok
+00102 1 no 70
+
+=== rules is after an expression that is no name
+type T = closed < T String >
+  by "test"
+  where T(s): (s) is "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00103 load err schema-syntax
+
+=== rules an is is a whole condition, no operand of and
+type T = closed < T String >
+  by "test"
+  where T(s): s is "a" and len(s) == 1
+  ok  T("a")
+  bad T("b")
+=== expected
+00104 load err schema-syntax
+
+=== rules precedence and grouping (rules.md §3.3)
+type T = closed < T String >
+  by "test"
+  where T(s): 
+    len(s) + 2 * 3 == 7 otherwise "* before +",
+    10 - len(s) - 3 == 6 otherwise "- groups to the left",
+    -len(s) + 3 == 2 otherwise "unary - before +",
+    20 div 3 * 3 == 18 otherwise "div and * group to the left",
+    -7 mod 2 == 1 otherwise "unary - before mod",
+    len(s) == 1 or len(s) == 2 and len(s) == 3 otherwise "and before or",
+    not len(s) == 2 otherwise "== before not",
+    if not len(s) == 1 and len(s) == 3 then 1 > 2 else 1 > 0 otherwise "not before and",
+    if len(s) == 1 then 1 > 0 else 1 > 0 and 1 > 2 otherwise "if last"
+  ok  T("a")
+  bad T("b")
+=== cases
+T 61  "a"
+T 6162  "ab"
+=== expected
+00105 load ok
+00105 0 ok
+00105 1 no 2a206265666f7265202b
+
+=== rules an if as an operand, without parentheses
+type T = closed < T String >
+  by "test"
+  where T(s): 1 + if len(s) > 0 then 1 else 2 == 2
+  ok  T("a")
+  bad T("b")
+=== expected
+00106 load err schema-syntax
+
+=== rules a literal in parentheses in a set
+type T = closed < T String >
+  by "test"
+  where T(s): len(s) in {(3)}
+  ok  T("a")
+  bad T("b")
+=== expected
+00107 load err schema-syntax

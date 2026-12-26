@@ -692,3 +692,19 @@ type M = Map Q
 00019 1 ok
 00019 2 at $.k 70
 00019 3 ok
+
+=== rules a recursive type: each node's own rule
+type Tree = closed < Node Int32 (Array Tree) >
+  by "test"
+  where Node(n, _): n > 0 otherwise "n"
+  ok  Node(1, [])
+  bad Node(0, [])
+=== cases
+=Tree 4e6f646528312c205b4e6f646528322c205b5d292c204e6f646528332c205b4e6f646528342c205b5d295d295d29  Node(1, [Node(2, []), Node(3, [Node(4, [])])])
+=Tree 4e6f646528302c205b5d29  Node(0, [])
+=Tree 4e6f646528312c205b4e6f646528322c205b4e6f646528302c205b5d295d295d29  Node(1, [Node(2, [Node(0, [])])])
+=== expected
+00020 load ok
+00020 0 ok
+00020 1 no 6e
+00020 2 at $[1][0][1][0] 6e

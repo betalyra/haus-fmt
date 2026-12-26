@@ -118,3 +118,13 @@ type T = closed < T String >
   bad T("b")
 === expected
 00010 load ok
+
+=== rules a load cost of 2^64: more than the budget, not 0 (saturating, rules.md §7.1)
+// n + 4 nodes (§7.3) are 2^59, and the 32 that each costs make 2^64.
+type T = closed < T String >
+  by "test"
+  where T(s): s is ""*576460752303423484 "a"
+  ok  T("a")
+  bad T("b")
+=== expected
+00011 load err schema-too-large

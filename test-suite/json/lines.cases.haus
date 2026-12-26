@@ -41,3 +41,8 @@ Ok { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"}
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n{\"_haus\": 1, \"_value\": \"a\"} \n", maxTextLength: 27, code: "text-too-long" },
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"} \r", maxTextLength: 27, code: "text-too-long" },
 Err { json: "{\"_haus\": 1, \"_value\": \"a\"}\n                            \n", maxTextLength: 27, code: "text-too-long" },
+
+// ── two lines with an error each: the first line's comes first (§16, "Streams") ──
+Err { json: "{\"_haus\": 1, \"_value\": {\"_num\": \"x\"}}\n{\n", code: "haus-json-number", path: "$[0]._value._num" },
+Err { json: "{\n{\"_haus\": 1, \"_value\": {\"_num\": \"x\"}}\n", code: "json-syntax" },
+Err { json: "{\n{\"_haus\": 1, \"_value\": \"ab\"}\n", maxTextLength: 27, code: "json-syntax" },

@@ -277,6 +277,18 @@ Case {
 },
 
 Case {
+  name: "an-alias-has-an-id-of-its-own",
+  about: "a definition whose whole type is another name keeps its own id (spec §14, The compiled schema): of a prelude type, of a type of the file, and of an imported one",
+  files: [
+    File("app/app.schema.haus", "import std/uuid (Uuid)\ntype UserId = String\ntype OwnerId = UserId\ntype OrderId = Uuid\ntype Root = { user: UserId, owner: OwnerId, order: OrderId }"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit {},
+  expect: Ok { packages: [], ids: [Id("UserId", "./app#UserId"), Id("OwnerId", "./app#OwnerId"), Id("OrderId", "./app#OrderId"), Id("Uuid", "std/uuid#Uuid")] },
+},
+
+Case {
   name: "entry-package-schema-has-package-ids",
   about: "a package's schema.haus given as the entry file is that package's schema, as when imported: its types have the package's ids, and the package is one of the schema's",
   files: [
@@ -2227,4 +2239,20 @@ Case {
   ecosystem: "core",
   mode: Explicit {},
   expect: Ok { packages: [] },
+},
+Case {
+  name: "package-not-imported-is-not-read",
+  about: "packages that no import reaches: only their manifests are read, so a schema.haus that is too large and one that is a link are not reported (packages.md §2)",
+  files: [
+    File("app/app.schema.haus", "import @acme/orders@1 (Order)\ntype Root = { order: Order }"),
+    Package("vendor/orders", "@acme/orders", "1.0.0", "type Order = { id: Int }"),
+    File("vendor/large/package.haus", "{ name: \"@acme/large\", version: \"1.0.0\" }"),
+    Large("vendor/large/schema.haus", 1048577),
+    File("vendor/linked/package.haus", "{ name: \"@acme/linked\", version: \"1.0.0\" }"),
+    Link("vendor/linked/schema.haus", "../orders/schema.haus"),
+  ],
+  root: "app/app.schema.haus",
+  ecosystem: "core",
+  mode: Explicit { folders: ["vendor"] },
+  expect: Ok { packages: ["@acme/orders@1.0.0"] },
 },
