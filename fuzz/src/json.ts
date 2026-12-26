@@ -121,7 +121,7 @@ export async function run(argv: readonly string[]): Promise<number> {
   const sameCode = (ref: Outcome, o: Outcome) => !codesAt(ref, o) || (ref.kind === "err" && o.kind === "err" && ref.code === o.code)
   const pattern = (mode: Mode, rs: readonly Outcome[]): string => {
     const ref = result(mode, rs[0]!)
-    return rs.map((o, i) => (i === 0 ? rs[0]!.kind : ref !== "crash" && result(mode, o) === ref && sameCode(rs[0]!, o) ? "=" : o.kind)).join(" ")
+    return rs.map((o, i) => (i === 0 ? rs[0]!.kind : o.kind === "skip" ? "=" : ref !== "crash" && result(mode, o) === ref && sameCode(rs[0]!, o) ? "=" : o.kind)).join(" ")
   }
   const disagrees = (p: string) => p.startsWith("crash") || p.split(" ").slice(1).some((x) => x !== "=")
   /** The pattern of each case; an empty case without a type can't be given to the runners (an empty line), so it is skipped. */

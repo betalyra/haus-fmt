@@ -24,6 +24,8 @@ export type Outcome =
   | { readonly kind: "ok"; readonly text: string }
   | { readonly kind: "err"; readonly reason: string; readonly code?: string; readonly place?: string }
   | { readonly kind: "crash"; readonly reason: string }
+  /** The runner has no code for the case's schema file (`without`): it neither agrees nor disagrees. */
+  | { readonly kind: "skip"; readonly reason: string }
 
 export interface SchemaCase {
   readonly suite: string
@@ -93,10 +95,32 @@ function single(text: string): { value: any } | { error: string } {
  * Whether the fuzzer leaves a suite's schema file out. many-types (10,001 types, spec §14
  * "Instances") is left out: cases for each of its types and codecs built for all of them
  * take longer than a fuzz job has, and its own suite run covers it in every binding.
- * So is compiled (chains of 300 types, spec §14 "The compiled schema"), which Roc's
- * compiler takes more than 20 minutes for.
  */
-export const unfuzzed = (suite: string): boolean => suite === "many-types" || suite === "compiled"
+export const unfuzzed = (suite: string): boolean => suite === "many-types"
+
+/**
+ * A runner that leaves some schema files out, and runs the other cases. `run` has the cases last.
+ */
+export function without<A extends readonly unknown[], C extends { readonly suite?: string | undefined }>(
+  suites: readonly string[],
+  run: (...args: [...A, readonly C[]]) => Outcome[],
+): (...args: [...A, readonly C[]]) => Outcome[] {
+  const left = (c: C) => c.suite !== undefined && suites.includes(c.suite)
+  return (...args) => {
+    const cases = args[args.length - 1] as readonly C[]
+    const mine = cases.filter((c) => !left(c))
+    const outcomes = mine.length === 0 ? [] : run(...([...args.slice(0, -1), mine] as unknown as [...A, readonly C[]]))
+    let next = 0
+    return cases.map((c) => (left(c) ? { kind: "skip", reason: `${c.suite} is left out` } : outcomes[next++]!))
+  }
+}
+
+/**
+ * The schema files that Roc's runners are built without (fuzz/roc/gen_schemas.ts, gen_json_schemas.ts): Roc's
+ * compiler takes more than 20 minutes for the chains of 300 types in compiled (spec §14 "The compiled schema"), and
+ * rejects its module with JSON.
+ */
+export const ROC_WITHOUT = ["compiled"]
 
 /** The schema files of `dir` the fuzzer uses (see `unfuzzed`). */
 export const fuzzedSchemaFiles = (dir: string): string[] =>
@@ -241,7 +265,10 @@ export const lean = (types: string) => external("lean", join(root, "spec/lean/.l
 export const rust = () => external("rust", join(root, "fuzz/schema-rust/target/release/schema_runner"), [], true)
 /** haus-fmt-schema's runtime checker (`Schema::decode`), not generated code. */
 export const rustCheck = () => external("rust-check", join(root, "fuzz/schema-rust/target/release/check_runner"), [], true)
-export const roc = () => external("roc", join(root, "fuzz/.build/roc-schema-runner"), [], true)
+export const roc = (): SchemaRunner => {
+  const all = external("roc", join(root, "fuzz/.build/roc-schema-runner"), [], true)
+  return { name: all.name, run: without<[string], SchemaCase>(ROC_WITHOUT, all.run) }
+}
 export const python = () => external("python", join(root, "python/.venv/bin/python"), [join(root, "python/fuzz/schema_runner.py")], true)
 /** Package schema of the Go binding (`schema.Parse`, `Type.Decode`, `Type.Encode`). */
 export const go = () => external("go", join(root, "fuzz/.build/go-runner"), ["--schema"], true)

@@ -188,8 +188,10 @@ export async function run(argv: readonly string[]): Promise<number> {
  * Whether a runner's outcome agrees with lean's: the same kind, for ok the
  * same canonical form, and for errors at the same place the same code (spec
  * §17), where both report one. (Which error comes first is not fixed, §15.)
+ * A runner that leaves the schema file out agrees.
  */
 function agrees(ref: Outcome, o: Outcome): boolean {
+  if (o.kind === "skip") return true
   if (ref.kind === "crash" || o.kind !== ref.kind) return false
   if (o.kind === "err" && ref.kind === "err") {
     return o.code === undefined || ref.code === undefined || o.place !== ref.place || o.code === ref.code

@@ -302,7 +302,9 @@ function compare(o: Runner, mine: readonly string[] | undefined, theirs: readonl
     const diff = theirs.findIndex((l, i) => !l.endsWith(" skip") && l !== mine[i])
     return diff < 0 ? undefined : `case ${diff - 1}: ${o.name} "${theirs[diff]!.slice(6)}", ${primary.name} "${mine[diff]?.slice(6)}"`
   }
-  if (mine?.[0]!.slice(5) === " load err schema-syntax" && theirs?.[0]!.slice(5) === " load err type-too-deep") return undefined // a type error (core §14) is outside the format: some runners say `schema-syntax`
+  // A type error (core §14) is outside the format: some runners say `schema-syntax`.
+  const verdicts = [mine?.[0]?.slice(6), theirs?.[0]?.slice(6)]
+  if (verdicts.includes("load err schema-syntax") && verdicts.includes("load err type-too-deep")) return undefined
   if (mine === undefined || theirs === undefined) return mine === theirs ? undefined : `${mine === undefined ? primary.name : o.name} crashed`
   if (mine[0] !== theirs[0]) return `load: ${o.name} ${theirs[0]!.slice(6)}, ${primary.name} ${mine[0]!.slice(6)}`
   const diff = Array.from({ length: Math.max(mine.length, theirs.length) }, (_, i) => i).find((i) => mine[i] !== theirs[i])
