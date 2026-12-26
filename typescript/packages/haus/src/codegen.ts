@@ -50,7 +50,7 @@
  */
 import { BARE_KEY } from "./chars.js"
 import {
-  argumentForm, checkChain, compiledReader, compiledWriter, fail, HOLE, isEnumerable, MAX_COMPILED, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
+  argumentForm, checkChain, compiledReader, compiledWriter, fail, isEnumerable, MAX_COMPILED, NotCompilable, Out, ReadCompiler, unknownOf, WriteCompiler,
   type Read, type RecordShape, type RecursiveShape, type Write,
 } from "./codec.js"
 import { keyText, quote } from "./format.js"
@@ -59,6 +59,9 @@ import { readValue, readVariantAfter } from "./parser.js"
 import { ARGS, ARRAY, CLOSE_ARGS, CLOSE_ARRAY, NO_PAYLOAD, PAYLOAD_RECORD, RECORD, VARIANT } from "./reader.js"
 import { At, checkedValue, Maybe, recursionOf, shapeOf, type AnySchema, type CaseShape, type Shape } from "./schema.js"
 import { Secret } from "./secret.js"
+
+/** A field of a record that hasn't been read, in the generated readers. */
+const HOLE: unknown = Symbol("hole")
 
 /** The helpers generated code calls, as `rt`. Built on first use: schema.ts may still be loading when this module is. */
 const runtime = () => ({
@@ -134,6 +137,17 @@ const published: Record<Kind, WeakMap<AnySchema, unknown>> = { read: new WeakMap
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/
 const STEP = "if (++cx.steps > cx.maxSteps) fail()"
+
+/** The most optional fields of a record that code is generated for. */
+const MAX_OPTIONAL = 256
+
+/**
+ * Generated code looks at every field of the type for each record, so a record of many optional fields would cost more
+ * than what it holds (spec §15): the closures, which look only at the fields that are there, read and write its type.
+ */
+const notWide = (shape: RecordShape): void => {
+  if (shape.entries.length > MAX_OPTIONAL && shape.entries.filter(([, schema]) => schema.optional === true).length > MAX_OPTIONAL) throw new NotCompilable("a record of many optional fields")
+}
 
 /** Shapes read and written by codec.ts's closures (no structure to generate; a transform calls the application's functions). */
 const LEAVES: ReadonlySet<Shape["kind"]> = new Set(["string", "int", "smallInt", "bigInt", "float", "decimal", "bool", "bytes", "tagged", "enum", "anyTag", "any", "transform"])
@@ -370,6 +384,7 @@ ${oneArgument("value", inner)}
    * order: one literal when every field is there, else field by field.
    */
   private fieldsBody(shape: RecordShape): string {
+    notWide(shape)
     const entries = shape.entries
     const keys = entries.map(([k]) => k)
     const optional = entries.map(([, schema]) => schema.optional === true)
@@ -669,6 +684,7 @@ ${indent}w.s += part.s.startsWith("{") ? w.tag + part.s : "(" + part.s + ")"`
    * one constant text in each layout, leaves (and Maybes of them) with them.
    */
   private fieldWriterBody(shape: RecordShape): string {
+    notWide(shape)
     const lines = [
       "  if (typeof a !== \"object\" || a === null) fail()",
       "  if (depth >= cx.maxDepth) fail()",

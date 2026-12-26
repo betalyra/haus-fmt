@@ -68,7 +68,8 @@ const numberTooLong = (limits: Pick<Limits, "maxNumberLength">): Problem => ({ c
 export const numberLimitIssue = (text: string, limits: Pick<Limits, "maxNumberLength" | "maxExponent">): Problem | undefined => {
   // The length first, as a parser meets it (spec §7): a literal too long with an exponent too large is too long.
   if (text.length > limits.maxNumberLength) return numberTooLong(limits)
-  const exponent = /e-?(\d+)$/.exec(text)?.[1]
+  // Hot: most numbers have no exponent.
+  const exponent = text.includes("e") ? /e-?(\d+)$/.exec(text)?.[1] : undefined
   if (exponent !== undefined && (exponent.length > 15 || Number(exponent) > limits.maxExponent)) return { code: "exponent-too-large", reason: `exponent larger than ${limits.maxExponent}` }
   return undefined
 }

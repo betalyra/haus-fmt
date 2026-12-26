@@ -14,9 +14,10 @@ import { describe, expect, it, vi } from "@effect/vitest"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { compileSchemaFile, parse, quote, str, stringify as stringifyValue, type Value } from "../src/index.js"
-import { decodeCompiled, encodeCompiled } from "../src/codec.js"
+import { compiledReader, decodeCompiled, encodeCompiled } from "../src/codec.js"
 import { generate, generatedOrigin, readerFor, withCodec, writerFor, type CodecChoice } from "../src/codegen.js"
 import * as h from "../src/schema.js"
+import { cpuSeconds } from "./cpu.js"
 import { HOSTILE } from "./hostile-names.js"
 import { schemaCases } from "./schema-conformance.test.js"
 
@@ -324,6 +325,50 @@ describe("schemas in code", () => {
     decodeSame(h.Decimal, "1e100", { maxExponent: 10 })
     encodeSame(h.Int, 10n ** 30n, { maxNumberLength: 20 })
     encodeSame(h.Decimal, "1e100", { maxExponent: 10 })
+    for (const S of [h.Float64, h.Float32]) for (const x of [1e30, -1e30, 1e-30, 1.5, 1234567, NaN, Infinity, -Infinity]) {
+      for (const limits of [{ maxExponent: 29 }, { maxExponent: 30 }, { maxNumberLength: 2 }, { maxNumberLength: 7 }]) encodeSame(S, x, limits)
+    }
+  })
+
+  it("records whose fields come in another order each time, twice, or not at all", () => {
+    const R = h.Record({ a: h.Int8, b: h.Optional(h.Int8), "c-d": h.Optional(h.Int8), e: h.Optional(h.Int8), __proto__x: h.Optional(h.Int8) })
+    const V = h.Variant({ T: R })
+    const orders = ["a: 1, b: 2, e: 3", "a: 1, e: 3", "e: 3, a: 1", "b: 2, a: 1, \"c-d\": 4", "a: 1, x: 0, e: 3", "a: 1", "e: 3, a: 1, e: 3", "a: 1, a: 1", "b: 2, e: 3"]
+    for (const x of orders) for (const y of orders) {
+      decodeSame(h.Array(R), `[{ ${x} }, { ${y} }, { ${x} }]`)
+      decodeSame(h.Array(V), `[T { ${x} }, T { ${y} }]`)
+    }
+  })
+
+  it("a record costs what it holds, not what its type has fields (spec §15)", () => {
+    const text = `[${"{f1:1,f0:2},".repeat(20_000)}]`
+    const cost = (fields: number): number => {
+      const T = h.Array(h.Record(Object.fromEntries(Array.from({ length: fields }, (_, i) => [`f${i}`, h.Optional(h.Int8)]))))
+      const read = compiledReader(T)!
+      return Math.min(...[1, 2, 3].map(() => cpuSeconds(() => expect(decodeCompiled(read, text, {})).toBeDefined())))
+    }
+    expect(cost(3000)).toBeLessThan(5 * cost(3) + 0.05)
+  })
+
+  it("every number type is written within the encoder's limits (spec §11)", () => {
+    const long = { maxNumberLength: 2 }
+    const cases: readonly (readonly [h.AnySchema, unknown, h.Limits, string])[] = [
+      ...[h.Int8, h.Int16, h.Int32, h.UInt8, h.UInt16, h.UInt32].map((S) => [S, 123, long, "number-too-long"] as const),
+      ...[h.Int, h.Int64, h.UInt64].map((S) => [S, 123n, long, "number-too-long"] as const),
+      ...[h.Float64, h.Float32].flatMap((S) => [[S, 1.5, long, "number-too-long"], [S, 1e30, { maxExponent: 29 }, "exponent-too-large"]] as const),
+      [h.Float64, 1e200, { maxExponent: 100 }, "exponent-too-large"],
+      [h.Decimal, "1.5", long, "number-too-long"],
+      [h.Decimal, "1e200", { maxExponent: 100 }, "exponent-too-large"],
+    ]
+    for (const [S, value, limits, code] of cases) {
+      const T = h.Record({ x: h.Array(S) })
+      for (const write of [() => h.encode(T, { x: [value] }, limits), () => h.stringify(T, { x: [value] }, limits), () => h.stringify(h.optimize(T), { x: [value] }, { style: "minimised", ...limits })]) {
+        expect(write, S.expected).toThrow(expect.objectContaining({ code, path: ["x", 0] }))
+      }
+      expect(() => h.stringify(T, { x: [value] })).not.toThrow()
+    }
+    // `NaN` and the infinities are tags, not numbers.
+    for (const S of [h.Float64, h.Float32]) expect([NaN, Infinity, -Infinity].map((x) => h.stringify(S, x, { maxNumberLength: 1 }))).toEqual(["NaN", "Infinity", "NegInfinity"])
   })
 
   it("encodes cyclic values and arrays with holes as the generic path does", () => {
@@ -475,6 +520,16 @@ it("decoded Any values are the generic parser's", () => {
 })
 
 describe("h.optimize", () => {
+  it("generates no code for a record of very many optional fields: it costs what it holds (spec §15)", () => {
+    const wide = (n: number) => compileSchemaFile(`type T = Array < A { ${Array.from({ length: n }, (_, i) => `f${i}?: Int32`).join(", ")} } >\n`).schemas["T"]!
+    for (const [n, origin] of [[256, "new Function"], [257, undefined]] as const) {
+      const T = h.optimize(wide(n))
+      const text = "[A{f200:1,f3:2},A{}]"
+      expect(h.stringify(T, h.parse(T, text), { style: "minimised" })).toBe("[A{f3:2,f200:1},A{}]")
+      expect(generatedOrigin(T)).toBe(origin)
+    }
+  })
+
   const text = '{ id: 1, tags: ["a", "b"], owner: { login: "ada" }, state: Open }'
   const make = () => {
     const { schemas } = compileSchemaFile("type Issue = { id: Int, tags: Array String, owner: User, state: < Open | Closed > }\ntype User = { login: String }\ntype Other = { n: Int }")

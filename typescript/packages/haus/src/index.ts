@@ -28,7 +28,7 @@ export { format, quote, stringify, wholeOptionIssue, type FormatOptions, type Fo
 export { canonical, compare, compareCodePoints, equals, hash, hashAll } from "./canonical.js"
 export { checkUnchanged } from "./written.js"
 export { floatText, floatValue, specialFloat, toFloat, toFloat32, toFloat64, type FloatType } from "./float.js"
-export { isNormalizedNumber, normalizeNumber } from "./number.js"
+export { isNormalizedNumber, normalizeNumber, numberLimitIssue } from "./number.js"
 export { quoteKey, quoteNames, unpairedSurrogate } from "./chars.js"
 export { HausInferenceError, infer, inferenceProblems, inferSchema, MAX_INFERENCE_PROBLEMS, printShape, recursiveNames, RecordShape, resolve, Shape, VariantShape, type Inference, type InferenceProblem, type InferOptions, type PrintOptions } from "./infer.js"
 export { attempt, pipe, Result, type Failure, type Success } from "./result.js"

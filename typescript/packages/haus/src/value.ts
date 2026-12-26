@@ -195,16 +195,41 @@ class BytesNode extends Scalar implements HBytes {
   }
 }
 
+/** The size and the depth of a container (spec §7). */
+export interface Measure {
+  readonly size: number
+  readonly depth: number
+}
+
+/** The measure of a container with these parts. */
+const measureOf = (parts: Iterable<Value>): Measure => {
+  let size = 1
+  let depth = 1
+  for (const part of parts) {
+    size += part.size
+    if (part.depth >= depth) depth = part.depth + 1
+  }
+  return { size, depth }
+}
+
+/** The measure of a variant: no payload is no level, and `Tag { … }` is one, the record's: the shorter spelling (spec §7). */
+const variantMeasure = (args: readonly Value[]): Measure => {
+  const [first] = args
+  if (first === undefined) return NO_PAYLOAD
+  return args.length === 1 && first.kind === "record" ? { size: first.size + 1, depth: first.depth } : measureOf(args)
+}
+const NO_PAYLOAD: Measure = { size: 1, depth: 0 }
+
 /** An array, a record or a variant: its size is one plus those of its parts, its depth one more than the deepest part's (spec §7). */
 abstract class Container extends Node {
-  size = 1
-  depth = 1
+  readonly size: number
+  readonly depth: number
   /** `atMost`, once it is worked out: 0 before. Private, as a frozen value can still keep it, and equal values stay equal in every field. */
   #bound = 0
-  /** Counts a part, when it is built. */
-  protected hold(part: Value): void {
-    this.size += part.size
-    if (part.depth >= this.depth) this.depth = part.depth + 1
+  constructor({ size, depth }: Measure) {
+    super()
+    this.size = size
+    this.depth = depth
   }
   /** The value's parts. */
   protected abstract parts(): Iterable<Value>
@@ -235,11 +260,10 @@ const listLength = (parts: Iterable<Value>, count: number): number => {
 class ArrayNode extends Container implements HArray {
   declare readonly kind: "array"
   declare readonly items: readonly Value[]
-  constructor(items: readonly Value[]) {
-    super()
+  constructor(items: readonly Value[], measure = measureOf(items)) {
+    super(measure)
     this.kind = "array"
     this.items = items
-    for (let i = 0; i < items.length; i++) this.hold(items[i]!)
   }
   protected parts(): Iterable<Value> {
     return this.items
@@ -256,11 +280,10 @@ class RecordNode extends Container implements HRecord {
   declare readonly kind: "record"
   declare readonly fields: ReadonlyMap<string, Value>
   declare readonly keySpans?: ReadonlyMap<string, readonly [start: number, end: number]>
-  constructor(fields: ReadonlyMap<string, Value>) {
-    super()
+  constructor(fields: ReadonlyMap<string, Value>, measure = measureOf(fields.values())) {
+    super(measure)
     this.kind = "record"
     this.fields = fields
-    for (const value of fields.values()) this.hold(value)
   }
   protected parts(): Iterable<Value> {
     return this.fields.values()
@@ -281,15 +304,11 @@ class VariantNode extends Container implements HVariant {
   declare readonly kind: "variant"
   declare readonly tag: string
   declare readonly args: readonly Value[]
-  constructor(tag: string, args: readonly Value[]) {
-    super()
+  constructor(tag: string, args: readonly Value[], measure = variantMeasure(args)) {
+    super(measure)
     this.kind = "variant"
     this.tag = tag
     this.args = args
-    for (let i = 0; i < args.length; i++) this.hold(args[i]!)
-    // No payload is no level, and `Tag { … }` is one, the record's: the shorter spelling (spec §7).
-    if (args.length === 0) this.depth = 0
-    else if (args.length === 1 && args[0]!.kind === "record") this.depth = args[0]!.depth
   }
   protected parts(): Iterable<Value> {
     return this.args
@@ -473,15 +492,17 @@ export const Value = Object.freeze({
 // ── for the readers: values already checked ──────────────────
 // Not exported from the package. The parser, the JSON readers and the
 // encoders build values from what they have read and checked, so they skip
-// the constructors' checks and copies; sizes and depths are recorded all the same.
+// the constructors' checks and copies; sizes and depths are recorded all the
+// same: those given (`measure`, by the parser, which counts as it reads), or
+// those worked out from the parts.
 
 export const uncheckedNum = (normalized: string): HNumber => new NumberNode(normalized)
 export const uncheckedStr = (s: string): HString => new StringNode(s)
 export const uncheckedBytes = (data: Uint8Array): HBytes => new BytesNode(data)
-export const uncheckedArr = (items: readonly Value[]): HArray => new ArrayNode(items)
-export const uncheckedVariant = (tag: string, args: readonly Value[] = NO_ARGS): HVariant => new VariantNode(tag, args)
-export const uncheckedRec = (fields: ReadonlyMap<string, Value>, keySpans?: ReadonlyMap<string, readonly [number, number]>): HRecord => {
-  const r = new RecordNode(fields)
+export const uncheckedArr = (items: readonly Value[], measure?: Measure): HArray => new ArrayNode(items, measure)
+export const uncheckedVariant = (tag: string, args: readonly Value[] = NO_ARGS, measure?: Measure): HVariant => new VariantNode(tag, args, measure)
+export const uncheckedRec = (fields: ReadonlyMap<string, Value>, keySpans?: ReadonlyMap<string, readonly [number, number]>, measure?: Measure): HRecord => {
+  const r = new RecordNode(fields, measure)
   if (keySpans !== undefined) (r as { keySpans?: typeof keySpans }).keySpans = keySpans
   return r
 }

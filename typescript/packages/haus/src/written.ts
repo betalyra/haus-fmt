@@ -53,21 +53,20 @@ export const checkUnchanged = (root: Value, at: Path = [], which?: string): void
     const v = stack.pop()!
     const level = levels.pop()!
     if (level >= depth) changed(at, which)
-    let parts: Iterable<Value>
     let inner = level + 1
-    if (v.kind === "record") parts = v.fields.values()
-    else if (v.kind === "array") parts = v.items
-    else if (v.kind === "variant") {
-      parts = v.args
-      // `Tag { … }`: the record is the level (spec §7).
-      if (v.args.length === 1 && v.args[0]!.kind === "record") inner = level
-    } else continue
-    for (const p of parts) {
+    const visit = (p: Value): void => {
       if (++count > size) changed(at, which)
       if (isContainer(p)) {
         stack.push(p)
         levels.push(inner)
       }
+    }
+    if (v.kind === "record") for (const p of v.fields.values()) visit(p)
+    else if (v.kind === "array") for (const p of v.items) visit(p)
+    else if (v.kind === "variant") {
+      // `Tag { … }`: the record is the level (spec §7).
+      if (v.args.length === 1 && v.args[0]!.kind === "record") inner = level
+      for (const p of v.args) visit(p)
     }
   }
   if (count !== size) changed(at, which)

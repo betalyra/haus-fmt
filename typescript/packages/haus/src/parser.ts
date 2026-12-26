@@ -9,7 +9,7 @@
 import { codePoints, unpairedSurrogate } from "./chars.js"
 import { checkWellFormed, HausSyntaxError, limitsError, locate, START, type Origin } from "./errors.js"
 import { ARGS, ARRAY, BYTES, CLOSE_ARGS, CLOSE_ARRAY, DEFAULT_LIMITS, NUMBER, PAYLOAD_RECORD, Reader, RECORD, STRING, type Limits } from "./reader.js"
-import { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HRecord, type Value } from "./value.js"
+import { uncheckedArr, uncheckedBytes, uncheckedNum, uncheckedRec, uncheckedStr, uncheckedVariant, type HRecord, type Measure, type Value } from "./value.js"
 
 export { DEFAULT_LIMITS, longerThan, MAX_DEPTH, maxHexDigits, Reader, type Limits } from "./reader.js"
 
@@ -104,7 +104,9 @@ export const readValue = (r: Reader): Value => {
 }
 
 const readAt = (r: Reader): Value => {
-  switch (r.next()) {
+  const kind = r.next()
+  r.height = 0
+  switch (kind) {
     case RECORD: return readRecord(r)
     case ARRAY: return readArray(r)
     case STRING: return uncheckedStr(r.string())
@@ -114,8 +116,20 @@ const readAt = (r: Reader): Value => {
   }
 }
 
-/** At `{`: the record, its fields in source order. */
+/**
+ * The measure (value.ts) of the container just read: the reader has counted
+ * its values since `before`, and `parts` is the height of its highest part.
+ * The container's own height is the one of the value read last now.
+ */
+const measured = (r: Reader, before: number, parts: number): Measure => {
+  r.height = parts + 1
+  return { size: r.valueCount - before, depth: parts + 1 }
+}
+
+/** At `{` (counted): the record, its fields in source order. */
 const readRecord = (r: Reader): HRecord => {
+  const before = r.valueCount - 1
+  let height = 0
   r.openRecord()
   const fields = new Map<string, Value>()
   const keySpans = r.locations ? new Map<string, readonly [number, number]>() : undefined
@@ -123,31 +137,41 @@ const readRecord = (r: Reader): HRecord => {
   for (let key = r.key(fields); key !== undefined; key = r.key(fields)) {
     keySpans?.set(key, [r.keyStart, r.keyEnd])
     fields.set(key, readValue(r))
+    if (r.height > height) height = r.height
     r.endField()
   }
-  return uncheckedRec(fields, keySpans)
+  return uncheckedRec(fields, keySpans, measured(r, before, height))
 }
 
+/** At `[` (counted): the array. */
 const readArray = (r: Reader): Value => {
+  const before = r.valueCount - 1
+  let height = 0
   r.openList()
   const items: Value[] = []
   while (r.more(CLOSE_ARRAY)) {
     items.push(readValue(r))
+    if (r.height > height) height = r.height
     r.endItem(CLOSE_ARRAY)
   }
-  return uncheckedArr(items)
+  return uncheckedArr(items, measured(r, before, height))
 }
 
-/** After a variant's tag (`r.tag()`): its payload, and the variant. */
+/** After the tag (`r.tag()`) of a variant (counted): its payload, and the variant. */
 export const readVariantAfter = (r: Reader, tag: string): Value => {
   switch (r.payload(tag)) {
     case ARGS: {
+      const before = r.valueCount - 1
+      let height = 0
       const args: Value[] = []
       do {
         args.push(readValue(r))
+        if (r.height > height) height = r.height
         r.endItem(CLOSE_ARGS)
       } while (r.more(CLOSE_ARGS))
-      return uncheckedVariant(tag, args)
+      // `Tag({ … })` is `Tag { … }` written longer: its height is the record's (spec §7).
+      if (args.length === 1 && args[0]!.kind === "record") height--
+      return uncheckedVariant(tag, args, measured(r, before, height))
     }
     case PAYLOAD_RECORD:
       return uncheckedVariant(tag, [readValue(r)])
