@@ -246,12 +246,15 @@ final class VariantShape: Sendable {
     /// A closed variant whose tags have no payload: its schema-based JSON is
     /// the tag as a string (spec §16.3).
     let isEnum: Bool
+    /// Whether a tag starts with two capitals (`URL`), see ``caseName(_:)``.
+    let hasCapitals: Bool
 
     /// `names` are the schema's; nil for `Result`, whose tags have no number.
     init(open: Bool, cases: [CaseType], names: SchemaNames?) {
         self.open = open
         self.cases = cases
         isEnum = !open && cases.allSatisfy { if case .none = $0.payload { true } else { false } }
+        hasCapitals = cases.contains { $0.tag.utf8.prefix(2).allSatisfy(isUpper) && $0.tag.utf8.count > 1 }
         lookup = NameLookup(names, cases.lazy.map(\.name))
     }
 

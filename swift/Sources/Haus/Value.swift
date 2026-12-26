@@ -388,6 +388,16 @@ public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
         self = builder.record
     }
 
+    /// A record of fields and the index of their keys.
+    init(_ fields: [Field], _ index: KeyIndex) {
+        var parts = Extent.opening
+        for i in fields.indices {
+            parts.add(key: fields[i].key)
+            parts.add(fields[i].value)
+        }
+        self.init(unique: fields, index: index, parts: parts)
+    }
+
     /// The empty record.
     public init() { self.init(unique: [], index: KeyIndex(), parts: .opening) }
 
@@ -404,6 +414,13 @@ public struct HausRecord: Sendable, Hashable, RandomAccessCollection {
     /// The value of the field `key`, or nil if there is none.
     public subscript(key: String) -> HausValue? {
         index.find(key, in: fields).map { fields[$0].value }
+    }
+
+    /// Where the field `key` is, or nil. It is looked for at `likely` first,
+    /// the place after the field found before it.
+    func place(_ key: String, likely: Int) -> Int? {
+        if likely < fields.count, sameCodePoints(fields[likely].key, key) { return likely }
+        return index.find(key, in: fields)
     }
 
     /// The keys, in order.

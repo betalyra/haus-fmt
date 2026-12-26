@@ -378,13 +378,15 @@ final class CodingState {
         return name
     }
 
-    /// The tag of `shape` whose case is called `name`, or nil.
-    func tag(_ name: String, in shape: VariantShape) -> String? {
+    /// The case of `shape` that is called `name` in Swift, or by its tag.
+    func caseOf(_ name: String, in shape: VariantShape) -> CaseType? {
+        // Only a tag that starts with two capitals has more than its first letter in lowercase.
+        guard shape.hasCapitals else { return shape.caseOf(tagName(name)) }
         let id = ObjectIdentifier(shape)
         if tags[id] == nil {
             tags[id] = Dictionary(shape.cases.map { (self.name($0.tag), $0.tag) }, uniquingKeysWith: { a, _ in a })
         }
-        return tags[id]?[name] ?? shape.caseOf(name)?.tag
+        return shape.caseOf(tags[id]?[name] ?? name)
     }
 }
 

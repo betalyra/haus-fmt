@@ -7,7 +7,7 @@
 import Foundation
 
 /// Decodes a `T` with `decoder`. The recursion is this function (or its
-/// copy in the keyed container's `decode(_:forKey:)`) and the conformance's
+/// copy, ``Slot/decode(_:key:_:)``) and the conformance's
 /// `init(from:)`, so it only dispatches: a debug build gives a function a
 /// stack slot for every temporary, and values as deep as the depth limit
 /// decode on the 512 KiB stack of a thread of Swift's concurrency pool.
@@ -21,28 +21,26 @@ func decodeValue<T: Decodable>(_ type: T.Type, _ decoder: SchemaDecoder) throws 
 }
 
 /// A `T` at a `Maybe` or a `Secret`, a ``DecodedValue``, a ``HausValue``, a
-/// ``HausNumber``, a `std/time` wrapper (`HausDate`, …), or a
-/// `std/uuid#Uuid` (`UUID`); nil for the others.
+/// ``HausNumber``, or a `std/uuid#Uuid` (`UUID`); nil for the others, whose
+/// conformance decodes them (that of the `std/time` wrappers too).
 @inline(never)
 func decodeSpecial<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder) throws -> T? {
     if T.self == DecodedValue.self { return d.decodedValue as? T }
     switch d.node?.resolved.kind {
     case .maybe(let element)?: return try decodeMaybe(type, d, element)
     case .secret(let item)?: return try decodeSecret(type, d, item)
-    default:
+    case let kind:
         if !d.state.codecs.isEmpty, let node = d.node, let x = try decodeWithCodec(type, d, node) { return x }
         if T.self == HausValue.self { return try d.plainValue() as? T }
         if T.self == HausNumber.self { return try d.number() as? T }
-        if let timeType = T.self as? any HausTimeCoding.Type { return try decodeTimeValue(timeType, d) as? T }
         if T.self == UUID.self, d.node?.isStdUuid == true || isUntypedUuid(d.node, d.value) {
             return try d.uuid() as? T
         }
+        if case .map(let element)? = kind, case .record(let fields) = d.value, let map = T.self as? any StringMap.Type {
+            return try map.decode(fields, element, d) as? T
+        }
         return nil
     }
-}
-
-private func decodeTimeValue<T: HausTimeCoding>(_ type: T.Type, _ d: SchemaDecoder) throws -> T {
-    try d.time(type)
 }
 
 private func isUntypedUuid(_ node: SchemaNode?, _ value: HausValue) -> Bool {
@@ -58,7 +56,7 @@ private func isUntypedUuid(_ node: SchemaNode?, _ value: HausValue) -> Bool {
 /// A `T` at a `Maybe`: an `Optional` is nil for `None`; `Some(x)` is `x`.
 @inline(never)
 func decodeMaybe<T: Decodable>(_ type: T.Type, _ d: SchemaDecoder, _ element: SchemaNode) throws -> T {
-    guard case .variant("Some", let args) = d.value, args.count == 1 else {
+    guard case .variant(let tag, let args) = d.value, args.count == 1, tag.name == "Some" else {
         guard let none = (T.self as? any OptionalCoding.Type)?.noValue as? T else {
             throw d.fail(.typeMismatch, "None, but the Swift type \(T.self) isn't Optional")
         }
@@ -265,7 +263,7 @@ struct Slot {
     }
 
     var isNone: Bool {
-        guard case .variant("None", let args) = value, args.isEmpty else { return false }
+        guard case .variant(let tag, let args) = value, args.isEmpty, tag.name == "None" else { return false }
         switch node?.resolved.kind {
         case nil, .maybe?, .builtin(.any)?: return true
         default: return false
@@ -277,7 +275,7 @@ struct Slot {
     func present() throws -> HausValue {
         if case .secret? = node?.resolved.kind { throw fail(.typeMismatch, secretNeeded) }
         guard case .maybe(let element)? = node?.resolved.kind else { return value }
-        guard case .variant("Some", let args) = value, args.count == 1 else {
+        guard case .variant(let tag, let args) = value, args.count == 1, tag.name == "Some" else {
             throw fail(.typeMismatch, "None, but the Swift type isn't Optional")
         }
         if case .secret = element.resolved.kind { throw fail(.typeMismatch, secretNeeded) }
@@ -295,9 +293,10 @@ struct Slot {
     }
 
     func bool() throws -> Bool {
-        switch try present() {
-        case .variant("True", let args) where args.isEmpty: return true
-        case .variant("False", let args) where args.isEmpty: return false
+        guard case .variant(let tag, let args) = try present(), args.isEmpty else { throw mismatch("Bool") }
+        switch tag.name {
+        case "True": return true
+        case "False": return false
         default: throw mismatch("Bool")
         }
     }
@@ -333,13 +332,92 @@ struct Slot {
     func decoder(key: (any CodingKey)?, _ state: CodingState) -> SchemaDecoder {
         SchemaDecoder(value, node, state, at: parent, step, key)
     }
+
+    /// The value as a `T`, whose decoder, if it needs one, has the key `key`:
+    /// a copy of ``decodeValue(_:_:)``, so that a level costs one frame.
+    @inline(never)
+    func decode<T: Decodable>(_ type: T.Type, key: @autoclosure () -> any CodingKey, _ state: CodingState) throws -> T {
+        if isScalars, let x = plain(type, state) { return x }
+        let child = decoder(key: key(), state)
+        if let special = try decodeSpecial(type, child) { return special }
+        do {
+            return try T(from: child)
+        } catch {
+            throw child.converted(error)
+        }
+    }
+
+    /// Whether the value may be ``plain(_:_:)``.
+    private var isScalars: Bool {
+        switch value {
+        case .string, .number, .array: true
+        default: false
+        }
+    }
+
+    /// The value as a `T` that needs no decoder: a string, a number, or an
+    /// array of them, that holds no secret, where the schema has no codecs.
+    /// Nil for any other, which its decoder decodes, or refuses.
+    @inline(never)
+    func plain<T>(_ type: T.Type, _ state: CodingState) -> T? {
+        guard state.codecs.isEmpty else { return nil }
+        switch value {
+        case .string(let s) where T.self == String.self:
+            return holdsSecret ? nil : s as? T
+        case .number(let n) where T.self == Double.self:
+            return holdsSecret ? nil : plainDouble(n) as? T
+        case .number(let n) where T.self == Int.self:
+            return holdsSecret ? nil : plainInt(n) as? T
+        case .array(let items) where T.self == [String].self:
+            return holdsSecret ? nil : all(items) { if case .string(let s) = $0 { s } else { nil } } as? T
+        case .array(let items) where T.self == [Double].self:
+            return holdsSecret ? nil : all(items) { if case .number(let n) = $0 { plainDouble(n) } else { nil } } as? T
+        case .array(let items) where T.self == [Int].self:
+            return holdsSecret ? nil : all(items) { if case .number(let n) = $0 { plainInt(n) } else { nil } } as? T
+        default:
+            return nil
+        }
+    }
+
+    private var holdsSecret: Bool { node?.holdsSecret == true }
+}
+
+private func plainDouble(_ n: HausNumber) -> Double? { Double(n.literal).flatMap { $0.isFinite ? $0 : nil } }
+private func plainInt(_ n: HausNumber) -> Int? { n.integer() }
+
+/// The items as `X`s, if all of them are.
+private func all<X>(_ items: HausArray, _ plain: (HausValue) -> X?) -> [X]? {
+    var out: [X] = []
+    out.reserveCapacity(items.count)
+    for item in items.elements {
+        guard let x = plain(item) else { return nil }
+        out.append(x)
+    }
+    return out
+}
+
+/// `[String: Value]`, which a map decodes as without a container: the values
+/// its conformance would ask one for, with the same keys.
+protocol StringMap {
+    static func decode(_ fields: HausRecord, _ element: SchemaNode, _ d: SchemaDecoder) throws -> Self
+}
+
+extension Dictionary: StringMap where Key == String, Value: Decodable {
+    static func decode(_ fields: HausRecord, _ element: SchemaNode, _ d: SchemaDecoder) throws -> Self {
+        var out = Self(minimumCapacity: fields.count)
+        for (key, value) in fields.fields {
+            let slot = Slot(value: value, node: element, parent: d, step: .key(key))
+            out[key] = try slot.decode(Value.self, key: key.codingKey, d.state)
+        }
+        return out
+    }
 }
 
 // ── keyed containers ────────────────────────────────────────────
 
 /// The entries a keyed container reads: a record's fields, or a variant's
 /// arguments, with their types.
-struct Entries {
+final class Entries {
     enum Source {
         case record(HausRecord)
         case args([HausValue])
@@ -356,51 +434,64 @@ struct Entries {
     let types: Types
     /// What the key `_0` stands for if no entry has it: a record case's
     /// record (`case circle(Disc)`), or an unknown value (`case unknown(HausValue)`).
-    var whole: (value: HausValue, node: SchemaNode?)?
+    let whole: (value: HausValue, node: SchemaNode?)?
+    /// Where the fields after the ones found last are, in the record and in
+    /// its type: a Swift type mostly asks for them in order.
+    private var nextField = 0
+    private var nextType = 0
 
-    static let none = Entries(source: .args([]), types: .untyped)
-
-    /// The entries of a value without a type.
-    static func of(_ v: HausValue) -> Entries {
-        switch v {
-        case .record(let r): Entries(source: .record(r), types: .untyped)
-        case .variant(_, let args):
-            if args.count == 1, case .record(let r) = args[0] {
-                Entries(source: .record(r), types: .untyped, whole: (args[0], nil))
-            } else {
-                Entries(source: .args(args.elements), types: .untyped)
-            }
-        default: none
-        }
+    init(source: Source, types: Types, whole: (value: HausValue, node: SchemaNode?)? = nil) {
+        self.source = source
+        self.types = types
+        self.whole = whole
     }
 
-    /// The entry called `name`: its value, type and step.
-    func entry(_ name: String) -> (value: HausValue, node: SchemaNode?, step: PathStep?)? {
+    static var none: Entries { Entries(source: .args([]), types: .untyped) }
+
+    /// The entries of the arguments of a variant without a type.
+    static func of(_ args: HausArguments) -> Entries {
+        if args.count == 1, case .record(let r) = args[0] {
+            return Entries(source: .record(r), types: .untyped, whole: (args[0], nil))
+        }
+        return Entries(source: .args(args.elements), types: .untyped)
+    }
+
+    /// The entry called `name`, for the keyed container of `decoder`.
+    func slot(_ name: String, _ decoder: SchemaDecoder) -> Slot? {
         switch source {
         case .record(let r):
-            if let v = r[name] { return (v, type(name), .key(name)) }
+            if let i = r.place(name, likely: nextField) {
+                nextField = i + 1
+                return Slot(value: r.fields[i].value, node: type(name), parent: decoder, step: .key(name))
+            }
+            // The type most likely has the field, and the next one after it.
+            nextType += 1
         case .args(let args):
             if let i = argumentIndex(name, args.count) {
-                if case .each(let items) = types, i < items.count { return (args[i], items[i], .index(i)) }
-                return (args[i], nil, .index(i))
+                let node: SchemaNode? = if case .each(let items) = types, i < items.count { items[i] } else { nil }
+                return Slot(value: args[i], node: node, parent: decoder, step: .index(i))
             }
         }
         guard name == "_0", let whole else { return nil }
-        return (whole.value, whole.node, nil)
+        return Slot(value: whole.value, node: whole.node, parent: decoder, step: nil)
     }
 
-    func type(_ key: String) -> SchemaNode? {
+    private func type(_ key: String) -> SchemaNode? {
         switch types {
-        case .shape(let shape): shape.field(key)?.type
-        case .element(let element): element
-        case .each, .untyped: nil
+        case .shape(let shape):
+            guard let i = shape.place(key, likely: min(nextType, shape.fields.count)) else { return nil }
+            nextType = i + 1
+            return shape.fields[i].type
+        case .element(let element): return element
+        case .each, .untyped: return nil
         }
     }
 
-    var keys: [String] {
+    /// The names of the entries that are keys of the type `Key`.
+    func keys<Key: CodingKey>(_: Key.Type) -> [Key] {
         switch source {
-        case .record(let r): r.keys
-        case .args(let args): args.indices.map { "_\($0)" }
+        case .record(let r): r.fields.compactMap { Key(stringValue: $0.key) }
+        case .args(let args): args.indices.compactMap { Key(stringValue: "_\($0)") }
         }
     }
 }
@@ -410,12 +501,16 @@ struct SchemaKeyedDecoding<Key: CodingKey>: KeyedDecodingContainerProtocol {
     /// What `decode(_:forKey:)` reads: a record's fields, or a variant's
     /// payload (a struct decodes the record of a record case).
     let entries: Entries
-    /// At a variant: the key of its case, and what the case's nested container reads.
-    let variant: (key: Key, entries: Entries)?
+    /// At a variant, its case.
+    let variant: VariantCase?
 
     init(_ decoder: SchemaDecoder) throws {
         self.decoder = decoder
-        (entries, variant) = try keyedEntries(decoder, Key.self)
+        if let fields = fieldEntries(decoder) {
+            (entries, variant) = (fields, nil)
+        } else {
+            (entries, variant) = try keyedEntries(decoder, Key.self)
+        }
     }
 
     init(_ decoder: SchemaDecoder, entries: Entries) {
@@ -427,22 +522,33 @@ struct SchemaKeyedDecoding<Key: CodingKey>: KeyedDecodingContainerProtocol {
     var codingPath: [any CodingKey] { decoder.codingPath }
 
     var allKeys: [Key] {
-        if let variant { return [variant.key] }
+        if let key = variant?.key as? Key { return [key] }
         if case .variant(let tag, _) = decoder.value, decoder.missingCase == nil { decoder.missingCase = tag.name }
-        return entries.keys.compactMap(Key.init(stringValue:))
+        return entries.keys(Key.self)
     }
 
     func contains(_ key: Key) -> Bool {
-        entries.entry(key.stringValue) != nil || variant?.key.stringValue == key.stringValue
+        entries.slot(key.stringValue, decoder) != nil || variant?.key.stringValue == key.stringValue
     }
 
     @inline(never)
     func slot(_ key: Key) throws -> Slot {
-        guard let (value, node, step) = entries.entry(key.stringValue) else {
+        guard let slot = entries.slot(key.stringValue, decoder) else {
             throw decoder.place.fail(
                 .missingField, "the Swift type needs the field \(quoteForMessage(key.stringValue))")
         }
-        return Slot(value: value, node: node, parent: decoder.place, step: step)
+        return slot
+    }
+
+    /// The entry of an optional field; nil if there is none, or it is `None`.
+    /// The key of a variant's case is no field.
+    @inline(never)
+    func optional(_ key: Key) throws -> Slot? {
+        let name = key.stringValue
+        guard let slot = entries.slot(name, decoder) else {
+            return variant?.key.stringValue == name ? try self.slot(key) : nil
+        }
+        return slot.isNone ? nil : slot
     }
 
     func decodeNil(forKey key: Key) throws -> Bool { try slot(key).isNone }
@@ -461,15 +567,28 @@ struct SchemaKeyedDecoding<Key: CodingKey>: KeyedDecodingContainerProtocol {
     func decode(_ type: UInt32.Type, forKey key: Key) throws -> UInt32 { try slot(key).integer() }
     func decode(_ type: UInt64.Type, forKey key: Key) throws -> UInt64 { try slot(key).integer() }
 
-    /// ``decodeValue(_:_:)``, inline: one frame per level.
+    func decodeIfPresent(_ type: Bool.Type, forKey key: Key) throws -> Bool? { try optional(key)?.bool() }
+    func decodeIfPresent(_ type: String.Type, forKey key: Key) throws -> String? { try optional(key)?.string() }
+    func decodeIfPresent(_ type: Double.Type, forKey key: Key) throws -> Double? { try optional(key)?.float() }
+    func decodeIfPresent(_ type: Float.Type, forKey key: Key) throws -> Float? { try optional(key)?.float() }
+    func decodeIfPresent(_ type: Int.Type, forKey key: Key) throws -> Int? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: Int8.Type, forKey key: Key) throws -> Int8? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: Int16.Type, forKey key: Key) throws -> Int16? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: Int32.Type, forKey key: Key) throws -> Int32? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: Int64.Type, forKey key: Key) throws -> Int64? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: UInt.Type, forKey key: Key) throws -> UInt? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: UInt8.Type, forKey key: Key) throws -> UInt8? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: UInt16.Type, forKey key: Key) throws -> UInt16? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: UInt32.Type, forKey key: Key) throws -> UInt32? { try optional(key)?.integer() }
+    func decodeIfPresent(_ type: UInt64.Type, forKey key: Key) throws -> UInt64? { try optional(key)?.integer() }
+
+    func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        guard let slot = try optional(key) else { return nil }
+        return try slot.decode(type, key: key, decoder.state)
+    }
+
     func decode<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T {
-        let child = try slot(key).decoder(key: key, decoder.state)
-        if let special = try decodeSpecial(type, child) { return special }
-        do {
-            return try T(from: child)
-        } catch {
-            throw child.converted(error)
-        }
+        try slot(key).decode(type, key: key, decoder.state)
     }
 
     func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type, forKey key: Key) throws
@@ -490,24 +609,41 @@ struct SchemaKeyedDecoding<Key: CodingKey>: KeyedDecodingContainerProtocol {
     func superDecoder(forKey key: Key) throws -> any Decoder { try slot(key).decoder(key: key, decoder.state) }
 }
 
-/// What a keyed container at the decoder's value reads.
+/// The case of the variant a keyed container is at: its key, and what the
+/// case's nested container reads. An object without the container's `Key` as
+/// a parameter, as the container's own properties are read faster that way.
+final class VariantCase {
+    let key: any CodingKey
+    let entries: Entries
+
+    init(_ key: any CodingKey, _ entries: Entries) {
+        self.key = key
+        self.entries = entries
+    }
+}
+
+/// What a keyed container reads at a record or a map; nil at any other value.
+private func fieldEntries(_ decoder: SchemaDecoder) -> Entries? {
+    guard case .record(let r) = decoder.value else { return nil }
+    switch decoder.node?.resolved.kind {
+    case .record(let shape)?: return Entries(source: .record(r), types: .shape(shape))
+    case .map(let element)?: return Entries(source: .record(r), types: .element(element))
+    case nil, .builtin(.any)?: return Entries(source: .record(r), types: .untyped)
+    default: return nil
+    }
+}
+
+/// What a keyed container reads at a value that has no fields itself.
 @inline(never)
-func keyedEntries<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) throws -> (
-    Entries, (key: Key, entries: Entries)?
-) {
+func keyedEntries<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) throws -> (Entries, VariantCase?) {
     let v = decoder.value
     switch (decoder.node?.resolved.kind, v) {
-    case (.record(let shape)?, .record(let r)):
-        return (Entries(source: .record(r), types: .shape(shape)), nil)
-    case (.map(let element)?, .record(let r)):
-        return (Entries(source: .record(r), types: .element(element)), nil)
     case (.variant(let shape)?, .variant(let tag, let args)):
         guard let c = shape.caseOf(tag.name) else { return unknown(decoder, Key.self) }
         let payload = payloadEntries(c, args.elements, decoder.state)
         let key = Key(stringValue: decoder.state.name(tag.name)) ?? Key(stringValue: tag.name)
-        return (payload, key.map { ($0, payload) })
-    case (nil, .record), (nil, .variant), (.builtin(.any)?, .record), (.builtin(.any)?, .variant):
-        guard case .variant = v else { return (Entries.of(v), nil) }
+        return (payload, key.map { VariantCase($0, payload) })
+    case (nil, .variant), (.builtin(.any)?, .variant):
         return unknown(decoder, Key.self)
     default:
         throw Slot(value: v, node: decoder.node, parent: decoder.place, step: nil).mismatch(
@@ -530,14 +666,14 @@ func payloadEntries(_ c: CaseType, _ args: [HausValue], _ state: CodingState) ->
 
 /// A variant the type doesn't list (or has no type for): the case named for
 /// its tag, or else `unknown`, whose `_0` is the whole value.
-func unknown<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) -> (Entries, (key: Key, entries: Entries)?) {
-    guard case .variant(let tag, _) = decoder.value else { return (.none, nil) }
-    let payload = Entries.of(decoder.value)
+func unknown<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) -> (Entries, VariantCase?) {
+    guard case .variant(let tag, let args) = decoder.value else { return (.none, nil) }
+    let payload = Entries.of(args)
     if let key = Key(stringValue: decoder.state.name(tag.name)) ?? Key(stringValue: tag.name) {
-        return (payload, (key, payload))
+        return (payload, VariantCase(key, payload))
     }
     if let key = Key(stringValue: "unknown") {
-        return (payload, (key, Entries(source: .args([]), types: .untyped, whole: (decoder.value, nil))))
+        return (payload, VariantCase(key, Entries(source: .args([]), types: .untyped, whole: (decoder.value, nil))))
     }
     return (payload, nil)
 }
@@ -545,54 +681,48 @@ func unknown<Key: CodingKey>(_ decoder: SchemaDecoder, _: Key.Type) -> (Entries,
 // ── unkeyed containers ──────────────────────────────────────────
 
 struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
-    enum Items {
-        case values([HausValue], SchemaNode?)
-        case bytes([UInt8])
-    }
-
     let decoder: SchemaDecoder
-    let items: Items
+    /// The items of an array, and their type.
+    private let values: [HausValue]
+    private let element: SchemaNode?
+    /// The bytes of a byte string; nil at an array.
+    private let bytes: [UInt8]?
+    private let end: Int
     var currentIndex = 0
 
     init(_ decoder: SchemaDecoder) throws {
         self.decoder = decoder
-        switch (decoder.node?.resolved.kind, decoder.value) {
-        case (.array(let element)?, .array(let values)): items = .values(values.elements, element)
-        case (nil, .array(let values)), (.builtin(.any)?, .array(let values)): items = .values(values.elements, nil)
-        case (_, .bytes(let bytes)): items = .bytes(bytes)
+        switch decoder.value {
+        case .array(let items):
+            switch decoder.node?.resolved.kind {
+            case .array(let element)?: self.element = element
+            case nil, .builtin(.any)?: element = nil
+            default: throw decoder.slot.mismatch("with an unkeyed container")
+            }
+            (values, bytes, end) = (items.elements, nil, items.count)
+        case .bytes(let bytes):
+            (values, element, self.bytes, end) = ([], nil, bytes, bytes.count)
         default: throw decoder.slot.mismatch("with an unkeyed container")
         }
     }
 
     var codingPath: [any CodingKey] { decoder.codingPath }
-
-    var count: Int? {
-        switch items {
-        case .values(let values, _): values.count
-        case .bytes(let bytes): bytes.count
-        }
-    }
-
-    var isAtEnd: Bool { currentIndex >= count ?? 0 }
+    var count: Int? { end }
+    var isAtEnd: Bool { currentIndex >= end }
 
     /// The next item, and moves past it.
     mutating func next() throws -> Slot {
         guard !isAtEnd else {
-            throw decoder.place.fail(.typeMismatch, "the Swift type reads more than the \(count ?? 0) items")
+            throw decoder.place.fail(.typeMismatch, "the Swift type reads more than the \(end) items")
         }
         defer { currentIndex += 1 }
-        let step = PathStep.index(currentIndex)
-        switch items {
-        case .values(let values, let element):
-            return Slot(value: values[currentIndex], node: element, parent: decoder.place, step: step)
-        case .bytes(let bytes):
-            return Slot(value: .number(HausNumber(bytes[currentIndex])), node: nil, parent: decoder.place, step: step)
-        }
+        let value = bytes.map { .number(HausNumber($0[currentIndex])) } ?? values[currentIndex]
+        return Slot(value: value, node: element, parent: decoder, step: .index(currentIndex))
     }
 
     mutating func decodeNil() throws -> Bool {
-        guard !isAtEnd, case .values(let values, let element) = items else { return false }
-        let slot = Slot(value: values[currentIndex], node: element, parent: decoder.place, step: nil)
+        guard !isAtEnd, bytes == nil else { return false }
+        let slot = Slot(value: values[currentIndex], node: element, parent: decoder, step: nil)
         if slot.isNone { currentIndex += 1 }
         return slot.isNone
     }
@@ -613,7 +743,7 @@ struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
 
     mutating func decode(_ type: UInt8.Type) throws -> UInt8 {
         // Bytes, one at a time (`[UInt8]`, `Data`), without making numbers.
-        if case .bytes(let bytes) = items, !isAtEnd {
+        if let bytes, !isAtEnd {
             defer { currentIndex += 1 }
             return bytes[currentIndex]
         }
@@ -621,8 +751,8 @@ struct SchemaUnkeyedDecoding: UnkeyedDecodingContainer {
     }
 
     mutating func decode<T: Decodable>(_ type: T.Type) throws -> T {
-        let key = IndexKey(currentIndex)
-        return try decodeValue(type, next().decoder(key: key, decoder.state))
+        let slot = try next()
+        return try slot.decode(type, key: IndexKey(currentIndex - 1), decoder.state)
     }
 
     mutating func nestedContainer<NestedKey: CodingKey>(keyedBy type: NestedKey.Type) throws
