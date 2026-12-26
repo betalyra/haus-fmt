@@ -510,10 +510,7 @@ export function automaton(pattern: Pat, slots: number, cost: LoadCost): Automato
   after[0] = afterOf(first[root]!, nodes[root]!.empty !== NEVER, link(nodes[root]!.tags, undefined))
 
   // The boundaries of the sets cut the alphabet into atoms.
-  const cuts = new Set<number>()
-  const sets = new Set(classes)
-  for (const rs of sets) for (const [lo, hi] of rs) cuts.add(lo).add(hi + 1)
-  const bounds = Int32Array.from(cuts).sort()
+  const bounds = boundaries(new Set(classes))
   const atoms = Math.max(0, bounds.length - 1)
   const reads = new Int32Array(atoms * words)
   cost.step(atoms)
@@ -532,6 +529,24 @@ export function automaton(pattern: Pat, slots: number, cost: LoadCost): Automato
     subsets: undefined,
     mark: new Int32Array(n), stamp: 0, trail: undefined,
   }
+}
+
+/** Where the ranges of the sets start and where they have ended, sorted, each once. */
+const boundaries = (sets: ReadonlySet<readonly Range[]>): Int32Array => {
+  let n = 0
+  for (const rs of sets) n += 2 * rs.length
+  const cuts = new Int32Array(n)
+  let i = 0
+  for (const rs of sets) {
+    for (const [lo, hi] of rs) {
+      cuts[i++] = lo
+      cuts[i++] = hi + 1
+    }
+  }
+  cuts.sort()
+  let kept = 0
+  for (const c of cuts) if (kept === 0 || c !== cuts[kept - 1]) cuts[kept++] = c
+  return cuts.slice(0, kept)
 }
 
 /** The start state alone. */
