@@ -1,0 +1,31 @@
+namespace haus
+
+pub struct DecodedField {
+    pub key: str
+    pub value: Decoded
+}
+
+/// A decoded haus value (spec §15).
+pub enum Decoded {
+    Int(str)
+    Float { value: f64, is32: bool }
+    Dec(str)
+    Str(str)
+    Byt(Vec<u8>)
+    Arr(Vec<Decoded>)
+    Map(Vec<DecodedField>)
+    Rec(Vec<DecodedField>)
+    Case { tag: str, args: Vec<Decoded>, record_case: bool }
+    Unknown { tag: str, args: Vec<Value> }
+    Any(Value)
+    Secret(Box<Decoded>)
+    Time { tag: str, text: str }
+    Hosted { type_id: str, inner: Box<Decoded> }
+}
+
+pub fn Decoded.reveal_secret(d: Decoded) -> Option<Decoded> {
+    match d {
+        .Secret(inner) => .Some(inner.get())
+        _ => .None
+    }
+}

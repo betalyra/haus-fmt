@@ -1,13 +1,11 @@
 ---
 title: Blood
-description: "Parse, canonicalize, hash and compare haus in Blood, with caps: [] sandboxing, refinement contracts and built-in property fuzzing."
+description: "Full haus 1.0 in Blood: parser, streaming, formatter, schemas, rule engine, JSON mappings and packages, with caps: [] sandboxing, refinement contracts and built-in property fuzzing."
 ---
 
-Parse haus into Blood `Value`s with zero ambient capabilities (`caps: []`), compile-time `requires`/`ensures` refinement contracts, canonical form and SHA-256 hashing, and self-describing JSON encoding.
+Full haus 1.0 support in Blood with zero ambient capabilities (`caps: []`), compile-time `requires`/`ensures` refinement contracts, canonical form and SHA-256 hashing, streaming, all three formatter layouts, `.schema.haus` checking and decoding, the rule language, `std/time`, `std/uuid`, JSON mappings, and schema packages (including `@haus-fmt/money`, `@haus-fmt/geo`, and `@haus-fmt/net`).
 
 The binding is built against [Blood](https://github.com/anomalyco/blood) `v0.0.23` (pre-alpha).
-
-> **Current scope:** The Blood binding implements the **haus 1.0 core**, **streaming** (`StreamReader`), and **all three formatter layouts** (`Pretty`, `Compact`, `Minimised`, plus `stringify` / `stringify_all`), along with spec §7 limits, exact error codes and positions, canonical form, SHA-256 hashing, equality and ordering, self-describing JSON, and spec §14 load-cost accounting. `.schema.haus` decoding and the rule language are not yet implemented.
 
 ## Install
 
@@ -22,7 +20,7 @@ Package {
 }
 ```
 
-## Read, canonicalize and hash
+## Read, stream, format and hash
 
 ```rust
 let point = haus.parse("Point(1E+05, 0xFF)")?
@@ -31,32 +29,26 @@ assert haus.canonical(point) == "Point(1e5,255)"
 let digest = haus.hash(point) // 64-char lowercase SHA-256 hex
 ```
 
-- `haus.parse(text)` reads a single document (`not-one-value` on empty or multiple values); `haus.parse_all(text)` reads every top-level value in a file.
-- `haus.parse_bytes(data)` and `haus.parse_all_bytes(data)` operate directly on `[u8]` with strict UTF-8 validation (`invalid-utf8`).
-- `*_with(..., lim)` variants accept custom `Limits` (`max_depth`, `max_number_length`, `max_exponent`, `max_text_length`).
-- `haus.equals(a, b)` and `haus.compare(a, b)` implement canonical haus equality and bytewise ordering.
-- `haus.to_self_describing_json(v)` and `haus.to_envelope_json(v)` encode self-describing JSON (§16.2).
+- **Core:** `haus.parse` / `haus.parse_all` (and `*_bytes`, `*_with` limit variants), `haus.canonical`, `haus.hash` / `haus.hash_all`, `haus.equals`, `haus.compare`.
+- **Streaming:** `haus.StreamReader` parses arbitrary byte chunks incrementally (`push` / `finish`), and `haus.decode_stream_chunks` decodes typed `Stream a` items in bounded memory.
+- **Formatting:** `haus.format_text` (`Pretty`, `Compact`, `Minimised`) preserves comments and source structure; `haus.stringify` / `haus.stringify_all` format values directly.
 
-## Building values in code
+## Schemas, rules, JSON and packages
 
-Validated constructors check the spec's limits and rules (`invalid-tag`, `invalid-number`, `number-too-long`, `exponent-too-large`, `duplicate-key`, `nesting-too-deep`, `text-too-long`) when a value is built:
-
-```rust
-let amount = haus.Value.number("19.90")?
-let currency = haus.Value.variant("EUR", [])?
-let money = haus.Value.variant("Money", [move amount, move currency])?
-assert haus.canonical(money) == "Money(19.90,EUR)"
-```
+- **Schemas & rules:** `haus.check_schema_bytes` compiles `.schema.haus` files (including `std/time`, `std/uuid`, spec §14 `LoadCost` accounting, and the full rule language with ambiguity/degeneracy and per-character step proofs).
+- **Decoding & checking:** `haus.decode_value_with` decodes into `Decoded` trees; `haus.encode_decoded` encodes back (enforcing `Secret` redaction unless `reveal_secrets: true`); `haus.check_data_text` reports all errors and hints at once (or stops at the first with `CheckOptions { first: true, .. }`).
+- **JSON (§16):** `haus.import_json_bytes` (§16.1), `haus.to_haus_json` / `haus.from_haus_json_bytes` / `haus.from_haus_json_lines` (§16.2 + JSON Lines), and `haus.to_schema_json` / `haus.from_schema_json_bytes` (§16.3).
+- **Packages:** `haus.compile_from_mem` and `haus.compile_text_with_packages` resolve multi-file imports, explicit packages, folders, and the built-in official packages (`@haus-fmt/money`, `@haus-fmt/geo`, `@haus-fmt/net`).
 
 ## Verification and sandboxing
 
-- **Zero capabilities (`caps: []`).** `blood/package.blood` declares `caps: []` on the library, so the compiler rejects any accidental filesystem, network, clock, env, or stdio access in the parser. Only the conformance tests declare `test_caps: [.Fs]` to read `../test-suite/`.
+- **Zero capabilities (`caps: []`).** `blood/package.blood` declares `caps: []` on the library, so the compiler rejects any accidental filesystem, network, clock, env, or stdio access in the library. Only the conformance tests declare `test_caps: [.Fs]` to read `../test-suite/`.
 - **Refinement contracts.** UTF-8 bounds (`utf8_check`, `utf8_lead_len`, `utf8_count`, `utf8_position`) and spec §14 schema load-cost accounting (`LoadCost`, `sat_add`, `sat_mul`) carry `requires`/`ensures` contracts checked at compile time.
 - **Built-in fuzzing and allocation budgets.** `verify_tests.blood` includes `std.Tape` property tests (canonical round-trips, ordering laws, arbitrary-bytes parser totality, and `LoadCost` budget monotonicity) runnable with `blood test -k 'property:' --fuzz 500`, plus `@budget(max_heap_allocs: 0)` checks on hot-path scanners.
-- **Differential fuzzing.** `blood/fuzz/` builds a runner (`sh fuzz/build.sh blood`) tested against the other bindings via `node fuzz/src/main.ts --runners blood,go,typescript`.
+- **Differential fuzzing & rules suite.** `blood/fuzz/` builds `fuzz/.build/blood-runner` (`sh fuzz/build.sh blood`) tested via `node fuzz/src/main.ts --runners blood,go,typescript` (parser, `--canonical`, and `blood-stream`) and `node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules` (all 847 rule sections).
 
 ## More
 
 - [README of the Blood package](https://github.com/betalyra/haus-fmt/tree/main/blood): modules and commands.
-- [Conformance suite](https://github.com/betalyra/haus-fmt/tree/main/test-suite): all `valid/`, `invalid/`, `positions/`, and `equality/` cases pass via `blood test`.
+- [Conformance suite](https://github.com/betalyra/haus-fmt/tree/main/test-suite): all core, stream, format, schema, check, rules, JSON, and package suites pass.
 - [A tour of haus](/docs/tour).

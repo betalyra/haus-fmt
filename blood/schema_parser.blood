@@ -1,0 +1,742 @@
+namespace haus
+
+priv const MAX_TYPE_DEPTH: u64 = 128
+
+priv fn sp_syntax(c: Cursor, msg: str) fails { Error } {
+    fail Error.at("schema-syntax", c.line, c.col, msg)
+}
+
+priv fn sp_pos(c: Cursor) -> SrcPos {
+    SrcPos { line: c.line, col: c.col }
+}
+
+priv fn sp_at(c: Cursor, data: [u8], ch: u8) -> bool {
+    !cursor_eof(c) && cursor_peek(c, data) == ch
+}
+
+priv fn sp_byte(c: Cursor, data: [u8], k: u64) -> i32 {
+    cursor_byte_at(c, data, c.pos + k)
+}
+
+priv fn sp_is_upper(b: u8) -> bool {
+    b >= 'A' && b <= 'Z'
+}
+
+priv fn sp_is_lower(b: u8) -> bool {
+    b >= 'a' && b <= 'z'
+}
+
+priv fn sp_at_word(c: Cursor, data: [u8], w: str) -> bool {
+    let n = w.len()
+    if c.pos + n > c.stop {
+        return false
+    }
+    for i in 0..n {
+        if data[c.pos + i] != w.byte(i) {
+            return false
+        }
+    }
+    c.pos + n >= c.stop || !is_word_byte(data[c.pos + n])
+}
+
+priv fn sp_expect(mut c: Cursor, data: [u8], ch: u8, what: str) fails { Error } {
+    if sp_at(c, data, ch) {
+        cursor_adv1(mut c)
+    } else {
+        sp_syntax(c, "expected ${what}, found ${describe_at(c, data)}")?
+    }
+}
+
+priv fn sp_type_name(mut c: Cursor, data: [u8]) -> NamedPos fails { Error } {
+    if cursor_eof(c) || !sp_is_upper(cursor_peek(c, data)) {
+        sp_syntax(c, "expected a type name, found ${describe_at(c, data)}")?
+    }
+    let p = sp_pos(c)
+    let w = parse_word(mut c, data)
+    NamedPos { name: move w, pos: p }
+}
+
+// ── package names, versions, and relative paths ──
+
+priv fn valid_pkg_segment(s: str) -> bool {
+    if s.is_empty() || s == "node_modules" {
+        return false
+    }
+    let b0 = s.byte(0)
+    if !(sp_is_lower(b0) || is_digit_byte(b0)) {
+        return false
+    }
+    for i in 1..s.len() {
+        let b = s.byte(i)
+        if !(sp_is_lower(b) || is_digit_byte(b) || b == '.' || b == '_' || b == '-') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_package_name(s: str) -> bool {
+    if s.len() <= 1 || s.byte(0) != '@' {
+        return false
+    }
+    let rest = s[1..s.len()].clone()
+    let parts = rest.split("/")
+    parts.len() == 2 && valid_pkg_segment(parts[0]) && valid_pkg_segment(parts[1])
+}
+
+priv fn valid_major_version(s: str) -> bool {
+    if s == "0" {
+        return true
+    }
+    if s.is_empty() {
+        return false
+    }
+    let b0 = s.byte(0)
+    if b0 < '1' || b0 > '9' {
+        return false
+    }
+    for i in 1..s.len() {
+        if !is_digit_byte(s.byte(i)) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_path_char(b: u8) -> bool {
+    is_word_byte(b) || b == '.' || b == '/' || b == '-'
+}
+
+priv fn is_path_name_start(b: u8) -> bool {
+    is_word_byte(b) || b == '-'
+}
+
+priv fn valid_rel_path(s: str) -> bool {
+    let parts = s.split("/")
+    if parts.len() < 2 {
+        return false
+    }
+    let idx: u64 = 0
+    if parts[0] == "." {
+        idx = 1
+    } else if parts[0] == ".." {
+        idx = 1
+        while idx < parts.len() && parts[idx] == ".." {
+            idx += 1
+        }
+    } else {
+        return false
+    }
+    if idx >= parts.len() {
+        return false
+    }
+    for i in idx..parts.len() {
+        let seg = parts[i]
+        if seg.is_empty() || !is_path_name_start(seg.byte(0)) {
+            return false
+        }
+        for j in 0..seg.len() {
+            if !is_path_char(seg.byte(j)) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+// ── attributes ──
+
+priv fn sp_attribute(mut c: Cursor, data: [u8]) -> SchemaAttr fails { Error } {
+    let ap = sp_pos(c)
+    cursor_adv1(mut c)
+    if cursor_eof(c) || !(sp_is_lower(cursor_peek(c, data)) || cursor_peek(c, data) == '_') {
+        sp_syntax(c, "expected an attribute's name, found ${describe_at(c, data)}")?
+    }
+    let name = parse_word(mut c, data)
+    let save_pos = c.pos
+    let save_col = c.col
+    let space_pos = sp_pos(c)
+    while sp_at(c, data, ' ') || sp_at(c, data, '\t') {
+        cursor_adv1(mut c)
+    }
+    if sp_at(c, data, '(') && c.pos > save_pos {
+        fail Error.at("attribute-space", space_pos.line, space_pos.col, "a space between an attribute's name and its '('")
+    }
+    c.pos = save_pos
+    c.col = save_col
+    if sp_at(c, data, '(') {
+        let ol = c.line
+        let oc = c.col
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        if sp_at(c, data, ')') {
+            fail Error.at("attribute-arguments", ap.line, ap.col, "empty parentheses after an attribute")
+        }
+        if cursor_eof(c) {
+            fail Error.at("unclosed-bracket", ol, oc, "a bracket that is never closed")
+        }
+        let items = parse_entries(mut c, data, 1, ')', ol, oc)?
+        SchemaAttr { name: move name, pos: ap, args: .Some(move items) }
+    } else {
+        SchemaAttr { name: move name, pos: ap, args: .None }
+    }
+}
+
+priv fn sp_attributes(mut c: Cursor, data: [u8]) -> Vec<SchemaAttr> fails { Error } {
+    let out: Vec<SchemaAttr> = []
+    while sp_at(c, data, '@') {
+        out.push(sp_attribute(mut c, data)?)
+        skip_ws(mut c, data)?
+    }
+    move out
+}
+
+// ── types ──
+
+priv fn sp_open_level(c: Cursor, depth: u64) fails { Error } {
+    if depth + 1 > MAX_TYPE_DEPTH {
+        fail Error.at("type-too-deep", c.line, c.col, "type expressions nest deeper than ${MAX_TYPE_DEPTH} levels")
+    }
+}
+
+priv fn sp_at_spread(c: Cursor, data: [u8]) -> bool {
+    sp_at(c, data, '.') && sp_byte(c, data, 1) == 46 && sp_byte(c, data, 2) == 46
+}
+
+priv fn sp_spread(mut c: Cursor, data: [u8]) -> SchemaSpread fails { Error } {
+    cursor_adv1(mut c)
+    cursor_adv1(mut c)
+    cursor_adv1(mut c)
+    if cursor_eof(c) {
+        sp_syntax(c, "expected a type name after '...'")?
+    }
+    let b = cursor_peek(c, data)
+    if sp_is_lower(b) || b == '_' {
+        let p = sp_pos(c)
+        let w = parse_word(mut c, data)
+        fail Error.at("row-parameter", p.line, p.col, "a spread of the parameter ${w}: row parameters are not part of the language")
+    }
+    if !sp_is_upper(b) {
+        sp_syntax(c, "expected a type name right after '...', found ${describe_at(c, data)}")?
+    }
+    let np = sp_type_name(mut c, data)?
+    SchemaSpread { name: move np.name, pos: np.pos }
+}
+
+priv fn sp_atom_starts(c: Cursor, data: [u8]) -> bool {
+    if cursor_eof(c) {
+        return false
+    }
+    let b = cursor_peek(c, data)
+    if sp_is_upper(b) || b == '(' || b == '{' || b == '<' {
+        true
+    } else if sp_is_lower(b) || b == '_' {
+        let w = rule_peek_word(c, data)
+        !(w == "import" || is_rule_word(w))
+    } else {
+        false
+    }
+}
+
+priv fn sp_atoms(mut c: Cursor, data: [u8], depth: u64) -> Vec<SchemaTy> fails { Error } {
+    let out: Vec<SchemaTy> = []
+    while true {
+        skip_ws(mut c, data)?
+        if sp_atom_starts(c, data) {
+            out.push(sp_atom(mut c, data, depth)?)
+        } else {
+            break
+        }
+    }
+    move out
+}
+
+priv fn sp_type(mut c: Cursor, data: [u8], depth: u64) -> SchemaTy fails { Error } {
+    if !cursor_eof(c) && sp_is_upper(cursor_peek(c, data)) {
+        let np = sp_type_name(mut c, data)?
+        let args = sp_atoms(mut c, data, depth)?
+        .Name { name: move np.name, pos: np.pos, args: move args }
+    } else {
+        sp_atom(mut c, data, depth)?
+    }
+}
+
+priv fn sp_atom(mut c: Cursor, data: [u8], depth: u64) -> SchemaTy fails { Error } {
+    if cursor_eof(c) {
+        sp_syntax(c, "expected a type, found the end of the input")?
+    }
+    let b = cursor_peek(c, data)
+    if sp_is_upper(b) {
+        let np = sp_type_name(mut c, data)?
+        .Name { name: move np.name, pos: np.pos, args: [] }
+    } else if b == '(' {
+        sp_open_level(c, depth)?
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        let t = sp_type(mut c, data, depth + 1)?
+        skip_ws(mut c, data)?
+        sp_expect(mut c, data, ')', "')'")?
+        move t
+    } else if b == '{' {
+        .Record(sp_record(mut c, data, depth, false)?)
+    } else if b == '<' {
+        .Variant(sp_variant(mut c, data, depth, false)?)
+    } else if sp_is_lower(b) || b == '_' {
+        let p = sp_pos(c)
+        let w = parse_word(mut c, data)
+        if w == "closed" {
+            skip_ws(mut c, data)?
+            if sp_at(c, data, '{') {
+                .Record(sp_record(mut c, data, depth, true)?)
+            } else if sp_at(c, data, '<') {
+                .Variant(sp_variant(mut c, data, depth, true)?)
+            } else {
+                sp_syntax(c, "expected '{' or '<' after closed, found ${describe_at(c, data)}")?
+                .Param { name: "", pos: p }
+            }
+        } else if w == "_" {
+            fail Error.at("underscore-type", p.line, p.col, "'_' is no type: write < > for any tags, Any for any value, or use a parameter")
+        } else if is_rule_word(w) || is_builtin_set(w) {
+            fail Error.at("schema-syntax", p.line, p.col, "${quote_text(w)} is a word of the rule language, no type parameter")
+        } else {
+            .Param { name: move w, pos: p }
+        }
+    } else {
+        sp_syntax(c, "expected a type, found ${describe_at(c, data)}")?
+        .Param { name: "", pos: sp_pos(c) }
+    }
+}
+
+priv fn sp_member(mut c: Cursor, data: [u8], depth: u64) -> SchemaMember fails { Error } {
+    let attrs = sp_attributes(mut c, data)?
+    if sp_at_spread(c, data) {
+        if !attrs.is_empty() {
+            fail Error.at("attribute-on-spread", attrs[0].pos.line, attrs[0].pos.col, "an attribute on a spread")
+        }
+        return .Spread(sp_spread(mut c, data)?)
+    }
+    let kp = sp_pos(c)
+    if cursor_eof(c) {
+        sp_syntax(c, "expected a field, found the end of the input")?
+    }
+    let kb = cursor_peek(c, data)
+    let key: str = if kb == '"' {
+        if is_triple_quote(c, data) {
+            sp_syntax(c, "a block string can't be a field's key")?
+        }
+        parse_basic_string(mut c, data)?
+    } else if sp_is_lower(kb) || kb == '_' {
+        parse_word(mut c, data)
+    } else {
+        sp_syntax(c, "expected a field, found ${describe_at(c, data)}")?
+        ""
+    }
+    skip_ws(mut c, data)?
+    let optional = if sp_at(c, data, '?') {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+        true
+    } else {
+        false
+    }
+    sp_expect(mut c, data, ':', "':' after a field's key")?
+    skip_ws(mut c, data)?
+    let fty = sp_type(mut c, data, depth)?
+    .Field(SchemaField { key: move key, pos: kp, optional, attrs: move attrs, ty: move fty })
+}
+
+priv fn sp_record(mut c: Cursor, data: [u8], depth: u64, closed: bool) -> SchemaRecord fails { Error } {
+    let rp = sp_pos(c)
+    sp_open_level(c, depth)?
+    cursor_adv1(mut c)
+    skip_ws(mut c, data)?
+    let members: Vec<SchemaMember> = []
+    while true {
+        if sp_at(c, data, '}') {
+            cursor_adv1(mut c)
+            break
+        }
+        members.push(sp_member(mut c, data, depth + 1)?)
+        skip_ws(mut c, data)?
+        if sp_at(c, data, ',') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+        } else if sp_at(c, data, '}') {
+            cursor_adv1(mut c)
+            break
+        } else {
+            sp_syntax(c, "expected ',' or '}' in a record type, found ${describe_at(c, data)}")?
+        }
+    }
+    SchemaRecord { closed, members: move members, pos: rp }
+}
+
+priv fn sp_alt(mut c: Cursor, data: [u8], depth: u64) -> SchemaAlt fails { Error } {
+    let attrs = sp_attributes(mut c, data)?
+    if sp_at_spread(c, data) {
+        if !attrs.is_empty() {
+            fail Error.at("attribute-on-spread", attrs[0].pos.line, attrs[0].pos.col, "an attribute on a spread")
+        }
+        return .Spread(sp_spread(mut c, data)?)
+    }
+    if cursor_eof(c) || !sp_is_upper(cursor_peek(c, data)) {
+        sp_syntax(c, "expected a tag, found ${describe_at(c, data)}")?
+    }
+    let tp = sp_pos(c)
+    let tag = parse_word(mut c, data)
+    let args = sp_atoms(mut c, data, depth)?
+    .Case(SchemaCase { tag: move tag, pos: tp, attrs: move attrs, args: move args })
+}
+
+priv fn sp_variant(mut c: Cursor, data: [u8], depth: u64, closed: bool) -> SchemaVariant fails { Error } {
+    let vp = sp_pos(c)
+    sp_open_level(c, depth)?
+    cursor_adv1(mut c)
+    skip_ws(mut c, data)?
+    if sp_at(c, data, '|') {
+        cursor_adv1(mut c)
+        skip_ws(mut c, data)?
+    }
+    let alts: Vec<SchemaAlt> = []
+    if sp_at(c, data, '>') {
+        cursor_adv1(mut c)
+    } else {
+        while true {
+            alts.push(sp_alt(mut c, data, depth + 1)?)
+            skip_ws(mut c, data)?
+            if sp_at(c, data, '|') {
+                cursor_adv1(mut c)
+                skip_ws(mut c, data)?
+            } else if sp_at(c, data, '>') {
+                cursor_adv1(mut c)
+                break
+            } else {
+                sp_syntax(c, "expected '|' or '>' in a variant type, found ${describe_at(c, data)}")?
+            }
+        }
+    }
+    SchemaVariant { closed, alts: move alts, pos: vp }
+}
+
+// ── imports ──
+
+priv fn sp_module_end(c: Cursor, data: [u8]) -> bool {
+    if cursor_eof(c) {
+        return true
+    }
+    let b = cursor_peek(c, data)
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '('
+}
+
+priv fn sp_take_token(mut c: Cursor, data: [u8]) -> str {
+    let p = c.pos
+    while !sp_module_end(c, data) {
+        cursor_adv(mut c, data)
+    }
+    let out = std.bytes.Bytes.with_capacity(c.pos - p)
+    out.push_bytes(data[p..c.pos])
+    out.to_str() ?? ""
+}
+
+priv fn sp_module_ref(mut c: Cursor, data: [u8], ipos: SrcPos) -> ModuleRef fails { Error } {
+    if cursor_eof(c) {
+        sp_syntax(c, "expected a module, found the end of the input")?
+    }
+    if sp_at_word(c, data, "std") && sp_byte(c, data, 3) == 47 {
+        for _ in 0..4 {
+            cursor_adv1(mut c)
+        }
+        if cursor_eof(c) || !(sp_is_lower(cursor_peek(c, data)) || cursor_peek(c, data) == '_') {
+            sp_syntax(c, "expected a module's name after std/, found ${describe_at(c, data)}")?
+        }
+        return .Std(parse_word(mut c, data))
+    }
+    let b = cursor_peek(c, data)
+    if b == '@' {
+        let tok = sp_take_token(mut c, data)
+        let at_idx: Option<u64> = for i in 1..tok.len() {
+            if tok.byte(i) == '@' {
+                break .Some(i)
+            }
+        } else {
+            .None
+        }
+        let (name, major): (str, Option<str>) = match at_idx {
+            .Some(i) => (tok[0..i].clone(), Option.Some(tok[i + 1..tok.len()].clone()))
+            .None => (tok.clone(), Option.None)
+        }
+        if !valid_package_name(name) {
+            fail Error.at("unknown-module", ipos.line, ipos.col, "no such module: ${quote_text(tok)} is no package name (@org/name, in lowercase)")
+        }
+        if major is .Some(v) && !valid_major_version(v) {
+            fail Error.at("import-version", ipos.line, ipos.col, "an import names a major version only (@1), not ${quote_text("@${v}")}")
+        }
+        .Package { name: move name, major: move major }
+    } else if b == '.' {
+        let dots = sp_byte(c, data, 1) == 47 || (sp_byte(c, data, 1) == 46 && sp_byte(c, data, 2) == 47)
+        if dots {
+            let p = c.pos
+            while !cursor_eof(c) && is_path_char(cursor_peek(c, data)) {
+                cursor_adv1(mut c)
+            }
+            let out = std.bytes.Bytes.with_capacity(c.pos - p)
+            out.push_bytes(data[p..c.pos])
+            let path = out.to_str() ?? ""
+            if !valid_rel_path(path) {
+                sp_syntax(c, "not a relative import's path: ${quote_text(path)}")?
+            }
+            .Path(move path)
+        } else {
+            let tok = sp_take_token(mut c, data)
+            if tok == "." {
+                sp_syntax(c, "'.' alone is no module")?
+            }
+            fail Error.at("unknown-module", ipos.line, ipos.col, "no such module: ${quote_text(tok)}")
+        }
+    } else {
+        sp_syntax(c, "expected a module (std/time, @org/name, ./file), found ${describe_at(c, data)}")?
+        .Std("")
+    }
+}
+
+priv fn sp_import(mut c: Cursor, data: [u8]) -> SchemaImport fails { Error } {
+    let ip = sp_pos(c)
+    for _ in 0..6 {
+        cursor_adv1(mut c)
+    }
+    skip_ws(mut c, data)?
+    let m = sp_module_ref(mut c, data, ip)?
+    skip_ws(mut c, data)?
+    sp_expect(mut c, data, '(', "'(' and the names imported")?
+    skip_ws(mut c, data)?
+    if sp_at(c, data, ')') {
+        fail Error.at("unknown-import", c.line, c.col, "an import that names no type")
+    }
+    let names: Vec<NamedPos> = []
+    while true {
+        names.push(sp_type_name(mut c, data)?)
+        skip_ws(mut c, data)?
+        if sp_at(c, data, ',') {
+            cursor_adv1(mut c)
+            skip_ws(mut c, data)?
+            if sp_at(c, data, ')') {
+                cursor_adv1(mut c)
+                break
+            }
+        } else if sp_at(c, data, ')') {
+            cursor_adv1(mut c)
+            break
+        } else {
+            sp_syntax(c, "expected ',' or ')' in an import, found ${describe_at(c, data)}")?
+        }
+    }
+    SchemaImport { pos: ip, module_ref: move m, names: move names }
+}
+
+// ── definitions ──
+
+priv fn sp_typedef(mut c: Cursor, data: [u8], seq: u64) -> SchemaDef fails { Error } {
+    let attrs = sp_attributes(mut c, data)?
+    if !sp_at_word(c, data, "type") {
+        sp_syntax(c, "expected 'type', found ${describe_at(c, data)}")?
+    }
+    let tp = sp_pos(c)
+    for _ in 0..4 {
+        cursor_adv1(mut c)
+    }
+    skip_ws(mut c, data)?
+    let np = sp_type_name(mut c, data)?
+    let params: Vec<NamedPos> = []
+    while true {
+        skip_ws(mut c, data)?
+        if !cursor_eof(c) && (sp_is_lower(cursor_peek(c, data)) || cursor_peek(c, data) == '_')
+            && !(sp_at_word(c, data, "type") || sp_at_word(c, data, "import") || sp_at_word(c, data, "closed"))
+        {
+            let pp = sp_pos(c)
+            let w = parse_word(mut c, data)
+            if is_rule_word(w) || is_builtin_set(w) {
+                fail Error.at("schema-syntax", pp.line, pp.col, "${quote_text(w)} is a word of the rule language, no type parameter")
+            }
+            params.push(NamedPos { name: move w, pos: pp })
+        } else {
+            break
+        }
+    }
+    sp_expect(mut c, data, '=', "'='")?
+    skip_ws(mut c, data)?
+    let paren = sp_at(c, data, '(')
+    let body = sp_type(mut c, data, 0)?
+    let sp = c.pos
+    let sl = c.line
+    let sc = c.col
+    skip_ws(mut c, data)?
+    let rule: Option<RuleDef> = if sp_at_word(c, data, "by") {
+        .Some(rule_parse_rule(mut c, data)?)
+    } else {
+        c.pos = sp
+        c.line = sl
+        c.col = sc
+        .None
+    }
+    SchemaDef {
+        name: move np.name
+        name_pos: np.pos
+        type_pos: tp
+        params: move params
+        body: move body
+        attrs: move attrs
+        paren
+        rule: move rule
+        seq
+    }
+}
+
+priv fn check_name_clash(defined: Set<str>, name: str, pos: SrcPos) fails { Error } {
+    if defined.contains(name) {
+        fail Error.at("schema-syntax", pos.line, pos.col, "${quote_text(name)} is the name of a character set, pattern or function of this file")
+    }
+}
+
+priv fn check_pat_clashes(defined: Set<str>, pat: RulePat) fails { Error } {
+    match pat.node {
+        .Str(_) | .Range { .. } | .Ref(_) => ()
+        .Seq(xs) | .Alt(xs) => {
+            for x in xs {
+                check_pat_clashes(defined, x)?
+            }
+        }
+        .Opt(x) | .Star(x) | .Paren(x) | .Count { inner: x, .. } => check_pat_clashes(defined, x.view())?
+        .Cap { name, inner, range: _ } => {
+            check_name_clash(defined, name, pat.pos)?
+            check_pat_clashes(defined, inner.view())?
+        }
+    }
+}
+
+priv fn check_cond_clashes(defined: Set<str>, cond: RuleCond) fails { Error } {
+    match cond.node {
+        .Is { name: _, pat } => check_pat_clashes(defined, pat)?
+        .Expr(_) => ()
+    }
+}
+
+priv fn check_binder_clashes(defined: Set<str>, b: RuleBinder) fails { Error } {
+    if b.subs is .Some(subs) {
+        for s in subs {
+            match s {
+                .Skip(_) => ()
+                .Name { name, pos } => check_name_clash(defined, name, pos)?
+                .Bind(sub_b) => check_binder_clashes(defined, sub_b)?
+            }
+        }
+    }
+}
+
+priv fn check_rule_names(defs: [SchemaDef], tops: [RuleTop]) fails { Error } {
+    let defined: Set<str> = Set.new()
+    for t in tops {
+        match t {
+            .Fn { def, seq: _ } => { let _ = defined.insert(def.name.clone()) }
+            .Pattern { def, seq: _ } => { let _ = defined.insert(def.name.clone()) }
+            .Chars { def, seq: _ } => { let _ = defined.insert(def.name.clone()) }
+        }
+    }
+    if defined.len() == 0 {
+        return ()
+    }
+    // Check in source order (by seq)
+    let total = defs.len() + tops.len()
+    let di: u64 = 0
+    let ti: u64 = 0
+    for _ in 0..total {
+        let take_def = if di < defs.len() && ti < tops.len() {
+            let tseq = match tops[ti] {
+                .Fn { def: _, seq } => seq
+                .Pattern { def: _, seq } => seq
+                .Chars { def: _, seq } => seq
+            }
+            defs[di].seq < tseq
+        } else {
+            di < defs.len()
+        }
+        if take_def {
+            if defs[di].rule is .Some(r) {
+                for cl in r.clauses {
+                    match cl {
+                        .Case { binder, conds, pos: _ } => {
+                            check_binder_clashes(defined, binder)?
+                            for cd in conds {
+                                check_cond_clashes(defined, cd)?
+                            }
+                        }
+                        .Tag { pat, otherwise: _, pos: _ } => check_pat_clashes(defined, pat)?
+                    }
+                }
+            }
+            di += 1
+        } else {
+            match tops[ti] {
+                .Fn { def, seq: _ } => {
+                    for prm in def.params {
+                        check_name_clash(defined, prm.name, prm.pos)?
+                    }
+                }
+                .Pattern { def, seq: _ } => {
+                    check_pat_clashes(defined, def.body)?
+                    for cd in def.conds {
+                        check_cond_clashes(defined, cd)?
+                    }
+                }
+                .Chars { .. } => ()
+            }
+            ti += 1
+        }
+    }
+}
+
+/// Parse a `.schema.haus` file from raw UTF-8 bytes (spec §14, grammar.ebnf).
+pub fn parse_schema_bytes(data: [u8]) -> SchemaFile fails { Error } {
+    if utf8_first_invalid(data) is .Some(i) {
+        let (l, col) = utf8_position(data, i)
+        fail Error.at("invalid-utf8", l, col, "the input is not valid UTF-8")
+    }
+    let c = cursor_new(data.len(), Limits.default())
+    check_start(mut c, data)?
+    skip_ws(mut c, data)?
+    let imports: Vec<SchemaImport> = []
+    let defs: Vec<SchemaDef> = []
+    let tops: Vec<RuleTop> = []
+    let seq: u64 = 0
+    while !cursor_eof(c) {
+        if sp_at_word(c, data, "import") {
+            imports.push(sp_import(mut c, data)?)
+            skip_ws(mut c, data)?
+        } else if sp_at(c, data, '@') || sp_at_word(c, data, "type") {
+            defs.push(sp_typedef(mut c, data, seq)?)
+            seq += 1
+            skip_ws(mut c, data)?
+        } else if sp_at_word(c, data, "fn") {
+            tops.push(.Fn { def: rule_parse_fndef(mut c, data)?, seq })
+            seq += 1
+            skip_ws(mut c, data)?
+        } else if sp_at_word(c, data, "pattern") {
+            tops.push(.Pattern { def: rule_parse_patdef(mut c, data)?, seq })
+            seq += 1
+            skip_ws(mut c, data)?
+        } else if sp_at_word(c, data, "chars") {
+            tops.push(.Chars { def: rule_parse_charsdef(mut c, data)?, seq })
+            seq += 1
+            skip_ws(mut c, data)?
+        } else {
+            sp_syntax(c, "expected 'import', 'type', 'fn', 'pattern' or 'chars', found ${describe_at(c, data)}")?
+        }
+    }
+    check_rule_names(defs.view_of(), tops.view_of())?
+    SchemaFile { imports: move imports, defs: move defs, tops: move tops }
+}
+
+/// Parse a `.schema.haus` file from a string (spec §14, grammar.ebnf).
+pub fn parse_schema_file(text: str) -> SchemaFile fails { Error } {
+    let bs = std.bytes.of_str(text)
+    parse_schema_bytes(bs.view_of())?
+}

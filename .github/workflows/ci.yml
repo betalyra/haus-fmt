@@ -778,8 +778,8 @@ jobs:
       - name: Rules suite
         run: node ../test-suite/rules/check.ts -- ./_build/default/fuzz/rule_runner.exe
 
-  # The Blood implementation (blood/: core parser, streaming, formatter, and
-  # built-in verification).
+  # The Blood implementation (blood/: full haus 1.0 support — parser, streaming,
+  # formatter, schemas, rules, JSON mappings, packages, and built-in verification).
   blood:
     name: Blood
     needs: changes
@@ -799,6 +799,13 @@ jobs:
         run: blood check && blood lint
       - name: Test
         run: blood test && blood test -k 'property:' --fuzz 500
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # The rules suite (test-suite/rules) through the Blood batch runner.
+      - name: Rules suite
+        working-directory: .
+        run: blood build blood/fuzz -o fuzz/.build/blood-runner && node test-suite/rules/check.ts -- fuzz/.build/blood-runner --rules
 
   jvm:
     name: JVM (Java and Kotlin, JDK ${{ matrix.java }})
