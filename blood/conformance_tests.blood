@@ -72,7 +72,7 @@ priv fn is_true_tag(v: Value) -> bool {
 }
 
 test "conformance: valid suite (jsonl, canonical, hash)" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let dir = "${suite_dir()}/valid"
         let entries = std.sys.Fs.list(dir)?
         let count: u64 = 0
@@ -120,7 +120,7 @@ test "conformance: valid suite (jsonl, canonical, hash)" {
 }
 
 test "conformance: invalid suite (error codes)" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let dir = "${suite_dir()}/invalid"
         let entries = std.sys.Fs.list(dir)?
         let count: u64 = 0
@@ -143,7 +143,7 @@ test "conformance: invalid suite (error codes)" {
 }
 
 test "conformance: positions suite" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let raw = std.sys.Fs.read("${suite_dir()}/positions/cases.haus")?
         let cases = parse_all_bytes(raw.view_of())?
         assert cases.len() > 0
@@ -193,7 +193,7 @@ test "conformance: positions suite" {
 }
 
 test "conformance: equality and ordering suite" {
-    provide { std.sys.Host } {
+    provide { std.sys.SystemFs } {
         let raw = std.sys.Fs.read("${suite_dir()}/equality/cases.haus")?
         let cases = parse_all_bytes(raw.view_of())?
         assert cases.len() > 0

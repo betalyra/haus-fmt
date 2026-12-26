@@ -1,6 +1,6 @@
 namespace haus
 
-priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
+pub fn write_json_string(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
     let data = std.bytes.of_str(s)
     let view = data.view_of()
@@ -42,17 +42,16 @@ priv fn push_json_string(mut out: std.bytes.Bytes, s: str) {
     out.push_byte('"')
 }
 
-/// Encode `v` in the self-describing JSON representation (spec §16.2).
-pub fn write_self_describing_json(mut out: std.bytes.Bytes, v: Value) {
+priv fn write_json_value(mut out: std.bytes.Bytes, v: Value, prefix: str) {
     match v {
-        .String(s) => push_json_string(mut out, s)
+        .String(s) => write_json_string(mut out, s)
         .Number(n) => {
-            out.push_str("{\"_num\":")
-            push_json_string(mut out, n)
+            out.push_str("{\"${prefix}num\":")
+            write_json_string(mut out, n)
             out.push_byte('}')
         }
         .Bytes(bs) => {
-            out.push_str("{\"_bytes\":\"")
+            out.push_str("{\"${prefix}bytes\":\"")
             push_hex_bytes(mut out, bs.view_of())
             out.push_str("\"}")
         }
@@ -62,38 +61,48 @@ pub fn write_self_describing_json(mut out: std.bytes.Bytes, v: Value) {
                 if i > 0 {
                     out.push_byte(',')
                 }
-                write_self_describing_json(mut out, xs[i])
+                write_json_value(mut out, xs[i], prefix)
             }
             out.push_byte(']')
         }
         .Record(fs) => {
-            out.push_str("{\"_rec\":{")
+            out.push_str("{\"${prefix}rec\":{")
             for i in 0..fs.len() {
                 if i > 0 {
                     out.push_byte(',')
                 }
-                push_json_string(mut out, fs[i].key)
+                write_json_string(mut out, fs[i].key)
                 out.push_byte(':')
-                write_self_describing_json(mut out, fs[i].value)
+                write_json_value(mut out, fs[i].value, prefix)
             }
             out.push_str("}}")
         }
         .Variant { tag, args } => {
-            out.push_str("{\"_tag\":")
-            push_json_string(mut out, tag)
+            out.push_str("{\"${prefix}tag\":")
+            write_json_string(mut out, tag)
             if !args.is_empty() {
-                out.push_str(",\"_args\":[")
+                out.push_str(",\"${prefix}args\":[")
                 for i in 0..args.len() {
                     if i > 0 {
                         out.push_byte(',')
                     }
-                    write_self_describing_json(mut out, args[i])
+                    write_json_value(mut out, args[i], prefix)
                 }
                 out.push_byte(']')
             }
             out.push_byte('}')
         }
     }
+}
+
+/// Encode `v` in the self-describing JSON representation (spec §16.2).
+pub fn write_self_describing_json(mut out: std.bytes.Bytes, v: Value) {
+    write_json_value(mut out, v, "_")
+}
+
+/// Encode `v` in the fuzzer protocol's JSON representation (no `_` prefix).
+pub fn write_fuzz_json(mut out: std.bytes.Bytes, v: Value) {
+    write_json_value(mut out, v, "")
 }
 
 pub fn to_self_describing_json(v: Value) -> str {
