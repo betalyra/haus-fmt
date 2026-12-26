@@ -258,10 +258,7 @@ priv fn parse_escape(mut c: Cursor, data: [u8], mut out: std.bytes.Bytes, line_e
 
 priv fn plain_run(mut c: Cursor, data: [u8], stop: u64) -> u64 {
     let from = c.pos
-    let p = from
-    while p < stop && !is_string_stop(data[p]) {
-        p += 1
-    }
+    let p = find_string_stop(data, from, stop)
     c.col += utf8_count(data, from, p)
     c.pos = p
     from
@@ -288,9 +285,7 @@ priv fn parse_basic_string(mut c: Cursor, data: [u8]) -> str fails { Error } {
     if !c.eof() && c.peek(data) == '"' {
         let end_pos = c.pos
         c.adv1()
-        let out = std.bytes.Bytes.with_capacity(end_pos - from)
-        out.push_bytes(data[from..end_pos])
-        return out.to_str() ?? ""
+        return utf8_text(data, from, end_pos)
     }
     let out = std.bytes.Bytes.with_capacity((c.pos - from) * 2 + 16)
     out.push_bytes(data[from..c.pos])
@@ -509,6 +504,12 @@ priv fn parse_number_value(mut c: Cursor, data: [u8]) -> Value fails { Error } {
     let sl = c.line
     let sc = c.col
     let p = c.pos
+    let plain = plain_number_end(data, p, c.stop)
+    if plain > p && plain - p <= c.lim.max_number_length {
+        c.pos = plain
+        c.col += plain - p
+        return Value.Number(utf8_text(data, p, plain))
+    }
     let .Some(lit) = scan_number(data, p, c.stop) else {
         fail Error.at("invalid-number", sl, sc, "not a number literal")
     }
@@ -528,13 +529,11 @@ priv fn parse_number_value(mut c: Cursor, data: [u8]) -> Value fails { Error } {
 }
 
 priv fn parse_word(mut c: Cursor, data: [u8]) -> str {
-    let p = c.pos
-    while !c.eof() && is_word_byte(c.peek(data)) {
-        c.adv1()
-    }
-    let out = std.bytes.Bytes.with_capacity(c.pos - p)
-    out.push_bytes(data[p..c.pos])
-    out.to_str() ?? ""
+    let from = c.pos
+    let end = find_word_end(data, from, c.stop)
+    c.pos = end
+    c.col += end - from
+    utf8_text(data, from, end)
 }
 
 // ── values ──
@@ -604,7 +603,7 @@ priv fn parse_array(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Erro
     Value.Array(move items)
 }
 
-priv fn parse_key(mut c: Cursor, data: [u8], mut seen: Set<str>) -> str fails { Error } {
+priv fn parse_key(mut c: Cursor, data: [u8], before: [Field], mut seen: KeysSeen) -> str fails { Error } {
     let kl = c.line
     let kc = c.col
     let b = c.peek(data)
@@ -621,7 +620,7 @@ priv fn parse_key(mut c: Cursor, data: [u8], mut seen: Set<str>) -> str fails { 
     } else {
         fail Error.at("expected-key", kl, kc, "expected a key, found ${describe_at(c, data)}")
     }
-    if !seen.insert(k.clone()) {
+    if key_repeats(mut seen, before, k) {
         fail Error.at("duplicate-key", kl, kc, "the key ${quote_text(k)} twice")
     }
     move k
@@ -633,7 +632,7 @@ priv fn parse_record(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Err
     open_level(c, depth)?
     c.adv1()
     skip_ws(mut c, data)?
-    let seen: Set<str> = Set.new()
+    let seen = no_keys_seen()
     let fields: Vec<Field> = []
     while true {
         if c.eof() {
@@ -643,7 +642,7 @@ priv fn parse_record(mut c: Cursor, data: [u8], depth: u64) -> Value fails { Err
             c.adv1()
             break
         }
-        let k = parse_key(mut c, data, mut seen)?
+        let k = parse_key(mut c, data, fields.view_of(), mut seen)?
         skip_ws(mut c, data)?
         if c.eof() || c.peek(data) != ':' {
             fail Error.at("missing-colon", c.line, c.col, "expected ':' after a key, found ${describe_at(c, data)}")
@@ -844,8 +843,7 @@ pub fn parse_all_bytes(data: [u8]) -> Vec<Value> fails { Error } {
 
 /// Parse all top-level values from a haus string with custom limits.
 pub fn parse_all_with(s: str, lim: Limits) -> Vec<Value> fails { Error } {
-    let bytes = std.bytes.of_str(s)
-    parse_all_bytes_with(bytes.view_of(), lim)?
+    parse_all_bytes_with(s, lim)?
 }
 
 /// Parse all top-level values from a haus string with default limits.
@@ -869,8 +867,7 @@ pub fn parse_bytes(data: [u8]) -> Value fails { Error } {
 }
 
 pub fn parse_with(s: str, lim: Limits) -> Value fails { Error } {
-    let bytes = std.bytes.of_str(s)
-    parse_bytes_with(bytes.view_of(), lim)?
+    parse_bytes_with(s, lim)?
 }
 
 pub fn parse(s: str) -> Value fails { Error } {

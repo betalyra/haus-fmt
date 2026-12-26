@@ -1,0 +1,158 @@
+namespace haus
+
+// Writing, formatting, decoding and the JSON mappings take linear time at any
+// depth (spec §7.1): the same data in one bracket and in 200 takes about as
+// long, where copying what is left at each level would take 100 times longer.
+
+priv const DEEP: u64 = 200
+priv const ONES: u64 = 4000
+priv const SLACK: u64 = 8
+
+/// `ONES` numbers inside `depth` arrays: `[[[1,1,…]]]`.
+priv fn depth_in_arrays(depth: u64) -> Value {
+    let ones: Vec<Value> = Vec.with_capacity(ONES)
+    for _ in 0..ONES {
+        ones.push(.Number("1"))
+    }
+    let v = Value.Array(move ones)
+    for _ in 1..depth {
+        let xs: Vec<Value> = [move v]
+        v = .Array(move xs)
+    }
+    move v
+}
+
+/// The same inside records and variants: `T(1,{a:R{b:[1,1,…]}})`.
+priv fn depth_in_others(depth: u64) -> Value {
+    let v = depth_in_arrays(1)
+    for d in 1..depth {
+        v = if d % 3 == 0 {
+            let args: Vec<Value> = [.Number("1"), move v]
+            .Variant { tag: "T", args: move args }
+        } else if d % 3 == 1 {
+            let fields: Vec<Field> = [Field { key: "a", value: move v }]
+            .Record(move fields)
+        } else {
+            let args: Vec<Value> = [move v]
+            .Variant { tag: "R", args: move args }
+        }
+    }
+    move v
+}
+
+/// `ONES` numbers inside `depth` records of a recursive type.
+priv fn depth_in_typed(depth: u64) -> Value {
+    let fields: Vec<Field> = [Field { key: "xs", value: depth_in_arrays(1) }]
+    let v = Value.Record(move fields)
+    for _ in 1..depth {
+        let outer: Vec<Field> = [Field { key: "a", value: move v }]
+        v = .Record(move outer)
+    }
+    move v
+}
+
+/// The bytes that `run` takes from the heap: a copy at each level shows, and a
+/// busy machine doesn't, as it would in a time.
+priv fn depth_heap_use(run: || -> () fails E) -> u64 fails E {
+    let before = std.perf.heap_bytes()
+    run()?
+    std.perf.heap_bytes() - before
+}
+
+/// What each operation on a value takes. The pretty layout is without
+/// indentation, which would make deep text longer.
+priv fn depth_costs(v: Value) -> Vec<(str, u64)> fails { Error, DecodeError } {
+    let lim = Limits.default()
+    let flat = FormatOptions { indent: 0 }
+    let one: [Value] = [v.clone()]
+    let same = v.clone()
+    let text = "// a comment\n${canonical(v)}"
+    let json = to_haus_json(v)
+    let costs: Vec<(str, u64)> = []
+    for (name, style) in [("minimised", Style.Minimised), ("compact", Style.Compact), ("pretty", Style.Pretty)] {
+        costs.push(("stringify ${name}", depth_heap_use { => let _ = stringify_with(v, style, flat, lim)? }?))
+        costs.push(("stringify_all ${name}", depth_heap_use { => let _ = stringify_all_with(one, style, flat, lim)? }?))
+        costs.push(("format ${name}", depth_heap_use { => let _ = format_with(text, style, flat, lim)? }?))
+    }
+    costs.push(("parse", depth_heap_use { => let _ = parse(text)? }?))
+    costs.push(("canonical", depth_heap_use { => let _ = canonical(v) }))
+    costs.push(("hash", depth_heap_use { => let _ = hash(v) }))
+    costs.push(("equals", depth_heap_use { => let _ = equals(v, same) }))
+    costs.push(("compare", depth_heap_use { => let _ = compare(v, same) }))
+    costs.push(("to_self_describing_json", depth_heap_use { => let _ = to_self_describing_json(v) }))
+    costs.push(("to_haus_json", depth_heap_use { => let _ = to_haus_json(v) }))
+    costs.push(("from_haus_json_bytes", depth_heap_use { => let _ = from_haus_json_bytes(json, lim)? }?))
+    move costs
+}
+
+/// What each operation with a schema takes, for a value of `Root`.
+priv fn depth_schema_costs(v: Value, schema_text: str) -> Vec<(str, u64)> fails { Error, DecodeError } {
+    let lim = Limits.default()
+    let schema = check_schema_bytes(schema_text)?
+    let root = schema.find("Root") ?? 0
+    let dec = decode_value_with(schema, schema.rules, root, v, lim, true)?
+    let json = to_schema_json(schema, root, dec, false, lim)?
+    let json_text = stringify_json(json)
+    let text = canonical(v)
+    let costs: Vec<(str, u64)> = []
+    costs.push(("decode", depth_heap_use { => let _ = decode_value_with(schema, schema.rules, root, v, lim, true)? }?))
+    costs.push(("encode_decoded", depth_heap_use { => let _ = encode_decoded(dec, false, lim)? }?))
+    costs.push(("check", depth_heap_use { => let _ = check_data_text(schema, root, text, CheckOptions {}, lim) }))
+    costs.push(("to_schema_json", depth_heap_use { => let _ = to_schema_json(schema, root, dec, false, lim)? }?))
+    costs.push(("stringify_json", depth_heap_use { => let _ = stringify_json(json) }))
+    costs.push(("from_schema_json_bytes", depth_heap_use { => let _ = from_schema_json_bytes(schema, root, json_text, lim)? }?))
+    move costs
+}
+
+priv fn depth_slow(shallow: Vec<(str, u64)>, deep: Vec<(str, u64)>) -> str {
+    let slow: Vec<str> = []
+    for i in 0..shallow.len() {
+        if deep[i].1 > SLACK * shallow[i].1 {
+            slow.push("${shallow[i].0}: ${shallow[i].1} bytes in one bracket, ${deep[i].1} in ${DEEP}")
+        }
+    }
+    std.text.join(slow, "; ")
+}
+
+test "depth: arrays in arrays cost what they hold" {
+    assert depth_slow(depth_costs(depth_in_arrays(1))?, depth_costs(depth_in_arrays(DEEP))?) == ""
+}
+
+test "depth: records and variants cost what they hold" {
+    assert depth_slow(depth_costs(depth_in_others(1))?, depth_costs(depth_in_others(DEEP))?) == ""
+}
+
+test "depth: operations with a schema cost what they hold" {
+    let typed = "type Root = { a?: Root, xs?: Array Int }\n"
+    assert depth_slow(depth_schema_costs(depth_in_typed(1), typed)?, depth_schema_costs(depth_in_typed(DEEP), typed)?) == ""
+    let any = "type Root = Any\n"
+    assert depth_slow(depth_schema_costs(depth_in_others(1), any)?, depth_schema_costs(depth_in_others(DEEP), any)?) == ""
+}
+
+test "a value of many parts is checked, alone and in a stream" {
+    let schema = check_schema_bytes("type Root = Array Int\ntype Items = Stream Int\n")?
+    let root = schema.find("Root") ?? 0
+    let items = schema.find("Items") ?? 0
+    let lim = Limits.default()
+    let text = canonical(depth_in_arrays(1))
+    assert check_data_text(schema, root, text, CheckOptions {}, lim).is_empty()
+    assert check_data_text(schema, items, text[1..text.len() - 1], CheckOptions {}, lim).is_empty()
+}
+
+test "an error in schema-based JSON names its place in the JSON" {
+    let schema = check_schema_bytes("type P = < P Int8 (Array Int8) | Q { \"a b\": Int8 } >\ntype Root = { ps: Array P }\n")?
+    let root = schema.find("Root") ?? 0
+    let lim = Limits.default()
+    let deep = try from_schema_json_bytes(schema, root, r#"{"ps":[{"_tag":"P","values":[1,[2,300]]}]}"#, lim)
+    assert deep is .Err(DecodeError { path: "$.ps[0].values[1][1]", .. })
+    let quoted = try from_schema_json_bytes(schema, root, r#"{"ps":[{"_tag":"Q","a b":1},{"_tag":"Q","a b":300}]}"#, lim)
+    assert quoted is .Err(DecodeError { path: "$.ps[1][\"a b\"]", .. })
+}
+
+test "a depth limit that the stack may not hold is refused" {
+    let refused = try parse_with("[]", Limits { max_depth: MAX_SUPPORTED_DEPTH + 1 })
+    assert refused is .Err(Error { code: "unsupported-depth", .. })
+    let deepest = "${"[".repeat(MAX_SUPPORTED_DEPTH)}${"]".repeat(MAX_SUPPORTED_DEPTH)}"
+    let v = parse_with(deepest, Limits { max_depth: MAX_SUPPORTED_DEPTH })?
+    assert canonical(v) == deepest
+}

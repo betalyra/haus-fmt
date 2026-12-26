@@ -6,8 +6,7 @@ pub enum PathStep {
 }
 
 priv fn cut_key_str(k: str) -> str {
-    let data = std.bytes.of_str(k)
-    let view = data.view_of()
+    let view: [u8] = k
     let n = view.len()
     let i: u64 = 0
     let count: u64 = 0
@@ -26,27 +25,35 @@ priv fn cut_key_str(k: str) -> str {
     }
 }
 
+/// Append one step of a path: `[0]`, `.key` or `["a key"]`.
+priv fn push_path_step(mut out: std.bytes.Bytes, step: PathStep) {
+    match step {
+        .Idx(i) => {
+            out.push_byte('[')
+            out.push_u64(i)
+            out.push_byte(']')
+        }
+        .Key(k) => {
+            if is_ident(k) {
+                out.push_byte('.')
+                out.push_str(k)
+            } else {
+                out.push_byte('[')
+                push_escaped_str(mut out, k)
+                out.push_byte(']')
+            }
+        }
+    }
+}
+
 pub fn format_path(steps: [PathStep], cut: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(16)
     out.push_byte('$')
     for st in steps {
-        match st {
-            .Idx(i) => {
-                out.push_byte('[')
-                out.push_u64(i)
-                out.push_byte(']')
-            }
-            .Key(k) => {
-                let key = if cut { cut_key_str(k) } else { k.clone() }
-                if is_ident(key) {
-                    out.push_byte('.')
-                    out.push_str(key)
-                } else {
-                    out.push_byte('[')
-                    push_escaped_str(mut out, key)
-                    out.push_byte(']')
-                }
-            }
+        if cut && st is .Key(k) {
+            push_path_step(mut out, .Key(cut_key_str(k)))
+        } else {
+            push_path_step(mut out, st)
         }
     }
     out.to_str() ?? "$"
@@ -82,27 +89,23 @@ priv fn value_own_chars(v: Value) -> u64 {
 }
 
 priv fn allowed_steps(v: Value) -> u64 {
-    let total = STEPS_ONCE
-    let stack: Vec<Value> = [v.clone()]
-    while !stack.is_empty() {
-        let top = stack.len() - 1
-        let cur = stack[top].clone()
-        stack.truncate(top)
-        total += STEPS_PER_VALUE + STEPS_PER_CHAR * value_own_chars(cur)
-        match cur {
-            .Array(xs) | .Variant { tag: _, args: xs } => {
-                for x in xs {
-                    stack.push(x.clone())
-                }
+    STEPS_ONCE + steps_of_parts(v)
+}
+
+priv fn steps_of_parts(v: Value) -> u64 {
+    let total = STEPS_PER_VALUE + STEPS_PER_CHAR * value_own_chars(v)
+    match v {
+        .Array(xs) | .Variant { tag: _, args: xs } => {
+            for x in xs {
+                total += steps_of_parts(x)
             }
-            .Record(fs) => {
-                for f in fs {
-                    total += STEPS_PER_CHAR * f.key.len()
-                    stack.push(f.value.clone())
-                }
-            }
-            .Number(_) | .String(_) | .Bytes(_) => ()
         }
+        .Record(fs) => {
+            for f in fs {
+                total += STEPS_PER_CHAR * f.key.len() + steps_of_parts(f.value)
+            }
+        }
+        .Number(_) | .String(_) | .Bytes(_) => ()
     }
     total
 }
@@ -124,8 +127,9 @@ priv fn is_whole_number(n: str) -> bool {
     if len <= first {
         return false
     }
-    for i in first..len {
-        if !is_digit_byte(n.byte(i)) {
+    let digits: [u8] = n
+    for b in digits[first..len] {
+        if !is_digit_byte(b) {
             return false
         }
     }
@@ -178,10 +182,9 @@ priv struct DecodeCtx {
     hiding: bool
     hidden_failed: bool
     stopped: bool
+    /// Steps taken for the value being decoded, and the most it may take.
     steps: u64
     most: u64
-    counted: bool
-    root: Value
 }
 
 priv fn DecodeCtx.new(first: bool, hints_on: bool, check_rules: bool, cut: bool) -> DecodeCtx {
@@ -198,9 +201,13 @@ priv fn DecodeCtx.new(first: bool, hints_on: bool, check_rules: bool, cut: bool)
         stopped: false
         steps: 0
         most: 0
-        counted: false
-        root: Value.Array([])
     }
+}
+
+/// Start the count of steps for the document or stream item `v`.
+priv fn DecodeCtx.begin(mut ctx: DecodeCtx, v: Value) {
+    ctx.steps = 0
+    ctx.most = allowed_steps(v)
 }
 
 priv fn DecodeCtx.report_error(mut ctx: DecodeCtx, code: str, path: [PathStep], msg: str, detail: Option<str>) {
@@ -242,33 +249,11 @@ priv fn DecodeCtx.count_steps(mut ctx: DecodeCtx, path: [PathStep], n: u64) {
         return ()
     }
     ctx.steps += n
-    if ctx.steps > ctx.most && !ctx.counted {
-        ctx.counted = true
-        ctx.most = allowed_steps(ctx.root)
-    }
     if ctx.steps > ctx.most {
         ctx.hiding = false
         ctx.report_error("step-budget", path, "decoding takes more than ${ctx.most} steps, more than any schema needs for this value", .None)
         ctx.stopped = true
     }
-}
-
-priv fn find_record_field(rec: CompiledRecord, key: str) -> Option<u64> {
-    for i in 0..rec.fields.len() {
-        if rec.fields[i].key == key {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-priv fn find_variant_case(var: CompiledVariant, tag: str) -> Option<u64> {
-    for i in 0..var.cases.len() {
-        if var.cases[i].tag == tag {
-            return .Some(i)
-        }
-    }
-    .None
 }
 
 priv fn decode_ty(
@@ -378,15 +363,15 @@ priv fn decode_ty(
                         ctx.report_error("type-mismatch", path.view_of(), "expected a record, found ${found}", .None)
                         return .None
                     }
-                    let out: Vec<DecodedField> = []
+                    let out: Vec<DecodedField> = Vec.with_capacity(std.num.min(fs.len(), rec.fields.len()))
                     let ok = true
                     let req_seen: u64 = 0
-                    let present: Set<str> = Set.new()
+                    let next: u64 = 0
                     for f in fs {
                         ctx.count_steps(path.view_of(), f.key.len())
-                        let _ = present.insert(f.key.clone())
                         path.push(.Key(f.key.clone()))
-                        if find_record_field(rec, f.key) is .Some(fi) {
+                        if find_record_field(rec, f.key, next) is .Some(fi) {
+                            next = fi + 1
                             let cf = rec.fields[fi]
                             if !cf.optional {
                                 req_seen += 1
@@ -411,6 +396,10 @@ priv fn decode_ty(
                     }
                     if req_seen < rec.required {
                         ok = false
+                        let present: std.BTreeSet<str> = std.BTreeSet.new()
+                        for f in fs {
+                            let _ = present.insert(f.key.clone())
+                        }
                         for cf in rec.fields {
                             if !cf.optional && !present.contains(cf.key) {
                                 ctx.report_error("missing-field", path.view_of(), "the record has no field ${quote_text(cf.key)}", .None)
@@ -669,8 +658,7 @@ pub fn decode_value_with(
         found_tid
     }
     let ctx = DecodeCtx.new(true, false, check_rules, false)
-    ctx.root = v.clone()
-    ctx.most = STEPS_ONCE + 8 * v.canonical_len()
+    ctx.begin(v)
     if v.depth() > lim.max_depth {
         fail DecodeError {
             code: "nesting-too-deep"
@@ -712,7 +700,22 @@ pub fn format_float(x: f64, is32: bool) -> str {
     } else {
         std.text.push_f64_shortest(mut raw, x)
     }
-    let d = rule_decimal_of(raw)
+    if is_float_text(x, raw) {
+        return move raw
+    }
+    float_text_of(rule_decimal_of(raw), raw)
+}
+
+/// Whether the shortest digits of `x`, as `raw` has them, already are its haus
+/// spelling: positional, in the range written so, without a zero at the end.
+priv fn is_float_text(x: f64, raw: str) -> bool {
+    let size = if x < 0.0 { -x } else { x }
+    let n = raw.len()
+    size >= 1e-6 && size < 1e21 && plain_number_end(raw, 0, n) == n && !(raw.ends_with("0") && raw.contains("."))
+}
+
+/// The spelling of a float from its shortest digits.
+priv fn float_text_of(d: RuleDecimal, raw: str) -> str {
     if d.digits.is_empty() {
         return if d.neg { "-0" } else { "0" }
     }
@@ -748,7 +751,7 @@ pub fn format_float(x: f64, is32: bool) -> str {
         out.push_byte('e')
         out.push_str(std.text.show(e))
     }
-    out.to_str() ?? raw
+    out.to_str() ?? raw.clone()
 }
 
 // ── Encoding decoded trees back to Values (spec §15) ──
@@ -802,6 +805,13 @@ priv fn check_raw_value_limits(v: Value, lim: Limits, path: [PathStep]) fails { 
     }
 }
 
+/// Whether `s` is a normalized number literal within the limits, by a scan alone.
+priv fn is_plain_number(s: str, lim: Limits) -> bool {
+    let data: [u8] = s
+    let n = data.len()
+    lim.max_depth <= MAX_SUPPORTED_DEPTH && n > 0 && n <= lim.max_number_length && n <= lim.max_text_length && plain_number_end(data, 0, n) == n
+}
+
 priv fn encode_rec(
     x: Decoded,
     reveal_secrets: bool,
@@ -829,16 +839,20 @@ priv fn encode_rec(
             }
         }
         .Int(s) => {
-            let bs = std.bytes.of_str(s)
-            match try parse_bytes_with(bs.view_of(), lim) {
+            if is_plain_number(s, lim) && is_whole_number(s) {
+                return .Number(s.clone())
+            }
+            match try parse_bytes_with(s, lim) {
                 .Ok(.Number(n)) if is_whole_number(n) => .Number(move n)
                 .Err(e) => fail DecodeError { code: e.code.clone(), path: format_path(path.view_of(), false), message: e.message.clone(), detail: .None }
                 _ => fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "not a whole number: ${quote_text(s)}", detail: .None }
             }
         }
         .Dec(s) => {
-            let bs = std.bytes.of_str(s)
-            match try parse_bytes_with(bs.view_of(), lim) {
+            if is_plain_number(s, lim) {
+                return .Number(s.clone())
+            }
+            match try parse_bytes_with(s, lim) {
                 .Ok(.Number(n)) => .Number(move n)
                 .Err(e) => fail DecodeError { code: e.code.clone(), path: format_path(path.view_of(), false), message: e.message.clone(), detail: .None }
                 _ => fail DecodeError { code: "cannot-encode", path: format_path(path.view_of(), false), message: "not a number: ${quote_text(s)}", detail: .None }
@@ -865,10 +879,10 @@ priv fn encode_rec(
             .Array(move out)
         }
         .Map(fs) | .Rec(fs) => {
-            let seen: Set<str> = Set.new()
+            let seen = no_keys_seen()
             let out: Vec<Field> = Vec.with_capacity(fs.len())
             for f in fs {
-                if !seen.insert(f.key.clone()) {
+                if key_repeats(mut seen, out.view_of(), f.key) {
                     fail DecodeError { code: "duplicate-key", path: format_path(path.view_of(), false), message: "the key ${quote_text(f.key)} twice", detail: .None }
                 }
                 path.push(.Key(f.key.clone()))
@@ -1029,6 +1043,7 @@ pub fn decode_stream_chunks(
             if ctx.stopped {
                 break
             }
+            ctx.begin(v)
             let path: Vec<PathStep> = [.Idx(item_idx)]
             if v.depth() > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
@@ -1049,6 +1064,7 @@ pub fn decode_stream_chunks(
             if ctx.stopped {
                 break
             }
+            ctx.begin(v)
             let path: Vec<PathStep> = [.Idx(item_idx)]
             if v.depth() > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)
@@ -1099,6 +1115,7 @@ pub fn check_data_text(
             }
             let ctx = DecodeCtx.new(opts.first, opts.hints, true, opts.cut)
             let v = vals[0]
+            ctx.begin(v)
             let path: Vec<PathStep> = []
             if v.depth() > lim.max_depth {
                 ctx.report_error("nesting-too-deep", path.view_of(), "nested deeper than ${lim.max_depth} levels", .None)

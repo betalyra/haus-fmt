@@ -4,7 +4,9 @@ pub const DEFAULT_MAX_DEPTH: u64 = 256
 pub const DEFAULT_MAX_NUMBER_LENGTH: u64 = 1000
 pub const DEFAULT_MAX_EXPONENT: u64 = 6144
 pub const DEFAULT_MAX_TEXT_LENGTH: u64 = 16777216
-pub const MAX_SUPPORTED_DEPTH: u64 = 100000
+/// The deepest nesting a limit can allow. Values are read, written and compared
+/// by functions that call themselves for each level, and the stack must hold them.
+pub const MAX_SUPPORTED_DEPTH: u64 = 256
 
 @derive(Copy, Eq)
 pub struct Limits {

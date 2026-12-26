@@ -102,6 +102,9 @@ pub fn utf8_decode(data: [u8], pos: u64) -> u32 {
 
 /// Index of the first byte in `data` that is not valid UTF-8, if any.
 pub fn utf8_first_invalid(data: [u8]) -> Option<u64> {
+    if std.bytes.is_valid_utf8(data) {
+        return .None
+    }
     let n = data.len()
     let i: u64 = 0
     while i < n {
@@ -123,13 +126,29 @@ pub fn utf8_is_valid(data: [u8]) -> bool {
     utf8_first_invalid(data).is_none()
 }
 
+priv const HIGH_BITS: u64 = 0x8080808080808080
+
+/// The text of `data[from..upto]`, valid UTF-8 cut between characters.
+pub fn utf8_text(data: [u8], from: u64, upto: u64) -> str requires from <= upto && upto <= data.len {
+    std.text.from_utf8_slice(data[from..upto]) ?? ""
+}
+
 /// Count code points in valid UTF-8 `data[from..upto]`.
+@overflow(wrap)
 pub fn utf8_count(data: [u8], from: u64, upto: u64) -> u64 requires from <= upto && upto <= data.len {
-    let count: u64 = 0
-    for i in from..upto {
-        if (data[i] & 0xC0) != 0x80 {
-            count += 1
+    // Every byte but the continuation bytes (10xxxxxx), eight at a time.
+    let count = upto - from
+    let i = from
+    while i + 8 <= upto {
+        let x = std.bytes.load_u64_le(data, i)
+        count -= (x & ((x << 1) ^ HIGH_BITS) & HIGH_BITS).popcount()
+        i += 8
+    }
+    while i < upto {
+        if (data[i] & 0xC0) == 0x80 {
+            count -= 1
         }
+        i += 1
     }
     count
 }

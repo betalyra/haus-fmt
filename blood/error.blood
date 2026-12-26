@@ -101,8 +101,7 @@ priv fn shown_piece_width(cp: u32) -> u64 {
 /// Quote text for error messages (spec §9): escapes controls, bidi, and line
 /// separators, replaces invalid UTF-8 with U+FFFD, truncates to 40 chars with ….
 pub fn quote_text(s: str) -> str {
-    let bytes = std.bytes.of_str(s)
-    quote_bytes(bytes.view_of())
+    quote_bytes(s)
 }
 
 pub fn quote_bytes(data: [u8]) -> str {

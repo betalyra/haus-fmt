@@ -918,7 +918,7 @@ priv fn make_prelude_variant(mut st: InstCtx, kind: CompiledVariantKind, tags: [
             cid
         })
     }
-    st.add_ty(.Variant(CompiledVariant { closed: true, kind, cases: move cases }))
+    st.add_ty(.Variant(compiled_variant(true, kind, move cases)))
 }
 
 priv fn apply_def(mut st: InstCtx, d: u64, move args: Vec<u64>, pos: SrcPos) -> u64 fails { Error } {
@@ -1097,7 +1097,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                             .Case(_) => ()
                         }
                     }
-                    let t = st.add_ty(.Record(CompiledRecord { closed, fields: move fields, required }))
+                    let t = st.add_ty(.Record(compiled_record(closed, move fields, required)))
                     if in_arg {
                         st.terms.insert(move k, t)
                     }
@@ -1159,7 +1159,7 @@ priv fn make_inst_body(mut st: InstCtx, iid: u64, template: bool) fails { Error 
                             .Field(_) => ()
                         }
                     }
-                    let t = st.add_ty(.Variant(CompiledVariant { closed, cases: move cases }))
+                    let t = st.add_ty(.Variant(compiled_variant(closed, .Normal, move cases)))
                     if in_arg {
                         st.terms.insert(move k, t)
                     }
