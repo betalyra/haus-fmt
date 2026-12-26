@@ -261,15 +261,15 @@ let parse r s from upto =
   let st = Parser.make ~line:r.line ~col:r.col ~pos:from ~stop:upto r.sc.limits s in
   match
     if r.first then Parser.start ~bom:false st;
-    Parser.item st
+    Parser.Values.item st
   with
   | exception Error.Haus_error e -> fail r e
-  | node, comma ->
+  | item ->
       r.line <- st.line;
       r.col <- st.col;
       r.first <- false;
       next_item r.sc;
-      (Option.map Cst.value node, comma)
+      item
 
 (* Reads [s], whole characters from [from] on. [bad]: what follows [upto] is
    no UTF-8. *)

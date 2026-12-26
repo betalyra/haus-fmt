@@ -17,7 +17,7 @@ and meta = int
 let depth_bits = 20
 let depth_cap = (1 lsl depth_bits) - 1
 let length_cap = 1 lsl 40
-let pack length depth = (min length length_cap lsl depth_bits) lor min depth depth_cap
+let pack length depth = (Int.min length length_cap lsl depth_bits) lor Int.min depth depth_cap
 
 let length = function
   | Number n -> String.length n
@@ -34,17 +34,25 @@ let depth = function
    this ends for every list, one that holds itself included. *)
 let meta_of_parts most before xs =
   let rec go sum deepest = function
-    | x :: rest when sum <= most -> go (sum + length x + 1) (max deepest (depth x)) rest
-    | _ -> pack (before + max 2 (sum + 1)) (1 + deepest)
+    | x :: rest when sum <= most -> go (sum + length x + 1) (Int.max deepest (depth x)) rest
+    | _ -> pack (before + Int.max 2 (sum + 1)) (1 + deepest)
   in
   go 0 0 xs
 
 let meta_of_record most fs =
   let rec go sum deepest = function
-    | (k, x) :: rest when sum <= most -> go (sum + Escape.key_length k + 1 + length x + 1) (max deepest (depth x)) rest
-    | _ -> pack (max 2 (sum + 1)) (1 + deepest)
+    | (k, x) :: rest when sum <= most -> go (sum + Escape.key_length k + 1 + length x + 1) (Int.max deepest (depth x)) rest
+    | _ -> pack (Int.max 2 (sum + 1)) (1 + deepest)
   in
   go 0 0 fs
+
+(* The same for keys of [keys] characters, for a list that ends. *)
+let meta_of_parsed keys fs =
+  let rec go sum deepest = function
+    | (_, x) :: rest -> go (sum + length x + 2) (Int.max deepest (depth x)) rest
+    | [] -> pack (Int.max 2 (sum + 1)) (1 + deepest)
+  in
+  go keys 0 fs
 
 let meta_of_array most xs = meta_of_parts most 0 xs
 
@@ -91,13 +99,12 @@ let bytes ?(limits = Limits.default) b = check limits (Bytes b)
 let array ?(limits = Limits.default) xs = check limits (Array (xs, meta_of_array (most limits) xs))
 
 let record ?(limits = Limits.default) fields =
-  ignore
-    (List.fold_left
-       (fun seen (k, _) ->
-         check_text "a key" k;
-         if Keys.mem k seen then fail "duplicate-key" ("the key " ^ Error.quote k ^ " twice");
-         Keys.add k seen)
-       Keys.empty fields);
+  let seen = Keys.create () in
+  List.iter
+    (fun (k, _) ->
+      check_text "a key" k;
+      if not (Keys.add seen k) then fail "duplicate-key" ("the key " ^ Error.quote k ^ " twice"))
+    fields;
   check limits (Record (fields, meta_of_record (most limits) fields))
 
 (* The tag rule comes first: a tag that isn't UTF-8 (a lone surrogate's
@@ -113,4 +120,5 @@ module Unsafe = struct
   let array xs = Array (xs, meta_of_array length_cap xs)
   let record fs = Record (fs, meta_of_record length_cap fs)
   let variant t a = Variant (t, a, meta_of_variant length_cap t a)
+  let parsed_record ~keys fs = Record (fs, meta_of_parsed keys fs)
 end

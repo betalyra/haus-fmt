@@ -9,6 +9,9 @@ module Texts = Map.Make (String)
 type name = { text : string; number : int }
 type t = { mutable by_text : name Texts.t; mutable count : int }
 
+(* Whether two names are the same: mostly their lengths tell. *)
+let[@inline] same a b = String.length a = String.length b && String.equal a b
+
 let create () = { by_text = Texts.empty; count = 0 }
 let find t text = Texts.find_opt text t.by_text
 

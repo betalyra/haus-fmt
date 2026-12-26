@@ -44,7 +44,7 @@ and shape =
 and record = {
   closed : bool;
   fields : field array;  (** in the order of the text, those of a spread at its place *)
-  by_key : field array;  (** in the order of their keys' numbers *)
+  by_key : int array;  (** the places of the fields, in the order of their keys' numbers *)
   required : int;  (** how many are written without `?` *)
   keys : Names.t;
 }
@@ -97,20 +97,35 @@ let case_name (c : case) = c.tag
 
 let make_record ~closed ~keys fields =
   let required = Array.fold_left (fun n f -> if f.optional then n else n + 1) 0 fields in
-  { closed; fields; by_key = Names.sorted field_name fields; required; keys }
+  { closed; fields; by_key = Names.sorted (fun i -> fields.(i).key) (Array.init (Array.length fields) Fun.id); required; keys }
 
 let make_variant ~closed ~tags cases = { vclosed = closed; cases; by_tag = Names.sorted case_name cases; tags }
 
-(* The field of a key. Data mostly has its fields in the schema's order, so
-   the field at [hint] is tried first. *)
+(* How many fields are compared one by one: most are told apart by their
+   lengths. *)
+let looks = 24
+
+(* The place among [r.fields] of the field with a key, or -1. Data mostly has
+   its fields in the schema's order, some left out, so the ones from [hint]
+   on are tried first, then those before it, then the names. *)
 let field (r : record) ~hint key =
-  if hint < Array.length r.fields && String.equal r.fields.(hint).key.text key then Some r.fields.(hint)
-  else match Names.find r.keys key with None -> None | Some n -> Names.search field_name r.by_key n.number
+  let n = Array.length r.fields in
+  let rec go i left =
+    if left > 0 then
+      let i = if i < n then i else 0 in
+      if Names.same r.fields.(i).key.text key then i else go (i + 1) (left - 1)
+    else if n <= looks then -1
+    else
+      match Names.find r.keys key with
+      | None -> -1
+      | Some name -> Option.value (Names.search (fun i -> r.fields.(i).key) r.by_key name.number) ~default:(-1)
+  in
+  go hint (Int.min looks n)
 
 (* The case of a tag: a few are compared one by one. *)
 let case (v : variant) tag =
   let n = Array.length v.cases in
   if n <= 4 then
-    let rec go i = if i >= n then None else if String.equal v.cases.(i).tag.text tag then Some v.cases.(i) else go (i + 1) in
+    let rec go i = if i >= n then None else if Names.same v.cases.(i).tag.text tag then Some v.cases.(i) else go (i + 1) in
     go 0
   else match Names.find v.tags tag with None -> None | Some n -> Names.search case_name v.by_tag n.number
