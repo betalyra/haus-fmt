@@ -147,6 +147,10 @@ jobs:
           build: true
           # A warning fails the build, so a proof left as `sorry` can't slip in.
           build-args: "--wfail"
+      # Fails when a main theorem is gone or rests on more than Lean's own axioms.
+      - name: Axioms of the main theorems
+        working-directory: spec/lean
+        run: lake env lean Axioms.lean
       - name: Conformance suite
         working-directory: spec/lean
         run: .lake/build/bin/haus-ref --suite ../../test-suite

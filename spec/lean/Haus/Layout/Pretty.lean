@@ -48,6 +48,15 @@ structure Options where
   width : Nat := 80
   stream : Bool := false
 
+/-- The indent is at most this (spec §11). -/
+def maxIndent : Nat := 16
+
+/-- The options, or none for an indent above the maximum: they are checked when they are made, so writing can't fail on them (spec §11). -/
+def Options.make? (indent width : Nat) (stream : Bool := false) : Option Options :=
+  if indent ≤ maxIndent then some { indent, width, stream } else none
+
+#guard (Options.make? 16 80).isSome && (Options.make? 17 80).isNone
+
 /-- One level deeper. -/
 def deeper (o : Options) (ind : Text) : Text := ind ++ List.replicate o.indent ' '
 

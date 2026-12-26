@@ -117,7 +117,7 @@ would be false.
 
 **The value limit and strict mode** (design review C4, spec §6, §7), in
 [`Stream/Limited.lean`](Haus/Stream/Limited.lean): `readWith o L chunks`,
-with `Options` `maxValueLength` (default 64 Mi) and `strict`. A value's
+with `Options` `maxValueLength` (the text limit, 16 Mi) and `strict`. A value's
 characters are counted as §7 says, from the previous top-level comma (or
 the start, after a byte order mark) to the next one, the text after the last
 comma included (`valueLengths`); each value is checked before it is parsed,
@@ -508,21 +508,37 @@ about the function that runs:
    its rounds; the member lists, inline arguments and components that `work`
    didn't count are counted.
 
-   **To do**, in this order:
-   - `uninhabited` and `tellUnits` (written as loops that tick, not yet
-     proven). It needs that the members of an instance's nodes are at most the
-     size it was charged for, so `Bank` with sizes in place of node counts,
-     and in `Fewer` the sum over a definition; `settle` ends as each place is
-     ready at most twice.
-   - `allWeight` is at most a constant times the text: for the body of a type
-     it is proven while it is read (`Parse.type_all`: two for each character);
-     missing are the parameters, imports and attributes, and that the other
-     parts of the parser only read forward (`Reads`, as for `attributes_reads`).
-   - for each file `loadDefs`: `loadChars` (sorting in `segment` isn't
-     counted yet), `loadFn`, `loadPat`, `loadRule` (place, kinds, sizes,
-     patterns), examples; then `stepsOk` over all rules.
+   **Done too** ✅: the warnings (`compileTypes_runs`, `Proofs/Waiting.lean`;
+   the instances' sizes are all charged, `instances_paid`); what a file holds
+   against its text (`parse_weighs`, `Proofs/Weighing.lean`), and so the types
+   against the text (`compileTypes_text`); and of the rules, the character
+   sets, functions and named patterns of a file (`loadDefs_text`,
+   `Proofs/DefWork.lean`): `resolveExp_costs`, `loadFn_costs`,
+   `kindOf_costs` (a function holds the steps of its body until its first
+   call), `valueOf_costs` (a call is paid by its charge), `sizePat_gains`,
+   `autoOf_costs`, `loadPat_costs`. The rules they are proven with: `Costs`
+   (text pays), `Gains` (a charge that pays for what comes after it).
 
-   Found by going through the loops, and fixed: the length bounds of a clause
+   **To do**, in this order:
+   - `loadRule`. The hard part is `useConds`: the conditions of a named
+     pattern are compiled again at each use, uncounted, as the use has paid
+     for them with the pattern's `condEntries`. It needs that a use makes as
+     many distinct calls as the definition did: the values of the two
+     programs are the same up to a renaming that is one to one. Then
+     `sizeItem` (`segment_runs` is there: each operation is found once in a
+     clause), `finish`, `patClause`, `bindersOf`.
+   - the examples: decoding takes at most `Met.bound` of what it meets, which
+     `Example.weight` has; then `stepsOk` and `loadUnits`: one theorem.
+   - that `outOfFuel` is unreachable for the rules, `resolveExp`'s check of
+     `bodySteps` included (at most 128 parentheses around a node, a fact of
+     the parser). The bounds above hold whether it is or not.
+   - the steps the parser itself takes: `work` starts after it.
+
+   Found by going through the loops, and fixed: a pattern under `*0` counts
+   nothing but was built all the same, so `("a"*0..99999999999)*0`, 25
+   characters at next to no cost, didn't end, and `n` uses `big*0` after a
+   capture copied `big` `n` times (only what the whole needs is built now);
+   the length bounds of a clause
    were looked up in all its conditions for each `is`; the fuel of `kindOf`
    summed over all functions for each condition; `uninhabited` went through
    the arguments of every copy of a case, so a variant with one case of `k`

@@ -85,6 +85,10 @@ def Def.named : Def → Option (String × Nat)
   | .chars n off _ | .fn n off _ _ | .pat n off _ _ => some (n, off)
   | .type _ => none
 
+/-- The steps that decoding took, whether it accepted the value or not. -/
+def decodeSteps {α : Type} : EStateM.Result DErr Met α → Nat
+  | .ok _ m | .error _ m => m.steps
+
 /-- A type of the file `u`, its `k`-th definition: its rule, if it has one, checked and loaded. -/
 def loadTypeRule (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     (ids : Std.HashMap Nat Nat) (k : Nat) (d : TypeDef) (st : Defined) : RM Defined := do
@@ -101,8 +105,9 @@ def loadTypeRule (T : Types) (u : Nat) (file : File) (skip : Std.HashSet Nat)
     -- 6. The examples are values of the type's shape; they aren't run (rules.md §4.4, §10).
     let closed := T.closed[id]!
     for e in r.examples do
-      tick
-      match decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {} with
+      let got := decode T {} ⟨T.defs[id]!.root, closed - 1⟩ e.value {}
+      tick (1 + decodeSteps got)
+      match got with
       | .ok _ _ => pure ()
       | .error x _ => badRule u e.off s!"an example that is no value of the type: {x.reason} at {x.place}"
     return { names, fns, defs, taken, rules := rules.push { R with sets := #[] }, pats, own }
@@ -222,6 +227,10 @@ def stdRulesOf : StdRules :=
     uuid := (rulesByName "std/uuid" stdUuidText).get? "Uuid" }
 
 def stdRules : Thunk StdRules := Thunk.mk fun _ => stdRulesOf
+
+-- Both files load: a file that didn't would leave its types without rules.
+#guard Time.TimeType.all.all fun k => stdRulesOf.time.contains k.name
+#guard stdRulesOf.uuid.isSome
 
 /-- **A schema given as one text** (core §14). -/
 def loadText (text : Text) : Except Err Schema := loadTextWith stdRules text

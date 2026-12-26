@@ -178,10 +178,22 @@ imports. A schema that doesn't load is `error CODE`.
 | `fitText_ok` (Layout/Limit), `parseText_format_pretty` (Layout/FormatRoundTrip) | What a formatter gives is within the text limit, else it fails with `text-too-long`, so a reader with the same limit reads the same values back |
 | `parseText_correct` (Correct) | A text given whole is read exactly when it is within the text limit and the grammar describes it |
 
+**The work of loading** (core §14), against the text:
+
+| Theorem | Says |
+|---|---|
+| `compileTypes_runs` (Proofs/Waiting) | All of the types, the warning for types without a value and those for attributes included: at most `6401 · allWeight + 456 · entries + 1` steps, whether loading ends or fails, and no loop ends by its fuel |
+| `parse_weighs` (Proofs/Weighing) | What a file holds (`File.weight`: definitions, nodes, members, arguments, conditions, strings, the values of examples) is at most `8 · characters + 1` |
+| `compileTypes_text` (Proofs/Loading) | Both together: at most `51208 · (characters + files) + 456 · entries + 1` steps for the types of a schema |
+| `loadDefs_text` (Proofs/DefWork), `kindOf_costs`, `valueOf_costs`, `loadPat_costs` | The character sets, functions and named patterns of a file: at most `1010 · W · (lookupSteps W + 12)` steps, `W = 8 · characters + 1`, and 1000 for each entry and pair charged, whether loading ends or fails; the logarithm is that of sorting the literals of a set (core §7.1). For files whose types have no rules |
+| `buildPat_eq_later` (Rules) | The core of a pattern is made only where the whole needs it (nothing in a `p*0` is, which costs one node whatever `p` is): the compiled code, with the same result |
+
+`lake env lean Axioms.lean`, after `lake build`, fails if a main theorem is
+gone or rests on more than `propext`, `Classical.choice` and `Quot.sound`.
+
 **What isn't yet**, for `Haus.Compiled` (`PLAN.md`, "C"): that `work` is
-linear in the text and the cost for the rest of loading (the parser, the
-warning for types without a value, and the rules; `buildTypes_runs` has it for
-the types); that the cost doesn't depend on the order; what the ends of a
+linear in the text and the cost for the clauses of a type's rule and its
+examples, and the steps the parser itself takes; that the cost doesn't depend on the order; what the ends of a
 capture's range come to (`constant`).
 The theorems of "The rule language" below about `load`, kinds, sized
 evaluation, captures and length first, and those of `Haus/SchemaFile` about

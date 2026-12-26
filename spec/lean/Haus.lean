@@ -126,5 +126,7 @@ import Haus.Compiled.Proofs.Expansion
 import Haus.Compiled.Proofs.RuleMeaning
 import Haus.Compiled.Proofs.Value
 import Haus.Compiled.Proofs.Checking
+import Haus.Compiled.Proofs.Loading
+import Haus.Compiled.Proofs.DefWork
 import Haus.Packages.Checking
 import Haus.Compiled.Proofs.Follow

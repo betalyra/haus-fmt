@@ -53,6 +53,7 @@ theorem sizePat_data {env : Env} {f : PFacts} {caps : Array Cap} {off : Nat} {ra
   replace h := tooLarge_ite h
   obtain ⟨_, t1, h1, h2⟩ := bind_ok h
   obtain ⟨_, t2, h3, h4⟩ := bind_ok h2
+  obtain ⟨_, t2', ht, h4⟩ := bind_ok h4
   obtain ⟨a, t3, h5, h6⟩ := bind_ok h4
   obtain ⟨rfl, rfl⟩ := get_ok h5
   obtain ⟨⟨out, unfit⟩, t4, h7, h8⟩ := bind_ok h6
@@ -62,7 +63,7 @@ theorem sizePat_data {env : Env} {f : PFacts} {caps : Array Cap} {off : Nat} {ra
   simp only [Prod.mk.injEq] at h11
   obtain ⟨rfl, -, -⟩ := h11
   have e1 := charge_data h1
-  have e2 := chargePairs_data h3
+  have e2 := (tick_ok ht).trans (chargePairs_data h3)
   have e3 : t5.data = t3.data := by
     rw [← Array.forIn_toList] at h7
     refine forIn_data ?_ _ _ _ _ _ h7
@@ -155,8 +156,9 @@ theorem root_data {c c' : CSt} {r : Nat} {R : Root} {t t' : LoadSt FileSt} (h : 
   obtain ⟨_, rfl⟩ := pure_ok g2
   unfold segment at g1
   obtain ⟨⟨f', s'⟩, t5, g3, g4⟩ := bind_ok g1
+  obtain ⟨_, t6, ht, g4⟩ := bind_ok g4
   obtain ⟨_, rfl⟩ := pure_ok g4
-  exact segmentLoop_data _ g3
+  exact (tick_ok ht).trans (segmentLoop_data _ g3)
 
 theorem useConds_data {slots : Array Nat} {unit off : Nat} : ∀ {pcs : List PCond} {c c' : CSt} {calls : Calls}
     {roots roots' : Array (Root × Option String)} {t t' : LoadSt FileSt}, useConds slots unit off pcs c calls roots t = .ok (roots', c') t' →

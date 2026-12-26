@@ -61,11 +61,120 @@ theorem sizeDefs_other (R : Resolved) (F : Array Follow) {k : Nat} : ∀ (ks : L
     simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.set!_eq_setIfInBounds]
     rw [Array.getElem?_setIfInBounds_ne hjk]
 
+theorem Orders.has {n : Nat} {order : Array Nat} (h : Orders n order) {k : Nat} (hk : k < n) : k ∈ order.toList := by
+  refine Decidable.byContradiction fun hc => ?_
+  have h1 := h.once (fun x => if x = k then 1 else 0) (by simp; omega)
+  have h2 := total_set (f := fun _ => 0) (f' := fun x => if x = k then 1 else 0) (u := k) (fun v hv => by simp [hv]) n 0 (Nat.zero_le _) (by omega)
+  rw [total_const] at h2
+  simp only [ite_true] at h2
+  have h3 : (order.toList.map fun x => if x = k then 1 else 0).sum = 0 := by
+    have : ∀ l : List Nat, k ∉ l → (l.map fun x => if x = k then 1 else 0).sum = 0 := by
+      intro l
+      induction l with
+      | nil => intro _; rfl
+      | cons a l ih =>
+        intro hl
+        have : a ≠ k := fun e => hl (e ▸ List.mem_cons_self)
+        simp only [List.map_cons, List.sum_cons, ite_eq_right this, ih fun hc => hl (List.mem_cons_of_mem _ hc)]
+    exact this _ hc
+  rw [total_array (fun x => if x = k then 1 else 0) order, h.size, h1] at h3
+  omega
+
+/-! ### The members of a definition are part of its size -/
+
+/-- The members of all nodes after the definitions `ks`: what `sizeDefs` counts with. -/
+def countDefs (R : Resolved) (F : Array Follow) : List Nat → Array Nat → Array Nat
+  | [], count => count
+  | k :: ks, count => countDefs R F ks (sizeNodes R F (R.defs[k]!).count (R.defs[k]!).base count (R.defs[k]!).count).1
+
+/-- The members that `count` has for a node that can hold some. -/
+def held (R : Resolved) (count : Array Nat) (v : Nat) : Nat := if (R.nodes[v]!).members = [] then 0 else count[v]!
+
+theorem set_other {xs : Array Nat} {v u x : Nat} (h : u ≠ v) : (xs.set! v x)[u]! = xs[u]! := by
+  simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.set!_eq_setIfInBounds]
+  rw [Array.getElem?_setIfInBounds_ne (Ne.symm h)]
+
+theorem sizeNodes_other (R : Resolved) (F : Array Follow) {u : Nat} : ∀ (m v : Nat) (count : Array Nat) (size : Nat), u < v ∨ v + m ≤ u →
+    (sizeNodes R F m v count size).1[u]! = count[u]! ∧ (sizeNodes R F m v count size).1.size = count.size
+  | 0, _, _, _, _ => ⟨rfl, rfl⟩
+  | m + 1, v, count, size, h => by
+    unfold sizeNodes
+    split
+    · next ms _ =>
+      have := sizeNodes_other (u := u) R F m (v + 1) (count.set! v (membersOf R F count ms.toList)) (sat (size + membersOf R F count ms.toList)) (by omega)
+      exact ⟨this.1.trans (set_other (by omega)), this.2.trans (by simp)⟩
+    · next ms _ =>
+      have := sizeNodes_other (u := u) R F m (v + 1) (count.set! v (membersOf R F count ms.toList)) (sat (size + membersOf R F count ms.toList)) (by omega)
+      exact ⟨this.1.trans (set_other (by omega)), this.2.trans (by simp)⟩
+    · exact sizeNodes_other R F m (v + 1) count size (by omega)
+
+/-- Below the saturation, a size has every member that was counted. -/
+theorem sizeNodes_held (R : Resolved) (F : Array Follow) : ∀ (m v : Nat) (count : Array Nat) (size : Nat), v + m ≤ count.size → (sizeNodes R F m v count size).2 < 2 ^ 26 →
+    size + total (held R (sizeNodes R F m v count size).1) m v ≤ (sizeNodes R F m v count size).2
+  | 0, _, _, _, _, _ => Nat.le_refl _
+  | m + 1, v, count, size, hv, hs => by
+    have step : ∀ n : Nat, (sizeNodes R F m (v + 1) (count.set! v n) (sat (size + n))).2 < 2 ^ 26 →
+        size + total (held R (sizeNodes R F m (v + 1) (count.set! v n) (sat (size + n))).1) (m + 1) v ≤ (sizeNodes R F m (v + 1) (count.set! v n) (sat (size + n))).2 := fun n hs => by
+      have h1 := sizeNodes_held R F m (v + 1) (count.set! v n) (sat (size + n)) (by simp; omega) hs
+      have h2 := sizeNodes_ge R F m (v + 1) (count.set! v n) (sat (size + n))
+      have h3 : held R (sizeNodes R F m (v + 1) (count.set! v n) (sat (size + n))).1 v ≤ n := by
+        unfold held
+        split
+        · exact Nat.zero_le _
+        · rw [(sizeNodes_other R F m (v + 1) _ _ (.inl (Nat.lt_succ_self v))).1, state_set (by omega), ite_eq_left rfl]; exact Nat.le_refl _
+      simp only [total, sat] at *; omega
+    unfold sizeNodes at hs ⊢
+    cases hn : R.nodes[v]! with
+    | record c ms => simp only [hn] at hs ⊢; exact step _ hs
+    | variant c ms => simp only [hn] at hs ⊢; exact step _ hs
+    | _ =>
+      have h0 : (R.nodes[v]!).members = [] := by rw [hn]; rfl
+      simp only [hn] at hs ⊢
+      have h1 := sizeNodes_held R F m (v + 1) count size (by omega) hs
+      have h2 : held R (sizeNodes R F m (v + 1) count size).1 v = 0 := ite_eq_left h0
+      simp only [total, h2]; omega
+
+theorem countDefs_other {R : Resolved} (F : Array Follow) {v : Nat} : ∀ (ks : List Nat) (count : Array Nat), (∀ k ∈ ks, ¬(R.defs[k]!).Has v) → (countDefs R F ks count)[v]! = count[v]!
+  | [], _, _ => rfl
+  | k :: ks, count, h => by
+    have := h k List.mem_cons_self
+    unfold countDefs
+    rw [countDefs_other F ks _ fun j hj => h j (List.mem_cons_of_mem _ hj)]
+    exact (sizeNodes_other R F _ _ _ _ (by unfold TDef.Has at this; omega)).1
+
+/-- The size of a definition has its nodes and the members of all of them. -/
+theorem sizeDefs_held {R : Resolved} (hR : R.Good) (F : Array Follow) {k : Nat} (hk : k < R.defs.size) : ∀ (ks : List Nat) (count out : Array Nat), count.size = R.nodes.size → out.size = R.defs.size →
+    (∀ j ∈ ks, j < R.defs.size) → k ∈ ks → (sizeDefs R F ks count out)[k]! < 2 ^ 26 →
+    (R.defs[k]!).count + total (held R (countDefs R F ks count)) (R.defs[k]!).count (R.defs[k]!).base ≤ (sizeDefs R F ks count out)[k]!
+  | [], _, _, _, _, _, h, _ => nomatch h
+  | j :: ks, count, out, hc, ho, hlt, h, hs => by
+    have hc' : (sizeNodes R F (R.defs[j]!).count (R.defs[j]!).base count (R.defs[j]!).count).1.size = R.nodes.size := by
+      rw [(sizeNodes_other R F (u := (R.defs[j]!).base + (R.defs[j]!).count) _ _ _ _ (.inr (Nat.le_refl _))).2, hc]
+    unfold sizeDefs countDefs at *
+    dsimp only at *
+    by_cases hm : k ∈ ks
+    · exact sizeDefs_held hR F hk ks _ _ hc' (by simp [ho]) (fun i hi => hlt i (List.mem_cons_of_mem _ hi)) hm hs
+    · have : k = j := (List.mem_cons.mp h).resolve_right hm
+      subst this
+      rw [sizeDefs_other R F ks _ _ hm, state_set (by rw [ho]; exact hk), ite_eq_left rfl] at hs ⊢
+      have hr := (hR.upto.defs k hk).range
+      refine Nat.le_trans (Nat.add_le_add_left (total_le _ _ fun u h1 h2 => ?_) _) (sizeNodes_held R F _ _ count _ (by omega) hs)
+      unfold held
+      rw [countDefs_other F ks _ fun i hi hu => hm (by
+        have := hR.owner (hlt i (List.mem_cons_of_mem _ hi)) hu
+        rw [hR.owner hk ⟨h1, h2⟩] at this
+        exact this ▸ hi)]
+      exact Nat.le_refl _
+
+/-- Every definition's nodes and their members are at most its size. -/
+def SizedBy (R : Resolved) (shapes : Array Shape) (sizes : Array Nat) : Prop := ∀ k, k < R.defs.size →
+  (R.defs[k]!).count + total (fun v => (shapes[v]!).len) (R.defs[k]!).count (R.defs[k]!).base ≤ sizes[k]!
+
 theorem defsOf_takes {F : Array Follow} {K : Copying} (hK : K.Ok R F) : ∀ (ks : List Nat) (shapes : Array Shape) (count out : Array Nat), Fewer R K.insts shapes count → out.size = R.defs.size →
     (∀ k ∈ ks, k < R.defs.size) → (∀ k, k < R.defs.size → (ks.map fun x => if x = k then 1 else 0).sum ≤ 1) → (∀ k ∈ ks, (sizeDefs R F ks count out)[k]! < 2 ^ 26) →
     StepsLe (K.defsOf ks shapes : M σ _) (ks.length + (ks.map fun k => total (nodeCost R) (R.defs[k]!).count (R.defs[k]!).base).sum + (ks.map fun k => (sizeDefs R F ks count out)[k]!).sum) fun shapes' =>
-      ∃ count', Fewer R K.insts shapes' count'
-  | [], _, count, _, h, _, _, _, _ => .pure ⟨count, h⟩
+      Fewer R K.insts shapes' (countDefs R F ks count)
+  | [], _, _, _, h, _, _, _, _ => .pure h
   | k :: ks, shapes, count, out, h, ho, hlt, hone, hs => by
     have hk := hlt k List.mem_cons_self
     have hnot : k ∉ ks := fun hc => by
@@ -108,7 +217,8 @@ def sizesSum (sizes : Array Nat) (n : Nat) : Nat := total (fun k => sizes[k]!) n
 
 theorem members_runs {F : Array Follow} {closed order : Array Nat} {s : LoadSt TSt} (hK : Copying.Ok R F { R, defs, heads := F, insts := s.data.insts, closed }) (ho : Orders R.defs.size order)
     (hs : ∀ k, k < R.defs.size → (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0))[k]! < 2 ^ 26) :
-    Exec (members R defs F closed order) s (fun shapes t => (∃ count, Fewer R s.data.insts shapes count) ∧
+    Exec (members R defs F closed order) s (fun shapes t => ((∃ count, Fewer R s.data.insts shapes count) ∧
+          SizedBy R shapes (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0))) ∧
         Took (R.defs.size + R.weight + sizesSum (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0)) R.defs.size) s t)
       (fun e t => e.code ≠ .outOfFuel ∧ Took (R.defs.size + R.weight + sizesSum (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0)) R.defs.size) s t) := by
   have hR := hK.good
@@ -117,7 +227,7 @@ theorem members_runs {F : Array Follow} {closed order : Array Nat} {s : LoadSt T
     simp only [Array.getElem!_eq_getD, Array.getD_eq_getD_getElem?, Array.getElem?_replicate]
     split <;> rfl
   have h0 : Fewer R s.data.insts (Array.replicate R.nodes.size .none) (Array.replicate R.nodes.size 0) :=
-    ⟨by simp, by simp, fun _ _ v _ => by rw [g0]; trivial, fun v => by rw [g0]; exact Nat.zero_le _, fun v _ => by rw [g0]; rfl⟩
+    ⟨by simp, by simp, fun _ _ v _ => by rw [g0]; trivial, fun v => by rw [g0]; exact Nat.zero_le _, fun v _ => by rw [g0]; rfl, fun v => by rw [g0]; exact Nat.zero_le _⟩
   have hz : (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0))[R.defs.size]! = 0 := by
     rw [getElem!_neg _ _ (by rw [sizeDefs_size]; simp)]; rfl
   have hsum : (order.toList.map fun k => (sizeDefs R F order.toList (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0))[k]!).sum =
@@ -127,7 +237,12 @@ theorem members_runs {F : Array Follow} {closed order : Array Nat} {s : LoadSt T
   have key := defsOf_takes (σ := TSt) hK order.toList (Array.replicate R.nodes.size .none) (Array.replicate R.nodes.size 0) (Array.replicate R.defs.size 0) h0 (by simp) m1 m2 fun k hk => hs k (m1 k hk)
   rw [hsum, ho.sum hR, ← weight_total, Array.length_toList, ho.size] at key
   unfold members
-  exact Exec.get (key s)
+  refine Exec.get ((key s).mono (fun shapes t h => ⟨⟨⟨_, h.1⟩, fun k hk => ?_⟩, h.2⟩) fun _ _ h => h)
+  refine Nat.le_trans (Nat.add_le_add_left (total_le _ _ fun v _ _ => ?_) _) (sizeDefs_held hR F hk order.toList _ _ (by simp) (by simp) m1 (ho.has hk) (hs k hk))
+  unfold held
+  split
+  · next h0 => rw [h.1.none v h0]; exact Nat.zero_le _
+  · exact h.1.few v
 
 /-! ## The charge of all definitions -/
 
@@ -153,6 +268,7 @@ structure Laid (R : Resolved) (S F : Array Follow) (defs : Array TDef) (st st' :
   headed : Headed R defs st st'
   there : ClosedOk R st closed
   zero : ∀ e, e < R.defs.size → closed[e]! ≠ 0 → (R.defs[e]!).arity = 0
+  sized : ∀ k, k < R.defs.size → (R.defs[k]!).count + total (fun v => (shapes[v]!).len) (R.defs[k]!).count (R.defs[k]!).base ≤ (defs[k]!).size
   shapes : ∃ count, Fewer R st'.insts shapes count
 
 /-- The compiled types that the steps before give. -/
