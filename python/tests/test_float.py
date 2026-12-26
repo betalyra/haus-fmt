@@ -13,7 +13,15 @@ from fractions import Fraction
 
 import pytest
 
-from haus._float import _layout, _repr_digits, float_text, to_float32, to_float64  # pyright: ignore[reportPrivateUsage]
+from haus._float import (
+    MAX_FLOAT_EXPONENT,
+    MAX_FLOAT_TEXT,
+    _layout,  # pyright: ignore[reportPrivateUsage]
+    _repr_digits,  # pyright: ignore[reportPrivateUsage]
+    float_text,
+    to_float32,
+    to_float64,
+)
 
 # ── helpers ──────────────────────────────────────────────────
 
@@ -496,3 +504,17 @@ def test_typescript_to_float32(lit: str, bits: str) -> None:
     assert x is not None
     assert bits32(x) == int(bits, 16)
     assert x != struct.unpack(">f", struct.pack(">f", float(lit)))[0]
+
+
+def test_no_float_is_written_longer_than_the_most() -> None:
+    longest = -1.2345678901234567e-6
+    assert len(float_text(longest, "Float64")) == MAX_FLOAT_TEXT
+    assert float_text(5e-324, "Float64") == f"5e-{MAX_FLOAT_EXPONENT}"
+    r = random.Random(7)
+    for _ in range(20_000):
+        x = f64(r.getrandbits(64))
+        if math.isfinite(x):
+            assert len(float_text(x, "Float64")) <= MAX_FLOAT_TEXT
+    for e in range(-12, 24):
+        for _ in range(200):
+            assert len(float_text(-r.uniform(1, 10) * 10.0**e, "Float64")) <= MAX_FLOAT_TEXT

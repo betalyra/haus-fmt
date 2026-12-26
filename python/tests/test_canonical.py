@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tracemalloc
 from collections.abc import Callable
+from decimal import Decimal
 from functools import cmp_to_key
 from types import MappingProxyType
 from typing import cast
@@ -526,6 +527,26 @@ def node_error(f: Callable[[], object]) -> tuple[str, tuple[str | int, ...]]:
     with pytest.raises(HausEncodeError) as e:
         f()
     return e.value.code, e.value.path
+
+
+def test_the_number_limits_hold_for_each_number_type_in_and_out_of_a_container() -> None:
+    """Spec §11: encoding checks a number as the constructors do, with the encoder's limits."""
+    kinds = ("Int", "Float64", "Float32", "Decimal")
+    schema = compile_schema("".join(f"type {k}s = Array {k}\ntype One{k} = {k}\n" for k in kinds))
+    few, small = Limits(max_number_length=5), Limits(max_exponent=20)
+    cases: list[tuple[str, object, Limits, str]] = [
+        *((k, 123456, few, "number-too-long") for k in ("Int", "Float64", "Float32")),
+        ("Decimal", Decimal(123456), few, "number-too-long"),
+        *((k, 1.234567, few, "number-too-long") for k in ("Float64", "Float32")),
+        *((k, 1e30, small, "exponent-too-large") for k in ("Float64", "Float32")),
+        *((k, 1e-30, small, "exponent-too-large") for k in ("Float64", "Float32")),
+        ("Decimal", Decimal("1e30"), small, "exponent-too-large"),
+    ]
+    for kind, x, limits, code in cases:
+        one, many = schema[f"One{kind}"], schema[f"{kind}s"]
+        assert node_error(lambda t=one, x=x, limits=limits: t.encode(x, limits=limits)) == (code, ())  # type: ignore[misc]
+        assert node_error(lambda t=many, x=x, limits=limits: t.encode([x], limits=limits)) == (code, (0,))  # type: ignore[misc]
+        assert many.canonical([x]) == f"[{one.canonical(x)}]"
 
 
 def test_the_text_limit_counts_each_place_a_shared_part_is_in() -> None:

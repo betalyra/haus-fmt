@@ -47,7 +47,7 @@ from ._errors import (
     PathKey,
     needs_room,
 )
-from ._float import FloatKind, float_text, to_float32, to_float64
+from ._float import MAX_FLOAT_EXPONENT, MAX_FLOAT_TEXT, FloatKind, float_text, to_float32, to_float64
 from ._host import Nothing, Secret, Some, Tagged, Unknown
 from ._json import (
     Json,
@@ -149,6 +149,7 @@ class Codec(Generic[H]):
 class _Context:
     __slots__ = (
         "ancestors",
+        "any_float",
         "checked",
         "count",
         "decoding",
@@ -186,6 +187,8 @@ class _Context:
         """Encoding: the characters of the canonical form of what is written so far (spec §7.2)."""
         self.max_written = limits.max_text_length - 2
         """The most of them, with room for the comma and the line break after a value of a stream."""
+        self.any_float = limits.max_number_length >= MAX_FLOAT_TEXT and limits.max_exponent >= MAX_FLOAT_EXPONENT
+        """Encoding: whether the number limits allow every float."""
         self.ancestors: set[int] = set()
         """Encoding: the ids of the containers on the current path, to detect values that contain themselves."""
         self.checked: dict[tuple[int, int, int], tuple[object, object]] | None = None
@@ -966,7 +969,7 @@ class _Float(_Node):
         return _MISS if x is None else x
 
     def quick_encode(self, x: object, ctx: _Context) -> object:
-        if type(x) is not float or self.kind != "Float64" or not math.isfinite(x):
+        if type(x) is not float or self.kind != "Float64" or not math.isfinite(x) or not ctx.any_float:
             return _MISS
         text = float_text(x, "Float64")
         ctx.written += len(text)
@@ -1010,6 +1013,8 @@ class _Float(_Node):
         f = self._rounded(x, at)
         if math.isfinite(f):
             text = float_text(f, self.kind)
+            if (issue := number_limit_issue(text, at.ctx.limits)) is not None:
+                at.fail(issue[1], code=issue[0])
             at.wrote(len(text))
             return number_unchecked(text)
         special = _NAN if math.isnan(f) else _INFINITY if f > 0 else _NEG_INFINITY
